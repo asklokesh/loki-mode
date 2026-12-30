@@ -54,7 +54,7 @@ function squeeze<R>(cols: Column<R>[], room: number, pick: boolean): { w: (numbe
 }
 const FIELD = "input:not([type=checkbox]),textarea,select,[contenteditable]";
 
-export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf, onPeek, onOpen, openId, select, groups, loading, error, empty, flush, wrap, summary, onNeedMore, panel, figures, loadingSay = "Loading" }: {
+export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf, onPeek, onOpen, openId, select, groups, loading, error, empty = <p className="lk-pad lk-f2" role="status">No rows to show.</p>, flush, wrap, summary, onNeedMore, panel, figures, loadingSay = "Loading" }: {
   label: string; columns: Column<R>[]; rows: R[]; rowId: (r: R) => string; sort?: { key: string; dir: "asc" | "desc" }; onSort?: (key: string) => void;
   hrefOf?: (r: R) => string; onPeek?: (r: R) => void; onOpen?: (r: R) => void; openId?: string | null; select?: Selection<R>; groups?: Group<R>[];
   loading?: boolean; /** what a screen reader hears while it loads */ loadingSay?: string; error?: ReactNode; empty?: ReactNode; flush?: boolean; wrap?: boolean; summary?: (r: R) => Summary; onNeedMore?: () => void; panel?: boolean; /** a table of figures: it keeps its columns, scrolls in its own box and pins the first one */ figures?: boolean;
@@ -89,24 +89,29 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
     select.onChange(next);
   };
   useEffect(() => {
-    const box = wrapRef.current?.closest<HTMLElement>(".lk-scroll") ?? wrapRef.current;
-    if (!box) return;
-    const first = box.querySelector<HTMLElement>("tbody tr[data-row]");
+    const table = wrapRef.current;
+    if (!table) return;
+    const box = table.closest<HTMLElement>(".lk-scroll") ?? table;
+    const first = table.querySelector<HTMLElement>("tbody tr[data-row]");
     if (first && first.offsetHeight) rowH.current = first.offsetHeight;
     const onScroll = (): void => {
       if (!virtual) return;
-      const h = rowH.current, a = Math.max(0, Math.floor(box.scrollTop / h) - OVER), b = Math.min(all.length, Math.ceil((box.scrollTop + box.clientHeight) / h) + OVER);
+      const offset = box === table ? box.scrollTop : box.getBoundingClientRect().top - table.getBoundingClientRect().top;
+      const h = rowH.current, a = Math.min(all.length, Math.max(0, Math.floor(offset / h) - OVER));
+      const b = Math.max(a, Math.min(all.length, Math.ceil((offset + box.clientHeight) / h) + OVER));
       setWin((w) => (w.a === a && w.b === b ? w : { a, b }));
       if (onNeedMore && b >= all.length - OVER) onNeedMore();
     };
     const onKey = (e: KeyboardEvent): void => {
       const t = e.target as HTMLElement;
-      if (e.metaKey || e.ctrlKey || e.altKey || t.closest(FIELD)) return;
+      if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || !(t instanceof Element) || t.closest(FIELD)) return;
+      const owner = t.closest("[data-testid=data-table]");
+      if (owner && owner !== table) return;
       // From outside this table only j and k are heard, and only by the first table on the page: a fresh page has no row focused yet.
-      if (!box.contains(t) && ((e.key !== "j" && e.key !== "k") || e.defaultPrevented || t.closest(`[data-testid=data-table],[role=menu],[role=listbox],dialog`)
-        || document.querySelector("dialog[open]") || !wrapRef.current?.contains(document.querySelector("tbody tr[data-row]")))) return;
-      const trs = Array.from(box.querySelectorAll<HTMLElement>("tbody tr[data-row]")), cur = t.closest<HTMLElement>("tr[data-row]"), at = cur ? trs.indexOf(cur) : -1;
-      const row = cur ? all.find((r) => rowId(r) === cur.dataset.row) : undefined;
+      if (!table.contains(t) && ((e.key !== "j" && e.key !== "k") || e.defaultPrevented || t.closest(`[data-testid=data-table],[role=menu],[role=listbox],dialog`)
+        || document.querySelector("dialog[open]") || !table.contains(document.querySelector("tbody tr[data-row]")))) return;
+      const trs = Array.from(table.querySelectorAll<HTMLElement>("tbody tr[data-row]")).filter((tr) => tr.closest("[data-testid=data-table]") === table), cur = t.closest<HTMLElement>("tr[data-row]"), at = cur ? trs.indexOf(cur) : -1;
+      const row = cur && at >= 0 ? all.find((r) => rowId(r) === cur.dataset.row) : undefined;
       const k = e.key.toLowerCase();
       if (k === "j" || k === "k") { e.preventDefault(); trs[Math.max(0, Math.min(trs.length - 1, at + (k === "j" ? 1 : -1)))]?.focus(); }
       else if (!row || !cur) return;
@@ -124,7 +129,7 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
 
   const act = onPeek ?? onOpen;
   // inside a section an empty table is its one line, with no head above it
-  if (!loading && !error && rows.length === 0 && isValidElement<{ small?: boolean }>(empty) && empty.props.small) return empty;
+  if (!loading && !error && all.length === 0 && !groups?.length && isValidElement<{ small?: boolean }>(empty) && empty.props.small) return empty;
   // a phone has no room for more than three columns: a table with no rows of its own is drawn as a title, a grey line and its buttons
   if (cards) {
     const block = (r: R): ReactNode => {
@@ -188,13 +193,13 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
       : virtual ? <>{spacer(win.a * rowH.current)}{rows.slice(win.a, win.b).map(row)}{spacer((rows.length - Math.min(win.b, rows.length)) * rowH.current)}</> : rows.map(row);
   return (
     <div ref={wrapRef} data-testid="data-table" {...(figures || tight?.min ? { className: figures ? "lk-xscroll lk-pin" : "lk-wider", tabIndex: 0, role: "group", "aria-label": `${label}, scrolls sideways` } : {})}>
-      <table style={tight?.min ? vars({ "--min": `${tight.min}px` }) : undefined} className={`lk-table${tight ? " lk-tight" : ""}${flush ? " lk-flush" : ""}${wrap ? " lk-wrap" : ""}${chosen.size ? " is-picking" : ""}`} aria-label={label} aria-rowcount={all.length}>
+      <table style={tight?.min ? vars({ "--min": `${tight.min}px` }) : undefined} className={`lk-table${tight ? " lk-tight" : ""}${flush ? " lk-flush" : ""}${!virtual && (wrap || (!figures && !tight)) ? " lk-wrap" : ""}${chosen.size ? " is-picking" : ""}`} aria-label={label} aria-rowcount={all.length}>
         <colgroup>{pick ? <col width={PICK} /> : null}{cols.map((c, i) => <col key={c.key} width={phone ? undefined : tight ? tight.w[i] : c.w} />)}</colgroup>
-        <thead className={groups ? "lk-sr" : undefined}><tr>
+        <thead className={groups && !(onSort && cols.some((c) => c.sortable && c.label)) ? "lk-sr" : undefined}><tr>
           {pick ? <th scope="col"><label className="lk-tap"><input type="checkbox" className="lk-box" aria-label="Select all rows" checked={allIds.length > 0 && nSel === allIds.length} ref={(el) => { if (el) el.indeterminate = nSel > 0 && nSel < allIds.length; }} onChange={(e) => select?.onChange(e.target.checked ? new Set(allIds) : new Set())} /></label></th> : null}
           {cols.map((c) => (
             <th key={c.key} scope="col" title={tight && c.label ? c.label : undefined} className={c.num ? "lk-num" : undefined} aria-sort={aria(c)}>
-              {c.sortable && onSort && c.label ? <button type="button" onClick={() => onSort(c.key)}>{c.label}{sort?.key === c.key ? <Icon id={sort.dir === "asc" ? "up" : "dn"} /> : null}</button> : c.label || <span className="lk-sr">Actions</span>}
+              {c.sortable && onSort && c.label ? <button type="button" aria-label={`${c.label}, change sort order`} onClick={() => onSort(c.key)}>{c.label}{sort?.key === c.key ? <Icon id={sort.dir === "asc" ? "up" : "dn"} /> : null}</button> : c.label || <span className="lk-sr">Actions</span>}
             </th>))}
         </tr></thead>
         <tbody className={loading ? "lk-delay" : undefined}>{body}</tbody>

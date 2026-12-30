@@ -17,7 +17,7 @@ export function resumeOrigBranch(repoDir: string, runBranch: string, events: rea
   const names = events.flatMap((e) => e.type === "run.started" ? [e.data["start_branch"]] : e.type === "stage.completed" && e.stage === "intake" ? [(e.data["pr_base"] as { start_branch?: unknown } | undefined)?.start_branch, e.data["start_branch"]] : []);
   const rec = names.findLast((n): n is string => typeof n === "string" && n !== "" && n !== runBranch); // an intake run again on the run branch names the run branch: skipped
   if (!rec) return null;
-  try { safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${rec}`]); return rec; } catch { return null; }
+  try { safeGit(repoDir, ["show-ref", "--verify", "--quiet", `refs/heads/${rec}`]); return rec; } catch { return null; }
 }
 
 /** Never resets or discards: a plain `git checkout`, which refuses when it would overwrite edits. The run branch and its commits stay. */

@@ -29,9 +29,11 @@ export function effectiveDag(dag: Dag, fixes: readonly FixUnit[]): Dag {
   return { ...dag, units, edges };
 }
 /** Conflicted files and their marker hunks for merging unitBranch into groupBranch (read-only: git merge-tree). */
-export function conflictInfo(repoDir: string, groupBranch: string, unitBranch: string): { files: string[]; hunks: string } {
+export function conflictInfo(repoDir: string, groupBranch: string, unitBranch: string): { files: string[]; hunks: string } | null {
   const r = safeGitSpawn(repoDir, ["merge-tree", "--write-tree", "--name-only", groupBranch, unitBranch], { encoding: "utf8" });
+  if (r.status !== 1) return null;
   const [head = "", ...rest] = String(r.stdout).split("\n");
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) return null;
   const files = rest.slice(0, rest.indexOf("") < 0 ? rest.length : rest.indexOf("")).filter(Boolean).slice(0, 5);
   let hunks = "";
   for (const f of files) {
@@ -72,6 +74,7 @@ export async function integrateWithFixes(o: { repoDir: string; env: NodeJS.Proce
     const id = `fixu-${o.fixes.length + 1}`, cmd = o.testCmd.join(" ");
     const base = { id, modules: [], serialized: [] as string[], fixFor: target }, all = [...new Set(o.dag.units.flatMap((u) => u.writeSet))];
     const ub = o.branches[target] ?? "", c = target === "suite" ? null : conflictInfo(o.repoDir, r.branch, ub);
+    if (target !== "suite" && c === null) return r;
     const fix: FixUnit = c === null
       ? { ...base, fixKind: "suite", writeSet: all.length ? all : ["src/"], acceptance: [`${cmd} exits 0`],
         items: [`Fix the failing test suite on the integrated group tree. Make the smallest change that makes \`${cmd}\` exit 0; do not weaken or delete tests.\n${suiteTail(o.repoDir, o.testCmd, r.suiteOutput)}`] }

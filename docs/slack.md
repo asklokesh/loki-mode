@@ -22,6 +22,8 @@ Point the Slack Events API request URL at this server through a tunnel or revers
 - Runs are launched through the repo `bin/loki` with the two Slack secrets removed from the child environment and `LOKI_NO_BROWSER=1` set. A failed Slack post logs one redacted line to stderr.
 - Every request is verified with the Slack signature (HMAC sha256 over `v0:timestamp:body`, constant-time compare, timestamps older than 5 minutes are rejected). Retried events are deduplicated.
 
+The Hub reserves an outgoing thread update before sending it. If Slack explicitly refuses it, eligible notifications can retry. If delivery is unconfirmed, check the thread and the Hub's work record before sending another message. The Hub keeps the original reservation through a restart.
+
 ## Who can start a run
 
 Set `LOKI_SLACK_ALLOWED_USERS` to a comma-separated list of Slack user IDs (for example `U012ABC,U034DEF`). A mention or a BLOCKED-thread answer from any other user is rejected with a short thread reply and nothing is spawned. When it is unset or blank, every mention is rejected (fail closed) and `loki slack serve` prints one startup line saying so. Set it to `*` to explicitly allow anyone in the workspace. The trigger server `/slack` slash command applies the same variable to the form `user_id`.

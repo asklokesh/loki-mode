@@ -8,7 +8,7 @@ import { defaultBudgetsOn, hangWatchS } from "./types.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os"; import { loadProfile, MANIFESTS } from "../runner/repo_profile.ts"; import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, lstatSync, readSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
-import { inStore, withheldDir, withheldFile, withheldPath } from "../util/withheld.ts";
+import { blindRoot, inStore, withheldAt, withheldDir, withheldFile, withheldPath } from "../util/withheld.ts";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { cleanupSessionScratch, createSessionScratch, hangReason, scratchSessionEnv, TASK_MEMORY_SUBDIR, withScratchMarker } from "../runner/worker_proc.ts";
 import { run } from "../util/shell.ts";
@@ -21,7 +21,7 @@ import { issueRunBrief } from "./types.ts";
 import { GAUGE_MIN_RUNS, type Gauge, gaugeLine, gaugeRuns, type GaugeSide, judged, type NumberAsk, numberAsks, sideOf, VALUE_STEP } from "../util/gauge.ts";
 import { extractClauses, specSnapshot } from "../util/spec_file.ts";
 import { declaredPackages, isDependencyManifest, LOCKFILE_NAMES, LOCKFILE_RE, repositoryPackages } from "../util/lock_ecosystems.ts";
-import { changedFiles, endedAs, endedText, saysFailure, changedSymbols, codeText, sameCode, declaredNames, checkKey as checkRecordKey, type CheckRecord, invocation, classifyCheck, ran as executedCount, CODE_FILE_EXT, DOC_FILE, holdsCode, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
+import { changedFiles, endedAs, endedText, saysFailure, changedSymbols, codeText, sameCode, declaredNames, checkKey as checkRecordKey, type CheckRecord, invocation, classifyCheck, ran as executedCount, CHECK_RECORDS_FILE, CODE_FILE_EXT, DOC_FILE, holdsCode, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
 import { errorsById, failedCount } from "./failures.ts"; import { failedOnAssertion } from "../util/proof_facts.ts";
 import { holdItemId, NO_INDEPENDENT_PROOF_NOTE, NO_OWN_PROOF_NOTE } from "./hold_labels.ts"; import { type Candidate, type ProofObligation, whyNot } from "../util/label_gate.ts"; import { symbolSpans } from "../util/context_pack.ts"; import { answersStated, unaccountedInputs, type Branch, type ChangedSource, lookAlikes, markBranches, neighboursOf, type Near, type NearKind, type Neighbour, type StatedCall } from "../util/base_stubs.ts";  import type { ServedRun } from "../util/mutation_proof.ts";
 import type { ItemSettledData, RunContext, StageName } from "./types.ts";
@@ -1031,6 +1031,20 @@ export async function rerunProof(repoDir: string, runDir: string, signal?: Abort
   return out;
 }
 const RERUN_CACHE = "proof-rerun.json";
+/** An interrupted repair can leave the same tree with different services or generated state. Keep the script and journal, and start a fresh measurement. */
+export function discardRepairMeasurements(runDir: string): void {
+  const store = withheldAt(runDir);
+  if (store !== null) {
+    const prefix = basename(resolve(runDir)).replace(/[^A-Za-z0-9_-]/g, "-").replace(/^-+/, "").slice(0, 120) || "run";
+    const name = basename(store);
+    if (!name.startsWith(prefix + ".") || !/^[a-f0-9]{8}$/.test(name.slice(prefix.length + 1)) ||
+        realpathSync(store) !== join(realpathSync(join(blindRoot(), "runs")), name))
+      throw new Error("The withheld measurements could not be bound to this run. Resume was refused.");
+  }
+  for (const dir of new Set(store === null ? [runDir] : [runDir, store]))
+    for (const file of [RERUN_CACHE, BASE_CACHE, "neighbours.json", CHECK_RECORDS_FILE])
+      rmSync(join(dir, file), { force: true });
+}
 /** Rerun older proof and base records. Version 5 keeps Python observations before their tracebacks in the combined output. */
 const KEPT_V = 7; // Recheck limits, fixed operands and owner inputs on resume.
 /** The bytes of the script alone: a later attempt reuses the script only when they still hash to this (reusePriorProof, issues_run.ts priorProof). */

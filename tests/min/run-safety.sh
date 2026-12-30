@@ -1,4 +1,138 @@
 #!/usr/bin/env bash
+if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] || [ -n "${LOKI_OFFLINE_DEPENDENCIES_ROOT:-}" ]; then
+    LOKI_STACKS_REQUIRE=1; export LOKI_STACKS_REQUIRE
+fi
+
+# Internal fixture utility: copy an explicitly provided, already installed tree.
+stage_fixture_node_modules() {
+    local slot="$1" dest="$2" package="$3" version="$4" executable="$5" typescript="${6:-}" source stage parent repo
+    [ -n "${RV_PREINSTALLED_ROOT:-}" ] && [[ "$slot" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || return 1
+    parent="$(CDPATH= cd -- "$RV_PREINSTALLED_ROOT" && pwd -P)" || return 1
+    source="$(cd -- "$parent/$slot/node_modules" && pwd -P)" || return 1
+    [ "$source" = "$parent/$slot/node_modules" ] || return 1
+    if [ -n "$typescript" ]; then
+        repo="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)" || return 1
+        [ "$typescript" = "$repo/loki-ts/node_modules/typescript" ] || return 1
+    fi
+    [ ! -e "$dest" ] && [ ! -L "$dest" ] || return 1
+    # Audit relocatability and the required dependency graph using only installed manifests.
+    FIXTURE_TREE="$source" FIXTURE_PACKAGE="$package" FIXTURE_VERSION="$version" \
+        FIXTURE_BIN="$executable" FIXTURE_TYPESCRIPT="$typescript" \
+        bun --no-install --no-env-file --config=/dev/null -e '
+import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+const { FIXTURE_TREE: root, FIXTURE_PACKAGE: name, FIXTURE_VERSION: pin, FIXTURE_BIN: bin, FIXTURE_TYPESCRIPT: tsc } = process.env;
+const inside = (parent, path) => path.startsWith(parent + sep);
+const manifest = path => JSON.parse(readFileSync(join(path, "package.json"), "utf8"));
+function audit(parent, path, reference) {
+    const entries = readdirSync(path, { withFileTypes: true });
+    if (reference && entries.length !== readdirSync(reference).length)
+        throw new Error("TypeScript tree differs from the checkout");
+    for (const entry of entries) {
+        const child = join(path, entry.name);
+        const pinned = reference && join(reference, entry.name);
+        if (pinned) {
+            const expected = lstatSync(pinned);
+            if (entry.isSymbolicLink() || expected.isSymbolicLink() || entry.isDirectory() !== expected.isDirectory() ||
+                (entry.isFile() && (!expected.isFile() || !readFileSync(child).equals(readFileSync(pinned)))))
+                throw new Error("Conflicting TypeScript package: " + entry.name);
+        }
+        if (entry.isSymbolicLink()) {
+            const target = readlinkSync(child);
+            if (isAbsolute(target) || !inside(parent, resolve(path, target)) || !inside(parent, realpathSync(child)))
+                throw new Error("Package symlink escapes staging source: " + child);
+        } else if (entry.isDirectory()) audit(parent, child, pinned);
+        else if (!entry.isFile()) throw new Error("Unsupported package entry: " + child);
+    }
+}
+const visited = new Set();
+function dependency(from, name) {
+    if (!/^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+$/i.test(name) || name === "." || name === "..")
+        throw new Error("Invalid dependency name");
+    for (let path = from; inside(root, path); path = dirname(path)) {
+        const candidate = join(path, "node_modules", name);
+        if (existsSync(join(candidate, "package.json"))) return candidate;
+    }
+    return join(root, name);
+}
+function graph(path, expected, range) {
+    const alias = /^npm:((?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+)@(.+)$/i.exec(range);
+    if (alias) [, expected, range] = alias;
+    const physical = realpathSync(path);
+    if (!inside(root, physical)) throw new Error("Dependency outside staging source: " + expected);
+    const pkg = manifest(physical);
+    if (pkg.name !== expected || !Bun.semver.satisfies(pkg.version, range))
+        throw new Error("Wrong pinned dependency: " + expected + "@" + range);
+    if (visited.has(physical)) return;
+    visited.add(physical);
+    for (const [child, requirement] of Object.entries(pkg.dependencies ?? {}))
+        if (!Object.hasOwn(pkg.optionalDependencies ?? {}, child)) graph(dependency(physical, child), child, requirement);
+    for (const [child, requirement] of Object.entries(pkg.peerDependencies ?? {}))
+        if (!pkg.peerDependenciesMeta?.[child]?.optional) graph(dependency(physical, child), child, requirement);
+}
+function launcher(path, pkg, binName) {
+    const entry = typeof pkg.bin === "string" && basename(pkg.name) === binName ? pkg.bin : pkg.bin?.[binName];
+    if (typeof entry !== "string" || isAbsolute(entry)) throw new Error("Missing package entry for " + binName);
+    const file = realpathSync(resolve(path, entry));
+    if (!inside(path, file) || !statSync(file).isFile()) throw new Error("Invalid package entry for " + binName);
+    accessSync(file, constants.X_OK);
+    return file;
+}
+function linkTo(path, expected) {
+    if (realpathSync(path) !== expected) throw new Error("Runner does not resolve to the pinned package: " + path);
+}
+try {
+    audit(root, root);
+    const packagePath = realpathSync(join(root, name)), pkg = manifest(packagePath);
+    if (pkg.version !== pin) throw new Error("Required exact " + name + "@" + pin);
+    graph(join(root, name), name, pin);
+    if (name === "vitest") {
+        const vite = pkg.peerDependencies?.vite ?? pkg.dependencies?.vite;
+        if (!vite) throw new Error("Vitest manifest does not declare Vite");
+        graph(dependency(join(root, name), "vite"), "vite", vite);
+    }
+    linkTo(join(root, ".bin", bin), launcher(packagePath, pkg, bin));
+    if (tsc) {
+        const existing = join(root, "typescript"), fromTree = existsSync(existing);
+        if (realpathSync(tsc) !== tsc || !lstatSync(tsc).isDirectory())
+            throw new Error("Expected the checkout TypeScript tree");
+        audit(tsc, tsc);
+        const source = fromTree ? existing : tsc;
+        if (fromTree) {
+            if (!lstatSync(existing).isDirectory()) throw new Error("Linked TypeScript package");
+            audit(existing, existing, tsc);
+        }
+        const pkg = manifest(source);
+        if (pkg.name !== "typescript" ||
+            pkg.version !== "5.9.3" || (pkg.bin?.tsc !== "./bin/tsc" && pkg.bin?.tsc !== "bin/tsc") || Object.keys(pkg.dependencies ?? {}).length)
+            throw new Error("Expected flat repository TypeScript 5.9.3");
+        for (const entry of ["lib/tsc.js", "lib/_tsc.js", "lib/typescript.js"])
+            if (!statSync(join(source, entry)).isFile()) throw new Error("Missing TypeScript runtime: " + entry);
+        const compiler = launcher(source, pkg, "tsc"), link = join(root, ".bin", "tsc");
+        if (existsSync(link)) linkTo(link, compiler);
+    }
+} catch (error) {
+    console.error(error.message);
+    process.exit(1);
+}
+' || return 1
+    # Publish the copied dependency tree only after all required tools are present.
+    stage="$dest.staging"
+    mkdir -m 700 "$stage" && cp -R "$source" "$stage/node_modules" || return 1
+    [ -x "$stage/node_modules/.bin/$executable" ] || return 1
+    if [ -n "$typescript" ]; then
+        if [ ! -e "$stage/node_modules/typescript" ]; then cp -R "$typescript" "$stage/node_modules/typescript" || return 1; fi
+        if [ ! -e "$stage/node_modules/.bin/tsc" ]; then ln -s ../typescript/bin/tsc "$stage/node_modules/.bin/tsc" || return 1; fi
+        [ -x "$stage/node_modules/.bin/tsc" ] || return 1
+    fi
+    mv "$stage/node_modules" "$dest" && rmdir "$stage"
+}
+if [ "${1:-}" = "--stage-fixture-node-modules" ]; then
+    shift
+    [ "$#" = 5 ] || [ "$#" = 6 ] || exit 2
+    stage_fixture_node_modules "$@"
+    exit $?
+fi
 # Run safety: asking for help never starts a run, and a run never leaves the
 # user's checkout somewhere surprising. Real bin/loki -> committed Bun bundle on
 # throwaway repos, stub provider (tests/min/fixtures/e2e/bin/claude), throwaway
@@ -29,7 +163,7 @@
 #      never excused, from a task naming api.ts or naming no file (never VERIFIED); real vitest 5.0.5 output of that
 #      case is a different error to sameErrors; unit-level, a test of a named file's stem stays the task's own, an
 #      ignored .next/package.json is not test configuration, and a FAILED split's Reason names its PRs.
-#   7. the FireLater#21 shapes on real vitest 2.1.9 and 5.1.0 (npm-installed in the temp dir; SKIP when offline): same-error
+#   7. the FireLater#21 shapes on real vitest 2.1.9 and 5.1.0 (preinstalled trees required in offline release runs): same-error
 #      page tests delivered NOT PROVEN; a backend-only change with the frontend suite red on base excused by its recorded errors;
 #      a TypeError under a base-red id never excused; a full-suite-only test whose error changed blocks (ids alone never excuse).
 #   8. USAGE-LIMIT: a session that hits a provider usage limit (stub: the weekly-limit line on stderr, exit 1) in a fix round or in
@@ -858,9 +992,18 @@ grep -q 'fmtRec = formatChangedRecord(ctx.repoDir, staged, dropped, process.env,
 # A workspace whose package vitest config merges the root config, and the root config sets `projects` (zod): `cd packages/a && npx vitest run <file>` never starts
 # ("No projects were found"; it drove four zod implementers to edit vitest.config.ts). The generated command runs from the root instead and passes on real vitest;
 # a package whose config does not merge the root, or a root without projects, keeps the package directory.
+
+prepare_workspace_vitest() {
+    if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] || [ -n "${RV_PREINSTALLED_ROOT:-}${LOKI_OFFLINE_DEPENDENCIES_ROOT:-}" ]; then
+        stage_fixture_node_modules "$WSV" "$WS/node_modules" vitest "$WSV" vitest
+    else
+        (cd "$WS" && ${TOM[@]+"${TOM[@]}"} npm install "vitest@$WSV" --no-audit --no-fund --silent >/dev/null 2>&1)
+    fi
+}
+
 WS="$T/vwork"; WSV=4.0.16
 mkdir -p "$WS/packages/a/src" "$WS/packages/b/src" && printf '{"private":true,"type":"module"}\n' > "$WS/package.json"
-if (cd "$WS" && ${TOM[@]+"${TOM[@]}"} npm install "vitest@$WSV" --no-audit --no-fund --silent >/dev/null 2>&1) && [ -x "$WS/node_modules/.bin/vitest" ]; then
+if prepare_workspace_vitest && [ -x "$WS/node_modules/.bin/vitest" ]; then
     printf 'import { defineConfig } from "vitest/config"\nexport default defineConfig({ test: { projects: ["packages/*"], watch: false } })\n' > "$WS/vitest.config.ts"
     printf '{"name":"a","type":"module"}\n' > "$WS/packages/a/package.json"; printf '{"name":"b","type":"module"}\n' > "$WS/packages/b/package.json"
     printf 'import { defineProject, mergeConfig } from "vitest/config"\nimport rootConfig from "../../vitest.config.js"\nexport default mergeConfig(rootConfig, defineProject({}))\n' > "$WS/packages/a/vitest.config.ts"
@@ -889,7 +1032,7 @@ const ids = failIds(out), id = ids.find((i) => i.includes(" > ")) ?? "";
 console.log([c.cwd === process.env.WS ? "root" : "pkg", r.status, classifyCheck({ kind: "test", ok: false, cut: false, missing: false, out }).result, ids.length > 0, /^FAIL \|a\| src\/x\.test\.ts > bad/.test(firstError(out)), idNamesFile(id, "packages/a/src/x.test.ts"), idNamesFile(id, "packages/a/src/other.test.ts")].join(" "));' 2>&1)"
     [ "$WSF" = "root 1 fail true true true false" ] && ok "real vitest root run: a failing test prints a project-prefixed id; it stays a failure with ids and the id names packages/a/src/x.test.ts, not another file ($WSF)" || bad "root-run failure parse: $WSF"
 else
-    if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "real vitest workspace: npm could not install it (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else printf '  SKIP: real vitest workspace: npm could not install it (offline?)\n'; fi
+    if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "real vitest workspace: requires Vitest 4.0.16 (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else printf '  SKIP: real vitest workspace: requires Vitest 4.0.16 (offline?)\n'; fi
 fi
 
 # A batched vitest file reads exactly as the same file run alone: real vitest 4.0.16 non-TTY output vs vitestFileText of its JSON report.
@@ -1843,13 +1986,13 @@ if (process.env.VENV) {
 console.log(out.join(" "));
 TS
 VENVR="$T/venvchg"; mkdir -p "$VENVR/pkg"; printf '.venv\n' > "$VENVR/.gitignore"; git -C "$VENVR" init -q -b main
-VENVWANT=""; if (cd "$VENVR/pkg" && python3 -m venv .venv >/dev/null 2>&1) && [ -d "$VENVR/pkg/.venv" ]; then VENVWANT=" venvlist recorded venvclean false"; else printf '  SKIP: .venv leg: python3 -m venv failed\n'; fi
+VENVWANT=""; if (cd "$VENVR/pkg" && python3 -m venv .venv >/dev/null 2>&1) && [ -d "$VENVR/pkg/.venv" ]; then VENVWANT=" venvlist recorded venvclean false"; else printf '  SKIP: python-venv-host: python3 -m venv failed\n'; fi
 ENVOUT="$(env ROOT="$ROOT" E="$ENVR" ${VENVWANT:+VENV="$VENVR"} bun --no-env-file --config=/dev/null "$T/envchg.ts" 2>&1)"
 [ "$ENVOUT" = "cache false delete true rename true folder false$VENVWANT" ] && ok "envChangedSince: a runner cache entry is no change; a deleted scoped package and a renamed package are${VENVWANT:+; a real python3 -m venv is listed (no Lib/site-packages ENOENT on a case-insensitive volume) and unchanged is false}" || bad "envChangedSince gave: $ENVOUT (want: cache false delete true rename true folder false$VENVWANT)"
 
 }
 
-# ---- 7: the same FireLater#21 shapes on real vitest 2.1.9 and 5.1.0 (installed into a temp dir; skipped when npm cannot fetch them) ----------------
+# ---- 7: the same FireLater#21 shapes on real vitest 2.1.9 and 5.1.0 (offline release runs require both pinned trees) ----
 # The stand-in vitest above cannot show what real vitest does: 5.1 writes node_modules/.vitest-cache on every run, and 2.1.9 prints "x page 1 > title"
 # where 5.x prints "x title". Per version, with LOKI_RISK_TIER=medium so the full suites run:
 #   same:    p1 and p2 red on base fail the same way: pre-existing after one fix round; NOT PROVEN.
@@ -1927,12 +2070,29 @@ PY
 )"
 }
 RVROOT="$T/realvitest"
+check_compiler_staging() (
+    # Only the private copy is changed. A matching version alone cannot
+    # substitute for the checkout compiler used by the fix-round fixture.
+    local control="$T/compiler profile" compiler="$ROOT/loki-ts/node_modules/typescript"
+    local tree="$control/5.1.0/node_modules" alternate="$control/linked"
+    mkdir -p "$control/5.1.0" "$alternate" || return 1
+    stage_fixture_node_modules 5.1.0 "$tree" vitest 5.1.0 vitest "$compiler" || return 1
+    [ -x "$tree/.bin/tsc" ] && [ -f "$tree/typescript/lib/_tsc.js" ] && [ ! -L "$tree/typescript/lib/_tsc.js" ] || return 1
+    ln -s "$control/5.1.0" "$alternate/5.1.0" || return 1
+    if RV_PREINSTALLED_ROOT="$alternate" stage_fixture_node_modules 5.1.0 "$control/escaped" vitest 5.1.0 vitest "$compiler" 2>/dev/null; then return 1; fi
+    chmod u+w "$tree/typescript/lib/_tsc.js" && printf '\n// different compiler\n' >> "$tree/typescript/lib/_tsc.js" || return 1
+    if RV_PREINSTALLED_ROOT="$control" stage_fixture_node_modules 5.1.0 "$control/changed" vitest 5.1.0 vitest "$compiler" 2>/dev/null; then return 1; fi
+    [ ! -e "$control/escaped" ] && [ ! -e "$control/changed" ]
+)
+if _min_offline; then
+    check_compiler_staging && ok "offline compiler staging: pinned profile, redirected source and changed compiler refused" ||
+        bad "offline compiler staging failed to preserve the repository compiler or source scope"
+fi
 rv_install() { # A local versioned dependency tree keeps the real runner cases available without network or installation.
-    local dest="$RVROOT/$1" pre="${RV_PREINSTALLED_ROOT:-}/$1/node_modules"
+    local dest="$RVROOT/$1"
     mkdir -p "$dest" && printf '{"private":true}\n' > "$dest/package.json" || return 1
-    if [ -n "${RV_PREINSTALLED_ROOT:-}" ]; then
-        [ -x "$pre/.bin/vitest" ] && [ "$(node -p 'require(process.argv[1]).version' "$pre/vitest/package.json")" = "$1" ] || return 1
-        cp -R "$pre" "$dest/node_modules" || return 1
+    if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] || [ -n "${RV_PREINSTALLED_ROOT:-}${LOKI_OFFLINE_DEPENDENCIES_ROOT:-}" ]; then
+        stage_fixture_node_modules "$1" "$dest/node_modules" vitest "$1" vitest || return 1
     else
         (cd "$dest" && ${TOM[@]+"${TOM[@]}"} npm install "vitest@$1" --no-audit --no-fund --silent >/dev/null 2>&1) || return 1
     fi
@@ -2604,12 +2764,25 @@ PY
 
 # ---- dispatch: the longest units first so the slowest one starts at once ----------------------------------------
 RV_LIST=""
+if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] || [ -n "${LOKI_OFFLINE_DEPENDENCIES_ROOT:-}" ]; then RV_VERSIONS="2.1.9 5.1.0"; fi
 for ver in ${RV_VERSIONS:-2.1.9 5.1.0}; do
     ( rv_install "$ver" ) &
 done
 wait
 for ver in ${RV_VERSIONS:-2.1.9 5.1.0}; do
-    if [ -x "$RVROOT/$ver/node_modules/.bin/vitest" ]; then RV_LIST="$RV_LIST $ver"; elif [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "real vitest $ver: npm could not install it (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else printf '  SKIP: real vitest %s: npm could not install it (offline?)\n' "$ver"; fi
+    if [ -x "$RVROOT/$ver/global/bin/vitest" ]; then
+        RV_LIST="$RV_LIST $ver"
+        continue
+    fi
+    reason="npm could not prepare the exact version"
+    if [ -n "${RV_PREINSTALLED_ROOT:-}" ]; then
+        reason="could not stage exact preinstalled tree at ${RV_PREINSTALLED_ROOT%/}/$ver/node_modules"
+    fi
+    if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then
+        bad "real vitest $ver: $reason (LOKI_STACKS_REQUIRE=1)"
+    else
+        printf '  SKIP: real vitest %s: %s\n' "$ver" "$reason"
+    fi
 done
 # ---- MW (Builder 2, plan 2026-12-09 section 5): managed worktree cleanup, on real git with a local bare origin (tests/min/fixtures/managed-worktrees.ts) ----
 # Legs: mirror.git is bare with the heads-to-remotes refspec and no userinfo; a pushed, clean run with a pull request is removed (excluded .loki/ and
@@ -3203,7 +3376,7 @@ cb4="$(cb env ROOT="$ROOT" bun --no-env-file --config=/dev/null -e "$CBS" 2>&1)"
     && ok "boundary: opencode in a container gets no home of this machine and no credential variable but its model's key" || bad "boundary, environment: $(head -3 <<< "$seen" | tr '\n' ' ')"
 if [ "$(uname)" = Darwin ]; then # the stand-in lays files over only where it has a sandbox to do it with
     [ "$(sed -n 4p <<< "$seen")" = "dotenv=0" ] && ok "boundary: the checkout's untracked .env reads as nothing" || bad "boundary, .env: $(sed -n 4p <<< "$seen")"
-else echo "  SKIP: boundary .env leg: the stand-in docker needs macOS sandbox-exec to lay a file over another"; fi
+else echo "  SKIP: macos-sandbox-env-overlay: the stand-in docker needs macOS sandbox-exec to lay a file over another"; fi
 masks="$(cd "$ROOT/loki-ts" && mkdir -p "$CB/masks" && CB="$CB" bun -e 'const s = await import("./src/engine10/session.ts"), fs = await import("node:fs"); const m = s.containerMasks(fs.realpathSync(process.env.CB + "/repo"), process.env.CB + "/masks"); console.log(m.map((x) => `${x.dst.split("/").slice(-2).join("/")}:${x.ro}:${/planted/.test(fs.readFileSync(x.src, "utf8"))}`).join(" "), fs.readFileSync(m.at(-1).src, "utf8").includes("url = https://github.example/o/r.git"));' 2>&1)"
 [ "$masks" = "repo/.env:true:false .git/config:true:false true" ] && ok "boundary: .env and a git config that carries a login are laid over, read-only, by copies without them" || bad "boundary, masks: $masks"
 grep -q '^registry=http://127.0.0.1:[0-9]*/_loki/npm[0-9]/ scope=http://127.0.0.1:[0-9]*/_loki/npm[0-9]/$' <<< "$seen" && ! grep -qE 'planted-login|evil' "$CB/home/docker.log" \

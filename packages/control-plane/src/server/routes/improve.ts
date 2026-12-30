@@ -7,9 +7,10 @@
 //
 // And it reads reviews by itself (13.29.0): once a change's pull request is merged or closed (closed without merging too), what the reviewers wrote is stored as proposed notes
 // (loki-ts util/pr_lessons.ts learnFromPr, which starts no model call; a proposed note reaches no run until a person approves it).
-import { createHash } from "node:crypto";
+import { createHash, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 import { agreementOf, markIn, readMarks } from "../../../../../loki-ts/src/metrics/improve_data.ts";
 import { BLAME_RULES_V, blameKey } from "../../../../../loki-ts/src/metrics/blame.ts";
@@ -19,10 +20,12 @@ import { runDirFor } from "../diffstat.ts";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import type { Db } from "../../db/migrate.ts";
-import { tenantOf } from "../../db/tenancy.ts";
+import { startRight, tenantOf, tokenScopesNow, viewNow } from "../../db/tenancy.ts";
+import { heldTo } from "../../db/company.ts";
 import { actorLabel, currentActor } from "../actor.ts";
+import { browserEnded } from "../auth.ts";
 import { isAgentActor } from "../agent_actor.ts";
-import { audit } from "../audit.ts";
+import { audit, recordAction } from "../audit.ts";
 import { decide, loopView, type LoopAct } from "../../../../../loki-ts/src/metrics/improve_loop.ts";
 import { cardParts, peopleRecord, type CardParts } from "../../../../../loki-ts/src/metrics/scorecard.ts";
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
@@ -36,6 +39,10 @@ import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
 import { listedRepos } from "../repos.ts";
 import { repoDirsOf } from "./workspace.ts";
+import { acceptedStartFor, goalPlanCandidate, liveGoalAssignment, offlineReceiverCurrent, pairedGoalPins, retainedOwnerGoal } from "./queue.ts";
+import { retainedGoalDecision } from "./programs.ts";
+import { retainedLocalRecovery } from "./ship.ts";
+import { repeatedNameProblem, signedRecordProblem } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -237,6 +244,356 @@ function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | nu
   return { read: { changes, notes_waiting: n, last_at, say }, review_notes, reviewer_scores, dropped: dir ? droppedIn(dir, repo) : [], ...(dir ? { approved: approvedIn(dir, repo) } : {}) };
 }
 
+const OFFLINE_ADMISSION = "learning.offline_admission";
+const OFFLINE_OBSERVATION = "learning.offline_rehearsal";
+const OFFLINE_RECOVERY = "learning.offline_recovery";
+const OFFLINE_WORKER = "learning.offline_worker";
+const OFFLINE_ACTOR = "service:offline-rehearsal";
+const offlineKeys = new WeakMap<Database, KeyObject>();
+const offlineWorkerKeys = new WeakMap<Database, KeyObject>();
+const SHA256 = /^[0-9a-f]{64}$/;
+const TRACE = /^(?!0+$)[0-9a-f]{32}$/;
+const QUEUE_ITEM = /^q-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const OFFLINE_USER = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
+
+interface OfflineIdentity {
+  host: string; org: string; repo: string; actor: string; installation_id: number; repository_id: number;
+  invocation_id: string; item_id: string; trace_id: string; request_sha256: string; expectation_sha256: string;
+}
+interface OfflineAdmission extends Omit<OfflineIdentity, "item_id"> {
+  queue_item_id: string; change: string; project: string;
+  receiver_sha256?: string; receiver_scope_id?: number;
+  receiver_authorization?: { actor: string; role: string; grant_id: number; granted_by: string; scope: string };
+  approval: { id: string; actor: string; action: string; approved_at: string };
+}
+const OFFLINE_FIELDS = ["host", "org", "repo", "actor", "installation_id", "repository_id", "invocation_id", "item_id", "trace_id", "request_sha256", "expectation_sha256"] as const;
+const OFFLINE_HASHES = ["measurement_sha256", "broker_sha256", "retained_failure_sha256", "evidence_sha256"] as const;
+const MEASUREMENT = ["metric", "before_errors", "after_errors", "window_seconds"] as const;
+const OFFLINE_SIGNED_FIELDS = new Set<string>([...OFFLINE_FIELDS, ...OFFLINE_HASHES, ...MEASUREMENT, "schema", "scope", "signature", "recovery"]);
+const RECOVERY_RECORDS = ["hold", "miss", "repair", "effect"] as const;
+const RECOVERY_DIGESTS = ["action_sha256", "release_sha256", "order_ref", "boundary_sha256", "installation_sha256", "evidence_sha256"] as const;
+const RECOVERY_FIELDS = [...RECOVERY_RECORDS, ...RECOVERY_DIGESTS, "authority_id", "actor", "authority_at", "project", "move"] as const;
+type OfflineRecovery = Record<typeof RECOVERY_FIELDS[number], string>;
+type OfflineBinding = OfflineIdentity & { approval_id: string; project: string; change: string; receiver_sha256?: string;
+  receiver_scope_id?: number; receiver_actor?: string; receiver_grant_id?: number };
+const WORKER_IDENTITY = ["item_id", "org", "repo", "trace_id", "invocation_id"] as const;
+const OFFLINE_WORKER_FIELDS = new Set<string>([...WORKER_IDENTITY, "schema", "scope", "lease_epoch", "result_sha256", "program_sha256", "consent_sha256", "signature"]);
+const storedOffline = (db: Db, org: string, item: string, kind: string) =>
+  db.$client.query("select target, detail, result from actions where org_id = ? and target = ? and kind = ? and actor = ? limit 2")
+    .all(org, item, kind, OFFLINE_ACTOR) as { target: string; detail: string | null; result: string }[];
+const currentOfflineGrant = (db: Db, p: OfflineIdentity) =>
+  db.$client.query("select id, actor, ts from actions where org_id = ? and target = ? and kind = 'member.scope' and result = 'ok' order by id desc limit 1")
+    .get(p.org, p.actor) as { id: number; actor: string; ts: string } | null;
+
+/** The worker can preflight the proposed result under its live lease. Staging
+ * and learning always require the stored terminal result, without reactivating the lease. */
+export function offlineProgramConsent(db: Db, item: string, invocation: string, program: string, pending?: { result: string }) {
+  return readOfflineConsent(db, item, invocation, program, pending);
+}
+
+/** Private simulation owner review only. This projection never supplies a
+ * worker completion, and cannot be used by the staging or learning readers. */
+export function inspectOfflineLossConsent(db: Db, item: string, invocation: string, program: string, result: string) {
+  const actor = currentActor();
+  if (process.env.LOKI_ENTERPRISE_SIMULATION !== "1" || actor?.kind !== "owner" || actor.browser || !result)
+    throw new Error("A detached rehearsal owner is required.");
+  return readOfflineConsent(db, item, invocation, program, undefined, result);
+}
+
+function readOfflineConsent(db: Db, item: string, invocation: string, program: string, pending?: { result: string }, lost?: string) {
+  const sql = db.$client;
+  const invalid = (): never => { throw new Error("The offline worker approval chain is unavailable."); };
+  const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const digest = (v: unknown): v is string => typeof v === "string" && SHA256.test(v) && !/^0+$/.test(v);
+  return sql.transaction(() => {
+    const receipt = retainedOwnerGoal(sql, invocation), goal = receipt?.goal_request, a = receipt?.goal_assignment;
+    if (!goal?.assignment || !a || !digest(program) || a.item !== item || a.lease_epoch !== 1 ||
+        !digest(a.worker_claim_sha256) || !digest(goal.checkout_sha256)) return invalid();
+    const { org, repo, requester, trace_id, worker_claim_sha256: claim, expectation_sha256 } = a;
+    const intake = storedOffline(db, org, item, OFFLINE_ADMISSION);
+    if (intake.length !== 1 || intake[0]?.result !== "bound" || !intake[0].detail) return invalid();
+    const admitted = JSON.parse(intake[0].detail) as OfflineBinding;
+    if (admitted.actor !== requester || admitted.invocation_id !== invocation || admitted.repo !== repo ||
+        admitted.org !== org || admitted.item_id !== item || admitted.trace_id !== trace_id ||
+        admitted.project !== a.project || admitted.change !== a.change || admitted.request_sha256 !== a.request_sha256 ||
+        admitted.expectation_sha256 !== expectation_sha256 || admitted.receiver_sha256 !== a.receiver_sha256 ||
+        goal.assignment.receiver_sha256 !== a.receiver_sha256 || !offlineReceiverCurrent(sql, admitted)) return invalid();
+    const row = sql.query("select state,result,finished_at,held_cause from queue_items where id=? and org_id=? and repo=? and ref=? and trace_id=? and kind='start' and attempts=0 and lease_epoch=1")
+      .get(item, org, repo, a.change, trace_id) as { state: string; result: string | null; finished_at: string | null; held_cause: string | null } | null;
+    if (!row || (pending && (row.state !== "leased" || row.result !== null || row.finished_at !== null ||
+        liveGoalAssignment(sql, a)?.assignment_sha256 !== goal.assignment.assignment_sha256))) return invalid();
+    const awaitingOwner = lost !== undefined && row.state === "queued";
+    if (lost !== undefined) {
+      if (!a.receiver_sha256 || (awaitingOwner ? row.held_cause !== "unknown_act" || row.result !== null || row.finished_at !== null
+          : row.state !== "done" || row.result !== lost)) return invalid();
+    } else if (!pending && (row.state !== "done" || (a.receiver_sha256 &&
+        (!sql.query("select 1 from actions where org_id=? and target=? and kind='queue.complete' and result='done'").get(org, item) ||
+         sql.query("select 1 from actions where org_id=? and target=? and kind='queue.paired_settled'").get(org, item))))) return invalid();
+    const bytes = pending ? pending.result : lost ?? row.result, end = pending || awaitingOwner ? new Date().toISOString() : row.finished_at;
+    if (!end || !bytes || repeatedNameProblem(bytes, "offline result")) return invalid();
+    const result: unknown = JSON.parse(bytes);
+    if (!isObj(result) || Object.keys(result).length !== (a.receiver_sha256 === undefined ? 4 : 6) ||
+        result.receiver_sha256 !== a.receiver_sha256 || result.claim_sha256 !== claim ||
+        (a.receiver_sha256 === undefined ? result.output_sha256 !== undefined : !digest(result.output_sha256)) ||
+        !digest(result.merge_sha256) || !digest(result.artifact_sha256) ||
+        typeof result.merge_commit !== "string" || !/^(?!0+$)[0-9a-f]{40}$/.test(result.merge_commit)) return invalid();
+    const target = "program-" + goal.goal_sha256.slice(0, 16);
+    const rows = sql.query(`select id,ts,actor,kind,target,org_id,result,detail from actions where org_id=? and
+        ((target=? and kind in ('goal.worker_claim','goal.start','goal.drive','goal.resume')) or
+         (${goalPlanCandidate})) order by id limit 7`).all(org, item, target, item, invocation, goal.assignment.assignment_sha256) as
+      { id: number; ts: string; actor: string; kind: string; target: string; org_id: string; result: string; detail: string }[];
+    const kinds = ["goal.worker_claim", "goal.start", "goal.drive", "goal.plan", "goal.resume", "goal.drive"];
+    if (rows.length !== kinds.length) return invalid();
+    const details = rows.map((row, i) => {
+      if (row.kind !== kinds[i] || row.result !== (i === 0 ? "bound" : "ok") ||
+          row.actor !== ([0, 2, 5].includes(i) ? "service:offline-merge-worker@" + org : "owner") ||
+          !Number.isFinite(Date.parse(row.ts)) || !(Date.parse(row.ts) <= Date.parse(rows[i + 1]?.ts ?? end)) ||
+          !row.detail || repeatedNameProblem(row.detail, "offline approval")) return invalid();
+      const detail: unknown = JSON.parse(row.detail);
+      return isObj(detail) ? detail : invalid();
+    });
+    const held = details[0]!, start = details[1]!, resume = details[4]!, revision = resume.plan_revision;
+    const physical = pairedGoalPins(start);
+    if (a.receiver_sha256 && (!physical || !isDeepStrictEqual(physical, pairedGoalPins(resume)))) return invalid();
+    if (held.scope !== "offline_local_worker" || held.worker !== "offline-merge-worker" || !digest(held.admission_sha256) ||
+        !Object.entries(a).every(([k,v]) => held[k] === v) || !digest(revision) || !digest(resume.hub_plan_sha256) ||
+        retainedGoalDecision(sql, goal, revision, expectation_sha256) !== rows[3]!.id ||
+        resume.approval_action !== rows[3]!.id || start.watch_id === resume.watch_id) return invalid();
+    for (const i of [1, 4]) {
+      const open = details[i]!, drive = details[i + 1]!;
+      if (typeof open.watch_id !== "string" || !/^rq-[0-9]{14}-[a-f0-9]{8}$/.test(open.watch_id) ||
+          open.provider !== "claude" || open.model !== "sonnet" || open.request_ref !== invocation ||
+          open.goal_sha256 !== goal.goal_sha256 || open.checkout_sha256 !== goal.checkout_sha256 ||
+          open.assignment_sha256 !== goal.assignment.assignment_sha256 ||
+          drive.accepted_action !== rows[i]!.id || drive.watch_id !== open.watch_id || drive.assignment_sha256 !== open.assignment_sha256)
+        return invalid();
+    }
+    if (a.receiver_sha256 !== undefined) {
+      const [output, extra] = sql.query(
+        "select id,ts,actor,result,detail from actions where org_id=? and target=? and kind='goal.output' limit 2"
+      ).all(org, item) as { id: number; ts: string; actor: string; result: string; detail: string | null }[];
+      const time = output ? Date.parse(output.ts) : NaN;
+      if (!output || extra || output.id <= rows[5]!.id || output.actor !== "service:offline-merge-worker@" + org ||
+          output.result !== "recorded" || !Number.isFinite(time) || new Date(time).toISOString() !== output.ts ||
+          time < Date.parse(rows[5]!.ts) || time > Date.parse(end) || !output.detail ||
+          repeatedNameProblem(output.detail, "offline worker output") ||
+          createHash("sha256").update(output.detail).digest("hex") !== result.output_sha256) return invalid();
+      const detail: unknown = JSON.parse(output.detail);
+      if (!isObj(detail) || typeof detail.integrated_head !== "string" || !/^(?!0+$)[a-f0-9]{40}$/.test(detail.integrated_head) ||
+          !digest(detail.composite_sha256) || output.detail !== JSON.stringify({
+            assignment_sha256: goal.assignment.assignment_sha256, watch_id: resume.watch_id, claim_sha256: claim,
+            plan_revision: revision, hub_plan_sha256: resume.hub_plan_sha256, integrated_head: detail.integrated_head,
+            composite_sha256: detail.composite_sha256, receiver_sha256: a.receiver_sha256,
+          })) return invalid();
+    }
+    const chain = rows.map((r,i) => [r.id, r.ts, r.actor, r.kind, r.target, r.org_id, r.result, details[i]]);
+    return { consent_sha256: hash([program, claim, receipt, ...chain]), watch_id: start.watch_id, resume_watch_id: resume.watch_id,
+      assignment_sha256: goal.assignment.assignment_sha256, hub_plan_sha256: resume.hub_plan_sha256, plan_revision: revision,
+      ...(typeof result.output_sha256 === "string" ? { output_sha256: result.output_sha256 } : {}) };
+  })();
+}
+
+function offlineItem(db: Db, p: OfflineIdentity, workerJson?: string, release?: string): boolean {
+  if (!QUEUE_ITEM.test(p.item_id) || !REPO_NAME.test(p.repo) || !OFFLINE_USER.test(p.actor) || p.actor === "owner" ||
+      tenantOf(db, p.repo) !== p.org || startRight(db, p.org, p.actor, [p.repo]) !== "ok" ||
+      !acceptedStartFor(db.$client, p.org, p.actor, p.invocation_id, p.item_id)) return false;
+  const currentScope = heldTo(db, p.org, p.actor)?.repos;
+  if (currentScope?.length !== 1 || currentScope[0] !== p.repo) return false;
+  const row = db.$client.query("select org_id, repo, trace_id, kind, state, attempts, lease_epoch, result from queue_items where id = ?")
+    .get(p.item_id) as { org_id: string; repo: string; trace_id: string; kind: string; state: string; attempts: number; lease_epoch: number; result: string | null } | null;
+  if (!row || row.org_id !== p.org || row.repo !== p.repo || row.trace_id !== p.trace_id || row.kind !== "start") return false;
+  if (workerJson === undefined) return !release && row.state === "queued" && row.attempts === 0 && row.lease_epoch === 0;
+  const key = offlineWorkerKeys.get(db.$client);
+  if (!key || row.state !== "done" || row.attempts !== 0 || row.lease_epoch !== 1 || !row.result ||
+      Buffer.byteLength(workerJson) > 1200 || repeatedNameProblem(workerJson, "offline worker")) return false;
+  const worker: unknown = JSON.parse(workerJson);
+  return isObj(worker) && worker.schema === "loki.linked-worker/1" && worker.scope === "offline_simulation" &&
+    Object.keys(worker).every(k => OFFLINE_WORKER_FIELDS.has(k)) &&
+    WORKER_IDENTITY.every(k => worker[k] === p[k]) && worker.lease_epoch === row.lease_epoch &&
+    worker.result_sha256 === createHash("sha256").update(row.result).digest("hex") &&
+    !signedRecordProblem(worker, "offline worker", key) && JSON.parse(row.result).artifact_sha256 === release &&
+    typeof worker.program_sha256 === "string" && typeof worker.consent_sha256 === "string" &&
+    offlineProgramConsent(db, p.item_id, p.invocation_id, worker.program_sha256).consent_sha256 === worker.consent_sha256;
+}
+
+/** Records the fixture's exact authorized association in the audit store. This is never called by an HTTP handler. */
+export function bindOfflineAdmission(db: Db, a: OfflineAdmission): void {
+  const { queue_item_id: item_id, approval, ...input } = a;
+  const p = Object.fromEntries(OFFLINE_FIELDS.map(k => [k, k === "item_id" ? item_id : input[k]])) as unknown as OfflineIdentity;
+  if (p.host !== "github.enterprise.test" || ![p.installation_id, p.repository_id].every(n => Number.isSafeInteger(n) && n > 0) ||
+      !TRACE.test(p.trace_id) || !SHA256.test(p.request_sha256) || !SHA256.test(p.expectation_sha256) || !offlineItem(db, p))
+    throw new Error("Offline admission does not match the scoped queued start.");
+  const grant = currentOfflineGrant(db, p);
+  const queue = db.$client.query("select ref from queue_items where id = ?").get(item_id) as { ref: string } | null;
+  if (!grant || String(grant.id) !== approval.id || approval.action !== "member.scope" || approval.actor === p.actor || grant.actor !== `user:${approval.actor}@${p.org}` ||
+      grant.ts !== approval.approved_at || queue?.ref !== a.change || !a.change.startsWith(p.repo + "#") ||
+      !db.$client.query("select 1 from project_repos where org_id = ? and project_id = ? and repo = ?").get(p.org, a.project, p.repo))
+    throw new Error("Offline admission lacks its distinct repository scope grant.");
+  db.$client.transaction(() => {
+    const prior = storedOffline(db, p.org, item_id, OFFLINE_ADMISSION);
+    const viewer = a.receiver_authorization;
+    if (a.receiver_sha256 === undefined ? viewer !== undefined : !viewer || viewer.role !== "viewer" ||
+        viewer.scope !== "repository_read_only" || viewer.granted_by !== approval.actor ||
+        viewer.actor === approval.actor || viewer.actor === p.actor)
+      throw new Error("Offline admission lacks its original receiver viewer.");
+    const binding = { ...p, approval_id: approval.id, project: a.project, change: a.change,
+      ...(viewer ? { receiver_sha256: a.receiver_sha256, receiver_scope_id: a.receiver_scope_id,
+        receiver_actor: viewer.actor, receiver_grant_id: viewer.grant_id } : {}) };
+    if (!offlineReceiverCurrent(db.$client, binding) || (a.receiver_scope_id !== undefined &&
+        (!a.receiver_sha256 || a.receiver_scope_id <= grant.id)))
+      throw new Error("Offline admission lacks its separate receiver authorization.");
+    const detail = JSON.stringify(binding);
+    if (prior.length === 1 && prior[0]!.result === "bound" && prior[0]!.detail === detail) return;
+    if (prior.length) throw new Error("Offline admission conflicts with an earlier association.");
+    recordAction(db.$client, { kind: OFFLINE_ADMISSION, actor: OFFLINE_ACTOR, target: item_id, org: p.org, result: "bound", detail });
+  }).immediate();
+}
+
+/** In-process opt-in with an independently delivered public key. No production process, route, env var, owner or path opts in. */
+export function enableOfflineLearning(db: Db, pinned: KeyObject, workerKey?: KeyObject): void {
+  if (pinned.type !== "public" || pinned.asymmetricKeyType !== "ed25519" ||
+      (offlineKeys.has(db.$client) && !offlineKeys.get(db.$client)!.equals(pinned))) throw new Error("Offline learning needs its pinned independent public key.");
+  if (workerKey && (workerKey.type !== "public" || workerKey.asymmetricKeyType !== "ed25519" || workerKey.equals(pinned) ||
+      (offlineWorkerKeys.has(db.$client) && !offlineWorkerKeys.get(db.$client)!.equals(workerKey))))
+    throw new Error("Offline learning needs its separate pinned worker public key.");
+  if (workerKey) offlineWorkerKeys.set(db.$client, workerKey);
+  offlineKeys.set(db.$client, pinned);
+}
+
+function confirmedRecovery(db: Db, p: OfflineBinding, raw: unknown): raw is OfflineRecovery {
+  if (!isObj(raw) || Object.keys(raw).length !== RECOVERY_FIELDS.length ||
+      !RECOVERY_FIELDS.every(k => typeof raw[k] === "string")) return false;
+  const r = raw as OfflineRecovery, grant = currentOfflineGrant(db, p);
+  const order = createHash("sha256").update(JSON.stringify([p.invocation_id, p.request_sha256, "A"])).digest("hex");
+  if (!grant || String(grant.id) !== p.approval_id || grant.actor !== `user:${r.actor}@${p.org}` ||
+      r.project !== p.project || !OFFLINE_USER.test(r.actor) || !/^hub-recovery-[1-9]\d*$/.test(r.authority_id) ||
+      !Number.isFinite(Date.parse(r.authority_at)) || new Date(r.authority_at).toISOString() !== r.authority_at ||
+      !(Date.parse(grant.ts) <= Date.parse(r.authority_at) && Date.parse(r.authority_at) <= Date.now()) ||
+      !RECOVERY_RECORDS.every(k => /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(r[k])) ||
+      new Set(RECOVERY_RECORDS.map(k => r[k])).size !== RECOVERY_RECORDS.length ||
+      !RECOVERY_DIGESTS.every(k => SHA256.test(r[k]) && !/^0+$/.test(r[k])) ||
+      r.order_ref !== order || r.move !== "offline-order-" + order.slice(0, 24)) return false;
+  return retainedLocalRecovery(db, { org: p.org, repo: p.repo, project: p.project, item: p.item_id, requester: p.actor,
+    invocation: p.invocation_id, change: p.change, trace_id: p.trace_id, request_sha256: p.request_sha256,
+    hold: r.hold, miss: r.miss, action_sha256: r.action_sha256 },
+    { id: r.authority_id, actor: r.actor, at: r.authority_at, action_sha256: r.action_sha256 });
+}
+
+function offlineObservation(db: Db, raw: string): Record<string, unknown> | null {
+  const key = offlineKeys.get(db.$client);
+  if (!key || Buffer.byteLength(raw) > 3800) return null;
+  try {
+    if (repeatedNameProblem(raw, "offline learning")) return null;
+    const p: unknown = JSON.parse(raw);
+    if (!isObj(p) || p.schema !== "loki.linked-learning/1" || p.scope !== "offline_simulation" ||
+        Object.keys(p).some(k => !OFFLINE_SIGNED_FIELDS.has(k)) ||
+        OFFLINE_HASHES.some(k => typeof p[k] !== "string" || !SHA256.test(p[k] as string) || /^0+$/.test(p[k] as string)) ||
+        !isObj(p.signature) || Object.keys(p.signature).length !== 3 || p.signature.alg !== "EdDSA" ||
+        typeof p.signature.kid !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(p.signature.kid) ||
+        typeof p.signature.sig !== "string" || !/^[A-Za-z0-9_-]{86}$/.test(p.signature.sig) ||
+        signedRecordProblem(p, "offline learning", key)) return null;
+    if (p.metric !== "order_errors" || p.before_errors !== 1 || p.after_errors !== 0 ||
+        typeof p.window_seconds !== "number" || !Number.isFinite(p.window_seconds) || p.window_seconds < 1) return null;
+    const identity = p as unknown as OfflineIdentity;
+    const prior = storedOffline(db, identity.org, identity.item_id, OFFLINE_ADMISSION);
+    if (prior.length !== 1 || prior[0]!.result !== "bound" || !prior[0]!.detail) return null;
+    const binding = JSON.parse(prior[0]!.detail) as OfflineBinding;
+    const workers = storedOffline(db, identity.org, identity.item_id, OFFLINE_WORKER);
+    if (workers.length !== 1 || workers[0]!.result !== "observed" || !workers[0]!.detail ||
+        !OFFLINE_FIELDS.every(k => binding[k] === identity[k]) ||
+        !confirmedRecovery(db, binding, p.recovery) || p.measurement_sha256 === p.retained_failure_sha256 ||
+        !offlineItem(db, identity, workers[0]!.detail, p.recovery.release_sha256)) return null;
+    return p;
+  } catch { return null; }
+}
+
+/** Attach independently verified evidence to an existing synthetic intake. The queue is read-only. */
+export function attachOfflineLearning(db: Db, signedJson: string, workerJson?: string): void {
+  db.$client.transaction(() => {
+    let workerTarget: { org: string; item: string } | undefined;
+    if (workerJson !== undefined) {
+      if (Buffer.byteLength(workerJson) > 1200 || repeatedNameProblem(workerJson, "offline worker"))
+        throw new Error("Invalid offline worker receipt.");
+      const worker: unknown = JSON.parse(workerJson);
+      if (!isObj(worker) || typeof worker.org !== "string" || typeof worker.item_id !== "string")
+        throw new Error("Invalid offline worker receipt.");
+      workerTarget = { org: worker.org, item: worker.item_id };
+      const existing = storedOffline(db, worker.org, worker.item_id, OFFLINE_WORKER);
+      if (!existing.length) recordAction(db.$client, { kind: OFFLINE_WORKER, actor: OFFLINE_ACTOR, target: worker.item_id, org: worker.org, result: "observed", detail: workerJson });
+      else if (existing.length !== 1 || existing[0]!.result !== "observed" || existing[0]!.detail !== workerJson)
+        throw new Error("Offline worker receipt conflicts with saved proof.");
+    }
+    const record = offlineObservation(db, signedJson);
+    if (!record) throw new Error("Offline learning observation is untrusted or does not match the scoped intake.");
+    const org = record.org as string, item = record.item_id as string;
+    if (workerTarget && (workerTarget.org !== org || workerTarget.item !== item))
+      throw new Error("Offline worker receipt belongs to a different intake.");
+    // The audit store clips details at 2000 characters. Keep both pieces in
+    // this transaction and verify the original signed object again on read.
+    const parts = [[OFFLINE_OBSERVATION, JSON.stringify({ ...record, recovery: null })],
+      [OFFLINE_RECOVERY, JSON.stringify(record.recovery)]] as const;
+    const prior = parts.map(([kind]) => storedOffline(db, org, item, kind));
+    if (prior.every((rows, i) => rows.length === 1 && rows[0]!.result === "observed" && rows[0]!.detail === parts[i]![1])) return;
+    if (prior.some(rows => rows.length) || parts.some(([, detail]) => Buffer.byteLength(detail) > 1900))
+      throw new Error("Offline learning observation conflicts with the saved receipt or exceeds its size limit.");
+    for (const [kind, detail] of parts)
+      recordAction(db.$client, { kind, actor: OFFLINE_ACTOR, target: item, org, result: "observed", detail });
+  }).immediate();
+}
+
+function offlineRead(ctx: RouteCtx, c: Context): Response {
+  const { db } = ctx, headers = { "cache-control": "no-store" };
+  const repo = c.req.query("repo") ?? "", item = c.req.query("item"), a = currentActor();
+  if (!REPO_NAME.test(repo) || repo !== repo.toLowerCase() || c.req.queries("repo")?.length !== 1 ||
+      (item !== undefined && (!QUEUE_ITEM.test(item) || c.req.queries("item")?.length !== 1)))
+    return c.json({ error: "Name the repository and a valid rehearsal item.", code: "bad_rehearsal_ref" }, 400, headers);
+  const org = tenantOf(db, repo);
+  const view = a?.kind === "user" ? viewNow(db, a.tokenId) : null;
+  if (!org || !a || a.kind === "service" || browserEnded(db, a) || (a.kind === "user" &&
+      (!view || a.orgId !== org || view.orgs[0] !== org || (view.repos !== null && !view.repos.includes(repo)) ||
+        tokenScopesNow(db, a.tokenId)?.includes("runs:read") !== true)))
+    return c.json({ error: "No rehearsal in this repository.", code: "rehearsal_missing" }, 404, headers);
+  if (!offlineKeys.has(db.$client)) return c.json({ state: "unavailable", observations: [] }, 200, headers);
+  const sql = db.$client, bindings = item ? storedOffline(db, org, item, OFFLINE_ADMISSION)
+    : sql.query("select target, detail, result from actions where org_id = ? and kind = ? and actor = ? and json_valid(detail) and json_extract(detail, '$.repo') = ? order by id desc limit 20")
+      .all(org, OFFLINE_ADMISSION, OFFLINE_ACTOR, repo) as { target: string; detail: string | null; result: string }[];
+  const observations: Record<string, unknown>[] = [];
+  let held = false;
+  const active = new Set<string>();
+  for (const stored of bindings) {
+    let pin: OfflineIdentity;
+    try { pin = JSON.parse(stored.detail ?? "null") as OfflineIdentity; } catch { held = true; continue; }
+    if (!pin || pin.repo !== repo || pin.org !== org || pin.item_id !== stored.target || !QUEUE_ITEM.test(pin.item_id) ||
+        (item !== undefined && pin.item_id !== item)) continue;
+    if (active.has(pin.item_id)) { held = true; continue; }
+    active.add(pin.item_id);
+    if (stored.result !== "bound") { held = true; continue; }
+    const signed = storedOffline(db, org, pin.item_id, OFFLINE_OBSERVATION);
+    const recovery = storedOffline(db, org, pin.item_id, OFFLINE_RECOVERY);
+    if (!signed.length && !recovery.length) {
+      if (storedOffline(db, org, pin.item_id, OFFLINE_WORKER).length) held = true;
+      continue;
+    }
+    const body = signed[0]?.detail, note = recovery[0]?.detail;
+    if (signed.length !== 1 || recovery.length !== 1 || signed[0]?.result !== "observed" ||
+        recovery[0]?.result !== "observed" || !body || !note ||
+        repeatedNameProblem(body, "offline learning") || repeatedNameProblem(note, "offline recovery")) {
+      held = true; continue;
+    }
+    let got: Record<string, unknown> | null;
+    try {
+      const stored = JSON.parse(body);
+      got = stored.recovery === null && stored.item_id === pin.item_id && stored.org === org && stored.repo === repo
+        ? offlineObservation(db, JSON.stringify({ ...stored, recovery: JSON.parse(note) })) : null;
+    } catch { held = true; continue; }
+    if (!got) { held = true; continue; }
+    const { signature: _signature, ...view } = got;
+    observations.push(view);
+  }
+  if (item && active.size === 0) return c.json({ error: "No rehearsal in this repository.", code: "rehearsal_missing" }, 404, headers);
+  return c.json({ state: held ? "held" : observations.length ? "observed" : "pending", observations }, 200, headers);
+}
+
 /** The /v1/learning routes. */
 function mountLearning(ctx: RouteCtx): void {
   const sqlite = ctx.sqlite ?? ctx.db.$client;
@@ -260,6 +617,7 @@ function mountLearning(ctx: RouteCtx): void {
   };
   const notFound = { error: "repository not found", code: "repo_not_found" };
 
+  ctx.app.get("/v1/learning/rehearsals", (c) => offlineRead(ctx, c));
   ctx.app.get("/v1/learning", async (c) => {
     const repo = c.req.query("repo") ?? "";
     if (!REPO_NAME.test(repo)) return c.json({ error: "name the repository as owner/name", code: "repo_required" }, 400);

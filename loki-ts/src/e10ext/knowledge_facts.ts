@@ -10,7 +10,7 @@
 // label, test selection or scope note.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { redactSecrets } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -20,6 +20,7 @@ import { cardDir, mergedCard } from "./repomemory.ts";
 import { comparisonId } from "../metrics/compare_arms.ts";
 import { confirmItem, outsideTextsOf, recordMade, recordUsed, standingOf } from "../util/provenance.ts";
 import { learnedHere, loadLessons, recordUse } from "../util/pr_lessons.ts"; // used inside function bodies only
+import { withFileLockSync } from "../util/atomic.ts";
 
 export const KNOW_DIR = ".loki-knowledge", KNOW_INDEX = ".loki-knowledge/INDEX.md", KNOW_RUNS = ".loki-knowledge/runs", KNOW_MD = ".loki-knowledge/KNOWLEDGE.md", SCHEMA = "loki.knowledge/1";
 export const MAX_FILE_BYTES = 65536, MAX_TEXT = 300, MAX_FILES = 500, READ_BUDGET_CHARS = 3000;
@@ -200,17 +201,18 @@ const day = (d: Date): string => d.toISOString().slice(0, 10).replace(/-/g, "");
 export const FOLDER_WORDS = ["checked", "note", "review"] as const;
 export type FolderWord = (typeof FOLDER_WORDS)[number];
 export const FOLDER_CHECKED = ".loki-knowledge/checked", FOLDER_NOTES = ".loki-knowledge/notes", FOLDER_REVIEWS = ".loki-knowledge/reviews";
-export interface FolderFile { path: string /* relative to .loki-knowledge/ */; word: FolderWord; subject: string; run: string | null; commit: string | null; restsOn: string[]; old: string | null; by: string | null; committed: boolean; text: string /* "" in a list */ }
+export interface FolderFile { path: string /* relative to .loki-knowledge/ */; word: FolderWord; subject: string; run: string | null; commit: string | null; restsOn: string[]; old: string | null; by: string | null; committed: boolean; revision: string; text: string /* "" in a list */ }
 export interface FolderApi {
   openFolder(repoDir: string, runId: string, base?: string): { files: number; old: number; dropped: number };
   takeNotes(repoDir: string, runId: string): { taken: string[]; putBack: string[]; masked: number };
   listFolder(repoDir: string): FolderFile[];
   readFolderFile(repoDir: string, path: string): FolderFile | null;
-  correctFolderFile(repoDir: string, path: string, text: string, by: string): FolderFile | { refused: string };
-  deleteFolderFile(repoDir: string, path: string, by: string): { deleted: true } | { refused: string };
+  correctFolderFile(repoDir: string, path: string, text: string, by: string, revision?: string): FolderFile | FolderRefusal;
+  deleteFolderFile(repoDir: string, path: string, by: string, revision?: string): { deleted: true } | FolderRefusal;
   moveOver(repoDir: string): { moved: number; from: string[] } | null; // null: already moved
 }
-type Head = Omit<FolderFile, "path" | "committed"> & { symbols: string[] };
+type Head = Omit<FolderFile, "path" | "committed" | "revision"> & { symbols: string[] };
+type FolderRefusal = { refused: string; code?: "folder_file_changed" };
 const FOLDERS = ["checked", "notes", "reviews", "runs"];
 const OWN_PATH = /^(checked|notes|reviews)\/[A-Za-z0-9_.-]+\.md$/, ANY_PATH = /^((checked|notes|reviews|runs)\/)?[A-Za-z0-9_.-]+\.md$/;
 const HEAD_LINE = /^(subject|run|commit|rests on|symbol|old|by):\s*(.*)$/;
@@ -220,6 +222,11 @@ const oneLine = (t: string): string => squash(mask(t));
 const slug = (t: string): string => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 48).replace(/^-+|-+$/g, "") || "note";
 const firstLine = (t: string): string => squash(t.split("\n").find((l) => l.trim() !== "" && !/^\s*(#!|set\s)/.test(l))?.replace(/^\s*#+\s*/, "") ?? "");
 const twin = (repoDir: string): string => join(cardDir(repoDir), "folder");
+function withFolderLock<T>(repoDir: string, fn: () => T): T {
+  const root = twin(repoDir);
+  mkdirSync(dirname(root), { recursive: true });
+  return withFileLockSync(root, fn);
+}
 const textOf = (p: string): string | null => {
   try {
     return lstatSync(p).isFile() ? readFileSync(p, "utf8") : null;
@@ -322,6 +329,9 @@ function writeIndex(repoDir: string): void {
 
 /** The one copy of what was remembered elsewhere into the folder's twin. Deletes nothing; the marker is written last. */
 export function moveOver(repoDir: string): { moved: number; from: string[] } | null {
+  return withFolderLock(repoDir, () => moveOverLocked(repoDir));
+}
+function moveOverLocked(repoDir: string): { moved: number; from: string[] } | null {
   const root = twin(repoDir), marker = join(root, ".moved");
   if (existsSync(marker)) return null;
   let moved = 0;
@@ -416,15 +426,17 @@ function aged(repoDir: string, ref: string, h: Head): { old: string | null; gone
   return { old: symbol ? `${path} no longer has ${symbol}` : null, gone: false };
 }
 export function openFolder(repoDir: string, runId: string, base?: string): { files: number; old: number; dropped: number } {
+  return knowledgeOn() ? withFolderLock(repoDir, () => openFolderLocked(repoDir, runId, base)) : { files: 0, old: 0, dropped: 0 };
+}
+function openFolderLocked(repoDir: string, runId: string, base?: string): { files: number; old: number; dropped: number } {
   const out = { files: 0, old: 0, dropped: 0 };
-  if (!knowledgeOn()) return out;
   refuseLinks(repoDir);
-  try { moveOver(repoDir); } catch { /* tried again at the next open: the marker is not written */ }
+  try { moveOverLocked(repoDir); } catch { /* tried again at the next open: the marker is not written */ }
   try { drawChecked(repoDir); } catch { /* no card */ }
   const last = readLaid(repoDir)?.run;
   if (last && last !== runId) {
     try {
-      takeNotes(repoDir, last, true); // what a run that was cut short left is stored as its own, never as this run's
+      takeNotesLocked(repoDir, last, true); // what a run that was cut short left is stored as its own, never as this run's
     } catch { /* what it left stays where it is */ }
   }
   hide(repoDir);
@@ -496,8 +508,10 @@ export function openFolder(repoDir: string, runId: string, base?: string): { fil
 /** After a session: its new files under notes/ are stored as notes; every other change to the folder is put back. `left`: only the notes, for a run that is
  *  over: what changed since may be a person's. */
 export function takeNotes(repoDir: string, runId: string, left = false, agent: string | null = null): { taken: string[]; putBack: string[]; masked: number } {
+  return knowledgeOn() ? withFolderLock(repoDir, () => takeNotesLocked(repoDir, runId, left, agent)) : { taken: [], putBack: [], masked: 0 };
+}
+function takeNotesLocked(repoDir: string, runId: string, left = false, agent: string | null = null): { taken: string[]; putBack: string[]; masked: number } {
   const out = { taken: [] as string[], putBack: [] as string[], masked: 0 };
-  if (!knowledgeOn()) return out;
   const dir = join(repoDir, KNOW_DIR), root = twin(repoDir);
   if (isLink(dir)) throw new Error(`${KNOW_DIR} is a symbolic link`);
   const was = readLaid(repoDir), inGit = tracked(repoDir), seen = new Set(was?.seen ?? []);
@@ -574,16 +588,35 @@ export function readFolderFile(repoDir: string, path: string): FolderFile | null
   if (!relOk(path) || !ANY_PATH.test(path) || path === "INDEX.md" || path === "KNOWLEDGE.md") return null;
   const committed = tracked(repoDir).has(path), root = committed ? join(repoDir, KNOW_DIR) : twin(repoDir);
   if (isLink(root) || isLink(dirname(join(root, path)))) return null;
-  const t = textOf(join(root, path));
-  if (t === null) return null;
-  const { symbols: _, ...h } = parseHead(stripInvisible(t));
-  return { path, ...h, committed };
+  const file = folderSnapshot(root, path);
+  if (!file) return null;
+  const { symbols: _, ...h } = parseHead(stripInvisible(file.text));
+  return { path, ...h, committed, revision: file.revision };
+}
+function folderSnapshot(root: string, path: string): { text: string; revision: string } | null {
+  const at = join(root, path);
+  if (isLink(root) || isLink(dirname(at))) return null;
+  let fd: number | undefined;
+  try {
+    fd = openSync(at, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const before = fstatSync(fd, { bigint: true });
+    if (!before.isFile()) return null;
+    const bytes = readFileSync(fd);
+    const after = fstatSync(fd, { bigint: true });
+    if (before.ctimeNs !== after.ctimeNs || before.mtimeNs !== after.mtimeNs || after.size !== BigInt(bytes.length)) return null;
+    const identity = [root, path, after.dev, after.ino, after.ctimeNs, after.mtimeNs].join("\0");
+    return { text: bytes.toString("utf8"), revision: createHash("sha256").update(identity + "\0").update(bytes).digest("hex") };
+  } catch { return null; }
+  finally { if (fd !== undefined) closeSync(fd); }
 }
 const NOT_OURS = "This path is not a file of the folder", NO_FILE = "No such file in the folder", IN_REPO = "In the repository: change it in a pull request";
-function refuseChange(repoDir: string, path: string): { refused: string } | null {
+function changeSource(repoDir: string, path: string, revision?: string): { text: string } | FolderRefusal {
   if (tracked(repoDir).has(path)) return { refused: IN_REPO };
   if (!relOk(path) || !OWN_PATH.test(path)) return { refused: NOT_OURS };
-  return textOf(join(twin(repoDir), path)) === null ? { refused: NO_FILE } : null;
+  const source = folderSnapshot(twin(repoDir), path);
+  if (revision !== undefined && source?.revision !== revision)
+    return { refused: "This file changed or was removed. Reopen it before making a change.", code: "folder_file_changed" };
+  return source ?? { refused: NO_FILE };
 }
 /** Brings a checkout that holds a copy of `path` in line with the twin: `to` is the file that stands for it now, null when none does. */
 function relay(repoDir: string, path: string, to: string | null): void {
@@ -602,10 +635,13 @@ function relay(repoDir: string, path: string, to: string | null): void {
   if (was && index !== null) was.files["INDEX.md"] = sha256(index);
   if (was) writeLaid(repoDir, was);
 }
-export function correctFolderFile(repoDir: string, path: string, text: string, by: string): FolderFile | { refused: string } {
-  const no = refuseChange(repoDir, path);
-  if (no) return no;
-  const root = twin(repoDir), h = parseHead(readFileSync(join(root, path), "utf8"));
+export function correctFolderFile(repoDir: string, path: string, text: string, by: string, revision?: string): FolderFile | FolderRefusal {
+  return withFolderLock(repoDir, () => correctLocked(repoDir, path, text, by, revision));
+}
+function correctLocked(repoDir: string, path: string, text: string, by: string, revision?: string): FolderFile | FolderRefusal {
+  const source = changeSource(repoDir, path, revision);
+  if ("refused" in source) return source;
+  const root = twin(repoDir), h = parseHead(source.text);
   const body = mask(splitHead(text).body).trim(), person = oneLine(by);
   let to = path;
   if (h.word === "checked") {
@@ -620,13 +656,15 @@ export function correctFolderFile(repoDir: string, path: string, text: string, b
   relay(repoDir, path, to);
   return readFolderFile(repoDir, to) ?? { refused: NO_FILE };
 }
-export function deleteFolderFile(repoDir: string, path: string, _by: string): { deleted: true } | { refused: string } {
-  const no = refuseChange(repoDir, path);
-  if (no) return no;
-  if (!path.startsWith("notes/")) putAtomic(tombstone(repoDir, path), "");
-  rmSync(join(twin(repoDir), path), { force: true });
-  relay(repoDir, path, null);
-  return { deleted: true };
+export function deleteFolderFile(repoDir: string, path: string, _by: string, revision?: string): { deleted: true } | FolderRefusal {
+  return withFolderLock(repoDir, () => {
+    const source = changeSource(repoDir, path, revision);
+    if ("refused" in source) return source;
+    if (!path.startsWith("notes/")) putAtomic(tombstone(repoDir, path), "");
+    rmSync(join(twin(repoDir), path), { force: true });
+    relay(repoDir, path, null);
+    return { deleted: true };
+  });
 }
 
 // ---------- a run's checked files ----------

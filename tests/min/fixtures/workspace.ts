@@ -2,8 +2,9 @@
 // (loki-ts/src/ship/front.ts), the workspace check on the final trees, the status of an older version's run, the infer output, the loki.yaml keys, the CLI.
 // Driven by tests/min/workspace.sh (it makes the repos and the fake gh). Prints PASS: / FAIL: / INFO: lines.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 
 const T = process.env["T"]!, ROOT = process.env["ROOT"]!;
 // a fixture that never ends is a failure of this test, not a hang of the suite
@@ -18,6 +19,135 @@ const R = join(T, "repos");
 const repo = (n: string) => ({ repo: `acme/${n}`, path: join(R, n) });
 const cfg = (names: string[], extra: Record<string, unknown> = {}) => ({ workspaces: { shop: { repos: names.map(repo), ...extra } } });
 const load = (c: object): any => { const l = ws.loadWorkspaces(c); return l.workspaces; };
+
+{
+  const { workspaceOf } = await import(join(ROOT, "loki-ts/src/plan/orders.ts"));
+  const record = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+  const { captureWorkspaceApproval, linkedGoalUsesPeers, programKey, workspaceHeadLineage } = record;
+  const home = join(T, "approved-fleet-home"), api = join(T, "approved-fleet-api");
+  const env = { ...process.env, GH_HOST: "GHE.Example.Invalid:8443" };
+  const git = (dir: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  for (const [dir, repo] of [[home, "acme/shop"], [api, "acme/api"]] as const) {
+    mkdirSync(dir);
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
+      "commit", "-q", "--allow-empty", "-m", repo!);
+    git(dir, "remote", "add", "origin", `https://ghe.example.invalid:8443/${repo}.git`);
+  }
+  writeFileSync(join(home, "loki.yml"), "workspaces:\n  fleet:\n    repos:\n      - {repo: acme/shop, path: .}\n      - {repo: acme/api, path: ../approved-fleet-api}\n    integration:\n      proof: {script: joint.sh, assertion: shop uses the approved API}\n");
+  const workspace = workspaceOf(home, env, "fleet"), spec_sha256 = programKey("A fleet goal");
+  const branch = `loki/prog-${spec_sha256.slice(0, 16)}`;
+  git(home, "branch", branch);
+  const rec = { hub_request: { owner: "owner" }, spec_sha256, branch, base_branch: "main",
+    workspace: { name: "fleet", revision: workspace?.revision, home: workspace?.home, members: { api: "acme/api" } } };
+  const first = captureWorkspaceApproval(home, rec, env);
+  chk("owner fleet approval captures deterministic host, repo, base and start commits",
+    !!first && JSON.stringify(first) === JSON.stringify(captureWorkspaceApproval(home, rec, env)) &&
+    first.members.map((m: { alias: string; repo: string }) => [m.alias, m.repo].join(":")).join() === ".:acme/shop,api:acme/api" &&
+    first.members.every((m: { host: string; base_ref: string; base_sha: string; start_sha: string }) =>
+      m.host === env.GH_HOST.toLowerCase() && m.base_ref === "refs/heads/main" && m.base_sha === m.start_sha));
+  chk("workspace approval preserves the exact base branch case", captureWorkspaceApproval(home, { ...rec, base_branch: "MAIN" }, env) === null);
+  const onlyHome = { acceptance: [{ needs: ["."] }], waves: [{ parts: { part: { repo: "." } } }] };
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  const request_ref = "c7bdb621-48de-4072-8037-7e1331132852", peer = git(api, "rev-parse", "HEAD");
+  const receiver_sha256 = record.receiverDigest(env.GH_HOST.toLowerCase(), "acme/api", "refs/heads/main", peer);
+  const outcome = record.outcomeInput({ goal_sha256: spec_sha256, request_ref: "req-" + request_ref,
+    owner: "operator", metric: "wrong_totals", baseline: 1, direction: "decrease", target: 0, window_seconds: 60 }, spec_sha256);
+  const assignment = { owner: outcome.owner, request_ref: outcome.request_ref, expectation_sha256: record.outcomeId(outcome),
+    assignment_sha256: sha("leased worker with receiver") };
+  const request = { owner: "owner", request_ref, goal_sha256: spec_sha256, checkout_sha256: sha(realpathSync(home)),
+    assignment: { ...assignment, receiver_sha256 } };
+  const delegated = { ...rec, ...onlyHome, goal: "A fleet goal", hub_request: request, workspace_approval: first,
+    workspace_heads: { ".": git(home, "rev-parse", branch), api: peer }, workspace_advances: [] };
+  chk("a receiver is identified by its canonical host, repository, branch and commit",
+    receiver_sha256 === sha(JSON.stringify(["loki.goal.receiver/1", env.GH_HOST.toLowerCase(), "acme/api", "refs/heads/main", peer])) &&
+    record.hubGoalRequest(request, home, delegated.goal)?.assignment.receiver_sha256 === receiver_sha256 &&
+    record.delegatedWorkspaceMatches(delegated) && !!captureWorkspaceApproval(home, delegated, env));
+  const unassigned = { ...delegated, hub_request: { ...request, assignment } };
+  const wrong = { ...delegated, hub_request: { ...request, assignment: { ...assignment, receiver_sha256: sha("another peer") } } };
+  chk("a single-checkout assignment, another pin, a receiver order and a contract branch cannot authorize receiver work",
+    !captureWorkspaceApproval(home, unassigned, env) && !captureWorkspaceApproval(home, wrong, env) &&
+    !captureWorkspaceApproval(home, { ...delegated, waves: [{ parts: { part: { repo: "api" } } }] }, env) &&
+    !captureWorkspaceApproval(home, delegated, env, ["api~contract"]));
+  const dirty = join(api, "unreviewed");
+  writeFileSync(dirty, "not part of the approved tree");
+  chk("untracked changes hold the delegated receiver", !captureWorkspaceApproval(home, delegated, env));
+  unlinkSync(dirty);
+  git(api, "checkout", "-qb", "also-main");
+  chk("an equal receiver commit on another branch is insufficient", !captureWorkspaceApproval(home, delegated, env));
+  git(api, "checkout", "-q", "main");
+  const ledger = await import(join(ROOT, "loki-ts/src/plan/ledger.ts"));
+  const p = record.openProgram(home, delegated.goal, undefined, request);
+  record.addAcceptance(p, 0, [{ text: delegated.goal }]);
+  ledger.freezeLines(p, "fixture owner");
+  const orders = [{ id: "shop", title: "Update shop", slice: "Change only the writer" }];
+  record.addProgramWave(p, orders);
+  const product = { parts: [{ name: "Shop", lines: ["L1"], must_do: [delegated.goal] }] }, technical = { orders };
+  const at = record.nowIso(), revision = sha(JSON.stringify([first, product, technical]));
+  Object.assign(p.rec, { branch, base_branch: "main", workspace: rec.workspace, workspace_approval: first, first_opened: at,
+    workspace_heads: delegated.workspace_heads, workspace_advances: [], wanted: "held",
+    plan: { at, product, technical, sha256: sha(JSON.stringify([product, technical])), shown: { at, on: "record", waits: true, until: null } } });
+  ledger.ask(p, { kind: "plan", text: "Confirm this receiver" });
+  record.writeProgram(p.path, p.rec);
+  const consent = () => record.recordPlanAnswer(p.path, spec_sha256, revision, "go", "the owner in the Loki Hub",
+    () => revision, { outcome }, env);
+  chk("the machine owner approves this receiver once", consent() === "ok" && consent() === "same");
+  const approved = record.readProgram(home, delegated.goal);
+  chk("the applied decision includes the receiver pin", ledger.applyAnswers(approved).go &&
+    record.hubApproval(approved.rec, assignment.expectation_sha256)?.receiver_sha256 === receiver_sha256 &&
+    !record.hubApproval({ ...approved.rec, hub_request: wrong.hub_request }, assignment.expectation_sha256));
+  chk("single-checkout linked scope holds peer folders, peer orders, cross-repo lines and synthetic contracts",
+    !linkedGoalUsesPeers(onlyHome) && linkedGoalUsesPeers({ ...onlyHome, repo_folders: [api] }) &&
+    linkedGoalUsesPeers({ ...onlyHome, acceptance: [{ needs: [".", "api"] }] }) &&
+    linkedGoalUsesPeers({ ...onlyHome, waves: [{ parts: { part: { repo: "api" } } }] }) &&
+    linkedGoalUsesPeers({ ...onlyHome, waves: [{ parts: { part: { repo: ".", phase: "contract" } } }] }));
+  const transitioning = captureWorkspaceApproval(home, rec, env, ["home~contract", "api~contract"]);
+  chk("contract review pins the exact member and allows a yet-unopened predecessor",
+    transitioning?.transitions?.[0]?.member === "api" && transitioning.transitions[0].base_sha === null &&
+    transitioning.transitions[0].start_sha === null &&
+    transitioning.transitions[1]?.base_sha === first?.members[0]?.start_sha &&
+    transitioning.transitions[1]?.base_ref === `refs/heads/${branch}`);
+  chk("contract aliases outside the declared workspace are refused", captureWorkspaceApproval(home, rec, env, ["other~contract"]) === null);
+  git(home, "branch", `${branch}-contract`);
+  chk("an unexplained contract branch cannot be adopted", captureWorkspaceApproval(home, rec, env, ["home~contract"]) === null);
+  const retained = captureWorkspaceApproval(home, { ...rec, repos: { "home~contract": {
+    path: home, branch: `${branch}-contract`, base_branch: branch,
+  } } }, env, ["home~contract"]);
+  chk("an existing approved contract snapshot preserves its distinct branch pin",
+    retained?.transitions?.[0]?.start_sha === first?.members[0]?.start_sha);
+  git(home, "branch", "-D", `${branch}-contract`);
+  git(api, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
+    "commit", "-q", "--allow-empty", "-m", "move the unjoined base");
+  const next = captureWorkspaceApproval(home, rec, env);
+  chk("a moved member base produces a different approval vector",
+    !!next && next.members[1]?.base_sha !== first?.members[1]?.base_sha && next.members[0]?.start_sha === first?.members[0]?.start_sha);
+  const initial = { ...rec, workspace_approval: transitioning, workspace_advances: [],
+    workspace_heads: Object.fromEntries((first?.members ?? []).map((item: {alias: string; start_sha: string}) => [item.alias, item.start_sha])) };
+  const movedHead = git(api, "rev-parse", "HEAD");
+  chk("a new receiver commit cannot inherit the old decision even with a fabricated lineage",
+    !captureWorkspaceApproval(home, approved.rec, env) && !record.delegatedWorkspaceMatches({ ...approved.rec,
+      workspace_heads: { ...approved.rec.workspace_heads, api: movedHead },
+      workspace_advances: [{ alias: "api", before: peer, after: movedHead }] }));
+  chk("replacing a tracked head without a recorded advance cannot extend the approval",
+    workspaceHeadLineage(initial) && !workspaceHeadLineage({ ...initial, workspace_heads: { ...initial.workspace_heads, api: movedHead } }));
+  const main = git(home, "rev-parse", branch);
+  chk("contract creation must start exactly at its tracked predecessor",
+    workspaceHeadLineage({ ...initial, workspace_heads: { ...initial.workspace_heads, "home~contract": main },
+      workspace_advances: [{ alias: "home~contract", before: null, after: main }] }) &&
+    !workspaceHeadLineage({ ...initial, workspace_heads: { ...initial.workspace_heads, "home~contract": movedHead },
+      workspace_advances: [{ alias: "home~contract", before: null, after: movedHead }] }));
+  git(api, "branch", branch);
+  chk("an unjoined member cannot adopt an unexplained program branch", captureWorkspaceApproval(home, rec, env) === null);
+  git(api, "branch", "-D", branch);
+  git(api, "remote", "set-url", "origin", "ssh://git@ghe.example.invalid:8443/acme/api.git");
+  const withEndpoint = () => ({ ...rec, workspace: { ...rec.workspace, revision: workspaceOf(home, env, "fleet")?.revision } });
+  chk("the configured enterprise SSH port is captured", !!captureWorkspaceApproval(home, withEndpoint(), env));
+  git(api, "remote", "set-url", "origin", "ssh://git@ghe.example.invalid:8444/acme/api.git");
+  chk("the same SSH host and repository on an alternate port is refused", captureWorkspaceApproval(home, withEndpoint(), env) === null);
+  git(api, "remote", "set-url", "origin", "https://another.example.invalid/acme/api.git");
+  chk("a matching repository slug on a different host is refused", captureWorkspaceApproval(home, rec, env) === null);
+}
 
 // Run the buyer's checkout example exactly as printed. A setup error must never count as a failure of the behavior.
 {

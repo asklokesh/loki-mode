@@ -64,8 +64,49 @@ reviewer, test writer, proof writer). It does not move with the aliases: change 
 An adapter reads "full" only when every case passed, the real-model ones included; otherwise "limited",
 with the missing capabilities and cases named.
 
+### Retain the published package
+
+For the enterprise round, an authorized custodian retains the original publication workflow's
+`pack-npm` SHA-256 and full commit separately from the npm responses. A rerun that finds an
+existing version must use the original publisher's digest. Seeing the version or tag alone
+cannot establish which archive was published.
+
+The pack job retains each tarball under `npm-tarball-<run_id>-<pack_attempt>`.
+The digest covers the tarball itself. The artifact service's ZIP digest is different.
+In the original `publish-npm` job, locate the `LOKI_NPM_PUBLISH` entry. Save just its
+JSON object as `publisher.json` beside the registry files. Independently check the
+repository, workflow, run ID, packaging and publishing attempts, version, full
+commit and archive SHA-256 in the original run. A retry can publish a package
+from an earlier packaging attempt. An already-existing version emits no new
+publication receipt. If the original record is missing, leave this check on HOLD.
+Keep credentials and raw workflow logs out of the capture.
+
+After the registry and both tags have converged, retain the exact public tarball and the
+three unmodified JSON responses in one new private directory outside the checkout. Use
+the version URL `https://registry.npmjs.org/loki-mode/<VERSION>` for `version.json` and
+the matching `/loki-mode/latest` and `/loki-mode/next` endpoints for `latest.json` and
+`next.json`. Retain the archive identified by the version response. Never put request
+headers, credentials or an npm configuration file in this directory.
+
+From the clean built release checkout, the custodian can prepare the receipt offline.
+
+```bash
+python3 -IB scripts/release_evidence.py --retain-distribution \
+  "$FULL_COMMIT" "$ORIGINAL_WORKFLOW_SHA256" "$CAPTURE/loki-mode-$VERSION.tgz" "$CAPTURE"
+```
+
+Use absolute paths and a directory owned by the custodian with mode 0700. The reader compares
+the archive's SHA-256 and npm SHA-512 integrity, original source stamp, file inventory,
+payload and normalized permissions. It never installs the package, fetches responses,
+changes tags or overwrites a receipt. Retain the complete directory. Communicate the
+resulting `distribution_receipt_sha256` independently of the files. A partial attempt
+needs a separate capture. Keep the original attempt for investigation. Unavailable
+inputs leave the [post-release exercise](../../deploy/helm/README.md) on HOLD.
+A local match establishes agreement with these inputs. Authenticating their origin
+and validating publisher attestations remain separate custodian responsibilities.
+
 After a release ships, run post-release distribution validation:
-- npm: `npm pack loki-mode@<VERSION>`, untar, run `bash package/bin/loki version`
+- npm: use a separate working copy of the approved archive for the installation smoke check and run `bash package/bin/loki version` after unpacking.
 - Docker: `docker pull asklokesh/loki-mode:<VERSION>`, `docker run --rm <img> version`,
   `doctor --json`, `status --json`
 - Brew: WebFetch the live formula, verify version + sha256

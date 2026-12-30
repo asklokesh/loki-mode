@@ -3,14 +3,13 @@
 // withdraws what the run made and answers which runs used any of it. An agent's credential reads and nothing else, so it can never get here.
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
-import { distrustRun } from "../../../../../loki-ts/src/util/provenance.ts";
+import { distrustRun, standingOf } from "../../../../../loki-ts/src/util/provenance.ts";
 import { and, eq } from "drizzle-orm";
 import { runs } from "../../db/schema.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { recordAction } from "../audit.ts";
 import { runInOrg } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
-import { repoDirsOf } from "./workspace.ts";
 import { runFolderOf } from "../repos.ts";
 import { sameOrigin } from "./session_control.ts";
 
@@ -30,6 +29,9 @@ export function mount(ctx: RouteCtx): void {
     if (a && a.kind !== "owner" && !runInOrg(db, r.source, r.run, a, write)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     return null;
   };
+  const runOf = (r: { source: string; run: string }) => db.select({ org: runs.orgId }).from(runs)
+    .where(and(eq(runs.sourceId, r.source), eq(runs.runId, r.run))).get();
+  const missing = (c: Context): Response => c.json({ error: "run not found", code: "run_not_found" }, 404);
   const trustOf = (r: { source: string; run: string }): RunTrust => {
     const row = sql.query("select state, why, marked_by, marked_at from run_trust where source_id = ? and run_id = ?").get(r.source, r.run) as { state: string; why: string | null; marked_by: string; marked_at: string } | null;
     return row && row.state === "not_trusted" ? { state: "not_trusted", why: row.why, by: row.marked_by, at: row.marked_at } : { state: "trusted", why: null, by: null, at: null };
@@ -40,6 +42,7 @@ export function mount(ctx: RouteCtx): void {
     if (!r) return c.json({ error: "bad run id", code: "bad_id" }, 400);
     const out = heldOut(c, r, false);
     if (out) return out;
+    if (!runOf(r)) return missing(c);
     return c.json(trustOf(r));
   });
 
@@ -57,16 +60,21 @@ export function mount(ctx: RouteCtx): void {
     const why = typeof body["why"] === "string" ? body["why"].replace(/\s+/g, " ").trim().slice(0, 500) : "";
     if (!why) return c.json({ error: "say why the run is not trusted", code: "why_required" }, 400);
     const at = new Date().toISOString(), by = actorLabel();
-    const row = db.select({ org: runs.orgId, repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, r.source), eq(runs.runId, r.run))).get();
-    const org = row?.org ?? (a.kind === "owner" ? null : a.orgId || null);
+    const stillAllowed = heldOut(c, r, true);
+    if (stillAllowed) return stillAllowed;
+    const row = runOf(r);
+    if (!row) return missing(c);
+    const org = row.org ?? (a.kind === "owner" ? null : a.orgId || null);
     sql.query("insert into run_trust (source_id, run_id, org_id, state, why, marked_by, marked_at) values (?, ?, ?, 'not_trusted', ?, ?, ?) on conflict (source_id, run_id) do update set state = 'not_trusted', why = excluded.why, marked_by = excluded.marked_by, marked_at = excluded.marked_at")
       .run(r.source, r.run, org, why, by, at);
-    recordAction(sql, { kind: "run.distrust", target: `${r.source}/${r.run}`, result: "ok", detail: why });
+    recordAction(sql, { kind: "run.distrust", target: `${r.source}/${r.run}`, result: "ok", detail: why, org: org ?? undefined });
     let withdrawn: string[] = [], used_by: string[] = [], local = false;
     try {
-      const own = runFolderOf(db, r.source, r.run) ?? undefined;
-      const dir = own ?? (row?.repo ? repoDirsOf(db, row.repo)[0] : undefined);
-      if (dir) { ({ withdrawn, used_by } = distrustRun(dir, r.run, by, why)); local = true; }
+      const dir = runFolderOf(db, r.source, r.run);
+      if (dir) {
+        const effect = distrustRun(dir, r.run, by, why);
+        if (standingOf(dir).run(r.run) === "not_trusted") ({ withdrawn, used_by, local } = { ...effect, local: true });
+      }
     } catch { /* the Hub state is kept; the local withdrawal is reported as not done */ }
     const answer: DistrustAnswer = { state: "not_trusted", why, by, at, withdrawn, used_by, local };
     return c.json(answer);

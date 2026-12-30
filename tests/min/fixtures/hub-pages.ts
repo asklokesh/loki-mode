@@ -12,6 +12,9 @@ The page is https://shop.example.com/settings?tab=team#people. ${"Say why in the
 export const LINE = `the "Save" button: it's what people click first (see docs/ui/settings.md)... don't change ../api & keep 50%`;
 
 export const GOAL = "2b3c4d5e6f7a8b9c";
+const GOAL_DIGEST = GOAL + "a".repeat(48);
+const REPLACEMENT_GOAL = "a3b4c5d6e7f80910";
+const REPLACEMENT_GOAL_DIGEST = REPLACEMENT_GOAL + "f".repeat(48);
 const ledgerLine = (id: string, text: string, state: string, o: Record<string, unknown> = {}) => ({ id, text, state, carried_by: [], ...o });
 const goal = {
   program_id: GOAL, goal: "Let teams share one account, with invites by email and a page that lists every member.", state: "waiting", bucket: "needs", origin: "acme/shop", repo: "acme/shop", waiting_for: { reason: "an answer", resets_at: null }, change_id: `program-${GOAL}`, record: ".loki/milestones/x.json", wave: 2,
@@ -92,6 +95,23 @@ export function pageAnswers(row: (o: Record<string, unknown>) => Record<string, 
   const tenants = [{ id: "main", name: "Ana's work", owner: true, people: 1, repos: [] }, { id: "acme", name: "Acme", owner: false, people: 3, repos: ["acme/shop", "acme/api"] }];
   const counts = { needs: 1, running: 1, delivered: 1, history: 0, all: 3 };
   const facet = (...v: string[]) => ({ values: v.map((value) => ({ value, n: 1 })), more: false });
+  const replacement = {
+    ...goal, program_id: REPLACEMENT_GOAL, goal_sha256: REPLACEMENT_GOAL_DIGEST, fresh: true,
+    goal: "Lower order errors in the staging rehearsal.", state: "finished", bucket: "history",
+    workspace_checks: { checked: true, name: "Order service", held: null, expectation_sha256: "1".repeat(64),
+      composite_sha256: "2".repeat(64), members: [], observations: [] },
+    ledger: { ...goal.ledger, outcome: {
+      id: "1".repeat(64), goal_sha256: REPLACEMENT_GOAL_DIGEST, request_ref: "order-8", owner: "orders",
+      metric: "order_errors", baseline: 1, target: 0, direction: "decrease", window_seconds: 60,
+      observation: "pending", observer: { target: "orders", environment: "staging", min_samples: 1, max_age_s: 600 },
+      replacement: { scope: "rehearsal", goal_sha256: REPLACEMENT_GOAL_DIGEST, expectation_sha256: "1".repeat(64),
+        move: "move-b", composite_sha256: "2".repeat(64), release_sha256: "3".repeat(64), installation_sha256: "4".repeat(64),
+        boundary_sha256: "5".repeat(64), target: "orders", environment: "staging", deployed_at: ago(1), state: "awaiting_reference",
+        source: { move: "move-a", composite_sha256: "6".repeat(64), release_sha256: "7".repeat(64),
+          installation_sha256: "8".repeat(64), boundary_sha256: "9".repeat(64),
+          miss: "receipt-original-miss", miss_sha256: "a".repeat(64), opened_at: ago(2) } },
+    } },
+  };
   return {
     "/health": { version: "13.0.0", installed_version: "13.0.0", pid: 1 },
     "/v1/runs": { runs: [], total: 0, next_cursor: null },
@@ -103,7 +123,8 @@ export function pageAnswers(row: (o: Record<string, unknown>) => Record<string, 
     "/v1/workspace": { repos: [], folders: {}, recorded: Array.from({ length: 14 }, (_, i) => `acme/service-${String(i + 1).padStart(2, "0")}`) },
     "/v1/programs": { read_at: ago(0), skipped: [], programs: [goal] },
     [`/v1/programs/${GOAL}`]: { ...goal, read_at: ago(0) },
-    [`/v1/programs/${GOAL}/plan`]: { program_id: GOAL, text: "Plan", lines: [{ id: "L1", text: "A member can invite somebody by email", state: "open" }], shown: { at: ago(0.1), on: "record", waits: true, until: null }, waiting: true, how: ["go"] },
+    [`/v1/programs/${REPLACEMENT_GOAL}`]: replacement,
+    [`/v1/programs/${GOAL}/plan`]: { program_id: GOAL, goal_sha256: GOAL_DIGEST, outcome_state: "absent", revision: "a".repeat(64), text: "Plan", lines: [{ id: "L1", text: "A member can invite somebody by email", state: "open" }], shown: { at: ago(0.1), on: "record", waits: true, until: null }, waiting: true, how: ["go"] },
     "/v1/grants": [], "/v1/org/caps": { caps: [] }, "/v1/org/sign-in": { provider: null }, "/v1/stop": { stops: [] }, "/v1/runners": { runners: [], thresholds: { live_s: 180, gone_s: 86400 } },
     "/v1/needs": { total: 9, next_cursor: null, can: { answer: true }, others: 0, changes: [change("ch1", "Sign people out after an hour without use", "look"), change("ch2", "Say Sign out, not Log off", "routine"), change("ch3", "Fix a typing error on the help page", "routine")], items: [need("jobs:moved", "hold", "Your old schedules are recurring jobs now", "They are off. Turn on what should start by itself again.", { run: null, link: "#work?view=jobs", repo: "github.com/acme/shop", actions: [act("on", "Turn them all on", "/v1/jobs/on", { primary: true }), act("off", "Leave them all off", "/v1/jobs/off"), act("seen", "I have read what was left out", "/v1/jobs/left-out")],
       jobs: ["nightly-tidy", "weekly-review"].map((name, i) => ({ id: name, name, repo: "github.com/acme/shop", when: i ? "every Monday at 09:00" : "every day at 02:00", what: "Remove code nothing uses", note: i ? "It was turned off before, too." : null, actions: [act("on", "Turn on", `/v1/jobs/${name}/on`), act("off", "Leave it off", `/v1/jobs/${name}/off`)] })), left_out: [{ repo: "github.com/acme/shop", name: "morning-report", why: "it printed a report and started no work" }] }),
@@ -113,6 +134,12 @@ export function pageAnswers(row: (o: Record<string, unknown>) => Record<string, 
       need("d", "hold", "A deploy to production", "The error count rose after it. Take it back or accept it, in a terminal.", { run: null, link: "#deploys?repo=github.com%2Facme%2Fshop" }),
       need("e", "hold", "Keep the search text after a reload", "Its record was edited after it was signed.", { run: { source_id: "s", run_id: "edited" }, link: "#run/s/edited", odd: edited, actions: [notTrusted] })] },
     "/v1/runs/s/edited": run("edited"),
+    "/v1/work/edited": PIECE({ id: "edited", change_id: "edited",
+      latest: { ...ATTEMPT, run_id: "edited" }, shown: { ...ATTEMPT, run_id: "edited" },
+      runs: [{ ...ATTEMPT, run_id: "edited" }] })["/v1/work/rounds"],
+    "/v1/work/foreign-detail": PIECE()["/v1/work/rounds"],
+    "/v1/runs/s/publication-held": run("publication-held", { receipt: { sha256: "a".repeat(64), signed: true, verdict: "VERIFIED", path: ".loki/runs/publication-held/receipt.json" } }),
+    "/v1/runs/s/publication-held/publish": { source_id: "s", run_id: "publication-held", receipt_sha256: "a".repeat(64), state: "unconfirmed" },
     "/v1/runs/s/edited/result": { lines: { label: "EDITED", done: "Its record was edited, so what was done is not known.", left: "Look at the change yourself.", who: "you", next: "Do not merge it on this record.", command: null, left_items: [], left_raw: null, left_count: 1, can_rerun: false, ended: "finished" }, odd: edited, actions: [notTrusted] },
     "/v1/runs/s/rounds/safety": { trace: { id: null, link: null }, agents: [], network: { reached: [], refused: [], commands: 0, denied: 0, sessions: 2, log_sha256: null, source: "none" }, watch: [], trust: { state: "trusted", why: null, by: null, at: null } },
     "/v1/runs/s/ask": run("ask", { status: "blocked", verdict: "BLOCKED", blocked_question: question.summary, question }),
@@ -154,10 +181,15 @@ export function pageAnswers(row: (o: Record<string, unknown>) => Record<string, 
 
 /** What control-ui.ts looks at in a browser: a name, the address, and what shows that it is drawn. */
 export const PAGES: readonly [name: string, hash: string, ready: string][] = [
+  ["home-opens-the-merged-attempt", "#home", 'a[href="#run/s/rounds"]:text-is("Round the invoice totals")'],
+  ["work-holds-actions-while-checking", "#work?repo=acme%2Fchecking", '[aria-label="List of work"]:has(a:text-is("Checking work")):not(:has(button:text-is("Stop")))'],
+  ["foreign-work-detail", "#work/foreign-detail", "[data-testid=detail-wait] >> text=The Hub returned a different piece of work."],
+  ["publication-held-on-open", "#run/s/publication-held", "text=Publication is unconfirmed."],
   ["needs-you", "#needs/answer", "h1"], ["goal-ledger", `#goal/${GOAL}`, "text=Who is needed now"], ["rounds", "#run/s/rounds/rounds", "text=strong-model"], ["app-proof", "#run/s/rounds/proof", "text=A guest can pay"], ["knowledge", "#knowledge", "text=Prices are kept in cents"],
   ["deploys", "#deploys", "text=Production of web"], ["scorecard", "#deploys?tab=scorecard", "[data-testid=tile]"], ["recurring-jobs", "#work/recurring", "text=nightly"], ["moves", "#moves", "text=old-billing to python3"], ["org-people", "#org/members", "text=Mia Lindqvist"], ["start-box", "#settings/start", "h1"], ["runners-stop", "#settings/runners", "h1"], ["edited", "#run/s/edited", "text=Do not trust this run"],
   ["org-endpoints", "#org/endpoints", "text=Allow it"], ["org-retention", "#org/retention", "text=Logs of finished runs"], ["org-tenants", "#org/tenants", "text=Add an organisation"], ["org-tokens", "#org/tokens", "text=nightly-report"], ["org-audit", "#org/audit", "h1"],
   ["connections", "#settings/connections", "h1"],
+  ["replacement-rehearsal", `#goal/${REPLACEMENT_GOAL}`, 'summary:text-is("Terminal commands for this replacement")'],
 ];
 
 type Page = { reload: () => Promise<unknown>; click: (s: string) => Promise<void>; fill: (s: string, v: string) => Promise<void>; selectOption: (s: string, v: string) => Promise<unknown>; route: (url: string, answer: (r: { fulfill: (x: { json: unknown }) => Promise<void> }) => Promise<void>) => Promise<unknown> };
@@ -167,6 +199,8 @@ type Page = { reload: () => Promise<unknown>; click: (s: string) => Promise<void
 export interface Field {
   name: string; file: string; at: string; box: string; typed: string; reach?: (p: Page) => Promise<void>; press?: string; sends?: { path: string; pick: (body: any) => unknown; want: unknown }; goes?: string; refuses?: string;
   /** the second press, for a form that shows what it is about to do first */ then?: string;
+  /** Scope and consequences that must appear before the second press can send a mutation. */ review?: string[];
+  /** A changed confirmation may show an error but must never send this operation. */ blocks?: string;
   /** what the page must show after press, for a form that sends nothing */ shows?: string;
   /** the same box of the source as an entry above, on another page */ again?: boolean;
   /** typed one key at a time, for a box whose words the page takes apart while they are typed */ keys?: boolean;
@@ -183,7 +217,7 @@ const ACT = (id: string, label: string, path: string, ask: unknown[] = [], body:
 const HOLES = {
   "/v1/holes": { holes: [{ key: "h1", repo: "acme/shop", name: "left-pad", versions: ["1.0.0"], file: "package.json", ecosystem: "npm", ids: ["GHSA-1"], severity: "high", state: "open", say: "A newer release fixes it.", actions: [ACT("decide_hole", "Accept the risk", "/v1/holes/decide", [{ name: "reason", label: "Why" }, { name: "until", label: "Until" }], { key: "h1" })] }], counts: { open: 1, past_fix_by: 0, gone: 0, came_back: 0, waiting: 0, not_judged: 0 }, repos: [{ repo: "acme/shop", scanned_at: ago(1), not_read: [], names_not_asked_about: 0 }], can: { decide: true, fix: true, scan: true } },
   "/v1/holes/groups": { groups: [] },
-  "/v1/holes/rule": { rule: { fix_by_days: {}, open_at_once: null, use_list_date: false, rescan_hours: null, hold_new_at: null, private_prefixes: [], send_unknown: false } },
+  "/v1/holes/rule": { can_edit: true, revision: "b".repeat(64), rule: { fix_by_days: {}, open_at_once: null, use_list_date: false, rescan_hours: null, hold_new_at: null, private_prefixes: [], send_unknown: false } },
 };
 const DELIVERY = { "/v1/ship/delivery*": { repo: "github.com/acme/shop", available_targets: [{ name: "staging", target_sha256: "a".repeat(64), rehearsal: true }, { name: "production", target_sha256: "b".repeat(64), rehearsal: false }], state: { on: false, by: null, targets: [], until: null, limit_usd: null, spent_usd: 0 }, say: "Changes are not delivered here.", will: ["Merge"], still_yours: ["Deciding"], price: { per_change_usd: null, say: "No price is known yet." }, limit_say: "none", journeys: { confirmed: 0, shown_to_fail: 0, say: "No journey yet." }, host: { can_arm: true, say: "This code host is ready." }, changes: [], batches: [], taken_back: [], can: ["on"] } };
 const NOTED = { "/v1/learning?*": { repo: "acme/shop", local: true, can_act: true, loop: null, loop_say: "", alone: null, alone_say: "", people: null, read: { say: "1 note waits for you." }, approved: [], review_notes: [{ id: "n-1", text: "Round money once", pr_url: "https://github.com/acme/shop/pull/7", number: 7, shown: "a".repeat(64), from: "review" }] } };
@@ -256,13 +290,17 @@ const CHAT = {
   "/v1/chat/people": { people: [], members: [{ id: "ana", label: "Ana" }], adapter: "slack", say: "Nobody is matched.", mark: "not run", can: { change: true } },
 };
 const SIGNALS = { "/v1/proposals": { proposals: [], repos: ["acme/shop"], recent: [], address: "https://loki.example.com/signals", mark: "not run", say: "Nothing is proposed.", can: { decide: true } }, "/v1/signals/sources": { sources: [], kinds: ["github", "rule"], say: "No source is set.", can: { change: true, add: true } } };
-const PLAYBOOKS = { "/v1/playbooks": { playbooks: [{ id: "pb1", name: "Release notes", body: "Write them from the merged changes.", state: "kept", by: "ana", at: ago(5), runs: 0 }], say: "One playbook.", can: { write: true, run: true } }, "/v1/expected*": { expected: { text: "About $1" }, say: "About $1 and ten minutes." } };
+const PLAYBOOKS = { "/v1/playbooks": { playbooks: [{ id: "pb1", name: "Release notes", body: "Write them from the merged changes.", state: "kept", by: "ana", at: ago(5), runs: 0 }], say: "One playbook.", start_receipts: true, can: { write: true, run: true } }, "/v1/expected*": { expected: { text: "About $1" }, say: "About $1 and ten minutes." } };
 const ESTATE = { "/v1/estate": { rules: [], rows: [{ repo: "acme/shop", facts: [{ key: "runtime:node", value: "22", evidence: "package.json" }] }], say: "One repository was read.", can: { rule: true } }, "/v1/wide*": { wide: [] } };
 const POOLS = { "/v1/teams/pools": { teams: [{ team: "web", name: "Web team", spent_usd: 12, pool_usd: null, owner: null, people: 2, repos: 1 }], month: "2026-12", say: "No pool is set.", can: { set: true } } };
-const READY = { "/v1/org/ready*": { owner: null, rows: [], counts: { ready: 0, not_yet: 0, not_read: 0 }, scanning: false, say: "Nothing scanned yet.", can: { scan: true, forget: true } } };
+const READY_SCOPE = { repo: "acme/shop", org: "acme", project: "orders", host: "ghe.example.invalid" };
+const READY_ANSWER = { owner: "acme", scan_host: READY_SCOPE.host, rows: [{ repo: READY_SCOPE.repo, state: "not_read", first_error: null, recipe_file: null,
+  commit: "1".repeat(40), at: ago(1), test_cmd: "npm test", inspection: "static_manifest", running_since: null, scan_scope: READY_SCOPE }],
+  counts: { ready: 0, not_yet: 0, not_read: 1 }, scanning: false, say: "One repository is unread.", can: { scan: true, scan_repo: true, forget: true } };
+const READY = { "/v1/org/ready*": READY_ANSWER };
 const BACKLOG = { "/v1/backlog*": { take: null, take_offer: { sentence: "Loki takes up to 12 issues a day.", shown: "c".repeat(64) }, repo: "acme/shop", groups: [], sorted_at: null, on: true, say: "Not sorted yet.", can: { sort: true, take: true } } };
 const PRACTICE = { "/v1/repo/practice*": { summary: null, lines: [], can_start: true, why_not: null, price: { usd: [1, 2], minutes: null, basis: "" } } };
-const KEPT = { "/v1/knowledge/folder?*": { notice: "", files: [{ path: "rules/money.md", word: "note", subject: "Money is rounded once", run: null, commit: null, restsOn: [], old: null, by: null, committed: false, text: "Round once." }] }, "/v1/knowledge/folder/file*": { path: "rules/money.md", word: "note", subject: "Money is rounded once", run: null, commit: null, restsOn: [], old: null, by: null, committed: false, text: "Round once." } };
+const KEPT = { "/v1/knowledge/folder?*": { notice: "", files: [{ path: "rules/money.md", word: "note", subject: "Money is rounded once", run: null, commit: null, restsOn: [], old: null, by: null, committed: false, text: "Round once." }] }, "/v1/knowledge/folder/file*": { path: "rules/money.md", word: "note", subject: "Money is rounded once", run: null, commit: null, restsOn: [], old: null, by: null, committed: false, text: "Round once.", revision: "a".repeat(64) } };
 const GUIDE = { "/v1/book*": { repo: "acme/shop", chapters: [{ key: "what", title: "What it is", sections: [{ id: "s1", title: "What it is", text: "A shop.", sources: [], made_at: ago(5) }] }], sections: [{ id: "s1", title: "What it is", text: "A shop.", sources: [], made_at: ago(5) }], edits: [], job: null, made_at: ago(5), say: "Written.", can: { make: true, edit: true, start: true } } };
 const TARGET = { "/v1/montrics/target": { set: false, speed: "time_to_delivered", goal_ms: null, goal_text: "", base: { ms: null, n: 0 }, now: { ms: null, n: 0 }, day: 0, days: 30, verdict: "none", say: "No target is set.", by: null, at: null, can: { set: true } } };
 /** The read of a page with something more in it. */
@@ -325,8 +363,39 @@ export const FIELDS: readonly Field[] = [
   { name: "What a button of a run asks for", file: "WorkDetail.tsx", at: "#run/s/edited", reach: (p) => p.click('button:has-text("Do not trust this run")'), box: 'role=textbox[name="Why"i]', typed: WORDS.slice(0, 480), press: 'button:text-is("Do not trust this run")', sends: { path: "/v1/runs/s/edited/distrust", pick: (b) => b.why, want: WORDS.slice(0, 480) } },
   { name: "Why a run is not trusted", file: "Safety.tsx", at: "#run/s/rounds/record", reach: async (p) => { await p.click('button:has-text("What it reached and who acted")'); await p.click('summary:has-text("What it reached, who acted")'); await p.click('button:text-is("Mark as not trusted")'); }, box: 'role=textbox[name="Why is it not trusted?"i]', typed: WORDS.slice(0, 480), press: '.lk-line button:text-is("Mark as not trusted")', sends: { path: "/v1/runs/s/rounds/distrust", pick: (b) => b.why, want: WORDS.slice(0, 480) } },
   { name: "Why everything is stopped", file: "Runners.tsx", at: "#settings/runners", reach: async (p) => { await p.click('button[aria-label="More runner actions"]'); await p.click('[role=menuitem]:has-text("Stop everything")'); await p.fill('role=textbox[name="Type stop everything to confirm"i]', "stop everything"); }, box: 'role=textbox[name="Why are you stopping everything?"i]', typed: LINE, press: 'button:text-is("Stop everything now")', sends: { path: "/v1/stop", pick: (b) => b, want: { scope: "all", reason: LINE } } },
-  { name: "New words for a line of the plan", file: "PlanStep.tsx", at: `#goal/${GOAL}`, reach: (p) => p.click('button[aria-label^="Change line L1"]'), box: 'role=textbox[name="New words for L1"i]', typed: LINE, press: 'button:has-text("Change the line")', sends: { path: `/v1/programs/${GOAL}/plan`, pick: (b) => b.change, want: `change L1: ${LINE}` } },
-  { name: "A line to add to the plan", file: "PlanStep.tsx", at: `#goal/${GOAL}`, reach: (p) => p.click('button:has-text("Add a line")'), box: 'role=textbox[name="The new line, in your words"i]', typed: LINE, press: 'button:has-text("Add the line")', sends: { path: `/v1/programs/${GOAL}/plan`, pick: (b) => b.change, want: `add line: ${LINE}` } },
+  { name: "New words for a line of the plan", file: "PlanStep.tsx", at: `#goal/${GOAL}`, reach: (p) => p.click('button[aria-label^="Change line L1"]'), box: 'role=textbox[name="New words for L1"i]', typed: LINE, press: 'button:has-text("Change the line")', sends: { path: `/v1/programs/${GOAL}/plan`, pick: (b) => [b.change, b.revision], want: [`change L1: ${LINE}`, "a".repeat(64)] } },
+  { name: "A line to add to the plan", file: "PlanStep.tsx", at: `#goal/${GOAL}`, reach: (p) => p.click('button:has-text("Add a line")'), box: 'role=textbox[name="The new line, in your words"i]', typed: LINE, press: 'button:has-text("Add the line")', sends: { path: `/v1/programs/${GOAL}/plan`, pick: (b) => [b.change, b.revision], want: [`add line: ${LINE}`, "a".repeat(64)] } },
+  { name: "An optional success agreement sent with Go", file: "PlanStep.tsx", at: `#goal/${GOAL}`, reach: async p => {
+    await p.click('button:text-is("Define success")');
+    await p.fill('role=textbox[name="Outcome owner ID"s]', "ops");
+    await p.fill('role=textbox[name="Request reference"s]', "charge-1");
+    await p.click('button[aria-label="Direction"]');
+    await p.click('[role=menuitemradio]:text-is("Decrease")');
+    await p.fill('role=spinbutton[name="Baseline"s]', "2");
+    await p.fill('role=spinbutton[name="Target"s]', "0");
+    await p.fill('role=spinbutton[name="Observation window (seconds)"s]', "60");
+  }, box: 'role=textbox[name="Metric ID"s]', typed: "order_errors", press: 'button:text-is("Review agreement")', then: 'button:text-is("Go")',
+  sends: { path: `/v1/programs/${GOAL}/plan`, pick: b => [b.go, b.revision, b.outcome, b.outcome_id ?? null], want: [true, "a".repeat(64),
+    { goal_sha256: GOAL_DIGEST, owner: "ops", request_ref: "charge-1", metric: "order_errors", baseline: 2, target: 0, direction: "decrease", window_seconds: 60 }, null] } },
+  { name: "A Hub goal agreement inherits the machine owner and request", file: "PlanStep.tsx", at: `#goal/${GOAL}`, again: true, reach: async p => {
+    await serve(p, { [`/v1/programs/${GOAL}/plan`]: {
+      program_id: GOAL, goal_sha256: GOAL_DIGEST, outcome_state: "absent", revision: "b".repeat(64),
+      hub_request: { owner: "owner", request_ref: "a69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf" }, text: "Plan", waiting: true,
+      workspace_approval: { revision: "d".repeat(64), members: [
+        { alias: ".", host: "github.com", repo: "acme/shop", base_ref: "refs/heads/main", base_sha: "1".repeat(40), start_sha: "2".repeat(40) },
+        { alias: "api", host: "github.com", repo: "acme/api", base_ref: "refs/heads/main", base_sha: "3".repeat(40), start_sha: "4".repeat(40) },
+      ] },
+      lines: [{ id: "L1", text: "Track errors", state: "open" }], shown: { at: ago(0.1), on: "record", waits: true, until: null }, how: ["go"],
+    } });
+    await p.click('button:text-is("Define success")');
+    await p.click('button[aria-label="Direction"]');
+    await p.click('[role=menuitemradio]:text-is("Decrease")');
+    await p.fill('role=spinbutton[name="Baseline"s]', "1");
+    await p.fill('role=spinbutton[name="Target"s]', "0");
+    await p.fill('role=spinbutton[name="Observation window (seconds)"s]', "60");
+  }, box: 'role=textbox[name="Metric ID"s]', typed: "order_errors", press: 'button:text-is("Review agreement")', then: 'button:text-is("Go")',
+  sends: { path: `/v1/programs/${GOAL}/plan`, pick: b => [b.go, b.revision, "workspace_approval" in b, b.outcome], want: [true, "b".repeat(64), false,
+    { goal_sha256: GOAL_DIGEST, owner: "owner", request_ref: "a69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf", metric: "order_errors", baseline: 1, target: 0, direction: "decrease", window_seconds: 60 }] } },
   { name: "Leave for a goal: its repositories", file: "Goals.tsx", at: `#goal/${GOAL}`, reach: leave, box: 'role=textbox[name="Repositories (comma separated)"i]', typed: "acme/shop, acme/api", press: GIVE, sends: { path: "/v1/grants", pick: (b) => b.repos, want: ["acme/shop", "acme/api"] } },
   { name: "Leave for a goal: the last day", file: "Goals.tsx", at: `#goal/${GOAL}`, reach: leave, box: 'internal:label="Until (date)"i', typed: DAY, press: GIVE, sends: { path: "/v1/grants", pick: (b) => b.until, want: `${DAY}T23:59:59Z` } },
   { name: "Leave for a goal: how many times", file: "Goals.tsx", at: `#goal/${GOAL}`, reach: leave, box: 'internal:label="How many times"i', typed: "12", press: GIVE, sends: { path: "/v1/grants", pick: (b) => b.limit, want: 12 } },
@@ -340,8 +409,8 @@ export const FIELDS: readonly Field[] = [
   { name: "A repository of an organisation", file: "Admin.tsx", at: "#org/tenants", box: 'input[aria-label="Add a repository to Acme"]', typed: "https://github.com/Acme/Web-App", press: 'td form button', sends: { path: "/v1/orgs/acme/repos", pick: (b) => b.repo, want: "Acme/Web-App" } },
   { name: "Why a known hole is let be", file: "Holes.tsx", at: "#holes", reach: then((p) => serve(p, HOLES), (p) => p.click('button:text-is("Accept the risk")'), (p) => p.fill('dialog >> role=textbox[name="Until"i]', DAY).catch(() => p.fill('dialog input[type=date]', DAY))), box: 'dialog >> role=textbox[name="Why"i]', typed: LINE, press: 'dialog footer button:text-is("Accept the risk")', sends: { path: "/v1/holes/decide", pick: (b) => [b.reason, b.until, b.key], want: [LINE, DAY, "h1"] } },
   { name: "Until when a known hole is let be", file: "Holes.tsx", at: "#holes", reach: then((p) => serve(p, HOLES), (p) => p.click('button:text-is("Accept the risk")'), (p) => p.fill('dialog >> role=textbox[name="Why"i]', LINE)), box: 'dialog input[type=date]', typed: DAY, press: 'dialog footer button:text-is("Accept the risk")', sends: { path: "/v1/holes/decide", pick: (b) => b.until, want: DAY } },
-  { name: "Days to fix a hole", file: "Holes.tsx", at: "#holes", reach: then((p) => serve(p, HOLES), (p) => p.click('button:text-is("The rule")')), box: 'section[aria-label="The rule"] >> role=textbox[name="Critical"i]', typed: "14", keys: true, press: 'button:text-is("Save the rule")', sends: { path: "/v1/holes/rule", pick: (b) => b.fix_by_days, want: { critical: 14 } } },
-  { name: "Private package prefixes", file: "Holes.tsx", at: "#holes", reach: then((p) => serve(p, HOLES), (p) => p.click('button:text-is("The rule")')), box: 'section[aria-label="The rule"] >> role=textbox[name^="Private package prefixes"i]', typed: "acme-, @acme/\ninternal.", keys: true, press: 'button:text-is("Save the rule")', sends: { path: "/v1/holes/rule", pick: (b) => b.private_prefixes, want: ["acme-", "@acme/", "internal."] } },
+  { name: "Days to fix a hole", file: "Holes.tsx", at: "#holes", reach: then((p) => serve(p, HOLES), (p) => p.click('button:text-is("The rule")')), box: 'section[aria-label="The rule"] >> role=textbox[name="Critical"i]', typed: "14", keys: true, press: 'button:text-is("Save the rule")', sends: { path: "/v1/holes/rule", pick: (b) => [b.rule.fix_by_days, b.revision], want: [{ critical: 14 }, "b".repeat(64)] } },
+  { name: "Private package prefixes", file: "Holes.tsx", at: "#holes", reach: then((p) => serve(p, HOLES), (p) => p.click('button:text-is("The rule")')), box: 'section[aria-label="The rule"] >> role=textbox[name^="Private package prefixes"i]', typed: "acme-, @acme/\ninternal.", keys: true, press: 'button:text-is("Save the rule")', sends: { path: "/v1/holes/rule", pick: (b) => b.rule.private_prefixes, want: ["acme-", "@acme/", "internal."] } },
   { name: "The money limit of delivery", file: "Learning.tsx", at: "#repo/acme%2Fshop/delivery", reach: (p) => serve(p, DELIVERY), box: 'role=spinbutton[name="Money limit in dollars (optional)"i]', typed: "25.5", press: 'role=switch[name="Deliver the changes of this repository"i]', sends: { path: "/v1/ship/delivery/on", pick: (b) => b.limit_usd, want: 25.5 } },
   { name: "When a note ends", file: "Learning.tsx", at: "#repo/acme%2Fshop/knowledge", reach: then((p) => serve(p, NOTED), (p) => p.click('summary:has-text("It replaces an older note, or has an end")')), box: 'role=textbox[name="Ends (you can leave this empty)"i]', typed: "@scope/round-money@19.2", keys: true, press: 'button:text-is("Yes, later runs may read it")', sends: { path: "/v1/learning/reviews/n-1/approve", pick: (b) => b.until, want: "@scope/round-money@19.2" } },
   { name: "The end date of delivery", file: "Learning.tsx", at: "#repo/acme%2Fshop/delivery", reach: (p) => serve(p, DELIVERY), box: 'internal:label="End date (optional)"i', typed: DAY, press: 'role=switch[name="Deliver the changes of this repository"i]', sends: { path: "/v1/ship/delivery/on", pick: (b) => String(b.until).slice(0, 10), want: DAY } },
@@ -366,7 +435,7 @@ export const FIELDS: readonly Field[] = [
   door("The address events go to", "EventsOut.tsx", "events_out", EVENTS, "Address", "https://events.example.com/in?a=1&b=2", "Save", "/v1/events/out", (b) => b.address),
   door("The secret name of events", "EventsOut.tsx", "events_out", EVENTS, "Secret name (optional)", "env:EVENTS_KEY-2", "Save", "/v1/events/out", (b) => b.secret_ref, { Address: "https://a.example.com" }),
   { name: "How many past changes to practise on", file: "Practice.tsx", at: "#repo/acme%2Fshop/about", reach: then((p) => serve(p, PRACTICE), (p) => p.click('button:text-is("Practise on past changes")')), box: 'role=textbox[name="How many past changes"i]', typed: "12", refuses: "Write a whole number, 1 or more.", press: 'button:text-matches("^Start($|, )")', sends: { path: "/v1/repo/practice", pick: (b) => b.n, want: 12 } },
-  { name: "The text of a kept file", file: "KnowledgeFolder.tsx", at: "#repo/acme%2Fshop/knowledge", reach: then((p) => serve(p, KEPT), (p) => p.click('table[aria-label="What Loki keeps"] button:has-text("Actions")'), (p) => p.click('[role=menuitem]:has-text("Correct")')), box: 'role=textbox[name="Text of this file"i]', typed: WORDS, press: 'dialog .lk-acts button.lk-main, dialog footer button.lk-main', sends: { path: "/v1/knowledge/folder/file", pick: (b) => b.text, want: WORDS } },
+  { name: "The text and revision of a kept file", file: "KnowledgeFolder.tsx", at: "#repo/acme%2Fshop/knowledge", reach: then((p) => serve(p, KEPT), (p) => p.click('table[aria-label="What Loki keeps"] button:has-text("Actions")'), (p) => p.click('[role=menuitem]:has-text("Correct")')), box: 'role=textbox[name="Text of this file"i]', typed: WORDS, press: 'dialog .lk-acts button.lk-main, dialog footer button.lk-main', sends: { path: "/v1/knowledge/folder/file", pick: (b) => [b.text, b.revision], want: [WORDS, "a".repeat(64)] } },
   { name: "Why a refused place is allowed", file: "Safety.tsx", at: "#run/s/rounds/record", reach: allow, box: 'role=textbox[name="Why"i]', typed: LINE, press: 'button:text-matches("^Allow")', sends: { path: "/v1/grants", pick: (b) => b.why ?? b.note, want: LINE } },
   { name: "The dollars of a team", file: "TeamPools.tsx", at: "#org/members", reach: then((p) => serve(p, POOLS), (p) => p.click('text="Web team"'), (p) => p.fill('aside >> role=textbox[name="Owner (name or email)"i]', "Ana")), box: 'aside >> role=spinbutton[name="Dollars a month"i]', typed: "1250.5", press: 'aside button:text-is("Save")', sends: { path: "/v1/teams/pools", pick: (b) => b.usd, want: 1250.5 } },
   { name: "Who owns the dollars of a team", file: "TeamPools.tsx", at: "#org/members", reach: then((p) => serve(p, POOLS), (p) => p.click('text="Web team"'), (p) => p.fill('aside >> role=spinbutton[name="Dollars a month"i]', "50")), box: 'aside >> role=textbox[name="Owner (name or email)"i]', typed: NAME, press: 'aside button:text-is("Save")', sends: { path: "/v1/teams/pools", pick: (b) => b.owner, want: NAME } },
@@ -382,19 +451,27 @@ export const FIELDS: readonly Field[] = [
   door("The variable a key of team chat is in", "ChatDoor.tsx", "chat", CHAT, "Variable for: Bot token", "TEAM_BOT-2", "Save the names", "/v1/chat/door", (b) => b.token_ref),
   door("A person of team chat", "ChatDoor.tsx", "chat", CHAT, "Member ID", "U0:ab-9", "Match", "/v1/chat/people", (b) => b.chat_user),
   { name: "How many issues a day are taken", file: "BacklogGroups.tsx", at: "#repo/acme%2Fshop/issues", reach: (p) => serve(p, BACKLOG), box: 'role=textbox[name="Issues a day"i]', typed: "12", press: 'button:text-is("Agree and start taking")', sends: { path: "/v1/backlog/take", pick: (b) => b.per_day, want: 12 } },
-  { name: "The name of a playbook", file: "Playbooks.tsx", at: "#org/members", reach: then((p) => serve(p, PLAYBOOKS), (p) => p.click('button:text-is("Write")'), (p) => p.fill('dialog textarea', LINE)), box: 'dialog >> role=textbox[name="Name"s]', typed: NAME, press: 'dialog button:text-is("Save")', sends: { path: "/v1/playbooks", pick: (b) => b.name, want: NAME } },
-  { name: "How the work of a playbook is done", file: "Playbooks.tsx", at: "#org/members", reach: then((p) => serve(p, PLAYBOOKS), (p) => p.click('button:text-is("Write")'), (p) => p.fill('dialog >> role=textbox[name="Name"s]', "Notes")), box: 'dialog textarea', typed: WORDS, press: 'dialog button:text-is("Save")', sends: { path: "/v1/playbooks", pick: (b) => b.body, want: WORDS } },
-  { name: "The repository a playbook runs in", file: "Playbooks.tsx", at: "#org/members", reach: then((p) => serve(p, PLAYBOOKS), (p) => p.click('button:text-is("Run")'), (p) => p.fill('dialog textarea', LINE)), box: 'dialog >> role=textbox[name="Repository (owner/name)"i]', typed: "acme/Web-App.2", press: 'dialog button:text-is("See the expected cost")', then: 'dialog button:text-is("Start")', sends: { path: "/v1/playbooks/pb1/run", pick: (b) => b.repo, want: "acme/Web-App.2" } },
-  { name: "What a playbook is run for", file: "Playbooks.tsx", at: "#org/members", reach: then((p) => serve(p, PLAYBOOKS), (p) => p.click('button:text-is("Run")'), (p) => p.fill('dialog >> role=textbox[name="Repository (owner/name)"i]', "acme/shop")), box: 'dialog >> role=textbox[name="Goal"i]', typed: WORDS, press: 'dialog button:text-is("See the expected cost")', then: 'dialog button:text-is("Start")', sends: { path: "/v1/playbooks/pb1/run", pick: (b) => b.goal, want: WORDS } },
+  { name: "The name of a playbook", file: "Playbooks.tsx", at: "#org/members", reach: then((p) => serve(p, PLAYBOOKS), (p) => p.click('button:text-is("Write a playbook")'), (p) => p.fill('dialog textarea', LINE)), box: 'dialog >> role=textbox[name="Name"s]', typed: NAME, press: 'dialog button:text-is("Save playbook")', sends: { path: "/v1/playbooks", pick: (b) => b.name, want: NAME } },
+  { name: "How the work of a playbook is done", file: "Playbooks.tsx", at: "#org/members", reach: then((p) => serve(p, PLAYBOOKS), (p) => p.click('button:text-is("Write a playbook")'), (p) => p.fill('dialog >> role=textbox[name="Name"s]', "Notes")), box: 'dialog textarea', typed: WORDS, press: 'dialog button:text-is("Save playbook")', sends: { path: "/v1/playbooks", pick: (b) => b.body, want: WORDS } },
+  { name: "The repository a playbook runs in", file: "Playbooks.tsx", at: "#org/members", reach: then((p) => serve(p, PLAYBOOKS), (p) => p.click('button:text-is("Run")'), (p) => p.fill('dialog textarea', LINE)), box: 'dialog >> role=textbox[name="Repository (owner/name)"i]', typed: "acme/Web-App.2", press: 'dialog button:text-is("See the expected cost")', then: 'dialog button:text-is("Start work")', sends: { path: "/v1/playbooks/pb1/run", pick: (b) => [b.repo, /^[a-f0-9-]{36}$/i.test(b.request_id)], want: ["acme/Web-App.2", true] } },
+  { name: "What a playbook is run for", file: "Playbooks.tsx", at: "#org/members", reach: then((p) => serve(p, PLAYBOOKS), (p) => p.click('button:text-is("Run")'), (p) => p.fill('dialog >> role=textbox[name="Repository (owner/name)"i]', "acme/shop")), box: 'dialog >> role=textbox[name="Goal"i]', typed: WORDS, press: 'dialog button:text-is("See the expected cost")', then: 'dialog button:text-is("Start work")', sends: { path: "/v1/playbooks/pb1/run", pick: (b) => b.goal, want: WORDS } },
   { name: "The name of a playbook made from a run", file: "Playbooks.tsx", at: "#run/s/rounds/record", reach: (p) => serve(p, PLAYBOOKS), box: 'role=textbox[name="Playbook name"i]', typed: NAME, press: 'button:text-is("Save as playbook")', sends: { path: "/v1/playbooks", pick: (b) => b.name, want: NAME } },
-  { name: "Whose repositories are scanned", file: "OrgReady.tsx", at: "#org/members", reach: (p) => serve(p, READY), box: 'role=textbox[name="Organisation or owner"i]', typed: "Acme-Web", press: 'button:text-is("Scan")', sends: { path: "/v1/org/ready/scan", pick: (b) => b.owner, want: "Acme-Web" } },
-  { name: "Safe fixes a day", file: "Holes.tsx", at: "#holes", reach: then((p) => serve(p, HOLES), (p) => p.click('button:text-is("The rule")')), box: 'role=textbox[name="Safe fixes Loki starts by itself each day"i]', typed: "3", press: 'button:text-is("Save the rule")', sends: { path: "/v1/holes/rule", pick: (b) => b.fix_safe_a_day, want: 3 } },
+  { name: "Whose repositories are scanned", file: "OrgReady.tsx", at: "#org/members", reach: (p) => serve(p, READY), box: 'role=textbox[name="Organisation or owner"i]', typed: "Acme-Web", press: 'button:text-is("Review owner scan")', then: 'dialog button:text-is("Start scan")', review: ["Acme-Web", READY_SCOPE.host, "download dependencies"], sends: { path: "/v1/org/ready/scan", pick: (b) => b, want: { owner: "Acme-Web", host: READY_SCOPE.host } } },
+  { name: "One repository scan requires scoped owner consent", file: "OrgReady.tsx", at: "#org/members", reach: then((p) => serve(p, READY), async (p: any) => {
+    await p.getByText("Manifest inspected", { exact: true }).waitFor();
+    await p.getByText("Build and tests unchecked.", { exact: false }).waitFor();
+  }), box: 'role=searchbox[name="Search readiness repositories"i]', typed: READY_SCOPE.repo, press: 'button[aria-label="Review scan for acme/shop"]', then: 'dialog button:text-is("Start scan")', review: [READY_SCOPE.host, READY_SCOPE.repo, "Hub organisation", "orders", "download dependencies"], sends: { path: "/v1/org/ready/scan", pick: (b) => b, want: { only: READY_SCOPE } } },
+  { name: "Changed repository scan scope cannot dispatch", file: "OrgReady.tsx", at: "#org/members", reach: then((p) => serve(p, READY), (p: any) => p.route("**/v1/org/ready?*", (r: any) => {
+    const next = { ...READY_SCOPE, host: "replacement.example.invalid" };
+    return r.fulfill({ json: { ...READY_ANSWER, scan_host: next.host, scan_scope: next, rows: [{ ...READY_ANSWER.rows[0], scan_scope: next }] } });
+  })), box: 'role=searchbox[name="Search readiness repositories"i]', typed: READY_SCOPE.repo, press: 'button[aria-label="Review scan for acme/shop"]', then: 'dialog button:text-is("Start scan")', review: [READY_SCOPE.host], blocks: "/v1/org/ready/scan", shows: "The readiness update could not be confirmed." },
+  { name: "Safe fixes a day", file: "Holes.tsx", at: "#holes", reach: then((p) => serve(p, HOLES), (p) => p.click('button:text-is("The rule")')), box: 'role=textbox[name="Safe fixes Loki starts by itself each day"i]', typed: "3", press: 'button:text-is("Save the rule")', sends: { path: "/v1/holes/rule", pick: (b) => b.rule.fix_safe_a_day, want: 3 } },
   { name: "The target of Montrics", file: "Montrics.tsx", at: "#montrics", reach: then((p) => serve(p, TARGET), (p) => p.click('button:has-text("Set a target")')), box: 'role=spinbutton[name="At most"i]', typed: "2.5", press: 'button:text-is("Set target")', sends: { path: "/v1/montrics/target", pick: (b) => b.goal_ms, want: 9_000_000 } },
   ...([["Name", NAME, "name", "rule"], ["Words a line must hold", `"card declined" & it's late`, "rule", "rule"], ["Environment variable", "SIGNAL_KEY-2", "secret_ref", "rule"], ["Label", "bug: from a customer", "label", "github"]] as const).map(([label, typed, key, kind]) => sender(label, typed, key, kind)),
   { ...sender("Secret", "s-'a'\"b\"&c:1", "secret", "rule"), box: '#part-signals input[type=password]' },
   { name: "What a rule of versions is about", file: "Estate.tsx", at: "#wide", reach: then((p) => serve(p, ESTATE), (p) => p.fill('role=textbox[name="At least version"i]', "22")), box: 'role=textbox[name="What (for example runtime:node)"i]', typed: "package:@acme/ui-kit", press: 'button:text-is("Add rule")', sends: { path: "/v1/estate/rules", pick: (b) => b.key, want: "package:@acme/ui-kit" } },
   { name: "The least version of a rule", file: "Estate.tsx", at: "#wide", reach: then((p) => serve(p, ESTATE), (p) => p.fill('role=textbox[name="What (for example runtime:node)"i]', "runtime:node")), box: 'role=textbox[name="At least version"i]', typed: "22.1.0-rc.1", press: 'button:text-is("Add rule")', sends: { path: "/v1/estate/rules", pick: (b) => b.version, want: "22.1.0-rc.1" } },
-  { name: "The repository a proposal starts in", file: "Proposals.tsx", at: "#needs", reach: then((p) => serve(p, PROPOSED), (p) => p.click('button:text-is("Accept")')), box: 'dialog >> role=textbox[name="Repository (owner/name)"i]', typed: "acme/Web-App.2", press: 'dialog button:text-is("See the expected cost")', sends: { path: "/v1/proposals/pr1/decide", pick: (b) => b.repo, want: "acme/Web-App.2" } },
+  { name: "The repository a proposal starts in", file: "Proposals.tsx", at: "#needs", reach: then((p) => serve(p, PROPOSED), (p) => p.click('button:text-is("Accept")')), box: 'dialog >> role=textbox[name="Repository (owner/name)"i]', typed: "acme/Web-App.2", press: 'dialog button:text-is("See the expected cost")', sends: { path: "/v1/proposals/pr1/decide", pick: (b) => [b.repo, /^[a-f0-9-]{36}$/i.test(b.request_id)], want: ["acme/Web-App.2", true] } },
   { name: "A remark on a part of the explanation", file: "Explained.tsx", at: "#run/s/rounds/promised", reach: then((p) => serve(p, { ...PIECE(), ...EXPLAINED }), (p) => p.click('summary:has-text("Remark on this part")')), box: 'role=textbox[name="Your remark"s]', typed: WORDS, press: 'button:text-is("Send the remark")', sends: { path: "/v1/runs/s/rounds/retry", pick: (b) => b.note, want: `About src/money/round.ts:12: "The total is rounded once."\n${WORDS}` } },
   { name: "A remark on a line of the change", file: "Explained.tsx", at: "#run/s/rounds", reach: then(changeSeen, (p) => p.click(`[data-testid=change-view] button:has-text("${CHANGED}")`), (p) => p.click('.lk-dl.is-add button')), box: 'role=textbox[name^="Your remark on"i]', typed: WORDS, press: 'button:text-is("Keep the remark")', sends: { path: "/v1/work/rounds/remarks", pick: (b) => b.words, want: WORDS } },
   { name: "Your words for a pull request", file: "Explained.tsx", at: "#run/s/rounds", reach: changeSeen, box: 'role=textbox[name="Your words for the pull request"i]', typed: WORDS, press: 'button:text-is("Ask for changes")', sends: { path: "/v1/work/rounds/verdict", pick: (b) => b.words, want: WORDS } },
@@ -483,7 +560,15 @@ export function serveHub(dist: string, row: (o: Record<string, unknown>) => Reco
     }
     const said = more(u);
     if (said) return said;
-    if (path === "/v1/work" && u.searchParams.get("state")) return json({ ...(answers[path] as object), facets: { repos: ["acme/shop", "acme/api"].map((value) => ({ value, n: 1 })), people: [] }, states: { all: 0 }, hidden: { count: 0 }, checking: false }); // asked by state, the real route answers with these (routes/work.ts)
+    if (path === "/v1/work" && u.searchParams.get("state")) {
+      const checking = u.searchParams.get("repo") === "acme/checking";
+      const homeMerged = u.searchParams.get("state") === "merged" && u.searchParams.get("limit") === "5";
+      const base = answers[path] as { work: unknown[] };
+      const latest = { ...ATTEMPT, source_id: "second-source", run_id: "same-title-retry", verdict: "FAILED" };
+      const piece = PIECE({ attempts: 2, latest, runs: [latest, ATTEMPT], state: "merged" })["/v1/work/rounds"].work;
+      const work = checking ? [{ ...piece, origin_repo: "acme/checking", title: "Checking work", state: "running" }] : homeMerged ? [piece] : base.work;
+      return json({ ...base, work, facets: { repos: ["acme/shop", "acme/api"].map((value) => ({ value, n: 1 })), people: [] }, states: { all: work.length }, total: work.length, hidden: { count: 0 }, checking });
+    }
     if (path in answers) return json(answers[path]);
     return hubAsset(dist, path);
   } });
@@ -517,8 +602,15 @@ export async function tryField(p: any, f: Field, hub: HubStandIn): Promise<strin
     return (await kept(f.typed)) && (await p.locator(".err, .msg.bad").count()) === 0 ? null : "the words did not stay, or an error is shown";
   }
   await p.locator(f.press).first().click();
+  if (f.review) {
+    const words = (await p.locator("dialog[open]").allInnerTexts()).join(" ");
+    if (hub.sent.some((entry) => entry.path === (f.sends?.path ?? f.blocks))) return "review sent an operation before consent";
+    for (const part of f.review) if (!words.includes(part)) return `the review omits ${part}`;
+  }
   if (f.then) await p.locator(f.then).first().click();
-  if (f.shows) return p.getByText(f.shows).first().waitFor().then(() => null, async () => `the page does not show ${f.shows}; it says: ${(await p.locator("dialog").allInnerTexts()).join(" | ").slice(0, 300)}`);
+  if (f.shows) return p.getByText(f.shows).first().waitFor().then(() =>
+    f.blocks && hub.sent.some((entry) => entry.path === f.blocks) ? "a stale review dispatched an operation" : null,
+  async () => `the page does not show ${f.shows}; it says: ${(await p.locator("dialog").allInnerTexts()).join(" | ").slice(0, 300)}`);
   if (f.goes) return p.waitForFunction((h: string) => location.hash === h, f.goes).then(() => null, async () => `it opened ${await p.evaluate(() => location.hash)}`);
   const until = Date.now() + 5000;
   let got = hub.sent.filter((x) => x.path === f.sends!.path).at(-1);

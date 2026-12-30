@@ -102,7 +102,8 @@ export async function conformance(x: { card: AgentCard; send: (r: JsonRpcRequest
   });
   await check(4, "cancel, then get says canceled", async () => {
     await ask("CancelTask", { id });
-    must(((await ask("GetTask", { id })).result as Task | undefined)?.status.state === "TASK_STATE_CANCELED", "not canceled");
+    const task = (await ask("GetTask", { id })).result as Task | undefined;
+    must(task?.id === id && task.status.state === "TASK_STATE_CANCELED", "the requested task was not returned as canceled");
   });
   await check(5, "an unknown task is not found", async () => { must((await ask("GetTask", { id: "a2a-none" })).error?.code === RPC.notFound, "no not-found error"); });
   return out;

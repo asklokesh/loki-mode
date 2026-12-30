@@ -1,13 +1,13 @@
 // The sections of Settings, Access and of the Audit log, each pure in its props: who may do what, the endpoints code may go to, how long records are kept,
 // the organisations of this Hub, the keys for programs and the audit records. Org.tsx loads them. Every change goes to the route the command line's own
 // changes are recorded beside, so both leave the same audit row; the server refuses whoever may not. useDo is the one way a button here says what came of it.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { AllowedEndpoint, AuditFilter, AuditPage, AuditRecord, Retention, Tenant, TokenRow } from "../api";
 import { pulse } from "../lib/pulse";
 import { ago, day, ORG_CLI, tokenState } from "../lib/model";
-import { Button, TextField, toast, CopyButton } from "./Controls";
+import { Button, ConfirmDialog, TextField, toast, CopyButton } from "./Controls";
 import { DataTable, FilterBar, type Column, usePhone } from "./Table";
-import { Empty, Note, Tag, Time } from "./Status";
+import { Empty, Tag, Time } from "./Status";
 import { ownerName } from "./VerifySetup";
 import { StateWord } from "./LabelWord";
 
@@ -24,9 +24,12 @@ type Act = () => Promise<string>;
 /** One action: busy while it runs, then a toast says what came of it (the server's own sentence when it failed). */
 export function useDo(): { busy: boolean; run: (f: Act) => Promise<boolean> } {
   const [busy, setBusy] = useState(false);
+  const active = useRef(false);
   const run = async (f: Act): Promise<boolean> => {
+    if (active.current) return false;
+    active.current = true;
     setBusy(true);
-    try { toast({ text: await f() }); pulse(); return true; } catch (e) { toast({ text: (e as Error).message, error: true }); return false; } finally { setBusy(false); }
+    try { toast({ text: await f() }); pulse(); return true; } catch (e) { toast({ text: (e as Error).message, error: true }); return false; } finally { active.current = false; setBusy(false); }
   };
   return { busy, run };
 }
@@ -54,23 +57,28 @@ export function RolesTable() {
 /** The host of an address that was pasted whole; anything else as it was typed, for the server to refuse by name. */
 const hostText = (t: string): string => /^https?:\/\/([^/?#\s]+)[^\s]*$/i.exec(t.trim())?.[1] ?? t.trim();
 export function Endpoints({ endpoints, onSet }: { endpoints: readonly AllowedEndpoint[]; onSet: (host: string, allowed: boolean) => Promise<void> }) {
-  const [host, setHost] = useState("");
+  const [host, setHost] = useState(""), [removing, setRemoving] = useState<string | null>(null);
   const { busy, run } = useDo();
   const cols: Column<AllowedEndpoint>[] = [
     { key: "host", label: "Address", cell: (e) => <code className="lk-long">{e.host}</code> },
     { key: "by", label: "Added by", from: 1280, cell: (e) => e.set_by },
     { key: "at", label: "When", from: 1280, w: 110, cell: (e) => <Time at={e.set_at} /> },
-    { key: "do", label: "", w: 96, num: true, cell: (e) => <Button small kind="plain" disabled={busy} aria-label={`Remove ${e.host}`} onClick={() => void run(async () => { await onSet(e.host, false); return endpoints.length === 1 ? "Saved. With an empty list, code may go to any endpoint." : "Saved."; })}>Remove</Button> },
+    { key: "do", label: "", w: 96, num: true, cell: (e) => <Button small kind="plain" disabled={busy} aria-label={`Remove ${e.host}`} onClick={() => setRemoving(e.host)}>Remove</Button> },
   ];
   return (
     <section className="lk-sect" aria-label="Places Loki may reach">
       <h2>Places Loki may reach</h2>
-      <p className="lk-f2">{endpoints.length ? "A run starts only when its model is behind one of these. Any other is stopped before it sends any code." : "No list is set, so a run may send code to whichever model it was given. Add an address, and only listed ones are used from then on."}</p>
+      <p className="lk-f2">{endpoints.length ? "Endpoint restrictions are active. If a run is blocked, check its model host against this list before retrying." : "Endpoint restrictions are off. Add a model host to restrict where runs can send code."}</p>
       {endpoints.length === 0 ? null : <DataTable label="Allowed endpoints" columns={cols} rows={[...endpoints]} rowId={(e) => e.host} flush summary={(e) => ({ title: e.host, facts: "", right: cols.length > 1 ? cols[cols.length - 1]!.cell(e, { selected: false, slot: (i) => i }) : undefined })} />}
       <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (host.trim() && !busy) void run(async () => { await onSet(hostText(host), true); setHost(""); return "Saved. Runs that start from now on are held to this list."; }); }}>
         <TextField kind="code" label="Address" value={host} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setHost(e.target.value)} placeholder="api.example.com" help="The host only, with no https and no path. A star stands for every host under a name: *.example.com." width="m" />
-        <Button type="submit" disabled={busy || !host.trim()}>Allow it</Button>
+        <Button type="submit" disabled={busy || !host.trim()}>Allow host</Button>
       </form>
+      {removing && endpoints.some((e) => e.host === removing) ? <ConfirmDialog key={removing}
+        title={`Remove ${removing} from allowed endpoints?`}
+        say={endpoints.length === 1 ? "This is the last allowed endpoint. Removing it turns off endpoint restrictions for future runs." : "Future runs can no longer reach this endpoint unless another entry allows it. If the list becomes empty, endpoint restrictions turn off."}
+        verb={endpoints.length === 1 ? "Remove and turn off restrictions" : "Remove endpoint"} busy={busy} onClose={() => setRemoving(null)}
+        onConfirm={() => void run(async () => { await onSet(removing, false); setRemoving(null); return "Endpoint removed."; })} /> : null}
     </section>
   );
 }
@@ -84,25 +92,42 @@ const KEPT: [keyof Retention, string, string][] = [
 ];
 export function RetentionForm({ retention, onSet }: { retention: Retention; onSet: (r: Partial<Retention>) => Promise<void> }) {
   const start = Object.fromEntries(KEPT.map(([k]) => [k, retention[k] === null ? "" : String(retention[k])])) as Record<keyof Retention, string>;
-  const [days, setDays] = useState(start);
-  const [sure, setSure] = useState(false);
+  const [draft, setDraft] = useState<Partial<Record<keyof Retention, string>>>({});
+  const [reviewed, setReviewed] = useState<string | null>(null);
+  const days = { ...start, ...draft };
   const { busy, run } = useDo();
   const changed = KEPT.map(([k]) => k).filter((k) => days[k].trim() !== start[k]);
   const wrong = changed.filter((k) => days[k].trim() !== "" && !/^[1-9]\d{0,4}$/.test(days[k].trim()));
-  const shorter = changed.some((k) => days[k].trim() !== "" && (retention[k] === null || Number(days[k]) < retention[k]!));
-  const save: Act = async () => { await onSet(Object.fromEntries(changed.map((k) => [k, days[k].trim() === "" ? null : Number(days[k])]))); return "Saved."; };
+  const shorter = KEPT.filter(([k]) => changed.includes(k) && days[k].trim() !== "" && (retention[k] === null || Number(days[k]) < retention[k]!));
+  const review = JSON.stringify(changed.map((k) => [k, start[k], days[k].trim()]));
+  const sure = shorter.length > 0 && reviewed === review;
+  const save: Act = async () => {
+    await onSet(Object.fromEntries(changed.map((k) => [k, days[k].trim() === "" ? null : Number(days[k])])));
+    setDraft({}); setReviewed(null);
+    return "Saved.";
+  };
+  const submit = (): void => {
+    if (!changed.length || wrong.length || busy) return;
+    if (shorter.length && !sure) {
+      setReviewed(review);
+      return;
+    }
+    void run(save);
+  };
   return (
     <section className="lk-sect" aria-label="How long records are kept">
       <h2>How long records are kept</h2>
       <p className="lk-f2">How many days each kind of record is kept. Leave one empty and it is kept.</p>
-      <form onSubmit={(e) => { e.preventDefault(); if (!changed.length || wrong.length || busy) return; if (shorter && !sure) setSure(true); else { setSure(false); void run(save); } }}>
+      <form onSubmit={(e) => { e.preventDefault(); submit(); }}>
         {KEPT.map(([k, name, what]) => (
-          <TextField kind="number" key={k} label={name} width="s" inputMode="numeric" help={what} placeholder="Kept" value={days[k]} error={wrong.includes(k) ? "Write a whole number of days, such as 90, or leave it empty." : undefined} onChange={(e) => { setSure(false); setDays({ ...days, [k]: e.target.value }); }} />
+          <TextField kind="number" key={k} label={name} width="s" inputMode="numeric" help={what} placeholder="Kept" value={days[k]} disabled={busy} error={wrong.includes(k) ? "Write a whole number of days, such as 90, or leave it empty." : undefined} onChange={(e) => { setReviewed(null); setDraft((d) => ({ ...d, [k]: e.target.value })); }} />
         ))}
-        {sure ? <Note tone="warn" icon="alert">Records that are older than this are removed within the hour, and nobody can bring them back.</Note> : null}
+        <div role="status">
+          {sure ? <p className="lk-note">Retention will change to {shorter.map(([key, name]) => `${days[key]} days for ${name.toLowerCase()}`).join(", ")}. Records older than those limits are permanently removed within the hour.</p> : null}
+        </div>
         <div className="lk-acts">
-          <Button type="submit" kind={sure ? "harm" : "main"} disabled={busy || !changed.length || wrong.length > 0}>{sure ? "Remove the older records" : "Save"}</Button>
-          {sure ? <Button onClick={() => { setSure(false); setDays(start); }}>Leave it as it was</Button> : null}
+          <Button type="submit" kind={sure ? "harm" : "main"} disabled={busy || !changed.length || wrong.length > 0}>{sure ? "Confirm shorter retention" : shorter.length ? "Review shorter retention" : "Save"}</Button>
+          {sure ? <Button disabled={busy} onClick={() => setReviewed(null)}>Keep editing</Button> : null}
         </div>
       </form>
     </section>
@@ -162,7 +187,11 @@ export function Tokens({ tokens }: { tokens: readonly TokenRow[] }) {
   return (
     <section className="lk-sect" aria-label="Keys for programs">
       <h2>Keys for programs</h2>
-      <p className="lk-f2">A key is shown once, when it is made. This Hub keeps only a hash of it. To make one, run <code>{ORG_CLI.tokens}</code> on the Hub's machine. To end one, run <code>loki control tenancy token revoke &lt;id|name&gt;</code> there. A Create button and a Revoke button join when the Hub has a route for them.</p>
+      <details>
+        <summary>Replace or revoke a key</summary>
+        <p className="lk-f2">If a program still needs access after its key expires or is revoked, create a replacement on the Hub's machine with <code>{ORG_CLI.tokens}</code> and update the program. Save the new key when it appears. The Hub shows it only once.</p>
+        <p className="lk-f2">To revoke a key, run <code>loki control tenancy token revoke &lt;id|name&gt;</code> on the Hub's machine.</p>
+      </details>
       <DataTable label="Keys for programs" columns={cols} rows={[...tokens]} rowId={(t) => t.id} flush summary={(t) => ({ title: t.name, facts: `${TOKEN_WORD[tokenState(t)]}, last used ${t.last_used_at ? ago(t.last_used_at) : "never"}` })} empty={<Empty small icon="key" title="No key yet">No program has a key to this organisation.</Empty>} />
     </section>
   );
@@ -205,7 +234,10 @@ export function Audit({ page, loading, filter, onFilter, onMore, onExport, onOpe
         right={<><Button small icon="save" onClick={() => void onExport("csv")}>Save as a table</Button><Button small icon="save" onClick={() => void onExport("jsonl")}>Save as JSON lines</Button></>} />
       <DataTable label="Audit log" columns={cols} rows={rows} rowId={(x) => x.k} openId={openId} onPeek={(x) => onOpen(x.r)} loading={loading && rows.length === 0}
         summary={({ r }) => ({ title: `${r.actor ?? "Not recorded"}: ${r.action ?? ""}`, facts: `${ago(r.ts)}${r.result ? ` · ${resultWord(r.result)}` : ""}` })}
-        empty={<Empty icon="list" title={set ? "No record matches" : "Nothing has been recorded yet"}>{page.next_cursor ? "Nothing in the newest records matches. Older ones have not been looked through yet." : set ? "Clear a filter to see more." : "Changes made here and by the command line show up in this list."}</Empty>} />
+        empty={<Empty icon="list" title={page.next_cursor ? "No matches in the records loaded" : set ? "No record matches" : "Nothing has been recorded yet"}
+          action={set && !page.next_cursor ? <Button small onClick={() => onFilter({})}>Clear audit filters</Button> : undefined}>
+          {page.next_cursor ? "Show older records to continue searching." : set ? null : "Changes made here and by the command line show up in this list."}
+        </Empty>} />
       {page.next_cursor ? <div className="lk-acts"><Button busy={loading} onClick={onMore}>Show older records</Button></div> : null}
       <p className="lk-f2 lk-sm">Runs, what people and services did through the Hub, and policy decisions. Reading a page is not recorded. Nothing here can change a record.</p>
     </>

@@ -96,7 +96,7 @@ function Put({ repo, target, a, onDone, environment = (typeof a.body?.["environm
       <div className={phone ? "lk-field" : "lk-line"}><Button full={phone} busy={read.busy} disabled={send.busy} aria-expanded={!!plan} onClick={() => (plan ? setPlan(null) : look())}>{a.label}</Button></div>
       {plan ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); yes(); }}>
-          <p>This is what would change in {environment}. Nothing is changed until you say yes.</p>
+          <p className="lk-long">Review the build for {target} in {environment}, from {repo}. Confirm to apply this plan.</p>
           <PlanText plans={plan.plans} environment={environment} />
           {row && !matches ? <Note tone="bad">The plan does not identify one build for {target} in {environment}. Read it again.</Note> : !plan.can_decide ? <Note>Only the owner of this Hub can move a build here.</Note> : null}
           {needsWord && can ? <TextField label={`Type ${environment} to confirm`} kind="code" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}

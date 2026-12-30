@@ -419,6 +419,31 @@ await leg("the first administrator: the owner makes a person an admin of the Hub
   const me = await api(h, "GET", "/v1/me", r.json.token); eq([me.json.name, me.json.role, me.json.org], ["Ana Root", "admin", org], "an admin of the owner's organisation");
   eq((await api(h, "POST", "/v1/setup/admin", r.json.token, { name: "Eve", email: "eve@corp.example" })).status >= 400, true, "not for a signed-in admin"); eq(audits(h, "setup.admin").map((x) => x.result), ["refused", "ok"], "audited"); h.stop();
 });
+await leg("the original setup receipt survives a lost reply with no second grant or sign-in", async () => {
+  const h = hub();
+  try {
+    const org = ten.ownerOrg(h.db) as string, request_id = "10000000-0000-4000-8000-000000000001";
+    const next = "10000000-0000-4000-8000-000000000002";
+    const user = "setup@corp.example", body = { email: user, name: "Setup Person", request_id };
+    const path = `/v1/setup/admin?request_id=${request_id}`;
+    eq((await api(h, "GET", path, OWNER)).status, 404, "unseen request held");
+    const response = await api(h, "POST", "/v1/setup/admin", OWNER, body);
+    eq([response.status, response.json.request_id], [200, request_id], "original committed");
+    const read = await api(h, "GET", path, OWNER);
+    eq(read.json, { ok: true, org, user, request_id, state: "accepted" }, "owner readback contains no session token");
+    ok((await api(h, "GET", path, response.json.token)).status >= 400, "scoped administrator cannot read the owner receipt");
+    eq((await api(h, "GET", path + "&request_id=" + request_id, OWNER)).status, 400, "ambiguous request refused");
+    for (const replay of [body, { ...body, email: "other@corp.example" }, { ...body, request_id: next }])
+      eq((await api(h, "POST", "/v1/setup/admin", OWNER, replay)).status, 409, "replay has no access effects");
+    eq(audits(h, "setup.admin").map(x => x.result), ["ok"], "one grant audit");
+    eq(audits(h, "setup.admin.receipt").map(x => x.result), ["accepted"], "one receipt audit");
+    const sessions = h.db.$client.query("select id from api_tokens where org_id=? and user_id=? and name like 'signin-setup-%'").all(org, user) as { id: string }[];
+    eq(sessions.length, 1, "one sign-in created");
+    ten.revokeToken(h.db, { orgId: org, ref: sessions[0]!.id });
+    eq((await api(h, "GET", path, OWNER)).status, 404, "revoked original cannot confirm a current setup");
+    eq((await api(h, "POST", "/v1/setup/admin", OWNER, { ...body, request_id: next })).status, 409, "use People for a new sign-in");
+  } finally { h.stop(); }
+});
 // ---- access (13.23.1): who an invite may bring in, what a removal or a required company sign-in ends, and what a link needs ----
 const take = async (h: Hub, path: string, name: string, email: string) => { const r = await fetch(`${h.url}/invite/${path.split("/invite/")[1]}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, email }) }); return { status: r.status, json: await r.json() as any }; };
 const person = (h: Hub, org: string, id: string, role: string) => { ten.createUser(h.db, { id }); ten.setMembership(h.db, { orgId: org, userId: id, role }); };
@@ -689,4 +714,5 @@ await leg("people: a run counts for its person under this machine's code host lo
 });
 idpServer.stop(true);
 for (const l of out) console.log(l);
+if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
 process.exit(0);

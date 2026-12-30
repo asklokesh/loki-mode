@@ -19,7 +19,7 @@ export type DeliverUndo = "disarm" | "revert" | "take_back_preview" | "take_back
 export interface DeliverStep { n: number; at: string; state: DeliverStateName; act: DeliverAct | null; by: string | null; say: string; ok: boolean; undo: DeliverUndo | null; undone: boolean; ids: ActIds; trace_id: string | null }
 /** press: a person's own undo of step n, and the process that does it. Loki finishes it when that process died. */
 export interface DeliverIntent { attempt?: string; key: string; act: DeliverAct; at: string; press?: { by: string; n: number; host: string; pid: number; start: string } }
-export interface DeliveryRecord { v: 1; queue_request?: QueueRequest; worker_proof?: true; withdraw_status?: true; withdraw_reason?: string; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[] }
+export interface DeliveryRecord { v: 1; queue_request?: QueueRequest; queue_approval?: string; worker_proof?: true; withdraw_status?: true; withdraw_reason?: string; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[] }
 type R<T = undefined> = AdapterResult<T>;
 /** How many minutes one look at the live app holds, and the least time between the two looks that blame a change. */
 export const JOURNEYS_EVERY = 10;
@@ -74,7 +74,7 @@ export interface DeliverDeps {
   ownersCurrent?(r: DeliveryRecord): Promise<boolean>;
   reversal?(r: DeliveryRecord, place: Place): "done" | "not" | "unknown";
   /** The answer now, reported on the commit. Asked again before a merge is armed and for as long as it is. */
-  mergeAnswer(r: DeliveryRecord, head: string): Promise<R<{ may: boolean; category: string; reasons: string[]; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number }>>;
+  mergeAnswer(r: DeliveryRecord, head: string): Promise<R<{ may: boolean; category: string; reasons: string[]; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; queue_approval?: string }>>;
   withdrawStatus?(head: string): Promise<R>;
   arm(r: DeliveryRecord, head: string): Promise<R>;
   disarm(r: DeliveryRecord): Promise<R>;
@@ -398,7 +398,11 @@ function recordsFrom(recordDir: string, journal: ReturnType<typeof deliveryJourn
       const q = requests.get(r.change);
       if (q?.github) {
         if (q.repo !== r.repo || q.change !== r.change || q.head !== r.head || q.base !== r.base ||
-            (r.queue_request && r.queue_request.request !== q.request)) throw new Error("queue request differs");
+            (r.queue_request && (r.queue_request.request !== q.request ||
+              !isDeepStrictEqual(r.queue_request.github, q.github) ||
+              (r.queue_request.entry && r.queue_request.entry !== q.entry) ||
+              (r.queue_request.group && r.queue_request.group !== q.group) ||
+              (r.queue_request.final && r.queue_request.final !== q.final)))) throw new Error("queue request differs");
         r.queue_request = q;
         const terminal = terminals.get(r.change);
         const confirmed = terminal && terminal.commit === q.head && terminal.data.repo === q.repo &&
@@ -829,6 +833,8 @@ async function checkIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Pr
   else delete r.receipt_pin;
   if (may && res.value.status_app_id) r.status_app_id = res.value.status_app_id;
   else delete r.status_app_id;
+  if (may && res.value.queue_approval) r.queue_approval = res.value.queue_approval;
+  else delete r.queue_approval;
   if (may && res.value.customer_base) {
     if (res.value.customer_pin) r.customer_pin = res.value.customer_pin;
     else delete r.customer_pin;
@@ -1299,7 +1305,7 @@ export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<D
     const outcome = await deps.githubQueue(r, r.state === "answered" && deps.mergeTurn(r));
     if (outcome && "wait" in outcome) {
       if (outcome.revoke && pendingGitHubQueue(r)) return withdrawQueue(r, deps, outcome.wait);
-      if (outcome.revoke && deps.withdrawStatus && r.head && r.done.includes(mayKey(r)) && !r.merge_commit)
+      if (outcome.revoke && !r.queue_request && deps.withdrawStatus && r.head && r.done.includes(mayKey(r)) && !r.merge_commit)
         return withdrawPending(r, deps, before, outcome.wait);
       return hold(r, deps, before, outcome.wait);
     }
@@ -1328,7 +1334,7 @@ export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<D
   if (deps.queueGuard && ["opened", "answering", "up_to_date", "answered", "armed", "waiting_for_merge", "merged", "preview", "staging", "waiting_for_yes"].includes(r.state)) {
     const why = await deps.queueGuard(r).catch(() => "The queue evidence could not be confirmed. Review the pull request on the host.");
     if (why) {
-      if (deps.withdrawStatus && (mayBeArmed(r) || (r.done.includes(mayKey(r)) && !r.merge_commit))) {
+      if (!r.queue_request && deps.withdrawStatus && (mayBeArmed(r) || (r.done.includes(mayKey(r)) && !r.merge_commit))) {
         delete r.recheck_host;
         return withdrawPending(r, deps, before, why);
       }

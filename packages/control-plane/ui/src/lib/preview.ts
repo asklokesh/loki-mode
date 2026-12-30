@@ -6,7 +6,7 @@ import { hubGet } from "./pages";
 
 export interface PreviewRow { id: string; address: string; state: string; by: string; at: string }
 export interface PointRow { id: string; route: string; element: string; text: string; by: string; state: string; work: string | null; /** where a yes starts the work */ repo?: string; shown: string; /** the mark of the text shown, sent back with the yes */ seen?: string; expected: Expected | null; at: string }
-export interface Running { id: string; address: string; by: string; at: string; data?: string | null; commit?: string | null }
+export interface Running { id: string; address: string; by: string; at: string; data?: string | null; commit?: string | null; availability?: "reported" | "unconfirmed" | "superseded" }
 export interface PreviewAnswer {
   previews?: PreviewRow[];
   points: PointRow[];
@@ -16,6 +16,7 @@ export interface PreviewAnswer {
   running?: Running | null;
   starting?: boolean;
   failed?: { why: string } | null;
+  ended?: { why: string } | null;
   open_say?: string | null;
 }
 export interface SeenPicture { route: string; before?: string | null; after?: string | null }
@@ -35,6 +36,7 @@ export function seeWords(a: PreviewAnswer, seen: Seen | null): { only: string | 
   const lines: string[] = [];
   if (starting) lines.push("Starting the change on the Hub's computer.");
   if (!running && !starting && a.failed) lines.push(a.failed.why);
+  if (!running && !starting && a.ended) lines.push(a.ended.why);
   if (!running && !starting && !open && a.open_say) lines.push(a.open_say);
   const shown = (seen?.pictures?.length ?? 0) + (seen?.answers?.length ?? 0) > 0 || (seen?.lines ?? []).some((l) => !!l.before || !!l.after);
   return { only: null, lines, open, stop: !!running && !!a.can.stop, note: shown ? PICTURE_SAY : null, starting: starting && a.can.stop ? a.previews?.find((p) => p.state === "starting")?.id ?? null : null };

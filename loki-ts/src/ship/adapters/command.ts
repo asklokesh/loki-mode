@@ -11,7 +11,9 @@ export interface OpenPlan { ok: boolean; changes: string[]; note: string; unsupp
 const NO_WAIT = 2_147_483_647; // runStep needs a number; Loki sets no wait of its own, so this is the largest the timer takes
 const first = (s: string): string => s.trim().split("\n")[0]!.slice(0, 200);
 const specOf = (r: DeployRequest): CommandSpec | undefined => (r.target as { command?: CommandSpec }).command;
-const fill = (r: DeployRequest, argv: readonly string[]): string[] => argv.map((a) => a.replaceAll("{commit}", r.commit).replaceAll("{environment}", r.environment).replaceAll("{target}", r.target.name));
+const fill = (r: DeployRequest, argv: readonly string[]): string[] =>
+  argv.map((a) => a.replace(/\{commit\}|\{environment\}|\{target\}/g,
+    (token) => token === "{commit}" ? r.commit : token === "{environment}" ? r.environment : r.target.name));
 const run = (r: DeployRequest, argv: readonly string[]) => runStep(fill(r, argv), { cwd: r.repoDir, secrets: r.secrets, timeoutMs: NO_WAIT, env: r.env });
 const no = (note: string, more: Partial<Said> = {}): Said => ({ ok: false, ref: null, url: null, note, ...more });
 

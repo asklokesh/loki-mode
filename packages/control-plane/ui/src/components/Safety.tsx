@@ -2,7 +2,7 @@
 // New file: no component owns what a run reached or whether its facts may be trusted. Reads GET /v1/runs/:source/:run/safety; marking a run not trusted is a person's act.
 // A refused host is allowed here, or on the card of a paused run (PausedPlaces.tsx), by one press of a person: POST /v1/grants, then the run goes on or starts again.
 import { useEffect, useRef, useState } from "react";
-import { distrustRun, get, getRunSafety, sendJson, type Grant, type RunSafety } from "../api";
+import { distrustRun, get, getRunSafety, probeWhoami, sendJson, type Grant, type RunSafety, type WhoAmI } from "../api";
 import { useAct } from "../lib/data";
 import { ago } from "../lib/model";
 import { Button, Field, Select, TextArea, TextField } from "./Controls";
@@ -115,7 +115,7 @@ function AllowHost({ source, run, repo, host, then, grant, read, onDone }: { sou
 }
 
 /** The refused hosts, each with its press. The name is an agent's choice: shown as text, in full. */
-export function RefusedHosts({ source, run, repo, rows, then, grants, onDone }: { source: string; run: string; repo: string | null | undefined; rows: { host: string; count?: number }[]; then: Then; /** null while they are not read, or could not be */ grants: Grant[] | null; onDone: () => void }) {
+export function RefusedHosts({ source, run, repo, rows, then, grants, onDone, mayGrant = true }: { source: string; run: string; repo: string | null | undefined; rows: { host: string; count?: number }[]; then: Then; /** null while they are not read, or could not be */ grants: Grant[] | null; onDone: () => void; mayGrant?: boolean }) {
   const read = grants?.length === 0 ? NONE : grants;
   return (
     <>
@@ -123,7 +123,7 @@ export function RefusedHosts({ source, run, repo, rows, then, grants, onDone }: 
         <li key={r.host}>
           <span className="lk-mono lk-long">{r.host}</span>{r.count === undefined ? "" : `: ${r.count} request${s(r.count)}`}
           {r.host.split(".").some((l) => l.startsWith("xn--")) ? <p className="lk-sm">This name has letters that are not plain Latin. Read it letter by letter before you allow it.</p> : null}
-          {repo ? <AllowHost key={`${source}/${run}/${r.host}`} source={source} run={run} repo={repo} host={r.host} then={then} grant={grants?.find((g) => g.targets[0] === r.host.toLowerCase() && liveGrant(g))} read={read} onDone={onDone} /> : null}
+          {repo && mayGrant ? <AllowHost key={JSON.stringify([source, run, repo, r.host])} source={source} run={run} repo={repo} host={r.host} then={then} grant={grants?.find((g) => g.targets[0] === r.host.toLowerCase() && liveGrant(g))} read={read} onDone={onDone} /> : null}
         </li>
       ))}</ul>
       {repo ? null : <p className="lk-f3 lk-sm">This run recorded no repository, so a host cannot be allowed for it from here.</p>}
@@ -132,7 +132,7 @@ export function RefusedHosts({ source, run, repo, rows, then, grants, onDone }: 
 }
 
 /** What is allowed for the repository: the live rows with "Take back", then the newest five that ended or were taken back. */
-export function AllowedRows({ rows, onDone, now = Date.now() }: { rows: Grant[]; onDone: () => void; now?: number }) {
+export function AllowedRows({ rows, onDone, now = Date.now(), mayGrant = true }: { rows: Grant[]; onDone: () => void; now?: number; mayGrant?: boolean }) {
   const { busy, said, act } = useAct(onDone);
   const live = rows.filter((g) => liveGrant(g, now)), over = rows.filter((g) => !liveGrant(g, now)).slice(0, 5);
   const words = (g: Grant) => <><span className="lk-mono lk-long">{g.targets[0]}</span>, until {day(g.until)}, allowed by {g.given_by}: <span className="lk-long">{g.why ?? "no reason kept"}</span></>;
@@ -145,7 +145,7 @@ export function AllowedRows({ rows, onDone, now = Date.now() }: { rows: Grant[];
       <h2 className="lk-h2">Allowed for this repository</h2>
       {rows.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : (
         <ul className="lk-text">
-          {live.map((g) => <li key={g.id}>{words(g)} <Button small busy={busy} aria-label={`Take back ${g.targets[0]}`} onClick={() => back(g.id)}>Take back</Button></li>)}
+          {live.map((g) => <li key={g.id}>{words(g)} {mayGrant ? <Button small busy={busy} aria-label={`Take back ${g.targets[0]}`} onClick={() => back(g.id)}>Take back</Button> : null}</li>)}
           {over.map((g) => <li key={g.id} className="lk-f3">{words(g)} ({g.taken_back_at ? "taken back" : "ended"})</li>)}
         </ul>
       )}
@@ -154,7 +154,7 @@ export function AllowedRows({ rows, onDone, now = Date.now() }: { rows: Grant[];
   );
 }
 
-function Trust({ source, run, x, onDone }: { source: string; run: string; x: RunSafety["trust"]; onDone: () => void }) {
+function Trust({ source, run, x, onDone, mayDistrust }: { source: string; run: string; x: RunSafety["trust"]; onDone: () => void; mayDistrust: boolean }) {
   const [asking, setAsking] = useState(false), [why, setWhy] = useState("");
   const [after, setAfter] = useState<{ withdrawn: string[]; used_by: string[] } | null>(null);
   const { busy, said, act } = useAct(onDone);
@@ -170,7 +170,7 @@ function Trust({ source, run, x, onDone }: { source: string; run: string; x: Run
   return (
     <div className="lk-sect"><h2 className="lk-h2">Trust</h2>
       <p className="lk-text">Nothing has marked this run as not trusted.</p>
-      {asking ? (
+      {!mayDistrust ? null : asking ? (
         <>
           <TextArea kind="text" label="Why is it not trusted?" value={why} onChange={(e) => setWhy(e.target.value)} maxLength={500} />
           <div className="lk-line"><Button kind="harm" busy={busy} disabled={why.trim() === ""} reason="Say why first" onClick={go}>Mark as not trusted</Button><Button disabled={busy} onClick={() => setAsking(false)}>Cancel</Button></div>
@@ -209,11 +209,11 @@ function CommandList({ run, x }: { run: string; x: NonNullable<RunSafety["comman
   );
 }
 
-export interface SafetyViewProps { x: RunSafety | null; error: string | null; source: string; run: string; onChanged: () => void }
+export interface SafetyViewProps { x: RunSafety | null; error: string | null; source: string; run: string; onChanged: () => void; mayGrant?: boolean; mayDistrust?: boolean }
 /** Pure in its props. */
-export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps) {
+export function SafetyView({ x, error, source, run, onChanged, mayGrant = true, mayDistrust = true }: SafetyViewProps) {
   const grants = useHostGrants(x?.repo, x);
-  if (!x) return error ? <ErrorNote title="Could not read what this run reached" what={error} /> : <Loading what="Reading what this run reached" />;
+  if (!x) return error ? <ErrorNote title="Could not read what this run reached" what={error} action={<Button onClick={onChanged}>Try again</Button>} /> : <Loading what="Reading what this run reached" />;
   const none = x.network.source === "none";
   const note = x.trust.withdrawn_note ?? null;
   return (
@@ -232,9 +232,9 @@ export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps
             <Hosts title="Hosts reached" rows={x.network.reached} bytes />
             <div className="lk-sect">
               <h2 className="lk-h2">Hosts refused</h2>
-              {x.network.refused.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : <RefusedHosts source={source} run={run} repo={x.repo} rows={x.network.refused} then={x.paused ? "go_on" : x.again ? "again" : null} grants={grants.rows} onDone={onChanged} />}
+              {x.network.refused.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : <RefusedHosts source={source} run={run} repo={x.repo} rows={x.network.refused} then={x.paused ? "go_on" : x.again ? "again" : null} grants={grants.rows} onDone={onChanged} mayGrant={mayGrant && grants.rows !== null} />}
             </div>
-            {!x.repo ? null : grants.rows ? <AllowedRows rows={grants.rows} onDone={onChanged} /> : grants.error ? <ErrorNote title="Could not read what is allowed for this repository" what={grants.error} /> : <Loading what="Reading what is allowed for this repository" />}
+            {!x.repo ? null : grants.rows ? <AllowedRows rows={grants.rows} onDone={onChanged} mayGrant={mayGrant} /> : grants.error ? <ErrorNote title="Could not read what is allowed for this repository" what={grants.error} action={<Button onClick={onChanged}>Read again</Button>} /> : <Loading what="Reading what is allowed for this repository" />}
             <p className="lk-f3 lk-sm">{x.network.denied} denied by Loki.</p>
           </>
         )}
@@ -250,18 +250,35 @@ export function SafetyView({ x, error, source, run, onChanged }: SafetyViewProps
         </div>
         <p className="lk-text">The trace of this run, with its path and timeline, is on <a className="lk-link" href={`#run/${encodeURIComponent(source)}/${encodeURIComponent(run)}/overview`}>the run's Overview</a>.</p>
         {x.network.log_sha256 ? <p className="lk-f3 lk-sm">Network log fingerprint <span className="lk-mono">{x.network.log_sha256.slice(0, 16)}</span></p> : null}
-        <Trust source={source} run={run} x={x.trust} onDone={onChanged} />
+        <Trust source={source} run={run} x={x.trust} onDone={onChanged} mayDistrust={mayDistrust} />
       </details>
     </div>
   );
 }
 
-export function Safety({ source, run, tick }: { source: string; run: string; tick?: unknown }) {
+type SafetyProps = { source: string; run: string; tick?: unknown };
+export function Safety(props: SafetyProps) {
+  return <CurrentSafety key={JSON.stringify([props.source, props.run])} {...props} />;
+}
+
+function CurrentSafety({ source, run, tick }: SafetyProps) {
   const [x, setX] = useState<RunSafety | null>(null), [error, setError] = useState<string | null>(null), [again, setAgain] = useState(0);
+  const [who, setWho] = useState<WhoAmI | null>(null);
   useEffect(() => {
     let live = true;
-    getRunSafety(source, run).then((r) => { if (live) { setX(r); setError(null); } }).catch((e: Error) => { if (live) setError(e.message); });
+    probeWhoami().then(({ status, body }) => { if (live) setWho(status === 200 ? body as WhoAmI : null); })
+      .catch(() => { if (live) setWho(null); });
+    return () => { live = false; };
+  }, [again]);
+  useEffect(() => {
+    let live = true;
+    getRunSafety(source, run).then((r) => { if (live) { setX(r); setError(null); } }).catch((e: Error) => {
+      if (live) { setX(null); setError(e.message); }
+    });
     return () => { live = false; };
   }, [source, run, tick, again]);
-  return <SafetyView x={x} error={error} source={source} run={run} onChanged={() => setAgain((n) => n + 1)} />;
+  const owner = who?.kind === "owner";
+  return <SafetyView x={x} error={error} source={source} run={run} onChanged={() => setAgain((n) => n + 1)}
+    mayGrant={owner || (who?.kind === "user" && who.held_to === null && who.scopes?.includes("work:start")) === true}
+    mayDistrust={owner || (who?.kind === "user" && who.scopes?.includes("runs:write")) === true} />;
 }

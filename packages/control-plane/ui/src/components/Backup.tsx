@@ -22,9 +22,10 @@ export function Backup() {
         </p>
       ) : null}
       {data.store === "file" ? (
-        <p>
-          At the computer the Hub runs on: <code className="lk-long">{data.command}</code> <CopyButton small text={data.command} what="the copy command" />
-        </p>
+        <>
+          <p>At the computer the Hub runs on: <code className="lk-long">{data.command}</code> <CopyButton small text={data.command} what="the copy command" /></p>
+          {data.last ? <p className="lk-f2">Keep the checksum beside the copy. A full restore replaces the selected store and requires its Hub to be stopped. Rehearse against an isolated store before restoring a live Hub.</p> : null}
+        </>
       ) : null}
     </section>
   );

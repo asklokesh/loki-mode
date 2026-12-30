@@ -974,7 +974,7 @@ nhard="$(python3 -I -c "$spec_check" benchmarks/h2h/fixtures/hard hard)"
 check "hard: every task is a pinned multi-file spec with a permissive license, its license file, the issue and both commits" test "${nhard% *}" = True
 check "hard: at least 8 candidate tasks (${nhard#* })" test "${nhard#* }" -ge 8
 
-if [ "${H2H_SELFCHECK_FETCH:-0}" = 1 ]; then
+if [ "${H2H_SELFCHECK_FETCH:-0}" = 1 ] && ! _min_offline; then
     for suite in replay hard hc2 hc3; do
         J="$T/$suite.json"
         case "$suite" in replay) n="${nrep#* }" ;; hc2) n="${nhc2#* }" ;; hc3) n="${nhc3#* }" ;; *) n="${nhard#* }" ;; esac
@@ -989,7 +989,7 @@ if [ "${H2H_SELFCHECK_FETCH:-0}" = 1 ]; then
         [ -z "$failed_oracle" ] || echo "  $suite oracle failed on: $failed_oracle"
     done
 else
-    echo "  SKIP: replay and hard oracle/noop self-checks fetch upstream snapshots (set H2H_SELFCHECK_FETCH=1)"
+    echo "  SKIP: upstream-oracle-noop: replay and hard oracle/noop self-checks fetch upstream snapshots (set H2H_SELFCHECK_FETCH=1)"
 fi
 
 # Selection rule: a hard task qualifies only if its fix touches 2+ files and raw-haiku-verify passed under half

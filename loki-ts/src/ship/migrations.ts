@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { safeGit } from "../util/safe_git.ts";
 import { MIGRATION_FILE, type Change } from "./change.ts";
-import { digest, retirementMatches, reversibleInDrain, type DatabaseFacts, type DatabasePlace, type DatabaseProvider, type DrainEvidence } from "./providers.ts";
+import { DatabaseRunFailure, digest, retirementFence, retirementMatches, reversibleInDrain, type DatabaseFacts, type DatabasePlace, type DatabaseProvider, type DrainEvidence } from "./providers.ts";
 import { productionPolicy } from "./targets.ts";
 
 export interface Migration { name: string; up: string; down: string }
@@ -101,17 +101,29 @@ export interface MigrationProof {
   after?: string; // the copy with the migrations on it: the real database is the same only while nobody has written to it since the snapshot
   catalog?: { before: string; after: string };
   drain?: DrainEvidence;
+  drain_fence_sha256?: string;
 }
 const rowsIn = (f: DatabaseFacts): number => Object.values(f).reduce((n, t) => n + t.rows, 0);
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);
 
-async function runAll(db: DatabaseProvider, p: DatabasePlace, id: string, list: readonly { name: string; sql: string }[], ran: (n: number) => void = () => undefined): Promise<string | null> {
+interface MigrationWriteGuard {
+  refresh?: () => Promise<string | null>;
+  check: () => string | null;
+}
+
+async function runAll(db: DatabaseProvider, p: DatabasePlace, id: string, list: readonly { name: string; sql: string }[], guard?: MigrationWriteGuard):
+    Promise<{ note: string; ran: number; aborted: boolean } | null> {
   for (const [i, m] of list.entries()) {
     try {
-      await db.run(p, id, m.sql);
-      ran(i + 1);
+      const refreshed = guard?.refresh ? await guard.refresh() : null;
+      const refusal = refreshed ?? guard?.check();
+      if (refusal) return { note: refusal, ran: i, aborted: true };
+      await db.run(guard ? { ...p, beforeForwardWrite() {
+        const changed = guard.check();
+        if (changed) throw new DatabaseRunFailure("aborted", changed);
+      } } : p, id, m.sql);
     } catch (e) {
-      return `${m.name}: ${why(e)}`;
+      return { note: `${m.name}: ${why(e)}`, ran: i, aborted: e instanceof DatabaseRunFailure && e.outcome === "aborted" };
     }
   }
   return null;
@@ -148,24 +160,35 @@ export async function proveOnCopy(db: DatabaseProvider, p: DatabasePlace, snapsh
     const start = await db.facts(p, copy);
     const catalog = await db.catalog?.(p, copy);
     const proof: MigrationProof = { proven: false, sha256: migrationsSha(m), names: m.map((x) => x.name), forward: { ok: false, note: "" }, reversal: { ok: false, note: "not run" }, tables: Object.keys(start).length, rows: rowsIn(start), before: digest(start), after_reversal: null };
-    const up = await runAll(db, p, copy, forward(m));
-    proof.forward = { ok: up === null, note: up ?? "ran on the copy" };
+    const upSteps = forward(m), downSteps = backward(m);
+    if (drain) {
+      // Refuse a stale snapshot before running even the first statement on the copy.
+      const copied = await db.drain?.read(p, copy).catch(() => null);
+      const fence = retirementFence(p);
+      if (!fence || !copied || digest({ ...copied, file: drain.file }) !== digest(drain) || drain.data !== proof.before || drain.catalog !== catalog)
+        return { ...proof, forward: { ok: false, note: DRAIN_HOLD } };
+      upSteps.push({ name: "queue retirement guard", sql: fence.install });
+      downSteps.push({ name: "restore prior queue", sql: fence.remove });
+      proof.drain_fence_sha256 = digest(fence);
+    }
+    const up = await runAll(db, p, copy, upSteps);
+    proof.forward = { ok: up === null, note: up?.note ?? "ran on the copy" };
     if (up) return proof;
-    const down = await runAll(db, p, copy, backward(m));
-    if (down) return { ...proof, reversal: { ok: false, note: down } };
+    const down = await runAll(db, p, copy, downSteps);
+    if (down) return { ...proof, reversal: { ok: false, note: down.note } };
     const back = await db.facts(p, copy);
     const diff = factsDiff(start, back);
     if (catalog && catalog !== await db.catalog?.(p, copy)) diff.push("the database catalog changed");
     if (diff.length) return { ...proof, after_reversal: digest(back), reversal: { ok: false, note: `it does not bring the data back: ${diff.slice(0, 5).join("; ")}` } };
     if (drain) {
       const restored = await db.drain?.read(p, copy).catch(() => null);
-      if (!restored || digest({ ...restored, file: drain.file }) !== digest(drain) || drain.data !== proof.before || drain.catalog !== catalog)
+      if (!restored || digest({ ...restored, file: drain.file }) !== digest(drain))
         return { ...proof, reversal: { ok: false, note: DRAIN_HOLD } };
       proof.drain = drain;
     }
-    const again = await runAll(db, p, copy, forward(m));
+    const again = await runAll(db, p, copy, upSteps);
     if (again === null && catalog && db.catalog) proof.catalog = { before: catalog, after: await db.catalog(p, copy) };
-    const reversal = again ? { ok: false, note: `after it the migration does not run again: ${again}` } : { ok: true, note: `brought back ${proof.tables} tables and ${proof.rows} rows as they were` };
+    const reversal = again ? { ok: false, note: `after it the migration does not run again: ${again.note}` } : { ok: true, note: `brought back ${proof.tables} tables and ${proof.rows} rows as they were` };
     return { ...proof, proven: again === null, after_reversal: digest(back), ...(again === null ? { after: digest(await db.facts(p, copy)) } : {}), reversal };
   } finally {
     await db.drop(p, copy).catch(() => undefined);
@@ -173,10 +196,10 @@ export async function proveOnCopy(db: DatabaseProvider, p: DatabasePlace, snapsh
 }
 
 /** What a deploy did to the data, kept in its statement and read back by a rollback. */
-export interface DataStep { database: string; snapshot: string; proof: MigrationProof; applied: boolean; note: string; migrations: Migration[]; left?: true /* it stopped half way, and a person must look */ }
+export interface DataStep { database: string; snapshot: string; proof: MigrationProof; applied: boolean; note: string; migrations: Migration[]; blocked?: true; aborted?: true; left?: true /* it stopped half way, and a person must look */ }
 
 /** Snapshot, proof on a copy of that snapshot, then the environment's own database. Not applied unless proven. */
-export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id: string, m: readonly Migration[]): Promise<DataStep> {
+export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id: string, m: readonly Migration[], guard?: MigrationWriteGuard): Promise<DataStep> {
   const guarded = p.target.database?.drain !== undefined;
   const drain = guarded ? await drainReadiness(db, p, id, m) : null;
   if (guarded && !drain) return { database: id, snapshot: "", applied: false, note: DRAIN_HOLD, migrations: [...m],
@@ -186,23 +209,50 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
   const proof = await proveOnCopy(db, p, snapshot, m, drain ?? undefined);
   const step: DataStep = { database: id, snapshot, proof, applied: false, note: "", migrations: [...m] };
   if (!proof.proven) return { ...step, note: `not applied: ${proof.forward.ok ? `the reversal is not proven (${proof.reversal.note})` : `the migration fails on the copy (${proof.forward.note})`}` };
+  let refusal: string | null = null;
+  const refresh = guard?.refresh && (async () => {
+    try { return refusal = await guard.refresh!(); }
+    catch { return refusal = "Migration authority could not be refreshed before the live schema write."; }
+  });
+  const check = () => {
+    try { return refusal = guard?.check() ?? null; }
+    catch { return refusal = "Migration authority could not be verified before the live schema write."; }
+  };
   if (drain) {
-    const applied = !!proof.after && !!proof.catalog?.after && localRetirement(db, p, id, m) &&
-      await db.drain!.retire(p, id, m[0]!.up,
-        fresh => digest(fresh) === digest(drain) && migrationsSha(m) === proof.sha256 && p.targetCurrent?.() === true,
-        { data: proof.after, catalog: proof.catalog.after }).catch(() => false) === true;
+    if ((refresh && await refresh()) || check()) return { ...step, blocked: true, note: refusal! };
+    if (!proof.after || !proof.catalog?.after || !localRetirement(db, p, id, m)) return { ...step, note: DRAIN_HOLD };
+    let applied: boolean;
+    try {
+      applied = await db.drain!.retire({ ...p, targetCurrent: () => p.targetCurrent?.() === true && !check() }, id, m[0]!.up,
+        fresh => digest(fresh) === digest(drain) && migrationsSha(m) === proof.sha256 &&
+          proof.drain_fence_sha256 === digest(retirementFence(p)) && p.targetCurrent?.() === true,
+        { data: proof.after, catalog: proof.catalog.after });
+    } catch (error) {
+      return { ...step, left: true, note: `The retirement outcome is unconfirmed (${why(error)}). Review the live data and snapshot ${snapshot}.` };
+    }
+    if (!applied && refusal) return { ...step, blocked: true, note: refusal };
     return { ...step, applied, note: applied ? "Retired the column after the local queue drained and the previous reader succeeded on reversal." : DRAIN_HOLD };
   }
-  let ran = 0;
-  const failed = await runAll(db, p, id, forward(m), (n) => {
-    ran = n;
-  });
+  const failed = await runAll(db, p, id, forward(m), guard ? { refresh, check } : undefined);
   if (!failed) return { ...step, applied: true, note: `applied to ${p.environment}` };
-  // the one that failed left nothing, because each runs in one transaction; those before it go back by their proven reversal, so nothing people wrote
-  // since the snapshot is lost
-  const undone = await runAll(db, p, id, backward(m.slice(0, ran)));
-  if (!undone && !otherColumns(await db.facts(p, snapshot), await db.facts(p, id)).length) return { ...step, note: `it failed on ${p.environment} (${failed}); the schema is as it was and no row was lost` };
-  return { ...step, left: true, note: `it failed on ${p.environment} (${failed}) and ${undone ? `could not be taken back (${undone})` : "the schema is not as it was"}. The snapshot from before is ${snapshot}; it was not put back, because that would lose what was written since` };
+  if (failed.aborted && refusal && failed.ran === 0) return { ...step, blocked: true, note: refusal };
+  // A missing commit response leaves the failing migration's effect unknown. The
+  // applied prefix may now be required by that migration, so leave it in place.
+  const undone = failed.aborted ? await runAll(db, p, id, backward(m.slice(0, failed.ran))) : null;
+  let comparison = "Current table data or catalog could not be compared with the proven baseline.";
+  let matches = false;
+  try {
+    const live = await db.facts(p, id), catalog = await db.catalog?.(p, id);
+    matches = digest(live) === proof.before && (!proof.catalog || catalog === proof.catalog.before);
+    comparison = matches ? `Observed table facts${proof.catalog ? " and catalog" : ""} match the proven baseline.` :
+      `Observed table facts${proof.catalog ? " or catalog" : ""} differ from the proven baseline.`;
+  } catch { /* An unavailable readback supplies no restoration evidence. */ }
+  const effect = !failed.aborted ? "The failed transaction's outcome is unconfirmed. No automatic reversal ran." : undone ?
+    `The failing forward transaction aborted. Prefix reversal ${undone.aborted ? "stopped" : "has an unconfirmed outcome"} (${undone.note}).` :
+    `The failing forward transaction aborted.${failed.ran ? " The applied prefix reversal completed." : ""}`;
+  const hold = !failed.aborted || !!undone || !matches || !!refusal;
+  const note = `${failed.note}. ${effect} ${comparison}${hold ? ` Review the live data and snapshot ${snapshot} before proceeding.` : ""}`;
+  return { ...step, ...(hold ? { left: true } : failed.ran === 0 ? { aborted: true } : {}), note };
 }
 
 const otherColumns = (before: DatabaseFacts, now: DatabaseFacts): string[] => Object.keys({ ...before, ...now }).filter((t) => before[t]?.schema !== now[t]?.schema);
@@ -226,6 +276,7 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
     // The writer lock covers both comparisons and the entire reversal.
     const after = step.proof.after, catalog = step.proof.catalog?.after;
     const ok = !!after && !!catalog && step.proof.proven && localRetirement(db, p, step.database, step.migrations) &&
+      (step.proof.drain_fence_sha256 === undefined || step.proof.drain_fence_sha256 === digest(retirementFence(p))) &&
       migrationsSha(step.migrations) === step.proof.sha256 &&
       await db.drain!.reverse(p, step.database, step.migrations[0]!.down, drain, { data: after, catalog }).catch(() => false);
     return ok ? { ok: true, how: "reversal", note: "The previous reader and database matched under the rehearsal write lock." }
@@ -240,7 +291,9 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
   const untouched = step.proof.after !== undefined && digest(had) === step.proof.after;
   const catalogRestored = async (): Promise<boolean> => !db.catalog || step.proof.catalog?.before === await db.catalog(p, step.database);
   const copy = untouched ? "" : `; the data as it was before this rollback is kept as ${await db.snapshot(p, step.database)}`;
-  const failed = step.proof.proven ? await runAll(db, p, step.database, backward(step.migrations)) : "its reversal was never proven";
+  const failed = step.proof.proven ? await runAll(db, p, step.database, backward(step.migrations)) : null;
+  if (!step.proof.proven) return { ok: false, how: "none", note: "The reversal was never proven." };
+  if (failed && !failed.aborted) return { ok: false, how: "none", note: `${failed.note}. The reversal outcome is unconfirmed. Review the database before any further changes${copy}` };
   if (!failed) {
     const now = await db.facts(p, step.database);
     if (!otherColumns(before, now).length && await catalogRestored()) {
@@ -249,7 +302,7 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
       return { ok: true, how: "reversal", note: `${gone.length ? `the reversal ran, and took ${gone.join(" and ")} with it` : said}${copy}` };
     }
   }
-  const reason = failed ?? "the reversal left a different schema";
+  const reason = failed?.note ?? "the reversal left a different schema";
   if (!untouched) return { ok: false, how: "none", note: `${reason}. The snapshot from before the deploy, ${step.snapshot}, was not put back, because that would lose what was written since${copy}` };
   // A failed reversal may have run for minutes. Its first read cannot authorize replacing changes observed since then.
   if (digest(await db.facts(p, step.snapshot)) !== step.proof.before ||

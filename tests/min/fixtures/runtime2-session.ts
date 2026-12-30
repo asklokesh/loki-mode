@@ -46,13 +46,13 @@ const repo = (dir: string): string => {
 
 /** A box driver whose box is a temp folder. Paths the box code names (/work, /tmp/loki-in, /tmp/loki-out) are moved under that folder. */
 function standIn(name: "container" | "kubernetes", log: string[], o: { chunk?: number } = {}): { d: any; calls: { create: any[]; renew: string[]; deleted: string[]; stopped: string[]; fetched: string[] }; lose(): void; onFetch: (fn: (path: string) => void) => void; procs: ChildProcess[] } {
-  const base = mkdtempSync(join(work, "box-"));
+  const base = mkdtempSync(join(work, "box with 'quotes' $-"));
   const jobs = new Map<string, JobRec>();
   const calls = { create: [] as any[], renew: [] as string[], deleted: [] as string[], stopped: [] as string[], fetched: [] as string[] };
   const procs: ChildProcess[] = [];
   let spec: any = null, gone = false, fetchHook: (p: string) => void = () => undefined, seq = 0;
-  const map = (s: string): string => s.replace(/\/(work|tmp\/loki-in|tmp\/loki-out|tmp\/loki-scratch)(?![\w.-])/g, (_m, g: string) => `${base}/${g === "work" ? "work" : g.slice("tmp/loki-".length)}`);
-  const real = (p: string): string => map(p);
+  const map = (s: string, prefix: string): string => s.replace(/\/(work|tmp\/loki-in|tmp\/loki-out|tmp\/loki-scratch)(?![\w.-])/g, (_m, g: string) => `${prefix}/${g === "work" ? "work" : g.slice("tmp/loki-".length)}`);
+  const real = (p: string): string => map(p, base);
   const ours = (c: string[]): boolean => c[0] === "sh" && c[1] === "-c" && /^(export GIT_CONFIG|cd \/work)/.test(c[2] ?? "");
   const tar = (args: string[], input?: Uint8Array): { code: number | null; out: Buffer } => { const r = spawnSync("tar", args, { input: input ? Buffer.from(input) : undefined, maxBuffer: 1 << 28, env: { ...process.env, COPYFILE_DISABLE: "1" } }); return { code: r.status, out: r.stdout }; };
   const d = {
@@ -75,8 +75,13 @@ function standIn(name: "container" | "kubernetes", log: string[], o: { chunk?: n
       jobs.set(id, rec);
       if (!rec.lost) {
         const env: Record<string, string> = { PATH: process.env["PATH"] ?? "", HOME: join(base, "work"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
-        for (const [k, v] of Object.entries(spec?.env ?? {})) env[k] = map(String(v));
-        const proc = spawn(command[0]!, command.slice(1).map(map), { cwd: base, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+        for (const [k, v] of Object.entries(spec?.env ?? {})) env[k] = real(String(v));
+        // Only rewrite the driver's fixed shell paths. Keep the stand-in root
+        // in argv and restore the original positional arguments before use.
+        const script = 'box_root="$1"; shift; ' + map(command[2]!, '"$box_root"');
+        const args = command.slice(4);
+        const proc = spawn("sh", ["-c", script, command[3]!, base, ...(command[3] === "loki-session" ? args : args.map(real))],
+          { cwd: base, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
         procs.push(proc);
         rec.proc = proc;
         const w = (b: Buffer): void => { writeFileSync(out, b, { flag: "a" }); };
@@ -240,11 +245,11 @@ try {
     check("route: box-session is in the router table and the registry", TABLE["box-session"]?.fn === "boxSessionMain" && typeof REGISTRY["./../runner/box/session_box.ts"] === "function");
   }
   { // Plant: TIDY without .git/info/exclude (the planted file is then ignored, so it stays in the kept image).
-    const dir = repo(join(work, "tidy"));
+    const dir = repo(join(work, "tidy 'quoted' $path"));
     mkdirSync(join(dir, ".git", "info"), { recursive: true });
     writeFileSync(join(dir, ".git", "info", "exclude"), "planted.py\n");
     writeFileSync(join(dir, "planted.py"), "x\n");
-    const r = spawnSync("sh", ["-c", TIDY.replaceAll(BOX_WORK, dir), "loki-tidy", git(dir, "rev-parse", "HEAD")], { encoding: "utf8" });
+    const r = spawnSync("sh", ["-c", TIDY.replaceAll(BOX_WORK, '"$2"'), "loki-tidy", git(dir, "rev-parse", "HEAD"), dir], { encoding: "utf8" });
     check("kept environment: a file a session hid from git is not kept", r.status === 0 && !existsSync(join(dir, "planted.py")) && existsSync(join(dir, "tracked.txt")), r.stderr);
   }
   { // Loki folder: the one line, the work change and the replaced stores.

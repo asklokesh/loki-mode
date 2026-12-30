@@ -263,6 +263,11 @@ export async function readCount(target: TargetSpec, environment: Environment, en
   return errorCount(target.errors, secrets);
 }
 
+/** Compare the cumulative count with the allowance over the measured interval. */
+export function exceededErrorAllowance(spec: ErrorsSpec, before: number, after: number, elapsedMs: number): boolean {
+  return after - before > (spec.max_new ?? 0) * elapsedMs / ((spec.window_s ?? 300) * 1000);
+}
+
 /** What the watch on a fix says, in the sentences the Hub card says too. */
 export type Closing = { state: "live" | "stopped" | "still_happening" | "cannot_tell"; say: string; until?: string };
 export function closingCheck(a: { live_at: string; now: string; window_h?: number; fired_since: number; before: number | null; after: number | null; count_read: boolean }): Closing {

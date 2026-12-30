@@ -86,7 +86,9 @@ export function holdsOf(change: Change, asked: string): Hold[] {
 
 const signed = (sign: string, text: string): string => text.slice(0, 1500).replace(/^(?=.)/gm, sign);
 /** Classes a model reading the change adds to what the rules found. It can only add: a rule's hold is never taken away by an opinion. */
-export async function moreHolds(ctx: JudgeCtx, change: Change, asked: string, found: readonly Hold[], env: NodeJS.ProcessEnv = process.env): Promise<Hold[]> {
+export const HOLD_REVIEW_UNAVAILABLE = "The optional model hold review did not return a result. The rule-based holds still apply.";
+
+export async function moreHolds(ctx: JudgeCtx, change: Change, asked: string, found: readonly Hold[], env: NodeJS.ProcessEnv = process.env): Promise<Hold[] | null> {
   const left = HOLD_CLASSES.filter((c) => !found.some((h) => h.class === c));
   if (!left.length || !change.files.length) return [];
   const diff = change.files.map((f) => `${f.status} ${f.path}\n${isDocument(f.path) ? "" : `${signed("+", f.added)}\n${signed("-", f.removed)}`}`).join("\n").slice(0, 16_000);
@@ -100,7 +102,7 @@ export async function moreHolds(ctx: JudgeCtx, change: Change, asked: string, fo
       return list.flatMap((x: { class?: unknown; why?: unknown }) => (left.includes(x?.class as HoldClass) && typeof x.why === "string" ? [{ class: x.class as HoldClass, why: x.why.replace(/\s+/g, " ").slice(0, 200) }] : []));
     },
   }, env);
-  return answer ?? [];
+  return answer;
 }
 
 /** The people who may answer for a class: those named for this repository's team first, else those named for every team. */

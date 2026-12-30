@@ -90,8 +90,10 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "autonomi.fullname" . }}
+            {{- if not (include "autonomi.on" (list .Values "profile" "enterpriseHA")) }}
             - secretRef:
                 name: {{ include "autonomi.secretName" . }}
+            {{- end }}
           env:
             - name: LOKI_CONTROL_HOST
               value: {{ .Values.config.dashboardHost | quote }}

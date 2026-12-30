@@ -14,6 +14,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { githubAppId } from "../integrations/adapter.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { readOutcomes, recordDir as recordDirOf, repoId, withGate, writeAtomic, type RunOutcome } from "../util/repo_record.ts";
@@ -30,7 +31,7 @@ import { POLICY_FILE, productionPolicy, distinctRehearsals } from "./targets.ts"
 import { customerProof, journeysAnswer } from "./journeys.ts";
 
 export const STATUS_NAME = "Loki merge policy";
-export interface MergeAnswer { receipt_pin?: string; customer_pin?: string; may: boolean; category: Category; head: string; reasons: string[] }
+export interface MergeAnswer { hold_review_unavailable?: true; receipt_pin?: string; customer_pin?: string; may: boolean; category: Category; head: string; reasons: string[] }
 
 export const EARN_BAR = { window: 10, kept: 9, taken_back: 0 } as const; // of the newest 10 settled changes of the kind by Loki here
 export const NEVER_ALONE: readonly Category[] = ["schema"];
@@ -332,14 +333,14 @@ export async function mergeAnswer(p: Place, base: string, head: string, checks?:
   const found = holdsOf(change, asked);
   // the same reading a production deploy gets, asked only when nothing else already needs a reviewer
   const more = reasons.length ? [] : await moreHolds({ runDir: judgeDir(p.recordDir, head.slice(0, 12)), repoDir: p.repoDir }, change, asked, found, p.env);
-  const states = holdStates([...found, ...more], head, p.policy, p.lines);
+  const states = holdStates([...found, ...(more ?? [])], head, p.policy, p.lines);
   reasons.push(...waitingFor(states, head, p.policy));
   const j = journeysAnswer(p.repoDir, head, p.env);
   if (!j.may) reasons.push(...j.reasons);
   const customer = j.may ? customerProof(p.repoDir, head, runtimeFiles(change.files), p.env) : {};
   if (customer.why) reasons.push(customer.why);
   if (!reasons.length && !evidence.current?.()) reasons.push(RECEIPT_CHANGED);
-  return { may: reasons.length === 0, category, head, reasons, ...(!reasons.length ? { receipt_pin: evidence.pin } : {}), ...(customer.pin && !reasons.length ? { customer_pin: customer.pin } : {}) };
+  return { may: reasons.length === 0, category, head, reasons, ...(more === null ? { hold_review_unavailable: true as const } : {}), ...(!reasons.length ? { receipt_pin: evidence.pin } : {}), ...(customer.pin && !reasons.length ? { customer_pin: customer.pin } : {}) };
 }
 
 // ---------- the delivery switch ----------
@@ -410,17 +411,39 @@ function stateOf(repoDir: string, s: ReturnType<typeof deliverSwitch>, now: Date
   return { on: true, by: s.last.by, targets, until, ...(auto ? { auto_rehearse: { switch_id: s.last.id, decision_id: decision.id, by: decision.by! } } : {}), limit_usd: typeof d["limit_usd"] === "number" ? d["limit_usd"] : null, spent_usd: spent, ...(spends.some((l) => typeof l.data["usd"] !== "number") ? { unmeasured: true as const } : {}) };
 }
 
-/** A signed switch and the current named category permit are prerequisites
- * for inspecting a previously approved PR. Neither authorizes a queue write. */
-export function queueAuthority(repoDir: string, env: NodeJS.ProcessEnv, r: DeliveryRecord): string | null {
+/** Identify the exact signed policy generations behind a head status. */
+export function queuePolicyIdentity(repoDir: string, env: NodeJS.ProcessEnv,
+    r: Pick<DeliveryRecord, "repo" | "category" | "status_app_id" | "targets">): string | null {
   const s = deliverSwitch(repoDir, env);
-  if (!s?.last || !r.category || r.repo !== s.repo || !r.head || !r.customer_base ||
-      !r.receipt_pin || !r.status_app_id || !r.targets.length || !r.done.includes(`may:${r.base}:${r.head}`)) return null;
+  if (!s?.last || !r.category || r.repo !== s.repo || !r.status_app_id || !r.targets.length) return null;
   const state = stateOf(repoDir, s, new Date());
   const permit = newestAct(s.lines, r.category);
   if (!state.on || !state.by || !permit || !allowedNow(namedIn(repoDir), s.lines, r.category) ||
       appOf(permit, s.repo) !== r.status_app_id || JSON.stringify(state.targets) !== JSON.stringify(r.targets)) return null;
   return JSON.stringify([s.last.id, permit.id]);
+}
+
+export function queueHeadProof(r: Pick<DeliveryRecord, "repo" | "change" | "base" | "head" | "category" |
+    "receipt_pin" | "customer_pin" | "customer_base" | "status_app_id">, authority: string) {
+  return { act: "queue_head_approval", repo: r.repo, change: r.change, base: r.base, head: r.head,
+    category: r.category, authority, receipt_pin: r.receipt_pin ?? null, customer_pin: r.customer_pin ?? null,
+    customer_base: r.customer_base ?? null, status_app_id: r.status_app_id ?? null };
+}
+
+/** A queued approval must still be under the same switch and permit as its
+ * status or its previously signed dispatch request. */
+export function queueAuthority(repoDir: string, env: NodeJS.ProcessEnv, r: DeliveryRecord): string | null {
+  if (!r.head || !r.customer_base || !r.receipt_pin || !r.done.includes(`may:${r.base}:${r.head}`)) return null;
+  const current = queuePolicyIdentity(repoDir, env, r);
+  if (!current) return null;
+  if (r.queue_request?.github) return r.queue_request.github.authority === current ? current : null;
+  if (!queueGrant(repoDir, r.category, env)) return r.queue_approval === undefined ? current : null;
+  if (r.queue_approval !== current) return null;
+  const journal = deliveryJournal(recordDirOf(repoId(repoDir), env));
+  const status = journal.lines.findLast(line => line.kind === "deliver" && line.trusted && line.data.act === "queue_head_approval" &&
+    line.data.repo === r.repo && line.data.change === r.change);
+  return journal.complete && status?.by === null && status.commit === r.head &&
+    isDeepStrictEqual(status.data, queueHeadProof(r, current)) ? current : null;
 }
 
 /** The day on the clock of this machine, as the person who reads it counts days. */

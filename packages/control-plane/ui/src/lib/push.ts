@@ -3,7 +3,7 @@ import { sendJson } from "../api";
 import { hubGet } from "./pages";
 
 export interface PushSub { id: string; label: string; endpoint: string; ends: boolean; last_ok_at: string | null; last_error: string | null }
-export interface PushAnswer { key: string; subs: PushSub[]; why_not: string | null; say: string; can: { subscribe: boolean }; news: { title: string; body: string; open: string; also: boolean } | null }
+export interface PushAnswer { key: string; subs: PushSub[]; why_not: string | null; say: string; can: { subscribe: boolean }; attention_notice?: boolean; news: { title: string; body: string; open: string; also: boolean } | null }
 
 export const getPush = (): Promise<PushAnswer> => hubGet<PushAnswer>("/v1/push");
 export const removeSub = (id: string): Promise<PushAnswer> => sendJson("DELETE", `/v1/push/subs/${encodeURIComponent(id)}`, {});

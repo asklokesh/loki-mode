@@ -46,7 +46,7 @@ export interface PracticeJob { schema: "loki.practice/1"; repo: string; pid: num
 export type PracticeResult = "built" | "not_built" | "no_judge" | "blocked";
 export interface PracticeRow { number: number; title: string; result: PracticeResult; reason: string; usd: number | null; seconds: number; tests_added: number; failed_on_base: number; passed_on_change: number; /** no_judge because the linked issue could not be read */ issue_unread?: true; /** the model(s) that built it, from the build's own record; absent: not recorded */ model?: string; /** Loki's own label of its build, beside `result`, which the outside tests give; absent: not known */ label?: string; /** the version of Loki that built it; absent: not known */ loki_version?: string; /** the model --models started this build on */ asked_model?: string }
 /** built and not_built count reviewed changes only, and are the whole score; the others are counted in `unreviewed`. wanted: how many the person asked for; asked: how many were taken. */
-export interface PracticeSummary { repo: string; wanted: number; asked: number; done: number; built: number; not_built: number; no_judge: number; blocked: number; unreviewed: { asked: number; built: number; not_built: number; verified: number; label_unknown: number }; /** of `built`: those Loki's own label reads VERIFIED, and those with no label on record */ verified: number; label_unknown: number; not_reviewed: number; passed?: PracticeJob["passed"]; issue_unread?: number; usd: number | null; minutes: number | null; running: boolean; stopped: boolean; price: PracticePrice; /** --models: the reviewed changes each model was started on; built and not_built above count builds */ models?: { model: string; built: number; judged: number }[]; rows: (PracticeRow & { reviewed: boolean; /** the result in words, the same in the terminal and in the Hub */ said: string })[] }
+export interface PracticeSummary { repo: string; wanted: number; asked: number; done: number; built: number; not_built: number; no_judge: number; blocked: number; unreviewed: { asked: number; built: number; not_built: number; verified: number; label_unknown: number }; /** of `built`: those Loki's own label reads VERIFIED, and those with no label on record */ verified: number; label_unknown: number; not_reviewed: number; passed?: PracticeJob["passed"]; issue_unread?: number; usd: number | null; minutes: number | null; running: boolean; ownership_unconfirmed?: true; stopped: boolean; price: PracticePrice; /** --models: the reviewed changes each model was started on; built and not_built above count builds */ models?: { model: string; built: number; judged: number }[]; rows: (PracticeRow & { reviewed: boolean; /** the result in words, the same in the terminal and in the Hub */ said: string })[] }
 export const practiceDir = (cwd: string, repo: string): string => join(cwd, ".loki", "practice", repo.replace("/", "__").toLowerCase());
 
 export const ROW_FILE = /^\d+(\.m\d+)?\.json$/;
@@ -85,22 +85,23 @@ const writeWhole = (file: string, text: string): void => {
 };
 const writeJson = (file: string, v: unknown): void => writeWhole(file, `${JSON.stringify(v, null, 2)}\n`);
 const readJson = <T>(file: string): T | null => { try { return JSON.parse(readFileSync(file, "utf8")) as T; } catch { return null; } };
-const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };
 const jobOf = (dir: string): PracticeJob | null => {
   const j = readJson<PracticeJob>(join(dir, "job.json"));
   return j && j.schema === PRACTICE_SCHEMA ? j : null;
 };
 const commandOf = (pid: number): string => {
-  const r = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+  const r = spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" });
   return r.status === 0 ? String(r.stdout ?? "") : "";
 };
-/** The recorded process is this job's own. A process id another program has now is not it; where ps does not answer, a living process counts. */
-const isOurs = (dir: string, pid: number): boolean => {
-  if (!alive(pid)) return false;
-  const command = commandOf(pid);
-  return command === "" || command.includes(`practice job ${dir}`);
+/** Only a verified practice process can be stopped. A live process with unreadable arguments still prevents a duplicate start. */
+const runningState = (dir: string, j: PracticeJob): "running" | "unknown" | "stopped" => {
+  if (j.ended_at !== null) return "stopped";
+  if (j.pid === 0) return Date.now() - Date.parse(j.started_at) < 30_000 ? "running" : "stopped";
+  if (!Number.isSafeInteger(j.pid) || j.pid < 0 || j.pid === process.pid || !alive(j.pid)) return "stopped";
+  const command = commandOf(j.pid).replace(/\r?\n$/, "");
+  return command === "" ? "unknown" : command.endsWith(` practice job ${resolve(dir)}`) ? "running" : "stopped";
 };
-const isRunning = (dir: string, j: PracticeJob): boolean => j.ended_at === null && (j.pid > 0 ? isOurs(resolve(dir), j.pid) : Date.now() - Date.parse(j.started_at) < 30_000);
 const rowsOf = (dir: string, job: PracticeJob): PracticeRow[] => unitsOf(job).flatMap((u) => readJson<PracticeRow>(join(dir, u.file)) ?? []);
 const span = (v: number[], n: number): [number, number] => [Math.min(...v) * n, Math.max(...v) * n];
 
@@ -146,7 +147,7 @@ const SAID: Record<PracticeResult, string> = { built: "Built", not_built: "Not b
 export function practiceSummary(dir: string): PracticeSummary | null {
   const job = jobOf(dir);
   if (!job) return null;
-  const rows = rowsOf(dir, job), units = unitsOf(job);
+  const rows = rowsOf(dir, job), units = unitsOf(job), processState = runningState(dir, job);
   const count = (r: PracticeResult): number => rows.filter((x) => x.result === r).length;
   const alone = new Set(job.unreviewed), ofAlone = (r: PracticeResult): number => rows.filter((x) => x.result === r && alone.has(x.number)).length;
   const ran = rows.filter((r) => r.seconds > 0);
@@ -165,7 +166,7 @@ export function practiceSummary(dir: string): PracticeSummary | null {
     unreviewed: { asked: units.filter((u) => alone.has(u.n)).length, built: ofAlone("built"), not_built: ofAlone("not_built"), ...own(true) }, ...own(false), not_reviewed: job.not_reviewed, passed: job.passed,
     usd: rows.length && ran.every(measured) ? ran.reduce((s, r) => s + r.usd, 0) : null, // no row ran a build: 0
     minutes: ran.length ? Math.max(1, Math.round(ran.reduce((s, r) => s + r.seconds, 0) / 60)) : null,
-    running: isRunning(dir, job), stopped: job.stopped_at !== null, price: job.price, rows: rows.map((r) => ({ ...r, reviewed: !alone.has(r.number), said: SAID[r.result] ?? r.result })),
+    running: processState === "running", ...(processState === "unknown" ? { ownership_unconfirmed: true as const } : {}), stopped: job.stopped_at !== null, price: job.price, rows: rows.map((r) => ({ ...r, reviewed: !alone.has(r.number), said: SAID[r.result] ?? r.result })),
   };
 }
 
@@ -199,7 +200,7 @@ export function practiceLines(s: PracticeSummary): string[] {
     ...apart(s.no_judge, "could not be judged"),
     ...apart(s.issue_unread, "had a linked issue that could not be read"),
     s.usd === 0 && s.minutes === null && s.done === s.asked && !s.stopped ? "Nothing was built, so nothing was charged." : s.usd === null || s.minutes === null ? "Cost: not measured." : `Cost: $${s.usd.toFixed(2)}. Time: ${s.minutes} min.`,
-    ...(s.stopped ? [`Stopped at ${s.done} of ${s.asked}.${s.done < s.asked ? " What the unfinished change cost is not counted." : ""}`] : s.running ? [`Practising: ${s.done} of ${s.asked} done.`] : s.done < s.asked ? [`Ended before its end, at ${s.done} of ${s.asked}. Start it again to go on with the rest.`] : []),
+    ...(s.stopped ? [`Stopped at ${s.done} of ${s.asked}.${s.done < s.asked ? " What the unfinished change cost is not counted." : ""}`] : s.ownership_unconfirmed ? ["Practice process ownership could not be confirmed. A new practice is blocked until the process can be identified or exits."] : s.running ? [`Practising: ${s.done} of ${s.asked} done.`] : s.done < s.asked ? [`Ended before its end, at ${s.done} of ${s.asked}. Start it again to go on with the rest.`] : []),
   ];
 }
 /** The lines above, then one line for each change that has a result: number, result, reason. */
@@ -219,10 +220,10 @@ In a terminal it stays until the practice ends and prints the result; Ctrl-C lea
 /** Ends the practice that runs in `dir` and nothing else: a process id that now belongs to another program is left alone. The time of the stop, or null when none runs. */
 export function stopPractice(dir: string): string | null {
   const job = jobOf(dir); // read here, not handed in: the job writes its process id a moment after the start
-  if (!job || !isRunning(dir, job)) return null;
+  if (!job || runningState(dir, job) !== "running") return null;
   const at = new Date().toISOString();
   writeJson(join(dir, "job.json"), { ...job, stopped_at: at });
-  if (job.pid > 0 && commandOf(job.pid).includes(`practice job ${resolve(dir)}`)) {
+  if (job.pid > 0 && runningState(dir, job) === "running") {
     try { process.kill(job.pid, "SIGTERM"); } catch { /* it ended by itself */ }
   }
   return at;
@@ -260,6 +261,7 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
     const s = practiceSummary(dir);
     if (!s || (verb === "stop" && (job!.ended_at !== null || !s.running))) return (out("No practice is running here.\n"), 0);
     if (verb === "status") return (out(practiceReport(s)), 0);
+    if (s.ownership_unconfirmed) return (err("Practice process ownership could not be confirmed. Check it from the host that started it.\n"), 1);
     if (stopPractice(dir) === null) return (out("No practice is running here.\n"), 0);
     return (out(`Stopped at ${s.done} of ${s.asked}.\n`), 0);
   }
@@ -267,7 +269,9 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
   const refused = (): number => (out(`A practice on ${clean(repo)} is already running here, so no second one was started.\n`), 1);
   /** Another start took this job while the question stood open or the merged changes were listed: its claim is never moved aside. */
   const taken = (): boolean => jobOf(dir)?.started_at !== job?.started_at;
-  if (job && isRunning(dir, job)) return (out(`A practice on ${clean(repo)} is already running here (process ${job.pid}), so no second one was started.\n`), 1);
+  const processState = job ? runningState(dir, job) : "stopped";
+  if (processState === "unknown") return (err("Practice process ownership could not be confirmed, so no second practice was started.\n"), 1);
+  if (job && processState === "running") return (out(`A practice on ${clean(repo)} is already running here (process ${job.pid}), so no second one was started.\n`), 1);
   const notReady = deps.ready?.(repo) ?? null;
   if (notReady !== null) return (err(`loki practice: ${clean(notReady)}\n`), 1);
   const unstarted = (): number => (err(`Nothing was started. Run loki practice ${asked ?? "N"} --yes to start without a question.\n`), 2);

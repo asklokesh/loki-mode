@@ -11,7 +11,54 @@ import { hostname } from "node:os";
 import { hubHeaders, namedHub } from "../util/credential_env.ts";
 import { recipeFile, scanOwner, type OrgRow } from "../runner/org_scan.ts";
 
-const HELP = "Usage: loki onboard [--json] [--preflight]\n  --preflight checks local verify-pr tools and Docker without checking logins or pulling images.\n  Read stack and test hints from the current folder without installing dependencies or running project code.\n  loki onboard org <owner>  Scan repositories using the code host and a container.\n  loki onboard pr           Open a setup pull request.\n";
+const HELP = "Usage: loki onboard [--json] [--preflight]\n  --preflight checks local verify-pr tools and Docker without checking logins or pulling images.\n  Read stack and test hints from the current folder without installing dependencies or running project code.\n  loki onboard pilot-summary FILE  Summarize consented first-use observations locally.\n  loki onboard org <owner>  Scan repositories using the code host and a container.\n  loki onboard pr           Open a setup pull request.\n";
+const PILOT_HELP = "Usage: loki onboard pilot-summary FILE\n  Summarize loki.first-use-pilot/1 observations from a local JSON file.\n  Report ready and blocked cohorts, including attempts without a useful result.\n  See docs/QUICKSTART.md for the input format.\n";
+
+const cohorts = ["ready", "blocked"] as const;
+const unfinished = ["prerequisite", "stopped", "time_limit", "no_useful_result"] as const;
+interface PilotAttempt {
+  id: string;
+  cohort: typeof cohorts[number];
+  elapsed_seconds: number;
+  outcome: "useful" | typeof unfinished[number];
+}
+
+async function pilotSummary(file: string): Promise<number> {
+  try {
+    const { snapshot } = await import("../util/funnel.ts");
+    const { parseOnce } = await import("../util/receipt_signer.ts");
+    const input = parseOnce(await snapshot(file, 1024 * 1024), "first-use pilot") as
+      { schema?: unknown; source?: string; attempts: PilotAttempt[] } | null;
+    const attempts = input?.attempts;
+    if (input?.schema !== "loki.first-use-pilot/1" || typeof input.source !== "string" ||
+        !["rehearsal", "consented_pilot"].includes(input.source) ||
+        !Array.isArray(attempts) || attempts.length === 0) throw Error();
+    const ids = new Set<string>();
+    for (const attempt of attempts) {
+      if (typeof attempt?.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(attempt.id) || ids.has(attempt.id) ||
+          !cohorts.includes(attempt.cohort) || !Number.isFinite(attempt.elapsed_seconds) || attempt.elapsed_seconds < 0 ||
+          (attempt.outcome !== "useful" && !unfinished.includes(attempt.outcome))) throw Error();
+      ids.add(attempt.id);
+    }
+    const by_cohort = cohorts.map(cohort => {
+      const rows = attempts.filter(a => a.cohort === cohort);
+      const times = rows.filter(a => a.outcome === "useful").map(a => a.elapsed_seconds).sort((a, b) => a - b);
+      const n = times.length, middle = Math.floor(n / 2);
+      const median = n % 2 === 1 ? times[middle]! : (times[middle - 1]! / 2 + times[middle]! / 2);
+      const useful_within_600_seconds = times.filter(t => t < 600).length;
+      return { cohort, enrolled: rows.length, useful: n, unfinished: rows.length - n,
+        unfinished_by_reason: Object.fromEntries(unfinished.map(reason => [reason, rows.filter(a => a.outcome === reason).length])),
+        completed_median_seconds: n ? median : null, useful_within_600_seconds };
+    });
+    const ready = by_cohort[0]!;
+    process.stdout.write(JSON.stringify({ schema: "loki.first-use-summary/1", source: input.source, by_cohort,
+      ready_majority_under_ten_minutes: ready.useful_within_600_seconds > ready.enrolled / 2 }) + "\n");
+    return 0;
+  } catch {
+    process.stderr.write("loki onboard: unreadable or invalid loki.first-use-pilot/1 file\n");
+    return 2;
+  }
+}
 
 export async function localPreflight(git: boolean) {
   const { dockerBin } = await import("./verify_pr.ts");
@@ -47,6 +94,12 @@ export async function localPreflight(git: boolean) {
 /** Read fixed root manifests only. Never print script bodies, workflow arguments, paths or remote URLs. */
 export async function runOnboard(args: readonly string[]): Promise<number> {
   if (args.length === 1 && ["--help", "-h"].includes(args[0]!)) { process.stdout.write(HELP); return 0; }
+  if (args[0] === "pilot-summary") {
+    if (args.length === 2 && ["--help", "-h"].includes(args[1]!)) { process.stdout.write(PILOT_HELP); return 0; }
+    if (args.length === 2) return pilotSummary(args[1]!);
+    process.stderr.write(PILOT_HELP);
+    return 2;
+  }
   if (new Set(args).size !== args.length || args.some(a => a !== "--json" && a !== "--preflight")) { process.stderr.write(HELP); return 2; }
   const { MANIFESTS, manifestCommands } = await import("../runner/repo_profile.ts");
   const { snapshot, STACK_MARKERS } = await import("../util/funnel.ts");
@@ -197,7 +250,13 @@ export async function runOnboardOrg(argv: readonly string[], o: { env?: NodeJS.P
   if (stop) {
     if (!url) { err("loki onboard org: --stop goes through the Hub, and no Hub is set.\n"); return 1; }
     try {
-      const res = await send("POST", "/v1/org/ready/stop", { repo: stop.includes("/") ? stop : `${name}/${stop}` });
+      const repo = stop.includes("/") ? stop : `${name}/${stop}`;
+      const ready = await fetch(`${url}/v1/org/ready?owner=${encodeURIComponent(repo.split("/")[0]!)}`, { headers: hubHeaders(env, url) });
+      if (!ready.ok) { err(`loki onboard org: could not read the scan (HTTP ${ready.status}).\n`); return 1; }
+      const view = await ready.json() as { rows?: { repo: string; scan_id?: string | null; running_since?: string | null }[] };
+      const row = view.rows?.find(r => r.repo.toLowerCase() === repo.toLowerCase() && r.running_since);
+      if (!row) { err(`loki onboard org: no active scan for ${repo}.\n`); return 1; }
+      const res = await send("POST", "/v1/org/ready/stop", { repo, ...(row.scan_id ? { scan_id: row.scan_id } : {}) });
       const said = await res.json().catch(() => ({})) as { say?: string; error?: string };
       if (!res.ok) { err(`loki onboard org: ${said.error ?? `the Hub answered HTTP ${res.status}`}\n`); return 1; }
       out(`${said.say ?? "Stopped."}\n`);
@@ -207,18 +266,33 @@ export async function runOnboardOrg(argv: readonly string[], o: { env?: NodeJS.P
       return 1;
     }
   }
-  // Progress is told as it happens, so the Hub can show it and stop it. A Hub that does not answer never ends the scan.
+  let generation = env.LOKI_CONTROL_SCAN_GENERATION, reporting = false;
+  const scan = (repo: string, step: string | null) => ({ repo, step, pid: process.pid, host: hostname() });
+  if (url) {
+    const begin = await send("PUT", "/v1/org/ready", { owner: name, partial: true, rows: [], begin: true,
+      scan: scan("", null), ...(generation ? { generation } : {}) }).catch(() => null);
+    if (begin?.ok) {
+      const reply = await begin.json().catch(() => null) as { generation?: string | null } | null;
+      if (generation && reply?.generation !== generation) { err("loki onboard org: the Hub did not confirm this scan.\n"); return 1; }
+      generation = reply?.generation ?? undefined;
+      reporting = reply !== null;
+    } else if (begin || generation) {
+      err(`loki onboard org: the Hub did not start this scan${begin ? ` (HTTP ${begin.status})` : ""}.\n`);
+      return 1;
+    }
+  }
+  // A transient reporting error still lets the local scan finish. A replaced scan can no longer change the Hub's results.
   const tell = async (body: Record<string, unknown>): Promise<void> => {
-    if (!url) return;
-    await send("PUT", "/v1/org/ready", { owner: name, partial: true, rows: [], ...body }).catch(() => undefined);
+    if (!reporting) return;
+    const response = await send("PUT", "/v1/org/ready", { owner: name, partial: true, rows: [], ...(generation ? { generation } : {}), ...body }).catch(() => null);
+    if (response?.status === 409) { reporting = false; throw new Error("the scan changed on the Hub"); }
   };
-  const mark = (repo: string, step: string | null): Promise<void> => tell({ scan: { repo, step, pid: process.pid, host: hostname() } });
-  await mark("", null);
+  const mark = (repo: string, step: string | null): Promise<void> => tell({ scan: scan(repo, step) });
   let rows: OrgRow[];
   try {
     rows = await scanOwner(owner, { env, only, onStep: mark, onRow: async (r) => { if (!json) out(`${r.repo}  ${STATE_WORD[r.state]}${r.first_error ? `  ${r.first_error}` : ""}\n`); await tell({ rows: [r] }); } });
   } catch (e) {
-    await tell({ done: true });
+    await tell({ done: true }).catch(() => undefined);
     err(`loki onboard org: ${e instanceof Error ? e.message : String(e)}\n`);
     return 1;
   }
@@ -226,8 +300,9 @@ export async function runOnboardOrg(argv: readonly string[], o: { env?: NodeJS.P
   if (json) out(`${JSON.stringify(rows.map((r) => ({ ...r, recipe_file: r.recipe ? recipeFile(r.repo) : null })), null, 2)}\n`);
   else out(`${count("ready")} ready, ${count("not_yet")} not yet, ${count("not_read")} not read, of ${rows.length}.\n`);
   if (!url) return 0;
+  if (!reporting) { err("loki onboard org: the Hub did not register the scan, so the rows are only printed here.\n"); return 1; }
   try {
-    const res = await send("PUT", "/v1/org/ready", { owner: name, partial: only.length > 0, rows, done: true });
+    const res = await send("PUT", "/v1/org/ready", { owner: name, partial: only.length > 0, rows, done: true, ...(generation ? { generation } : {}) });
     if (!res.ok) { err(`loki onboard org: the Hub did not take the rows (HTTP ${res.status}).\n`); return 1; }
   } catch {
     err("loki onboard org: the Hub did not answer, so the rows are only printed here.\n");

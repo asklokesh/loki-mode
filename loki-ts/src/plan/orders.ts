@@ -117,8 +117,8 @@ export interface RoundContext {
   known?: readonly string[];
   /** The open goal lines: each needs at least one order in this round, or a proposed drop. */
   open?: readonly string[];
-  /** Orders of earlier rounds an input or a replacement may name. */
-  earlier?: readonly { id: string; repo: string }[];
+  /** Earlier orders and, when known, whether they supplied their output. */
+  earlier?: readonly { id: string; repo: string; landed?: boolean }[];
   /** The plans this goal already has (rounds after the first). */
   technical?: TechnicalPlan | null;
   /** The first round writes both plans. */
@@ -187,10 +187,13 @@ function readOrder(r: unknown, at: string, seen: Set<string>): WorkOrder | strin
  *  least one order, and every hand-over between two repositories goes through an interface the technical plan names. Pure. */
 export function graphProblem(orders: readonly WorkOrder[], ctx: RoundContext, technical: TechnicalPlan | null, dropped: readonly DroppedLine[] = []): string | null {
   const here = new Map(orders.map((o) => [o.id, o]));
-  const earlier = new Map((ctx.earlier ?? []).map((e) => [e.id, e.repo]));
+  const earlier = new Map((ctx.earlier ?? []).map((e) => [e.id, e]));
   for (const o of orders) {
     for (const d of o.depends_on) if (!here.has(d) && !earlier.has(d)) return `${o.id} depends on unknown order ${d}`;
     for (const i of o.inputs ?? []) if (!here.has(i.from) && !earlier.has(i.from)) return `${o.id} takes an input from unknown order ${i.from}`;
+    for (const d of [...o.depends_on, ...(o.inputs ?? []).map((i) => i.from)]) {
+      if (!here.has(d) && earlier.get(d)?.landed === false) return `${o.id} needs earlier order ${d}, which did not land. Plan a replacement and depend on its new id`;
+    }
   }
   const g = graphOrder(orders.map((o) => ({ id: o.id, depends_on: [...o.depends_on, ...(o.inputs ?? []).map((i) => i.from)].filter((d) => here.has(d)) })));
   if (!g.ok) return `dependency cycle among ${g.cycle.join(", ")}`;
@@ -200,7 +203,7 @@ export function graphProblem(orders: readonly WorkOrder[], ctx: RoundContext, te
   if (left.length) return `goal line${left.length === 1 ? "" : "s"} ${left.join(", ")} ${left.length === 1 ? "is" : "are"} in no order: every open line needs at least one order that shows it, or a proposed drop with a reason`;
   const named = technical?.interfaces ?? [];
   const joins = (a: string, b: string, name?: string): boolean => named.some((x) => (name === undefined || x.name === name) && x.between.includes(a) && x.between.includes(b));
-  const repoOf = (id: string): string => here.get(id)?.repo ?? earlier.get(id) ?? ".";
+  const repoOf = (id: string): string => (here.has(id) ? here.get(id)?.repo : earlier.get(id)?.repo) ?? ".";
   for (const o of orders) {
     const mine = o.repo ?? ".";
     for (const from of new Set([...o.depends_on, ...(o.inputs ?? []).map((i) => i.from)])) {
@@ -267,9 +270,9 @@ export function parseRound(text: string, ctx: RoundContext = {}): Round {
   }
   const why = graphProblem(orders, ctx, extras.technical ?? ctx.technical ?? null, dropped);
   if (why) return no(why);
-  const linked = orders.map((o) => ({ ...o, depends_on: [...new Set([...o.depends_on, ...(o.inputs ?? []).map((i) => i.from).filter((d) => seen.has(d))])] })); // taking an input is waiting for it
-  const g = graphOrder(linked.map((o) => ({ ...o, depends_on: o.depends_on.filter((d) => seen.has(d)) })));
-  return { ok: true, orders: g.ok ? g.order : linked, dropped, ...extras };
+  const linked = orders.map((o) => ({ ...o, depends_on: [...new Set([...o.depends_on, ...(o.inputs ?? []).map((i) => i.from)])] }));
+  const g = graphOrder(linked.map((order) => ({ order, id: order.id, depends_on: order.depends_on.filter((d) => seen.has(d)) })));
+  return { ok: true, orders: g.ok ? g.order.map((x) => x.order) : linked, dropped, ...extras };
 }
 
 // ---------- where orders may be built at the same time ----------

@@ -428,18 +428,22 @@ function hubBackend(base: string, env: NodeJS.ProcessEnv): Backend {
     ? { ok: true }
     : { ok: false, status: ([400, 403, 404, 409].includes(r.status) ? r.status : 409) as 400 | 403 | 404 | 409, code: String(r.json["code"] ?? "not_waiting") as never, error: String(r.json["error"] ?? `The Hub answered ${r.status}.`), ...(Array.isArray(r.json["repos"]) ? { repos: (r.json["repos"] as unknown[]).map(String) } : {}) };
   const enc = encodeURIComponent;
+  const list = async (all: boolean): Promise<View[]> => {
+    const r = await call("GET", `/v1/wide?state=${all ? "all" : "open"}`);
+    if (r.status >= 300) throw new Error(String(r.json["error"] ?? `The Hub answered ${r.status}.`));
+    return (r.json["wide"] as View[] | undefined) ?? [];
+  };
   return {
     hub: true,
     resolve: async (arg) => {
       if (arg) return arg;
-      const r = await call("GET", "/v1/wide?state=open");
-      return NEWEST_OPEN(((r.json["wide"] as View[] | undefined) ?? []));
+      return NEWEST_OPEN(await list(false));
     },
     create: async (i) => {
       const r = await call("POST", "/v1/wide", { text: i.text, ...(i.only ? { only: i.only } : {}), ...(i.signs.length ? { signs: i.signs } : {}), plan: i.plan, ...(i.example ? { example: i.example } : {}) });
       return r.status === 201 && typeof r.json["id"] === "string" ? { id: r.json["id"] } : { refused: String(r.json["error"] ?? `The Hub answered ${r.status}.`) };
     },
-    list: async (all) => { const r = await call("GET", `/v1/wide?state=${all ? "all" : "open"}`); if (r.status >= 300) throw new Error(String(r.json["error"] ?? `The Hub answered ${r.status}.`)); return (r.json["wide"] as View[] | undefined) ?? []; },
+    list,
     view: async (id) => { const r = await call("GET", `/v1/wide/${enc(id)}`); if (r.status === 404 && r.json["code"] !== "hub_old") return null; if (r.status >= 300) throw new Error(String(r.json["error"] ?? `The Hub answered ${r.status}.`)); return r.json as unknown as View; },
     items: async (id) => {
       const all: WideItem[] = [];

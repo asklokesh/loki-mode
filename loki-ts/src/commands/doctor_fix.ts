@@ -2,11 +2,13 @@
 // anything that needs sudo, a system package manager or a network install.
 // Safe = local, reversible, inside the user's own home or project dir.
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, readSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { tokenFreeEnv } from "../util/safe_git.ts";
+import { writeExclusiveTmp } from "../util/atomic.ts";
+import { shellQuote } from "../util/shell.ts";
 import { PROVIDERS } from "../runner/types.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { BUN_FIX, claudeAuthStatusLoggedIn, evaluateClaudeLogin } from "./doctor.ts";
@@ -144,7 +146,7 @@ export function applyDoctorFixes(cwd: string = process.cwd(), home: string = hom
           applied.push(`linked the Loki skill at ${link}`);
         }
       } catch (e) {
-        manual.push(`ln -s ${REPO_ROOT} ${link}   (${(e as Error).message})`);
+        manual.push(`ln -s ${shellQuote(REPO_ROOT)} ${shellQuote(link)} # ${firstLine((e as Error).message, "link creation failed")}`);
       }
     }
   }
@@ -160,7 +162,15 @@ export function applyDoctorFixes(cwd: string = process.cwd(), home: string = hom
       const entry = lstatSync(cfgFile, { throwIfNoEntry: false });
       if (!entry) {
         const seedProvider = PROVIDER_CLIS.find((c) => has(c)) ?? "claude";
-        writeFileSync(cfgFile, JSON.stringify({ provider: seedProvider }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+        const staging = mkdtempSync(join(cfgDir, ".doctor-settings-"));
+        try {
+          const stagedFile = join(staging, "settings.json");
+          writeExclusiveTmp(stagedFile, JSON.stringify({ provider: seedProvider }, null, 2) + "\n");
+          // Publish only complete defaults. A concurrently created settings entry wins.
+          linkSync(stagedFile, cfgFile);
+        } finally {
+          rmSync(staging, { recursive: true, force: true });
+        }
         applied.push(`wrote default config ${cfgFile} (provider=${seedProvider})`);
       } else if (!entry.isFile()) {
         failed.push(`${cfgFile} must be a regular file. Preserve the existing entry and check the project settings path.`);

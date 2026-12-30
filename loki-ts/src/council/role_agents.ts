@@ -51,7 +51,7 @@ export function explicitReview(repoDir: string, env: NodeJS.ProcessEnv): ReviewP
   const ev = env["LOKI_REVIEW_PROVIDER"], e = asProvider(ev); if (e) return e; if (flag && isOff(ev)) return "off";
   for (const f of ["loki.yaml", "loki.yml"]) {
     const p = join(repoDir, f); if (!existsSync(p)) continue;
-    try { const m = /^review:[ \t]*["']?([A-Za-z]+)["']?[ \t]*(?:#.*)?$/m.exec(readFileSync(p, "utf8")); const v = asProvider(m?.[1]); if (v) return v; if (flag && isOff(m?.[1])) return "off"; } catch { /* unreadable: nothing set */ }
+    try { const m = /^review:[ \t]*["']?([A-Za-z]+|0)["']?[ \t]*(?:#.*)?$/m.exec(readFileSync(p, "utf8")); const v = asProvider(m?.[1]); if (v) return v; if (flag && isOff(m?.[1])) return "off"; } catch { /* unreadable: nothing set */ }
   }
   return undefined;
 }

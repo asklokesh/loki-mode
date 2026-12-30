@@ -11,9 +11,10 @@ export const SIGNALS_USAGE = `Usage: loki control signals <command>
                                     report_id, repo, incident, release, text and example (wrong_amount, missing_payment or duplicate_payment).
   list [--json]                     The proposals, most signals first
   accept ID --repo OWNER/NAME --yes Start the work (a person only). Without --yes the text and the expected cost are shown and nothing starts
-                                    For feedback, preview first and include --seen DIGEST with --yes
+                                    For feedback, preview first and include --card DIGEST --seen DIGEST with --yes
   reject ID                         Nothing is started
   withdraw ID                       Take back an accept that has not started, or reopen a rejected proposal
+                                    Feedback rejection and withdrawal require --card DIGEST from list
   sources [--json]                  The senders, the address to paste into each, and whether a real delivery came
   source-add KIND NAME --secret ENV_NAME [--repo OWNER/NAME --label LABEL] [--rule "WORDS"]
                                     KIND otlp reads OpenTelemetry logs as JSON; KIND rule reads plain log lines and needs --rule, the words a line must hold. Both take the secret as a bearer token.
@@ -22,7 +23,10 @@ export const SIGNALS_USAGE = `Usage: loki control signals <command>
   source-remove ID                  Its address refuses every post
 `;
 
-interface Row { feedback?: { incident: string; release: string; team: string; first_decision?: { state: string } }; work?: string; work_run?: string; id: string; title: string; why: string; state: string; repo: string | null }
+interface Row { feedback?: { incident: string; release: string; team: string; card_sha256?: string; first_decision?: { state: string } }; work?: string; work_run?: string; end?: string; id: string; title: string; why: string; state: string; repo: string | null }
+const feedbackId = /^feedback-[a-f0-9]{64}$/;
+const digest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const reviewFeedback = "Refresh the feedback proposal with loki control signals list and review its current --card digest.";
 const said = (b: Record<string, unknown>, status: number): string => (typeof b["say"] === "string" ? b["say"] : typeof b["error"] === "string" ? b["error"] : status === 0 ? "no Hub answered" : `the Hub answered ${status}`);
 
 export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o: { url: string }): Promise<number> {
@@ -49,6 +53,8 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
       const b = (await r.json().catch(() => ({}))) as Record<string, unknown>;
       if (!r.ok) return fail(said(b, r.status));
       out(said(b, r.status));
+      if (act === "feedback" && typeof b.id === "string" && feedbackId.test(b.id))
+        out(`Proposal ${b.id}. Use loki control signals list to find its review decision.`);
       return 0;
     } catch { return fail(said({}, 0)); }
   }
@@ -61,8 +67,11 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
       out(`${p.id}  ${p.state}  ${p.title}\n    ${p.why}${p.repo ? ` (${p.repo})` : ""}`);
       if (p.feedback) {
         out(`    Team ${p.feedback.team}  Incident ${p.feedback.incident}  Release ${p.feedback.release}`);
+        if (digest(p.feedback.card_sha256)) out(`    Review revision --card ${p.feedback.card_sha256}`);
+        else out(`    ${reviewFeedback}`);
         if (p.feedback.first_decision) out(`    First decision ${p.feedback.first_decision.state}`);
         if (p.work) out(`    Task ${p.work}  Run ${p.work_run ?? "not recorded"}`);
+        if (p.end) out(`    ${p.end}`);
       }
     }
     return 0;
@@ -91,7 +100,13 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
   if (act !== "accept" && act !== "reject" && act !== "withdraw") return fail(SIGNALS_USAGE, 2);
   if (!arg) return fail(SIGNALS_USAGE, 2);
   if (agentSeated(env)) return fail("Only a person can decide a proposal. This is an agent's session.");
+  const feedback = feedbackId.test(arg);
   const at = rest.indexOf("--repo"), repo = at >= 0 ? rest[at + 1] : undefined, yes = rest.includes("--yes");
+  const one = (key: string): string | undefined => {
+    const pos = rest.indexOf(key);
+    return pos >= 2 && pos === rest.lastIndexOf(key) ? rest[pos + 1] : undefined;
+  };
+  const card = feedback ? one("--card") : undefined;
   let seen = "";
   if (act === "accept") {
     if (!repo) return fail("accept needs --repo OWNER/NAME", 2);
@@ -100,17 +115,26 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
     if (shown.status !== 200) return fail(said(shown.body, shown.status));
     seen = String(shown.body["seen"] ?? "");
     out(String(shown.body["brief"] ?? ""));
-    const pos = rest.indexOf("--seen");
-    if (arg.startsWith("feedback-") && (!yes || !/^[0-9a-f]{64}$/.test(seen) || pos < 0 || rest[pos + 1] !== seen)) {
+    if (feedback && (!yes || !digest(seen) || one("--seen") !== seen || card !== shown.body.feedback_card_sha256 || !digest(card))) {
       out(String(shown.body["expected"] ?? ""));
-      return fail(`Nothing started. Review this example, then repeat with --yes --seen ${seen}`);
+      const current = shown.body.feedback_card_sha256;
+      return fail(digest(current) && digest(seen)
+        ? `Nothing started. Review this example, then repeat with --yes --card ${current} --seen ${seen}.`
+        : `Nothing started. ${reviewFeedback}`);
     }
     if (!yes) {
       out(String(shown.body["expected"] ?? ""));
       return fail("Nothing was started. Add --yes to start it.");
     }
+  } else if (feedback) {
+    if (!digest(card)) return fail(reviewFeedback, 2);
+    const listed = await hub.call("GET", "/v1/proposals");
+    if (listed.status !== 200) return fail(said(listed.body, listed.status));
+    const proposals = listed.body.proposals;
+    const matches = Array.isArray(proposals) ? (proposals as Row[]).filter(row => row?.id === arg) : [];
+    if (matches.length !== 1 || matches[0]?.feedback?.card_sha256 !== card) return fail(reviewFeedback);
   }
-  const r = await hub.call("POST", `/v1/proposals/${encodeURIComponent(arg)}/decide`, { act, ...(act === "accept" ? { repo, yes, seen } : {}) });
+  const r = await hub.call("POST", `/v1/proposals/${encodeURIComponent(arg)}/decide`, { act, ...(act === "accept" ? { repo, yes, seen } : {}), ...(card ? { card } : {}) });
   if (r.status !== 200) return fail(said(r.body, r.status));
   out(said(r.body, r.status));
   return 0;

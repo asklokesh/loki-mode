@@ -7,6 +7,7 @@ import { ROLLBACK_LIMITS } from "../../../../../loki-ts/src/cli/registry";
 import { useEffect, useRef, useState } from "react";
 import { askMove, getCustomerReview, type CustomerReview, HttpError, moveProgram, type ProgramAnswer, type ProgramMove, type ProgramRow, type RecordedProbe, type ShipEnvironment, type ShipProgram } from "../api";
 import { ago, dot, goalTitle } from "../lib/model";
+import { href, withQuery } from "../lib/router";
 import { useLive } from "../lib/touch";
 import { Field, Button, Select, TextField, vars } from "./Controls";
 import { StateWord, type Weight } from "./LabelWord";
@@ -93,6 +94,8 @@ export function stoppedAt(p: ShipProgram): string | null {
   return `It stopped at ${where}: ${endOf(x.end)[0].toLowerCase()}. ${back ? `The ${back === 1 ? "step" : `${back} steps`} before it ${back === 1 ? "was" : "were"} taken back. ` : ""}${stuck.length ? `${stuck.map((y) => y.name).join(", ")} could not be taken back. Check the current builds.` : ""}`.trim();
 }
 
+const hasCurrentSteps = (p: ShipProgram): boolean => !!p.now && p.data.order.length > 0 && p.data.order.every((step) => p.now?.[step] !== undefined);
+
 export type Standing = "unknown" | "rehearsal" | "live" | "changed" | "waiting" | "moving" | "cut off" | "taken back" | "stopped" | "take-back stopped";
 /** What the newest line, and what its places hold today, say about one place. */
 export const standingOf = (p: ShipProgram): Standing => {
@@ -111,7 +114,8 @@ export function wentThrough(p: ShipProgram, today: boolean): string {
     : "The rehearsal finished on this computer. It does not confirm a deployment.";
   if (p.data.reverse) return `Each eligible build was restored. ${ROLLBACK_LIMITS}`;
   const off = stepsOf(p).filter((x) => x.since);
-  if (!today || !p.now || p.data.order.some((x) => !(x in p.now!))) return "Every step was live when it ended.";
+  if (!today) return "Every step was accepted when the move ended.";
+  if (!hasCurrentSteps(p)) return "Every step was accepted when the move ended. Current evidence is missing for one or more steps.";
   return off.length ? `Every step was live when it ended. Today ${off.map((x) => `${x.name} is ${SINCE[x.since!]?.[0] ?? x.since}`).join(", ")}.` : "Every step is live.";
 }
 const STAND: Record<Standing, [string, Weight?]> = { unknown: ["Unknown", "look"], rehearsal: ["Rehearsal", "quiet"], changed: ["Not all live", "look"], waiting: ["Waiting", "look"], moving: ["Moving"], "cut off": ["Interrupted", "look"], live: ["Live"], "taken back": ["Taken back", "quiet"], stopped: ["Stopped", "look"], "take-back stopped": ["Take-back stopped", "look"] };
@@ -174,6 +178,7 @@ export function moveResult(p: ShipProgram, history = false): [string, Weight?] {
     return [d.reverse ? "Rollback rehearsal" : "Rehearsal", "quiet"];
   }
   if (history && d.ok) return d.reverse ? ["Rolled back", "quiet"] : ["Completed"];
+  if (d.ok && !d.reverse && !hasCurrentSteps(p)) return ["Current evidence pending", "look"];
   return STAND[standingOf(p)];
 }
 export function StandWord({ p }: { p: ShipProgram }) {
@@ -190,7 +195,7 @@ function Steps({ steps, rehearsal, history }: { steps: readonly StepEnd[]; rehea
 }
 
 /** History describes this one signed event. No current-state labels or actions from a newer move belong here. */
-export function RecordedMove({ p }: { p: ShipProgram }) {
+export function RecordedMove({ p, repo }: { p: ShipProgram; repo?: string }) {
   if (!p.trusted) return <Note tone="warn">This record could not be verified. Its steps and results are unavailable.</Note>;
   const d = p.data, then = { ...p, now: undefined }, steps = stepsOf(then), [word, weight] = moveResult(then, true);
   const summary = d.rehearsal || d.ok ? stoppedAt(then) ?? wentThrough(then, false)
@@ -203,7 +208,7 @@ export function RecordedMove({ p }: { p: ShipProgram }) {
     <p className="lk-sect">{summary}</p>
     <Steps steps={steps} rehearsal={d.rehearsal} history />
     {d.rehearsal && p.phase_health?.length ? <ServiceChecks checks={p.phase_health} /> : null}
-    {p.effects_required ? <Note>The service record does not confirm customer outcomes. Check the latest application report in Now.</Note> : null}
+    {p.effects_required ? <Note>This record covers service checks. {repo ? <a href={withQuery(href.hub("deploys"), { repo, open: `change:${d.program}` })}>Open the current change</a> : "Check Now"} to look for newer customer evidence.</Note> : null}
     <p className="lk-sm lk-f2">These results describe the recorded steps. Check Now for the current state.</p>
     <details className="lk-sect lk-long"><summary className="lk-tap">Signed record</summary>
       <p>Move <code>{p.id}</code></p>
@@ -339,10 +344,15 @@ function CustomerOutcomes({ repo, p, owner }: { repo: string; p: ShipProgram; ow
     };
   }, [repo, p.id, p.target, p.environment, owner, request]);
   if (!owner) return <Note>The local owner can refresh the application report to check current customer outcomes.</Note>;
-  return <CustomerOutcomeResult result={view} onRefresh={() => { set("reading"); refresh(n => n + 1); }} />;
+  const program = p.data.program, digest = p.data.composite_sha256;
+  const reviewCommand = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(program) && /^[a-z0-9][a-z0-9-]{0,39}$/.test(p.target) &&
+    (p.environment === "preview" || p.environment === "staging") && digest && /^[a-f0-9]{64}$/.test(digest)
+    ? `loki deploy program ${program} --plan --target ${p.target} --environment ${p.environment} --sha256 ${digest} --require-workspace-digest --json`
+    : undefined;
+  return <CustomerOutcomeResult result={view} reviewCommand={reviewCommand} onRefresh={() => { set("reading"); refresh(n => n + 1); }} />;
 }
 
-export function CustomerOutcomeResult({ result, onRefresh }: { result: OutcomeView; onRefresh: () => void }) {
+export function CustomerOutcomeResult({ result, onRefresh, reviewCommand }: { result: OutcomeView; onRefresh: () => void; reviewCommand?: string }) {
   const view = typeof result === "object" && !validReview(result) ? "unknown" : result;
   const paired = typeof view === "object" && view.matched_operations === true;
   const pinned = paired && view.outcome_pinned;
@@ -353,6 +363,8 @@ export function CustomerOutcomeResult({ result, onRefresh }: { result: OutcomeVi
     : "Loki compares operation IDs in the sender and receiver reports.";
   const report = typeof view === "object" && view.state !== "waiting" ? view : null;
   const n = report?.totals;
+  const planHeld = report?.state === "observed_clear" && !report.plan_passed;
+  const reports = pinned ? "signed sender and receiver reports" : paired ? "sender and receiver reports" : "application report";
   const title = view === "reading" ? "Checking the application report" : view === "expired" ? "The report expired" :
     view === "unknown" ? "Outcome unconfirmed" : !n ? (paired ? "Waiting for current sender and receiver reports" : "Waiting for a current report") :
     report?.state === "outstanding" ? `${n.expected - n.settled} unresolved` :
@@ -371,10 +383,18 @@ export function CustomerOutcomeResult({ result, onRefresh }: { result: OutcomeVi
         {n.expected > n.settled ? <p>{n.pending} pending, {n.failed} failed, {n.duplicate} duplicate, {n.unknown} unknown.</p> : null}
         <p className="lk-sm lk-f2">{paired ? "Earlier report" : "Application report"} from {stamp(report.observed_at)}. {report.plan_passed ? "No deployment authorized." : "The local plan is on hold."}</p>
       </> : null}
-      {view !== "reading" && !report?.plan_passed ?
-        <p>Compare the application and receiver records. Check for missing or repeated requests before retrying.</p> : null}
+      {view === "unknown" ? <p>Check again to reread the local evidence. If it remains unconfirmed, verify that this move is still the latest rehearsal for its target and environment.</p> : null}
+      {view === "expired" ? <p>Check again for newer evidence. If the report is still expired, verify that the local operator has newer reports for this rehearsal.</p> : null}
+      {typeof view === "object" && view.state === "waiting" ? <p>Verify that the local operator has the current {reports} for this rehearsal, then check again.</p> : null}
+      {report?.state === "outstanding" ? <p>Reconcile the operations counted above against the {reports}{paired && view.intake_pinned ? " and the expected operation list" : ""} before retrying any request.</p> : null}
+      {planHeld ? <p>Review the refusal reasons in the read-only local program plan before retrying the move.</p> : null}
     </div>
     <Button busy={view === "reading"} onClick={onRefresh}>Check again</Button>
+    {planHeld && reviewCommand ? <details className="lk-sect">
+      <summary className="lk-tap">Read the local plan in a terminal</summary>
+      <p>From the goal's repository on the computer that runs this Hub, run this command and read the <code>refused</code> entries.</p>
+      <pre className="lk-code lk-long">{reviewCommand}</pre>
+    </details> : null}
     <p className="lk-f2 lk-sm">{pinned ? comparison : paired ? `${comparison} The local operator controls both reports.` : "Reads the local report only."} No requests are retried.</p>
   </section>;
 }
@@ -463,8 +483,13 @@ export function ChangeView({ repo, c, canDecide, onDone }: { repo: string; c: Ch
         <p className="lk-f2 lk-sm">{d.rehearsal ? "Rehearsal" : d.reverse ? "Rollback" : "Move"}{p.by ? ` by ${p.by}` : ""}, <span title={p.at}>{ago(p.at)}</span></p>
         <p>{stopped ?? wentThrough(p, true)}</p>
       </div>
-      {c.at.size > 1 ? <p className="lk-f2 lk-sm">{spotsOf(c).filter((x) => c.at.has(placeKey(x))).map((x) => `${cap(placeKey(x))}: ${STAND[standingOf(c.at.get(placeKey(x))!)][0].toLowerCase()}`).join(". ")}.</p> : null}
-      {p.trusted ? <Steps steps={steps} rehearsal={d.rehearsal} /> : null}
+      {c.at.size > 1 ? <p className="lk-f2 lk-sm">{spotsOf(c).filter((x) => c.at.has(placeKey(x))).map((x) => `${cap(placeKey(x))}: ${moveResult(c.at.get(placeKey(x))!)[0].toLowerCase()}`).join(". ")}.</p> : null}
+      {p.trusted ? <>
+        <Steps steps={steps} rehearsal={d.rehearsal} />
+        <details><summary className="lk-tap">Change record identity</summary>
+          <p className="lk-f2 lk-sm lk-long">Repository <a className="lk-link" href={href.repo(repo)}>{repo}</a>. Change <code>{c.program}</code>. Record <code>{p.id}</code>. Recorded <time dateTime={p.at}>{stamp(p.at)}</time>.</p>
+        </details>
+      </> : null}
       <RecordedHealth p={p} />
       {p.trusted && p.effects_required && d.rehearsal && d.end !== "started" ?
         <CustomerOutcomes key={JSON.stringify([repo, p.target, p.environment, p.id, p.at, canDecide])} p={p} repo={repo} owner={canDecide} /> : null}

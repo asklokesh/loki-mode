@@ -106,7 +106,8 @@ export function ChatDoor() {
     <section aria-label="Team chat">
       <Note tone={d.mark.startsWith("real") ? "ok" : undefined}>{plainTimes(d.say)}</Note>
       {failed !== null ? <Unread what={`That did not work. ${failed}`} /> : null}
-      <Segmented label="How the chat system reaches this Hub" value={d.mode} options={[{ value: "socket", label: "Socket (no public address needed)" }, { value: "signed", label: "Signed address" }]} onChange={(v) => { if (change && !busy) run(async () => { setTest(null); setD(await putDoor({ mode: v as ChatDoorAnswer["mode"] })); }); }} />
+      {change ? <Segmented label="How the chat system reaches this Hub" value={d.mode} options={[{ value: "socket", label: "Socket (no public address needed)" }, { value: "signed", label: "Signed address" }]} onChange={(v) => { if (!busy) run(async () => { setTest(null); setD(await putDoor({ mode: v as ChatDoorAnswer["mode"] })); }); }} />
+        : <p>Connection method: {d.mode === "socket" ? "Socket" : "Signed address"}. Ask the Hub owner to change it.</p>}
       <ol>{parts.map((part, i) => <li key={i} style={{ marginBottom: 16 }}><p>{d.steps[i] ?? STEPS[i]}</p>{part}</li>)}</ol>
       <p className="lk-f2">{a.say}</p>
     </section>

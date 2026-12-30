@@ -385,17 +385,28 @@ await leg("folder: the list carries no text, a path outside it is refused, a cor
     const r = await (who ? actorStore.run(who, run) : run());
     return { status: r.status as number, json: (await r.json()) as any };
   };
+  const read = async (path: string) => (await call(t, at(path))).json;
   const list = (await call(t, "/v1/knowledge/folder?repo=acme%2Fapi")).json;
-  ok(typeof list.notice === "string" && list.files.length === 2 && list.files.every((f: any) => f.text === ""), `two files, no text: ${JSON.stringify(list).slice(0, 700)}`);
+  ok(typeof list.notice === "string" && list.files.length === 2 && list.files.every((f: any) => f.text === "" && !("revision" in f)), "two files without contents or revisions");
   for (const p of ["../x", "/etc/x", "a//b"]) eq((await send("PUT", p, { text: "x" })).status, 400, `refused path ${p}`);
   const bytes = readFileSync(join(dir, ".loki-knowledge/checked/in-git.md"), "utf8");
-  for (const m of ["PUT", "DELETE"]) { const r = await send(m, "checked/in-git.md", { text: "x" }); eq([r.status, typeof r.json.refused], [409, "string"], `${m} of a committed file`); }
+  const committed = await read("checked/in-git.md");
+  for (const m of ["PUT", "DELETE"]) { const r = await send(m, "checked/in-git.md", { text: "x", revision: committed.revision }); eq([r.status, typeof r.json.refused], [409, "string"], `${m} of a committed file`); }
   eq(readFileSync(join(dir, ".loki-knowledge/checked/in-git.md"), "utf8"), bytes, "the committed file is untouched");
   eq((await send("PUT", "checked/quirk-tz.md", { text: "mine" }, "text/plain")).status, 403, "not JSON");
   { const r = await send("PUT", "checked/quirk-tz.md", { text: "mine" }, "application/json", { kind: "service", label: "agent:r/s for x", orgId: "", tokenId: "", userId: null, role: "viewer", scopes: ["runs:read"], item: "r", repos: null, company: null }); eq([r.status, r.json.code], [403, "scope_missing"], "an agent: its credential reads and nothing else, so it is refused before the route asks for a person"); }
-  const done = await send("PUT", "checked/quirk-tz.md", { text: "tests need TZ=Etc/UTC" });
+  eq((await send("PUT", "checked/quirk-tz.md", { text: "mine" })).status, 428, "a revision is required");
+  const original = await read("checked/quirk-tz.md");
+  const done = await send("PUT", "checked/quirk-tz.md", { text: "tests need TZ=Etc/UTC", revision: original.revision });
   eq([done.status, done.json.word, typeof done.json.by], [200, "review", "string"], "corrected");
-  eq((await send("DELETE", done.json.path, {})).json, { deleted: true }, "deleted");
+  const edits = await Promise.all(["first correction", "second correction"].map((text) =>
+    send("PUT", done.json.path, { text, revision: done.json.revision })));
+  eq(edits.map((r) => r.status).sort(), [200, 409], "one correction wins the shared revision");
+  const staleDelete = await send("DELETE", done.json.path, { revision: done.json.revision });
+  eq([staleDelete.status, staleDelete.json.code], [409, "folder_file_changed"], "stale delete refused");
+  const current = await read(done.json.path);
+  eq(current.text, edits.find((r) => r.status === 200)?.json.text, "winning correction is intact");
+  eq((await send("DELETE", done.json.path, { revision: current.revision })).json, { deleted: true }, "current file deleted");
   const page = readFileSync(join(CP, "../ui/src/components/KnowledgeFolder.tsx"), "utf8");
   ok(!/dangerouslySetInnerHTML|href=/.test(page), "the text of a file is drawn as text");
   ok(page.includes("f.restsOn ?? []") && page.includes("a.files ?? []") && page.includes("f.text ?? \"\""), "a field a Hub leaves out does not stop the page");
@@ -679,11 +690,11 @@ await leg("B3 start-issues: exact argv, cwd and env: one issue takes --isolation
   const one = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [5], where: "managed", per_run_usd: 2.5 } });
   eq([one.status, one.json.issues], [200, [{ number: 5, status: "started", reason: null, code: null }]], `one ${one.text.slice(0, 200)}`);
   const a = spawned[s0]!;
-  eq([a.argv, a.cwd, a.env], [[BIN, "start", "Acme/API#5", "--isolation", "worktree", "--max-cost", "2.5"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "2.5", LOKI_START_PARALLEL: "3", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1", LOKI_STARTED_BY: "hub:owner" }], "one issue (HUB-ACTIONS item 3: the run reports to the Hub the click came from)");
+  eq([a.argv, a.cwd, a.env], [[BIN, "start", "Acme/API#5", "--isolation", "worktree", "--max-cost", "2.5"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "2.5", LOKI_START_PARALLEL: "3", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1", LOKI_STARTED_BY: "hub:owner", LOKI_HUB_ISSUE_REQUEST: one.json.request_id }], "one issue (HUB-ACTIONS item 3: the run reports to the Hub the click came from)");
   const many = await post(t, "/v1/repos/start-issues", { body: { repo: "Acme/API", numbers: [6, 7], where: "managed", per_run_usd: 3, parallel: 2 } });
   eq([many.status, many.json.issues.map((i: any) => i.status), many.json.command], [200, ["started", "started"], "start Acme/API#6 Acme/API#7 --parallel 2 --max-cost 6"], `many ${many.text.slice(0, 200)}`);
   const b = spawned[s0 + 1]!;
-  eq([b.argv, b.cwd, b.env], [[BIN, "start", "Acme/API#6", "Acme/API#7", "--parallel", "2", "--max-cost", "6"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "3", LOKI_START_PARALLEL: "2", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1", LOKI_STARTED_BY: "hub:owner" }], "several issues: --max-cost is the shared total (per-run cap times the count)");
+  eq([b.argv, b.cwd, b.env], [[BIN, "start", "Acme/API#6", "Acme/API#7", "--parallel", "2", "--max-cost", "6"], RR.recordDir(KEY), { LOKI_START_RUN_CAP_USD: "3", LOKI_START_PARALLEL: "2", GIT_CEILING_DIRECTORIES: RR.recordDir(KEY), LOKI_CONTROL_HUB_URL: "http://127.0.0.1", LOKI_STARTED_BY: "hub:owner", LOKI_HUB_ISSUE_REQUEST: many.json.request_id }], "several issues: --max-cost is the shared total (per-run cap times the count)");
   const batch = JSON.parse(readFileSync(join(rec.dir, "batches", `${many.json.batch}.json`), "utf8"));
   eq([batch.numbers, batch.per_run_usd, batch.parallel, batch.pid, batch.where, batch.checkout], [[6, 7], 3, 2, many.json.pid, "managed", null], "batch file");
   const co = await post(t, "/v1/repos/start-issues", { body: { repo: "acme/api", numbers: [16], where: "checkout", checkout: ship.sourceId(userCo), per_run_usd: 1 } });
@@ -694,6 +705,21 @@ await leg("B3 start-issues: exact argv, cwd and env: one issue takes --isolation
   eq(audits(t, "run.start_issue").map((x) => [x.target, x.result]), [["Acme/API#5", "started"], ["Acme/API#6", "started"], ["Acme/API#7", "started"], ["Acme/API#16", "started"]], "one audit row per issue");
   for (const s of spawned.slice(s0)) s.exit();
   t.close();
+});
+
+await leg("B3 issue batch: a lost local start response can reopen the original dispatch without spawning again", async () => {
+  const t = mkHub(), before = spawned.length, request_id = "cc5db205-878f-4a80-a797-cce1752b101a";
+  const path = `/v1/start-receipts/${request_id}`, body = { repo: "acme/api", numbers: [18, 19], request_id };
+  try {
+    const accepted = await post(t, "/v1/repos/start-issues", { body });
+    eq([accepted.status, accepted.json.client_request_id, spawned.length - before], [200, request_id, 1], "one exact tracked local issue request");
+    const held = await call(t, `${path}?issues=acme%2Fapi`);
+    eq([held.status, held.json.mode, held.json.state, held.json.issue_batch?.poll, held.json.issue_batch?.issues.map((i: any) => i.number)],
+      [200, "local", "accepted", accepted.json.poll, [18, 19]], "transport acceptance contains the original issue set and process locator");
+    eq([(await call(t, path)).status, (await call(t, `${path}?issues=acme%2Fother`)).status], [404, 404], "other receipt namespace and repository cannot see this batch");
+    const replay = await post(t, "/v1/repos/start-issues", { body: { ...body, numbers: [20] } });
+    eq([replay.status, replay.json.code, spawned.length - before], [409, "start_request_reserved", 1], "changing the selected issues does not replay the original request");
+  } finally { for (const s of spawned.slice(before)) s.exit(); t.close(); }
 });
 
 await leg("B3 start-issues: a leased issue is refused (409 when nothing starts), a covered one skipped, the rest start; gh unable to list pull requests refuses all", async () => {
@@ -1704,9 +1730,26 @@ await leg("LANE 7 acknowledge: kept on the server with who and when, holds for t
   eq(audits(t, "work.ack").map((x) => x.target), [id], "audited");
   await put(t, "s1", "l7-a2", { ...R, issue: "acme/api#20", verdict: "NOT_PROVEN" });
   eq((await call(t, `/v1/work/${encodeURIComponent(id)}`)).json.work.bucket, "needs", "a later attempt puts it back");
-  await post(t, `/v1/work/${encodeURIComponent(id)}/ack`, { body: { run_id: "l7-a2" } });
+  const secondMark = await post(t, `/v1/work/${encodeURIComponent(id)}/ack`, { body: { run_id: "l7-a2" } });
   const del = await t.app.fetch(new Request(`http://127.0.0.1/v1/work/${encodeURIComponent(id)}/ack`, { method: "DELETE", headers: { host: "127.0.0.1" } }), LOOP);
-  eq([del.status, (await call(t, `/v1/work/${encodeURIComponent(id)}`)).json.work.bucket], [200, "needs"], "undone");
+  eq(del.status, 409, "legacy undo cannot choose among retry marks");
+  const ackPath = `/v1/work/${encodeURIComponent(id)}/ack`;
+  const pin = (source_id: string) => ({ attempt: { source_id, run_id: "l7-a2" } });
+  const undo = { by: secondMark.json.by, at: secondMark.json.at };
+  eq((await post(t, ackPath, { body: { ...pin("s1"), undo: { ...undo, at: "older" } } })).json.code, "ack_changed", "stale mark cannot be undone");
+  eq((await post(t, ackPath, { body: { ...pin("s1"), undo } })).status, 200, "pinned mark was undone");
+  eq((await post(t, ackPath, { body: pin("s1") })).json.source_id, "s1", "the mark retains the exact source");
+  await put(t, "s2", "l7-a2", { ...R, issue: "acme/api#20", verdict: "NOT_PROVEN" });
+  const replacement = (await call(t, `/v1/work/${encodeURIComponent(id)}`)).json.work;
+  eq([replacement.latest.source_id, replacement.latest.run_id, replacement.bucket, replacement.ack], ["s2", "l7-a2", "needs", null], "same run id on a different source does not inherit the mark");
+  eq((await post(t, ackPath, { body: pin("s1") })).json.code, "newer_attempt", "a stale exact request cannot mark the new source");
+  eq((await post(t, ackPath, { body: { ...pin("s1"), undo } })).json.code, "newer_attempt", "a stale undo cannot remove the replacement's mark");
+  eq((await post(t, ackPath, { body: { run_id: "l7-a2" } })).json.code, "ambiguous_attempt", "legacy id alone cannot select a shared id");
+  eq((await post(t, `/v1/work/${encodeURIComponent("l7-a2")}/ack`, { body: pin("s2") })).status, 404, "exact writes require the canonical item id");
+  eq((await post(t, ackPath, { body: pin("s2"), origin: "https://other.example" })).status, 403, "denied context cannot mark a current attempt");
+  eq((await post(t, ackPath, { body: pin("s2") })).json.source_id, "s2", "an exact current source can be marked");
+  t.db.$client.query("update work_acks set source_id = null where work_id = ?").run(id);
+  eq((await call(t, `/v1/work/${encodeURIComponent(id)}`)).json.work.bucket, "needs", "an older mark with no proven source cannot hide current work");
   t.close();
 });
 
@@ -2010,7 +2053,7 @@ await leg("work index: the six states add up to all, sort and cursor pages visit
   const ack = await send(t, "POST", `/v1/work/${encodeURIComponent("issue:acme/api#2")}/ack`, { run_id: "x-b2" });
   eq(ack.status, 200, "ack");
   eq((await indexed(t, "state=closed")).json.work.map((w: any) => w.closed_because).sort(), ["seen", "stopped"], "a mark closes it as seen");
-  eq((await send(t, "DELETE", `/v1/work/${encodeURIComponent("issue:acme/api#2")}/ack`, {})).status, 200, "undo");
+  eq((await send(t, "POST", `/v1/work/${encodeURIComponent("issue:acme/api#2")}/ack`, { attempt: { source_id: "s1", run_id: "x-b2" }, undo: { by: ack.json.by, at: ack.json.at } })).status, 200, "exact undo");
   eq((await indexed(t, "state=closed")).json.work.length, 1, "and the undo opens it again");
   t.close();
 });
@@ -2048,10 +2091,15 @@ await leg("needs: the queue is in six groups in one order over the whole queue, 
   eq((await send(t, "DELETE", "/v1/needs/seen", { ...restore, at: "stale" })).json.back, [], "stale undo cannot remove another mark");
   eq((await send(t, "DELETE", "/v1/needs/seen", restore)).json.back, restore.ids, "undo the exact displayed attempts");
   eq(needs.needsQueue(ctx, {}, {}, now).count, q.count, "all back");
-  const marked = await send(t, "POST", "/v1/needs/seen", { ids: [...ids, "nope"] });
+  const attempts = folded.members.map(({ id, run_id, source_id }: any) => ({ id, run_id, source_id }));
+  eq(attempts.map((x: any) => x.source_id), ["s1", "s1", "s1"], "each repeated member carries its own source");
+  eq((await send(t, "POST", "/v1/needs/seen", { ids })).status, 400, "ids alone do not authorize new marks");
+  const wrongSource = await send(t, "POST", "/v1/needs/seen", { attempts: [{ ...attempts[0], source_id: "different-source" }] });
+  eq([wrongSource.status, wrongSource.json.marked.length, wrongSource.json.skipped.length], [200, 0, 1], "a mismatched source cannot mark the same run id");
+  const marked = await send(t, "POST", "/v1/needs/seen", { attempts: [...attempts, { id: "nope", source_id: "s1", run_id: "nope" }] });
   eq([marked.status, marked.json.marked.length, marked.json.skipped.length], [200, 3, 1], "many marked at once");
   eq(needs.needsQueue(ctx, {}, {}, now).count, q.count - 3, "and no longer counted");
-  eq((await send(t, "DELETE", "/v1/needs/seen", { ids })).json.back.length, 3, "the undo");
+  eq((await send(t, "DELETE", "/v1/needs/seen", { attempts, at: marked.json.at })).json.back.length, 3, "undo with exact sources and original receipt time");
   eq(needs.needsQueue(ctx, {}, {}, now).count, q.count, "puts them back");
   eq((await send(t, "POST", "/v1/needs/seen", { ids: [] })).status, 400, "no ids is a 400");
   t.close();
@@ -2673,6 +2721,74 @@ await leg("set-up: a yes to another list is refused, only what was off is turned
   eq([back.status, (await send(t, "POST", "/v1/switches/setup/undo", { id })).status], [200, 404], "put back once");
   eq(sql.query("select name, state from org_switches where org_id = ? order by name").all(org), [{ name: "footprint", state: "on" }, { name: "keep_up", state: "off" }], "as they were, and the later choice kept");
   t.close();
+});
+await leg("saved environment restore evidence stays on its exact snapshot and never identifies the active runtime", async () => {
+  const t = mk();
+  try {
+    onSwitch(t, "saved_env");
+    const repo = "acme/api", saved = { commit: "1".repeat(40), ref: "refs/heads/main", store: "local-one" };
+    const replacement = { ...saved, ref: "refs/heads/release", store: "local-two" };
+    eq((await send(t, "PUT", "/v1/envs", { repo, ...saved })).status, 200, "original saved environment");
+    eq((await send(t, "PUT", "/v1/envs", { repo, ...replacement })).status, 200, "same commit with a different ref and store");
+    const late = await send(t, "PUT", "/v1/envs/used", { repo, ms: 30, run: "old-run", saved });
+    eq([late.status, late.json.recorded], [200, false], "old restore does not apply");
+    const current = await send(t, "PUT", "/v1/envs/used", { repo, ms: 60, run: "new-run", saved: replacement });
+    eq([current.status, current.json.recorded], [200, true], "exact restore report applies");
+    const result = await call(t, "/v1/envs"), row = result.json.rows[0];
+    eq([row.commit, row.ref, row.last_start_ms, result.json.runtime.deployment_state],
+      [replacement.commit, replacement.ref, 60, "unconfirmed"], "saved revision and historical restore remain separate from active runtime");
+    ok(Number.isFinite(Date.parse(row.last_used_at)) && Number.isFinite(Date.parse(result.json.read_at)), "restore and inventory have separate timestamps");
+  } finally { t.close(); }
+});
+await leg("saved environments bind selected organisation reads and deletion without touching the hosting organisation", async () => {
+  const t = mk({ token: OWNER, tenancy: true });
+  try {
+    const home = onSwitch(t, "saved_env"), repo = "acme/api", org = "env-selected";
+    ten.createOrg(t.db, { id: org });
+    ten.createUser(t.db, { id: "env-admin" });
+    ten.setMembership(t.db, { orgId: org, userId: "env-admin", role: "admin" });
+    const admin = ten.createToken(t.db, { orgId: org, userId: "env-admin", name: "env-admin" }).token;
+    const seed = { repo, ref: "refs/heads/main", store: "synthetic", state: "saved", by: "suite", at: new Date().toISOString() };
+    t.db.insert(schema.savedEnvs).values([{ ...seed, orgId: home, commitSha: "1".repeat(40) }, { ...seed, orgId: org, commitSha: "2".repeat(40) }]).run();
+    const own = await call(t, "/v1/envs", OWNER), selected = await call(t, `/v1/envs?org=${org}`, OWNER);
+    eq([own.json.org_id, own.json.rows[0].commit, own.json.can.keep], [home, "1".repeat(40), true], "caller default is unchanged");
+    eq([selected.json.org_id, selected.json.rows[0].commit, selected.json.can.keep], [org, "2".repeat(40), false], "selected org has no host retention action");
+    eq((await call(t, `/v1/envs?org=${home}`, admin)).status, 404, "another admin cannot read hosting inventory");
+    eq((await send(t, "DELETE", `/v1/envs?org=${home}&repo=acme%2Fapi`, {}, admin)).status, 404, "another admin cannot forget hosting inventory");
+    const removed = await send(t, "DELETE", `/v1/envs?org=${org}&repo=acme%2Fapi`, {}, OWNER);
+    eq([removed.status, removed.json.org_id, removed.json.rows], [200, org, []], "owner deletion stays in selected org");
+    eq((await call(t, "/v1/envs", OWNER)).json.rows.map((r: any) => r.commit), ["1".repeat(40)], "hosting row remains");
+  } finally { t.close(); }
+});
+await leg("worker box revision requires a live scoped first lease and exact post-checkout snapshot", async () => {
+  const t = mk({ token: OWNER, tenancy: true });
+  try {
+    const org = onSwitch(t, "saved_env"), sql = t.db.$client, repo = "acme/api";
+    const saved = { commit: "1".repeat(40), ref: "refs/heads/main", store: "local-one" };
+    eq((await send(t, "PUT", "/v1/envs", { repo, ...saved }, OWNER)).status, 200, "saved snapshot");
+    const item = "q-00000000-0000-0000-0000-000000000001";
+    const expiry = new Date(Date.now() + 60_000);
+    const observed_at = new Date().toISOString();
+    sql.query("insert into queue_items(id,kind,repo,ref,request,state,org_id,created_at,updated_at,leased_at,lease_expires_at,lease_epoch) values (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(item, "start", repo, saved.ref, "{}", "leased", org, observed_at, observed_at, observed_at, expiry.toISOString(), 1);
+    const token = ten.mintRunToken(OWNER, item, expiry)!;
+    const report = { kind: "worker_runtime", environment: "worker_box", action: "observed", repo,
+      box: "loki-box-" + "a".repeat(20), run: "run-1", head: "2".repeat(40), observed_at, expires_at: expiry.toISOString(), saved };
+    const post = (body: unknown, credential = token) => send(t, "PUT", "/v1/envs", body, credential);
+    const read = async () => (await call(t, "/v1/envs", OWNER)).json.rows[0].runtime;
+    eq((await post(report, OWNER)).status, 403, "owner token cannot stand in for the lease");
+    eq((await post({ ...report, repo: "another/api" })).status, 403, "wrong repository");
+    eq((await post({ ...report, saved: { ...saved, ref: "refs/heads/other" } })).json.recorded, false, "wrong saved ref");
+    eq((await post({ ...report, observed_at: expiry.toISOString() })).status, 400, "future readback refused");
+    eq((await post(report)).json.recorded, true, "qualified worker report recorded");
+    const runtime = await read();
+    eq([runtime.state, runtime.head, runtime.box, runtime.run], ["worker_reported", report.head, report.box, report.run], "reports checked-out identity separately from the saved revision");
+    eq((await post({ ...report, action: "ended" })).json.recorded, true, "box closes its own report");
+    eq((await post(report)).json.recorded, false, "same start cannot replay after exit");
+    eq((await read()).state, "unconfirmed", "ended box contributes no current readback");
+    sql.query("update queue_items set lease_epoch = 2 where id = ?").run(item);
+    eq((await post({ ...report, box: "loki-box-" + "b".repeat(20) })).status, 403, "item token cannot prove the second epoch");
+  } finally { t.close(); }
 });
 await leg("stations: the open ask is the one a person passes, the run says it waits, and an update makes an old pass count no more", async () => {
   const { stationHold, headMoved, runHold } = await import(join(CP, "server/routes/stations.ts"));

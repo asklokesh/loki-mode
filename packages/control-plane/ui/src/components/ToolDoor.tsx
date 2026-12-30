@@ -90,7 +90,10 @@ export function ToolCalls({ runId }: { runId: string }) {
   return (
     <section className="lk-sect"><h2>Tool calls</h2><DataTable label="Tool calls" rows={data.calls} rowId={(r) => r.id} columns={[
       { key: "tool", label: "Tool", cell: (r) => `${r.server}: ${r.tool}` },
-      { key: "outcome", label: "Outcome", w: 100, cell: (r) => r.outcome },
+      { key: "outcome", label: "Outcome", w: 200, cell: (r) => r.outcome === "allowed" ? "Answered"
+        : r.outcome === "refused" ? "Held by tool policy. Check its Allow or Refuse rule."
+          : r.outcome === "failed" && r.ms === null ? "No reply recorded. Check the connection and the run."
+            : r.outcome === "failed" ? "The tool call failed." : "Outcome unknown" },
       { key: "ms", label: "Time taken", w: 100, num: true, cell: (r) => (r.ms === null ? "" : `${r.ms} ms`) },
       { key: "at", label: "When", w: 100, cell: (r) => <Time at={r.at} /> },
     ]} /></section>

@@ -232,6 +232,7 @@ export async function recordPerformedDeploy(repoDir: string, recordPath: string,
     try { if (statSync(recordPath).size > 1_000_000) throw new Error("larger than 1 MB"); raw = readFileSync(recordPath); } catch (e) { say(`loki deploy: the deploy is not on its Change: cannot read ${recordPath}: ${(e as Error).message}`); return "skipped"; }
     const rec = JSON.parse(raw.toString("utf8")) as Obj;
     if (rec.schema !== "loki.deploy/1") { say(`loki deploy: the deploy is not on its Change: ${recordPath} is not a loki.deploy/1 record`); return "skipped"; }
+    if (rec.rehearsal === true || rec.provider === "rehearsal" || rec.scope === "rehearsal" || rec.scope === "offline_simulation") return "skipped";
     const commit = str(rec.head_sha) ?? "";
     if (!SHA_RE.test(commit)) { say("loki deploy: the deploy is not on its Change: the record names no commit"); return "skipped"; }
     const link = await linkDeploy(repoDir, commit, env);

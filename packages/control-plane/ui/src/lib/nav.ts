@@ -2,7 +2,7 @@
 // A page is added only when no page can hold it (docs/dev/ui-rule.md). A saved view is a link into Work, not an entry.
 import type { IconId } from "../components/Icon";
 import type { SavedView } from "../api";
-import { href, HUB_TITLES, WORK_STATES, type Route } from "./router";
+import { href, HUB_TITLES, parse, parseQuery, withQuery, WORK_STATES, type Route } from "./router";
 
 export type MenuId = "home" | "work" | "repos";
 
@@ -13,7 +13,7 @@ export const MENU: readonly { id: MenuId; label: string; href: string; icon: Ico
 ];
 /** The pages under More. */
 export const MORE_LINKS: readonly { label: string; href: string; icon: IconId }[] = [
-  { label: "Montrics", href: "#montrics", icon: "chart" },
+  { label: "Metrics", href: "#montrics", icon: "chart" },
   { label: "Live", href: "#live", icon: "ship" },
   { label: "Settings", href: "#settings", icon: "gear" },
 ];
@@ -41,6 +41,62 @@ export const viewLink = (v: Pick<SavedView, "name" | "query">): ViewLink => {
   const name = state === "done" ? "delivered" : WORK_STATES.find((s) => s === state) ?? "all";
   return { label: v.name, href: href.state(name, rest), icon: "save" };
 };
+
+const WORK_RETURN = "loki.work-return.v1";
+const RETURN_AGE = 30 * 60 * 1000;
+const RETURN_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+type StoredReturn = { id: string; viewer: string; address: string; at: number };
+
+/** Only fixed UI settings can leave the current tab. Search, repo, people and saved views stay in memory. */
+export function safeWorkReturn(route: Route): string | null {
+  if (route.hub || route.run || route.work || route.goal || !route.state) return null;
+  const q = route.query ?? {};
+  const choose = (key: string, allowed: readonly string[]): string | undefined => allowed.includes(q[key] ?? "") ? q[key] : undefined;
+  const state = route.state === "done" ? "delivered" : route.state;
+  return href.state(state, { sort: choose("sort", ["age", "updated", "started", "cost", "attempts", "risk"]),
+    dir: choose("dir", ["asc", "desc"]), age: choose("age", ["1", "7", "30"]), table: choose("table", ["1"]),
+    proof: choose("proof", ["verified", "tested", "not_proven", "failed", "not_checked"]),
+    state: choose("state", ["queued", "ready", "history"]), view: choose("view", ["jobs"]) });
+}
+
+export async function workViewerDigest(scope: string): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(scope));
+  return Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, "0")).join("");
+}
+
+function workReturns(): StoredReturn[] {
+  try {
+    const raw = localStorage.getItem(WORK_RETURN);
+    if (!raw || raw.length > 8192) return [];
+    const values: unknown = JSON.parse(raw);
+    if (!Array.isArray(values)) return [];
+    const now = Date.now();
+    return values.filter((r): r is StoredReturn => !!r && typeof r.id === "string" && RETURN_ID.test(r.id) &&
+      typeof r.viewer === "string" && /^[a-f0-9]{64}$/.test(r.viewer) && typeof r.address === "string" &&
+      r.address.length <= 160 && safeWorkReturn(parse(r.address)) === r.address &&
+      Number.isSafeInteger(r.at) && r.at <= now && now - r.at < RETURN_AGE).slice(-24);
+  } catch { return []; }
+}
+
+export function rememberWorkReturn(viewer: string, address: string): string | null {
+  try {
+    const id = crypto.randomUUID();
+    localStorage.setItem(WORK_RETURN, JSON.stringify([...workReturns().slice(-23), { id, viewer, address, at: Date.now() }]));
+    return id;
+  } catch { return null; }
+}
+
+export function readWorkReturn(viewer: string, id: string): string | null {
+  return RETURN_ID.test(id) ? workReturns().find(r => r.viewer === viewer && r.id === id)?.address ?? null : null;
+}
+
+export function forgetWorkReturns(viewer: string): void {
+  try { localStorage.setItem(WORK_RETURN, JSON.stringify(workReturns().filter(r => r.viewer !== viewer))); } catch { /* optional browser preference */ }
+}
+
+export function withWorkReturn(address: string, id: string | null | undefined): string {
+  return id && RETURN_ID.test(id) ? withQuery(address, { ...parseQuery(address.split("?").slice(1).join("?")), back: id }) : address;
+}
 
 /** One part of the breadcrumbs: its words, and where it leads (the last part leads nowhere). */
 export type Crumb = { label: string; href?: string };

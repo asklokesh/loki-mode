@@ -3,7 +3,7 @@
 // The app's own DATABASE_URL goes back through create(). Facts are computed by the database itself, so no row leaves it.
 import { SQL } from "bun";
 import { createHash, randomBytes } from "node:crypto";
-import type { DatabaseFacts, DatabasePlace, DatabaseProvider } from "../providers.ts";
+import { databaseRunFailure, type DatabaseFacts, type DatabasePlace, type DatabaseProvider } from "../providers.ts";
 
 export const POSTGRES_ADMIN_KEY = "POSTGRES_ADMIN_URL";
 
@@ -108,13 +108,21 @@ export function postgresDatabase(): DatabaseProvider {
       }
     }),
     // as the owner of the database, so what a schema change makes belongs to the app's login and not to the admin
-    run: (p, id, text) => using(addressOf(adminOf(p), id), async (sql) => {
-      const owner = await ownerOf(sql, id);
-      await sql.begin(async (tx) => {
-        if (owner) await tx.unsafe(`SET LOCAL ROLE ${ident(owner)}`);
-        await tx.unsafe(text);
-      });
-    }),
+    async run(p, id, text) {
+      let submitted = false, committed = false;
+      try {
+        await using(addressOf(adminOf(p), id), async (sql) => {
+          const owner = await ownerOf(sql, id);
+          await sql.begin(async (tx) => {
+            if (owner) await tx.unsafe(`SET LOCAL ROLE ${ident(owner)}`);
+            p.beforeForwardWrite?.();
+            submitted = true;
+            await tx.unsafe(text);
+          });
+          committed = true;
+        });
+      } catch (error) { if (!committed) throw databaseRunFailure(error, submitted ? "unknown" : "aborted"); }
+    },
     facts: (p, id) => using(addressOf(adminOf(p), id), postgresFacts),
     // the copy is whole before the database it replaces goes away
     async restore(p, id, snapshot) {

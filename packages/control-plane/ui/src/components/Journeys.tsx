@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { getJourneys, HttpError, journeysCheck, journeysConfirm, journeysPropose, journeysRemove, type JourneyResult, type JourneysState, type JourneyView } from "../api";
 import { useAct, type Said as SaidLine } from "../lib/data";
+import { href } from "../lib/router";
 import { Button, ConfirmDialog } from "./Controls";
 import { Icon } from "./Icon";
 import { Said } from "./Shell";
@@ -21,7 +22,7 @@ export function factsOfJourney(j: Pick<JourneyView, "shown_to_fail" | "head" | "
   return [
     pick(j.head, "It passes on the app", "It fails on the app", "Whether it passes on the app is not known"),
     pick(j.shown_to_fail, "It fails when the feature is taken away", "It still passes when the feature is taken away", "It has not been seen to fail when the feature is taken away"),
-    pick(j.live, "It passes on what is live", "It fails on what is live", "Whether it passes on what is live is not known"),
+    pick(j.live, "The last deployed check passed", "The last deployed check failed", "Deployed check evidence is pending"),
   ];
 }
 
@@ -54,14 +55,21 @@ function Examples({ c }: { c: NonNullable<JourneyView["coverage"]> }) {
   );
 }
 
-function JourneyRow({ j, busy, onAct }: { j: JourneyView; busy: boolean; onAct: OnAct }) {
+const failurePriority = (j: JourneyView): number => j.live?.ok === false ? 2 : Number(j.head?.ok === false);
+
+function JourneyRow({ j, busy, onAct, repo }: { j: JourneyView; busy: boolean; onAct: OnAct; repo: string | undefined }) {
   const reviewed = typeof j.review === "string" && /^[0-9a-f]{64}$/.test(j.review);
   const [asking, setAsking] = useState(false);
-  const results: [string, JourneyResult | null][] = [["On the app", j.head], ["With the feature taken away", j.shown_to_fail], [j.live ? `On what is live (${j.live.target})` : "On what is live", j.live]];
+  const observed = [[j.live?.target ? `Live check (${j.live.target})` : "Live check", j.live], ["App check", j.head]] as const;
+  const details = [...observed.filter(([, r]) => r?.ok !== false), ["With the feature taken away", j.shown_to_fail] as const];
   return (
     <div className="lk-sect lk-each lk-long" data-testid="journey">
-      <p className="lk-name">{j.words}</p>
+      <h3 className="lk-name">{j.words}</h3>
       <p>Expected: {j.expected}</p>
+      {observed.map(([label, r]) => r?.ok === false ? <p key={label} className="lk-note lk-bad">
+        <strong>{label} failed.</strong> {r.say} <Time at={r.at} />{r.commit ? <> Commit <code>{r.commit}</code></> : null}
+      </p> : null)}
+      {j.live?.ok === false && repo ? <p><a className="lk-link" href={href.repo(repo, "live")}>Review this repository in Live</a></p> : null}
       {j.wrong.length ? <><p className="lk-f2 lk-sm">Ways it can go wrong:</p><ul className="lk-left">{j.wrong.map((w, i) => <li key={i} className="lk-sm"><Icon id="dash" /><span>{w}</span><span /></li>)}</ul></> : null}
       {j.state === "changed" ? <Note>Its words or its check changed since {j.by ?? "somebody"} confirmed it, so it is not confirmed now.</Note> : null}
       <p className="lk-f2 lk-sm">{factsOfJourney(j).filter((f) => !(j.shown_to_fail && /feature is taken away/.test(f) && /feature is taken away/.test(j.say))).join(". ")}.{j.flaky ? " Its result changes from run to run." : ""}</p>
@@ -74,18 +82,18 @@ function JourneyRow({ j, busy, onAct }: { j: JourneyView; busy: boolean; onAct: 
         {reviewed && j.can.includes("remove") ? <Button small className="lk-tap" busy={busy} onClick={() => setAsking(true)}>Remove</Button> : null}
       </p> : null}
       {asking && reviewed && j.can.includes("remove") ? <ConfirmDialog title="Remove this journey?" say="Loki stops checking it, and it no longer counts for any change to this repository." verb="Remove" busy={busy} onClose={() => setAsking(false)} onConfirm={() => { setAsking(false); onAct("remove", j.id, j.review); }} /> : null}
-      <details><summary className="lk-tap">Details</summary>
+      <details><summary className="lk-tap">Check evidence and timestamps</summary>
         <p className="lk-f3 lk-xs">Check file: <span className="lk-mono lk-long">{j.check}</span>{j.routes.length ? `. Addresses: ${j.routes.join(", ")}` : ""}</p>
-        {results.map(([label, r]) => (r ? <p key={label} className="lk-f3 lk-xs">{label}: {r.say} <Time at={r.at} />{r.commit ? <> <span className="lk-mono">{r.commit.slice(0, 7)}</span></> : null}</p> : null))}
+        {details.map(([label, r]) => (r ? <p key={label} className="lk-f3 lk-xs">{label}: {r.say} <Time at={r.at} />{r.commit ? <> <span className="lk-mono">{r.commit.slice(0, 7)}</span></> : null}</p> : null))}
       </details>
     </div>
   );
 }
 
 /** The part, pure in its props. */
-export function JourneysView({ data, err, busy, said, onRetry, onAct }: { data: JourneysState | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: OnAct }) {
+export function JourneysView({ data, err, busy, said, onRetry, onAct, repo }: { data: JourneysState | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: OnAct; repo?: string }) {
   const wrap = (body: ReactNode): ReactNode => <section className="lk-pad lk-nobot"><section className="lk-sect" data-testid="journeys" aria-label="Journeys this repository must not break"><h2>Journeys this repository must not break</h2><p className="lk-f2 lk-sm">{WHAT}</p>{body}</section></section>;
-  if (err?.status === 403) return wrap(<NotAllowed>You are not allowed to read the journeys of this repository. Ask an admin of this Hub.</NotAllowed>);
+  if (err?.status === 403 || err?.status === 404) return wrap(<NotAllowed>You are not allowed to read the journeys of this repository. Ask an admin of this Hub.</NotAllowed>);
   if (err) return wrap(<ErrorNote title="The journeys could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} />);
   if (!data) return wrap(<Loading what="Reading the journeys" rows={3} />);
   const more = data.confirmed === 0 && !/^No journey is confirmed/.test(data.say) ? data.say : ""; // that sentence is the title's own
@@ -95,7 +103,7 @@ export function JourneysView({ data, err, busy, said, onRetry, onAct }: { data: 
       <Said said={said} />
       {!data.journeys.length ? <Empty small icon="list" title={NONE_CONFIRMED} action={propose ?? <Button onClick={onRetry}>Read again</Button>}>{more || (propose ? null : BY_HAND)}</Empty>
         : <><p>{data.confirmed === 0 ? NONE_CONFIRMED : data.say}</p>{data.confirmed === 0 && more ? <p>{more}</p> : null}{propose ? <p className="lk-line">{propose}</p> : null}</>}
-      {data.journeys.map((j) => <JourneyRow key={j.id + ":" + j.review} j={j} busy={busy} onAct={onAct} />)}
+      {[...data.journeys].sort((a, b) => failurePriority(b) - failurePriority(a)).map((j) => <JourneyRow key={j.id + ":" + j.review} j={j} busy={busy} onAct={onAct} repo={repo} />)}
     </>,
   );
 }
@@ -117,7 +125,7 @@ function RepositoryJourneys({ repo }: { repo: string }) {
     return () => { live = false; };
   }, [repo, again]);
   const { busy, said, act } = useAct();
-  return <JourneysView data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id, review = "") => {
+  return <JourneysView data={data} err={err} busy={busy} said={said} onRetry={retry} repo={repo} onAct={(a, id, review = "") => {
     if (!busy && data && !err) void act(() => CALL[a](repo, id, review)).then(retry);
   }} />;
 }

@@ -24,6 +24,24 @@ TESTS=(syntax hygiene version-consistency release-notes docker-and-zip-sources p
 
 # A release receipt must name every scheduled script. Listing never builds or runs them.
 if [ "${1:-}" = "--list" ]; then printf '%s\n' "${TESTS[@]}"; exit 0; fi
+# Resolve both paths before any dependency, build or suite side effect.
+if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+    if [ -z "${LOKI_OFFLINE_DEPENDENCIES_ROOT:-}" ] ||
+       ! offline_checkout="$(cd -- "$LOKI_OFFLINE_DEPENDENCIES_ROOT" 2>/dev/null && pwd -P)" ||
+       [ "$offline_checkout" != "$(pwd -P)" ]; then
+        echo "local-ci: enterprise evidence requires this checkout's preinstalled dependencies" >&2
+        exit 2
+    fi
+    export LOKI_OFFLINE_DEPENDENCIES_ROOT="$offline_checkout"
+fi
+supplement=0
+if [ "${1:-}" = --enterprise-supplement ]; then
+    if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" != 1 ] || [ -n "${LOCAL_CI_ONLY:-}" ]; then
+        echo "local-ci: supplemental evidence requires the full offline enterprise round" >&2
+        exit 2
+    fi
+    supplement=1
+fi
 selected=("${TESTS[@]}")
 if [ -n "${LOCAL_CI_ONLY:-}" ]; then
     selected=()
@@ -68,6 +86,10 @@ fi
 if [ ! -f loki-ts/dist/loki.js ] \
    || [ -n "$(find loki-ts/src loki-ts/scripts loki-ts/data VERSION -type f -newer loki-ts/dist/loki.js -print -quit 2>/dev/null)" ]; then
     if [ ! -d loki-ts/node_modules ]; then
+        if [ -n "${LOKI_OFFLINE_DEPENDENCIES_ROOT:-}" ]; then
+            echo "local-ci: missing offline loki-ts dependencies" >&2
+            exit 2
+        fi
         bun install --cwd loki-ts --frozen-lockfile >&2 || { echo "local-ci: bun install failed in loki-ts" >&2; exit 2; }
     fi
     (cd loki-ts && bun run build >&2) || { echo "local-ci: loki-ts build failed" >&2; exit 2; }
@@ -169,9 +191,17 @@ done
 
 run_one() { # run_one <test>: log to $out/<test>.log, then record seconds and exit code (the rc file marks completion)
     local t="$1" start rc
+    shift
     start="$(date +%s)"
-    bash "tests/min/$t.sh" >"$out/$t.log" 2>&1
+    if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then printf 'BEGIN %s %s\n' "$t" "$(date -u +%FT%TZ)" >&2; fi
+    bash "tests/min/$t.sh" "$@" >"$out/$t.log" 2>&1
     rc=$?
+    if [ "$rc" = 0 ] && [ "$t" = verify-pr ] && [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] &&
+        [ -n "${LOKI_ENTERPRISE_GROUP_REPORT:-}" ] &&
+        [ "$(grep -Ec '^ENTERPRISE_GROUP_REPORT([[:space:]]|$)' "$out/$t.log")" != 1 ]; then
+        printf '%s\n' "FAIL: verify-pr did not retain one synthetic group digest" >>"$out/$t.log"
+        rc=125
+    fi
     echo "$(( $(date +%s) - start ))" >"$out/$t.sec"
     echo "$rc" >"$out/$t.rc.tmp" && mv "$out/$t.rc.tmp" "$out/$t.rc"
 }
@@ -180,17 +210,43 @@ failed=()
 next=0      # next entry of "selected" to print
 started=0   # next entry of "order" to start
 report_ready() {
-    local t sec
+    local t sec markers
     while [ "$next" -lt "${#selected[@]}" ]; do
         t="${selected[$next]}"
         [ -f "$out/$t.rc" ] || break
         sec="$(cat "$out/$t.sec")"
+        markers=""
+        if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+            case "$t" in
+                docker-and-zip-sources) markers=OFFLINE ;;
+                control-ui) markers='TENANCY|CONTROL_DECISIONS|GOAL_PATH|WRITER_REHEARSAL|SINGLE_REHEARSAL|HUB_POSTGRES|QUEUE_ADVICE' ;;
+                github-app) markers=GITHUB_APP ;;
+                delivery) markers='DELIVERY|SHIP_PROGRAM|MERGE_WITHDRAWAL|QUEUE_RECOVERY|SCHEMA_WRITE_AUTHORITY|SCHEMA_RETIREMENT|ROLLOUT_OWNERSHIP|HOSTED_PAYMENTS' ;;
+                verify-pr) markers='FIRST_VERIFICATION|RUNNER_MATRIX' ;;
+                workspace) markers=FEEDBACK ;;
+            esac
+        fi
         if [ "$(cat "$out/$t.rc")" = 0 ]; then
             printf 'PASS  %-24s %3ss\n' "$t" "$sec"
+            if [ "${LOCAL_CI_REPORT_SKIPS:-0}" = 1 ]; then
+                sed -nE "s/^[[:space:]]*SKIP[[:space:]:]+/SKIP  $t: /p" "$out/$t.log"
+            fi
+            if [ -n "$markers" ]; then
+                sed -nE "/^[[:space:]]*ENTERPRISE_($markers) /p" "$out/$t.log"
+            fi
+            if [ "$t" = verify-pr ] && [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] &&
+                [ -n "${LOKI_ENTERPRISE_GROUP_REPORT:-}" ]; then
+                sed -n '/^ENTERPRISE_GROUP_REPORT /p' "$out/$t.log"
+            fi
         else
             printf 'FAIL  %-24s %3ss\n' "$t" "$sec"
             failed+=("$t")
-            sed 's/^/    | /' "$out/$t.log"
+            if [ -n "$markers" ]; then
+                sed -nE "/^[[:space:]]*ENTERPRISE_($markers) /p" "$out/$t.log"
+                sed -E "/^[[:space:]]*ENTERPRISE_($markers|GROUP_REPORT) /d; s/^/    | /" "$out/$t.log"
+            else
+                sed 's/^/    | /' "$out/$t.log"
+            fi
         fi
         next=$((next + 1))
     done
@@ -214,6 +270,25 @@ while [ "$next" -lt "${#selected[@]}" ]; do
 done
 wait
 pids=()
+
+# Reuse the three aggregate wrappers once, with overlap removed. Never emit
+# suite PASS rows for them or append their names to the historical receipt.
+if [ "$supplement" = 1 ]; then
+    for t in safe-at-scale runtime runtime2; do
+        run_one "$t" --enterprise-supplement &
+        pids=("$!")
+        rc=125
+        if wait "${pids[0]}" && [ -s "$out/$t.rc" ]; then rc="$(cat "$out/$t.rc")"; fi
+        pids=()
+        sed -nE '/^ENTERPRISE_SUPPLEMENTAL_/p' "$out/$t.log" || rc=125
+        sed -nE "s/^[[:space:]]*SKIP[[:space:]:]+/SKIP  $t: /p" "$out/$t.log" || rc=125
+        if [ "$rc" != 0 ]; then
+            printf 'FAIL  supplemental %s (exit %s)\n' "$t" "$rc"
+            sed -E '/^ENTERPRISE_SUPPLEMENTAL_/d; s/^/    | /' "$out/$t.log"
+            failed+=("supplemental-$t")
+        fi
+    done
+fi
 
 check_runtime after || exit 2
 if [ "${#failed[@]}" -gt 0 ]; then

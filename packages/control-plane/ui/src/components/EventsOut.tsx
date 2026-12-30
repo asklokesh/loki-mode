@@ -2,7 +2,7 @@
 // Built from the shared parts only (Status, Table, Controls). Buttons follow the server's `can`.
 import { useCallback, useEffect, useState } from "react";
 import { actOnSent, addStation, getEvents, getStations, liftAsk, removeEvents, removeStation, setEvents, testEvents, testStation, type EventsAnswer, type SentRow, type StationsAnswer } from "../lib/events";
-import { Button, TextField, CopyButton, Tip } from "./Controls";
+import { Button, TextField, CopyButton, ConfirmDialog, Tip } from "./Controls";
 import { Empty, Loading, Note, plainTimes, Time, Unread } from "./Status";
 import { DataTable, type Column } from "./Table";
 
@@ -17,6 +17,7 @@ const columns: Column<SentRow>[] = [
 export function OwnSteps() {
   const [data, setData] = useState<StationsAnswer | null>(null), [err, setErr] = useState<string | null>(null), [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const [name, setName] = useState(""), [address, setAddress] = useState(""), [secret, setSecret] = useState(""), [busy, setBusy] = useState(false);
+  const [reviewLift, setReviewLift] = useState<string | null>(null);
   const load = useCallback(() => { setErr(null); getStations().then(setData, (e) => setErr(why(e))); }, []);
   useEffect(load, [load]);
   const change = (p: Promise<StationsAnswer>) => {
@@ -26,6 +27,7 @@ export function OwnSteps() {
   if (err) return <Unread what="Your own steps could not be read." details={err} retry={load} />;
   if (!data) return <Loading what="Reading your own steps" />;
   const open = data.asks.filter((a) => a.state === "asked" || a.state === "hold");
+  const lifting = data.can.lift && data.on ? open.find(a => a.id === reviewLift) : undefined;
   return (
     <section className="lk-blocks" aria-label="Your own steps">
       <p>{data.say}</p>
@@ -39,9 +41,13 @@ export function OwnSteps() {
       {open.map((a) => (
         <p key={a.id}>
           {a.station} {a.state === "hold" ? "holds" : "was asked about"} <span className="lk-long lk-cut">{a.change_id}</span> <span className="lk-f3">asked <Time at={a.asked_at} />{a.note ? `. ${a.note}` : ""}</span>
-          {data.can.lift && data.on ? <Button busy={busy} onClick={() => change(liftAsk(a.id))}>Pass it anyway</Button> : null}
+          {data.can.lift && data.on ? <Button busy={busy} onClick={() => setReviewLift(a.id)}>Review passing this step</Button> : null}
         </p>
       ))}
+      {lifting ? <ConfirmDialog key={lifting.id} title={`Pass the step at ${lifting.station}?`}
+        say={`This allows change ${lifting.change_id} to continue past this step without the station’s approval.`}
+        verb="Pass this step" busy={busy} onClose={() => setReviewLift(null)}
+        onConfirm={() => { setReviewLift(null); change(liftAsk(lifting.id)); }} /> : null}
       {data.can.set && data.on ? (
         <div className="lk-blocks">
           <TextField label="Name" value={name} onChange={(e) => setName(e.target.value)} />
@@ -81,6 +87,7 @@ export function EventsOut() {
       {data.out ? (
         <p>
           <span className="lk-long lk-cut">{data.out.address}</span> <CopyButton text={data.out.address} small what="the events address" />
+          {!data.on ? <span> Sending is off.</span> : null}
           {data.out.last_test ? <span className="lk-f3"> Last test {plainTimes(data.out.last_test)}</span> : null}
           {data.can.set && data.on ? <Button busy={busy} onClick={() => change(testEvents())}>Test</Button> : null}
           {data.can.set ? <Button kind="harm" busy={busy} onClick={() => change(removeEvents())}>Remove</Button> : null}
@@ -94,7 +101,7 @@ export function EventsOut() {
       ) : null}
       {said ? <Note tone={said.ok ? "ok" : "bad"}>{said.text}</Note> : null}
       {data.sent.length === 0
-        ? <Empty small title="No events sent yet">What happens in the Hub is listed here once it is sent.</Empty>
+        ? <Empty small title="No events sent yet">{!data.out ? "An administrator can set an events address here." : data.on ? "Events for this address appear here after delivery is attempted." : "Turn on event sending before expecting new deliveries."}</Empty>
         : <DataTable label="Events sent" columns={data.can.set && data.on ? [...columns, resend] : columns} rows={data.sent} rowId={(r) => r.id} wrap />}
     </section>
   );

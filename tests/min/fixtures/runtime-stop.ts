@@ -228,4 +228,5 @@ try {
   close();
   rmSync(T, { recursive: true, force: true });
 }
+if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
 process.exit(bad ? 1 : 0);

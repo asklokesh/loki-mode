@@ -104,6 +104,8 @@ export const GLOBAL_FLAGS: readonly FlagSpec[] = [
 const bool = (name: string, desc: string, excludes?: string[]): FlagSpec => ({ name, type: "bool", desc, ...(excludes ? { excludes } : {}) });
 const json = bool("--json", "Machine-readable JSON output");
 const str = (name: string, placeholder: string, desc: string): FlagSpec => ({ name, type: "string", placeholder, desc });
+const workerIdentityPins = [str("--expect-token-id", "<id>", "Pin the 12-character worker token ID"),
+  str("--expect-org", "<org>", "Pin the worker's organization"), str("--expect-region", "<region>", "Pin the worker's enrolled region")];
 const dyn = (name: string, dynamic: DynKind, desc: string): FlagSpec => ({ name, type: "dynamic", dynamic, desc });
 const sub = (name: string, desc: string, extra: Partial<CmdSpec> = {}): CmdSpec => ({ name, desc, ...extra });
 const FLEET_STOP_FLAGS: FlagSpec[] = [
@@ -344,7 +346,11 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("contract", "HIDE", "bun", "Print the spec delivery contract", "v10 delivery contract", { positionals: [{ name: "spec", type: "path" }] }),
   cmd("start", "KEEP", "both", "Run the autonomous build (a `jira:KEY` or `linear:KEY` ref also writes the outcome back to that ticket, see docs/trackers.md); an interrupted or cancelled run is offered for resume or a fresh start, and --fresh skips the offer", "One engine (engine10); flags still legacy-shaped", { flags: startFlags, positionals: [{ name: "spec", type: "path" }], example: "loki start ./prd.md --provider claude", evidence: realRun("11.213.0 to 11.216.1: issues on a public repository, each a pull request with a signed receipt") }),
   cmd("slack", "HIDE", "bun", "Slack inbound handler", "Bun-native integration", { subcommands: [sub("serve", "Serve the Slack handler", { flags: [port, str("--host", "<host>", "Bind host")] })] }),
-  cmd("queue", "FOLD", "bun", "Overnight issue queue with a morning digest", "Governor-aware batch of issue-mode runs", { migrate: "loki start owner/repo#1 owner/repo#2", subcommands: [sub("add", "Queue issue refs", { positionals: [{ name: "issue", type: "string" }] }), sub("list", "Show the queue", { flags: [bool("--json", "Print the queued refs as a JSON array")] }), sub("remove", "Take issue refs out of the queue", { positionals: [{ name: "issue", type: "string" }] }), sub("clear", "Empty the queue"), sub("run", "Process the queue", { flags: [bool("--no-pr", "Do not open pull requests"), str("--max-total-cost", "<usd>", "Stop before the next item once cumulative spend reaches this cap")] }), sub("unhold", "Put a held item back in the queue", { positionals: [{ name: "item", type: "string" }] })] }),
+  cmd("queue", "FOLD", "bun", "Overnight issue queue with a morning digest", "Governor-aware batch of issue-mode runs", { migrate: "loki start owner/repo#1 owner/repo#2", subcommands: [sub("add", "Queue issue refs", { positionals: [{ name: "issue", type: "string" }] }), sub("list", "Show the queue", { flags: [bool("--json", "Print the queued refs as a JSON array")] }), sub("remove", "Take issue refs out of the queue", { positionals: [{ name: "issue", type: "string" }] }), sub("clear", "Empty the queue"), sub("run", "Process the queue", { flags: [bool("--no-pr", "Do not open pull requests"), str("--max-total-cost", "<usd>", "Stop before the next item once cumulative spend reaches this cap")] }), sub("unhold", "Put a held item back in the queue", { positionals: [{ name: "item", type: "string" }] }),
+    sub("worker-identity", "Read the current Hub worker identity without taking a lease", { flags: [...workerIdentityPins, json] }),
+    sub("work-pinned", "Run a Hub worker with all three identity pins required on each lease", { flags: [...workerIdentityPins,
+      bool("--any-repo", "Poll repositories covered by the worker's enrollment"), bool("--once", "Poll for one item and exit"),
+      bool("--no-pr", "Do not open pull requests"), str("--max-total-cost", "<usd>", "Stop before the next item once cumulative spend reaches this cap")] })] }),
   cmd("runner", "HIDE", "bun", "Run Loki on a machine that is always on: it takes work from the Hub, goes on after a restart, and can be started, answered and stopped from chat or the tracker", "The queue worker as a runner (docs/runner.md)", { subcommands: [
     sub("start", "Take work from the Hub until stopped", { flags: [bool("--once", "Stop after one piece of work"), bool("--no-pr", "Do not open pull requests"), str("--max-total-cost", "<usd>", "Take no further work once the spend here reaches this")] }),
     sub("give", "Hand this folder's run, or an issue's, to a runner; it goes on there under the same run id", { flags: [bool("--no-pr", "The runner opens no pull request for it")], positionals: [{ name: "run", type: "dynamic", dynamic: "runs" }] }),
@@ -1075,6 +1081,12 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_CONTROL_DB", flag: "--db", type: "path", unset: "~/.loki/control/control.db", desc: "Where the Hub keeps its data: a SQLite file for one person, or postgres://user@host/database for a team, which several Hubs and runners write to at once (the password can stay in PGPASSWORD or ~/.pgpass).", group: "hub" },
   { name: "LOKI_CONTROL_REQUIRE_POSTGRES", type: "bool", unset: "0", desc: "Set to 1 to refuse Hub startup unless the database URL names a PostgreSQL host and database. Both Helm charts set this when using an external database.", group: "hub" },
   { name: "LOKI_TENANCY", type: "bool", unset: "on", desc: "Set to 0 to turn organisations, roles and scoped tokens off: only the owner token is then answered (docs/authentication.md).", group: "hub" },
+  { name: "LOKI_INCIDENT_DIR", type: "path", unset: "enterprise incident reads off", desc: "Private directory for one [signed incident enrollment](DEPLOYMENT.md#read-an-enterprise-payment-incident). The local Hub also needs the operator key pin and a live App connector.", group: "hub" },
+  { name: "LOKI_INCIDENT_KEY_SHA256", type: "string", unset: "no trusted incident operator", desc: "SHA-256 of the enrolled operator's public PEM file, supplied independently to the deployment process and local Hub.", group: "hub" },
+  { name: "LOKI_HUB_GOALS", type: "bool", unset: "off", desc: "Set to 1 on an authorized Hub to allow scoped operator intake and local owner approval for [private goal assignments](DEPLOYMENT.md#run-a-private-local-goal-assignment).", group: "hub" },
+  { name: "LOKI_HUB_GOAL_WRITERS", type: "bool", unset: "off", desc: "Set to 1 with LOKI_HUB_GOALS to offer eligible operators an explicit declared-workspace choice. Single-repository intake uses LOKI_HUB_GOALS alone. Both scopes require this switch for local preview and staging rehearsals.", group: "hub" },
+  { name: "LOKI_HUB_GOAL_RECEIVER", type: "string", unset: "off", desc: "Private Hub opt-in for one writable repository and one pinned read-only peer on the same configured GitHub host, organisation and project. Requires LOKI_HUB_GOALS=1, writers off and the observer setting unset. See the [scoped JSON format](DEPLOYMENT.md#opt-into-a-read-only-peer).", group: "hub" },
+  { name: "LOKI_HUB_GOAL_OBSERVER", type: "string", unset: "local rehearsal is unmeasured", desc: "Exact organisation, project and one repository or ordered writer roster with an independent public observer key and local target policy. Use the [scoped JSON format](DEPLOYMENT.md#configure-independent-observation-for-a-writer-workspace) before intake. Keep the private key off the Hub.", group: "hub" },
   { name: "LOKI_SLACK_CHANNELS", type: "string", unset: "no channel is connected", desc: "Slack channels Loki listens in and the repository each is for, as C012=acme/api,C034=acme/web (docs/runner.md).", group: "hub" },
   { name: "LOKI_SLACK_APPROVERS", type: "string", unset: "nobody can approve from chat", desc: "Slack user ids that may approve what holds a run, separated by commas.", group: "hub" },
   { name: "LOKI_LINEAR_TEAMS", type: "string", unset: "no team is connected", desc: "Linear teams whose tickets can start work and the repository each is for, as ENG=acme/api.", group: "hub" },
@@ -1284,7 +1296,7 @@ export function commandShapedGoal(text: string): string | null {
 export function staysUp(argv: readonly string[]): boolean {
   const [cmd, verb] = argv;
   if (argv.includes("--help") || argv.includes("-h")) return false;
-  if (cmd === "queue") return verb === "run" || verb === "work" || verb === "campaign";
+  if (cmd === "queue") return verb === "run" || verb === "work" || verb === "work-pinned" || verb === "campaign";
   if (cmd === "runner") return verb === "start" || verb === "listen";
   if (cmd === "issues") return verb === "watch";
   return cmd === "slack" && verb === "serve";

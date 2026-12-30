@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 import platform
 import re
 import runpy
+import stat
 import subprocess
 import sys
 import tarfile
@@ -154,7 +155,7 @@ def inventory(root, patterns):
     return {name for name in files if not (name.startswith("loki-ts/dist/") and name.endswith(".map"))}
 
 
-def package_identity(path, version, manifest, repo, head):
+def package_identity(path, version, manifest, repo, head, *, require_head=False):
     """Inspect a bounded gzip stream in memory. No extraction, tools or package scripts."""
     if not path:
         return None, "package absent"
@@ -163,11 +164,13 @@ def package_identity(path, version, manifest, repo, head):
         package = Path(path)
         if package.is_symlink() or not package.is_file():
             return None, "not a regular package file"
-        with package.open("rb") as src:
+        with os.fdopen(os.open(package, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
             before = os.fstat(src.fileno())
+            if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= 128 * 1024 * 1024:
+                return None, "invalid package file size or type"
             raw = src.read(128 * 1024 * 1024 + 1)
-            if len(raw) > 128 * 1024 * 1024:
-                return None, "oversize package"
+            if len(raw) != before.st_size:
+                return None, "package changed during inspection"
         digest = hashlib.sha256(raw).hexdigest()
         decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
         data = decoder.decompress(raw, 512 * 1024 * 1024 + 1)
@@ -205,12 +208,18 @@ def package_identity(path, version, manifest, repo, head):
                     return digest, "oversize package metadata"
                 if rel in manifest["bin"].values() and not entry.mode & 0o111:
                     return digest, "non-executable package launcher"
+                # tools/normalize-package-permissions.mjs sets canonical package
+                # modes. One arbitrary executable bit does not establish parity.
+                if require_head:
+                    executable = rel in manifest["bin"].values() or (root / rel).stat().st_mode & 0o111
+                    if entry.mode != (0o755 if executable else 0o644):
+                        return digest, "packed file mode differs from the candidate"
                 if rel in required and entry.size == 0:
                     return digest, "empty runtime file"
                 payload = archive.extractfile(entry).read()
                 if rel == "package.json":
                     doc = document(payload)
-                    if not isinstance(doc, dict) or doc.pop("gitHead", head) != head or doc != manifest:
+                    if not isinstance(doc, dict) or doc.pop("gitHead", None if require_head else head) != head or doc != manifest:
                         return digest, "packed manifest or gitHead mismatch"
                     continue
                 target = root / rel
@@ -228,7 +237,7 @@ def package_identity(path, version, manifest, repo, head):
             return digest, "missing runtime files or embedded version"
         if seen != expected:
             return digest, "missing declared package contents"
-        after = package.stat()
+        after = package.stat(follow_symlinks=False)
         if (not os.path.samestat(before, after) or before.st_size != after.st_size
                 or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
             return digest, "package changed during inspection"
@@ -239,6 +248,33 @@ def package_identity(path, version, manifest, repo, head):
 
 
 WRONG_FAMILIES = {"SET": "standing", "THIN": "thin", "RULES": "rules", "CHEATS": "generated"}
+
+
+def retain_distribution(checkout, revision, workflow_digest, package, folder):
+    """Finalize a private, pre-captured publication bundle exactly once, offline."""
+    if not folder.is_absolute() or folder.resolve(strict=True) != folder or checkout.resolve() in (folder, *folder.parents):
+        raise ValueError("use an absolute custody directory outside the checkout")
+    if (not folder.is_dir() or folder.stat().st_mode & 0o077 or package.parent != folder or
+            folder.stat().st_uid != os.getuid()):
+        raise ValueError("use a private directory you own containing the original publisher record, exact archive and three registry responses")
+    reader = Path(__file__).resolve().parents[1] / "deploy" / "helm" / "enterprise-verdict.py"
+    assessor = runpy.run_path(str(reader))
+    record = assessor["distribution_record"](checkout, revision, package, workflow_digest, folder)
+    raw = assessor["encoded"](record) + b"\n"
+    path = folder / "npm-live.json"
+    pin = hashlib.sha256(raw).hexdigest()
+    # Never replace an earlier receipt, including a partial capture. The
+    # custodian issues a digest only after opening the retained files again.
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as out:
+        out.write(raw)
+        out.flush()
+        os.fsync(out.fileno())
+    args = [str(package), revision, workflow_digest, "--distribution-receipt", str(path),
+            "--distribution-receipt-sha256", pin]
+    if not assessor["distribution_match"](checkout, revision, args):
+        raise ValueError("the custody bundle changed, keep this attempt separate")
+    return dict(scope="offline_custody", publication_confirmed=False, revision=revision,
+                publisher=record["publisher"], package_sha256=workflow_digest, distribution_receipt_sha256=pin)
 
 
 def wrong_roster(path):
@@ -749,6 +785,16 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--retain-distribution"]:
+        if len(sys.argv) != 6:
+            sys.exit("Usage: --retain-distribution COMMIT WORKFLOW_SHA256 ABSOLUTE_ARCHIVE ABSOLUTE_CAPTURE_DIR")
+        try:
+            result = retain_distribution(Path.cwd(), sys.argv[2], sys.argv[3], Path(sys.argv[4]), Path(sys.argv[5]))
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, OverflowError) as exc:
+            print("Distribution custody held:", exc, file=sys.stderr)
+            sys.exit(4)
+        print(json.dumps(result, sort_keys=True))
+        sys.exit(0)
     if sys.argv[1:2] in (["--wrong-counts"], ["--wrong-roster"]):
         try:
             if sys.argv[1] == "--wrong-roster":

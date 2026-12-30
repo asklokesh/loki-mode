@@ -74,7 +74,20 @@
             "model": { "type": "string", "pattern": "^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$" }
           }
         },
-        "hubQueue": { "properties": { "externalUrl": { "type": "string" } } },
+        "hubQueue": {
+          "properties": {
+            "externalUrl": { "type": "string" },
+            "identity": {
+              "description": "Optional regional enrollment required before a worker-only release may lease work. Use the public token ID, never the worker credential.",
+              "type": "object", "additionalProperties": false, "required": ["org", "region", "tokenId"],
+              "properties": {
+                "org": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,39}$" },
+                "region": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,39}$" },
+                "tokenId": { "type": "string", "pattern": "^[a-f0-9]{12}$" }
+              }
+            }
+          }
+        },
         "enabled": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
         "mode": {
           "type": "string",

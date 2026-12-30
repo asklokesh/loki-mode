@@ -684,7 +684,11 @@ Independent workers <------ claim and renew via Hub API   |
 
 - Supply `hub-auth` with the same `LOKI_CONTROL_TOKEN` for all Hubs and
   `hub-db` with `LOKI_CONTROL_DB` naming one PostgreSQL writer endpoint and database.
-  Use distinct Secrets. Keep provider credentials off the Hub. Both charts set
+  Use distinct Secrets. The replicated profile reads the owner key alone
+  from the first Secret. Set `secrets.controlTokenKey` for another key name.
+  Before an upgrade, move any other intentional Hub configuration previously
+  imported from that Secret to explicit `controlplane.extraEnv[].valueFrom`
+  references. Keep provider credentials off the Hub. Both charts set
   `LOKI_CONTROL_REQUIRE_POSTGRES=1` for a configured database. File paths,
   blank values and URLs without a host or database prevent startup.
 - Configure your gateway, TLS and network policies. The inherited defaults admit
@@ -734,11 +738,256 @@ after the old writer has stopped, and times recovery through an acknowledged
 completion. The deadline includes the interruption and the checks before that
 completion. Backup and restore to a third database are timed separately.
 
-The exercise requires every ordinary job to finish once, one uncertain order
+The exercise uses enrolled workers in two logical regions on one host.
+Each lease and completion needs an attributable worker receipt. Dispatch
+using the machine owner's credential cannot count. The exercise requires
+every ordinary job to finish once, one uncertain order
 to remain held for a receipt, and matching queue and audit rows after restore.
 A competing worker tests the expired assignment and the previous holder must
-lose write access to it. The last JSON line reports results on success.
+lose write access to it. On the restored copy, a separate task checks team
+membership of a repository, revokes its worker during a lease and requires a
+replacement to complete that task once after expiry. The original installation
+must stay unchanged. This task is separate from the requested job count.
+The enterprise run supplies a private audit path to the database exercise.
+It compares the per-item actor, role, epoch and action with the expected
+assignment history. The retained report includes the audit digest, regional
+job counts, number of leases and completions, recovery time and separate
+backup restoration time. This does not measure cross-region availability.
+The last JSON line reports results on success.
 A failure exits nonzero. All database processes and Hubs are temporary.
+
+### Rehearse a company installation locally
+
+Use a clean checkout with the CLI and Hub already built, the GitHub App and UI
+dependencies present, and Redis, PostgreSQL (server and client tools), Bun,
+Node and npm on PATH. Include Git, Python 3 with pytest, Go, Cargo, Perl, Ruby,
+curl, tar, jq, OpenSSL and shasum. For a versioned PostgreSQL installation
+expose its bin directory only to this command. No running database is needed.
+Use an installed Chrome or Chromium. Set `LOKI_UI_BROWSER` when it is outside the standard system paths. Browser coverage is required.
+Run inside an isolated environment with outbound traffic disabled and loopback
+enabled. The rehearsal uses a fresh home directory and ignores your usual
+cluster context and database configuration.
+
+```bash
+bash deploy/helm/exercise.sh --local-enterprise --stand-alone --jobs 32 --recovery-seconds 15
+```
+
+Use `--report-dir /absolute/private-parent/rehearsal-report` to retain a
+sanitized `report.json`. Post-release mode requires this option. Standalone
+rehearsals can omit it. The directory must be new, outside the checkout,
+and under an existing parent owned by you and protected from other writers.
+The report updates at leg boundaries. It retains timestamps, exit and
+interruption state, FAIL and SKIP counts for readable bounded logs,
+executable identities, receipt digests, paired decision markers and a
+bounded assessor summary when available. On a complete roster it also keeps
+the six original suite receipt fields and their file digest. These records
+describe this run only. They never backfill a missing pre-publication check.
+The summary includes allowlisted trace digests, optional host check IDs and
+the first blocked lifecycle stage. Its `coverage` records the managed local
+worktree, substitute model and package checks, the source of the prior
+charge and a Hub restart with the original worker credential. A separate
+owner process checks the committed result after the worker exits and both
+signing keys are removed. A distinct local scenario forks the Hub database
+after the signed intent and before the worker commits. It retires the worker,
+expires the isolated lease and requires the Hub to hold uncertain effects.
+Only the machine owner can settle against the original output, receiver and
+review. The assessor compares both snapshots to the original item and rejects
+a second drive or worker finish. The summary retains only their digests.
+The fork cannot authorize delivery or establish distributed failover.
+A complete assessment
+requires `collector_confirmed` and a successful exit. If the collector
+cannot confirm an otherwise successful assessment it records
+`retained_assessment_unconfirmed`. When the assessment is unavailable,
+see the top-level `retention_blocker` and the individual leg results.
+For a linked run, `observation_timing` retains the available intake, engine,
+observer and learning intervals. Missing durations stay null. No provider
+price is inferred from a local substitute. Raw logs, report inputs,
+credentials and user data remain in temporary storage. The report holds its result until run-owned cleanup completes. Cleanup failure yields `HOLD` and `cleanup_failed` and preserves the original evidence hashes. A failed export or a changed checkpoint prevents a successful final result.
+A forced kill can leave the latest checkpoint marked running or cleanup pending.
+Keep the final report digest printed on stderr with the run exit and independently
+reviewed package pins. The digest detects later changes. It cannot establish who
+performed the run or substitute for custody of the package evidence.
+
+For either mode, set `RV_PREINSTALLED_ROOT` to a local directory already
+containing `4.0.16/node_modules`, `2.1.9/node_modules` and
+`5.1.0/node_modules` with the exact Vitest version and runnable dependency
+tree in each. The preflight names each missing or unusable version and
+records it in the retained report when enabled. It stages local trees
+without installing packages. `--full-suite` remains an alias.
+
+This mode rebuilds the candidate in a detached checkout using matching
+local Bun dependencies, then runs the 49 suites, 19 additional named fixture
+checks, the linked
+cancellation exercise and database failover. The delivery suite requires the
+real PostgreSQL adapter to conform against its own temporary, authenticated
+loopback cluster. It constructs the address locally and ignores inherited
+database URLs. It compares source and build
+identities before and after. Its synthetic company has 100 users, 24
+organizations, 48 teams and 300 repositories on a simulated GitHub Enterprise
+API. Readiness starts unknown for all 300 repositories. Each organization
+operator must be able to read their own readiness list and must be denied
+another organization's list. Company access needs a separate grant. One
+authorized inspection must retain the exact manifest revision, scope grant
+and command hint for issue #8. This leaves 299 manifests unread. No
+repository has earned runnable status from that inspection. All 300 still
+need a separate build and test result.
+
+The combined report's `repository_coverage` keeps the readiness denominators
+separate from lifecycle evidence. The 300 registered repositories are the
+tenancy inventory. The one retained inspection records a static manifest at
+an exact revision and installation. The other 299 manifests are unread.
+Runnable readiness remains unread for all 300; the rehearsal's targeted
+checks do not populate the readiness inventory. An unread repository has
+no confirmed build or test result.
+
+The path entries describe only corroborated fixtures. Issue #7 is a held
+verification control. The held and rebuilt merge group is a separate
+sandbox check on the same repository. Issue #8 follows one writer and one
+read-only receiver in the same simulated installation through the original
+request, local serving, repair and signed observation. The separate
+two-writer control identifies both protected repositories and their exact
+preview and staging deployments. Neither that control nor the cancellation
+and payment fixtures can supply a missing step for issue #8. Entries stay
+unavailable when their own evidence is missing. The report retains no
+checkout paths, keys, request bodies or operator identities in this section.
+
+Wrong approvals and wrong holds need separately adjudicated incorrect and
+correct decision cohorts, respectively. This exercise does not establish
+either denominator or the number of undecided cases. They remain
+unavailable even when every local fixture passes.
+
+The Hub runtime check starts an isolated copy of the rebuilt server using the
+container layout. It compares the files returned over loopback with the
+rebuilt UI and records SHA-256 digests for the UI, server and PostgreSQL
+worker. The assessor independently reads the rebuilt files. Two identical
+claims about different files still fail. This check uses SQLite. The separate
+database recovery leg exercises PostgreSQL. The linked business request
+below uses the in-process Hub on the same source revision.
+
+Issue #7 is a negative verification control. It must stay unproven, with a
+distinct image-unavailable block. Issue #8 exercises a separate authorized
+request. The worker must lease that item and retain a signed claim after
+an authenticated heartbeat. The business requester owns the metric. A
+local Hub owner accepts the assignment, reviews the actual plan and
+approves the displayed revision. Each handoff preserves the checkout,
+request, lease and success agreement. A lost reply before the first
+execution can recover the same watch. A consumed execution cannot replay.
+The request also includes one read-only receiving repository. The proof
+must reopen both checkouts, preserve their ordered heads and show the same
+receiver contract in the reviewed archive, serving process, failed outcome
+and observed recovery. A second writable repository needs its own grant and
+delivery evidence. The grant for issue #8 always leaves that receiver read-only.
+
+A separate Hub request authorizes two writers. Each installed archive must
+supply its approved order rule. The offline interpreter reads those files as
+data and keeps separate payment and fulfillment ledgers. The assessment
+requires all of the following on the original pair of order IDs.
+
+1. An interruption after the refund leaves an unacknowledged cancellation.
+   While fulfillment still lists both orders as ready, try to ship each one
+   through the staged dispatch endpoint. The pending cancellation must
+   refuse A with its exact occurrence ID. B must ship once. A generic
+   failure, an unavailable service or a zero shipment counter is insufficient.
+2. Another process must finish the cancellation without another refund.
+   Retrying both dispatches after restart and after correction must return
+   the original decisions. A has one refund of 302 minor units and no
+   shipment. B is paid in full and still has exactly one shipment.
+3. Both services answer health checks, but the recorded payment of 301
+   conflicts with the settlement of 302. The customer check must hold promotion.
+4. Only the original owner action can authorize that specific local correction.
+   Losing its reply and reopening the stores must retain one effect.
+5. A fresh signed window must see both orders on both exact installations.
+   The Learning record must name the approved heads and that recovered window.
+
+The reader compares the signed samples with the archived rules, original
+deployment receipts and nine retained SQLite files. They cover both services
+at interruption, after dispatch while acknowledgment is pending, after
+replay and after correction, plus the record of the correction itself. A pass would cover the local model
+of the two services. The observer runs under a separate fixture key in the
+same environment. Independent customer assessment, host enforcement and
+live settlement remain separate requirements.
+
+Separate mandatory controls cover a lost finish response across Hub and
+worker restarts, the exact workspace reviewed by the owner, and delivery
+from that roster. The control suite records separate results for a stale
+decision, a missing receipt pin and a valid decision on the current receipt.
+A withdrawn approval or closed change window must stop dispatch.
+These controls supplement the linked request. They cannot supply its
+missing receipts or establish hosted behavior.
+
+The in-process worker must refuse a stale plan, a missing decision and a
+disallowed model. It uses a managed Git worktree and a scripted model
+substitute. A second work round requires another explicit decision. A
+closing review adds no new orders. These controls belong to the offline
+rehearsal. The ordinary remote queue does not gain an owner credential,
+a production deployment permission or a local execution shortcut.
+
+The first merge member must be the exact commit from that run. The reader
+reopens the signed receipt, event log, plan, policy, approval, group proof
+and private Git objects. A synthetic second member creates a conflict in
+behavior. Only a compatible replacement with fresh combined evidence can
+advance the local ref. The same archive must reach the staged service.
+Settlement must first show the wrong amount despite healthy service checks,
+then a signed hold, a repair, an independent observation and learning
+evidence for the original item. Interrupted legs, missing receipts and
+unrecognized skips hold the simulation. Recognized optional host skips remain
+listed in the final JSON.
+
+The terminal worker signs the program digest and the history of approvals
+and dispatches. The reader reconstructs that history from the same Hub
+database. A missing decision or a substituted worker action must prevent
+the Hub from displaying linked learning.
+
+Read the final JSON for stage attribution and exact receipts. The retained
+report includes 13 simulation intervals in milliseconds. Compare the time
+from a hold to a correction with the time until the journal accepted the
+independent recovery observation. Both include local scheduling overhead.
+`admission_to_learning_ms` measures elapsed time from the start of the
+installation leg to the end of the learning leg.
+
+`offline_outcome_timing` ties the selected fixture route and the exact engine
+receipt to the signed restoration window. It reports separate durations for
+the observer window, admission of that report, and recording of the linked
+learning evidence in the Hub. Where the exact signed engine log has both
+timestamps, it also reports elapsed time from engine start to receipt seal.
+A missing or unorderable timestamp leaves its duration null. The learning
+timestamp comes from the retained evidence action in the Hub database.
+
+The local CLI stand-in has no measured provider bill. Customer time and cost
+per verified outcome stay unmeasured. A passing offline simulation describes
+the synthetic scope. Release and production qualification require separate
+infrastructure and customer evidence.
+
+Stand-alone mode reports `REHEARSAL_PASSED` when the local checks pass. To bind a post-release simulation to independently retained distribution evidence, supply every input below.
+
+```bash
+bash deploy/helm/exercise.sh --local-enterprise --post-release \
+  --report-dir /absolute/private-parent/post-release-report \
+  --release-package /absolute/path/loki-mode.tgz \
+  --release-revision "$FULL_COMMIT" --release-sha256 "$ARCHIVE_SHA256" \
+  --distribution-receipt /absolute/path/npm-live.json \
+  --distribution-receipt-sha256 "$CUSTODIAN_RECEIPT_SHA256"
+```
+
+Use the [published package handoff](../../docs/dev/release-checklist.md#retain-the-published-package).
+Keep the successful workflow's `publisher.json` and the original `version.json`,
+`latest.json` and `next.json` beside the custodian's `npm-live.json` receipt. Supply the original publication workflow digest as
+`ARCHIVE_SHA256`. Obtain the receipt digest through a separate trusted channel.
+The reader reopens all three responses, compares their SHA-512 integrity and
+tarball identity with the actual archive and checks the packaged files against
+the exact candidate. Older summary-only receipts cannot supply this evidence.
+The GitHub App is evaluated separately from the npm package. The exercise
+compares the App source and lockfile, a locally bundled server and the Bun
+and Node toolchain. It requires the retained server at the initial and
+restarted loopback starts. A local bundle cannot qualify the production
+container image.
+
+Only take timing measurements from a finished report with exit zero, matching
+source, build and distribution evidence, and no open lifecycle link. The
+engine duration uses the event for the signed receipt body. File integrity
+uses the digest of the entire serialized receipt.
+
+A bound pass reports `SIMULATION_PASSED` and retains the receipt digest. This binds the local simulation to the supplied distribution evidence. Publication, workflow attestations and customer qualification require their own evidence.
 
 Both regional worker pools are simulated clients with separate local identities
 on one machine. The relay changes the writer endpoint locally. The promoted
@@ -761,6 +1010,30 @@ worker namespace. Never supply the Hub owner token. Helm can validate the
 Secret reference, but only the Hub can validate the token and its scope.
 Workers can lease across the organization's authorized repositories. Limit the
 Git credential accordingly and isolate workers for different trust domains.
+
+For a worker enrolled in a Hub region, you can pin its public identity under
+`worker.hubQueue` in a worker-only release. Keep the bearer secret in
+`tokenSecret`. The example IDs below are placeholders.
+
+```yaml
+worker:
+  hubQueue:
+    identity: {org: enterprise-01, region: us-east, tokenId: "aaaaaaaaaa01"}
+```
+
+Use the same approved worker credentials and Hub URL for a read-only check.
+
+```bash
+loki queue worker-identity --expect-org enterprise-01 --expect-region us-east --expect-token-id aaaaaaaaaa01
+```
+
+The pinned worker command checks all three fields at startup and asks the
+Hub to check them again at lease time. A rotated token requires a new public
+ID, enrollment and pin. A missing or older identity endpoint must leave the
+pinned fleet idle. Omitting the identity keeps the ordinary worker command.
+The Hub region describes a logical assignment. Use `worker.nodeSelector`
+or affinity to constrain physical node placement separately, then confirm
+the actual placement and network route with your cluster operator.
 
 Save site-specific values in `fleet.yaml`. Replace the example DNS policy and
 destination addresses with the actual cluster DNS, Hub, Git and model endpoints.
@@ -803,13 +1076,24 @@ helm install builders "$chart" --kube-context "$CONTEXT" -n builders "${fleet[@]
 
 The default Deployment runs `loki queue work`. For KEDA, supply a **different**
 Secret in `worker.hubQueue.statsTokenSecret` with `name` and `key` for a separate
-token authorized to read the same queue's statistics. Use the narrowest grant
-the Hub supports. Its worker role also grants leasing. Verify older Hubs scope
-`GET /v1/queue/stats` to this fleet before enabling autoscaling on a shared Hub.
-KEDA itself needs network access and TLS trust. Set `keda.enabled=true` to
-scale a Deployment, or `worker.mode=serverless` for a ScaledJob running
-`loki queue work --once` with Kubernetes 1.31+ and the KEDA operator installed.
-Each job attempts one item. A lost lease can cause a retry.
+service token. The full worker role can lease. For a pinned fleet the
+statistics token must be restricted to `queue:stats` alone. The owner must
+have enrolled both public IDs under the same organization and region.
+Without this pairing, use a static worker Deployment.
+
+Pinned KEDA reads `regional_workers_wanted` for that organization, region
+and work-capable token ID. An expired or mismatched enrollment returns no
+usable metric. One scaler per logical region should consume this count.
+It measures queued and leased ordinary regional work. It cannot establish
+free capacity, physical placement, execution or service availability. A halt
+can leave active leases. A missing metric requires investigating the
+credentials and enrollment before relying on scale-up.
+
+KEDA needs network access and TLS trust. Set `keda.enabled=true` to scale
+a Deployment, or `worker.mode=serverless` for a ScaledJob with Kubernetes
+1.31+ and the KEDA operator installed. Each job attempts one item using
+`loki queue work --once` or the corresponding pinned command.
+A lost lease can cause a retry.
 
 Run `bash deploy/helm/exercise.sh --render` for offline checks. On your cluster,
 verify one authorized item leases, reports progress and completes with a receipt.

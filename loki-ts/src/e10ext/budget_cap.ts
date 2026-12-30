@@ -257,10 +257,10 @@ async function askHub(repoDir: string, repo: string, env: NodeJS.ProcessEnv, o: 
     const get = (path: string): Promise<Response | null> => (o.fetchImpl ?? fetch)(`${url.replace(/\/+$/, "")}${path}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(5000) }).catch(() => null);
     const r = await get(`/v1/caps/check?${new URLSearchParams({ person: actorOf(repoDir, null, env).who ?? "", repo })}`);
     if (r?.status === 403) { // a person's own token reads the list of their organisation, not what others spent
+      said.named = true;
       const e = await get("/v1/org/endpoints");
       if (e?.ok) said.policy = readPolicy(((await e.json()) as { policy?: unknown }).policy);
       said.answered = told(e);
-      said.named ||= e !== null;
       return said;
     }
     if (!r?.ok) {

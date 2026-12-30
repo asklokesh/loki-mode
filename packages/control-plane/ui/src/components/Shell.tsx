@@ -2,8 +2,8 @@
 // the person's menu (runner health is in it) and where you are; the error boundary around the page; the toasts. A page says what it knows with useFrame.
 // Also what the pages share and the parts do not hold: Said, Say, PartOfGoal and RepoUnknown. The sign-in page is components/SignIn.tsx.
 // Renders with no browser globals, so it can be drawn to static markup.
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { href, parse } from "../lib/router";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { href, parse, useHash } from "../lib/router";
 import { crumbsOf, entryOf, MENU, MORE_LINKS, PHONE, type MenuId } from "../lib/nav";
 import { goalIdOf, SERVICE_DOWN } from "../lib/model";
 import type { Density, Said as SaidOf, Theme } from "../lib/data";
@@ -15,14 +15,6 @@ import { Count, Empty, ErrorBoundary, Note, UnreadableNote } from "./Status";
 
 export { Loading } from "./Status";
 export const NEW_WORK = "New work";
-
-const hashNow = (): string => (typeof location === "undefined" ? "" : location.hash);
-/** The address of the page, read again on every change (empty when there is no window). */
-function useHash(): string {
-  const [h, set] = useState(hashNow);
-  useEffect(() => { const on = (): void => set(hashNow()); addEventListener("hashchange", on); return () => removeEventListener("hashchange", on); }, []);
-  return h;
-}
 
 /** A change whose id is program-<16 hex> is one part of a long goal: the words, and the link to that goal (a link only when asked for one: a row of a list is itself a link). */
 export function PartOfGoal({ changeId, link = true }: { changeId: string | null | undefined; link?: boolean }) {
@@ -79,12 +71,16 @@ export function Shell({ menu, down = false, needs = 0, canStart = true, open, on
   children: ReactNode;
 }) {
   const hash = useHash(), route = parse(hash), narrow = useMedia(MEDIA.narrow), phone = useMedia(MEDIA.phone), touch = useTouch();
-  const [folded, setFolded] = useState(false), [told, setTold] = useState<FrameSay>({});
+  const [folded, setFolded] = useState(false);
+  // A previous detail's effect can outlive navigation. Never borrow its title or action.
+  const [report, setReport] = useState<{ at: string; value: FrameSay } | null>(null);
+  const tell = useCallback((value: FrameSay) => setReport({ at: hash, value }), [hash]);
+  const told: FrameSay = report?.at === hash ? report.value : {};
   useEffect(() => {
     if (!onSearch) return;
     const on = (e: KeyboardEvent): void => {
       const t = e.target as HTMLElement;
-      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable || document.querySelector("dialog[open]")) return;
+      if (e.isComposing || e.defaultPrevented || e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable || document.querySelector("dialog[open]")) return;
       e.preventDefault();
       onSearch();
     };
@@ -95,7 +91,7 @@ export function Shell({ menu, down = false, needs = 0, canStart = true, open, on
   const themes: MenuItem[] = onTheme ? [{ group: "Theme" }, ...([["System", null], ["Light", "light"], ["Dark", "dark"]] as const).map(([label, t]): MenuItem => ({ label, checked: theme === t, onSelect: () => onTheme(t) }))] : [];
   const density_: MenuItem[] = onDensity ? [{ group: "Density" }, { label: "Comfortable", checked: density !== "compact", onSelect: () => onDensity("comfortable") }, { label: "Compact", checked: density === "compact", onSelect: () => onDensity("compact") }] : [];
   const out: MenuItem[] = onSignOut ? [{ label: "Sign out", onSelect: onSignOut }] : [];
-  const keys: MenuItem[] = onKeys && !touch ? [{ label: "Keys", icon: "key", hint: "?", onSelect: onKeys }] : [];
+  const keys: MenuItem[] = onKeys && !touch ? [{ label: "Keyboard shortcuts", icon: "key", hint: "?", onSelect: onKeys }] : [];
   const runnersLine: MenuItem[] = runners === null ? [] : [{ label: runners ? `${runners} ${runners === 1 ? "runner" : "runners"} live` : "No runner live", href: href.settings("runners") }];
   const links: MenuItem[] = MORE_LINKS.map((m): MenuItem => ({ label: m.label, icon: m.icon, href: m.href }));
   const find: MenuItem[] = onSearch ? [{ label: "Search", icon: "search", hint: "/", onSelect: onSearch }] : [];
@@ -130,16 +126,16 @@ export function Shell({ menu, down = false, needs = 0, canStart = true, open, on
       {org ? <><span className="lk-f3" aria-hidden="true">/</span>{org.menu?.length
         ? <MenuButton bare="lk-org" items={org.menu} ariaLabel="Organisation" chevron><span className="lk-cut">{org.name}</span></MenuButton>
         : <span className="lk-cut" title={org.name}>{org.name}</span>}</> : null}
-      <nav className="lk-tabs nav" aria-label="Pages">
-        {MENU.map((m) => <a key={m.id} href={m.href} aria-current={menu === m.id ? "page" : undefined}><Icon id={m.icon} /><span className="w">{m.label}</span>{m.id === "home" && needs > 0 ? <Count n={needs} say="need you" /> : null}</a>)}
+      <nav className="lk-tabs nav" aria-label="Workspace">
+        {MENU.map((m) => <a key={m.id} href={m.href} aria-current={menu === m.id ? (open ? "location" : "page") : undefined}><Icon id={m.icon} /><span className="w">{m.label}</span>{m.id === "home" && needs > 0 ? <Count n={needs} say="need you" /> : null}</a>)}
       </nav>
-      <nav className="lk-tabs" aria-label="More pages">
+      <nav className="lk-tabs" aria-label="Delivery and administration">
         {MORE_LINKS.map((m) => <a key={m.href} className="lk-line" href={m.href} aria-current={menu === "more" && active === m.href ? "page" : undefined}><Icon id={m.icon} />{m.label}</a>)}
       </nav>
       <span className="lk-grow" />
-      {onSearch ? <button type="button" className="lk-find gsearch" onClick={onSearch} aria-label="Search or do anything" aria-keyshortcuts="/ Shift+K Control+K Meta+K" data-testid="search-field"><Icon id="search" /><kbd className="lk-kbd">/</kbd></button> : null}
+      {onSearch ? <button type="button" className="lk-find gsearch" onClick={onSearch} aria-label="Search or do anything" aria-keyshortcuts="/ Shift+K Control+K Meta+K" data-testid="search-field"><Icon id="search" /><span className="lk-mast-label">Search</span><kbd className="lk-kbd">/</kbd></button> : null}
       {onTheme ? <IconButton label={dark ? "Use light theme" : "Use dark theme"} icon={dark ? "sun" : "moon"} onClick={() => onTheme(dark ? "light" : "dark")} /> : null}
-      {onNew ? <IconButton label={NEW_WORK} icon="plus" kind="quiet" onClick={onNew} /> : null}
+      {onNew ? <button type="button" className="lk-btn lk-mast-new" aria-label={NEW_WORK} onClick={onNew}><Icon id="plus" /><span className="lk-mast-label">{NEW_WORK}</span></button> : null}
       <MenuButton align="end" items={more} ariaLabel="More" />
       {person.length ? <MenuButton align="end" bare="lk-face lk-big" items={[{ group: [name, role].filter(Boolean).join(" · ") }, ...person]} ariaLabel={`Your menu, ${name}`}>{name.slice(0, 1).toUpperCase()}</MenuButton> : null}
     </header>
@@ -153,7 +149,7 @@ export function Shell({ menu, down = false, needs = 0, canStart = true, open, on
       phone={<PhoneBar entries={PHONE.map(entry)} current={menu} onNew={onNew} more={{ current: menu === "more" || menu === "repos", groups: groups.filter((g) => g.items.length > 0) }} />}>
       <Sprite />
       {down ? <p className="lk-note lk-bad lk-down" role="status"><span><Say text={SERVICE_DOWN} /></span></p> : null}
-      <ErrorBoundary at={hash}><FrameTold value={setTold}>{children}</FrameTold></ErrorBoundary>
+      <ErrorBoundary at={hash}><FrameTold value={tell}>{children}</FrameTold></ErrorBoundary>
       <ToastHost><UnreadableNote /></ToastHost>
     </Frame>
   );

@@ -2,6 +2,10 @@
 # runs a replicated Hub with external PostgreSQL and independent workers.
 # Layer after values-enterprise.yaml on a NEW release. Supply separate
 # secrets.existingSecret and controlplane.database.existingSecret names.
+# The Hub reads only the owner token key and LOKI_CONTROL_DB from these
+# Secrets. Review other keys before upgrading. Any additional Hub secret
+# must be explicitly referenced with controlplane.extraEnv[].valueFrom.
+# Keep provider credentials in the separate worker release.
 # See deploy/helm/README.md before migrating an existing installation.
 profile:
   enterpriseHA: true
@@ -9,6 +13,8 @@ profile:
 controlplane:
   replicas: 3
   tenancy: true
+  # Keep these paths on the Hub HTTP port. /live is process-only. /ready
+  # checks the configured writer but cannot prove exclusive ownership.
   probes:
     readiness:
       path: /ready
@@ -29,5 +35,6 @@ worker:
   enabled: false
 
 pdb:
+  # Budget for voluntary evictions. Keep at least one Hub available.
   enabled: true
   maxUnavailable: 1

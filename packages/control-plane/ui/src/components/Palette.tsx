@@ -6,7 +6,7 @@ import { getWork } from "../api";
 import { workHref, workTitle } from "../lib/model";
 import { href, montricsRows } from "../lib/router";
 import { MENU, MORE_LINKS } from "../lib/nav";
-import { Dialog } from "./Controls";
+import { Button, Dialog } from "./Controls";
 import { NEW_WORK } from "./Shell";
 import { Empty, Loading } from "./Status";
 import { Icon, type IconId } from "./Icon";
@@ -24,7 +24,7 @@ export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () =>
     { group: "Do", icon: "sun", label: "Switch between light and dark", go: o.onToggleTheme, words: "theme dark light" },
   ];
   if (o.onStop) a.push({ group: "Do", icon: "stop", label: "Stop everything", go: o.onStop, words: "halt kill switch pause runs" });
-  const words: Record<string, string> = { Home: "inbox needs you waiting questions approvals approve holds queue answer first run setup get started", Work: "runs list running delivered done history all", Repositories: "repository repo issues pull request checks knowledge moves", Live: "deploys production staging preview rollback environments", Montrics: "numbers results money cost budget spend failures delivery delivered week measures", Settings: "config providers about version connect runners people access" };
+  const words: Record<string, string> = { Home: "inbox needs you waiting questions approvals approve holds queue answer first run setup get started", Work: "runs list running delivered done history all", Repositories: "repository repo issues pull request checks knowledge moves", Live: "deploys production staging preview rollback environments", Metrics: "montrics numbers results money cost budget spend failures delivery delivered week measures", Settings: "config providers about version connect runners people access" };
   for (const m of [...MENU, ...MORE_LINKS]) a.push({ group: "Go to", label: m.label, icon: m.icon, go: to(m.href), words: words[m.label] });
   const tabs: [string, string, string][] = [
     ["Running work", href.state("running"), "running now"], ["Done work", href.state("delivered"), "delivered finished merged verified"], ["Closed work", href.state("history"), "history failed stopped closed seen"],
@@ -57,8 +57,9 @@ export async function findWork(q: string, get: typeof getWork = getWork): Promis
   } catch { return { hits: [], failed: true }; }
 }
 
-function useWorkHits(q: string): { hits: Hit[]; failed: boolean; pending?: boolean } {
+function useWorkHits(q: string): { hits: Hit[]; failed: boolean; pending?: boolean; retry?: () => void } {
   const [found, setFound] = useState<{ query: string; hits: Hit[]; failed: boolean } | null>(null);
+  const [attempt, refresh] = useState(0);
   const s = q.trim();
   useEffect(() => {
     setFound(null);
@@ -66,8 +67,8 @@ function useWorkHits(q: string): { hits: Hit[]; failed: boolean; pending?: boole
     let alive = true;
     const t = setTimeout(() => { void findWork(s).then((r) => { if (alive) setFound({ ...r, query: s }); }); }, 150);
     return () => { alive = false; clearTimeout(t); };
-  }, [s]);
-  return found?.query === s ? found : { hits: [], failed: false, pending: !!s };
+  }, [s, attempt]);
+  return found?.query === s ? { ...found, retry: () => { setFound(null); refresh((a) => a + 1); } } : { hits: [], failed: false, pending: !!s };
 }
 export function Palette({ open, onClose, actions }: { open: boolean; onClose: () => void; actions: PaletteAction[] }) {
   if (!open) return null;
@@ -75,16 +76,16 @@ export function Palette({ open, onClose, actions }: { open: boolean; onClose: ()
 }
 
 /** The dialog; search is the work search (a test hands in its own answer). Arrows move the selection without taking focus from the input. A late reply must never replace a selected action. */
-export function PaletteDialog({ onClose, actions, search = useWorkHits }: { onClose: () => void; actions: PaletteAction[]; search?: (q: string) => { hits: Hit[]; failed: boolean; pending?: boolean } }) {
+export function PaletteDialog({ onClose, actions, search = useWorkHits }: { onClose: () => void; actions: PaletteAction[]; search?: (q: string) => { hits: Hit[]; failed: boolean; pending?: boolean; retry?: () => void } }) {
   const inp = useRef<HTMLInputElement>(null), res = useRef<HTMLDivElement>(null);
   const [q, setQ] = useState(""), [selected, select] = useState(""), id = useId();
-  const { hits, failed, pending } = search(q);
+  const { hits, failed, pending, retry } = search(q);
   useEffect(() => { inp.current?.focus(); }, []);
   const n = q.trim().toLowerCase();
   const found = (n ? actions.filter((a) => `${a.label} ${a.group} ${a.words ?? ""}`.toLowerCase().includes(n)) : actions).filter((a) => a.group !== "Keys");
   const order = [...new Set(found.map((a) => a.group))], rank = (a: PaletteAction): number => order.indexOf(a.group) * 2 + (n && a.label.toLowerCase().startsWith(n) ? 0 : 1); // in each group a page named by the typed letters comes before one that only mentions them
   const items: { key: string; group: string; label: string; icon: IconId; right: string; run: () => void }[] = [
-    ...hits.map((h) => ({ key: h.open, group: "Work", icon: "work" as const, label: h.label, right: h.sub, run: () => { location.hash = h.open; } })),
+    ...(n && !failed && !pending ? hits : []).map((h) => ({ key: h.open, group: "Work", icon: "work" as const, label: h.label, right: h.sub, run: () => { location.hash = h.open; } })),
     ...[...found].sort((x, y) => rank(x) - rank(y)).map((a) => ({ key: a.group + "/" + a.label, group: a.group, icon: a.icon ?? "right", label: a.label, right: "", run: a.go })),
   ];
   const pick = (i: number): void => { const it = items[i]; if (!it) return; onClose(); it.run(); };
@@ -96,15 +97,11 @@ export function PaletteDialog({ onClose, actions, search = useWorkHits }: { onCl
   }, [index, selected, q]);
   const onKey = (e: React.KeyboardEvent): void => {
     if (e.nativeEvent.isComposing) return;
-    const list = e.currentTarget !== inp.current;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const next = e.key === "ArrowDown" ? index + 1 : index < 0 ? items.length - 1 : index - 1;
       select(items[Math.max(0, Math.min(next, items.length - 1))]?.key ?? "");
-    } else if (list && (e.key === "Home" || e.key === "End")) {
-      e.preventDefault();
-      select(items[e.key === "Home" ? 0 : items.length - 1]?.key ?? "");
-    } else if (e.key === "Enter" || (list && e.key === " ")) { e.preventDefault(); pick(index); }
+    } else if (e.key === "Enter") { e.preventDefault(); pick(index); }
   };
   const groups: { label: string; start: number; rows: typeof items }[] = [];
   items.forEach((it, i) => {
@@ -115,18 +112,24 @@ export function PaletteDialog({ onClose, actions, search = useWorkHits }: { onCl
   return (
     <Dialog title="Search or do anything" onClose={onClose}>
       <div className="lk-view" data-testid="palette">
-        <input ref={inp} onKeyDown={onKey} role="combobox" aria-expanded={!!items.length} aria-controls={id} aria-activedescendant={active} className="lk-in" value={q} onChange={(e) => { setQ(e.target.value); select(""); }} placeholder="Search work, repositories and actions" type="text" enterKeyHint="search" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} aria-label="Search or do anything" data-testid="palette-input" />
+        <input ref={inp} onKeyDown={onKey} role="combobox" aria-autocomplete="list" aria-expanded={!!items.length} aria-controls={id} aria-activedescendant={active} className="lk-in" value={q} onChange={(e) => { setQ(e.target.value); select(""); }} placeholder="Search work, repositories and actions" type="text" enterKeyHint="search" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} aria-label="Search or do anything" data-testid="palette-input" />
+        <div className="lk-search-meta">
+          <span role="status" aria-atomic="true">{pending ? "Searching work..." : failed
+            ? (items.length ? "Work search unavailable. Other matches shown." : "Work search unavailable.")
+            : items.length ? `${items.length} ${items.length === 1 ? "match" : "matches"}` : "No matches"}</span>
+          {failed && retry ? <Button onClick={() => { select(""); retry(); inp.current?.focus(); }}>Retry search</Button> : null}
+          {q ? <Button kind="quiet" onClick={() => { setQ(""); select(""); inp.current?.focus(); }}>Clear search</Button> : null}
+        </div>
         <div ref={res} className="lk-scroll" data-testid="palette-results">
-          {failed ? <Empty icon="alert" title="The search did not answer">Try again.</Empty> : null}
-          {pending && hits.length === 0 && items.length === 0 ? <Loading what="Searching work" rows={2} /> : null}
-          {items.length === 0 && !failed && !pending ? <Empty icon="search" title="Nothing matches">Try fewer words.</Empty> : null}
-          <div className="lk-rows" role="listbox" aria-label="Results" id={id} aria-busy={!!pending} hidden={!items.length} tabIndex={0} onKeyDown={onKey} aria-activedescendant={active}>
+          {pending && items.length === 0 ? <Loading what="Searching work" rows={2} /> : null}
+          {items.length === 0 && !failed && !pending ? <Empty icon="search" title="Try fewer words">Search a repository name, work title or action.</Empty> : null}
+          <div className="lk-rows" role="listbox" aria-label="Results" id={id} aria-busy={!!pending} hidden={!items.length} tabIndex={-1}>
             {groups.map(({ label, start, rows }) => (
               <div role="group" aria-label={label} key={label}>
                 <h2 aria-hidden="true">{label}</h2>
                 {rows.map((it, offset) => (
                   <button key={it.key} id={id + (start + offset)} type="button" role="option" aria-selected={index === start + offset} tabIndex={-1} className="lk-row lk-row1" onMouseDown={(e) => e.preventDefault()} data-testid="palette-row" onClick={() => pick(start + offset)}>
-                    <Icon id={it.icon} /><span className="lk-name lk-two2">{it.label}</span>{it.right ? <span className="lk-xs lk-f3">{it.right}</span> : null}
+                    <Icon id={it.icon} /><span className="lk-row1-t">{it.label}</span>{it.right ? <span className="lk-row1-m">{it.right}</span> : null}
                   </button>
                 ))}
               </div>

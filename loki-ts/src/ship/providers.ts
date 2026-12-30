@@ -3,11 +3,12 @@
 // with the rehearsal pair that implements them on this machine only. A real host or database joins by implementing the interface.
 import { Database as Sqlite } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
-import { accessSync, constants, copyFileSync, existsSync, lstatSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { accessSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { canonicalJson } from "../util/receipt_signer.ts";
+import { canonicalJson, repeatedName } from "../util/receipt_signer.ts";
 import { ensureSub, writeAtomic } from "../util/repo_record.ts";
 import type { DeployOpts } from "./deploy.ts";
+import { privateReport } from "../util/atomic.ts";
 import type { Environment } from "./ledger.ts";
 import type { TargetSpec } from "./targets.ts";
 
@@ -63,6 +64,8 @@ export function provenanceRoot(dir: string, type: string): string {
 
 // ---------- the interfaces of the deploy step ----------
 
+export interface WriterArchivePin { receipt_sha256: string; tree: string; archive_sha256: string }
+export interface WriterArchive extends WriterArchivePin { archive: Buffer }
 export interface DeployRequest {
   /** Signed pending invocation. An interrupted pipeline may only be observed. */
   resumePipeline?: true;
@@ -72,7 +75,11 @@ export interface DeployRequest {
   /** Admitted template of the installation being checked by owns. */
   image_digest?: string;
   template_sha256?: string;
+  kubernetesRollbackCurrent?: () => boolean;
+  /** Journal the API's admission response before waiting on rollout health. */
+  kubernetesAdmitted?: (evidence: { template_sha256: string; image_digest?: string }) => boolean;
   rehearsalGuard?: () => boolean; // recheck the local owner after any simulated provider delay
+  writerArchive?: WriterArchive;
   id: string; // the deploy's own id, so a watched pipeline run can be told from any other
   repoDir: string;
   recordDir: string;
@@ -87,6 +94,8 @@ export interface DeployResult {
   /** Fingerprint of the admitted Pod template, never its contents. */
   image_digest?: string;
   template_sha256?: string;
+  /** Immutable revision containing the desired GitOps configuration. */
+  configuration_commit?: string;
   ok: boolean;
   ref: string | null; // what the provider calls this deploy
   url: string | null;
@@ -122,8 +131,15 @@ export interface DeployProvider {
 /** One table as it is now: its columns in one fixed order, its row count and a digest of its rows, so two states compare without printing a value. */
 export interface TableFacts { schema: string; rows: number; data: string }
 export type DatabaseFacts = Record<string, TableFacts>;
-export interface DatabasePlace { targetCurrent?: () => boolean; recordDir: string; target: TargetSpec; environment: Environment; secrets: Record<string, string> }
+export interface DatabasePlace { targetCurrent?: () => boolean; beforeForwardWrite?: () => void; recordDir: string; target: TargetSpec; environment: Environment; secrets: Record<string, string> }
 export interface DrainEvidence { file?: string; generation: string; reader: string; data: string; catalog: string }
+/** Adapter evidence of an abort, or a write whose commit cannot be confirmed. */
+export class DatabaseRunFailure extends Error {
+  constructor(readonly outcome: "aborted" | "unknown", message: string) { super(message); }
+}
+export function databaseRunFailure(error: unknown, outcome: DatabaseRunFailure["outcome"]): DatabaseRunFailure {
+  return error instanceof DatabaseRunFailure ? error : new DatabaseRunFailure(outcome, error instanceof Error ? error.message : String(error));
+}
 export interface DatabaseProvider {
   /** Return null for incomplete inventory, open writers or outstanding work. Retire
    * must re-read under the queue writer lock and honor the veto through commit. */
@@ -153,6 +169,42 @@ export const digest = (v: unknown): string => createHash("sha256").update(canoni
 
 const rehearsalDir = (recordDir: string): string => ensureSub(recordDir, "rehearsal");
 const siteFile = (r: Pick<DeployRequest, "recordDir" | "target" | "environment">): string => join(rehearsalDir(r.recordDir), `${r.target.name}.${r.environment}.json`);
+export const WRITER_ARCHIVE_LIMIT = 16 * 1024 * 1024;
+const writerHex = (value: unknown, len = 64): value is string => typeof value === "string" &&
+  value.length === len && /^[a-f0-9]+$/.test(value) && !/^0+$/.test(value);
+const writerGit = (value: unknown): value is string => writerHex(value, 40) || writerHex(value);
+const writerDeployment = (value: unknown): value is string =>
+  typeof value === "string" && /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(value);
+export function writerArchivePin(value: WriterArchivePin): WriterArchivePin | null {
+  return value && writerHex(value.receipt_sha256) && writerGit(value.tree) && writerHex(value.archive_sha256)
+    ? { receipt_sha256: value.receipt_sha256, tree: value.tree, archive_sha256: value.archive_sha256 } : null;
+}
+export function writerArchiveMatches(pin: WriterArchivePin, archive: unknown): archive is Buffer {
+  return !!writerArchivePin(pin) && Buffer.isBuffer(archive) && archive.length > 0 && archive.length <= WRITER_ARCHIVE_LIMIT &&
+    createHash("sha256").update(archive).digest("hex") === pin.archive_sha256;
+}
+const writerArchiveName = (dir: string, id: string) => join(dir, "writer-" + id + ".tar");
+
+/** Read only the exact bytes named by the atomic local rehearsal pointer.
+ * This can be used by a local health adapter before deployment receipt close. */
+export function readInstalledWriterArchive(recordDir: string, target: string, environment: Environment):
+    (WriterArchive & { commit: string; deployment: string }) | null {
+  if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(target) || (environment !== "preview" && environment !== "staging")) return null;
+  try {
+    const dir = join(recordDir, "rehearsal"), file = join(dir, `${target}.${environment}.json`);
+    if (realpathSync(dir) !== dir || !lstatSync(dir).isDirectory()) return null;
+    const before = privateReport(file, 4096);
+    if (repeatedName(before.toString("utf8")) !== null) return null;
+    const site = JSON.parse(before.toString("utf8"));
+    if (Object.keys(site).length !== 3 || !writerGit(site.commit) || !writerDeployment(site.id) ||
+        !site.writer_protected || Object.keys(site.writer_protected).length !== 3) return null;
+    const pin = writerArchivePin(site.writer_protected);
+    if (!pin) return null;
+    const archive = privateReport(writerArchiveName(dir, site.id), WRITER_ARCHIVE_LIMIT);
+    if (!writerArchiveMatches(pin, archive) || !before.equals(privateReport(file, 4096))) return null;
+    return { commit: site.commit, deployment: site.id, ...pin, archive };
+  } catch { return null; }
+}
 
 // The stand-in is the rehearsal pair with faults on request: <recordDir>/rehearsal/faults.json { "fail"?: n, "slow_ms"?: n, "forget"?: n }. The next n calls fail
 // with a provider-like sentence, every call waits slow_ms, and after n calls what was kept (the site file, the database file) is gone. Each count is used up as it goes.
@@ -192,7 +244,32 @@ async function place(r: DeployRequest, note: string): Promise<DeployResult> {
   const d = await drawFaults(r.recordDir);
   if (d.failed) return { ok: false, ref: null, url: null, note: `${d.failed}${told(d.waited)}` };
   if (r.rehearsalGuard && !r.rehearsalGuard()) return beforeWrite;
-  writeAtomic(siteFile(r), `${JSON.stringify({ commit: r.commit, id: r.id })}\n`);
+  const pointer = siteFile(r);
+  let pin: WriterArchivePin | null = null;
+  if (r.writerArchive) {
+    pin = writerArchivePin(r.writerArchive);
+    try {
+      const dir = rehearsalDir(r.recordDir);
+      if (!pin || !r.rehearsalGuard || !writerDeployment(r.id) || !writerGit(r.commit) ||
+          (r.environment !== "preview" && r.environment !== "staging") || realpathSync(dir) !== dir ||
+          !writerArchiveMatches(pin, r.writerArchive.archive)) return beforeWrite;
+      // An interrupted archive write leaves the prior pointer untouched.
+      const fd = openSync(writerArchiveName(dir, r.id), "wx", 0o600);
+      try { writeFileSync(fd, r.writerArchive.archive); fsyncSync(fd); }
+      finally { closeSync(fd); }
+      if (!r.rehearsalGuard()) return beforeWrite;
+    } catch { return beforeWrite; }
+  } else {
+    try {
+      const current = JSON.parse(readFileSync(pointer, "utf8"));
+      if (current?.writer_protected !== undefined) return beforeWrite;
+    } catch { /* Existing rehearsal admission handles an unavailable pointer. */ }
+  }
+  try { writeAtomic(pointer, `${JSON.stringify({ commit: r.commit, id: r.id, ...(pin ? { writer_protected: pin } : {}) })}\n`); }
+  catch (e) {
+    if (!pin) throw e;
+    return { ok: false, ref: null, url: null, unsure: true, note: "The protected local installation could not be confirmed." };
+  }
   if (d.forget) unlinkSync(siteFile(r));
   return { ok: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${note}${told(d.waited)}` };
 }
@@ -296,7 +373,19 @@ const rehearsalDatabaseCalls: DatabaseProvider = {
     if (existsSync(dbFile(p, id))) unlinkSync(dbFile(p, id));
   },
   run: async (p, id, sql) => withDb(p, id, (db) => {
-    db.transaction(() => db.run(sql))();
+    let entered = false, failedInTransaction = false;
+    const run = db.transaction(() => {
+      entered = true;
+      p.beforeForwardWrite?.();
+      try { db.run(sql); }
+      catch (error) { failedInTransaction = db.inTransaction; throw error; }
+    });
+    try {
+      if (p.beforeForwardWrite) run.immediate();
+      else run();
+    } catch (error) {
+      throw databaseRunFailure(error, !entered || (failedInTransaction && !db.inTransaction) ? "aborted" : "unknown");
+    }
   }),
   facts: async (p, id) => withDb(p, id, sqliteFacts),
   async restore(p, id, snapshot) {
@@ -309,11 +398,15 @@ const rehearsalDatabaseCalls: DatabaseProvider = {
 // Only this co-located rehearsal can fence queue writes in the same SQLite transaction.
 function drainEvidence(db: Sqlite, p: DatabasePlace): DrainEvidence | null {
   const d = p.target.database?.drain;
-  if (!d || !d.partitions.length || !d.schema || ![d.table, d.column].every(v => /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(v)) ||
+  if (!d || !Array.isArray(d.partitions) || !d.partitions.length ||
+      [d.schema, ...d.partitions].some(v => typeof v !== "string" || !v || v !== v.trim()) ||
+      ![d.table, d.column].every(v => /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(v)) ||
       /^(sqlite_|loki_queue_)/i.test(d.table)) return null;
   for (const name of ["loki_queue_partitions", "loki_queue_jobs", d.table]) {
     if (!db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name)) return null;
   }
+  if (db.query(`SELECT 1 FROM loki_queue_partitions WHERE typeof(partition) <> 'text' OR typeof(schema_version) <> 'text'
+      OR typeof(generation) <> 'integer' OR typeof(sealed) <> 'integer' LIMIT 1`).get()) return null;
   const rows = db.query("SELECT partition, generation, schema_version, sealed FROM loki_queue_partitions ORDER BY partition").all() as
     { partition: string; generation: number; schema_version: string; sealed: number }[];
   const missing = new Set(d.partitions);
@@ -329,10 +422,15 @@ function drainEvidence(db: Sqlite, p: DatabasePlace): DrainEvidence | null {
   if (db.query(`SELECT 1 FROM loki_queue_jobs j WHERE typeof(j.schema_version) <> 'text' OR NOT (${allowed})
       OR typeof(j.partition) <> 'text' OR NOT EXISTS (SELECT 1 FROM loki_queue_partitions p
         WHERE p.partition COLLATE BINARY = j.partition) LIMIT 1`).get(...compatible)) return null;
-  // Qualify the column so SQLite cannot interpret a missing double-quoted name as a string literal.
-  const values = db.query(`SELECT prior."${d.column}" FROM "${d.table}" AS prior`).all();
+  // Qualify the column so SQLite cannot interpret a missing name as a string literal.
+  // Preserve exact large integers before the SQLite driver converts them to JS numbers.
+  const col = `prior."${d.column}"`;
+  const values = db.query(`SELECT ${col}, CASE WHEN typeof(${col}) = 'integer' AND
+    ${col} NOT BETWEEN -9007199254740991 AND 9007199254740991 THEN CAST(${col} AS TEXT) END
+    FROM "${d.table}" AS prior`).values();
   if (!values.length) return null;
-  return { generation: digest([p.target, p.environment, rows]), reader: digest(values.map(digest).sort()),
+  const reader = values.map(([value, exact]) => digest({ [d.column]: exact === null ? value : { integer: exact } })).sort();
+  return { generation: digest([p.target, p.environment, rows]), reader: digest(reader),
     data: digest(sqliteFacts(db)), catalog: sqliteCatalog(db) };
 }
 
@@ -347,6 +445,28 @@ export function retirementMatches(p: DatabasePlace, sql: string): boolean {
 export const reversibleInDrain = (sql: string): boolean => !!sql.trim() &&
   !/\b(?:commit|rollback|begin|end|savepoint|release|attach|detach|pragma|vacuum)\b/i.test(sql);
 
+/** Keep the drained schema closed after the writer lock is released. The
+ * same triggers are installed on the proof copy and the live rehearsal.
+ * Encode policy values as bytes because SQLite trigger bodies cannot bind parameters. */
+export function retirementFence(p: DatabasePlace) {
+  const d = p.target.database?.drain;
+  if (!d || p.target.provider !== "rehearsal" || p.target.database?.provider !== "rehearsal" ||
+      !["preview", "staging"].includes(p.environment)) return null;
+  const list = (values: string[]) => values.map(v => `CAST(X'${Buffer.from(v).toString("hex")}' AS TEXT)`).join(",");
+  const compatible = d.compatible_schemas ?? [];
+  const allowed = compatible.length ? `typeof(NEW.schema_version)='text' AND NEW.schema_version COLLATE BINARY IN (${list(compatible)})
+    AND typeof(NEW.partition)='text' AND NEW.partition COLLATE BINARY IN (${list(d.partitions)})
+    AND EXISTS (SELECT 1 FROM loki_queue_partitions WHERE partition COLLATE BINARY = NEW.partition)` : "0";
+  const actions = ["insert", "update"];
+  return {
+    install: actions.map(action => `CREATE TRIGGER loki_queue_retired_${action} BEFORE ${action} ON loki_queue_jobs
+      WHEN NOT (${allowed}) BEGIN SELECT RAISE(ABORT,'Retired or unapproved queue schema or partition'); END;`).join("\n"),
+    // An older signed rehearsal may predate these triggers. The complete
+    // pre-migration catalog must still match before this reversal commits.
+    remove: actions.map(action => `DROP TRIGGER IF EXISTS loki_queue_retired_${action};`).join("\n"),
+  };
+}
+
 /** Pin the live file across the copy, the final write and reversal. Copies
  * deliberately have different identities and compare only their contents. */
 function drainFile(p: DatabasePlace, id: string) {
@@ -359,13 +479,18 @@ function drainFile(p: DatabasePlace, id: string) {
 function lockedDrain(p: DatabasePlace, id: string, write: (db: Sqlite, identity: string) => boolean): boolean {
   const { path, identity } = drainFile(p, id);
   const db = new Sqlite(path, { readwrite: true, create: false });
+  let readyToCommit = false;
   try {
     return db.transaction(() => {
       if (drainFile(p, id).identity !== identity || !write(db, identity) || drainFile(p, id).identity !== identity)
         throw new Error("Rehearsal identity or migration evidence changed");
+      readyToCommit = true;
       return true;
     }).immediate();
-  } catch { return false; }
+  } catch (error) {
+    if (readyToCommit) throw databaseRunFailure(error, "unknown");
+    return false;
+  }
   finally { db.close(); }
 }
 
@@ -382,20 +507,24 @@ const rehearsalDrain: NonNullable<DatabaseProvider["drain"]> = {
     } finally { db.close(); }
   },
   retire: async (p, id, sql, accept, after) => lockedDrain(p, id, (db, identity) => {
-    if (!retirementMatches(p, sql)) return false;
+    const fence = retirementFence(p);
+    if (!fence || !retirementMatches(p, sql)) return false;
     const fresh = drainEvidence(db, p);
     if (!fresh || !accept({ ...fresh, file: identity }) || drainFile(p, id).identity !== identity) return false;
     if (!after || !p.targetCurrent?.()) return false;
     db.run(sql);
+    db.run(fence.install);
     // Mismatches abort this same SQLite transaction. Do not discover that
     // the post-state differs only when someone asks to reverse the drop.
     return digest(sqliteFacts(db)) === after.data && sqliteCatalog(db) === after.catalog && p.targetCurrent() === true;
   }),
   reverse: async (p, id, sql, before, after) => lockedDrain(p, id, (db, identity) => {
-    if (identity !== before.file || !p.targetCurrent?.() || digest(sqliteFacts(db)) !== after.data ||
+    const fence = retirementFence(p);
+    if (!fence || identity !== before.file || !p.targetCurrent?.() || digest(sqliteFacts(db)) !== after.data ||
         sqliteCatalog(db) !== after.catalog || !reversibleInDrain(sql))
       return false;
     db.run(sql);
+    db.run(fence.remove);
     const restored = drainEvidence(db, p);
     return !!restored && digest({ ...restored, file: identity }) === digest(before) && p.targetCurrent?.() === true;
   }),
@@ -409,7 +538,11 @@ export const rehearsalDatabase: DatabaseProvider = {
   snapshot: (p, id) => drawn(p, null, () => rehearsalDatabaseCalls.snapshot(p, id)),
   copyOf: (p, snapshot) => drawn(p, null, () => rehearsalDatabaseCalls.copyOf(p, snapshot)),
   drop: (p, id) => drawn(p, null, () => rehearsalDatabaseCalls.drop(p, id)),
-  run: (p, id, sql) => drawn(p, id, () => rehearsalDatabaseCalls.run(p, id, sql)),
+  async run(p, id, sql) {
+    let started = false;
+    try { await drawn(p, id, () => { started = true; return rehearsalDatabaseCalls.run(p, id, sql); }); }
+    catch (error) { throw databaseRunFailure(error, started ? "unknown" : "aborted"); }
+  },
   facts: (p, id) => drawn(p, id, () => rehearsalDatabaseCalls.facts(p, id)),
   catalog: async (p, id) => withDb(p, id, sqliteCatalog),
   restore: (p, id, snapshot) => drawn(p, null, () => rehearsalDatabaseCalls.restore(p, id, snapshot)),

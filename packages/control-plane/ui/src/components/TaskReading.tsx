@@ -1,7 +1,7 @@
 // New file: WorkDetail.tsx is a page; this section is a part of its own, as KnowledgeFolder.tsx is.
 // How Loki read the request, one line each, with one press to correct a line. The press sends one sentence through the steer route
 // (routes/steer.ts). It starts no work and changes no label, hold or setting.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { HttpError, notServed, postSteer } from "../api";
 import { Button } from "./Controls";
 import { ListRow, ListRows } from "./Table";
@@ -57,14 +57,20 @@ const failedFor = (e: unknown, sentence: string): string =>
     : e instanceof Error ? e.message : String(e);
 
 /** running: only a run that still works can take a correction, so an ended one shows its lines and no button. */
-export function TaskReading({ source, run, reading, running }: { source: string; run: string; reading?: { lines: string[] } | null; running: boolean }) {
+export function TaskReading(props: Parameters<typeof ScopedTaskReading>[0]) {
+  return <ScopedTaskReading key={JSON.stringify([props.source, props.run, props.reading?.lines ?? []])} {...props} />;
+}
+
+function ScopedTaskReading({ source, run, reading, running }: { source: string; run: string; reading?: { lines: string[] } | null; running: boolean }) {
   const [busy, setBusy] = useState<number | null>(null);
+  const sending = useRef(false);
   const [said, setSaid] = useState<Record<number, Said>>({});
   const lines = reading?.lines ?? [];
   if (!lines.length) return null;
   const press = async (i: number): Promise<void> => {
     const line = lines[i];
-    if (line === undefined) return;
+    if (line === undefined || !running || sending.current) return;
+    sending.current = true;
     const sentence = correctionFor(line);
     setBusy(i);
     let answer: Said;
@@ -75,6 +81,7 @@ export function TaskReading({ source, run, reading, running }: { source: string;
       answer = { t: failedFor(e, sentence), bad: true };
     }
     setSaid((s) => ({ ...s, [i]: answer }));
+    sending.current = false;
     setBusy(null);
   };
   return <TaskReadingView lines={lines} busy={busy} said={said} onPress={running ? (i) => void press(i) : undefined} />;

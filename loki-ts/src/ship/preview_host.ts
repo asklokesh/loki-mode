@@ -241,6 +241,12 @@ export function replayWrite(repo: string, commit: string, approved: NonNullable<
 
 /** The app of one commit, from a clean copy, with services of its own and no key. Everything it makes is under one folder, which stop removes. */
 export async function cleanStart(repo: string, commit: string, signal?: AbortSignal): Promise<CleanStart> {
+  try {
+    commit = safeGit(repo, ["rev-parse", "--verify", "--end-of-options", `${commit}^{commit}`]).trim();
+    if (!/^(?!0+$)[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(commit)) return { why: "The preview commit could not be confirmed." };
+  } catch {
+    return { why: "The preview commit could not be confirmed." };
+  }
   const root = realpathSync(tmpdir());
   const folder = mkdtempSync(join(root, "loki-preview-")); // the one folder this start removes
   const started: Record<string, string> = {};

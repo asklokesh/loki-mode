@@ -141,6 +141,15 @@ try {
     };
     const one = await drive([lost, clean]);
     say(one.waits === 1 && one.calls === 2, "a lost connection gives one wait and one rerun");
+    let now = 0, retries = 0, cancelled = false, sleeps = 0;
+    const cancelledResult = await R.rerunOnQuota(async () => lost, () => "provider_away", {
+      now: () => now, sleep: async () => { sleeps++; },
+    }, undefined, 1e12, undefined, {
+      limitOf: R.usageLimitOf, resetAtMs: R.usageResetAtMs,
+      onWait: () => { now = 1e12; cancelled = true; },
+      rerun: async () => { retries++; return clean; }, cancelled: () => cancelled, beatMs: 1e9, pastResetLimit: 3,
+    });
+    say(cancelledResult === lost && retries === 0 && sleeps === 0, "cancel in wait notification wins even if the clock also reaches the deadline");
     say((await drive([lost, clean], { usage: false })).calls === 1, "a capped run returns a lost connection at once");
     say(R.awayOf({ exit: 1, stderrTail: "test output: read ECONNRESET" }) === null, "a connection word in a line the engine did not write is not a lost connection");
     const words = "[sdk-loop error: Connection error.]";

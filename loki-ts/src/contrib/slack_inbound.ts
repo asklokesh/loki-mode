@@ -355,7 +355,8 @@ export function readChatEvent(adapter: string, rawBody: string): ChatMention | {
 /** One call. On a 429 it waits as long as Retry-After says, then sends once more. */
 export async function sendWithWait(send: () => Promise<Response>): Promise<Response> {
   const first = await send();
-  const wait = Number(first.headers.get("retry-after") ?? "");
+  const delay = first.headers.get("retry-after")?.trim();
+  const wait = delay ? Number(delay) : NaN;
   if (first.status !== 429 || !Number.isFinite(wait) || wait < 0) return first;
   await Bun.sleep(wait * 1000);
   return send();
@@ -401,13 +402,16 @@ export async function socketListen(open: Opener, onEvent: (rawBody: string, even
   return { stop: () => { stopped = true; current?.(); } };
 }
 
-const api = async (method: string, token: string, init: { type: string; body?: string }): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; reason: string; retryable: boolean }> => {
+const api = async (method: string, token: string, init: { type: string; body?: string }): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; reason: string; retryable: boolean; unsure?: true }> => {
+  const isPost = method === "chat.postMessage";
   try {
-    const r = await sendWithWait(() => fetch(`${API}/${method}`, { method: "POST", headers: { "content-type": init.type, authorization: `Bearer ${token}` }, body: init.body }));
+    const r = await sendWithWait(() => fetch(`${API}/${method}`, { method: "POST", headers: { "content-type": init.type, authorization: `Bearer ${token}` }, body: init.body,
+      ...(isPost ? { signal: AbortSignal.timeout(20_000) } : {}) }));
     const j = asRec(await r.json().catch(() => null));
     if (r.ok && j.ok === true) return { ok: true, value: j };
+    if (isPost && (r.status === 408 || r.status >= 500 || (r.ok && j.ok !== false))) return { ok: false, reason: `${method} did not confirm the message`, retryable: true, unsure: true };
     return { ok: false, reason: `${method} was refused: ${str(j.error) || `HTTP ${r.status}`}`, retryable: r.status === 429 || r.status >= 500 };
-  } catch { return { ok: false, reason: `${method} did not answer`, retryable: true }; }
+  } catch { return { ok: false, reason: `${method} did not answer`, retryable: true, ...(isPost ? { unsure: true as const } : {}) }; }
 };
 
 /** The app description to paste, or "" when signed mode has no https address to name: such an app would be refused. */

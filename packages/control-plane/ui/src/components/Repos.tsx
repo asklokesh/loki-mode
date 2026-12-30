@@ -50,7 +50,7 @@ function AddDialog({ caps, onClose, onAdded, onMany, onStart }: { caps: WorkCaps
   const { busy, said, act } = useAct();
   const name = ownerName(v), can = !!caps?.act;
   const go = (): void => {
-    if (!name || busy) return;
+    if (!can || !name || busy) return;
     void act(async () => {
       const r = await sendJson<{ repo: string; folder: string }>("POST", "/v1/repos/add", { repo: name });
       setV("");
@@ -67,7 +67,7 @@ function AddDialog({ caps, onClose, onAdded, onMany, onStart }: { caps: WorkCaps
           <TextField autoFocus label="Repository on GitHub" help="Loki copies it onto this machine with the GitHub login this machine already has." value={v} onChange={(e) => setV(e.target.value)} placeholder="owner/name" kind="code" autoComplete="off"
             error={v.trim() && !name ? "Write it as owner/name, the way it reads in its GitHub address." : undefined} aria-invalid={v.trim() !== "" && !name} />
           {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
-          {done && said && !said.bad ? <div className="lk-acts"><Button onClick={() => { onClose(); onStart(done); }}>Start work in it</Button></div> : null}
+          {done && said && !said.bad ? <div className="lk-acts"><Button href={href.repo(done)}>Open {done}</Button>{caps?.start !== false ? <Button onClick={() => { onClose(); onStart(done); }}>Start work in it</Button> : null}</div> : null}
         </form>
       ) : <NotAllowed>Adding a repository copies it onto the machine that runs this Hub. Open the Hub on that machine, or ask its owner to add it.</NotAllowed>}
     </Dialog>
@@ -91,39 +91,46 @@ export function Repos({ repos, tick, onHandIn, loading = false, error = null, on
   }, [tick, again]);
   // the ones added and not worked in yet: they are repositories of this Hub too, with no work to count
   const [known, setKnown] = useState<string[]>([]);
-  useEffect(() => { let live = true; getRepos().then((k) => { if (live) setKnown(k.repos.filter((x) => x !== k.default_repo)); }).catch(() => { /* not on this machine: the list itself is all there is */ }); return () => { live = false; }; }, [tick, added]);
+  useEffect(() => { let live = true; getRepos().then((k) => { if (live) setKnown(k.repos.filter((x) => x !== k.default_repo)); }).catch(() => { /* not on this machine: the list itself is all there is */ }); return () => { live = false; }; }, [tick, added, again]);
   // what this viewer may do is asked only when a dialog that needs it is open, so the page itself reads no list of work
   const asking = dlg || many;
-  useEffect(() => { if (asking) getWorkCaps().then(setCaps, () => setCaps(null)); }, [asking]);
+  useEffect(() => {
+    if (!asking) return;
+    let live = true;
+    getWorkCaps().then((value) => { if (live) setCaps(value); }, () => { if (live) setCaps(null); });
+    return () => { live = false; };
+  }, [asking]);
   const counted = useMemo(() => {
-    const worked = new Set([...added, ...repos, ...(counts ?? []).map((c) => c.repo)].flatMap((x) => [x.toLowerCase(), x.toLowerCase().split("/").pop() ?? ""]));
+    const worked = new Set([...added, ...repos, ...(counts ?? []).map((c) => c.repo)].map((x) => x.toLowerCase()));
     const all = countRepos(counts ?? [], [...new Set([...added, ...repos, ...known.filter((k) => !worked.has(k.toLowerCase()))])]);
     // the ones that need a person first, then the newest work
     return all.sort((a, b) => b.waiting + b.ready - (a.waiting + a.ready) || (b.last ?? "").localeCompare(a.last ?? "") || a.repo.localeCompare(b.repo));
   }, [counts, repos, added, known]);
-  const { shown, asOf } = useKept<RepoCount[]>("repos", counts ? counted : null);
+  const { shown, asOf } = useKept<RepoCount[]>("repos", counts && !err ? counted : null);
   useEffect(() => { if (counts && !err) keep("repos", counted); }, [counts, err, counted]);
   const words = q.trim().toLowerCase();
-  const rows = (shown ?? []).filter((r) => !words || r.repo.toLowerCase().includes(words));
+  const available = shown ?? (counted.length ? counted : null);
+  const rows = (available ?? []).filter((r) => !words || r.repo.toLowerCase().includes(words));
   const failed = err ?? error;
-  const add = <Button kind="main" icon="plus" onClick={() => setDlg(true)}>Add a repository</Button>;
+  const add = <Button kind="main" icon="plus" onClick={() => { setCaps(undefined); setDlg(true); }}>Add a repository</Button>;
   const retry = useCallback(() => { setErr(null); setAgain((n) => n + 1); onRetry(); }, [onRetry]);
+  const refreshedAfterImport = useCallback(() => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }, []);
   const note = failed ? <ErrorNote title="The repositories could not be read" what={failed} who="The Hub may be down, or you may be signed out." action={<Button onClick={retry}>Try again</Button>} /> : null;
   return (
     <>
-      <FilterBar filters={[]} search={{ value: q, onChange: setQ, placeholder: "Search in list" }} right={add} />
+      <FilterBar filters={[]} search={{ value: q, onChange: setQ, placeholder: "Search repositories by name" }} right={add} />
       <div className="lk-scroll" tabIndex={0} aria-label="List of repositories">
         {asOf !== null ? <div className="lk-list-head"><h2>Repositories</h2><AsOf at={asOf} /></div> : null}
         {note}
-        {(!shown || (loading && rows.length === 0)) && !failed ? <Loading what="Reading the repositories" />
+        {(!available || (loading && rows.length === 0)) && !failed ? <Loading what="Reading the repositories" />
           : rows.length ? (
             <ListRows label="Repositories">
-              {rows.map((r) => <ListRow key={r.repo} href={href.repo(r.repo)} mark={<RepoSeal c={r} />} title={r.repo} facts={r.all ? needLine({ needs: r.waiting + r.ready, running: r.running, all: r.all }) : "No work yet"} right={<Time at={r.last} ago={false} />} />)}
+              {rows.map((r) => <ListRow key={r.repo} href={href.repo(r.repo)} mark={<RepoSeal c={r} />} title={r.repo} facts={!counts && !shown ? "Work counts unavailable" : r.all ? needLine({ needs: r.waiting + r.ready, running: r.running, all: r.all }) : "No work yet"} right={<Time at={r.last} ago={false} />} />)}
             </ListRows>
-          ) : !shown ? null : words ? <Empty icon="repo" title="No repository matches that" action={<Button onClick={() => setQ("")}>Clear the search</Button>}>Try a shorter name.</Empty>
-          : <Empty icon="repo" title="No repository yet" action={add}>Add one, or start a new app from Home.</Empty>}
+          ) : !available || failed ? null : words ? <Empty icon="repo" title="No repository matches that" action={<Button onClick={() => setQ("")}>Clear the search</Button>}>Search by repository name or owner.</Empty>
+          : <Empty icon="repo" title="No repository yet" action={add}>Connect a repository to see its work here.</Empty>}
       </div>
-      {many ? <Dialog title="Add many repositories" onClose={() => setMany(false)}>{caps === undefined ? <Loading what="Reading what you may add" rows={1} /> : <ReposAddMany caps={caps} onAdded={() => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }} />}</Dialog> : null}
+      {many ? <Dialog title="Add many repositories" onClose={() => setMany(false)}>{caps === undefined ? <Loading what="Reading what you may add" rows={1} /> : <ReposAddMany caps={caps} onAdded={refreshedAfterImport} />}</Dialog> : null}
       {dlg ? <AddDialog caps={caps} onClose={() => setDlg(false)} onAdded={(r) => setAdded((o) => [r, ...o.filter((x) => x !== r)])} onMany={() => { setDlg(false); setMany(true); }} onStart={onHandIn} /> : null}
     </>
   );

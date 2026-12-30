@@ -28,13 +28,15 @@ export function sameOrigin(c: { req: { header: (n: string) => string | undefined
 }
 
 export interface ControlResult { status: 200 | 409 | 410 | 503; body: Rec }
+const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /** Applies one enum action to the repository's live Loki 10 run (the newest run whose supervisor is alive). Pause and resume take effect at the
  *  run's next stage boundary; stop ends it now. */
-export function applyControl(repoDir: string, action: ControlAction): ControlResult {
+export function applyControl(repoDir: string, action: ControlAction, runId?: string): ControlResult {
   if (action === "council-review") return { status: 410, body: { success: false, message: "The completion council belonged to the removed legacy loop; a Loki 10 run reviews its own change before it seals" } };
+  if (!runId || !RUN_ID.test(runId)) return { status: 409, body: { success: false, code: "run_required", message: "Name the intended run in run_id." } };
   const live = liveRun(join(lokiDirOf(repoDir), "runs"));
-  if (live === null) return { status: 503, body: { success: false, message: "No Loki 10 run is running in this repository" } };
+  if (live?.id !== runId) return { status: 409, body: { success: false, code: "run_changed", message: "The requested run is no longer current. Check its status before acting again.", run_id: runId } };
   if (action === "stop") {
     const r = stopRunNow(live.dir, live.id, { by: actorLabel(), from: "hub" });
     return r.ok ? { status: 200, body: { success: true, message: `Stopped run ${live.id}`, run_id: live.id, process_verified: true } }
@@ -46,9 +48,10 @@ export function applyControl(repoDir: string, action: ControlAction): ControlRes
 }
 
 /** Runs the guarded, audited control action; used by /v1/control/:action. */
-export function runControl(db: Db, repoDir: string, action: ControlAction, c: Context, via: string): Response {
+export async function runControl(db: Db, repoDir: string, action: ControlAction, c: Context, via: string): Promise<Response> {
   if (!sameOrigin(c)) { audit(db, { kind: `session.${action}`, target: via, result: "refused", detail: "origin not allowed" }); return c.json({ error: "origin not allowed" }, 403); }
-  const r = applyControl(repoDir, action);
+  const body = await c.req.json<{ run_id?: unknown }>().catch(() => null);
+  const r = applyControl(repoDir, action, typeof body?.run_id === "string" ? body.run_id : undefined);
   audit(db, { kind: `session.${action}`, target: via, result: r.status === 200 ? "ok" : "unverified" });
   return c.json(r.body, r.status);
 }

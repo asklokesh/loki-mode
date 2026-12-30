@@ -2,13 +2,14 @@
 // Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: six lanes write legs at once and no fixture owns the plan step; join it to a suite with one line in
 // tests/min/decompose-and-intake.sh. No model, no network: the planner and the part runner are stubs, git and the program record are real. LOKI_PLAN_WAIT is 3s or 30s.
 // Usage: bun plan-wait.ts <repo root> <temp dir>   (run it with a throwaway HOME)
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!), LK = join(ROOT, "loki-ts/src"), CP = join(ROOT, "packages/control-plane/src");
 process.env.HOME = join(T, "home"); mkdirSync(join(T, "home", ".loki", "dashboard"), { recursive: true });
 process.env.LOKI_WORKSPACE_FILE = join(T, "workspace.json"); process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1"; process.env.LOKI_CONTROL = "0";
-for (const k of ["LOKI_DIR", "LOKI_E10_REPO_DIR", "LOKI_QUEUE", "LOKI_PLAN_WAIT", "LOKI_CONFIRM", "LOKI_GOAL_ID", "LOKI_CHANGE_ID"]) delete process.env[k];
+for (const k of ["LOKI_DIR", "LOKI_E10_REPO_DIR", "LOKI_QUEUE", "LOKI_PLAN_WAIT", "LOKI_CONFIRM", "LOKI_GOAL_ID", "LOKI_CHANGE_ID", "LOKI_HUB_GOAL_REQUEST"]) delete process.env[k];
 process.env.LOKI_JUDGE = "off";
 const dr = await import(join(LK, "plan/driver.ts")), rg = await import(join(LK, "plan/record.ts")), pn = await import(join(LK, "plan/planner.ts")), ev = await import(join(LK, "engine10/events.ts"));
 const ba = await import(join(LK, "features/blocked_answer.ts")), ir = await import(join(LK, "commands/issues_run.ts")), ctl = await import(join(LK, "commands/control.ts"));
@@ -37,8 +38,10 @@ const runner = (content?: string) => { const fn: any = async (_t: string, o: any
   writeFileSync(join(dir, "receipt.json"), JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], proof: JSON.parse(process.env.SHOWN_PROOF!), issue_acceptance: tagged.map((l: string) => ({ line: l, status: "met" })) })); writeFileSync(join(dir, "loki-proof.sh"), "true\n");
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; }; fn.calls = []; return fn; };
 const reprove = async (_tree: string, runDir: string) => { let rows: any[] = []; try { rows = JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8")).issue_acceptance || []; } catch { return null; } const lines: Record<string, unknown> = {}; rows.forEach((_r, i) => { lines[String(i + 1)] = { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
-const start = (R: string, goal: string, plan: any, run: any, env: NodeJS.ProcessEnv, waits?: number[], askPerson: ((text: string) => Promise<string>) | null = null) => dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, env: { ...process.env, LOKI_E10_NO_PROGRESS_ROUNDS: "2", ...env },
-  inject: { plan, runner: run, sleep: (ms: number) => { waits?.push(ms); return sleep(ms); }, out: () => {}, askPerson, landDeps: async () => [], verifyReceipt: async () => ({ verdict: "VERIFIED", reasons: [] }), runTests: () => 1, reprove, runCheck: goal.includes("Customer examples:") ? undefined : async () => ({ exitCode: 0 }), read: async (o: any) => ({ lines: o.goal.split("\n").filter((l: string) => l.startsWith("- ")).map((l: string) => l.slice(2)), reading: { source: "goal", job: null, assumptions: [] }, questions: [] }) } });
+const start = (R: string, goal: string, plan: any, run: any, env: NodeJS.ProcessEnv, waits?: number[], askPerson: ((text: string) => Promise<string>) | null = null,
+  opts: { fresh?: boolean; noPr?: boolean; out?: (text: string) => void; assignmentCurrent?: (request: unknown) => boolean;
+    runCheck?: (cwd: string, cmd: string, argv?: string[]) => Promise<{exitCode: number; stdout: string; stderr: string}> } = {}) => dr.startProgram({ repoDir: R, fresh: opts.fresh, noPr: opts.noPr ?? true, provider: "claude", goal, explicit: true, env: { ...process.env, LOKI_E10_NO_PROGRESS_ROUNDS: "2", ...env },
+  inject: { plan, runner: run, assignmentCurrent: opts.assignmentCurrent, sleep: (ms: number) => { waits?.push(ms); return sleep(ms); }, out: opts.out ?? (() => {}), askPerson, landDeps: async () => [], verifyReceipt: async () => ({ verdict: "VERIFIED", reasons: [] }), runTests: () => 1, reprove, runCheck: opts.runCheck ?? (goal.includes("Customer examples:") ? undefined : async () => ({ exitCode: 0 })), read: async (o: any) => ({ lines: o.goal.split("\n").filter((l: string) => l.startsWith("- ")).map((l: string) => l.slice(2)), reading: { source: "goal", job: null, assumptions: [] }, questions: [] }) } });
 const GOAL = "Two things\n\nAcceptance criteria:\n- one\n- two";
 const rec = (R: string, goal = GOAL) => rg.readProgram(R, goal).rec;
 const eventsOf = (R: string, goal = GOAL): { type: string; data: any }[] => ev.readEvents(join(rg.judgeDir(rg.programRecordPath(R, goal)), "events.jsonl")).filter((e: any) => /^plan\./.test(e.type));
@@ -141,6 +144,68 @@ printf '[["normal order","%s"],["returned order","%s"]]\\n' "$normal" "$returned
   }
 });
 
+await leg("W0w delegated writers require the original complete ordered roster and live authority", async () => {
+  const R = repo(), peer = repo(), host = "github.enterprise.test";
+  const env = { ...process.env, GH_HOST: host, LOKI_WORKSPACES: "1" };
+  g(R, "remote", "add", "origin", `https://${host}/shop/orders.git`);
+  g(peer, "remote", "add", "origin", `https://${host}/shop/returns.git`);
+  for (const dir of [R, peer]) {
+    writeFileSync(join(dir, ".gitignore"), ".loki/\n");
+    g(dir, "add", ".gitignore"); g(dir, "commit", "-qm", "ignore local runtime data");
+  }
+  writeFileSync(join(R, "loki.yaml"), `workspaces:
+  orders:
+    repos: [{repo: shop/orders, path: .}, {repo: shop/returns, path: "${peer}"}]
+    integration: {proof: {script: examples.sh, assertion: order}}
+`);
+  writeFileSync(join(R, "examples.sh"), "exit 1\n");
+  g(R, "add", "loki.yaml", "examples.sh"); g(R, "commit", "-qm", "pinned proof");
+  const members = rg.prospectiveWorkspaceWriters(R, env);
+  ok(members, "clean declared writer roster");
+  eq(members.map((m: { alias: string; repo: string; base_sha: string }) => [m.alias, m.repo, m.base_sha]), [
+    [".", "shop/orders", g(R, "rev-parse", "HEAD")], ["returns", "shop/returns", g(peer, "rev-parse", "HEAD")],
+  ], "ordered current checkout bases");
+  const pin = rg.workspaceWriterDigest(members);
+  ok(pin, "writer pin");
+  eq(rg.workspaceWriterDigest([...members].reverse()), null, "noncanonical order");
+  eq(rg.workspaceWriterDigest(members.slice(0, 1)), null, "missing writer");
+  eq(rg.workspaceWriterDigest([members[0], { ...members[1], repo: "shop/orders" }]), null, "duplicate repository");
+  const seal = await import(join(LK, "util/composite_seal.ts"));
+  const approval = { revision: "d".repeat(64), members };
+  const rows = members.map((m: { alias: string; repo: string; base_sha: string }, i: number) =>
+    ({ key: m.alias, id: m.repo, base: m.base_sha, head: String(i + 4).repeat(40) }));
+  const proof = { script_sha256: "e".repeat(64), assertion: "order", essential: ["shop/orders", "shop/returns"] };
+  const evidence = { name: "orders", revision: approval.revision, pull_requests: false, members: rows, proof, observations: [] };
+  const steps = rows.map((m: { key: string; id: string; head: string }) =>
+    ({ name: m.key, origin: m.id, base: "main", head: m.head, proofs: [{ phase: null }] }));
+  const heads = seal.workspaceWriterHeadsDigest(pin, approval, evidence, steps);
+  ok(heads, "head vector matches the approved writer set");
+  eq(seal.workspaceWriterHeadsDigest(pin, approval, { ...evidence, members: [...rows].reverse() }, [...steps].reverse()),
+    heads, "head digest uses roster order");
+  eq(seal.workspaceWriterHeadsDigest(pin, approval, evidence, steps.slice(0, 1)), null, "partial results do not qualify");
+  eq(seal.workspaceWriterHeadsDigest(pin, approval, { ...evidence, proof: { ...proof, essential: ["shop/orders"] } }, steps),
+    null, "both writers must be independently essential to the joint proof");
+  eq(seal.workspaceWriterHeadsDigest(pin, approval, { ...evidence, members: [rows[0], { ...rows[1], base: "f".repeat(40) }] }, steps),
+    null, "observed base must be the original approved commit");
+  const invocation = randomUUID(), goal_sha256 = rg.programKey(GOAL);
+  const request = { request_ref: invocation, owner: "owner", goal_sha256,
+    checkout_sha256: createHash("sha256").update(realpathSync(R)).digest("hex"),
+    assignment: { owner: "operator", request_ref: "req-" + invocation, expectation_sha256: "a".repeat(64),
+      assignment_sha256: "b".repeat(64), workspace_sha256: pin } };
+  eq(rg.hubGoalRequest(request, R, GOAL), request, "writer pin retained");
+  eq(rg.hubGoalRequest({ ...request, assignment: { ...request.assignment, receiver_sha256: "c".repeat(64) } }, R, GOAL), null,
+    "receiver cannot be promoted to a writer");
+  const plan = planner([round(["L1", "L2"])]), run = runner();
+  const asked = { ...env, LOKI_HUB_GOAL_REQUEST: JSON.stringify(request) };
+  await start(R, GOAL, plan, run, asked);
+  eq(plan.briefs, [], "writer roster is no evidence of a live grant");
+  writeFileSync(join(peer, "README.md"), "dirty peer\n");
+  eq(rg.prospectiveWorkspaceWriters(R, env), null, "dirty peer cannot be admitted");
+  await start(R, GOAL, plan, run, asked, undefined, null, { assignmentCurrent: () => true });
+  eq(plan.briefs, [], "live authority cannot replace a pinned checkout");
+  eq(run.calls, [], "refused starts dispatch no worker");
+});
+
 await leg("W1 LOKI_PLAN_WAIT=3s: the plan is shown, the build starts after the time, and the ask is answered as built as shown", async () => {
   const R = repo(), run = runner(), plan = planner([round(["L1", "L2"]), DONE]);
   const waits: number[] = [];
@@ -189,14 +254,284 @@ await leg("W5 LOKI_PLAN_WAIT unset builds at once, as before; LOKI_CONFIRM=1 hol
   for (const env of [{ LOKI_CONFIRM: "1" }, { LOKI_PLAN_WAIT: "go" }]) { const R2 = repo(), run2 = runner(), rc2 = await start(R2, GOAL, planner([round(["L1", "L2"]), DONE]), run2, env); eq([rc2, run2.calls.length, rec(R2).wanted], [ir.EXIT_WAIT, 0, "held"], `${JSON.stringify(env)} holds`); }
 });
 
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+const ownerRequest = (R: string) => ({ request_ref: randomUUID(), owner: "owner", goal_sha256: rg.programKey(GOAL), checkout_sha256: hash(realpathSync(R)) });
+const expected = (request: ReturnType<typeof ownerRequest>) => ({
+  goal_sha256: request.goal_sha256, request_ref: request.request_ref, owner: request.owner, metric: "errors",
+  baseline: 3, direction: "decrease", target: 0, window_seconds: 60,
+});
+
+await leg("W5b linked local plan survives a timeout and resumes once after losing the pinned Go reply", async () => {
+  const R = repo(), request = ownerRequest(R), target = expected(request), outcome = rg.outcomeId(target);
+  const planned = planner([round(["L1", "L2"]), DONE]), built = runner(), waits: number[] = [], output: string[] = [];
+  const run = async (text: string, opts: any) => {
+    eq([opts.pr, opts.env.LOKI_HUB_GOAL_REQUEST, rg.hubPlanConsent(rec(R), outcome)], [false, undefined, "approved"], "only approved work reaches the runner");
+    return built(text, opts);
+  };
+  const plan = (o: any) => {
+    eq(o.env.LOKI_HUB_GOAL_REQUEST, undefined, "the transport binding cannot reach the planner");
+    return planned(o);
+  };
+  const launch = (env: NodeJS.ProcessEnv) => start(R, GOAL, plan, run, env, waits, null, { noPr: false, out: s => output.push(s) });
+  eq(await launch({ LOKI_HUB_GOAL_REQUEST: JSON.stringify(request), LOKI_PLAN_WAIT: "1s" }), ir.EXIT_WAIT, "elapsed wait holds");
+  ok(waits.length && waits[0]! <= 1000, "the linked driver polled before holding");
+  const q = rec(R);
+  eq([q.plan.shown.until, q.asks.at(-1).answered, q.wanted, q.publish, built.calls], [null, null, "held", undefined, []], "the owner can still decide");
+  ok(output.some(line => /Pull request publication is off/.test(line)), "the local-only choice is disclosed");
+  for (const text of ["go", "yes", "build it"]) ok(typeof await ba.recordProgramAnswer(R, text, "loki answer") === "string", "plain text cannot approve");
+  const p = rg.readProgram(R, GOAL), ledger = await import(join(LK, "plan/ledger.ts"));
+  p.rec.answers.push({ wave: 2, at: rg.nowIso(), source: ".loki/HUMAN_INPUT.md", text: "go" });
+  eq([ledger.applyAnswers(p).go, rec(R).asks.at(-1).answered], [false, null], "steering cannot close the pending plan");
+  eq(await launch({ LOKI_PLAN_WAIT: "0" }), ir.EXIT_WAIT, "a bare restart is not consent");
+  eq(built.calls, [], "still no dispatch");
+  const pin = hash(JSON.stringify(rec(R).plan));
+  const decide = (revision: string, current = true) => rg.recordPlanAnswer(p.path, request.goal_sha256, revision, "go",
+    "the owner in the Loki Hub", (record: any) => current ? hash(JSON.stringify(record.plan)) : null, { outcome: target });
+  eq([decide(hash("old plan")), decide(pin, false), rg.programOutcomePresent(p)], ["changed", "changed", false], "stale or withdrawn revision cannot attach");
+  const expired = rg.readProgram(R, GOAL);
+  const shown = expired.rec.plan.shown;
+  expired.rec.plan.shown = { ...shown, until: new Date(0).toISOString() };
+  rg.writeProgram(p.path, expired.rec);
+  eq(decide(hash(JSON.stringify(expired.rec.plan))), "changed", "expired display cannot authorize execution");
+  expired.rec.plan.shown = shown;
+  rg.writeProgram(p.path, expired.rec);
+  eq([decide(pin), decide(pin), rg.hubPlanConsent(rec(R), outcome)], ["ok", "same", "recorded"], "reply loss retains one unconsumed Go");
+  eq(rec(R).answers.filter((a: any) => a.plan_revision).length, 1, "one decision");
+  ok(rg.bindExecutionOutcome(rg.readProgram(R, GOAL)) !== null, "pending approval cannot dispatch");
+  eq(await launch({}), 0, "the resumed driver completes under the original request");
+  const done = rec(R);
+  eq([done.hub_request, done.outcome_boundary, rg.hubPlanConsent(done, outcome), built.calls, done.publish], [request, outcome, "approved", ["a"], undefined], "the applied decision permits one local build");
+  const context = { opened_at: done.first_opened, plan_sha256: done.plan.sha256, frozen_sha256: done.frozen.sha256,
+    ...rg.hubApproval(done, outcome) };
+  const signedGoal = { goal_sha256: done.spec_sha256, expectation_sha256: outcome, goal_context: context };
+  ok(rg.matchesHubApproval(done, signedGoal), "the original scope and decision agree");
+  for (const changed of [undefined, hash("other decision")])
+    ok(!rg.matchesHubApproval(done, { ...signedGoal, goal_context: { ...context, hub_plan_sha256: changed } }),
+      "missing or changed signed consent cannot become a legacy goal");
+  ok(!rg.matchesHubApproval({ ...done, hub_request: undefined, answers: [] }, signedGoal), "removed local owner and answers cannot unlock delivery");
+  ok(rg.matchesHubApproval({ answers: [] }, { goal_sha256: done.spec_sha256 }), "unlinked legacy goal has no Hub decision");
+  for (const change of [(r: any) => r.frozen.revision++, (r: any) => r.waves[0].parts.a.slice += " changed",
+      (r: any) => r.plan.technical.structure = "other", (r: any) => r.answers.at(-1).plan_revision = hash("another")]) {
+    const altered = structuredClone(done);
+    change(altered);
+    eq(rg.hubPlanConsent(altered, outcome), "awaiting", "edited evidence cannot inherit the reviewed decision");
+  }
+});
+
+const assignedGoal = (R: string) => {
+  const root = ownerRequest(R), target = { ...expected(root), owner: "orders-operator", request_ref: "req-" + root.request_ref,
+    observer: { public_key: "a".repeat(64), max_age_s: 120, min_samples: 2, target: "orders", environment: "staging" } };
+  const id = rg.outcomeId(target), assignment = { owner: target.owner, request_ref: target.request_ref, expectation_sha256: id, assignment_sha256: hash("lease, grant and claim") };
+  const request = { ...root, assignment };
+  const live = (seen: unknown) => JSON.stringify(seen) === JSON.stringify(request);
+  return { root, target, id, assignment, request, live };
+};
+
+await leg("W5c the owner cannot substitute a different operator assignment, metric or observer", async () => {
+  const R = repo(), { root, target, id, assignment, request, live } = assignedGoal(R);
+  const plan = planner([round(["L1", "L2"])]), run = runner();
+  const launch = (link?: unknown, assignmentCurrent?: (request: unknown) => boolean) =>
+    start(R, GOAL, plan, run, { LOKI_HUB_GOAL_REQUEST: JSON.stringify(link), LOKI_PLAN_WAIT: "go" }, undefined, null, { assignmentCurrent });
+  eq(await launch(request), 2, "the request cannot authorize its own lease");
+  eq([!!rg.readProgram(R, GOAL), plan.briefs, run.calls], [false, [], []], "no program, planning or work before the live lease check");
+  eq(await launch(request, live), ir.EXIT_WAIT, "a delegated request also waits for an explicit decision");
+  const p = rg.readProgram(R, GOAL), pin = hash(JSON.stringify(p.rec.plan));
+  eq([p.rec.constraints.provider, p.rec.constraints.no_pr], ["claude", true], "original local provider recorded");
+  eq(await start(R, GOAL, plan, run, { LOKI_MODEL_OVERRIDE: "changed-model" }, undefined, null, { assignmentCurrent: live }),
+    2, "a model change cannot inherit the assigned run");
+  for (const patch of [{ owner: "owner" }, { request_ref: root.request_ref }, { assignment_sha256: "0".repeat(64) },
+      { assignment_sha256: hash("another lease") }, { expectation_sha256: hash("another expectation") }, { extra: true }])
+    eq(await launch({ ...root, assignment: { ...assignment, ...patch } }, () => true), 2, "changed assignment refused");
+  eq(await launch(root), 2, "the original operator assignment cannot be removed");
+  const decide = (outcome: unknown) => rg.recordPlanAnswer(p.path, root.goal_sha256, pin, "go", "the owner in the Loki Hub", () => pin, { outcome });
+  const file = join(R, "expected.json");
+  for (const patch of [{ owner: root.owner }, { request_ref: root.request_ref }, { window_seconds: 10 },
+      { observer: { ...target.observer, public_key: "b".repeat(64) } }]) {
+    const wrong = { ...target, ...patch };
+    eq(decide(wrong), "outcome_changed", "the Go must match the entire delegated metric");
+    writeFileSync(file, JSON.stringify(wrong), { mode: 0o600 });
+    const error = await rg.attachProgramOutcome(R, file).then(() => "", (e: Error) => e.message);
+    ok(/original local Hub request/.test(error), "CLI attachment must enforce the same binding");
+  }
+  eq([rg.programOutcomePresent(p), rec(R).answers.length, run.calls], [false, 0, []], "no inferred approval or dispatch");
+  eq(decide(target), "ok", "the operator remains accountable for the matching metric");
+  const stored = await rg.programOutcome(rg.readProgram(R, GOAL));
+  ok(stored?.id === id && rg.hubGoalMatches(request, stored), "the stored projection verifies against the original assignment");
+  const replaced = rec(R);
+  replaced.hub_request.assignment.assignment_sha256 = hash("replaced");
+  eq([rg.hubPlanConsent(rec(R), id), rg.hubPlanConsent(replaced, id), run.calls], ["recorded", "awaiting", []], "a changed lease cannot inherit the pending Go");
+  eq(await launch(), 2, "a bare resume cannot apply the pending Go without the worker");
+  eq(await start(R, GOAL, plan, run, {}, undefined, null, { fresh: true }), 2, "a fresh restart cannot discard the active assignment");
+  eq(await launch(request, () => false), 2, "an expired lease cannot resume");
+  eq(await launch(undefined, () => { throw new Error("worker grant is gone"); }), 2, "an unavailable grant cannot resume");
+  eq(rg.hubPlanConsent(rec(R), id), "recorded", "denied resumes leave the pending decision alone");
+  eq(await launch(undefined, seen => live(seen) && rg.hubPlanConsent(rec(R), id) !== "approved"), ir.EXIT_WAIT, "revocation between Go and dispatch holds");
+  eq([rg.hubPlanConsent(rec(R), id), run.calls], ["approved", []], "consent cannot replace a current worker assignment");
+  eq(await launch(), 2, "bare resume with applied Go cannot dispatch");
+  const tip = g(R, "rev-parse", rec(R).branch);
+  eq(await launch(undefined, seen => live(seen) && !run.calls.length), ir.EXIT_WAIT, "revocation after the isolated run blocks its merge");
+  eq([run.calls, g(R, "rev-parse", rec(R).branch), !!rec(R).complete], [["a"], tip, false], "the revoked worker did no integration and did not finish");
+});
+
+await leg("W5d delegated work stays in one checkout and each new set of orders needs its own Go", async () => {
+  const R = repo(), { request, target, id, live } = assignedGoal(R), run = runner(), lines = ["L1", "L2"];
+  const host = "github.enterprise.test:8443";
+  g(R, "remote", "add", "origin", "https://" + host + "/shop/orders.git");
+  const plan = planner([{ ...round(lines), orders: [{ ...ORD("outside", lines), repo: "web" }] },
+    round(lines), { orders: [ORD("b", lines)] }, DONE]);
+  const launch = () => start(R, GOAL, plan, run, { GH_HOST: host, LOKI_HUB_GOAL_REQUEST: JSON.stringify(request), LOKI_PLAN_WAIT: "go" },
+    undefined, null, { noPr: false, assignmentCurrent: live });
+  eq(await launch(), ir.EXIT_WAIT, "a sibling checkout cannot join the assignment");
+  ok(/original checkout/.test(rec(R).stop_reason) && !rec(R).waves.length && !run.calls.length, "held before an outside order could be approved");
+  eq(await launch(), ir.EXIT_WAIT, "the first local proposal waits");
+  const revision = (r: any) => hash(JSON.stringify([r.plan, r.asks.at(-1).id]));
+  const decide = (pin: string, choice: object) => rg.recordPlanAnswer(rg.programRecordPath(R, GOAL), request.goal_sha256,
+    pin, "go", "the owner in the Loki Hub", revision, choice);
+  const first = revision(rec(R));
+  eq(decide(first, { outcome: target }), "ok", "initial approval");
+  eq(await launch(), ir.EXIT_WAIT, "same product plan and an additional order still need a new Go");
+  eq([run.calls, rg.hubPlanConsent(rec(R), id)], [["a"], "awaiting"], "no automatic dispatch of later work");
+  eq(decide(first, { outcome: target }), "changed", "a lost reply cannot reapply the first approval to order b");
+  eq(decide(revision(rec(R)), { outcome_id: id }), "ok", "the new orders keep the original agreement");
+  eq(await launch(), 0, "closing checks alone do not request a third approval");
+  eq([run.calls, rec(R).answers.length, rec(R).complete, rec(R).publish], [["a", "b"], 2, true, undefined], "only the two reviewed orders ran");
+  const done = rec(R), dir = rg.programRecordPath(R, GOAL).replace(/\.json$/, ".composite");
+  const statement = JSON.parse(readFileSync(join(dir, "composite.json"), "utf8")), [step] = statement.steps;
+  ok(statement.verification?.jwt && rg.matchesHubApproval(done, statement), "the signed composite retains owner consent");
+  eq([statement.steps.length, step.origin, step.branch, step.base, step.head, done.label_on.base, done.label_on.tree],
+    [1, "shop/orders", done.branch, "main", g(R, "rev-parse", done.branch), g(R, "rev-parse", "main"), step.head],
+    "the invocation's exact enterprise host, target and tested program commit survive sealing");
+  const parts = done.waves.flatMap((wave: any) => Object.values(wave.parts));
+  for (const proof of step.proofs) {
+    const bytes = readFileSync(join(dir, proof.receipt));
+    const own = parts.find((part: any) => part.id === proof.part);
+    ok(bytes.equals(readFileSync(resolve(R, own.result.receipt))) && hash(bytes.toString("utf8")) === proof.receipt_sha256,
+      "the composite copies the original part receipt unchanged");
+  }
+});
+
+await leg("W5e a new commit with the same tree cannot replace the single repository tested at close", async () => {
+  const R = repo(), { request, target, live } = assignedGoal(R), run = runner(), plan = planner([round(["L1", "L2"]), DONE]);
+  const host = "github.enterprise.test", file = rg.programRecordPath(R, GOAL);
+  g(R, "remote", "add", "origin", "https://" + host + "/shop/orders.git");
+  let changed = false;
+  const launch = () => start(R, GOAL, plan, run, { GH_HOST: host, LOKI_HUB_GOAL_REQUEST: JSON.stringify(request), LOKI_PLAN_WAIT: "go" },
+    undefined, null, { assignmentCurrent: seen => {
+      if (!live(seen)) return false;
+      const state = existsSync(file) && rec(R);
+      if (!changed && state && state.waves.some((wave: any) => Object.values(wave.parts).some((part: any) => part.closing))) {
+        const ref = "refs/heads/" + state.branch, tip = g(R, "rev-parse", ref);
+        const other = g(R, "commit-tree", g(R, "rev-parse", tip + "^{tree}"), "-p", tip, "-m", "unreviewed commit");
+        g(R, "update-ref", ref, other, tip);
+        changed = true;
+      }
+      return true;
+    } });
+  eq(await launch(), ir.EXIT_WAIT, "approval required");
+  const revision = (r: any) => hash(JSON.stringify([r.plan, r.asks.at(-1).id]));
+  eq(rg.recordPlanAnswer(file, request.goal_sha256, revision(rec(R)), "go", "the owner in the Loki Hub", revision, { outcome: target }),
+    "ok", "one reviewed order");
+  eq(await launch(), ir.EXIT_WAIT, "moved program ref holds even with the same file bytes");
+  eq([changed, run.calls, !!rec(R).complete, !!rec(R).label_on, existsSync(file.replace(/\.json$/, ".composite/composite.json"))],
+    [true, ["a"], false, false, false], "the later ref acquires neither a label nor a signed seal");
+});
+
 // ---- the Hub routes ----
+await leg("W5writers delegated build needs both approved writer trees before a signed local result", async () => {
+  const host = "github.enterprise.test";
+  const env = { ...process.env, GH_HOST: host, LOKI_WORKSPACES: "1", LOKI_PLAN_WAIT: "go" };
+  const seal = await import(join(LK, "util/composite_seal.ts"));
+  const localCheck = async (cwd: string, cmd: string, argv?: string[]) => {
+    const child = argv ? spawnSync(argv[0]!, argv.slice(1), { cwd, env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" })
+      : spawnSync("/bin/sh", ["-c", cmd], { cwd, env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+    return { exitCode: child.status ?? 127, stdout: child.stdout ?? "", stderr: child.stderr ?? "" };
+  };
+  const setup = () => {
+    const R = repo(), peer = repo();
+    for (const [dir, slug] of [[R, "shop/orders"], [peer, "shop/returns"]] as const) {
+      g(dir, "remote", "add", "origin", `https://${host}/${slug}.git`);
+      writeFileSync(join(dir, ".gitignore"), ".loki/\n");
+      g(dir, "add", ".gitignore"); g(dir, "commit", "-qm", "local runtime stays untracked");
+    }
+    writeFileSync(join(R, "loki.yaml"), `workspaces:
+  orders:
+    repos: [{repo: shop/orders, path: .}, {repo: shop/returns, path: "${peer}", after: [shop/orders]}]
+    integration: {proof: {script: joint.sh, assertion: both amounts are handled}}
+`);
+    writeFileSync(join(R, "joint.sh"), `if [ -f a.txt ] && [ -f "$LOKI_WS_DIR_SHOP_RETURNS/b.txt" ]; then
+  printf '%s\\n' 'PASS both amounts are handled'
+else
+  printf '%s\\n' 'FAIL both amounts are handled'
+  exit 1
+fi
+`);
+    g(R, "add", "loki.yaml", "joint.sh"); g(R, "commit", "-qm", "approved side-by-side assertion");
+    const members = rg.prospectiveWorkspaceWriters(R, env), pin = members && rg.workspaceWriterDigest(members);
+    ok(pin, "both writable bases are pinned");
+    const { request: base, target, id } = assignedGoal(R);
+    const request = { ...base, assignment: { ...base.assignment, workspace_sha256: pin } };
+    const built = runner();
+    const plan = planner([{ ...round(["L1", "L2"]), technical: { ...TECH,
+      interfaces: [{ name: "orders", between: [".", "returns"], contract: "both amounts are handled" }] },
+      orders: [ORD("a", ["L1"]), { ...ORD("b", ["L2"]), repo: "shop/returns", depends_on: ["a"] }] }, DONE]);
+    const live = (value: unknown) => JSON.stringify(value) === JSON.stringify(request);
+    const launch = (link: unknown, authority = live) => start(R, GOAL, plan, built,
+      { ...env, LOKI_HUB_GOAL_REQUEST: JSON.stringify(link) }, undefined, null, { assignmentCurrent: authority, runCheck: localCheck });
+    const file = rg.programRecordPath(R, GOAL).replace(/\.json$/, ".composite/composite.json");
+    const revision = (r: any) => hash(JSON.stringify([r.plan, r.asks.at(-1)?.id, r.workspace_approval]));
+    const decide = () => rg.recordPlanAnswer(rg.programRecordPath(R, GOAL), request.goal_sha256, revision(rec(R)), "go",
+      "the owner in the Loki Hub", revision, { outcome: target }, env);
+    return { R, peer, members, request, live, id, launch, built, file, decide };
+  };
+  const good = setup();
+  eq(await good.launch(good.request), ir.EXIT_WAIT, "initial owner start waits for agreement and Go");
+  eq(rec(good.R).workspace_approval.members, good.members, "displayed writer roster is exact");
+  eq(good.built.calls, [], "no writes before approval");
+  eq(good.decide(), "ok", "the owner approves both reviewed orders and exact agreement");
+  eq(good.decide(), "same", "a lost Go response reopens the original decision");
+  const { workspace_sha256: _omitted, ...missing } = good.request.assignment;
+  for (const assignment of [missing, { ...good.request.assignment, workspace_sha256: hash("another grant") }])
+    eq(await good.launch({ ...good.request, assignment }, () => true), 2, "replacing or removing the roster cannot inherit Go");
+  eq(good.built.calls, [], "altered writer identity did not dispatch");
+  eq(await good.launch(good.request), 0, "the real local driver closes the two-writer goal");
+  eq(good.built.calls, ["a", "b"], "both reviewed repositories receive exactly one work order");
+  const complete = rec(good.R), signed = JSON.parse(readFileSync(good.file, "utf8"));
+  eq([complete.complete, complete.outcome_boundary, complete.answers.length, complete.publish],
+    [true, good.id, 1, undefined], "stable agreement, one Go and no publication");
+  eq(signed.goal_context.workspace_sha256, good.request.assignment.workspace_sha256, "signed writer roster");
+  eq(signed.verdict, "VERIFIED", "joint verified statement");
+  ok(signed.verification?.jwt && rg.matchesHubApproval(complete, signed), "retained signed statement pins the applied Go");
+  eq(signed.workspace.observations.map((r: any) => [r.phase, r.without ?? null, r.result]),
+    [["base", null, "assertion"], ["final", null, "pass"], ["without", "shop/orders", "assertion"], ["without", "shop/returns", "assertion"]],
+    "real shell assertion on baseline, both changed heads and each removal");
+  ok(seal.workspaceWriterHeadsDigest(good.request.assignment.workspace_sha256, complete.workspace_approval, signed.workspace, signed.steps),
+    "both changed heads belong to the original roster");
+  for (const [dir, key] of [[good.R, "."], [good.peer, "returns"]] as const) {
+    const member = signed.workspace.members.find((m: any) => m.key === key);
+    eq([g(dir, "rev-parse", complete.branch), g(dir, "rev-parse", "main")], [member.head, member.base],
+      "local program ref is the checked change and base stays untouched");
+  }
+
+  const interrupted = setup();
+  eq(await interrupted.launch(interrupted.request), ir.EXIT_WAIT, "second independent plan awaits Go");
+  eq(interrupted.decide(), "ok", "approve before simulating a lost grant");
+  const main = g(interrupted.R, "rev-parse", "main"), branch = rec(interrupted.R).branch;
+  await interrupted.launch(interrupted.request, value => interrupted.live(value) &&
+    g(interrupted.R, "rev-parse", branch) === main);
+  ok(g(interrupted.R, "rev-parse", branch) !== main, "grant is lost after first writer ref changes");
+  eq(interrupted.built.calls, ["a"], "the second writer cannot start after revocation");
+  eq([rec(interrupted.R).complete, existsSync(interrupted.file)], [false, false], "the partial effect cannot produce a signed result");
+  eq(await interrupted.launch(interrupted.request), 2, "restart needs explicit reconciliation of partial effects");
+  eq(interrupted.built.calls, ["a"], "reopening does not dispatch a duplicate");
+});
+
 const BIN = join(T, "loki-stub"); writeFileSync(BIN, `#!/bin/sh\n[ "$1" = status ] && exec "${process.execPath}" "${join(LK, "cli.ts")}" "$@"\nexit 0\n`); chmodSync(BIN, 0o755);
 let n = 0;
 const mk = () => { const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true }); execFileSync("git", ["init", "-q", join(dir, "repo")]); return createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, startBin: BIN } as never); };
 const call = async (t: ReturnType<typeof mk>, method: string, path: string, body?: unknown) => { const r = await t.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", ...(method === "GET" ? {} : { "content-type": "application/json" }) }, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) }), { requestIP: () => ({ address: "127.0.0.1" }) }); const text = await r.text(); let json: any = {}; try { json = JSON.parse(text); } catch { /* not JSON */ } return { status: r.status, json, text }; };
 
 const HUB = "A goal only the Hub route legs know\n\nAcceptance criteria:\n- one\n- two"; // another text: the same goal in two folders is two goals
-await leg("W6 GET shows waiting and until; POST with no change is 400, a change or go is written, and after the build started it is 409", async () => {
+await leg("W6 plan decisions pin the visible revision, replay exactly and refuse stale edits or approvals", async () => {
   const R = repo(); const p: any = rg.openProgram(R, HUB); rg.addAcceptance(p, 0, [{ text: "one" }, { text: "two" }]); const until = new Date(Date.now() + 600_000).toISOString();
   p.rec.plan = { at: rg.nowIso(), depth: { level: "light", reason: "r", by: "rule" }, product: pack(["L1", "L2"]), technical: TECH, sha256: "x", shown: { at: rg.nowIso(), on: "record", waits: true, until } };
   rg.addProgramWave(p, [{ id: "p1", title: "A", slice: "A" }]); p.rec.wanted = "running"; rg.writeProgram(p.path, p.rec); writeFileSync(join(T, "home", ".loki", "dashboard", "projects.json"), JSON.stringify({ projects: { p0: { path: R } } }));
@@ -204,18 +539,70 @@ await leg("W6 GET shows waiting and until; POST with no change is 400, a change 
   eq(g1.status, 200, g1.text.slice(0, 200)); eq([g1.json.waiting, g1.json.shown.until, g1.json.shown.waits, g1.json.lines.map((l: any) => l.id)], [true, until, true, ["L1", "L2"]], "GET"); ok(g1.json.how.includes("go"), "how names go");
   eq((await call(t, "GET", "/v1/programs/0123456789abcdef/plan")).status, 404, "unknown goal");
   const bad = await call(t, "POST", `/v1/programs/${id}/plan`, { change: "make it nicer" }); eq([bad.status, bad.json.code], [400, "not_a_change"], "words that are no change");
-  const good = await call(t, "POST", `/v1/programs/${id}/plan`, { change: "change L1: one and more" }); eq(good.status, 200, good.text.slice(0, 200)); ok(typeof good.json.applies === "string", "applies");
+  const revision = g1.json.revision, path = `/v1/programs/${id}/plan`;
+  ok(typeof revision === "string" && /^[a-f0-9]{64}$/.test(revision), "GET pins the displayed plan");
+  const unpinned = await call(t, "POST", path, { go: true });
+  eq([unpinned.status, unpinned.json.code], [409, "plan_revision_required"], "unread approval refused");
+  const edit = { change: "change L1: one and more", revision };
+  const good = await call(t, "POST", path, edit); eq(good.status, 200, good.text.slice(0, 200)); ok(typeof good.json.applies === "string", "applies");
   eq(rg.readProgram(R, HUB)!.rec.answers.map((a: any) => [a.source, a.text]), [["the owner in the Loki Hub", "change L1: one and more"]], "written as an answer from a person, who is the one a dropped line was agreed by");
+  const replay = await call(t, "POST", path, edit);
+  eq([replay.status, replay.json.deduped, rg.readProgram(R, HUB)!.rec.answers.length], [200, true, 1], "lost edit reply resolves without another row");
+  const stale = await call(t, "POST", path, { go: true, revision });
+  eq([stale.status, stale.json.code], [409, "plan_changed"], "approval from another browser cannot cross the edit");
+  const ledger = await import(join(LK, "plan/ledger.ts")), rebuilt = rg.readProgram(R, HUB)!;
+  ok(ledger.applyAnswers(rebuilt).changed, "driver applies the exact pending edit");
+  rebuilt.rec.plan!.shown!.at = new Date(Date.parse(rebuilt.rec.plan!.shown!.at) + 1000).toISOString();
+  rg.writeProgram(rebuilt.path, rebuilt.rec);
+  const second = await call(t, "GET", path), fresh = second.json.revision;
+  ok(second.json.waiting && typeof fresh === "string" && fresh !== revision, "newly displayed plan has a new approval pin");
   // the waiting plan is one thing that waits for a person, everywhere it is counted
   const row = async (): Promise<any> => (await call(t, "GET", "/v1/programs")).json.programs.find((x: any) => x.program_id === id);
   const { needsOfGoal } = await import(join(ROOT, "packages/control-plane/src/server/routes/needs.ts")), { goalBucket } = await import(join(ROOT, "packages/control-plane/src/server/routes/programs.ts"));
   const seen = async (): Promise<unknown[]> => { const g = await row(); return [g.plan_waits, goalBucket(g), goalBucket(g) === "needs" ? needsOfGoal({ ...g, bucket: "needs" }, () => null).map((n: any) => [n.kind, n.actions[0].label]) : []]; };
   eq(await seen(), [true, "needs", [["hold", "Look at the plan"]]], "it is counted once in Needs you");
-  const go = await call(t, "POST", `/v1/programs/${id}/plan`, { go: true }); eq(go.status, 200, "go");
+  const key = "a".repeat(64), outcome = { goal_sha256: second.json.goal_sha256, request_ref: "order-8", owner: "orders",
+    metric: "order_errors", baseline: 1, target: 0, direction: "decrease" as const, window_seconds: 1,
+    observer: { public_key: key, target: "orders", environment: "staging" as const, min_samples: 2, max_age_s: 60 } };
+  eq([second.json.goal_sha256, second.json.outcome_state], [p.rec.spec_sha256, "absent"], "current goal and absence of an agreement are explicit");
+  const wrong = await call(t, "POST", path, { go: true, revision: fresh, outcome: { ...outcome, goal_sha256: "b".repeat(64) } });
+  eq([wrong.status, wrong.json.code], [400, "bad_plan_outcome"], "cannot attach another goal's success agreement");
+  const goBody = { go: true, revision: fresh, outcome }, outcomeId = rg.outcomeId(rg.outcomeInput(outcome, p.rec.spec_sha256));
+  const go = await call(t, "POST", path, goBody);
+  eq([go.status, go.json.outcome_id], [200, outcomeId], "go binds the visible success agreement");
+  const publicPlan = (await call(t, "GET", path)).json;
+  eq([publicPlan.outcome_state, publicPlan.outcome.id, publicPlan.outcome.observer.target, publicPlan.outcome.observer.public_key],
+    ["confirmed", outcomeId, "orders", undefined], "confirmed agreement redacts the observer key");
+  const again = await call(t, "POST", path, goBody);
+  eq([again.status, again.json.deduped, rg.readProgram(R, HUB)!.rec.answers.at(-1)?.outcome_id], [200, true, outcomeId], "go recovery is idempotent");
+  const without = await call(t, "POST", path, { go: true, revision: fresh });
+  eq([without.status, without.json.code], [409, "plan_outcome_changed"], "retry cannot erase the approved outcome");
+  const bound = rg.outcomePath(p), bytes = readFileSync(bound, "utf8");
+  try {
+    writeFileSync(bound, JSON.stringify({ id: "c".repeat(64), expectation: outcome }));
+    eq((await call(t, "GET", path)).json.outcome_state, "invalid", "changed agreement is visible as invalid");
+    eq((await call(t, "POST", path, goBody)).json.code, "plan_outcome_changed", "retry reopens the immutable agreement");
+  } finally { writeFileSync(bound, bytes); }
+  unlinkSync(bound);
+  try {
+    const missing = rg.readProgram(R, HUB)!;
+    const replay = ledger.applyAnswers(missing);
+    ok(replay.agreement_hold && !replay.go && !missing.rec.answers.at(-1)?.applied, "missing approved agreement cannot be consumed as go");
+    ok(rg.bindExecutionOutcome(missing) !== null, "missing agreement blocks resumed dispatch");
+  } finally { writeFileSync(bound, bytes); }
+  const resumed = rg.readProgram(R, HUB)!;
+  eq(ledger.applyAnswers(resumed).go, true, "restoring the exact agreement allows consuming the approved go");
+  eq(rg.bindExecutionOutcome(resumed), null, "first dispatch pins the approved agreement");
+  eq(rg.readProgram(R, HUB)!.rec.outcome_boundary, outcomeId, "execution binding survives a reopen");
+  const replacement = rg.outcomeInput({ ...outcome, target: -1 }, p.rec.spec_sha256);
+  try {
+    writeFileSync(bound, JSON.stringify({ id: rg.outcomeId(replacement), expectation: replacement }));
+    ok(rg.bindExecutionOutcome(rg.readProgram(R, HUB)!) !== null, "different canonical agreement cannot reopen the same execution");
+  } finally { writeFileSync(bound, bytes); }
   { const g: any = rg.readProgram(R, HUB); g.rec.asks = [{ id: "Q1", at: rg.nowIso(), kind: "plan", text: "Look at the plan", answered: { by: "a person", at: rg.nowIso(), text: "go" } }]; rg.writeProgram(g.path, g.rec); }
   eq((await seen()).slice(0, 2), [false, "running"], "once the go was read its plan waits no more, before a part has started");
   const q: any = rg.readProgram(R, HUB); rg.startPart(q, "p1", { run_id: "e10-a1", worktree: null }); rg.writeProgram(q.path, q.rec);
-  const late = await call(t, "POST", `/v1/programs/${id}/plan`, { change: "change L1: late" }); eq([late.status, late.json.code], [409, "plan_not_waiting"], "after the build started");
+  const late = await call(t, "POST", `/v1/programs/${id}/plan`, { change: "change L1: late", revision: fresh }); eq([late.status, late.json.code], [409, "plan_changed"], "after the build started");
   eq((await call(t, "GET", `/v1/programs/${id}/plan`)).json.waiting, false, "no longer waiting"); eq((await seen()).slice(0, 2), [false, "running"], "and nothing waits any more");
 });
 

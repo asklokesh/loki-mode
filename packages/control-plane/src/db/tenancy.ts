@@ -122,6 +122,29 @@ export const listMembers = (db: Db, orgId: string) =>
   db.select({ user_id: memberships.userId, role: memberships.role, email: sql<string | null>`coalesce(${identities.email}, ${users.email})`, name: sql<string | null>`coalesce(${identities.name}, ${users.name})` }).from(memberships)
     .leftJoin(users, eq(users.id, memberships.userId)).leftJoin(identities, and(eq(identities.orgId, memberships.orgId), eq(identities.userId, memberships.userId))).where(eq(memberships.orgId, orgId)).orderBy(memberships.userId).all();
 
+function repoScopeSnapshot(db: Db, repos: ReadonlySet<string>): Map<string, string[][]> {
+  const result = new Map<string, string[][]>();
+  for (const row of db.select().from(projectRepos).orderBy(projectRepos.orgId, projectRepos.projectId, projectRepos.repo).all()) {
+    const repo = row.repo.toLowerCase();
+    if (!repos.has(repo) || !REPO.test(repo)) continue;
+    const list = result.get(repo) ?? [];
+    list.push([row.orgId, row.projectId]);
+    result.set(repo, list);
+  }
+  return result;
+}
+
+/** A scan must distinguish a continuous grant from an identical regrant. Record actual scope changes in the grant transaction. */
+function recordRepoScopeChanges(db: Db, repos: ReadonlySet<string>, before: Map<string, string[][]>, org: string | null): void {
+  const after = repoScopeSnapshot(db, repos);
+  for (const repo of repos) {
+    const previous = before.get(repo) ?? [], current = after.get(repo) ?? [];
+    if (JSON.stringify(previous) === JSON.stringify(current)) continue;
+    db.insert(actions).values({ ts: now(), actor: "service:tenancy", kind: "repo.scope_changed", target: repo,
+      orgId: org, result: "recorded" }).run();
+  }
+}
+
 /** Puts repositories (owner/repo) into a project of an organisation, creating the project when needed. */
 export function addProjectRepos(db: Db, o: { orgId: string; projectId?: string; projectName?: string; repos: string[]; at?: Date }): void {
   needOrg(db, o.orgId);
@@ -130,9 +153,12 @@ export function addProjectRepos(db: Db, o: { orgId: string; projectId?: string; 
   for (const r of o.repos) if (!REPO.test(r)) fail(`repository '${r}' must be owner/repo`);
   for (const r of o.repos) { const other = repoOrgOf(db, r); if (other && other !== o.orgId) fail(`repository ${r} already belongs to organisation ${other}; a repository grants access to one organisation`); }
   db.transaction((tx) => {
+    const store = tx as unknown as Db, affected = new Set(o.repos.map(r => r.toLowerCase()));
+    const before = repoScopeSnapshot(store, affected);
     tx.insert(projects).values({ orgId: o.orgId, id: pid, name: (o.projectName ?? pid).slice(0, 120), createdAt: now(o.at) }).onConflictDoNothing().run();
     for (const r of o.repos) tx.insert(projectRepos).values({ orgId: o.orgId, projectId: pid, repo: r }).onConflictDoNothing().run();
-    restampTenants(tx as unknown as Db);
+    recordRepoScopeChanges(store, affected, before, o.orgId);
+    restampTenants(store);
   });
 }
 /** The repositories (owner/repo, lower case) whose runs belong to an organisation. Entries without an owner are grouping only and grant nothing:
@@ -171,13 +197,39 @@ export function outsideItem(db: Db, item: string, tenant: string | null): boolea
   const own = db.select({ o: queueItems.orgId }).from(queueItems).where(eq(queueItems.id, item)).get()?.o;
   return !!own && !!tenant && own !== tenant;
 }
-/** Puts every run, change and queue item in the tenant of its repository again, after a repository moved into or out of an organisation. */
+// A worker claim can precede a lost dispatch reply. Match the item and its
+// original tenant together, even if only the later drive record survives.
+export const GOAL_REVIEW = "Review the original goal assignment before dispatching any replacement.";
+export const RETAINED_GOAL = `(queue_items.org_id is not null and (queue_items.org_id, queue_items.id) in
+  (select g.org_id, g.target from actions g where g.kind in ('goal.paired_reserved','learning.offline_admission','goal.receiver_scope',
+    'goal.worker_claim','goal.start','goal.resume','goal.drive','goal.output')
+    and g.org_id is not null and g.target is not null))`;
+
+/** Move ordinary records with the repository. A local goal belongs to the
+ * original tenant from intake, including before the first worker claims it. */
 export function restampTenants(db: Db): void {
   const owner = ownerOrg(db);
   const of = (repo: unknown) => sql`coalesce((select min(p.org_id) from project_repos p where lower(p.repo) = lower(${repo}) and p.repo like '%/%'), ${owner})`;
   db.update(runs).set({ orgId: of(sql`runs.origin_repo`) }).run();
   db.update(changes).set({ orgId: of(sql`changes.repo`) }).run();
-  db.update(queueItems).set({ orgId: of(sql`queue_items.repo`) }).run();
+  const retained = sql`(queue_items.kind = 'goal' or ${sql.raw(RETAINED_GOAL)})`, stamp = now();
+  const held = db.update(queueItems).set({ state: "queued", leaseTokenSha256: null, leaseExpiresAt: null,
+    heldReason: GOAL_REVIEW, heldCause: "unknown_act", heldAt: stamp, updatedAt: stamp })
+    .where(sql`state in ('queued','leased') and ${retained}
+      and (state = 'leased' or coalesce(held_reason,'') <> ${GOAL_REVIEW})
+      and (not exists (select 1 from project_repos p where p.org_id = queue_items.org_id and lower(p.repo) = lower(queue_items.repo))
+        or (queue_items.kind = 'goal' and not exists (select 1 from project_repos p where p.org_id = queue_items.org_id
+          and lower(p.repo) = lower(queue_items.repo)
+          and p.project_id = json_extract(case when json_valid(queue_items.request) then queue_items.request end, '$.local_goal.project')))
+        or exists (select 1 from actions g where g.org_id = queue_items.org_id and g.target = queue_items.id
+          and g.kind in ('goal.paired_reserved','learning.offline_admission','goal.receiver_scope','goal.worker_claim')
+          and not exists (select 1 from project_repos p where p.org_id = queue_items.org_id and lower(p.repo) = lower(queue_items.repo)
+            and p.project_id = json_extract(case when json_valid(g.detail) then g.detail end, '$.project'))))`)
+    .returning({ id: queueItems.id, orgId: queueItems.orgId }).all();
+  for (const row of held) db.insert(actions).values({ ts: stamp, actor: "service:tenancy", orgId: row.orgId,
+    kind: "queue.hold", target: row.id, result: "held",
+    detail: JSON.stringify({ cause: "unknown_act", reason: GOAL_REVIEW, transition: "project_removed" }) }).run();
+  db.update(queueItems).set({ orgId: of(sql`queue_items.repo`) }).where(sql`not ${retained}`).run();
   if (owner !== null) db.update(scorecards).set({ orgId: sql`${of(sql`scorecards.repo`)}` }).run(); // #1029: a repository's figures go with it
 }
 /** The tenant named in a scoped actor's label (user:<id>@<org>, service:<name>@<org>), or null. */
@@ -320,7 +372,7 @@ export function runTokenItem(ownerSha256: string | undefined, presented: string,
 export const ownerTokenSha256 = (ownerToken: string | undefined): string | undefined => (ownerToken ? sha256hex(ownerToken) : undefined);
 /** The actor a presented token stands for, or null (malformed, unknown, revoked, expired, or a user token whose membership is gone). The secret is
  *  compared only through digestEqual (constant time); an unknown id still pays for one comparison. Never logs; the caller answers 401 with no reason. */
-export function resolveToken(db: Db, presented: string, at: Date = new Date(), equal: (a: string, b: string) => boolean = digestEqual): ScopedActor | null {
+export function resolveToken(db: Db, presented: string, at: Date = new Date(), equal: (a: string, b: string) => boolean = digestEqual, trackUse = true): ScopedActor | null {
   const m = TOKEN_RE.exec(presented);
   const row = m ? db.select().from(apiTokens).where(eq(apiTokens.id, m[1]!)).get() : undefined;
   const ok = equal(sha256hex(m?.[2] ?? ""), row?.secretSha256 ?? "0".repeat(64));
@@ -334,7 +386,7 @@ export function resolveToken(db: Db, presented: string, at: Date = new Date(), e
   const stored = storedScopes(row.scopes); if (!stored) return null;
   const scopes = stored.filter((s): s is Scope => isScope(s) && allowed.includes(s));
   // last_used_at at most once a minute, so a busy token does not write on every request
-  if (!row.lastUsedAt || at.getTime() - Date.parse(row.lastUsedAt) > 60_000) { try { db.update(apiTokens).set({ lastUsedAt: at.toISOString() }).where(eq(apiTokens.id, row.id)).run(); } catch { /* best effort */ } }
+  if (trackUse && (!row.lastUsedAt || at.getTime() - Date.parse(row.lastUsedAt) > 60_000)) { try { db.update(apiTokens).set({ lastUsedAt: at.toISOString() }).where(eq(apiTokens.id, row.id)).run(); } catch { /* best effort */ } }
   return { ...standingNow(db, row.orgId, row.userId), kind: row.userId ? "user" : "service", label: row.userId ? `user:${row.userId}@${row.orgId}` : `service:${row.name}@${row.orgId}`, orgId: row.orgId, tokenId: row.id, userId: row.userId, role, scopes };
 }
 
@@ -409,6 +461,9 @@ export function repoAccessLost(db: Db, list: { id: string; projects: { repos: st
  *  longer lists is kept (it may hold members and tokens); remove it with the CLI. */
 export function saveWorkspaceOrgs(db: Db, list: { id: string; name: string; projects: { id: string; name: string; repos: string[] }[] }[], at?: Date): void {
   db.transaction((tx) => {
+    const store = tx as unknown as Db;
+    const affected = new Set(list.flatMap(o => [...orgRepos(store, o.id), ...o.projects.flatMap(p => p.repos.map(r => r.toLowerCase()))]));
+    const before = repoScopeSnapshot(store, affected);
     for (const o of list) {
       tx.insert(orgs).values({ id: o.id, name: o.name, createdAt: now(at) }).onConflictDoUpdate({ target: orgs.id, set: { name: o.name } }).run();
       tx.delete(projectRepos).where(eq(projectRepos.orgId, o.id)).run();
@@ -418,7 +473,8 @@ export function saveWorkspaceOrgs(db: Db, list: { id: string; name: string; proj
         for (const r of new Set(p.repos)) tx.insert(projectRepos).values({ orgId: o.id, projectId: p.id, repo: r }).run();
       }
     }
-    restampTenants(tx as unknown as Db);
+    recordRepoScopeChanges(store, affected, before, ownerOrg(store));
+    restampTenants(store);
   });
 }
 
@@ -581,19 +637,23 @@ function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void;
         return 0;
       }
       case "org repos": {
-        const add = opt(rest, "--add"), del = opt(rest, "--remove"); if (!pos[0] || (!add && !del)) break;
+        const org = pos[0], add = opt(rest, "--add"), del = opt(rest, "--remove"); if (!org || (!add && !del)) break;
         const list = (v: string) => v.split(",").map((r) => r.trim()).filter(Boolean);
-        if (add) { addProjectRepos(db, { orgId: pos[0], projectId: opt(rest, "--project"), repos: list(add), at }); io.out(`Added ${list(add).length} repository(s) to ${pos[0]}\n`); }
+        if (add) { addProjectRepos(db, { orgId: org, projectId: opt(rest, "--project"), repos: list(add), at }); io.out(`Added ${list(add).length} repository(s) to ${org}\n`); }
         if (del) {
           // review 2 item 6: access matches case-insensitively, so removal does too; a removal that changed nothing is an error, not a quiet 0
-          needOrg(db, pos[0]);
+          needOrg(db, org);
           const want = new Set(list(del).map((r) => r.toLowerCase()));
-          const hit = db.select().from(projectRepos).where(eq(projectRepos.orgId, pos[0])).all().filter((x) => want.has(x.repo.toLowerCase()));
-          for (const x of hit) db.delete(projectRepos).where(and(eq(projectRepos.orgId, x.orgId), eq(projectRepos.projectId, x.projectId), eq(projectRepos.repo, x.repo))).run();
-          if (hit.length) restampTenants(db);
-          try { const still = new Set(orgRepos(db, pos[0])); for (const x of hit) if (!still.has(x.repo.toLowerCase())) db.delete(teamRepos).where(and(eq(teamRepos.orgId, pos[0]), eq(teamRepos.repo, x.repo.toLowerCase()))).run(); } catch (e) { io.err(`loki tenancy: team repositories not updated (${(e as Error).message.split("\n")[0]})\n`); } // B3: a repository that left the organisation leaves its teams too; a team_repos failure never fails org repos
-          if (!hit.length) { io.err(`loki tenancy: none of ${[...want].join(", ")} is a repository of ${pos[0]}\n`); return 1; }
-          io.out(`Removed ${hit.length} repository entry(s) from ${pos[0]}\n`);
+          const hit = db.select().from(projectRepos).where(eq(projectRepos.orgId, org)).all().filter((x) => want.has(x.repo.toLowerCase()));
+          if (hit.length) db.transaction(tx => {
+            const store = tx as unknown as Db, before = repoScopeSnapshot(store, want);
+            for (const x of hit) tx.delete(projectRepos).where(and(eq(projectRepos.orgId, x.orgId), eq(projectRepos.projectId, x.projectId), eq(projectRepos.repo, x.repo))).run();
+            recordRepoScopeChanges(store, want, before, org);
+            restampTenants(store);
+          });
+          try { const still = new Set(orgRepos(db, org)); for (const x of hit) if (!still.has(x.repo.toLowerCase())) db.delete(teamRepos).where(and(eq(teamRepos.orgId, org), eq(teamRepos.repo, x.repo.toLowerCase()))).run(); } catch (e) { io.err(`loki tenancy: team repositories not updated (${(e as Error).message.split("\n")[0]})\n`); } // B3: a repository that left the organisation leaves its teams too; a team_repos failure never fails org repos
+          if (!hit.length) { io.err(`loki tenancy: none of ${[...want].join(", ")} is a repository of ${org}\n`); return 1; }
+          io.out(`Removed ${hit.length} repository entry(s) from ${org}\n`);
         }
         return 0;
       }

@@ -76,6 +76,17 @@ async function owns(r: DeployRequest): Promise<boolean> {
   return !!current?.healthy && installed(current, d, r.commit, r.id, r.image_digest, r.template_sha256);
 }
 
+function priorConflict(was: Current, d: Destination, expected: DeployRequest["expectedDeployment"]): string | null {
+  // Read-only legacy markers can identify an image, but a second controller
+  // may preserve both markers while changing another container or its config.
+  if (!expected) return was.tags && (Object.hasOwn(was.tags, ID) || Object.hasOwn(was.tags, UID))
+    ? "This Deployment already has an installation marker. Reconcile its active record before deploying. Nothing was changed." : null;
+  if (!hasText(expected.template_sha256))
+    return "The original Kubernetes Pod template fingerprint is missing. Reconcile the active installation before changing it.";
+  return installed(was, d, expected.commit, expected.deploy, expected.image_digest, expected.template_sha256)
+    ? null : "The Kubernetes installation changed. Reconcile it before trying again.";
+}
+
 async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResult> {
   const no = (note: string, more: Partial<DeployResult> = {}): DeployResult => ({ ok: false, ref: null, url: null, note, ...more });
   const d = destination(r);
@@ -85,10 +96,8 @@ async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResu
   if (rollback && !expected) return no("A Kubernetes rollback needs the current commit and deployment ID.");
   const { current: was, code } = await readDeployment(d);
   if (!was) return no("kubectl could not identify the active Deployment and named container. Nothing was changed.", code ? { exit: code } : {});
-  // A missing local record does not grant ownership of an existing rollout.
-  if (!expected && was.tags && (Object.hasOwn(was.tags, ID) || Object.hasOwn(was.tags, UID)))
-    return no("This Deployment already has an installation marker. Reconcile its active record before deploying. Nothing was changed.");
-  if (expected && !installed(was, d, expected.commit, expected.deploy, expected.image_digest, expected.template_sha256)) return no("The Kubernetes installation changed. Reconcile it before trying again.");
+  const refusal = priorConflict(was, d, expected);
+  if (refusal) return no(refusal);
 
   // Test and write on the API server in a single request. Never retry against a new resourceVersion without a fresh decision.
   const container = `/spec/template/spec/containers/${was.index}`, tags = "/spec/template/metadata/annotations";
@@ -103,6 +112,8 @@ async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResu
     { op: "add", path: idPath, value: r.id }, { op: "add", path: uidPath, value: was.uid },
   ];
   const resource = `deployment/${d.deployment}`;
+  if (rollback && r.kubernetesRollbackCurrent && (!expected?.template_sha256 || !r.kubernetesRollbackCurrent()))
+    return no("The automatic rollback authorization or signed installation changed before the Kubernetes write. Nothing was changed.");
   const set = await d.run(["patch", resource, "--type=json", "-o", "json", "-p", JSON.stringify(patch)], 60_000);
   if (set.code !== 0) return no("kubectl could not confirm the conditional update. Check the active installation before trying again.", { exit: set.code, unsure: true });
   // Compare the API server's admitted template, including its defaults. A later
@@ -114,6 +125,8 @@ async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResu
     template_sha256: digest(admitted.template),
     ...(r.image_digest ? { image_digest: r.image_digest } : {}),
   };
+  if (r.kubernetesAdmitted && !r.kubernetesAdmitted(evidence))
+    return no("The Deployment changed but its admission could not be retained. Reconcile the active installation.", { unsure: true, ...evidence });
   const seen = await d.run(["rollout", "status", resource, `--timeout=${d.seconds}s`], (d.seconds + 30) * 1000);
   if (seen.code !== 0) return no("The update was sent but kubectl did not confirm the rollout.", { exit: seen.code, unsure: true, ...evidence });
   const { current } = await readDeployment(d);
@@ -129,11 +142,16 @@ async function planImage(r: DeployRequest): Promise<DeployPlan> {
   if (d.problem !== undefined) return { ok: false, changes: [], note: d.problem };
   const { current, code } = await readDeployment(d);
   if (code === 127) return { ok: false, changes: [], note: "kubectl did not start, so nothing is known about the cluster and a deploy would not work either" };
+  if (!current) return { ok: false, changes: [], note: "kubectl could not identify the active Deployment and named container. Nothing was changed." };
   const where = `deployment ${d.deployment} in ${d.namespace}`, image = d.image(r.commit, r.image_digest);
-  if (current && installed(current, d, r.commit, r.id, r.image_digest, r.template_sha256)) return { ok: true, changes: [], note: `${where} already has this installation of ${image}` };
-  const change = current?.image === image ? `roll out ${where} with a new deployment ID for ${image}` :
-    `set the image of ${where} to ${image}${current ? ` (it runs ${current.image} now)` : ""} and record the deployment ID`;
-  return { ok: true, changes: [change], note: current ? "read from the cluster; nothing was changed" : "the image there now could not be read; nothing was changed" };
+  const same = installed(current, d, r.commit, r.id, r.image_digest, r.template_sha256);
+  const refusal = priorConflict(current, d, r.expectedDeployment);
+  if (refusal && (r.expectedDeployment || !same || !r.template_sha256)) return { ok: false, changes: [], note: refusal };
+  if (same && !current.healthy) return { ok: false, changes: [], note: "The active Deployment has not confirmed this rollout and all its replicas." };
+  if (same) return { ok: true, changes: [], note: `${where} already has this installation of ${image}` };
+  const change = current.image === image ? `roll out ${where} with a new deployment ID for ${image}` :
+    `set the image of ${where} to ${image} (it runs ${current.image} now) and record the deployment ID`;
+  return { ok: true, changes: [change], note: "read from the cluster; nothing was changed" };
 }
 
 export const kubernetesDeploy: DeployProvider = {

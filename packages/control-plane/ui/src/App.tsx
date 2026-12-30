@@ -1,14 +1,15 @@
 // The whole UI: load the runs once, pick the pane from the address, draw it inside the shell. "Search or do anything" opens on K and Cmd or Ctrl K.
-import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { createContext, lazy, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { RepoUnknown, Shell } from "./components/Shell";
 import { Button, Dialog, toast, useMedia } from "./components/Controls";
 import { ErrorNote, FactList, Loading } from "./components/Status";
 import { Home } from "./components/Home";
-import { authToken, getService, getWorkCaps, scopedSignIn, signOut } from "./api";
+import { clearStartMemory } from "./lib/started";
+import { authToken, getGoalAssignments, getService, getWorkCaps, goalAssignmentInboxAvailable, signOut } from "./api";
 import { recentWork, useAfterContent, useAsks, useData, useDoor, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useStops, useTenancy, useViewer } from "./lib/data";
 import { MEDIA, useLive } from "./lib/touch";
-import { goalTitle, mayAdminister, releaseLine, repoName, runKey, runTitle, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
-import { menuOf } from "./lib/nav";
+import { goalTitle, mayAdminister, releaseLine, repoName, runTitle, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
+import { forgetWorkReturns, menuOf, readWorkReturn, rememberWorkReturn, safeWorkReturn, withWorkReturn, workViewerDigest } from "./lib/nav";
 import { usePulse } from "./lib/pulse";
 import { digest } from "./lib/stream";
 import { href, HUB_TITLES, parse, useRoute, withQuery, type AboutPart, type RepoTab, type SettingsPart, type SettingsTab } from "./lib/router";
@@ -88,6 +89,28 @@ export function App() {
   const route = useRoute();
   const { me, theme, setTheme, toggleTheme, density, setDensity } = useViewer();
   const tenancy = useTenancy();
+  // Keep list context within one viewer, but discard stale UI on a change of identity or scope.
+  const { who } = tenancy;
+  const viewerScope = JSON.stringify([tenancy.on, who?.kind, who?.actor, who?.org, who?.user, who?.role, who?.token_id,
+    who?.scopes, who?.held_to, who?.company, me?.kind, me?.org, me?.name, me?.role]);
+  const assignmentOwner = tenancy.state === "ready" && who?.kind === "owner";
+  const [assignmentsFor, setAssignmentsFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (!assignmentOwner || d.restarting || d.signedOut || d.forbidden || d.accessChanged) { setAssignmentsFor(null); return; }
+    let current = true, generation = 0;
+    const refresh = () => {
+      const id = ++generation;
+      setAssignmentsFor(null);
+      void getGoalAssignments().then(data => {
+        if (current && generation === id) setAssignmentsFor(goalAssignmentInboxAvailable(data) ? viewerScope : null);
+      }, () => undefined);
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => { current = false; window.removeEventListener("focus", refresh); };
+  }, [assignmentOwner, viewerScope, d.restarting, d.signedOut, d.forbidden, d.accessChanged]);
+  const assignmentInbox = assignmentOwner && !d.restarting && !d.signedOut && !d.forbidden && !d.accessChanged &&
+    assignmentsFor === viewerScope ? href.goalAssignments() : undefined;
   // E3: the newer-release line in the sidebar; read at load, when the page is looked at again and hourly (the server answers from its update-check cache, never waiting on the registry)
   const [release, setRelease] = useState<string | null>(null), askedAgain = useRef(false);
   const readRelease = (): Promise<void> => {
@@ -100,17 +123,79 @@ export function App() {
     }, () => undefined);
   };
   useLive(readRelease, 3_600_000, later);
-  // may this viewer start work here? read once; an older server (or a failed read) says nothing, and Start is drawn as before
-  const [canStart, setCanStart] = useState(() => !scopedSignIn());
-  const canStartRef = useRef(true); canStartRef.current = canStart;
-  useEffect(() => { if (!later) return; let live = true; getWorkCaps().then((c) => { if (live) setCanStart(c?.start ?? !scopedSignIn()); }, () => undefined); return () => { live = false; }; }, [later]);
-  const [newOpen, setNewOpenRaw] = useState(false);
-  const setNewOpen = (v: boolean): void => { if (!v || canStartRef.current) setNewOpenRaw(v); };
+  // A pending intent belongs only to the person who opened it.
+  const [startScope, setStartScope] = useState<string | null>(null);
+  const canStart = later && tenancy.state === "ready" && startScope === viewerScope;
+  const canStartRef = useRef<string | null>(null);
+  canStartRef.current = canStart ? viewerScope : null;
+  useEffect(() => {
+    setStartScope(null);
+    if (!later || tenancy.state !== "ready") return;
+    let live = true, generation = 0;
+    const read = () => { const request = ++generation; void getWorkCaps().then((c) => {
+      if (live && generation === request) setStartScope(c?.start === true ? viewerScope : null);
+    }, () => { if (live && generation === request) setStartScope(null); }); };
+    read();
+    window.addEventListener("online", read);
+    return () => { live = false; window.removeEventListener("online", read); };
+  }, [later, viewerScope, tenancy.state]);
+  const [newIntent, setNewIntent] = useState<string | null>(null);
+  const newOpen = canStart && newIntent === viewerScope;
+  const setNewOpen = (v: boolean): void => setNewIntent(v ? canStartRef.current : null);
   const [newRepo, setNewRepo] = useState<string | null>(null); // a repository page's "Hand in work" names its repository for the dialog
   const [palOpen, setPalOpen] = useState(false), [keysOpen, setKeysOpen] = useState(false);
   const [last, setLast] = useState<ListView>(() => (route.run || route.work ? "all" : isListView(route.view) ? route.view : "needs")); // the list a run was opened from, for the back link
   useEffect(() => { if (!route.run && !route.work && (!route.hub || route.hub === "home") && isListView(route.view)) setLast(route.view); }, [route.view, route.run, route.work, route.hub]);
-  const lastRef = useRef(last); lastRef.current = last;
+  // A verified assignment hop keeps its exact goal return only within this viewer.
+  const assignmentReturn = useRef<{ scope: string; source: string; run: string; goal: string; repo: string; item: string; change?: string } | null>(null);
+  // Keep the originating Work list or Home panel within this tab.
+  const previousList = useRef<{ scope: string; address: string } | null>(null);
+  const savedViewer = useRef<{ scope: string; digest: string } | null>(null);
+  const [workViewer, setWorkViewer] = useState<{ scope: string; digest: string } | null>(null);
+  const [workReturn, setWorkReturn] = useState<{ viewer: string; address: string; id: string } | null>(null);
+  const returnScope = tenancy.state === "ready" && !d.signedOut && !d.forbidden && !d.accessChanged &&
+    (who?.kind === "owner" || (who?.kind === "user" && !!who.actor)) ? viewerScope : null;
+  useEffect(() => {
+    let live = true;
+    const prior = savedViewer.current;
+    if (prior && prior.scope !== returnScope) {
+      forgetWorkReturns(prior.digest);
+      savedViewer.current = null;
+    }
+    if (!returnScope) return;
+    void workViewerDigest(returnScope).then(digest => {
+      if (!live) return;
+      const next = { scope: returnScope, digest };
+      savedViewer.current = next;
+      setWorkViewer(next);
+    }, () => { /* Secure storage is optional. Same-tab return stays in memory. */ });
+    return () => { live = false; };
+  }, [returnScope]);
+  const returnViewer = returnScope && workViewer?.scope === returnScope ? workViewer.digest : null;
+  const safeList = safeWorkReturn(route);
+  useEffect(() => {
+    if (!returnViewer || !safeList) return;
+    const id = rememberWorkReturn(returnViewer, safeList);
+    if (id) setWorkReturn({ viewer: returnViewer, address: safeList, id });
+  }, [returnViewer, safeList]);
+  const returnToken = returnViewer && workReturn?.viewer === returnViewer && workReturn.address === safeList ? workReturn.id : null;
+  const detailReturn = returnViewer && (route.run || route.work || route.goal) && route.query?.back ? readWorkReturn(returnViewer, route.query.back) : null;
+  const openedAssignment = assignmentReturn.current;
+  if (openedAssignment) {
+    const origin = parse(openedAssignment.goal);
+    const atGoal = route.goal === origin.goal && (!route.query?.repo || route.query.repo === origin.query?.repo);
+    const atRun = route.run?.source === openedAssignment.source && route.run.run === openedAssignment.run;
+    if (d.signedOut || d.forbidden || d.accessChanged || openedAssignment.scope !== viewerScope || (!atGoal && !atRun))
+      assignmentReturn.current = null;
+  }
+  if (d.signedOut || d.forbidden || d.accessChanged) previousList.current = null;
+  else if (!route.run && !route.work && !route.goal) {
+    previousList.current = route.hub === "home" || (!route.hub && route.state && !route.query?.["open"])
+      ? { scope: viewerScope, address: location.hash || href.home() } : null;
+  }
+  const backHref = previousList.current?.scope === viewerScope ? previousList.current.address : detailReturn ?? href.view(last);
+  const backRoute = parse(backHref), backLabel = backRoute.hub === "home" ? "Home" : TITLES[backRoute.view];
+  const lastRef = useRef(backHref); lastRef.current = backHref;
   // the palette's part is asked when it is first wanted; a press before it arrived stays in palOpen (or keysOpen) and opens it then
   const [pal, setPal] = useState<Awaited<ReturnType<typeof palette>> | null>(null), newSeen = useRef(false);
   if (newOpen) newSeen.current = true; // once opened, the dialog stays mounted and keeps what was typed
@@ -121,10 +206,12 @@ export function App() {
   useEffect(() => {
     const on = (e: KeyboardEvent): void => {
       // Cmd or Ctrl K opens the palette from anywhere, even a text box; a plain capital K (Shift K) when not typing. Lower-case k still steps up the list.
-      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName);
+      if (e.isComposing || e.defaultPrevented) return;
+      const target = e.target as HTMLElement;
+      const typing = target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
       if ((e.key === "k" || e.key === "K") && (e.metaKey || e.ctrlKey) && !e.altKey && !document.querySelector("dialog[open]")) { e.preventDefault(); setPalOpen(true); return; }
       if (e.key === "K" && !e.metaKey && !e.ctrlKey && !e.altKey && !typing && !document.querySelector("dialog[open]")) { e.preventDefault(); setPalOpen(true); return; }
-      if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector("dialog[open]")) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || typing || document.querySelector("dialog[open]")) return;
       if (e.key === "n") { e.preventDefault(); setNewOpen(true); return; }
       if (e.key === "?") { e.preventDefault(); setKeysOpen(true); return; }
       // j and k step through the rows on screen: a table takes its own first (Table.tsx), a list of one-line rows is stepped here, by each row's link or button
@@ -139,8 +226,8 @@ export function App() {
         // beside its list the piece has tabs of its own, and the digits are theirs
         const tab = (document.querySelector('[data-testid="detail-page"]') ?? document).querySelectorAll<HTMLAnchorElement>(".lk-tabs a, .tabs:not(.views) a")[Number(e.key) - 1];
         if (tab) { e.preventDefault(); location.hash = tab.getAttribute("href")!; }
-      } else if (cur && e.key === "Escape" && at.goal) { e.preventDefault(); location.hash = href.view(lastRef.current); }
-      else if (cur && e.key === "Escape" && (at.run || at.work)) { e.preventDefault(); location.hash = href.view(lastRef.current); }
+      } else if (cur && e.key === "Escape" && at.goal) { e.preventDefault(); location.hash = lastRef.current; }
+      else if (cur && e.key === "Escape" && (at.run || at.work)) { e.preventDefault(); location.hash = lastRef.current; }
     };
     addEventListener("keydown", on);
     return () => removeEventListener("keydown", on);
@@ -158,8 +245,17 @@ export function App() {
   const repos = d.repos;
   const repoKnown = useRepoKnown(route.hub === "repo" ? route.repo ?? null : null, repos, d.loading);
   // Stop everything: with a stop in force the button goes to where it is lifted, else it opens the dialog
-  const stops = useStops(tick, later), [stopOpen, setStopOpen] = useState(false);
-  const onStop = stops.mayStop ? (): void => { if (stops.inForce) location.hash = href.settings("runners"); else setStopOpen(true); } : undefined;
+  const stops = useStops(tick, later), [stopIntent, setStopIntent] = useState<string | null>(null);
+  const stopOpen = stops.mayStop && !stops.inForce && stopIntent === viewerScope;
+  useLayoutEffect(clearStartMemory, [viewerScope, d.accessChanged, d.signedOut, d.forbidden]);
+  useEffect(() => {
+    setStopIntent(null);
+    setNewIntent(null);
+    setNewRepo(null);
+    setPalOpen(false);
+    setKeysOpen(false);
+  }, [viewerScope]);
+  const onStop = stops.mayStop ? (): void => { if (stops.inForce) location.hash = href.settings("runners"); else setStopIntent(viewerScope); } : undefined;
 
   // under 1024 px a new page starts at the top, and going back to a page keeps where it was
   const narrow = useMedia(MEDIA.narrow), tops = useRef(new Map<string, number>()), path = typeof location === "undefined" ? "" : location.hash.split("?")[0]!;
@@ -180,10 +276,11 @@ export function App() {
   const view = route.view;
   const menu = menuOf(route);
   const listView: ListView = route.run || route.work || !isListView(view) ? last : view;
-  const sel = route.run ? `${route.run.source}/${route.run.run}` : null;
-  const selRow = sel ? d.runs.find((r) => runKey(r) === sel) ?? null : null;
+  const selectedRun = route.run;
+  const selRow = selectedRun ? d.runs.find((r) => r.source_id === selectedRun.source && r.run_id === selectedRun.run) ?? null : null;
   const hub = route.hub === "goals" ? null : route.hub ?? null; // a goal opens beside its list, as a piece of work does
-  const page = d.signedOut ? "Sign in" : hub === "repo" ? route.repo ?? HUB_TITLES.repo : hub ? HUB_TITLES[hub] : menu === "work" ? "Work" : TITLES[listView];
+  const assignmentPage = route.goal === "assignments";
+  const page = d.signedOut ? "Sign in" : assignmentPage ? "Goal assignments" : hub === "repo" ? route.repo ?? HUB_TITLES.repo : hub ? HUB_TITLES[hub] : menu === "work" ? "Work" : TITLES[listView];
   useEffect(() => { document.title = d.signedOut ? tabTitle(0, "Sign in") : d.accessChanged || d.forbidden ? "Loki Hub" : tabTitle(needs, page); }, [needs, page, d.accessChanged, d.signedOut, d.forbidden]);
   // The door (GET /auth/door) is read only where it is drawn: a tab that is signed out, the sign-in page, the first-visit set-up. Questions other browsers and computers ask wait here for an answer.
   const door = useDoor(d.signedOut || route.hub === "signin" || route.hub === "setup");
@@ -204,8 +301,11 @@ export function App() {
   let main;
   const showWork = (r: string): void => { location.hash = withQuery("#work", { repo: r }); };
   const openNew = (): void => setNewOpen(true);
-  // a button on the page always opens the dialog: for a viewer who may not start work it says who can, where a dead button would say nothing
-  const handIn = (r: string): void => { setNewRepo(r); setNewOpenRaw(true); };
+  const handIn = (r: string): void => {
+    if (!canStart) { toast({ text: "Start permission is unavailable. Check your connection and access with the Hub owner.", error: true }); return; }
+    setNewRepo(r);
+    setNewOpen(true);
+  };
   const limited = !!tenancy.who && tenancy.who.kind !== "owner"; // signed in as a person of an organisation, not the Hub's owner
   if (hub === "repo" && repoKnown === null) main = <div className="lk-scroll"><div className="lk-pad"><Loading what="Looking for this repository" /></div></div>;
   // Turning the check on needs no earlier run, so its card stays for a repository named owner/name.
@@ -223,32 +323,49 @@ export function App() {
   else if (hub === "checks") main = <div className="lk-view"><Checks tick={d.tick} /></div>;
   else if (hub === "montrics") main = <div className="lk-view"><Montrics who={tenancy.who} /></div>;
   else if (hub === "settings") main = <div className="lk-view"><Settings tab={(route.tab ?? "hub") as SettingsTab} part={(route.part ?? null) as SettingsPart | null} tick={d.tick} who={tenancy.who} tenancy={tenancy.on} tenancyState={tenancy.state} /></div>;
+  else if (assignmentPage) main = <div className="lk-scroll"><Goals tick={d.tick} id="assignments" viewer={viewerScope}
+    assignmentOwner={assignmentOwner} back={{ href: backHref, label: backLabel }} /></div>;
   else if (d.error && d.runs.length === 0) main = <div className="lk-scroll"><div className="lk-pad"><ErrorNote what={d.error} action={<Button onClick={d.reload}>Try again</Button>} /></div></div>;
   else if (route.run || route.work || route.goal) {
     const wide = !narrow && !hub;
-    const back = { onGone: () => { location.hash = href.view(last); d.reload(); }, onBack: () => { location.hash = href.view(last); }, backLabel: last === "needs" ? "Home" : TITLES[last], backHref: href.view(last) };
-    const piece = route.goal ? <Goals tick={d.tick} id={route.goal} back={{ href: back.backHref, label: back.backLabel }} />
-      : route.run ? <WorkDetail row={selRow} source={route.run.source} run={route.run.run} section={route.run.section} tick={d.tick} {...back} />
+    const back = { onGone: () => { location.hash = backHref; d.reload(); }, onBack: () => { location.hash = backHref; }, backLabel, backHref };
+    const link = assignmentReturn.current;
+    const assignmentBack = route.run && link?.source === route.run.source && link.run === route.run.run ? link : undefined;
+    const piece = route.goal ? <Goals tick={d.tick} id={route.goal} viewer={viewerScope} assignmentOwner={assignmentOwner} back={{ href: back.backHref, label: back.backLabel }}
+      onAssignmentOpen={(source, run, work, checkout) => {
+        const current = parse(location.hash);
+        if (!current.goal || current.goal !== route.goal || current.query?.repo !== route.query?.repo) return;
+        const pin = current.query?.assignment;
+        if (pin !== undefined && pin !== work.assignment_sha256) return;
+        const goal = withWorkReturn(withQuery(href.goal(current.goal), { repo: checkout, assignment: work.assignment_sha256 }), route.query?.back);
+        assignmentReturn.current = { scope: viewerScope, source, run, goal, repo: work.repo, item: work.item_id, change: work.change_id };
+        location.hash = withWorkReturn(href.run(source, run), route.query?.back);
+      }} />
+      : route.run ? <WorkDetail row={selRow} source={route.run.source} run={route.run.run} section={route.run.section} tick={d.tick} assignmentBack={assignmentBack} {...back} />
       : <WorkPage id={route.work!.id} section={route.work!.section} tick={d.tick} rows={d.runs} beside={wide} {...back} />;
-    main = wide ? <WorkList goalsState={goalsRead} tick={tick} folders={d.folders} onStart={openNew} canStart={canStart} me={me?.name ?? null} beside={piece} /> : <div className="lk-scroll">{piece}</div>;
+    main = wide ? <WorkList goalsState={goalsRead} tick={tick} folders={d.folders} onStart={openNew} canStart={canStart} me={me?.name ?? null} beside={piece} returnAddress={detailReturn} returnToken={detailReturn ? route.query?.back : null} /> : <div className="lk-scroll">{piece}</div>;
   }
-  else main = <WorkList goalsState={goalsRead} tick={tick} folders={d.folders} onStart={openNew} canStart={canStart} me={me?.name ?? null} />;
+  else main = <WorkList goalsState={goalsRead} tick={tick} folders={d.folders} onStart={openNew} canStart={canStart}
+    me={me?.name ?? null} returnToken={returnToken} assignmentInbox={assignmentInbox} />;
 
   // what the open run, piece of work or goal is called, for the breadcrumbs, until its page says it better (Shell.tsx useFrame)
-  const goal = route.goal ? allGoals?.find((g) => g.program_id === route.goal) : undefined, openRow = selRow ?? (route.work ? d.runs.find((r) => r.change_id === route.work!.id) : undefined);
+  // A change can have multiple attempts on different branches. Wait for its own detail.
+  const matches = route.goal ? allGoals?.filter((g) => g.program_id === route.goal &&
+    (!route.query?.["repo"] || g.repo === route.query["repo"])) : undefined;
+  const goal = matches?.length === 1 ? matches[0] : undefined, openRow = selRow;
   const place = goal ? { title: goalTitle(goal.goal), repo: goal.origin ?? goal.repo } : openRow ? { title: runTitle(openRow), repo: repoName(openRow) } : undefined;
   const browserAsk = asks.asks.find((a) => a.kind === "browser");
   const actions = pal?.paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), onNew: openNew, onToggleTheme: toggleTheme, onStop }).filter((x) => canStart || x.go !== openNew) ?? [];
   return (
-    <Shell menu={menu} title={page} place={place} onSearch={() => setPalOpen(true)} name={me?.name} role={me?.role} org={tenancy.on && me?.org ? { name: me.org_name ?? me.org } : null} recent={recentWork(d.runs)} onStop={onStop} stopped={stops.inForce} release={release} down={d.down} needs={needs} harm={(queue?.groups?.harm ?? 0) > 0}
+    <Shell key={viewerScope} menu={menu} title={page} place={place} onSearch={() => setPalOpen(true)} name={me?.name} role={me?.role} org={tenancy.on && me?.org ? { name: me.org_name ?? me.org } : null} recent={recentWork(d.runs)} onStop={onStop} stopped={stops.inForce} release={release} down={d.down} needs={needs} harm={(queue?.groups?.harm ?? 0) > 0}
       runners={side.runners} canStart={canStart} open={(!!route.run || !!route.work || !!route.goal) && !hub} onStart={() => setNewOpen(true)}
       theme={theme} onTheme={setTheme} density={density} onDensity={setDensity} onKeys={() => setKeysOpen(true)} onSignOut={authToken() ? () => void signOut() : undefined}>
       <Suspense fallback={<div className="lk-scroll"><div className="lk-pad"><Loading what={`Reading ${page}`} /></div></div>}>{main}</Suspense>
       {browserAsk ? <Suspense fallback={null}><AllowBrowser key={browserAsk.id} ask={browserAsk} onAnswer={asks.answer} /></Suspense> : null}
       {pal ? <pal.Palette open={palOpen} onClose={() => setPalOpen(false)} actions={actions} /> : null}
-      {stopOpen ? <Suspense fallback={null}><StopEverything onClose={() => setStopOpen(false)} onDone={d.reload} /></Suspense> : null}
-      {keysOpen && pal ? <Dialog title="Keys" slim onClose={() => setKeysOpen(false)}><FactList items={actions.filter((a) => a.group === "Keys").map((a) => [a.cli ?? "", a.label])} /></Dialog> : null}
-      {newSeen.current ? <Suspense fallback={null}><NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo} onStarted={d.reload} /></Suspense> : null}
+      {stopOpen ? <Suspense fallback={null}><StopEverything onClose={() => setStopIntent(null)} onDone={d.reload} /></Suspense> : null}
+      {keysOpen && pal ? <Dialog title="Keyboard shortcuts" slim onClose={() => setKeysOpen(false)}><FactList items={actions.filter((a) => a.group === "Keys").map((a) => [a.cli ?? "", a.label])} /></Dialog> : null}
+      {newSeen.current && canStart ? <Suspense fallback={null}><NewWork open={newOpen} onClose={() => { setNewOpen(false); setNewRepo(null); }} origins={repos} defaultRepo={newRepo} onStarted={d.reload} /></Suspense> : null}
     </Shell>
   );
 }

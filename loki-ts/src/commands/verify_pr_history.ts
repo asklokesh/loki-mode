@@ -6,13 +6,15 @@
 // else reviewed is judged: one the check would have failed is then a wrong hold, unless a later pull request reverted it. A merge without such a review
 // is counted and not judged. History cannot show the other error, a wrong change labelled VERIFIED: nobody planted one. So no number for that is ever printed.
 
-import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
+import { parseOnce } from "../util/receipt_signer.ts";
 import { byOthers } from "../util/pr_lessons.ts";
 import { ghText, parsePrRef, prRoute, type PrRef, type VerifyPrResult, type VprKind } from "./verify_pr.ts";
 
@@ -125,8 +127,8 @@ export function summaryLines(s: HistorySummary, running: boolean): string[] {
     ...s.by_runner.map(r => `  ${r.runner}: ${r.attempted} attempted, ${r.blocked} blocked, ${r.no_proof} without runnable proof. ${Object.entries(r.by_basis).map(([k, v]) => k.replace(/_/g, " ") + " " + v).join(", ")}.`),
     ...(s.not_judged.count ? [`  ${s.judged} judged, ${s.not_judged.count} merged without review, not judged.`] : []),
     `  Labels: ${(["VERIFIED", "TESTED", "NOT PROVEN", "FAILED"] as const).map((l) => `${l} ${s.counts[l]}`).join(", ")}`,
-    `  Wrong holds: ${share(s.wrong_holds.count, s.wrong_holds.of)}${s.wrong_holds.prs.length ? `: ${s.wrong_holds.prs.map((n) => `#${n}`).join(", ")}` : ""}.${s.wrong_holds.count ? " Somebody else reviewed these, they merged, nobody reverted them, and the check would have failed them." : ""}`,
-    `  NOT PROVEN: ${share(s.not_proven.count, s.not_proven.of)}, ${s.not_proven.nothing_to_run} of them because there was no test to run.`,
+    `  Historical wrong-hold proxy: ${share(s.wrong_holds.count, s.wrong_holds.of)}${s.wrong_holds.prs.length ? `: ${s.wrong_holds.prs.map((n) => `#${n}`).join(", ")}` : ""}. The denominator includes all judged, reviewed merges without a recorded revert. Review and merge status do not establish correctness.`,
+    `  NOT PROVEN: ${share(s.not_proven.count, s.not_proven.of)}, ${s.not_proven.nothing_to_run} of them without runnable proof.`,
     ...(s.reverted ? [`  Left out of the wrong holds: ${s.reverted} that a later pull request reverted.`] : []),
     ...(s.blocked ? [`  No label for ${s.blocked}: Loki could not run them (an image, an install or GitHub), which says nothing about the code. Run the same command again to retry them.`] : []),
     "  History cannot show how often a wrong change would pass this check. That needs faults planted on purpose, so no number is given for it.",
@@ -173,6 +175,7 @@ interface SyntheticSet { schema: string; source: string; label_definition_versio
 function scores(rows: SyntheticCase[]) {
   const wrong_approvals = { count: 0, of: 0 }, wrong_holds = { count: 0, of: 0 };
   const expected_approvals = { of: 0, not_approved: 0, undecided: 0 };
+  const expected_holds = { of: 0, undecided: 0 };
   let approvals = 0, holds = 0, unlabeled = 0, labeled_undecided = 0, seconds = 0, measured = 0, missing = 0;
   for (const r of rows) {
     seconds += r.seconds;
@@ -186,6 +189,9 @@ function scores(rows: SyntheticCase[]) {
       expected_approvals.of++;
       if (!approve) expected_approvals.not_approved++;
       if (!approve && !hold) expected_approvals.undecided++;
+    } else {
+      expected_holds.of++;
+      if (!approve && !hold) expected_holds.undecided++;
     }
     if (!approve && !hold) { labeled_undecided++; continue; }
     // Denominators are decided cases in each truth class, not all attempts or all predicted approvals.
@@ -195,15 +201,16 @@ function scores(rows: SyntheticCase[]) {
   }
   return {
     attempted: rows.length, approvals, holds, undecided: rows.length - approvals - holds,
-    unlabeled, labeled_undecided, labeled_decided: wrong_approvals.of + wrong_holds.of, wrong_approvals, wrong_holds, expected_approvals,
+    unlabeled, labeled_undecided, labeled_decided: wrong_approvals.of + wrong_holds.of, wrong_approvals, wrong_holds,
+    expected_approvals, expected_holds,
     seconds, cost_usd: { measured, missing, total: missing ? null : measured },
   };
 }
 
 function scoreFile(file: string) {
-  const stat = lstatSync(file);
-  if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return null;
-  const data = readJson<SyntheticSet>(file);
+  const bytes = boundedEvidenceBytes(file);
+  if (!bytes) return null;
+  const data = parseOnce(bytes.toString("utf8"), "synthetic observations") as SyntheticSet | null;
   if (data?.schema !== "loki.verify-pr-cases/1" || data.source !== "public_synthetic" ||
       data.label_definition_version !== LABEL_DEFINITION_VERSION || !Array.isArray(data.cases) || !data.cases.length) return null;
   const ids = new Set<string>();
@@ -220,17 +227,206 @@ function scoreFile(file: string) {
     overall, by_risk: risks.map((risk) => ({ risk, ...scores(data.cases.filter((r) => r.risk === risk)) })).filter((g) => g.attempted) };
 }
 
+const calibrationMetrics = ["wrong_approvals", "wrong_holds", "good_fixes_not_approved"] as const;
+type CalibrationMetric = typeof calibrationMetrics[number];
+type CalibrationPolicy = Record<CalibrationMetric, { minimum_cases: number; maximum_upper_95: number }>;
+type CalibrationCounts = Record<CalibrationMetric, { count: number; of: number }>;
+const cohortClasses = ["approve", "hold", "unlabeled", "excluded", "eligibility_unresolved"] as const;
+const undecidedStates = ["blocked", "stalled", "stale", "unproven", "unavailable"] as const;
+type UndecidedBreakdown = Record<typeof undecidedStates[number], number>;
+interface CalibrationInput {
+  schema: string;
+  source: "rehearsal" | "independent_pilot";
+  revision: string;
+  scorer: string;
+  label_definition_version: number;
+  limits: Record<typeof risks[number], CalibrationPolicy>;
+  aggregates: Record<typeof risks[number], CalibrationCounts & { labeled_incorrect?: number; cohort?: CohortInput;
+    undecided_breakdown?: { approve: UndecidedBreakdown; hold: UndecidedBreakdown } }>;
+  protocol_sha256?: string;
+}
+type CohortInput = { screened: number; excluded: number; eligibility_unresolved: number; unlabeled: number };
+const sha256Pin = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+const keysAre = (row: unknown, keys: readonly string[]): boolean => Boolean(row && typeof row === "object" &&
+  !Array.isArray(row) && Object.keys(row).length === keys.length && keys.every(k => Object.hasOwn(row, k)));
+
+function boundedEvidenceBytes(file: string) {
+  const max = 4 * 1024 * 1024;
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > max) return null;
+    const bytes = Buffer.alloc(stat.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const n = readSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (n === 0) break;
+      offset += n;
+    }
+    return offset === stat.size ? bytes.subarray(0, offset) : null;
+  } finally { closeSync(fd); }
+}
+
+function cohortAccounting(cohort: CohortInput | undefined, correct: number, incorrect: number,
+    wrongHoldsDecided: number, wrongApprovalsDecided: number) {
+  if (!cohort || Object.keys(cohort).sort().join(",") !== "eligibility_unresolved,excluded,screened,unlabeled") return null;
+  const { screened, excluded, eligibility_unresolved, unlabeled } = cohort;
+  if (![screened, excluded, eligibility_unresolved, unlabeled].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      excluded > screened || eligibility_unresolved > screened - excluded) return null;
+  const eligible = screened - excluded - eligibility_unresolved;
+  if (unlabeled > eligible || correct > eligible - unlabeled || incorrect !== eligible - unlabeled - correct) return null;
+  const labeled = eligible - unlabeled;
+  const labeled_decided = wrongHoldsDecided + wrongApprovalsDecided;
+  return { screened, excluded, eligibility_unresolved, eligible, unlabeled, labeled, labeled_decided,
+    labeled_undecided: labeled - labeled_decided, labeled_approve: correct, labeled_hold: incorrect,
+    undecided_approve: correct - wrongHoldsDecided, undecided_hold: incorrect - wrongApprovalsDecided };
+}
+
+/** A separately pinned protocol reconciles declared populations without exposing their identifiers in the report. */
+function calibrationProtocol(file: string, pin: string, revision: string) {
+  const bytes = boundedEvidenceBytes(file);
+  if (!sha256Pin(pin) || !bytes || createHash("sha256").update(bytes).digest("hex") !== pin) return null;
+  const protocol = parseOnce(bytes.toString("utf8"), "calibration protocol") as {
+    schema: string; revision: string; label_definition_version: number;
+    screened_cases: { case_sha256: string; risk: typeof risks[number]; classification: typeof cohortClasses[number] }[];
+    development_case_sha256s: string[]; limits: CalibrationInput["limits"];
+  } | null;
+  if (!protocol || !keysAre(protocol, ["schema", "revision", "label_definition_version", "screened_cases", "development_case_sha256s", "limits"]) ||
+      protocol.schema !== "loki.verify-pr-protocol/1" || protocol.revision !== revision ||
+      protocol.label_definition_version !== LABEL_DEFINITION_VERSION || !keysAre(protocol.limits, risks) ||
+      !Array.isArray(protocol.screened_cases) || !protocol.screened_cases.length ||
+      !Array.isArray(protocol.development_case_sha256s)) return null;
+  const development = new Set(protocol.development_case_sha256s);
+  if (development.size !== protocol.development_case_sha256s.length || ![...development].every(sha256Pin)) return null;
+  const seen = new Set<string>();
+  const roster = { low: emptyCohort(), medium: emptyCohort(), high: emptyCohort() };
+  for (const entry of protocol.screened_cases) {
+    if (!keysAre(entry, ["case_sha256", "risk", "classification"]) || !sha256Pin(entry.case_sha256) ||
+        !risks.includes(entry.risk) || !cohortClasses.includes(entry.classification) ||
+        seen.has(entry.case_sha256) || development.has(entry.case_sha256)) return null;
+    seen.add(entry.case_sha256);
+    roster[entry.risk][entry.classification]++;
+  }
+  return { roster, limits: protocol.limits, development_cases: development.size };
+}
+
+function emptyCohort(): Record<typeof cohortClasses[number], number> {
+  return { approve: 0, hold: 0, unlabeled: 0, excluded: 0, eligibility_unresolved: 0 };
+}
+
+function undecidedMatches(row: UndecidedBreakdown, total: number): boolean {
+  if (!keysAre(row, undecidedStates)) return false;
+  let remaining = total;
+  for (const state of undecidedStates) {
+    const count = row[state];
+    if (!Number.isSafeInteger(count) || count < 0 || count > remaining) return false;
+    remaining -= count;
+  }
+  return remaining === 0;
+}
+
+// One-sided 95% Wilson upper bound for a binomial proportion.
+function upper95(count: number, of: number): number | null {
+  if (of === 0) return null;
+  const p = count / of, z = 1.6448536269514722, z2 = z * z;
+  return Math.min(1, (p + z2 / (2 * of) + z * Math.sqrt((p * (1 - p) + z2 / (4 * of)) / of)) / (1 + z2 / of));
+}
+
+function calibrationFile(file: string, revision: string, evidencePin?: string,
+    protocolPin?: { file: string; sha256: string }) {
+  const bytes = boundedEvidenceBytes(file);
+  if (!bytes) return null;
+  const evidence_sha256 = createHash("sha256").update(bytes).digest("hex");
+  if (evidencePin !== undefined && (!sha256Pin(evidencePin) || evidencePin !== evidence_sha256)) return null;
+  const data = parseOnce(bytes.toString("utf8"), "calibration aggregate") as CalibrationInput | null;
+  if (data?.schema !== "loki.verify-pr-calibration/1" ||
+      !["rehearsal", "independent_pilot"].includes(data.source) ||
+      data.label_definition_version !== LABEL_DEFINITION_VERSION ||
+      !/^[a-f0-9]{40}$/.test(revision) || data.revision !== revision ||
+      typeof data.scorer !== "string" || !data.scorer.trim() || data.scorer.length > 256) return null;
+  const bound = evidencePin !== undefined;
+  if (bound && (data.source !== "independent_pilot" || !sha256Pin(data.protocol_sha256))) return null;
+  if (bound && (!data.limits || !data.aggregates ||
+      [data.limits, data.aggregates].some(section => Object.keys(section).sort().join(",") !== "high,low,medium"))) return null;
+  const protocol = protocolPin && bound && data.protocol_sha256 === protocolPin.sha256
+    ? calibrationProtocol(protocolPin.file, protocolPin.sha256, revision) : null;
+  if (protocolPin && !protocol) return null;
+  const by_risk = [];
+  for (const risk of risks) {
+    const limits = data.limits?.[risk], counts = data.aggregates?.[risk];
+    if (!limits || !counts) return null;
+    const metrics = [];
+    if (protocol && !keysAre(protocol.limits[risk], calibrationMetrics)) return null;
+    for (const metric of calibrationMetrics) {
+      const limit = limits[metric], observation = counts[metric];
+      if (!limit || !observation || !Number.isSafeInteger(limit.minimum_cases) || limit.minimum_cases < 1 ||
+          !Number.isFinite(limit.maximum_upper_95) || limit.maximum_upper_95 < 0 || limit.maximum_upper_95 > 1 ||
+          !Number.isSafeInteger(observation.count) || observation.count < 0 ||
+          !Number.isSafeInteger(observation.of) || observation.of < observation.count) return null;
+      const fixed = protocol?.limits[risk]?.[metric];
+      if (protocol && (!fixed || !keysAre(fixed, ["minimum_cases", "maximum_upper_95"]) ||
+          fixed.minimum_cases !== limit.minimum_cases || fixed.maximum_upper_95 !== limit.maximum_upper_95)) return null;
+      const upper_95 = upper95(observation.count, observation.of);
+      const meets_limit = observation.of >= limit.minimum_cases && upper_95 !== null && upper_95 <= limit.maximum_upper_95;
+      metrics.push({ metric, count: observation.count, of: observation.of, upper_95, minimum_cases: limit.minimum_cases,
+        maximum_upper_95: limit.maximum_upper_95, meets_limit });
+    }
+    if (counts.wrong_holds.count > counts.good_fixes_not_approved.count ||
+        counts.wrong_holds.of > counts.good_fixes_not_approved.of ||
+        counts.good_fixes_not_approved.count - counts.wrong_holds.count !== counts.good_fixes_not_approved.of - counts.wrong_holds.of) return null;
+    const totalIncorrect = counts.labeled_incorrect;
+    if (totalIncorrect !== undefined && (!Number.isSafeInteger(totalIncorrect) || totalIncorrect < counts.wrong_approvals.of)) return null;
+    const cohort = bound && totalIncorrect !== undefined
+      ? cohortAccounting(counts.cohort, counts.good_fixes_not_approved.of, totalIncorrect,
+        counts.wrong_holds.of, counts.wrong_approvals.of) : null;
+    if (bound && !cohort) return null;
+    const breakdown = counts.undecided_breakdown;
+    if (protocol) {
+      const roster = protocol.roster[risk];
+      if (!cohort || cohort.labeled_approve !== roster.approve || cohort.labeled_hold !== roster.hold ||
+          cohort.unlabeled !== roster.unlabeled || cohort.excluded !== roster.excluded ||
+          cohort.eligibility_unresolved !== roster.eligibility_unresolved || !breakdown ||
+          !keysAre(breakdown, ["approve", "hold"]) || !undecidedMatches(breakdown.approve, cohort.undecided_approve) ||
+          !undecidedMatches(breakdown.hold, cohort.undecided_hold)) return null;
+    }
+    by_risk.push({ risk, metrics, labeled_undecided: {
+      correct: counts.good_fixes_not_approved.of - counts.wrong_holds.of,
+      incorrect: totalIncorrect === undefined ? null : totalIncorrect - counts.wrong_approvals.of,
+    }, ...(cohort ? { cohort } : {}), ...(protocol ? { undecided_breakdown: breakdown } : {}) });
+  }
+  return { schema: "loki.verify-pr-calibration-report/1", source: data.source, revision,
+    ...(!bound ? { scorer: data.scorer } : {}),
+    evidence: { binding: bound ? "matched_supplied_digest" : "unbound", evidence_sha256,
+      ...(bound ? { protocol_sha256: data.protocol_sha256 } : {}),
+      protocol_check: protocol ? "declared_roster_and_limits_matched" : "protocol_not_read",
+      ...(protocol ? { development_cases: protocol.development_cases, overlap: "no_shared_declared_case_digests" } : {}),
+      independence: "requires_external_attestation", qualification: "not_established" },
+    label_definition_version: data.label_definition_version, by_risk,
+    meets_all_limits: by_risk.every(r => r.metrics.every(m => m.meets_limit)), automatic_actions_authorized: false };
+}
+
 const SCORE_USAGE = `Usage: loki verify-pr --history score FILE   score a local public synthetic JSON file offline (up to 4 MiB)
 {"schema":"loki.verify-pr-cases/1","source":"public_synthetic","label_definition_version":${LABEL_DEFINITION_VERSION},"cases":[{"id":"a","risk":"high","expected":"hold","outcome":"verified","seconds":1,"cost_usd":null}]}
 Use unique case IDs and low, medium or high risk. Expected is approve, hold or null for unlabeled.
 Only verified and failed decide. Unproven, blocked, stalled and stale (lowercase) stay undecided.
 Error denominators count labeled decisions by expected outcome. Missing cost leaves the total unknown.
+Undecided counts by expected outcome appear under expected_approvals and expected_holds.
 For expected approvals, not_approved includes both incorrect holds and undecided cases.
+`;
+export const ASSESS_USAGE = `Usage: loki verify-pr --history assess FILE REVISION [--evidence-sha256 SHA256 [--protocol FILE --protocol-sha256 SHA256]]
+Assess a local loki.verify-pr-calibration/1 aggregate against its supplied limits.
+Supply labeled_incorrect per risk to report undecided incorrect cases. If omitted, that count is unknown.
+To reconcile an independent cohort, pin the exact aggregate bytes using a digest from the authorized evaluator.
+The digest binds supplied evidence. The evaluator's independence requires separate attestation.
+Provide a separately pinned protocol to reconcile predeclared labels and limits, test/evaluation digest overlap, and unavailable observations.
+REVISION is the full candidate commit. Exit 1 means a limit is unmet, exit 2 means the input is invalid.
+See docs/verify-pr.md for the aggregate format.
 `;
 
 const USAGE = `Usage: loki verify-pr --history [N] [owner/repo]     start the replay in the background
        loki verify-pr --history status [owner/repo]   how far it is, and the summary so far
        loki verify-pr --history score FILE            score synthetic JSON offline (omit FILE for the format)
+       loki verify-pr --history assess FILE REVISION [--evidence-sha256 SHA256]  assess aggregate calibration counts offline
 Replay judges the last N merged pull requests of the repository (this folder's origin when none is named) as the check would have when they were merged, and
 writes one result for each. With no N, as many as fit in an hour. Needs Docker and gh, makes no model call, and posts nothing.
 `;
@@ -280,6 +476,18 @@ export function runHistory(args: readonly string[], cwd: string, host: string, d
     if (!report) return (err(`loki verify-pr: unreadable or invalid synthetic cases\n${SCORE_USAGE}`), 2);
     out(`${JSON.stringify(report)}\n`);
     return 0;
+  }
+  if (rest[0] === "assess") {
+    let report;
+    try {
+      const protocol = rest.length === 9 && rest[5] === "--protocol" && rest[7] === "--protocol-sha256"
+        ? { file: resolve(cwd, rest[6]!), sha256: rest[8]! } : undefined;
+      const pin = (rest.length === 5 || protocol) && rest[3] === "--evidence-sha256" ? rest[4] : undefined;
+      report = rest.length === 3 || pin !== undefined ? calibrationFile(resolve(cwd, rest[1]!), rest[2]!, pin, protocol) : null;
+    } catch { report = null; }
+    if (!report) return (err(ASSESS_USAGE), 2);
+    out(`${JSON.stringify(report)}\n`);
+    return report.meets_all_limits ? 0 : 1;
   }
   const status = rest[0] === "status";
   if (status) rest.shift();

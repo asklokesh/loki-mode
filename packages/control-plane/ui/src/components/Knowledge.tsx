@@ -8,7 +8,7 @@ import { Button, Fold, FoldLine, Tip, type AboutLineProps } from "./Controls";
 import { filtersOf } from "./Repos";
 import { BuiltChapters } from "./Book";
 import { CouldNotRead } from "./Holes";
-import { Learning } from "./Learning";
+import { Learning, OfflineLearning } from "./Learning";
 import { KnowledgeFolder } from "./KnowledgeFolder";
 import { firstSentence } from "./QuestionCard";
 import { Tile, Tiles } from "./Chart";
@@ -147,6 +147,7 @@ export function KnowledgeLine({ noCopy = false, ...p }: AboutLineProps & { noCop
   return (
     <FoldLine label="What Loki knows" state={n ? `${n} source${n === 1 ? "" : "s"} read` : null} quiet={quiet} open={p.open} onToggle={p.onToggle}>
       {p.open ? <>
+        {p.repo.includes("/") && !p.folder ? <OfflineLearning repo={p.repo} /> : null}
         {p.repo.includes("/") && !p.folder && !noCopy ? <Learning key={p.repo} repo={p.repo} /> : null}
         {noCopy ? null : <KnowledgeFolder key={`folder ${p.repo}`} repo={p.repo} />}
         {n === 0 ? null : <Knowledge key={p.repo} repo={p.repo} />}

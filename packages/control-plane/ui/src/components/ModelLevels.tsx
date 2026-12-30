@@ -37,7 +37,7 @@ export function ModelLevels() {
   const toggle = (r: LevelRow): void => setOpen((o) => { const next = new Set(o); if (!next.delete(r.model)) next.add(r.model); return next; });
   const load = useCallback(() => {
     setError(null);
-    getLevels().then(setData, (e: Error) => setError(e.message));
+    getLevels().then(setData, (e: Error) => { setData(null); setError(e.message); });
   }, []);
   useEffect(load, [load]);
   const rows = (data?.rows ?? []).filter((r) => r.kind === ALL).flatMap((r) => [r, ...(open.has(r.model) ? (data?.rows ?? []).filter((k) => k.model === r.model && k.kind !== ALL) : [])]);
@@ -51,7 +51,7 @@ export function ModelLevels() {
             summary={(r) => ({ title: r.kind === ALL ? r.model : `${r.model}, ${kindName(r.kind)}`, facts: r.enough ? `${r.kept_text}, ${r.cost_per_kept} per kept change` : r.kept_text })}
             empty={<Empty small title="No work by any model in this period" />} />
           {rows.length ? <p className="lk-f3">{data.note}</p> : null}
-          <p className="lk-f3">When on, Loki picks the builder's model as work starts here or on a machine joined to this Hub. A model that a person or the project names always wins, and the checker's models are never chosen.</p>
+          <p className="lk-f3">These levels describe past work. Availability and approved model endpoints are checked when work starts. A model named by the person or project takes precedence.</p>
         </>
       )}
     </section>

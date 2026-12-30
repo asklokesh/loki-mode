@@ -52,7 +52,7 @@ export function mount(ctx: RouteCtx): void {
     const r = sqlite.query("select file, size_bytes, with_keys, at from backups where org_id = ? order by at desc limit 1").get(org) as Row | null;
     const store = onServer(sqlite) ? "database server" : "file";
     const last = r ? { file: r.file, at: r.at, size_bytes: r.size_bytes, with_keys: r.with_keys === 1 } : null;
-    const say = store === "database server" ? `${DUMP}.` : last ? "This Hub has been copied." : "This Hub has not been copied yet.";
+    const say = store === "database server" ? `${DUMP}.` : last ? "Latest recorded copy of this Hub. Restore readiness is unchecked." : "This Hub has not been copied yet.";
     return { last, command: "loki control backup <file>", store, say, can: { backup: store === "file" && near(c) && currentActor()?.kind !== "service" } };
   };
 

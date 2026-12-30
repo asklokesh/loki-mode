@@ -260,7 +260,11 @@ export async function holesCmd(rest: string[], env: NodeJS.ProcessEnv, d: HolesD
       const file = resolve(cwd, flags["set"]);
       if (!existsSync(file)) { err(`loki control holes rule: ${file} is not there\n`); return 2; }
       let rule: unknown; try { rule = JSON.parse(readFileSync(file, "utf8")); } catch { err(`loki control holes rule: ${file} is not JSON\n`); return 2; }
-      const r = await hub.call("PUT", "/v1/holes/rule", { rule });
+      const current = await hub.call("GET", "/v1/holes/rule");
+      if (current.status !== 200) { err(`loki control holes rule: ${said(hub, current)}\n`); return 1; }
+      const revision = text(current.body["revision"]);
+      if (!/^[a-f0-9]{64}$/.test(revision)) { err("loki control holes rule: the Hub did not return a rule revision\n"); return 1; }
+      const r = await hub.call("PUT", "/v1/holes/rule", { rule, revision });
       if (r.status !== 200) { err(`loki control holes rule: ${said(hub, r)}\n`); return 1; }
       out(`The rule is set${text(r.body["sha256"]) ? ` (sha256:${text(r.body["sha256"]).slice(0, 16)})` : ""}.\n`); return 0;
     }

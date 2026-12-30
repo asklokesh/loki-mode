@@ -96,11 +96,77 @@ const s3m = (await st.programStatus(R)).status;
 check(j(s3m.merge_order) === j(["lib", "."]) && s1.repos === undefined && s1.merge_order === undefined, "program status S1c: merge_order puts a repository another depends on first, and a goal of one repository has neither repos nor merge_order", j([s3m.merge_order, s1.merge_order]));
 delete p.rec.calls; rg.writeProgram(p.path, p.rec);
 
+// Keep the cost denominator honest when legacy, missing or invalid prices coexist with known charges.
+const { goalLedger, ledgerText } = await import(`${src}/plan/ledger.ts`);
+const costStart = Date.parse("2026-01-01T00:00:00.000Z");
+const costs = { ...p.rec, waves: [], first_opened: new Date(costStart).toISOString(), complete: false,
+  finished_at: null, plan_usd: [0.25, null, -2, Infinity, NaN] };
+const partial = goalLedger(R, costs, [0, 1.5], costStart + 86_400_000);
+check(j([partial.usd, partial.usd_tracked, partial.usd_unmeasured, partial.days]) === j([1.75, 7, 4, 1]) &&
+  ledgerText(partial).some(line => line.includes("$1.75 known (4 of 7 tracked charges unpriced)")), "goal ledger reports known spend and unpriced denominator");
+const unpriced = goalLedger(R, { ...costs, plan_usd: [null, NaN] }, [], costStart - 1);
+check(unpriced.usd === null && unpriced.days === null && unpriced.usd_unmeasured === 2 &&
+  !ledgerText(unpriced).some(line => line.includes("$0.00")), "unknown prices and reversed clocks stay unknown");
+const zero = goalLedger(R, { ...costs, plan_usd: [0], complete: true }, [], costStart + 86_400_000);
+check(zero.usd === 0 && zero.usd_unmeasured === 0 && zero.days === null, "measured zero is retained and missing finish time stays unknown");
+
+const attempt = { ...p.rec.waves[0]!.parts.ok!, state: "held" as const, spent: [null], usd: null, spent_partial: undefined };
+rg.recordAttemptSpend(attempt, 3, { usd: 2, measured: 1, total: 2 });
+rg.recordAttemptSpend(attempt, null, { usd: 1.25, measured: 1, total: 3 });
+rg.recordAttemptSpend(attempt, null, { usd: -3, measured: 1, total: 3 });
+rg.recordAttemptSpend(attempt, null, { usd: 7, measured: 2, total: 2 });
+const measuredAttempt = { ...costs, plan_usd: [], waves: [{ ...p.rec.waves[0]!, parts: { ok: attempt } }] };
+const spendLedger = goalLedger(R, measuredAttempt, [], costStart);
+check(j([spendLedger.usd, spendLedger.usd_partial, spendLedger.usd_tracked, spendLedger.usd_unmeasured]) === j([4.25, 1.25, 5, 4]) &&
+  j(attempt.spent) === j([null, 3, null, null, null]) && attempt.usd === null && rg.spentFloor(measuredAttempt) === Infinity,
+  "goal ledger keeps partial receipt money once and preserves full-spend budget holds");
+const partialOnly = { ...attempt, spent: [null], spent_partial: { 0: { usd: 0.75, measured: 1, total: 2 } } };
+const partialOnlyLedger = goalLedger(R, { ...measuredAttempt, waves: [{ ...p.rec.waves[0]!, parts: { ok: partialOnly } }] });
+check(partialOnlyLedger.usd === 0.75 && partialOnlyLedger.usd_tracked === partialOnlyLedger.usd_unmeasured,
+  "partial-only receipts contribute dollars without pricing their entire attempt");
+
+const stateAgreement = { goal_sha256: "1".repeat(64), id: "2".repeat(64), request_ref: "request-8",
+  owner: "orders", metric: "order_errors", baseline: 1, target: 0, direction: "decrease", window_seconds: 1,
+  observer: { public_key: "3".repeat(64), target: "orders", environment: "staging", min_samples: 1, max_age_s: 600 } } as const;
+type NextOutcome = import("../../../loki-ts/src/plan/record.ts").ProgramOutcome;
+const measurement = { scope: "rehearsal", target: "orders", environment: "staging", move: "ship-20261219T120000Z-112233",
+  record: "ship-20261219T120002Z-223344", expires_at: new Date(Date.now() + 600_000).toISOString(),
+  composite_sha256: "3".repeat(64) } as NonNullable<NextOutcome["measurement"]>;
+const next = (observation: NextOutcome["observation"], m?: NextOutcome["measurement"], replacement?: NextOutcome["replacement"]) =>
+  st.completedOutcomeNext(stateAgreement.goal_sha256.slice(0, 16), { ...stateAgreement, observation, measurement: m, replacement }, true);
+const moveCommand = `loki deploy outcome ${"1".repeat(16)} --move ${measurement.move} --target orders --environment staging --sha256 ${measurement.composite_sha256}`;
+const incident = { state: "open" as const, miss: measurement.record, miss_sha256: "4".repeat(64), opened_at: "2026-12-19T12:00:02.000Z" };
+const missed = { ...measurement, incident };
+const repair = { record: "ship-20261219T120003Z-334455", reported_at: "2026-12-19T12:00:03.000Z", by: "Dana", reference: "fix-8" };
+const replacement = { scope: measurement.scope, target: measurement.target, environment: measurement.environment,
+  move: measurement.move, composite_sha256: measurement.composite_sha256, state: "awaiting_reference",
+  source: { move: "ship-20261219T110000Z-112233", miss: "ship-20261219T110002Z-223344", composite_sha256: "5".repeat(64) } } as NonNullable<NextOutcome["replacement"]>;
+const localRepair = `${moveCommand} --repair-ref REF --miss ${incident.miss} --by NAME`;
+check(next("missed", missed).endsWith(localRepair) && next("stale", missed).endsWith(localRepair) &&
+  !next("missed", missed).includes("--report"), "expired and current misses require the latest installation repair before a passing report");
+check(next("pending", undefined, replacement).endsWith(`${moveCommand} --repair-ref REF --miss ${replacement.source.miss} --by NAME --from-move ${replacement.source.move}`) &&
+  !next("unavailable", undefined, replacement).includes("--move"), "inherited repair names the new move and exact old miss only when confirmed");
+check(next("pending", undefined, { ...replacement, state: "awaiting_observation", repair }).endsWith(moveCommand + " --report FILE") &&
+  next("stale", { ...measurement, incident: { ...incident, state: "awaiting_observation", repair } }).endsWith(moveCommand + " --report FILE"),
+  "a recorded repair on either path needs a fresh signed observation on this move");
+const missedAgain = { ...replacement, state: "missed_again" as const, first_window: { state: "missed" as const,
+  record: incident.miss, sha256: incident.miss_sha256, started_at: "2026-12-19T12:00:01.000Z", admitted_at: incident.opened_at } };
+const recovered = { ...measurement, record: "ship-20261219T120005Z-445566", incident: { ...incident,
+  state: "target_restored" as const, repair, restored_by: "ship-20261219T120005Z-445566" } };
+check(next("missed", missed, missedAgain).endsWith(localRepair) &&
+  next("met", recovered, missedAgain).includes("passing rehearsal") &&
+  next("stale", recovered, missedAgain).endsWith(moveCommand + " --report FILE"),
+  "the current outcome takes precedence over the replacement's first missed window");
+check(next("stale", measurement).includes("stale") && next("unavailable").includes("unconfirmed") &&
+  next("pending").includes("No observation") && st.completedOutcomeNext("a".repeat(16), null, true).includes("agreement is unconfirmed"),
+  "completed build names its pending, stale and unconfirmed outcome work");
+check(next("met", measurement).includes("Production measurement requires its own observation"),
+  "fresh rehearsal does not qualify production");
 // S3: the fields as they were on 11.250.0 (a003d2e426), all still there, and only the new ones beside them
 const keys = (x: object): string => Object.keys(x).sort().join(",");
 const was = ["program_id", "goal", "record", "wave", "state", "waiting_for", "counts", "parts", "acceptance", "questions", "answers", "usd_so_far", "cost_measured", "cost_runs", "elapsed_s", "opened_by", "next"], wasPart = ["id", "wave", "title", "state", "run_id", "receipt", "note"];
 const more = (want: string[], got: object): string => { const k = Object.keys(got); return `missing ${want.filter((x) => !k.includes(x)).join("+") || "none"}, new ${k.filter((x) => !want.includes(x)).join("+") || "none"}`; };
-check(more(was, s1) === "missing none, new ledger+wanted+stop_reason+pull_request" && more(["proven", "total", "open", "dropped"], s1.acceptance) === "missing none, new lines" && more(wasPart, at(s1, "ok")) === "missing none, new label" && s1.parts.every((x: object) => keys(x) === keys(s1.parts[0])), "program status S3: loki status --json keeps every field of the program and of a part that 11.250.0 printed, and adds only the ledger, pull_request, wanted, stop_reason, the goal lines and label", `${more(was, s1)}; part ${more(wasPart, at(s1, "ok"))}`);
+check(more(was, s1) === "missing none, new goal_sha256+ledger+wanted+stop_reason+pull_request" && more(["proven", "total", "open", "dropped"], s1.acceptance) === "missing none, new lines" && more(wasPart, at(s1, "ok")) === "missing none, new label" && s1.parts.every((x: object) => keys(x) === keys(s1.parts[0])), "program status S3: loki status --json keeps every field of the program and of a part that 11.250.0 printed, and adds only the ledger, pull_request, wanted, stop_reason, the goal lines and label", `${more(was, s1)}; part ${more(wasPart, at(s1, "ok"))}`);
 
 // S4: a goal that was stopped is still shown, with its reason and its pull request, and never gives way to an older finished one; an open goal comes first
 const Q = repo("stopped"), then = (path: string, s: number): void => utimesSync(path, s, s), T0 = Math.floor(Date.now() / 1000) - 5000, gone = spawnSync("true").pid!;

@@ -1,7 +1,7 @@
 // The check of a run in the running app (start, stop), what it showed line by line, and the page a person can make of it for people with no sign-in (#925).
 // The app proof is a record of its own, made after the run, with its own route (server routes/proof_page.ts).
 import { useEffect, useRef, useState } from "react";
-import { base, getAppProof, HttpError, shareAppProof, unshareAppProof, type AppProofAnswer, type LineState } from "../api";
+import { base, getAppProof, HttpError, probeWhoami, shareAppProof, unshareAppProof, type AppProofAnswer, type LineState, type WhoAmI } from "../api";
 import { useAct } from "../lib/data";
 import { getProofRun, startProofRun, stopProofRun, type ProofRunView } from "../lib/preview";
 import { Button, Checkbox } from "./Controls";
@@ -12,15 +12,15 @@ import { ListRow, ListRows } from "./Table";
 const WORD: Record<LineState, string> = { shown: "Shown", not_shown: "Not shown", not_runnable: "Could not be checked" };
 const WEIGHT: Record<LineState, Weight> = { shown: undefined, not_shown: "look", not_runnable: "quiet" };
 
-export interface AppProofCardProps { a: AppProofAnswer; busy: boolean; msg: { t: string; bad: boolean } | null; origin: string; onShare: (videos: boolean) => void; onUnshare: () => void; check?: ProofRunView | null; checkBusy?: boolean; checkMsg?: { t: string; bad: boolean } | null; onCheck?: () => void; onStop?: () => void; /** See it already draws this run's lines above */ listed?: boolean }
+export interface AppProofCardProps { a: AppProofAnswer; busy: boolean; msg: { t: string; bad: boolean } | null; origin: string; onShare: (videos: boolean) => void; onUnshare: () => void; canShare?: boolean; check?: ProofRunView | null; checkBusy?: boolean; checkMsg?: { t: string; bad: boolean } | null; onCheck?: () => void; onStop?: () => void; /** See it already draws this run's lines above */ listed?: boolean }
 /** The card, pure in its props. The page is a person's own act: nothing is public before the button, and what the button does is said above it. */
-export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, check, checkBusy, checkMsg, onCheck, onStop, listed }: AppProofCardProps) {
+export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, canShare = true, check, checkBusy, checkMsg, onCheck, onStop, listed }: AppProofCardProps) {
   const [videos, setVideos] = useState(!!a.page?.videos && a.page.current); // the videos somebody watched are the ones on the page, not newer ones
   const said = useRef<HTMLParagraphElement>(null);
   useEffect(() => { if (msg) said.current?.focus(); }, [msg]);
   const p = a.proof;
   // the page outlives the run's folder and a proof that no longer holds: it can always be read and taken down
-  const down = a.page ? <Button kind="harm" disabled={busy} onClick={onUnshare}>Take it down</Button> : null;
+  const down = a.page && canShare ? <Button kind="harm" disabled={busy} onClick={onUnshare}>Take it down</Button> : null;
   const open = a.page ? <Button href={`${origin}${a.page.path}`} target="_blank" rel="noopener noreferrer" icon="ext">Open the page</Button> : null;
   const result = msg ? <p ref={said} tabIndex={-1} className={msg.bad ? "lk-text" : "lk-f2 lk-text"} role="status">{msg.bad ? <Note tone="bad">{msg.t}</Note> : msg.t}</p> : null;
   const start = !!check?.can?.includes("start");
@@ -47,7 +47,7 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, check, 
     {checking}
     <div className="lk-sect">
       <div className="lk-line"><h2>Shown by using the app</h2><LabelWord label={p.label} /></div>
-      <p className="lk-text">{shown} of {p.lines.length} {p.lines.length === 1 ? "line" : "lines"} shown. {p.unproven ?? "Every line works in the running app."}</p>
+      <p className="lk-text">{p.lines.length ? `${shown} of ${p.lines.length} ${p.lines.length === 1 ? "line" : "lines"} shown.` : "No acceptance line result was recorded."}{p.unproven ? ` ${p.unproven}` : ""}</p>
       {listed ? null : <ListRows label="Lines shown by using the app">
         {p.lines.map((l) => <ListRow key={l.n} title={l.line} facts={l.reason ?? undefined} right={<StateWord word={WORD[l.state]} weight={WEIGHT[l.state]} />} />)}
       </ListRows>}
@@ -64,13 +64,13 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, check, 
           {a.page ? <p className="lk-text">{other ? "The page shows another run of this app." : old ? "The page shows an earlier result of this run. Whoever has its address can read it, with no sign-in." : "The page is there. Whoever has its address can read it, with no sign-in."}</p>
             : <p className="lk-text">It shows each line, what the check saw, the result here and on the live link, and the label. Secrets and paths of this computer are taken out. Whoever has its address can read it, with no sign-in.</p>}
           {a.page && a.reach === "this_computer" ? <p className="lk-text">This Hub answers on this computer only. To show the page to somebody else, save it and send them the file.</p> : null}
-          {a.videos > 0 && (!a.page || old || !a.page.videos) ? (
+          {canShare && a.videos > 0 && (!a.page || old || !a.page.videos) ? (
             <Checkbox label={`Put the ${a.videos === 1 ? "video" : `${a.videos} videos`} on the page. Loki cannot check what is on screen in a video, so watch ${a.videos === 1 ? "it" : "them"} first.`} checked={videos} onChange={setVideos} />
           ) : null}
           <div className="lk-line">
             {a.page ? <Button kind="main" href={`${origin}${a.page.path}`} target="_blank" rel="noopener noreferrer" icon="ext">Open the page</Button> : null}
             {a.page ? <a className="lk-btn" href={`${origin}${a.page.path}?save=1`} download>Save it as a file</a> : null}
-            {!a.page || old || (a.videos > 0 && videos && !a.page.videos) ? <Button kind={a.page ? "quiet" : "main"} busy={busy} onClick={() => onShare(videos)}>{busy ? "Making the page" : a.page ? "Put this run on the page" : "Make the page"}</Button> : null}
+            {canShare && (!a.page || old || (a.videos > 0 && videos && !a.page.videos)) ? <Button kind={a.page ? "quiet" : "main"} busy={busy} onClick={() => onShare(videos)}>{busy ? "Making the page" : a.page ? "Put this run on the page" : "Make the page"}</Button> : null}
             {down}
           </div>
         </>}
@@ -84,14 +84,26 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, check, 
 const NONE: AppProofAnswer = { proof: null, problem: null, videos: 0, page: null, reach: "network" };
 
 /** Loads the run's app proof and the check of it. With neither an answer about a check nor a proof or page to show, nothing is drawn. */
-export function AppProof({ source, run, listed, onEnded }: { source: string; run: string; listed?: boolean; onEnded?: () => void }) {
+type AppProofProps = { source: string; run: string; listed?: boolean; onEnded?: () => void };
+export function AppProof(props: AppProofProps) {
+  return <CurrentAppProof key={JSON.stringify([props.source, props.run])} {...props} />;
+}
+
+function CurrentAppProof({ source, run, listed, onEnded }: AppProofProps) {
   const [a, setA] = useState<AppProofAnswer | null>(null);
   const [check, setCheck] = useState<ProofRunView | null>(null);
   const [read, setRead] = useState<"reading" | "read" | "failed">("reading"), [again, setAgain] = useState(0);
+  const [canShare, setCanShare] = useState(false);
   const { busy, said, act } = useAct();
   const checking = useAct();
   const running = check?.state === "running" || check?.state === "waiting";
   const ran = useRef<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    probeWhoami().then(({ status, body }) => { if (live) setCanShare(status === 200 && (body as WhoAmI | null)?.kind === "owner"); })
+      .catch(() => { if (live) setCanShare(false); });
+    return () => { live = false; };
+  }, [again]);
   useEffect(() => {
     const key = `${source}/${run}`;
     if (running) ran.current = key;
@@ -118,14 +130,18 @@ export function AppProof({ source, run, listed, onEnded }: { source: string; run
   // read again when a check ends: it wrote a new record
   useEffect(() => {
     let live = true;
-    getAppProof(source, run).then((x) => { if (live) setA(x); }).catch(() => undefined);
+    getAppProof(source, run).then((x) => { if (live) setA(x); }).catch(() => { if (live) setA(null); });
     return () => { live = false; };
-  }, [source, run, running]);
+  }, [source, run, running, again]);
   // while it runs, the Hub is asked again; `check` changes with every answer, so each answer sets the next question
   useEffect(() => {
     if (!running) return;
     let live = true;
-    const t = setTimeout(() => { getProofRun(source, run).then((x) => { if (live) setCheck(x); }).catch(() => { if (live) setCheck((c) => c && { ...c }); }); }, 3000);
+    const t = setTimeout(() => { getProofRun(source, run).then((x) => { if (live) { setCheck(x); setRead("read"); } }).catch((e: unknown) => {
+      if (!live) return;
+      if (e instanceof HttpError && [401, 403, 404].includes(e.status)) { setCheck(null); setA(null); setRead("read"); }
+      else { setRead("failed"); setCheck((c) => c && { ...c }); }
+    }); }, 3000);
     return () => { live = false; clearTimeout(t); };
   }, [source, run, check, running]);
   const trouble = read === "failed" ? <Note tone="bad">Whether this run can be checked in the running app could not be read. <Button small onClick={() => setAgain((n) => n + 1)}>Try again</Button></Note> : null;
@@ -138,7 +154,8 @@ export function AppProof({ source, run, listed, onEnded }: { source: string; run
     setCheck(await f());
     return "";
   });
-  return <>{trouble}<AppProofCard a={a ?? NONE} busy={busy} msg={said} origin={base()} check={check} checkBusy={checking.busy} checkMsg={checking.said} listed={listed}
+  return <>{trouble}<AppProofCard a={a ?? NONE} busy={busy} msg={said} origin={base()} canShare={canShare && read !== "failed"}
+    check={check && read === "failed" ? { ...check, can: [] } : check} checkBusy={checking.busy} checkMsg={checking.said} listed={listed}
     onCheck={() => press(() => startProofRun(source, run))} onStop={() => press(() => stopProofRun(source, run))}
     onShare={(videos) => change(() => shareAppProof(source, run, videos), "The page is made.")} onUnshare={() => change(() => unshareAppProof(source, run), "The page is taken down.")} /></>;
 }

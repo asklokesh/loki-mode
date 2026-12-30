@@ -55,6 +55,57 @@ await leg("U1: the update button is drawn only when update.can; else the server'
   ok(draw(up.UpdateView, { u: undefined, error: null, onRetry: noop, onPress: noop }).includes("Reading whether"), "loading");
   ok(draw(up.UpdateView, { u: undefined, error: { status: 404, message: "x" }, onRetry: noop, onPress: noop }).includes(up.UPDATE_NOT_ALLOWED), "not allowed");
 });
+await leg("U3: lost update and playbook acknowledgements have separate exact receipts", async () => {
+  const { mkdirSync } = await import("node:fs"), { execFileSync } = await import("node:child_process");
+  const cp = (p: string) => join(ROOT, "packages/control-plane/src", p);
+  const { createApp } = await import(cp("server/app.ts"));
+  const { changes } = await import(cp("db/schema.ts"));
+  const { addProjectRepos, tenantOf } = await import(cp("db/tenancy.ts"));
+  const dir = join(process.argv[3]!, "operation-receipts"), repo = "acme/operation-receipts", owner = "synthetic-receipt-owner";
+  mkdirSync(dir, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+  execFileSync("git", ["remote", "add", "origin", `https://github.com/${repo}.git`], { cwd: dir });
+  const ends: (() => void)[] = [];
+  const h = createApp({ dbPath: join(dir, "control.db"), answerDir: join(dir, "answers"), repoDir: dir, loopbackOnly: true, token: owner, tenancy: true, queue: true,
+    spawnImpl: (async (_args: string[], _cwd: string, ended: () => void) => { ends.push(ended); return { pid: 4_000_003 }; }) as never });
+  const loop = { requestIP: () => ({ address: "127.0.0.1" }) };
+  const call = async (path: string, method = "GET", body?: unknown) => {
+    const r = await h.app.fetch(new Request(`http://127.0.0.1${path}`, { method,
+      headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), loop);
+    return { status: r.status, json: await r.json() as any };
+  };
+  try {
+    const orgId = tenantOf(h.db, null)!;
+    addProjectRepos(h.db, { orgId, repos: [repo] });
+    const changeId = "receipt-change";
+    h.db.insert(changes).values({ changeId, orgId, repo, status: "pr_opened", prUrl: `https://github.com/${repo}/pull/7`,
+      runCount: 0, tampered: 0, partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0,
+      cacheReadTokens: 0, cacheCreationTokens: 0, decisionCount: 0, approvalCount: 0 }).run();
+    const request_id = "48dd9f09-bdad-4c56-a13e-3cbe27166e71", path = `/v1/changes/${changeId}`;
+    ok((await call(path + "/update", "POST", { request_id })).status === 200 && ends.length === 1, "one update started");
+    const pending = await call(path + `?update_request=${request_id}`);
+    ok(pending.json.update.own_receipt.state === "recorded", "exact update receipt survives a dropped reply");
+    ends.shift()?.();
+    const finished = await call(path + `?update_request=${request_id}`);
+    ok(finished.json.update.own_receipt.state === "accepted" && finished.json.update.own_receipt.result === "not_updated", "exact terminal result");
+    const again = await call(path + "/update", "POST", { request_id });
+    ok(again.json.code === "start_request_reserved" && ends.length === 0, "no second update after completion");
+    const made = await call("/v1/playbooks", "PUT", { name: "Receipt rehearsal", body: "Review local results." });
+    const playbook = made.json.playbooks?.[0]?.id;
+    ok(typeof playbook === "string", "playbook created");
+    const run = `/v1/playbooks/${playbook}/run`, goal = "Review the recorded results";
+    const started = await call(run, "POST", { request_id, repo, goal, yes: true });
+    const receipt = await call(`/v1/start-receipts/${request_id}?playbook=${playbook}`);
+    ok(started.status === 200 && typeof started.json.item_id === "string" && receipt.json.item_id === started.json.item_id, "playbook receipt points only to its own queue item");
+    ok((await call(`/v1/start-receipts/${request_id}`)).status === 404, "playbook and ordinary-start receipts are distinct");
+    ok((await call(run, "POST", { request_id, repo, goal: "Different work", yes: true })).json.code === "start_request_reserved", "a replay cannot substitute work");
+    ok((h.db.$client.query("select count(*) n from queue_items").get() as { n: number }).n === 1, "one queued item");
+  } finally {
+    for (const end of ends.splice(0)) end();
+    h.close();
+  }
+});
 await leg("U2: a merge request on another host is shown as its link, read from that host and never from GitHub; on github.com nothing changes", () => {
   const card = (prUrl: string) => draw(gc.DeliveryCard, { /* the words, not their entities */ prUrl, prDraft: null, prState: null, checking: true, delivery: null, head: null, publish: { can: false, whyNot: null, busy: false, msg: null, onPublish: noop }, primary: false, changeId: "c1" }).replace(/&#x27;/g, "'");
   for (const [u, n, h] of [["https://gitlab.example.com/a/b/-/merge_requests/12", "#12", "gitlab.example.com"], ["https://codeberg.org/a/b/pulls/7", "#7", "codeberg.org"]] as const) { const t = card(u); ok(t.includes(`Reading this pull request's state from ${h}.`) && t.includes(`pull request ${n} on ${h}`) && !/GitHub/.test(t) && !t.includes("Reading whether"), t); }

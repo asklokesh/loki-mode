@@ -128,6 +128,11 @@
 #   40. loki-ts/src/util/receipt_surface.ts proofCardOf: drop the ownSteps return (the ONE-PROOF-LINE cell reads "false not run" first).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+if _min_offline; then
+    LOKI_STACKS_REQUIRE=1; export LOKI_STACKS_REQUIRE
+    [ -n "${RV_PREINSTALLED_ROOT:-}" ] && [ -d "$RV_PREINSTALLED_ROOT" ] ||
+        { echo "FAIL: engine10-e2e-stub requires preinstalled Vitest 2.1.9 via RV_PREINSTALLED_ROOT" >&2; exit 2; }
+fi
 unset LOKI_CHANGE_ID LOKI_CHANGE_LINK # A1: a change id set in the calling shell would change every run.started this suite reads
 need bun
 need git
@@ -2660,13 +2665,20 @@ vt_attempts() { # vt_attempts <right: 2|none> -> REPO, RUNDIR, OUT
     [ -n "$rid" ] && git -C "$REPO" rev-parse -q --verify "refs/heads/loki/$rid" >/dev/null && git -C "$REPO" checkout -q "loki/$rid"
 }
 VTDIR="$T/vt-install"; mkdir -p "$VTDIR"; printf '{"private":true}\n' > "$VTDIR/package.json"; VTNM="$VTDIR/node_modules"
-if (cd "$VTDIR" && ${TO[@]+"${TO[@]}"} npm install vitest@2 --no-audit --no-fund --silent >/dev/null 2>&1) && [ -x "$VTNM/.bin/vitest" ]; then
+prepare_attempts_vitest() {
+    if _min_offline || [ -n "${RV_PREINSTALLED_ROOT:-}" ]; then
+        bash "$ROOT/tests/min/run-safety.sh" --stage-fixture-node-modules 2.1.9 "$VTNM" vitest 2.1.9 vitest
+    else
+        (cd "$VTDIR" && ${TO[@]+"${TO[@]}"} npm install vitest@2 --no-audit --no-fund --silent >/dev/null 2>&1)
+    fi
+}
+if prepare_attempts_vitest && [ -x "$VTNM/.bin/vitest" ]; then
     vt_attempts 2
     [ "$(outcome)" = "VERIFIED" ] && [ "$(att_ev)" = "winner=x2 total=3 early=True launched=2" ] && ok "attempts (real vitest 2): attempt 2 is right after a wrong first attempt: VERIFIED, winner x2" || { bad "attempts (real vitest 2): outcome '$(outcome)', attempts '$(att_ev)'"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
     vt_attempts none
     [ -n "$(outcome)" ] && [ "$(outcome)" != "VERIFIED" ] && ok "attempts (real vitest 2): every attempt wrong: not VERIFIED ($(outcome))" || bad "attempts (real vitest 2): all wrong gave '$(outcome)'"
 elif [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then
-    bad "attempts: vitest@2 could not be installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"
+    bad "attempts: Vitest 2.1.9 dependency tree unavailable (LOKI_STACKS_REQUIRE=1: this leg must run here)"
 else
     echo "SKIP: attempts vitest legs (vitest@2 could not be installed, offline?)"
 fi
@@ -7734,7 +7746,7 @@ apeq S20 '1|true|false' "safety list S20: a yes to one route that did not answer
 apeq R5 '130|0|true|true' "app proof R5: a stop while the app starts stops the app, asks no model and leaves the earlier record"
 apeq R6 '1|1|true|1:not_runnable/not_run|the check was stopped before this line was checked' "app proof R6: a stop during the checker's call runs no line and stops the app"
 apeq H1 'true,true,true,true,false,false,false' "app proof H1: the Hub's artifact route allows the record, a line's script and its recordings, and nothing outside app-proof/line-N"
-case "$(apg F1)" in skipped*) echo "SKIP: app proof F1 (port 3000 is in use on this machine)" ;; *) apeq F1 'npm start|true|true|false|false|true|stopped' "app proof F1 (#910): the app starts from a clean checkout of the commit with its documented command and answers; the working copy's .env and database are not in it; the stop ends the process it started" ;; esac
+case "$(apg F1)" in skipped*) echo "SKIP: app-proof-port-3000: port 3000 is in use on this machine" ;; *) apeq F1 'npm start|true|true|false|false|true|stopped' "app proof F1 (#910): the app starts from a clean checkout of the commit with its documented command and answers; the working copy's .env and database are not in it; the stop ends the process it started" ;; esac
 mkdir -p "$T/ap/lk/runs"; cp -R "$T/ap/run1" "$T/ap/lk/runs/e10-ap-1"
 ap_show="$(cd "$T/ap" && LOKI_DIR="$T/ap/lk" LOKI_CONTROL=0 timeout 60 bash "$ROOT/bin/loki" app-proof show e10-ap-1 2>&1; echo "rc=$?")"
 case "$ap_show" in *"App proof: VERIFIED (all 3 lines shown by using the running app)"*"Line 2: shown: Visitors can add a todo and see it listed"*"rc=0") ok "app proof C1: loki app-proof show prints the record of a run, the proof kind and each line, and exits 0 when every line is shown" ;; *) bad "app proof C1: ${ap_show:0:400}" ;; esac
@@ -7958,9 +7970,9 @@ keptCopy(P, S);
 rmSync(part(P));
 let kept = true;
 try { keptCopy(P, `${S}-2`); } catch { kept = false; }
-const up = [["queue", "work"], ["queue", "run"], ["runner", "start"], ["issues", "watch"], ["slack", "serve"], ["queue", "list"], ["runner", "give"], ["queue", "run", "--help"]].map((a) => staysUp(a) ? 1 : 0).join("");
+const up = [["queue", "work"], ["queue", "work-pinned"], ["queue", "run"], ["runner", "start"], ["issues", "watch"], ["slack", "serve"], ["queue", "list"], ["queue", "worker-identity"], ["runner", "give"], ["queue", "run", "--help"], ["queue", "work-pinned", "--help"]].map((a) => staysUp(a) ? 1 : 0).join("");
 console.log(`parts:${existsSync(lost)}:${kept} stays:${up}`);
 ' 2>&1)"
-[ "$ONEVP" = "parts:true:false stays:11111000" ] && ok "ONE VERSION: a kept copy holds every part of the bundle, and a worker that stays up works from one" || bad "ONE VERSION parts gave: $ONEVP"
+[ "$ONEVP" = "parts:true:false stays:11111100000" ] && ok "ONE VERSION: a kept copy holds every part of the bundle, and a worker that stays up works from one" || bad "ONE VERSION parts gave: $ONEVP"
 
 finish

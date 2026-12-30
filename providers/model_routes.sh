@@ -34,8 +34,12 @@ loki_model_route_table() {
 # Echo the active route spec, or nothing when none is configured.
 loki_model_route_spec() {
     local s="${LOKI_MODEL_ROUTE:-}"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
     if [ -z "$s" ]; then
         s="${LOKI_MODEL_OVERRIDE:-}"
+        s="${s#"${s%%[![:space:]]*}"}"
+        s="${s%"${s##*[![:space:]]}"}"
         case "$s" in
             */*) loki_model_route_table "${s%%/*}" >/dev/null 2>&1 || s="" ;;
             *) s="" ;;
@@ -48,18 +52,40 @@ loki_model_route_spec() {
 # Parse a spec. Sets LOKI_ROUTE_KIND, LOKI_ROUTE_MODEL, LOKI_ROUTE_BASE, LOKI_ROUTE_TOKEN_VAR.
 # Returns 1 when the spec is not a usable route.
 loki_model_route_parse() {
-    local spec="${1:-}" kind model entry
+    local spec="${1:-}" kind model entry base token_var authority port
     case "$spec" in */*) ;; *) return 1 ;; esac
     kind="${spec%%/*}"
     model="${spec#*/}"
     [ -n "$model" ] || return 1
     entry="$(loki_model_route_table "$kind")" || return 1
+    base="${entry%%|*}"
+    token_var="${entry#*|}"
+    if [ "$kind" = custom ]; then
+        base="${LOKI_MODEL_BASE_URL:-}"
+        base="${base#"${base%%[![:space:]]*}"}"
+        base="${base%"${base##*[![:space:]]}"}"
+        token_var=LOKI_MODEL_API_KEY
+        local url_pattern='^[hH][tT][tT][pP][sS]?://([^/?#[:space:]]+)'
+        local host_pattern='^(\[[[:xdigit:].:]*:[[:xdigit:].:]*\]|[[:alnum:]_.-]+)(:([0-9]+))?$'
+        [[ "$base" != *[[:space:]]* && "$base" != *\\* && "$base" =~ $url_pattern ]] || return 1
+        authority="${BASH_REMATCH[1]}"
+        [[ "$authority" =~ $host_pattern ]] || return 1
+        port="${BASH_REMATCH[3]:-}"
+        port="${port#"${port%%[!0]*}"}"
+        [ "${#port}" -le 5 ] && [ "${port:-0}" -le 65535 ] || return 1
+    fi
     LOKI_ROUTE_KIND="$kind"
     LOKI_ROUTE_MODEL="$model"
-    LOKI_ROUTE_BASE="${entry%%|*}"
-    LOKI_ROUTE_TOKEN_VAR="${entry#*|}"
-    [ -n "$LOKI_ROUTE_BASE" ] || return 1
+    LOKI_ROUTE_BASE="$base"
+    LOKI_ROUTE_TOKEN_VAR="$token_var"
     return 0
+}
+
+loki_model_route_refusal() {
+    local source=LOKI_MODEL_OVERRIDE
+    [[ "${LOKI_MODEL_ROUTE:-}" == *[![:space:]]* ]] && source=LOKI_MODEL_ROUTE
+    printf 'Set %s to a supported <kind>/<model> route. Custom routes require an HTTP(S) LOKI_MODEL_BASE_URL.\n' "$source" >&2
+    return 2
 }
 
 # Echo the model id served by the active route (empty when none).
@@ -67,8 +93,8 @@ loki_model_route_model() {
     local spec
     spec="$(loki_model_route_spec)"
     [ -n "$spec" ] || return 0
-    loki_model_route_parse "$spec" && printf '%s\n' "$LOKI_ROUTE_MODEL"
-    return 0
+    loki_model_route_parse "$spec" || { loki_model_route_refusal; return 2; }
+    printf '%s\n' "$LOKI_ROUTE_MODEL"
 }
 
 # Gateway lane label (D99 item 1). Mirror of gatewayLaneLabel in model_routes.ts.
@@ -109,7 +135,7 @@ loki_model_route_prefix() {
     local spec dir
     spec="$(loki_model_route_spec)"
     [ -n "$spec" ] || return 0
-    loki_model_route_parse "$spec" || return 0
+    # Keep the refusing wrapper in argv even when a caller ignores parse errors.
     dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
     _LOKI_ROUTE_EXEC=(bash "$dir/model_route_exec.sh")
 }

@@ -4,6 +4,10 @@ Status: built, not yet registered and not yet run against GitHub (github.com or 
 
 A team installs the App and picks repositories. The service then opens one pull request in each picked repository that adds `.github/workflows/loki-verify.yml`, the file that turns on the "Loki verify" check. It is a separately hosted service with its own dependencies: it is not part of the npm package (`package.json` "files" does not list it).
 
+The separate opt-in listener for one enrolled GitHub Enterprise Server repository
+reads incident identity metadata through a local socket. It is not started by the
+workflow setup service. See [Read an enterprise payment incident](../../docs/DEPLOYMENT.md#read-an-enterprise-payment-incident).
+
 ## What it does and does not do
 
 - On `installation.created` and `installation_repositories.added` it queues the picked repositories. On every start it also reads all installations from GitHub and queues all their repositories, so a restart picks up anything a lost queue or a missed webhook left behind (a pass that fails is tried again after 30 seconds, then at growing intervals up to 10 minutes, until one succeeds). Every step is idempotent, so that pass opens only missing pull requests.

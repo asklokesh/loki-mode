@@ -59,9 +59,7 @@ spec:
             {{- with .Values.queue.command }}
             {{- toYaml . | nindent 12 }}
             {{- else }}
-            - loki
-            - queue
-            - work
+            {{- include "autonomi.workerQueueCommand" . | nindent 12 }}
             {{- end }}
           envFrom:
             - configMapRef:

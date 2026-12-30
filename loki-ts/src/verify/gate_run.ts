@@ -44,13 +44,19 @@ export async function runGate(argv: readonly string[], cwd: string, timeoutS: nu
       const child = spawn(argv[0]!, argv.slice(1), { cwd, env: envWithPwd(process.env, cwd), stdio: ["ignore", fd, fd], detached: true });
       const stopWithLoki = (): void => killGroup(child.pid, "SIGKILL");
       process.once("exit", stopWithLoki);
+      let force: ReturnType<typeof setTimeout> | undefined;
+      let finished = false;
       const timer = setTimeout(() => {
         timedOut = true;
         killGroup(child.pid, "SIGTERM");
-        setTimeout(stopWithLoki, 2_000).unref();
+        force = setTimeout(stopWithLoki, 2_000);
+        force.unref();
       }, timeoutS * 1000);
       const end = (n: number): void => {
+        if (finished) return;
+        finished = true;
         clearTimeout(timer);
+        clearTimeout(force);
         process.removeListener("exit", stopWithLoki);
         stopWithLoki(); // what the program left behind in its own group
         done(n);

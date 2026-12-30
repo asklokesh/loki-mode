@@ -4,16 +4,18 @@
 //   ~/.loki/repos/<repo>/deploys/<id>.json the signed statement of one deploy, rollback or acceptance of a held deploy (loki.deploy/1, checked by `loki verify <file>`)
 // A line opens a gate only when its signature holds against a key this machine has: a line somebody typed into the file reads as untrusted.
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
+import { constants, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { privateReport } from "../util/atomic.ts";
 import { basename, dirname, join } from "node:path";
 import { signatureHolds } from "../integrations/delivery.ts";
 import { readEvents } from "../engine10/events.ts";
 import type { Obj } from "../engine10/types.ts";
 import { withAccepted, type Acceptance, type SafetyFinding, type SafetyResult } from "../features/app_safety.ts";
 import { traceIdFor, traceIdOfLog } from "../trace/ids.ts";
+import { incidentProviderPin } from "../util/code_host.ts";
 import { DEPLOY_SCHEMA, pubFor, signDeployRecord, signingKeyProblem } from "../util/receipt_signer.ts";
 import { appendLine, ensureSub, recordDir as recordDirOf, repoId, repoRecord, writeAtomic } from "../util/repo_record.ts";
-import { safeGitSpawn } from "../util/safe_git.ts";
+import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 
 export const ENVIRONMENTS = ["preview", "staging", "production"] as const;
 export type Environment = (typeof ENVIRONMENTS)[number];
@@ -76,6 +78,41 @@ export interface ReadLine extends ShipLine {
   trusted: boolean; // the signature holds against a key of this machine
 }
 
+/** Immutable enrollment in signed ship evidence. It carries no viewer grant. */
+export interface PaymentIncidentScope {
+  enrollment_id: string; org: string; project: string; team: string;
+  host: string; repo: string; app_id: number; installation_id: number; account_id: number; repository_id: number;
+}
+export function paymentIncidentScope(value: unknown): PaymentIncidentScope | undefined {
+  if (!isObj(value) || Object.keys(value).length !== 10) return;
+  const { enrollment_id, org, project, team, host, repo, app_id, installation_id, account_id, repository_id } = value;
+  const id = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+  const key = (v: unknown): v is string => typeof v === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(v);
+  if (!key(enrollment_id) || !key(org) || !key(project) || !key(team) ||
+      typeof host !== "string" || host === "github.com" || typeof repo !== "string" ||
+      !id(app_id) || !id(installation_id) || !id(account_id) || !id(repository_id)) return;
+  const pin = incidentProviderPin({ host, repo, app_id, installation_id, account_id, repository_id });
+  return pin ? { enrollment_id, org, project, team, ...pin } : undefined;
+}
+
+export function paymentDeployScope(lines: readonly ReadLine[], site: { deploy: string; target: string; environment: Environment; commit: string }): PaymentIncidentScope | undefined {
+  const rows = settled(lines).filter(line => line.kind === "deploy" && line.trusted && line.id === site.deploy &&
+    line.target === site.target && line.environment === site.environment && line.commit === site.commit &&
+    line.data.end === "accepted" && line.data.rehearsal !== true && line.data.scope !== "offline_simulation" && line.data.scope !== "rehearsal");
+  return rows.length === 1 ? paymentIncidentScope(rows[0]!.data.incident_scope) : undefined;
+}
+
+/** Match a literal configured HTTPS origin. No SSH port inference or network request. */
+export function paymentIncidentOrigin(dir: string, host: string, repo: string): boolean {
+  try {
+    const urls = safeGit(dir, ["config", "--get-all", "remote.origin.url"]).trim().split("\n");
+    if (urls.length !== 1 || !urls[0]!.startsWith("https://")) return false;
+    const remote = new URL(urls[0]!);
+    return remote.origin === `https://${host}` && !remote.username && !remote.password && !remote.search && !remote.hash &&
+      remote.pathname.replace(/\/$/, "").replace(/\.git$/i, "").toLowerCase() === `/${repo}`;
+  } catch { return false; }
+}
+
 export const newShipId = (now: Date): string => `ship-${now.toISOString().replace(/[-:]/g, "").slice(0, 15)}Z-${randomBytes(3).toString("hex")}`;
 export const shipFile = (recordDir: string): string => join(recordDir, "ship.jsonl");
 
@@ -113,22 +150,7 @@ export function effectBytes(root: string, relativeFile: string, limit = EFFECT_B
   return privateReport(path, limit);
 }
 
-export function privateReport(path: string, limit: number): Buffer {
-  const invalid = () => new Error("unsafe observation file");
-  if (typeof process.getuid !== "function" || !constants.O_NOFOLLOW || !constants.O_NONBLOCK) throw invalid();
-  const uid = process.getuid();
-  const entry = lstatSync(path);
-  if (!entry.isFile() || entry.nlink !== 1 || entry.uid !== uid || entry.mode & 0o077 || entry.size > limit) throw invalid();
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const same = (s: typeof entry) => s.dev === entry.dev && s.ino === entry.ino && s.size === entry.size &&
-      s.ctimeMs === entry.ctimeMs && s.mtimeMs === entry.mtimeMs && s.nlink === 1 && s.isFile();
-    if (!same(fstatSync(fd))) throw invalid();
-    const b = Buffer.alloc(entry.size + 1), n = readSync(fd, b, 0, b.length, 0);
-    if (n !== entry.size || !same(fstatSync(fd)) || !same(lstatSync(path))) throw invalid();
-    return b.subarray(0, n);
-  } finally { closeSync(fd); }
-}
+export { privateReport };
 
 function parsed(text: string): ReadLine | null {
   let j: unknown;
@@ -232,13 +254,16 @@ export const nowOf = (l: ReadLine): Now | null => {
   return n && typeof n === "object" && ["live", "held", "unknown"].includes(n.state) ? n : null;
 };
 /** A line that says what is in an environment. An acceptance is one: the same build is there, and it is not held any more. */
-const withdrawn = (l: ReadLine): boolean => l.trusted && l.kind === "deploy" && l.data["end"] === "withdrawn" &&
-  l.data["rehearsal"] === true && l.data["provider"] === "rehearsal" && !nowOf(l) && (
-    (l.data["phase_effects"] === true && l.data["phased"] === true && typeof l.data["retained"] === "string" && typeof l.data["program_move"] === "string") ||
-    (typeof l.data["program_move"] === "string" && l.data["reason"] === "program service approval or window changed before activation" &&
-      (l.data["retained"] === null || typeof l.data["retained"] === "string")) ||
-    (l.data["program_move"] === undefined && l.data["reason"] === "delivery stopped before activation" &&
-      (l.data["retained"] === null || typeof l.data["retained"] === "string")));
+const withdrawn = (l: ReadLine): boolean => {
+  const { end, provider, rehearsal, retained, reason, phase_effects, phased, program_move, schema_write } = l.data;
+  if (!l.trusted || l.kind !== "deploy" || end !== "withdrawn" || nowOf(l) ||
+      (retained !== null && typeof retained !== "string")) return false;
+  if (schema_write === "blocked" || schema_write === "aborted") return typeof provider === "string" && typeof reason === "string" && !!reason;
+  return rehearsal === true && provider === "rehearsal" && (
+    (phase_effects === true && phased === true && typeof retained === "string" && typeof program_move === "string") ||
+    (typeof program_move === "string" && reason === "program service approval or window changed before activation") ||
+    (program_move === undefined && reason === "delivery stopped before activation"));
+};
 export const isMove = (l: ReadLine): boolean => l.trusted && !withdrawn(l) && (l.kind === "deploy" || l.kind === "rollback" || l.kind === "accept") && l.target !== null && l.environment !== null;
 
 /** The owner of the destination immediately before this deployment, even if a commit was deployed several times. */
@@ -261,8 +286,9 @@ export function standings(lines: readonly ReadLine[]): Standing[] {
   // the exact matching reservation, leaving any uncertain start visible.
   const held = lines.filter(withdrawn);
   for (const l of lines.filter(isMove)) {
-    if (l.kind === "deploy" && l.data["end"] === "started" && l.data["rehearsal"] === true && l.data["provider"] === "rehearsal" && !l.data["data"] &&
+    if (l.kind === "deploy" && l.data["end"] === "started" && !l.data["data"] &&
         held.some(h => h.id === l.id && h.target === l.target && h.environment === l.environment && h.commit === l.commit &&
+          h.data["provider"] === l.data["provider"] && h.data["rehearsal"] === l.data["rehearsal"] &&
           h.data["program_move"] === l.data["program_move"] && h.data["target_sha256"] === l.data["target_sha256"] &&
           h.data["phased"] === l.data["phased"] && h.data["phase_effects"] === l.data["phase_effects"] &&
           h.data["retained"] === (out.get(`${l.target} ${l.environment}`)?.deploy ?? null) &&

@@ -144,7 +144,7 @@ export function useStops(tick: unknown, on = true): { stops: StopView[]; inForce
     let alive = true;
     afterRuns(() => { if (!alive) return; getStops().then((r) => { if (alive) setStops(r.stops); }, (e: unknown) => { if (alive && notServed(e)) setStops([]); }); // an older Hub has no /v1/stop: nothing to show. A read that failed says nothing, so a stop in force stays on screen
     // With tenancy on, only the owner may stop or forget; tenancy off (no whoami route) means this page is the owner's.
-    void probeWhoami().then(({ status, body }) => { if (alive) setMayStop(!(status === 200 && (body as { kind?: string } | null)?.kind !== "owner")); }); });
+    void probeWhoami().then(({ status, body }) => { if (alive) setMayStop(status === 404 || (status === 200 && (body as { kind?: string } | null)?.kind === "owner")); }); });
     return () => { alive = false; };
   }, [tick, changed, on]);
   return { stops, inForce: stops.some((s) => s.kind === "all" && !s.lifted_at), mayStop };
@@ -311,9 +311,30 @@ export function useSide(tick: unknown, on = true): { runners: number | null; vie
 export function useTenancy(): { on: boolean; who: WhoAmI | null; state: "loading" | "ready" | "error" } {
   const [t, setT] = useState<{ on: boolean; who: WhoAmI | null; state: "loading" | "ready" | "error" }>({ on: false, who: null, state: "loading" });
   useEffect(() => {
-    let alive = true;
-    void probeWhoami().then(({ status, body }) => { if (alive) setT(tenancyFrom(status, body) ? { on: true, who: status === 200 ? (body as WhoAmI) : null, state: "ready" } : { on: false, who: null, state: status === 0 || status >= 500 ? "error" : "ready" }); });
-    return () => { alive = false; };
+    let alive = true, pending = false, retrying = false, delay = 2000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const probe = async (): Promise<void> => {
+      if (pending || !alive) return;
+      clearTimeout(timer);
+      pending = true;
+      const { status, body } = await probeWhoami();
+      pending = false;
+      if (!alive) return;
+      retrying = status === 0 || status === 429 || status >= 500;
+      if (retrying) {
+        setT({ on: false, who: null, state: "error" });
+        timer = setTimeout(() => void probe(), delay);
+        delay = Math.min(delay * 2, 60000);
+        return;
+      }
+      setT(tenancyFrom(status, body)
+        ? { on: true, who: status === 200 ? (body as WhoAmI) : null, state: "ready" }
+        : { on: false, who: null, state: "ready" });
+    };
+    const resume = () => { if (retrying) void probe(); };
+    window.addEventListener("online", resume);
+    void probe();
+    return () => { alive = false; clearTimeout(timer); window.removeEventListener("online", resume); };
   }, []);
   return t;
 }
@@ -451,47 +472,68 @@ export function useNeeds(tick: unknown, f: { repo?: string | null; person?: stri
 
 /** The list of work the new Work page draws: the first page and then, as the person scrolls, the next ones by cursor, never the whole store. The counts by state and the total are the
  *  server's for the filters asked; the rows are only those loaded. A refresh reads the pages loaded so far again, and an answer to an older question is dropped. */
-export interface WorkIndexState { data: WorkIndexResponse | null; rows: WorkItem[]; error: string | null; loading: boolean; hasMore: boolean; more: () => void; retry: () => void }
-export function useWorkIndex(q: WorkIndexQuery, refresh: unknown): WorkIndexState {
-  const [data, setData] = useState<WorkIndexResponse | null>(null);
-  const [rows, setRows] = useState<WorkItem[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+export interface WorkIndexState { data: WorkIndexResponse | null; rows: WorkItem[]; error: string | null; denied: boolean; loading: boolean; hasMore: boolean; more: () => void; retry: () => void }
+const EMPTY_WORK_INDEX: WorkItem[] = [];
+export function useWorkIndex(q: WorkIndexQuery, refresh: unknown, enabled = true): WorkIndexState {
+  const key = JSON.stringify(q);
+  const [snapshot, setSnapshot] = useState<{ key: string; data: WorkIndexResponse; rows: WorkItem[] } | null>(null);
+  const [failure, setFailure] = useState<{ key: string; message: string; denied: boolean } | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
   const [again, setAgain] = useState(0);
-  const turn = useRef(0), loaded = useRef(0), key = JSON.stringify(q), lastKey = useRef(key);
+  const turn = useRef(0), loaded = useRef({ key, pages: 0 }), paginating = useRef<number | null>(null);
+  const current = enabled && snapshot?.key === key ? snapshot : null;
+  const issue = enabled && failure?.key === key ? failure : null;
   useEffect(() => {
-    const my = ++turn.current, keep = Math.max(loaded.current, 1);
-    if (lastKey.current !== key) { lastKey.current = key; loaded.current = 0; setRows([]); setData(null); }
-    setLoading(true);
+    if (!enabled) return;
+    const my = ++turn.current, keep = loaded.current.key === key ? Math.max(loaded.current.pages, 1) : 1;
+    setPending(key);
+    const failed = (e: unknown) => {
+      if (my !== turn.current) return;
+      const denied = e instanceof HttpError && [401, 403, 404].includes(e.status);
+      if (denied) setSnapshot(null);
+      setFailure({ key, message: (e as Error).message || "Could not load the work list.", denied });
+    };
     pageRead(() => { if (my === turn.current) void (async (): Promise<void> => {
       const out = new Map<string, WorkItem>();
       let first: WorkIndexResponse | null = null, cursor: string | null = null;
       for (let pages = 0; pages < keep; pages++) {
         const r: WorkIndexResponse = await getWorkIndex({ ...q, cursor });
+        if (my !== turn.current) return;
         first ??= r;
         for (const w of r.work) out.set(w.id, w);
         cursor = r.next_cursor;
         if (!cursor) break;
       }
-      if (my !== turn.current) return;
-      loaded.current = Math.max(1, pageCount(out.size, q.limit));
-      setData({ ...first!, next_cursor: cursor }); setRows([...out.values()]); setError(null);
-    })().catch((e: unknown) => { if (my === turn.current) setError((e as Error).message || "Could not load the work list."); })
-      .finally(() => { if (my === turn.current) setLoading(false); }); });
-  }, [key, refresh, again]); // eslint-disable-line react-hooks/exhaustive-deps -- key holds q
+      loaded.current = { key, pages: Math.max(1, pageCount(out.size, q.limit)) };
+      setSnapshot({ key, data: { ...first!, next_cursor: cursor }, rows: [...out.values()] });
+      setFailure(null);
+    })().catch(failed).finally(() => { if (my === turn.current) setPending(null); }); });
+    return () => { turn.current++; };
+  }, [key, refresh, again, enabled]); // eslint-disable-line react-hooks/exhaustive-deps -- key holds q
+  const cursor = current?.data.next_cursor;
   const more = useCallback((): void => {
-    const my = turn.current, cursor = data?.next_cursor;
-    if (!cursor) return;
-    setLoading(true);
+    const my = turn.current;
+    if (!enabled || !cursor || pending === key || paginating.current === my) return;
+    paginating.current = my;
+    setPending(key);
     getWorkIndex({ ...q, cursor }).then((r) => {
       if (my !== turn.current) return;
-      loaded.current += 1;
-      setRows((had) => [...had, ...r.work.filter((w) => !had.some((o) => o.id === w.id))]);
-      setData((had) => (had ? { ...had, states: r.states, total: r.total, next_cursor: r.next_cursor } : r));
-    }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false));
-  }, [data?.next_cursor, key]); // eslint-disable-line react-hooks/exhaustive-deps -- key holds q
+      loaded.current = { key, pages: loaded.current.pages + 1 };
+      setSnapshot((had) => had?.key === key ? { key, data: { ...had.data, states: r.states, total: r.total, next_cursor: r.next_cursor }, rows: [...had.rows, ...r.work.filter((w) => !had.rows.some((o) => o.id === w.id))] } : had);
+      setFailure(null);
+    }).catch((e: unknown) => {
+      if (my !== turn.current) return;
+      const denied = e instanceof HttpError && [401, 403, 404].includes(e.status);
+      if (denied) setSnapshot(null);
+      setFailure({ key, message: (e as Error).message || "Could not load more work.", denied });
+    }).finally(() => {
+      if (paginating.current === my) paginating.current = null;
+      if (my === turn.current) setPending(null);
+    });
+  }, [cursor, key, pending, enabled]); // eslint-disable-line react-hooks/exhaustive-deps -- key holds q
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
-  return { data, rows, error, loading, hasMore: !!data?.next_cursor, more, retry };
+  return { data: current?.data ?? null, rows: current?.rows ?? EMPTY_WORK_INDEX, error: issue?.message ?? null, denied: issue?.denied ?? false,
+    loading: enabled && (pending === key || (!current && !issue)), hasMore: !!cursor, more, retry };
 }
 const pageCount = (rows: number, size = 100): number => Math.ceil(rows / Math.max(size, 1));
 

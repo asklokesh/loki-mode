@@ -14,6 +14,7 @@ import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
+import { companyReadiness } from "./org_ready.ts";
 
 /** The company this request is about: the caller's own, or for the Hub's owner the one they name (?company=), else the only one. */
 export function companyAsked(ctx: Pick<RouteCtx, "db">, c: Context): { id: string; place: CompanyPlace | null } | Response {
@@ -67,8 +68,12 @@ export function mount(ctx: RouteCtx): void {
     const at = companyAsked(ctx, c);
     if (at instanceof Response) return at;
     const d = describeCompany(db, at.id);
+    const actor = currentActor();
+    const mayReadReadiness = !actor || actor.kind === "owner" ||
+      (actor.kind !== "service" && ROLE_SCOPES[actor.role].every(scope => actor.scopes.includes(scope)));
     // a viewer reads figures; who else reads them is the admin's to know
-    return c.json({ company: at.place?.role === "viewer" ? { ...d, members: undefined } : d, role: at.place?.role ?? "owner" });
+    return c.json({ company: at.place?.role === "viewer" ? { ...d, members: undefined } : d, role: at.place?.role ?? "owner",
+      ...(mayReadReadiness ? { readiness: ctx.sqlite ? companyReadiness(ctx.sqlite, at.id) : null } : {}) });
   });
   const change = (c: Context, role: string | null): Response => {
     const at = companyAsked(ctx, c);

@@ -4,6 +4,7 @@ import { deviceEndpoint, disable, enable, getPush, removeSub, supported, testPus
 import { Button, Checkbox, Switch } from "./Controls";
 import { Loading, Note, plainTimes, Unread } from "./Status";
 import { ListRow, ListRows } from "./Table";
+import { href } from "../lib/router";
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -33,6 +34,9 @@ export function Notices() {
     <section className="lk-sect" aria-label="Notices on this device">
       <h2>Notices on this device</h2>
       <p className="lk-f2">{dead ? whyNot ?? data.say : data.say}</p>
+      {data.attention_notice || data.news?.also ? <p><strong>Recent attention notice.</strong> <a className="lk-link" href={href.home()}>Check what needs you</a>.</p> : null}
+      {data.news ? <p className="lk-f2"><strong>Work update.</strong> {data.news.body}
+        {/^#work\/[^/?#]+$/.test(data.news.open) ? <> <a className="lk-link" href={data.news.open}>Open the work</a>.</> : null}</p> : null}
       {!dead && whyNot && whyNot !== data.say ? <Note tone="bad">{whyNot}</Note> : null}
       {dead ? null : <p className="lk-line"><Switch label="Tell me when Loki needs me" checked={on} disabled={busy} onChange={(v) => change(v ? enable(data.key) : disable(data.subs))} /><span>Tell me when Loki needs me</span></p>}
       {!dead && own ? <Checkbox label="Also tell this device when work I started ends" checked={own.ends === true} disabled={busy} onChange={(v) => change(enable(data.key, v))} /> : null}

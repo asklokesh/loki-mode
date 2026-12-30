@@ -216,10 +216,20 @@ export function mount(ctx: RouteCtx): void {
       .run(l.id, org(), l.adapter, l.channel, l.thread, l.chat_user, l.person, l.kind, redactSecrets(l.text).slice(0, CLIP), l.trace_id, l.at).changes > 0;
   const say = async (a: ChatAdapter, m: Pick<ChatMention, "channel" | "thread">, from: string, text: string, kind: "say" | "answer" | "refused" = "say"): Promise<boolean> => {
     const clipped = redactSecrets(text).slice(0, CLIP), trace = traceOfAct(null, from);
+    const id = `${from}:${kind}`, claim = `post:${id}`, scope = org();
+    const sent = sql().query("select text from chat_lines where org_id = ? and adapter = ? and id = ? and channel = ? and thread = ? and chat_user = 'loki'")
+      .get(scope, a.name, id, m.channel, m.thread) as { text: string } | null;
+    if (sent) return sent.text === clipped;
+    // Persist the claim before the remote call. A crash or a lost receipt cannot justify a second post.
+    if (!fresh(a.name, claim)) return false;
     const r = await a.post({ channel: m.channel, thread: m.thread }, clipped, doorEnv(a));
-    act("post", from, r.ok ? "posted" : "failed", trace);
-    if (!r.ok) return false;
-    keep({ id: `${from}:${kind}`, adapter: a.name, channel: m.channel, thread: m.thread, chat_user: "loki", person: null, kind, text: clipped, trace_id: trace, at: new Date().toISOString() });
+    if (org() !== scope) return false;
+    act("post", from, r.ok ? "posted" : r.unsure ? "unconfirmed" : "failed", trace);
+    if (!r.ok) {
+      if (!r.unsure) sql().query("delete from chat_seen where org_id = ? and adapter = ? and event_id = ?").run(scope, a.name, claim);
+      return false;
+    }
+    keep({ id, adapter: a.name, channel: m.channel, thread: m.thread, chat_user: "loki", person: null, kind, text: clipped, trace_id: trace, at: new Date().toISOString() });
     return true;
   };
 
@@ -381,7 +391,7 @@ export function mount(ctx: RouteCtx): void {
     tries.set(key, { n: n + 1, next: Date.now() + 30_000 * 2 ** n });
   };
   const askKey = (asks: NonNullable<WorkEnd["asks"]>): string => `:ask:${createHash("sha256").update(`${asks.source}/${asks.run}\n${asks.question}`).digest("hex").slice(0, 12)}`;
-  /** A question the work is stopped on is said once in its thread; the line stays open, so the true end is told later. The key is taken before the post and given back only when the post failed. */
+  /** A question waiting on a person is said in its thread. The separate post claim keeps uncertain sends from repeating. */
   const tellAsk = async (a: ChatAdapter, l: Line, asks: NonNullable<WorkEnd["asks"]>): Promise<void> => {
     const key = `${l.id}${askKey(asks)}`;
     if (!on() || !due(key) || !fresh(a.name, key)) return;

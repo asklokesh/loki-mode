@@ -6,6 +6,7 @@ import { privateReport } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { repeatedName } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import type { Context } from "hono";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
+import { regionalCapacity } from "./queue.ts";
 import { previewTeam, teamProposal, teamSpent } from "../../db/caps.ts";
 import { retireTeam } from "../../db/prune.ts";
 import { meterPeriod } from "../../db/usage.ts";
@@ -45,7 +46,11 @@ export function mount(ctx: RouteCtx): void {
     const count = (table: "team_members" | "team_repos", team: string): number => Number((sqlite.query(`select count(*) as n from ${table} where org_id = ? and team_id = ?`).get(org, team) as { n: number }).n);
     const teams = list.map((t) => {
       const pool = sqlite.query("select usd, owner from team_pools where org_id = ? and team = ?").get(org, t.id) as { usd: number; owner: string } | null;
-      return { team: t.id, name: t.name, spent_usd: dollars(teamSpent(db, org, t.id, at).micros), pool_usd: pool ? dollars(Number(pool.usd)) : null, owner: pool?.owner ?? null, people: count("team_members", t.id), repos: count("team_repos", t.id) };
+      const repos = sqlite.query("select repo from team_repos where org_id = ? and team_id = ?").all(org, t.id) as { repo: string }[];
+      const actor = currentActor(), allowed = actor?.kind !== "owner" ? actor?.repos : null;
+      const visible = repos.map(r => r.repo.toLowerCase()).filter(repo => allowed?.includes(repo) ?? true);
+      return { team: t.id, name: t.name, spent_usd: dollars(teamSpent(db, org, t.id, at).micros), pool_usd: pool ? dollars(Number(pool.usd)) : null, owner: pool?.owner ?? null, people: count("team_members", t.id), repos: repos.length,
+        ...(ctx.queue ? { regional_capacity: regionalCapacity(sqlite, org, visible, at) } : {}) };
     });
     const set = teams.filter((t) => t.pool_usd !== null).length;
     const say = teams.length === 0 ? "No teams yet." : set === 0 ? "No team has a shared budget yet." : `${set} of ${teams.length} team${teams.length === 1 ? "" : "s"} ${set === 1 ? "has" : "have"} a shared budget.`;

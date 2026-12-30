@@ -10,21 +10,28 @@ const qs = (o: Record<string, string | null | undefined>): string => {
 };
 
 export type ProblemState = "watching" | "fix_proposed" | "live" | "stopped" | "still_happening" | "cannot_tell";
-export interface ProblemView { id: string; title: string; times: number; first_at: string; last_at: string; state: ProblemState; say: string; work: { source_id: string | null; run_id: string | null; pr_url: string | null; label: string | null } | null; live_at: string | null; before: number | null; after: number | null; checked_at: string | null }
-export interface LookAfterAnswer { target: string; on: boolean; waits: boolean; job: string | null; address: string | null; sender: string; sender_at?: string | null; say: string; mark: PartMark; can: { switch: boolean }; shown?: JobShown | null; problems: ProblemView[] }
+export interface ProblemView { deployment?: { id: string; repo: string; target: string; environment: "production"; commit: string | null } | null; id: string; title: string; times: number; first_at: string; last_at: string; state: ProblemState; say: string; work: { source_id: string | null; run_id: string | null; pr_url: string | null; label: string | null } | null; live_at: string | null; before: number | null; after: number | null; checked_at: string | null }
+export interface LookAfterAnswer { target: string; on: boolean; waits: boolean; job: string | null; monitor_owner?: string | null; address: string | null; sender: string; sender_at?: string | null; say: string; mark: PartMark; can: { switch: boolean }; shown?: JobShown | null; problems: ProblemView[] }
 /** A job file nobody said yes to yet, as the person has to read it; the yes names its sha256. */
 export interface JobShown { file: string; sha256: string; what: string; where: string; senders: string[]; leave: { actions: string[]; until?: string; limit?: number; limit_usd?: number }; owner: string; stand_in: string }
 export const getLookAfter = (target: string, repo: string | null): Promise<LookAfterAnswer> => hubGet(`/v1/ship/look-after${qs({ target, repo })}`);
 export const setLookAfter = (target: string, repo: string | null, on: boolean, sha256: string | null = null): Promise<LookAfterAnswer> => sendJson("POST", "/v1/ship/look-after", { target, ...(repo ? { repo } : {}), on, ...(on && sha256 ? { sha256 } : {}) });
 
 export type UpdateState = "running" | "updated" | "not_updated" | "up_to_date";
-export interface ChangeUpdate { can: boolean; why: string | null; last: { at: string; state: UpdateState; say: string } | null }
+export interface ChangeUpdate {
+  can: boolean; why: string | null; last: { at: string; state: UpdateState; say: string } | null;
+  start_receipts?: boolean;
+  own_receipt?: { state: "unconfirmed" | "recorded" | "accepted" | "refused"; result?: Exclude<UpdateState, "running"> } | null;
+}
 /** The update part of GET /v1/changes/:id; null when the server (an older one) sent none. */
-export const getChangeUpdate = async (changeId: string): Promise<ChangeUpdate | null> => ((await hubGet<{ update?: ChangeUpdate }>(`/v1/changes/${encodeURIComponent(changeId)}`)).update ?? null);
-export const startUpdate = (changeId: string): Promise<{ ok: boolean; say: string; request: string | null }> => sendJson("POST", `/v1/changes/${encodeURIComponent(changeId)}/update`, {});
+export const getChangeUpdate = async (changeId: string, requestId?: string): Promise<ChangeUpdate | null> =>
+  ((await hubGet<{ update?: ChangeUpdate }>(`/v1/changes/${encodeURIComponent(changeId)}${requestId ? `?update_request=${encodeURIComponent(requestId)}` : ""}`, { fresh: true })).update ?? null);
+export const startUpdate = (changeId: string, requestId?: string): Promise<{ ok: boolean; say: string; request: string | null }> =>
+  sendJson("POST", `/v1/changes/${encodeURIComponent(changeId)}/update`, requestId ? { request_id: requestId } : {});
 
 export interface RunCostAnswer {
   ok: true; running: boolean; spent_usd: number | null; minutes: number | null;
+  spend_coverage?: "complete" | "partial" | "unknown"; spend_reason?: string | null;
   quoted: { usd_low: number; usd_high: number; from: "here" | "other-projects"; runs: number } | null;
   pace: { usd: number | null; say: string } | null;
   bought: { lines_done: number | null; per_line_usd: number | null; merged: boolean | null; tries: number; per_merged_usd: number | null; own_retries_usd: number | null; say: string } | null;

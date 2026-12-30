@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { installRoot } from "./paths.ts";
 
-export interface FirstLabel { started_at: string; since: "the install" | "your first Loki command"; steps: { step: string; at: string }[]; label?: string; seconds?: number }
+export interface FirstLabel { started_at: string; since: "the install" | "the first timed step" | "your first Loki command"; steps: { step: string; at: string }[]; label?: string; seconds?: number }
 export interface ClockEnv { env?: NodeJS.ProcessEnv; now?: number; root?: string }
 
 /** A clock older than this measures a night's sleep, not a first run. */
@@ -37,11 +37,15 @@ function open(o: ClockEnv): { file: string; clock: FirstLabel; now: number } | n
   if (existsSync(file)) {
     let clock: FirstLabel;
     try { clock = JSON.parse(readFileSync(file, "utf8")) as FirstLabel; } catch { return null; }
-    return clock.label || !Array.isArray(clock.steps) || !(now - Date.parse(clock.started_at) < WINDOW_MS) ? null : { file, clock, now };
+    const elapsed = now - Date.parse(clock.started_at);
+    if (clock.label || !Array.isArray(clock.steps) || !(elapsed >= 0 && elapsed < WINDOW_MS)) return null;
+    if (clock.since === "your first Loki command") clock.since = "the first timed step";
+    if (clock.since !== "the install" && clock.since !== "the first timed step") return null;
+    return { file, clock, now };
   }
   if (USED.some((x) => existsSync(join(home, x)))) return null;
   const made = installedAt(o.root ?? installRoot(), now);
-  return { file, clock: { started_at: new Date(made ?? now).toISOString(), since: made === null ? "your first Loki command" : "the install", steps: [] }, now };
+  return { file, clock: { started_at: new Date(made ?? now).toISOString(), since: made === null ? "the first timed step" : "the install", steps: [] }, now };
 }
 
 function save(file: string, clock: FirstLabel): void {

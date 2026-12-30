@@ -29,14 +29,16 @@ export interface RunCostViewProps { a: RunCostAnswer | null; error: { status: nu
 export function RunCostView({ a, error, onRetry }: RunCostViewProps) {
   if (error && (error.status === 403 || error.status === 404)) return <p className="lk-f3 lk-sm">Your sign-in may not read what this run cost.</p>;
   if (!a) return error ? <ErrorNote title="Not read" what={error.message} action={<Button onClick={onRetry}>Try again</Button>} /> : <Loading what="Reading what it cost" rows={1} />;
-  if (a.running) return a.pace && a.pace.usd !== null ? <p className="lk-text" role="status">{a.pace.say}</p> : null; // the card around it already says what is spent, or that nothing is measured
+  if (a.running) return a.pace && (a.pace.usd !== null || a.spend_reason) ? <p className="lk-text" role="status">{a.pace.say}</p> : null;
   const b = a.bought;
-  if (!b && a.spent_usd === null) return <p className="lk-f3 lk-sm">Not measured: this run recorded no cost.</p>;
+  const partial = a.spend_coverage === "partial";
+  if (!b && a.spent_usd === null) return <p className="lk-f3 lk-sm">{a.spend_reason ?? "Not measured: this run recorded no cost."}</p>;
   return (
     <FactList items={[
-      ["Cost", a.spent_usd !== null ? `${usd(a.spent_usd)}${typeof a.minutes === "number" ? `, ${minutesWord(a.minutes)}` : ""}${a.quoted ? `; quoted ${usd(a.quoted.usd_low)} to ${usd(a.quoted.usd_high)}` : ""}` : null],
-      ["Per finished line", b?.per_line_usd != null ? `${usd(b.per_line_usd)}${b.lines_done !== null ? ` over ${b.lines_done} line${b.lines_done === 1 ? "" : "s"}` : ""}` : null],
-      ["Per merged change", b?.per_merged_usd != null ? `${usd(b.per_merged_usd)} over ${b.tries} ${b.tries === 1 ? "try" : "tries"}` : null],
+      [partial ? "Known charges" : "Cost", a.spent_usd !== null ? `${usd(a.spent_usd)}${typeof a.minutes === "number" ? `, ${minutesWord(a.minutes)}` : ""}${a.quoted ? `; quoted ${usd(a.quoted.usd_low)} to ${usd(a.quoted.usd_high)}` : ""}` : null],
+      ["Cost coverage", a.spend_reason ?? null],
+      ["Per finished line", partial ? "Unavailable while the run total is incomplete." : b?.per_line_usd != null ? `${usd(b.per_line_usd)}${b.lines_done !== null ? ` over ${b.lines_done} line${b.lines_done === 1 ? "" : "s"}` : ""}` : null],
+      ["Per merged change", b?.per_merged_usd != null ? `${usd(b.per_merged_usd)} over ${b.tries} ${b.tries === 1 ? "try" : "tries"}` : b?.merged === true ? "Unavailable. At least one attempt has incomplete or conflicting cost records." : null],
       ["Spent on fixing it again in this run", b?.own_retries_usd != null ? usd(b.own_retries_usd) : null],
       ["In words", b && a.spent_usd === null && b.say ? b.say : null],
     ]} />

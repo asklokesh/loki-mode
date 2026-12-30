@@ -119,7 +119,8 @@ const tell = (ctx: RunContext, m: Moved, answer: MovedAnswer): void => {
 
 /** null for a first run: nothing is read differently and nothing is said. */
 export async function movedFacts(ctx: RunContext, tree: string): Promise<Moved | null> {
-  const key = JSON.stringify([ctx.runDir, tree]);
+  const head = gitOr(ctx.repoDir, ["rev-parse", "HEAD"])?.trim() ?? null;
+  const key = JSON.stringify([ctx.runDir, tree, head]);
   const had = kept.get(key);
   if (had) return had;
   const { readContinue, latestAttempt } = await import("../commands/issues_run.ts");
@@ -130,10 +131,10 @@ export async function movedFacts(ctx: RunContext, tree: string): Promise<Moved |
   const file = dir ? join(dir, "receipt.json") : null;
   const receipt = readReceiptJson(file);
   const change = checkedChange(receipt);
-  const reviewed = change?.review && sawAllCode(change.review.coverage) ? change : null; // a review that does not say it saw every code file is not gone on from
+  const reviewed = change?.review && change.run_id === c.continues?.run_id && sawAllCode(change.review.coverage) ? change : null;
   const from = reviewed?.head_sha ?? null;
-  const head = gitOr(ctx.repoDir, ["rev-parse", "HEAD"])?.trim() ?? null;
-  const under = from && head ? gitOr(ctx.repoDir, ["merge-base", "--is-ancestor", from, head]) !== null : null;
+  const under = from && head ? gitOr(ctx.repoDir, ["merge-base", "--is-ancestor", from, c.head_sha]) !== null &&
+    gitOr(ctx.repoDir, ["merge-base", "--is-ancestor", c.head_sha, head]) !== null : null;
   const moved = from ? protectedMoved(ctx.repoDir, ctx.baseSha, from, tree) : null;
   const defects = c.defects ? storedDefects(c.defects, c.head_sha) : [];
   const reader = reviewProvider(ctx.repoDir, process.env, ctx.provider) ?? configuredReviewer(ctx.repoDir)?.provider ?? ctx.provider;
@@ -150,9 +151,11 @@ export async function movedFacts(ctx: RunContext, tree: string): Promise<Moved |
     risk_now: moved === null ? null : riskOf(ctx.repoDir, ctx.baseSha, tree),
     protected: moved ?? [],
   });
-  const m: Moved = { answer, from: from?.slice(0, 12) ?? null, change: reviewed, defects, untouched: untouchedOf(ctx.repoDir, defects, tree) };
+  const current = gitOr(ctx.repoDir, ["rev-parse", "HEAD"])?.trim() ?? null;
+  const binding = current === head ? answer : whole("commit_gone", "the checkout head changed while the earlier review was checked");
+  const m: Moved = { answer: binding, from: from?.slice(0, 12) ?? null, change: reviewed, defects, untouched: untouchedOf(ctx.repoDir, defects, tree) };
   kept.set(key, m);
-  tell(ctx, m, answer);
+  tell(ctx, m, binding);
   return m;
 }
 

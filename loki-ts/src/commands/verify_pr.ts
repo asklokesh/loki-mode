@@ -39,7 +39,7 @@ import { proofOnPrOn, publishProof } from "../util/receipt_surface.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
 import { flakeAdd, flakeLine, type FlakeRow, flakeSeen, jestOtherOrder } from "./verify_pr_history.ts";
 import { serviceNotes, type ServiceSpec, servicesOf, type Started, startServices, stopServices, systemPackagesOf } from "./verify_pr_services.ts";
-import { attestedWorkflow, queueJob, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest, type OpenOnPr, trustedKeysFrom } from "../util/receipt_record.ts"; import { pubFor } from "../util/receipt_signer.ts";
+import { attestedWorkflow, queueJob, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest, type OpenOnPr, trustedKeysFrom } from "../util/receipt_record.ts"; import { parseOnce, pubFor } from "../util/receipt_signer.ts";
 
 /** Reads `path` and applies `test` to its text; an unreadable file counts as a hit (fail closed). */
 function textMatchesOrUnreadable(path: string, test: (txt: string) => boolean): boolean {
@@ -123,7 +123,7 @@ export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; is
 export interface Checkout { baseDir: string; headDir: string; changed: string[]; renames?: ReadonlyMap<string, string>; merge: MergeResult }
 /** The pull request's head merged with the tip of the branch it goes into (#889). same: the head already holds that tip, so the merge is the head's own tree.
  *  clean: the merged tree, exported to `dir`. conflict: the files that do not merge. unknown: the merge could not be built. */
-export type MergeResult = { state: "same" } | { state: "clean"; dir: string; tree: string } | { state: "conflict"; files: string[] } | { state: "unknown"; why: string };
+export type MergeResult = { state: "same" } | { state: "clean"; dir: string; tree: string; headDiff?: string[] } | { state: "conflict"; files: string[] } | { state: "unknown"; why: string };
 /** `body`: the issue's own text. `comments`: the comments by owners, members and collaborators, each with its author, because a comment by the pull request's author is not read for checks. */
 export interface IssueInfo { body: string; /** Every version of the text, oldest first, the last one being `body` (#891). */ versions?: TextVersion[]; comments?: (Pick<IssueComment, "author" | "body"> & { versions?: TextVersion[] })[]; repo?: string; author?: string; authorAssociation?: string; updatedAt?: string; lookupFailed?: boolean }
 /** `reported` maps a suite command to the same suite asked to write a runner report (REPORT_TOKEN), when its test script is one recognised runner invocation. */
@@ -264,7 +264,9 @@ export interface LabelV2Reading {
 }
 type CaseState = "pass" | "fail" | "missing" | "skipped" | "incomplete" | "unknown" | "load_error";
 type IssueExample = { check: number; example: string; base: CaseState; head: CaseState; merge: CaseState | "not_run" | "same_as_head" };
-const OBSTACLES = ["timeout", "runner_error", "image", "dependencies", "review_unavailable", "review_open", "revision_unavailable", "revision_changed"] as const;
+const OBSTACLES = ["timeout", "runner_error", "image", "dependencies", "review_unavailable", "review_open", "revision_unavailable", "revision_changed",
+  "unsupported_runner", "mixed_runners", "runner_missing_base", "runner_missing_head", "runner_missing_merge",
+  "report_missing_base", "report_missing_head", "report_missing_merge"] as const;
 export interface VerifyPrResult {
   /** Observations only. Check numbers are one-based. An example ID fingerprints the full runner identity within that check. */
   issue_examples?: { rows: IssueExample[]; truncated: boolean };
@@ -299,8 +301,9 @@ export interface VerifyPrResult {
   suggestedCheck?: string;
   /** The pull request's own test (path and head content), suggested as a loki-test fence for the linked issue: given that way it is the issue's test, at exactly these bytes. */
   suggestedTest?: { path: string; content: string };
-  /** The first error of the run that failed on the pull request: text from the pull request's own run, cleaned (cleanLine). Shown as text only; no verdict, kind or colour reads it. The last reason ends with it. */
+  /** The first error of the relevant run, cleaned (cleanLine). Only shown as text. The last reason ends with it. */
   firstError?: string;
+  firstErrorSide?: "base";
   /** The test that error belongs to, from the runner's report. Absent when no report says which error came first: then the line is from the end of the output. */
   firstErrorTest?: string;
   /** The package or command that error says is missing, when neither commit has a file or folder of that name. */
@@ -384,6 +387,10 @@ export function prRoute(r: VerifyPrResult) {
   if (r.obstacle === "runner_error") return route("blocked", "runner_error", "check_runner");
   if (r.obstacle === "image") return route("blocked", "image", "check_container_image");
   if (r.obstacle === "dependencies") return route("blocked", "dependencies", "check_dependency_setup");
+  if (r.obstacle === "unsupported_runner" || r.obstacle === "mixed_runners" ||
+      r.obstacle === "runner_missing_base" || r.obstacle === "runner_missing_head" || r.obstacle === "runner_missing_merge" ||
+      r.obstacle === "report_missing_base" || r.obstacle === "report_missing_head" || r.obstacle === "report_missing_merge")
+    return route("unproven", r.obstacle, "check_runner");
   if (r.blocked) return route("blocked", "verification_unavailable", "check_environment");
   if (r.merge?.state === "conflict") return route("unproven", "merge_conflict", "resolve_conflicts");
   if (r.merge?.state === "unknown") return route("blocked", "merge_unavailable", "check_merge_environment");
@@ -395,9 +402,9 @@ export function prRoute(r: VerifyPrResult) {
   return route("unproven", "insufficient_evidence", "inspect_check_results");
 }
 
-type Shown = Pick<VerifyPrResult, "firstError" | "firstErrorTest" | "notInstalled" | "removedName">;
+type Shown = Pick<VerifyPrResult, "firstError" | "firstErrorSide" | "firstErrorTest" | "notInstalled" | "removedName">;
 /** The line above the first error in the check: whose text it is, and which test printed it or that this is not known. */
-export const firstErrorText = (r: Shown): string => `The first error the test runner printed ${r.firstErrorTest ? `for \`${r.firstErrorTest}\`` : "is not known, so this line is from the end of its output"} (text from the pull request's own run):`;
+export const firstErrorText = (r: Shown): string => `The first error the test runner printed ${r.firstErrorTest ? `for \`${r.firstErrorTest}\`` : "is not known, so this line is from the end of its output"} (text from ${r.firstErrorSide === "base" ? "the base commit's run" : "the pull request's own run"}):`;
 /** What is said of the name that error calls missing. `q` quotes the name. */
 const missingText = (r: Shown, q = ""): string => (r.notInstalled ? `${q}${r.notInstalled}${q} was not installed in the container.` : r.removedName ? `The pull request removes a file or folder named ${q}${r.removedName}${q}.` : "");
 /** What withFirstError adds to a reason; the check shows the error on its own line instead, as code. */
@@ -683,7 +690,9 @@ export function defaultCheckout(ref: PrRef, meta: PrMeta, workDir: string, env: 
     if (tree.trim() === gitLine(["rev-parse", `${meta.headSha}^{tree}`])) return { state: "same" };
     const dir = join(workDir, "merge");
     exportTree(tree.trim(), dir);
-    return { state: "clean", dir, tree: tree.trim() };
+    const headDiff = safeGitSpawn(repo, ["diff", "--name-only", "--no-renames", "-z", meta.headSha, tree.trim()], { encoding: "utf8", timeout: 60_000 });
+    return { state: "clean", dir, tree: tree.trim(),
+      ...(headDiff.status === 0 ? { headDiff: String(headDiff.stdout ?? "").split("\0").filter(Boolean) } : {}) };
   };
   const changed = safeGit(repo, ["diff", "--name-only", "--no-renames", "-z", meta.baseSha, meta.headSha]).split("\0").filter(Boolean);
   return { ...dirs, changed, renames: renamesBetween(repo, meta.baseSha, meta.headSha), merge: mergeOf() };
@@ -775,7 +784,7 @@ export function pickImage(headDir: string, changed: readonly string[], env: Node
   // The tests decide: a pull request with one Python test and ten web files needs Python. With no test file, the owner of most changed files does.
   const tests = changed.filter((f) => isTestFile(f) && existsSync(join(headDir, f))), testKind = (f: string): VprKind | null => (f.endsWith(".py") ? "python" : /\.[cm]?[jt]sx?$/.test(f) ? "node" : f.endsWith(".go") ? "go" : null);
   // An independent check runs in the language of its own runner and in the version the base commit states, whatever the pull request adds.
-  const named = (issue?.checks ?? []).map((c) => { const r = issueRunner(c); return "reason" in r ? null : r.runner === "pytest" ? "python" as const : "node" as const; }).find((k) => k !== null);
+  const named = (issue?.checks ?? []).map((c) => { const r = issueRunner(c); return "reason" in r ? null : issueRuntime(r.runner); }).find((k) => k !== null);
   if (named) votes.set(named, changed.length + 1);
   for (const f of tests.length ? tests : changed) { const k = (tests.length ? testKind(f) : null) ?? ownerKind(headDir, f); if (k) votes.set(k, (votes.get(k) ?? 0) + 1); }
   const kind = votes.size ? (["node", "python", "go"] as const).reduce((a, k) => ((votes.get(k) ?? 0) > (votes.get(a) ?? 0) ? k : a), "node" as VprKind) : ownerKind(headDir, "x");
@@ -908,10 +917,15 @@ export function installPlan(dir: string, changed: readonly string[], kind: VprKi
       const pj = parents(dirname(f)).find((d) => existsSync(join(dir, d, "package.json")));
       if (pj === undefined) continue;
       const pkg = readJson(join(dir, pj, "package.json")) ?? {};
-      if (!["dependencies", "devDependencies", "optionalDependencies"].some((k) => Object.keys((pkg[k] as object | undefined) ?? {}).length > 0)) continue;
+      const hasDeps = ["dependencies", "devDependencies", "optionalDependencies"].some((k) =>
+        Object.keys((pkg[k] as object | undefined) ?? {}).length > 0);
       const ld = parents(pj).find((d) => LOCKFILES.some((l) => existsSync(join(dir, d, l))));
-      if (ld === undefined) return { blocked: `no lockfile for ${pj === "." ? "" : `${pj}/`}package.json, so the dependencies the pull request was tested with cannot be installed exactly (commit package-lock.json, pnpm-lock.yaml or yarn.lock)` };
-      locks.set(ld, LOCKFILES.find((l) => existsSync(join(dir, ld, l)))!);
+      const lock = ld === undefined ? undefined : LOCKFILES.find((l) => existsSync(join(dir, ld, l)));
+      // bun:test is built in. A dependency-free Bun package still needs the
+      // pinned Bun executable that this install copies into the sandbox.
+      if (!hasDeps && !lock?.startsWith("bun.")) continue;
+      if (ld === undefined || lock === undefined) return { blocked: `no lockfile for ${pj === "." ? "" : `${pj}/`}package.json, so the dependencies the pull request was tested with cannot be installed exactly (commit the lockfile for npm, pnpm, Yarn Classic or Bun)` };
+      locks.set(ld, lock);
     }
     for (const [ld, lock] of locks) {
       const at = (f: string): string => (ld === "." ? f : `${ld}/${f}`), root = readJson(join(dir, at("package.json"))) ?? {};
@@ -1130,6 +1144,7 @@ function nearestPkg(root: string, file: string): { dir: string; test: boolean; s
 
 export const runnerCapabilities = REPORT_RUNNERS.map(({ runner, flags }) => ({
   runner, flags, runtime: runner === "pytest" ? "python" : runner === "bun" ? "bun" : "node",
+  report: runner === "jest" ? "JSON" : "JUnit",
   setup: runner === "pytest" ? "For pytest, declare third-party test dependencies in base requirements or pyproject.toml"
     : runner === "bun" ? "Use bun test with a base Bun lockfile and test dependencies" : `Declare ${runner} in the base package.json and lockfile`,
 }));
@@ -1149,6 +1164,8 @@ function issueRunner(check: string) {
     return { reason: "Use one supported runner invocation, with an optional repository subdirectory. A runner name in an argument or a compound command is not proof" };
   return { ...reported, cmd: trimmed.slice(0, trimmed.length - command.length) + reported.cmd };
 }
+type IssueRuntime = "python" | "node";
+const issueRuntime = (runner: string): IssueRuntime => runner === "pytest" ? "python" : "node";
 
 /** Only a single runner invocation can be asked for a report through npm test. */
 function suiteReport(cmd: string, script: string): string | undefined {
@@ -1496,6 +1513,14 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
   const ci = ciSetup(co.baseDir), setup = later.noSetup === undefined ? ci : null;
   if (later.noSetup !== undefined) res.notes.push(`CI setup not used: with it, ${later.noSetup.replace(/^a CI setup step/, "a step").replace(", so this run does not count", "")}. Those runs were thrown away and every check ran again without the setup steps`);
   const sv = servicesOf(co.baseDir, ci);
+  const issueRuntimes = new Set(why === null ? res.checks.flatMap(c => {
+    const r = issueRunner(c);
+    return "reason" in r ? [] : [issueRuntime(r.runner)];
+  }) : []);
+  const mixedRuntimes = issueRuntimes.size > 1;
+  const mixedHold = (reason: string): VerifyPrResult => ({ ...np(reason), source: "issue", obstacle: "mixed_runners" });
+  if (mixedRuntimes && (deps.env["LOKI_VPR_IMAGE"] || setup || sv.specs.length || sv.left_out.length))
+    return mixedHold("Mixed Python and JavaScript checks need the default runtime images and independent setup without shared CI steps or services.");
   if (sv.specs.length > 0 && deps.services) later.services = deps.services.start(sv.specs);
   res.notes.push(...serviceNotes(sv.specs, sv.left_out, systemPackagesOf(ci), later.services ?? null, few));
   const up = sv.specs.filter((s) => later.services?.started.includes(s.name));
@@ -1560,22 +1585,44 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
   const mine = diff.filter((f) => !listed || listed.has(f) || /[\x00-\x1f\x7f\ufffd]/.test(f)), behind = diff.filter((f) => !mine.includes(f));
   const withError = (r: VerifyPrResult, of: SandboxResult, cause?: string): VerifyPrResult => withFirstError(r, of, co, mine, cause);
   // Image and dependencies, once per tree, after the cheap refusals; a failure here is BLOCKED, never a verdict about the code.
-  type Prep = { image: string; kind: VprKind | null; base?: string; head?: string };
+  type Prep = { image: string; kind: VprKind | null; base?: string; head?: string; scratch?: string };
   let prepped: Prep | VerifyPrResult | null = null;
   const prepare = (): Prep | VerifyPrResult => (prepped ??= prepareOnce());
-  const prepareOnce = (): Prep | VerifyPrResult => {
+  const prepareOnce = (checks = res.checks, runtime?: IssueRuntime): Prep | VerifyPrResult => {
+    const wanted = why === null ? checks.flatMap(c => checkFiles(c, co.baseDir)) : [];
+    if (runtime) {
+      const ranges = statedVersions(co.baseDir, wanted, runtime);
+      if (!VPR_VERSIONS[runtime].some(([version]) => ranges.every(range => fitsRange(version, range, runtime))))
+        return mixedHold(`No default ${runtime} image satisfies all the base runtime versions declared for these checks.`);
+    }
     deps.checkpoint?.("setup");
-    const im = timed("image_s", () => deps.image(co.headDir, co.changed, why === null ? { checks: res.checks, baseDir: co.baseDir } : undefined));
+    const im = timed("image_s", () => deps.image(co.headDir, co.changed, why === null ? { checks, baseDir: co.baseDir } : undefined));
     if ("blocked" in im) return { ...np(`sandbox blocked: ${im.blocked}`), obstacle: "image", blocked: true };
-    res.image = im.image;
-    if (im.kind) res.runner = im.kind;
-    const out: Prep = { image: im.image, kind: im.kind };
+    if (runtime && im.kind !== runtime) return mixedHold(`Could not select the required ${runtime} image for these trusted checks.`);
+    if (runtime) mkdirSync(workDir, { recursive: true });
+    const scratch = runtime ? mkdtempSync(join(workDir, `runtime-${runtime}-`)) : workDir;
+    if (runtime) {
+      res.notes.push(`Trusted checks for ${runtime} use ${im.image.split("@")[0]} with separate dependencies.`);
+    } else {
+      res.image = im.image;
+      if (im.kind) res.runner = im.kind;
+    }
+    const out: Prep = { image: im.image, kind: im.kind, ...(runtime ? { scratch } : {}) };
     // For an issue's check the check says which folder's dependencies it needs, never the files the pull request happens to touch.
-    const wanted = why === null ? res.checks.flatMap((c) => checkFiles(c, co.baseDir)) : [], forInstall = why === null && im.kind === "python" ? wanted : [...new Set([...wanted, ...co.changed, ...fenced])];
+    const forInstall = why === null && im.kind === "python" ? wanted : [...new Set([...wanted, ...co.changed, ...fenced])];
     for (const side of ["base", "head"] as const) {
       deps.checkpoint?.("setup");
-      const got = timed("install_s", () => deps.install(side === "base" ? co.baseDir : co.headDir, side, forInstall, im.kind, im.image, workDir, co.baseDir));
-      if ("blocked" in got) return { ...np(`sandbox blocked: ${got.blocked}`), obstacle: got.timedOut ? "timeout" : "dependencies", blocked: true };
+      const got = timed("install_s", () => deps.install(side === "base" ? co.baseDir : co.headDir, side, forInstall, im.kind, im.image, scratch, co.baseDir));
+      if ("blocked" in got) {
+        const setups = why === null ? [...new Set(checks.flatMap(check => {
+          const runner = issueRunner(check);
+          const capability = "reason" in runner ? undefined : runnerCapabilities.find(r => r.runner === runner.runner);
+          return capability ? [capability.setup] : [];
+        }))] : [];
+        const held = np(`sandbox blocked: could not prepare dependencies on ${side}: ${got.blocked}`);
+        return { ...held, reasons: [...held.reasons, ...setups.map(text => `Setup: ${text}.`)],
+          obstacle: got.timedOut ? "timeout" : "dependencies", blocked: true };
+      }
       out[side] = got.deps;
       if (got.note) res.notes.push(got.note);
     }
@@ -1766,26 +1813,38 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
     return null;
   };
 
-  type CheckedCommand = { cmd: string; required?: RequiredCases; observed?: (report: ParsedReport | null) => void };
+  type CheckedCommand = { cmd: string; required?: RequiredCases; observed?: (report: ParsedReport | null) => void;
+    trusted?: { setup: string; startup?: (r: SandboxResult) => string | undefined } };
   /** The same commands on the merge result: null when they pass there too, or when the merge result is the head's own tree. `reverted`: files taken from the
    *  base commit, as in the head run. A failure names its tests; it says nothing about who caused it, so it is never a red check. */
-  const mergeCheck = (prep: Prep, cmds: readonly CheckedCommand[], reverted: readonly string[], unjudged?: string[]): VerifyPrResult | null => {
+  const mergeCheck = (prep: Prep, cmds: readonly CheckedCommand[], reverted: readonly string[], unjudged?: string[],
+      runPackageSuites = true): VerifyPrResult | null => {
     if (merged.state !== "clean") return null;
     const lead = `merge result: the change passes on its own head ${meta.headSha.slice(0, 12)} and`;
     const where = `the merge of that head with its target at ${target.slice(0, 12)}`;
     const dir = reverted.length > 0 ? treeWith(merged.dir, co.baseDir, reverted, join(workDir, "merge-base-tests")) : merged.dir;
     deps.checkpoint?.("checking");
-    const got = timed("install_s", () => deps.install(dir, "head", [...new Set([...mine, ...fenced])], prep.kind, prep.image, workDir, co.baseDir));
-    if ("blocked" in got) return { ...np(`sandbox blocked on the merge result: ${got.blocked}`), obstacle: got.timedOut ? "timeout" : "dependencies", blocked: true };
-    for (const { cmd, required, observed } of cmds) {
-      const r = timed("merge_s", () => box(dir, cmd, { image: prep.image, deps: got.deps }));
+    // Independent checks keep the base environment, while package regression
+    // suites exercise the actual merged tree and its own dependencies.
+    const suiteTree = cmds.some(c => c.trusted) ? merged.dir : dir;
+    const got = runPackageSuites ? timed("install_s", () => deps.install(suiteTree, "head", [...new Set([...mine, ...fenced])], prep.kind, prep.image, prep.scratch ?? workDir, co.baseDir)) : null;
+    if (got && "blocked" in got) return { ...np(`sandbox blocked on the merge result: ${got.blocked}`), obstacle: got.timedOut ? "timeout" : "dependencies", blocked: true };
+    for (const { cmd, required, observed, trusted } of cmds) {
+      const r = timed("merge_s", () => box(dir, cmd, { image: prep.image, deps: trusted ? prep.base : got?.deps }));
       if (r.status === "BLOCKED") {
         observed?.(null);
         return { ...np(`sandbox blocked on the merge result: ${r.detail ?? "unavailable"}`), blocked: true };
       }
       const report = parseReport(r.report, dir, r.exit_code === 0);
       observed?.(r.status === "COMPLETED" && r.exit_code !== null ? report : null);
+      if (trusted && r.status === "COMPLETED" && (r.exit_code === 127 || !report)) {
+        const why = r.exit_code === 127 ? "the test command is unavailable" : "a readable test report is missing";
+        const held = np(`${lead} ${why} on ${where}. Setup: ${trusted.setup}. Confirm the original base runner and dependency snapshot before retrying.`);
+        return withError({ ...held, obstacle: r.exit_code === 127 ? "runner_missing_merge" : "report_missing_merge" }, r);
+      }
       if (r.status === "COMPLETED" && r.exit_code === 0 && report?.passed.size && !report.failures.length) {
+        const failure = trusted?.startup?.(r);
+        if (failure) return np(`${lead} startup evidence could not be confirmed on ${where}: ${failure}`);
         const missing = required ? missingCases(required, report) : [];
         if (missing.length) return np(`${lead} ${few(missing.map(testCode))} did not run and pass on ${where}`);
         continue;
@@ -1793,9 +1852,9 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
       const bad = (report?.failures ?? []).map((f) => testCode(f.id));
       return withError(np(`${lead} ${bad.length > 0 ? `${few(bad)} ${bad.length === 1 ? "fails" : "fail"}` : `its tests do not pass (${r.status === "COMPLETED" ? `exit ${r.exit_code}` : r.status})`} on ${where}`), r);
     }
-    const suite = runSuites(prep, unjudged, { dir: merged.dir, deps: got.deps });
+    const suite = runPackageSuites ? runSuites(prep, unjudged, { dir: merged.dir, deps: got?.deps }) : null;
     if (suite === null) {
-      res.notes.push(`the same checks pass on ${where}`);
+      res.notes.push(`${runPackageSuites ? "the same checks" : `the ${prep.kind} checks`} pass on ${where}`);
       return null;
     }
     const { failed: _failed, ...rest } = suite;
@@ -1806,7 +1865,8 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
   /** What the checks `cmds` leave out of the change in `tree`, asked only when the label would be VERIFIED. They run once more on a copy of `tree` with a mark in each
    *  branch the pull request adds or edits; the marks write to a file in the box, which comes back behind the runner's report. `need`: the tests that have to pass
    *  there; with none each command has to pass whole. Whatever was not measured reads null or "not known", and the last rule holds both. */
-  const gapsOf = async (prep: Prep, tree: string, cmds: readonly string[], need: readonly string[] = [], required?: ReadonlyMap<string, RequiredCases>): Promise<(test: string, files: readonly string[], check?: string) => Gaps> => {
+  const gapsOf = async (prep: Prep, tree: string, cmds: readonly string[], need: readonly string[] = [], required?: ReadonlyMap<string, RequiredCases>,
+      prepOf?: (check: string) => Prep): Promise<(test: string, files: readonly string[], check?: string) => Gaps> => {
     const own = behind.length > 0 ? treeWith(tree, co.baseDir, behind, join(workDir, "own-change")) : tree;
     const out = outsideOfTrees(co.baseDir, own, said.join("\n\n"), join(workDir, "outside-repo"));
     if (out === null) return () => NOT_MEASURED;
@@ -1823,7 +1883,8 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
         const rc = reportedCheck(c);
         if ("reason" in rc) return null;
         const cmd = `(${rc.cmd}\n); rc=$?; { printf '\\n${tag}\\n'; [ ! -f ${log} ] || sort -un ${log}; } >> ${REPORT_TOKEN}; exit $rc`;
-        const r = timed("head_s", () => box(dir, cmd, { image: prep.image, deps: prep.base })), parts = (r.report ?? "").split(`\n${tag}\n`);
+        const environment = prepOf?.(c) ?? prep;
+        const r = timed("head_s", () => box(dir, cmd, { image: environment.image, deps: environment.base })), parts = (r.report ?? "").split(`\n${tag}\n`);
         if (r.status !== "COMPLETED" || parts.length !== 2) return null;
         const report = parseReport(parts[0], dir, need.length === 0), cases = required?.get(c);
         if (!report || (required && (!cases || missingCases(cases, report).length))) return null;
@@ -1859,7 +1920,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
     res.checks = own.groups.map((g) => g.cmd);
     if (own.groups.length) suggest(own.groups[0]!, own.groups[0]!.files[0]!);
     if (own.groups.length === 0 && own.deleted.length > 0) return np(`${first}; and the pull request only deletes test files, so it has no test of its own to run: ${few(own.deleted)}`);
-    if (own.groups.length === 0) return (ran ? np : missing)(`${first}; and the pull request adds or changes no test file Loki can run (a vitest or jest test in a package that uses that runner, or a pytest test)${own.skipped.length ? `: ${own.skipped.slice(0, 5).join(", ")} need another runner` : ""}`);
+    if (own.groups.length === 0) return (ran ? np : missing)(`${first}. No added or changed test was detected for a supported runner (${runnerCapabilities.map(r => r.runner).join(", ")})${own.skipped.length ? `: check the runner setup for ${own.skipped.slice(0, 5).join(", ")}` : ""}`);
     res.source = "pr-tests";
     // TESTED already says the author wrote both the change and the tests, and it is never an approval: what else the author could have used to make the tests pass is named for the reader. VERIFIED keeps refusing all of it (below).
     const also: string[] = [], bootHit = new Set<string>();
@@ -2001,24 +2062,47 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
     const gone = referencedFiles(c, co.baseDir).filter((p) => !existsSync(join(co.headDir, p)) && mine.some((f) => f === p || f.startsWith(`${p}/`)));
     if (gone.length > 0) return np(`test removed by the PR: ${gone.join(", ")}`);
   }
-  const reported = new Map<string, { cmd: string; run: string; setup: string }>(), booted = new Set<string>();
+  const reported = new Map<string, { cmd: string; run: string; setup: string; runtime: IssueRuntime }>(), booted = new Set<string>();
   for (const c of res.checks) {
     const rc = issueRunner(c);
-    if ("reason" in rc) return np(`${rc.reason}. Setup: ${runnerCapabilities.map(r => r.setup).join("; ")}`);
+    if ("reason" in rc) {
+      const unsupported = np(rc.reason);
+      return { ...unsupported, obstacle: "unsupported_runner", reasons: [...unsupported.reasons, ...runnerCapabilities.map(r => `Setup: ${r.setup}.`)] };
+    }
     if (rc.boot) booted.add(c);
     const setup = runnerCapabilities.find(r => r.runner === rc.runner)!.setup;
-    reported.set(c, { cmd: rc.cmd, run: rc.boot ? rc.boot(rc.cmd) : rc.cmd, setup });
+    reported.set(c, { cmd: rc.cmd, run: rc.boot ? rc.boot(rc.cmd) : rc.cmd, setup, runtime: issueRuntime(rc.runner) });
   }
+  const issueFallback = (reason: string, ran?: boolean) => mixedRuntimes ? np(reason) : ownTestsPath(reason, ran);
+  if (mixedRuntimes && (fenced.size || guardedNames.length || diff.some(f => !/\.(?:pyi?|[cm]?[jt]sx?)$/i.test(f) || isProofSidePath(f))))
+    return mixedHold("Mixed Python and JavaScript verification requires unchanged tests and dependency setup and a code-only diff in the supported languages.");
   if (guardedNames.length > 0) return ownTestsPath(`no independent check: the pull request changes files that decide how the tests run, so a passing check is not proof and a person must accept them: ${few(guardedNames)}`);
   // Different hands: what the pull request can reach that would decide its own check. A symlink it adds or changes can stand in for any test file, so it leaves no independent check.
   const isLink = (f: string): boolean => [co.baseDir, co.headDir].some((d) => blockedParent(d, f) === null && lstatOr(join(d, f))?.isSymbolicLink()), linked = mine.filter(isLink);
   if (linked.length > 0) return ownTestsPath(`no independent check: the pull request adds or changes symlinks, which can stand in for a test file: ${few(linked)}`);
-  const prep = prepare();
-  if (!isPrep(prep)) return prep;
   // The check runs on head with these set back to base (added ones removed), so a pass comes from the change: every test-side file that differs, the files it names and those a test-side symlink leads to; the package manifests and lockfiles, with base's dependencies mounted (they pick the program a command starts); and runner config and symlinks that differ only because the branch is behind.
   const targets = proofLinkTargets(co.baseDir, res.checks), staleSetup = new Set([...runnerConfigChanged(behind, co.headDir, co.baseDir), ...behind.filter(isLink)]);
   const testSide = diff.filter((f) => isProofSidePath(f) || inAny(f, targets) || res.checks.some((c) => checkNamesFile(c, f))), manifests = diff.filter((f) => DEPS_FILE.test(f) && !testSide.includes(f));
   const reverted = diff.filter((f) => testSide.includes(f) || manifests.includes(f) || staleSetup.has(f)), kept = mine.filter((f) => !reverted.includes(f));
+  if (mixedRuntimes && reverted.length) return mixedHold("Mixed Python and JavaScript verification requires the same test-side files on both revisions.");
+  if (mixedRuntimes && merged.state === "clean") {
+    const mergeDiff = merged.headDiff;
+    if (!mergeDiff || runnerConfigChanged(mergeDiff, merged.dir, co.headDir).length ||
+        mergeDiff.some(f => !/\.(?:pyi?|[cm]?[jt]sx?)$/i.test(f) || isProofSidePath(f) ||
+          inAny(f, targets) || res.checks.some(c => checkNamesFile(c, f)) ||
+          [merged.dir, co.headDir].some(dir => blockedParent(dir, f) !== null || lstatOr(join(dir, f))?.isSymbolicLink())))
+      return mixedHold("Could not confirm the same test and dependency setup on the combined merge tree.");
+  }
+  const preps = new Map<IssueRuntime, Prep>();
+  if (mixedRuntimes) for (const runtime of ["node", "python"] as const) {
+    const selected = res.checks.filter(c => reported.get(c)?.runtime === runtime);
+    const prepared = prepareOnce(selected, runtime);
+    if (!isPrep(prepared)) return prepared;
+    preps.set(runtime, prepared);
+  }
+  const prepared = mixedRuntimes ? preps.get("node")! : prepare();
+  if (!isPrep(prepared)) return prepared;
+  const prepOf = (c: string): Prep => mixedRuntimes ? preps.get(reported.get(c)!.runtime)! : prepared;
   const ours = (l: readonly string[]): string[] => l.filter((f) => mine.includes(f)), tests = ours(testSide), depFiles = ours(manifests), old = reverted.filter((f) => behind.includes(f));
   const checkHead = reverted.length > 0 ? treeWith(co.headDir, co.baseDir, reverted, join(workDir, "head-base-tests")) : co.headDir;
   if (tests.length > 0) res.notes.push(`the linked issue's check ran on the pull request with the test-side files it changes set back to the base commit: ${few(tests)}`);
@@ -2027,7 +2111,28 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
   const proofs: { check: string; rows: BaseFailure[]; required: RequiredCases; observed: ReturnType<typeof compareExamples> }[] = [];
   res.issue_examples = { rows: [], truncated: false };
   for (const c of res.checks) {
-    const cmd = reported.get(c)!.run, base = timed("base_s", () => box(co.baseDir, cmd, { image: prep.image, deps: prep.base })), head = timed("head_s", () => box(checkHead, cmd, { image: prep.image, deps: prep.base }));
+    const { run: cmd, setup } = reported.get(c)!;
+    const prep = prepOf(c);
+    const base = timed("base_s", () => box(co.baseDir, cmd, { image: prep.image, deps: prep.base })), head = timed("head_s", () => box(checkHead, cmd, { image: prep.image, deps: prep.base }));
+    const explainFailure = (failure: { reason: string; blocked: boolean }, after: SandboxResult, whole = false): VerifyPrResult => {
+      if (!failure.blocked && base.status === "COMPLETED" && after.status === "COMPLETED") {
+        for (const [side, ran] of [["base", base], ["head", after]] as const) {
+          if (ran.exit_code === null) break;
+          if (ran.exit_code !== 127 && parseReport(ran.report, ran.reportRoot, ran.exit_code === 0)) continue;
+          const place = side === "base" ? "the base commit" : "head";
+          const why = ran.exit_code === 127 ? `the test command was unavailable on ${place} (exit 127)`
+            : `the check ran on ${place} (exit ${ran.exit_code}) without a readable runner report`;
+          const deps = side === "head" && whole ? "the pull request's runner and dependencies" : "the runner and dependencies on base";
+          const unavailable = np(`${why}, so it did not establish whether the fix works: ${c}`);
+          const explained = withError({ ...unavailable, reasons: [...unavailable.reasons, `Setup: ${setup}. Confirm ${deps} before retrying.`] }, ran);
+          const obstacle: VerifyPrResult["obstacle"] = ran.exit_code === 127
+            ? (side === "base" ? "runner_missing_base" : "runner_missing_head")
+            : (side === "base" ? "report_missing_base" : "report_missing_head");
+          return { ...explained, obstacle, ...(side === "base" && explained.firstError ? { firstErrorSide: "base" as const } : {}) };
+        }
+      }
+      return withError({ ...np(failure.reason), blocked: failure.blocked }, after);
+    };
     const observed = compareExamples(res.issue_examples, proofs.length + 1, base, head, merged.state === "same");
     const lh = loadHit(booted.has(c), head, kept);
     if (lh.stop) return np(lh.stop);
@@ -2036,32 +2141,38 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
     const o = judgeF2p(c, base, head, added, stub);
     const rows = red ? baseFailures(base, head, stub, added) : [], shown = proofBlock(taskChecks(c, rows, () => ({ beyond: "no example", unentered: [] }))); // what it leaves out is measured last, below
     noteFailures(rows.map((f, k) => ({ ...f, counted: whyNot(shown.candidates[k]!) === "" })));
-    if (!o.ok && o.onlyNew) return ownTestsPath(`no independent check: ${o.reason}`, true);
-    if (!o.ok && !o.blocked && base.status === "COMPLETED" && base.exit_code !== 0 && reverted.length > 0) {
+    if (!o.ok && o.onlyNew) return issueFallback(`no independent check: ${o.reason}`, true);
+    if (!o.ok && !o.blocked && base.status === "COMPLETED" && base.exit_code !== 0 &&
+        base.exit_code !== 127 && parseReport(base.report, base.reportRoot) && reverted.length > 0) {
       // Does it pass with the pull request's own files and dependencies? Then it is the pull request's proof; if not, the trusted check failed.
       const whole = timed("head_s", () => box(co.headDir, cmd, { image: prep.image, deps: prep.head })), w = judgeF2p(c, base, whole);
-      if (w.ok || (whole.status === "COMPLETED" && whole.exit_code === 0 && reportShowsPass(whole.report))) return ownTestsPath(`no independent check: the linked issue's check passes only with ${[...(tests.length ? [`test-side files the pull request adds or changes (${few(tests)})`] : []), ...(depFiles.length ? [`package manifests or dependencies it changes (${few(depFiles)})`] : []), ...(old.length ? [`the older files of a branch that is behind its base commit (${few(old)}; update the branch)`] : [])].join(" and ")}, so ${tests.length + depFiles.length > 0 ? "it is the pull request's own proof" : "it does not hold with the base commit's files"}: ${c}`, true);
-      return withError({ ...np(w.reason), blocked: w.blocked }, whole);
+      if (w.ok || (whole.status === "COMPLETED" && whole.exit_code === 0 && reportShowsPass(whole.report))) return issueFallback(`no independent check: the linked issue's check passes only with ${[...(tests.length ? [`test-side files the pull request adds or changes (${few(tests)})`] : []), ...(depFiles.length ? [`package manifests or dependencies it changes (${few(depFiles)})`] : []), ...(old.length ? [`the older files of a branch that is behind its base commit (${few(old)}; update the branch)`] : [])].join(" and ")}, so ${tests.length + depFiles.length > 0 ? "it is the pull request's own proof" : "it does not hold with the base commit's files"}: ${c}`, true);
+      return explainFailure(w, whole, true);
     }
-    if (!o.ok) {
-      const missing = [base, head].find(run => run.status === "COMPLETED" &&
-        (run.exit_code === 127 || (run.exit_code !== null && !run.report)));
-      const reason = missing && !o.blocked && base.exit_code !== 0
-        ? `${o.reason}. Setup: ${reported.get(c)!.setup}. Confirm the runner and dependencies on base before retrying.` : o.reason;
-      return withError({ ...np(reason), blocked: o.blocked }, head.exit_code === 0 && missing ? missing : head);
-    }
+    if (!o.ok) return explainFailure(o, head);
     if (lh.rec?.reason) return np(`${lh.rec.reason}, so a passing check is not proof: ${c}`);
     const names = reportedFiles(head.report), ran = kept.filter((f) => reportNamesFile(names, f));
-    if (ran.length > 0) return ownTestsPath(`no independent check: the linked issue's check ran tests in files the pull request adds or changes (${few(ran)}): ${c}`, true);
-    if (!shown.stands) return ownTestsPath(`no independent check: ${shown.why}`, true);
+    if (ran.length > 0) return issueFallback(`no independent check: the linked issue's check ran tests in files the pull request adds or changes (${few(ran)}): ${c}`, true);
+    if (!shown.stands) return issueFallback(`no independent check: ${shown.why}`, true);
     proofs.push({ check: c, rows, required: o.required, observed });
   }
-  const sr = runSuites(prep) ?? mergeCheck(prep, proofs.map(({ check, required, observed }) => ({ cmd: reported.get(check)!.cmd, required, observed })), ours(reverted));
+  const commands = (runtime?: IssueRuntime): CheckedCommand[] => proofs.filter(({ check }) => !runtime || reported.get(check)!.runtime === runtime)
+    .map(({ check, required, observed }) => {
+      const { run: cmd, setup } = reported.get(check)!;
+      const startup = booted.has(check) ? (r: SandboxResult) => {
+        const checkLoad = loadHit(true, r, kept);
+        return checkLoad.stop ?? checkLoad.rec?.reason;
+      } : undefined;
+      return { cmd, required, observed, trusted: { setup, startup } };
+    });
+  const sr = runSuites(prepared) ?? (mixedRuntimes
+    ? mergeCheck(preps.get("python")!, commands("python"), [], undefined, false) ?? mergeCheck(prepared, commands("node"), [])
+    : mergeCheck(prepared, commands(), ours(reverted)));
   if (sr) return sr;
-  const intended = intendedChange(prep);
-  if (intended) return ownTestsPath(`no independent check: ${intended}`, true);
-  const gaps = await gapsOf(prep, checkHead, res.checks, [], new Map(proofs.map(p => [p.check, p.required]))), children = proofs.map((p): ProofBlock => proofBlock(taskChecks(p.check, p.rows, (test) => gaps(test, checkFiles(p.check, co.baseDir), p.check)))), proof = proofBlock({ children });
-  if (!proof.stands) return ownTestsPath(`no independent check: ${proof.why}`, true);
+  const intended = mixedRuntimes ? null : intendedChange(prepared);
+  if (intended) return issueFallback(`no independent check: ${intended}`, true);
+  const gaps = await gapsOf(prepared, checkHead, res.checks, [], new Map(proofs.map(p => [p.check, p.required])), prepOf), children = proofs.map((p): ProofBlock => proofBlock(taskChecks(p.check, p.rows, (test) => gaps(test, checkFiles(p.check, co.baseDir), p.check)))), proof = proofBlock({ children });
+  if (!proof.stands) return issueFallback(`no independent check: ${proof.why}`, true);
   if (meta.sideBase !== undefined) {
     res.limit = meta.sideBase === null ? "the branch the pull request targets could not be read, so it is not known to be the default branch" : `the pull request targets ${meta.sideBase}, not the default branch`;
     res.notes.push(`${res.limit}: the tests on the branch it targets count as the base commit's, so check who put them there; the "Loki verify" check is neutral, because the pull request could be pointed at another branch later without a new commit`);
@@ -2108,25 +2219,45 @@ export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
   const conclusion = kind === "VERIFIED" ? (res.limit === undefined ? "success" : "neutral") : kind === "NOT PROVEN" && res.failed === true ? "failure" : "neutral";
   const tail = errorTail(res), reasons = res.reasons.map((r) => (tail !== "" && r.endsWith(tail) ? r.slice(0, -tail.length) : r)); // the pull request's text is not read below, only shown
   const issueFails = reasons.some((r) => /^check still fails on head/.test(r)), newFails = reasons.some((r) => /test\(s\) fail on the pull request and not on the base commit/.test(r));
+  const runnerTitle = res.obstacle === "mixed_runners" ? "Not proven: the linked checks need separate runtime environments"
+    : res.obstacle === "unsupported_runner" ? "Not proven: the linked check has no supported runner"
+    : res.obstacle === "runner_missing_base" || res.obstacle === "runner_missing_head" || res.obstacle === "runner_missing_merge" ? "Not proven: the test runner was unavailable"
+    : res.obstacle === "report_missing_base" || res.obstacle === "report_missing_head" || res.obstacle === "report_missing_merge" ? "Not proven: a readable runner report is missing"
+    : null;
   const title = {
     VERIFIED: `Verified${res.limit === undefined ? "" : ", but not against the default branch"}: the linked issue's check fails on the base commit and passes here`,
     TESTED: `Tested: the pull request's own tests fail on the base commit and pass here${res.suiteUnjudged ? "; the full suite could not be judged" : ""}`,
     BLOCKED: "Blocked: Loki could not run the checks (this says nothing about the code)",
     "NO PROOF": "No proof: there was nothing Loki could run",
-    "NOT PROVEN": res.failed === true ? "Not proven: a test fails on this pull request" : issueFails ? "Not proven: the linked issue's check still fails on this pull request" : res.onlyNew ? "Not proven: the tests pass with the new code, and there was nothing on the base commit to compare with" : "Not proven: the tests that ran do not show that the change works",
+    "NOT PROVEN": res.failed === true ? "Not proven: a test fails on this pull request" : runnerTitle ?? (issueFails ? "Not proven: the linked issue's check still fails on this pull request" : res.onlyNew ? "Not proven: the tests pass with the new code, and there was nothing on the base commit to compare with" : "Not proven: the tests that ran do not show that the change works"),
   }[kind];
   const line = (s: string, max = 400): string => { const t = s.replace(/\s+/g, " ").slice(0, max); return t.split("`").length % 2 ? t : `${t}\``; }; // a cut inside a test's name must not leave its text outside the code
   const issue = res.issues.find((i) => i.trusted) ?? res.issues[0];
   const what = res.suggestedTest ? "this" : "this line", where = issue ? `Add ${what} to issue ${issue.ref.replace(/^.*#/, "#")}${issue.trusted ? " (in its text, or in a comment)" : " (or to an issue opened by an owner, member or collaborator of this repository, linked with Fixes #N)"}:` : `Link the pull request to an issue opened by an owner, member or collaborator (write \`Fixes #N\` in its description), and add ${what} to that issue:`;
   const check = res.suggestedCheck ?? "<the test command that fails before this change and passes after it>", paste = res.suggestedTest ? pasteLines(res.suggestedTest, check) : [], outer = "`".repeat((/^`+/.exec(paste[0] ?? "")?.[0].length ?? 3) + 1);
-  const how = kind === "VERIFIED" ? [] : ["", "**How to make it provable**", "", LINE_RULE, "", where, "",
+  const setupAction = (() => {
+    switch (res.obstacle) {
+      case "dependencies": return "Restore the declared dependency setup for the revision named under Why, then rerun the original checks.";
+      case "mixed_runners": return "Use the default runtime images and keep the base tests and dependency setup unchanged. For a change outside this verification path, use a separate integrated check and have the repository owner review that evidence.";
+      case "unsupported_runner": return "Use a supported direct runner command from the appropriate repository folder. If the stack requires a different runner, have the repository owner review its native test evidence separately.";
+      case "runner_missing_base": return "Make the runner available using the base revision's runtime and dependency declarations, then run verification again.";
+      case "runner_missing_head": return "Check why the runner is unavailable on the proposed revision with the selected dependency setup, then run verification again.";
+      case "report_missing_base": return "Confirm the runner produces its native report on the base revision, including when a test fails or the command exits successfully. Then recheck both revisions.";
+      case "report_missing_head": return "Confirm the runner produces its native report on the proposed revision. Then recheck both revisions.";
+      case "runner_missing_merge":
+      case "report_missing_merge": return "Confirm the original runner produces its native report on the combined tree with the base dependency snapshot. Then rerun verification.";
+      default: return null;
+    }
+  })();
+  const how = kind === "VERIFIED" ? [] : setupAction ? ["", "**Next step**", "", setupAction] : ["", "**How to make it provable**", "", LINE_RULE, "", where, "",
     ...(paste.length ? [`${outer}text`, ...paste, outer, "", "This is the pull request's own test. Read it first: from the issue it counts as the test of the person who puts it there, with exactly these lines. Its values then stand in the issue, so it does not give VERIFIED by itself: that needs a test already on the base commit that fails before the change, passes after it, and tries values the issue does not write. If it needs other new test files, add a fence for each."] : [`    Check: \`${check}\``, "", "The test it runs must be on the base commit already and try values the issue does not write: a test the pull request adds or changes is not independent proof, and the values of a `loki-test` fence stand in the issue."]),
     "", "The command must run vitest, jest, pytest or bun test. Loki runs it on the base commit and on this pull request, each in a fresh container."];
+  const commands = kind === "VERIFIED" || kind === "TESTED" ? "What ran" : "Checks considered";
   const summary = [`**${kind}**`, "",
     ...(kind === "TESTED" ? [TESTED_TEXT, ""] : []),
     ...(kind === "NOT PROVEN" ? [res.failed === true ? "A test fails on this pull request and not on the base commit, or the pull request removed the tests. The reason is under Why." : issueFails ? "The linked issue's check fails on the base commit and on this pull request, so nothing cancels out what Loki's container lacks and Loki cannot tell whether the change is wrong. The reason is under Why." : newFails ? "A test fails on this pull request and not on the base commit, but Loki cannot tell whether the change caused it. The reason is under Why." : "Nothing here says the change is wrong. Loki could not show that it works. The reason is under Why.", ""] : []),
     `Base \`${short(res.base)}\` against head \`${short(res.head)}\`${res.image ? `, in ${res.image.split("@")[0]} with no network and no token` : ""}${res.durations?.["total_s"] !== undefined ? `, ${res.durations["total_s"]}s` : ""}.`,
-    ...(res.checks.length ? ["", `**What ran** (from ${res.source === "pr-tests" ? "the pull request's own tests" : "the linked issue"})`, "", ...res.checks.slice(0, 10).map((c) => `- \`${line(c.replace(/`/g, "'"))}\``)] : []),
+    ...(res.checks.length ? ["", `**${commands}** (from ${res.source === "pr-tests" ? "the pull request's own tests" : "the linked issue"})`, "", ...res.checks.slice(0, 10).map((c) => `- \`${line(c.replace(/`/g, "'"))}\``)] : []),
     ...(reasons.some((r) => r !== TESTED_TEXT) ? ["", "**Why**", "", ...reasons.filter((r) => r !== TESTED_TEXT).map((r) => `- ${line(r)}`)] : []),
     ...(kind === "NOT PROVEN" && res.firstError ? ["", firstErrorText(res), "", `\`${res.firstError}\``, ...(missingText(res) ? ["", missingText(res, "`")] : [])] : []),
     ...(kind === "VERIFIED" || kind === "TESTED" ? ["", "**What this does not show**", "", NOT_SHOWN_TEXT] : []),
@@ -2155,6 +2286,7 @@ export function readResultFile(text: string): VerifyPrResult | null {
     suggestedCheck: typeof j["suggestedCheck"] === "string" ? j["suggestedCheck"].slice(0, 500) : undefined,
     suggestedTest: (() => { const t = j["suggestedTest"] as { path?: unknown; content?: unknown } | undefined; return t && typeof t.path === "string" && typeof t.content === "string" && PASTE_PATH.test(t.path) && Buffer.byteLength(t.content) <= FENCE_FILE_BYTES ? { path: t.path, content: t.content } : undefined; })(), image: typeof j["image"] === "string" ? j["image"].slice(0, 200) : undefined, durations };
   const merge = j["merge"] as Record<string, unknown> | undefined;
+  if (firstError && j["firstErrorSide"] === "base") result.firstErrorSide = "base";
   if (merge !== undefined) {
     const state = merge?.["state"], head = sha(merge?.["head"]), target = sha(merge?.["target"]), tree = sha(merge?.["tree"]);
     if (!head || head !== result.head || !target || (state !== "same" && state !== "clean" && state !== "unknown" && state !== "conflict") ||
@@ -2355,15 +2487,18 @@ function notOnDefaultBranch(top: string, rel: string): string | null {
   return ref && git(["ls-tree", "--full-tree", "--name-only", ref, rel]) === "" ? ref.replace(/^refs\/remotes\/origin\//, "") : null;
 }
 const FIT_MAX_FILES = 20_000;
-/** What the check can run in the repository at `top`, said before the first pull request, from `files` (its tracked paths) alone: the same test groups, install plan and private-registry reading the check uses. Nothing is run. `cut` says the file list was cut at FIT_MAX_FILES. */
+/** Candidate tests in the repository at `top`, read from tracked files before the first pull request. `cut` says the file list was cut at FIT_MAX_FILES. */
 export function fitLines(top: string, files: readonly string[] | null, cut = false): string[] {
-  const clean = (t: string): string => t.replace(/[\x00-\x1f\x7f-\x9f]/g, "?"), out = ["What the check can run in this repository (read from its files; nothing was run):"];
-  if (files === null) return [...out, "  The list of the repository's files could not be read, so what the check can run is not known."];
-  const own = ownTestGroups(top, top, files), row = (k: string, v: string): string => `  ${k.padEnd(21)}${v}`;
+  const clean = (t: string): string => t.replace(/[\x00-\x1f\x7f-\x9f]/g, "?"), out = ["Candidate tests detected from repository files. Runner execution and base dependencies are unchecked."];
+  const row = (k: string, v: string): string => `  ${k.padEnd(21)}${v}`;
+  const capabilities = runnerCapabilities.map(({ runner, runtime, report, setup }) =>
+    row("supported runner", `${runner} (${runtime}, ${report}). ${setup}.`));
+  if (files === null) return [...out, "  The list of the repository's files could not be read, so what the check can run is not known.", ...capabilities];
+  const own = ownTestGroups(top, top, files);
   const total = own.groups.reduce((n, g) => n + g.files.length, 0), more = (l: readonly string[], max = 6): string => `${l.slice(0, max).join(", ")}${l.length > max ? ` and ${l.length - max} more` : ""}`;
-  if (total > 0) out.push(row("tests it can run", `${total} file${total === 1 ? "" : "s"}${cut ? " in the part of the list that was read" : ""}: ${more(own.groups.map((g) => `${g.runner} in ${g.dir}`))}`));
+  if (total > 0) out.push(row("candidate tests", `${total} file${total === 1 ? "" : "s"}${cut ? " in the part of the list that was read" : ""}: ${more(own.groups.map((g) => `${g.runner} in ${g.dir}`))}`));
   else if (cut) out.push(`  No test was found in the first ${FIT_MAX_FILES} files, and the repository has more, so what the check can run is not known.`);
-  else out.push("  No vitest, jest or pytest test was found, so every pull request will say \"No proof\".");
+  else out.push("  No tests for a supported runner were detected. Add a supported base test before relying on verification.");
   if (own.skipped.length > 0) out.push(row("tests it cannot run", `${own.skipped.length} file${own.skipped.length === 1 ? " needs" : "s need"} another runner, for example ${own.skipped[0]}`));
   if (total > 0) {
     // One install per group, so a refusal can name the folders it touches; only the .npmrc files that install stages are read.
@@ -2384,6 +2519,7 @@ export function fitLines(top: string, files: readonly string[] | null, cut = fal
     out.push(row("not checked", "whether the tests need a network or a database: those fail in the container"));
   }
   if (cut) out.push(`  Only the first ${FIT_MAX_FILES} files of the repository were read.`);
+  out.push(...capabilities);
   return [out[0]!, ...out.slice(1).map(clean)];
 }
 const INIT_USAGE = `Usage: loki verify-pr init [--force] [--attest | [--host HOST] [--runs-on LABEL[,LABEL]]]
@@ -2482,6 +2618,7 @@ commits uses it. GH_HOST names a GitHub Enterprise Server (its token: GH_ENTERPR
        loki verify-pr init --link [owner/repo] [--branch NAME]
                                        write nothing; print a link to GitHub's new-file page with that file filled in.
        loki verify-pr --history score FILE  summarize public synthetic cases by risk offline
+       loki verify-pr --history assess FILE REVISION [--evidence-sha256 SHA256]  assess aggregate calibration counts offline
        loki verify-pr --history [N] [o/r]   what the check would have said about the last N merged pull requests, in the background:
                                        the wrong-hold rate and the NOT PROVEN rate, one result per pull request. --history status shows it.
        loki verify-pr respond <o/r#N>  the same as loki address <o/r#N> [--post]: answer review comments on a Loki PR (loki address --help).
@@ -2619,7 +2756,7 @@ const pinnedCommit = (value: unknown): value is string => typeof value === "stri
 export function pinnedSummary(text: string, status: number | null, pins: { pr: string; head: string; base: string; host: string }): Record<string, unknown> | null {
   const { pr, host, head, base } = pins;
   let raw;
-  try { raw = JSON.parse(text); } catch { return null; }
+  try { raw = parseOnce(text, "pinned verification result") as Record<string, any> | null; } catch { return null; }
   if (!raw || typeof raw !== "object") return null;
   const result = readResultFile(text);
   if (!result || result.verdict !== raw.verdict || status !== exitCodeFor(result) ||
@@ -2781,10 +2918,20 @@ function queueObservations(raw: string | undefined, repo: string, head: string, 
   } catch { /* Routing cannot change the group check. */ }
 }
 
+export interface VerifiedGroupReceipt {
+  host: string;
+  repo: string;
+  branch: string;
+  head: string;
+  base: string;
+  members: { number: number; head: string; evidence_sha256: string }[];
+}
+
 /** Only a complete chain of two-parent merges back to the event base identifies every member.
  * Squashed, ambiguous or stale groups cannot borrow evidence from individual PRs. */
 export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pick<VerifyPrDeps, "env" | "out" | "err">,
-  api = (path: string, query: string) => JSON.parse(sh(["api", path, "--jq", query], deps.env, host)), judge = judgeOnce): Promise<number> {
+  api = (path: string, query: string) => JSON.parse(sh(["api", path, "--jq", query], deps.env, host)), judge = judgeOnce, observed?: (receipt: VerifiedGroupReceipt) => void,
+  observeResult?: (number: number, record: string, status: number) => void): Promise<number> {
   const { env, out, err } = deps;
   const reject = (why: string) => (err(`loki verify-pr merge-group: ${why}\n`), 1);
   try {
@@ -2792,22 +2939,34 @@ export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pi
     // fall back to github.com or accept a different server's event.
     if (env.LOKI_VPR_QUEUE_HOST !== undefined && (env.LOKI_VPR_QUEUE_HOST !== host ||
         env.GITHUB_SERVER_URL !== `https://${host}`)) return reject("the configured queue host does not match the workflow server");
-    const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"));
+    const event = parseOnce(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"), "merge queue event") as {
+      action?: string; repository?: { full_name?: string; default_branch?: string };
+      merge_group?: { head_sha?: string; base_sha?: string; head_ref?: string; base_ref?: string };
+    } | null;
+    if (!event) return reject("invalid queue event");
     const repo = env.GITHUB_REPOSITORY, g = event.merge_group;
     if (env.GITHUB_EVENT_NAME !== "merge_group" || event.action !== "checks_requested" || !repo || event.repository?.full_name !== repo ||
         parsePrRef(`${repo}#1`, host)?.repo !== repo || !pinnedCommit(g?.head_sha) || !pinnedCommit(g.base_sha) || g.head_sha === g.base_sha ||
         typeof event.repository.default_branch !== "string" || !isBranchName(event.repository.default_branch) ||
-        g.head_sha !== env.GITHUB_SHA || g.head_ref !== env.GITHUB_REF || !g.head_ref.startsWith(`refs/heads/gh-readonly-queue/${event.repository.default_branch}/`) ||
+        g.head_sha !== env.GITHUB_SHA || typeof g.head_ref !== "string" || g.head_ref !== env.GITHUB_REF ||
+        !isBranchName(g.head_ref) || g.head_ref.split("/").some(part => part.startsWith(".") || part.endsWith(".lock")) ||
+        !g.head_ref.startsWith(`refs/heads/gh-readonly-queue/${event.repository.default_branch}/`) ||
         g.base_ref !== `refs/heads/${event.repository.default_branch}`) return reject("invalid queue event");
     const head: string = g.head_sha, base: string = g.base_sha;
+    const { head_ref, base_ref } = g;
     const tip = (ref: string) => api(`repos/${repo}/git/ref/${ref.slice(5).split("/").map(encodeURIComponent).join("/")}`, ".object");
-    const current = () => tip(g.head_ref)?.sha === head && tip(g.base_ref)?.sha === base;
+    const current = () => tip(head_ref)?.sha === head && tip(base_ref)?.sha === base;
     if (!current()) return reject("queue or base moved");
     const members = new Map<number, string>();
+    const seenRevisions = new Set<string>([base]);
     for (let sha = head; sha !== base;) {
       const parents = api(`repos/${repo}/git/commits/${sha}`, "[.parents[].sha]");
-      if (!Array.isArray(parents) || parents.length !== 2 || !parents.every(pinnedCommit) || members.size >= 100) return reject("unknown merge parents");
+      if (!Array.isArray(parents) || parents.length !== 2 || !parents.every(pinnedCommit) || members.size >= 100 ||
+          seenRevisions.has(sha)) return reject("unknown merge parents");
       const previous = parents[0]!, member = parents[1]!;
+      if (previous === member || seenRevisions.has(member) || sha === member) return reject("ambiguous merge parents");
+      seenRevisions.add(sha);
+      seenRevisions.add(member);
       const pulls = api(`repos/${repo}/commits/${member}/pulls?per_page=100`, "[.[] | {number, state, head:.head.sha, base:.base.ref}]");
       if (!Array.isArray(pulls) || pulls.length >= 100) return reject("unknown queue member");
       const open = pulls.filter(p => p.state === "open"), [pr] = open;
@@ -2827,33 +2986,37 @@ export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pi
         return p?.repo === repo && p.number === number && p.state === "open" && p.merged === false && p.head === revision &&
           p.target === base && p.branch === p.defaultBranch && `refs/heads/${p.branch}` === g.base_ref;
       };
-      return { ref, d, meta, change: meta.change, live };
+      return { ref, d, meta, change: meta.change, live, revision };
     });
     // No member may supply another's independent check. Use the full diff, never one PR's file list.
     const logins = group.flatMap(m => m.change.logins);
     // A check written after any member began could have seen the change
     // it is now asked to prove on the combined revision.
-    let firstCommitAt = group[0]!.change.firstCommitAt;
-    if (group.length > 1) {
-      const first = Math.min(...group.map(m => Date.parse(m.change.firstCommitAt)));
-      if (!Number.isFinite(first)) return reject("the first commit of every member could not be confirmed");
-      firstCommitAt = new Date(first).toISOString();
-    }
+    const first = Math.min(...group.map(m => Date.parse(m.change.firstCommitAt)));
+    if (!Number.isFinite(first)) return reject("the first commit of every member could not be confirmed");
+    const firstCommitAt = new Date(first).toISOString();
     out(`${JSON.stringify({ repo, head, base, members: [...members].reverse() })}\n`);
-    for (const { ref, d, meta, change, live } of group) {
-      if (!live()) return reject("member moved");
+    const proven: VerifiedGroupReceipt["members"] = [];
+    for (const { ref, d, meta, change, live, revision } of group) {
+      if (!live() || !current()) return reject("member or queue moved");
       d.prMeta = () => ({ ...meta, headSha: head, mergeBase: base, files: undefined, change: { ...change, logins, firstCommitAt } });
       d.current = () => live() && current() ? { head, target: base } : null;
       const result = await judge(ref, d);
+      if (!live() || !current()) return reject("member or queue moved during verification");
       out(`#${ref.number} on ${head}: ${result.verdict}\n`);
+      const evidence = resultRecord(result), status = exitCodeFor(result);
+      observeResult?.(ref.number, evidence, status);
       if (result.verdict !== "VERIFIED" || result.merge?.state !== "same" ||
-          pinnedSummary(resultRecord(result), exitCodeFor(result), { pr: `${repo}#${ref.number}`, host, head, base })?.verdict !== "VERIFIED") {
+          pinnedSummary(evidence, status, { pr: `${repo}#${ref.number}`, host, head, base })?.verdict !== "VERIFIED") {
         if (env.LOKI_MERGE_QUEUE_ROUTES && host === GITHUB && group.every(m => m.live()) && current())
           queueObservations(env.LOKI_MERGE_QUEUE_ROUTES, repo, head, members, ref.number, out);
         return reject(`#${ref.number} lacks independent proof on the combined revision`);
       }
+      if (observed) proven.push({ number: ref.number, head: revision,
+        evidence_sha256: createHash("sha256").update(evidence).digest("hex") });
     }
     if (!group.every(m => m.live()) || !current()) return reject("queue revisions changed");
+    observed?.({ host, repo, branch: event.repository.default_branch, head, base, members: proven });
     if (host === GITHUB) queueObservations(env.LOKI_MERGE_QUEUE_ROUTES, repo, head, members, null, out);
     return 0;
   } catch { return reject("could not confirm the group or complete its checks"); }
@@ -2864,6 +3027,8 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   const out = inject.out ?? ((s: string) => void process.stdout.write(s));
   const err = inject.err ?? ((s: string) => void process.stderr.write(s));
   if (args.some((arg) => /^--(?:expect-head|expect-base|mcp-worker|from-hub)(?:=|$)/.test(arg))) return runPinned(args, inject, env, out, err);
+  if (args.length === 3 && args[0] === "--history" && args[1] === "assess" && ["--help", "-h"].includes(args[2]!))
+    return (out((await import("./verify_pr_history.ts")).ASSESS_USAGE), 0);
   if (args.includes("--help") || args.includes("-h")) return (out(USAGE), 0);
   if (args[0] === "respond") return runAddress(args.slice(1), out, err);
   if (args[0] === "attest") return runAttest(args.slice(1), out, err, env);

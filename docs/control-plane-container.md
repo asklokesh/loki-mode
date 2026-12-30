@@ -144,6 +144,20 @@ The worker machine holds the checkout and the model key; the Hub holds neither.
 With `LOKI_QUEUE=control` and no reachable queue, `loki queue` says so on stderr
 and uses the local file queue.
 
+For a regional worker, use its service token and the organization, region, and
+token ID supplied by the Hub administrator. `worker-identity` reads the current
+registration without leasing work. `work-pinned` requires all three pins at
+startup and checks them again during every new lease.
+
+```bash
+loki queue worker-identity --expect-token-id "$WORKER_ID" --expect-org "$WORKER_ORG" --expect-region "$WORKER_REGION" --json
+loki queue work-pinned --expect-token-id "$WORKER_ID" --expect-org "$WORKER_ORG" --expect-region "$WORKER_REGION" --any-repo
+```
+
+The JSON read contains the token ID, organization and region. The bearer stays
+in the worker environment. If the Hub cannot confirm the enrollment, the pinned
+command exits with status 1 and leaves the local file queue alone.
+
 CI: set `LOKI_CONTROL_URL` and `LOKI_CONTROL_TOKEN` (from the CI secret store) in
 the environment of the job that runs `loki start`. The run ships to the Hub while
 it runs; add `loki control backfill` (from the checkout) as a last step to ship

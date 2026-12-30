@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 113 are the settings Loki supports. The code reads 1256 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 118 are the settings Loki supports. The code reads 1269 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -120,6 +120,12 @@ These 113 are the settings Loki supports. The code reads 1256 `LOKI_` names in a
 | `LOKI_CONTROL_DB` | `--db` | ~/.loki/control/control.db | Where the Hub keeps its data: a SQLite file for one person, or postgres://user@host/database for a team, which several Hubs and runners write to at once (the password can stay in PGPASSWORD or ~/.pgpass). |
 | `LOKI_CONTROL_REQUIRE_POSTGRES` | - | 0 | Set to 1 to refuse Hub startup unless the database URL names a PostgreSQL host and database. Both Helm charts set this when using an external database. |
 | `LOKI_TENANCY` | - | on | Set to 0 to turn organisations, roles and scoped tokens off: only the owner token is then answered (docs/authentication.md). |
+| `LOKI_INCIDENT_DIR` | - | enterprise incident reads off | Private directory for one [signed incident enrollment](DEPLOYMENT.md#read-an-enterprise-payment-incident). The local Hub also needs the operator key pin and a live App connector. |
+| `LOKI_INCIDENT_KEY_SHA256` | - | no trusted incident operator | SHA-256 of the enrolled operator's public PEM file, supplied independently to the deployment process and local Hub. |
+| `LOKI_HUB_GOALS` | - | off | Set to 1 on an authorized Hub to allow scoped operator intake and local owner approval for [private goal assignments](DEPLOYMENT.md#run-a-private-local-goal-assignment). |
+| `LOKI_HUB_GOAL_WRITERS` | - | off | Set to 1 with LOKI_HUB_GOALS to offer eligible operators an explicit declared-workspace choice. Single-repository intake uses LOKI_HUB_GOALS alone. Both scopes require this switch for local preview and staging rehearsals. |
+| `LOKI_HUB_GOAL_RECEIVER` | - | off | Private Hub opt-in for one writable repository and one pinned read-only peer on the same configured GitHub host, organisation and project. Requires LOKI_HUB_GOALS=1, writers off and the observer setting unset. See the [scoped JSON format](DEPLOYMENT.md#opt-into-a-read-only-peer). |
+| `LOKI_HUB_GOAL_OBSERVER` | - | local rehearsal is unmeasured | Exact organisation, project and one repository or ordered writer roster with an independent public observer key and local target policy. Use the [scoped JSON format](DEPLOYMENT.md#configure-independent-observation-for-a-writer-workspace) before intake. Keep the private key off the Hub. |
 | `LOKI_SLACK_CHANNELS` | - | no channel is connected | Slack channels Loki listens in and the repository each is for, as C012=acme/api,C034=acme/web (docs/runner.md). |
 | `LOKI_SLACK_APPROVERS` | - | nobody can approve from chat | Slack user ids that may approve what holds a run, separated by commas. |
 | `LOKI_LINEAR_TEAMS` | - | no team is connected | Linear teams whose tickets can start work and the repository each is for, as ENG=acme/api. |

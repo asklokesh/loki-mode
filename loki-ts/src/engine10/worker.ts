@@ -1,7 +1,7 @@
 // Loki 10 worker (P2, ENGINE.md 6): the token-withheld process that runs intake..seal. It never writes events.jsonl; each event is one JSON line {type, stage, data} on stdout, and the supervisor validates, stamps seq and appends. Its own diagnostics go to stderr.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readEvents } from "./events.ts";
+import { parseEvents, readEvents } from "./events.ts";
 import { eventsRelPath } from "../util/engine_origin.ts";
 import { closeProcView, GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { costTotalsOf, liveArchivedCosts, sumRunCosts, UNMETERED } from "./cost.ts"; import { childSpendDelta, sealedRunCost, withChildBudget } from "../util/child_ledger.ts";
@@ -112,8 +112,11 @@ export async function main(args: string[]): Promise<number> {
     const resize = deep || !Number.isFinite(ctx.capS) ? undefined : (): number => resizeCap(ctx.runDir, loadProjectApi(repoDir), !(Number(parseCapUsd(process.env.LOKI_E10_MAX_COST_USD)) > 0), Number(process.env.LOKI_E10_CAP_FIXED_S) || undefined); // FC-21b: one resize after plan||wall; the machine never shrinks the cap
     let flow = FLOW.filter((s) => s !== "pr"), restored: Partial<Record<StageName, Record<string, unknown>>> | undefined;
     if (process.env.LOKI_E10_RESUME === "1") { // P12-07i: seed ctx from the durable log, then run only the unsettled stages; refuse (fail closed) on an invalid resume point
-      const p = join(repoDir, eventsRelPath(runId)), r = (await import("../util/run_outputs.ts")).resumeMachineOpts(ctx as never, readEvents(p), readFileSync(p, "utf8"), flow);
+      const raw = readFileSync(join(repoDir, eventsRelPath(runId)), "utf8"), events = parseEvents(raw);
+      const r = (await import("../util/run_outputs.ts")).resumeMachineOpts(ctx as never, events, raw, flow);
       if (!r.ok) { emit("escalated", null, { stop: `resume refused: ${r.reason}` }); return; }
+      if (events.some(e => e.stage === "fix" && (e.type === "stage.started" || e.type === "loop.repeat")))
+        (await import("./proof_rerun.ts")).discardRepairMeasurements(ctx.runDir);
       flow = r.flow as typeof flow; const rs = r.restored as NonNullable<typeof restored>; restored = rs; const b = rs.intake?.["base_sha"]; if (typeof b === "string") ctx.baseSha = b;
       // BACKSTOP-SEAL: the supervisor's seal pass after a backstop kill runs only commit and seal on the tree as it is; an implement the kill interrupted reads as limit-killed
       if (process.env.LOKI_E10_SEAL_ONLY === "1") { flow = (["commit", "seal"] as const).filter((st) => (flow as readonly unknown[]).some((f) => f === st || (Array.isArray(f) && f.includes(st)))) as unknown as typeof flow; if (!rs.implement) rs.implement = { exit: "killed", limit_s: Number(process.env.LOKI_E10_CAP_S) || 0, summary_tail: "" }; }

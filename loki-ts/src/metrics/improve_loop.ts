@@ -7,6 +7,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { ruleMode, type RuleMode } from "../engine10/closure.ts";
 import { listRunIds, runsRoot } from "../commands/run_status.ts";
 import { modelRank } from "../runner/model_rank.ts";
@@ -17,7 +18,8 @@ import { homeLokiDir } from "../util/paths.ts";
 import { isDemoted, loadLessons, runLessonLine } from "../util/pr_lessons.ts";
 import { isSettled, kept, settledOf, stayedOf, takenBack } from "../measures/kept.ts";
 import { readOutcomes, recordDir, repoId, type RunOutcome } from "../util/repo_record.ts";
-import { sessionProblem } from "../ship/ledger.ts";
+import { paymentIncidents } from "../ship/after_ship.ts";
+import { deployEnds, isMove, readShipJournal, sessionProblem, settled, type ActIds } from "../ship/ledger.ts";
 import type { BlameLayer } from "./blame.ts";
 import {
   fixPlaceOf, improveDir, improveMaxOpen, improveMinObserve, improveMinTrial, improveWindow, loopMode, readRunDir, recordBlameKey, recordOf,
@@ -25,7 +27,8 @@ import {
 } from "./improve.ts";
 
 export type CandidateState = "observe" | "ready" | "trial" | "kept" | "rolled_back" | "retired";
-export interface Tally { runs: string[]; n: number; recurred: number; verified: number; settled: number; kept: number; taken_back: number } // the last three are counted at each step from the repository record's outcomes by run id; parseLedger reads a missing one as 0
+interface ProductionTally { incidents: number; recovered: number; unknown: number }
+export interface Tally { runs: string[]; n: number; recurred: number; verified: number; settled: number; kept: number; taken_back: number; production?: ProductionTally }
 /** One later counted run of a candidate: which tally it is in, whether the target came back, whether the run was VERIFIED. */
 export interface TallyRow { run: string; in: "observe" | "trial"; back: boolean; verified: boolean }
 export interface Candidate {
@@ -91,7 +94,19 @@ function parseLedger(raw: string): LoopLedger | null {
     status: (["ok", "blamed", "skipped"].includes(String(r["status"])) ? r["status"] : "skipped") as SeenRun["status"], run_kind: typeof r["run_kind"] === "string" ? r["run_kind"] : "unknown",
     key: strOrNull(r["key"]), model: strOrNull(r["model"]), started_at: strOrNull(r["started_at"]), steps: strs(r["steps"]),
   }));
-  const tally = (t: unknown): Tally => (isObj(t) ? { runs: strs(t["runs"]), n: Number(t["n"]) || 0, recurred: Number(t["recurred"]) || 0, verified: Number(t["verified"]) || 0, settled: Number(t["settled"]) || 0, kept: Number(t["kept"]) || 0, taken_back: Number(t["taken_back"]) || 0 } : emptyTally());
+  const tally = (t: unknown): Tally => {
+    if (!isObj(t)) return emptyTally();
+    const p = t["production"];
+    const production = isObj(p) && ["incidents", "recovered", "unknown"].every(k => Number.isSafeInteger(p[k]) && Number(p[k]) >= 0)
+      && Number(p["recovered"]) <= Number(p["incidents"])
+      ? { incidents: Number(p["incidents"]), recovered: Number(p["recovered"]), unknown: Number(p["unknown"]) }
+      : p === undefined ? undefined : { incidents: 0, recovered: 0, unknown: 1 };
+    return {
+      runs: strs(t["runs"]), n: Number(t["n"]) || 0, recurred: Number(t["recurred"]) || 0, verified: Number(t["verified"]) || 0,
+      settled: Number(t["settled"]) || 0, kept: Number(t["kept"]) || 0, taken_back: Number(t["taken_back"]) || 0,
+      ...(production ? { production } : {}),
+    };
+  };
   const candidates: Candidate[] = [];
   for (const c of (j["candidates"] as unknown[]).filter(isObj)) {
     if (typeof c["id"] !== "string" || !KINDS.has(String(c["kind"])) || !STATES.has(String(c["state"])) || typeof c["target"] !== "string" || typeof c["cause"] !== "string") return null;
@@ -117,8 +132,50 @@ export function seenOf(repoDir: string, input: RunInput, rec: ImproveRecord = re
   };
 }
 
-/** What became of each run's pull request, by run id, for the runs whose pull request has settled. */
-type Results = ReadonlyMap<string, { kept: boolean; taken_back: boolean }>;
+type Production = "incident" | "recovered" | "unknown";
+interface Results {
+  pull: ReadonlyMap<string, { kept: boolean; taken_back: boolean }>;
+  production: (run: string) => Production | undefined;
+}
+
+/** Attribute only signed payment incidents and recovery to a unique production deployment. */
+function productionOf(repoDir: string, env: NodeJS.ProcessEnv, now: number): Results["production"] {
+  try {
+    const id = repoId(repoDir), dir = recordDir(id, env), journal = readShipJournal(dir);
+    if (!journal.complete) return () => "unknown";
+    const lines = journal.lines.filter(l => l.environment === "production" && l.data["rehearsal"] !== true);
+    const latest = settled(lines);
+    const deploys = latest.filter(l => l.kind === "deploy");
+    if (!deploys.length) return () => undefined;
+    const pending = new Set(latest.filter(l => isMove(l) && l.data["end"] === "started").map(l => l.target));
+    const ends = new Map(deployEnds(lines).map(d => [d.id, d]));
+    const incidents = paymentIncidents(dir, id.key);
+    if (!isDeepStrictEqual(journal, readShipJournal(dir))) return () => "unknown";
+    const byRun = new Map<string, Production>();
+    for (const deploy of deploys) {
+      const run = (deploy.data["ids"] as Partial<ActIds> | undefined)?.run;
+      if (typeof run !== "string" || !run) continue;
+      const done = ends.get(deploy.id), started = Date.parse(deploy.at);
+      const duplicate = byRun.has(run) || deploys.some(other => other !== deploy && other.target === deploy.target && other.commit === deploy.commit);
+      byRun.set(run, "unknown");
+      if (duplicate || !deploy.target || pending.has(deploy.target) || !deploy.commit || deploy.data["verified"] !== true ||
+          !(started <= now) || !done || (done.status !== "live" && done.status !== "taken_back") ||
+          !done.acts.every(at => Date.parse(at) <= now)) continue;
+      const matching = incidents.filter(i => i.deploy_id === deploy.id && i.target === deploy.target &&
+        i.environment === deploy.environment && i.release === deploy.commit);
+      if (!matching.length || matching.some(i => !(started <= Date.parse(i.opened) && Date.parse(i.opened) <= now))) continue;
+      const recovered = matching.every(i => {
+        const at = Date.parse(i.recovered_at ?? "");
+        return Date.parse(i.opened) <= at && at <= now;
+      });
+      byRun.set(run, recovered ? "recovered" : "incident");
+    }
+    return run => byRun.get(run);
+  } catch {
+    return () => "unknown";
+  }
+}
+
 function resultsOf(repoDir: string, env: NodeJS.ProcessEnv, now: number): Results {
   const out = new Map<string, { kept: boolean; taken_back: boolean }>();
   try {
@@ -127,11 +184,20 @@ function resultsOf(repoDir: string, env: NodeJS.ProcessEnv, now: number): Result
       if (isSettled(x)) out.set(run, { kept: kept(x), taken_back: takenBack(x) });
     }
   } catch { /* no record: nothing has settled */ }
-  return out;
+  return { pull: out, production: productionOf(repoDir, env, now) };
 }
 const tallyOf = (rows: readonly TallyRow[], tally: "observe" | "trial", wrong: ReadonlySet<string>, results: Results): Tally => {
-  const r = rows.filter((x) => x.in === tally && !wrong.has(x.run)), done = r.flatMap((x) => results.get(x.run) ?? []);
-  return { runs: r.map((x) => x.run), n: r.length, recurred: r.filter((x) => x.back).length, verified: r.filter((x) => x.verified).length, settled: done.length, kept: done.filter((x) => x.kept).length, taken_back: done.filter((x) => x.taken_back).length };
+  const r = rows.filter((x) => x.in === tally && !wrong.has(x.run)), done = r.flatMap((x) => results.pull.get(x.run) ?? []);
+  const production = { incidents: 0, recovered: 0, unknown: 0 };
+  for (const row of r) {
+    const outcome = results.production(row.run);
+    if (outcome === "incident" || outcome === "recovered") production.incidents++;
+    if (outcome === "recovered") production.recovered++;
+    if (outcome === "unknown") production.unknown++;
+  }
+  return { runs: r.map((x) => x.run), n: r.length, recurred: r.filter((x) => x.back).length, verified: r.filter((x) => x.verified).length,
+    settled: done.length, kept: done.filter((x) => x.kept).length, taken_back: done.filter((x) => x.taken_back).length,
+    ...(production.incidents || production.unknown ? { production } : {}) };
 };
 /** A run that may teach or test a candidate: a task to tell runs apart, not an evaluation or test run, and not a blame a person marked wrong. */
 const usable = (r: SeenRun, wrong: ReadonlySet<string>): boolean => r.task_sha256 !== null && r.run_kind !== "eval" && r.run_kind !== "test" && !wrong.has(r.run_id);
@@ -188,6 +254,8 @@ function move(c: Candidate, to: CandidateState, reason: string, ctx: Ctx, moves:
   c.state = to; c.reason = reason; c.decided_at = ctx.now;
 }
 const countWords = (t: Tally): string => `came back in ${t.recurred} of ${t.n}`;
+const productionUnknown = (c: Candidate): boolean => !!(c.observe.production?.unknown || c.trial.production?.unknown);
+const productionConcern = (c: Candidate): boolean => productionUnknown(c) || !!c.trial.production?.incidents;
 
 /** The state changes one step makes, after the tallies are up to date. */
 function transitions(l: LoopLedger, ctx: Ctx, moves: Move[]): void {
@@ -207,18 +275,18 @@ function transitions(l: LoopLedger, ctx: Ctx, moves: Move[]): void {
         else move(c, "retired", `it reached ${c.observe.n} later runs and came back in only ${c.observe.recurred}`, ctx, moves);
       } else if (c.later >= RETIRE_AFTER) move(c, "retired", `it reached only ${c.observe.n} of ${c.later} later runs`, ctx, moves);
     } else if (c.state === "trial" && c.trial.n >= ctx.minTrial) {
-      if (holdsUp(c.trial, c.observe)) move(c, "kept", withEvidence(`it did not get worse: ${countWords(c.observe)} runs before, ${countWords(c.trial)} with it`, c.trial, c.observe), ctx, moves);
-      else move(c, "rolled_back", withEvidence(`with it the target ${countWords(c.trial)} runs (${c.trial.verified} VERIFIED), against ${c.observe.recurred} of ${c.observe.n} before (${c.observe.verified} VERIFIED)`, c.trial, c.observe), ctx, moves);
+      if (!holdsUp(c.trial, c.observe)) move(c, "rolled_back", withEvidence(`with it the target ${countWords(c.trial)} runs (${c.trial.verified} VERIFIED), against ${c.observe.recurred} of ${c.observe.n} before (${c.observe.verified} VERIFIED)`, c.trial, c.observe), ctx, moves);
+      else if (!productionConcern(c)) move(c, "kept", withEvidence(`it did not get worse: ${countWords(c.observe)} runs before, ${countWords(c.trial)} with it`, c.trial, c.observe), ctx, moves);
     } else if (c.state === "kept" && !c.advise_only) {
       // the newest runs with it, and the newest of them that have settled (results arrive weeks after the run)
       const rows = c.rows.filter((x) => x.in === "trial" && !ctx.wrong.has(x.run));
-      const last = tallyOf(rows.slice(-ctx.minTrial), "trial", ctx.wrong, ctx.results), done = tallyOf(rows.filter((x) => ctx.results.has(x.run)).slice(-ctx.minTrial), "trial", ctx.wrong, ctx.results);
+      const last = tallyOf(rows.slice(-ctx.minTrial), "trial", ctx.wrong, ctx.results), done = tallyOf(rows.filter((x) => ctx.results.pull.has(x.run)).slice(-ctx.minTrial), "trial", ctx.wrong, ctx.results);
       const newest: Tally = { ...last, settled: done.settled, kept: done.kept, taken_back: done.taken_back };
       if (newest.n >= ctx.minTrial && !holdsUp(newest, c.observe)) move(c, "rolled_back", withEvidence(`on its newest ${newest.n} runs with it the target ${countWords(newest)} (${newest.verified} VERIFIED), against ${c.observe.recurred} of ${c.observe.n} before (${c.observe.verified} VERIFIED)`, newest, c.observe), ctx, moves);
     }
   }
   if (ctx.mode === "enforce" && !ctx.blocked && !l.candidates.some((c) => c.state === "trial")) {
-    const next = l.candidates.filter((c) => c.state === "ready" && !c.advise_only).sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1))[0];
+    const next = l.candidates.filter((c) => c.state === "ready" && !c.advise_only && !productionUnknown(c)).sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1))[0];
     if (next) move(next, "trial", "the loop is in enforce mode and this was the oldest ready candidate", ctx, moves);
   }
 }
@@ -364,7 +432,7 @@ export function liveLessonCandidates(repoDir: string, env: NodeJS.ProcessEnv = p
     if (!loopIo.exists(p)) return [];
     if (loopMode(env) === "off") return [];
     const l = parseLedger(loopIo.read(p));
-    return l ? l.candidates.filter((c) => c.kind === "lesson" && !c.advise_only && LIVE.has(c.state)) : [];
+    return l ? l.candidates.filter((c) => c.kind === "lesson" && !c.advise_only && LIVE.has(c.state) && !(c.state === "kept" && productionConcern(c))) : [];
   } catch { return []; }
 }
 
@@ -400,9 +468,14 @@ function evidenceOf(c: Candidate, env: NodeJS.ProcessEnv): string {
   else if (c.state === "observe") out.push(c.observe.n === 0 ? `No later run has matched it yet; it needs ${improveMinObserve(env)} before it can be tried.` : `Later runs it would have applied to: ${c.observe.n} of the ${improveMinObserve(env)} it needs; the mistake ${countWords(c.observe)}.`);
   else {
     out.push(`Before the note, the mistake ${countWords(c.observe)} runs (${c.observe.verified} VERIFIED). ${c.trial.n === 0 ? "The note has not been in a run yet." : `With the note, it ${countWords(c.trial)} runs (${c.trial.verified} VERIFIED).`}`);
-    if (c.trial.n > 0) out.push(`${restsOn(c.trial, c.observe).say}.`);
+    if (c.trial.n > 0 && !productionConcern(c)) out.push(`${restsOn(c.trial, c.observe).say}.`);
     if (c.state !== "ready" && c.trial.n < min) out.push(tooFew);
-    if (c.state === "kept") out.push("Kept: it did not get worse. Loki keeps checking it on the newest runs and takes it back if that changes.");
+    if ((c.state === "trial" || c.state === "kept") && productionConcern(c)) out.push("Production evidence needs review before this note counts as a successful trial.");
+    else if (c.state === "kept") out.push("Kept: it did not get worse. Loki keeps checking it on the newest runs and takes it back if that changes.");
+  }
+  for (const [label, p] of [["Before the change", c.observe.production], ["With the change", c.trial.production]] as const) {
+    if (p?.incidents) out.push(`${label}, signed evidence linked payment incidents to ${p.incidents} runs and verified recovery for ${p.recovered} of those runs.`);
+    if (p?.unknown) out.push(`${label}, production evidence was unresolved for ${p.unknown} runs.`);
   }
   return out.join(" ");
 }
@@ -413,7 +486,7 @@ function viewOf(l: LoopLedger | null, mode: RuleMode, env: NodeJS.ProcessEnv): L
   const blocked = lessonsBlocked(env), onTrial = l.candidates.some((c) => c.state === "trial");
   const sorted = [...l.candidates].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
   const candidates = sorted.map((c): CandidateView => ({
-    id: c.id, state: c.state, state_say: accepted(c) ? "Accepted" : c.reason === REFUSED ? "Refused" : STATE_PLAIN[c.state], kind: c.kind, kind_say: KIND_PLAIN[c.kind], text: c.text, evidence: evidenceOf(c, env), observe: c.observe, trial: c.trial,
+    id: c.id, state: c.state, state_say: accepted(c) ? "Accepted" : c.reason === REFUSED ? "Refused" : c.state === "kept" && productionConcern(c) ? "Production evidence needs review" : STATE_PLAIN[c.state], kind: c.kind, kind_say: KIND_PLAIN[c.kind], text: c.text, evidence: evidenceOf(c, env), observe: c.observe, trial: c.trial,
     can: mode === "off" ? [] : c.state === "trial" || c.state === "kept" ? ["take_back"] : c.state === "observe" || c.state === "ready"
       ? [...(c.advise_only ? ["accept" as const] : c.state === "ready" && !onTrial && !blocked ? ["try" as const] : []), "refuse" as const] : [],
     why: !LIVE.has(c.state) && c.reason ? `${c.reason}.` : null, created_at: c.created_at,
@@ -458,7 +531,7 @@ export function decide(repoDir: string, id: string, what: LoopAct, by: string, e
     return withFileLockSync(ledgerPath(repoDir), () => {
       const l = readHeld(repoDir).ledger, c = l.candidates.find((x) => x.id === id);
       if (!c) return no(`no candidate ${cleanQuoted(id, 120)} here. See them with: loki improve loop`);
-      const ctx: Ctx = { now: loopIo.now().toISOString(), mode, wrong: new Set(), results: new Map(), blocked: lessonsBlocked(env), minObserve: improveMinObserve(env), minTrial: improveMinTrial(env), maxOpen: improveMaxOpen(env), repoDir };
+      const ctx: Ctx = { now: loopIo.now().toISOString(), mode, wrong: new Set(), results: { pull: new Map(), production: () => undefined }, blocked: lessonsBlocked(env), minObserve: improveMinObserve(env), minTrial: improveMinTrial(env), maxOpen: improveMaxOpen(env), repoDir };
       const moves: Move[] = [];
       let say: string;
       if (what === "refuse") {

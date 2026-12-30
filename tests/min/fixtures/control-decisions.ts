@@ -412,21 +412,32 @@ await leg("a new receipt makes the old decisions stale: all_fair false, ready re
   eq([old.receipt_sha256, old.dispute.status, old.dispute.evidence.receipt_sha256], [SHA1, "historical", SHA2], "original and fresh receipt");
   const proof = await call(t.app, "GET", old.dispute.evidence.href, { tok: OWNER });
   eq((proof.json.events as { data: { receipt_sha256: string } }[]).map(e => e.data.receipt_sha256), [SHA2], "link selects the new seal");
-  const stale = await call(t.app, "POST", D, { tok: OWNER, body: { item: itemId, decision: "not_fair", receipt_sha256: SHA1 } });
-  eq([stale.status, stale.json.code], [409, "receipt_changed"], "no dispute carried forward");
   const before = rows();
+  const stale = await call(t.app, "POST", D, { tok: OWNER, body: { item: itemId, decision: "not_fair", receipt_sha256: SHA1 } });
+  eq([stale.status, stale.json.code, rows()], [409, "receipt_changed", before], "no dispute carried forward");
+  const r = await call(t.app, "POST", READY, { tok: OWNER, body: {} });
+  eq([r.status, r.json.code], [409, "not_all_fair"], "ready after new receipt");
+});
+
+await leg("the replacement receipt refuses both unpinned decision types", async () => {
+  const before = rows();
+  const current = await call(t.app, "GET", D, { tok: OWNER });
+  eq([current.status, current.json.receipt_sha256, current.json.all_fair], [200, SHA2, false], "replacement is current and unapproved");
   for (const decision of ["not_fair", "fair"]) {
     const unpinned = await call(t.app, "POST", D, { tok: OWNER, body: { item: itemId, decision } });
     eq([unpinned.status, unpinned.json.code, rows()], [409, "receipt_changed", before], "a delayed unpinned " + decision + " cannot cross seals");
   }
-  const r = await call(t.app, "POST", READY, { tok: OWNER, body: {} });
-  eq([r.status, r.json.code], [409, "not_all_fair"], "ready after new receipt");
+  const after = await call(t.app, "GET", D, { tok: OWNER });
+  eq([after.status, after.json.receipt_sha256, after.json.items, after.json.decisions, after.json.ready],
+    [200, SHA2, current.json.items, current.json.decisions, current.json.ready], "unpinned actions leave the replacement undecided");
 });
 
 await leg("a fresh pinned dispute has its own resolution and a delayed duplicate cannot change it", async () => {
   const send = (decision: string, note: string) => call(t.app, "POST", D, { tok: OWNER, body: { item: itemId, decision, note, receipt_sha256: SHA2 } });
   await send("not_fair", "first");
   const current = await send("not_fair", "second");
+  eq([current.status, (current.json.decision as { receipt_sha256: string }).receipt_sha256],
+    [200, SHA2], "the current replacement receipt accepts its pinned decision");
   const n = rows();
   const replay = await send("not_fair", "first");
   eq([replay.json.existing, replay.json.decision, rows()], [true, current.json.decision, n], "first message cannot replace newer evidence");
@@ -542,6 +553,12 @@ await leg("removing a run removes its decisions and ready record, so the same ru
 // again (each turned the already-opened leg red).
 const hubFx = JSON.parse(readFileSync(join(ROOT, "tests/min/fixtures/hub-actions-run.json"), "utf8")) as { run_id: string; events: { type: string; stage: string | null; ts: string; data: Record<string, unknown> }[] };
 const HUB = hubFx.run_id, PUB = `/v1/runs/srcH/${HUB}/publish`;
+const HUB_SEAL = hubFx.events.find(e => e.type === "receipt.sealed")!.data.receipt_sha256;
+const hubRunDir = join(REPO, ".loki", "runs", HUB);
+mkdirSync(hubRunDir, { recursive: true });
+writeFileSync(join(hubRunDir, "receipt.json"), JSON.stringify({ receipt_sha256: HUB_SEAL }));
+// Independent outcome scenarios reuse a sample run in this fixture DB.
+const freshPublishCase = () => t.db.$client.query("delete from actions where kind = 'run.publish_operation' and target = ?").run(`srcH/${HUB}`);
 const hubEvents = (run: string, edit?: (e: { type: string; stage: string | null; data: Record<string, unknown> }) => void) => hubFx.events.map((e, seq) => { const c = structuredClone(e); edit?.(c); return { v: 1, seq, ts: c.ts, run, type: c.type, stage: c.stage, data: c.data }; });
 await ingest(HUB, hubEvents(HUB));
 await ingest("hub-failed", hubEvents("hub-failed", (e) => { if (e.type === "receipt.sealed" || e.type === "run.completed" || (e.type === "stage.completed" && e.stage === "seal")) e.data.verdict = "FAILED"; }));
@@ -569,6 +586,7 @@ await leg("hub actions: publish guards: a remote peer, a cross-site origin, a me
   ok(audits("run.publish").length - a0 >= 5 && audits("run.publish").slice(a0).every((x) => x.result === "refused"), "each handler refusal is audited as refused");
 });
 await leg("hub actions: publish is refused while a stop covers the run, nothing runs, and it goes on once the stop is lifted", async () => {
+  git("config", "remote.origin.url", "https://github.com/asklokesh/FireLater.git");
   const { stopNow, liftStop } = await import(join(CP, "server/stopper.ts")), sql = t.db.$client, n0 = pubCalls.length;
   const stop = await stopNow(sql, { kind: "run", target: HUB, org: null, reason: "guard", by: "owner", driver: null });
   const r = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
@@ -578,6 +596,7 @@ await leg("hub actions: publish is refused while a stop covers the run, nothing 
   eq(pubCalls.length - n0, 1, "after the stop is lifted");
 });
 await leg("hub actions: publish runs the one argv constant (PUBLISH_ARGV) in the run's checkout; the run page shows the same command", async () => {
+  freshPublishCase();
   const sp = await import(join(CP, "server/spawn.ts"));
   eq(sp.PUBLISH_ARGV("loki", "r1"), ["loki", "start", "--resume", "r1"], "the constant");
   // What loki start --resume prints on a new pull request (run_outputs.ts publishFinished).
@@ -587,18 +606,34 @@ await leg("hub actions: publish runs the one argv constant (PUBLISH_ARGV) in the
   eq(pubCalls.at(-1), [["loki-test-bin", "start", "--resume", HUB], realpathSync(REPO)], "argv and cwd");
   const a = audits("run.publish").at(-1)!;
   eq([a.result, a.target, a.detail], ["ok", `srcH/${HUB}`, `start --resume ${HUB} opened https://github.com/asklokesh/FireLater/pull/120`], "audited");
+  const readback = await call(t.app, "GET", PUB, { tok: OWNER });
+  eq(readback.json, { source_id: "srcH", run_id: HUB, receipt_sha256: HUB_SEAL, state: "published", pr_url: r.json.pr_url }, "exact receipt readback");
   const d = await call(t.app, "GET", `/v1/runs/srcH/${HUB}`, { tok: OWNER });
   eq(d.json.delivery, { branch: `loki/${HUB}`, pr_url: null, published: null, not_opened: "engine10-push.sh push-pr failed (exit 2): engine10-push: push refused or failed (rc=1)", publish_command: `loki start --resume ${HUB}` }, "delivery on the detail");
 });
 await leg("hub actions: a failed publish answers 502 in one plain sentence with git's own words beside it; one that prints no link, or a link to another repository, is not reported as opened", async () => {
+  freshPublishCase();
   pubOut = { exit: 1, stdout: "", stderr: "To github.com:asklokesh/FireLater.git\n ! [remote rejected] loki/x -> loki/x (permission denied)\nerror: failed to push some refs\n" };
   const f = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
   eq([f.status, f.json.code], [502, "publish_failed"], "failed");
   ok(!/remote rejected|exit 1|error:|git@|loki start/.test(String(f.json.error)) && String(f.json.error).length > 20, `a plain sentence: ${f.json.error}`);
   ok(String(f.json.command_said).includes("[remote rejected] loki/x -> loki/x (permission denied)"), `git's words: ${f.json.command_said}`);
+  const restarted = createApp({ dbPath: join(dir, "control.db"), repoDir: REPO, answerDir: join(dir, "answers"), loopbackOnly: true, token: OWNER, tenancy: true });
+  const marker = join(hubRunDir, "published-pr.json");
+  writeFileSync(marker, JSON.stringify({ run_id: HUB, url: "https://github.com/asklokesh/FireLater/pull/121" }));
+  try {
+    const n = pubCalls.length;
+    const state = await call(restarted.app, "GET", PUB, { tok: OWNER });
+    const recover = await call(restarted.app, "POST", PUB + "/reconcile", { tok: OWNER, body: { receipt_sha256: HUB_SEAL } });
+    const again = await call(restarted.app, "POST", PUB, { tok: OWNER, body: { receipt_sha256: HUB_SEAL } });
+    eq([state.status, state.json.state, state.json.pr_url, recover.status, again.status, again.json.code, pubCalls.length - n],
+      [200, "unconfirmed", undefined, 409, 409, "publish_outcome_unknown", 0], "restart cannot clear the hold with an unbound marker");
+  } finally { rmSync(marker, { force: true }); restarted.close(); }
+  freshPublishCase();
   pubOut = { exit: 0, stdout: "done\n", stderr: "" };
   const u = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
-  pubOut = { exit: 0, stdout: "https://github.com/someone/else/pull/9\n", stderr: "" };
+  freshPublishCase();
+  pubOut = { exit: 0, stdout: `published run ${HUB}: PR https://github.com/someone/else/pull/9\n`, stderr: "" };
   const o = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
   eq([u.status, u.json.code, o.status, o.json.code], [502, "publish_unconfirmed", 502, "publish_unconfirmed"], "unconfirmed");
   eq([dec.prUrlIn("see https://github.com/a/b/pull/12."), dec.prUrlIn("https://github.com/a/b/pull/12x"), dec.prUrlIn("none")], ["https://github.com/a/b/pull/12", null, null], "link parsing");
@@ -681,6 +716,8 @@ await leg("WHOLE ready: a run whose checkout is gone is not marked ready through
   } finally { prState = before; }
 });
 await leg("hub actions: \"already opened\" is success with its link; published-pr.json (the signed log is never appended) puts the link on the detail and a second publish answers it without running", async () => {
+  freshPublishCase();
+  git("config", "remote.origin.url", "https://github.com/asklokesh/FireLater.git");
   pubOut = { exit: 0, stdout: `publish: run ${HUB} already opened its pull request: https://github.com/asklokesh/FireLater/pull/121\n`, stderr: "" };
   const a = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
   eq([a.status, a.json.pr_url], [200, "https://github.com/asklokesh/FireLater/pull/121"], "already opened");
@@ -704,6 +741,7 @@ await leg("hub actions: publish on another code host answers the link of this ru
   // The stub writes the record while it runs, as publishFinished does, so the first press does not find one before it.
   const prior = deps.publish;
   const press = async (run_id: string, url: string) => {
+    freshPublishCase();
     rmSync(file, { force: true });
     deps.publish = async (argv: string[], cwd: string) => { pubCalls.push([argv, cwd]); record(run_id, url); return { exit: 0, stdout: `published run ${HUB}: PR ${url}\n`, stderr: "" }; };
     return call(t.app, "POST", PUB, { tok: OWNER, body: {} });
@@ -715,6 +753,7 @@ await leg("hub actions: publish on another code host answers the link of this ru
     }
     // on a host Loki has an adapter for, a github.com link in the printed text is not this change's
     git("config", "remote.origin.url", "https://gitlab.com/team/app.git");
+    freshPublishCase();
     deps.publish = async () => ({ exit: 0, stdout: "see https://github.com/asklokesh/FireLater/pull/1\n", stderr: "" });
     rmSync(file, { force: true });
     const quoted = await call(t.app, "POST", PUB, { tok: OWNER, body: {} });
@@ -730,6 +769,65 @@ await leg("hub actions: publish on another code host answers the link of this ru
     rmSync(file, { force: true });
     git("config", "--unset", "remote.origin.url");
   }
+});
+await leg("hub actions: positive GitHub reconciliation binds the original change, repository, head, base and receipt", () => {
+  const pin = { receipt: "a".repeat(64), repo: "acme/payments", head: "b".repeat(40), branch: `loki/${HUB}`,
+    base: "c".repeat(40), base_ref: "main" };
+  const candidate = { url: "https://github.com/acme/payments/pull/12", number: "12", run: HUB,
+    reservedAt: "2026-12-24T12:00:00.123Z", recordedAt: "2026-12-24T12:00:01.500Z" };
+  const pull = { html_url: candidate.url, number: 12, id: 42, created_at: "2026-12-24T12:00:01Z",
+    head: { sha: pin.head, ref: pin.branch, repo: { full_name: pin.repo } },
+    base: { sha: pin.base, ref: pin.base_ref, repo: { full_name: pin.repo } },
+    body: `The record of this run is signed: sha256:${pin.receipt.slice(0, 16)}. Check it with \`loki verify ${HUB}\`.` };
+  eq(dec.observedPublication(pull, pin, candidate), 42, "exact host identity");
+  for (const changed of [{ number: 13 }, { body: "another receipt" }, { body: "quoted: " + pull.body },
+    { created_at: "2026-12-24T12:00:00Z" }, { created_at: "2026-12-24T12:00:02Z" },
+    { head: { ...pull.head, sha: pin.base } }, { base: { ...pull.base, sha: pin.head } },
+    { head: { ...pull.head, repo: { full_name: "someone/payments" } } }])
+    eq(dec.observedPublication({ ...pull, ...changed }, pin, candidate), null, "unknown remains held");
+  eq(dec.observedPublication(null, pin, candidate), null, "absence is not permission to retry");
+});
+await leg("hub actions: ordinary owner GET offers reconciliation only for the exact reserved local publication", async () => {
+  const run = "hub-reconcile", path = `/v1/runs/srcH/${run}/publish`, seal = receiptFor(run);
+  const marker = join(REPO, ".loki", "runs", run, "published-pr.json");
+  const url = "https://github.com/asklokesh/FireLater/pull/140";
+  const sql = t.db.$client, reservedAt = new Date(Date.now() - 10_000).toISOString();
+  const pin = { receipt: seal, repo: "asklokesh/firelater", head: HEAD, branch: `loki/${run}`, base: "b".repeat(40), base_ref: "release/v1" };
+  await ingest(run, hubEvents(run, event => {
+    if (event.type === "receipt.sealed") event.data.receipt_sha256 = seal;
+  }));
+  git("config", "remote.origin.url", "https://github.com/asklokesh/FireLater.git");
+  try {
+    sql.query(`insert into actions (ts,actor,kind,target,result,detail,org_id)
+      values (?,'owner','run.publish_operation',?,'reserved',?,(select coalesce(org_id,(select id from orgs where owner=1))
+      from runs where source_id='srcH' and run_id=?))`).run(reservedAt, `srcH/${run}`, JSON.stringify(pin), run);
+    const n = ghCalls.length, publishes = pubCalls.length;
+    const get = (headers?: Record<string, string>) => call(t.app, "GET", path, { tok: OWNER, headers });
+    const missing = await get();
+    eq([missing.json.state, missing.json.can_reconcile], ["unconfirmed", undefined], "no candidate in ordinary readback");
+    writeFileSync(marker, JSON.stringify({ run_id: run, url, existing: false, at: new Date().toISOString() }));
+    const ready = await get(), blocked = await get({ origin: "https://outside.example" });
+    eq([ready.status, ready.json.state, ready.json.can_reconcile, blocked.json.can_reconcile, ghCalls.length - n],
+      [200, "unconfirmed", true, undefined, 0], "the normal owner GET offers the read-only check and makes no host call");
+    const unsigned = await call(t.app, "POST", path + "/reconcile", { tok: OWNER, body: { receipt_sha256: seal } });
+    const retry = await call(t.app, "POST", path, { tok: OWNER, body: { receipt_sha256: seal } });
+    eq([unsigned.status, unsigned.json.code, retry.status, retry.json.code, ghCalls.length - n, pubCalls.length - publishes],
+      [409, "publish_outcome_unknown", 409, "publish_outcome_unknown", 0, 0], "unsigned receipt cannot query GitHub or lift the fence");
+  } finally {
+    rmSync(marker, { force: true });
+    git("config", "--unset", "remote.origin.url");
+  }
+});
+await leg("hub actions: a completed publication cannot settle a replacement receipt", async () => {
+  const latest = "9".repeat(64);
+  await ingest(HUB, [{ v: 1, seq: hubFx.events.length, ts: "2026-12-24T17:00:00.000Z", run: HUB,
+    type: "receipt.sealed", stage: "seal", data: { verdict: "NOT_PROVEN", receipt_sha256: latest } }]);
+  const n = pubCalls.length;
+  const state = await call(t.app, "GET", PUB, { tok: OWNER });
+  const stale = await call(t.app, "POST", PUB, { tok: OWNER, body: { receipt_sha256: HUB_SEAL } });
+  const again = await call(t.app, "POST", PUB, { tok: OWNER, body: { receipt_sha256: latest } });
+  eq([state.json.state, state.json.receipt_sha256, state.json.pr_url, stale.status, stale.json.code, again.status, again.json.code, pubCalls.length - n],
+    ["unconfirmed", latest, undefined, 409, "publish_receipt_changed", 409, "publish_outcome_unknown", 0], "replacement cannot republish or borrow the old result");
 });
 await leg("a run that never uses decisions reads the same: GET /v1/runs/:source/:run is identical with and without the module registered", async () => {
   const with1 = (await call(t.app, "GET", "/v1/runs/srcH/hub-r2", { tok: OWNER })).text;
@@ -749,4 +847,5 @@ await leg("a run that never uses decisions reads the same: GET /v1/runs/:source/
 
 t.close();
 for (const l of out) realOut(`${l}\n`);
-process.exit(0);
+if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
+process.exit(out.some(line => line.startsWith("FAIL ")) ? 1 : 0);

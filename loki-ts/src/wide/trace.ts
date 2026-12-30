@@ -10,7 +10,7 @@ import { changeIdOf } from "./record.ts";
 import type { ItemTry, WideEvent, WideItem, WideRecord } from "./types.ts";
 
 type Attr = string | number | boolean;
-const HEX32 = /^[0-9a-f]{32}$/;
+const HEX32 = /^(?!0{32}$)[0-9a-f]{32}$/;
 const nano = (ts: string | null | undefined): string => { const n = Date.parse(ts ?? ""); return (BigInt(Number.isFinite(n) ? n : 0) * 1000000n).toString(); };
 const clean = (a: Record<string, Attr | undefined>): Record<string, Attr> => {
   const out: Record<string, Attr> = {};

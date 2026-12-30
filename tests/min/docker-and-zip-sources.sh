@@ -90,9 +90,2633 @@
 #  48. the airgap registry leg: drop packages/control-plane from AIRGAP_TREES: the fixture mutation under it stays green
 #      and its leg fails.
 
+# Also called by the enterprise exercise for its clean rebuild. Only local files
+# are read. The caller owns the staging directory and cleans it on failure.
+if [ "${1:-}" = --stage-offline-deps ]; then
+    shift
+    exec python3 -IB - "$@" <<'PYDEPS'
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+
+source, candidate = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
+projects = sys.argv[3:]
+allowed = {"loki-ts", "packages/control-plane", "packages/control-plane/ui", "packages/github-app"}
+if not projects or not set(projects) <= allowed or len(projects) != len(set(projects)) or source == candidate:
+    sys.exit("Give distinct source and staging roots and unique supported project paths.")
+
+# The committed Bun text lock uses JSON with trailing commas. Do not strip
+# commas inside string tokens.
+def read_lock(text):
+    return json.loads(re.sub(r'("(?:\\.|[^"\\])*")|,\s*(?=[}\]])',
+                             lambda match: match[1] or "", text))
+
+def lock_parts(key):
+    parts = re.findall(r"(?:@[^/]+/)?[^/]+", key)
+    if "/".join(parts) != key or any(part in (".", "..") for part in parts):
+        raise ValueError("invalid lock package path: " + key)
+    return parts
+
+def module_path(modules, key):
+    return modules / "/node_modules/".join(lock_parts(key))
+
+for relative in projects:
+    src, dest = source / relative, candidate / relative
+    for name in ("bun.lock", "package.json"):
+        if (src / name).read_bytes() != (dest / name).read_bytes():
+            sys.exit(f"{relative}: staged {name} differs from the dependency source")
+    manifest = json.loads((dest / "package.json").read_text())
+    lock = read_lock((dest / "bun.lock").read_text())
+    if lock["lockfileVersion"] != 1 or set(lock["workspaces"]) != {""}:
+        sys.exit(f"{relative}: unsupported Bun lock layout")
+    packages = lock["packages"]
+    roots = lock["workspaces"][""]
+    original = (src / "node_modules").resolve(strict=True)
+    original.relative_to(src.resolve(strict=True))
+    staged = dest / "node_modules"
+    if staged.exists() or staged.is_symlink():
+        sys.exit(f"{relative}: dependency destination must be empty")
+    visited = set()
+
+    def verify(key, optional=False):
+        path = module_path(original, key)
+        entry = packages[key]
+        meta_file = path / "package.json"
+        if not meta_file.is_file():
+            if optional and not path.exists() and not path.is_symlink():
+                return
+            raise ValueError(f"{relative}: missing pinned dependency {key} ({entry[0]})")
+        if key in visited:
+            return
+        meta_file.resolve(strict=True).relative_to(original)
+        observed = json.loads(meta_file.read_text())
+        actual = f"{observed['name']}@{observed['version']}"
+        if actual != entry[0]:
+            raise ValueError(f"{relative}: {key} is {actual}, expected {entry[0]}")
+        visited.add(key)
+        data = entry[2]
+        children = {name: False for name in data.get("dependencies", {})}
+        children.update({name: True for name in data.get("optionalDependencies", {})})
+        for name in data.get("peerDependencies", {}):
+            children.setdefault(name, name in data.get("optionalPeers", []))
+        parents = lock_parts(key)
+        for name, may_be_missing in children.items():
+            # Resolve at the closest node_modules that contains a lock entry.
+            choices = ["/".join(parents[:depth] + [name]) for depth in range(len(parents), -1, -1)]
+            selected = next((choice for choice in choices if choice in packages), None)
+            if selected is None:
+                if may_be_missing:
+                    continue
+                raise ValueError(f"{relative}: {key} has no lock entry for {name}")
+            for shadow in choices[:choices.index(selected)]:
+                found = module_path(original, shadow)
+                if found.exists() or found.is_symlink():
+                    raise ValueError(f"{relative}: unlocked dependency shadows {selected}: {shadow}")
+            verify(selected, may_be_missing)
+
+    for kind in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+        if manifest.get(kind, {}) != roots.get(kind, {}):
+            sys.exit(f"{relative}: package.json {kind} differs from Bun lock")
+        for name in roots.get(kind, {}):
+            verify(name, kind == "optionalDependencies")
+
+    shutil.copytree(original, staged, symlinks=True)
+    for folder, dirs, files in os.walk(staged, followlinks=False):
+        for name in dirs + files:
+            output = Path(folder) / name
+            if output.is_symlink():
+                link = (original / output.relative_to(staged)).resolve(strict=True)
+                rebound = staged / link.relative_to(original)
+                if not rebound.exists() and not rebound.is_symlink():
+                    raise ValueError(f"{relative}: dependency link target missing from copy: {output.relative_to(staged)}")
+                output.unlink()
+                output.symlink_to(os.path.relpath(rebound, output.parent))
+    print(f"OFFLINE_DEPENDENCIES {relative} {len(visited)} installed lock entries")
+PYDEPS
+fi
+
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need python3
 cd "$ROOT" || exit 2
+
+# Run the same offline assessor the Helm exercise uses. Successful isolated
+# checks must not turn an unproven request into a successful lifecycle.
+if python3 -IB - "$T/enterprise-verdict" "$ROOT/deploy/helm/enterprise-verdict.py" "$ROOT/scripts/local-ci.sh" <<'PYVERDICT'
+import hashlib
+import json
+import pathlib
+import subprocess
+import sys
+
+root, report, local_ci = map(pathlib.Path, sys.argv[1:])
+root.mkdir(exist_ok=True)
+
+def save(path, text):
+    (root / path).write_text(text + "\n")
+
+rev = "b" * 40
+empty = hashlib.sha256(b"").hexdigest()
+app_bytes = b"local App bundle"
+app_pin = hashlib.sha256(app_bytes).hexdigest()
+app_tools = dict(bun=dict(version="1.3.13", sha256="3"*64), node=dict(version="v22.1.0", sha256="4"*64))
+tools_pin = hashlib.sha256(json.dumps(app_tools, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+app_bundles = [root / folder / "packages/github-app/dist/server.js" for folder in ("primary", "rebuild")]
+for path in app_bundles:
+    path.parent.mkdir(parents=True)
+    path.write_bytes(app_bytes)
+snapshot = "\n".join([rev, f"{empty}  -", *[f"{part}={'a' * 64}" for part in ("cli", "hub", "ui", "app")],
+                      "app_bundle=" + app_pin, "toolchain=" + tools_pin, empty])
+for name in ("before", "after", "rebuilt"):
+    save(name, snapshot)
+suites = subprocess.check_output(["bash", str(local_ci), "--list"], text=True).splitlines()
+save("expected", "\n".join(suites))
+receipt = f"commit={rev}\ntime=1970-01-01T00:00:00Z\ndirty=no\nexit=0\ntests={len(suites)}\nsuites={' '.join(suites)}"
+(root / "release-evidence/suite").mkdir(parents=True, exist_ok=True)
+save("release-evidence/suite/result.txt", receipt)
+for name in ("rebuild", "release-gates", "cancellation", "writer-recovery"):
+    save(name + ".status", "0")
+save("cancellation.log", "PASS cancellation")
+def recovery_item(n, repo):
+    region = "west" if repo in ("long", "order", "west") else "east"
+    held = repo == "order"
+    def event(i, actor, epoch):
+        return dict(actor="service:" + actor + "@demo", action=n*3+i, epoch=epoch, role="worker")
+    leases = [event(1, region, 1)]
+    if repo == "short":
+        leases.append(event(2, "peer", 2))
+    return dict(item=f"q-00000000-0000-4000-8000-{n:012d}", org="demo", repo="demo/" + repo, region=region,
+                leases=leases, completion=None if held else {**leases[-1], "action":n*3+3},
+                state="queued" if held else "done", held_cause="unknown_act" if held else None)
+
+audit = dict(schema="loki.writer-audit/1", canary=recovery_item(32, "short"),
+             jobs=[recovery_item(i, repo) for i, repo in enumerate(["long", "short", "order"] + ["east"]*15 + ["west"]*14)])
+
+def write_recovery(document, **changes):
+    payload = (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    (root / "writer-audit.json").write_bytes(payload)
+    details = dict(scope="authenticated_hub_http", west_jobs=16, east_jobs=16, leases=33, completions=31,
+                   owner_dispatches=0, unknown_operation_holds=1, restored_region_refused=True,
+                   revoked_lease_refused=True, revoked_state_unchanged=True, audit_sha256=hashlib.sha256(payload).hexdigest())
+    save("writer-recovery.log", json.dumps(dict(
+    scope="loopback", jobs=32, lost_jobs=0, duplicate_completions=0, team_restored=True, recovery_seconds=2,
+    offboarding_canary=dict(revoked_writes=0, reassignments=1, completions=1), completed=31, held=1,
+    restored=True, backup_restore_seconds=3, promoted_writer="single", logical_regions=2,
+    regional_work={**details, **changes})))
+
+write_recovery(audit)
+inventory = [f"enterprise-{i:02}/repo-{j:03}" for i in range(1, 25) for j in range(1, 14 if i <= 12 else 13)]
+digest = hashlib.sha256("\n".join(inventory).encode()).hexdigest()
+base, head = "c" * 40, "d" * 40
+decision = dict(base=base, head=head, merge_authorized=False, basis="insufficient_evidence", outcome="unproven")
+hold = dict(exit_code=2, decision=dict(decision, basis="image", outcome="blocked"),
+            reasons=["image unavailable locally"], verification_sha256="1" * 64)
+hand = dict(company="Enterprise", organisation="enterprise-01", project="repo-001",
+            repository=inventory[0], change=inventory[0] + "#7", origin=f"https://github.enterprise.test/{inventory[0]}.git",
+            base=base, head=head, evidence="offline_synthetic_fixture", exit_code=4, verdict="NOT PROVEN",
+            decision=decision, hold=hold, reasons=["insufficient evidence"], onboarding_sha256="2" * 64,
+            verification_sha256="3" * 64)
+orgs = sorted({repo.split("/")[0] for repo in inventory})
+mapping = [[org, [repo for repo in inventory if repo.startswith(org + "/")]] for org in orgs]
+portfolio = dict(schema="loki.enterprise-portfolio/1", scope="offline_simulation", organisations=24, repositories=300,
+                 inventory_sha256=digest, organisation_mapping_sha256=hashlib.sha256(json.dumps(mapping, separators=(",", ":")).encode()).hexdigest(),
+                 operator_org_reads=24, company_viewer_status=200, company_nonmember_status=404,
+                 readiness=dict(repos=300, ready=0, not_yet=0, not_read=300, teams=48, incomplete_teams=48))
+tenant = dict(inventory_sha256=digest, users=100, organisations=24, repositories=300, teams=48, cross_org_users=12,
+              roles=["admin", "operator", "member", "viewer"], portfolio=portfolio,
+              readiness_scope=dict(schema="loki.enterprise-readiness/1", scope="offline_simulation", inventory_sha256=digest,
+                                   own_org_reads=24, own_org_empty=24, foreign_org_refusals=24,
+                                   ungranted_operator_company_status=404, granted_operator_company_status=200, observed_rows=0),
+              checks=dict(identity=112, list=112, detail=112, permission=224, isolated=172, revoked=13))
+app = dict(inventory_sha256=digest, host="github.enterprise.test", installations=24, repositories=300,
+           initial_setup_prs=132, after_refresh_setup_prs=133,
+           runtime=dict(before=app_pin, check=app_pin, first=app_pin, restart=app_pin, after=app_pin, tools=app_tools))
+
+decision_fixtures = {
+    "CONTROL_DECISIONS": dict(rc=0, fail_count=0, interrupted=False, stale_refused=True, unpinned_refused=True, fresh_accepted=True),
+    "GOAL_PATH": dict(rc=0, fail_count=0, interrupted=False, restart_committed=True, roster_reviewed=True, held_output_reconciled=True),
+    "SHIP_PROGRAM": dict(rc=0, fail_count=0, interrupted=False, revoked_approval_held=True, closed_window_held=True, workspace_delivery=True),
+}
+single_fixture = dict(rc=0,fail_count=0,interrupted=False,schema="loki.fixture.single-rehearsal/1",scope="offline_fixture",
+    item_id="q-2f784087-8636-413e-a320-faad942ca063",request_ref="req-b24e4666-6cbc-44cb-b351-43031e9f8d84",
+    repo="acme/api",program=hashlib.sha256(b"Restore successful order dispatch.").hexdigest()[:16],base="1"*40,head="2"*40,
+    stages=[dict(environment=e,move=f"ship-20261230T135000Z-{i:06x}",head="2"*40,archive_sha256="3"*64)
+            for i,e in enumerate(("preview","staging"),1)],recovery="operator_correction",history_reopened=True,scope_withdrawn=True,
+    **dict(zip(("assignment_sha256","expectation_sha256","terminal_result_sha256","protected_sha256","installation_sha256",
+                  "boundary_sha256","missed_sha256","recovered_sha256"),(ch*64 for ch in "456789ab"))))
+postgres_fixture = dict(rc=0,fail_count=0,interrupted=False,complete=True,children=8,sqlite_only_omissions=["migration-991"])
+register_cases = {
+    "RUNNER_MATRIX": ["roster", "finished", "unsupported_go", "unsupported_maven", "unsupported_gradle", "unsupported_dotnet"] +
+        [f"{tool}_{case}" for tool in ["bun", "jest", "pytest", "vitest"]
+         for case in ["blocked", "correct_base", "correct", "wrong_base", "wrong", "missing_base", "missing"]],
+    "MERGE_WITHDRAWAL": ["j20", "reviews", "permission", "head", "target", "lost_reply"],
+    "QUEUE_ADVICE": ["retired_revision"],
+    "QUEUE_RECOVERY": ["lost_enqueue", "signed_entry", "two_restarts", "unconfirmed_final", "withdrawn_both", "late_success", "signed_removal"],
+    "SCHEMA_WRITE_AUTHORITY": ["prewrite_holds", "prefix_held", "uncertain_commit_held"],
+    "SCHEMA_RETIREMENT": ["sealed_drain_reversal", "delayed_held", "missing_held", "retirement_applied", "old_reader_restored"],
+    "ROLLOUT_OWNERSHIP": ["t6", "t8", "replica_scale", "sidecar_no_patch"],
+    "HOSTED_PAYMENTS": ["p50", "p51", "swapped_two_failed", "expired_refused", "unsettled_held", "partial_unknown", "duplicate_outstanding"],
+    "FEEDBACK": ["redacted_example", "approved_followup", "duplicate_redacted", "rejected_no_run", "approved_incident"],
+    "SUPPLEMENTAL_SAFE_NETLOG": ("hosts",),
+    "SUPPLEMENTAL_SAFE_WATCH": ("stop",),
+    "SUPPLEMENTAL_SAFE_GRANTS": ("lift", "pr"),
+    "SUPPLEMENTAL_SAFE_IDENTITY": ("revoked", "trailer"),
+    "SUPPLEMENTAL_SAFE_TRUST": ("labels",),
+    "SUPPLEMENTAL_RUNTIME_KEEP": ("starter", "chat"),
+    "SUPPLEMENTAL_RUNTIME_HUB": ("refused", "operator"),
+    "SUPPLEMENTAL_RUNTIME_STORE": ("file", "sqlite", "holder"),
+    "SUPPLEMENTAL_RUNTIME_BOX": ("container", "proxy"),
+    "SUPPLEMENTAL_RUNTIME_KUBE": ("sweep", "view"),
+    "SUPPLEMENTAL_RUNTIME_STOP": ("lift",),
+    "SUPPLEMENTAL_RUNTIME_LEDGER": ("unknown", "closed", "merged"),
+    "SUPPLEMENTAL_RUNTIME2_SESSION": ("folder",),
+    "SUPPLEMENTAL_RUNTIME2_CHECKPOINT": ("torn", "held"),
+    "SUPPLEMENTAL_RUNTIME2_ENDINGS": ("reset",),
+    "SUPPLEMENTAL_RUNTIME2_WORKER": ("login",),
+    "SUPPLEMENTAL_RUNTIME2_LEDGER": ("unhold",),
+    "SUPPLEMENTAL_RUNTIME2_CHECKS": ("events",),
+    "SUPPLEMENTAL_STOP_DRILL": ("bytes", "boxes", "cancelled"),
+}
+for label, fields in register_cases.items():
+    decision_fixtures[label] = dict(rc=0, fail_count=0, interrupted=False, complete=True, **dict.fromkeys(fields, True))
+decision_fixtures["RUNNER_MATRIX"]["scope"] = "synthetic_sandbox"
+
+hub_root = root / "rebuild/packages/control-plane"
+(hub_root / "dist").mkdir(parents=True)
+(hub_root / "ui/dist").mkdir(parents=True)
+hub_hashes = {}
+for binary in ("server.js", "pg-worker.js"):
+    data = ("fixture " + binary).encode()
+    (hub_root / "dist" / binary).write_bytes(data)
+    hub_hashes[binary] = hashlib.sha256(data).hexdigest()
+ui_bytes = b"fixture page"
+(hub_root / "ui/dist/index.html").write_bytes(ui_bytes)
+hub_hashes["ui"] = hashlib.sha256(b"packages/control-plane/ui/dist/index.html\0" + hashlib.sha256(ui_bytes).digest()).hexdigest()
+hub_label = "ENTERPRISE_OFFLINE hub-candidate "
+hub_marker = hub_label + json.dumps(dict(before=hub_hashes, after=hub_hashes))
+
+runtime_omissions = ["SKIP  runtime: " + case + ": host-only capability outside this simulation" for case in
+                     ("runtime-store-postgres", "runtime-box-isolation", "runtime-kube-isolation", "runtime-charts")]
+
+def gate_log(handoff=hand, roster=suites):
+    return "\n".join([
+        *[f"PASS  {name}  4s" for name in roster],
+        *runtime_omissions,
+        f"local-ci: all {len(suites)} tests passed",
+        "ENTERPRISE_OFFLINE hub-bundle", "ENTERPRISE_OFFLINE hub-runtime", hub_marker,
+        *["ENTERPRISE_" + label + " " + json.dumps(row) for label, row in decision_fixtures.items()],
+        "ENTERPRISE_SINGLE_REHEARSAL " + json.dumps(single_fixture),
+        "ENTERPRISE_HUB_POSTGRES " + json.dumps(postgres_fixture),
+        "ENTERPRISE_TENANCY " + json.dumps(tenant),
+        "ENTERPRISE_GITHUB_APP " + json.dumps(app),
+        "ENTERPRISE_FIRST_VERIFICATION " + json.dumps(handoff),
+    ])
+
+baseline = dict(source=True, roster=True, statuses=True, negative_control=True, inventory=True, bundle_and_runtime=True, app_runtime=True,
+                control_decisions=True, goal_path=True, ship_program=True, single_rehearsal=True, hub_postgres=True,
+                group=False, cancellation=False, delivery=False, writer=True, mandatory_coverage=True, candidate_bound=False)
+baseline.update({label.lower(): True for label in register_cases})
+
+def run(case, blocked=None, clear=None, args=("--stand-alone",), mode="standalone", **checks):
+    result = subprocess.run([sys.executable, "-IB", str(report), str(root), "32", "15", *args], capture_output=True, text=True)
+    assert result.stdout, (case, result.returncode, result.stderr)
+    row = json.loads(result.stdout)
+    assert result.returncode != 0 and row["passed"] is False and row["lifecycle"]["verdict"] == "HOLD", (case, row)
+    assert row["fixtures_passed"] is False, (case, row)
+    lifecycle = row["lifecycle"]
+    assert lifecycle["mode"] == mode and lifecycle["post_release_evidence"] is False, (case, lifecycle)
+    reasons = row["lifecycle"]["blockers"]
+    if checks.get("app_runtime", True):
+        assert row["app_runtime"] == dict(scope="local_loopback_bundle", image_qualified=False,
+            server_sha256=app_pin, toolchain_sha256=tools_pin, tools=app_tools), case
+    if blocked:
+        assert blocked in reasons, (case, reasons)
+    if clear:
+        assert clear not in reasons, (case, reasons)
+    for key, expected in {**baseline, **checks}.items():
+        assert row["checks"][key] is expected, (case, key, row["checks"])
+
+log = gate_log()
+save("handoff.json", json.dumps(hand))
+save("release-gates.log", log)
+run("matching untrusted manifests lack candidate provenance", blocked="candidate_bound")
+for label, nominal, changes in (
+        ("SINGLE_REHEARSAL",single_fixture,({"scope":"customer_qualified"},{"stages":single_fixture["stages"][:1]},
+                                          {"recovered_sha256":single_fixture["missed_sha256"]})),
+        ("HUB_POSTGRES",postgres_fixture,({"children":7},{"sqlite_only_omissions":["network"]},
+                                         {"sqlite_only_omissions":["migration-991","migration-991"]},{"rc":False}))):
+    prefix = "ENTERPRISE_" + label + " "
+    witness = prefix + json.dumps(nominal)
+    for altered in ("", witness + "\n" + witness, *(prefix + json.dumps(dict(nominal,**c)) for c in changes)):
+        save("release-gates.log", log.replace(witness, altered))
+        run("incomplete or overstated offline " + label, blocked=label.lower(), **{label.lower():False})
+save("release-gates.log", log)
+for path in app_bundles:
+    path.write_bytes(b"different App executable")
+    run("claimed App bundle differs from disk", blocked="app_runtime", app_runtime=False)
+    path.write_bytes(app_bytes)
+for field in ("before", "check", "first", "restart", "after"):
+    changed = {**app["runtime"], field: "e"*64}
+    save("release-gates.log", log.replace(json.dumps(app), json.dumps(dict(app, runtime=changed))))
+    run("App bundle changed at " + field, blocked="app_runtime", app_runtime=False)
+for changed in ({k:v for k,v in app["runtime"].items() if k != "restart"},
+                dict(app["runtime"], tools=dict(app_tools, bun=dict(app_tools["bun"], version="1.4.2"))),
+                dict(app["runtime"], tools=dict(app_tools, node=dict(app_tools["node"], sha256="e"*64))),
+                dict(app["runtime"], image_qualified=True)):
+    save("release-gates.log", log.replace(json.dumps(app), json.dumps(dict(app, runtime=changed))))
+    run("incomplete or overclaimed local App evidence", blocked="app_runtime", app_runtime=False)
+save("release-gates.log", log)
+for pin in (app_pin, tools_pin):
+    save("after", snapshot.replace(pin, "d"*64))
+    run("unmatched post-run App or toolchain", blocked="app_runtime", source=False, app_runtime=False)
+save("after", snapshot)
+run("post-release cannot omit the archive and independent receipt", args=("--post-release",), mode="post_release",
+    blocked="release_archive", release_archive=False)
+run("unsupported mode cannot default to standalone", args=("--unknown-mode",), mode="invalid",
+    blocked="release_archive", release_archive=False)
+run("missing mode cannot default to standalone", args=(), mode="invalid",
+    blocked="release_archive", release_archive=False)
+fake_archive = root / "untrusted.tgz"
+fake_archive.write_bytes(b"untrusted archive")
+fake_sha = hashlib.sha256(fake_archive.read_bytes()).hexdigest()
+fake_receipt = root / "npm-live.json"
+fake_receipt.write_text(json.dumps(dict(version="9.9.9", revision=rev, sha256=fake_sha, tags=["latest", "next"],
+    files=1, mode_changes=[], stale_cached_aliases={})))
+fake_receipt_sha = hashlib.sha256(fake_receipt.read_bytes()).hexdigest()
+run("self-consistent untrusted artifact and receipt hashes cannot bind the candidate",
+    args=("--post-release", str(fake_archive), rev, fake_sha, "--distribution-receipt", str(fake_receipt),
+          "--distribution-receipt-sha256", fake_receipt_sha),
+    mode="post_release", blocked="release_archive", release_archive=False)
+run("missing linked artifacts attributed to intake", blocked="authorized_intake")
+for change in [dict(organisation_mapping_sha256="0"*64), dict(company_nonmember_status=200),
+               dict(operator_org_reads=23), dict(readiness=dict(portfolio["readiness"], ready=300, not_read=0))]:
+    save("release-gates.log", log.replace(json.dumps(tenant), json.dumps(dict(tenant, portfolio=dict(portfolio, **change)))))
+    run("portfolio mapping, scope or readiness inconsistent", blocked="inventory", inventory=False)
+for change in [dict(inventory_sha256="0"*64), dict(own_org_reads=23), dict(foreign_org_refusals=0),
+               dict(ungranted_operator_company_status=200), dict(granted_operator_company_status=404), dict(observed_rows=300)]:
+    altered = dict(tenant, readiness_scope=dict(tenant["readiness_scope"], **change))
+    save("release-gates.log", log.replace(json.dumps(tenant), json.dumps(altered)))
+    run("permission-scoped readiness readback inconsistent", blocked="inventory", inventory=False)
+for label, decision_status in decision_fixtures.items():
+    name = label.lower()
+    marker = "ENTERPRISE_" + label + " " + json.dumps(decision_status)
+    for malformed in ["", marker + "\n" + marker, *[
+        "ENTERPRISE_" + label + " " + json.dumps({**decision_status, field: (not value if type(value) is bool else 1)})
+        for field, value in decision_status.items()]]:
+        save("release-gates.log", log.replace(marker, malformed))
+        run("missing, duplicate or failed " + name, blocked=name, **{name: False})
+    if label == "RUNNER_MATRIX":
+        for scope in (None, "installed_toolchains"):
+            partial = dict(decision_status)
+            if scope is None: del partial["scope"]
+            else: partial["scope"] = scope
+            save("release-gates.log", log.replace(marker, "ENTERPRISE_" + label + " " + json.dumps(partial)))
+            run("the synthetic matrix cannot claim real toolchains", blocked=name, **{name: False})
+    if label in register_cases:
+        partial = dict(decision_status)
+        del partial[register_cases[label][-1]]
+        save("release-gates.log", log.replace(marker, "ENTERPRISE_" + label + " " + json.dumps(partial)))
+        run("exit zero and complete without every witness " + name, blocked=name, **{name: False})
+save("release-gates.log", log)
+legs = ("release-gates", "installation", "merge", "worker-readback", "cancellation", "outcome", "learning", "writer-recovery")
+for i, name in enumerate(legs):
+    save(name + ".started", f"{100 + 3*i} {100 + 3*i}")
+    save(name + ".finished", f"{102 + 3*i} {102 + 3*i}")
+run("ordered timing does not supply stage receipts", blocked="installation_not_completed", clear="missing_or_unordered_timing")
+run("missing rebuild timing", blocked="missing_or_unordered_rebuild", suite_attempt=True)
+save("rebuild.started", "90 90")
+save("rebuild.finished", "101 99")
+run("rebuild overlaps suite in UTC", blocked="missing_or_unordered_rebuild", suite_attempt=True)
+save("rebuild.finished", "99 101")
+run("rebuild overlaps suite in monotonic time", blocked="missing_or_unordered_rebuild", suite_attempt=True)
+save("rebuild.finished", "99 99")
+run("rebuild ends before suite", clear="missing_or_unordered_rebuild", suite_attempt=True)
+save("release-evidence/suite/result.txt", receipt.replace("00:00:00Z", "00:00:01Z"))
+run("same-revision receipt outside current suite attempt", blocked="suite_attempt", suite_attempt=False)
+save("release-evidence/suite/result.txt", receipt + "\nevidence without a field name")
+run("malformed suite receipt with otherwise matching evidence", blocked="suite_attempt", suite_attempt=False, roster=False)
+save("release-evidence/suite/result.txt", receipt)
+save("merge.started", "106 104")
+run("overlapping monotonic stamps", blocked="missing_or_unordered_timing")
+save("merge.started", "106 106")
+(root / "learning.finished").unlink()
+run("omitted learning completion stamp", blocked="missing_or_unordered_timing")
+save("learning.finished", "117 117")
+(root / "release-evidence/suite/result.txt").unlink()
+run("release log cannot replace omitted suite receipt", blocked="roster", roster=False)
+save("release-evidence/suite/result.txt", receipt.replace("commit=" + rev, "commit=" + "d" * 40))
+run("suite receipt names another revision", blocked="roster", roster=False)
+save("release-evidence/suite/result.txt", receipt)
+
+for leg in ("hub-bundle", "hub-runtime"):
+    marker = "ENTERPRISE_OFFLINE " + leg
+    save("release-gates.log", log.replace(marker, ""))
+    run("missing mandatory " + leg, bundle_and_runtime=False)
+    save("release-gates.log", log + "\n" + marker)
+    run("duplicate mandatory " + leg, bundle_and_runtime=False)
+for key in hub_hashes:
+    changed = {**hub_hashes, key: "9" * 64}
+    for before, after in ((changed, changed), (hub_hashes, changed), (changed, hub_hashes)):
+        save("release-gates.log", log.replace(hub_marker, hub_label + json.dumps(dict(before=before, after=after))))
+        run("wrong runtime bytes " + key, blocked="bundle_and_runtime", bundle_and_runtime=False)
+for malformed in ("", hub_marker + "\n" + hub_marker, hub_label + '{}', hub_label + '{"before":{},"before":{}}'):
+    save("release-gates.log", log.replace(hub_marker, malformed))
+    run("missing or ambiguous runtime receipt", blocked="bundle_and_runtime", bundle_and_runtime=False)
+save("release-gates.log", log)
+(hub_root / "ui/dist/index.html").write_bytes(b"changed after runtime")
+run("retained Hub UI changed", blocked="bundle_and_runtime", bundle_and_runtime=False)
+(hub_root / "ui/dist/index.html").write_bytes(ui_bytes)
+save("release-gates.status", "143")
+run("interrupted suite", statuses=False)
+save("release-gates.status", "0")
+(root / "writer-recovery.status").unlink()
+run("omitted status", statuses=False)
+save("writer-recovery.status", "0")
+for key in ("restored_region_refused", "revoked_lease_refused", "revoked_state_unchanged"):
+    write_recovery(audit, **{key: False})
+    run("unobserved worker safeguard " + key, writer=False)
+for case in ("owner dispatch", "wrong region", "reused action", "duplicate item", "revoked completion", "held operation moved"):
+    changed = json.loads(json.dumps(audit))
+    rows = changed["jobs"]
+    if case == "owner dispatch":
+        rows[0]["leases"][0]["actor"] = rows[0]["completion"]["actor"] = "owner"
+    elif case == "wrong region":
+        rows[3]["region"] = "west"
+    elif case == "reused action":
+        rows[1]["leases"][0]["action"] = rows[0]["completion"]["action"]
+    elif case == "duplicate item":
+        changed["canary"]["item"] = rows[1]["item"]
+    elif case == "revoked completion":
+        changed["canary"]["completion"]["actor"] = changed["canary"]["leases"][1]["actor"] = "service:east@demo"
+    else:
+        rows[2]["state"] = "done"
+    write_recovery(changed)
+    run("consistent audit digest with " + case, blocked="writer", writer=False)
+write_recovery(audit)
+(root / "writer-audit.json").unlink()
+run("restored counters with no worker audit", writer=False)
+write_recovery(audit)
+save("after", snapshot.replace(rev, "e" * 40, 1))
+run("changed source", source=False)
+save("after", snapshot)
+save("rebuilt", snapshot.replace("cli=" + "a" * 64, "cli=" + "e" * 64, 1))
+run("stale rebuild", source=False)
+save("rebuilt", snapshot)
+save("release-gates.log", gate_log(roster=suites[:-1]))
+run("omitted suite", roster=False)
+save("release-gates.log", gate_log(roster=suites + suites[:1]))
+run("duplicate suite", roster=False)
+save("release-gates.log", log + '\nENTERPRISE_SUPPLEMENTAL_SAFE_TRACE {"rc":0}')
+run("already covered trace cannot count again as a supplement", blocked="supplemental_roster", supplemental_roster=False)
+save("release-gates.log", log + "\nSKIP  verify-pr: image unavailable")
+run("skipped check", mandatory_coverage=False)
+save("release-gates.log", log.replace(runtime_omissions[0], ""))
+run("host-only store omission hidden", blocked="mandatory_coverage", mandatory_coverage=False)
+save("release-gates.log", log + "\nSKIP  runtime: runtime-store: local SQLite missing")
+run("mandatory local store omitted", blocked="mandatory_coverage", mandatory_coverage=False)
+optional = "SKIP  docker-and-zip-sources: linux-tmpfs-store: no /dev/shm"
+save("release-gates.log", log + "\n" + optional)
+run("optional host check remains disclosed")
+save("release-gates.log", log + "\n" + "\n".join(
+    "SKIP  stacks: " + tool + "-real-tool: registry unavailable" for tool in ("maven", "gradle", "dotnet")))
+run("network-only stack profiles remain unqualified")
+save("release-gates.log", log + "\nSKIP  stacks: persisted-profile: unavailable")
+run("offline stack profile missing", blocked="mandatory_coverage", mandatory_coverage=False)
+save("release-gates.log", log + "\n" + optional + "\n" + optional)
+run("duplicate optional skip", mandatory_coverage=False)
+save("release-gates.log", log + "\n" + optional.replace("docker-and-zip-sources", "verify-pr"))
+run("misattributed optional skip", blocked="mandatory_coverage", mandatory_coverage=False)
+save("release-gates.log", log + "\nSKIP  docker-and-zip-sources: unknown-capability: unverified")
+run("unknown optional ID for a known suite", blocked="mandatory_coverage", mandatory_coverage=False)
+save("release-gates.log", log.replace(digest, "f" * 64, 1))
+run("mismatched inventory", inventory=False)
+save("release-gates.log", log + "\nENTERPRISE_FIRST_VERIFICATION " + json.dumps(hand))
+run("duplicate negative control", negative_control=False)
+save("release-gates.log", log)
+verified = dict(hand, verdict="VERIFIED", exit_code=0,
+                decision=dict(decision, merge_authorized=True, basis="head_proof", outcome="verified"))
+save("handoff.json", json.dumps(verified))
+run("mismatched negative control", negative_control=False)
+save("release-gates.log", gate_log(handoff=verified))
+run("coherent VERIFIED substitution", negative_control=False)
+# Exercise the actual validators directly. These fabricated receipts only
+# reach structural checks here. They never serve as release or signature evidence.
+import importlib.util
+spec = importlib.util.spec_from_file_location("enterprise_assessor_fixture", report)
+assessor = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(assessor)
+assessor.root = root
+assessor.handoff = hand
+
+def retain_suite():
+    original = (receipt + "\n").encode()
+    fields = dict(line.split("=",1) for line in receipt.splitlines())
+    row = dict(revision=rev, suite_receipt=fields, completed_suites=len(suites), suite_receipt_sha256=assessor.sha(original),
+               checks=dict(roster=True, suite_attempt=True))
+    assert assessor.retained_suite(row, original, rev) == dict(sha256=assessor.sha(original),fields=fields)
+    assert assessor.retained_suite(row, original, "a"*40) is None
+    assert assessor.retained_suite(row, original+b"\n", rev) is None
+    assert assessor.retained_suite(dict(row,checks=dict(roster=True,suite_attempt=False)),original,rev) is None
+    # The matching claim and matching bytes still need the runner's exact roster.
+    changed = dict(fields,suites=" ".join(reversed(suites)))
+    raw = "".join(f"{k}={v}\n" for k,v in changed.items()).encode()
+    assert assessor.retained_suite(dict(row,suite_receipt=changed,suite_receipt_sha256=assessor.sha(raw)),raw,rev) is None
+retain_suite()
+
+def retain_publication():
+    package, receipt_pin = "e"*64, "f"*64
+    executables = {k:assessor.sha(k.encode()) for k in ("cli","hub","ui","app","app_bundle","toolchain")}
+    def snapshots_at(revision, built):
+        return {s:dict(revision=revision,executables=dict(built)) for s in ("before","after","rebuilt")}
+    sources = snapshots_at(rev, executables)
+    archive = dict(requested=True,matched=True,publication_confirmed=False,scope="local_release_archive",
+                   revision=rev,package_sha256=package,distribution_receipt_sha256=receipt_pin)
+    checks = dict(candidate_bound=True,release_archive=True)
+    row = dict(revision=rev,checks=checks,lifecycle=dict(archive=archive,post_release_evidence=True))
+    def retain(record=row, ids=sources):
+        return assessor.retained_distribution(record,ids,rev,package,receipt_pin)
+    assert retain()
+    for field in ("candidate_bound","release_archive"):
+        assert not retain(dict(row, checks=dict(checks, **{field:1})))
+    assert not retain(dict(row, lifecycle=dict(row["lifecycle"],post_release_evidence=False)))
+    for edit in (dict(package_sha256=receipt_pin),dict(distribution_receipt_sha256=package),
+                 dict(publication_confirmed=True),dict(requested=False),dict(matched=1),dict(scope="standalone")):
+        assert not retain(dict(row,lifecycle=dict(row["lifecycle"],archive=dict(archive,**edit))))
+    # Identical untrusted claims throughout the supplied assessment still
+    # cannot change the launcher's independent revision or artifact pins.
+    other = "c"*40
+    changed = dict(row,revision=other,lifecycle=dict(row["lifecycle"],archive=dict(archive,revision=other)))
+    assert not retain(changed,snapshots_at(other,executables))
+    assert not retain(ids=snapshots_at(rev,{k:v for k,v in executables.items() if k!="ui"}))
+    assert not retain(ids=snapshots_at(rev,dict(executables,app_bundle="0"*64)))
+    for stage in sources:
+        assert not retain(ids={**sources,stage:dict(revision=rev,executables=dict(executables,ui="a"*64))})
+retain_publication()
+
+def reject(reason, check, *args):
+    try:
+        check(*args)
+    except assessor.LinkError as error:
+        assert str(error) == reason, (reason, str(error))
+    else:
+        raise AssertionError("accepted invalid " + reason)
+
+# Matching worker and readback fields must also agree with the signed receipt
+# and last rerun. Synthetic records here exercise only the structural rule.
+asks = [dict(line=f"[L{i}] {text}", status="met") for i, text in enumerate((
+    "Use the expected payment amount even if the quote differs.",
+    "Do not ship a cancelled order.", "Allow shipment of a ready order."), 1)]
+proof_rows = [dict(row, checks=1) for row in asks]
+engine_claim = dict(source="a"*16, lines=proof_rows, rerun_sequence=4,
+                    base=[False]*3, head=[True]*3, integrated_head=[True]*3)
+engine_receipt = dict(run_id="only-this-run", issue_acceptance=asks, issue_acceptance_source="issue",
+                      issue_acceptance_judge="count of Loki-run checks", proof_rerun=dict(exit=0, failed=0, proved=3))
+rerun = dict(run="only-this-run", seq=4, stage="implement", type="proof.rerun",
+             data=dict(source="issue", exit=0, failed=0, proved=3, statuses=proof_rows))
+events = assessor.encoded(rerun)
+assert assessor.program_assertions(engine_receipt, engine_claim, engine_claim, events) == proof_rows
+for edit in [dict(base=[True]*3), dict(head=[1]*3), dict(integrated_head=[True, False, True]),
+             dict(lines=proof_rows[:2]), dict(rerun_sequence=5), dict(lines=list(reversed(proof_rows)))]:
+    wrong = dict(engine_claim, **edit)
+    for reported in (wrong, engine_claim):
+        reject("missing or contradictory scoped order assertions", assessor.program_assertions,
+               engine_receipt, wrong, reported, events)
+for event in (dict(rerun, run="other"), dict(rerun, data=dict(rerun["data"], failed=1)),
+              dict(rerun, data=dict(rerun["data"], statuses=[dict(row, checks=True) for row in proof_rows]))):
+    reject("missing or contradictory scoped order assertions", assessor.program_assertions,
+           engine_receipt, engine_claim, engine_claim, events + b"\n" + assessor.encoded(event))
+
+def captured(path, row):
+    save(path, json.dumps(row))
+    return assessor.sha((root / path).read_bytes())
+
+def mark(path, label, row):
+    save(path, label + " " + json.dumps(row))
+
+link = dict(host="github.enterprise.test", org="enterprise-01", project="checkout", repo="enterprise-01/repo-001",
+            change="enterprise-01/repo-001#8", installation_id=12, repository_id=34, queue_item_id="item-8",
+            invocation_id="request-8", trace_id="1"*32, request_sha256="2"*64, expectation_sha256="3"*64,
+            inventory_sha256="4"*64, metric_sha256="5"*64, expectation={"goal_sha256":"6"*64})
+work = root / "merge-work"
+work.mkdir()
+(work / "journal").mkdir()
+(work / "journal/queue.pub").write_bytes(b"structural key")
+(work / "journal/ship.jsonl").write_bytes(b"structural journal\n")
+original, previous, replacement, rejected, accepted, base = (c*40 for c in "123456")
+receiver_source = root / "tenancy-install/linked-installation/receiver-checkout"
+receiver_copy = work / "receiver-checkout"
+receiver_source.mkdir(parents=True)
+receiver_repo, archive_path = "enterprise-01/repo-002", work / "receiver-contract.tar"
+receiver_contract = assessor.encoded(dict(schema="loki.enterprise-receiver-contract/1", repository=receiver_repo,
+    expected_amount=100, quoted_amount=97, cancelled_may_ship=False, ready_may_ship=True)) + b"\n"
+def receiver_git(path, *args):
+    return subprocess.check_output(["git", "-C", str(path), "-c", "core.hooksPath=/dev/null",
+        "-c", "commit.gpgsign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", *args],
+        env=dict(PATH=assessor.os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1",
+                 GIT_CONFIG_GLOBAL="/dev/null", GIT_ALLOW_PROTOCOL="file"), timeout=10)
+receiver_git(receiver_source, "init", "-q", "-b", "main")
+(receiver_source / "receiver-contract.json").write_bytes(receiver_contract)
+receiver_git(receiver_source, "add", "--", "receiver-contract.json")
+receiver_git(receiver_source, "commit", "-qm", "Fixture receiver contract")
+receiver_origin = "https://" + link["host"] + "/" + receiver_repo + ".git"
+receiver_git(receiver_source, "remote", "add", "origin", receiver_origin)
+receiver_git(work, "clone", "-q", "--no-hardlinks", "--branch", "main", "--", str(receiver_source), str(receiver_copy))
+receiver_git(receiver_copy, "remote", "set-url", "origin", receiver_origin)
+receiver_head = receiver_git(receiver_source, "rev-parse", "HEAD").decode().strip()
+receiver_tree = receiver_git(receiver_source, "rev-parse", "HEAD^{tree}").decode().strip()
+receiver_hash = assessor.sha(assessor.encoded(["loki.goal.receiver/1", link["host"], receiver_repo, "refs/heads/main", receiver_head]))
+receiver = dict(host=link["host"], org=link["org"], project=link["project"], repo=receiver_repo,
+    installation_id=link["installation_id"], repository_id=35, base_ref="refs/heads/main",
+    head=receiver_head, tree=receiver_tree, receiver_sha256=receiver_hash)
+link.update(receiver=receiver, receiver_scope_id=48, receiver_sha256=receiver_hash)
+admission_sha = captured("installation-link.json", link)
+fake_signature = dict(alg="EdDSA", kid="fixture-kid", sig="structural-placeholder")
+lease = dict({k:link[k] for k in ("org","repo","trace_id","invocation_id","change","request_sha256")},
+             item_id=link["queue_item_id"], lease_epoch=1, signature=fake_signature,
+             worker="offline-merge-worker", admission_sha256=admission_sha, receiver_sha256=receiver_hash)
+claim = dict(lease, schema="loki.enterprise-worker-claim/1", scope="offline_local_worker")
+claim_sha = captured("worker.json.claim.json", claim)
+start = dict(assignment_sha256="5"*64,watch_id="rq-20260101000002-abcdef12",
+             resume_watch_id="rq-20260101000006-abcdef13",hub_plan_sha256="6"*64)
+output_run = dict(local_start=start,worker_claim_sha256=claim_sha,plan_revision="7"*64,integrated_head=accepted,
+                  composite_sha256="9"*64,receiver_sha256=receiver_hash)
+output = dict(assignment_sha256=start["assignment_sha256"],watch_id=start["resume_watch_id"],
+              claim_sha256=claim_sha,plan_revision=output_run["plan_revision"],hub_plan_sha256=start["hub_plan_sha256"],
+              integrated_head=output_run["integrated_head"],composite_sha256=output_run["composite_sha256"],
+              receiver_sha256=receiver_hash)
+archive_path.write_bytes(receiver_git(receiver_copy, "archive", "--format=tar", receiver_head))
+receiver_artifact = dict(receiver, archive=str(archive_path), archive_sha256=assessor.sha(archive_path.read_bytes()),
+    contract_entry="receiver-contract.json", contract_sha256=assessor.sha(receiver_contract))
+ordered_heads = [dict(repo=link["repo"], head=accepted), dict(repo=receiver_repo, head=receiver_head)]
+structural_program_sha = assessor.sha(assessor.encoded(output_run))
+pair = dict(receiver=receiver_artifact, ordered_heads=ordered_heads, paired_sha256=assessor.sha(assessor.encoded(
+    ["loki.enterprise-pair/1", link["request_sha256"], link["expectation_sha256"], structural_program_sha,
+     ordered_heads, receiver_hash, receiver_artifact["archive_sha256"]])))
+import sqlite3
+receiver_store = receiver_source.parent / "control.db"
+with sqlite3.connect(receiver_store) as db:
+    db.executescript("create table actions(id,actor,org_id,target,kind,result,detail);create table project_repos(org_id,project_id,repo);")
+    db.execute("insert into actions values (?,?,?,?,?,?,?)",
+        (48, "owner", link["org"], link["queue_item_id"], "goal.receiver_scope", "bound", assessor.encoded(receiver).decode()))
+    db.executemany("insert into project_repos values (?,?,?)", [(link["org"], link["project"], repo) for repo in (link["repo"], receiver_repo)])
+def check_omission_matrix():
+    # Comparison vector is smaller than the signed workspace. Mutate both
+    # copies together so agreement alone never proves the expected experiment.
+    import copy
+    assertion = "Cancellation wins once, keeps the original actor and prevents shipping while other orders still ship once"
+    repos = ["example/orders","example/store","example/fulfillment"]
+    bases = dict(zip(repos,[c*40 for c in "123"]))
+    tips = dict(zip(repos,[c*40 for c in "456"]))
+    expanded = "7"*40
+    participants = [dict(id=repo,key=alias,base=bases[repo],head=tips[repo])
+                    for repo,alias in zip(repos,[".","store","fulfillment"])]
+    participants[0]["expanded"] = expanded
+    proof = dict(assertion=assertion,essential=repos,script_sha256="b"*64)
+    observations = []
+    def add(phase,commits,omitted=None):
+        bad = phase in {"base","without"}
+        lines = [("FAIL " if bad else "PASS ")+assertion+"\n",""]
+        observation = dict(phase=phase,commits=commits,exit=1 if bad else 0,
+            result="assertion" if bad else "pass",output_sha256=assessor.sha(assessor.encoded(lines)))
+        if omitted: observation["without"] = omitted
+        observations.append(observation)
+    add("base",bases)
+    add("expanded",{**tips,repos[0]:expanded})
+    add("final",tips)
+    for repo in repos:
+        add("without",{**tips,repo:bases[repo]},repo)
+    matrix = dict(members=participants,proof=proof,observations=observations)
+    receipt = dict(commits=tips,proof_sha256=proof["script_sha256"],composite_sha256="c"*64,
+        omission=dict(schema="loki.enterprise-omission/1",program_outcome="VERIFIED",integrity="VERIFIED",
+                      composite_file_sha256="d"*64,signer_sha256="e"*64,**matrix))
+    body = dict(schema="loki.v10.program-composite/1",verdict="VERIFIED",composite_sha256=receipt["composite_sha256"],
+        run_id="prog-"+assessor.sha((assertion+tips[repos[2]]).encode())[:16],goal_sha256=assessor.sha(assertion.encode()),
+        workspace=dict(matrix,goal_verdict="VERIFIED"))
+    assert assessor.omission_matrix(receipt,body)
+    assert not assessor.omission_proof(receipt)
+    for change in (lambda w:w["observations"].pop(),
+                   lambda w:w["observations"].__setitem__(4,w["observations"][3]),
+                   lambda w:w["observations"][5].update(without=repos[1]),
+                   lambda w:w["observations"][4]["commits"].update({repos[1]:tips[repos[1]]}),
+                   lambda w:w["observations"][3].update(exit=0,result="pass",output_sha256=observations[2]["output_sha256"]),
+                   lambda w:w["observations"][1].update(exit=False),
+                   lambda w:w["members"][0].update(expanded=tips[repos[0]]),
+                   lambda w:w["proof"]["essential"].reverse()):
+        compact, signed = copy.deepcopy((receipt,body))
+        change(signed["workspace"])
+        assert not assessor.omission_matrix(compact,signed)
+check_omission_matrix()
+
+def check_payment_boundary():
+    # Standalone P51 shape controls, never linked issue or customer evidence.
+    def digest_value(value):
+        return assessor.sha(assessor.encoded(value))
+    def at(i):
+        return "2026-01-01T12:00:%02d.000Z" % i
+    def service(name):
+        setup = assessor.sha(name.encode())
+        boundary = digest_value(["loki.journey-report/1","a"*64,name,"staging",setup,name+"-deploy",
+            "1"*40,at(0),[["total","c"*64]]])
+        return dict(repository_sha256="a"*64,target=name,environment="staging",revision="1"*40,
+            deployment=name+"-deploy",setup=setup,not_before=at(0),confirmation="c"*64,
+            service_boundary_sha256=boundary,signed_record_sha256=digest_value([name]))
+    left, right = map(service, ["orders","charges"])
+    key = "a"*64
+    wrong, wanted = (digest_value([assessor.sha(b"first"),"USD",amount]) for amount in (604,302))
+    orders, outcomes = assessor.sha((key+"\n").encode()), assessor.sha((key+" "+wanted+"\n").encode())
+    intake = digest_value(["loki-payments-v3",left["service_boundary_sha256"],right["service_boundary_sha256"],orders,outcomes])
+    order = digest_value(["payment-order",intake,key])
+    repair = digest_value(["adjust",intake,key,wrong,wanted])
+    def payment(i,corrected=False):
+        return dict(order=order,deployment=left["deployment"],intake=intake,record="p"+str(i),generation=i,
+            observed_at=at(i),observed_through=at(i),sha256=digest_value([i]),outcome_sha256=wanted if corrected else wrong,
+            state="observed_clear" if corrected else "outstanding")
+    def stage(i,corrected=False):
+        def site(x):
+            return dict({k:x[k] for k in ("target","environment","revision","deployment","service_boundary_sha256")},
+                record=x["target"]+str(i),ok=corrected or x is left,journey="total",observed_at=at(i+1),
+                generation=i,sha256=digest_value([i,x["target"]]))
+        return dict(incident="incident",payment=payment(i,corrected),services=list(map(site,[left,right])),
+            **{k:left[k] for k in ("target","environment","revision","deployment")})
+    failed = dict(stage(3),first_payment=payment(1))
+    corrected = stage(6,True)
+    row = dict(schema="loki.enterprise-payment-repair/1",installation_evidence="signed_fixture_installations",
+        interruption_evidence="receiver_report_missing_then_resampled",installations=[left,right],failed=failed,corrected=corrected,
+        order_ref=order,incident="incident",recovery_record="recovered",boundary_sha256=intake,repair=repair,
+        expected_operations_sha256=orders,expected_outcomes_sha256=outcomes,
+        failed_report_sha256=failed["payment"]["sha256"],settlement_report_sha256=corrected["payment"]["sha256"],
+        interrupted_at=at(2),repaired_at=at(5),recovered_at=at(8),repair_action=dict(kind="compare_and_set_adjustment",
+        ref=repair,at=at(5),order_ref=order,prior_outcome_sha256=wrong,corrected_outcome_sha256=wanted))
+    assert assessor.payment_repair(row)
+    for changed in (dict(installations=[right,left]),dict(expected_outcomes_sha256="c"*64),
+                    dict(installations=[dict(left,not_before=at(1)),right]),dict(installations=[left,dict(right,setup="2"*64)]),
+                    dict(corrected=dict(corrected,payment=dict(corrected["payment"],observed_at=at(3)))),
+                    dict(installations=[dict(x,confirmation="e"*64) for x in (left,right)]),
+                    dict(failed=dict(failed,services=[failed["services"][0],corrected["services"][1]]))):
+        assert not assessor.payment_repair(dict(row,**changed))
+check_payment_boundary()
+
+def paired_intake_model():
+    stamp = "2026-01-01T00:00:01.000Z"
+    req = dict(link,actor="fixture-owner",approval=dict(id="41",approved_at=stamp),
+        paired_intake=dict(reservation_id=44,unbound_poll_refused=True,ordinary_single_repo_leased=True))
+    scope = dict(scope="offline_local_worker",host=req["host"],org=req["org"],repo=req["repo"],project=req["project"],
+        requester=req["actor"],invocation=req["invocation_id"],change=req["change"],receiver_sha256=receiver_hash,approval_id="41")
+    who = "user:fixture-owner@"+req["org"]
+    return req, scope, who
+
+def check_paired_intake():
+    req, scope, who = paired_intake_model()
+    stamp = req["approval"]["approved_at"]
+    why = "paired request lacks an original queue reservation"
+    with sqlite3.connect(":memory:") as db:
+        db.execute("create table actions(id,ts,kind,actor,result,detail,org_id,target)")
+        def event(code,kind,actor,result,detail):
+            db.execute("insert into actions values(?,?,?,?,?,?,?,?)",
+                (code,stamp,kind,actor,result,assessor.encoded(detail).decode(),req["org"],req["queue_item_id"]))
+        event(43,"queue.enqueue",who,"ok",{})
+        event(48,"goal.receiver_scope","owner","bound",receiver)
+        reject(why,assessor.paired_intake_proof,db,req)
+        event(44,"goal.paired_reserved",who,"reserved",scope)
+        assert assessor.digest(assessor.paired_intake_proof(db,req))
+        for bad in [dict(req,invocation_id="another"),dict(req,receiver_sha256="8"*64),
+                    dict(req,paired_intake=dict(req["paired_intake"],unbound_poll_refused=1))]:
+            reject(why,assessor.paired_intake_proof,db,bad)
+        db.execute("update actions set id=49 where id=44")
+        reject(why,assessor.paired_intake_proof,db,dict(req,paired_intake=dict(req["paired_intake"],reservation_id=49)))
+        event(44,"goal.paired_reserved",who,"reserved",scope)
+        reject(why,assessor.paired_intake_proof,db,req)
+check_paired_intake()
+
+def standalone(number, commit):
+    return dict(number=number, head=commit, verdict="VERIFIED",
+                decision=dict(version=1,outcome="verified",basis="independent_check",follow_up="check_delivery_policy",
+                              evidence_ref="sha256:" + assessor.sha(commit.encode()),merge_authorized=False,head=commit,base=base,target=base))
+members = [dict(number=1, head=original), dict(number=2, head=replacement)]
+def combined_receipt(kind):
+    success = kind == "accepted"
+    head = rejected if kind == "held" else accepted
+    roster = [members[0],dict(number=2,head=previous)] if kind == "held" else members
+    omitted = [dict(side=kind,revision=base if kind == "base" else accepted,
+                    exit_code=1 if kind == "base" else 0)] if kind in ("base","rebuilt") else []
+    reports = []
+    verdict = "VERIFIED" if success else "NOT PROVEN"
+    reasons = dict(held="check still fails on head (exit 1)",
+                   base="the check ran on the base commit (exit 1) without a readable runner report",
+                   rebuilt="the check ran on head (exit 0) without a readable runner report")
+    for member in (roster if success else roster[:1]):
+        number = member["number"]
+        case = dict(check=1,example="a"*24,base="unknown" if kind == "base" else "fail",
+                    head="unknown" if kind == "rebuilt" else "pass" if success else "fail",merge="same_as_head")
+        record = dict(label_definition_version=1,pr=dict(host=link["host"],repo=link["repo"],number=number),
+            base=base,head=head,merge=dict(head=head,target=base,state="same"),verdict=verdict,source="issue",blocked=False,
+            issue_examples=dict(rows=[case],truncated=False),reasons=[] if success else [reasons[kind]],
+            proof=dict(stands=success),decision=dict(base=base,head=head,target=base,merge_authorized=False,
+            outcome="verified" if success else "unproven",basis="independent_check" if success else "insufficient_evidence"))
+        text = json.dumps(record,indent=2)+"\n"
+        reports.append(dict(number=number,member_head=member["head"],record=text,
+                            status=0 if success else 4,sha256=assessor.sha(text.encode())))
+    evidence = dict(host=link["host"],repo=link["repo"],branch="main",base=base,head=head,
+        members=[dict(m,evidence_sha256=r["sha256"]) for m,r in zip(roster,reports)]) if success else None
+    return dict(head=head,exit=0 if success else 1,evidence=evidence,members=roster,
+        decisions=[f'#{r["number"]} on {head}: {verdict}' for r in reports],
+        receipt_count=1 if success else 0,reports=reports,report_omissions=omitted)
+group = dict(schema="loki.enterprise-group/1",host=link["host"],repo=link["repo"],base=base,
+    source="local_git_and_synthetic_sandbox",
+    standalone=[standalone(1,original),standalone(2,previous),standalone(2,replacement)],
+    held=combined_receipt("held"),rebuilt=combined_receipt("accepted"),
+    missing_reports={side:combined_receipt(side) for side in ("base","rebuilt")}, **pair)
+def check_combined(original_group):
+    import copy
+    def valid(value):return assessor.group_proof(value,link["repo"],link["host"])
+    assert valid(original_group)
+    raw = (json.dumps(original_group) + "\n").encode()
+    pin = dict(scope="local_git_and_synthetic_sandbox",sha256=assessor.sha(raw))
+    marker = "ENTERPRISE_GROUP_REPORT " + json.dumps(pin)
+    assert assessor.standalone_group(raw,marker)==original_group
+    for log in ("", marker+"\n"+marker, marker+"\nENTERPRISE_GROUP_REPORT",
+                marker.replace(pin["scope"],"linked"),marker.replace(pin["sha256"],"1"*64)):
+        assert not assessor.standalone_group(raw,log)
+    assert not assessor.standalone_group(raw.rstrip(),marker)
+    assert not assessor.standalone_group(raw+b" ",marker)
+    def coherent_change(g, key, value):
+        # Both copies of the evidence pin can agree about a different result.
+        stage = g["rebuilt"]
+        rec = stage["reports"][0]
+        raw = json.loads(rec["record"])
+        raw[key] = value
+        rec["record"] = json.dumps(raw,indent=2)+"\n"
+        rec["sha256"] = stage["evidence"]["members"][0]["evidence_sha256"] = assessor.sha(rec["record"].encode())
+    for edit in (lambda g:g["held"].update(evidence=g["rebuilt"]["evidence"]),
+                 lambda g:coherent_change(g,"head",original),
+                 lambda g:coherent_change(g,"pr",dict(repo=link["repo"],host=link["host"],number=2)),
+                 lambda g:coherent_change(g,"proof",dict(stands=False)),
+                 lambda g:coherent_change(g,"issue_examples",dict(truncated=False,rows=[])),
+                 lambda g:g.pop("missing_reports"),
+                 lambda g:g["missing_reports"].update(base=g["missing_reports"]["rebuilt"]),
+                 lambda g:g["missing_reports"]["base"].update(receipt_count=1),
+                 lambda g:g["missing_reports"]["rebuilt"].update(evidence=g["rebuilt"]["evidence"]),
+                 lambda g:g["missing_reports"]["rebuilt"]["report_omissions"][0].update(exit_code=False),
+                 lambda g:g["held"]["reports"][0].update(record=g["rebuilt"]["reports"][0]["record"]),
+                 lambda g:g["rebuilt"]["reports"].reverse(),
+                 lambda g:g["held"].update(exit=True), lambda g:g["rebuilt"].update(exit=False),
+                 lambda g:g["standalone"][0]["decision"].update(outcome="blocked"),
+                 lambda g:g["standalone"][1]["decision"].update(target=accepted),
+                 lambda g:g["standalone"][0].update(number=True),
+                 lambda g:g["rebuilt"]["evidence"].update(branch="old"),
+                 lambda g:g["rebuilt"]["evidence"]["members"][1].update(evidence_sha256="1"*64),
+                 lambda g:g["rebuilt"]["evidence"]["members"].reverse()):
+        changed=copy.deepcopy(original_group)
+        edit(changed)
+        assert not valid(changed)
+check_combined(group)
+group_sha = captured("merge-work/group-proof.json", group)
+def release(stem, commit):
+    save("merge-work/" + stem + ".tar", stem + " tar fixture")
+    save("merge-work/" + stem + ".mjs", stem + " module fixture")
+    return dict(commit=commit, tree="7"*40, policy_entry="customer/order-policy.mjs",
+        archive=str(work / (stem + ".tar")), policy_path=str(work / (stem + ".mjs")),
+        archive_sha256=assessor.sha((work / (stem + ".tar")).read_bytes()),
+        policy_sha256=assessor.sha((work / (stem + ".mjs")).read_bytes()))
+merged = dict({k:link[k] for k in ("host","repo","change","trace_id","inventory_sha256","request_sha256","metric_sha256","expectation_sha256")},
+    schema="loki.enterprise-merge/1", scope="private_local_git_rehearsal", intake_queue_item=link["queue_item_id"],
+    goal_sha256=link["expectation"]["goal_sha256"], admission_sha256=admission_sha,
+    group_receipt=str(work / "group-proof.json"), group_receipt_sha256=group_sha, base=base,
+    combined_head=accepted, merge_commit=accepted, merged_ref="refs/heads/rehearsal/main",
+    members=[original,replacement], queue_entry="8"*40, proof_object="9"*40, merge_tree="7"*40,
+    queue_signer_sha256=assessor.sha((work / "journal/queue.pub").read_bytes()),
+    queue_journal_sha256=assessor.sha((work / "journal/ship.jsonl").read_bytes()),
+    enqueue_count=1, merge_count=1, restart_observations=["pending_final","pending_final"],
+    merge_observations=["merged","observed"], denied={k:"held" for k in
+        ("stale_combined_head","replaced_queue_entry","withdrawn_local_approval","replaced_group_member")},
+    program_sha256=structural_program_sha, **pair)
+merged["artifact"] = release("merged-order-policy", accepted)
+merged["baseline_artifact"] = release("baseline-order-policy", base)
+merged["approval"] = dict({k:merged[k] for k in ("host","repo","base","members","group_receipt_sha256","request_sha256","admission_sha256")},
+    id="merge-approval", actor="fixture-merge-owner", action="advance_verified_local_group",
+    entry=merged["queue_entry"], object="a"*40, head=accepted, **pair)
+def readback(row):
+    sha = captured("merge.json", row)
+    answer = dict({k:row[k] for k in ("repo","trace_id","request_sha256","admission_sha256","queue_entry","group_receipt_sha256","proof_object","members")},
+                  schema="loki.enterprise-merge-readback/1", scope="private_local_git_readback",
+                  queue_signer_sha256=row["queue_signer_sha256"], queue_journal_sha256=row["queue_journal_sha256"],
+                  merge_report_sha256=sha, approval=row["approval"]["object"],
+                  **{k:row[k] for k in pair})
+    for k in ("artifact","baseline_artifact"):
+        answer[k] = {field:row[k][field] for field in ("commit","tree","archive_sha256","policy_sha256","policy_entry")}
+    save("merge.log", "ENTERPRISE_MERGE " + json.dumps(row) + "\nENTERPRISE_MERGE_READBACK " + json.dumps(answer))
+    return sha
+
+readback(merged)
+assessor.merge_proof(link, merged)
+swapped_signer = dict(merged, queue_signer_sha256="1"*64)
+readback(swapped_signer)
+reject("queue journal or signing identity changed", assessor.merge_proof, link, swapped_signer)
+branch_swap = dict(merged, merged_ref="refs/heads/rehearsal/other")
+readback(branch_swap)
+reject("unproven change cannot authorize a merge", assessor.merge_proof, link, branch_swap)
+swapped_heads = dict(merged, ordered_heads=list(reversed(ordered_heads)),
+                     approval=dict(merged["approval"], ordered_heads=list(reversed(ordered_heads))))
+readback(swapped_heads)
+reject("receiver archive or approved ordered pair changed", assessor.merge_proof, link, swapped_heads)
+readback(merged)
+with sqlite3.connect(receiver_store) as db:
+    db.execute("update actions set actor='other'")
+reject("missing independently retained receiver scope", assessor.merge_proof, link, merged)
+with sqlite3.connect(receiver_store) as db:
+    db.execute("update actions set actor='owner'")
+unavailable = work / "receiver-contract.unavailable"
+archive_path.rename(unavailable)
+reject("missing merge-work/receiver-contract.tar", assessor.merge_proof, link, merged)
+unavailable.rename(archive_path)
+assessor.merge_proof(link, merged)
+(root / "tenancy-install").rename(root / "structural-receiver-intake")
+merge_sha = readback(merged)
+merged["worker_claim_sha256"] = claim_sha
+merged["program"] = output_run
+merge_sha = readback(merged)
+worker = dict(lease, schema="loki.enterprise-worker/1", scope="offline_local_worker", state="done", claim_sha256=claim_sha,
+              merge_sha256=merge_sha, merge_commit=accepted, artifact_sha256=merged["artifact"]["archive_sha256"],
+              output_sha256=assessor.sha(assessor.encoded(output)),
+              dispatches=1, lease_status=200, dispatch_heartbeat_status=200, lease_replay_status=409,
+              finish_status=200, finish_replay_status=200, revoked_lease_status=401, revoked_finish_status=401)
+result = {k:worker[k] for k in ("merge_sha256","artifact_sha256","merge_commit","claim_sha256","receiver_sha256","output_sha256")}
+worker["completion_proof"] = dict(lease, schema="loki.linked-worker/1", scope="offline_simulation",
+                                  result_sha256=assessor.sha(assessor.encoded(result)))
+(root/"keys").mkdir()
+for file, value in (("keys/worker.pub","public-worker"),("worker.json.pub.pem","public-worker"),
+                    ("keys/observer.pub","public-observer"),("keys/journal.pub","public-journal")):
+    save(file, value)
+worker["signer_sha256"] = assessor.sha((root / "keys/worker.pub").read_bytes())
+(root / "keys/worker.pin").write_text(worker["signer_sha256"])
+mark("merge.log", "ENTERPRISE_WORKER", worker)
+assessor.worker_proof(link, merged, worker)
+# Start with the same structural worker facts as the committed readback.
+# The independent copy never borrows the primary worker's finish receipt.
+def check_preterminal_loss(committed, current, intent):
+    from contextlib import closing
+    org, item, name = current["org"], current["item_id"], current["worker"]
+    assignment = start["assignment_sha256"]
+    pack = lambda x: assessor.encoded(x).decode()
+    H = lambda x: assessor.sha(assessor.encoded(x))
+    stamp = lambda sec: f"2026-01-01T00:00:{sec:02}.000Z"
+    req, scope, who = paired_intake_model()
+    req["approval"]["actor"] = "fixture-admin"
+    grantor = "user:fixture-admin@"+org
+    req["receiver_authorization"] = dict(actor="second-reader",grant_id=42,granted_by="fixture-admin")
+    actor = "worker:"+assessor.sha((org+":original").encode())
+    service = "service:"+name+"@"+org
+    with closing(sqlite3.connect(":memory:")) as primary, closing(sqlite3.connect(":memory:")) as before, \
+            closing(sqlite3.connect(":memory:")) as after:
+        primary.executescript("\n".join(committed.iterdump()))
+        primary.executescript("create table queue_operation_keys(digest primary key,start_receipt);"
+            "create table memberships(org_id,user_id,role);create table member_scopes(org_id,user_id,scope,subject,set_by);"
+            "create table project_repos(org_id,project_id,repo);")
+        shape = dict(kind="start",repo=req["repo"],ref=req["change"],request="refund once",trace_id=req["trace_id"],leased_at=stamp(1),
+                     lease_token_sha256=None,lease_expires_at=None,held_cause=None)
+        for field,value in shape.items():
+            primary.execute(f"alter table queue_items add column {field} text")
+            primary.execute(f"update queue_items set {field}=?",(value,))
+        # Leave a distinct heartbeat between the inherited lease and worker claim.
+        primary.execute("update actions set id=case when kind='queue.lease' then 100 else id+100 end")
+        primary.execute("update actions set detail=? where kind='goal.resume'",(pack(dict(approval_action=115)),))
+        def event(db,seq,sec,kind,by,status,detail,target=item):
+            db.execute("insert into actions values (?,?,?,?,?,?,?,?)",
+                       (seq,org,kind,target,stamp(sec),by,status,pack(detail)))
+        for seat,user,role,repo,grant in (([org,req["actor"]],req["actor"],"operator",req["repo"],41),
+                                         (["owner"],"second-reader","viewer",receiver["repo"],42)):
+            primary.execute("insert into memberships values(?,?,?)",(org,user,role))
+            primary.execute("insert into member_scopes values(?,?,'repository',?,?)",(org,user,repo,grantor))
+            primary.execute("insert into project_repos values(?,?,?)",(org,req["project"],repo))
+            key = "rq-ui-"+H([seat, req["invocation_id"]])
+            primary.execute("insert into queue_operation_keys values (?,?)",
+                            (assessor.sha(("hub-retry:"+H([None,key])).encode()),pack(dict(principal=seat))))
+            event(primary,grant,1,"member.scope",grantor,"ok",{},user)
+        event(primary,43,1,"queue.enqueue",who,"ok",{})
+        event(primary,44,1,"goal.paired_reserved",who,"reserved",scope)
+        event(primary,48,1,"goal.receiver_scope","owner","bound",receiver)
+        event(primary,49,1,"learning.offline_admission","service:offline-rehearsal","bound",{})
+        event(primary,101,1,"queue.stage",service,"offline goal claim",dict(owner=name,stage="offline goal claim",lease_epoch=1))
+        event(primary,115,5,"goal.plan","owner","ok",dict(item=item),"program-"+req["expectation"]["goal_sha256"][:16])
+        sealed = dict(intent_sha256=current["intent_sha256"],lease_epoch=1)
+        event(primary,131,8,"goal.finish_intent",service,"sealed",sealed)
+        paired_run = dict(output_run,signer_sha256="3"*64)
+        escrow_key = H(["loki.paired.finish-intent/1",org,item,current["intent_sha256"]])
+        evidence = dict(intent=(root/"worker.json.intent.json").read_text(),
+                        worker_public_key=(root/"worker.json.pub.pem").read_text(),program_sha256=paired_run["signer_sha256"])
+        primary.execute("insert into queue_operation_keys values (?,?)",(escrow_key,pack(evidence)))
+        before.executescript("\n".join(primary.iterdump()))
+        before.execute("update api_tokens set revoked_at=null")
+        before.execute("delete from actions where kind in ('queue.finish_receipt','queue.complete','goal.worker_retired')")
+        before.execute("update queue_items set state='leased',finished_at=null,result=null,lease_token_sha256=?,lease_expires_at=?",
+                       ("7"*64,stamp(50)))
+        after.executescript("\n".join(before.iterdump()))
+        after.execute("update api_tokens set revoked_at=?", (stamp(12),))
+        after.execute("update queue_items set state='done',finished_at=?,result=?,lease_token_sha256=null,lease_expires_at=null",
+                      (stamp(13),pack(intent["result"])))
+        event(after,132,12,"goal.worker_retired","owner","revoked",dict(worker=name,lease_epoch=1))
+        event(after,133,12,"queue.hold","service:loki-hub","held",dict(cause="unknown_act",transition="expire",
+              reason="Review the original goal assignment before dispatching any replacement."))
+        result_pin = H(intent["result"])
+        review_pin = H(["loki.offline-paired-settlement/1",org,item,req["repo"],req["trace_id"],actor,assignment,
+                        current["intent_sha256"],result_pin,131,stamp(8),132,stamp(12),133,stamp(12)])
+        pins = dict(assignment_sha256=assignment,review_sha256=review_pin,result_sha256=result_pin)
+        event(after,134,13,"queue.paired_settled","owner","settled",dict(pins,**sealed))
+        review = dict(state="review",item_id=item,assignment_sha256=assignment,review_sha256=review_pin)
+        done = dict(settled=True,item_id=item,**pins)
+        counts = dict(assessor.single_worker_counts(),completions=0,finish_receipts=0)
+        loss = dict(schema="loki.enterprise-preterminal-loss/1",scope="offline_local_worker",org=org,item_id=item,
+                    repo=req["repo"],assignment_sha256=assignment,intent_sha256=current["intent_sha256"],
+                    intent_audit=dict(id=131,ts=stamp(8),sha256=H(sealed)),retirement_audit_id=132,revoked_at=stamp(12),
+                    settlement_audit_id=134,held=dict(state="queued",held_cause="unknown_act",lease_epoch=1,result=None,finished_at=None),
+                    review=review,settlement=done,readback=done,worker_keys_absent=True,
+                    controls=dict(wrong_owner=403,owner_route="retained_intent",hub_reopened=True,escrow_sha256=H(evidence),
+                                  retirement=dict(item_id=item,retired=True,lease_epoch=1,intent_sha256=current["intent_sha256"],
+                                                  retired_at=stamp(12),action_id=132),
+                                  replay_retirement=200,missing_retirement=409,denied_retire=403,stale_retire=409,wrong_epoch=409,
+                                  missing_git_objects=[409,409,409],missing_settled_proof=409,
+                                  missing_intent=409,wrong_program=409,wrong_worker=409,
+                                  invalid_intent=409,missing_output=409,changed_receiver=409,unscoped=409,
+                                  wrong_review=409,regranted_scope=409,withdrawn_receiver=409,duplicate=200,repeated_settle=200),
+                    counts_before=dict(counts,settlements=0),counts_after=dict(counts,settlements=1))
+        def snapshot(source,file):
+            path = root/file
+            with closing(sqlite3.connect(path)) as dest:
+                path.chmod(0o600)
+                dest.executescript("\n".join(source.iterdump()))
+            return assessor.sha(path.read_bytes())
+        loss["snapshot_before_sha256"] = snapshot(before,"worker.json.loss.before.sqlite")
+        loss["snapshot_sha256"] = snapshot(after,"worker.json.loss.sqlite")
+        def save_loss(value):
+            pin = captured("worker.json.loss.json",value)
+            mark("worker-readback.log","ENTERPRISE_PRETERMINAL_LOSS",dict(sha256=pin))
+            return pin
+        original_log = (root/"worker-readback.log").read_bytes()
+        args = (primary,current,paired_run,req)
+        good = save_loss(loss)
+        opened = assessor.preterminal_proof(*args)
+        assert opened["preterminal_loss_sha256"] == good and opened["preterminal_unknown"] == "reconcile"
+        for change in (dict(review=dict(review,review_sha256="2"*64)),
+                       dict(settlement=dict(done,result_sha256="3"*64),readback=dict(done,result_sha256="3"*64)),
+                       dict(counts_after=dict(counts,settlements=2)),dict(held=None),dict(worker_keys_absent=1),
+                       dict(controls=dict(loss["controls"],owner_route="injected")),
+                       dict(controls=dict(loss["controls"],retirement=dict(loss["controls"]["retirement"],action_id=134))),
+                       dict(controls=dict(loss["controls"],wrong_epoch=200)),
+                       dict(controls=dict(loss["controls"],hub_reopened=1)),
+                       dict(controls=dict(loss["controls"],escrow_sha256="7"*64)),
+                       dict(controls=dict(loss["controls"],missing_output=200))):
+            save_loss(dict(loss,**change))
+            reject("pre-terminal receipt is missing a required refusal or exact owner settlement",assessor.preterminal_proof,*args)
+        save_loss(dict(loss,snapshot_sha256="a"*64))
+        reject("unbound detached store",assessor.preterminal_proof,*args)
+        # Agreeing receipt claims cannot override the independently read database.
+        for db,sql,reason,*params in (
+            (before,"delete from queue_operation_keys where digest=?","paired owner evidence differs from the signed worker intent",escrow_key),
+            (after,"update queue_operation_keys set start_receipt=? where digest=?","paired owner evidence differs from the signed worker intent",
+             pack(dict(evidence,program_sha256="8"*64)),escrow_key),
+            (before,"delete from actions where kind='goal.finish_intent'","worker loss changed original approval or execution"),
+            (before,"update queue_items set lease_epoch=2","pre-terminal branch does not match the admitted item and result"),
+            (before,"insert into actions select 132,org_id,'queue.release',target,ts,actor,'ok',detail from actions where id=131",
+             "owner settlement borrowed a worker finish"),
+            (after,"insert into actions select 135,'enterprise-02','queue.finish_receipt',?,ts,actor,?,null "
+                   "from actions where id=134","owner settlement borrowed a worker finish",
+             intent["receipt_target"],intent["receipt_digest"]),
+            (after,"update actions set actor='operator' where kind='queue.paired_settled'","owner settlement lacks prior retirement and hold"),
+            (after,"insert into actions select * from actions where kind='goal.drive'","worker loss changed original approval or execution"),
+            (before,"update api_tokens set user_id='requester'","lost or changed original worker credential"),
+            (after,"insert into api_tokens select 'replacement',org_id,name,role,null,null from api_tokens",
+             "lost or changed original worker credential"),
+            (after,"update api_tokens set revoked_at=null","owner settlement lacks prior retirement and hold")):
+            db.execute("savepoint changed")
+            db.execute(sql,params)
+            reject(reason,assessor.preterminal_rows,primary,before,after,current,paired_run,loss,intent)
+            db.execute("rollback to changed")
+            db.execute("release changed")
+        for sql,reason in (("delete from actions where kind='goal.receiver_scope'","paired request lacks an original queue reservation"),
+                           ("delete from member_scopes","pre-terminal admission changed"),
+                           ("update member_scopes set set_by='other' where user_id='second-reader'","pre-terminal admission changed"),
+                           ("delete from project_repos where repo in (select subject from member_scopes where user_id='second-reader')",
+                            "pre-terminal admission changed"),
+                           ("update project_repos set project_id='other'","pre-terminal admission changed"),
+                           ("insert into actions select 132,org_id,'repo.scope_changed',subject,'2026-01-01T00:00:09.000Z',"
+                            "'service:tenancy','recorded','{}' from member_scopes where user_id='second-reader'",
+                            "pre-terminal admission changed"),
+                           ("insert into actions select 132,org_id,kind,target,ts,actor,result,detail from actions where id=41",
+                            "pre-terminal admission changed"),
+                           ("insert into actions select 132,org_id,kind,target,ts,actor,result,detail from actions where id=42",
+                            "pre-terminal admission changed"),
+                           ("update actions set id=100 where kind='queue.stage'","pre-terminal loss lacks the original admission and plan"),
+                           ("update actions set detail='{}' where kind='queue.stage'","pre-terminal loss lacks the original admission and plan"),
+                           ("insert into actions select * from actions where kind='goal.plan'","pre-terminal loss lacks the original admission and plan"),
+                           ("delete from queue_operation_keys","pre-terminal loss lacks the original admission and plan")):
+            before.execute("savepoint changed")
+            before.execute(sql)
+            reject(reason,assessor.preterminal_authority,before,req,assignment)
+            before.execute("rollback to changed")
+            before.execute("release changed")
+        for name in ("loss.before.sqlite","loss.sqlite","loss.json"):
+            (root/("worker.json."+name)).unlink()
+        (root/"worker-readback.log").write_bytes(original_log)
+
+# A signed finish intent survives a lost response. Only the exact committed
+# result and its operation receipt qualify. The cryptographic check is separate.
+def check_finish_intent():
+    import sqlite3
+    db = sqlite3.connect(":memory:")
+    db.executescript("create table queue_items(org_id text,id text,state text,attempts integer,lease_epoch integer,finished_at text,result text);"
+                     "create table actions(id integer,org_id text,kind text,target text,ts text,actor text,result text,detail text);")
+    program, consent = structural_program_sha, "d"*64
+    proof = dict(worker["completion_proof"], program_sha256=program, consent_sha256=consent)
+    actual = dict(worker, program_sha256=program, completion_proof=proof)
+    controls = {k:actual[k] for k in ("lease_status","dispatch_heartbeat_status","lease_replay_status","revoked_lease_status")}
+    read = dict(merge_report_sha256=merge_sha)
+    intent = dict(schema="loki.enterprise-worker-finish-intent/1",scope="offline_local_worker",admission_sha256=admission_sha,
+                  worker_signer_sha256=actual["signer_sha256"],receipt_target="a"*64,receipt_digest="b"*64,
+                  program_sha256=program,consent_sha256=consent,result=result,readback=read,controls=controls)
+    actual["intent_sha256"] = captured("worker.json.intent.json",intent)
+    reason = "queue did not retain the exact committed finish"
+    finished = "2026-01-01T00:00:09.000Z"
+    service = "service:offline-merge-worker@" + link["org"]
+    reject(reason,assessor.terminal_intent_proof,db,actual,read)
+    db.execute("insert into queue_items values (?,?,'done',0,1,?,?)",
+               (link["org"],link["queue_item_id"],finished,assessor.encoded(result).decode()))
+    reject(reason,assessor.terminal_intent_proof,db,actual,read)
+    db.execute("insert into actions (org_id,kind,target,ts,actor,result) values (?,'queue.finish_receipt',?,?,?,?)",
+               (link["org"],intent["receipt_target"],finished,service,intent["receipt_digest"]))
+    assert assessor.terminal_intent_proof(db,actual,read) == actual["intent_sha256"]
+    no_output = {k:v for k,v in actual.items() if k != "output_sha256"}
+    reject("missing paired worker output identity",assessor.terminal_intent_proof,db,no_output,read)
+    legacy = {k:v for k,v in no_output.items() if k != "receiver_sha256"}
+    unpaired_result = {k:result[k] for k in ("merge_sha256","artifact_sha256","merge_commit","claim_sha256")}
+    assert assessor.committed_worker_result(legacy) == unpaired_result
+    db.execute("savepoint unpaired_finish")
+    try:
+        unpaired_text = assessor.encoded(unpaired_result).decode()
+        db.execute("update queue_items set result=?",(unpaired_text,))
+        legacy["completion_proof"] = dict(proof,result_sha256=assessor.sha(unpaired_text.encode()))
+        legacy["intent_sha256"] = captured("worker.json.intent.json",dict(intent,result=unpaired_result))
+        assert assessor.terminal_intent_proof(db,legacy,read) == legacy["intent_sha256"]
+    finally:
+        db.execute("rollback to unpaired_finish")
+        db.execute("release unpaired_finish")
+        captured("worker.json.intent.json",intent)
+    bad = "finish intent differs from the accepted work"
+    reject(bad,assessor.terminal_intent_proof,db,dict(actual,terminal_reconciled=True),read)
+    for changed in (dict(controls=dict(controls,lease_status=401)),dict(program_sha256="f"*64),dict(consent_sha256="a"*64),
+                    dict(result=dict(result,output_sha256="e"*64))):
+        other = captured("worker.json.intent.json",dict(intent,**changed))
+        reject(bad,assessor.terminal_intent_proof,db,dict(actual,intent_sha256=other),read)
+    captured("worker.json.intent.json",intent)
+
+    def refuses_control(label, row=actual):
+        try:
+            assessor.worker_controls_proof(db,row)
+        except assessor.LinkError:
+            return
+        raise AssertionError("accepted invalid worker controls: " + label)
+
+    terminal = dict(receipt_target=intent["receipt_target"], receipt_digest=intent["receipt_digest"],
+                    finished_at=finished, terminal_result_sha256=proof["result_sha256"])
+    counts = dict(leases=1, claim=1, starts=1, resumes=1, drives=2, outputs=1, completions=1, finish_receipts=1)
+    pending_counts = dict(counts, completions=0, finish_receipts=0)
+    precommit = dict(hub_reopened=True, original_worker=True, intent_sha256=actual["intent_sha256"],
+                     server_guard=dict(missing_status=409, missing_seal_status=409, changed_intent_status=409, replaced_receiver_status=409, preflight_calls=1),
+                     preclaim_poll_refused=True, partial_expiry_retained=True, replacement_token_refused=True,
+                     invalid_intent_refused=True, expired_without_intent=dict(held_cause="unknown_act", lease_epoch=1,
+                      replacement_status=200, replacement_item=None, unhold_status=409),
+                     writes_before=pending_counts, writes_after=pending_counts)
+    paired = dict(reopened=True, item_id=actual["item_id"], receiver_sha256=receiver_hash, receiver_head=receiver_head,
+                  integrated_head=output_run["integrated_head"], composite_sha256=output_run["composite_sha256"],
+                  output_sha256=worker["output_sha256"], result_sha256=proof["result_sha256"],
+                  missing_output_finish_status=409, missing_output_terminal_readback="reconcile",
+                  missing_output_replay_status=409, changed_head_replay_status=409,
+                  writes_before=counts, writes_after=counts)
+    observed = dict(schema="loki.enterprise-worker-controls/1", scope="offline_local_worker", signature=fake_signature,
+                    intent_sha256=actual["intent_sha256"], worker_signer_sha256=actual["signer_sha256"],
+                    item_id=actual["item_id"], lease_epoch=1, **terminal,
+                    finish=dict(status=200,item_id=actual["item_id"],state="done",result_sha256=proof["result_sha256"],response_sha256="1"*64),
+                    replay=dict(status=200,replayed=True,response_sha256="2"*64),
+                    no_work=dict(status=200,item=None,response_sha256="3"*64),
+                    revoked=dict(status=401,response_sha256="4"*64),
+                    lost_finish_readback=dict(terminal,finish_attempts_before_readback=1), paired_lost_finish=paired,
+                    paired_precommit=precommit, detached_pending=dict(state="reconcile",item_id=actual["item_id"]))
+    effect = dict(owner=actual["worker"],goal=dict(
+        assignment_sha256=output["assignment_sha256"],watch_id=output["watch_id"],result_sha256=proof["result_sha256"],
+        receipt_target=terminal["receipt_target"],receipt_digest=terminal["receipt_digest"]))
+    event = "insert into actions (id,org_id,target,ts,actor,kind,result,detail) values (?,?,?,?,?,?,?,?)"
+    def action(id, second, kind, status, detail, org=link["org"], item=link["queue_item_id"], actor=service):
+        db.execute(event,(id,org,item,f"2026-01-01T00:00:{second:02}.000Z",actor,kind,status,assessor.encoded(detail).decode()))
+    action(1,1,"queue.lease","ok",{})
+    action(2,1,"goal.worker_claim","bound",{})
+    action(9,2,"goal.start","ok",{},actor="owner")
+    action(10,3,"goal.drive","ok",dict(accepted_action=9,watch_id=start["watch_id"],assignment_sha256=start["assignment_sha256"]))
+    action(19,6,"goal.resume","ok",{},actor="owner")
+    action(20,7,"goal.drive","ok",dict(accepted_action=19,watch_id=start["resume_watch_id"],assignment_sha256=start["assignment_sha256"]))
+    action(30,8,"goal.output","recorded",output)
+    action(45,9,"goal.output","recorded",output,org="enterprise-02")
+    sidecar = "worker.json.controls.json"
+    digest_observed = lambda value: assessor.sha((json.dumps(value) + "\n").encode())
+    refuses_control("no sidecar despite identical worker status claims",dict(actual,controls_sha256=digest_observed(observed)))
+    sealed = captured(sidecar,observed)
+    reported = dict(actual,controls_sha256=sealed)
+    refuses_control("no terminal queue.complete audit",reported)
+    action(40,9,"queue.complete","done",effect)
+    assert assessor.worker_controls_proof(db,reported) == sealed
+    # Independent owner readback begins only after this worker loses its
+    # credential. Matching marker and sidecar hashes do not establish a commit.
+    db.execute("savepoint detached")
+    leg_stamps = ["merge.started","merge.finished","worker-readback.started","worker-readback.finished"]
+    original_stamps = {key:(root/key).read_bytes() if (root/key).exists() else None for key in leg_stamps}
+    try:
+        start_ns = int(assessor.recovery_instant(finished).timestamp()) * 10**9
+        for i,key in enumerate(leg_stamps):
+            save(key,f"{start_ns + (i*2 - 1)*10**9} {i+1}")
+        db.execute("alter table queue_items add column lease_owner text")
+        db.execute("alter table queue_items add column lease_actor text")
+        db.execute("create table api_tokens(id text,org_id text,name text,role text,revoked_at text,user_id text)")
+        org, item, name = actual["org"], actual["item_id"], actual["worker"]
+        when = "2026-01-01T00:00:10.000Z"
+        db.execute("insert into api_tokens values ('original',?,?,'worker',?,null)",(org,name,when))
+        db.execute("update queue_items set lease_owner=?,lease_actor=?",(name,"worker:"+assessor.sha((org+":original").encode())))
+        db.execute("update actions set id=41 where kind='queue.finish_receipt'")
+        action(42,10,"goal.worker_retired","revoked",dict(worker=name,lease_epoch=1),actor="owner")
+        committed = dict(state="committed",item_id=item,org=org,repo=actual["repo"],lease_epoch=1,finished_at=finished,
+            intent_sha256=actual["intent_sha256"],result_sha256=proof["result_sha256"],receiver_sha256=receiver_hash,
+            output_sha256=worker["output_sha256"],program_sha256=program,consent_sha256=consent,
+            receipt_target=intent["receipt_target"],receipt_digest=intent["receipt_digest"],counts=counts)
+        unknown = observed["detached_pending"]
+        later = dict(schema="loki.enterprise-paired-detached/1",scope="offline_local_worker",item_id=item,org=org,repo=actual["repo"],
+            worker_report_sha256=captured("worker.json",reported),worker_keys_absent=True,original_credential_revoked=True,
+            retirement_audit_id=42,revoked_at=when,committed=committed,pending=unknown,missing_finish=unknown,
+            unscoped_omitted=True,counts_after=counts)
+        def keep_detached(value):
+            sha = captured("worker.json.detached.json",value)
+            mark("worker-readback.log","ENTERPRISE_DETACHED_READBACK",dict(sha256=sha,worker_keys_absent=True,counts_unchanged=True))
+            return sha
+        pin = keep_detached(later)
+        assert assessor.detached_worker_proof(db,reported)==pin
+        check_preterminal_loss(db,reported,intent)
+        # Even agreeing audit, token and detached claims cannot move
+        # retirement to after the original worker has already exited.
+        db.execute("savepoint late_retirement")
+        late = "2026-01-01T00:00:13.000Z"
+        db.execute("update api_tokens set revoked_at=?", (late,))
+        db.execute("update actions set ts=? where kind='goal.worker_retired'", (late,))
+        keep_detached(dict(later,revoked_at=late))
+        reject("worker retirement must precede detached readback in this run",assessor.detached_worker_proof,db,reported)
+        db.execute("rollback to late_retirement")
+        db.execute("release late_retirement")
+        keep_detached(later)
+        save("worker-readback.started",f"{start_ns + 3*10**9} 1")
+        reject("worker retirement must precede detached readback in this run",assessor.detached_worker_proof,db,reported)
+        save("worker-readback.started",f"{start_ns + 3*10**9} 3")
+        for mutation in (dict(missing_finish=committed),dict(pending=committed),dict(worker_keys_absent=False),
+                dict(counts_after=dict(counts,drives=3)),dict(unscoped_omitted=False),dict(retirement_audit_id=True),
+                dict(committed=dict(committed,lease_epoch=True)),dict(committed=dict(committed,receiver_sha256="e"*64)),
+                dict(committed=dict(committed,output_sha256="f"*64))):
+            keep_detached(dict(later,**mutation))
+            reject("detached owner readback differs from the retained work",assessor.detached_worker_proof,db,reported)
+        keep_detached(later)
+        for stmt in ("update api_tokens set id='same-name-replacement'", "update api_tokens set revoked_at=null",
+                     "update api_tokens set user_id='requester'",
+                     "insert into api_tokens select 'replacement',org_id,name,role,null,null from api_tokens",
+                     "delete from actions where kind='queue.finish_receipt'",
+                     "update actions set actor='other' where kind='goal.worker_retired'",
+                     "update actions set id=40 where kind='goal.worker_retired'"):
+            db.execute("savepoint changed_lease")
+            db.execute(stmt)
+            reject("original worker retirement or committed receipt not corroborated",assessor.detached_worker_proof,db,reported)
+            db.execute("rollback to changed_lease")
+            db.execute("release changed_lease")
+        (root/"worker.json.detached.json").unlink()
+        (root/"worker.json").unlink()
+    finally:
+        for key,raw in original_stamps.items():
+            if raw is None: (root/key).unlink(missing_ok=True)
+            else: (root/key).write_bytes(raw)
+        db.execute("rollback to detached")
+        db.execute("release detached")
+    refuses_control("wrong sidecar pin",dict(reported,controls_sha256="e"*64))
+    refuses_control("claimed status lacks matching HTTP observation",dict(reported,finish_status=401))
+    for label, edit in (
+        ("wrong owner intent",dict(intent_sha256="e"*64)),
+        ("wrong worker key",dict(worker_signer_sha256="e"*64)),
+        ("coherent but wrong receipt digest",dict(receipt_digest="e"*64,lost_finish_readback=dict(observed["lost_finish_readback"],receipt_digest="e"*64))),
+        ("missing readback",dict(lost_finish_readback=None)),
+        ("two readbacks",dict(lost_finish_readback=[observed["lost_finish_readback"]]*2)),
+        ("two finish calls before readback",dict(lost_finish_readback=dict(observed["lost_finish_readback"],finish_attempts_before_readback=2))),
+        ("boolean finish count",dict(lost_finish_readback=dict(observed["lost_finish_readback"],finish_attempts_before_readback=True))),
+        ("missing precommit restart",dict(paired_precommit=None)),
+        ("substituted intent",dict(paired_precommit=dict(precommit,intent_sha256="7"*64))),
+        ("invalid intent accepted",dict(paired_precommit=dict(precommit,invalid_intent_refused=False))),
+        ("unfenced preclaim poll",dict(paired_precommit=dict(precommit,preclaim_poll_refused=False))),
+        ("unretained partial expiry",dict(paired_precommit=dict(precommit,partial_expiry_retained=False))),
+        ("replacement took original assignment",dict(paired_precommit=dict(precommit,replacement_token_refused=False))),
+        ("missing server preflight",dict(paired_precommit=dict(precommit,server_guard=None))),
+        ("multiple server effects",dict(paired_precommit=dict(precommit,server_guard=dict(precommit["server_guard"],preflight_calls=2)))),
+        ("server accepted missing seal",dict(paired_precommit=dict(precommit,server_guard=dict(precommit["server_guard"],missing_seal_status=200)))),
+        ("server accepted stale receiver",dict(paired_precommit=dict(precommit,server_guard=dict(precommit["server_guard"],replaced_receiver_status=200)))),
+        ("worker changed",dict(paired_precommit=dict(precommit,original_worker=False))),
+        ("expired item dispatched",dict(paired_precommit=dict(precommit,expired_without_intent=dict(
+            precommit["expired_without_intent"],replacement_item=actual["item_id"])))),
+        ("identical premature completions",dict(paired_precommit=dict(precommit,writes_before=counts,writes_after=counts))),
+        ("missing paired readback",dict(paired_lost_finish=None)),
+        ("unconfirmed paired integrated head",dict(paired_lost_finish=dict(paired,integrated_head="e"*40))),
+        ("missing changed-head refusal",dict(paired_lost_finish=dict(paired,changed_head_replay_status=200))),
+        ("duplicated drive",dict(paired_lost_finish=dict(paired,writes_after=dict(counts,drives=3)))),
+        ("wrong terminal result in first response",dict(finish=dict(observed["finish"],result_sha256="e"*64))),
+        ("copied first response offered as replay",dict(replay=dict(observed["replay"],response_sha256=observed["finish"]["response_sha256"]))),
+    ):
+        altered = captured(sidecar,dict(observed,**edit))
+        refuses_control(label,dict(actual,controls_sha256=altered))
+    captured(sidecar,observed)
+    db.execute("update actions set actor='owner' where kind='queue.complete'")
+    refuses_control("another actor performed the terminal write",reported)
+    db.execute("update actions set actor=? where kind='queue.complete'",(service,))
+    action(41,9,"queue.complete","done",effect)
+    refuses_control("two terminal effects",reported)
+    db.execute("delete from actions where id=41")
+    db.execute("savepoint missing_paired_output")
+    db.execute("delete from actions where id=30")
+    refuses_control("the signed control cannot replace its original output action",reported)
+    db.execute("rollback to missing_paired_output")
+    db.execute("release missing_paired_output")
+    run = output_run
+    assert assessor.worker_output_proof(db,reported,run) == assessor.sha(assessor.encoded(output))
+    reject("worker and approved receiver disagree",assessor.worker_output_proof,db,reported,dict(run,receiver_sha256="0"*64))
+
+    sequence_error = "missing or duplicate worker execution"
+    output_error = "worker output differs from the approved program or committed result"
+    for expected_error, statement in (
+        (sequence_error,"delete from actions where id=30"),
+        (sequence_error,"delete from actions where id=20"),
+        (sequence_error,"insert into actions select * from actions where id=30"),
+        (sequence_error,"update actions set id=15 where id=30"),
+        (sequence_error,"update actions set actor='service:unrelated-worker@enterprise-01' where id=30"),
+        (sequence_error,"update actions set org_id='enterprise-02' where id=30"),
+        (sequence_error,"update actions set target='other-item' where id=30"),
+        (output_error,"update actions set ts='2026-01-01T00:00:06.000Z' where id=30"),
+        (output_error,"update actions set ts='2026-01-01T00:00:10.000Z' where id=40"),
+    ):
+        db.execute("savepoint changed_output")
+        db.execute(statement)
+        reject(expected_error,assessor.worker_output_proof,db,reported,run)
+        db.execute("rollback to changed_output")
+        db.execute("release changed_output")
+    for field, value in (("integrated_head","a"*40),("composite_sha256","b"*64),("plan_revision","c"*64)):
+        db.execute("update actions set detail=? where id=30",(assessor.encoded(dict(output,**{field:value})).decode(),))
+        reject(output_error,assessor.worker_output_proof,db,reported,run)
+    changed_head = ("b" if output["integrated_head"].startswith("a") else "a") + output["integrated_head"][1:]
+    db.execute("update actions set detail=? where id=30",(assessor.encoded(dict(output,integrated_head=changed_head)).decode(),))
+    reject(output_error,assessor.worker_output_proof,db,reported,run)
+    reject("output differs from signed worker finish intent",assessor.worker_output_proof,db,reported,
+           dict(run,integrated_head=changed_head))
+    db.execute("update actions set detail=? where id=30",(json.dumps(output),))
+    reject("output differs from signed worker finish intent",assessor.worker_output_proof,db,reported,run)
+    db.execute("update actions set detail=? where id=30",(assessor.encoded(output).decode(),))
+    assert assessor.worker_output_proof(db,reported,run) == worker["output_sha256"]
+    forged_watch = "rq-20260101000006-ffffff12"
+    forged_claim = "e"*64
+    db.execute("update actions set detail=? where id=30",(assessor.encoded(dict(output,claim_sha256=forged_claim)).decode(),))
+    reject(output_error,assessor.worker_output_proof,db,dict(reported,claim_sha256=forged_claim),run)
+    reject(output_error,assessor.worker_output_proof,db,dict(reported,claim_sha256=forged_claim),
+           dict(run,worker_claim_sha256=forged_claim))
+    db.execute("update actions set detail=? where id=20",(assessor.encoded(
+        dict(accepted_action=19,watch_id=forged_watch,assignment_sha256=start["assignment_sha256"])).decode(),))
+    db.execute("update actions set detail=? where id=30",(assessor.encoded(dict(output,watch_id=forged_watch,claim_sha256=forged_claim)).decode(),))
+    db.execute("update actions set detail=? where id=40",(assessor.encoded(dict(effect,goal=dict(effect["goal"],watch_id=forged_watch))).decode(),))
+    reject(output_error,assessor.worker_output_proof,db,dict(reported,claim_sha256=forged_claim),run)
+    db.execute("delete from actions where id is not null")
+    db.execute("insert into actions select * from actions")
+    reject(reason,assessor.terminal_intent_proof,db,actual,read)
+    (root / sidecar).unlink()
+    db.close()
+check_finish_intent()
+
+# Exercise the whole structural writer check with two signed-record shapes.
+# Cryptographic verification is a separate check on the real fixture sidecar.
+def check_writer_rehearsal():
+    import base64, io, tarfile
+    h = lambda value: assessor.sha(assessor.encoded(value))
+    at = lambda second,ms=0: f"2026-01-01T00:00:{second:02}.{ms:03}Z"
+    ship = lambda n: f"ship-20260101T000000Z-{n:06x}"
+    repos = [(".", "writer-demo/api"), ("fulfillment", "writer-demo/fulfillment")]
+    members = [dict(alias=a,host="github.com",repo=r,base_ref="refs/heads/main",base_sha=str(i)*40,start_sha=str(i)*40)
+               for i,(a,r) in enumerate(repos,1)]
+    heads = ["4"*40,"5"*40]
+    scope = h(["loki.goal.writers/1",[list(m.values()) for m in members]])
+    heads_pin = h(["loki.goal.writer-heads/1",[[a,r,c] for (a,r),c in zip(repos,heads)]])
+    goal = assessor.sha(b"Restore successful order dispatch.")
+    program, request = goal[:16], "req-cb3db205-878f-4a80-a797-cce1752b101a"
+    item = "q-cb3db205-878f-4a80-a797-cce1752b101a"
+    observer = dict(public_key="1"*64,max_age_s=120,min_samples=2,target="orders",environment="staging")
+    expectation = h(dict(goal_sha256=goal,request_ref=request,owner="ada",metric="order_errors",
+                         baseline=1,direction="decrease",target=0,window_seconds=1,observer=observer))
+    workspace = dict(revision="2"*64,goal_verdict="VERIFIED",pull_requests=False,
+        members=[dict(id=r,key=a,base=m["base_sha"],head=c) for (a,r),m,c in zip(repos,members,heads)],
+        proof=dict(assertion="order and fulfillment ready",script_sha256="3"*64,essential=[r for _,r in repos]),observations=[])
+    for phase,without in [("base",None),("final",None),*(("without",r) for _,r in repos)]:
+        red = phase != "final"
+        body = dict(phase=phase,exit=1 if red else 0,result="assertion" if red else "pass",
+                    commits={m["id"]:m["base"] if phase == "base" or m["id"] == without else m["head"] for m in workspace["members"]},
+                    output_sha256=h([("FAIL" if red else "PASS")+" order and fulfillment ready\n",""]))
+        if without:
+            body["without"] = without
+        workspace["observations"].append(body)
+    order = [a for a,_ in repos]
+    composite = dict(schema="loki.v10.program-composite/1",verdict="VERIFIED",run_id="prog-"+program,goal_sha256=goal,
+        expectation_sha256=expectation,goal_context=dict(workspace_sha256=scope,approved_revision="a"*64,hub_plan_sha256="b"*64,
+        workspace_approval=dict(revision=workspace["revision"],members=members)), workspace=workspace,
+        steps=[dict(name=a,origin=r,head=c,base="main",branch="loki/prog-"+program,label="VERIFIED",
+                    proofs=[dict(verdict="VERIFIED",phase=None,receipt_sha256="c"*64)]) for (a,r),c in zip(repos,heads)],
+        rollback_order=order[::-1],composite_sha256="d"*64)
+    composite_text = assessor.encoded(composite).decode()
+    output = dict(assignment_sha256="e"*64,watch_id="rq-20260101000006-abcdef13",claim_sha256="f"*64,
+                  plan_revision="a"*64,hub_plan_sha256="b"*64,integrated_head=heads[0],
+                  composite_sha256=assessor.sha(composite_text.encode()),workspace_sha256=scope,heads_sha256=heads_pin)
+    terminal_result = h(output)
+    terminal_pin = {k:output[k] for k in ("assignment_sha256","workspace_sha256","heads_sha256","composite_sha256")}
+    terminal = h(["loki.goal.writer-terminal/1",terminal_pin,item,terminal_result])
+    row = dict(schema="loki.fixture.writer-rehearsal/1",scope="offline_fixture",goal_sha256=goal,program=program,target="orders",
+               rc=0,fail_count=0,interrupted=False,
+        terminal="owner_settled",request_ref=request,trace_id="1"*32,item_id=item,members=members,output=output,
+        assignment_sha256=output["assignment_sha256"],workspace_sha256=scope,heads_sha256=heads_pin,expectation_sha256=expectation,
+        terminal_result_sha256=terminal_result,writer_terminal_sha256=terminal,composite_sha256=composite["composite_sha256"],stages=[],
+        holds=[dict(control="target_missing",environment="preview",status=200),dict(control="preview_missing",environment="staging",status=200)])
+    setups = [[dict(name="orders",provider="rehearsal",health_path="/health",environments=["preview","staging","production"],
+                    url={e:f"http://127.0.0.1:3111/{i}/{e}" for e in ("preview","staging","production")})] for i in range(2)]
+    configuration = h(setups)
+    approval = h(["loki.writer.local-approval/1","acme",item,program,"orders",row["assignment_sha256"],scope,heads_pin,
+                  row["composite_sha256"],terminal,expectation,configuration])
+    rules = {"payment":'{"schema":"loki.fixture.payment/1","refund":"settled_minor","maximum_refunds":1,"reconcile":"expected_minor"}',
+             "fulfillment":'{"schema":"loki.fixture.fulfillment/1","on_cancel":"cancelled","on_paid":"shipped","maximum_shipments":1,"fence":"pending_cancellation"}'}
+    def fixture_archive(head, name):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data,mode="w",format=tarfile.PAX_FORMAT,pax_headers={"comment":head}) as archive:
+            file = tarfile.TarInfo(name)
+            body = (rules["payment" if name == "order.txt" else "fulfillment"]+"\n").encode()
+            file.size = len(body)
+            archive.addfile(file,io.BytesIO(body))
+        return data.getvalue()
+    archive_payloads = [fixture_archive(head,name) for head,name in zip(heads,("order.txt","fulfillment.txt"))]
+    approved = [dict(m,head=head,tree=str(6+i)*40,archive_sha256=assessor.sha(archive_payloads[i]))
+                for i,(m,head) in enumerate(zip(members,heads))]
+    protected = assessor.encoded(dict(schema="loki.protected-writers/1",
+        **{k:row[k] for k in ("assignment_sha256","workspace_sha256","heads_sha256","writer_terminal_sha256","composite_sha256")},
+        approval_sha256=approval,members=approved))
+    row["protected_sha256"] = assessor.sha(protected)
+    org = "acme"
+    assignment = row["assignment_sha256"]
+    operation_of = lambda stage: h(["loki.writer.rehearsal/1",org,item,assignment,"orders",stage])
+    owner_sql = dict(schema="loki.fixture.writer-owner-sql/1",org=org,
+        fence=dict(digest=h(["loki.writer.protected/1",org,item,assignment]),
+                   start_receipt=assessor.encoded(dict(target="orders",preview=operation_of("preview"),
+                       protected_sha256=row["protected_sha256"])).decode()),stages=[])
+    planned_steps = [dict(service=repo,commit=head) for (_,repo),head in zip(repos,heads)]
+    served = []
+    log = {r:[] for _,r in repos}
+    def entry(repo, number, time, kind, environment, data, commit=None, actor="owner"):
+        stamp = at(time).replace(".000Z","Z") if kind == "deploy" else at(time)
+        log[repo].append(dict(v=1,id=ship(number),at=stamp,kind=kind,target="orders",environment=environment,by=actor,commit=commit,data=data))
+    main = repos[0][1]
+    for v,e in enumerate(("preview","staging"),1):
+        second,number = v*10,v*3-2
+        stage = dict(environment=e,review_sha256=str(v)*64,move_id=ship(number),protected_sha256=row["protected_sha256"],children=[],
+                     reconciliation=dict(pending=200,owner_only=403,ordinary=409,wrong_move=409,stale_review=409,
+                                         missing_group=409,reconciled=200,replayed=200,no_redeploy=True))
+        pin = dict(program=program,writer_terminal_sha256=terminal,composite_sha256=row["composite_sha256"],
+                   goal_sha256=goal,expectation_sha256=expectation,order=order,reverse=False,rehearsal=True,rolled_back=[],waits=None,
+                   writer_protected_sha256=row["protected_sha256"],
+                   writer_review_sha256=stage["review_sha256"],
+                   writer_protected_members=[dict(step=m["alias"],tree=m["tree"],archive_sha256=m["archive_sha256"]) for m in approved])
+        cohort, moved = [], []
+        entry(main,number,second,"program",e,dict(pin,end="started",pid=1,ok=False,moved=[]))
+        for i,((alias,repo),head) in enumerate(zip(repos,heads),1):
+            child,setup = number+i,h(setups[i-1][0])
+            stage["children"].append(dict(repo=repo,head=head,deploy_id=ship(child)))
+            archive = dict(receipt_sha256=row["protected_sha256"],tree=approved[i-1]["tree"],archive_sha256=approved[i-1]["archive_sha256"])
+            served.append(dict(repo=repo,deployment=ship(child),archive_base64=base64.b64encode(archive_payloads[i-1]).decode()))
+            child_pin = dict(program_move=ship(number),rehearsal=True,target_sha256=setup,verified=True,
+                             writer_protected=archive,
+                             program_expectation={k:row[k] for k in ("goal_sha256","expectation_sha256","composite_sha256")})
+            entry(repo,child,second+i,"deploy",e,dict(child_pin,end="started"),head)
+            entry(repo,child,second+i,"deploy",e,dict(child_pin,end="accepted"),head)
+            cohort.append(dict(name=alias,repository="github.com/"+repo,commit=head,deployment=ship(child),
+                               installed_at=at(second+i).replace(".000Z","Z"),target_sha256=setup,writer_protected=archive))
+            moved.append(dict(step=alias,ship=ship(child),end="accepted"))
+            entry(main,number,second+i,"program",e,dict(pin,end="started",pid=1,ok=False,moved=moved[:]))
+        entry(main,number,second+3,"program",e,dict(pin,ok=True,moved=moved))
+        row["stages"].append(stage)
+        operation, review = operation_of(e), stage["review_sha256"]
+        stage_scope = dict(target="orders",environment=e,assignment_sha256=assignment,workspace_sha256=scope,
+                           heads_sha256=heads_pin,composite_sha256=row["composite_sha256"],protected_sha256=row["protected_sha256"])
+        binding = h([operation,stage_scope,output["composite_sha256"],terminal_result,configuration,planned_steps])
+        stage_approval = dict(stage_scope,review_sha256=review)
+        binding_fields = dict(binding=binding,review_sha256=review)
+        def reservation(detail):
+            return dict(digest=operation,start_receipt=assessor.encoded(detail).decode())
+        def owner_action(i, when, kind, detail):
+            return dict(id=100+v*10+i,ts=when,actor="owner",org_id=org,kind=kind,target=item,result=operation,
+                        detail=assessor.encoded(detail).decode())
+        reserved = owner_action(1,at(second-1),"goal.rehearsal_reserved",stage_approval)
+        reconciled = owner_action(2,at(second+3,100),"goal.rehearsal_reconciled",dict(stage_approval,confirm_move=stage["move_id"]))
+        completed = owner_action(3,at(second+3,100),"goal.rehearsal",dict(stage_approval,rehearsed=True,program=program,move_id=stage["move_id"]))
+        owner_sql["stages"].append(dict(environment=e,
+            pending=dict(reservation=reservation(binding_fields),actions=[reserved]),
+            committed=dict(reservation=reservation(dict(binding_fields,move_id=stage["move_id"],reconciled=True)),
+                           actions=[reserved,reconciled,completed])))
+        row["holds"].extend(dict(control=name,environment=e,status=409) for name in
+                           ("review_sha256_stale","heads_sha256_stale","composite_sha256_stale","protected_sha256_stale",
+                            "member_target_removed","member_checkout_missing"))
+    move, deployed = row["stages"][1]["move_id"], at(23)
+    release = row["protected_sha256"]
+    installation = h(["loki.installed-program/1",move,"orders","staging",cohort])
+    site = dict(scope="rehearsal",repository="github.com/"+main,goal_sha256=goal,expectation_sha256=expectation,
+                composite_sha256=row["composite_sha256"],release_sha256=release,installation_sha256=installation,
+                move=move,target="orders",environment="staging",deployed_at=deployed,observer=observer["public_key"],max_age_s=120)
+    boundary = h(["loki.outcome-boundary/1",*site.values()])
+    observed = dict(scope="offline_fixture",metric="order_errors",window_seconds=1,target="orders",environment="staging",
+        move_id=move,boundary_sha256=boundary,installation_sha256=installation,release_sha256=release,deployed_at=deployed,
+        observer_sha256=h(observer),order_sha256=h(["loki.fixture.writer-order/1",request[4:],item]),
+        order_b_sha256=h(["loki.fixture.writer-order-b/1",request[4:],item]),
+        promotion=ship(10),effect=ship(11),
+        controls=dict(wrong_actor=403,forged_actor=400,wrong_boundary=409,wrong_receipt=409,duplicate_window=200,delayed_window=409))
+    sidecar = dict(schema="loki.fixture.writer-evidence/1",scope="offline_fixture",writer_public_key="2"*64,
+                   observer_public_key=observer["public_key"],composite_text=composite_text,output_text=assessor.encoded(output).decode(),
+                   protected_text=protected.decode(),served_archives=served,setups=setups,configuration_sha256=configuration,owner_sql=owner_sql)
+    journal_pins = dict(scope="rehearsal",move=move,expectation_sha256=expectation,boundary_sha256=boundary,site=site)
+    for generation,name,begin,n in [(1,"miss",24,7),(2,"recovery",27,9)]:
+        value = 2-generation
+        report = dict(schema="loki.outcome-window/1",boundary_sha256=boundary,generation=generation,started_at=at(begin),
+            ended_at=at(begin+1),observed_at=at(begin+1),samples=2,value=value,complete=True)
+        report_hash = h(list(report.values()))
+        report["signature"] = "a"*128
+        observed[name] = dict(record=ship(n),sha256=report_hash)
+        sidecar[name] = dict(report=report,sha256=report_hash,samples_signature="b"*128,
+            samples=[dict(at=at(begin,ms),healthy=True,generation=generation-1,
+                          effect_sha256=None if value else effect_sha,
+                          services=None if value else sidecar["service_ledger"]["reopened"]) for ms in (100,500)])
+        effect = dict(journal_pins,act="outcome_window",sha256=report_hash,state="missed" if value else "met",
+                      report=report,previous=None if value else ship(7))
+        if not value:
+            effect["repair_record"] = ship(8)
+            effect["effect_record"] = ship(11)
+        entry(main,n,begin+1,"journey","staging",effect,actor=None)
+        if value:
+            reference = "fixture-reset-order-dispatch"
+            observed["repair"] = dict(record=ship(8),by="owner",reported_at=at(26),reference=reference)
+            effect_identity = dict(order_sha256=observed["order_sha256"],protected_sha256=release,boundary_sha256=boundary,
+                                   installation_sha256=installation,move_id=move)
+            authorization = dict(miss=ship(7),miss_sha256=report_hash,record=ship(8),by="owner",reference=reference,reported_at=at(26))
+            applied = at(26)
+            e = dict(schema="loki.fixture.writer-order-effect/1",authority=authorization,applied_at=applied)
+            effect_sha = h([e["schema"],*effect_identity.values(),*authorization.values(),applied])
+            effect_base = dict(schema="loki.fixture.writer-order/1",**effect_identity)
+            after = dict(effect_base,state="adjusted",generation=1,effect=e,effect_sha256=effect_sha)
+            sidecar["order_effect"] = dict(before=dict(effect_base,state="held",generation=0,effect=None,effect_sha256=None),
+                                          after=after,reopened=after)
+            a,b = observed["order_sha256"],observed["order_b_sha256"]
+            artifacts = [dict(role=role,repo=c["repo"],head=c["head"],archive_sha256=m["archive_sha256"],deploy_id=c["deploy_id"],contract=rules[role])
+                         for role,c,m in zip(("payment","fulfillment"),row["stages"][1]["children"],approved)]
+            scope_text = assessor.encoded([effect_base["schema"],*effect_identity.values(),
+                                           dict(order_b_sha256=b,services=artifacts)]).decode()
+            cancellation = h(["loki.fixture.writer-cancellation/1",scope_text])
+            dispatches = [
+                dict(order_sha256=a,attempt_sha256=h(["loki.fixture.dispatch/1",scope_text,a]),
+                     result="refused",reason="pending_cancellation",occurrence=cancellation,acknowledged=0),
+                dict(order_sha256=b,attempt_sha256=h(["loki.fixture.dispatch/1",scope_text,b]),
+                     result="shipped",reason="paid",occurrence=None,acknowledged=None)]
+            def pair(ack,correction,attempted=True):
+                facts = [dict(schema="loki.fixture.writer-service/1",role=s["role"],**effect_identity,
+                              order_b_sha256=b,artifact=s) for s in artifacts]
+                pay = lambda ident,due,amount,count,refunded,adjustment,repair: dict(order_sha256=ident,
+                    expected_minor=due,settled_minor=due,paid_minor=amount,refunds=count,refunded_minor=refunded,
+                    adjustments=adjustment,repair_sha256=repair)
+                facts[0]["rows"] = [pay(a,302,302 if correction else 301,1,302,correction,effect_sha if correction else None),
+                                    pay(b,700,700,0,0,0,None)]
+                facts[0]["cancellation"] = dict(id=cancellation,order_sha256=a,amount_minor=302,acknowledged=ack,attempts=1+ack)
+                facts[1]["rows"] = [dict(order_sha256=a,status="cancelled" if ack else "ready",shipments=0),
+                                    dict(order_sha256=b,status="shipped" if attempted else "ready",shipments=int(attempted))]
+                facts[1]["dispatches"] = dispatches if attempted else []
+                return facts
+            actions = [dict(status=409,decision=dispatches[0]),dict(status=200,decision=dispatches[1])]
+            sidecar["service_ledger"] = dict(interrupted=pair(0,0,False),pending=pair(0,0),before=pair(1,0),
+                after=pair(1,1),reopened=pair(1,1),attempts=dict(pending=actions,resumed=actions,repaired=actions))
+            for sample in sidecar["miss"]["samples"]:
+                sample["services"] = sidecar["service_ledger"]["before"]
+            subject = dict(activation=move,request_sha256=h(["loki.writer.request/1",request,goal,expectation]),
+                           commit=heads[0],subject_sha256=a,serving_sha256=installation,
+                           service_evidence_sha256=h(sidecar["miss"]["samples"]),
+                           adjustment_sha256=h(["loki.writer.adjustment/1",a,301,302]))
+            action = h(["loki.outcome-action/1",boundary,move,release,installation,ship(10),ship(7),report_hash,*subject.values()])
+            act_scope = dict(scope="rehearsal",move=move,boundary_sha256=boundary)
+            entry(main,10,25,"deliver","staging",dict(act="outcome_promotion",status="held",reason="missed",**act_scope,
+                  release_sha256=release,installation_sha256=installation,miss_record=ship(7),miss_sha256=report_hash,
+                  subject=subject,action_sha256=action),heads[0],None)
+            entry(main,8,26,"journey","staging",dict(journal_pins,act="outcome_repair",owner="ada",miss=ship(7),
+                  miss_sha256=report_hash,installation_sha256=installation,reference=reference,promotion=ship(10),
+                  authority_id=reference,authority_at=at(25),action_sha256=action))
+            entry(main,11,26,"journey","staging",dict(act="outcome_repair_effect",status="observed",**act_scope,
+                  action_sha256=action,repair_record=ship(8)),heads[0])
+            ledger = sidecar["service_ledger"]
+            ledger["restart"] = {mode:dict(mode=mode,pid=i,exit=73 if mode == "cancel" else 0,occurrence=cancellation) for i,mode in enumerate(("cancel","replay"),1)}
+            ledger["signature"] = "c"*128
+            ledger["files"] = {}
+            stores = ("effect","payment","fulfillment","interrupted_payment","interrupted_fulfillment","pending_payment","pending_fulfillment","before_payment","before_fulfillment")
+            for service in stores:
+                phase,_,role = service.rpartition("_")
+                file = root/f"two-writers.json.{service}.sqlite"
+                file.touch(mode=0o600,exist_ok=False)
+                sql = sqlite3.connect(file)
+                try:
+                    if service == "effect":
+                        sql.execute("create table writer_order(id integer,scope text,generation integer,effect text,effect_sha256 text)")
+                        sql.execute("insert into writer_order values(1,?,1,?,?)",(scope_text,assessor.encoded(e).decode(),effect_sha))
+                    else:
+                        sql.execute("create table boundary(scope text)")
+                        sql.execute("insert into boundary values(?)",(scope_text,))
+                        actual = ledger[phase or "reopened"][0 if role == "payment" else 1]
+                        def table(name,rows):
+                            fields = ",".join(rows[0])
+                            sql.execute(f"create table {name}({fields})")
+                            sql.executemany(f"insert into {name} values("+",".join("?" for _ in rows[0])+")",
+                                            [tuple(row.values()) for row in rows])
+                        table("orders",actual["rows"])
+                        if role == "payment":
+                            table("cancellations",[actual["cancellation"]])
+                        elif actual["dispatches"]:
+                            table("dispatches",actual["dispatches"])
+                        else:
+                            sql.execute("create table dispatches(order_sha256,attempt_sha256,result,reason,occurrence,acknowledged)")
+                    sql.commit()
+                finally:
+                    sql.close()
+                ledger["files"][service] = assessor.sha(file.read_bytes())
+    recovered_report = sidecar["recovery"]["report"]
+    measurement = dict({k:site[k] for k in ("scope","move","target","environment","goal_sha256","expectation_sha256","composite_sha256","release_sha256","installation_sha256")},
+        **{k:recovered_report[k] for k in ("generation","samples","value","started_at","ended_at","observed_at")},
+        boundary_sha256=boundary,prior_misses=1,**observed["recovery"],
+        incident=dict(state="target_restored",miss=ship(7),miss_sha256=observed["miss"]["sha256"],opened_at=at(25),
+                      restored_by=ship(9),repair=observed["repair"]))
+    sidecar["learning"] = dict(writer_evidence=dict(repo=main,item_id=item,result_sha256=terminal_result),
+        receipt=dict(target="orders",environment="staging",assignment_sha256=row["assignment_sha256"],workspace_sha256=scope,
+                     heads_sha256=heads_pin,composite_sha256=row["composite_sha256"],protected_sha256=release,
+                     review_sha256=row["stages"][1]["review_sha256"],rehearsed=True,program=program,move_id=move),
+        protected_members=approved,steps=[dict(service=c["repository"].split("/",1)[1],commit=c["commit"]) for c in cohort],
+        observation=dict({k:site[k] for k in ("goal_sha256","expectation_sha256","release_sha256","installation_sha256","deployed_at")},
+                         observation="met",next_generation=3,request_history=dict(state="confirmed"),observer_sha256=observed["observer_sha256"],boundary_sha256=boundary,measurement=measurement))
+    sidecar["journals"] = [dict(repo=r,lines="".join(assessor.encoded(l).decode()+"\n" for l in log[r])) for _,r in repos]
+    row["observation"] = observed
+    signatures = assessor.writer_rehearsal_signatures
+    try:
+        assert not assessor.writer_rehearsal(dict(row,evidence_sha256="a"*64))
+        assessor.writer_rehearsal_signatures = lambda e,c,j,claims: len(claims) == 5
+        pin = captured("two-writers.json",sidecar)
+        assert assessor.writer_rehearsal(dict(row,evidence_sha256=pin))
+        for change in (dict(rc=1), dict(rc=False), dict(fail_count=1), dict(interrupted=True)):
+            assert not assessor.writer_rehearsal(dict(row, evidence_sha256=pin, **change))
+        assert not assessor.writer_rehearsal(dict({k:v for k,v in row.items() if k != "rc"},evidence_sha256=pin))
+        # Neither matching pins nor a claimed refusal prove an attempted shipment.
+        # Delete only the raw refusal. Keep order A at zero shipments, and
+        # recompute every untrusted file pin consumed by this isolated reader.
+        pending_file = root/"two-writers.json.pending_fulfillment.sqlite"
+        original = pending_file.read_bytes()
+        try:
+            sql = sqlite3.connect(pending_file)
+            try:
+                removed = sql.execute("delete from dispatches where order_sha256=? and result='refused'",(a,))
+                assert removed.rowcount == 1
+                sql.commit()
+            finally:
+                sql.close()
+            repinned = dict(ledger["files"],pending_fulfillment=assessor.sha(pending_file.read_bytes()))
+            without_attempt = dict(sidecar,service_ledger=dict(ledger,files=repinned))
+            assert not assessor.writer_rehearsal(dict(row,evidence_sha256=captured("two-writers.json",without_attempt)))
+        finally:
+            pending_file.write_bytes(original)
+            assert captured("two-writers.json",sidecar) == pin
+        assert assessor.writer_rehearsal(dict(row,evidence_sha256=pin))
+        for altered in (dict(row,writer_terminal_sha256="1"*64),dict(row,composite_sha256="2"*64),
+                        dict(row,stages=[row["stages"][0],dict(row["stages"][1],reconciliation=dict(row["stages"][1]["reconciliation"],no_redeploy=False))]),
+                        dict(row,observation=dict(observed,installation_sha256="3"*64)),
+                        dict(row,observation=dict(observed,promotion=observed["effect"])),
+                        dict(row,observation=dict(observed,controls=dict(observed["controls"],delayed_window=200)))):
+            assert not assessor.writer_rehearsal(dict(altered,evidence_sha256=pin))
+        wrong_rules = json.loads(json.dumps(sidecar))
+        # Identical wrong rules in the samples and both service snapshots still
+        # contradict the required original archive and accepted refund limit.
+        for services in [*(wrong_rules["service_ledger"][stage] for stage in ("interrupted","pending","before","after","reopened")),
+                         *(s["services"] for stage in ("miss","recovery") for s in wrong_rules[stage]["samples"])]:
+            services[0]["artifact"]["contract"] = rules["payment"].replace('"maximum_refunds":1','"maximum_refunds":2')
+        no_refusal = json.loads(json.dumps(sidecar))
+        same_wrong_order = json.loads(json.dumps(sidecar))
+        for response in no_refusal["service_ledger"]["attempts"].values():
+            del response[0]
+        for response in same_wrong_order["service_ledger"]["attempts"].values():
+            response[0]["decision"]["order_sha256"] = b
+        assert not assessor.writer_rehearsal(dict(row,evidence_sha256=captured("two-writers.json",
+            {k:v for k,v in sidecar.items() if k != "owner_sql"})))
+        # Matching sidecar digests or claims alone cannot establish owner SQL
+        # continuity. These variants leave signed parent evidence unchanged.
+        for change in ("missing-action","duplicate-action","foreign-owner","out-of-order","wrong-fence","same-wrong-review",
+                       "same-wrong-binding","staging-borrowed-preview","flag-only","bool-id"):
+            altered = json.loads(json.dumps(sidecar))
+            proof = altered["owner_sql"]
+            staged = proof["stages"][1]
+            pending, done = staged["pending"],staged["committed"]
+            if change == "missing-action":
+                del done["actions"][1]
+            elif change == "duplicate-action":
+                done["actions"].insert(2,done["actions"][1].copy())
+            elif change == "foreign-owner":
+                done["actions"][1]["actor"] = "user:ada@acme"
+            elif change == "out-of-order":
+                done["actions"][1]["ts"] = at(21)
+            elif change == "wrong-fence":
+                fence = json.loads(proof["fence"]["start_receipt"])
+                proof["fence"]["start_receipt"] = assessor.encoded(dict(fence,preview=operation_of("staging"))).decode()
+            elif change in ("same-wrong-review","same-wrong-binding"):
+                name = "review_sha256" if change == "same-wrong-review" else "binding"
+                for state in (pending,done):
+                    value = json.loads(state["reservation"]["start_receipt"])
+                    state["reservation"]["start_receipt"] = assessor.encoded(dict(value,**{name:"f"*64})).decode()
+                    if name == "review_sha256":
+                        for event in state["actions"]:
+                            detail = json.loads(event["detail"])
+                            event["detail"] = assessor.encoded(dict(detail,review_sha256="f"*64)).decode()
+            elif change == "staging-borrowed-preview":
+                proof["stages"][1] = dict(proof["stages"][0],environment="staging")
+            elif change == "flag-only":
+                done["actions"] = pending["actions"]
+            else:
+                pending["actions"][0]["id"] = done["actions"][0]["id"] = True
+            assert not assessor.writer_rehearsal(dict(row,evidence_sha256=captured("two-writers.json",altered))), change
+        for altered in (wrong_rules,no_refusal,same_wrong_order,dict(sidecar,recovery=None),
+                        dict(sidecar,service_ledger=dict(ledger,pending=ledger["interrupted"])),
+                        dict(sidecar,service_ledger=dict(ledger,pending=ledger["before"])),
+                        dict(sidecar,service_ledger=dict(ledger,attempts=dict(ledger["attempts"],resumed=actions[:1]))),
+                        dict(sidecar,service_ledger=dict(ledger,files=dict(ledger["files"],pending_fulfillment=ledger["files"]["before_fulfillment"]))),dict(sidecar,output_text=sidecar["output_text"]+"\n"),
+                        dict(sidecar,served_archives=[*served[:3],dict(served[3],archive_base64=served[0]["archive_base64"])]),
+                        dict(sidecar,learning=dict(sidecar["learning"],protected_members=list(reversed(approved)))),
+                        dict(sidecar,service_ledger=dict(sidecar["service_ledger"],interrupted=sidecar["service_ledger"]["before"])),
+                        dict(sidecar,service_ledger=dict(sidecar["service_ledger"],reopened=list(reversed(sidecar["service_ledger"]["after"])))),
+                        dict(sidecar,service_ledger=dict(ledger,restart=dict(ledger["restart"],replay=dict(ledger["restart"]["replay"],pid=1)))),
+                        dict(sidecar,service_ledger=dict(ledger,restart=dict(ledger["restart"],cancel=dict(ledger["restart"]["cancel"],exit=0)))),
+                        dict(sidecar,service_ledger=dict(ledger,restart=dict(ledger["restart"],replay=dict(ledger["restart"]["replay"],exit=143)))),
+                        dict(sidecar,service_ledger=dict(ledger,restart=dict(ledger["restart"],replay={k:v for k,v in ledger["restart"]["replay"].items() if k!="exit"}))),
+                        dict(sidecar,service_ledger=dict(ledger,files=dict(ledger["files"],payment=ledger["files"]["fulfillment"]))),
+                        dict(sidecar,service_ledger=dict(ledger,files=dict(ledger["files"],interrupted_payment=ledger["files"]["before_payment"]))),
+                        dict(sidecar,service_ledger=dict(ledger,files={k:v for k,v in ledger["files"].items() if k != "before_fulfillment"})),
+                        dict(sidecar,order_effect=dict(sidecar["order_effect"],reopened=sidecar["order_effect"]["before"])),
+                        dict(sidecar,miss=dict(sidecar["miss"],report=dict(sidecar["miss"]["report"],value=True)))):
+            assert not assessor.writer_rehearsal(dict(row,evidence_sha256=captured("two-writers.json",altered)))
+        assessor.writer_rehearsal_signatures = signatures
+        assert not assessor.writer_rehearsal(dict(row,evidence_sha256=captured("two-writers.json",sidecar)))
+    finally:
+        assessor.writer_rehearsal_signatures = signatures
+        (root/"two-writers.json").unlink(missing_ok=True)
+        for name in stores:
+            (root/f"two-writers.json.{name}.sqlite").unlink(missing_ok=True)
+
+check_writer_rehearsal()
+
+# A valid lease and even a coherent pair of claims cannot replace the
+# managed run. No synthetic program in this negative control earns credit.
+reject("missing managed program", assessor.program_proof, link, {k:v for k,v in merged.items() if k != "program"}, worker)
+route = dict(adapter="claude", model="sonnet", denied_model="opus", denied_dispatches=0, denied=True,
+             policy_sha256=assessor.sha(assessor.encoded({"claude":{"build":["sonnet"]}})))
+execution = dict({k:link[k] for k in ("org","repo","change","invocation_id","trace_id","request_sha256","expectation_sha256")},
+    schema="loki.enterprise-program/1", scope="offline_managed_worktree", provider="local_cli_stand_in",
+    item_id=link["queue_item_id"], worker_claim_sha256=claim_sha, goal_sha256=link["expectation"]["goal_sha256"],
+    plan_sha256="a"*64, plan_revision="b"*64, frozen_sha256="c"*64,
+    approval=dict(actor="owner", revision="b"*64, action="go", status=200), route=route,
+    isolated=True, dispatches=1, verdict="VERIFIED", path="customer/order-policy.mjs",
+    base=merged["base"], head=original, tree="d"*40, run_id="fixture")
+for reason, changes in [
+    ("program is for another request", [dict(item_id="item-7"), dict(trace_id="9"*32), dict(worker_claim_sha256="8"*64)]),
+    ("program did not use the approved plan", [dict(plan_revision="d"*64), dict(approval=None)]),
+    ("model selection or refusal missing", [dict(route=None), dict(route=dict(route, denied=False)),
+                                            dict(route=dict(route, model="opus")), dict(route=dict(route, denied_dispatches=False))]),
+    ("managed run did not produce the approved member", [dict(head=replacement), dict(head=accepted), dict(dispatches=True),
+                                                        dict(isolated=False), dict(verdict="NOT PROVEN")]),
+]:
+    for change in changes:
+        run_record = dict(execution, **change)
+        matching_claim = assessor.sha(assessor.encoded(run_record))
+        reject(reason, assessor.program_proof, link,
+               dict(merged, program=run_record, program_sha256=matching_claim,
+                    approval=dict(merged["approval"], program_sha256=matching_claim)),
+               dict(worker, program_sha256=matching_claim))
+bad_worker = dict(worker, completion_proof=dict(worker["completion_proof"], lease_epoch=True))
+mark("merge.log", "ENTERPRISE_WORKER", bad_worker)
+reject("worker lease changed", assessor.worker_proof, link, merged, bad_worker)
+worker_sha = captured("worker.json", worker)
+serving = dict({k:link[k] for k in ("host","org","repo","change","installation_id","repository_id","invocation_id","trace_id","request_sha256","expectation_sha256")},
+    schema="loki.enterprise-serving/1", scope="offline_simulation", origin="http://127.0.0.1:30000",
+    item_id=worker["item_id"], worker_sha256=worker_sha, merge_sha256=worker["merge_sha256"], **pair)
+(root / "serving").mkdir()
+(root / "serving/receiver-contract.json").write_bytes(receiver_contract)
+for slot, key in (("active","artifact"),("baseline","baseline_artifact")):
+    serving[slot] = {field:merged[key][field] for field in ("commit","tree","archive_sha256","policy_entry","policy_sha256")}
+    (root / "serving" / (slot + ".mjs")).write_bytes(pathlib.Path(merged[key]["policy_path"]).read_bytes())
+mark("cancellation.log", "ENTERPRISE_SERVING", serving)
+assessor.serving_proof(link, merged, worker, serving)
+swapped_receiver = dict(serving, receiver=dict(serving["receiver"], contract_sha256="a"*64))
+mark("cancellation.log", "ENTERPRISE_SERVING", swapped_receiver)
+reject("serving receiver differs from the read-only member of the approved pair", assessor.serving_proof, link, merged, worker, swapped_receiver)
+mark("cancellation.log", "ENTERPRISE_SERVING", serving)
+(root / "serving/receiver-contract.json").write_bytes(b"changed contract")
+reject("serving receiver differs from the read-only member of the approved pair", assessor.serving_proof, link, merged, worker, serving)
+(root / "serving/receiver-contract.json").write_bytes(receiver_contract)
+swapped = dict(serving, active=serving["baseline"], baseline=serving["active"])
+mark("cancellation.log", "ENTERPRISE_SERVING", swapped)
+reject("service differs from approved release", assessor.serving_proof, link, merged, worker, swapped)
+mark("cancellation.log", "ENTERPRISE_SERVING", serving)
+reject("no staged serving readback", assessor.serving_proof, link, merged, worker, swapped)
+(root / "serving/active.mjs").write_bytes((root / "serving/baseline.mjs").read_bytes())
+reject("service differs from approved release", assessor.serving_proof, link, merged, worker, serving)
+serving_sha = captured("serving/ready.json", serving)
+(root / "outcome.json.journal").mkdir()
+ts = lambda second: f"2026-01-01T00:00:{second:02}.000Z"
+def check_plan_order():
+    t = dict(intake_approved_at=ts(1),opened_at=ts(2),shown_at=ts(3),approved_at=ts(4),plan_until=None)
+    refused = dict(expired_plan=409,wrong_authority=403,missing_assignment=409,wrong_lease=409,
+                   wrong_request=409,wrong_assignment_operator=409,wrong_operator=409,missing_receipt=409)
+    def inputs(timing, controls=refused):
+        program = dict(timing=timing,refusals=controls)
+        return (dict(approval=dict(approved_at=ts(1))), dict(approval=dict(approved_at=ts(5)),program=program),
+                program,dict(goal_context=dict(opened_at=ts(2))),dict(program_timing=timing,program_refusals=controls))
+    assessor.plan_authority_proof(*inputs(t))
+    reject("unbound plan timing", assessor.plan_authority_proof, *inputs(dict(t,opened_at=ts(3))))
+    for update in (dict(plan_until=ts(4)),dict(shown_at=ts(1)),dict(approved_at=ts(6))):
+        reject("plan expired or approved out of order", assessor.plan_authority_proof, *inputs(dict(t,**update)))
+    reject("missing expired plan or denied role control", assessor.plan_authority_proof, *inputs(t, dict(refused,wrong_authority=200)))
+    for absent in refused:
+        reject("missing expired plan or denied role control", assessor.plan_authority_proof,
+               *inputs(t, {k:v for k,v in refused.items() if k != absent}))
+check_plan_order()
+
+def check_owner_start():
+    import sqlite3
+    from copy import deepcopy
+    hashed = lambda value: assessor.sha(assessor.encoded(value))
+    path = root / "merge-work/enterprise-group-AbCd12"
+    goal_text, operator = "Restore correct order handling.", "fixture-request-operator"
+    goal = assessor.sha(goal_text.encode())
+    invocation = "abc00000-0000-4000-8000-000000000001"
+    single = {name:value for name,value in link.items() if name not in ("receiver", "receiver_sha256", "receiver_scope_id")}
+    original = dict(single, invocation_id=invocation, actor=operator, project="checkout", goal=goal_text)
+    original["expectation"] = dict(goal_sha256=goal, request_ref="req-" + invocation, owner=operator, metric="order_errors",
+                                   baseline=1, direction="decrease", target=0, window_seconds=1)
+    outcome_id = original["expectation_sha256"] = hashed(original["expectation"])
+    claim = "c"*64
+    lease = dict(org=original["org"], repo=original["repo"], project=original["project"], item=original["queue_item_id"],
+                 requester=operator, invocation=invocation, change=original["change"], trace_id=original["trace_id"],
+                 request_sha256=original["request_sha256"], goal_sha256=goal, expectation_sha256=outcome_id,
+                 lease_epoch=1, worker_claim_sha256=claim)
+    binding = dict(owner=operator,request_ref="req-" + invocation,expectation_sha256=outcome_id,assignment_sha256=hashed(lease))
+    request = dict(request_ref=invocation,owner="owner",goal_sha256=goal,checkout_sha256=assessor.sha(str(path).encode()),assignment=binding)
+    plan_sha = hashed([{"parts":["Orders"]},{"orders":["Payment correction"]}])
+    lines = [dict(id=f"L{i}",text=text,state="open") for i,text in enumerate(
+        ("Correct the amount.", "Keep the refund.", "Never ship the cancelled order."), 1)]
+    frozen_sha = hashed([[l["id"],l["text"]] for l in lines])
+    shown = dict(at=ts(4),on="record",waits=True,until=None)
+    ask = dict(id="Q1",kind="plan",at=ts(4))
+    displayed = dict(text="Review this work order.\n",lines=lines)
+    record_path = str(path / ".loki/milestones" / (goal[:16] + ".json"))
+    revision = hashed([record_path,goal,plan_sha,shown,lines,displayed["text"],"absent",None,ask["id"],[],request])
+    part = dict(id="orders",title="Payment correction",slice="Keep this exact order.",depends_on=[],repo=".",
+                lines=["L1","L2","L3"],write_scope=["customer/order-policy.mjs"],inputs=[],hands_over=["customer/order-policy.mjs"])
+    order_rows = [[part[k] for k in ("id","title","slice","depends_on","repo","lines","write_scope","inputs","hands_over")]]
+    pin = hashed([invocation,"owner",goal,request["checkout_sha256"],operator,binding["request_ref"],outcome_id,
+                  binding["assignment_sha256"],revision,outcome_id,plan_sha,shown,1,frozen_sha,ask["id"],ask["at"],2,order_rows])
+    watch, resumed = "rq-20260101000002-a1b2c3d4", "rq-20260101000007-b2c3d4e5"
+    local = dict(request_ref=invocation,owner="owner",operator=operator,checkout_sha256=request["checkout_sha256"],
+                 goal_sha256=goal,watch_id=watch,resume_watch_id=resumed,accepted_at=ts(2),resumed_at=ts(7),start_status=200,
+                 resume_status=200,receipt_state="accepted",receipt_mode="local",outcome_id=outcome_id,
+                 assignment_sha256=binding["assignment_sha256"],hub_plan_sha256=pin)
+    timing = dict(intake_approved_at=ts(1),opened_at=ts(3),shown_at=ts(4),approved_at=ts(5),plan_until=None)
+    run = dict(local_start=local,timing=timing,worker_claim_sha256=claim,plan_sha256=plan_sha,plan_revision=revision,frozen_sha256=frozen_sha)
+    plan = dict(local_start=local,displayed=displayed)
+    readback = dict(program_local_start=local)
+    record = dict(complete=True,hub_request=request,spec_sha256=goal,goal=goal_text,first_opened=ts(3),
+                  plan=dict(sha256=plan_sha,shown=shown),frozen=dict(revision=1,sha256=frozen_sha),asks=[ask],acceptance=lines,
+                  waves=[dict(n=1,parts={"orders":part})],answers=[dict(wave=2,text="go",applied=True,source="the owner in the Loki Hub",
+                    outcome_action="attach",outcome_id=outcome_id,at=ts(5),plan_revision=revision,hub_plan_sha256=pin)])
+    receipt = dict(mode="local",state="accepted",goal_request=request,goal_assignment=lease,goal_expectation=original["expectation"])
+    key = assessor.sha(("hub-retry:" + hashed([None,"rq-ui-" + hashed([["owner"],invocation])])).encode())
+    encoded = lambda row: assessor.encoded(row).decode()
+    db = sqlite3.connect(":memory:")
+    db.executescript("create table queue_operation_keys(digest text,start_receipt text);"
+                     "create table actions(id integer, ts text, actor text, kind text, result text, detail text, org_id text, target text);")
+    db.execute("insert into queue_operation_keys values (?,?)",(key,encoded(receipt)))
+    org, item = original["org"], original["queue_item_id"]
+    worker, admission_hash = "offline-merge-worker", hashed(original)
+    service = "service:" + worker + "@" + org
+    event = dict(assignment_sha256=binding["assignment_sha256"],request_ref=invocation,goal_sha256=goal,
+                 checkout_sha256=request["checkout_sha256"],provider="claude",model="sonnet")
+    approval = dict(decision=dict(request_ref=invocation,revision=revision,outcome_id=outcome_id,
+                    assignment_sha256=binding["assignment_sha256"]),operator=operator,checkout_sha256=event["checkout_sha256"],
+                    item=item,goal_sha256=goal)
+    resume = dict(event,watch_id=resumed,approval_action=12,plan_revision=revision,hub_plan_sha256=pin)
+    opening = dict(accepted_action=10,watch_id=watch,assignment_sha256=binding["assignment_sha256"])
+    driving = dict(opening,accepted_action=13,watch_id=resumed)
+    rows = [
+        (8,ts(1),service,"queue.stage","offline goal claim",dict(owner=worker,stage="offline goal claim",lease_epoch=1),org,item),
+        (9,ts(1),service,"goal.worker_claim","bound",dict(scope="offline_local_worker",**lease,admission_sha256=admission_hash,worker=worker),org,item),
+        (10,ts(2),"owner","goal.start","ok",dict(event,watch_id=watch),org,item),
+        (11,ts(2),service,"goal.drive","ok",opening,org,item),
+        (12,ts(6),"owner","goal.plan","ok",approval,org,"program-" + goal[:16]),
+        (13,ts(7),"owner","goal.resume","ok",resume,org,item),
+        (14,ts(7),service,"goal.drive","ok",driving,org,item)]
+    db.executemany("insert into actions values (?,?,?,?,?,?,?,?)",[
+        (i,t,who,kind,result,encoded(detail),o,target) for i,t,who,kind,result,detail,o,target in rows])
+    chain = [[i,t,who,kind,target,o,result,detail] for i,t,who,kind,result,detail,o,target in rows[1:]]
+    def evidence(run=run, plan=plan, readback=readback, record=record):
+        return (db,original,run,plan,readback,path,record,ts(8),admission_hash)
+    def all_starts(update, absent=None):
+        altered = dict(local,**update)
+        if absent:
+            del altered[absent]
+        return evidence(run=dict(run,local_start=altered),plan=dict(plan,local_start=altered),readback=dict(program_local_start=altered))
+    assert assessor.owner_start_proof(*evidence()) == dict(assignment_sha256=binding["assignment_sha256"],hub_plan_sha256=pin,
+        owner_start_sha256=hashed(local),owner_accepted_at=ts(2),owner_resumed_at=ts(7),plan_shown_at=ts(4),plan_approved_at=ts(5),
+        consent_sha256=hashed([hashed(run),claim,receipt,*chain]))
+    reject("owner start readbacks differ", assessor.owner_start_proof, *evidence(readback=dict(program_local_start=dict(local,operator="foreign"))))
+    for changed in (dict(operator="foreign"),dict(checkout_sha256="f"*64),dict(start_status=True),dict(resume_watch_id=watch),dict(watch_id="")):
+        reject("different checkout, worker or initiating operator", assessor.owner_start_proof, *all_starts(changed))
+    reject("different checkout, worker or initiating operator", assessor.owner_start_proof, *all_starts({},absent="request_ref"))
+    reject("missing owner start or scoped resume", assessor.owner_start_proof,
+           *all_starts(dict(resume_watch_id="rq-20260101000007-00000000")))
+    for entry in (None, dict(receipt,state="refused"), dict(receipt,goal_assignment=dict(lease,lease_epoch=2)),
+                  dict(receipt,goal_assignment=dict(lease,requester="foreign"))):
+        db.execute("update queue_operation_keys set start_receipt=?",(encoded(entry) if entry else None,))
+        reject("original owner acceptance missing", assessor.owner_start_proof, *evidence())
+    db.execute("update queue_operation_keys set start_receipt=?",(encoded(receipt),))
+    db.execute("update actions set actor='foreign' where id=10")
+    reject("missing owner start or scoped resume", assessor.owner_start_proof, *evidence())
+    db.execute("update actions set actor='owner' where id=10")
+    for number,changes,reason in [
+        (8,dict(lease_epoch=2),"worker claim or lease heartbeat does not identify this request"),
+        (9,dict(worker_claim_sha256="a"*64),"worker claim or lease heartbeat does not identify this request"),
+        (10,dict(model="opus"),"missing owner start or scoped resume"),
+        (11,dict(accepted_action=13),"worker ran without its exact authorization"),
+        (12,dict(decision=dict(approval["decision"],outcome_id="f"*64)),"Hub approval does not identify this plan"),
+        (13,dict(approval_action=11),"missing owner start or scoped resume"),
+        (13,dict(hub_plan_sha256="f"*64),"missing owner start or scoped resume"),
+        (14,dict(watch_id=watch),"worker ran without its exact authorization")]:
+        previous = rows[number-8][5]
+        db.execute("update actions set detail=? where id=?",(encoded(dict(previous,**changes)),number))
+        reject(reason, assessor.owner_start_proof, *evidence())
+        db.execute("update actions set detail=? where id=?",(encoded(previous),number))
+    db.execute("update actions set org_id='other' where id=12")
+    reject("incomplete or duplicated owner and worker actions", assessor.owner_start_proof, *evidence())
+    db.execute("update actions set org_id=? where id=12",(org,))
+    db.execute("insert into actions select 15,ts,actor,kind,result,detail,org_id,target from actions where id=14")
+    reject("incomplete or duplicated owner and worker actions", assessor.owner_start_proof, *evidence())
+    db.execute("delete from actions where id=15")
+    reject("owner start, decision and resume out of order", assessor.owner_start_proof, *evidence(run=dict(run,timing=dict(timing,opened_at=ts(1)))))
+    reject("owner start, decision and resume out of order", assessor.owner_start_proof, *evidence(run=dict(run,timing=dict(timing,approved_at=ts(8)))))
+    reject("different displayed plan revision", assessor.owner_start_proof,
+        *evidence(plan=dict(plan,displayed=dict(displayed,text="Approve different words.\n"))))
+    change = deepcopy(record)
+    change["waves"][0]["parts"]["orders"]["write_scope"] = ["billing.py"]
+    reject("engine consent differs from the approved work order", assessor.owner_start_proof, *evidence(record=change))
+    change = deepcopy(record)
+    change["answers"][0]["applied"] = False
+    reject("unapplied owner decision", assessor.owner_start_proof, *evidence(record=change))
+    db.close()
+check_owner_start()
+
+def check_pending_dispatch():
+    order_ref,policy="1"*64,"2"*64
+    recovery=dict(stream_id="100-1",attempts=[1,2],redis_before="3"*40,redis_after="4"*40,
+                  worker_exit=73,pending_after_recovery=0)
+    delivery=dict(stream_id="101-0",attempts=[1,2],worker_exit=73)
+    refusal=dict(order_id="A",order_ref=order_ref,policy_sha256=policy,stream_id="100-2",
+                 status="cancelled",decision="refused",reason="cancelled",shipments=0,refunds=1)
+    pending=dict(stream_id=recovery["stream_id"],consumer="worker-0",attempts=1)
+    claim=dict(refusal,cancellation_stream_id=recovery["stream_id"],attempts=[1],pending_after_attempt=1,worker_exit=0)
+    def views(row=refusal,first=pending,last=None):
+        return [dict(observation=dict(pending_refusal=dict(row,attempt=1),pending_cancellation=p)) for p in (first,last)]
+    observed=dict(recovery=recovery,ordinary_delivery=delivery,pending_after_completion=0,pending_cancellation_dispatch=claim)
+    broker=dict(pending_cancellation_dispatch=claim)
+    def verify(obs=observed,witnesses=None,review=broker):
+        return assessor.pending_dispatch_proof(obs,views() if witnesses is None else witnesses,review,order_ref,policy)
+    assert verify()==assessor.sha(assessor.encoded(claim))
+    assert assessor.replayed_deliveries(observed)
+    for changed in (dict(attempts=[True,2]),dict(stream_id="101-0"),dict(redis_after="3"*40),dict(pending_after_recovery=False)):
+        assert not assessor.replayed_deliveries(dict(observed,recovery=dict(recovery,**changed)))
+    reason="missing or inconsistent pending cancellation dispatch"
+    for bad_views in ([],views(dict(refusal,decision="shipped")),views(first=None),views(last=pending),
+                      views(first=dict(pending,attempts=True)),views(first=dict(pending,consumer="worker-1"))):
+        reject(reason,verify,observed,bad_views)
+    reject(reason,verify,{k:v for k,v in observed.items() if k!="pending_cancellation_dispatch"})
+    reject(reason,verify,observed,views(),{})
+    # Matching claims in every mutable input cannot replace the approved
+    # policy, subject, original stream ordering or an actual refusal.
+    for changed in (dict(policy_sha256="3"*64),dict(order_ref="4"*64),dict(order_id="B"),dict(shipments=False),
+                    dict(stream_id="100-1"),dict(stream_id="102-0"),dict(decision="dispatched")):
+        wrong=dict(claim,**changed)
+        reject(reason,verify,dict(observed,pending_cancellation_dispatch=wrong),views(dict(refusal,**changed)),
+               dict(pending_cancellation_dispatch=wrong))
+check_pending_dispatch()
+
+def check_charge_identity():
+    baseline = merged["baseline_artifact"]
+    prior = dict(schema="loki.offline-prior-charge/1",order_ref="f"*64,request_sha256=link["request_sha256"],
+                 head=merged["base"],policy_sha256=baseline["policy_sha256"],release_sha256=baseline["archive_sha256"],
+                 committed_at=ts(2),expected=302,paid=604,commits=1)
+    def inputs(record):
+        marker = dict(prior_charge_sha256=assessor.sha(assessor.encoded(record)))
+        return (link, merged, dict(order_ref=prior["order_ref"],prior_charge=record), dict(installation=marker),
+                dict(at=ts(3),data=marker), ts(1))
+    assert assessor.prior_charge_proof(*inputs(prior)) == assessor.sha(assessor.encoded(prior))
+    for change in (dict(order_ref="1"*64), dict(paid=302), dict(commits=True), dict(head=merged["merge_commit"]),
+                   dict(policy_sha256=merged["artifact"]["policy_sha256"]), dict(release_sha256=merged["artifact"]["archive_sha256"])):
+        reject("prior charge does not belong to the approved baseline", assessor.prior_charge_proof, *inputs(dict(prior,**change)))
+    for at in (ts(0),ts(4)):
+        reject("prior charge outside pre-activation interval", assessor.prior_charge_proof, *inputs(dict(prior,committed_at=at)))
+    # Matching claimed digests never replace the rows of the independently observed store.
+    path = assessor.root / "linked-order.json.payment.sqlite"
+    db = sqlite3.connect(path)
+    try:
+        db.executescript("""
+        create table ledger(id text primary key,expected integer,paid integer,commits integer,repairs integer,recovery_action text);
+        create table prior_charge(body text);
+        create table installation(order_ref text,deployed_at text,activation text,release_sha256 text,serving_sha256 text);
+        """)
+        action = "4"*64
+        installed = dict(installed_at=ts(4),authorization="ship-20260101T000003-aaaaaa",
+                         release_sha256="3"*64,serving_sha256="5"*64,prior_charge_sha256=assessor.sha(assessor.encoded(prior)))
+        db.execute("insert into ledger values('A',302,302,1,1,?)",(action,))
+        db.execute("insert into prior_charge values(?)",(assessor.encoded(prior).decode(),))
+        db.execute("insert into installation values(?,?,?,?,?)",(prior["order_ref"],ts(4),installed["authorization"],"3"*64,"5"*64))
+        db.commit()
+    finally:
+        db.close()
+    path.chmod(0o600)
+    def store_claims(raw_hash):
+        return (dict(order_ref=prior["order_ref"],prior_charge=prior,payment_store_sha256=raw_hash),
+                dict(installation=installed,recovery=dict(action_sha256=action),service_windows=[
+                    dict(observation={}),dict(observation=dict(payment_store_sha256=raw_hash))]))
+    original = assessor.sha(path.read_bytes())
+    assert assessor.payment_store_proof(*store_claims(original)) == original
+    reject("payment store differs from the observed recovery",assessor.payment_store_proof,*store_claims("0"*64))
+    for sql, reason in [
+        ("update ledger set commits=2", "missing, duplicated or unauthorized payment correction"),
+        ("update ledger set commits=1, recovery_action='other'", "missing, duplicated or unauthorized payment correction"),
+        ("update installation set activation='another'", "payment store belongs to another installation or charge"),
+    ]:
+        db = sqlite3.connect(path)
+        try:
+            db.execute(sql)
+            db.commit()
+        finally:
+            db.close()
+        reject(reason,assessor.payment_store_proof,*store_claims(assessor.sha(path.read_bytes())))
+    path.unlink()
+    admitted = dict(approval=dict(approved_at=ts(1)))
+    displayed = dict(owner_accepted_at=ts(2),program_opened_at=ts(3),plan_shown_at=ts(4),
+                     plan_approved_at=ts(5).replace(".000Z",".025Z"),owner_resumed_at=ts(6))
+    merge = dict(approval=dict(approved_at=ts(7)))
+    timeline = [dict(at=ts(at),data=dict(scope="offline_simulation",act=act,**detail)) for at,act,detail in (
+        (9,"offline_order_activation",{}),(10,"outcome_window",dict(state="missed")),
+        (11,"outcome_promotion",dict(status="held")),(13,"outcome_repair",dict(authority_at=ts(12))),
+        (14,"outcome_repair_effect",dict(status="observed")),(15,"outcome_window",dict(state="met")))]
+    interval = assessor.simulation_intervals
+    assert interval(admitted,displayed,merge,ts(8),timeline) == dict(
+        intake_to_owner_accept_ms=1000,owner_accept_to_program_open_ms=1000,program_open_to_plan_shown_ms=1000,
+        plan_shown_to_approval_ms=1025,plan_approval_to_owner_resume_ms=975,owner_resume_to_merge_approval_ms=1000,
+        merge_approval_to_worker_finish_ms=1000,worker_finish_to_activation_ms=1000,activation_to_miss_ms=1000,
+        miss_to_hold_ms=1000,hold_to_correction_ms=3000,hold_to_observed_restoration_ms=4000,
+        intake_to_observed_restoration_ms=14000)
+    # Optional timings may be unavailable. Never substitute run duration,
+    # publish a provider cost or accept identical claims for a different request.
+    spans = interval(admitted,displayed,merge,ts(8),timeline)
+    ids = dict(trace_id="a"*32,request_sha256="b"*64,program_sha256="c"*64,engine_receipt_sha256="d"*64,boundary_sha256="e"*64)
+    # The file digest includes serialization and verification fields. Only
+    # the sealed event refers to the signed body digest.
+    receipt = dict(run_id="r", receipt_sha256="7"*64)
+    receipt_file = root / "merge-work/program-receipt.json"
+    log_file = root / "merge-work/events.jsonl"
+    receipt_file.write_text(json.dumps(receipt, indent=2) + "\n")
+    file_pin = assessor.sha(receipt_file.read_bytes())
+    def seal_time(pin, *, duplicate=False, change_receipt=False, change_run=False):
+        start = dict(run="r", type="run.started", seq=1, ts=ts(3))
+        seal = dict(run="other" if change_run else "r", type="receipt.sealed", seq=8, ts=ts(5),
+                    data=dict(receipt_sha256=pin))
+        log_file.write_bytes(b"".join(assessor.encoded(e) + b"\n" for e in ([start,seal,seal] if duplicate else [start,seal])))
+        run = dict(run_id="r", events_sha256=assessor.sha(log_file.read_bytes()), receipt_sha256=file_pin)
+        trace = dict(ids, program_sha256=assessor.sha(assessor.encoded(run)), engine_receipt_sha256=file_pin,
+                     provider="offline", model_route="fixture")
+        restored = dict(id="restored", at=ts(15), data=dict(sha256="f"*64, report=dict(started_at=ts(14),ended_at=ts(15))))
+        if change_receipt: receipt_file.write_bytes(receipt_file.read_bytes() + b" ")
+        result = assessor.scoped_timing(admitted,trace,run,[restored],dict(id="one",recorded_at=ts(17)))
+        return result["timing"]["engine_start_to_receipt_seal_ms"]
+    assert seal_time(receipt["receipt_sha256"]) == 2000
+    assert seal_time(file_pin) is None and seal_time("8"*64) is None
+    assert seal_time(receipt["receipt_sha256"], duplicate=True) is None
+    assert seal_time(receipt["receipt_sha256"], change_run=True) is None
+    assert seal_time(receipt["receipt_sha256"], change_receipt=True) is None
+    receipt_file.unlink()
+    log_file.unlink()
+    def retained(change=None):
+        measured = dict(intake_approval_to_restoration_admission_ms=14000,engine_start_to_receipt_seal_ms=None,
+            positive_observer_window_ms=1000,observer_window_end_to_admission_ms=0,
+            restoration_admission_to_learning_record_ms=2000,intake_approval_to_learning_record_ms=16000)
+        result = dict(**ids,schema="loki.fixture.linked-outcome-timing/1",scope="offline_simulation",
+            restoration_record="restored",restoration_sha256="f"*64,timing=measured,
+            provider_cost=dict(usd=None,basis="unpriced",reason="local_cli_stand_in_no_provider_billing"))
+        if change: change(result)
+        trace = dict(**ids,correction=dict(record="restored",sha256="f"*64),intervals=spans,offline_outcome_timing=result)
+        return assessor.retained_timing(dict(scope="linked_offline_simulation",trace=trace,
+            metrics=dict(offline_outcome_timing=result)),ids,spans)
+    bounds = dict(hub_restarted_before_commit=True,worker_credential_recovery="not_exercised",
+        worker_exit_readback="owner_after_revocation",unknown_finish="reconcile",
+        preterminal_worker_loss="isolated_owner_settlement",preterminal_unknown="reconcile",
+        prior_charge_source="baseline_before_activation",group_package_checks="synthetic_stand_in",
+        work_scope="offline_managed_worktree",provider="local_cli_stand_in")
+    assert assessor.retained_coverage(dict(bounds,request_payload="private")) == bounds
+    for key in bounds:
+        assert assessor.retained_coverage({k:v for k,v in bounds.items() if k != key}) is None
+        assert assessor.retained_coverage(dict(bounds,**{key:1 if key == "hub_restarted_before_commit" else "real"})) is None
+    snapshot = retained()
+    assert snapshot["intervals_ms"]["intake_approval_to_learning_record_ms"] == 16000
+    assert snapshot["intervals_ms"]["engine_start_to_receipt_seal_ms"] is None and snapshot["provider_cost_usd"] is None
+    for change in (lambda r:r.update(request_sha256="5"*64),lambda r:r.update(restoration_sha256="6"*64),
+                   lambda r:r["timing"].update(intake_approval_to_learning_record_ms=15000),
+                   lambda r:r["timing"].update(positive_observer_window_ms=True),lambda r:r["provider_cost"].update(usd=0)):
+        assert retained(change) is None
+    assert interval(admitted,dict(displayed,program_opened_at=ts(2)),merge,ts(8),timeline)["owner_accept_to_program_open_ms"] == 0
+    reject("simulation timestamps out of order", interval, admitted,dict(displayed,owner_resumed_at=ts(4)),merge,ts(8),timeline)
+    reject("simulation timestamps out of order", interval, admitted,displayed,merge,ts(10),timeline)
+    reject("simulation timestamps out of order", interval, admitted,displayed,merge,ts(8),
+           [*timeline[:4],dict(timeline[4],at=ts(12)),timeline[-1]])
+    reject("invalid recovery timestamp", interval, admitted,displayed,merge,"2026-01-01T00:00:08Z",timeline)
+    reject("invalid simulation timing evidence", interval, admitted,displayed,merge,ts(8),
+           [*timeline[:-1],dict(timeline[-1],data=dict(timeline[-1]["data"],scope="production"))])
+check_charge_identity()
+ref = "a"*64
+ship_id = lambda n: f"ship-20260101T0000{n:02}Z-{n:06x}"
+activation_id, miss_id, hold_id, repair_id, effect_id, restored_id = map(ship_id, range(1,7))
+refund = dict(id="A",status="cancelled",actor="Lee",shipments=0,refunds=1)
+ordinary = dict(id="B",status="shipped",actor=None,shipments=1,refunds=0)
+ready = dict(ordinary,status="ready",shipments=0)
+failed = dict(expected=302,paid=604,commits=1,repairs=0)
+repaired = dict(failed,paid=302,repairs=1)
+settlement = dict(failed=failed,repaired=repaired,recovery_authorization=repair_id,recovery_effect=effect_id,repaired_at=ts(8))
+order = dict(order_ref=ref,observed=dict(settlement=settlement,orders=[refund,ordinary]))
+site = dict(scope="offline_simulation",move="offline-order-" + ref[:24], release_sha256=merged["artifact"]["archive_sha256"], max_age_s=300,
+            installation_sha256="d"*64, expectation_sha256=link["expectation_sha256"], environment="staging",target="order-monitor")
+boundary = dict(site, boundary_sha256="b"*64, expectation=dict(owner="requester"))
+outcome = dict(installation=dict(serving_sha256=serving_sha,authorization=activation_id,installed_at=ts(2),request_sha256=link["request_sha256"]),
+               promotion=dict(record=hold_id,status="held",miss_record=miss_id), recovery_authorization=repair_id,
+               boundary=boundary,service_windows=[],records=[])
+journal = [dict(id=activation_id,at=ts(1),by="operator",kind="yes",commit=merged["merge_commit"],target=site["target"],
+    environment=site["environment"],data=dict(act="offline_order_activation",scope=site["scope"],
+        subject_sha256=ref,release_sha256=site["release_sha256"],request_sha256=link["request_sha256"],serving_sha256=serving_sha))]
+for i, (record, state, counts, orders) in enumerate(((miss_id,"missed",failed,[refund,ready]),(restored_id,"met",repaired,[refund,ordinary]))):
+    at = ts(3 if i==0 else 10)
+    window = dict(boundary_sha256=boundary["boundary_sha256"],samples=2,started_at=ts(2 if i==0 else 9),ended_at=at,observed_at=at)
+    window_sha = str(i+1)*64
+    row = dict(id=record,at=at,target=site["target"],environment=site["environment"],kind="journey",commit=None,by=None,
+        data=dict(act="outcome_window",report=window,sha256=window_sha,state=state,previous=miss_id if i else None,
+                  scope=site["scope"],move=site["move"],boundary_sha256=boundary["boundary_sha256"],
+                  expectation_sha256=site["expectation_sha256"]))
+    if i:
+        row["data"].update(effect_record=effect_id,repair_record=repair_id)
+    journal.append(row)
+    outcome["records"].append(dict(signed=window,admitted=dict(record=record,admitted_at=at,sha256=window_sha)))
+    outcome["service_windows"].append(dict(signature="c"*128,observation=dict(schema="loki.offline-order-window/1",
+        boundary_sha256=window["boundary_sha256"],samples=2,order_ref=ref,generation=i+1,window_sha256=window_sha,
+        sampled_at=[window["started_at"], window["started_at"].replace(".000Z",".950Z")], closing_sample_at=at,
+        closing_counts=dict(payment=dict(counts),orders=[dict(o) for o in orders]),
+        healthy_reads=dict.fromkeys(("payment","orders","billing","broker","serving"),2), counts=dict(payment=counts,orders=orders))))
+hashed = lambda value: assessor.sha(assessor.encoded(value))
+subject = dict(activation=activation_id,request_sha256=link["request_sha256"],commit=merged["merge_commit"],subject_sha256=ref,
+    serving_sha256=serving_sha,service_evidence_sha256=hashed(outcome["service_windows"][0]),
+    adjustment_sha256=hashed(["loki.amount-correction/1",ref,604,302,1,0]))
+action = hashed(["loki.outcome-action/1",boundary["boundary_sha256"],site["move"],site["release_sha256"],site["installation_sha256"],
+     hold_id,miss_id,"1"*64,*subject.values()])
+authority_id, authority_at, actor = "hub-recovery-7", ts(5), "recovery-owner"
+pin = dict(target=site["target"],environment=site["environment"])
+journal[2:2] = [
+    dict(pin, id=hold_id,at=ts(4),by=None,commit=subject["commit"],kind="deliver",
+         data=dict(act="outcome_promotion",status="held",reason="missed",scope=site["scope"],move=site["move"],
+            boundary_sha256=boundary["boundary_sha256"],release_sha256=site["release_sha256"],installation_sha256=site["installation_sha256"],
+            miss_record=miss_id,miss_sha256="1"*64,subject=subject,action_sha256=action)),
+    dict(pin,id=repair_id,at=ts(6),by=actor,kind="journey",commit=None,
+         data=dict(act="outcome_repair",boundary_sha256=boundary["boundary_sha256"],scope=site["scope"],expectation_sha256=site["expectation_sha256"],
+            move=site["move"],installation_sha256=site["installation_sha256"],owner="requester",reference=authority_id,miss=miss_id,miss_sha256="1"*64,
+            site=site,promotion=hold_id,authority_id=authority_id,authority_at=authority_at,action_sha256=action)),
+    dict(pin,id=effect_id,at=ts(7),by=actor,kind="journey",commit=subject["commit"],
+        data=dict(act="outcome_repair_effect",status="observed",scope=site["scope"],move=site["move"],boundary_sha256=boundary["boundary_sha256"],
+            action_sha256=action,repair_record=repair_id))]
+settlement["recovery_action_sha256"] = action
+outcome["recovery"] = dict(hold=hold_id,miss=miss_id,repair=repair_id,effect=effect_id,authority_id=authority_id,authority_at=authority_at,
+    actor=actor,project="checkout",move=site["move"],release_sha256=site["release_sha256"],order_ref=ref,
+    boundary_sha256=boundary["boundary_sha256"],installation_sha256=site["installation_sha256"],
+    evidence_sha256=subject["service_evidence_sha256"],action_sha256=action)
+def journal_rows(rows):
+    save("outcome.json.journal/ship.jsonl", "\n".join(map(json.dumps,rows)))
+journal_rows(journal)
+assessor.observer_proof(order,outcome)
+def check_receiver_observations():
+    pins = dict(receiver_sha256=link["receiver_sha256"],receiver_contract_sha256=merged["receiver"]["contract_sha256"],
+                paired_sha256=merged["paired_sha256"])
+    def read(rows, service=serving):
+        return assessor.receiver_observation_proof(link,merged,service,
+            dict(installation=rows[0],service_windows=[dict(observation=rows[2]),dict(observation=rows[3])]),
+            dict(data=rows[1]))
+    rows = [pins.copy() for _ in range(4)]
+    assert read(rows) == pins
+    reason = "receiver differs between approval, activation and observed recovery"
+    for key in pins:
+        for row in rows:
+            previous = row.pop(key)
+            reject(reason,read,rows)
+            row[key] = "0"*64
+            reject(reason,read,rows)
+            row[key] = previous
+    # A matching claim on every side of an observation is still untrusted
+    # until it agrees with the independently opened admission and merge.
+    wrong = assessor.sha(b"other serving pair")
+    reject(reason,read,[dict(r,paired_sha256=wrong) for r in rows],dict(serving,paired_sha256=wrong))
+    reject(reason,read,[dict(r,receiver_sha256=wrong) for r in rows],
+           dict(serving,receiver=dict(serving["receiver"],receiver_sha256=wrong)))
+check_receiver_observations()
+for field, value in (("observed_at",ts(4)),("ended_at","2025-12-31T23:55:03.000Z")):
+    signed = outcome["records"][0]["signed"]
+    signed[field] = value
+    journal_rows(journal)
+    reject("observation unavailable or stale at the decision", assessor.observer_proof, order, outcome)
+    signed[field] = ts(3)
+journal_rows([*journal[:3],dict(journal[3],at=ts(8)),*journal[4:]])
+reject("recovery authorized out of order", assessor.observer_proof, order, outcome)
+journal_rows(journal[:4]+journal[5:])
+reject("incomplete or ambiguous recovery", assessor.observer_proof, order, outcome)
+journal_rows([*journal[:2],dict(journal[2],data=dict(journal[2]["data"],action_sha256="f"*64)),*journal[3:]])
+reject("repair was not fenced by the missed customer result", assessor.observer_proof, order, outcome)
+journal_rows(journal)
+sample = outcome["service_windows"][1]["observation"]
+first_read, last_read = sample["sampled_at"]
+for marks in (None, [], [first_read], [first_read,first_read], [last_read,first_read],
+              [ts(8),last_read], [first_read,ts(10)], [first_read,ts(11)]):
+    sample["sampled_at"] = marks
+    reject("service readings must complete inside the signed window", assessor.observer_proof, order, outcome)
+sample["sampled_at"] = [first_read,last_read]
+for close_at in (last_read, ts(11)):
+    sample["closing_sample_at"] = close_at
+    reject("closing read must follow the window before attestation", assessor.observer_proof, order, outcome)
+sample["closing_sample_at"] = ts(10)
+closing = sample.pop("closing_counts")
+reject("closing service state differs from signed readings", assessor.observer_proof, order, outcome)
+sample["closing_counts"] = dict(closing, payment=failed)
+reject("closing service state differs from signed readings", assessor.observer_proof, order, outcome)
+sample["closing_counts"] = closing
+sample["healthy_reads"]["serving"] = True
+reject("service health unavailable during observation", assessor.observer_proof, order, outcome)
+sample["healthy_reads"]["serving"] = 2
+sample["counts"]["orders"][1] = dict(ordinary,shipments=True)
+reject("independent order effects disagree", assessor.observer_proof, order, outcome)
+sample["counts"]["orders"][1] = ordinary
+saved_recovery = outcome["recovery"]
+outcome["recovery"] = dict(saved_recovery,effect=hold_id)
+reject("repair or retained effect differs from authenticated action", assessor.observer_proof, order, outcome)
+outcome["recovery"] = saved_recovery
+
+# Even coherent recovery reports are insufficient without the independent
+# scoped Hub authority row and the terminal worker result in that store.
+import sqlite3
+scoped_link = dict(link,project="checkout",actor="requester",approval=dict(id="5",actor=actor,approved_at=ts(1)),
+                   receiver_authorization=dict(actor="receiver-viewer",grant_id=4))
+merged = dict(merged,approval=dict(merged["approval"],approved_at=ts(1)))
+audit = dict(org=link["org"],repo=link["repo"],project="checkout",item=link["queue_item_id"],requester="requester",
+             invocation=link["invocation_id"],change=link["change"],trace_id=link["trace_id"],request_sha256=link["request_sha256"],
+             hold=hold_id,miss=miss_id,action_sha256=action)
+store = root / "tenancy-install/linked-installation/control.db"
+store.parent.mkdir(parents=True)
+with sqlite3.connect(store) as db:
+    db.executescript("create table actions(id integer,ts text,actor text,detail text,org_id text,target text,kind text,result text);"
+        "create table queue_operation_keys(digest text,start_receipt text);"
+        "create table queue_items(id text,org_id text,repo text,ref text,trace_id text,state text,kind text,finished_at text,result text,attempts integer,lease_epoch integer);")
+    db.execute("insert into queue_items values (?,?,?,?,?,?,?,?,?,?,?)",
+        (link["queue_item_id"],link["org"],link["repo"],link["change"],link["trace_id"],"done","start",ts(1),assessor.encoded(result).decode(),0,1))
+    reject("retained Hub audit recovery decision differs", assessor.recovery_authority_proof, scoped_link, merged, worker, outcome, journal)
+    db.execute("insert into actions values (?,?,?,?,?,?,?,?)",
+        (7,authority_at,f"user:{actor}@{link['org']}",assessor.encoded(audit).decode(),link["org"],link["queue_item_id"],"ship.recovery.approve","ok"))
+    db.execute("insert into actions values (?,?,?,?,?,?,?,?)",
+        (5,ts(1),f"user:{actor}@{link['org']}",None,link["org"],"requester","member.scope","ok"))
+    start_id = "rq-ui-" + hashed([[link["org"],"requester"],link["invocation_id"]])
+    start_key = assessor.sha(("hub-retry:" + hashed([None,start_id])).encode())
+    db.execute("insert into queue_operation_keys values (?,?)",
+        (start_key,assessor.encoded(dict(state="accepted",mode="queued",item_id=link["queue_item_id"])).decode()))
+assessor.recovery_authority_proof(scoped_link, merged, worker, outcome, journal)
+for wrong_time in (ts(0), ts(2)):
+    reject("Hub recovery was not authorized after this worker completion", assessor.recovery_authority_proof, scoped_link,
+           dict(merged,approval=dict(merged["approval"],approved_at=wrong_time)), worker, outcome, journal)
+with sqlite3.connect(store) as db:
+    db.execute("update queue_items set finished_at=?", (ts(2),))
+reject("Hub recovery was not authorized after this worker completion", assessor.recovery_authority_proof,
+       scoped_link, merged, worker, outcome, journal)
+with sqlite3.connect(store) as db:
+    db.execute("update queue_items set finished_at=?", (ts(1),))
+    db.execute("update actions set detail=?", (assessor.encoded(dict(audit,miss=restored_id)).decode(),))
+reject("retained Hub audit recovery decision differs", assessor.recovery_authority_proof, scoped_link, merged, worker, outcome, journal)
+
+# Matching screen and learning receipts must still have the original scoped
+# intake, terminal worker proof and both stored parts of the observation.
+def retained_learning():
+    terminal = dict(worker["completion_proof"],program_sha256=structural_program_sha,consent_sha256="d"*64)
+    observed_worker = dict(worker,completion_proof=terminal)
+    item, org = scoped_link["queue_item_id"], scoped_link["org"]
+    identity = {k: scoped_link[k] for k in ("host","org","repo","actor","invocation_id","trace_id","request_sha256","expectation_sha256")}
+    identity["item_id"] = item
+    admission = dict(identity, installation_id=link["installation_id"], repository_id=link["repository_id"],
+                     approval_id=scoped_link["approval"]["id"], project="checkout", change=link["change"],
+                     receiver_sha256=receiver_hash, receiver_scope_id=link["receiver_scope_id"],
+                     receiver_actor="receiver-viewer", receiver_grant_id=4)
+    details = dict(change=link["change"], order_ref=ref, boundary_sha256=boundary["boundary_sha256"],
+                   retained_failure=dict(record=miss_id, sha256="1"*64), measurement=dict(record=restored_id, sha256="2"*64),
+                   broker=dict(order_sha256=hashed(order)), credit=dict(issued=True, window="met", earlier_failure_retained=True))
+    body = dict(identity, schema="loki.linked-learning/1", scope="offline_simulation", installation_id=link["installation_id"],
+                repository_id=link["repository_id"], measurement_sha256="2"*64, retained_failure_sha256="1"*64,
+                broker_sha256=hashed(details["broker"]), metric="order_errors", before_errors=1, after_errors=0,
+                window_seconds=1, recovery=outcome["recovery"])
+    credit = dict(body, evidence_sha256=hashed(dict(body=body, details=details)), signature=fake_signature)
+    review = dict(details, learning_credit=credit, evidence_sha256=credit["evidence_sha256"])
+    learning = dict(identity, schema="loki.enterprise-learning/1", scope="offline_simulation", recovery=outcome["recovery"],
+                    credit_sha256=hashed(credit), evidence_sha256=credit["evidence_sha256"], attachment_before="pending",
+                    consent_evidence=dict(program_sha256=terminal["program_sha256"],consent_sha256=terminal["consent_sha256"],
+                                          missing_plan_held=True,changed_drive_held=True,restored=True),
+                    recovery_evidence=dict(authority_rechecked=True, absent_authority_held=True),
+                    checks=dict(pending=200, authorized=200, wrong_tenant=404, revoked=401, owner_write_refused=404, edited_credit_refused=True))
+    mark("learning.log", "ENTERPRISE_LEARNING", learning)
+    observed = dict(outcome, learning_credit=credit)
+    reject("learning digest differs from reviewed evidence", assessor.learning_proof, scoped_link, observed,
+           dict(review, measurement=dict(details["measurement"], record=miss_id)), learning, observed_worker)
+    parts = [(6,"admission","bound",admission), (8,"worker","observed",terminal),
+             (9,"rehearsal","observed",dict(credit,recovery=None)), (10,"recovery","observed",credit["recovery"])]
+    with sqlite3.connect(store) as db:
+        # Restore the earlier authority mutation before isolating learning failures.
+        db.execute("update actions set detail=? where id=7", (assessor.encoded(audit).decode(),))
+        db.execute("update actions set detail=null where id=5")
+        db.executemany("insert into actions (id,ts,actor,detail,org_id,target,kind,result) values (?,?,?,?,?,?,?,?)",
+            [(n,ts(1 if n==6 else n+3),"service:offline-rehearsal",assessor.encoded(data).decode(),org,item,"learning.offline_"+name,status)
+             for n,name,status,data in parts])
+    assessor.learning_proof(scoped_link, observed, review, learning, observed_worker)
+    with sqlite3.connect(store) as db:
+        for sql in ("delete from actions where id=10", "update actions set target='other' where id=6",
+                    "update actions set detail='{}' where id=8", "update actions set actor='other' where id=9",
+                    "update actions set result='held' where id=10", "insert into actions select * from actions where id=9",
+                    "update actions set detail='{}' where id=10", "update actions set id=4 where id=6"):
+            db.execute("savepoint learning_edit")
+            db.execute(sql)
+            reject("retained Hub learning records differ", assessor.retained_learning_proof, db, scoped_link, credit, observed_worker)
+            db.execute("rollback to learning_edit")
+            db.execute("release learning_edit")
+        db.execute("insert into actions select 11,ts,actor,detail,org_id,target,kind,result from actions where kind='member.scope'")
+        reject("learning grant was superseded", assessor.retained_learning_proof, db, scoped_link, credit, observed_worker)
+        db.rollback()
+retained_learning()
+
+# Equal intake and tenancy claims must still agree with the retained Hub.
+def retained_portfolio(db):
+    company = "enterprise-portfolio"
+    groups = [(f"enterprise-{n:02}", [f"enterprise-{n:02}/repo-{j:03}" for j in range(1, 14 if n <= 12 else 13)])
+              for n in range(1, 25)]
+    inventory = [name for _, names in groups for name in names]
+    projects = [(org, "checkout", repo) for org, repos in groups for repo in repos]
+    owner, removed = "enterprise-request-owner", "enterprise-revoked-operator"
+    people = ["enterprise-scope-admin"] + [f"enterprise-user-{n:03}" for n in range(2, 101)]
+    people[24], people[96] = owner, removed
+    roles = ["admin"] * 24 + ["operator"] * 24 + ["member"] * 24 + ["viewer"] * 24 + ["operator"] + ["admin"] * 3
+    initial = sorted((groups[i % 24][0], user, roles[i]) for i, user in enumerate(people))
+    db.executescript("create table actions(id,actor,org_id,target,result,detail,kind,ts);"
+        "create table orgs(id,owner,company_id);create table project_repos(org_id,project_id,repo);"
+        "create table teams(org_id,id);create table team_repos(org_id,team_id,repo);"
+        "create table runs(org_id,source_id,run_id,origin_repo);"
+        "create table memberships(org_id,user_id,role);create table company_members(company_id,user_id,role);"
+        "create table member_scopes(org_id,user_id,scope,subject);"
+        "create table api_tokens(org_id,user_id,name,created_at,revoked_at);create table identities(org_id,user_id,active);"
+        "create table org_ready(org_id,repo,state,commit_sha,scan_id,test_cmd,first_error);")
+    for org, repos in groups:
+        db.execute("insert into orgs values (?,0,?)", (org, company))
+        db.executemany("insert into runs values (?,?,?,?)", [(org,org+'-src',f'run-{i+1}',repo) for i,repo in enumerate(repos)])
+        for team, names in (("core", repos[:6]), ("operations", repos[6:])):
+            db.execute("insert into teams values (?,?)", (org, team))
+            db.executemany("insert into team_repos values (?,?,?)", [(org, team, r) for r in names])
+    db.executemany("insert into project_repos values (?,?,?)", projects)
+    db.executemany("insert into memberships values (?,?,?)", [p for p in initial if p[1] != removed])
+    db.execute("insert into company_members values (?,?,'viewer')", (company, people[25]))
+    db.execute("insert into member_scopes values (?,?,'repository',?)", (groups[0][0], owner, inventory[0]))
+    boot, revoked, audit_time = (f"2026-12-29T10:00:0{i}.000Z" for i in range(3))
+    access_history = []
+    for i in range(12):
+        primary_group, secondary_group, user = groups[i][0], groups[i+12][0], people[i]
+        db.executemany("insert into api_tokens values (?,?,?,?,?)", [
+            (primary_group,user,user,boot,None), (secondary_group,user,user+"-secondary",boot,revoked)])
+        db.execute("insert into identities values (?,?,0)", (secondary_group,user))
+        db.execute("insert into actions values (?,?,?,?,'ok',null,'member.remove',?)",
+                   (i+1, f"user:{people[i+12]}@{secondary_group}", secondary_group, user, audit_time))
+        access_history.append((primary_group, secondary_group, user, i+1, audit_time, revoked))
+    individual_org, individual = groups[99 % 24][0], people[99]
+    transition_org, transition_user = groups[2][0], people[26]
+    db.executemany("insert into api_tokens values (?,?,?,?,?)", [
+        (individual_org,individual,individual,boot,revoked), (transition_org,transition_user,transition_user,boot,None)])
+    transitions = [(i, audit_time, f"user:{people[2]}@{transition_org}") for i in (13,14)]
+    for i, ts, actor in transitions:
+        db.execute("insert into actions values (?,?,?,?,'ok',null,'member.set',?)", (i,actor,transition_org,transition_user,ts))
+    marker = dict(marker="12345678-1234-4321-9234-123456789abc", company=company, org=groups[0][0], project="checkout",
+                  repo=inventory[0], inventory_sha256=assessor.sha("\n".join(inventory).encode()),
+                  organisation_mapping_sha256=hashed(groups), project_mapping_sha256=hashed(projects), roles_sha256=hashed(initial),
+                  access_history_sha256=hashed([access_history, (individual_org,individual,revoked), transitions]))
+    db.execute("insert into actions values (30,'fixture:enterprise-matrix',?,?,'ok',?,'enterprise.matrix',null)",
+               (groups[0][0],inventory[0],assessor.encoded(marker).decode()))
+    matrix = dict(marker, audit_id=30)
+    org, primary, peer = groups[0][0], inventory[0], inventory[1]
+    host, project, item = "github.enterprise.test", "checkout", "q-12345678-1234-4321-9234-123456789abc"
+    directory = assessor.root / "tenancy-install/linked-installation"
+    directory.mkdir(parents=True)
+    def fixture_git(folder, repo, name, value):
+        checkout = directory / folder
+        checkout.mkdir()
+        def git(*args):
+            return assessor.subprocess.check_output(["git", "-C", str(checkout), "-c", "core.hooksPath=/dev/null",
+                 "-c", "commit.gpgsign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", *args],
+                 env=dict(PATH=assessor.os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+                          GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0"), timeout=5).decode().strip()
+        git("init", "-q", "-b", "main")
+        git("remote", "add", "origin", f"https://{host}/{repo}.git")
+        (checkout / name).write_bytes(assessor.encoded(value))
+        git("add", "--", name)
+        git("commit", "-qm", "pin fixture")
+        return git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+    receiver_head, receiver_tree = fixture_git("receiver-checkout", peer, "receiver-contract.json",
+        dict(schema="loki.enterprise-receiver-contract/1", repository=peer, expected_amount=100, quoted_amount=97,
+             cancelled_may_ship=False, ready_may_ship=True))
+    receiver_hash = hashed(["loki.goal.receiver/1", host, peer, "refs/heads/main", receiver_head])
+    receiver = dict(host=host, org=org, project=project, repo=peer, installation_id=31, repository_id=102,
+                    base_ref="refs/heads/main", head=receiver_head, tree=receiver_tree, receiver_sha256=receiver_hash)
+    manifest = dict(private=True, scripts=dict(test="node --test"))
+    revision, _ = fixture_git("readiness-checkout", primary, "package.json", manifest)
+    scope = dict(repo=primary, org=org, project=project, host=host)
+    checked = "ready_" + "a"*24
+    probe = dict(schema="loki.enterprise-readiness-probe/1", scope="offline_static_manifest", **scope,
+                 change=primary+"#8", revision=revision, source="package.json", manifest_sha256=hashed(manifest),
+                 checks=[dict(kind="test", command="npm test", source="package.json")], executed=False)
+    probe_raw = assessor.encoded(probe) + b"\n"
+    (directory / "readiness-probe.json").write_bytes(probe_raw)
+    inspection = dict(schema="loki.enterprise-readiness-inspection/1", scope="offline_simulation", **scope,
+        change=primary+"#8", revision=revision, repository_id=101, installation_id=31, generation=checked,
+        scope_audit_id=36, result_audit_id=37, grant_revision=35, probe_sha256=assessor.sha(probe_raw), command_hint="npm test",
+        static_manifest_observed=1, static_manifest_unread=299, runnable_ready=0, runnable_unread=300,
+        native_checks_executed=False, readback_state="not_read", foreign_read=404, foreign_start=403,
+        revoked_read=401, revoked_start=401)
+    receiver_viewer = people[72]
+    db.execute("insert into member_scopes values (?,?,'repository',?)", (org, receiver_viewer, peer))
+    db.execute("insert into org_ready values (?,?,?,?,?,?,?)", (org, primary, "not_read", revision,
+        "repo:" + checked, "npm test", "Static inspection only. The build and tests were not run."))
+    scope_audit = dict(scope, grant_revision=35)
+    for action, actor, target, kind, result, detail in [
+        (3, "user:enterprise-scope-admin@enterprise-01", receiver_viewer, "member.scope", "ok", {}),
+        (4, "owner", item, "goal.receiver_scope", "bound", receiver),
+        (5, "service:tenancy", primary, "repo.scope_changed", "recorded", {}),
+        (6, "owner", checked, "org.scan_scope", "bound", scope_audit),
+        (7, "owner", checked, "org.scan_result", "recorded", dict(scope_audit, commit=revision, state="not_read",
+            inspection="static_manifest", inspection_sha256=assessor.sha(probe_raw))),
+        (8, "service:offline-rehearsal", item, "learning.offline_admission", "bound", dict(receiver_scope_id=34, receiver_sha256=receiver_hash, receiver_actor=receiver_viewer, receiver_grant_id=33)),
+    ]:
+        db.execute("insert into actions values (?,?,?,?,?,?,?,null)",
+                   (action+30, actor, org, target, result, assessor.encoded(detail).decode(), kind))
+    intake = dict(matrix=matrix, approval=dict(id="32"), repository_names_sha256=marker["inventory_sha256"], **scope,
+        change=primary+"#8", queue_item_id=item, repository_id=101, installation_id=31, receiver=receiver,
+        receiver_sha256=receiver_hash, receiver_scope_id=34, readiness_inspection=inspection,
+        receiver_authorization=dict(actor=receiver_viewer, role="viewer", grant_id=33, granted_by=people[0],
+            scope="repository_read_only", read_status=200, start_status=403))
+    tenant = dict(matrix=matrix, inventory_sha256=marker["inventory_sha256"],
+        portfolio=dict(organisation_mapping_sha256=hashed(groups), readiness=dict(repos=300, ready=0, not_yet=0, not_read=300)),
+        readiness_scope=dict(observed_rows=0), access_controls=dict(same_person_foreign_refused=12, role_review=[400,200,403,200,200,400]))
+    retained = assessor.portfolio_proof(db, intake, tenant, inventory)
+    static = dict(**scope, repository_id=101, installation_id=31, revision=inspection["revision"], probe_sha256=assessor.sha(probe_raw))
+    paired = [
+        dict(**scope, repository_id=101, installation_id=31, role="writer"),
+        dict(**{k: receiver[k] for k in ("host","org","project","repo","repository_id","installation_id","head","tree")},
+             role="read_only_receiver")]
+    assert retained == dict(matrix_sha256=hashed(matrix), users_at_intake=100,
+        active_memberships=99, organisations=24, repositories=300, teams=48,
+        static_manifest_observed=1, static_manifest_unread=299, runnable_ready=0, runnable_unread=300,
+        receiver_sha256=receiver_hash, readiness_probe_sha256=assessor.sha(probe_raw),
+        static_manifest_identity=static, paired_repository_identities=paired)
+    def coverage(trace=retained, complete=False, **checks):
+        return assessor.repository_coverage(trace, checks, {}, {}, {}, complete, len(inventory))
+    part = coverage(inventory=True)
+    assert part["inventory"] == dict(expected=300, registered=300, users_at_intake=100,
+        active_memberships=99, organisations=24, teams=48)
+    assert part["readiness"] == dict(static_manifest_observed=1, static_manifest_unread=299,
+        runnable_ready=0, runnable_unread=300, manifest=static)
+    assert all(path is None for path in part["paths"].values())
+    assert part["independent_decisions"] == dict(status="unavailable", correct_eligible=None,
+        incorrect_eligible=None, false_approvals=None, false_holds=None, undecided=None)
+    for trace in ({}, dict(retained, static_manifest_observed=True), dict(retained, runnable_ready=300)):
+        unavailable = coverage(trace=trace, inventory=True)
+        assert unavailable["inventory"]["registered"] is None and unavailable["readiness"]["manifest"] is None
+    assert coverage()["inventory"]["registered"] is None
+    started = dict(retained, issue=intake["change"], item=item, request_sha256=hashed("request"),
+        merged_commit="a"*40, group_sha256=hashed("group"), release_sha256=hashed("release"),
+        boundary_sha256=hashed("boundary"), credit_sha256=hashed("credit"))
+    assessment = coverage(trace=started, inventory=True, complete=True)
+    assert assessment["paths"]["paired_issue"]["repositories"] == paired
+    assert assessment["paths"]["two_writer"] is None
+    unrelated = dict(item_id="q-cb3db205-878f-4a80-a797-cce1752b101a", program="a"*16,
+        protected_sha256=hashed("local protected"), evidence_sha256=hashed("local writers"),
+        members=[dict(host="github.com", repo=repo, base_sha="b"*40)
+                 for repo in ("writer-demo/api","writer-demo/fulfillment")],
+        stages=[dict(environment=e, move_id="ship-20261230T135000Z-" + str(i)*6,
+                     children=[dict(repo=repo, head="d"*40, deploy_id="ship-20261230T135100Z-" + str(j)*6)
+                               for j,repo in enumerate(("writer-demo/api","writer-demo/fulfillment"), 1)])
+                 for i,e in enumerate(("preview","staging"), 1)])
+    writer_only = assessor.repository_coverage(retained, dict(scoped_writer_rehearsal=True), {}, {}, unrelated, False, 300)
+    assert writer_only["paths"]["paired_issue"] is None
+    assert writer_only["inventory"]["registered"] is None
+    assert [r["repo"] for r in writer_only["paths"]["two_writer"]["repositories"]] == ["writer-demo/api","writer-demo/fulfillment"]
+    assert writer_only["independent_decisions"]["false_holds"] is None
+    candidate = "f"*40
+    row = dict(revision=candidate, checks=dict(inventory=True), repository_coverage=assessment,
+        lifecycle=dict(mode="standalone", trace=started, blocked_link=None))
+    link = dict(intake, request_sha256=started["request_sha256"])
+    merge = dict(merge_commit=started["merged_commit"], group_receipt_sha256=started["group_sha256"],
+        artifact=dict(archive_sha256=started["release_sha256"]))
+    retained_evidence = {"tenancy-install/linked-installation/readiness-probe.json": assessor.sha(probe_raw)}
+    def portable(case=row, binding=None, source=link, merged=merge, evidence=retained_evidence):
+        return assessor.retained_repository_coverage(case, candidate, binding or {}, source, merged, {}, {}, {}, evidence,
+            dict(boundary_sha256=started["boundary_sha256"]), dict(credit_sha256=started["credit_sha256"]))
+    assert portable()["candidate"] == dict(revision=candidate, distribution=None)
+    with_single = dict(row, checks=dict(row["checks"],single_rehearsal=True), single_rehearsal=single_fixture,
+        repository_coverage=assessor.repository_coverage(started,dict(inventory=True,single_rehearsal=True),
+            {},{},{},True,300,single_fixture))
+    def portable_single(raw):
+        return assessor.retained_repository_coverage(with_single,candidate,{},link,merge,{},{},{},retained_evidence,
+            dict(boundary_sha256=started["boundary_sha256"]),dict(credit_sha256=started["credit_sha256"]),raw)
+    retained_single = portable_single(single_fixture)
+    assert retained_single["paths"]["single_rehearsal"]["evidence"] == "fixture_reported"
+    assert retained_single["readiness"] == assessment["readiness"]
+    assert portable_single(dict(single_fixture,missed_sha256="f"*64)) is None
+    assert portable_single(None) is None
+    assert portable(evidence={}) is None
+    assert portable(source=dict(link, receiver=dict(receiver, repository_id=101))) is None
+    assert portable(merged=dict(merge, merge_commit="b"*40)) is None
+    forged = dict(assessment, independent_decisions=dict(assessment["independent_decisions"], false_approvals=0))
+    assert portable(case=dict(row, repository_coverage=forged)) is None
+    released = dict(row, lifecycle=dict(row["lifecycle"], mode="post_release"))
+    receipt_pins = dict(revision=candidate, matched=True, package_sha256=hashed("package"),
+        distribution_receipt_sha256=hashed("independent distribution"))
+    assert portable(case=released, binding=receipt_pins)["candidate"]["distribution"] == {
+        k:receipt_pins[k] for k in ("package_sha256","distribution_receipt_sha256")}
+    assert portable(case=released, binding=dict(receipt_pins, revision="e"*40)) is None
+    altered = dict(matrix, roles_sha256="0"*64)
+    reject("permission matrix not retained through intake", assessor.portfolio_proof, db, intake, dict(tenant,matrix=altered), inventory)
+    reject("matrix disagrees with the installed inventory", assessor.portfolio_proof, db,
+           dict(intake,matrix=altered), dict(tenant,matrix=altered), inventory)
+    forged_history = dict(matrix, access_history_sha256="e"*64)
+    reject("matrix disagrees with the installed inventory", assessor.portfolio_proof, db,
+           dict(intake,matrix=forged_history), dict(tenant,matrix=forged_history), inventory)
+    reject("retained readiness scope or result audit differs", assessor.portfolio_proof, db,
+           dict(intake, readiness_inspection=dict(inspection, probe_sha256="8"*64)), tenant, inventory)
+    reject("retained receiver scope differs from the portfolio", assessor.portfolio_proof, db,
+           dict(intake, receiver=dict(receiver, head="8"*40)), tenant, inventory)
+    for sql, reason in (
+        ("delete from actions where id=1", "retained secondary revocation or live primary token changed"),
+        ("update api_tokens set revoked_at=null where org_id='enterprise-13' and name like '%-secondary'", "retained secondary revocation or live primary token changed"),
+        ("delete from actions where id=13", "retained direct revocation or role transition changed"),
+        ("delete from runs where origin_repo='enterprise-24/repo-012'", "linked installation lost an original repository run"),
+        ("insert into memberships values ('enterprise-01','enterprise-revoked-operator','operator')", "retained role, revocation or project scope differs"),
+        ("update member_scopes set subject='enterprise-01/repo-002'", "retained role, revocation or project scope differs"),
+        ("delete from teams where org_id='enterprise-24' and id='operations'", "linked installation lost a team or repository"),
+        ("update project_repos set project_id='other' where repo='enterprise-24/repo-012'", "linked installation lost a team or repository"),
+        ("delete from actions where id=34", "missing exact owner receiver scope bound to intake"),
+        ("update org_ready set state='ready'", "retained readiness row differs"),
+        ("delete from actions where id=37", "retained readiness scope or result audit differs"),
+        ("insert into actions select 39,actor,org_id,target,result,detail,kind,ts from actions where id=35", "retained readiness scope was superseded"),
+        ("insert into actions select * from actions where kind='enterprise.matrix'", "missing or conflicting original permission audit")):
+        db.execute("savepoint mutation")
+        db.execute(sql)
+        reject(reason, assessor.portfolio_proof, db, intake, tenant, inventory)
+        db.execute("rollback to mutation")
+        db.execute("release mutation")
+portfolio_root = assessor.root
+assessor.root = portfolio_root / "assessor-portfolio-source"
+try:
+    with sqlite3.connect(":memory:") as portfolio_db:
+        retained_portfolio(portfolio_db)
+finally:
+    assessor.root = portfolio_root
+PYVERDICT
+then ok "enterprise verdict holds an unproven request, interruptions, skips, mismatches and stale evidence"
+else bad "enterprise lifecycle verdict did not preserve the hold"; fi
 
 echo "TEST: Docker COPY and release zip sources exist"
 
@@ -270,6 +2894,7 @@ while IFS= read -r l; do
 done < "$T/res.txt"
 
 # --- The control-plane server bundles as the build stages of docker/Dockerfile and deploy/hub/Dockerfile do: loki-ts gets its own packages first ---
+runtime_failures="$_min_fail"
 LTS_INSTALL="bun install --frozen-lockfile --ignore-scripts --cwd"
 for df in docker/Dockerfile deploy/hub/Dockerfile; do
     c="$(grep -nE '^COPY loki-ts/package\.json loki-ts/bun\.lock /src/loki-ts/$' "$ROOT/$df" | head -1 | cut -d: -f1)"
@@ -278,29 +2903,42 @@ for df in docker/Dockerfile deploy/hub/Dockerfile; do
     if [ -n "$c" ] && [ -n "$i" ] && [ -n "$b" ] && [ "$c" -lt "$i" ] && [ "$i" -lt "$b" ]; then ok "$df: installs loki-ts's packages before it builds the Hub"; else bad "$df: does not install loki-ts's packages before it builds the Hub (copy line ${c:-none}, install line ${i:-none}, build line ${b:-none})"; fi
 done
 if command -v bun >/dev/null 2>&1; then
-    CP="$T/cp-build"; mkdir -p "$CP/packages" "$CP/loki-ts"
-    cp -R "$ROOT/packages/control-plane" "$CP/packages/control-plane"; rm -rf "$CP/packages/control-plane/node_modules" "$CP/packages/control-plane/dist"
-    cp -R "$ROOT/loki-ts/src" "$ROOT/loki-ts/data" "$ROOT/loki-ts/package.json" "$ROOT/loki-ts/bun.lock" "$CP/loki-ts/"; cp -R "$ROOT/schemas" "$CP/schemas"
-    mkdir -p "$CP/autonomy/lib"; cp "$ROOT/autonomy/lib/secret-paths.json" "$CP/autonomy/lib/"
-    if (cd "$CP/packages/control-plane" && timeout 300 bun install --frozen-lockfile >"$T/cp-install.log" 2>&1) && timeout 300 $LTS_INSTALL "$CP/loki-ts" >>"$T/cp-install.log" 2>&1; then
-        if (cd "$CP/packages/control-plane" && timeout 300 bun run build:server >"$T/cp-build.log" 2>&1); then
-            ok "control-plane server bundles with the packages the Docker build stages install"
+    CP="$T/cp-build"; mkdir -p "$CP/packages/control-plane" "$CP/loki-ts" "$CP/autonomy/lib"
+    if cp -R "$ROOT/packages/control-plane/src" "$ROOT/packages/control-plane/drizzle" "$ROOT/packages/control-plane/package.json" "$ROOT/packages/control-plane/bun.lock" "$CP/packages/control-plane/" &&
+        cp -R "$ROOT/loki-ts/src" "$ROOT/loki-ts/data" "$ROOT/loki-ts/package.json" "$ROOT/loki-ts/bun.lock" "$CP/loki-ts/" &&
+        cp -R "$ROOT/schemas" "$CP/schemas" &&
+        cp "$ROOT/autonomy/lib/secret-paths.json" "$CP/autonomy/lib/" &&
+        bash "$ROOT/tests/min/docker-and-zip-sources.sh" --stage-offline-deps "${LOKI_OFFLINE_DEPENDENCIES_ROOT:-$ROOT}" "$CP" loki-ts packages/control-plane >"$T/cp-deps.log" 2>&1; then
+        cat "$T/cp-deps.log"
+        if (cd "$CP/packages/control-plane" && BUN_INSTALL_AUTO=disable timeout 300 bun --no-install --no-env-file run build:server >"$T/cp-build.log" 2>&1); then
+            ok "control-plane server bundles with the existing packages pinned by both Docker build-stage locks"
+            [ "${LOKI_ENTERPRISE_SIMULATION:-0}" != 1 ] || printf '%s\n' 'ENTERPRISE_OFFLINE hub-bundle'
         else
-            bad "control-plane server does not bundle with the packages the Docker build stages install: $(grep -m1 -E 'error' "$T/cp-build.log")"
+            bad "control-plane server does not bundle with the pinned offline packages: $(head -c 600 "$T/cp-build.log")"
         fi
     else
-        echo "  SKIP: control-plane bundle: bun install failed (offline?)"
+        bad "control-plane bundle requires matching offline dependencies: $(tail -c 650 "$T/cp-deps.log" 2>/dev/null)"
     fi
 else
-    echo "  SKIP: control-plane bundle: bun is not installed"
+    bad "control-plane bundle requires bun"
 fi
 
 # --- lane IMAGE: the bundled server started the way the Hub image starts it. The layout and the ENV are read from the runtime stage of
 # deploy/hub/Dockerfile (its COPY lines and ENV), not restated here: /app maps to the test dir, the /data volume to volume/, PORT to 0
-# (any free port). The UI is not built here: a probe page always stands in for ui/dist. ---
+# (any free port). Only standalone suite runs substitute a probe page for ui/dist. ---
 if [ -n "${CP:-}" ] && [ -f "$CP/packages/control-plane/dist/server.js" ]; then
     HA="$T/hubapp"; mkdir -p "$HA/volume"
-    python3 -I - "$ROOT/deploy/hub/Dockerfile" "$HA" "$CP" "$ROOT" > "$T/hub-layout.txt" <<'PY'
+    hub_build="$CP"
+    if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+        # The independent Docker build check above still has to pass. The
+        # runtime must use the detached candidate selected by exercise.sh.
+        if [ "${LOKI_OFFLINE_DEPENDENCIES_ROOT:-}" != "$ROOT" ]; then
+            bad "Hub layout: the candidate must be this clean staged checkout"
+            exit 1
+        fi
+        hub_build="$ROOT"
+    fi
+    python3 -I - "$ROOT/deploy/hub/Dockerfile" "$HA" "$hub_build" "$ROOT" > "$T/hub-layout.txt" <<'PY'
 import re, shlex, sys
 df, ha, cp, root = sys.argv[1:5]
 rt = re.split(r"(?m)^FROM\s", open(df).read().replace("\\\n", " "))[-1]
@@ -335,22 +2973,83 @@ PY
             COPY)
                 case "$a$b" in *UNMAPPED:*) layout_bad="$layout_bad $a->$b"; continue ;; esac
                 mkdir -p "$(dirname "$b")"
-                # ui/dist: always the probe page (a tree with a built UI would otherwise copy a page without the probe marker)
-                if [ "${b%/ui/dist}" != "$b" ]; then mkdir -p "$b"; printf '<!doctype html><title>hub-layout-probe</title>\n' > "$b/index.html"
-                elif [ -e "$a" ]; then cp -R "$a" "$b"
+                if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" != 1 ] && [ "${b%/ui/dist}" != "$b" ]; then mkdir -p "$b"; printf '<!doctype html><title>hub-layout-probe</title>\n' > "$b/index.html"
+                elif [ -e "$a" ]; then cp -R "$a" "$b" || layout_bad="$layout_bad copy:$a"
                 else layout_bad="$layout_bad missing:$a"; fi ;;
         esac
     done < "$T/hub-layout.txt"
     if [ -z "$layout_bad" ] && [ "${#HENV[@]}" -ge 3 ] && [ -f "$HUB_MAIN" ]; then ok "Hub layout: the runtime stage's COPY lines, ENV and CMD map onto the bundle tree (${#HENV[@]} ENV)"; else bad "Hub layout: could not lay out the runtime stage:$layout_bad (ENV ${#HENV[@]}, CMD ${HUB_MAIN:-none})"; fi
-    hub_env() { env -i PATH="$PATH" HOME="$T/home" LOKI_CONTROL=0 "${HENV[@]}" "$@"; }
-    hub_env timeout 15 bun "$HUB_MAIN" > "$T/hub-refuse.out" 2> "$T/hub-refuse.err"; rc=$?
+    hub_candidate_identity() {
+        python3 -IB - "$ROOT" "$HA" "$HUB_MAIN" "${1:-}" <<'PY'
+import hashlib, http.client, json, re, sys
+from pathlib import Path
+from urllib.parse import quote
+
+source, staged, entry = map(Path, sys.argv[1:4])
+server = Path("packages/control-plane/dist")
+ui = Path("packages/control-plane/ui/dist")
+if entry != staged / server / "server.js":
+    sys.exit("Hub CMD does not select the candidate server")
+
+def read(root, name):
+    file = root / name
+    if file.resolve(strict=True) != file or not file.is_file():
+        sys.exit(f"Hub candidate file is missing or linked: {name}")
+    return file.read_bytes()
+
+def confirmed(name):
+    original = read(source, name)
+    if read(staged, name) != original:
+        sys.exit(f"Hub runtime differs from the candidate: {name}")
+    return original
+
+hashes = {name: hashlib.sha256(confirmed(server / name)).hexdigest() for name in ("server.js", "pg-worker.js")}
+def inventory(root):
+    return sorted(p.relative_to(root) for p in (root / ui).rglob("*") if p.is_file() or p.is_symlink())
+files = inventory(source)
+if files != inventory(staged) or ui / "index.html" not in files or not any(p.suffix == ".js" and p.parent == ui / "assets" for p in files):
+    sys.exit("Hub runtime UI inventory is incomplete or changed")
+connection = None
+if sys.argv[4]:
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", sys.argv[4])
+    if not match or int(match[1]) > 65535:
+        sys.exit("Hub runtime requires a loopback URL")
+    # No proxies or redirects. A fallback page returned for an asset fails the byte comparison.
+    connection = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=5)
+digest = hashlib.sha256()
+for name in files:
+    data = confirmed(name)
+    if connection:
+        path = "/" if name == ui / "index.html" else "/" + quote(name.relative_to(ui).as_posix())
+        connection.request("GET", path, headers={"Accept-Encoding": "identity"})
+        response = connection.getresponse()
+        if response.status != 200 or response.read(len(data) + 1) != data:
+            sys.exit(f"Hub runtime did not serve the candidate bytes: {name}")
+    # Same checkout-relative identities and ordering as enterprise-verdict.build_identity.
+    digest.update(str(name).encode() + b"\0" + hashlib.sha256(data).digest())
+if connection:
+    connection.close()
+hashes["ui"] = digest.hexdigest()
+print(json.dumps(hashes, separators=(",", ":")))
+PY
+    }
+    if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+        if [ "$_min_fail" != "$runtime_failures" ] || ! hub_before="$(hub_candidate_identity)"; then
+            bad "Hub layout: missing or changed candidate before launch"
+            exit 1
+        fi
+    fi
+    # Restore the offline controls explicitly because both launches use env -i.
+    HENV+=(LOKI_NO_UPDATE_CHECK=1 LOKI_TELEMETRY_DISABLED=true DO_NOT_TRACK=1 BUN_INSTALL_AUTO=disable)
+    hub_launch=(bun --no-install --no-env-file "$HUB_MAIN")
+    (cd "$HA" && exec env -i PATH="$PATH" HOME="$T/home" LOKI_CONTROL=0 "${HENV[@]}" timeout 15 "${hub_launch[@]}") > "$T/hub-refuse.out" 2> "$T/hub-refuse.err"; rc=$?
     if [ "$rc" -eq 2 ] && grep -q "refusing to listen on 0.0.0.0 without LOKI_CONTROL_TOKEN" "$T/hub-refuse.err" && [ ! -e "$HA/volume/control.db" ]; then
         ok "Hub image ENV with no token: the server refuses (exit 2, names LOKI_CONTROL_TOKEN) before it creates the database"
     else
         bad "Hub image ENV with no token was not refused as expected (rc=$rc, db exists: $([ -e "$HA/volume/control.db" ] && echo yes || echo no)): $(head -c 200 "$T/hub-refuse.err")"
     fi
-    # env execs bun in place, so $! is the server's own PID (a backgrounded shell function would leave bun as a grandchild that kill misses).
-    env -i PATH="$PATH" HOME="$T/home" LOKI_CONTROL=0 "${HENV[@]}" LOKI_CONTROL_HOST=127.0.0.1 LOKI_CONTROL_TOKEN=hub-probe-token bun "$HUB_MAIN" > "$T/hub-run.log" 2>&1 &
+    # Replace the background shell with the server so $! stays the owned PID.
+    (cd "$HA" && exec env -i PATH="$PATH" HOME="$T/home" LOKI_CONTROL=0 "${HENV[@]}" LOKI_CONTROL_HOST=127.0.0.1 LOKI_CONTROL_TOKEN=hub-probe-token "${hub_launch[@]}") > "$T/hub-run.log" 2>&1 &
     hub_pid=$!
     url=""
     for _ in $(seq 1 150); do
@@ -359,12 +3058,20 @@ PY
         kill -0 "$hub_pid" 2>/dev/null || break
         sleep 0.2
     done
-    if [ -n "$url" ]; then
+    if [[ "$url" =~ ^http://127\.0\.0\.1:[1-9][0-9]{0,4}$ ]]; then
         ready="$(curl -s -m 5 "$url/ready")"
         has "Hub layout: /ready answers ready once the database is open" "$ready" '"ready":true'
         health="$(curl -s -m 5 "$url/health")"
         has "Hub layout: /health reports the VERSION file the image copies" "$health" "\"version\":\"$(tr -d '[:space:]' < "$ROOT/VERSION")\""
-        has "Hub layout: / serves the UI from ../ui/dist" "$(curl -s -m 5 "$url/")" "hub-layout-probe"
+        if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+            if served="$(hub_candidate_identity "$url")" && [ "$served" = "$hub_before" ]; then
+                ok "Hub layout: the candidate server serves the exact UI and all its assets"
+            else
+                bad "Hub layout: the served UI or executable identity differs from the candidate"
+            fi
+        else
+            has "Hub layout: / serves the UI from ../ui/dist" "$(curl -s -m 5 "$url/")" "hub-layout-probe"
+        fi
         c1="$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$url/v1/runs")"
         c2="$(curl -s -m 5 -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer hub-probe-token' "$url/v1/runs")"
         if [ "$c1" = 401 ] && [ "$c2" = 200 ]; then ok "Hub layout: /v1/runs needs the token (401 without, 200 with)"; else bad "Hub layout: /v1/runs answered $c1 without the token and $c2 with it"; fi
@@ -373,8 +3080,16 @@ PY
     fi
     kill "$hub_pid" 2>/dev/null; wait "$hub_pid" 2>/dev/null
     if kill -0 "$hub_pid" 2>/dev/null; then bad "Hub layout: the test server (pid $hub_pid) outlived its kill"; kill -9 "$hub_pid" 2>/dev/null; fi
+    if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] && [ "$_min_fail" = "$runtime_failures" ]; then
+        if hub_after="$(hub_candidate_identity)" && [ "$hub_after" = "$hub_before" ]; then
+            printf '%s\n' 'ENTERPRISE_OFFLINE hub-runtime'
+            printf 'ENTERPRISE_OFFLINE hub-candidate {"before":%s,"after":%s}\n' "$hub_before" "$hub_after"
+        else
+            bad "Hub layout: executable or UI changed during the runtime probes"
+        fi
+    fi
 else
-    echo "  SKIP: Hub runtime legs: the control-plane bundle was not built above"
+    bad "Hub runtime requires the control-plane bundle built above"
 fi
 
 # --- Lane E3: install profiles -------------------------------------------------------------------------------------
@@ -623,9 +3338,61 @@ ALLOW
     if [ "$rc" -eq 0 ] && [ "$(grep -c '^PASS  render: ' <<< "$t")" = 3 ]; then ok "chart: replicated Hub and PostgreSQL writer settings render"; else bad "exercise --render rc $rc: $(head -c 400 <<< "$t")"; fi
     ha=("${E[@]}" -f "$H/values-enterprise-ha.yaml" --set controlplane.database.existingSecret=hub-db)
     for setting in controlplane.replicas=1 controlplane.database.existingSecret=loki-control worker.enabled=true controlplane.tenancy=false \
+        controlplane.probes.readiness.path=/live controlplane.probes.readiness.path=/health controlplane.probes.liveness.path=/ready \
+        controlplane.probes.readiness.port=9191 controlplane.probes.liveness.port=other \
+        pdb.enabled=false,pdb.multiHub=false pdb.minAvailable=0 pdb.minAvailable=4 pdb.maxUnavailable=3 pdb.maxUnavailable=67% \
         'controlplane.extraEnv[0].name=LOKI_CONTROL_REQUIRE_POSTGRES' 'controlplane.extraEnv[0].name=LOKI_QUEUE' security.networkPolicy.egress=null; do
         if helm template rel "$H" "${ha[@]}" --set "$setting" >/dev/null 2>&1; then bad "enterprise HA accepted $setting"; else ok "enterprise HA refused $setting"; fi
     done
+    # Changing the actual bind port is fine. The HA Hub must never import the whole owner Secret.
+    if t="$(helm template rel "$H" "${ha[@]}" --show-only templates/deployment-controlplane.yaml \
+        --set config.controlPort=9191,controlplane.probes.readiness.port=9191,controlplane.probes.liveness.port=http \
+        --set pdb.maxUnavailable=33%,secrets.controlTokenKey=OWNER 2>&1)" &&
+        grep -A4 'name: LOKI_CONTROL_TOKEN$' <<< "$t" | grep -q 'key: "OWNER"$' &&
+        grep -q 'key: LOKI_CONTROL_DB$' <<< "$t" && ! grep -q 'secretRef:' <<< "$t"; then
+        ok "enterprise HA probes track the Hub port and only named Secret keys reach the Hub"
+    else
+        bad "enterprise HA lost a named key, imported the owner Secret or refused valid probe and budget settings"
+    fi
+    pool=(-f "$H/values-worker-only.yaml" --set worker.hubQueue.externalUrl=https://hub.example.internal \
+        --set worker.hubQueue.tokenSecret.name=worker-auth,worker.hubQueue.tokenSecret.key=WORKER \
+        --set worker.hubQueue.statsTokenSecret.name=scale-auth,worker.hubQueue.statsTokenSecret.key=STATS \
+        --set-json 'security.networkPolicy.workerEgress=[{"to":[{"ipBlock":{"cidr":"192.0.2.1/32"}}],"ports":[{"port":443}]}]')
+    for setting in worker.replicas=0 worker.autoscaling.enabled=true,worker.autoscaling.minReplicas=0 \
+        worker.autoscaling.enabled=true,worker.autoscaling.minReplicas=2,worker.autoscaling.maxReplicas=1 \
+        keda.enabled=true,keda.minReplicaCount=2,keda.maxReplicaCount=1; do
+        if helm template rel "$H" "${pool[@]}" --set "$setting" >/dev/null 2>&1; then bad "worker-only accepted $setting"; else ok "worker-only refused $setting"; fi
+    done
+    for setting in worker.replicas=1 worker.autoscaling.enabled=true,worker.autoscaling.minReplicas=1 keda.enabled=true,keda.minReplicaCount=0,worker.replicas=0; do
+        if t="$(helm template rel "$H" "${pool[@]}" --set "$setting" 2>&1)" && grep -q ' - work$' <<< "$t" && ! grep -q 'work-pinned' <<< "$t"; then
+            ok "worker-only keeps the ordinary worker for $setting"
+        else
+            bad "worker-only changed or refused ordinary work for $setting"
+        fi
+    done
+    enrollment='worker.hubQueue.identity.org=enterprise-01,worker.hubQueue.identity.region=us-east,worker.hubQueue.identity.tokenId=aaaaaaaaaa01'
+    for mode in deployment serverless; do
+        if t="$(helm template rel "$H" "${pool[@]}" --set-string "$enrollment" --set "worker.mode=$mode,keda.enabled=true" 2>&1)" &&
+            [ "$(grep -c ' - work-pinned$' <<< "$t")" = 1 ] && ! grep -q ' - work$' <<< "$t" &&
+            grep -Fq 'url: https://hub.example.internal/v1/queue/stats?org=enterprise-01&region=us-east&worker=aaaaaaaaaa01' <<< "$t" &&
+            grep -q 'valueLocation: regional_workers_wanted$' <<< "$t" && ! grep -q 'valueLocation: workers_wanted$' <<< "$t" &&
+            grep -A1 'name: scale-auth' <<< "$t" | grep -q 'key: "STATS"$' &&
+            [ "$(grep -A6 ' - work-pinned$' <<< "$t" | awk '{print $2}' | paste -sd ' ' -)" = 'work-pinned --expect-token-id "aaaaaaaaaa01" --expect-org "enterprise-01" --expect-region "us-east"' ] &&
+            { [ "$mode" = deployment ] || grep -q ' - --once$' <<< "$t"; }; then
+            ok "worker-only $mode checks the complete expected identity in its lease process"
+        else
+            bad "worker-only $mode omitted, duplicated or changed the worker identity"
+        fi
+    done
+    for setting in worker.hubQueue.identity.org=enterprise-01 "$enrollment,worker.hubQueue.identity.region=" \
+        "$enrollment,worker.hubQueue.identity.tokenId=INVALID" "$enrollment,worker.hubQueue.identity.extra=x"; do
+        if helm template rel "$H" "${pool[@]}" --set-string "$setting" >/dev/null 2>&1; then bad "worker-only accepted invalid identity $setting"; else ok "worker-only refused invalid identity $setting"; fi
+    done
+    if helm template rel "$H" --set secrets.controlToken=E3PINNED --set-string "$enrollment" >/dev/null 2>&1; then
+        bad "ordinary install silently ignored worker-only identity"
+    else
+        ok "worker identity pins require a separate worker-only release"
+    fi
     t="$(helm template rel "$H" --set controlplane.replicas=2 --set controlplane.database.existingSecret=hub-db --set worker.enabled=false 2>&1)"
     [ "$(grep -c '^kind: PodDisruptionBudget$' <<< "$t")" = 1 ] && ok "multiple Hubs get a disruption budget without workers" || bad "missing or extra Hub budget"
     # Plant: drop (?i) or \s* from the config.controlDb test of autonomi.controlplane.preflight (the Hub trims the address and reads it in any case).
@@ -674,7 +3441,7 @@ AIR
     t="$(helm template rel "$H" "${E[@]}" --set ingress.enabled=true 2>&1)"; rc=$?
     if [ "$rc" -ne 0 ] && case "$t" in *"ingress.enabled must be false"*) true ;; *) false ;; esac; then ok "enterprise with ingress.enabled=true refuses to render"; else bad "enterprise rendered an Ingress (rc=$rc)"; fi
 else
-    echo "  SKIP: install profile render legs: helm is not installed (the static legs above still ran)"
+    echo "  SKIP: helm-install-profiles: helm is not installed (the static legs above still ran)"
 fi
 
 un=""
@@ -734,7 +3501,7 @@ PY
     [ "$rc" -ne 0 ] && grep -q "needs a Postgres store" <<< "$t" && grep -q "type: RollingUpdate" <<< "$t2" && grep -q "name: hub-db" <<< "$t2" && ! grep -qE "/data/control.db|claimName" <<< "$t2" \
         && ok "Hub chart: two replicas need the Postgres store, which comes from a Secret, and mount no claim that one node holds" || bad "Hub chart: replicas=2 without a database rc $rc: $(head -c 200 <<< "$t")"
 else
-    echo "  SKIP: Hub chart legs: helm is not installed"
+    echo "  SKIP: helm-hub-chart: helm is not installed"
 fi
 
 # --- #793: what an install with the default values is, what an upgrade keeps, and the exercise script ---
@@ -770,7 +3537,7 @@ for d in open(sys.argv[1]).read().split("\n---\n"):
         [ "$(grep -c 'image: asklokesh/loki-mode:9.8.7$' "$T/pk.yaml")" = 2 ] && ok "the packaged chart renders with the image of its own release" || bad "the packaged chart does not use its release's image: $(grep 'image:' "$T/pk.yaml" | tr '\n' ' ')"
     else bad "the chart does not package or the package does not render"; fi
 else
-    echo "  SKIP: default-install legs: helm is not installed"
+    echo "  SKIP: helm-default-install: helm is not installed"
 fi
 
 # The exercise script against a real Hub (tests/min/fixtures/chart-exercise.ts) with a stand-in kubectl and helm: the stand-ins answer for the cluster,
@@ -823,7 +3590,7 @@ SH
     done
     bash "$ROOT/deploy/helm/exercise.sh" >/dev/null 2>&1; [ "$?" = 2 ] && ok "exercise: no cluster is assumed; without --context it does nothing" || bad "exercise without --context did not stop"
 else
-    echo "  SKIP: exercise legs: the Control Plane's dependencies are not installed"
+    bad "chart exercise requires the Control Plane's installed dependencies"
 fi
 
 # The throwaway HOME hides a plugin installed under ~/.docker/cli-plugins; a standalone docker-compose still works.
@@ -868,7 +3635,7 @@ PY
         bad "Hub compose: config failed with a token set: ${t:0:200}"
     fi
 else
-    echo "  SKIP: compose override leg: docker compose is not installed"
+    echo "  SKIP: compose-override: docker compose is not installed"
 fi
 
 # loki doctor --airgap: the profile's checks are reported and change neither airgap_ready nor the exit code.
@@ -909,7 +3676,7 @@ if [ -r /proc/self/mountinfo ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
         *) bad "doctor --airgap passed or missed a store on tmpfs" ;;
     esac
 else
-    echo "  SKIP: doctor tmpfs store leg: needs Linux /proc/self/mountinfo and a writable /dev/shm"
+    echo "  SKIP: linux-tmpfs-store: needs Linux /proc/self/mountinfo and a writable /dev/shm"
 fi
 
 # Air-gap registry (FC-EGRESS-AUDIT-HAND-LISTED, #325): every LOKI_*_(URL|HOST|ENDPOINT|WEBHOOK|ISSUER) or DATABASE_URL name read
@@ -1056,7 +3823,7 @@ false false true
 false false true
 tried=osv.mirror.test,kev.mirror.test' ] && ok "LOKI_AIRGAP=true: the public hole lookups fail as could-not-run without a request; a named mirror is still asked" || bad "hole lookups under LOKI_AIRGAP: $fs"
 else
-    echo "  SKIP: airgap hole lookup leg: needs bun"
+    bad "air-gap hole lookup requires bun"
 fi
 
 # CONTAINER TIER (#828, fleet lane 7): selection and honesty. --isolation container (alone or with worktree) is parsed into two separate choices,
@@ -1133,7 +3900,7 @@ host:why=isolation: process, no sandbox (the container was not used: a reason)'
     [ "$ctr" = "$want_ctr" ] && ok "container tier: --isolation container parses alone or with worktree, survives nesting, is not used by Claude Code unasked (as the default it would say why where the machine cannot give one), and refuses (never a weaker tier) on no runtime, a missing or stale image, no login or a forced OS sandbox; opencode needs it unasked and refuses without a runtime, a model or a key" \
         || { bad "container tier selection or refusal"; diff <(printf '%s\n' "$want_ctr") <(printf '%s\n' "$ctr") | sed 's/^/    | /'; }
 else
-    echo "  SKIP: container tier legs: need bun and loki-ts/node_modules"
+    bad "container tier checks require bun and loki-ts/node_modules"
 fi
 
 # CONTAINER EXECUTOR (#828): the hardening flags have one source (autonomy/sandbox.sh _sandbox_hardening_args, used by `loki sandbox start` and
@@ -1184,7 +3951,73 @@ network=true'
     [ "$cx" = "$want_cx" ] && ok "container session argv: shared hardening, read-only root with a /tmp tmpfs, the person's uid, no tty, values off argv, strict name allowlist (no PATH, HOME, toolchain or registry token), host-only LOKI_ paths dropped, git config/hooks/pointers read-only over a writable common dir, the image's own Loki as the command, and a missing seccomp line refused" \
         || { bad "container session argv"; diff <(printf '%s\n' "$want_cx") <(printf '%s\n' "$cx") | sed 's/^/    | /'; }
 else
-    echo "  SKIP: container executor legs: need bun and loki-ts/node_modules"
+    bad "container executor checks require bun and loki-ts/node_modules"
+fi
+
+# Exercise the real retained-report handoff without starting the enterprise launcher.
+# Only the cleanup boundary is simulated, inside a separate shell for each exit.
+if python3 -IB - "$ROOT" "$T" <<'PYHANDOFF'
+import hashlib, json, pathlib, subprocess, sys
+root, temp = map(pathlib.Path, sys.argv[1:])
+source = (root / "deploy/helm/exercise.sh").read_text()
+begin = source.index("    export_report() {")
+functions = source[begin:source.index("    trap 'finish_enterprise", begin)]
+driver = functions + r'''
+ROOT="$1" scratch="$2/scratch" report_dir="$2/report" mode=--post-release report_open=1
+scenario="$3"
+export_report init || exit 2
+loki_run_tmp_cleanup() {
+    [ "$scenario" != cleanup ] || return 1
+    mv "$scratch" "$scratch.closed" || return 1
+    case "$scenario" in
+        changed) printf '\n' >> "$report_dir/report.json" ;;
+    esac
+}
+assessment_output='{"passed":false,"verdict":"HOLD"}'
+if [ "$scenario" = downgrade ] || [ "$scenario" = interrupt ] || [ "$scenario" = terminate ]; then
+    assessment_output='{"passed":true,"verdict":"SIMULATION_PASSED"}'
+    printf '%s\n' "$assessment_output" > "$scratch/assessment.json"
+    case "$scenario" in
+        interrupt) finish_enterprise 130 ;;
+        terminate) finish_enterprise 143 ;;
+    esac
+    finish_enterprise 0
+fi
+finish_enterprise 1
+'''
+for name in ("clean", "downgrade", "changed", "cleanup", "interrupt", "terminate"):
+    case = temp / ("handoff-" + name)
+    case.mkdir(mode=0o700)
+    (case / "scratch").mkdir(mode=0o700)
+    result = subprocess.run(["bash", "-c", driver, "handoff", root, case, name], capture_output=True, text=True)
+    rc = {"interrupt":130,"terminate":143}.get(name,1)
+    assert result.returncode == rc, (name, result.stderr)
+    output = json.loads(result.stdout)
+    raw = (case / "report/report.json").read_bytes()
+    saved = json.loads(raw)
+    assert output["passed"] is False and output["verdict"] == saved["verdict"] == "HOLD" and saved["exit"] == rc
+    assert saved["retention_blocker"] == ("retained_assessment_unconfirmed" if name == "downgrade" or rc != 1 else "missing_assessment")
+    if rc != 1:
+        assert output["interrupted"] is True and "SIMULATION_PASSED" not in result.stdout
+        assert saved["phase"] == "interrupted" and "pending_completion" not in saved
+        assert "Retained report SHA256 " + hashlib.sha256(raw).hexdigest() in result.stderr
+        continue
+    assert output.get("retention_failed", False) is (name in ("downgrade", "changed"))
+    assert output.get("cleanup_failed", False) is saved.get("cleanup_failed", False) is (name == "cleanup")
+    if name == "downgrade":
+        assert "incomplete retained assessment" in result.stderr and "SIMULATION_PASSED" not in result.stdout
+    if name == "changed":
+        assert "retained report changed during cleanup" in result.stderr
+        assert saved["phase"] == "cleanup_pending" and saved["pending_completion"]["verdict"] == "HOLD"
+    else:
+        assert saved["phase"] == "finished" and "pending_completion" not in saved
+        if name != "cleanup":
+            assert "Retained report SHA256 " + hashlib.sha256(raw).hexdigest() in result.stderr
+PYHANDOFF
+then
+    ok "retained handoff keeps HOLD on clean finalization, rejected success, changed pending bytes and cleanup failure"
+else
+    bad "retained report disagrees with the final exit or accepts changed pending bytes"
 fi
 
 finish

@@ -50,8 +50,8 @@ import { policyFor } from "../../db/endpoints.ts";
 import { stoppedFor } from "../stopper.ts";
 import { closedNothing } from "./backlog.ts";
 import { wideNeeds } from "./wide.ts";
-import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, SIGN_IN_COMMAND, checkReads, checksFor, checkSay, type AppRef, type Odd, type PrChecks } from "./work.ts";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, SIGN_IN_COMMAND, checkReads, checksFor, checkSay, uniqueAckRun, type AppRef, type Odd, type PrChecks } from "./work.ts";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { within } from "../../db/company.ts";
 import { events, runs, prOutcomes, prState, workAcks, workIndex } from "../../db/schema.ts";
 import { audit } from "../audit.ts";
@@ -111,7 +111,7 @@ export interface Need {
   cause_key?: string | null;
   repeats?: number;
   /** The pieces of work the row stands for when it stands for several, newest first. */
-  members?: { id: string; title: string; at: string | null; run_id?: string }[];
+  members?: { id: string; title: string; at: string | null; run_id?: string; source_id?: string }[];
   /** Who asked for the work; the page writes a person only when it is somebody else. */
   asked_by?: string | null;
   owner?: string | null;
@@ -167,6 +167,10 @@ export function needsOfGoal(g: GoalView, cardOf: (runId: string) => QuestionCard
   return goalWaits(g).map((w): Need => {
     const at = w.since;
     const goal = { program_id: g.program_id, repo: g.repo, run_id: w.run_id, lines: w.lines };
+    if (w.kind === "outcome") {
+      const inspect: NeedAction = { id: "open", label: "Open outcome evidence", primary: true, method: "LINK", path: base.link, body: null, ask: [], confirm: null, instead: null };
+      return { ...base, at, id: w.id, kind: "hold", why: w.why, question: null, goal, actions: [inspect] };
+    }
     if (w.kind === "hold" || w.kind === "plan") {
       const go: NeedAction = { id: "continue", label: w.kind === "plan" ? "Look at the plan" : "Continue it", primary: true, method: "LINK", path: base.link, body: null, ask: [], confirm: null, instead: null };
       return { ...base, at, id: w.id, kind: "hold", why: w.why, question: null, goal, actions: [go], steps: login && w.kind === "hold" ? signInSteps("Then press Continue it.") : [] };
@@ -177,23 +181,24 @@ export function needsOfGoal(g: GoalView, cardOf: (runId: string) => QuestionCard
 }
 
 /** A person says they have seen what waits on them for this attempt (POST /v1/work/:id/ack). */
-export const seenAction = (work: string, run_id: string): NeedAction => ({ id: "seen", label: "Mark as seen", primary: false, method: "POST", path: `/v1/work/${encodeURIComponent(work)}/ack`, body: { run_id }, ask: [], confirm: null, instead: null });
+type SeenWork = { work: string; source_id: string; run_id: string };
+export const seenAction = ({ work, source_id, run_id }: SeenWork): NeedAction => ({ id: "seen", label: "Mark as seen", primary: false, method: "POST", path: `/v1/work/${encodeURIComponent(work)}/ack`, body: { attempt: { source_id, run_id } }, ask: [], confirm: null, instead: null });
 /** What a run asks that stopped because the next model or agent runs on a host nobody said yes to, and the run's lines once the yes is given. Null: it asks nothing.
  *  seen: the work and attempt a No is for; it marks the card as seen, and the code stays where it is, as it does with no answer. */
-export function hostAsk(db: RouteCtx["db"], lines: ResultLines | null, org: string | null, seen: { work: string; run_id: string } | null): { ask: HostAsk; lines: ResultLines } | null {
+export function hostAsk(db: RouteCtx["db"], lines: ResultLines | null, org: string | null, seen: SeenWork | null): { ask: HostAsk; lines: ResultLines } | null {
   const a = lines?.asks_host;
   if (!lines || !a) return null;
   const { name, host } = a, said = yesIsSaid(db, org, host), at = `/v1/providers/stand-ins/yes${org ? `?org=${encodeURIComponent(org)}` : ""}`;
   const instead = !maySayYes() ? "Only an administrator can say yes to a new host, or take it back." : awayStore.getStore() ? "This yes is given, or taken back, on the computer that runs this Hub." : null;
   const yes = (id: NeedAction["id"], label: string, primary: boolean, method: "POST" | "DELETE"): NeedAction => ({ id, label, primary, method, path: at, body: { host }, ask: [], confirm: null, instead });
   if (said) return { ask: { host, name, said, say: `You said yes: Loki may send code to ${host}.`, actions: [yes("back_host", "Take the yes back", false, "DELETE")] }, lines: { ...lines, next: `Start it again. If the model before it still does not answer, ${name} takes over${host === name ? "" : ` at ${host}`}` } };
-  return { ask: { host, name, said, say: `${name} can take over, but ${host === name ? `it sends code to the model service it is set up with on that machine, which Loki cannot name, and nobody has said yes to that` : `it runs at ${host}, and nobody has said yes to that host`}. With a yes, Loki sends it the task, the files it reads and the output of the commands it runs. The yes holds for later runs too, until you take it back.`, actions: [yes("yes_host", "Yes, code may go there", true, "POST"), ...(seen ? [{ ...seenAction(seen.work, seen.run_id), id: "no_host" as const, label: "No, keep it away" }] : [])] }, lines };
+  return { ask: { host, name, said, say: `${name} can take over, but ${host === name ? `it sends code to the model service it is set up with on that machine, which Loki cannot name, and nobody has said yes to that` : `it runs at ${host}, and nobody has said yes to that host`}. With a yes, Loki sends it the task, the files it reads and the output of the commands it runs. The yes holds for later runs too, until you take it back.`, actions: [yes("yes_host", "Yes, code may go there", true, "POST"), ...(seen ? [{ ...seenAction(seen), id: "no_host" as const, label: "No, keep it away" }] : [])] }, lines };
 }
 const THIS_MACHINE = "The person who runs this Hub does this from their own machine.";
 const runPath = (r: { source_id: string; run_id: string }): string => `/v1/runs/${encodeURIComponent(r.source_id)}/${encodeURIComponent(r.run_id)}`;
 /** The buttons for one need, by the case it is in. instead is set on every button this viewer cannot press: stop, retry and resume are the owner's on this machine (canAct),
  *  while any person who may write runs marks one as not trusted (canDistrust, routes/trust.ts). */
-export function actionsOf(a: { run: { source_id: string; run_id: string } | null; on: string | null; lines: ResultLines | null; odd: Odd | null; prUrl: string | null; canAct: boolean; canDistrust?: boolean; /** the page Open it leads to when it is not the run's own */ link?: string; /** the work and the attempt Mark as seen is for */ seen?: { work: string; run_id: string }; /** a person marked this run as not trusted */ distrusted?: boolean; /** its queue item, when the queue holds it or comes back to it */ queue?: QueueEnd | null; /** why this viewer cannot use the queue here, null when they can */ noQueue?: string | null; /** a new start would open a second pull request (noNewStart) */ noStart?: boolean; /** why nobody can start it again from this Hub (work.ts cannotStartAgain), null when it can */ gone?: string | null; /** a new host waits for a yes, which is then the main button */ asking?: boolean }): NeedAction[] {
+export function actionsOf(a: { run: { source_id: string; run_id: string } | null; on: string | null; lines: ResultLines | null; odd: Odd | null; prUrl: string | null; canAct: boolean; canDistrust?: boolean; /** the page Open it leads to when it is not the run's own */ link?: string; /** the work and the attempt Mark as seen is for */ seen?: SeenWork; /** a person marked this run as not trusted */ distrusted?: boolean; /** its queue item, when the queue holds it or comes back to it */ queue?: QueueEnd | null; /** why this viewer cannot use the queue here, null when they can */ noQueue?: string | null; /** a new start would open a second pull request (noNewStart) */ noStart?: boolean; /** why nobody can start it again from this Hub (work.ts cannotStartAgain), null when it can */ gone?: string | null; /** a new host waits for a yes, which is then the main button */ asking?: boolean }): NeedAction[] {
   const out: NeedAction[] = [], instead = a.canAct ? null : THIS_MACHINE;
   const post = (id: NeedAction["id"], label: string, primary: boolean, path: string, ask: NeedAction["ask"] = []): NeedAction => ({ id, label, primary, method: "POST", path, body: {}, ask, confirm: null, instead: instead ?? (id === "start_again" ? a.gone ?? null : null) });
   if (a.run) {
@@ -220,7 +225,7 @@ export function actionsOf(a: { run: { source_id: string; run_id: string } | null
     else if (!a.distrusted && (a.on === "review" || (a.on === "start_again" && !!a.lines && !a.lines.can_rerun)) && a.prUrl) out.push({ id: "open_pr", label: "Review the pull request", primary: true, method: "LINK", path: a.prUrl, body: null, ask: [], confirm: null, instead: null });
     const look = a.on === "look";
     out.push({ id: "open", label: look ? "Open its page" : "Open it", primary: look, method: "LINK", path: a.link ?? `#run/${encodeURIComponent(a.run.source_id)}/${encodeURIComponent(a.run.run_id)}`, body: null, ask: [], confirm: null, instead: null });
-    if (a.seen) out.push(seenAction(a.seen.work, a.seen.run_id));
+    if (a.seen) out.push(seenAction(a.seen));
   }
   return out;
 }
@@ -570,7 +575,7 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
     if (reviews.has(r.id) && r.waitingOn === "review" && !r.harm) continue;
     if (r.waitingOn === "unknown" && !r.harm && heldChanges.has(r.changeId)) continue;
     const old = now - Date.parse(r.stateSince) > OLD_MS, group: NeedGroup = old && !r.harm ? "old" : groupOfPiece(r);
-    const slot: NeedSlot = { id: r.id, group, at: r.stateSince, due: r.dueAt, risk: r.riskRank, repo: r.originRepo, by: r.askedBy, cause: r.cause, repeats: 1, starts: r.attempts, members: [{ id: r.id, title: r.title, at: r.stateSince, run_id: r.latestRun }], row: r, need: null };
+    const slot: NeedSlot = { id: r.id, group, at: r.stateSince, due: r.dueAt, risk: r.riskRank, repo: r.originRepo, by: r.askedBy, cause: r.cause, repeats: 1, starts: r.attempts, members: [{ id: r.id, title: r.title, at: r.stateSince, run_id: r.latestRun, source_id: r.latestSource }], row: r, need: null };
     const key = group === "stopped" && r.cause ? `${group}|${(r.originRepo ?? "").toLowerCase()}|${r.cause}` : null, held = key ? one.get(key) : undefined;
     if (held) { held.repeats++; held.starts += slot.starts; held.members.push(...slot.members); continue; }
     if (key) one.set(key, slot);
@@ -685,12 +690,12 @@ function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][n
   const x = saidOf(ctx, piece); // the same words as its page
   const { db } = ctx, run = { source_id: x.latest.source_id, run_id: x.latest.run_id }, signIn = x.lines?.command === SIGN_IN_COMMAND;
   const base = { id: x.id, title: row.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.") : [], app: x.app, risk: null };
-  const seen = { work: x.id, run_id: run.run_id };
+  const seen = { work: x.id, ...run };
   const asks = x.trust === "not_trusted" ? null : hostAsk(db, x.lines, row.orgId, seen);
   if (asks) Object.assign(base, { lines: asks.lines, stand_in: asks.ask });
   const held = checksFor(db, row.orgId, x.pr?.url); // a red or running check is said first and holds "ready"
   const asked: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct: o.canRun, link: base.link });
-  const open: NeedAction[] = [...asked, seenAction(seen.work, seen.run_id)];
+  const open: NeedAction[] = [...asked, seenAction(seen)];
   const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: piece.lines /* a start that cannot work stays as a button that is off, with its reason */, odd: x.odd, prUrl: x.pr?.url ?? null, canAct: o.canRun, canDistrust: o.canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx), noStart: !!noNewStart(ctx.db, run.source_id, run.run_id, x.pr?.state ?? null), gone: cannotStartAgain(ctx, run), asking: asks?.ask.said === false });
   // the button follows the proof: a change that is not proven is reviewed, and only one that is, is reviewed to be merged
   const worded = (as: NeedAction[]): NeedAction[] => as.map((a) => (a.id === "open_pr" ? { ...a, label: row.state === "ready" && !held ? "Review and merge" : "Review the change" } : a));
@@ -929,12 +934,21 @@ export function mount(ctx: RouteCtx): void {
   // Many pieces of work marked as seen at once, and the undo. Only stopped and old pieces may be (markable); each is marked for the attempt it stands on, as one at a time (POST /v1/work/:id/ack).
   const body = async (c: { req: { header: (n: string) => string | undefined; json: () => Promise<unknown> } }) => {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
-    const { ids, runs, at } = ((await c.req.json().catch(() => null)) as { ids?: unknown; runs?: unknown; at?: unknown } | null) ?? {};
-    const names = (a: unknown): a is string[] => Array.isArray(a) && a.length > 0 && a.every((x) => typeof x === "string" && x.length > 0 && x.length <= 300);
-    if (!names(ids) || (at !== undefined && typeof at !== "string")) return null;
-    // Earlier clients supplied ids only. The page now pairs each id with the exact attempt on its row.
-    if (runs !== undefined && (!names(runs) || runs.length !== ids.length || new Set(ids).size !== ids.length)) return null;
-    return { ids: [...new Set(ids)], runs, at };
+    const { ids, runs, attempts, at } = ((await c.req.json().catch(() => null)) as { ids?: unknown; runs?: unknown; attempts?: unknown; at?: unknown } | null) ?? {};
+    const name = (x: unknown): x is string => typeof x === "string" && x.length > 0 && x.length <= 300;
+    const names = (a: unknown): a is string[] => Array.isArray(a) && a.length > 0 && a.every(name);
+    if (at !== undefined && typeof at !== "string") return null;
+    if (attempts !== undefined) {
+      const exact = (x: unknown): x is { id: string; source_id: string; run_id: string } => {
+        if (!x || typeof x !== "object") return false;
+        const a = x as Record<string, unknown>;
+        return name(a.id) && name(a.source_id) && name(a.run_id);
+      };
+      if (ids !== undefined || runs !== undefined || !Array.isArray(attempts) || !attempts.length || !attempts.every(exact) || new Set(attempts.map(a => a.id)).size !== attempts.length) return null;
+      return { attempts, at };
+    }
+    if (!names(ids) || !names(runs) || runs.length !== ids.length || new Set(ids).size !== ids.length) return null;
+    return { attempts: ids.map((id, i) => ({ id, run_id: runs[i]!, source_id: null })), at };
   };
   app.post("/v1/needs/seen", async (c) => {
     if (!probeAllowed(ctx, c)) return c.json({ error: "this needs the Hub's token or a request from this machine", code: "ack_refused" }, 403);
@@ -943,19 +957,19 @@ export function mount(ctx: RouteCtx): void {
     const request = await body(c);
     if (!request) return c.json({ error: "Send the work ids and their matching attempts.", code: "bad_ids" }, 400);
     syncWork(db);
-    const view = ownView(), by = actorLabel(), at = new Date().toISOString(), marked: { id: string; run_id: string }[] = [], skipped: { id: string; why: string }[] = [];
-    for (const [i, id] of request.ids.entries()) {
+    const view = ownView(), by = actorLabel(), at = new Date().toISOString(), marked: { id: string; source_id: string; run_id: string }[] = [], skipped: { id: string; why: string }[] = [];
+    for (const { id, source_id, run_id } of request.attempts) {
       const r = db.select().from(workIndex).where(and(eq(workIndex.id, id), view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined)).get();
       if (!r) { skipped.push({ id, why: "No work with this id on this Hub." }); continue; }
-      if (request.runs && r.latestRun !== request.runs[i]) { skipped.push({ id, why: "A newer attempt arrived. Review it first." }); continue; }
+      if (r.latestRun !== run_id || (source_id !== null ? r.latestSource !== source_id : !uniqueAckRun(db, run_id))) { skipped.push({ id, why: "The selected attempt changed or its source is ambiguous. Review the current work first." }); continue; }
       if (!markable(r)) { skipped.push({ id, why: "Only stopped and old work is marked as seen at once." }); continue; }
-      const row = { workId: r.id, runId: r.latestRun, actor: by, at };
+      const row = { workId: r.id, sourceId: r.latestSource, runId: r.latestRun, actor: by, at };
       db.insert(workAcks).values(row).onConflictDoUpdate({ target: workAcks.workId, set: row }).run();
-      marked.push({ id: r.id, run_id: r.latestRun });
+      marked.push({ id: r.id, source_id: r.latestSource, run_id: r.latestRun });
     }
     if (marked.length) {
       audit(db, { kind: "work.ack", target: `${marked.length} pieces of work`, result: "ok", detail: marked.slice(0, 20).map((m) => m.run_id).join(" ") });
-      refreshRuns(db, marked.map((m) => ({ s: db.select({ s: workIndex.latestSource }).from(workIndex).where(eq(workIndex.id, m.id)).get()!.s, r: m.run_id })));
+      refreshRuns(db, marked.map((m) => ({ s: m.source_id, r: m.run_id })));
     }
     return c.json({ ok: true, marked, skipped, by, at });
   });
@@ -964,17 +978,15 @@ export function mount(ctx: RouteCtx): void {
     const no = actRefusal(db, "see", "needs");
     if (no) return c.json(no.body, no.status);
     const request = await body(c);
-    if (!request || (request.runs && !request.at)) return c.json({ error: "Send the work ids and when these attempts were marked.", code: "bad_ids" }, 400);
+    if (!request?.at) return c.json({ error: "Send the work ids and when these attempts were marked.", code: "bad_ids" }, 400);
     syncWork(db);
     const view = ownView(), back: string[] = [], runs: { s: string; r: string }[] = [];
-    for (const [i, id] of request.ids.entries()) {
+    for (const { id, source_id, run_id } of request.attempts) {
       const r = db.select().from(workIndex).where(and(eq(workIndex.id, id), view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined)).get();
       if (!r) continue;
-      if (request.runs) {
-        if (r.latestRun !== request.runs[i]) continue;
-        const removed = db.delete(workAcks).where(and(eq(workAcks.workId, r.id), eq(workAcks.runId, r.latestRun), eq(workAcks.actor, actorLabel()), eq(workAcks.at, request.at!))).returning().all();
-        if (!removed.length) continue;
-      } else db.delete(workAcks).where(inArray(workAcks.workId, [r.id, `change:${r.changeId}`])).run();
+      if (r.latestRun !== run_id || (source_id !== null ? r.latestSource !== source_id : !uniqueAckRun(db, run_id))) continue;
+      const removed = db.delete(workAcks).where(and(eq(workAcks.workId, r.id), eq(workAcks.sourceId, r.latestSource), eq(workAcks.runId, r.latestRun), eq(workAcks.actor, actorLabel()), eq(workAcks.at, request.at))).returning().all();
+      if (!removed.length) continue;
       back.push(r.id); runs.push({ s: r.latestSource, r: r.latestRun });
     }
     if (back.length) { audit(db, { kind: "work.unack", target: `${back.length} pieces of work`, result: "ok" }); refreshRuns(db, runs); }

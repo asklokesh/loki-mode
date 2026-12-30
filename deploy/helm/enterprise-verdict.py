@@ -1,0 +1,3816 @@
+"""Assess offline receipts separately from their producers. No external operations."""
+import datetime, hashlib, json, math, os, pathlib, re, sqlite3, stat, subprocess, sys
+from contextlib import contextmanager
+
+def tree_identity(checkout, folder, extra=()):
+    directory = checkout / folder
+    entries = list(directory.rglob("*"))
+    if directory.is_symlink() or any(path.is_symlink() for path in entries):
+        raise ValueError("linked build artifact")
+    paths = sorted(path for path in entries if path.is_file())
+    if not paths:
+        raise ValueError("missing executable files")
+    paths.extend(extra)
+    digest = hashlib.sha256()
+    for path in paths:
+        relative = path.relative_to(checkout)
+        if path.resolve(strict=True) != checkout.resolve(strict=True) / relative:
+            raise ValueError("unexpected linked artifact")
+        digest.update(str(relative).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def local_toolchain():
+    # The clean launcher resolves both executables before adding its offline
+    # wrappers. Hash the binary, not the wrapper, without retaining host paths.
+    tools = {}
+    for name in ("bun", "node"):
+        key = "LOKI_EXERCISE_" + name.upper()
+        path = pathlib.Path(os.environ.get(key + "_EXE", ""))
+        version = os.environ.get(key + "_VERSION", "")
+        if (not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK)
+                or not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9a-zA-Z.+-]{1,48})?", version)):
+            raise ValueError("unidentified local build tool")
+        identity = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                identity.update(chunk)
+        tools[name] = dict(version=version, sha256=identity.hexdigest())
+    return tools
+
+
+def app_bundle_identity(root):
+    path = root / "packages/github-app/dist/server.js"
+    if path.resolve(strict=True) != path or not path.is_file() or not path.stat().st_size:
+        raise ValueError("missing or linked App bundle")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def toolchain_digest(tools):
+    return hashlib.sha256(json.dumps(tools, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def build_identity(checkout, bundle_root=None):
+    # Keep App source, manifest and lock independently of the local bundle.
+    groups = {"cli": "loki-ts/dist", "hub": "packages/control-plane/dist",
+              "ui": "packages/control-plane/ui/dist", "app": "packages/github-app/src"}
+    for name, folder in groups.items():
+        extra = [checkout / "packages/github-app" / file for file in ("package.json", "bun.lock")] if name == "app" else ()
+        yield name + "=" + tree_identity(checkout, folder, extra)
+    if bundle_root is not None:
+        yield "app_bundle=" + app_bundle_identity(bundle_root)
+        yield "toolchain=" + toolchain_digest(local_toolchain())
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--build-identity"] and len(sys.argv) in (2, 3):
+    print(*build_identity(pathlib.Path.cwd(), pathlib.Path(sys.argv[2]) if len(sys.argv) == 3 else None), sep="\n")
+    sys.exit(0)
+
+
+def content(path):
+    try:
+        return path.read_bytes() if path.is_file() and not path.is_symlink() else b""
+    except OSError:
+        return b""
+
+
+def lines(path):
+    return content(path).decode(errors="replace").splitlines()
+
+
+def unique(fields):
+    row = dict(fields)
+    if len(fields) != len(row):
+        raise ValueError("duplicate receipt key")
+    return row
+
+
+def finite(value):
+    n = float(value)
+    if not math.isfinite(n):
+        raise ValueError("nonfinite number in receipt")
+    return n
+
+
+def report(raw):
+    try:
+        value = json.loads(raw, object_pairs_hook=unique, parse_float=finite, parse_constant=finite)
+        return value if isinstance(value, dict) else {}
+    except (ValueError, RecursionError):
+        return {}
+
+
+def digest(value, size=64):
+    return isinstance(value, str) and bool(re.fullmatch("[0-9a-f]{%d}" % size, value)) and value != "0" * size
+
+
+def status(path):
+    value = content(path).strip()
+    return int(value) if re.fullmatch(rb"[0-9]{1,3}", value) else None
+
+
+def app_runtime_proof(root, app, before, rebuilt, after):
+    """Bind both loopback starts to the checked bundle and local tools."""
+    try:
+        runtime = app["runtime"]
+        tools = runtime["tools"]
+        if set(tools) != {"bun", "node"} or any(set(t) != {"version", "sha256"} or not digest(t["sha256"]) or
+                not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9a-zA-Z.+-]{1,48})?", t["version"])
+                for t in tools.values()):
+            return None
+        bundle = app_bundle_identity(root / "rebuild")
+        pin = toolchain_digest(tools)
+        expected = dict(before=bundle, check=bundle, first=bundle, restart=bundle, after=bundle, tools=tools)
+        if (app_bundle_identity(root / "primary") != bundle or runtime != expected or
+                any(rows[6:8] != ["app_bundle=" + bundle, "toolchain=" + pin] for rows in (before, rebuilt, after))):
+            return None
+        return dict(scope="local_loopback_bundle", image_qualified=False, server_sha256=bundle,
+                    toolchain_sha256=pin, tools=tools)
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError):
+        return None
+
+
+def hub_runtime_proof(checkout, log):
+    """Reopen the actual clean build. Matching claims alone carry no credit."""
+    marks = [line for line in log.splitlines() if line.lstrip().startswith("ENTERPRISE_OFFLINE")]
+    prefix = "ENTERPRISE_OFFLINE hub-candidate "
+    if len(marks) != 3 or marks[:2] != ["ENTERPRISE_OFFLINE hub-bundle", "ENTERPRISE_OFFLINE hub-runtime"] or \
+            not marks[2].startswith(prefix):
+        return None
+    try:
+        expected = {}
+        for name in ("server.js", "pg-worker.js"):
+            rel = pathlib.Path("packages/control-plane/dist") / name
+            path = checkout / rel
+            data = content(path)
+            if not data or path.resolve(strict=True) != checkout.resolve(strict=True) / rel:
+                return None
+            expected[name] = hashlib.sha256(data).hexdigest()
+        if not content(checkout / "packages/control-plane/ui/dist/index.html"):
+            return None
+        expected["ui"] = tree_identity(checkout, "packages/control-plane/ui/dist")
+        claim = report(marks[2][len(prefix):])
+        return expected if claim == {"before": expected, "after": expected} else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+# These fixture witnesses supplement the separate group, queue, payment and
+# cancellation readbacks. A passing suite or a held PR cannot replace one.
+REGISTER_CASES = {
+    "RUNNER_MATRIX": ("roster", "finished", "unsupported_go", "unsupported_maven", "unsupported_gradle", "unsupported_dotnet",
+                      *(runner + "_" + case for runner in ("bun", "jest", "pytest", "vitest")
+                        for case in ("blocked", "correct_base", "correct", "wrong_base", "wrong", "missing_base", "missing"))),
+    "MERGE_WITHDRAWAL": ("j20", "reviews", "permission", "head", "target", "lost_reply"),
+    "QUEUE_ADVICE": ("retired_revision",),
+    "QUEUE_RECOVERY": ("lost_enqueue", "signed_entry", "two_restarts", "unconfirmed_final", "withdrawn_both", "late_success", "signed_removal"),
+    "SCHEMA_WRITE_AUTHORITY": ("prewrite_holds", "prefix_held", "uncertain_commit_held"),
+    "SCHEMA_RETIREMENT": ("sealed_drain_reversal", "delayed_held", "missing_held", "retirement_applied", "old_reader_restored"),
+    "ROLLOUT_OWNERSHIP": ("t6", "t8", "replica_scale", "sidecar_no_patch"),
+    "HOSTED_PAYMENTS": ("p50", "p51", "swapped_two_failed", "expired_refused", "unsettled_held", "partial_unknown", "duplicate_outstanding"),
+    "FEEDBACK": ("redacted_example", "approved_followup", "duplicate_redacted", "rejected_no_run", "approved_incident"),
+    # Individually attributed local fixtures beyond the historical suite roster.
+    "SUPPLEMENTAL_SAFE_NETLOG": ("hosts",),
+    "SUPPLEMENTAL_SAFE_WATCH": ("stop",),
+    "SUPPLEMENTAL_SAFE_GRANTS": ("lift", "pr"),
+    "SUPPLEMENTAL_SAFE_IDENTITY": ("revoked", "trailer"),
+    "SUPPLEMENTAL_SAFE_TRUST": ("labels",),
+    "SUPPLEMENTAL_RUNTIME_KEEP": ("starter", "chat"),
+    "SUPPLEMENTAL_RUNTIME_HUB": ("refused", "operator"),
+    "SUPPLEMENTAL_RUNTIME_STORE": ("file", "sqlite", "holder"),
+    "SUPPLEMENTAL_RUNTIME_BOX": ("container", "proxy"),
+    "SUPPLEMENTAL_RUNTIME_KUBE": ("sweep", "view"),
+    "SUPPLEMENTAL_RUNTIME_STOP": ("lift",),
+    "SUPPLEMENTAL_RUNTIME_LEDGER": ("unknown", "closed", "merged"),
+    "SUPPLEMENTAL_RUNTIME2_SESSION": ("folder",),
+    "SUPPLEMENTAL_RUNTIME2_CHECKPOINT": ("torn", "held"),
+    "SUPPLEMENTAL_RUNTIME2_ENDINGS": ("reset",),
+    "SUPPLEMENTAL_RUNTIME2_WORKER": ("login",),
+    "SUPPLEMENTAL_RUNTIME2_LEDGER": ("unhold",),
+    "SUPPLEMENTAL_RUNTIME2_CHECKS": ("events",),
+    "SUPPLEMENTAL_STOP_DRILL": ("bytes", "boxes", "cancelled"),
+}
+
+
+def group_reports(g, repo, host, pins):
+    """Read the exact records the product judge supplied for this synthetic group."""
+    rejected, rebuilt, missing = g["held"], g["rebuilt"], g["missing_reports"]
+    if set(missing) != {"base", "rebuilt"}:
+        return False
+    used = {m["decision"]["evidence_ref"][7:] for m in g["standalone"]}
+    if len(used) != 3:
+        return False
+    # Product readback checks pinnedSummary. Independently bind the recorded
+    # example and receipt to each member, including the two omission controls.
+    example = None
+    for kind, stage in (("held",rejected), ("accepted",rebuilt), *missing.items()):
+        accept = kind == "accepted"
+        reports = stage["reports"]
+        if not isinstance(reports,list) or not exact([stage["exit"],stage["receipt_count"],len(reports)],
+                                                     [0,1,2] if accept else [1,0,1]):
+            return False
+        dropped = []
+        if kind in ("base","rebuilt"):
+            if stage["head"] != rebuilt["head"] or not exact(stage["members"],rebuilt["members"]):
+                return False
+            dropped.append(dict(side=kind,revision=g["base"] if kind == "base" else stage["head"],
+                                exit_code=1 if kind == "base" else 0))
+        if not exact(stage["report_omissions"],dropped) or (not accept and stage["evidence"] is not None):
+            return False
+        expected = "VERIFIED" if accept else "NOT PROVEN"
+        if stage["decisions"] != [f'#{n+1} on {stage["head"]}: {expected}' for n in range(len(reports))]:
+            return False
+        for i,record in enumerate(reports):
+            text = record["record"]
+            if not isinstance(text,str) or not text.endswith("\n") or len(text.encode()) > 12288:
+                return False
+            pin = sha(text.encode())
+            if (pin in used or (accept and pin != pins[i]) or not exact(record,dict(number=i+1,
+                    member_head=stage["members"][i]["head"],status=0 if accept else 4,sha256=pin,record=text))):
+                return False
+            used.add(pin)
+            raw = report(text)
+            decision = raw["decision"]
+            if (not exact(raw["pr"],dict(repo=repo,number=i+1,host=host)) or
+                    not exact(raw["label_definition_version"],1) or raw["source"] != "issue" or
+                    raw["base"] != g["base"] or raw["head"] != stage["head"] or raw["verdict"] != expected or
+                    not exact(raw["merge"],dict(state="same",head=stage["head"],target=g["base"])) or
+                    raw["blocked"] is not False or raw.get("noProof") or "limit" in raw or "voided" in raw or
+                    decision["merge_authorized"] is not False or decision["head"] != stage["head"] or
+                    decision["base"] != g["base"] or decision["target"] != g["base"]):
+                return False
+            cases = raw["issue_examples"]
+            if cases["truncated"] is not False or len(cases["rows"]) != 1:
+                return False
+            case = cases["rows"][0]
+            if example is None:
+                example = case["example"]
+            before = "unknown" if kind == "base" else "fail"
+            after = "unknown" if kind == "rebuilt" else "fail" if kind == "held" else "pass"
+            if not digest(example,24) or not exact(case,dict(check=1,example=example,base=before,head=after,merge="same_as_head")):
+                return False
+            if accept:
+                if (raw.get("failed") or raw.get("protected") or raw.get("suiteUnjudged") or
+                        raw["proof"]["stands"] is not True or decision["outcome"] != "verified" or
+                        decision["basis"] != "independent_check"):
+                    return False
+            else:
+                reason = {"held":"check still fails on head",
+                          "base":"on the base commit (exit 1) without a readable runner report",
+                          "rebuilt":"on head (exit 0) without a readable runner report"}[kind]
+                if (decision["outcome"] == "verified" or not isinstance(raw["reasons"],list) or
+                        not any(isinstance(r,str) and reason in r for r in raw["reasons"])):
+                    return False
+    return True
+
+
+def standalone_group(raw, gate_log):
+    """Only the exact, unique receipt emitted by the standalone queue suite qualifies."""
+    if not raw or len(raw) > 128 * 1024:
+        return {}
+    rows = [line.lstrip() for line in gate_log.splitlines()
+            if re.match(r"^ENTERPRISE_GROUP_REPORT(?:\s|$)", line.lstrip())]
+    if len(rows) != 1 or not rows[0].startswith("ENTERPRISE_GROUP_REPORT "):
+        return {}
+    pin = report(rows[0][len("ENTERPRISE_GROUP_REPORT "):])
+    if not exact(pin, dict(scope="local_git_and_synthetic_sandbox", sha256=sha(raw))):
+        return {}
+    return report(raw)
+
+
+def group_proof(g, repo, host):
+    try:
+        original, other, replacement = g["standalone"]
+        held, revised = g["held"], g["rebuilt"]
+        if g["schema"] != "loki.enterprise-group/1" or (g["host"], g["repo"]) != (host, repo):
+            return False
+        if g["source"] != "local_git_and_synthetic_sandbox":
+            return False
+        commits = [g["base"], held["head"], revised["head"]]
+        for member, number in ((original, 1), (other, 2), (replacement, 2)):
+            commits.append(member["head"])
+            decision = member["decision"]
+            reference = decision["evidence_ref"]
+            if (not exact([member["number"], member["verdict"]], [number, "VERIFIED"]) or
+                    not isinstance(reference, str) or not reference.startswith("sha256:") or not digest(reference[7:]) or
+                    not exact(decision, dict(version=1, head=member["head"], base=g["base"], target=g["base"],
+                        evidence_ref=reference, outcome="verified", basis="independent_check",
+                        follow_up="check_delivery_policy", merge_authorized=False))):
+                return False
+        if not all(digest(h, 40) for h in commits) or len(set(commits)) != len(commits):
+            return False
+        for item, second in ((held, other), (revised, replacement)):
+            if not exact(item["members"], [dict(number=1, head=original["head"]), dict(number=2, head=second["head"])]):
+                return False
+        # The rejected group's evidence must be absent. The fresh receipt
+        # must identify both members on this candidate and default branch.
+        proof = revised["evidence"]
+        pins = [item["evidence_sha256"] for item in proof["members"]]
+        if (held["evidence"] is not None or len(pins) != 2 or not all(digest(p) for p in pins) or pins[0] == pins[1] or
+                not exact(proof, dict(host=host, repo=repo, branch="main", base=g["base"], head=revised["head"],
+                    members=[dict(m, evidence_sha256=pin) for m,pin in zip(revised["members"],pins)]))):
+            return False
+        return group_reports(g, repo, host, pins)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
+        return False
+
+
+def stream_position(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,19}-(?:0|[1-9][0-9]{0,19})", value):
+        return None
+    return tuple(map(int, value.split("-")))
+
+
+def replayed_deliveries(observed):
+    cancelled, paid = observed["recovery"], observed["ordinary_delivery"]
+    first, second = (stream_position(row["stream_id"]) for row in (cancelled, paid))
+    return bool(first and second and first < second and
+                all(digest(cancelled["redis_" + phase], 40) for phase in ("before", "after")) and
+                cancelled["redis_before"] != cancelled["redis_after"] and
+                all(exact([row["attempts"], row["worker_exit"]], [[1, 2], 73]) for row in (cancelled, paid)) and
+                exact([cancelled["pending_after_recovery"], observed["pending_after_completion"]], [0, 0]))
+
+
+def order_proof(row):
+    try:
+        first, second = row["orders"]
+        return (row["schema"] == "loki.enterprise-cancellation/1" and row["broker"] == "redis_streams" and
+                row["evidence"] == "standalone_offline_fixture" and digest(row["proof_sha256"]) and digest(row["composite_sha256"]) and
+                set(row["commits"]) == {"example/orders", "example/store", "example/fulfillment"} and
+                all(digest(h, 40) for h in row["commits"].values()) and
+                exact(first,dict(id="A",status="cancelled",actor="Lee",shipments=0,refunds=1)) and
+                exact(second,dict(id="B",status="shipped",actor=None,shipments=1,refunds=0)) and
+                replayed_deliveries(row) and omission_proof(row))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
+def omission_matrix(row, body):
+    """Reconstruct each required comparison from the three pinned histories."""
+    try:
+        compact, workspace = row["omission"], body["workspace"]
+        goal = "Cancellation wins once, keeps the original actor and prevents shipping while other orders still ship once"
+        ids = ["example/orders", "example/store", "example/fulfillment"]
+        members = workspace["members"]
+        expanded = members[0]["expanded"]
+        bases = {m["id"]: m["base"] for m in members}
+        heads = row["commits"]
+        pins = [*bases.values(), *heads.values(), expanded]
+        if (len(set(pins)) != 7 or not all(digest(h, 40) for h in pins) or
+                set(heads) != set(ids) or not exact(members, [
+                    dict(id=repo, key=key, base=bases[repo], head=heads[repo], **({"expanded": expanded} if i == 0 else {}))
+                    for i, (repo, key) in enumerate(zip(ids, (".", "store", "fulfillment")))]) or
+                body["schema"] != "loki.v10.program-composite/1" or body["goal_sha256"] != sha(goal.encode()) or
+                body["run_id"] != "prog-" + sha((goal + heads[ids[2]]).encode())[:16] or
+                body["verdict"] != "VERIFIED" or workspace["goal_verdict"] != "VERIFIED" or
+                body["composite_sha256"] != row["composite_sha256"] or
+                not all(digest(v) for v in (row["proof_sha256"], row["composite_sha256"],
+                                           compact["composite_file_sha256"], compact["signer_sha256"]))):
+            return False
+        proof = dict(assertion=goal, script_sha256=row["proof_sha256"], essential=ids)
+        observations = []
+        for phase, omitted in [("base", None), ("expanded", None), ("final", None), *(("without", repo) for repo in ids)]:
+            commits = dict(bases if phase == "base" else heads)
+            if phase == "expanded":
+                commits[ids[0]] = expanded
+            if omitted:
+                commits[omitted] = bases[omitted]
+            red = phase in ("base", "without")
+            marker = ("FAIL " if red else "PASS ") + goal + "\n"
+            observations.append(dict(phase=phase, commits=commits, exit=1 if red else 0,
+                                      result="assertion" if red else "pass", output_sha256=sha(encoded([marker, ""])),
+                                      **({"without": omitted} if omitted else {})))
+        return (exact(workspace["proof"], proof) and exact(workspace["observations"][:6], observations) and
+                exact(compact, dict(schema="loki.enterprise-omission/1", integrity="VERIFIED", program_outcome="VERIFIED",
+                                    signer_sha256=compact["signer_sha256"], composite_file_sha256=compact["composite_file_sha256"],
+                                    members=members, proof=proof, observations=observations)))
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError, RecursionError):
+        return False
+
+
+def omission_proof(row):
+    """Read the fixture's original signed workspace. No submitted program or script is run."""
+    import base64
+    try:
+        folder = root / "cancellation-workspace"
+        def read(name, limit=65536):
+            path = folder / name
+            info = path.lstat()
+            expect(info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600, "unsafe workspace evidence")
+            return distribution_receipt_bytes(path, limit)
+
+        raw, public = read("composite.json"), read("signer.pub", 256)
+        body, compact = report(raw), row["omission"]
+        order = report(distribution_receipt_bytes(root / "linked-order.json", 2_000_000))
+        if (not omission_matrix(row, body) or order["schema"] != "loki.linked-order-operation/1" or
+                order["scope"] != "isolated_offline_customer_operation" or not exact(order["workspace_revisions"], row["commits"]) or
+                order["workspace_composite_sha256"] != row["composite_sha256"] or
+                not sha(raw) == compact["composite_file_sha256"] == order["workspace_composite_file_sha256"] or
+                not sha(public) == compact["signer_sha256"] == order["workspace_signer_sha256"] or
+                sha(read("cancel.sh", 262144)) != row["proof_sha256"]):
+            return False
+        workspace = body["workspace"]
+        orders, store, worker = workspace["members"]
+        steps = [(orders, ".", "expand", orders["base"], orders["expanded"]),
+                 (store, "store", None, store["base"], store["head"]),
+                 (worker, "fulfillment", "migrate", worker["base"], worker["head"]),
+                 (orders, "home~contract", "contract", orders["expanded"], orders["head"])]
+        names = [s[1] for s in steps]
+        compat = workspace["compatibility"]
+        goal = workspace["proof"]["assertion"]
+        ordinary = "An ordinary order ships once and a cancelled order stays cancelled"
+        if (set(workspace) != {"name", "revision", "members", "observations", "proof", "compatibility", "goal_verdict"} or
+                workspace["name"] != "checkout" or not digest(workspace["revision"]) or
+                not exact(body["label_definition_version"], 1) or
+                len(body["steps"]) != 4 or body["rollback_order"] != names[::-1] or
+                not exact(body["interface_tests"], [dict(line=goal, needs=names[:3], passed=True)]) or
+                not exact(body["calls"], [{"from":"fulfillment", "to":".", "kind":"package", "name":"orders", "path":"worker.go", "line":3}]) or
+                not digest(compat["script_sha256"]) or compat["path_sha256"] != sha(b"compat.sh") or
+                compat["order"] != names or compat["assertion"] != ordinary):
+            return False
+        # Each local test went red on its own predecessor and green on its
+        # exact successor. A generated service test is not a model run.
+        states = [{m["id"]: m["base"] for m in workspace["members"]}]
+        for step, (member, name, phase, before, after) in zip(body["steps"], steps):
+            part = member["id"].split("/")[1] + ("-" + phase if phase else "")
+            receipt = part + "-" + after + ".json"
+            raw = read(receipt)
+            child = report(raw)
+            test = "retire.mjs" if phase == "contract" else "test.mjs"
+            test_hash = child["before"]["sha256"]
+            proof = child["proof"]
+            candidate = dict(id=test, reading="old-test", author="old", before="assertion", standin="not needed",
+                             after="pass", statement=None, rests_on=None, kept_lines_ran=None)
+            if (not digest(test_hash) or set(proof) != {"stands", "by", "why", "candidates"} or
+                    proof["stands"] is not True or proof["by"] != test or not isinstance(proof["why"], str) or
+                    not exact(proof["candidates"], [candidate]) or
+                    not exact(child, dict(fixture="local service test", verdict="VERIFIED", proof=proof,
+                        before=dict(commit=before, file=test, sha256=test_hash, outcome="FAIL"),
+                        after=dict(commit=after, file=test, sha256=test_hash, outcome="PASS"))) or
+                    not exact(step, dict(name=name, title=member["id"], origin=None, branch="main", owners=[],
+                        base=before, head=after, label="VERIFIED", proofs=[dict(part=part, phase=phase, verdict="VERIFIED",
+                        proof=proof, receipt=receipt, receipt_sha256=sha(raw))]))):
+                return False
+            states.append({**states[-1], member["id"]: after})
+        passed = dict(exit=0, result="pass", output_sha256=sha(encoded(["PASS " + ordinary + "\n", ""])))
+        walk = [dict(phase="forward", commits=states[0], **passed)]
+        walk.extend(dict(phase="forward", step=n, commits=s, **passed) for n,s in zip(names, states[1:]))
+        walk.extend(dict(phase="reverse", step=n, commits=s, **passed) for n,s in zip(names[::-1], states[-2::-1]))
+        if not exact(workspace["observations"][6:], walk):
+            return False
+        # Reuse the canonical Ed25519 composite reader. The public key here
+        # belongs to this fixture only. It conveys no worker or observer grant.
+        der = base64.b64decode(public.splitlines()[1], validate=True)
+        if (len(der) != 44 or der[:12] != bytes.fromhex("302a300506032b6570032100") or
+                public != b"-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(der) + b"\n-----END PUBLIC KEY-----\n"):
+            return False
+        return writer_rehearsal_signatures(dict(writer_public_key=der[12:].hex(),
+            observer_public_key=distribution_receipt_bytes(root / "keys/observer.pin", 64).decode()), body, [], [])
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError, OSError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
+def pending_dispatch_proof(observed, service_windows, broker, order_ref, policy_sha256):
+    """The cancelled order must actually reach fulfillment before the pending message is acknowledged."""
+    held=observed.get("pending_cancellation_dispatch")
+    message="missing or inconsistent pending cancellation dispatch"
+    expect(isinstance(held,dict) and digest(order_ref) and digest(policy_sha256), message)
+    cancellation=observed["recovery"]["stream_id"]
+    attempt=stream_position(held.get("stream_id"))
+    first, last=stream_position(cancellation), stream_position(observed["ordinary_delivery"]["stream_id"])
+    expect(first and attempt and last and first < attempt < last, message)
+    decision=dict(order_id="A", order_ref=order_ref, policy_sha256=policy_sha256, stream_id=held["stream_id"],
+                  status="cancelled", decision="refused", reason="cancelled", shipments=0, refunds=1)
+    expect(exact(held, dict(decision,cancellation_stream_id=cancellation, attempts=[1],pending_after_attempt=1,worker_exit=0)) and
+           exact(broker.get("pending_cancellation_dispatch"),held) and len(service_windows)==2 and
+           all(exact(w["observation"].get("pending_refusal"),dict(decision,attempt=1)) for w in service_windows), message)
+    expect(exact(service_windows[0]["observation"].get("pending_cancellation"),
+                 dict(stream_id=cancellation,consumer="worker-0",attempts=1)) and
+           service_windows[1]["observation"].get("pending_cancellation","absent") is None, message)
+    return sha(encoded(held))
+
+
+def payment_repair(row):
+    """Require continuity within P51 only. P50 and the queue have separate intakes."""
+    def instant(value):
+        stamp = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if stamp.utcoffset() is None:
+            raise ValueError("missing time zone")
+        return stamp
+
+    def required(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    try:
+        if row["schema"] != "loki.enterprise-payment-repair/1" or row["installation_evidence"] != "signed_fixture_installations" or row["interruption_evidence"] != "receiver_report_missing_then_resampled":
+            return False
+        left, right = row["installations"]
+        if [left["target"], right["target"]] != ["orders", "charges"] or left["deployment"] == right["deployment"]:
+            return False
+        if (not digest(left["repository_sha256"]) or not digest(left["confirmation"]) or
+                any(left[k] != right[k] for k in ("repository_sha256","revision","confirmation")) or
+                left["signed_record_sha256"] == right["signed_record_sha256"]):
+            return False
+        identity = ("target", "environment", "revision", "deployment")
+        for install in (left, right):
+            if not required(install["deployment"]) or not digest(install["revision"], 40) or install["environment"] != "staging" or not digest(install["signed_record_sha256"]):
+                return False
+            binding = ["loki.journey-report/1", install["repository_sha256"], install["target"], install["environment"],
+                       install["setup"], install["deployment"], install["revision"], install["not_before"], [["total",install["confirmation"]]]]
+            if install["setup"] != sha(install["target"].encode()) or sha(encoded(binding)) != install["service_boundary_sha256"]:
+                return False
+        # These are the approved synthetic intake values in P51. Opening and closing
+        # reports agreeing with each other cannot redefine the expected charge.
+        order, event = "a" * 64, sha(b"first")
+        wanted, wrong = (sha(encoded([event, "USD", v])) for v in (302, 604))
+        orders = sha((order + "\n").encode())
+        outcomes = sha((order + " " + wanted + "\n").encode())
+        intake = sha(encoded(["loki-payments-v3",left["service_boundary_sha256"],right["service_boundary_sha256"],orders,outcomes]))
+        if (row["expected_operations_sha256"] != orders or row["expected_outcomes_sha256"] != outcomes or
+                row["boundary_sha256"] != intake or row["order_ref"] != sha(encoded(["payment-order",intake,order])) or
+                row["repair"] != sha(encoded(["adjust",intake,order,wrong,wanted]))):
+            return False
+        failed, corrected = row["failed"], row["corrected"]
+        first, failure, settlement = failed["first_payment"], failed["payment"], corrected["payment"]
+        if [item["state"] for item in (first, failure, settlement)] != ["outstanding", "outstanding", "observed_clear"]:
+            return False
+        if not required(row["order_ref"]) or not required(row["incident"]):
+            return False
+        records = [row["recovery_record"]]
+        for item in (first, failure, settlement):
+            if (item["order"], item["deployment"], item["intake"]) != (row["order_ref"], left["deployment"], row["boundary_sha256"]):
+                return False
+            if not digest(item["sha256"]) or not digest(item["outcome_sha256"]) or type(item["generation"]) is not int:
+                return False
+            records.append(item["record"])
+        if (not 0 < first["generation"] < failure["generation"] < settlement["generation"] or
+                len({first["sha256"],failure["sha256"],settlement["sha256"]}) != 3 or
+                not max(instant(i["not_before"]) for i in (left,right)) <= instant(first["observed_at"]) or
+                not instant(first["observed_at"]) <= instant(first["observed_through"]) <= instant(row["interrupted_at"]) or
+                not instant(first["observed_through"]) < instant(failure["observed_at"]) or
+                not instant(failure["observed_through"]) < instant(settlement["observed_at"])):
+            return False
+        if failure["sha256"] != row["failed_report_sha256"] or settlement["sha256"] != row["settlement_report_sha256"]:
+            return False
+        action = row["repair_action"]
+        if action["kind"] != "compare_and_set_adjustment" or action["ref"] != row["repair"] or action["at"] != row["repaired_at"] or action["order_ref"] != row["order_ref"]:
+            return False
+        if [i["outcome_sha256"] for i in (first,failure,settlement)] != [wrong,wrong,wanted]:
+            return False
+        if (action["prior_outcome_sha256"], action["corrected_outcome_sha256"]) != (failure["outcome_sha256"], settlement["outcome_sha256"]):
+            return False
+        times = [first["observed_at"], row["interrupted_at"], failure["observed_at"], failure["observed_through"],
+                 row["repaired_at"], settlement["observed_at"], settlement["observed_through"], row["recovered_at"]]
+        if list(map(instant, times)) != sorted(map(instant, times)):
+            return False
+        for stage, result in ((failed, (True, False)), (corrected, (True, True))):
+            if stage["incident"] != row["incident"] or any(stage[k] != left[k] for k in identity) or len(stage["services"]) != 2:
+                return False
+            for observation, install, ok in zip(stage["services"], (left, right), result):
+                if (observation["ok"] is not ok or observation["journey"] != "total" or not digest(observation["sha256"]) or
+                        type(observation["generation"]) is not int or observation["generation"] < stage["payment"]["generation"]):
+                    return False
+                if any(observation[k] != install[k] for k in (*identity, "service_boundary_sha256")):
+                    return False
+                records.append(observation["record"])
+                start = stage["payment"]["observed_through"]
+                end = row["recovered_at"] if stage is corrected else row["repaired_at"]
+                if not instant(start) <= instant(observation["observed_at"]) <= instant(end):
+                    return False
+        return all(map(required, records)) and len(set(records)) == len(records)
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError):
+        return False
+
+
+def encoded(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def candidate_checkout(checkout, revision, *, detached=False):
+    if not digest(revision, 40) or checkout.is_symlink() or not (checkout / ".git").exists():
+        return False
+
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+    def git(*args):
+        return subprocess.check_output(["git", "--no-replace-objects", "--no-optional-locks", "-C", str(checkout),
+                                        "-c", "core.fsmonitor=false", "-c", "core.filemode=true", *args],
+                                       stderr=subprocess.DEVNULL, timeout=30, env=env)
+
+    try:
+        return (pathlib.Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n"))).resolve() == checkout.resolve() and
+                (not detached or git("rev-parse", "--abbrev-ref", "HEAD").strip() == b"HEAD") and
+                git("rev-parse", "--verify", "HEAD^{commit}").strip() == revision.encode("ascii") and
+                all(entry.startswith(b"H ") for entry in git("ls-files", "-v", "-z").split(b"\0") if entry) and
+                not git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
+def candidate_build(checkout, scratch, snapshot):
+    """Reopen both trees while the detached build still exists, including at report sealing."""
+    try:
+        if len(snapshot) != 9 or snapshot[1].split() != [sha(b""), "-"] or snapshot[8] != sha(b""):
+            return False
+        revision = snapshot[0]
+        for tree, bundle, detached in ((checkout, scratch / "primary", False),
+                                       (scratch / "rebuild", scratch / "rebuild", True)):
+            if (not candidate_checkout(tree, revision, detached=detached) or
+                    list(build_identity(tree, bundle)) != snapshot[2:8]):
+                return False
+        return True
+    except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
+def distribution_receipt_bytes(path, limit=65536):
+    if not path.is_absolute() or path.resolve(strict=True) != path:
+        raise ValueError("distribution receipt needs an exact file")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        opened = os.fstat(f.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not 0 < opened.st_size <= limit:
+            raise ValueError("invalid distribution receipt")
+        raw = f.read(limit + 1)
+        current = path.stat(follow_symlinks=False)
+        if (len(raw) != opened.st_size or not os.path.samestat(opened, current) or
+                (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) !=
+                (current.st_size, current.st_mtime_ns, current.st_ctime_ns)):
+            raise ValueError("distribution receipt changed")
+        return raw
+
+
+def package_match(checkout, revision, package, expected_head, expected_sha):
+    """Bind the release workflow's stamped archive to this local checkout.
+    A supplied digest alone cannot authenticate a registry or public release."""
+    if revision != expected_head or not digest(expected_sha) or not candidate_checkout(checkout, revision):
+        return False
+    try:
+        import runpy
+        path = pathlib.Path(package)
+        if not path.is_absolute() or path.resolve(strict=True) != path or not path.is_file():
+            return False
+        version = content(checkout / "VERSION").decode("ascii").strip()
+        manifest = report(content(checkout / "package.json"))
+        if not version or manifest.get("name") != "loki-mode" or manifest.get("version") != version:
+            return False
+        # Use the assessor's own release reader, never code from the submitted archive.
+        reader = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "release_evidence.py"
+        compare = runpy.run_path(str(reader))["package_identity"]
+        actual, error = compare(path, version, manifest, checkout, revision, require_head=True)
+        return error is None and actual == expected_sha and candidate_checkout(checkout, revision)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        return False
+
+
+def distribution_record(checkout, revision, package, expected_sha, folder):
+    """Compare retained npm responses against a separately supplied workflow digest.
+    No requests, package installation or action on a tag is performed here.
+    """
+    import base64, runpy
+    if (not digest(revision, 40) or not digest(expected_sha) or not folder.is_absolute() or
+            folder.resolve(strict=True) != folder or not folder.is_dir()):
+        raise ValueError("invalid custody inputs")
+    version = content(checkout / "VERSION").decode("ascii").strip()
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
+        raise ValueError("expected a stable version")
+    url = f"https://registry.npmjs.org/loki-mode/-/loki-mode-{version}.tgz"
+    # The capture must identify the actual publisher attempt. A later pack
+    # of an existing version cannot supply this record on its own.
+    publisher_raw = distribution_receipt_bytes(folder / "publisher.json", 4096)
+    publisher = report(publisher_raw)
+    ids = {k:publisher.get(k) for k in ("run_id","pack_attempt","publish_attempt")}
+    if (not all(isinstance(v,str) and re.fullmatch("[1-9][0-9]{0,19}",v) for v in ids.values()) or
+            int(ids["pack_attempt"]) > int(ids["publish_attempt"]) or
+            not exact(publisher,dict(schema="loki.npm-publisher/1",package="loki-mode",version=version,
+                                     revision=revision,sha256=expected_sha,result="published",**ids))):
+        raise ValueError("missing or inconsistent original publication attempt")
+    archive = distribution_receipt_bytes(pathlib.Path(package), 128 * 1024 * 1024)
+    if sha(archive) != expected_sha:
+        raise ValueError("archive differs from the original publication digest")
+    integrity = "sha512-" + base64.b64encode(hashlib.sha512(archive).digest()).decode("ascii")
+    del archive
+    pins = {}
+    for name in ("version", "latest", "next"):
+        raw = distribution_receipt_bytes(folder / (name + ".json"), 2 * 1024 * 1024)
+        metadata = report(raw)
+        dist = metadata.get("dist")
+        if (metadata.get("name") != "loki-mode" or metadata.get("version") != version or
+                metadata.get("gitHead") != revision or not isinstance(dist, dict) or
+                dist.get("tarball") != url or dist.get("integrity") != integrity):
+            raise ValueError("missing, stale or conflicting registry metadata for " + name)
+        pins[name] = sha(raw)
+    if not package_match(checkout, revision, package, revision, expected_sha):
+        raise ValueError("the stamped package does not match the clean candidate")
+    manifest = report(content(checkout / "package.json"))
+    reader = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "release_evidence.py"
+    inventory = runpy.run_path(str(reader))["inventory"]
+    return dict(schema="loki.npm-distribution/2", package="loki-mode", version=version, revision=revision,
+                publisher=dict(**ids,record_sha256=sha(publisher_raw)),
+                sha256=expected_sha, integrity=integrity, tarball=url, tags=["latest","next"],
+                files=len(inventory(checkout, manifest["files"])), metadata_sha256=pins)
+
+
+def distribution_match(checkout, revision, args):
+    """Offline agreement cannot authenticate the publisher or the custodian."""
+    if len(args) != 7 or args[3] != "--distribution-receipt" or args[5] != "--distribution-receipt-sha256":
+        return False
+    package, expected_head, expected_sha, _, receipt, _, pin = args
+    try:
+        if expected_head != revision or not digest(pin):
+            return False
+        path = pathlib.Path(receipt)
+        raw = distribution_receipt_bytes(path)
+        if sha(raw) != pin:
+            return False
+        expected = distribution_record(checkout, revision, package, expected_sha, path.parent)
+        row = report(raw)
+        return (exact(row,expected) and distribution_receipt_bytes(path) == raw and
+                sha(distribution_receipt_bytes(path.parent / "publisher.json",4096)) == expected["publisher"]["record_sha256"] and
+                all(sha(distribution_receipt_bytes(path.parent / (name + ".json"), 2 * 1024 * 1024)) == value
+                    for name, value in expected["metadata_sha256"].items()))
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, OverflowError):
+        return False
+
+
+def retained_distribution(row, sources, revision, package_sha, receipt_sha):
+    """Compare the assessment against the launcher's pins, independent of supplied hashes in the report."""
+    try:
+        if not (digest(revision, 40) and digest(package_sha) and digest(receipt_sha)):
+            return False
+        lifecycle, checks = row["lifecycle"], row["checks"]
+        archive = lifecycle["archive"]
+        executables = sources["before"]["executables"]
+        return (set(executables) == {"cli", "hub", "ui", "app", "app_bundle", "toolchain"} and
+                all(digest(value) for value in executables.values()) and
+                all(sources[name]["revision"] == revision and sources[name]["executables"] == executables
+                    for name in ("before", "rebuilt", "after")) and
+                checks["candidate_bound"] is True and checks["release_archive"] is True and
+                lifecycle["post_release_evidence"] is True and archive["scope"] == "local_release_archive" and
+                archive["requested"] is True and archive["matched"] is True and archive["publication_confirmed"] is False and
+                row["revision"] == archive["revision"] == revision and archive["package_sha256"] == package_sha and
+                archive["distribution_receipt_sha256"] == receipt_sha)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--compare-package"]:
+    if len(sys.argv) != 10 or not distribution_match(pathlib.Path.cwd(), sys.argv[2], sys.argv[3:]):
+        sys.exit("The distribution receipt, stamped archive, revision, digest or executable files differ.")
+    sys.exit(0)
+
+
+def exact(actual, wanted):
+    """Require equality including JSON types. In particular True is not a count of 1."""
+    return json.dumps(actual, sort_keys=True, allow_nan=False) == json.dumps(wanted, sort_keys=True, allow_nan=False)
+
+
+def suite_names():
+    # The runner owns the roster. The submitted receipt cannot select it.
+    runner = pathlib.Path(__file__).resolve().parents[2] / "scripts/local-ci.sh"
+    roster = re.search(r"(?m)^TESTS=\(([^)]+)\)", content(runner).decode(errors="replace"))
+    return roster[1].split() if roster else []
+
+
+def retained_coverage(trace):
+    """Preserve only recognized execution boundaries from the linked observation."""
+    limits = dict(hub_restarted_before_commit=True, worker_credential_recovery="not_exercised",
+                  worker_exit_readback="owner_after_revocation", unknown_finish="reconcile",
+                  preterminal_worker_loss="isolated_owner_settlement", preterminal_unknown="reconcile",
+                  prior_charge_source="baseline_before_activation", group_package_checks="synthetic_stand_in",
+                  work_scope="offline_managed_worktree", provider="local_cli_stand_in")
+    if not isinstance(trace, dict):
+        return None
+    return limits if all(type(trace.get(k)) is type(v) and trace[k] == v for k, v in limits.items()) else None
+
+
+def single_rehearsal_report(row):
+    """Check the bounded fixture marker. No independent journal is retained here."""
+    try:
+        pins = ("assignment_sha256","expectation_sha256","terminal_result_sha256","protected_sha256",
+                "installation_sha256","boundary_sha256","missed_sha256","recovered_sha256")
+        if (set(row) != {"rc","fail_count","interrupted","schema","scope","item_id","request_ref","repo","program",
+                         "base","head","stages","recovery","history_reopened","scope_withdrawn",*pins} or
+                not exact([row["rc"],row["fail_count"],row["interrupted"],row["history_reopened"],row["scope_withdrawn"]],
+                          [0,0,False,True,True]) or
+                row["schema"] != "loki.fixture.single-rehearsal/1" or row["scope"] != "offline_fixture" or
+                row["recovery"] != "operator_correction" or row["repo"] != "acme/api" or
+                row["request_ref"] != "req-b24e4666-6cbc-44cb-b351-43031e9f8d84" or
+                row["program"] != sha(b"Restore successful order dispatch.")[:16] or
+                not re.fullmatch(r"q-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", row["item_id"]) or
+                not all(digest(row[k],40) and row[k] != "0"*40 for k in ("base","head")) or row["base"] == row["head"] or
+                not all(digest(row[k]) and row[k] != "0"*64 for k in pins) or row["missed_sha256"] == row["recovered_sha256"]):
+            return None
+        stages = row["stages"]
+        if (not isinstance(stages,list) or len(stages) != 2 or
+                any(set(s) != {"environment","move","head","archive_sha256"} or s["environment"] != e or
+                    s["head"] != row["head"] or not digest(s["archive_sha256"]) or s["archive_sha256"] == "0"*64 or
+                    not re.fullmatch(r"ship-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{6}",s["move"])
+                    for s,e in zip(stages,("preview","staging"))) or stages[0]["move"] == stages[1]["move"] or
+                stages[0]["archive_sha256"] != stages[1]["archive_sha256"]):
+            return None
+        return dict(scope="offline_fixture", evidence="fixture_reported", repo=row["repo"], item=row["item_id"],
+                    program=row["program"], base=row["base"], head=row["head"], stages=stages,
+                    **{k:row[k] for k in pins}, outcome="reported_miss_correction_and_recovery")
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return None
+
+
+def hub_postgres_report(row):
+    """Preserve child completion and named SQLite-only omissions from the fixture."""
+    allowed = {"ingest","migration-991","on-disk-tenancy-status","dropped-tenancy-tables","migration-order","dropped-queue-table"}
+    try:
+        omitted = row["sqlite_only_omissions"]
+        if (not isinstance(omitted,list) or len(omitted) > len(allowed) or
+                not all(isinstance(v,str) and v in allowed for v in omitted) or len(set(omitted)) != len(omitted) or
+                not exact(row,dict(rc=0,fail_count=0,interrupted=False,complete=True,children=8,sqlite_only_omissions=omitted))):
+            return None
+        return dict(scope="offline_fixture", evidence="fixture_reported", children=8, sqlite_only_omissions=omitted)
+    except (KeyError, TypeError):
+        return None
+
+
+def repository_coverage(trace, checks, handoff, group, writers, linked_complete, inventory_size, single=None):
+    """Summarize corroborated paths without deriving qualification from inventory."""
+    base = dict(status="unavailable", correct_eligible=None, incorrect_eligible=None,
+                false_approvals=None, false_holds=None, undecided=None)
+    result = dict(schema="loki.enterprise-repository-coverage/1", scope="offline_simulation",
+                  inventory=dict(expected=inventory_size, registered=None, users_at_intake=None,
+                                 active_memberships=None, organisations=None, teams=None),
+                  readiness=dict(static_manifest_observed=None, static_manifest_unread=None,
+                                 runnable_ready=None, runnable_unread=None, manifest=None),
+                  paths=dict(first_verification=None, rebuilt_group=None, paired_issue=None, two_writer=None, single_rehearsal=None),
+                  independent_decisions=base)
+    keys = ("users_at_intake", "active_memberships", "organisations", "repositories", "teams")
+    manifest = trace.get("static_manifest_identity")
+    if (checks.get("inventory") is True and isinstance(manifest, dict) and
+            digest(trace.get("matrix_sha256")) and digest(trace.get("readiness_probe_sha256")) and
+            exact([trace.get(k) for k in keys], [100, 99, 24, inventory_size, 48]) and
+            exact([trace.get(k) for k in ("static_manifest_observed", "static_manifest_unread", "runnable_ready", "runnable_unread")],
+                  [1, inventory_size - 1, 0, inventory_size])):
+        result["inventory"].update({k: trace[k] for k in keys if k != "repositories"}, registered=trace["repositories"])
+        result["readiness"].update({k: trace[k] for k in (
+            "static_manifest_observed", "static_manifest_unread", "runnable_ready", "runnable_unread")}, manifest=manifest)
+    paths = result["paths"]
+    if checks.get("negative_control") is True:
+        paths["first_verification"] = dict(scope="synthetic_sandbox", repo=handoff["repository"], issue=handoff["change"],
+                                           base=handoff["base"], head=handoff["head"], outcome="held_image_unavailable")
+    if checks.get("group") is True:
+        paths["rebuilt_group"] = dict(scope=group["source"], repo=group["repo"], host=group["host"], base=group["base"],
+                                     held_head=group["held"]["head"], rebuilt_head=group["rebuilt"]["head"],
+                                     outcome="held_then_verified")
+    if (linked_complete is True and result["readiness"]["manifest"] is not None and
+            isinstance(trace.get("paired_repository_identities"), list) and len(trace["paired_repository_identities"]) == 2):
+        paths["paired_issue"] = dict(scope="offline_managed_worktree", issue=trace["issue"], item=trace["item"],
+            request_sha256=trace["request_sha256"], repositories=trace["paired_repository_identities"],
+            merged_commit=trace["merged_commit"], group_sha256=trace["group_sha256"],
+            release_sha256=trace["release_sha256"], boundary_sha256=trace["boundary_sha256"],
+            credit_sha256=trace["credit_sha256"], outcome="held_repaired_observed_and_learned")
+    if checks.get("scoped_writer_rehearsal") is True:
+        paths["two_writer"] = dict(scope="offline_fixture", item=writers["item_id"], program=writers["program"],
+            protected_sha256=writers["protected_sha256"], evidence_sha256=writers["evidence_sha256"],
+            repositories=[dict(host=m["host"], repo=m["repo"], role="writer", base=m["base_sha"])
+                          for m in writers["members"]],
+            stages=[dict(environment=s["environment"], move=s["move_id"], repositories=[
+                dict(repo=c["repo"], head=c["head"], deployment=c["deploy_id"]) for c in s["children"]]) for s in writers["stages"]],
+            outcome="held_repaired_and_observed")
+    if checks.get("single_rehearsal") is True:
+        paths["single_rehearsal"] = single_rehearsal_report(single)
+    return result
+
+
+def retained_repository_coverage(row, revision, archive, link, merge, handoff, group, writers, evidence, recheck, learning, single=None):
+    """Match the bounded assessment to original retained identities. The
+    launcher has independently reopened the candidate and distribution inputs."""
+    try:
+        lifecycle, checks = row["lifecycle"], row["checks"]
+        trace = lifecycle["trace"]
+        if not digest(revision, 40) or row["revision"] != revision or lifecycle["mode"] not in ("standalone", "post_release"):
+            return None
+        if checks.get("single_rehearsal") is True and (single_rehearsal_report(single) is None or
+                not exact(row.get("single_rehearsal"),single)):
+            return None
+        computed = repository_coverage(trace, checks, handoff, group, writers, lifecycle["blocked_link"] is None, 300, single)
+        if not exact(row["repository_coverage"], computed):
+            return None
+        def queue_id(value):
+            return isinstance(value, str) and re.fullmatch(r"q-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", value)
+        def move_id(value):
+            return isinstance(value, str) and re.fullmatch(r"ship-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{6}", value)
+        def name(value):
+            return isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,79}/[a-z0-9][a-z0-9._-]{0,79}", value)
+        def in_scope(entry, source):
+            keys = ("host", "org", "project", "repo", "repository_id", "installation_id")
+            return (exact([entry[k] for k in keys], [source[k] for k in keys]) and
+                    entry["host"] == "github.enterprise.test" and name(entry["repo"]) and
+                    entry["org"] == entry["repo"].split("/")[0] and entry["project"] == "checkout" and
+                    all(type(entry[k]) is int and 0 < entry[k] < 2**53 for k in ("repository_id", "installation_id")))
+        manifest = computed["readiness"]["manifest"]
+        if manifest and (set(manifest) != {"host", "org", "project", "repo", "repository_id", "installation_id", "revision", "probe_sha256"} or
+                not in_scope(manifest, link) or not digest(manifest["revision"], 40) or
+                manifest["revision"] != link["readiness_inspection"]["revision"] or
+                manifest["probe_sha256"] != evidence.get("tenancy-install/linked-installation/readiness-probe.json") or
+                manifest["probe_sha256"] != trace["readiness_probe_sha256"]):
+            return None
+        paths = computed["paths"]
+        negative = paths["first_verification"]
+        if negative and (negative["issue"] != "enterprise-01/repo-001#7" or negative["repo"] != "enterprise-01/repo-001" or
+                not all(digest(negative[k], 40) for k in ("head", "base")) or not evidence.get("handoff.json")):
+            return None
+        rebuilt = paths["rebuilt_group"]
+        if rebuilt and (rebuilt["scope"] != "local_git_and_synthetic_sandbox" or rebuilt["host"] != "github.enterprise.test" or
+                rebuilt["repo"] != "enterprise-01/repo-001" or not evidence.get("group.json") or
+                not all(digest(rebuilt[k], 40) for k in ("base", "held_head", "rebuilt_head"))):
+            return None
+        paired = paths["paired_issue"]
+        if paired:
+            primary, peer = paired["repositories"]
+            if (set(primary) != {"host", "org", "project", "repo", "repository_id", "installation_id", "role"} or
+                    set(peer) != set(primary) | {"head", "tree"} or not in_scope(primary, link) or not in_scope(peer, link["receiver"]) or
+                    primary["role"] != "writer" or peer["role"] != "read_only_receiver" or
+                    primary["installation_id"] != peer["installation_id"] or primary["repository_id"] == peer["repository_id"] or
+                    (primary["repo"], peer["repo"]) != ("enterprise-01/repo-001", "enterprise-01/repo-002") or
+                    peer["head"] != link["receiver"]["head"] or peer["tree"] != link["receiver"]["tree"] or
+                    not all(digest(peer[k], 40) for k in ("head", "tree")) or
+                    not queue_id(paired["item"]) or paired["item"] != link["queue_item_id"] or
+                    paired["issue"] != link["change"] or paired["issue"] != primary["repo"] + "#8" or
+                    paired["request_sha256"] != link["request_sha256"] or paired["merged_commit"] != merge["merge_commit"] or
+                    paired["group_sha256"] != merge["group_receipt_sha256"] or paired["release_sha256"] != merge["artifact"]["archive_sha256"] or
+                    paired["boundary_sha256"] != recheck["boundary_sha256"] or paired["credit_sha256"] != learning["credit_sha256"] or
+                    not digest(paired["merged_commit"], 40) or
+                    not all(digest(paired[k]) for k in ("request_sha256", "group_sha256", "release_sha256", "boundary_sha256", "credit_sha256"))):
+                return None
+        two = paths["two_writer"]
+        if two:
+            repos = ["writer-demo/api", "writer-demo/fulfillment"]
+            if (not queue_id(two["item"]) or not digest(two["program"], 16) or
+                    not digest(two["protected_sha256"]) or two["evidence_sha256"] != evidence.get("two-writers.json") or
+                    [m["repo"] for m in two["repositories"]] != repos or
+                    not all(m["host"] == "github.com" and digest(m["base"], 40) for m in two["repositories"]) or
+                    [s["environment"] for s in two["stages"]] != ["preview", "staging"] or
+                    not all(move_id(s["move"]) and [c["repo"] for c in s["repositories"]] == repos and
+                            all(digest(c["head"], 40) and move_id(c["deployment"]) for c in s["repositories"]) for s in two["stages"])):
+                return None
+        candidate = dict(revision=revision, distribution=None)
+        if lifecycle["mode"] == "post_release" and archive.get("matched") is True:
+            if (archive.get("revision") != revision or not digest(archive.get("package_sha256")) or
+                    not digest(archive.get("distribution_receipt_sha256"))):
+                return None
+            candidate["distribution"] = {k: archive[k] for k in ("package_sha256", "distribution_receipt_sha256")}
+        # Preserve retrieval of the precise detailed assessor record by digest.
+        # Portable summaries carry only fixture repository IDs and opaque pins.
+        return dict(computed, candidate=candidate)
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def retained_suite(row, raw, revision):
+    """Bind the runner's original six fields before its private directory is removed."""
+    try:
+        receipt = row["suite_receipt"]
+        names = suite_names()
+        if (not names or not digest(revision, 40) or row["revision"] != revision or
+                row["checks"]["roster"] is not True or row["checks"]["suite_attempt"] is not True or
+                not exact(row["completed_suites"], len(names)) or
+                row["suite_receipt_sha256"] != sha(raw) or not isinstance(receipt["time"], str)):
+            return None
+        when = datetime.datetime.strptime(receipt["time"], "%Y-%m-%dT%H:%M:%SZ")
+        expected = dict(commit=revision, time=when.strftime("%Y-%m-%dT%H:%M:%SZ"), dirty="no",
+                        exit="0", tests=str(len(names)), suites=" ".join(names))
+        if not exact(receipt, expected) or raw != "".join(f"{k}={v}\n" for k, v in expected.items()).encode():
+            return None
+        return dict(sha256=sha(raw), fields=expected)
+    except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def writer_rehearsal_signatures(evidence, composite, journals, claims):
+    """The two generated fixture keys establish synthetic role separation only."""
+    writer, observer = evidence["writer_public_key"], evidence["observer_public_key"]
+    expect(digest(writer) and digest(observer) and writer != observer, "writer and observer must be distinct fixture keys")
+    checked = subprocess.run(["node","-e", r"""
+const {createHash,createPublicKey,verify}=require("node:crypto");
+const {writer,observer,composite,journals,claims}=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+const hash=s=>createHash("sha256").update(s);
+const key=x=>createPublicKey({key:{kty:"OKP",crv:"Ed25519",x:Buffer.from(x,"hex").toString("base64url")},format:"jwk"});
+const w=key(writer), o=key(observer), x=w.export({format:"jwk"}).x;
+const kid=hash(JSON.stringify({crv:"Ed25519",kty:"OKP",x})).digest("base64url");
+function sorted(v) {
+  if(Array.isArray(v))return "["+v.map(sorted).join(",")+"]";
+  if(v&&typeof v==="object")return "{"+Object.keys(v).sort().map(k=>JSON.stringify(k)+":"+sorted(v[k])).join(",")+"}";
+  return JSON.stringify(v??null);
+}
+const canonical=v=>sorted(v).replace(/[\u0080-\uffff]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"));
+const {verification,composite_sha256,...body}=composite;
+const parts=verification?.jwt?.split(".");
+if(hash(canonical(body)).digest("hex")!==composite_sha256||verification?.kid!==kid||parts?.length!==3||
+   !parts.every(p=>/^[A-Za-z0-9_-]+$/.test(p))||!/^[-_a-zA-Z0-9]{86}$/.test(parts[2]))process.exit(1);
+const [header,payload]=parts.slice(0,2).map(p=>JSON.parse(Buffer.from(p,"base64url")));
+if(header.alg!=="EdDSA"||header.typ!=="JWT"||header.kid!==kid||
+   payload.run_id!==body.run_id||payload.job_id!==body.run_id||payload.receipt_sha256!==composite_sha256||
+   !Number.isSafeInteger(payload.iat)||!verify(null,Buffer.from(parts.slice(0,2).join(".")),w,Buffer.from(parts[2],"base64url")))
+  process.exit(1);
+for(const {signature,...record} of journals.flat()) {
+  if(signature?.alg!=="EdDSA"||signature.kid!==kid||!/^[-_a-zA-Z0-9]{86}$/.test(signature.sig)||
+     !verify(null,Buffer.from(canonical(record)),w,Buffer.from(signature.sig,"base64url")))process.exit(1);
+}
+for(const [message,signature] of claims)
+  if(!/^[0-9a-f]{128}$/.test(signature)||!verify(null,Buffer.from(message),o,Buffer.from(signature,"hex")))process.exit(1);
+"""], input=encoded(dict(writer=writer, observer=observer, composite=composite, journals=journals, claims=claims)),
+       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+    return checked.returncode == 0
+
+
+def writer_rehearsal(row):
+    """Independent local control only. It never supplies a missing event for the enterprise order."""
+    try:
+        if (not exact([row["rc"], row["fail_count"], row["interrupted"]], [0, 0, False]) or
+                row["schema"] != "loki.fixture.writer-rehearsal/1" or row["scope"] != "offline_fixture" or
+                row["goal_sha256"] != sha(b"Restore successful order dispatch.") or row["program"] != row["goal_sha256"][:16] or
+                row["target"] != "orders" or row["terminal"] != "owner_settled" or
+                row["request_ref"] != "req-cb3db205-878f-4a80-a797-cce1752b101a" or not digest(row["trace_id"],32) or
+                not re.fullmatch(r"q-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", row["item_id"]) or
+                not all(digest(row[k]) for k in ("assignment_sha256","workspace_sha256","heads_sha256","expectation_sha256",
+                                                 "terminal_result_sha256","writer_terminal_sha256","composite_sha256","evidence_sha256",
+                                                 "protected_sha256"))):
+            return False
+        if (root / "two-writers.json").stat().st_size > 512 * 1024:
+            return False
+        raw = artifact("two-writers.json")
+        if len(raw) > 512 * 1024 or sha(raw) != row["evidence_sha256"]:
+            return False
+        evidence = report(raw)
+        if (set(evidence) != {"schema","scope","writer_public_key","observer_public_key","composite_text","output_text",
+                             "journals","miss","recovery","protected_text","served_archives","setups","configuration_sha256",
+                             "learning","order_effect","service_ledger","owner_sql"} or evidence["schema"] != "loki.fixture.writer-evidence/1" or
+                evidence["scope"] != "offline_fixture"):
+            return False
+        repos = [(".", "writer-demo/api"), ("fulfillment", "writer-demo/fulfillment")]
+        members, out = row["members"], row["output"]
+        if not isinstance(members,list) or len(members) != 2:
+            return False
+        git = lambda value: digest(value,40) or digest(value)
+        bases = [m["base_sha"] for m in members]
+        expected = [dict(alias=key, host="github.com", repo=repo, base_ref="refs/heads/main", base_sha=base, start_sha=base)
+                    for (key,repo),base in zip(repos,bases)]
+        if (not all(git(b) for b in bases) or not exact(members,expected) or
+                sha(encoded(["loki.goal.writers/1",[list(m.values()) for m in expected]])) != row["workspace_sha256"] or
+                encoded(out).decode() != evidence["output_text"] or sha(encoded(out)) != row["terminal_result_sha256"] or
+                set(out) != {"assignment_sha256","workspace_sha256","heads_sha256","claim_sha256","plan_revision",
+                             "hub_plan_sha256","composite_sha256","integrated_head","watch_id"} or
+                any(out[k] != row[k] for k in ("assignment_sha256","workspace_sha256","heads_sha256")) or
+                not all(digest(out[k]) for k in ("claim_sha256","plan_revision","hub_plan_sha256","composite_sha256")) or
+                not re.fullmatch(r"rq-[0-9]{14}-[a-f0-9]{8}",out["watch_id"])):
+            return False
+        terminal_pin = {k:out[k] for k in ("assignment_sha256","workspace_sha256","heads_sha256","composite_sha256")}
+        if sha(encoded(["loki.goal.writer-terminal/1",terminal_pin,row["item_id"],row["terminal_result_sha256"]])) != row["writer_terminal_sha256"]:
+            return False
+        composite = report(evidence["composite_text"])
+        context = composite["goal_context"]
+        approval = context["workspace_approval"]
+        if (sha(evidence["composite_text"].encode()) != out["composite_sha256"] or
+                composite["composite_sha256"] != row["composite_sha256"] or
+                composite["schema"] != "loki.v10.program-composite/1" or composite["verdict"] != "VERIFIED" or
+                composite["run_id"] != "prog-" + row["program"] or
+                any(composite[k] != row[k] for k in ("goal_sha256","expectation_sha256")) or
+                context["workspace_sha256"] != row["workspace_sha256"] or "receiver_sha256" in context or
+                context["approved_revision"] != out["plan_revision"] or context["hub_plan_sha256"] != out["hub_plan_sha256"] or
+                not exact(approval,dict(revision=approval["revision"],members=expected)) or not digest(approval["revision"])):
+            return False
+        stages = row["stages"]
+        if not isinstance(stages,list) or len(stages) != 2:
+            return False
+        holds = [dict(control="target_missing", environment="preview", status=200),
+                 dict(control="preview_missing", environment="staging", status=200)]
+        ids, reviews = set(), set()
+        signed_steps = composite["steps"]
+        members_seen = composite["workspace"]["members"]
+        if not isinstance(signed_steps,list) or len(signed_steps) != 2:
+            return False
+        order = [step["name"] for step in signed_steps]
+        if sorted(order) != [k for k,_ in repos] or composite["rollback_order"] != list(reversed(order)):
+            return False
+        stage_heads = []
+        for stage,environment in zip(stages,("preview","staging")):
+            children = stage["children"]
+            if (stage["environment"] != environment or not digest(stage["review_sha256"]) or stage["protected_sha256"] != row["protected_sha256"] or
+                    not isinstance(children,list) or len(children) != 2 or
+                    not exact(stage["reconciliation"],dict(pending=200,owner_only=403,ordinary=409,wrong_move=409,
+                        stale_review=409,missing_group=409,reconciled=200,replayed=200,no_redeploy=True))):
+                return False
+            reviews.add(stage["review_sha256"])
+            ids.add(stage["move_id"])
+            revisions = []
+            for (key,repo),base,child in zip(repos,bases,children):
+                if child["repo"] != repo or not git(child["head"]) or child["head"] == base:
+                    return False
+                ids.add(child["deploy_id"])
+                revisions.append([key,repo,child["head"]])
+            if (out["integrated_head"] != children[0]["head"] or
+                    sha(encoded(["loki.goal.writer-heads/1",revisions])) != row["heads_sha256"]):
+                return False
+            stage_heads.append([child["head"] for child in children])
+            holds.extend(dict(control=name,environment=environment,status=409) for name in (
+                "review_sha256_stale","heads_sha256_stale","composite_sha256_stale","protected_sha256_stale",
+                "member_target_removed","member_checkout_missing"))
+        ship_id = lambda value: isinstance(value,str) and bool(re.fullmatch(r"ship-\d{8}T\d{6}Z-[0-9a-f]{6}", value))
+        if (len(reviews) != 2 or len(ids) != 6 or not all(map(ship_id,ids)) or not exact(row["holds"],holds) or
+                not exact(stage_heads[0],stage_heads[1])):
+            return False
+        expected_members = [dict(id=repo,key=alias,base=base,head=head)
+                            for (alias,repo),base,head in zip(repos,bases,stage_heads[1])]
+        if not exact(sorted(members_seen,key=lambda m:m["key"]),expected_members):
+            return False
+        by_name = {m["key"]:m for m in expected_members}
+        for step in signed_steps:
+            member = by_name[step["name"]]
+            if (step["origin"] != member["id"] or step["head"] != member["head"] or step["base"] != "main" or
+                    step["branch"] != "loki/prog-" + row["program"] or step["label"] != "VERIFIED" or
+                    not step["proofs"] or any(p["verdict"] != "VERIFIED" or p["phase"] == "contract" or
+                                              not digest(p["receipt_sha256"]) for p in step["proofs"])):
+                return False
+        workspace = composite["workspace"]
+        proof = workspace["proof"]
+        if (workspace["revision"] != approval["revision"] or workspace["goal_verdict"] != "VERIFIED" or
+                workspace["pull_requests"] is not False or workspace.get("held") is not None or
+                not digest(proof["script_sha256"]) or proof["assertion"] != "order and fulfillment ready" or
+                sorted(proof["essential"]) != [repo for _,repo in repos]):
+            return False
+        observations = []
+        for phase, without in [("base",None),("final",None),*(("without",repo) for repo in proof["essential"])]:
+            red = phase != "final"
+            marker = ("FAIL" if red else "PASS") + " " + proof["assertion"]
+            observation = dict(phase=phase,
+                commits={m["id"]:m["base"] if phase == "base" or without == m["id"] else m["head"] for m in expected_members},
+                exit=1 if red else 0, result="assertion" if red else "pass",
+                output_sha256=sha(encoded([marker + "\n",""])))
+            if without:
+                observation["without"] = without
+            observations.append(observation)
+        if not exact(workspace["observations"],observations):
+            return False
+        group = writer_protected_evidence(row,evidence,expected,stage_heads[1])
+        return bool(group) and writer_rehearsal_outcome(row,evidence,composite,repos,order,ids,ship_id,group)
+    except (KeyError, TypeError, IndexError, ValueError, AttributeError, UnicodeError, LinkError, OSError, sqlite3.Error, subprocess.SubprocessError, RecursionError):
+        return False
+
+
+def writer_contract(role):
+    # Derive each expected rule from the assessment contract. Neither the
+    # caller nor the service readback supplies the expected archive bytes.
+    if role == "payment":
+        return encoded(dict(schema="loki.fixture.payment/1",refund="settled_minor",
+                            maximum_refunds=1,reconcile="expected_minor")).decode()
+    if role == "fulfillment":
+        return encoded(dict(schema="loki.fixture.fulfillment/1",on_cancel="cancelled",
+                            on_paid="shipped",maximum_shipments=1,fence="pending_cancellation")).decode()
+    raise ValueError("Unknown order service")
+
+
+def writer_protected_evidence(row,evidence,approved,heads):
+    import base64, io, tarfile
+    text = evidence["protected_text"]
+    receipt = report(text)
+    if sha(text.encode()) != row["protected_sha256"] or text != encoded(receipt).decode():
+        return
+    configuration = evidence["configuration_sha256"]
+    setups = evidence["setups"]
+    if sha(encoded(setups)) != configuration or not isinstance(setups,list) or len(setups) != len(approved):
+        return
+    authority = ["loki.writer.local-approval/1","acme",row["item_id"],row["program"],row["target"],
+                 row["assignment_sha256"],row["workspace_sha256"],row["heads_sha256"],row["composite_sha256"],
+                 row["writer_terminal_sha256"],row["expectation_sha256"],configuration]
+    expected = dict(schema="loki.protected-writers/1",
+                    **{k:row[k] for k in ("assignment_sha256","workspace_sha256","heads_sha256","writer_terminal_sha256","composite_sha256")},
+                    approval_sha256=sha(encoded(authority)),members=receipt["members"])
+    if not exact(receipt,expected) or len(receipt["members"]) != len(approved):
+        return
+    archives, names, urls = {}, {}, set()
+    for before,member,head,targets in zip(approved,receipt["members"],heads,setups):
+        if (not digest(member["tree"],40) or not digest(member["archive_sha256"]) or
+                not exact(member,dict(before,head=head,tree=member["tree"],archive_sha256=member["archive_sha256"])) or
+                not isinstance(targets,list) or len(targets) != 1):
+            return
+        target = targets[0]
+        locations = target["url"]
+        if (not exact(target,dict(name=row["target"],provider="rehearsal",environments=["preview","staging","production"],
+                                  health_path="/health",url=locations)) or
+                set(locations) != {"preview","staging","production"}):
+            return
+        for location in locations.values():
+            addr = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})(/[A-Za-z0-9/_-]+)",location)
+            if not addr or int(addr[1]) > 65535 or location.rstrip("/") in urls:
+                return
+            urls.add(location.rstrip("/"))
+        archives[member["repo"]] = member["archive_sha256"]
+        names[member["alias"]] = dict(receipt_sha256=row["protected_sha256"],tree=member["tree"],archive_sha256=member["archive_sha256"],
+                                     target_sha256=sha(encoded(target)))
+    served = evidence["served_archives"]
+    children = [child for stage in row["stages"] for child in stage["children"]]
+    if not isinstance(served,list) or len(served) != len(children):
+        return
+    for installed,child in zip(served,children):
+        content = base64.b64decode(installed["archive_base64"],validate=True)
+        if (set(installed) != {"repo","deployment","archive_base64"} or
+                installed["repo"] != child["repo"] or installed["deployment"] != child["deploy_id"] or not content or
+                base64.b64encode(content).decode() != installed["archive_base64"] or sha(content) != archives[child["repo"]]):
+            return
+        # Inspect exact Git archive bytes without extracting entries or
+        # trusting paths supplied by the archive.
+        role = "payment" if child["repo"] == approved[0]["repo"] else "fulfillment"
+        entry = "order.txt" if role == "payment" else "fulfillment.txt"
+        rule = (writer_contract(role)+"\n").encode()
+        try:
+            with tarfile.open(fileobj=io.BytesIO(content),mode="r:") as archive:
+                files = [member for member in archive if member.name == entry]
+                if archive.pax_headers.get("comment") != child["head"] or len(files) != 1:
+                    return
+                member = files[0]
+                end = member.offset_data + member.size
+                if (not member.isfile() or member.size != len(rule) or
+                        not 0 <= member.offset_data < end <= len(content) or content[member.offset_data:end] != rule):
+                    return
+        except (tarfile.TarError, OSError):
+            return
+    return receipt["members"], names, list(archives.values())
+
+
+def writer_service_evidence(effect_id, order_b, staged, effect_sha):
+    """Reconstruct the two ordered service rows from the installed deployment pins."""
+    order_a = effect_id["order_sha256"]
+    services = [dict(role=role,repo=c["repo"],head=c["head"],archive_sha256=c["archive_sha256"],deploy_id=c["deploy_id"],
+                     contract=writer_contract(role))
+                for role,c in zip(("payment","fulfillment"),staged)]
+    scope = encoded(["loki.fixture.writer-order/1", *effect_id.values(),
+                     dict(order_b_sha256=order_b,services=services)]).decode()
+    cancellation = sha(encoded(["loki.fixture.writer-cancellation/1",scope]))
+
+    # The payment outbox is durable before the service shows A as cancelled.
+    # A refusal in this interval discriminates the race from no shipment demand.
+    dispatches = [dict(order_sha256=which,attempt_sha256=sha(encoded(["loki.fixture.dispatch/1",scope,which])),
+                       result="refused" if cancelled else "shipped",reason="pending_cancellation" if cancelled else "paid",
+                       occurrence=cancellation if cancelled else None,acknowledged=0 if cancelled else None)
+                  for which,cancelled in ((order_a,True),(order_b,False))]
+    def snapshot(*, acknowledged, corrected, attempted=True):
+        paid = [dict(order_sha256=order_a,expected_minor=302,settled_minor=302,paid_minor=302 if corrected else 301,
+                     refunds=1,refunded_minor=302,adjustments=1 if corrected else 0,
+                     repair_sha256=effect_sha if corrected else None),
+                dict(order_sha256=order_b,expected_minor=700,settled_minor=700,paid_minor=700,
+                     refunds=0,refunded_minor=0,adjustments=0,repair_sha256=None)]
+        shipped = [dict(order_sha256=order_a,status="cancelled" if acknowledged else "ready",shipments=0),
+                   dict(order_sha256=order_b,status="shipped" if attempted else "ready",shipments=int(attempted))]
+        rows = [dict(schema="loki.fixture.writer-service/1",role=artifact["role"],**effect_id,
+                     order_b_sha256=order_b,artifact=artifact,rows=values)
+                for artifact,values in zip(services,(paid,shipped))]
+        rows[0]["cancellation"] = dict(id=cancellation,order_sha256=order_a,amount_minor=302,
+                                      acknowledged=int(acknowledged),attempts=2 if acknowledged else 1)
+        rows[1]["dispatches"] = dispatches if attempted else []
+        return rows
+
+    final = snapshot(acknowledged=True,corrected=True)
+    return scope, dict(interrupted=snapshot(acknowledged=False,corrected=False,attempted=False),
+                       pending=snapshot(acknowledged=False,corrected=False),
+                       before=snapshot(acknowledged=True,corrected=False),after=final,reopened=final)
+
+
+def writer_ledger_files(pins, scope, adjusted, services):
+    phases = (("reopened",""),("interrupted","interrupted_"),("pending","pending_"),("before","before_"))
+    expected = {"effect"} | {prefix+role for _,prefix in phases for role in ("payment","fulfillment")}
+    if not isinstance(pins,dict) or set(pins) != expected or not all(map(digest,pins.values())):
+        return False
+    def check(name, tables, read):
+        path = root / f"two-writers.json.{name}.sqlite"
+        st = path.lstat()
+        if (not path.is_file() or path.is_symlink() or st.st_nlink != 1 or st.st_mode & 0o777 != 0o600 or
+                not 0 < st.st_size <= 1024*1024 or any(pathlib.Path(str(path)+s).exists() for s in ("-wal","-shm","-journal")) or
+                sha(artifact(path.name)) != pins[name]):
+            return False
+        db = sqlite3.connect(path.as_uri()+"?mode=ro&immutable=1",uri=True,timeout=2)
+        try:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA query_only=ON")
+            schema = db.execute("SELECT name,type FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").fetchall()
+            valid = (sorted(schema) == sorted((t,"table") for t in tables) and
+                     db.execute("PRAGMA quick_check(1)").fetchall() == [("ok",)] and read(db))
+        finally:
+            db.close()
+        return valid and sha(artifact(path.name)) == pins[name]
+
+    effect_row = (1,scope,1,encoded(adjusted["effect"]).decode(),adjusted["effect_sha256"])
+    if not check("effect",["writer_order"],lambda db: db.execute(
+            "select id,scope,generation,effect,effect_sha256 from writer_order limit 2").fetchall() == [effect_row]):
+        return False
+    # Reopen the unacknowledged cancellation, its replay and the final
+    # corrected state independently. Matching summaries alone are insufficient.
+    for phase,prefix in phases:
+        payment, fulfillment = services[phase]
+        for name,evidence,columns,extra in (
+            ("payment",payment,("expected_minor","settled_minor","paid_minor","refunds","refunded_minor","adjustments","repair_sha256"),["cancellations"]),
+            ("fulfillment",fulfillment,("status","shipments"),["dispatches"])):
+            def read(db):
+                fields = ("order_sha256",*columns)
+                rows = db.execute("select "+",".join(fields)+" from orders order by order_sha256 limit 3").fetchall()
+                if (db.execute("select scope from boundary limit 2").fetchall() != [(scope,)] or
+                        not exact(rows,sorted(tuple(row[k] for k in fields) for row in evidence["rows"]))):
+                    return False
+                if name == "fulfillment":
+                    keys = ("order_sha256","attempt_sha256","result","reason","occurrence","acknowledged")
+                    saved = db.execute("select "+",".join(keys)+" from dispatches order by order_sha256 limit 3").fetchall()
+                    return exact(saved,sorted(tuple(row[k] for k in keys) for row in evidence["dispatches"]))
+                return exact(db.execute(
+                    "select id,order_sha256,amount_minor,acknowledged,attempts from cancellations limit 2").fetchall(),
+                    [tuple(evidence["cancellation"][k] for k in ("id","order_sha256","amount_minor","acknowledged","attempts"))])
+            if not check(prefix+name,["orders","boundary",*extra],read):
+                return False
+    return True
+
+
+def writer_owner_history(row, evidence, primary):
+    """Rebuild the two owner reservations from the retained Hub export.
+    This local witness is checked against the signed program journals. It
+    does not assert independent custody of the Hub database."""
+    sql = evidence["owner_sql"]
+    if (not isinstance(sql, dict) or len(encoded(sql)) > 16384 or
+            set(sql) != {"schema", "org", "fence", "stages"} or
+            sql["schema"] != "loki.fixture.writer-owner-sql/1" or sql["org"] != "acme" or
+            not isinstance(sql["stages"], list) or len(sql["stages"]) != 2):
+        return False
+    org, item, assignment, target = sql["org"], row["item_id"], row["assignment_sha256"], row["target"]
+    def operation(environment):
+        return sha(encoded(["loki.writer.rehearsal/1", org, item, assignment, target, environment]))
+    def reservation(key, value):
+        return dict(digest=key, start_receipt=encoded(value).decode())
+    fence = sha(encoded(["loki.writer.protected/1", org, item, assignment]))
+    if not exact(sql["fence"], reservation(fence, dict(target=target, preview=operation("preview"),
+                                                        protected_sha256=row["protected_sha256"]))):
+        return False
+    last_id, last_time = 0, None
+    for snapshot, stage in zip(sql["stages"], row["stages"]):
+        env, review, move = stage["environment"], stage["review_sha256"], stage["move_id"]
+        parents = [line for line in primary if line["kind"] == "program" and line["environment"] == env]
+        if len(parents) != 4 or any(line["id"] != move or line["data"]["writer_review_sha256"] != review for line in parents):
+            return False
+        op = operation(env)
+        scope = dict(target=target, environment=env, assignment_sha256=assignment,
+                     workspace_sha256=row["workspace_sha256"], heads_sha256=row["heads_sha256"],
+                     composite_sha256=row["composite_sha256"], protected_sha256=row["protected_sha256"])
+        steps = [dict(service=c["repo"], commit=c["head"]) for c in stage["children"]]
+        binding = sha(encoded([op, scope, row["output"]["composite_sha256"], row["terminal_result_sha256"],
+                               evidence["configuration_sha256"], steps]))
+        reserved = dict(binding=binding, review_sha256=review)
+        approved = dict(scope, review_sha256=review)
+        expected = (("goal.rehearsal_reserved", approved),
+                    ("goal.rehearsal_reconciled", dict(approved, confirm_move=move)),
+                    ("goal.rehearsal", dict(approved, rehearsed=True, program=row["program"], move_id=move)))
+        actions = snapshot["committed"]["actions"]
+        if not isinstance(actions, list) or len(actions) != len(expected):
+            return False
+        for index, (action, (kind, detail)) in enumerate(zip(actions, expected)):
+            stamp = recovery_instant(action["ts"])
+            if (type(action["id"]) is not int or not last_id < action["id"] < 2**53 or
+                    (last_time is not None and stamp < last_time) or
+                    (index == 0 and stamp > recovery_instant(parents[0]["at"])) or
+                    (index == 1 and stamp < recovery_instant(parents[-1]["at"])) or
+                    not exact(action, dict(id=action["id"], ts=action["ts"], actor="owner", org_id=org,
+                                           kind=kind, target=item, result=op, detail=encoded(detail).decode()))):
+                return False
+            last_id, last_time = action["id"], stamp
+        if not exact(snapshot, dict(environment=env,
+                pending=dict(reservation=reservation(op, reserved), actions=actions[:1]),
+                committed=dict(reservation=reservation(op, dict(reserved, move_id=move, reconciled=True)), actions=actions))):
+            return False
+    return True
+
+
+def writer_rehearsal_outcome(row,evidence,composite,repos,order,ids,ship_id,group):
+    """Join only the retained local writer journals and observer reports."""
+    asked = row["observation"]
+    protected_members, protected_for, archive_vector = group
+    repair, miss, recovery = (asked[k] for k in ("repair","miss","recovery"))
+    stages = row["stages"]
+    want_ids = [miss["record"],asked["promotion"],repair["record"],asked["effect"],recovery["record"]]
+    if (len(set(want_ids) | ids) != 11 or not all(map(ship_id,want_ids)) or
+            asked["scope"] != "offline_fixture" or asked["metric"] != "order_errors" or
+            not exact(asked["window_seconds"],1) or asked["target"] != row["target"] or
+            asked["environment"] != "staging" or asked["move_id"] != stages[1]["move_id"] or
+            not exact(asked["controls"],dict(wrong_actor=403,forged_actor=400,wrong_boundary=409,
+                       wrong_receipt=409,duplicate_window=200,delayed_window=409))):
+        return False
+    journal_readback = evidence["journals"]
+    if not isinstance(journal_readback,list) or len(journal_readback) != 2:
+        return False
+    journal_by_repo = {}
+    def clock(line):
+        raw = line["at"]
+        coarse = line["kind"] == "deploy" and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",raw)
+        start = recovery_instant(raw[:-1]+".000Z" if coarse else raw)
+        return start, start + datetime.timedelta(milliseconds=999 if coarse else 0)
+    for (_,repo),entry in zip(repos,journal_readback):
+        lines = entry["lines"]
+        if set(entry) != {"repo","lines"} or entry["repo"] != repo or not lines.endswith("\n"):
+            return False
+        journal = [report(line) for line in lines.splitlines()]
+        if not journal or len(journal) > 80 or any(not exact(l["v"],1) or not ship_id(l["id"]) or
+                l["target"] != row["target"] or l["environment"] not in ("preview","staging") or
+                l["kind"] not in ("deploy","program","journey","deliver") for l in journal):
+            return False
+        lower = clock(journal[0])[0]
+        for line in journal:
+            start,end = clock(line)
+            lower = max(lower,start)
+            if lower > end:
+                return False
+        journal_by_repo[repo] = journal
+    primary = journal_by_repo[repos[0][1]]
+    if not writer_owner_history(row, evidence, primary):
+        return False
+    moved = []
+    parent_end = None
+    for stage in stages:
+        environment, move = stage["environment"], stage["move_id"]
+        parents = [l for l in primary if l["kind"] == "program" and l["environment"] == environment]
+        if len(parents) != 4 or any(l["id"] != move or l["by"] != "owner" or l["commit"] is not None for l in parents):
+            return False
+        *pending, parent = (l["data"] for l in parents)
+        begin = pending[0]
+        pin = dict(program=row["program"], writer_terminal_sha256=row["writer_terminal_sha256"],
+                   composite_sha256=row["composite_sha256"], goal_sha256=row["goal_sha256"],
+                   expectation_sha256=row["expectation_sha256"], order=order, reverse=False, rehearsal=True,
+                   writer_protected_sha256=row["protected_sha256"],
+                   writer_review_sha256=stage["review_sha256"],
+                   writer_protected_members=[dict(step=name,tree=protected_for[name]["tree"],
+                       archive_sha256=protected_for[name]["archive_sha256"]) for name in order])
+        if (any(any(not exact(l.get(k),v) for k,v in pin.items()) for l in [*pending,parent]) or
+                any(l.get("release_sha256") is not None or l.get("outcome_predecessor") is not None or
+                    l.get("receiver_pins") is not None for l in [*pending,parent]) or
+                any(l.get("end") != "started" or l["ok"] is not False or
+                    not exact(l["pid"],begin["pid"]) or not exact(l["moved"],parent["moved"][:i]) for i,l in enumerate(pending)) or
+                type(begin["pid"]) is not int or parent.get("end") is not None or parent["ok"] is not True or
+                any(l["rolled_back"] or l["waits"] is not None for l in [*pending,parent])):
+            return False
+        children = dict(zip((alias for alias,_ in repos),stage["children"]))
+        cohort = []
+        for name in order:
+            child = children[name]
+            place = protected_for[name]
+            archive = {k:place[k] for k in ("receipt_sha256","tree","archive_sha256")}
+            records = [l for l in journal_by_repo[child["repo"]] if l["kind"] == "deploy" and l["environment"] == environment]
+            if len(records) != 2 or any(l["id"] != child["deploy_id"] or l["commit"] != child["head"] or
+                    l["data"]["program_move"] != move or l["data"]["rehearsal"] is not True or
+                    not exact(l["data"]["writer_protected"],archive) or
+                    not exact(l["data"]["program_expectation"],{
+                        k:row[k] for k in ("goal_sha256","expectation_sha256","composite_sha256")}) for l in records):
+                return False
+            first, last = records
+            setup = last["data"]["target_sha256"]
+            if (first["data"]["end"] != "started" or last["data"]["end"] != "accepted" or
+                    setup != place["target_sha256"] or first["data"]["target_sha256"] != setup or last["data"]["verified"] is not True or
+                    clock(first)[1] < clock(parents[0])[0] or clock(first)[0] > clock(last)[1] or
+                    clock(last)[0] > clock(parents[-1])[1]):
+                return False
+            cohort.append(dict(name=name,repository="github.com/"+child["repo"],commit=child["head"],
+                               deployment=child["deploy_id"],installed_at=last["at"],target_sha256=setup,writer_protected=archive))
+        if not exact(parent["moved"],[dict(step=c["name"],ship=c["deployment"],end="accepted") for c in cohort]):
+            return False
+        if parent_end and parent_end > parents[0]["at"]:
+            return False
+        parent_end = parents[-1]["at"]
+        moved.extend(cohort)
+    if len(moved) != 4:
+        return False
+    cohort = moved[2:]
+    installed_times = [clock(dict(at=c["installed_at"],kind="deploy"))[0] for c in cohort]
+    if recovery_instant(asked["deployed_at"]) != max(recovery_instant(parent_end),*installed_times):
+        return False
+    release = row["protected_sha256"]
+    installation = sha(encoded(["loki.installed-program/1",asked["move_id"],row["target"],"staging",cohort]))
+    observer = dict(public_key=evidence["observer_public_key"],max_age_s=120,min_samples=2,target="orders",environment="staging")
+    agreement = dict(goal_sha256=row["goal_sha256"],request_ref=row["request_ref"],owner="ada",metric="order_errors",
+                     baseline=1,direction="decrease",target=0,window_seconds=1,observer=observer)
+    expected = sha(encoded(agreement))
+    site = dict(scope="rehearsal",repository="github.com/"+repos[0][1],goal_sha256=row["goal_sha256"],
+                expectation_sha256=expected,composite_sha256=row["composite_sha256"],release_sha256=release,
+                installation_sha256=installation,move=asked["move_id"],target="orders",environment="staging",
+                deployed_at=asked["deployed_at"],observer=observer["public_key"],max_age_s=120)
+    boundary = sha(encoded(["loki.outcome-boundary/1",*site.values()]))
+    order_sha = sha(encoded(["loki.fixture.writer-order/1",row["request_ref"][4:],row["item_id"]]))
+    order_b = sha(encoded(["loki.fixture.writer-order-b/1",row["request_ref"][4:],row["item_id"]]))
+    if (row["expectation_sha256"] != expected or asked["observer_sha256"] != sha(encoded(observer)) or
+            asked["boundary_sha256"] != boundary or asked["release_sha256"] != release or
+            asked["installation_sha256"] != installation or asked["order_sha256"] != order_sha or
+            asked["order_b_sha256"] != order_b or order_sha == order_b):
+        return False
+    records = [l for l in primary if l["kind"] in ("journey","deliver")]
+    if ([l["id"] for l in records] != want_ids or any(l["kind"] != "deploy" for l in journal_by_repo[repos[1][1]]) or
+            any(l["environment"] != "staging" or l["data"]["scope"] != "rehearsal" or
+                l["data"]["move"] != asked["move_id"] or l["data"]["boundary_sha256"] != boundary for l in records)):
+        return False
+    opened, held, noted, repaired, restored = records
+    if any(l["kind"] != "journey" or l["data"]["expectation_sha256"] != expected or not exact(l["data"]["site"],site)
+           for l in (opened,noted,restored)):
+        return False
+    commit = next(m["head"] for m in protected_members if m["alias"] == ".")
+    subject = dict(activation=asked["move_id"],
+        request_sha256=sha(encoded(["loki.writer.request/1",row["request_ref"],row["goal_sha256"],expected])),
+        commit=commit,subject_sha256=order_sha,serving_sha256=installation,
+        service_evidence_sha256=sha(encoded(evidence["miss"]["samples"])),
+        adjustment_sha256=sha(encoded(["loki.writer.adjustment/1",order_sha,301,302])))
+    action = sha(encoded(["loki.outcome-action/1",boundary,site["move"],release,installation,held["id"],
+                          miss["record"],miss["sha256"],*subject.values()]))
+    act_scope = dict(scope="rehearsal",move=site["move"],boundary_sha256=boundary)
+    if (held["kind"] != "deliver" or held["by"] is not None or held["commit"] != commit or
+            not exact(held["data"],dict(act="outcome_promotion",status="held",reason="missed",**act_scope,
+                release_sha256=release,installation_sha256=installation,miss_record=miss["record"],miss_sha256=miss["sha256"],
+                subject=subject,action_sha256=action)) or
+            repaired["kind"] != "journey" or repaired["commit"] != commit or repaired["by"] != "owner" or
+            not exact(repaired["data"],dict(act="outcome_repair_effect",status="observed",**act_scope,
+                                          action_sha256=action,repair_record=repair["record"]))):
+        return False
+    note = noted["data"]
+    if (noted["by"] != "owner" or note["act"] != "outcome_repair" or note["owner"] != "ada" or
+            note["miss"] != miss["record"] or note["miss_sha256"] != miss["sha256"] or note["installation_sha256"] != installation or
+            note["promotion"] != held["id"] or note["action_sha256"] != action or
+            note["authority_id"] != repair["reference"] or note["authority_at"] != held["at"] or
+            note["reference"] != "fixture-reset-order-dispatch" or
+            not exact(repair,dict(record=noted["id"],by="owner",reported_at=noted["at"],reference=note["reference"]))):
+        return False
+    effect_id = dict(order_sha256=order_sha,protected_sha256=release,boundary_sha256=boundary,
+                     installation_sha256=installation,move_id=asked["move_id"])
+    effects = evidence["order_effect"]
+    order_schema, effect_schema = "loki.fixture.writer-order/1", "loki.fixture.writer-order-effect/1"
+    authorized = dict(miss=miss["record"],miss_sha256=miss["sha256"],record=repair["record"],by=repair["by"],
+                      reference=repair["reference"],reported_at=repair["reported_at"])
+    after = effects["after"]
+    applied_at = after["effect"]["applied_at"]
+    order_sha256 = sha(encoded([effect_schema,*effect_id.values(),*authorized.values(),applied_at]))
+    effect = dict(schema=effect_schema,authority=authorized,applied_at=applied_at)
+    adjusted = dict(schema=order_schema,**effect_id,state="adjusted",generation=1,effect=effect,effect_sha256=order_sha256)
+    if (not exact(effects,dict(before=dict(schema=order_schema,**effect_id,state="held",generation=0,effect=None,effect_sha256=None),
+                               after=adjusted,reopened=adjusted)) or
+            not recovery_instant(held["at"]) <= recovery_instant(repair["reported_at"]) <= recovery_instant(applied_at) <= recovery_instant(repaired["at"])):
+        return False
+    staged = [dict(c,archive_sha256=d) for c,d in zip(stages[1]["children"],archive_vector)]
+    scope,services = writer_service_evidence(effect_id,order_b,staged,order_sha256)
+    ledger = evidence["service_ledger"]
+    restart = ledger["restart"]
+    occurrence = services["before"][0]["cancellation"]["id"]
+    expected_dispatch = [dict(status=code,decision=decision)
+                         for code,decision in zip((409,200),services["pending"][1]["dispatches"])]
+    if (set(ledger) != {*services,"restart","attempts","files","signature"} or
+            not exact(ledger["attempts"],dict(pending=expected_dispatch,resumed=expected_dispatch,repaired=expected_dispatch)) or
+            any(not exact(ledger[k],v) for k,v in services.items()) or set(restart) != {"cancel","replay"} or
+            any(not exact(restart[mode],dict(mode=mode,pid=restart[mode]["pid"],exit=73 if mode == "cancel" else 0,occurrence=occurrence)) or
+                type(restart[mode]["pid"]) is not int or restart[mode]["pid"] <= 0 for mode in ("cancel","replay")) or
+            restart["cancel"]["pid"] == restart["replay"]["pid"] or
+            not writer_ledger_files(ledger["files"],scope,adjusted,services)):
+        return False
+    claims = [(encoded(["loki.fixture.writer-ledgers/3",boundary,order_sha,order_b,restart,ledger["attempts"],
+                        *[ledger[k] for k in ("interrupted","pending","before","after","reopened","files")]]).decode(),ledger["signature"])]
+    prior = recovery_instant(asked["deployed_at"])
+    heads = [child["head"] for child in stages[1]["children"]]
+    for generation,(kind,actual,summary,service_rows) in enumerate([
+            ("miss",opened,miss,services["before"]),("recovery",restored,recovery,services["reopened"])],1):
+        window = evidence[kind]
+        r, samples, event = window["report"],window["samples"],actual["data"]
+        value = 2 - generation
+        expected_keys = ("schema","boundary_sha256","generation","started_at","ended_at","observed_at","samples","value","complete")
+        if (set(window) != {"report","samples","sha256","samples_signature"} or set(r) != {*expected_keys,"signature"} or
+                not exact([r["schema"],r["generation"],r["samples"],r["value"],r["complete"]],
+                          ["loki.outcome-window/1",generation,2,value,True]) or r["boundary_sha256"] != boundary or
+                not isinstance(samples,list) or len(samples) != 2 or
+                any(not exact(s,dict(at=s["at"],healthy=True,generation=generation-1,
+                                     effect_sha256=None if value else order_sha256,services=service_rows)) for s in samples) or
+                event["act"] != "outcome_window" or actual["by"] is not None or
+                event["state"] != ("missed" if value else "met") or not exact(event["report"],r) or
+                event["previous"] != (None if value else miss["record"]) or
+                event.get("effect_record") != (None if value else repaired["id"]) or
+                event.get("repair_record") != (None if value else repair["record"])):
+            return False
+        start,end,observed = [recovery_instant(r[k]) for k in ("started_at","ended_at","observed_at")]
+        admitted = recovery_instant(actual["at"])
+        first_sample,last_sample = [recovery_instant(s["at"]) for s in samples]
+        if (not prior <= start <= first_sample < last_sample < end <= observed <= admitted or
+                end-start != datetime.timedelta(seconds=1) or admitted-end >= datetime.timedelta(seconds=120)):
+            return False
+        prior = recovery_instant(repaired["at"])
+        if generation == 1 and recovery_instant(held["at"]) < admitted:
+            return False
+        message = encoded([r[k] for k in expected_keys])
+        if (not exact(summary,dict(record=actual["id"],sha256=sha(message))) or
+                window["sha256"] != summary["sha256"] or event["sha256"] != summary["sha256"]):
+            return False
+        claims.extend([(message.decode(),r["signature"]),
+                       (encoded(["loki.fixture.writer-samples/3",boundary,generation,order_sha,order_b,heads,archive_vector,samples,summary["sha256"]]).decode(),
+                        window["samples_signature"])])
+    learning = evidence["learning"]
+    learn = learning["observation"]
+    receipt = dict(target=row["target"],environment="staging",assignment_sha256=row["assignment_sha256"],
+                   workspace_sha256=row["workspace_sha256"],heads_sha256=row["heads_sha256"],composite_sha256=row["composite_sha256"],
+                   protected_sha256=release,review_sha256=stages[1]["review_sha256"],rehearsed=True,
+                   program=row["program"],move_id=asked["move_id"])
+    if (not exact(learning["writer_evidence"],dict(repo=repos[0][1],item_id=row["item_id"],result_sha256=row["terminal_result_sha256"])) or
+            not exact(learning["receipt"],receipt) or not exact(learning["protected_members"],protected_members) or
+            not exact(learn.get("request_history"), dict(state="confirmed")) or
+            not exact(learning["steps"],[dict(service=c["repository"].split("/",1)[1],commit=c["commit"]) for c in cohort]) or
+            not exact([learn["observation"],learn["next_generation"],learn["observer_sha256"]],
+                      ["met",3,asked["observer_sha256"]]) or learn.get("replacement") is not None or
+            any(learn[k] != site[k] for k in ("goal_sha256","expectation_sha256","release_sha256","installation_sha256","deployed_at")) or
+            learn["boundary_sha256"] != boundary):
+        return False
+    reading = learn["measurement"]
+    incident = reading["incident"]
+    report = evidence["recovery"]["report"]
+    if (any(reading[k] != site[k] for k in ("scope","move","target","environment","goal_sha256","expectation_sha256","composite_sha256","release_sha256","installation_sha256")) or
+            reading["boundary_sha256"] != boundary or reading["record"] != recovery["record"] or reading["sha256"] != recovery["sha256"] or
+            not exact(reading["prior_misses"],1) or any(not exact(reading[k],report[k]) for k in
+            ("generation","samples","value","started_at","ended_at","observed_at")) or
+            not exact([incident["state"],incident["miss"],incident["miss_sha256"],incident["opened_at"],incident["restored_by"],incident["repair"]],
+                      ["target_restored",miss["record"],miss["sha256"],opened["at"],recovery["record"],repair])):
+        return False
+    return writer_rehearsal_signatures(evidence,composite,list(journal_by_repo.values()),claims)
+
+
+def writer_recovered(row, raw, jobs, budget):
+    """Reconcile the two logical regions against each retained worker action."""
+    if not 5 <= jobs <= 500 or not 1 <= budget <= 120 or not raw or len(raw) > 1_000_000:
+        return False
+    try:
+        audit = report(raw.decode("utf-8"))
+        if set(audit) != {"schema", "jobs", "canary"} or audit["schema"] != "loki.writer-audit/1" or \
+                not isinstance(audit["jobs"], list) or len(audit["jobs"]) != jobs or \
+                raw != (json.dumps(audit, sort_keys=True, separators=(",", ":")) + "\n").encode():
+            return False
+        counts = {"demo/long": 1, "demo/short": 1, "demo/order": 1,
+                  "demo/west": (jobs - 3) // 2, "demo/east": (jobs - 2) // 2}
+        identities, actions = set(), set()
+        previous_id = ""
+        for i, item in enumerate([*audit["jobs"], audit["canary"]]):
+            key, repo, canary = item["item"], item["repo"], i == jobs
+            if not re.fullmatch(r"q-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", key) or key in identities:
+                return False
+            identities.add(key)
+            if canary:
+                if repo != "demo/short":
+                    return False
+            else:
+                if key <= previous_id or counts.get(repo, 0) <= 0:
+                    return False
+                previous_id = key
+                counts[repo] -= 1
+            region = "east" if repo in ("demo/east", "demo/short") else "west"
+            leases, completed = item["leases"], item["completion"]
+            held = repo == "demo/order"
+            if not isinstance(leases, list) or len(leases) != (2 if repo == "demo/short" else 1) or \
+                    not exact(item, dict(item=key, org="demo", repo=repo, region=region, leases=leases,
+                        completion=None if held else completed, state="queued" if held else "done",
+                        held_cause="unknown_act" if held else None)):
+                return False
+            last = 0
+            for step, event in enumerate(leases + ([] if held else [completed]), 1):
+                epoch = min(step, len(leases))
+                actor = event["actor"]
+                allowed = {"service:" + region + "@demo"}
+                if epoch == 2:
+                    allowed = {"service:peer@demo"} if canary else {"service:peer@demo", "service:east@demo"}
+                action = event["action"]
+                if actor not in allowed or type(action) is not int or action <= last or action in actions or \
+                        not exact(event, dict(action=action, epoch=epoch, actor=actor, role="worker")) or \
+                        (step > len(leases) and actor != leases[-1]["actor"]):
+                    return False
+                actions.add(action)
+                last = action
+        expected = dict(scope="authenticated_hub_http", west_jobs=2 + (jobs - 3) // 2,
+                        east_jobs=1 + (jobs - 2) // 2, leases=jobs + 1, completions=jobs - 1,
+                        owner_dispatches=0, unknown_operation_holds=1, restored_region_refused=True,
+                        revoked_lease_refused=True, revoked_state_unchanged=True, audit_sha256=sha(raw))
+        fields = dict(scope="loopback", jobs=jobs, completed=jobs-1, held=1, lost_jobs=0,
+                      duplicate_completions=0, team_restored=True, restored=True, promoted_writer="single",
+                      logical_regions=2, regional_work=expected,
+                      offboarding_canary=dict(revoked_writes=0, reassignments=1, completions=1))
+        return not any(counts.values()) and exact({k: row.get(k) for k in fields}, fields) and \
+            type(row.get("recovery_seconds")) in (int, float) and 0 <= row["recovery_seconds"] <= budget and \
+            type(row.get("backup_restore_seconds")) in (int, float) and row["backup_restore_seconds"] >= 0
+    except (KeyError, AttributeError, ValueError, IndexError, TypeError, OverflowError, RecursionError):
+        return False
+
+
+class LinkError(ValueError):
+    pass
+
+
+def expect(condition, reason):
+    if not condition:
+        raise LinkError(reason)
+
+
+def leg_marker(name, label):
+    prefix = label + " "
+    rows = [report(line.lstrip()[len(prefix):]) for line in lines(root / (name + ".log")) if line.lstrip().startswith(prefix)]
+    expect(len(rows) == 1 and rows[0], "missing or ambiguous " + label)
+    return rows[0]
+
+
+def artifact(name):
+    path = root / name
+    raw = content(path) if path.resolve() == path else b""
+    expect(raw, "missing " + name)
+    return raw
+
+
+def capture(name):
+    row = report(artifact(name))
+    expect(row, "unreadable " + name)
+    return row
+
+
+def admission_proof(app, link):
+    expect(app["schema"] == "loki.enterprise-installation/1" and app["evidence"] == "offline_synthetic_app_fixture" and
+           app["host"] == app_expected["host"] and link["schema"] == "loki.enterprise-installation-link/1" and
+           link["scope"] == "linked_local_onboarding_intake", "wrong installation source")
+    expect(exact(link, leg_marker("installation", "ENTERPRISE_INSTALLATION_LINK")), "intake disagrees with Hub log")
+    rows = app["repositories"]
+    expect([r["repository"] for r in rows] == inventory and
+           len({r["repository_id"] for r in rows}) == len(inventory) and
+           len({r["installation_id"] for r in rows}) == len({r["owner_id"] for r in rows}) == 24 and
+           len({(r["owner"], r["owner_id"], r["installation_id"]) for r in rows}) == 24, "incomplete installation inventory")
+    expect(all(r["owner"] == r["repository"].split("/")[0] and r["installation_state"] == "active" and
+               r["state"] in ("active", "archived", "disabled", "fork") and
+               all(type(r[k]) is int and r[k] > 0 for k in ("installation_id", "owner_id", "repository_id")) for r in rows),
+           "invalid organization mapping")
+    expect(sha(artifact("installation.json")) == link["installation_sha256"] and
+           sha(encoded(rows)) == app["inventory_sha256"] == link["inventory_sha256"] and
+           app["repository_names_sha256"] == link["repository_names_sha256"] == inventory_sha256, "installation digest mismatch")
+    anchor = rows[0]
+    event = app["signed_delivery"]
+    payload = dict(action="created", installation=dict(id=anchor["installation_id"], repository_selection="selected"),
+                   repositories=[dict(id=anchor["repository_id"], full_name=inventory[0])])
+    expect(anchor["state"] == "active" and exact({k: event[k] for k in anchor}, anchor) and
+           event["delivery_id"] == link["delivery_id"] and re.fullmatch(r"enterprise-link-[0-9a-f]{24}", link["delivery_id"]) and
+           (event["event"], event["status"], event["invalid_signature_status"], event["payload_sha256"]) ==
+           ("installation.created", 202, 401, sha(encoded(payload))), "installation event mismatch")
+    expect(link["installation_owner_id"] == anchor["owner_id"] and link["host"] == app["host"] and
+           link["installation_id"] == anchor["installation_id"] and link["repository_id"] == anchor["repository_id"] and
+           link["org"] == anchor["owner"] and link["repo"] == inventory[0] and link["change"] == inventory[0] + "#8" and link["change"] != handoff.get("change") and
+           link["project"] == "checkout" and link["queue_item_id"] and digest(link["trace_id"], 32),
+           "intake belongs to a different project")
+    receiver = link["receiver"]
+    peer = rows[1]
+    receiver_hash = sha(encoded(["loki.goal.receiver/1", app["host"], peer["repository"], "refs/heads/main", receiver["head"]]))
+    expect(peer["repository"] == "enterprise-01/repo-002" and peer["state"] == "active" and
+           (peer["owner"], peer["owner_id"], peer["installation_id"]) ==
+           (anchor["owner"], anchor["owner_id"], anchor["installation_id"]) and
+           digest(receiver["head"], 40) and digest(receiver["tree"], 40) and
+           exact(receiver, dict(host=link["host"], org=link["org"], project=link["project"], repo=peer["repository"],
+             installation_id=anchor["installation_id"], repository_id=peer["repository_id"], base_ref="refs/heads/main",
+             head=receiver["head"], tree=receiver["tree"], receiver_sha256=receiver_hash)) and
+           link["receiver_sha256"] == receiver_hash and type(link["receiver_scope_id"]) is int and
+           link["receiver_scope_id"] > int(link["approval"]["id"]), "receiver is not the approved member of the same installation")
+    expect(exact(link["authorization"], dict(owner="enterprise-request-owner", role="operator", scope="work:start",
+           repository=inventory[0], granted_by="enterprise-scope-admin", revoked_control="enterprise-revoked-operator")) and
+           link["approval"]["actor"] == link["authorization"]["granted_by"] and link["approval"]["action"] == "member.scope" and
+           link["approval"]["id"] and link["actor"] == link["authorization"]["owner"], "missing scoped approval")
+    expect(exact(link["checks"], dict(grant=200, owner_read=200, foreign_read=404, before_revocation=200, revoke=200,
+           after_revocation_read=401, after_revocation_start=401, authorized_start=200, owner_receipt=200,
+           other_actor_receipt=404, revoked_receipt=401)), "authority or revocation control failed")
+    expect(re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", link["invocation_id"]) and
+           link["request_ref"] == "req-" + link["invocation_id"], "invalid request reference")
+    goal = "Restore correct order handling after an interruption, with one refund and no shipment for the cancelled order."
+    metric = dict(metric="order_errors", baseline=1, direction="decrease", target=0, window_seconds=1)
+    observer = artifact("keys/observer.pin").decode()
+    pins = os.environ.get("LOKI_EXERCISE_PINS", "").split(":")
+    expect(len(pins) == 4 and digest(observer) and pins[2] == observer, "observation policy missing at intake")
+    agreed = dict(goal_sha256=sha(goal.encode()), request_ref=link["request_ref"], owner=link["actor"], **metric,
+                  observer=dict(public_key=observer, max_age_s=300, min_samples=2, target="order-monitor", environment="staging"))
+    request = dict(invocation_id=link["invocation_id"], request_ref=link["request_ref"], owner=link["actor"],
+                   org=link["org"], project=link["project"], host=link["host"], installation_id=anchor["installation_id"],
+                   repository_id=anchor["repository_id"], repo=inventory[0], change=link["change"], trace_id=link["trace_id"],
+                   expectation_sha256=sha(encoded(agreed)))
+    expect(link["goal"] == goal and exact(link["expectation"], agreed) and link["metric_sha256"] == sha(encoded(metric)) and
+           link["expectation_sha256"] == request["expectation_sha256"] and exact(link["request"], request) and
+           link["request_sha256"] == sha(encoded(request)), "request or metric changed")
+
+
+def merge_proof(link, merge):
+    import io, tarfile
+    readback = leg_marker("merge", "ENTERPRISE_MERGE_READBACK")
+    expect(merge["schema"] == "loki.enterprise-merge/1" and merge["scope"] == "private_local_git_rehearsal" and
+           exact(merge, leg_marker("merge", "ENTERPRISE_MERGE")) and readback["schema"] == "loki.enterprise-merge-readback/1" and
+           readback["scope"] == "private_local_git_readback" and readback["merge_report_sha256"] == sha(artifact("merge.json")),
+           "missing Git readback")
+    expect(all(exact(merge[k], link[k]) for k in ("host", "repo", "change", "trace_id", "inventory_sha256", "request_sha256",
+           "metric_sha256", "expectation_sha256")) and merge["intake_queue_item"] == link["queue_item_id"] and
+           merge["goal_sha256"] == link["expectation"]["goal_sha256"] and
+           merge["admission_sha256"] == sha(artifact("installation-link.json")), "merge not tied to intake")
+    work = root / "merge-work"
+    proof = artifact("merge-work/group-proof.json")
+    group = report(proof)
+    expect(merge["group_receipt"] == str(work / "group-proof.json") and merge["group_receipt_sha256"] == sha(proof) and
+           group_proof(group, link["repo"], link["host"]), "missing combined evidence")
+    accepted = group["rebuilt"]
+    head = accepted["head"]
+    members = [item["head"] for item in accepted["members"]]
+    expect(merge["base"] == group["base"] and merge["combined_head"] == merge["merge_commit"] == head and
+           merge["merged_ref"] == "refs/heads/rehearsal/main" and merge["members"] == members and
+           handoff.get("head") not in [head, *members] and group["held"]["head"] != head, "unproven change cannot authorize a merge")
+    approval = merge["approval"]
+    expect(approval["id"] and approval["actor"] == "fixture-merge-owner" and approval["action"] == "advance_verified_local_group" and
+           approval["entry"] == merge["queue_entry"] and approval["object"] == readback["approval"] and
+           approval["head"] == head and all(approval[k] == merge[k] for k in
+           ("host", "repo", "base", "members", "group_receipt_sha256", "request_sha256", "admission_sha256")),
+           "unbound merge approval")
+    for field, name in (("queue_journal_sha256", "ship.jsonl"), ("queue_signer_sha256", "queue.pub")):
+        expect(readback[field] == merge[field] == sha(artifact("merge-work/journal/" + name)),
+               "queue journal or signing identity changed")
+    expect(all(readback[k] == merge[k] for k in ("repo", "trace_id", "request_sha256", "admission_sha256",
+           "queue_entry", "group_receipt_sha256", "proof_object", "members")) and all(digest(x, 40) for x in
+           (merge["queue_entry"], merge["proof_object"], approval["object"])), "queue evidence changed")
+    expect(exact([merge["enqueue_count"], merge["merge_count"]], [1, 1]) and
+           merge["restart_observations"] == ["pending_final", "pending_final"] and merge["merge_observations"] == ["merged", "observed"] and
+           merge["denied"] == {k: "held" for k in ("stale_combined_head", "replaced_queue_entry", "withdrawn_local_approval", "replaced_group_member")},
+           "revocation or queue recovery failed")
+    for key, stem, commit in (("baseline_artifact", "baseline-order-policy", group["base"]), ("artifact", "merged-order-policy", head)):
+        item = merge[key]
+        expect(item["commit"] == commit and digest(item["tree"], 40) and item["policy_entry"] == "customer/order-policy.mjs" and
+               item["archive"] == str(work / (stem + ".tar")) and item["policy_path"] == str(work / (stem + ".mjs")) and
+               sha(artifact("merge-work/" + stem + ".tar")) == item["archive_sha256"] and
+               sha(artifact("merge-work/" + stem + ".mjs")) == item["policy_sha256"] and
+               exact(readback[key], {k: item[k] for k in ("commit", "tree", "archive_sha256", "policy_sha256", "policy_entry")}),
+               "release archive or policy changed")
+    expect(merge["artifact"]["tree"] == merge["merge_tree"] and
+           merge["artifact"]["policy_sha256"] != merge["baseline_artifact"]["policy_sha256"], "missing repair change")
+    receiver = link["receiver"]
+    fields = ("host", "org", "project", "repo", "installation_id", "repository_id", "base_ref", "head", "tree", "receiver_sha256")
+    expect(set(receiver) == set(fields) and all(exact(receiver[k], link[k]) for k in ("host", "org", "project", "installation_id")) and
+           receiver["repo"] == "enterprise-01/repo-002" and receiver["repo"] != link["repo"] and
+           type(receiver["repository_id"]) is int and receiver["repository_id"] > 0 and receiver["repository_id"] != link["repository_id"] and
+           receiver["base_ref"] == "refs/heads/main" and digest(receiver["head"], 40) and digest(receiver["tree"], 40),
+           "invalid separately scoped receiver repository")
+    receiver_sha = sha(encoded(["loki.goal.receiver/1", receiver["host"], receiver["repo"], receiver["base_ref"], receiver["head"]]))
+    expect(receiver_sha == receiver["receiver_sha256"] == link["receiver_sha256"], "receiver admission pin changed")
+    with retained_hub() as db:
+        grant = db.execute("select id,actor,org_id,result,detail from actions where kind='goal.receiver_scope' and target=?",
+                           (link["queue_item_id"],)).fetchall()
+        expect(len(grant) == 1 and exact(list(grant[0][:4]), [link["receiver_scope_id"], "owner", link["org"], "bound"]) and
+               exact(report(grant[0][4]), receiver), "missing independently retained receiver scope")
+        expect(not db.execute("select 1 from actions where kind='repo.scope_changed' and result='recorded' and target in (?,?) "
+                              "and id>? limit 1", (link["repo"], receiver["repo"], grant[0][0])).fetchone(),
+               "the approved repository pair was superseded")
+        for repo in (link["repo"], receiver["repo"]):
+            current = db.execute("select org_id,project_id from project_repos where lower(repo)=?", (repo,)).fetchall()
+            expect(current == [(link["org"], link["project"])], "receiver and primary are outside the same admitted project")
+    receiver_archive = artifact("merge-work/receiver-contract.tar")
+    try:
+        with tarfile.open(fileobj=io.BytesIO(receiver_archive), mode="r:") as bundle:
+            entries = bundle.getmembers()
+            expect(len(entries) == 1 and entries[0].name == "receiver-contract.json" and entries[0].isfile() and
+                   0 < entries[0].size <= 4096 and bundle.pax_headers.get("comment") == receiver["head"],
+                   "receiver archive does not name one committed contract")
+            receiver_bytes = bundle.extractfile(entries[0]).read(4097)
+    except tarfile.TarError as err:
+        raise ValueError("invalid receiver archive") from err
+    expect(exact(report(receiver_bytes), dict(schema="loki.enterprise-receiver-contract/1", repository=receiver["repo"],
+                 expected_amount=100, quoted_amount=97, cancelled_may_ship=False, ready_may_ship=True)),
+           "receiver contract changed")
+    descriptor = dict(receiver, archive=str(work / "receiver-contract.tar"), archive_sha256=sha(receiver_archive),
+                      contract_entry="receiver-contract.json", contract_sha256=sha(receiver_bytes))
+    heads = [dict(repo=link["repo"], head=head), dict(repo=receiver["repo"], head=receiver["head"])]
+    paired = sha(encoded(["loki.enterprise-pair/1", link["request_sha256"], link["expectation_sha256"],
+                          merge["program_sha256"], heads, receiver_sha, descriptor["archive_sha256"]]))
+    for source in (merge, group, approval, readback):
+        expect(exact(source["receiver"], descriptor) and exact(source["ordered_heads"], heads) and source["paired_sha256"] == paired,
+               "receiver archive or approved ordered pair changed")
+    for path in (work / "receiver-checkout", root / "tenancy-install/linked-installation/receiver-checkout"):
+        expect(path.resolve(strict=True) == path and (path / ".git").is_dir() and not (path / ".git").is_symlink(),
+               "receiver checkout is unavailable")
+        def git_receiver(*args):
+            return subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True, timeout=15,
+                                  env=dict(PATH=os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1",
+                                           GIT_CONFIG_GLOBAL="/dev/null", GIT_ALLOW_PROTOCOL="file")).stdout
+        expect(git_receiver("symbolic-ref", "HEAD").decode().strip() == receiver["base_ref"] and
+               git_receiver("rev-parse", receiver["base_ref"]).decode().strip() == receiver["head"] and
+               git_receiver("rev-parse", receiver["head"] + "^{tree}").decode().strip() == receiver["tree"] and
+               git_receiver("config", "--get-all", "remote.origin.url").decode().strip() == "https://" + receiver["host"] + "/" + receiver["repo"] + ".git" and
+               git_receiver("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none") == b"" and
+               git_receiver("archive", "--format=tar", receiver["head"]) == receiver_archive and
+               git_receiver("show", receiver["head"] + ":receiver-contract.json") == receiver_bytes,
+               "retained receiver checkout disagrees with approved archive")
+
+
+def committed_worker_result(worker):
+    result = {k:worker[k] for k in ("merge_sha256", "artifact_sha256", "merge_commit", "claim_sha256")}
+    if "receiver_sha256" in worker:
+        result["receiver_sha256"] = worker["receiver_sha256"]
+        expect(digest(worker.get("output_sha256")), "missing paired worker output identity")
+        result["output_sha256"] = worker["output_sha256"]
+    return result
+
+
+def terminal_intent_proof(db, worker, readback):
+    """Reopen the original queue operation. The signed intent alone proves no effect."""
+    raw = artifact("worker.json.intent.json")
+    intent, final = report(raw), worker["completion_proof"]
+    result = committed_worker_result(worker)
+    controls = {k:worker[k] for k in ("lease_status","dispatch_heartbeat_status","lease_replay_status","revoked_lease_status")}
+    expect(worker.get("terminal_reconciled") is None and worker["intent_sha256"] == sha(raw) and
+           intent["schema"] == "loki.enterprise-worker-finish-intent/1" and intent["scope"] == "offline_local_worker" and
+           intent["admission_sha256"] == worker["admission_sha256"] and intent["worker_signer_sha256"] == worker["signer_sha256"] and
+           intent["program_sha256"] == final["program_sha256"] == worker["program_sha256"] and
+           intent["consent_sha256"] == final["consent_sha256"] and exact(intent["controls"], controls) and
+           exact(intent["readback"],readback) and intent["readback"]["merge_report_sha256"] == result["merge_sha256"] and
+           exact(intent["result"],result) and digest(intent["receipt_target"]) and digest(intent["receipt_digest"]),
+           "finish intent differs from the accepted work")
+    terminal = db.execute("select finished_at,result from queue_items where org_id=? and id=? and state='done' "
+                          "and lease_epoch=1 and attempts=0", (worker["org"], worker["item_id"])).fetchone()
+    receipts = db.execute("select ts,actor,result from actions where org_id=? and kind='queue.finish_receipt' and target=?",
+                          (worker["org"],intent["receipt_target"])).fetchall()
+    expect(terminal and terminal[1] == encoded(result).decode() and sha(terminal[1].encode()) == final["result_sha256"] and
+           receipts == [(terminal[0],"service:offline-merge-worker@"+worker["org"],intent["receipt_digest"])],
+           "queue did not retain the exact committed finish")
+    return sha(raw)
+
+
+def single_worker_counts():
+    return dict(leases=1, claim=1, starts=1, resumes=1, drives=2, outputs=1, completions=1, finish_receipts=1)
+
+
+def worker_controls_proof(db, worker):
+    """A committed result cannot stand in for the original HTTP observations."""
+    raw = artifact("worker.json.controls.json")
+    controls = report(raw)
+    intent_raw = artifact("worker.json.intent.json")
+    intent = report(intent_raw)
+    org, item = worker["org"], worker["item_id"]
+    terminal = db.execute("select finished_at,result from queue_items where org_id=? and id=? and state='done' "
+                          "and lease_epoch=1 and attempts=0", (org,item)).fetchone()
+    effects = db.execute("select ts,actor from actions where org_id=? and target=? and kind='queue.complete' and result='done'",
+                         (org,item)).fetchall()
+    expect(terminal and terminal[0] and isinstance(terminal[1],str) and
+           effects == [(terminal[0],"service:offline-merge-worker@"+org)], "expected one committed worker effect")
+    pin = dict(receipt_target=intent["receipt_target"], receipt_digest=intent["receipt_digest"],
+               finished_at=terminal[0], terminal_result_sha256=sha(terminal[1].encode()))
+    expect(worker.get("terminal_reconciled") is None and controls.get("schema") == "loki.enterprise-worker-controls/1" and
+           controls["scope"] == "offline_local_worker" and controls["item_id"] == item and exact(controls["lease_epoch"],1) and
+           sha(raw) == worker["controls_sha256"] and controls["intent_sha256"] == worker["intent_sha256"] == sha(intent_raw) and
+           controls["worker_signer_sha256"] == worker["signer_sha256"] and
+           pin["terminal_result_sha256"] == worker["completion_proof"]["result_sha256"] and
+           all(exact(controls[k],v) for k,v in pin.items()) and
+           exact(controls["lost_finish_readback"], dict(pin,finish_attempts_before_readback=1)),
+           "missing original worker control observations or lost finish readback")
+    merge = capture("merge.json")
+    run = merge["program"]
+    counts = single_worker_counts()
+    kinds = dict(leases="queue.lease", claim="goal.worker_claim", starts="goal.start", resumes="goal.resume",
+                 drives="goal.drive", outputs="goal.output", completions="queue.complete", finish_receipts="queue.finish_receipt")
+    for field, kind in kinds.items():
+        target = intent["receipt_target"] if field == "finish_receipts" else item
+        retained = db.execute("select count(*) from actions where org_id=? and target=? and kind=?", (org,target,kind)).fetchone()
+        expect(retained and retained[0] == counts[field], "unexpected original worker effect count for "+field)
+    # A restart before commit is distinct from replay of a committed effect.
+    # This control retains the live worker credential in memory, never on disk.
+    pending = dict(counts, completions=0, finish_receipts=0)
+    expect(exact(controls["paired_precommit"], dict(hub_reopened=True, original_worker=True, intent_sha256=sha(intent_raw),
+           server_guard=dict(missing_status=409, missing_seal_status=409, changed_intent_status=409, replaced_receiver_status=409, preflight_calls=1),
+           preclaim_poll_refused=True, partial_expiry_retained=True, replacement_token_refused=True,
+           invalid_intent_refused=True, expired_without_intent=dict(held_cause="unknown_act", lease_epoch=1,
+             replacement_status=200, replacement_item=None, unhold_status=409), writes_before=pending, writes_after=pending)),
+           "missing original worker after Hub restart, already committed effect or unfenced expired claim")
+    expect(exact(controls["paired_lost_finish"], dict(reopened=True, item_id=item, receiver_sha256=worker["receiver_sha256"],
+           receiver_head=merge["receiver"]["head"], integrated_head=run["integrated_head"], composite_sha256=run["composite_sha256"],
+           output_sha256=worker["output_sha256"], result_sha256=pin["terminal_result_sha256"],
+           missing_output_finish_status=409, missing_output_terminal_readback="reconcile", missing_output_replay_status=409,
+           changed_head_replay_status=409, writes_before=counts, writes_after=counts)),
+           "paired readback lacks the original output, unchanged effects or negative controls")
+    finish, replay, empty, revoked = (controls[name] for name in ("finish","replay","no_work","revoked"))
+    responses = [row["response_sha256"] for row in (finish,replay,empty,revoked)]
+    expect(all(digest(d) for d in responses) and len(set(responses)) == 4 and
+           exact([finish["status"],finish["item_id"],finish["state"],finish["result_sha256"],
+                  replay["status"],replay["replayed"],empty["status"],empty["item"],revoked["status"]],
+                 [200,item,"done",pin["terminal_result_sha256"],200,True,200,None,401]) and
+           exact([worker["finish_status"],worker["finish_replay_status"],worker["revoked_finish_status"]],[200,200,401]),
+           "worker responses do not corroborate a single completion and revocation")
+    return sha(raw)
+
+
+def retained_worker_token(db, org, name, actor):
+    # Resolve the service identity before checking the lease. Filtering by
+    # the old lease first would conceal an ambiguous same-name replacement.
+    rows = db.execute("select id,revoked_at from api_tokens where org_id=? and name=? and role='worker' "
+                      "and user_id is null limit 2", (org,name)).fetchall()
+    if len(rows)==1 and isinstance(rows[0][0],str) and rows[0][0] and "worker:"+sha((org+":"+rows[0][0]).encode()) == actor:
+        return rows[0]
+
+
+def detached_worker_proof(db, worker):
+    """Read-only owner reconciliation after the original process and signing keys are gone."""
+    item, org = worker["item_id"], worker["org"]
+    wbytes = artifact("worker.json")
+    intent_raw = artifact("worker.json.intent.json")
+    controls_raw = artifact("worker.json.controls.json")
+    raw = artifact("worker.json.detached.json")
+    intent, controls = report(intent_raw), report(controls_raw)
+    refusal = dict(state="reconcile",item_id=item)
+    marker = leg_marker("worker-readback","ENTERPRISE_DETACHED_READBACK")
+    expect(exact(worker,report(wbytes)) and sha(intent_raw) == worker["intent_sha256"] and
+           sha(controls_raw) == worker["controls_sha256"] and exact(controls.get("detached_pending"),refusal) and
+           exact(marker,dict(sha256=sha(raw),worker_keys_absent=True,counts_unchanged=True)) and
+           not any(os.path.lexists(root / "keys" / name) for name in ("worker.pem","program.pem")),
+           "detached observation is missing its original intent or still has signing authority")
+    # No token or token identifier is written into the exported report.
+    jobs = db.execute("select lease_owner,lease_actor,finished_at,result from queue_items "
+                      "where org_id=? and id=? and state='done' and attempts=0 and lease_epoch=1", (org,item)).fetchall()
+    expect(len(jobs)==1 and jobs[0][0]==worker["worker"]=="offline-merge-worker" and isinstance(jobs[0][3],str),
+           "missing original terminal worker binding")
+    owner, actor, ended, result = jobs[0]
+    credential = retained_worker_token(db, org, owner, actor)
+    revoked = credential and credential[1]
+    audits = db.execute("select id,ts,actor,result,detail from actions where org_id=? and target=? and kind='goal.worker_retired'",
+                        (org,item)).fetchall()
+    finishes = db.execute("select id,ts,actor,result from actions where org_id=? and target=? and kind='queue.finish_receipt'",
+                          (org,intent["receipt_target"])).fetchall()
+    expect(len(audits)==len(finishes)==1 and revoked and revoked==audits[0][1] and
+           audits[0][2:4]==("owner","revoked") and exact(report(audits[0][4]),dict(worker=owner,lease_epoch=1)) and
+           type(finishes[0][0]) is int and type(audits[0][0]) is int and finishes[0][0] < audits[0][0] and
+           finishes[0][1:] == (ended,"service:"+owner+"@"+org,intent["receipt_digest"]) and
+           recovery_instant(ended) <= recovery_instant(revoked), "original worker retirement or committed receipt not corroborated")
+    # JS writes ISO timestamps to milliseconds. Floor the lower wall-clock
+    # bound to the same precision. Check leg order on the monotonic clock too.
+    merge, readback = elapsed("merge"), elapsed("worker-readback")
+    epoch = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+    finished_ms, retired_ms = ((recovery_instant(t) - epoch) // datetime.timedelta(milliseconds=1)
+                               for t in (ended, revoked))
+    expect(merge and readback and merge["end"] <= readback["begin"] and
+           int(merge["start_utc_ns"]) // 1_000_000 <= finished_ms <= retired_ms and
+           retired_ms * 1_000_000 <= int(merge["finish_utc_ns"]) <= int(readback["start_utc_ns"]),
+           "worker retirement must precede detached readback in this run")
+    counts = single_worker_counts()
+    proof = worker["completion_proof"]
+    committed = dict(state="committed",item_id=item,org=org,repo=worker["repo"],lease_epoch=1,finished_at=ended,
+        intent_sha256=sha(intent_raw),result_sha256=sha(result.encode()),receiver_sha256=worker["receiver_sha256"],
+        output_sha256=worker["output_sha256"],program_sha256=worker["program_sha256"],consent_sha256=proof["consent_sha256"],
+        receipt_target=intent["receipt_target"],receipt_digest=intent["receipt_digest"],counts=counts)
+    expect(committed["result_sha256"]==proof["result_sha256"] and exact(report(raw),dict(
+        schema="loki.enterprise-paired-detached/1",scope="offline_local_worker",item_id=item,org=org,repo=worker["repo"],
+        worker_report_sha256=sha(wbytes),worker_keys_absent=True,original_credential_revoked=True,
+        retirement_audit_id=audits[0][0],revoked_at=revoked,committed=committed,pending=refusal,missing_finish=refusal,
+        unscoped_omitted=True,counts_after=counts)), "detached owner readback differs from the retained work")
+    return sha(raw)
+
+
+@contextmanager
+def preterminal_store(name, pin):
+    """Open the exact, self-contained fork. Scratch databases are never part of the exported summary."""
+    path = root / name
+    def pinned():
+        st = path.lstat()
+        return (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) == 0o600 and
+                st.st_nlink == 1 and 0 < st.st_size <= 32 * 1024 * 1024 and
+                not any(os.path.lexists(str(path) + extra) for extra in ("-wal","-shm","-journal")) and
+                digest(pin) and sha(artifact(name)) == pin)
+    expect(pinned(), "unbound detached store")
+    db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1",uri=True,timeout=2)
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        tables = ("actions","api_tokens","member_scopes","memberships","project_repos","queue_items","queue_operation_keys")
+        expect(all(db.execute("select type from sqlite_schema where name=?", (t,)).fetchall() == [("table",)] for t in tables) and
+               db.execute("PRAGMA quick_check(1)").fetchall() == [("ok",)], "invalid detached store")
+        yield db
+        expect(pinned(), "detached store changed during assessment")
+    finally:
+        db.close()
+
+
+def retained_start(db, principal, invocation):
+    key = "rq-ui-" + sha(encoded([principal, invocation]))
+    digest_key = sha(("hub-retry:" + sha(encoded([None, key]))).encode())
+    rows = db.execute("select start_receipt from queue_operation_keys where digest=?", (digest_key,)).fetchmany(2)
+    return rows[0] if len(rows) == 1 else None
+
+
+def retained_authorizations(db, org, item, plan_id, invocation, assignment):
+    return db.execute("select id,ts,actor,kind,target,org_id,result,detail from actions where org_id=? and "
+                      "((target=? and kind in ('goal.worker_claim','goal.start','goal.drive','goal.resume')) or "
+                      "(target=? and kind='goal.plan' and result='ok' and (case when json_valid(detail) then "
+                      "coalesce(json_extract(detail,'$.item'),'') in ('',?) or "
+                      "coalesce(json_extract(detail,'$.decision.request_ref'),'') in ('',?) or "
+                      "coalesce(json_extract(detail,'$.decision.assignment_sha256'),'') in ('',?) else 1 end))) order by id",
+                      (org,item,"program-"+plan_id,item,invocation,assignment)).fetchmany(7)
+
+
+def preterminal_authority(db, link, assignment):
+    """The fork cannot acquire different consent or borrow the main history's intake."""
+    org, operator, item = link["org"], link["actor"], link["queue_item_id"]
+    invocation = link["invocation_id"]
+    start = retained_start(db, [org,operator], invocation.lower())
+    owner = retained_start(db, ["owner"], invocation)
+    grants = []
+    viewer = link["receiver_authorization"]
+    grantor = "user:" + link["approval"]["actor"] + "@" + org
+    expect(viewer["granted_by"] == link["approval"]["actor"] and viewer["actor"] != operator and
+           type(viewer["grant_id"]) is int and
+           int(link["approval"]["id"]) < viewer["grant_id"] < link["paired_intake"]["reservation_id"] and
+           not db.execute("select 1 from actions where kind='repo.scope_changed' and result='recorded' "
+                          "and target in (?,?) and id>? limit 1",
+                          (link["repo"],link["receiver"]["repo"],link["receiver_scope_id"])).fetchone(),
+           "pre-terminal admission changed")
+    for user, role, repo, grant_id in ((operator,"operator",link["repo"],int(link["approval"]["id"])),
+                                      (viewer["actor"],"viewer",link["receiver"]["repo"],viewer["grant_id"])):
+        grant = db.execute("select id,ts,actor,kind,detail from actions where org_id=? and target=? and result='ok' "
+                           "and kind in ('member.scope','member.set','member.remove') order by id desc limit 1",
+                           (org,user)).fetchone()
+        expect(grant and grant[0]==grant_id and grant[2:4]==(grantor,"member.scope") and
+               db.execute("select role from memberships where org_id=? and user_id=?", (org,user)).fetchmany(2)==[(role,)] and
+               db.execute("select scope,subject,set_by from member_scopes where org_id=? and user_id=?",
+                          (org,user)).fetchmany(2)==[("repository",repo,grantor)] and
+               db.execute("select org_id,project_id,repo from project_repos where lower(repo)=lower(?)",
+                          (repo,)).fetchmany(2)==[(org,link["project"],repo)], "pre-terminal admission changed")
+        grants.append(grant)
+    admission = db.execute("select id,ts,actor,result,detail from actions where org_id=? and target=? "
+                           "and kind='learning.offline_admission'", (org,item)).fetchmany(2)
+    lease = db.execute("select id,ts,actor from actions where org_id=? and target=? and kind='queue.lease' and result='ok'",
+                       (org,item)).fetchmany(2)
+    claim_stage = db.execute("select id,ts,actor,detail from actions where org_id=? and target=? and kind='queue.stage' "
+                             "and result='offline goal claim' order by id", (org,item)).fetchmany(2)
+    chain = retained_authorizations(db,org,item,link["expectation"]["goal_sha256"][:16],invocation,assignment)
+    expect(start and start[0] and owner and owner[0] and len(admission)==len(lease)==len(claim_stage)==1 and
+           [r[3] for r in chain] == ["goal.worker_claim","goal.start","goal.drive","goal.plan","goal.resume","goal.drive"] and
+           admission[0][0] < lease[0][0] < claim_stage[0][0] < chain[0][0] and
+           lease[0][2] == claim_stage[0][2] == chain[0][2] == "service:offline-merge-worker@"+org and
+           exact(report(claim_stage[0][3]),dict(owner="offline-merge-worker",stage="offline goal claim",lease_epoch=1)),
+           "pre-terminal loss lacks the original admission and plan")
+    return (paired_intake_proof(db,link), start, owner, grants, admission, claim_stage, chain)
+
+
+def preterminal_proof(primary, worker, run, link):
+    """A second history must fork from the signed pre-finish state of this item.
+    Owner settlement on the isolated copy never supplies the worker completion for delivery."""
+    raw, intent_raw = artifact("worker.json.loss.json"), artifact("worker.json.intent.json")
+    loss, intent = report(raw), report(intent_raw)
+    expect(len(raw) <= 64 * 1024 and exact(leg_marker("worker-readback","ENTERPRISE_PRETERMINAL_LOSS"),
+           dict(sha256=sha(raw))) and worker["intent_sha256"] == sha(intent_raw) and
+           exact(intent["result"], committed_worker_result(worker)), "missing pre-terminal worker loss receipt")
+    original, final = loss["snapshot_before_sha256"], loss["snapshot_sha256"]
+    expect(original != final, "settlement requires two distinct observations")
+    with preterminal_store("worker.json.loss.before.sqlite",original) as before, \
+            preterminal_store("worker.json.loss.sqlite",final) as after:
+        assignment = run["local_start"]["assignment_sha256"]
+        authority = preterminal_authority(primary,link,assignment)
+        expect(all(preterminal_authority(db,link,assignment) == authority for db in (before,after)),
+               "pre-terminal fork changed the original authority")
+        preterminal_rows(primary, before, after, worker, run, loss, intent)
+    return dict(preterminal_loss_sha256=sha(raw), preterminal_before_sha256=original, preterminal_after_sha256=final,
+                preterminal_worker_loss="isolated_owner_settlement", preterminal_unknown="reconcile")
+
+
+def preterminal_rows(primary, before, after, worker, run, loss, intent):
+    org, item, repo = worker["org"], worker["item_id"], worker["repo"]
+    worker_name = worker["worker"]
+    identity = (org, item)
+    result = encoded(intent["result"]).decode()
+    result_pin, intent_pin = sha(result.encode()), worker["intent_sha256"]
+    assignment = run["local_start"]["assignment_sha256"]
+    # The owner reopens the same sealed bytes held by the original Hub. A
+    # callback or two agreeing claims from a detached fixture cannot qualify.
+    signed, public = artifact("worker.json.intent.json"), artifact("worker.json.pub.pem")
+    escrow_key = sha(encoded(["loki.paired.finish-intent/1", org, item, intent_pin]))
+    expect(sha(signed) == intent_pin and exact(report(signed), intent) and
+           sha(public) == worker["signer_sha256"] == intent["worker_signer_sha256"] and
+           digest(run["signer_sha256"]) and run["signer_sha256"] != worker["signer_sha256"],
+           "paired owner trust differs from the original worker or program")
+    retained = encoded(dict(intent=signed.decode(),worker_public_key=public.decode(),program_sha256=run["signer_sha256"]))
+    for source in (primary, before, after):
+        evidence = source.execute("select start_receipt from queue_operation_keys where digest=? limit 2",(escrow_key,)).fetchall()
+        expect(len(evidence) == 1 and evidence[0][0] == retained.decode(),
+               "paired owner evidence differs from the signed worker intent")
+    def job(db):
+        rows = db.execute("select repo,ref,request,trace_id,lease_actor,lease_owner,leased_at,lease_epoch,attempts,"
+                          "state,finished_at,result,lease_token_sha256,lease_expires_at,held_cause "
+                          "from queue_items where org_id=? and id=? and kind='start'",identity).fetchall()
+        expect(len(rows) == 1, "missing original pre-terminal item")
+        return rows[0]
+    live, start, end = map(job,(primary,before,after))
+    expect(live[:9] == start[:9] == end[:9] and live[0] == repo and live[5] == worker_name and live[7:9] == (1,0) and
+           live[9] == "done" and live[11] == result == end[11] and result_pin == worker["completion_proof"]["result_sha256"] and
+           start[9:12] == ("leased",None,None) and digest(start[12]) and start[13] and start[14] is None and
+           end[9] == "done" and end[10] and end[12:] == (None,None,None),
+           "pre-terminal branch does not match the admitted item and result")
+    def events(db, kind, target=item):
+        return db.execute("select id,ts,actor,result,detail from actions where org_id=? and target=? and kind=? order by id limit 3",
+                          (org,target,kind)).fetchall()
+    def one(db, kind, target=item):
+        rows = events(db,kind,target)
+        expect(len(rows)==1, "missing or duplicate action on the pre-terminal branch")
+        return rows[0]
+    # Read the source events again, including the owner decision on the program,
+    # before accepting matching identifiers in the fork or the summary.
+    for kind in ("queue.lease","goal.worker_claim","goal.start","goal.drive","goal.resume","goal.output","goal.finish_intent"):
+        rows = events(primary,kind)
+        expect(len(rows) == (2 if kind=="goal.drive" else 1) and rows == events(before,kind) == events(after,kind),
+               "worker loss changed original approval or execution")
+    plan_id = report(one(primary,"goal.resume")[4])["approval_action"]
+    def approval(db):
+        return db.execute("select ts,actor,target,result,detail from actions where id=? and org_id=? and kind='goal.plan'",
+                          (plan_id,org)).fetchall()
+    approved = approval(primary)
+    expect(type(plan_id) is int and len(approved)==1 and approved[0][1] == "owner" and approved==approval(before)==approval(after),
+           "worker loss changed original plan decision")
+    seal = one(primary,"goal.finish_intent")
+    output = one(primary,"goal.output")
+    expect(output[0] < seal[0] < one(primary,"queue.complete")[0] and sha(output[4].encode()) == worker["output_sha256"] and
+           seal[2:4] == ("service:"+worker_name+"@"+org,"sealed") and
+           exact(report(seal[4]),dict(intent_sha256=intent_pin,lease_epoch=1)), "missing original signed intent before worker loss")
+    for db in (before,after):
+        expect(not any(events(db,kind) for kind in ("queue.complete","queue.fail","queue.cancel","queue.release","queue.goal_settled")) and
+               not db.execute("select 1 from actions where kind='queue.finish_receipt' and target=? limit 1",
+                              (intent["receipt_target"],)).fetchone(), "owner settlement borrowed a worker finish")
+    expect(not events(primary,"queue.paired_settled") and not any(events(before,k) for k in
+           ("goal.worker_retired","queue.hold","queue.paired_settled")), "pre-terminal branch was already settled")
+    retired, held, settled = (one(after,k) for k in ("goal.worker_retired","queue.hold","queue.paired_settled"))
+    def credential(db):
+        token = retained_worker_token(db,org,worker_name,live[4])
+        expect(token, "lost or changed original worker credential")
+        return token
+    old = credential(before)
+    expect(old[1] is None and credential(after) == (old[0],retired[1]) and retired[2:4] == ("owner","revoked") and
+           exact(report(retired[4]),dict(worker=worker_name,lease_epoch=1)) and held[2:4] == ("service:loki-hub","held") and
+           held[1] == retired[1] and exact(report(held[4]),dict(cause="unknown_act",transition="expire",
+               reason="Review the original goal assignment before dispatching any replacement.")) and
+           settled[1:4] == (end[10],"owner","settled") and seal[0] < retired[0] < held[0] < settled[0],
+           "owner settlement lacks prior retirement and hold")
+    times = [recovery_instant(row[1]) for row in (output,seal,retired,held,settled)]
+    readback = elapsed("worker-readback")
+    epoch = datetime.datetime(1970,1,1,tzinfo=datetime.timezone.utc)
+    def ms(t):
+        return (t-epoch) // datetime.timedelta(milliseconds=1)
+    expect(times == sorted(times) and times[1] <= recovery_instant(live[10]) and
+           readback and int(readback["start_utc_ns"])//1_000_000 <= ms(times[2]) and
+           ms(times[-1])*1_000_000 <= int(readback["finish_utc_ns"]), "owner settlement outside the detached period")
+    review_pin = sha(encoded(["loki.offline-paired-settlement/1",org,item,repo,live[3],live[4],assignment,
+                              intent_pin,result_pin,seal[0],seal[1],retired[0],retired[1],held[0],held[1]]))
+    pins = dict(assignment_sha256=assignment,review_sha256=review_pin,result_sha256=result_pin)
+    expect(exact(report(settled[4]),dict(**pins,intent_sha256=intent_pin,lease_epoch=1)),
+           "owner settlement changed review or result")
+    counts = dict(single_worker_counts(),completions=0,finish_receipts=0)
+    review = dict(state="review",item_id=item,assignment_sha256=assignment,review_sha256=review_pin)
+    done = dict(settled=True,item_id=item,**pins)
+    expect(exact(loss,dict(schema="loki.enterprise-preterminal-loss/1",scope="offline_local_worker",
+        item_id=item,org=org,repo=repo,assignment_sha256=assignment,intent_sha256=intent_pin,
+        intent_audit=dict(id=seal[0],ts=seal[1],sha256=sha(seal[4].encode())),
+        snapshot_before_sha256=loss["snapshot_before_sha256"],snapshot_sha256=loss["snapshot_sha256"],
+        retirement_audit_id=retired[0],settlement_audit_id=settled[0],revoked_at=retired[1],
+        held=dict(state="queued",held_cause="unknown_act",lease_epoch=1,result=None,finished_at=None),
+        review=review,settlement=done,readback=done,worker_keys_absent=True,
+        controls=dict(wrong_owner=403,owner_route="retained_intent",hub_reopened=True,escrow_sha256=sha(retained),
+                      retirement=dict(item_id=item,retired=True,lease_epoch=1,intent_sha256=intent_pin,
+                                      retired_at=retired[1],action_id=retired[0]),
+                      replay_retirement=200,missing_retirement=409,denied_retire=403,stale_retire=409,wrong_epoch=409,
+                      missing_git_objects=[409,409,409],missing_settled_proof=409,
+                      missing_intent=409,wrong_program=409,wrong_worker=409,
+                      invalid_intent=409,missing_output=409,changed_receiver=409,unscoped=409,
+                      wrong_review=409,regranted_scope=409,withdrawn_receiver=409,duplicate=200,repeated_settle=200),
+        counts_before=dict(counts,settlements=0),counts_after=dict(counts,settlements=1))),
+        "pre-terminal receipt is missing a required refusal or exact owner settlement")
+
+
+def worker_output_proof(db, worker, run):
+    """Reconstruct the program result from the actual two drives and observed completion."""
+    org, item = worker["org"], worker["item_id"]
+    service = "service:" + worker["worker"] + "@" + org
+    rows = db.execute("select id,ts,actor,kind,result,detail from actions where org_id=? and target=? "
+                      "and kind in ('goal.drive','goal.output','queue.complete') order by id limit 5",(org,item)).fetchall()
+    expect([r[3] for r in rows] == ["goal.drive","goal.drive","goal.output","queue.complete"] and
+           [r[4] for r in rows] == ["ok","ok","recorded","done"] and all(r[2] == service for r in rows),
+           "missing or duplicate worker execution")
+    planning, delivery, output, terminal = rows
+    intent, controls = capture("worker.json.intent.json"), capture("worker.json.controls.json")
+    start = run["local_start"]
+    expected = dict(assignment_sha256=start["assignment_sha256"], watch_id=start["resume_watch_id"],
+                    claim_sha256=worker["claim_sha256"], plan_revision=run["plan_revision"],
+                    hub_plan_sha256=start["hub_plan_sha256"], integrated_head=run["integrated_head"],
+                    composite_sha256=run["composite_sha256"])
+    if "receiver_sha256" in worker or "receiver_sha256" in run:
+        expect(digest(worker.get("receiver_sha256")) and run.get("receiver_sha256") == worker["receiver_sha256"],
+               "worker and approved receiver disagree")
+        expected.update(receiver_sha256=worker["receiver_sha256"])
+    pin = dict(assignment_sha256=expected["assignment_sha256"], watch_id=expected["watch_id"],
+               result_sha256=worker["completion_proof"]["result_sha256"],
+               receipt_target=intent["receipt_target"], receipt_digest=intent["receipt_digest"])
+    expect(run["worker_claim_sha256"] == expected["claim_sha256"] == sha(artifact("worker.json.claim.json")) and
+           report(planning[5]).get("watch_id") == start["watch_id"] != expected["watch_id"] and
+           report(planning[5]).get("assignment_sha256") == expected["assignment_sha256"] ==
+           report(delivery[5]).get("assignment_sha256") and
+           report(delivery[5]).get("watch_id") == expected["watch_id"] and exact(report(output[5]),expected) and
+           exact(report(terminal[5]),dict(owner=worker["worker"],goal=pin)) and
+           terminal[1] == controls["finished_at"] and all(recovery_instant(a[1]) <= recovery_instant(b[1])
+                                                        for a,b in zip(rows,rows[1:])),
+           "worker output differs from the approved program or committed result")
+    expect(sha(output[5].encode()) == worker["output_sha256"], "output differs from signed worker finish intent")
+    return worker["output_sha256"]
+
+
+def worker_proof(link, merge, worker):
+    expect(exact(worker, leg_marker("merge","ENTERPRISE_WORKER")) and
+           worker["schema"] == "loki.enterprise-worker/1" and worker["scope"] == "offline_local_worker" and
+           worker["worker"] == "offline-merge-worker" and worker["state"] == "done", "missing worker completion")
+    claim = capture("worker.json.claim.json")
+    final = worker["completion_proof"]
+    if any("receiver_sha256" in row for row in (link, worker, claim)) or "receiver" in merge:
+        expect(digest(link.get("receiver_sha256")) and link["receiver_sha256"] == claim.get("receiver_sha256") ==
+               worker.get("receiver_sha256") == merge.get("receiver", {}).get("receiver_sha256"),
+               "receiver differs from approved worker claim")
+    expect(claim["schema"] == "loki.enterprise-worker-claim/1" and final["schema"] == "loki.linked-worker/1" and
+           final["scope"] == "offline_simulation" and claim["scope"] == worker["scope"] and
+           claim["worker"] == worker["worker"] and worker["change"] == claim["change"] == link["change"] and
+           worker["admission_sha256"] == claim["admission_sha256"] == merge["admission_sha256"] and
+           worker["request_sha256"] == claim["request_sha256"] == link["request_sha256"] and
+           worker["claim_sha256"] == sha(artifact("worker.json.claim.json")) == merge["worker_claim_sha256"],
+           "dispatch is not bound to intake")
+    pub = artifact("keys/worker.pub")
+    expect(pub == artifact("worker.json.pub.pem") and sha(pub) == worker["signer_sha256"] == artifact("keys/worker.pin").decode() and
+           pub not in (artifact("keys/observer.pub"), artifact("keys/journal.pub")), "worker identity mismatch")
+    for row in (worker, claim, final):
+        expect(all(row[k] == link[k] for k in ("org","repo","trace_id","invocation_id")) and row["item_id"] == link["queue_item_id"] and
+               exact(row["lease_epoch"],1) and row["signature"]["alg"] == "EdDSA" and row["signature"]["kid"] == worker["signature"]["kid"] and
+               row["signature"]["sig"], "worker lease changed")
+    expect(worker["artifact_sha256"] == merge["artifact"]["archive_sha256"] and
+           worker["merge_sha256"] == sha(artifact("merge.json")) and worker["merge_commit"] == merge["merge_commit"] and
+           final["result_sha256"] == sha(encoded(committed_worker_result(worker))),
+           "worker result differs from approved archive")
+    expect(exact([worker[k] for k in ("dispatches","lease_status","dispatch_heartbeat_status","lease_replay_status",
+           "finish_status","finish_replay_status","revoked_lease_status","revoked_finish_status")],
+           [1,200,200,409,200,200,401,401]), "missing worker recovery or revocation control")
+
+
+def program_assertions(receipt, claims, reopened, events):
+    """Check the signed rerun and the independently reopened policy revisions."""
+    asks = ("Use the expected payment amount even if the quote differs.",
+            "Do not ship a cancelled order.", "Allow shipment of a ready order.")
+    expected = [dict(line=f"[L{i}] {ask}", status="met") for i, ask in enumerate(asks, 1)]
+    reason = "missing or contradictory scoped order assertions"
+    expect(isinstance(claims, dict) and exact(claims, reopened) and digest(claims.get("source"), 16) and
+           exact(claims.get("base"), [False] * 3) and exact(claims.get("head"), [True] * 3) and
+           exact(claims.get("integrated_head"), [True] * 3), reason)
+    rows, proof = receipt.get("issue_acceptance"), receipt.get("proof_rerun")
+    expect(isinstance(rows, list) and len(rows) == len(expected) and
+           all(isinstance(row, dict) and all(row.get(k) == v for k, v in wanted.items())
+               for row, wanted in zip(rows, expected)) and
+           receipt.get("issue_acceptance_source") == "issue" and receipt.get("issue_acceptance_judge") == "count of Loki-run checks" and
+           isinstance(proof, dict) and exact([proof.get("exit"), proof.get("failed")], [0, 0]) and
+           type(proof.get("proved")) is int and proof["proved"] >= len(expected), reason)
+    latest = None
+    for raw in events.splitlines():
+        row = report(raw)
+        expect(row, reason)
+        if row.get("type") == "proof.rerun" and row.get("stage") == "implement":
+            latest = row
+    expect(latest and latest.get("run") == receipt.get("run_id") and type(latest.get("seq")) is int and
+           exact(latest["seq"], claims.get("rerun_sequence")), reason)
+    event = latest.get("data")
+    expect(isinstance(event, dict) and event.get("source") == "issue" and exact([event.get("exit"), event.get("failed"), event.get("proved")],
+                                            [0, 0, proof["proved"]]), reason)
+    checks = event.get("statuses")
+    expect(isinstance(checks, list) and len(checks) == len(expected), reason)
+    for item, wanted in zip(checks, expected):
+        expect(isinstance(item, dict) and type(item.get("checks")) is int and item["checks"] > 0 and
+               all(item.get(k) == v for k, v in wanted.items()), reason)
+        wanted["checks"] = item["checks"]
+    expect(exact(claims.get("lines"), expected), reason)
+    return expected
+
+
+def plan_authority_proof(link, merge, plan, body, readback):
+    run = merge["program"]
+    timing = run.get("timing")
+    expect(isinstance(timing, dict) and set(timing) == {"intake_approved_at","opened_at","shown_at","approved_at","plan_until"}
+           and exact(timing, plan.get("timing")) and exact(timing, readback.get("program_timing")) and
+           timing["intake_approved_at"] == link["approval"]["approved_at"] and
+           timing["opened_at"] == body["goal_context"]["opened_at"], "unbound plan timing")
+    times = [recovery_instant(timing[key]) for key in ("intake_approved_at","opened_at","shown_at","approved_at")]
+    times.append(recovery_instant(merge["approval"]["approved_at"]))
+    expect(times == sorted(times) and times[-1] <= datetime.datetime.now(datetime.timezone.utc) and
+           (timing["plan_until"] is None or times[-2] < recovery_instant(timing["plan_until"])),
+           "plan expired or approved out of order")
+    refused = dict(expired_plan=409, wrong_authority=403, missing_assignment=409, wrong_lease=409,
+                   wrong_request=409, wrong_assignment_operator=409, wrong_operator=409, missing_receipt=409)
+    if any("receiver_sha256" in source or "workspace_approval" in source
+           for source in (link, run, plan.get("displayed", {}), body["goal_context"])):
+        refused["wrong_receiver"] = 409
+    expect(all(exact(value, refused) for value in (run.get("refusals"), plan.get("refusals"), readback.get("program_refusals"))),
+           "missing expired plan or denied role control")
+
+
+def owner_start_proof(db, link, run, plan, readback, checkout, record, merged_at, admission_hash):
+    """Reconstruct the two distinct seats. An owner may approve a leased
+    task, but the original operator and their business agreement never change."""
+    start, timing = run.get("local_start"), run["timing"]
+    expect(isinstance(start, dict) and exact(start, plan.get("local_start")) and
+           exact(start, readback.get("program_local_start")), "owner start readbacks differ")
+    invocation, operator, goal = link["invocation_id"], link["actor"], link["expectation"]["goal_sha256"]
+    scoped = any("receiver_sha256" in source or "receiver" in source or "workspace_approval" in source
+                 for source in (link, run, plan["displayed"], record))
+    receiver_pin, scope = [], []
+    if scoped:
+        peer = link["receiver"]
+        receiver = sha(encoded(["loki.goal.receiver/1", link["host"], peer["repo"], "refs/heads/main", peer["head"]]))
+        expect(receiver == peer["receiver_sha256"] == link["receiver_sha256"] == run["receiver_sha256"] and
+               exact(run["receiver"], peer), "different owner receiver authorization")
+        receiver_pin = [receiver]
+    assignment = dict(org=link["org"], repo=link["repo"], project=link["project"], item=link["queue_item_id"],
+                      requester=operator, invocation=invocation, change=link["change"], trace_id=link["trace_id"],
+                      request_sha256=link["request_sha256"], goal_sha256=goal, expectation_sha256=link["expectation_sha256"],
+                      lease_epoch=1, worker_claim_sha256=run["worker_claim_sha256"])
+    if scoped:
+        assignment["receiver_sha256"] = receiver
+    binding = dict(owner=operator, request_ref="req-" + invocation, expectation_sha256=link["expectation_sha256"],
+                   assignment_sha256=sha(encoded(assignment)))
+    if scoped:
+        binding["receiver_sha256"] = receiver
+    request = dict(request_ref=invocation, owner="owner", goal_sha256=goal,
+                   checkout_sha256=sha(str(checkout).encode()), assignment=binding)
+    expect(operator != "owner" and digest(start.get("hub_plan_sha256")) and
+           all(re.fullmatch(r"rq-[0-9]{14}-[a-f0-9]{8}", start[k]) for k in ("watch_id", "resume_watch_id")) and
+           start["watch_id"] != start["resume_watch_id"] and exact(start, dict(
+               request_ref=invocation, owner="owner", operator=operator, checkout_sha256=request["checkout_sha256"],
+               goal_sha256=goal, watch_id=start["watch_id"], resume_watch_id=start["resume_watch_id"],
+               accepted_at=start["accepted_at"], resumed_at=start["resumed_at"], start_status=200, resume_status=200,
+               receipt_state="accepted", receipt_mode="local", outcome_id=link["expectation_sha256"],
+               assignment_sha256=binding["assignment_sha256"], hub_plan_sha256=start["hub_plan_sha256"])),
+           "different checkout, worker or initiating operator")
+    receipt = retained_start(db,["owner"],invocation)
+    expect(receipt and receipt[0] and exact(report(receipt[0]), dict(mode="local", state="accepted", goal_request=request,
+           goal_assignment=assignment, goal_expectation=link["expectation"])), "original owner acceptance missing")
+    item, org, plan_id = assignment["item"], link["org"], goal[:16]
+    worker = "offline-merge-worker"
+    service = "service:" + worker + "@" + org
+    # Rebuild the authority chain from the scoped Hub, independently of the
+    # program's copy. Keep row identifiers and original detail key order for
+    # comparison with the terminal worker's signed consent digest.
+    rows = retained_authorizations(db,org,item,plan_id,invocation,binding["assignment_sha256"])
+    expect([row[3] for row in rows] == ["goal.worker_claim","goal.start","goal.drive","goal.plan","goal.resume","goal.drive"],
+           "incomplete or duplicated owner and worker actions")
+    chain = [[*row[:7],report(row[7])] for row in rows]
+    claim, began, planning, approved, resumed, building = chain
+    stage = db.execute("select id,ts,actor,detail from actions where org_id=? and target=? and kind='queue.stage' "
+                       "and result='offline goal claim' order by id", (org,item)).fetchall()
+    expect(len(stage) == 1 and stage[0][0] < claim[0] and stage[0][2] == service and
+           exact(report(stage[0][3]), dict(owner=worker,stage="offline goal claim",lease_epoch=1)) and
+           claim[2] == service and claim[6] == "bound" and digest(admission_hash) and
+           exact(claim[7],dict(scope="offline_local_worker", **assignment, admission_sha256=admission_hash,worker=worker)),
+           "worker claim or lease heartbeat does not identify this request")
+    decision = dict(request_ref=invocation, revision=run["plan_revision"], outcome_id=link["expectation_sha256"],
+                    assignment_sha256=binding["assignment_sha256"])
+    expect(approved[2] == "owner" and exact(approved[7], dict(decision=decision,operator=operator,
+           checkout_sha256=request["checkout_sha256"],item=item,goal_sha256=goal)), "Hub approval does not identify this plan")
+    # Physical identities are reopened by the fixed Git reader in program_proof.
+    # Compare both owner actions to that live readback and the two exact paths.
+    physical = {}
+    if scoped:
+        physical = readback.get("program_checkouts")
+        expect(isinstance(physical, dict) and set(physical) == {"checkout_identity_sha256", "receiver_checkout_identity_sha256",
+               "receiver_checkout_sha256"} and all(digest(value) for value in physical.values()) and
+               physical["checkout_identity_sha256"] != physical["receiver_checkout_identity_sha256"] and
+               physical["receiver_checkout_sha256"] == sha(str(checkout.parent / "receiver-checkout").encode()),
+               "working checkout identities unavailable")
+    for accepted,drive,at,watch,extra in (
+        (began, planning, start["accepted_at"], start["watch_id"], {}),
+        (resumed, building, start["resumed_at"], start["resume_watch_id"],
+         dict(approval_action=approved[0],plan_revision=run["plan_revision"],hub_plan_sha256=start["hub_plan_sha256"]))):
+        expect(accepted[1:3] == [at, "owner"] and accepted[6] == "ok" and exact(accepted[7],
+               dict(assignment_sha256=binding["assignment_sha256"], request_ref=invocation, goal_sha256=goal,
+                    checkout_sha256=request["checkout_sha256"], watch_id=watch, provider="claude", model="sonnet", **physical, **extra)),
+               "missing owner start or scoped resume")
+        expect(drive[2] == service and drive[6] == "ok" and exact(drive[7],dict(accepted_action=accepted[0],
+               watch_id=watch, assignment_sha256=binding["assignment_sha256"])), "worker ran without its exact authorization")
+    scope_times = []
+    if scoped:
+        grants = db.execute("select id,ts,actor,org_id,result,detail from actions where target=? and kind='goal.receiver_scope'",
+                            (item,)).fetchall()
+        expect(len(grants) == 1 and grants[0][0] == link["receiver_scope_id"] < stage[0][0] and
+               grants[0][2:5] == ("owner", org, "bound") and exact(report(grants[0][5]), peer),
+               "receiver scope was not retained before the original worker claim")
+        scope_times = [grants[0][1]]
+    times = [timing["intake_approved_at"],*scope_times,stage[0][1],claim[1],began[1],planning[1],timing["opened_at"],timing["shown_at"],
+             timing["approved_at"],approved[1],resumed[1],building[1],merged_at]
+    expect(timing["plan_until"] is None and list(map(recovery_instant, times)) == sorted(map(recovery_instant, times)),
+           "owner start, decision and resume out of order")
+    expect(record["complete"] is True and exact(record["hub_request"], request) and record["spec_sha256"] == goal and
+           record["goal"] == link["goal"] and record["first_opened"] == timing["opened_at"] and
+           record["plan"]["sha256"] == run["plan_sha256"] and record["frozen"]["sha256"] == run["frozen_sha256"],
+           "goal record does not belong to the accepted request")
+    shown = record["plan"]["shown"]
+    asks = [a for a in record["asks"] if a["kind"] == "plan"]
+    displayed = plan["displayed"]
+    lines = [dict(id=line["id"], text=line["text"], state="open") for line in record["acceptance"] if not line.get("part")]
+    expect(len(asks) == 1 and len(lines) == 3 and shown["at"] == timing["shown_at"] and shown["waits"] is True and
+           shown.get("until") is None and exact(displayed["lines"], lines) and displayed["text"].strip() and
+           sha(encoded([[line["id"],line["text"]] for line in lines])) == run["frozen_sha256"],
+           "accepted lines or shown plan changed")
+    path = str(checkout / ".loki/milestones" / (plan_id + ".json"))
+    if scoped:
+        # Rebuild workspaceOf's revision from the retained configuration, checkout paths and original origins.
+        config = checkout / "loki.yaml"
+        source = dict(path=str(config), sha256=sha(artifact(str(config.relative_to(root)))))
+        inputs = [[source, link["host"], "orders", link["repo"]]]
+        members = []
+        for alias, repo, directory, base in ((".", link["repo"], checkout, run["base"]),
+                                             ("repo-002", peer["repo"], checkout.parent / "receiver-checkout", peer["head"])):
+            inputs.extend([[repo, str(directory)], ["https://" + link["host"] + "/" + repo + ".git", alias]])
+            members.append(dict(alias=alias, host=link["host"], repo=repo, base_ref="refs/heads/main", base_sha=base, start_sha=base))
+        roster = dict(revision=sha(b"".join(map(encoded, inputs))), members=members)
+        expect(exact(roster, displayed.get("workspace_approval")) and exact(roster, record.get("workspace_approval")) and
+               record["workspace"]["name"] == "orders" and record["workspace"]["revision"] == roster["revision"] and
+               record["workspace"]["home"] == link["repo"] and exact(record["workspace"]["members"], {"repo-002": peer["repo"]}) and
+               record["workspace"].get("initial_home", run["base"]) == run["base"] and
+               record["branch"] == "loki/prog-" + plan_id and record["base_branch"] == "main",
+               "displayed workspace differs from the authorized checkouts")
+        expect(exact(record["workspace_heads"], {".": run["integrated_head"], "repo-002": peer["head"]}) and
+               exact(record["workspace_advances"], [dict(alias=".", before=run["base"], after=run["integrated_head"])]) and
+               not record.get("repos") and not record.get("repo_folders") and
+               all(p.get("repo") in (None, ".") and p.get("phase") != "contract"
+                   for w in record["waves"] for p in w["parts"].values()) and
+               all(alias == "." for line in record["acceptance"] for alias in line.get("needs", [])) and
+               list(record["waves"][0]["parts"]) == ["policy"] and
+               exact(record["waves"][0]["parts"]["policy"]["write_scope"], [run["path"]]),
+               "receiver was assigned work or the primary advanced outside its approved order")
+        scope = [roster]
+    revision = sha(encoded([path, goal, run["plan_sha256"], shown, lines, displayed["text"], "absent", None, asks[0]["id"], [], request, *scope]))
+    expect(revision == run["plan_revision"] and len(record["answers"]) == 1, "different displayed plan revision")
+    answer = record["answers"][0]
+    wave = answer["wave"]
+    expect(type(wave) is int and wave == 2 and record["waves"][0]["n"] == 1 and
+           answer["text"] == "go" and answer["applied"] is True and answer["source"] == "the owner in the Loki Hub" and
+           answer["outcome_action"] == "attach" and answer["outcome_id"] == link["expectation_sha256"] and
+           answer["at"] == timing["approved_at"] and answer["plan_revision"] == revision, "unapplied owner decision")
+    keys = ("id","title","slice","depends_on","repo","lines","write_scope","inputs","hands_over") + (("phase",) if scoped else ())
+    orders = [[p.get(k) for k in keys]
+              for p in record["waves"][0]["parts"].values()]
+    pin = sha(encoded([invocation,"owner",goal,request["checkout_sha256"],operator,binding["request_ref"],
+                       binding["expectation_sha256"],binding["assignment_sha256"],*receiver_pin,revision,link["expectation_sha256"],
+                       run["plan_sha256"],shown,record["frozen"]["revision"],run["frozen_sha256"],asks[0]["id"],asks[0]["at"],wave,orders,*scope]))
+    expect(pin == answer["hub_plan_sha256"] == start["hub_plan_sha256"], "engine consent differs from the approved work order")
+    consent_hash = sha(encoded([sha(encoded(run)), run["worker_claim_sha256"], report(receipt[0]), *chain]))
+    return dict(assignment_sha256=binding["assignment_sha256"], hub_plan_sha256=pin, consent_sha256=consent_hash,
+                plan_shown_at=timing["shown_at"], plan_approved_at=timing["approved_at"],
+                owner_start_sha256=sha(encoded(start)), owner_accepted_at=start["accepted_at"], owner_resumed_at=start["resumed_at"])
+
+
+def program_proof(link, merge, worker):
+    """Recover the actual first member, using the leased job and issuer as anchors."""
+    run = merge.get("program")
+    expect(isinstance(run, dict) and run.get("schema") == "loki.enterprise-program/1" and
+           run.get("scope") == "offline_managed_worktree" and run.get("provider") == "local_cli_stand_in",
+           "missing managed program")
+    expect(all(run[k] == link[k] for k in ("org","repo","change","invocation_id","trace_id","request_sha256","expectation_sha256"))
+           and run["item_id"] == link["queue_item_id"] and run["worker_claim_sha256"] == worker["claim_sha256"]
+           and run["goal_sha256"] == link["expectation"]["goal_sha256"], "program is for another request")
+    expect(all(digest(run[k]) for k in ("plan_sha256","plan_revision","frozen_sha256")) and
+           exact(run["approval"], dict(actor="owner", revision=run["plan_revision"], action="go", status=200)),
+           "program did not use the approved plan")
+    policy = sha(encoded({"claude":{"build":["sonnet"]}}))
+    expect(exact(run.get("route"), dict(adapter="claude", model="sonnet", policy_sha256=policy, denied_model="opus",
+                                       denied_dispatches=0, denied=True)), "model selection or refusal missing")
+    expect(run["isolated"] is True and exact(run["dispatches"], 1) and run["verdict"] == "VERIFIED" and
+           run["path"] == "customer/order-policy.mjs" and run["base"] == merge["base"] and
+           run["head"] == merge["members"][0] and run["base"] != run["head"] and
+           digest(run["tree"], 40) and run["run_id"], "managed run did not produce the approved member")
+    peer = link.get("receiver")
+    expect(isinstance(peer, dict) and digest(link.get("receiver_sha256")) and
+           exact(run.get("receiver"), peer) and peer["receiver_sha256"] == link["receiver_sha256"] ==
+           run.get("receiver_sha256") == worker.get("receiver_sha256") and
+           all(exact(merge["receiver"].get(key), value) for key, value in peer.items()) and
+           digest(run.get("integrated_head"), 40) and run["integrated_head"] != run["base"],
+           "managed program lacks the separately authorized receiver")
+    # The engine proves the primary integration commit. Group verification later replaces only that head.
+    heads = [dict(repo=link["repo"], head=run["integrated_head"]), dict(repo=peer["repo"], head=peer["head"])]
+    expect(exact(run.get("ordered_heads"), heads) and
+           exact(merge["ordered_heads"], [dict(repo=link["repo"], head=merge["merge_commit"]), heads[1]]),
+           "engine and merged repository order or receiver differ")
+    identity = sha(encoded(run))
+    readback = leg_marker("merge", "ENTERPRISE_MERGE_READBACK")
+    expect(identity == merge["program_sha256"] == merge["approval"]["program_sha256"] ==
+           worker["program_sha256"] == readback["program_sha256"], "unbound program identity")
+    plan_bytes = artifact("merge-work/program-plan.json")
+    plan = report(plan_bytes)
+    expect(sha(plan_bytes) == run["plan_record_sha256"] and plan["program_id"] == run["goal_sha256"][:16] and
+           plan["outcome_id"] == link["expectation_sha256"] and
+           plan["run_id"] == run["run_id"] and plan["frozen"]["sha256"] == run["frozen_sha256"] and
+           plan["revision"] == plan["approval_revision"] == run["plan_revision"] and
+           plan["approved_by"] == "the owner in the Loki Hub" and
+           exact([plan["stale_status"],plan["approval_status"]], [409,200]) and
+           sha(encoded([plan["product"],plan["technical"]])) == run["plan_sha256"], "approved plan changed")
+    agreement = artifact("merge-work/program-outcome.json")
+    composite = artifact("merge-work/program-composite/composite.json")
+    body = report(composite)
+    expect(sha(agreement) == run["outcome_sha256"] and
+           exact(report(agreement), dict(id=link["expectation_sha256"], expectation=link["expectation"])) and
+           sha(composite) == run["composite_sha256"] and body["schema"] == "loki.v10.program-composite/1" and
+           body["goal_sha256"] == run["goal_sha256"] and body["expectation_sha256"] == link["expectation_sha256"] and
+           body["run_id"] == "prog-" + plan["program_id"] and body["verdict"] == "VERIFIED" and
+           body["goal_context"]["plan_sha256"] == run["plan_sha256"] and
+           body["goal_context"]["approved_revision"] == run["plan_revision"] and
+           body["goal_context"]["hub_plan_sha256"] == run["local_start"]["hub_plan_sha256"] and
+           body["goal_context"]["frozen_sha256"] == run["frozen_sha256"], "sealed program or outcome changed")
+    plan_authority_proof(link, merge, plan, body, readback)
+    checkouts = [p for p in (root / "merge-work").iterdir() if re.fullmatch("enterprise-group-[A-Za-z0-9]{6}", p.name)]
+    expect(len(checkouts) == 1 and checkouts[0].resolve() == checkouts[0] and (checkouts[0] / ".git").is_dir() and
+           merge["approval"]["worker_claim_sha256"] == worker["claim_sha256"], "worker checkout or merge approval changed")
+    checkout = checkouts[0]
+    record = capture(str(checkout.relative_to(root) / ".loki/milestones" / (plan["program_id"] + ".json")))
+    roster = plan["displayed"]["workspace_approval"]
+    expect(exact(body["goal_context"], dict(opened_at=run["timing"]["opened_at"], plan_sha256=run["plan_sha256"],
+           frozen_sha256=run["frozen_sha256"], approved_revision=run["plan_revision"],
+           hub_plan_sha256=run["local_start"]["hub_plan_sha256"], workspace_approval=roster,
+           receiver_sha256=peer["receiver_sha256"])), "signed program lost its approved workspace")
+    assertion = "receiver accepts the correct amount and cancellation rules"
+    script = artifact(str(checkout.relative_to(root) / "check-receiver.sh"))
+    observations = []
+    for phase in ("base", "final", "without"):
+        passed = phase == "final"
+        marker = ("PASS " if passed else "FAIL ") + assertion + "\n"
+        commits = {link["repo"]: run["integrated_head"] if passed else run["base"], peer["repo"]: peer["head"]}
+        observation = dict(phase=phase, commits=commits, exit=0 if passed else 1, result="pass" if passed else "assertion",
+                           output_sha256=sha(encoded([marker, ""])))
+        if phase == "without":
+            observation["without"] = link["repo"]
+        observations.append(observation)
+    workspace = dict(name="orders", revision=roster["revision"], pull_requests=False, goal_verdict="VERIFIED",
+                     members=[dict(id=link["repo"], key=".", base=run["base"], head=run["integrated_head"]),
+                              dict(id=peer["repo"], key="repo-002", base=peer["head"], head=peer["head"])],
+                     proof=dict(script_sha256=sha(script), assertion=assertion, essential=[link["repo"]]),
+                     observations=observations)
+    expect(exact(body.get("workspace"), workspace) and exact(record.get("workspace_result"), workspace) and
+           exact(body["rollback_order"], ["."]) and record["label_on"]["base"] == run["base"] and
+           record["label_on"]["tree"] == run["integrated_head"], "signed joint observations differ from the approved heads")
+    part = record["waves"][0]["parts"]["policy"]
+    expect(part["run_id"] == run["run_id"] and part["state"] == "done" and part["merge"]["state"] == "merged" and
+           part["result"]["head_sha"] == run["head"] and exact(part["touched"], [run["path"]]) and
+           [p["id"] for w in record["waves"] for p in w["parts"].values() if not p.get("closing")] == ["policy"],
+           "retained work differs from the managed member")
+    with retained_hub() as db:
+        consent = owner_start_proof(db, link, run, plan, readback, checkout, record, merge["approval"]["approved_at"],
+                                    worker["admission_sha256"])
+        final = worker["completion_proof"]
+        expect(final["program_sha256"] == identity and final["consent_sha256"] == consent["consent_sha256"],
+               "worker signed a different program or approval history")
+    step, = body["steps"]
+    proof, = step["proofs"]
+    expect(step["name"] == "." and digest(run["integrated_head"],40) and step["head"] == run["integrated_head"] and
+           proof["receipt"] == "receipts/policy.json" and proof["receipt_sha256"] == run["receipt_sha256"] ==
+           sha(artifact("merge-work/program-composite/receipts/policy.json")), "member was not sealed by this program")
+    public = artifact("keys/program.pub")
+    pins = os.environ.get("LOKI_EXERCISE_PINS", "").split(":")
+    expect(len(pins) == 4 and digest(pins[3]) and pins[3] == run["signer_sha256"] and
+           public == artifact("merge-work/program.pub") and
+           sha(public) == run["signer_sha256"] == artifact("keys/program.pin").decode() and
+           run["signer_sha256"] != merge["queue_signer_sha256"], "program signer differs or roles overlap")
+    for field, path in (("receipt_sha256","program-receipt.json"),("events_sha256","events.jsonl"),("proof_sha256","program-proof.sh")):
+        expect(run[field] == sha(artifact("merge-work/" + path)), "missing or changed program evidence")
+    receipt = capture("merge-work/program-receipt.json")
+    expect(receipt["schema"] == "loki.v10.receipt/1" and receipt["verdict"] == "VERIFIED" and
+           receipt["proof"]["stands"] is True and receipt["provider"] == "claude" and
+           (receipt["run_id"], receipt["base_sha"], receipt["head_sha"], receipt["tree"]) ==
+           (run["run_id"], run["base"], run["head"], run["tree"]) and receipt["verification"]["jwt"] and
+           all(receipt["model_policy"][k] == v for k,v in
+               dict(source="file", adapter="claude", build=["sonnet"], sha256=policy).items()),
+           "program evidence contradicts the signed worker")
+    assertions = program_assertions(receipt, run.get("assertions"), readback.get("program_assertions"),
+                                    artifact("merge-work/events.jsonl"))
+    # Run the fixed reader in this checkout. It reopens the bare refs, log
+    # seal, queue identity and Ed25519 receipt. Never run a submitted proof.
+    reader = pathlib.Path(__file__).resolve().parents[2] / "tests/min/fixtures/verify-pr-group.ts"
+    opened = subprocess.run(["bun", "--no-install", "--no-env-file", "--config=/dev/null", str(reader),
+                             "--readback", str(root / "merge-work")],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45,
+                            env=dict({key:os.environ[key] for key in ("PATH","HOME","TMPDIR") if key in os.environ},
+                                     LOKI_ENTERPRISE_PROGRAM_TRUST_SHA256=pins[3]))
+    prefix = b"ENTERPRISE_MERGE_READBACK "
+    expect(opened.returncode == 0 and opened.stdout.startswith(prefix) and
+           exact(report(opened.stdout[len(prefix):]), readback), "program or Git readback did not agree")
+    return dict(**consent, program_sha256=identity, plan_sha256=run["plan_sha256"], plan_record_sha256=run["plan_record_sha256"],
+                plan_revision=run["plan_revision"], program_ordered_heads=heads, program_workspace_revision=roster["revision"],
+                program_workspace_sha256=sha(encoded(body["workspace"])),
+                program_composite_sha256=run["composite_sha256"], program_opened_at=body["goal_context"]["opened_at"],
+                engine_receipt_sha256=run["receipt_sha256"], member_head=run["head"],
+                model_route=run["route"], work_scope=run["scope"], provider=run["provider"],
+                order_assertions=assertions, group_package_checks="synthetic_stand_in")
+
+
+def observed_proof(link, merge, order, outcome, check):
+    expected_identity = ("trace_id", "invocation_id", "request_sha256")
+    order_ref = sha(encoded([link["invocation_id"], link["request_sha256"], "A"]))
+    expect(order["schema"] == "loki.linked-order-operation/1" and order["scope"] == "isolated_offline_customer_operation" and
+           outcome["schema"] == "loki.enterprise-outcome/1" and outcome["scope"] == "offline_simulation" and
+           outcome["deployment_evidence"] == "isolated_fixture_activation", "unsupported customer operation")
+    expect(all(row["order_ref"] == order_ref and row["admission_sha256"] == merge["admission_sha256"] and
+               row["merge_sha256"] == sha(artifact("merge.json")) and all(row[k] == link[k] for k in expected_identity)
+               for row in (order, outcome)), "different order or authorization")
+    expect(check["schema"] == "loki.linked-learning-review/1" and check["scope"] == "offline_simulation" and
+           check["outcome_sha256"] == sha(artifact("outcome.json")) and exact(leg_marker("outcome", "ENTERPRISE_RECHECK"),
+           dict(outcome_sha256=check["outcome_sha256"], evidence_sha256=check["evidence_sha256"])), "missing outcome readback")
+    for k, field in (("baseline", "baseline_artifact"), ("merged", "artifact")):
+        expect(exact(order[k], dict(head=merge[field]["commit"], policy_sha256=merge[field]["policy_sha256"])), "policy identity changed")
+    observed = order["observed"]
+    expect(exact(observed["orders"], [dict(id="A", status="cancelled", actor="Lee", shipments=0, refunds=1),
+           dict(id="B", status="shipped", actor=None, shipments=1, refunds=0)]), "incorrect customer effects")
+    recovery, ordinary = observed["recovery"], observed["ordinary_delivery"]
+    expect(replayed_deliveries(observed), "missing interruption or replay evidence")
+    dispatch_digest = pending_dispatch_proof(observed, outcome["service_windows"], check["broker"], order_ref,
+                                             merge["artifact"]["policy_sha256"])
+    settlement = observed["settlement"]
+    failed, repaired = settlement["failed"], settlement["repaired"]
+    expect(settlement["observer"] == "independent_read_only_sqlite" and settlement["interrupted"] == recovery["stream_id"] and
+           failed["id"] == repaired["id"] == "A" and failed["paid"] == 604 and failed["expected"] == repaired["paid"] == repaired["expected"] == 302 and
+           all(type(row[key]) is int for row in (failed, repaired) for key in ("paid", "expected")) and
+           exact([failed["commits"], repaired["commits"], failed["repairs"], repaired["repairs"]], [1, 1, 0, 1]),
+           "settlement or duplicate correction mismatch")
+    install, boundary = outcome["installation"], outcome["boundary"]
+    trusted_key = artifact("keys/journal.pub")
+    expect(trusted_key == artifact("outcome.json.pub.pem") == outcome["machine_public_key"].encode() and
+           sha(trusted_key) == artifact("keys/journal.pin").decode() == check["machine_public_key_sha256"] and
+           artifact("keys/observer.pin").decode() == install["observer"] == boundary["observer"] and
+           digest(boundary["observer"]) and
+           outcome["journal"] == str(root / "outcome.json.journal") and
+           sha(artifact("outcome.json.journal/ship.jsonl")) == outcome["journal_sha256"] == check["outcome_journal_sha256"],
+           "untrusted observer or changed journal")
+    expect(install["authorization"] and install["authorization"] == settlement["authorization"] and
+           install["request_sha256"] == link["request_sha256"] and install["repository"] == merge["repo"] and
+           install["workspace"] == order["workspace_revisions"] == cancellation["commits"] and
+           install["admission_sha256"] == merge["admission_sha256"] and install["merge_sha256"] == order["merge_sha256"] and
+           install["deployment_policy_sha256"] == merge["artifact"]["policy_sha256"] and digest(install["observer_source_sha256"]),
+           "activation or service revision mismatch")
+    site = ["offline_simulation", link["repo"], link["expectation"]["goal_sha256"], link["expectation_sha256"],
+            merge["group_receipt_sha256"], merge["artifact"]["archive_sha256"], sha(encoded(install)),
+            "offline-order-" + order_ref[:24], "order-monitor", "staging", settlement["installation_started_at"], install["observer"], 300]
+    keys = ("scope","repository","goal_sha256","expectation_sha256","composite_sha256","release_sha256","installation_sha256",
+            "move","target","environment","deployed_at","observer","max_age_s")
+    expect(exact([boundary[k] for k in keys], site) and exact(boundary["expectation"], link["expectation"]) and
+           install["release_sha256"] == site[5] and install["move"] == site[7] and install["installed_at"] == site[10] and
+           sha(encoded(["loki.outcome-boundary/1", *site])) == boundary["boundary_sha256"] == check["boundary_sha256"],
+           "different observation boundary")
+    records = outcome["records"]
+    expect(len(records) == len(settlement["windows"]) == 2, "missing measurement window")
+    for index, (entry, window) in enumerate(zip(records, settlement["windows"])):
+        signed, observed_row = entry["signed"], entry["admitted"]
+        expect(exact(observed_row["report"], signed) and digest(signed["signature"], 128) and
+               signed["boundary_sha256"] == boundary["boundary_sha256"] and signed["schema"] == "loki.outcome-window/1" and
+               signed["complete"] is True and type(signed["samples"]) is int and signed["samples"] >= 2 and
+               exact([signed["generation"], signed["value"], observed_row["state"]], [index+1, 1-index, ("missed","met")[index]]) and
+               exact(window, {k:signed[k] for k in ("started_at","ended_at","observed_at","samples","value")}),
+               "measurement inconsistent with settlement")
+        message = [signed[k] for k in ("schema","boundary_sha256","generation","started_at","ended_at","observed_at","samples","value","complete")]
+        record = check[("retained_failure","measurement")[index]]
+        expect(record["record"] and record["record"] == observed_row["record"] and
+               record["sha256"] == observed_row["sha256"] == sha(encoded(message)), "measurement reference mismatch")
+    negative, corrected = (r["signed"] for r in records)
+    instant = lambda s: datetime.datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=datetime.timezone.utc)
+    times = [site[10], negative["started_at"], negative["ended_at"], negative["observed_at"], settlement["repaired_at"],
+             corrected["started_at"], corrected["ended_at"], corrected["observed_at"]]
+    expect(list(map(instant, times)) == sorted(map(instant, times)) and
+           all((instant(row["ended_at"])-instant(row["started_at"])).total_seconds() == link["expectation"]["window_seconds"] for row in (negative,corrected)) and
+           check["retained_failure"]["record"] != check["measurement"]["record"], "repair needs fresh independent measurement")
+    expect(check["broker"]["order_sha256"] == sha(artifact("linked-order.json")) and
+           exact(check["broker"]["recovery"], recovery) and exact(check["broker"]["ordinary_delivery"], ordinary) and
+           check["order_ref"] == order_ref and check["change"] == link["change"] and
+           exact(check["credit"], dict(issued=True, window="met", earlier_failure_retained=True)), "missing linked learning decision")
+    return dispatch_digest
+
+
+def retained_learning_proof(db, link, credit, worker):
+    """Reopen the actual intake, worker seal and both audit pieces used by the Hub screen."""
+    org, item, approval = link["org"], link["queue_item_id"], link["approval"]
+    grant = db.execute("select id from actions where org_id=? and target=? and kind='member.scope' and result='ok' order by id desc limit 1",
+                       (org, link["actor"])).fetchone()
+    expect(grant == (int(approval["id"]),), "learning grant was superseded")
+    admission = {k: link[k] for k in ("host", "org", "repo", "actor", "installation_id", "repository_id", "invocation_id",
+                                       "trace_id", "request_sha256", "expectation_sha256")}
+    admission.update(item_id=item, approval_id=approval["id"], project=link["project"], change=link["change"])
+    if "receiver_sha256" in link:
+        viewer = link["receiver_authorization"]
+        admission.update(receiver_sha256=link["receiver_sha256"], receiver_scope_id=link["receiver_scope_id"],
+                         receiver_actor=viewer["actor"], receiver_grant_id=viewer["grant_id"])
+    parts = [("learning.offline_admission", "bound", admission),
+             ("learning.offline_worker", "observed", worker["completion_proof"]),
+             ("learning.offline_rehearsal", "observed", dict(credit, recovery=None)),
+             ("learning.offline_recovery", "observed", credit["recovery"])]
+    rows = db.execute("select id, kind, result, actor, detail, ts from actions where org_id=? and target=? "
+                      "and kind in (?,?,?,?) order by id", (org, item, *(kind for kind, _, _ in parts))).fetchall()
+    authority = int(credit["recovery"]["authority_id"][len("hub-recovery-"):])
+    expect(len(rows) == 4 and grant[0] < rows[0][0] < authority < rows[1][0] < rows[2][0] < rows[3][0] and
+           all((kind, result, actor) == (name, status, "service:offline-rehearsal") and
+               isinstance(detail, str) and exact(report(detail), expected)
+               for (_, kind, result, actor, detail, _), (name, status, expected) in zip(rows, parts)),
+           "retained Hub learning records differ")
+    return {"id": rows[-1][0], "recorded_at": rows[-1][-1]}
+
+
+def learning_proof(link, outcome, check, learning, worker):
+    credit = outcome["learning_credit"]
+    expect(exact(credit,check["learning_credit"]) and credit["schema"] == "loki.linked-learning/1" and
+           learning["schema"] == "loki.enterprise-learning/1" and learning["scope"] == credit["scope"] == "offline_simulation" and
+           credit["evidence_sha256"] == check["evidence_sha256"] == learning["evidence_sha256"] and
+           learning["credit_sha256"] == sha(encoded(credit)) and exact(learning, leg_marker("learning", "ENTERPRISE_LEARNING")),
+           "Hub did not return this credit")
+    expect(all(credit[k] == link[k] == learning[k] for k in ("host","org","repo","actor","invocation_id","trace_id","request_sha256","expectation_sha256")) and
+           learning["item_id"] == credit["item_id"] == link["queue_item_id"] and
+           all(credit[k] == link[k] for k in ("repository_id","installation_id")) and
+           credit["measurement_sha256"] == check["measurement"]["sha256"] and
+           credit["retained_failure_sha256"] == check["retained_failure"]["sha256"] and credit["broker_sha256"] == sha(encoded(check["broker"])) and
+           exact([credit[k] for k in ("metric","before_errors","after_errors","window_seconds")], ["order_errors",1,0,1]),
+           "credit scope or timing changed")
+    terminal = worker["completion_proof"]
+    expect(exact(learning.get("consent_evidence"), dict(program_sha256=terminal["program_sha256"],
+           consent_sha256=terminal["consent_sha256"],missing_plan_held=True,changed_drive_held=True,restored=True)),
+           "learning did not recheck the original plan and worker authorization")
+    status_code = learning["checks"]["owner_write_refused"]
+    expect(learning["attachment_before"] in ("pending","observed_exact") and
+           type(status_code) is int and 400 <= status_code < 500 and
+           exact(learning["checks"], dict(pending=200, authorized=200, wrong_tenant=404, revoked=401,
+           owner_write_refused=status_code, edited_credit_refused=True)), "missing scoped Hub controls")
+    expect(exact(learning["recovery"], credit["recovery"]) and exact(credit["recovery"], outcome["recovery"]) and
+           exact(learning["recovery_evidence"], dict(authority_rechecked=True, absent_authority_held=True)),
+           "Hub did not recheck retained recovery authority")
+    body = {k: v for k, v in credit.items() if k not in ("signature", "evidence_sha256")}
+    details = {k: check[k] for k in ("change", "order_ref", "boundary_sha256", "retained_failure", "measurement", "broker", "credit")}
+    expect(credit["evidence_sha256"] == sha(encoded(dict(body=body, details=details))),
+           "learning digest differs from reviewed evidence")
+    with retained_hub() as db:
+        return retained_learning_proof(db, link, credit, worker)
+
+
+
+def serving_proof(link, merge, worker, serving):
+    expect(serving["schema"] == "loki.enterprise-serving/1" and serving["scope"] == "offline_simulation" and
+           exact(serving, leg_marker("cancellation", "ENTERPRISE_SERVING")), "no staged serving readback")
+    expect(all(exact(serving[k], link[k]) for k in ("host","org","repo","change","installation_id","repository_id",
+           "invocation_id","trace_id","request_sha256","expectation_sha256")) and
+           serving["item_id"] == worker["item_id"] and serving["worker_sha256"] == sha(artifact("worker.json")) and
+           serving["merge_sha256"] == worker["merge_sha256"], "serving path is not the leased worker result")
+    origin = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", serving["origin"])
+    expect(origin and int(origin[1]) <= 65535, "expected isolated loopback serving")
+    for slot, k in (("active","artifact"), ("baseline","baseline_artifact")):
+        expected = {field:merge[k][field] for field in ("commit","tree","archive_sha256","policy_entry","policy_sha256")}
+        expect(exact(serving[slot], expected) and sha(artifact("serving/" + slot + ".mjs")) == expected["policy_sha256"],
+               "service differs from approved release")
+    expect(exact(serving["receiver"], merge["receiver"]) and exact(serving["ordered_heads"], merge["ordered_heads"]) and
+           serving["paired_sha256"] == merge["paired_sha256"] and
+           serving["receiver"]["receiver_sha256"] == worker["receiver_sha256"] == link["receiver_sha256"] and
+           sha(artifact("serving/receiver-contract.json")) == merge["receiver"]["contract_sha256"],
+           "serving receiver differs from the read-only member of the approved pair")
+
+
+def recovery_instant(value):
+    expect(isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", value),
+           "invalid recovery timestamp")
+    return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=datetime.timezone.utc)
+
+
+def prior_charge_proof(link, merge, order, outcome, activation, finished):
+    baseline = merge["baseline_artifact"]
+    prior = order.get("prior_charge")
+    expect(isinstance(prior, dict) and exact(prior, dict(schema="loki.offline-prior-charge/1",
+           order_ref=order["order_ref"], request_sha256=link["request_sha256"], head=merge["base"],
+           policy_sha256=baseline["policy_sha256"], release_sha256=baseline["archive_sha256"],
+           committed_at=prior.get("committed_at"), expected=302, paid=604, commits=1)) and
+           sha(encoded(prior)) == activation["data"]["prior_charge_sha256"] == outcome["installation"]["prior_charge_sha256"],
+           "prior charge does not belong to the approved baseline")
+    expect(recovery_instant(finished) <= recovery_instant(prior["committed_at"]) <= recovery_instant(activation["at"]),
+           "prior charge outside pre-activation interval")
+    return sha(encoded(prior))
+
+
+def payment_store_proof(order, outcome):
+    """Corroborate one corrected order in the store seen by the independent observer."""
+    path = root / "linked-order.json.payment.sqlite"
+    def snapshot():
+        expect(path.resolve() == path and path.is_file() and not path.is_symlink() and
+               path.stat().st_nlink == 1 and path.stat().st_mode & 0o777 == 0o600 and
+               path.stat().st_uid == os.getuid() and 0 < path.stat().st_size <= 1048576 and
+               all(not os.path.lexists(str(path) + suffix) for suffix in ("-shm", "-wal", "-journal")),
+               "missing or ambiguous retained payment store")
+        raw = artifact(path.name)
+        expect(raw.startswith(b"SQLite format 3\0") and len(raw) <= 1048576, "invalid retained payment store")
+        return sha(raw)
+    retained = snapshot()
+    first, restored = (r["observation"] for r in outcome["service_windows"])
+    expect("payment_store_sha256" not in first and
+           restored.get("payment_store_sha256") == order.get("payment_store_sha256") == retained,
+           "payment store differs from the observed recovery")
+    install, action = outcome["installation"], outcome["recovery"]["action_sha256"]
+    prior = encoded(order["prior_charge"])
+    expect(sha(prior) == install["prior_charge_sha256"] and digest(action), "missing payment authority")
+    db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=2)
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        objects = db.execute("select type,name from sqlite_master where name not like 'sqlite_%' order by name").fetchall()
+        expect(objects == [("table", k) for k in ("installation","ledger","prior_charge")] and
+               db.execute("PRAGMA quick_check(1)").fetchall() == [("ok",)], "unexpected retained payment schema")
+        expect(db.execute("select order_ref,deployed_at,activation,release_sha256,serving_sha256 from installation").fetchmany(2) ==
+               [(order["order_ref"],install["installed_at"],install["authorization"],install["release_sha256"],install["serving_sha256"])]
+               and db.execute("select body from prior_charge").fetchmany(2) == [(prior.decode(),)],
+               "payment store belongs to another installation or charge")
+        expect(exact(db.execute("select id,expected,paid,commits,repairs,recovery_action from ledger").fetchmany(2),
+                     [["A",302,302,1,1,action]]), "missing, duplicated or unauthorized payment correction")
+    finally:
+        db.close()
+    expect(snapshot() == retained, "payment store changed during readback")
+    return retained
+
+
+def receiver_observation_proof(link, merge, serving, outcome, activation):
+    """Require the admitted dependency at activation and during both observed windows."""
+    receiver = merge.get("receiver") or {}
+    pins = dict(receiver_sha256=link.get("receiver_sha256"), receiver_contract_sha256=receiver.get("contract_sha256"),
+                paired_sha256=merge.get("paired_sha256"))
+    windows = outcome["service_windows"]
+    expect(all(digest(pin) and pin != "0"*64 for pin in pins.values()) and
+           receiver.get("receiver_sha256") == pins["receiver_sha256"] and
+           serving.get("paired_sha256") == pins["paired_sha256"] and exact(serving.get("receiver"), receiver) and
+           len(windows) == 2 and all(all(row.get(k) == pin for k,pin in pins.items()) for row in
+               (outcome["installation"], activation["data"], windows[0]["observation"], windows[1]["observation"])),
+           "receiver differs between approval, activation and observed recovery")
+    return pins
+
+
+def observer_proof(order, outcome):
+    install = outcome["installation"]
+    expect(install["serving_sha256"] == sha(artifact("serving/ready.json")), "observer saw a different service")
+    observed, windows = order["observed"], outcome["service_windows"]
+    paid = observed["settlement"]
+    journal = [report(raw) for raw in artifact("outcome.json.journal/ship.jsonl").splitlines()]
+    expect(len(windows) == 2 and len(journal) == 6, "incomplete or ambiguous recovery")
+    activation, miss, hold, repair, effect, corrected = journal
+    expect([r["data"]["act"] for r in journal] == ["offline_order_activation", "outcome_window", "outcome_promotion",
+           "outcome_repair", "outcome_repair_effect", "outcome_window"] and
+           len({r["id"] for r in journal}) == 6 and all(re.fullmatch(r"ship-\d{8}T\d{6}Z-[a-f0-9]{6}", r["id"]) for r in journal),
+           "unexpected recovery sequence")
+    boundary = outcome["boundary"]
+    scope, move, release, installation, boundary_hash = (boundary[k] for k in
+        ("scope", "move", "release_sha256", "installation_sha256", "boundary_sha256"))
+    order_ref, failed = order["order_ref"], paid["failed"]
+    adjustment = sha(encoded(["loki.amount-correction/1", order_ref, *[failed[k] for k in ("paid", "expected", "commits", "repairs")]]))
+    service_evidence = sha(encoded(windows[0]))
+    subject = dict(activation=activation["id"], request_sha256=install["request_sha256"], commit=activation["commit"],
+                   subject_sha256=order_ref, serving_sha256=install["serving_sha256"],
+                   service_evidence_sha256=service_evidence, adjustment_sha256=adjustment)
+    miss_digest = miss["data"]["sha256"]
+    action = sha(encoded(["loki.outcome-action/1", boundary_hash, move, release, installation, hold["id"], miss["id"], miss_digest,
+                         *[subject[k] for k in ("activation", "request_sha256", "commit", "subject_sha256", "serving_sha256",
+                                                "service_evidence_sha256", "adjustment_sha256")]]))
+    expect(scope == "offline_simulation" and activation["id"] == install["authorization"] and
+           all(activation["data"][k] == v for k, v in dict(scope=scope, subject_sha256=order_ref, release_sha256=release,
+               request_sha256=install["request_sha256"], serving_sha256=install["serving_sha256"]).items()) and
+           activation["kind"] == "yes" and activation["by"] and activation["commit"] == hold["commit"] == effect["commit"] and
+           all(row["target"] == boundary["target"] and row["environment"] == boundary["environment"] for row in journal) and
+           hold["kind"] == "deliver" and hold["by"] is None and
+           exact(hold["data"], dict(act="outcome_promotion", status="held", reason="missed", scope=scope, move=move,
+                 boundary_sha256=boundary_hash, release_sha256=release, installation_sha256=installation,
+                 miss_record=miss["id"], miss_sha256=miss_digest, subject=subject, action_sha256=action)) and
+           exact(outcome["promotion"], dict(record=hold["id"],status="held",miss_record=miss["id"])) and
+           repair["id"] == paid["recovery_authorization"] == outcome["recovery_authorization"],
+           "repair was not fenced by the missed customer result")
+    authority_time, authority = (repair["data"][k] for k in ("authority_at", "authority_id"))
+    expect(repair["kind"] == "journey" and repair["commit"] is None and repair["by"] and repair["by"] != activation["by"] and
+           re.fullmatch(r"hub-recovery-[1-9]\d*", authority) and
+           exact(repair["data"], dict(act="outcome_repair", boundary_sha256=boundary_hash, scope=scope,
+                 expectation_sha256=boundary["expectation_sha256"], move=move, installation_sha256=installation,
+                 owner=boundary["expectation"]["owner"], reference=authority, miss=miss["id"], miss_sha256=miss_digest,
+                 site={k:v for k,v in boundary.items() if k not in ("expectation","boundary_sha256")},
+                 promotion=hold["id"], authority_id=authority, authority_at=authority_time, action_sha256=action)) and
+           effect["kind"] == "journey" and effect["by"] == repair["by"] and
+           exact(effect["data"], dict(act="outcome_repair_effect", status="observed", scope=scope, move=move,
+                 boundary_sha256=boundary_hash, action_sha256=action, repair_record=repair["id"])) and
+           paid["recovery_effect"] == effect["id"] and paid["recovery_action_sha256"] == action and
+           exact({k:v for k,v in outcome["recovery"].items() if k != "project"}, dict(
+                 hold=hold["id"], miss=miss["id"], repair=repair["id"], effect=effect["id"], authority_id=authority,
+                 authority_at=authority_time, actor=repair["by"], move=move, release_sha256=release, order_ref=order_ref,
+                 boundary_sha256=boundary_hash, installation_sha256=installation, evidence_sha256=service_evidence, action_sha256=action)),
+           "repair or retained effect differs from authenticated action")
+    times = [activation["at"], install["installed_at"], miss["at"], hold["at"], authority_time, repair["at"], effect["at"], paid["repaired_at"],
+             outcome["records"][1]["signed"]["started_at"], corrected["at"]]
+    expect(list(map(recovery_instant, times)) == sorted(map(recovery_instant, times)) and
+           recovery_instant(times[-1]) <= datetime.datetime.now(datetime.timezone.utc), "recovery authorized out of order")
+    for index, row in enumerate((miss, corrected)):
+        evidence, active = windows[index], outcome["records"][index]
+        sample, signed, details = evidence["observation"], active["signed"], row["data"]
+        end, observed_at, admitted_at = map(recovery_instant, (signed["ended_at"], signed["observed_at"], row["at"]))
+        expect(end <= observed_at <= admitted_at and (admitted_at - end).total_seconds() < boundary["max_age_s"] and
+               (index != 0 or (recovery_instant(hold["at"]) - end).total_seconds() < boundary["max_age_s"]),
+               "observation unavailable or stale at the decision")
+        expect(digest(evidence["signature"], 128) and active["admitted"]["record"] == row["id"] and
+               active["admitted"]["admitted_at"] == row["at"] and exact(details["report"], signed) and
+               row["kind"] == "journey" and row["commit"] is None and row["by"] is None and
+               details["scope"] == scope and details["move"] == move and
+               details["boundary_sha256"] == boundary_hash and details["expectation_sha256"] == boundary["expectation_sha256"] and
+               details.get("effect_record") == (None if index == 0 else effect["id"]) and
+               details.get("repair_record") == (None if index == 0 else repair["id"]) and
+               details["previous"] == (None if index == 0 else miss["id"]) and details["state"] == ("missed","met")[index] and
+               details["sha256"] == sample["window_sha256"] == active["admitted"]["sha256"] and
+               sample["boundary_sha256"] == signed["boundary_sha256"] and sample["order_ref"] == order["order_ref"] and
+               sample["schema"] == "loki.offline-order-window/1" and exact(sample["generation"], index + 1),
+               "signed observation does not describe this recovery")
+        expect(type(signed["samples"]) is int and signed["samples"] >= 2 and exact(sample["samples"], signed["samples"]) and
+               exact(sample["healthy_reads"], {k:signed["samples"] for k in ("payment","orders","billing","broker","serving")}),
+               "service health unavailable during observation")
+        # A successful read that finishes at the end boundary cannot count
+        # toward the sample minimum. A separate confirming read closes it.
+        marks = sample.get("sampled_at")
+        reason = "service readings must complete inside the signed window"
+        expect(type(marks) is list and len(marks) == signed["samples"], reason)
+        observed_reads = list(map(recovery_instant, marks))
+        expect(recovery_instant(signed["started_at"]) <= observed_reads[0] and observed_reads[-1] < end and
+               all(t1 < t2 for t1,t2 in zip(observed_reads, observed_reads[1:])), reason)
+        expect("closing_sample_at" in sample and end <= recovery_instant(sample["closing_sample_at"]) <= observed_at,
+               "closing read must follow the window before attestation")
+        accounts = sample["counts"]
+        expected = paid["repaired" if index else "failed"]
+        expect(exact(accounts["payment"],{k:expected[k] for k in ("expected","paid","commits","repairs")}) and
+               exact(accounts["orders"], [observed["orders"][0], observed["orders"][1] if index else
+               dict(id="B", status="ready", actor=None, shipments=0, refunds=0)]), "independent order effects disagree")
+        expect(exact(sample.get("closing_counts"), accounts), "closing service state differs from signed readings")
+    return journal
+
+
+def signature_proof(worker, outcome, journal):
+    # The launcher keeps separate public pins before any of the four actors
+    # run. The assessment never accepts trust roots chosen by the reports.
+    names = ("worker","journal","observer","program")
+    pins = [artifact("keys/" + key + ".pin").decode() for key in names]
+    expect(len(set(pins)) == 4 and all(digest(k) for k in pins) and
+           os.environ.get("LOKI_EXERCISE_PINS") == ":".join(pins), "missing launcher trust anchors")
+    def signed(key, row):
+        signature = row["signature"]
+        expect(signature["alg"] == "EdDSA" and re.fullmatch("[A-Za-z0-9_-]{86}", signature["sig"]), "invalid journal signature")
+        body = {k:v for k,v in row.items() if k!="signature"}
+        return [key, json.dumps(body,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False), signature["sig"], signature["kid"]]
+    claims = [signed(0, row) for row in (capture("worker.json.claim.json"), capture("worker.json.intent.json"),
+                                         capture("worker.json.controls.json"), worker, worker["completion_proof"])]
+    claims.extend(signed(1, row) for row in [*journal, outcome["learning_credit"]])
+    for record, services in zip(outcome["records"], outcome["service_windows"]):
+        row = record["signed"]
+        message = [row[k] for k in ("schema","boundary_sha256","generation","started_at","ended_at","observed_at","samples","value","complete")]
+        claims.extend([[2, encoded(message).decode(), row["signature"], None],
+                       [2, encoded(services["observation"]).decode(), services["signature"], None]])
+    request = dict(observer=pins[2], public=[artifact("keys/"+key+".pub").decode() for key in names], claims=claims)
+    checked = subprocess.run(["node","-e", """
+const {createPublicKey,createHash,verify}=require("node:crypto");
+const {observer,public:keys,claims}=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+const pub=keys.map(p=>createPublicKey(p));
+const xs=pub.map(p=>p.export({format:"jwk"}).x);
+if(!pub.every(p=>p.asymmetricKeyType==="ed25519")||new Set(xs).size!==4||
+   Buffer.from(xs[2],"base64url").toString("hex")!==observer)process.exit(1);
+for(const [i,text,sig,kid] of claims) {
+  const id=createHash("sha256").update(JSON.stringify({crv:"Ed25519",kty:"OKP",x:xs[i]})).digest("base64url");
+  if((i!==2&&kid!==id)||!verify(null,Buffer.from(text),pub[i],Buffer.from(sig,i===2?"hex":"base64url")))process.exit(1);
+}
+"""], input=encoded(request), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+    expect(checked.returncode == 0, "signature readback did not establish separate worker, machine and observer identities")
+
+
+@contextmanager
+def retained_hub():
+    store = root / "tenancy-install/linked-installation/control.db"
+    expect(store.resolve() == store and store.is_file() and not store.is_symlink(), "missing retained Hub audit store")
+    for suffix in ("-wal", "-shm"):
+        path = store.with_name(store.name + suffix)
+        expect(not path.is_symlink() and (not path.exists() or path.is_file()), "unsafe Hub audit sidecar")
+    db = sqlite3.connect(store.as_uri() + "?mode=ro", uri=True, timeout=3)
+    try:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        yield db
+    finally:
+        db.close()
+
+
+def intake_git_file(folder, host, repo, revision, entry, *, tree=None):
+    path = root / "tenancy-install/linked-installation" / folder
+    expect(path.resolve() == path and (path / ".git").is_dir() and not (path / ".git").is_symlink(),
+           "missing retained intake checkout")
+    env = dict(PATH=os.environ.get("PATH", ""), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+               GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0")
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(path), "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
+                                       env=env, stderr=subprocess.DEVNULL, timeout=5)
+    try:
+        expect(git("symbolic-ref", "HEAD").strip() == b"refs/heads/main" and
+               git("rev-parse", "--verify", "HEAD").strip() == revision.encode("ascii") and
+               git("remote", "get-url", "origin").strip() == f"https://{host}/{repo}.git".encode(),
+               "retained intake checkout changed")
+        if tree is not None:
+            expect(git("rev-parse", "HEAD^{tree}").strip() == tree.encode("ascii") and
+                   not git("status", "--porcelain", "--untracked-files=all"), "retained receiver changed")
+        return git("show", f"{revision}:{entry}")
+    except (OSError, subprocess.SubprocessError) as err:
+        raise LinkError("cannot reopen the retained intake checkout") from err
+
+
+def readiness_intake_proof(db, link, tenant, count, admission_id):
+    check = link["readiness_inspection"]
+    scope = {k: link[k] for k in ("repo", "org", "project", "host")}
+    revision, generation = check["revision"], check["generation"]
+    grant, scope_id, result_id = (check[k] for k in ("grant_revision", "scope_audit_id", "result_audit_id"))
+    command = "npm test"
+    expect(digest(revision, 40) and isinstance(generation, str) and re.fullmatch(r"ready_[a-f0-9]{24}", generation) and
+           all(type(x) is int for x in (grant, scope_id, result_id)) and 0 < grant < scope_id < result_id and
+           link["receiver_scope_id"] < result_id < admission_id and digest(check["probe_sha256"]) and
+           exact(check, dict(schema="loki.enterprise-readiness-inspection/1", scope="offline_simulation", **scope,
+             change=link["change"], revision=revision, repository_id=link["repository_id"], installation_id=link["installation_id"],
+             generation=generation, scope_audit_id=scope_id, result_audit_id=result_id, grant_revision=grant,
+             probe_sha256=check["probe_sha256"], command_hint=command, static_manifest_observed=1, static_manifest_unread=count-1,
+             runnable_ready=0, runnable_unread=count, native_checks_executed=False, readback_state="not_read",
+             foreign_read=404, foreign_start=403, revoked_read=401, revoked_start=401)),
+           "scope, revision or projected readiness differs from the static inspection")
+    baseline = tenant["portfolio"]["readiness"]
+    expect(exact({k: baseline.get(k) for k in ("repos", "ready", "not_yet", "not_read")},
+                 dict(repos=count, ready=0, not_yet=0, not_read=count)) and
+           exact(tenant["readiness_scope"].get("observed_rows"), 0), "initial readiness was not all unread")
+    rows = db.execute("select org_id,repo,state,commit_sha,scan_id,test_cmd,first_error from org_ready").fetchall()
+    expect(rows == [(link["org"], link["repo"], "not_read", revision, "repo:" + generation, command,
+                     "Static inspection only. The build and tests were not run.")], "retained readiness row differs")
+    current_grant = db.execute("select id,org_id from actions where kind='repo.scope_changed' and result='recorded' and target=? "
+                               "order by id desc limit 1", (link["repo"],)).fetchone()
+    expect(current_grant == (grant, link["org"]), "retained readiness scope was superseded")
+    historical = db.execute("select id,actor,org_id,kind,result,detail from actions where target=? and "
+                            "kind in ('org.scan_scope','org.scan_result') order by id", (generation,)).fetchall()
+    scoped = dict(scope, grant_revision=grant)
+    expect([(id_, actor, org, kind, result) for id_, actor, org, kind, result, _ in historical] ==
+           [(scope_id, "owner", link["org"], "org.scan_scope", "bound"),
+            (result_id, "owner", link["org"], "org.scan_result", "recorded")] and
+           exact(report(historical[0][5]), scoped) and
+           exact(report(historical[1][5]), dict(scoped, commit=revision, state="not_read",
+               inspection="static_manifest", inspection_sha256=check["probe_sha256"])),
+           "retained readiness scope or result audit differs")
+    manifest = intake_git_file("readiness-checkout", link["host"], link["repo"], revision, "package.json")
+    expect(exact(report(manifest), dict(private=True, scripts=dict(test="node --test"))), "retained readiness manifest differs")
+    probe = artifact("tenancy-install/linked-installation/readiness-probe.json")
+    expect(sha(probe) == check["probe_sha256"] and
+           exact(report(probe), dict(schema="loki.enterprise-readiness-probe/1", scope="offline_static_manifest", **scope,
+             change=link["change"], revision=revision, source="package.json", manifest_sha256=sha(manifest),
+             checks=[dict(kind="test", command=command, source="package.json")], executed=False)),
+           "retained static probe does not match the committed manifest and command hint")
+    return sha(probe)
+
+
+def paired_intake_proof(db, link):
+    """Reopen the reservation before trusting the later receiver and worker records."""
+    reason = "paired request lacks an original queue reservation"
+    pair = link.get("paired_intake")
+    expect(isinstance(pair,dict) and type(pair.get("reservation_id")) is int and
+           exact(pair,dict(reservation_id=pair["reservation_id"],unbound_poll_refused=True,ordinary_single_repo_leased=True)), reason)
+    approved, item, org = link["approval"], link["queue_item_id"], link["org"]
+    events = db.execute("select id,ts,kind,actor,result,detail from actions where org_id=? and target=? and "
+                        "kind in ('queue.enqueue','goal.paired_reserved','goal.receiver_scope') order by id", (org,item)).fetchall()
+    expect(len(events)==3, reason)
+    queued, reserved, bound = events
+    who = "user:" + link["actor"] + "@" + org
+    scope = dict(scope="offline_local_worker",host=link["host"],org=org,repo=link["repo"],project=link["project"],
+                 requester=link["actor"],invocation=link["invocation_id"],change=link["change"],
+                 receiver_sha256=link["receiver_sha256"],approval_id=approved["id"])
+    expect(int(approved["id"]) < queued[0] < reserved[0] < bound[0] and reserved[0] == pair["reservation_id"] and
+           bound[0] == link["receiver_scope_id"] and queued[2:5] == ("queue.enqueue",who,"ok") and
+           reserved[2:5] == ("goal.paired_reserved",who,"reserved") and bound[2:5] == ("goal.receiver_scope","owner","bound") and
+           exact(report(reserved[5]),scope) and exact(report(bound[5]),link["receiver"]), reason)
+    times = [recovery_instant(t) for t in [approved["approved_at"],queued[1],reserved[1],bound[1]]]
+    expect(times == sorted(times), reason)
+    return sha(encoded([item,queued[0],reserved[0],bound[0],scope,pair]))
+
+
+def portfolio_proof(db, link, tenant, inventory):
+    """Reconstruct the role matrix independently and distinguish initial
+    membership from the one operator removed between intake and recovery."""
+    matrix = link.get("matrix")
+    expect(isinstance(matrix, dict) and exact(matrix, tenant.get("matrix")) and
+           isinstance(matrix.get("marker"), str) and
+           re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", matrix["marker"]) and
+           type(matrix.get("audit_id")) is int and 0 < matrix["audit_id"] < int(link["approval"]["id"]),
+           "permission matrix not retained through intake")
+    company = "enterprise-portfolio"
+    orgs = [f"enterprise-{n:02}" for n in range(1, 25)]
+    mapping = [(org, [repo for repo in inventory if repo.startswith(org + "/")]) for org in orgs]
+    projects = [(org, "checkout", repo) for org, repos in mapping for repo in repos]
+    teams = [(org, "core" if i < 6 else "operations", repo) for org, repos in mapping for i, repo in enumerate(repos)]
+    actors = {0: "enterprise-scope-admin", 24: "enterprise-request-owner", 96: "enterprise-revoked-operator"}
+    person = lambda i: actors.get(i, f"enterprise-user-{i+1:03}")
+    initial = sorted((orgs[i % 24], person(i),
+                      "operator" if i == 96 else ("admin", "operator", "member", "viewer")[(i // 24) % 4])
+                     for i in range(100))
+    def token(org, user, name):
+        rows = db.execute("select created_at, revoked_at from api_tokens where org_id=? and user_id=? and name=?",
+                          (org, user, name)).fetchall()
+        expect(len(rows) == 1, "missing or ambiguous matrix credential history")
+        return rows[0]
+
+    history = []
+    for i, secondary in enumerate(orgs[12:]):
+        primary, user = orgs[i], person(i)
+        created, revoked = token(secondary, user, user + "-secondary")
+        _, primary_revoked = token(primary, user, user)
+        removals = db.execute("select id, ts, actor from actions where org_id=? and target=? and kind='member.remove' and result='ok'",
+                              (secondary, user)).fetchall()
+        expect(len(removals) == 1 and primary_revoked is None and revoked is not None and
+               db.execute("select active from identities where org_id=? and user_id=?", (secondary, user)).fetchall() == [(0,)],
+               "retained secondary revocation or live primary token changed")
+        action, at, actor = removals[0]
+        expect(type(action) is int and 0 < action < matrix["audit_id"] and actor == f"user:{person(i+12)}@{secondary}" and
+               recovery_instant(created) <= recovery_instant(revoked) <= recovery_instant(at),
+               "missing ordered secondary removal audit")
+        history.append((primary, secondary, user, action, at, revoked))
+    individual, individual_org = person(99), orgs[99 % 24]
+    created, revoked = token(individual_org, individual, individual)
+    transition_org, transition_user = orgs[2], person(26)
+    transitions = db.execute("select id, ts, actor from actions where org_id=? and target=? and kind='member.set' and result='ok' order by id",
+                             (transition_org, transition_user)).fetchall()
+    expect(revoked is not None and recovery_instant(created) <= recovery_instant(revoked) and len(transitions) == 2 and
+           all(type(x[0]) is int and 0 < x[0] < matrix["audit_id"] and x[2] == f"user:{person(2)}@{transition_org}" for x in transitions) and
+           transitions[0][0] < transitions[1][0] and recovery_instant(transitions[0][1]) <= recovery_instant(transitions[1][1]) and
+           token(transition_org, transition_user, transition_user)[1] is None,
+           "retained direct revocation or role transition changed")
+    expected = dict(marker=matrix["marker"], company=company, org=orgs[0], project="checkout", repo=inventory[0],
+                    inventory_sha256=sha("\n".join(inventory).encode()), organisation_mapping_sha256=sha(encoded(mapping)),
+                    project_mapping_sha256=sha(encoded(projects)), roles_sha256=sha(encoded(initial)),
+                    access_history_sha256=sha(encoded([history, (individual_org, individual, revoked), transitions])))
+    expect(exact(matrix, dict(expected, audit_id=matrix["audit_id"])) and
+           exact(tenant.get("access_controls"), dict(same_person_foreign_refused=12, role_review=[400,200,403,200,200,400])) and
+           matrix["inventory_sha256"] == tenant["inventory_sha256"] == link["repository_names_sha256"] and
+           matrix["organisation_mapping_sha256"] == tenant["portfolio"]["organisation_mapping_sha256"],
+           "matrix disagrees with the installed inventory")
+    markers = db.execute("select id, actor, org_id, target, result, detail from actions where kind='enterprise.matrix'").fetchall()
+    expect(markers == [(matrix["audit_id"], "fixture:enterprise-matrix", orgs[0], inventory[0], "ok", encoded(expected).decode())],
+           "missing or conflicting original permission audit")
+    expect(db.execute("select id, company_id from orgs where owner=0 order by id").fetchall() ==
+           [(org, company) for org in orgs] and
+           db.execute("select org_id, project_id, repo from project_repos order by org_id, project_id, repo").fetchall() == projects and
+           db.execute("select org_id,id from teams order by org_id,id").fetchall() ==
+           [(org, team) for org in orgs for team in ("core","operations")] and
+           db.execute("select org_id,team_id,repo from team_repos order by org_id,repo").fetchall() == teams,
+           "linked installation lost a team or repository")
+    sources = [org + "-src" for org in orgs]
+    admitted_runs = [(org, org + "-src", f"run-{i+1}", repo)
+                     for org, repos in mapping for i, repo in enumerate(repos)]
+    run_params = ",".join("?" for _ in sources)
+    expect(db.execute(f"select org_id,source_id,run_id,origin_repo from runs where source_id in ({run_params}) order by origin_repo",
+                      sources).fetchall() == admitted_runs, "linked installation lost an original repository run")
+    active = db.execute("select org_id, user_id, role from memberships join orgs on orgs.id=org_id where owner=0 order by org_id,user_id").fetchall()
+    expect(active == [r for r in initial if r[1] != actors[96]] and
+           db.execute("select user_id, role from company_members where company_id=?", (company,)).fetchall() ==
+           [("enterprise-user-026", "viewer")] and
+           db.execute("select scope,subject from member_scopes where org_id=? and user_id=?", (orgs[0], actors[24])).fetchall() ==
+           [("repository", inventory[0])], "retained role, revocation or project scope differs")
+    peer = link["receiver"]
+    receiver_hash = sha(encoded(["loki.goal.receiver/1", link["host"], inventory[1], "refs/heads/main", peer["head"]]))
+    expect((link["org"], link["project"], link["repo"], peer["host"], peer["org"], peer["project"], peer["repo"],
+            peer["installation_id"], peer["base_ref"], peer["receiver_sha256"], link["receiver_sha256"]) ==
+           (orgs[0], "checkout", inventory[0], link["host"], orgs[0], "checkout", inventory[1], link["installation_id"],
+            "refs/heads/main", receiver_hash, receiver_hash) and peer["repository_id"] != link["repository_id"] and
+           digest(peer["head"], 40) and digest(peer["tree"], 40), "retained receiver scope differs from the portfolio")
+    viewer = "enterprise-user-073"
+    authorization = link["receiver_authorization"]
+    expect(type(authorization["grant_id"]) is int and authorization["grant_id"] > int(link["approval"]["id"]) and
+           exact(authorization, dict(actor=viewer, role="viewer", grant_id=authorization["grant_id"], granted_by=actors[0],
+             scope="repository_read_only", read_status=200, start_status=403)) and
+           db.execute("select scope,subject from member_scopes where org_id=? and user_id=?", (link["org"], viewer)).fetchall() ==
+           [("repository", peer["repo"])] and
+           db.execute("select id,actor from actions where org_id=? and kind='member.scope' and target=? and result='ok' order by id desc limit 1",
+                      (link["org"], viewer)).fetchone() == (authorization["grant_id"], f"user:{actors[0]}@{link['org']}"),
+           "missing separate read-only receiver grant")
+    action = db.execute("select id,actor,org_id,result,detail from actions where kind='goal.receiver_scope' and target=?",
+                        (link["queue_item_id"],)).fetchall()
+    admission = db.execute("select id,actor,org_id,result,detail from actions where kind='learning.offline_admission' and target=?",
+                           (link["queue_item_id"],)).fetchall()
+    expect(len(action) == len(admission) == 1 and
+           action[0][:4] == (link["receiver_scope_id"], "owner", link["org"], "bound") and
+           authorization["grant_id"] < action[0][0] < admission[0][0] and exact(report(action[0][4]), peer) and
+           admission[0][1:4] == ("service:offline-rehearsal", link["org"], "bound") and
+           exact([report(admission[0][4]).get(k) for k in ("receiver_scope_id","receiver_sha256","receiver_actor","receiver_grant_id")],
+                 [link["receiver_scope_id"],link["receiver_sha256"],viewer,authorization["grant_id"]]),
+           "missing exact owner receiver scope bound to intake")
+    contract = intake_git_file("receiver-checkout", link["host"], peer["repo"], peer["head"], "receiver-contract.json", tree=peer["tree"])
+    expect(exact(report(contract), dict(schema="loki.enterprise-receiver-contract/1", repository=peer["repo"],
+           expected_amount=100, quoted_amount=97, cancelled_may_ship=False, ready_may_ship=True)), "retained receiver contract differs")
+    probe_sha256 = readiness_intake_proof(db, link, tenant, len(projects), admission[0][0])
+    return dict(matrix_sha256=sha(encoded(matrix)), users_at_intake=len(initial), active_memberships=len(active),
+                organisations=len(orgs), repositories=len(projects), teams=len(orgs) * 2,
+                **{key: link["readiness_inspection"][key] for key in
+                   ("static_manifest_observed","static_manifest_unread","runnable_ready","runnable_unread")},
+                receiver_sha256=receiver_hash, readiness_probe_sha256=probe_sha256,
+                static_manifest_identity=dict(
+                    **{k: link[k] for k in ("host", "org", "project", "repo", "repository_id", "installation_id")},
+                    revision=link["readiness_inspection"]["revision"], probe_sha256=probe_sha256),
+                paired_repository_identities=[
+                    dict(**{k: link[k] for k in ("host", "org", "project", "repo", "repository_id", "installation_id")}, role="writer"),
+                    dict(**{k: peer[k] for k in ("host", "org", "project", "repo", "repository_id", "installation_id", "head", "tree")},
+                         role="read_only_receiver")])
+
+
+def recovery_authority_proof(link, merge, worker, outcome, journal):
+    recovery = outcome["recovery"]
+    actor, authority_id = recovery["actor"], recovery["authority_id"]
+    approved = recovery_instant(recovery["authority_at"])
+    expect(actor == link["approval"]["actor"] and actor not in (link["actor"], merge["approval"]["actor"], journal[0]["by"]) and
+           recovery["project"] == link["project"] and recovery_instant(link["approval"]["approved_at"]) <= approved <= datetime.datetime.now(datetime.timezone.utc) and
+           recovery["release_sha256"] == merge["artifact"]["archive_sha256"] and journal[0]["commit"] == merge["merge_commit"],
+           "repair approver or release is outside the authorized request")
+    wanted = dict(org=link["org"], repo=link["repo"], project=link["project"], item=link["queue_item_id"],
+                  requester=link["actor"], invocation=link["invocation_id"], change=link["change"], trace_id=link["trace_id"],
+                  request_sha256=link["request_sha256"], hold=recovery["hold"], miss=recovery["miss"],
+                  action_sha256=recovery["action_sha256"])
+    with retained_hub() as db:
+        authority_id = int(authority_id[len("hub-recovery-"):])
+        rows = db.execute("select id, ts, actor, detail from actions where org_id=? and target=? and kind=? and result='ok' order by id",
+                          (link["org"], link["queue_item_id"], "ship.recovery.approve")).fetchall()
+        scoped = [row for row in rows if report(row[3]).get("hold") == recovery["hold"] or report(row[3]).get("miss") == recovery["miss"]]
+        expect(len(scoped) == 1 and scoped[0][:3] == (authority_id, recovery["authority_at"], f"user:{actor}@{link['org']}") and
+               scoped[0][3] == encoded(wanted).decode(), "retained Hub audit recovery decision differs")
+        terminal = db.execute("select finished_at,result,attempts,lease_epoch from queue_items where id=? and org_id=? and repo=? and ref=? and trace_id=? and state='done' and kind='start'",
+                              (link["queue_item_id"], link["org"], link["repo"], link["change"], link["trace_id"])).fetchone()
+        expect(terminal and terminal[0] and
+               recovery_instant(link["approval"]["approved_at"]) <= recovery_instant(merge["approval"]["approved_at"]) <=
+               recovery_instant(terminal[0]) <= recovery_instant(journal[0]["at"]) <= approved and terminal[2:] == (0, 1) and
+               sha(terminal[1].encode()) == worker["completion_proof"]["result_sha256"],
+               "Hub recovery was not authorized after this worker completion")
+        # Recompute the server's start receipt reservation for the exact
+        # requesting seat instead of trusting the reports' claim of an intake.
+        stored = retained_start(db,[link["org"],link["actor"]],link["invocation_id"].lower())
+        receipt = report(stored[0]) if stored else {}
+        expect([receipt.get(k) for k in ("state", "mode", "item_id")] == ["accepted", "queued", link["queue_item_id"]],
+               "retained Hub intake did not accept this item")
+        grant = db.execute("select ts, actor, target from actions where id=? and org_id=? and kind='member.scope' and result='ok'",
+                           (link["approval"]["id"], link["org"])).fetchone()
+        expect(grant == (link["approval"]["approved_at"], f"user:{actor}@{link['org']}", link["actor"]),
+               "retained Hub intake authority differs")
+        return terminal[0]
+
+
+
+def screen_proof(link, learning, check):
+    ui = capture("learning-ui.json")
+    credit = check["learning_credit"]
+    expect(ui["schema"] == "loki.enterprise-learning-ui/1" and ui["scope"] == "offline_simulation" and
+           exact(ui, leg_marker("learning", "ENTERPRISE_LEARNING_UI")) and
+           all(ui[k] == link[k] for k in ("org","repo","change","invocation_id","trace_id")) and ui["item_id"] == learning["item_id"] and
+           all(exact(ui[k], credit[k]) for k in ("measurement_sha256","retained_failure_sha256","metric","before_errors","after_errors",
+                                                 "window_seconds","evidence_sha256")) and
+           exact(ui["recovery"], credit["recovery"]) and
+           exact(ui["recovery_evidence"], dict(hold_shown=True, operator_shown=True, repair_shown=True, effect_shown=True, observer_shown=True)) and
+           exact(ui["checks"], dict(authorized=200, foreign=404, revoked=401, stale_hidden=True)),
+           "no scoped, current Hub screen readback")
+    return ui["checks"]
+
+
+def elapsed(name):
+    try:
+        start, stop = (tuple(map(int, artifact(name + suffix).split())) for suffix in (".started", ".finished"))
+        if len(start) == len(stop) == 2 and 0 < start[0] <= stop[0] and 0 < start[1] < stop[1]:
+            return dict(start_utc_ns=str(start[0]), finish_utc_ns=str(stop[0]),
+                        elapsed_ms=(stop[1] - start[1]) // 1000000, begin=start[1], end=stop[1])
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
+# This measures the run, including overhead. No cost or claim about live
+# customer delivery is inferred from the duration of a synthetic operation.
+sequence = ("release-gates", "installation", "merge", "worker-readback", "cancellation", "outcome", "learning", "writer-recovery")
+base_legs = ("release-gates", "cancellation", "writer-recovery")
+def simulation_intervals(link, observed, merge, finished, journal):
+    """Measure ordered intervals in one verified offline rehearsal."""
+    expect(type(journal) is list and len(journal) == 6, "incomplete simulation timing evidence")
+    activation, miss, hold, repair, correction, restored = journal
+    expect(all(row["data"]["scope"] == "offline_simulation" for row in journal) and
+           [row["data"]["act"] for row in journal] == ["offline_order_activation", "outcome_window", "outcome_promotion",
+               "outcome_repair", "outcome_repair_effect", "outcome_window"] and
+           (miss["data"]["state"], hold["data"]["status"], correction["data"]["status"], restored["data"]["state"]) ==
+               ("missed", "held", "observed", "met"), "invalid simulation timing evidence")
+    names = ("intake", "owner_accept", "program_open", "plan_shown", "plan_approval", "owner_resume", "merge_approval",
+             "worker_finish", "activation", "miss", "hold", "repair_authority", "repair_record", "correction", "observed_restoration")
+    raw_times = [link["approval"]["approved_at"], observed["owner_accepted_at"], observed["program_opened_at"],
+                 observed["plan_shown_at"], observed["plan_approved_at"], observed["owner_resumed_at"],
+                 merge["approval"]["approved_at"], finished, activation["at"], miss["at"], hold["at"],
+                 repair["data"]["authority_at"], repair["at"], correction["at"], restored["at"]]
+    times = [recovery_instant(value) for value in raw_times]
+    expect(times == sorted(times) and times[-1] <= datetime.datetime.now(datetime.timezone.utc),
+           "simulation timestamps out of order")
+    happens = dict(zip(names, times))
+    intervals = list(zip(names[:10], names[1:11])) + [
+        ("hold", "correction"), ("hold", "observed_restoration"), ("intake", "observed_restoration")]
+    return {("plan_shown_to_approval_ms" if start == "plan_shown" else f"{start}_to_{end}_ms"):
+            (happens[end] - happens[start]) // datetime.timedelta(milliseconds=1)
+            for start, end in intervals}
+
+
+def scoped_timing(link, trace, run, journal, learning_record):
+    """Project already authenticated fixture evidence without making it a release gate."""
+    def span(start, stop):
+        try:
+            a, b = map(recovery_instant, (start, stop))
+            if a <= b <= datetime.datetime.now(datetime.timezone.utc):
+                return (b - a) // datetime.timedelta(milliseconds=1)
+        except (LinkError, ValueError, OverflowError):
+            pass
+        return None
+
+    restored = journal[-1]
+    report_window = restored["data"]["report"]
+    admitted = restored["at"]
+    intake = link["approval"]["approved_at"]
+    learning_recorded_at = learning_record["recorded_at"]
+    learning_span = span(admitted, learning_recorded_at)
+    builder_elapsed = None
+    try:
+        # program_proof verified the signed body and the complete log. The
+        # worker pins the receipt file, while receipt.sealed names its body.
+        event_bytes = artifact("merge-work/events.jsonl")
+        receipt_bytes = artifact("merge-work/program-receipt.json")
+        expect(sha(encoded(run)) == trace["program_sha256"] and sha(event_bytes) == run["events_sha256"] and
+               sha(receipt_bytes) == run["receipt_sha256"] == trace["engine_receipt_sha256"],
+               "the signed engine evidence changed")
+        receipt = report(receipt_bytes)
+        rows = [report(row) for row in event_bytes.splitlines()]
+        start, = [row for row in rows if row.get("type") == "run.started"]
+        seal, = [row for row in rows if row.get("type") == "receipt.sealed"]
+        if (start["run"] == seal["run"] == receipt["run_id"] == run["run_id"] and
+                type(start["seq"]) is int and type(seal["seq"]) is int and start["seq"] < seal["seq"] and
+                digest(receipt["receipt_sha256"]) and seal["data"]["receipt_sha256"] == receipt["receipt_sha256"]):
+            builder_elapsed = span(start["ts"], seal["ts"])
+    except (AttributeError, KeyError, LinkError, OSError, TypeError, ValueError):
+        pass
+    return dict(
+        schema="loki.fixture.linked-outcome-timing/1", scope="offline_simulation",
+        trace_id=trace["trace_id"], request_sha256=trace["request_sha256"],
+        program_sha256=trace["program_sha256"], engine_receipt_sha256=trace["engine_receipt_sha256"],
+        boundary_sha256=trace["boundary_sha256"], restoration_record=restored["id"],
+        restoration_sha256=restored["data"]["sha256"], provider=trace["provider"], model_route=trace["model_route"],
+        learning_action=dict(id=learning_record["id"], recorded_at=learning_recorded_at) if learning_span is not None else None,
+        timing=dict(
+            intake_approval_to_restoration_admission_ms=span(intake, admitted),
+            engine_start_to_receipt_seal_ms=builder_elapsed,
+            positive_observer_window_ms=span(report_window["started_at"], report_window["ended_at"]),
+            observer_window_end_to_admission_ms=span(report_window["ended_at"], admitted),
+            restoration_admission_to_learning_record_ms=learning_span,
+            intake_approval_to_learning_record_ms=span(intake, learning_recorded_at) if learning_span is not None else None,
+        ),
+        provider_cost=dict(usd=None, basis="unpriced", reason="local_cli_stand_in_no_provider_billing"),
+    )
+
+
+def retained_timing(lifecycle, trace_ids, intervals):
+    """Allowlist linked measurements for the private report. Never infer cost or a customer rate."""
+    try:
+        if lifecycle["scope"] != "linked_offline_simulation" or lifecycle.get("blocked_link") is not None:
+            return None
+        trace = lifecycle["trace"]
+        value = lifecycle["metrics"]["offline_outcome_timing"]
+        if (value["schema"] != "loki.fixture.linked-outcome-timing/1" or value["scope"] != "offline_simulation" or
+                not exact(value, trace["offline_outcome_timing"]) or not exact(intervals,trace["intervals"]) or
+                any(not digest(trace_ids[k], 32 if k == "trace_id" else 64) or value[k] != trace_ids[k] or
+                    trace[k] != trace_ids[k] for k in ("trace_id","request_sha256","program_sha256","engine_receipt_sha256","boundary_sha256")) or
+                value["restoration_record"] != trace["correction"]["record"] or
+                value["restoration_sha256"] != trace["correction"]["sha256"] or not digest(value["restoration_sha256"]) or
+                value["provider_cost"] != dict(usd=None,basis="unpriced",reason="local_cli_stand_in_no_provider_billing")):
+            return None
+        names = ("intake_approval_to_restoration_admission_ms", "engine_start_to_receipt_seal_ms",
+                 "positive_observer_window_ms", "observer_window_end_to_admission_ms",
+                 "restoration_admission_to_learning_record_ms", "intake_approval_to_learning_record_ms")
+        timing = value["timing"]
+        if (not isinstance(timing,dict) or set(timing) != set(names) or
+                any(n is not None and (type(n) is not int or not 0 <= n < 2**53) for n in timing.values()) or
+                timing[names[0]] != intervals["intake_to_observed_restoration_ms"]):
+            return None
+        lag, total = timing[names[4]], timing[names[5]]
+        if (lag is None) != (total is None) or (lag is not None and timing[names[0]] + lag != total):
+            return None
+        return dict(scope="offline_simulation", restoration_sha256=value["restoration_sha256"],
+                    intervals_ms={k:timing[k] for k in names}, provider_cost_usd=None, pricing="unpriced")
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return None
+
+
+def linked_assessment():
+    stage = "authorized_intake"
+    observed = {}
+    try:
+        app = capture("installation.json")
+        link = capture("installation-link.json")
+        admission_proof(app, link)
+        stage = "retained_permission_matrix"
+        with retained_hub() as db:
+            observed["paired_intake_sha256"] = paired_intake_proof(db, link)
+            observed.update(portfolio_proof(db, link, leg_marker("release-gates", "ENTERPRISE_TENANCY"), inventory))
+        observed.update(trace_id=link["trace_id"], request_sha256=link["request_sha256"], issue=link["change"],
+                        item=link["queue_item_id"], actor=link["actor"], approval=link["approval"]["id"],
+                        installation_id=link["installation_id"], organization=link["org"], repository=link["repo"],
+                        expectation_sha256=link["expectation_sha256"], metric=link["expectation"]["metric"])
+        stage = "verified_group_merge"
+        merge = capture("merge.json")
+        merge_proof(link, merge)
+        stage = "authorized_worker"
+        worker = capture("worker.json")
+        worker_proof(link, merge, worker)
+        observed.update(worker_claim_sha256=worker["claim_sha256"], worker_result_sha256=worker["completion_proof"]["result_sha256"])
+        stage = "committed_worker_finish"
+        with retained_hub() as db:
+            observed["worker_intent_sha256"] = terminal_intent_proof(db, worker, leg_marker("merge","ENTERPRISE_MERGE_READBACK"))
+            stage = "lost_finish_readback"
+            observed["worker_controls_sha256"] = worker_controls_proof(db, worker)
+            stage = "retired_worker_readback"
+            observed["detached_worker_sha256"] = detached_worker_proof(db, worker)
+            observed.update(lost_finish_readback=True, hub_restarted_before_commit=True,
+                            worker_credential_recovery="not_exercised", worker_exit_readback="owner_after_revocation",
+                            unknown_finish="reconcile")
+        stage = "approved_program_execution"
+        observed.update(program_proof(link, merge, worker))
+        stage = "committed_program_output"
+        with retained_hub() as db:
+            observed["worker_output_sha256"] = worker_output_proof(db, worker, merge["program"])
+            stage = "preterminal_worker_loss"
+            observed.update(preterminal_proof(db, worker, merge["program"], link))
+        observed.update(merged_commit=merge["merge_commit"], group_sha256=merge["group_receipt_sha256"],
+                        release_sha256=merge["artifact"]["archive_sha256"], merge_approval=merge["approval"]["id"])
+        stage = "serving_readback"
+        serving = capture("serving/ready.json")
+        serving_proof(link, merge, worker, serving)
+        observed.update(serving_sha256=sha(artifact("serving/ready.json")), staged_artifact=serving["active"])
+        stage = "customer_observation"
+        operation, outcome, review = map(capture, ("linked-order.json", "outcome.json", "recheck.json"))
+        observed["pending_refusal_sha256"] = observed_proof(link, merge, operation, outcome, review)
+        stage = "pre_repair_hold"
+        journal = observer_proof(operation, outcome)
+        stage = "receiver_continuity"
+        observed.update(receiver_observation_proof(link, merge, serving, outcome, journal[0]))
+        stage = "authenticated_trace"
+        signature_proof(worker, outcome, journal)
+        stage = "hub_recovery_authority"
+        finished = recovery_authority_proof(link, merge, worker, outcome, journal)
+        stage = "prior_charge"
+        observed.update(prior_charge_sha256=prior_charge_proof(link, merge, operation, outcome, journal[0], finished),
+                        prior_charge_source="baseline_before_activation")
+        stage = "retained_payment_correction"
+        observed["payment_store_sha256"] = payment_store_proof(operation, outcome)
+        observed.update(held_before_repair=outcome["promotion"], recovery_authorization=outcome["recovery_authorization"],
+                        authenticated_recovery=outcome["recovery"])
+        observed.update(order_ref=operation["order_ref"], boundary_sha256=review["boundary_sha256"],
+                        activation=outcome["installation"]["authorization"], workspace=operation["workspace_revisions"],
+                        orders=operation["observed"]["orders"], earlier_failure=review["retained_failure"],
+                        correction=review["measurement"], windows=operation["observed"]["settlement"]["windows"])
+        stage = "scoped_learning"
+        learning = capture("learning.json")
+        learning_record = learning_proof(link, outcome, review, learning, worker)
+        observed.update(credit_sha256=learning["credit_sha256"], learning_checks=learning["checks"])
+        stage = "hub_screen"
+        observed.update(screen_checks=screen_proof(link, learning, review), attachment_before=learning["attachment_before"])
+        stage = "simulation_timing"
+        observed["intervals"] = simulation_intervals(link, observed, merge, finished, journal)
+        try:
+            observed["offline_outcome_timing"] = scoped_timing(link, observed, merge["program"], journal, learning_record)
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError, OSError, LinkError):
+            observed["offline_outcome_timing"] = None
+        return observed, None
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError, OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
+        # Do not echo untrusted report fields, key paths or entire exception bodies.
+        return observed, dict(stage=stage, reason=str(error) if type(error) is LinkError else "missing or malformed evidence")
+
+
+# Importing the evidence readers must never start a rehearsal or invoke Git.
+if __name__ == "__main__":
+    root, jobs, budget = pathlib.Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+    results = {}
+    for name in sequence:
+        data = content(root / (name + ".log"))
+        code = status(root / (name + ".status"))
+        state = ("interrupted" if code in (130, 143) else "finished" if code is not None else
+                 "incomplete" if (root / (name + ".started")).exists() else "not_started")
+        results[name] = dict(timing=elapsed(name), exit=code, state=state, log_present=bool(data.strip()),
+                             fail_lines=len(re.findall(rb"(?m)^\s*(?:\|\s*)?FAIL(?:\s|:)", data)),
+                             skip_lines=len(re.findall(rb"(?m)^\s*SKIP(?:\s|:)", data)),
+                             sha256=hashlib.sha256(data).hexdigest())
+    before, after, rebuilt = [lines(root / key) for key in ("before", "after", "rebuilt")]
+    revision = before[0] if before else None
+    empty = hashlib.sha256(b"").hexdigest()
+    source_ok = before == after == rebuilt and len(before) == 9 and status(root / "rebuild.status") == 0 and \
+        digest(revision, 40) and before[1].split() == [empty, "-"] and before[-1] == empty and \
+        all(line.startswith(key + "=") and digest(line.split("=", 1)[1])
+            for line, key in zip(before[2:8], ("cli", "hub", "ui", "app", "app_bundle", "toolchain")))
+    # Identical submitted manifests only show consistency. Read both executable
+    # trees again, including the clean detached build retained by exercise.sh.
+    candidate_bound = source_ok and candidate_build(pathlib.Path(__file__).resolve().parents[2], root, before)
+    standalone = sys.argv[4:] == ["--stand-alone"]
+    package_requested = sys.argv[4:5] == ["--post-release"]
+    release_args = sys.argv[5:]
+    matched = bool(package_requested and candidate_bound and
+                   distribution_match(root / "rebuild", revision, release_args))
+    binding = dict(requested=package_requested, matched=matched, publication_confirmed=False,
+                   scope="local_release_archive", package_sha256=release_args[2] if matched else None,
+                   distribution_receipt_sha256=release_args[6] if matched else None,
+                   revision=revision if matched else None, app_scope="source_and_lockfile")
+    gate_log = content(root / "release-gates.log").decode(errors="replace")
+
+
+    def markers(label):
+        return [report(line.lstrip()[len(label)+1:]) for line in gate_log.splitlines() if line.lstrip().startswith(label + " ")]
+
+
+    def evidence(label):
+        rows = markers(label)
+        return rows[0] if len(rows) == 1 else {}
+
+
+    handoff = report(content(root / "handoff.json"))
+    group_raw = content(root / "group.json")
+    group = standalone_group(group_raw, gate_log)
+    cancellation = report(content(root / "cancellation.json"))
+    delivery = markers("ENTERPRISE_DELIVERY")
+    # A green suite summary alone cannot prove the replacement and revocation
+    # cases ran. Accept exactly one complete receipt per owning fixture.
+    control = evidence("ENTERPRISE_CONTROL_DECISIONS")
+    goal_path = evidence("ENTERPRISE_GOAL_PATH")
+    writers = evidence("ENTERPRISE_WRITER_REHEARSAL")
+    single = evidence("ENTERPRISE_SINGLE_REHEARSAL")
+    hub_postgres = evidence("ENTERPRISE_HUB_POSTGRES")
+    dispatch = evidence("ENTERPRISE_SHIP_PROGRAM")
+    registered = {name: evidence("ENTERPRISE_" + name) for name in REGISTER_CASES}
+    register_checks = {name.lower(): exact(registered[name], dict(rc=0, fail_count=0, interrupted=False,
+                       complete=True, **dict.fromkeys(cases, True),
+                       **({"scope":"synthetic_sandbox"} if name == "RUNNER_MATRIX" else {})))
+                       for name, cases in REGISTER_CASES.items()}
+    supplemental_labels = [line.lstrip().partition(" ")[0] for line in gate_log.splitlines()
+                           if line.lstrip().startswith("ENTERPRISE_SUPPLEMENTAL_")]
+    expected_supplements = ["ENTERPRISE_" + name for name in REGISTER_CASES if name.startswith("SUPPLEMENTAL_")]
+    register_checks["supplemental_roster"] = sorted(supplemental_labels) == sorted(expected_supplements)
+    decided = exact(control, dict(rc=0, fail_count=0, interrupted=False, stale_refused=True,
+                                  unpinned_refused=True, fresh_accepted=True))
+    linked_entry = exact(goal_path, dict(rc=0, fail_count=0, interrupted=False, restart_committed=True, roster_reviewed=True,
+                                         held_output_reconciled=True))
+    dispatched = exact(dispatch, dict(rc=0, fail_count=0, interrupted=False, revoked_approval_held=True,
+                                      closed_window_held=True, workspace_delivery=True))
+    handoff_complete = isinstance(handoff, dict) and handoff == evidence("ENTERPRISE_FIRST_VERIFICATION") \
+        and handoff.get("change") == "enterprise-01/repo-001#7" and handoff.get("evidence") == "offline_synthetic_fixture" \
+        and handoff.get("exit_code") == 4 and handoff.get("verdict") == "NOT PROVEN" \
+        and isinstance(handoff.get("hold"), dict) and handoff["hold"].get("exit_code") == 2
+    tenancy = evidence("ENTERPRISE_TENANCY")
+    inventory = [f"enterprise-{i:02}/repo-{j:03}" for i in range(1, 25) for j in range(1, 14 if i <= 12 else 13)]
+    inventory_sha256 = hashlib.sha256("\n".join(inventory).encode()).hexdigest()
+    orgs = sorted({repo.split("/")[0] for repo in inventory})
+    mapping = [[org, [repo for repo in inventory if repo.startswith(org + "/")]] for org in orgs]
+    portfolio = dict(schema="loki.enterprise-portfolio/1", scope="offline_simulation",
+                     organisations=len(orgs), repositories=len(inventory), inventory_sha256=inventory_sha256,
+                     organisation_mapping_sha256=sha(encoded(mapping)), operator_org_reads=len(orgs),
+                     company_viewer_status=200, company_nonmember_status=404,
+                     readiness=dict(repos=300, ready=0, not_yet=0, not_read=300, teams=48, incomplete_teams=48))
+    coverage = {"inventory_sha256": inventory_sha256, "users": 100, "organisations": 24, "repositories": 300, "teams": 48, "cross_org_users": 12,
+                "checks": {"identity": 112, "list": 112, "detail": 112, "permission": 224, "isolated": 172, "revoked": 13}}
+    # Readiness is unknown for an installation without scans, even though
+    # scoped operators and the App see the very same organization mapping.
+    scope = dict(schema="loki.enterprise-readiness/1", scope="offline_simulation", inventory_sha256=inventory_sha256,
+                 own_org_reads=len(orgs), own_org_empty=len(orgs), foreign_org_refusals=len(orgs),
+                 ungranted_operator_company_status=404, granted_operator_company_status=200, observed_rows=0)
+    coverage.update(roles=["admin", "operator", "member", "viewer"], portfolio=portfolio, readiness_scope=scope,
+                    access_controls=dict(same_person_foreign_refused=12, role_review=[400,200,403,200,200,400]))
+    tenancy_complete = isinstance(tenancy, dict) and all(exact(tenancy.get(k), v) for k, v in coverage.items())
+    app = evidence("ENTERPRISE_GITHUB_APP")
+    app_runtime = app_runtime_proof(root, app, before, rebuilt, after)
+    app_expected = {"inventory_sha256": inventory_sha256, "host": "github.enterprise.test", "installations": 24, "repositories": 300,
+                    "initial_setup_prs": 132, "after_refresh_setup_prs": 133}
+    app_complete = isinstance(app, dict) and all(exact(app.get(k), v) for k, v in app_expected.items())
+    handoff_complete = handoff_complete and handoff.get("repository") == inventory[0] and handoff.get("origin") == f"https://{app_expected['host']}/{inventory[0]}.git"
+    suites_done = re.findall(r"(?m)^local-ci: all ([0-9]+) tests passed$", gate_log)
+    expected = suite_names()
+    finished = re.findall(r"(?m)^PASS  (\S+)[ \t]+[0-9]+s$", gate_log)
+    evidence_dir = root / "release-evidence"
+    suite_dir = evidence_dir / "suite"
+    records = [] if evidence_dir.is_symlink() or suite_dir.is_symlink() else list(suite_dir.glob("*.txt"))
+    receipt_raw = content(records[0]) if len(records) == 1 else b""
+    receipt_lines = receipt_raw.decode(errors="replace").splitlines()
+    pairs = [line.split("=", 1) for line in receipt_lines if "=" in line]
+    receipt = dict(pairs) if len(dict(pairs)) == len(pairs) == len(receipt_lines) else {}
+    gate_time = results["release-gates"]["timing"]
+    suite_attempt = False
+    if gate_time and set(receipt) == {"commit", "time", "dirty", "exit", "tests", "suites"}:
+        try:
+            fmt = "%Y-%m-%dT%H:%M:%SZ"
+            started = datetime.datetime.strptime(receipt["time"], fmt).replace(tzinfo=datetime.timezone.utc)
+            second = int(started.timestamp())
+            suite_attempt = (started.strftime(fmt) == receipt["time"] and
+                             int(gate_time["start_utc_ns"]) // 10**9 <= second <=
+                             int(gate_time["finish_utc_ns"]) // 10**9)
+        except (OverflowError, ValueError):
+            pass
+    all_suites = bool(expected) and len(set(expected)) == len(expected) and lines(root / "expected") == expected and \
+        finished == expected and suites_done == [str(len(expected))] and \
+        receipt.get("commit") == revision and receipt.get("exit") == "0" and receipt.get("dirty") == "no" and \
+        receipt.get("tests") == str(len(expected)) and receipt.get("suites", "").split() == expected
+    recovery = report((lines(root / "writer-recovery.log") or [""])[-1])
+    recovered = writer_recovered(recovery, content(root / "writer-audit.json"), jobs, budget)
+    skips = [line.strip() for line in gate_log.splitlines() if line.lstrip().startswith("SKIP")]
+    # Host-specific profiles are disclosed separately. An unknown, repeated
+    # or misattributed skip is never excused by another successful suite.
+    optional_ids = {
+        "runtime": {"runtime-store-postgres", "runtime-box-isolation", "runtime-kube-isolation", "runtime-charts"},
+        "docker-and-zip-sources": {"helm-install-profiles", "helm-hub-chart", "helm-default-install", "compose-override", "linux-tmpfs-store"},
+        "h2h-harness": {"upstream-oracle-noop"},
+        "context-pack": {"real-changesets-cli", "real-towncrier-cli", "zoekt-conformance"},
+        "run-safety": {"macos-sandbox-env-overlay", "python-venv-host"},
+        # Only these registry-backed runs cannot operate inside the offline gate.
+        # Local profile detection, execution and missing-tool checks stay mandatory.
+        "stacks": {"maven-real-tool", "gradle-real-tool", "dotnet-real-tool"},
+    }
+    optional_skips, mandatory_skips = {}, []
+    for line in skips:
+        match = re.fullmatch(r"SKIP  ([a-z0-9-]+): ([a-z0-9-]+): (.+)", line)
+        if match and match[2] in optional_ids.get(match[1], ()) and match[2] not in optional_skips:
+            optional_skips[match[2]] = dict(suite=match[1], reason=match[3])
+        else:
+            mandatory_skips.append(line)
+
+
+    def decision_matches(row, outcome, basis):
+        return isinstance(row, dict) and row.get("head") == handoff.get("head") and row.get("base") == handoff.get("base") and \
+            row.get("outcome") == outcome and row.get("basis") == basis and row.get("merge_authorized") is False
+
+
+    negative = handoff_complete and digest(handoff.get("head"), 40) and digest(handoff.get("base"), 40) and \
+        handoff["head"] != handoff["base"] and all(digest(value) for value in
+            [handoff.get("verification_sha256"), handoff.get("onboarding_sha256"), handoff["hold"].get("verification_sha256")]) and \
+        decision_matches(handoff.get("decision"), "unproven", "insufficient_evidence") and \
+        decision_matches(handoff["hold"].get("decision"), "blocked", "image")
+    by_scenario = {item["scenario"]: item for item in delivery if isinstance(item.get("scenario"), str)}
+    wrong = by_scenario.get("program_wrong_amount", {})
+    repair = by_scenario.get("interrupted_reporter_recovery", {})
+    repair_continuity = payment_repair(repair)
+    delivery_ok = repair_continuity and len(delivery) == 2 and all(x.get("scope") == "independent_local_fixture" and digest(x.get("boundary_sha256"))
+        for x in (wrong, repair)) and wrong.get("signed_admission") is True and digest(wrong.get("composite_sha256")) and \
+        digest(wrong.get("rejected_observation_sha256")) and exact([wrong.get("failed_orders"), wrong.get("settled_orders")], [2,2]) and \
+        exact([repair.get(k) for k in ("failed_orders","settled_orders","committed_charges","duplicate_charges")], [1,1,1,0]) and \
+        all(digest(repair.get(k)) for k in
+            ("expected_operations_sha256", "expected_outcomes_sha256", "failed_report_sha256", "settlement_report_sha256")) and \
+        repair["failed_report_sha256"] != repair["settlement_report_sha256"] and \
+        all(isinstance(repair.get(k), str) and repair[k] for k in ("repair", "incident", "recovery_record"))
+    runtime = hub_runtime_proof(root / "rebuild", gate_log)
+    mandatory_bundle = runtime is not None
+    checks = dict(bundle_and_runtime=mandatory_bundle, app_runtime=app_runtime is not None,
+                  source=source_ok, candidate_bound=candidate_bound, roster=all_suites, suite_attempt=suite_attempt, negative_control=negative, inventory=tenancy_complete and app_complete,
+                  control_decisions=decided, goal_path=linked_entry, ship_program=dispatched, **register_checks,
+                  scoped_writer_rehearsal=writer_rehearsal(writers), single_rehearsal=single_rehearsal_report(single) is not None,
+                  hub_postgres=hub_postgres_report(hub_postgres) is not None,
+                  group=group_proof(group, inventory[0], app_expected["host"]), cancellation=order_proof(cancellation),
+                  payment_repair=repair_continuity, delivery=delivery_ok, writer=recovered,
+                  mandatory_coverage=not mandatory_skips and optional_ids["runtime"].issubset(optional_skips)
+                      and all(results[name]["skip_lines"] == 0 for name in ("cancellation", "writer-recovery")),
+                  statuses=all(r["exit"] == 0 and r["log_present"] and r["fail_lines"] == 0 for name, r in results.items() if name in base_legs))
+    if not standalone:
+        checks["release_archive"] = matched
+    fixtures_passed = all(checks.values())
+    blockers = [name for name, ok in checks.items() if not ok]
+    # Held PR 7 and the two independent payment scenarios are negative or
+    # standalone controls. They cannot authorize request 8, nor can their
+    # separately passing results supply any missing link for that request.
+    trace, link_error = linked_assessment()
+    if link_error:
+        blockers.append(link_error["stage"])
+    path_coverage = repository_coverage(trace, checks, handoff, group, writers, link_error is None, len(inventory), single)
+    for name, row in results.items():
+        if name not in base_legs and (row["exit"] != 0 or not row["log_present"] or row["fail_lines"] or row["skip_lines"]):
+            blockers.append(name + "_not_completed")
+    times = [results[n]["timing"] for n in sequence]
+    timed = all(times) and all(a["end"] <= b["begin"] and int(a["finish_utc_ns"]) <= int(b["start_utc_ns"])
+                               for a, b in zip(times, times[1:]))
+    if not timed:
+        blockers.append("missing_or_unordered_timing")
+    rebuild_time = elapsed("rebuild")
+    if (not rebuild_time or not gate_time or rebuild_time["end"] > gate_time["begin"] or
+            int(rebuild_time["finish_utc_ns"]) > int(gate_time["start_utc_ns"])):
+        blockers.append("missing_or_unordered_rebuild")
+    metrics = dict(simulation_elapsed_ms=(times[-1]["end"] - times[0]["begin"]) // 1000000 if timed else None,
+                   admission_to_learning_ms=(times[-2]["end"] - times[1]["begin"]) // 1000000 if timed and not link_error else None,
+                   intervals=trace.get("intervals") if timed and not link_error else None,
+                   offline_outcome_timing=trace.get("offline_outcome_timing") if not link_error else None,
+                   customer_time_per_verified_outcome=None, customer_cost_per_verified_outcome=None)
+    mode = "standalone" if standalone else "post_release" if package_requested else "invalid"
+    verdict = "HOLD" if blockers else "REHEARSAL_PASSED" if standalone else "SIMULATION_PASSED"
+    lifecycle = dict(scope="linked_offline_simulation", mode=mode, verdict=verdict,
+                     post_release_evidence=bool(matched and not blockers),
+                     blockers=blockers, first_verification="held_negative_control" if negative else "unconfirmed",
+                     trace=trace, blocked_link=link_error, metrics=metrics, production_qualified=False, archive=binding,
+                     release_verdict="HOLD", external_qualification="not_evaluated",
+                     optional_host_checks_outstanding=sorted(optional_skips))
+    print(json.dumps(dict(scope="offline_rehearsal", revision=revision, checks=checks, rebuilt=rebuilt, rebuild_timing=rebuild_time, source_before=before, source_after=after,
+                          suites="full", completed_suites=len(finished), missing_suites=sorted(set(expected) - set(finished)),
+                          results=results, hub_runtime=runtime, app_runtime=app_runtime, tenancy=tenancy, tenancy_expected=coverage, github_app=app, github_app_expected=app_expected,
+                          repository_coverage=path_coverage, onboarding_to_verification=handoff, negative_case_confirmed=negative,
+                          control_decisions=control, goal_path=goal_path, ship_program=dispatch, register_cases=registered, group=group, cancellation=cancellation, delivery=delivery,
+                          standalone_group_sha256=sha(group_raw) if checks["group"] else None,
+                          fixtures_passed=fixtures_passed, lifecycle=lifecycle,
+                          scoped_writer_rehearsal=writers if checks["scoped_writer_rehearsal"] else None,
+                          single_rehearsal=single if checks["single_rehearsal"] else None,
+                          hub_postgres=hub_postgres if checks["hub_postgres"] else None,
+                          suite_receipt=receipt, suite_receipt_sha256=sha(receipt_raw) if receipt_raw else None,
+                          all_suites=all_suites, skipped_checks=skips, optional_skips=optional_skips, mandatory_skips=mandatory_skips,
+                          independent_fixtures=["protected_queue", "cancellation", "staged_delivery",
+                                                "feedback", "incident_recovery", "writer_recovery", "scoped_writer_rehearsal"],
+                          recovery_budget_seconds=budget, recovery=recovery, passed=not blockers), sort_keys=True))
+    sys.exit(1 if blockers else 0)

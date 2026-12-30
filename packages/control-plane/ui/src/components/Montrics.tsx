@@ -4,7 +4,7 @@
 // The four filters live in the address (#montrics?period=30&org=&team=&repo=&by=&open=), so a view can be linked; Share writes the dates out in full.
 // Time is UTC and the page says so. Charts are in Chart.tsx. The Needs you tile and its bars are the answer of GET /v1/needs (count and groups), the same the badge and the Needs you page read.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { downloadMontricsCsv, get, getMontrics, getMontricsSplit, getNeeds, GROUP_WORDS, HttpError, NEED_GROUPS, type DeliveryWindow, type TeamBaseline, type Figure, type HeldKind, type MeasureId, type MontricsPage, type NeedsAnswer, type RunRef, type SplitRow, type WhoAmI } from "../api";
+import { downloadMontricsCsv, get, getInstallationDeployments, getMontrics, getMontricsSplit, getNeeds, GROUP_WORDS, HttpError, NEED_GROUPS, type DeliveryWindow, type TeamBaseline, type Figure, type HeldKind, type InstallationDeployments, type MeasureId, type MontricsPage, type NeedsAnswer, type Period, type RunRef, type SplitRow, type WhoAmI } from "../api";
 import { looksSay, tokensSay } from "../../../../../loki-ts/src/measures/stages";
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
@@ -34,8 +34,14 @@ export function askedOf(q: Readonly<Record<string, string>> | undefined): Asked 
   return { period, from: g("from"), to: g("to"), org: g("org"), team: g("team"), repo: g("repo"), goal: /^[A-Za-z0-9._-]{1,128}$/.test(g("goal")) ? g("goal") : "", by, open, ...version("va"), ...version("vb") };
 }
 /** The period as the Hub is asked for it: UTC, from inclusive and to exclusive. 7, 30 and 90 days end at the end of today, so the question does not change all day. */
+const dateMs = (date: string): number => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
+  const ms = Date.parse(`${date}T00:00:00.000Z`);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === date ? ms : NaN;
+};
+const validDates = (a: Pick<Asked, "from" | "to">): boolean => dateMs(a.from) <= dateMs(a.to);
 export function periodOf(a: Pick<Asked, "period" | "from" | "to">, now = Date.now()): { from: string; to: string } {
-  if (a.period === "dates" && /^\d{4}-\d{2}-\d{2}$/.test(a.from) && /^\d{4}-\d{2}-\d{2}$/.test(a.to)) return { from: `${a.from}T00:00:00.000Z`, to: new Date(Date.parse(`${a.to}T00:00:00.000Z`) + DAY).toISOString() };
+  if (a.period === "dates" && validDates(a)) return { from: new Date(dateMs(a.from)).toISOString(), to: new Date(dateMs(a.to) + DAY).toISOString() };
   return lastDays(Number(a.period) || 30, now);
 }
 const scopeOf = (a: Asked): Record<string, string> => ({ org: a.org, team: a.team, repo: a.repo, goal: a.goal });
@@ -59,7 +65,7 @@ export function withScope(address: string, q: Record<string, string>): string {
 /** What the page was asked for, in words, for the line a printed copy carries. */
 export function printLine(p: Pick<MontricsPage, "period" | "scope" | "read_at" | "names">): string {
   const scope = [p.scope.org ? p.names?.orgs[p.scope.org] ?? p.scope.org : "", p.scope.team ? `team ${p.names?.teams[p.scope.team] ?? p.scope.team}` : "", p.scope.repo].filter(Boolean).join(", ");
-  return `Montrics for ${p.period.from.slice(0, 10)} to ${day(Date.parse(p.period.to) - 1)}${scope ? `, ${scope}` : ""}. Read ${p.read_at.runs.slice(0, 16).replace("T", " ")} UTC.`;
+  return `Metrics for ${p.period.from.slice(0, 10)} to ${day(Date.parse(p.period.to) - 1)}${scope ? `, ${scope}` : ""}. Read ${p.read_at.runs.slice(0, 16).replace("T", " ")} UTC.`;
 }
 
 /** How many pieces of work a figure is made of. */
@@ -288,9 +294,10 @@ function AcceptedSpend({ cost }: { cost: AcceptedCost }) {
   const usd = (n: number) => '$' + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
   if (!cost.accepted) return <p>No accepted changes in this period.</p>;
   return <details className="lk-sm">
-    <summary>{cost.accepted} accepted {cost.accepted === 1 ? "change" : "changes"} across {cost.tries} {cost.tries === 1 ? "try" : "tries"}. {cost.per_accepted_usd === null ? "Total incomplete" : usd(cost.per_accepted_usd) + " per accepted change"}.</summary>
-    <p>Known charges {usd(cost.known_usd)} across all attempts, including failures and retries. The period applies to the merge date.</p>
-    {cost.missing > 0 && <p>Missing prices or uncertain charges ({cost.missing})</p>}
+    <summary className="lk-long">{cost.accepted} accepted {cost.accepted === 1 ? "change" : "changes"} across {cost.tries} {cost.tries === 1 ? "try" : "tries"}. {cost.per_accepted_usd === null ? "Full cost unavailable" : usd(cost.per_accepted_usd) + " per accepted change"}.</summary>
+    <p>{cost.missing > 0 && cost.known_usd === 0 ? "No positive charge has been confirmed." :
+      `Known charges ${usd(cost.known_usd)} across all attempts, including failures and retries.`} The period applies to the merge date.</p>
+    {cost.missing > 0 && <p>{cost.missing} missing {cost.missing === 1 ? "price or uncertain charge" : "prices or uncertain charges"}. The full cost remains unknown.</p>}
     <ul>{cost.stages.map((s) => <li key={s.stage}>{s.stage} {s.missing && !s.known_usd ? "Unpriced" : usd(s.known_usd)}{s.missing > 0 && ` (${s.missing} unknown)`}</li>)}</ul>
   </details>;
 }
@@ -330,7 +337,7 @@ function DeliveryBaseline({ report }: { report: TeamBaseline | null }) {
         </div>
       </section>
     ))}
-    <p>Recovery counts confirmed payment incident restorations among failures. Later repairs require a recorded pull request outcome. Missing records or unmatched windows leave the change unknown.</p>
+    <p>A deployment counts as one failure when a confirmed payment incident affects it. Recovery time stays unknown until all attributed incidents have verified recovery. Later repairs require a recorded pull request outcome. Missing records or unmatched windows leave the change unknown.</p>
   </details>;
 }
 
@@ -344,12 +351,14 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
   const six = (id: MeasureId): Figure | undefined => page.six.find((f) => f.id === id);
   const [delivered, kept, , notDelivered, time, spent] = (["delivered", "kept", "waiting", "not_delivered", "time_to_delivered", "spent"] as const).map(six);
   const waiting = six("waiting");
-  const nothing = !!delivered && !!notDelivered && !!waiting && delivered.n === 0 && notDelivered.n === 0 && waiting.n === 0 && page.activity.sessions.n === 0 && (needs?.count ?? 0) === 0;
+  const nothing = !!delivered && !!notDelivered && !!waiting && delivered.n === 0 && notDelivered.n === 0 && waiting.n === 0 && page.activity.sessions.n === 0 && needs?.count === 0;
   const rule = page.rule;
   const a = page.activity, d = page.deploys;
+  const unclassified = d.coverage?.unclassified;
+  const observedDate = (date: string) => <time dateTime={date}>{date.slice(0, 16).replace("T", " ")} UTC</time>;
   const rowsHref = (rows: string): string => withQuery("#montrics", { ...here, open: rows });
   const weekItems = page.weeks.map((w) => ({
-    key: w.from, label: w.from.slice(5, 10), note: w.so_far ? "so far" : undefined, partial: w.so_far,
+    key: w.from, label: w.from.slice(0, 10), note: w.so_far ? "so far" : undefined, partial: w.so_far,
     segments: [
       { value: w.delivered, text: String(w.delivered), rows: rowsAt("delivered", q, w.from, w.to) },
       { value: w.not_delivered, text: String(w.not_delivered), rows: rowsAt("not_delivered", q, w.from, w.to) },
@@ -357,7 +366,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
     beside: { value: w.kept, text: String(w.kept), rows: rowsAt("kept", q, w.from, w.to) },
   }));
   const costItems = page.weeks.map((w) => ({
-    key: w.from, label: w.from.slice(5, 10), note: w.so_far ? "so far" : undefined, partial: w.so_far,
+    key: w.from, label: w.from.slice(0, 10), note: w.so_far ? "so far" : undefined, partial: w.so_far,
     segments: [{ value: w.spent_usd ?? 0, text: w.spent_usd === null ? "Not measured" : `$${w.spent_usd.toFixed(2)}`, rows: rowsAt("spent", q, w.from, w.to) }],
   }));
   const options = (values: string[], names: Record<string, string> = {}, now = ""): { value: string; label: string }[] => [...(now && !values.includes(now) ? [now] : []), ...values].map((v) => ({ value: v, label: names[v] ?? v }));
@@ -370,42 +379,48 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
   const needBars = groups ? NEED_GROUPS.filter((g) => groups[g] > 0).map((g) => ({ key: g, label: GROUP_WORDS[g], n: groups[g], text: String(groups[g]), rows: href.home() })) : [];
   const few = (f: Figure | undefined): boolean => !!f && f.value !== null && f.n < 5;
   const go = (rows: string): void => { if (rows.startsWith("#")) location.hash = rows; else onOpen(rows); };
-  const readLine = `Read ${ago(page.read_at.runs) || "just now"}${page.read_at.prs ? "" : ", pull requests not read yet"}. A week starts on Monday, UTC.`;
   return (
     <section className="lk-split" data-testid="montrics">
       <div className="lk-head" data-testid="page-head">
-        <div className="lk-grow"><h1>Montrics</h1><p className="lk-f2 lk-sm">Montrics is Loki's page of measures: what was delivered, what it cost and what waits on a person.</p><p className="lk-facts">{readLine}</p></div>
-        <div className="lk-acts"><Button icon="copy" onClick={share}>Share link</Button><Button icon="get" onClick={csv}>CSV</Button><MenuButton ariaLabel="More" icon="more" items={[{ label: "Print", onSelect: () => window.print() }]} /></div>
+        <div className="lk-grow"><h1>Metrics</h1><p className="lk-facts">{printLine(page)}</p>{page.read_at.prs ? null : <p className="lk-f2 lk-sm">Pull request data is pending.</p>}</div>
+        <div className="lk-acts"><Button icon="copy" onClick={share}>Share link</Button><Button icon="get" onClick={csv}>CSV</Button><MenuButton ariaLabel="More Metrics actions" icon="more" items={[{ label: "Print", onSelect: () => window.print() }]} /></div>
       </div>
       <div>
         {said ? <p className="lk-sm" role={said.bad ? "alert" : "status"}>{said.t}</p> : null}
-        <p className="lk-sr">{printLine(page)}</p>
+
         <FilterBar filters={filters} />
         {asked.goal ? <Note tone="ok">Only the work of {asked.goal.startsWith("wc-") ? <a href={`#wide/${encodeURIComponent(asked.goal)}`}>one change in every repository</a> : "one long goal"} ({asked.goal}). <Button onClick={() => onFilter("goal", "")}>Show all work</Button></Note> : null}
         {asked.period === "dates" ? (
           <div className="lk-bar lk-even">
-            <TextField label="From" type="date" value={asked.from || page.period.from.slice(0, 10)} onChange={(e) => onFilter("from", e.target.value)} />
-            <TextField label="To" type="date" value={asked.to || day(Date.parse(page.period.to) - 1)} onChange={(e) => onFilter("to", e.target.value)} />
+            <TextField label="Start date (UTC)" type="date" value={asked.from || page.period.from.slice(0, 10)} onChange={(e) => onFilter("from", e.target.value)} />
+            <TextField label="End date (UTC, inclusive)" type="date" value={asked.to || day(Date.parse(page.period.to) - 1)} onChange={(e) => onFilter("to", e.target.value)} />
           </div>
         ) : null}
         {page.late.map((l) => <Note key={l.what}>{CAP(l.what)}: last read {ago(l.last) || l.last}.</Note>)}
-        <p className="lk-say" aria-live="polite">{oneWait(page.say, needs?.count, !!(q["org"] || q["team"] || q["repo"]))}</p>
+        <p className="lk-say" aria-live="polite">{oneWait(page.say, needs?.count, !!(q["org"] || q["team"] || q["repo"] || q["goal"]))}</p>
         {rule && rule.lowered > 0 ? <p className="lk-f2 lk-sm" data-testid="rule-since">{ruleSay(rule)}</p> : null}
         {page.removed ? <p className="lk-f2 lk-sm">{page.removed}</p> : null}
-        {nothing ? <Empty title={`Nothing was delivered in the last ${page.days} days.`} action={<Button href="#work">See all work</Button>}>Hand in a piece of work from Work and it shows here.</Empty> : <>
+        {nothing ? <Empty title="No work activity in this period" action={<Button href="#work">See all work</Button>}>Choose a wider period or change the repository, team or organisation filter.</Empty> : <>
           <Tiles>
             {delivered ? <Tile label="Delivered" value={delivered.text} href={rowsHref(delivered.rows)} change={delivered.change ?? undefined} /> : null}
             {kept ? <Tile label={kept.name} state="said" value={kept.text} href={rowsHref(kept.rows)} change={kept.change ?? undefined} sample={[kept.note, `Cost per such change: ${page.cost_per_kept}`].filter(Boolean).join(" · ")} /> : null}
-            {needs === undefined ? <Tile label="Needs you" state="loading" /> : needs === null || needCount === undefined ? <Tile label="Needs you" state="error" /> : <Tile label={q["org"] || q["team"] || q["repo"] ? "Needs you, whole Hub" : "Needs you"} value={needCount} href={href.home()} sample={groups && groups.harm > 0 ? `${groups.harm} could cause harm` : undefined} />}
-            {time ? <Tile label="Time to delivered" value={time.text} state={few(time) ? "few" : time.value === null ? "missing" : "value"} href={rowsHref(time.rows)} change={baseline("time_to_delivered") ?? time.change ?? undefined} sample={ofPieces(time.n)} /> : null}
-            {spent && delivered ? <Tile label="Cost per delivered piece" value={page.cost_per_delivered} state={few(delivered) ? "few" : spent.value === null ? "missing" : "value"} href={rowsHref(spent.rows)} sample={spent.note || ofPieces(delivered.n)} /> : null}
+            {needs === undefined ? <Tile label="Needs you" state="loading" /> : needs === null || needCount === undefined ? <Tile label="Needs you" state="error" /> : <Tile label={q["org"] || q["team"] || q["repo"] || q["goal"] ? "Needs you, whole Hub" : "Needs you"} value={needCount} href={href.home()} sample={groups && groups.harm > 0 ? `${groups.harm} could cause harm` : undefined} />}
+            {time ? <Tile label="Time to delivered" value={time.value === null && delivered?.n ? "Time not measured" : time.text}
+              state={few(time) ? "few" : time.value === null ? "missing" : "value"} href={rowsHref(time.rows)}
+              change={time.n === delivered?.n && time.value !== null ? baseline("time_to_delivered") ?? time.change ?? undefined : undefined}
+              sample={delivered && time.n < delivered.n ? `Timed ${time.n} of ${delivered.n} delivered pieces` : ofPieces(time.n)} /> : null}
+            {spent && delivered ? <Tile label="Cost per accepted change"
+              value={cost ? !cost.accepted ? "No accepted changes" : cost.per_accepted_usd === null ? "Full cost unavailable" : dollars(cost.per_accepted_usd) :
+                cost === null ? "Unavailable" : "Reading"}
+              state={cost?.per_accepted_usd == null ? "missing" : "value"}
+              href={rowsHref(delivered.rows)} sample={cost?.accepted ? `${cost.accepted} merged changes, all retained tries` : "Counted by merge date"} /> : null}
           </Tiles>
           <section className="lk-sect">
             <h2>Are we delivering, week by week?</h2>
-            <p className="lk-f2 lk-sm">The last 13 weeks, whatever period is chosen above. A piece of work counts in the week it was merged or given up.</p>
+            <p className="lk-f2 lk-sm">The chart covers 13 weeks in the selected scope. The date filter applies to the other figures. A piece of work counts in the week it was merged or given up.</p>
             <Columns aria="Delivered and not delivered by week." series={[{ name: "Delivered" }, { name: "Not delivered" }]} besideName="Kept: reviewed or checked, and stood" items={weekItems} onOpen={onOpen} />
           </section>
-          <Stages q={q} readAt={page.read_at.runs} />
+          <Stages key={JSON.stringify(q)} q={q} readAt={page.read_at.runs} />
           {target === "reading" ? <Loading what="Reading the target" rows={1} /> : target === "failed" ? <p className="lk-f2 lk-sm">The target could not be read.</p> : known ? <Target target={known} changed={targetChanged ?? (() => undefined)} /> : null}
           <Split q={q} by={asked.by} here={here} people={page.people_names} orgs={page.filters.orgs.length > 0} open={onOpen} />
         </>}
@@ -425,7 +440,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
           </section>
           <section className="lk-sect">
             <h2>Is cost under control?</h2>
-            {cost && <AcceptedSpend cost={cost} />}
+            {cost ? <AcceptedSpend cost={cost} /> : <p>{cost === null ? "Accepted change costs could not be read for this selection." : "Reading accepted change costs."}</p>}
             <p className="lk-f2 lk-sm">Spent by week, failed work included. Only what the models cost.</p>
             <Columns aria="Spend by week." series={[{ name: "Spent" }]} items={costItems} onOpen={onOpen} size="panel" />
           </section>
@@ -433,9 +448,22 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
             <summary className="lk-tap">Releases, versions, time and activity</summary>
             {page.versions?.length ? <div data-testid="montrics-versions">{page.versions.map((v) => <p key={v.version ?? ""} className="lk-f2 lk-sm">{v.version ? `Loki ${v.version}` : "Loki version not recorded"}: {v.label_rate === null ? "no label rate (n 0)" : `${v.verified} of ${v.label_n} VERIFIED (${Math.round(v.label_rate * 100)}%)${v.unchecked ? `, ${v.unchecked} more with a signature not checked here` : ""}`}, {v.median_s === null ? "seconds not measured (n 0)" : `median ${Math.round(v.median_s)} s (n ${v.seconds_n})`}.</p>)}</div> : null}
             <Outside page={page} onFilter={onFilter} />
-            <p className="lk-f2 lk-sm">{d.made.n ? <>{d.made.text} in the period, {d.taken_back.text} taken back{d.held.n ? `, ${d.held.text} held` : ""}.</> : "Nothing was put live in the period."}</p>
+            <p className="lk-f2 lk-sm">{d.coverage?.state === "unavailable" ? "Deployment counts are unconfirmed for this selection."
+              : d.coverage ? `${d.coverage.signed} from signed deployment records${d.coverage.attributed_legacy ? `, ${d.coverage.attributed_legacy} attributed from legacy change records` : ""}${d.taken_back.n ? `, ${d.taken_back.n} taken back` : ""}${d.held.n ? `, ${d.held.n} held` : ""}.`
+              : d.made.n ? <>{d.made.text} in the period, {d.taken_back.text} taken back{d.held.n ? `, ${d.held.text} held` : ""}.</> : "No deployments were recorded in the period."}</p>
+            <p className="lk-f2 lk-sm">These counts describe deployment activity. Open the deployment record for incident and recovery evidence.</p>
+            {unclassified?.reason === "change_unconfirmed" ? <p className="lk-f2 lk-sm"><strong>{unclassified.count.toLocaleString()} unclassified Change {unclassified.count === 1 ? "report" : "reports"}.</strong>{" "}
+              {unclassified.first_at === unclassified.last_at ? <>Recorded {observedDate(unclassified.first_at)}.</> :
+                <>Recorded from {observedDate(unclassified.first_at)} to {observedDate(unclassified.last_at)}.</>}{" "}
+              Hub could not confirm their deployment scope or identity. They are excluded from deployment and recovery counts.</p> : null}
+            {d.coverage?.reasons.length ? <p className="lk-f2 lk-sm">{[
+              d.coverage.reasons.includes("repository_scope") && "Some records could not be assigned to an exact repository and organisation.",
+              d.coverage.reasons.includes("journal_unconfirmed") && "Some signed deployment history could not be confirmed.",
+              !unclassified && d.coverage.reasons.includes("change_unconfirmed") && "Some Change reports lack independently confirmed deployment scope or identity.",
+            ].filter(Boolean).join(" ")}</p> : null}
             {page.delivery ? <div data-testid="delivery-figures">{[page.delivery.person_acts, page.delivery.opened_to_live].map((f) => <p key={f.id} className="lk-f2 lk-sm">{f.name}: <button type="button" className="lk-link lk-tap" aria-label={`${f.name}: ${f.value === null ? "not measured" : f.text}. Show the rows`} onClick={() => onOpen(f.rows)}>{f.value === null ? "not measured" : f.text}</button>{f.id === "opened_to_live" && baseline("opened_to_live") ? ` ${baseline("opened_to_live")}.` : null}</p>)}</div> : null}
-            <p className="lk-f2 lk-sm">{page.time_buckets.some((b) => b.n > 0) ? `${page.time_buckets.map((b) => `${b.label}: ${b.n}`).join("; ")}.` : "Nothing was delivered in the period."}</p>
+            <p className="lk-f2 lk-sm">{page.time_buckets.some((b) => b.n > 0) ? `${page.time_buckets.map((b) => `${b.label}: ${b.n}`).join("; ")}.` :
+              delivered?.n ? "Delivery times were not measured for this period." : "Nothing was delivered in the period."}</p>
             <p className="lk-f2 lk-sm">{a.sessions.text} started on {a.pieces} {a.pieces === 1 ? "piece" : "pieces"} of work in {a.repositories} {a.repositories === 1 ? "repository" : "repositories"}, asked for by {a.people} {a.people === 1 ? "person" : "people"}. {a.running.n ? `${a.running.text} running now.` : "Nothing is running."}</p>
           </details>
         </aside>
@@ -444,36 +472,106 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
   );
 }
 
+function InstallationHistory({ period, who }: { period: Period; who: WhoAmI }) {
+  const [repo, setRepo] = useState("");
+  const [answer, setAnswer] = useState<{ repo: string; viewer: WhoAmI; period: Period; read: InstallationDeployments | "held" | "reading" } | null>(null);
+  const requested = useRef(0);
+  useEffect(() => () => { requested.current++; }, []);
+  const input = repo.trim();
+  const lookup = answer?.repo === input && answer.viewer === who &&
+    answer.period.from === period.from && answer.period.to === period.to ? answer.read : null;
+  const valid = /^[a-z0-9][a-z0-9.-]{0,99}(?::[0-9]{1,5})?\/[a-z0-9_][a-z0-9_.-]{0,99}\/[a-z0-9_][a-z0-9_.-]{0,99}$/.test(input);
+  const read = () => {
+    if (!valid || lookup === "reading") return;
+    const run = ++requested.current;
+    const show = (value: InstallationDeployments | "held" | "reading") => {
+      if (requested.current === run) setAnswer({ repo: input, viewer: who, period, read: value });
+    };
+    show("reading");
+    void getInstallationDeployments(input, period).then(value => {
+      const c = value?.counts;
+      const exact = value?.repo === input && value.period?.from === period.from && value.period?.to === period.to &&
+        /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(value.organization) && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(value.team) &&
+        (who.kind === "owner" || value.organization === who.org) &&
+        ((value.state === "unavailable" && c === null) || (["recorded", "partial"].includes(value.state) && !!c &&
+          [c.total, c.preview, c.staging, c.production].every(n => Number.isSafeInteger(n) && n >= 0) &&
+          c.total === c.preview + c.staging + c.production));
+      show(exact ? value : "held");
+    }, () => show("held"));
+  };
+  const counts = lookup && typeof lookup === "object" ? lookup.counts : null;
+  return <section className="lk-sect" aria-label="Enterprise deployment history">
+    <h2>Enterprise deployment history</h2>
+    <form onSubmit={event => { event.preventDefault(); read(); }}>
+      <TextField label="Enterprise repository" placeholder="host/owner/name" value={repo}
+        onChange={event => { requested.current++; setAnswer(null); setRepo(event.target.value); }} />
+      <Button type="submit" disabled={!valid} busy={lookup === "reading"}>Read installation history</Button>
+    </form>
+    <div role="status">
+      {lookup === "reading" ? <p>Confirming installation access and signed history.</p> : null}
+      {lookup === "held" || (lookup && typeof lookup === "object" && !counts)
+        ? <p>Signed history is unconfirmed for this selection. Ask the Hub owner to check the enrolled installation and retry.</p> : null}
+      {counts && lookup && typeof lookup === "object" ? <p><span className="lk-long">{lookup.organization} / {lookup.team}.</span>{" "}
+        {counts.total ? `${counts.total} signed deployment acceptances (${counts.preview} preview, ${counts.staging} staging, ${counts.production} production).`
+        : "No matching signed deployment acceptances were recorded in this period."}
+        {lookup.state === "partial" ? " Some records could not be corroborated." : ""}</p> : null}
+    </div>
+    <p className="lk-f2 lk-sm">This view counts signed acceptances for one installation. It does not measure current service health or later rollbacks.</p>
+  </section>;
+}
+
 export function Montrics({ who }: { who: WhoAmI | null }) {
   const route = useRoute();
   const asked = askedOf(route.query), q = questionOf(asked), key = JSON.stringify(q);
-  useFrame({ title: "Montrics" }); // the page draws its own heading
-  const [page, setPage] = useState<MontricsPage | null>(null);
-  const [err, setErr] = useState<{ status: number; message: string } | null>(null);
+  const invalidDates = asked.period === "dates" && !validDates(asked);
+  useFrame({ title: "Metrics" }); // the page draws its own heading
+  const [answer, setAnswer] = useState<{ key: string; who: WhoAmI | null; page: MontricsPage } | null>(null);
+  const [failure, setErr] = useState<{ key: string; who: WhoAmI | null; status: number; message: string } | null>(null);
+  const page = answer?.key === key && answer.who === who ? answer.page : null;
+  const err = failure?.key === key && failure.who === who ? failure : null;
   const [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);
-  const [cost, setCost] = useState<{ key: string; value: AcceptedCost } | null>(null);
-  const [needs, setNeeds] = useState<NeedsAnswer | null | undefined>(undefined);
-  const [target, setTargetView] = useState<TargetView | "reading" | "failed" | null>("reading");
+  const [costRead, setCostRead] = useState<{ key: string; viewer: WhoAmI | null; value: AcceptedCost | null }>();
+  const cost = costRead?.key === key && costRead.viewer === who ? costRead.value : undefined;
+  const [needsRead, setNeedsRead] = useState<{ viewer: WhoAmI | null; value: NeedsAnswer | null }>();
+  const needs = needsRead?.viewer === who ? needsRead?.value : undefined;
+  type CompanyReadiness = { repos: number; ready: number; not_yet: number; not_read: number; teams: number; incomplete_teams: number;
+    static_manifest_observed?: number; static_manifest_unread?: number };
+  const [companyScan, setCompanyScan] = useState<{ viewer: WhoAmI; value: CompanyReadiness | "unavailable" | null }>();
+  const readiness = companyScan?.viewer === who ? companyScan?.value : undefined;
+  const [targetRead, setTargetRead] = useState<{ viewer: WhoAmI | null; value: TargetView | "failed" | null }>();
+  const target = targetRead?.viewer === who ? targetRead!.value : "reading";
+  const targetSeq = useRef(0);
   // a person held to some repositories, and an older Hub, have no target to read
-  const readTarget = (): Promise<void> => getTarget().then(setTargetView, (e: unknown) => setTargetView(e instanceof HttpError && (e.status === 403 || e.status === 404) ? null : "failed"));
+  const readTarget = (): Promise<void> => {
+    const n = ++targetSeq.current;
+    const set = (value: TargetView | "failed" | null) => { if (n === targetSeq.current) setTargetRead({ viewer: who, value }); };
+    return getTarget().then(set, (e: unknown) => set(e instanceof HttpError && (e.status === 403 || e.status === 404) ? null : "failed"));
+  };
   // one read for the page and the badge's count; an answer to an older question is dropped
   const seq = useRef(0), mounted = useRef(false), touch = useTouch();
   const read = async (): Promise<void> => {
     const n = ++seq.current;
+    if (invalidDates) return;
     await Promise.all([
-      getMontrics(q).then((p) => { if (n === seq.current) { setPage(p); setErr(null); } }, (e: unknown) => { if (n === seq.current) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); throw e; }),
-      get<AcceptedCost>(`/v1/montrics/accepted-cost?${new URLSearchParams(q)}`).then(
-        (x) => { if (n === seq.current) setCost({ key, value: x }); },
-        () => { if (n === seq.current) setCost(null); },
+      getMontrics(q).then((p) => { if (n === seq.current) { setAnswer({ key, who, page: p }); setErr(null); } }, (e: unknown) => { if (n === seq.current) setErr({ key, who, status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); throw e; }),
+      get<AcceptedCost>(`/v1/montrics/accepted-cost?${new URLSearchParams(q)}`, { fresh: true }).then(
+        (x) => { if (n === seq.current) setCostRead({ key, viewer: who, value: x }); },
+        () => { if (n === seq.current) setCostRead({ key, viewer: who, value: null }); },
       ),
       readTarget(),
-      getNeeds().then((x) => { if (n === seq.current) setNeeds(x); }, () => { if (n === seq.current) setNeeds(null); }),
+      getNeeds().then((x) => { if (n === seq.current) setNeedsRead({ viewer: who, value: x }); },
+        () => { if (n === seq.current) setNeedsRead({ viewer: who, value: null }); }),
+      ...(who?.company || who?.kind === "owner" ? [get<{ readiness?: CompanyReadiness | null }>("/v1/company").then(
+        (x) => { if (n === seq.current) setCompanyScan({ viewer: who, value: x.readiness ?? null }); },
+        (error: unknown) => { if (n === seq.current) setCompanyScan({ viewer: who,
+          value: error instanceof HttpError && (error.status === 403 || error.status === 404) ? null : "unavailable" }); },
+      )] : []),
     ]);
   };
   const reread = (): void => { read().catch(() => undefined); };
   useLive(read, 60_000);
   // useLive reads on arrival; this one reads when the filters change
-  useEffect(() => { if (mounted.current) reread(); mounted.current = true; }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (mounted.current) reread(); mounted.current = true; }, [key, who]); // eslint-disable-line react-hooks/exhaustive-deps
   const here = route.query ?? {};
   const set = useCallback((patch: Record<string, string | null>): void => setQuery({ ...here, ...patch }), [JSON.stringify(here)]); // eslint-disable-line react-hooks/exhaustive-deps
   const onFilter = (k: string, v: string): void => {
@@ -482,14 +580,20 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   };
   const share = (): void => {
     // fixed dates, so the same link shows the same numbers tomorrow
-    const p = periodOf(asked), link = `${location.origin}${location.pathname}${withQuery("#montrics", { period: "dates", from: p.from.slice(0, 10), to: day(Date.parse(p.to) - 1), org: asked.org, team: asked.team, repo: asked.repo, goal: asked.goal, by: asked.by === "repo" ? "" : asked.by })}`;
+    const p = periodOf(asked), link = `${location.origin}${location.pathname}${withQuery("#montrics", { period: "dates", from: p.from.slice(0, 10), to: day(Date.parse(p.to) - 1), org: asked.org, team: asked.team, repo: asked.repo, goal: asked.goal, by: asked.by === "repo" ? "" : asked.by, va: asked.va, vb: asked.vb })}`;
     // a phone offers its own share sheet; a sheet the person closes is no failure
-    if (touch && typeof navigator.share === "function") { navigator.share({ title: "Montrics", url: link }).catch(() => undefined); return; }
+    if (touch && typeof navigator.share === "function") { navigator.share({ title: "Metrics", url: link }).catch(() => undefined); return; }
     void copyText(link).then((ok) => setSaid({ t: ok ? "Link copied. It holds the dates in full." : link, bad: false }));
   };
   const csv = (): void => { downloadMontricsCsv(`/v1/montrics.csv?${new URLSearchParams(Object.entries(q).filter(([, v]) => v))}`).catch((e: Error) => setSaid({ t: e.message, bad: true })); };
-  void who;
-  if (err && !page) {
+  if (invalidDates) return <section className="lk-pad lk-sect">
+    <h1>Metrics</h1>
+    <Note tone="warn">Enter a valid UTC date range. The start date must be on or before the end date.</Note>
+    <TextField label="Start date (UTC)" type="date" value={asked.from} onChange={(e) => onFilter("from", e.target.value)} />
+    <TextField label="End date (UTC, inclusive)" type="date" value={asked.to} onChange={(e) => onFilter("to", e.target.value)} />
+    <Button onClick={() => onFilter("period", "30")}>Use last 30 days</Button>
+  </section>;
+  if (err && (!page || err.status === 401 || err.status === 403)) {
     return err.status === 401 || err.status === 403
       ? <section className="lk-pad"><NotAllowed>You are not allowed to read these numbers. Ask an admin of this Hub for read access to runs.</NotAllowed></section>
       : <section className="lk-pad"><ErrorNote what={err.message} action={<Button onClick={reread}>Try again</Button>} /></section>;
@@ -498,7 +602,26 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   const open = asked.open ? withScope(asked.open, q) : "";
   return (
     <>
-      <div className="lk-scroll" tabIndex={0} aria-label="Montrics"><MontricsView page={page} cost={cost?.key === key ? cost.value : null} needs={needs} asked={asked} q={q} here={here} onOpen={(rows) => set({ open: rows })} onFilter={onFilter} said={said} share={share} csv={csv} target={target} targetChanged={() => void readTarget()} /></div>
+      <div className="lk-scroll" tabIndex={0} aria-label="Metrics">
+        {err ? <ErrorNote title="Could not refresh Metrics" what={`Showing the last response for this selection. ${err.message}`} action={<Button onClick={reread}>Try again</Button>} /> : null}
+        <MontricsView page={page} cost={cost} needs={needs} asked={asked} q={q} here={here} onOpen={(rows) => set({ open: rows })} onFilter={onFilter} said={said} share={share} csv={csv} target={target} targetChanged={() => void readTarget()} />
+        {who && (who.kind === "owner" || who.kind === "user") && (who.kind === "owner" || who.held_to === null) ?
+          <InstallationHistory key={key} who={who} period={page.period} /> : null}
+        {(who?.company || who?.kind === "owner") && readiness === "unavailable" ?
+          <ErrorNote title="Company scan readiness" what="Current company scan coverage could not be read."
+            action={<Button small onClick={reread}>Refresh Metrics</Button>} /> : null}
+        {(who?.company || who?.kind === "owner") && readiness && readiness !== "unavailable" ? (
+          <section className="lk-sect" aria-label="Company scan readiness">
+            <h2>Company scan readiness</h2>
+            <p>Runnable readiness across {readiness.repos} registered repositories. {readiness.ready} ready, {readiness.not_yet} blocked, {readiness.not_read} unknown.</p>
+            {typeof readiness.static_manifest_observed === "number" && readiness.static_manifest_observed > 0 &&
+             typeof readiness.static_manifest_unread === "number" &&
+             readiness.static_manifest_observed + readiness.static_manifest_unread === readiness.repos ?
+              <p>Static manifest inspection completed for {readiness.static_manifest_observed} of {readiness.repos} repositories. {readiness.static_manifest_unread} have no static inspection. Static inspection leaves build and test results unchecked.</p> : null}
+            <p>{readiness.incomplete_teams} of {readiness.teams} teams have incomplete scan coverage.</p>
+          </section>
+        ) : null}
+      </div>
       {open ? <MontricsRows address={open} onClose={() => set({ open: null })} /> : null}
     </>
   );

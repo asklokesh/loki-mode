@@ -19,6 +19,7 @@
 //   To plant for P15 (night round; not run yet): statusReader reads every stamp as the same: "the record changed" red.  atRest always true: "a goal that runs is asked again" red.
 //   R7 goalCheckouts: namesakes keep one name: P14 red.  R8 steer: always the inbox: P5 red.  R9 stop: one sentence for any number of parts: P6 red.
 import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!);
@@ -217,9 +218,28 @@ await leg("P3w workspace observations require this goal, current checkouts, sign
     edit(p, { workspace_result: held });
     eq((await get()).held, why, "signed hold");
     const { readProgramBuilds } = await import(join(LK, "ship/program_deploy.ts"));
-    ok((await readProgramBuilds(d, { program: p.id }, process.env)).refused.length > 0, "held review cannot authorize delivery");
+    const heldWalk = await readProgramBuilds(d, { program: p.id }, process.env);
+    ok(heldWalk.currentButHeld && heldWalk.refused.length > 0, "current held review cannot authorize delivery");
+    const { startProgram } = await import(join(LK, "plan/driver.ts"));
+    const rerun = async () => {
+      let text = "";
+      const forbid = () => { throw new Error("read-only account started work"); };
+      const status = await startProgram({ repoDir: d, provider: "claude", noPr: false, goal: p.rec.goal,
+        inject: { out: line => { text += line; }, plan: forbid, runner: forbid, verifyReceipt: forbid, runCheck: forbid } });
+      return { status, text };
+    };
+    const snapshots = [p.path, signed].map(path => readFileSync(path, "utf8"));
+    const shown = await rerun();
+    eq(shown.status, 2, "completed hold exits nonzero");
+    ok(shown.text.includes("HELD (exit 2)") && shown.text.includes(why) && shown.text.includes("start a fresh workspace goal"),
+      "current signed account gives its reason and next action");
+    eq([p.path, signed].map(path => readFileSync(path, "utf8")), snapshots, "held reread does not rewrite its record or signature");
+    ok(!existsSync(p.path.replace(/\.json$/, ".pr-body.md")) && !shown.text.includes(other), "no publish body or unrelated local path");
     writeFileSync(file, config + "# changed after the hold\n");
     await absent("a stale hold is not a current diagnosis");
+    const stale = await rerun();
+    eq(stale.status, 2, "stale rerun still exits nonzero");
+    ok(!stale.text.includes(why) && !stale.text.includes("Signed workspace account"), "stale rerun does not show old hold as current");
     writeFileSync(file, config);
     edit(p, { workspace_result: workspace });
     save({ ...valid, workspace: { ...workspace, observations: [] } }); await absent("changed bytes");
@@ -309,8 +329,13 @@ await leg("P6 stop marks the goal stopped and changes nothing else: every other 
 
 await leg("P7 only this machine's owner: every goal route refuses another machine, another site and an API token, and a Hub open to the network has none", async () => {
   const d = folder("far"), p = goalIn(d); says(d, p); register([d]);
-  const t = mk(), routes = (auth.ROUTE_SCOPES as [string, string, string][]).filter(([, x]) => x.startsWith("/v1/programs")), mounted = (t.app.routes as { method: string; path: string }[]).filter((x) => x.path.startsWith("/v1/programs")).map((x) => `${x.method} ${x.path}`).sort();
-  eq(mounted, routes.map(([m, x]) => `${m} ${x}`).sort(), "every mounted goal route is declared"); ok(mounted.length === 7 && routes.every((x) => x[2] === "machine"), "and each is the owner's");
+  const t = mk(), declared = (auth.ROUTE_SCOPES as [string, string, string][]).filter(([, x]) => x.startsWith("/v1/programs"));
+  const mounted = (app: App) => (app.app.routes as { method: string; path: string }[]).filter(x => x.path.startsWith("/v1/programs"))
+    .map(x => `${x.method} ${x.path}`).sort();
+  const writers = declared.filter(([, path]) => /\/(plan-delivery|rehearse|observation)$/.test(path));
+  const regular = declared.filter(x => !writers.includes(x)), routes = regular.filter(([, path]) => !path.startsWith("/v1/programs/assignments"));
+  eq(mounted(t), regular.map(([m, x]) => `${m} ${x}`).sort(), "writer delivery is absent on an ordinary Hub");
+  ok(routes.length === 7 && regular.length === 11 && writers.length === 3 && declared.every(x => x[2] === "machine"), "every current goal route is the owner's");
   const before = onDisk(p), far = asked().length;
   for (const [m, x] of routes) {
     const at = x.replace(":id", p.id), body = { text: "hello", run_id: "e10-a3" };
@@ -319,11 +344,65 @@ await leg("P7 only this machine's owner: every goal route refuses another machin
     if (m === "POST") eq((await call(t, m, at, { body, headers: { "content-type": "text/plain" } })).status, 403, `${m} ${x} as a form post`);
   }
   eq([onDisk(p), inbox(d), asked().length], [before, null, far], "nothing was read or written");
-  const open = mk({ loopback: false, token: "owner-secret" }); for (const [m, x] of routes) eq((await call(open, m, x.replace(":id", p.id), { tok: "owner-secret", peer: "10.0.0.7" })).status, 404, `${m} ${x} on an open Hub`);
-  const tn = mk({ tenancy: true, token: "owner-secret" }); ten.createOrg(tn.db, { id: "acme", name: "Acme" }); ten.createUser(tn.db, { id: "ada" }); ten.setMembership(tn.db, { orgId: "acme", userId: "ada", role: "admin" });
-  const tok = ten.createToken(tn.db, { orgId: "acme", name: "ada", userId: "ada" }).token; for (const [m, x] of routes) eq((await call(tn, m, x.replace(":id", p.id), { tok })).json.code, "scope_missing", `${m} ${x} with an API token`);
+  const open = mk({ loopback: false, token: "owner-secret" }); for (const [m, x] of declared) eq((await call(open, m, x.replace(":id", p.id), { tok: "owner-secret", peer: "10.0.0.7" })).status, 404, `${m} ${x} on an open Hub`);
+  const tn = mk({ tenancy: true, queue: true, token: "owner-secret" }); ten.createOrg(tn.db, { id: "acme", name: "Acme" }); ten.createUser(tn.db, { id: "ada" }); ten.setMembership(tn.db, { orgId: "acme", userId: "ada", role: "admin" });
+  eq(mounted(tn), declared.map(([m, x]) => `${m} ${x}`).sort(), "every owner, assignment and writer route is declared");
+  const tok = ten.createToken(tn.db, { orgId: "acme", name: "ada", userId: "ada" }).token; for (const [m, x] of declared) eq((await call(tn, m, x.replace(":id", p.id), { tok })).json.code, "scope_missing", `${m} ${x} with an API token`);
+  for (const [method, route] of declared.filter(x => !routes.includes(x))) {
+    const path = route.replace(":id", p.id), owner = { tok: "owner-secret" };
+    const denied = async (opts: Parameters<typeof call>[3]) => {
+      const r = await call(tn, method, path, { ...owner, ...opts });
+      ok([403, 409].includes(r.status) && !r.json.offers && !r.json.receipt, `refuse ${method} ${route} outside the local owner session`);
+    };
+    await denied({ peer: "10.0.0.7" });
+    await denied({ headers: { "sec-fetch-site": "cross-site", origin: "https://evil.example" } });
+    if (method === "POST") await denied({ headers: { "content-type": "text/plain" } });
+  }
   eq((await call(tn, "GET", "/v1/programs", { tok: "owner-secret" })).status, 200, "the owner passes");
   t.close(); open.close(); tn.close();
+});
+
+await leg("P7w local writer observation never accepts an unbound receipt, external trust, or a caller's verdict", async () => {
+  const tok = "owner-secret", t = mk({ tenancy: true, queue: true, token: tok });
+  try {
+    const program = "a".repeat(16), route = "/v1/programs/" + program + "/observation";
+    const receipt = { program, target: "orders", environment: "staging", rehearsed: true, move_id: "ship-20261230T000000Z-aaaaaa",
+      review_sha256: "a".repeat(64), assignment_sha256: "b".repeat(64), workspace_sha256: "c".repeat(64),
+      heads_sha256: "d".repeat(64), composite_sha256: "e".repeat(64), protected_sha256: "9".repeat(64) };
+    const pins = { receipt, expectation_sha256: "f".repeat(64), boundary_sha256: "1".repeat(64) };
+    const observer = { public_key: "4".repeat(64), max_age_s: 60, min_samples: 2, target: "orders", environment: "staging" };
+    const agreement = rg.outcomeInput({ owner: "operator", request_ref: "req-owner", metric: "errors", baseline: 1, direction: "decrease",
+      target: 0, goal_sha256: program.repeat(4), window_seconds: 1, observer }, program.repeat(4));
+    const projected = P.goalOutcomeView({ ...agreement, id: rg.outcomeId(agreement), observation: "pending" }, program.repeat(4));
+    eq(projected?.observer?.observer_sha256, createHash("sha256").update(JSON.stringify(observer)).digest("hex"), "public trust pin");
+    ok(!JSON.stringify(projected).includes(observer.public_key), "the operator view never exposes the observer key");
+    const report = { schema: "loki.outcome-window/1", boundary_sha256: pins.boundary_sha256, generation: 1,
+      started_at: "2026-12-30T00:00:00.000Z", ended_at: "2026-12-30T00:00:01.000Z", observed_at: "2026-12-30T00:00:01.000Z",
+      samples: 2, value: 1, complete: true, signature: "a".repeat(128) };
+    const repair = { miss: "ship-20261230T000001Z-bbbbbb", reference: "order-fix-1" };
+    const post = async (body: unknown, query = "") => (await call(t, "POST", route + query, { tok, body })).status;
+    const before = [spawned.length, checked.length, asked().length];
+    eq([await post({ ...pins, report }), await post({ ...pins, repair })], [409, 409], "no original assignment or signed local move");
+    const { workspace_sha256, heads_sha256, ...base } = receipt;
+    const single = { ...base, scope_kind: "single_repository", single_sha256: "6".repeat(64) };
+    eq([await post({ ...pins, receipt: single, report }), await post({ ...pins, receipt: single, repair })],
+      [409, 409], "a single repository receipt cannot supply a missing terminal assignment or owner decision");
+    for (const body of [
+      { ...pins, report, receipt: { ...base, scope_kind: single.scope_kind, workspace_sha256 } },
+      { ...pins, report, receipt: { ...base, single_sha256: single.single_sha256, heads_sha256 } },
+      { ...pins, report, receipt: { ...single, scope_kind: "workspace" } },
+      { ...pins, report, repair }, { ...pins, report, expectation_sha256: undefined }, { ...pins, repair, boundary_sha256: undefined },
+      { ...pins, report, receipt: { ...receipt, environment: "production" } },
+      { ...pins, report, receipt: { ...receipt, heads_sha256: undefined } },
+      { ...pins, report, receipt: { ...receipt, protected_sha256: undefined } },
+      { ...pins, report: { ...report, public_key: "2".repeat(64) } }, { ...pins, report: { ...report, signature: undefined } },
+      { ...pins, report: { ...report, state: "met" } }, { ...pins, report, path: "relative.json" },
+      { ...pins, repair: { ...repair, by: "operator" } }, { ...pins, repair: { ...repair, reference: "../command" } },
+      { ...pins, repair: { ...repair, command: "never" } },
+    ]) eq(await post(body), 400, "reject a changed observation contract before looking up the receipt");
+    eq(await post({ ...pins, report }, "?target=other"), 400, "no query overrides");
+    eq([spawned.length, checked.length, asked().length], before, "rejected imports launch no work");
+  } finally { t.close(); }
 });
 
 await leg("P8 an answer to a part's question lands in the goal's record as `loki answer` puts it there, and the real `loki status` then shows the question closed", async () => {
@@ -382,6 +461,273 @@ await leg("P10 program: true reaches `loki start --program`; an issue is refused
   eq(spawned.length - was, 1, "nothing else was started");
   process.env.LOKI_QUEUE = "control"; try { const q = mk({ queue: true }), x = await call(q, "POST", "/v1/start", { body: { target: "acme/shop#12", program: true } }); eq([x.status, x.json.queued ?? null], [400, null], "a long goal never becomes a queue item, which is one run"); q.close(); } finally { delete process.env.LOKI_QUEUE; }
   t.close();
+});
+
+await leg("P10b owner local start binds its accepted UUID, exact checkout and first success agreement through resume", async () => {
+  const home = folder("linked-owner-local"), other = folder("linked-owner-other"), target = "Reduce checkout errors from one to zero.";
+  const unconfirmedTarget = "Record an unconfirmed local goal before checking its response.";
+  register([home, other]);
+  const token = "local-goal-owner-test", requestId = randomUUID(), otherId = randomUUID();
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  const ledger = await import(join(LK, "plan/ledger.ts"));
+  let enter!: () => void, release!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const launches: { argv: string[]; cwd: string; env: Record<string, string>; exit: (code: number, signal: null) => void }[] = [];
+  const t = createApp({ dbPath: join(T, "linked-owner-local.db"), repoDir: home, loopbackOnly: true, tenancy: true,
+    token, owner: "owner", queue: true, startBin: BIN, startWatchMs: 0,
+    spawnImpl: (async (argv: string[], cwd: string, exit: (code: number, signal: null) => void, env: Record<string, string>) => {
+      launches.push({ argv, cwd, exit, env });
+      if (launches.length === 1) { enter(); await wait; }
+      if (argv.includes(unconfirmedTarget)) return { error: "Local spawn response was lost in the fixture." };
+      return { pid: 4_200_000 + launches.length };
+    }) as never });
+  const startBody = { target, repo: "linked-owner-local", program: true };
+  const start = (body: object, tok = token) => call(t, "POST", "/v1/start", { tok, body });
+  const read = (path: string, tok = token) => call(t, "GET", path, { tok });
+  const receiptPath = `/v1/start-receipts/${requestId}`;
+  const first = start({ ...startBody, request_id: requestId });
+  try {
+    await Promise.race([entered, first.then(r => { throw new Error(`start answered before fake spawn: ${r.status}`); })]);
+    const launch = launches[0]!, raw = launch.env.LOKI_HUB_GOAL_REQUEST;
+    const link = rg.hubGoalInvocation(raw, home, target);
+    if (!link) throw new Error("spawn lacked the exact local Hub binding");
+    eq([launch.argv, launch.cwd, link], [[BIN, "start", "--brief", target, "--program"], home,
+      { request_ref: requestId, owner: "owner", goal_sha256: rg.programKey(target), checkout_sha256: sha(realpathSync(home)) }], "actual spawn env and local argv");
+    eq([rg.hubGoalInvocation(raw, other, target), rg.hubGoalInvocation(raw, home, target + " Elsewhere"),
+      rg.hubGoalInvocation(JSON.stringify({ ...link, owner: "someone-else" }), home, target)], [null, null, null], "exact checkout, goal and owner are required");
+
+    const p = rg.openProgram(home, target, undefined, link);
+    rg.addAcceptance(p, 0, [{ text: "Measure order errors" }]);
+    ledger.freezeLines(p, "local fixture");
+    rg.addProgramWave(p, [{ id: "orders", title: "Measure errors", slice: "Measure errors for the approved checkout." }]);
+    const product = { parts: [{ name: "Orders", lines: ["L1"], must_do: ["Measure order errors"] }] };
+    const technical = { orders: [] };
+    const shown = { at: rg.nowIso(), on: "record", waits: true, until: null };
+    Object.assign(p.rec, { plan: { at: shown.at, depth: { level: "light", reason: "small local goal", by: "rule" },
+      product, technical, sha256: sha(JSON.stringify([product, technical])), shown }, wanted: "held" });
+    ledger.ask(p, { kind: "plan", text: "Review the order plan" });
+    rg.writeProgram(p.path, p.rec);
+    writeFileSync(p.path.replace(/\.json$/, ".plan.md"), "Review the order plan\n");
+    const path = `/v1/programs/${p.rec.spec_sha256.slice(0,16)}/plan`;
+    const decide = (body: object, tok = token) => call(t, "POST", path, { tok, body });
+    const expectation = { goal_sha256: link.goal_sha256, request_ref: requestId, owner: "owner", metric: "order_errors",
+      baseline: 1, direction: "decrease" as const, target: 0, window_seconds: 1 };
+
+    const reserved = await read(receiptPath), early = await read(path);
+    const premature = await decide({ go: true, revision: "f".repeat(64), outcome: expectation });
+    eq([reserved.status, reserved.json.state, early.json.waiting, early.json.revision, early.json.request_unavailable,
+      premature.status, premature.json.code], [200, "unconfirmed", false, null, true, 409, "goal_request_unconfirmed"],
+      "a reserved transport ID is not an accepted request or a plan approval");
+    eq([onDisk(p).answers.length, rg.programOutcomePresent(p)], [0, false], "unconfirmed start writes no metric or approval");
+    const conflict = await start({ ...startBody, request_id: requestId });
+    eq([conflict.status, conflict.json.code, launches.length], [409, "start_request_reserved", 1], "a lost acknowledgement cannot spawn twice");
+
+    release();
+    const sent = await first, accepted = await read(receiptPath);
+    eq([sent.status, sent.json.client_request_id, sent.json.state, accepted.status, accepted.json.mode, accepted.json.state,
+      accepted.json.goal_request], [200, requestId, "starting", 200, "local", "accepted", undefined], "transport acceptance is readable without exposing the private binding");
+    ok(sent.json.request_id && sent.json.request_id !== requestId && !sent.json.run_id, "transport and server watch IDs differ and no execution is claimed");
+    launch.exit(3, null); // a held plan frees the fake process slot
+    eq((await read(receiptPath)).json.state, "accepted", "the start receipt measures acceptance, independent of execution");
+
+    const org = ten.ownerOrg(t.db)!;
+    ten.createUser(t.db, { id: "fixture-other-admin" });
+    ten.setMembership(t.db, { orgId: org, userId: "fixture-other-admin", role: "admin" });
+    const admin = ten.createToken(t.db, { orgId: org, userId: "fixture-other-admin", name: "fixture-other-admin" }).token;
+    const visible = await read(path), revision = visible.json.revision;
+    eq([visible.status, visible.json.hub_request, visible.json.goal_sha256, visible.json.outcome_state, visible.json.waiting],
+      [200, { owner: "owner", request_ref: requestId }, link.goal_sha256, "absent", true], "plan shows public owner and exact accepted goal");
+    ok(typeof revision === "string" && /^[a-f0-9]{64}$/.test(revision) && !visible.text.includes(link.checkout_sha256), "the visible plan is pinned without exposing the checkout digest");
+    const request = { go: true, revision, outcome: expectation };
+    const retainedOnly = { repo: "linked-owner-local", go: true, revision, outcome_id: rg.outcomeId(expectation), retain_only: true };
+    const absentReceipt = await decide(retainedOnly);
+    eq([visible.json.decision_readback, absentReceipt.status, absentReceipt.json.code, onDisk(p).answers.length],
+      [undefined, 400, "bad_plan_retention", 0], "an ordinary goal cannot synthesize a delegated approval receipt");
+    const unauthorized = await decide(request, admin), hidden = await read(receiptPath, admin);
+    const ownerOnly = await start({ ...startBody, target: unconfirmedTarget, request_id: randomUUID() }, admin);
+    eq([unauthorized.status, hidden.status, ownerOnly.status, launches.length], [403, 403, 403, 1],
+      "a different authenticated admin cannot start or decide the linked goal or read the owner's receipt");
+    const wrongOwner = await decide({ ...request, outcome: { ...expectation, owner: "fixture-other-admin" } });
+    const wrongRequest = await decide({ ...request, outcome: { ...expectation, request_ref: otherId } });
+    const wrongGoal = await decide({ ...request, outcome: { ...expectation, goal_sha256: "e".repeat(64) } });
+    const noMetric = await decide({ go: true, revision });
+    const invalidMetric = await decide({ ...request, outcome: { ...expectation, target: 2 } });
+    const stale = await decide({ ...request, revision: sha("an earlier revision") });
+    eq([wrongOwner, wrongRequest, wrongGoal, noMetric, invalidMetric, stale].map(r => [r.status, r.json.code]),
+      [[409,"goal_request_mismatch"],[409,"goal_request_mismatch"],[400,"bad_plan_outcome"],
+       [409,"goal_request_mismatch"],[400,"bad_plan_outcome"],[409,"plan_changed"]], "only current Go can bind the first success agreement");
+    eq([onDisk(p).answers.length, rg.programOutcomePresent(p)], [0, false], "refusals do not attach any agreement");
+
+    const copy = rg.programRecordPath(other, target);
+    mkdirSync(join(other, ".loki", "milestones"), { recursive: true });
+    writeFileSync(copy, JSON.stringify(onDisk(p)));
+    const wrongCheckout = await start({ ...startBody, repo: "linked-owner-other" });
+    rmSync(copy);
+    eq([wrongCheckout.status, wrongCheckout.json.code], [409, "goal_request_unconfirmed"], "a copied linked plan cannot dispatch from another checkout");
+    const remote = await start({ ...startBody, hub: true }), newIdentity = await start({ ...startBody, request_id: otherId });
+    eq([remote.status, remote.json.code, newIdentity.status, newIdentity.json.code, launches.length],
+      [409,"goal_request_unconfirmed",409,"goal_request_unconfirmed",1], "remote routing and a replacement client UUID cannot substitute the original");
+
+    const go = await decide(request), again = await decide(request);
+    const id = rg.outcomeId(expectation);
+    eq([go.status, go.json.outcome_id, again.status, again.json.deduped, onDisk(p).answers.length],
+      [200, id, 200, true, 1], "lost Go reply recovers the one answer and exact agreement");
+    eq(await rg.programOutcome(p), { ...expectation, id, observation: "pending" }, "the agreement is not yet a measured result");
+    eq(rg.hubPlanConsent(rg.readProgram(home, target)!.rec, id), "recorded", "the driver has not consumed the decision yet");
+    const resumed = await start(startBody);
+    const resumedLink = rg.hubGoalInvocation(launches[1]?.env.LOKI_HUB_GOAL_REQUEST ?? "", home, target);
+    eq([resumed.status, resumed.json.client_request_id, launches.length, launches[1]?.cwd, resumedLink],
+      [200, undefined, 2, home, link], "resume supplies the original accepted request without a new client UUID");
+    const persisted = rg.readProgram(home, target)!;
+    ok(ledger.applyAnswers(persisted).go && rg.hubPlanApproved(persisted.rec), "the resumed plan consumes the exact persisted Go");
+    eq(rg.hubPlanConsent(persisted.rec, id), "approved", "the resumed driver applied the pinned decision");
+    const changedOrders = structuredClone(persisted.rec);
+    changedOrders.waves[0]!.parts.orders!.title = "Substituted order";
+    eq(rg.hubPlanConsent(changedOrders, id), "awaiting", "a different order cannot inherit the approval");
+    eq((await rg.programOutcome(persisted))?.id, id, "resume keeps the first agreed metric");
+    launches[1]?.exit(3, null);
+    const lostId = randomUUID(), lost = { ...startBody, target: unconfirmedTarget, request_id: lostId };
+    const noAck = await start(lost), unknown = await read(`/v1/start-receipts/${lostId}`), retry = await start(lost);
+    eq([noAck.status, unknown.status, unknown.json.state, retry.status, retry.json.code, launches.length],
+      [500, 200, "unconfirmed", 409, "start_request_reserved", 3], "ambiguous spawn failure cannot become a second attempt or a confirmed plan");
+    const queueCount = t.db.$client.query("select count(*) n from queue_items").get() as { n: number };
+    eq(queueCount.n, 0, "no linked start was substituted with a remote queue item");
+  } finally {
+    release();
+    await first.catch(() => undefined);
+    t.close();
+  }
+});
+
+await leg("P10c machine owner reviews the exact workspace commits and cannot approve an outdated roster", async () => {
+  const { workspaceOf } = await import(join(LK, "plan/orders.ts"));
+  const ledger = await import(join(LK, "plan/ledger.ts"));
+  const home = folder("owner-workspace/orders"), peer = folder("owner-workspace/client");
+  const target = "Keep order totals consistent between the service and client.", requestId = randomUUID();
+  const token = "owner-workspace-fixture", id = rg.programKey(target).slice(0, 16), branch = "loki/prog-" + id;
+  const original = { HOME: process.env.HOME, GH_HOST: process.env.GH_HOST, LOKI_WORKSPACES: process.env.LOKI_WORKSPACES };
+  const fixtureHome = join(T, "owner-workspace-home");
+  mkdirSync(join(fixtureHome, ".loki", "dashboard"), { recursive: true });
+  register([home, peer], fixtureHome);
+  const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=Fixture",
+    "-c", "user.email=fixture@example.invalid", ...args], { encoding: "utf8" }).trim();
+  const config = `workspaces:
+  orders:
+    repos:
+      - {repo: acme/orders, path: .}
+      - {repo: acme/client, path: ../client}
+    integration:
+      proof:
+        script: check.sh
+        assertion: consistent totals
+        essential: [acme/orders, acme/client]
+`;
+  const launches: { cwd: string; env: Record<string,string>; exit: (code: number, signal: null) => void }[] = [];
+  let hub: App | undefined;
+  try {
+    Object.assign(process.env, { HOME: fixtureHome, GH_HOST: "github.com", LOKI_WORKSPACES: "1" });
+    writeFileSync(join(home, "loki.yml"), config);
+    writeFileSync(join(home, "check.sh"), "test -s orders && test -s \"$LOKI_WS_DIR_ACME_CLIENT/client\"\n");
+    const member = (dir: string, alias: string, repo: string) => {
+      git(dir, "remote", "add", "origin", "https://github.com/" + repo + ".git");
+      if (alias === ".") git(dir, "add", "loki.yml", "check.sh");
+      git(dir, "commit", "--allow-empty", "-qm", "base of " + repo);
+      git(dir, "branch", "-M", "main");
+      const base_sha = git(dir, "rev-parse", "HEAD");
+      git(dir, "checkout", "-qb", branch);
+      git(dir, "commit", "--allow-empty", "-qm", "planned start for " + repo);
+      const start_sha = git(dir, "rev-parse", "HEAD");
+      git(dir, "checkout", "-q", "main");
+      return { alias, host: "github.com", repo, base_ref: "refs/heads/main", base_sha, start_sha };
+    };
+    const service = member(home, ".", "acme/orders"), client = member(peer, "client", "acme/client");
+    const t = hub = createApp({ dbPath: join(T, "owner-workspace.db"), repoDir: home, token, owner: "owner",
+      tenancy: true, loopbackOnly: true, startBin: BIN, startWatchMs: 0,
+      spawnImpl: (async (_argv: string[], cwd: string, exit: (code: number, signal: null) => void, env: Record<string,string>) => {
+        launches.push({ cwd, exit, env });
+        return { pid: 4_300_000 + launches.length };
+      }) as never });
+    const initial = await call(t, "POST", "/v1/start", { tok: token, body: { target, request_id: requestId, program: true } });
+    eq([initial.status, initial.json.client_request_id, launches[0]?.cwd], [200, requestId, home], "local machine owner reserves the home checkout");
+    const launch = launches[0]!, link = rg.hubGoalInvocation(launch.env.LOKI_HUB_GOAL_REQUEST, home, target);
+    launch.exit(3, null);
+    const p = rg.openProgram(home, target, undefined, link), ws = workspaceOf(home, spawnLib.childEnv(), "orders");
+    rg.addAcceptance(p, 0, [{ text: "Order totals agree" }]);
+    ledger.freezeLines(p, "workspace plan");
+    const orders = [{ id: "service", title: "Service totals", slice: "Calculate totals" },
+      { id: "display", title: "Client totals", slice: "Show totals", depends_on: ["service"] },
+      { id: "retire", title: "Remove fallback", slice: "Retire the old display after migration", depends_on: ["display"] }];
+    const wave = rg.addProgramWave(p, orders);
+    Object.assign(wave.parts.display, { repo: "client", phase: "expand" });
+    Object.assign(wave.parts.retire, { repo: "client~contract", phase: "contract" });
+    const product = { parts: [{ name: "Orders", lines: ["L1"], must_do: ["Order totals agree"] }] };
+    const technical = { orders }, at = rg.nowIso();
+    Object.assign(p.rec, { branch, base_branch: "main", wanted: "held",
+      repos: { client: { path: peer, branch, base_branch: "main" } },
+      workspace: { name: ws.name, home: ws.home, revision: ws.revision, members: { client: client.repo } },
+      plan: { at, product, technical, depth: { level: "light", reason: "local plan", by: "rule" },
+        sha256: createHash("sha256").update(JSON.stringify([product, technical])).digest("hex"),
+        shown: { at, on: "record", waits: true, until: null } } });
+    const transition = { alias: "client~contract", member: "client", base_ref: "refs/heads/" + branch,
+      base_sha: client.start_sha, start_sha: null };
+    const roster = { revision: ws.revision, members: [service, client], transitions: [transition] };
+    p.rec.workspace_approval = rg.captureWorkspaceApproval(home, p.rec, spawnLib.childEnv(), [transition.alias]);
+    eq(p.rec.workspace_approval, roster, "live roster contains the exact two origins, branches, base and program heads");
+    p.rec.workspace_heads = { ".": service.start_sha, client: client.start_sha };
+    p.rec.workspace_advances = [];
+    ledger.ask(p, { kind: "plan", text: "Review both repositories" });
+    rg.writeProgram(p.path, p.rec);
+    writeFileSync(p.path.replace(/\.json$/, ".plan.md"), "Calculate and display the agreed total.\n");
+    const path = `/v1/programs/${id}/plan`, read = () => call(t, "GET", path, { tok: token });
+    const visible = await read(), revision = visible.json.revision;
+    eq([visible.status, visible.json.waiting, visible.json.workspace_approval], [200, true, roster], "the owner sees the actual signed-in workspace scope");
+    ok(/^[a-f0-9]{64}$/.test(revision) && !visible.text.includes(home) && !visible.text.includes(peer),
+      "the plan binds real checkouts without exposing local paths");
+    const outcome = { goal_sha256: link.goal_sha256, owner: "owner", request_ref: requestId, metric: "order_errors",
+      baseline: 2, direction: "decrease", target: 0, window_seconds: 60 };
+    const go = () => call(t, "POST", path, { tok: token, body: { go: true, revision, outcome } });
+    const stale = async (why: string) => {
+      const changed = await read(), refused = await go();
+      eq([changed.json.workspace_changed, changed.json.workspace_approval, changed.json.waiting, changed.json.revision,
+        refused.status, refused.json.code, onDisk(p).answers.length, rg.programOutcomePresent(p)],
+        [true, undefined, false, null, 409, "plan_changed", 0, false], why);
+    };
+    git(peer, "update-ref", "refs/heads/main", client.start_sha, client.base_sha);
+    await stale("a moved peer base blocks the old decision");
+    git(peer, "update-ref", "refs/heads/main", client.base_sha, client.start_sha);
+    git(home, "update-ref", "refs/heads/" + branch, service.base_sha, service.start_sha);
+    await stale("a changed home program head blocks the old decision");
+    git(home, "update-ref", "refs/heads/" + branch, service.start_sha, service.base_sha);
+    git(peer, "remote", "set-url", "origin", "https://github.com/other/client.git");
+    await stale("an unrelated origin cannot inherit the original assignment");
+    git(peer, "remote", "set-url", "origin", "https://github.com/acme/client.git");
+    const contract = "refs/heads/" + branch + "-contract";
+    git(peer, "update-ref", contract, client.start_sha, "0".repeat(client.start_sha.length));
+    await stale("an unreviewed contract branch cannot replace the approved future transition");
+    git(peer, "update-ref", "-d", contract, client.start_sha);
+    edit(p, { workspace_approval: { ...roster, members: [service] } });
+    await stale("a stored subset cannot authorize two repositories");
+    edit(p, { workspace_approval: roster });
+    eq((await read()).json.revision, revision, "restoring exactly the original workspace restores the reviewed revision");
+    const accepted = await go(), outcomeId = rg.outcomeId(outcome);
+    eq([accepted.status, accepted.json.outcome_id, onDisk(p).answers.length], [200, outcomeId, 1], "one owner approval binds the exact agreement");
+    git(peer, "update-ref", "refs/heads/" + branch, client.base_sha, client.start_sha);
+    eq((await go()).status, 409, "a moved peer head prevents replay before the decision is consumed");
+    git(peer, "update-ref", "refs/heads/" + branch, client.start_sha, client.base_sha);
+    eq((await go()).json.deduped, true, "an exact retry recovers the accepted decision");
+    const acceptedProgram = rg.readProgram(home, target)!;
+    ok(ledger.applyAnswers(acceptedProgram).go && rg.hubPlanApproved(acceptedProgram.rec), "the reviewed Go is consumed by the original program");
+    const substituted = structuredClone(acceptedProgram.rec);
+    substituted.workspace_approval.members[1].start_sha = client.base_sha;
+    eq(rg.hubPlanConsent(substituted, outcomeId), "awaiting", "a changed roster cannot inherit the approval");
+    eq(launches.length, 1, "the decision route never starts another process");
+  } finally {
+    hub?.close();
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
 });
 
 await leg("P11 through a real server: a folder that takes 11 seconds never holds up or hides the others, and its goal is there once it answers", async () => {

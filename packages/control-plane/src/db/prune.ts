@@ -160,8 +160,34 @@ export type Retention = Record<RetentionKind, number | null>;
 const DAY_MS = 86_400_000;
 /** Who gave an allowance that still stands, and why: kept until it ends, because it holds only while its giver may start work (routes/grants.ts liveHosts). */
 const LIVE_LEAVE = "kind in ('grant.give', 'grant.by') and target in (select id from grants where taken_back_at is null and julianday(until) > julianday(?))";
+// Goal intake and readback pin the current grant IDs, including grants older
+// than the item. Retain one successful revision only while its grant exists.
+// Project edits may be recorded by the Hub owner, so the repo revision is
+// global by slug, just as in writerAccess. Member grants are tenant-local.
+const LIVE_SCOPE = `(kind='member.scope' and result='ok' and
+  id in (select max(a.id) from actions a where a.kind='member.scope' and a.result='ok' group by a.org_id,a.target)
+  and exists (select 1 from member_scopes s join memberships m on m.org_id=s.org_id and m.user_id=s.user_id
+    left join teams t on s.scope='team' and t.org_id=s.org_id and t.id=s.subject
+    left join team_repos r on r.org_id=t.org_id and r.team_id=t.id
+    left join team_members tm on tm.org_id=t.org_id and tm.team_id=t.id and tm.user_id=s.user_id
+    join project_repos p on p.org_id=s.org_id and p.repo like '%/%'
+      and lower(p.repo)=case when s.scope='repository' then s.subject else r.repo end
+    where s.org_id=actions.org_id and s.user_id=actions.target and s.set_by=actions.actor
+      and m.created_at<=s.set_at and s.set_at<=actions.ts
+      and (s.scope='repository' or t.provisioned=0 or tm.user_id is not null)))
+  or (kind='repo.scope_changed' and result='recorded' and
+    id in (select max(a.id) from actions a where a.kind='repo.scope_changed' and a.result='recorded' group by a.target)
+    and target in (select lower(p.repo) from project_repos p where p.repo like '%/%'))`;
+// Retain the dispatch fence and its supporting receipts for the matching
+// unresolved assignment. After settlement the normal retention policy applies.
+const OPEN_GOAL = `kind in ('goal.worker_claim','goal.start','goal.plan_wait','goal.plan','goal.resume','goal.drive','goal.output',
+  'queue.lease_receipt','queue.stage','queue.hold') and exists (select 1 from queue_items q
+  where q.org_id = actions.org_id and q.state in ('queued','leased') and
+    (q.id = actions.target and (q.kind='goal' or actions.kind in ('goal.worker_claim','goal.drive')) or
+     q.kind='goal' and actions.kind='goal.plan' and q.id=json_extract(case when json_valid(actions.detail) then actions.detail end,'$.item') or
+     q.kind='goal' and actions.kind='queue.lease_receipt' and q.id=json_extract(case when json_valid(actions.detail) then actions.detail end,'$.item_id')))`;
 /** Rows that are settings or marks kept as audit rows, and the record of the retention itself: never pruned. */
-const KEPT_ACTIONS = "kind not in ('hub.queue_settings', 'switch.repair_by') and kind not like 'retention.%'", KEPT_AUDIT = "action not like 'fixture.cleanup%'";
+const KEPT_ACTIONS = "kind not in ('hub.queue_settings', 'switch.repair_by', 'run.publish_operation') and kind not like 'retention.%'", KEPT_AUDIT = "action not like 'fixture.cleanup%'";
 
 export function getRetention(sqlite: Database, org: string): Retention {
   const rows = sqlite.query("select kind, days from retention where org_id = ?").all(org) as { kind: RetentionKind; days: number }[];
@@ -402,7 +428,11 @@ export function applyRetention(sqlite: Database, now = new Date(), home: string 
         for (const k of keys) removed.events = (removed.events ?? 0) + dropRunEvents(sqlite, k.source_id, k.run_id);
         if (keys.length) removed.logs = keys.length;
       } else if (kind === "audit") {
-        removed = { actions: drop(`delete from actions where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_ACTIONS} and not (${LIVE_LEAVE})`, org, before, now.toISOString()), audit: drop(`delete from audit where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_AUDIT}`, org, before) };
+        removed = {
+          actions: drop(`delete from actions where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_ACTIONS}
+            and not (${LIVE_LEAVE}) and not (${LIVE_SCOPE}) and not (${OPEN_GOAL})`, org, before, now.toISOString()),
+          audit: drop(`delete from audit where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_AUDIT}`, org, before),
+        };
       } else if (hasTable(sqlite, "knowledge_items")) {
         const owner = !!sqlite.query("select 1 x from orgs where id = ? and owner = 1").get(org); // facts written before this Hub had an organisation carry no tenant name until its next start
         removed = { facts: drop(`delete from knowledge_items where tenant in (?, ?) and julianday(at) < julianday(?)`, org, owner ? "" : org, before) };

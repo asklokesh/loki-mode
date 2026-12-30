@@ -2,7 +2,7 @@
 // Its calls follow neon.com/docs/reference/api.
 import { SQL } from "bun";
 import { randomBytes } from "node:crypto";
-import type { DatabasePlace, DatabaseProvider } from "../providers.ts";
+import { databaseRunFailure, type DatabasePlace, type DatabaseProvider } from "../providers.ts";
 import { postgresFacts } from "./postgres.ts";
 
 export const NEON_KEY = "NEON_API_KEY";
@@ -73,11 +73,19 @@ export function neonDatabase(base: string = NEON_API): DatabaseProvider {
     async drop(p, id) {
       await neonCall(p, base)("DELETE", `/projects/${settingsOf(p).project}/branches/${encodeURIComponent(id)}`);
     },
-    run: (p, id, text) => withSql(p, id, async (sql) => {
-      await sql.begin(async (tx) => {
-        await tx.unsafe(text);
-      });
-    }),
+    async run(p, id, text) {
+      let submitted = false, committed = false;
+      try {
+        await withSql(p, id, async (sql) => {
+          await sql.begin(async (tx) => {
+            p.beforeForwardWrite?.();
+            submitted = true;
+            await tx.unsafe(text);
+          });
+          committed = true;
+        });
+      } catch (error) { if (!committed) throw databaseRunFailure(error, submitted ? "unknown" : "aborted"); }
+    },
     facts: (p, id) => withSql(p, id, postgresFacts),
     async restore(p, id, snapshot) {
       await neonCall(p, base)("POST", `/projects/${settingsOf(p).project}/branches/${encodeURIComponent(id)}/restore`, { source_branch_id: snapshot, preserve_under_name: fresh(p, "before-restore") });

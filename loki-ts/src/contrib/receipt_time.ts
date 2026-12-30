@@ -52,9 +52,10 @@ export function buildTime(ctx: RunContext, fromOutputs: Partial<Record<StageName
 
 /** The receipt's total seconds, or null (NOT RECORDED) when it is absent or its buckets do not add up to it within 1%. */
 export function reconciledTotalS(t: ReceiptTime | undefined): number | null {
-  if (!t || typeof t.total_s !== "number" || !(t.total_s > 0) || !t.stages) return null;
+  const total = t?.total_s;
+  if (typeof total !== "number" || !Number.isFinite(total) || !(total > 0) || !t?.stages) return null;
   const vals = Object.values(t.stages);
   if (vals.some((v) => typeof v !== "number" || !Number.isFinite(v) || v < 0)) return null; // a negative or non-numeric bucket is a clock fault, not a partition
   const sum = vals.reduce((a, b) => a + b, 0);
-  return Math.abs(sum - t.total_s) <= RECONCILE_TOLERANCE * t.total_s ? t.total_s : null;
+  return Math.abs(sum - total) <= RECONCILE_TOLERANCE * total ? total : null;
 }

@@ -18,7 +18,7 @@ const first = (s: string): string => s.trim().split("\n")[0]!.slice(0, 200);
 const bare = (url: string): string => url.replace(/\/\/[^/@\s]*@/, "//"); // no password or token of an address goes into a sentence
 const no = (note: string, more: Partial<Said> = {}): Said => ({ ok: false, ref: null, url: null, note, ...more });
 const NOTE_AFTER = "your team's own Argo CD or Flux then applies them";
-const NOTE = "Your team's own Argo CD or Flux applies the files; Loki changed nothing in the cluster";
+const NOTE = "Check the applied revision and serving image in Argo CD or Flux before accepting this deployment.";
 const NO_IDENTITY = "git has no name and email on this machine, so Loki cannot commit the files; set them with git config --global user.name and user.email, then try again";
 
 interface Files { dir: string; files: Record<string, string> } // path inside the repository -> text
@@ -200,7 +200,7 @@ async function send(r: DeployRequest, did: string, message: string, change: (wc:
     const diff = await git("diff", "--cached", "--quiet");
     if (diff.ok) {
       if (!base || !(await holds(git, base, add, drop))) return failed(`${bare(g.repo)} does not hold these files and git found nothing to commit, so nothing was changed; look at the repository's own git settings`);
-      return { ...here, note: `${bare(g.repo)} already holds these files for ${r.commit.slice(0, 12)} in ${r.environment}, so no new commit was made. ${NOTE}` };
+      return { ...here, configuration_commit: base, note: `Configuration commit ${base} already holds these files for ${r.commit.slice(0, 12)} in ${r.environment}. ${NOTE}` };
     }
     if (diff.code !== 1) return failed("Git could not check the staged files. Nothing was pushed.");
     const made = await git(...who, "commit", "--quiet", "-m", message);
@@ -215,11 +215,11 @@ async function send(r: DeployRequest, did: string, message: string, change: (wc:
     const pushed = await git("push", "--porcelain", "origin", update);
     const rows = pushed.out.split("\n").filter(s => s[1] === "\t");
     const flag = rows.length === 1 && rows[0]!.split("\t")[1] === update ? rows[0]![0] : undefined;
-    if (pushed.ok && (flag === " " || flag === "*" || flag === "=")) return { ...here, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: commit ${sha.slice(0, 12)} pushed to ${bare(g.repo)}. ${NOTE}` };
+    if (pushed.ok && (flag === " " || flag === "*" || flag === "=")) return { ...here, configuration_commit: sha, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: configuration commit ${sha} pushed to ${bare(g.repo)}. ${NOTE}` };
     const there = await git("ls-remote", "--refs", "origin", ref);
     const head = there.out.split("\t")[0]!;
     if (!there.ok || !oid(head) || there.out !== `${head}\t${ref}\n`) return unsure(sha);
-    if (head === sha) return { ...here, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: commit ${sha.slice(0, 12)} is in ${bare(g.repo)}. ${NOTE}` };
+    if (head === sha) return { ...here, configuration_commit: sha, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: configuration commit ${sha} is in ${bare(g.repo)}. ${NOTE}` };
     if (pushed.ok || flag !== "!" || head === base || tries >= TRIES) return unsure(sha);
     prior = { sha, start, seen: head };
   }

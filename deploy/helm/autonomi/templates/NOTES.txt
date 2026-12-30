@@ -1,6 +1,20 @@
 {{- if include "autonomi.workerOnly" . }}
 This release contains only queue workers. Verify the external Hub's TLS and token scopes.
-Check a queued item through completion before routing production work.
+Check the worker token ID and organization in the Hub. Confirm its region and
+repository assignments against where the pods actually run. Queue totals and
+Running pods cannot establish worker eligibility. Check a scoped item through
+completion before routing production work.
+{{- else if include "autonomi.on" (list .Values "profile" "enterpriseHA") }}
+This release contains replicated Hubs with one external PostgreSQL writer.
+Keep owner credentials in the designated Secret. Use a scoped worker identity
+per independent pool. Enroll it in the intended organization and region before
+admitting work. This release starts no workers.
+
+Route only to Hubs that return 200 on /ready. The /live endpoint only checks
+the process. Before a writer change or restore, stop intake and fence old
+writers and workers. Verify the selected database and restored grants, compare
+pending work with external effects, and reconcile uncertain commits before
+resuming. A ready Hub cannot detect two writable copies of the same database.
 {{- else }}
 Autonomi Control Plane is deployed. It always requires a bearer token.
 

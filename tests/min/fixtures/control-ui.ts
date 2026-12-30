@@ -32,6 +32,40 @@ const { readFileSync } = await import("node:fs");
 // Where a piece of work is listed is the server's answer (control-hub.ts, the LANE 7 and JOIN legs); these hold the browser to drawing it. Plants (run 2026-12-20 in a copy of
 // the tree; each turned its leg red): readWork stops after the first page (S1); a name of the old rule comes back in ui/src (S2); ackWork sends no run id (S3); prWords calls an
 // unread pull request open (S4); FilterBar.tsx choicesOf drops the runners (the filter choices leg).
+await leg("start acknowledgements cannot confirm a different request or an explicit refusal", async () => {
+  const { startConfirmed, exactStartConfirmed } = await import(join(ui, "components/StartBox.tsx"));
+  const request = "f367c193-962e-4747-9302-e51a56c23449";
+  const id = "rq-20261230082500-beef0123";
+  const accepted = { ok: true, client_request_id: request, request_id: id, poll: "/v1/start-requests/" + id };
+  eq([startConfirmed(accepted, request),
+    startConfirmed({ ...accepted, client_request_id: "01020304-0102-0304-0192-01020304a6bc" }, request),
+    startConfirmed({ ...accepted, poll: accepted.poll + "a" }, request),
+    startConfirmed({ ...accepted, state: "refused" }, request),
+    startConfirmed({ ...accepted, request_id: "other" }, request)],
+    [true, false, false, false, false], "match the browser click and keep the distinct Hub poll ID");
+  eq([startConfirmed({ ok: true, request_id: request }, request),
+    startConfirmed({ ok: true, request_id: "different", pid: 42 }, request),
+    startConfirmed({ ok: true, request_id: request, state: "refused" }, request),
+    startConfirmed({ ok: true, pid: 42 }, request)],
+    [true, false, false, true], "explicit identity dominates legacy execution fields");
+  eq([exactStartConfirmed(accepted, request), exactStartConfirmed({ ...accepted, client_request_id: "other" }, request),
+    exactStartConfirmed({ ok: true, pid: 42 }, request)], [true, false, false],
+    "a lost contract response clears only on the exact request, never an older unpinned start");
+});
+
+await leg("assigned goal receipts confirm only the original queued item", async () => {
+  const { assignedGoalReceipt } = await import(join(ui, "components/StartBox.tsx"));
+  const item = "q-f367c193-962e-4747-9302-e51a56c23449", other = "q-01020304-0102-0304-0192-01020304a6bc";
+  const accepted = { state: "accepted", mode: "queued", item_id: item } as const;
+  eq([assignedGoalReceipt(accepted), assignedGoalReceipt(accepted,item), assignedGoalReceipt(accepted,other),
+    assignedGoalReceipt({ ...accepted, mode: "local" }), assignedGoalReceipt({ ...accepted, mode: "remote" }),
+    assignedGoalReceipt({ ...accepted, state: "recorded" }), assignedGoalReceipt({ ...accepted, state: "refused" }),
+    assignedGoalReceipt({ ...accepted, item_id: "q-spoofed" }), assignedGoalReceipt({ ...accepted, item_id: undefined }),
+    assignedGoalReceipt({ ...accepted, run_id: "unrelated-run" }), assignedGoalReceipt({ ...accepted, source_id: "other-source" }),
+    assignedGoalReceipt({ ...accepted, wide_id: "wide-1" }), assignedGoalReceipt(null)],
+  [true,true,false,false,false,false,false,false,false,false,false,false,false], "queue item and retained acceptance are both required");
+});
+
 await leg("S1: a list reads as many pieces as it shows, page by page through the server's cursor, and keeps the server's counts; a piece that moved pages is one row", async () => {
   const data = await import(join(ui, "lib/data.ts")), all = Array.from({ length: 250 }, (_, i) => ({ id: `w${i}` })), asked: [number, string | undefined][] = [];
   const get = async (q: { limit?: number; cursor?: string }) => { asked.push([q.limit!, q.cursor]); const at = Number(q.cursor ?? 0), n = at + q.limit!; return { work: at ? [all[at - 1], ...all.slice(at, n)] : all.slice(0, n), total: 250, counts: { all: 250 }, next_cursor: n < 250 ? String(n) : null }; };
@@ -66,8 +100,8 @@ await leg("S3: Mark as seen names the attempt on screen; a newer attempt is said
   const was = globalThis.fetch, sent: unknown[] = []; let status = 200, body: unknown = { ok: true, by: "ana", at: "t" };
   globalThis.fetch = (async (u: string, o: RequestInit) => { sent.push([o.method, u, o.body ?? null]); return Response.json(body, { status }); }) as never;
   try {
-    await api.ackWork("issue:acme/api#1", "r2"); await api.unackWork("issue:acme/api#1");
-    eq(sent, [["POST", "/v1/work/issue%3Aacme%2Fapi%231/ack", '{"run_id":"r2"}'], ["DELETE", "/v1/work/issue%3Aacme%2Fapi%231/ack", null]], "what is sent");
+    await api.ackWork("issue:acme/api#1", "r2", "src-api"); await api.unackWork("issue:acme/api#1", { source_id: "src-api", run_id: "r2", by: "ana", at: "t" });
+    eq(sent, [["POST", "/v1/work/issue%3Aacme%2Fapi%231/ack", '{"attempt":{"source_id":"src-api","run_id":"r2"}}'], ["POST", "/v1/work/issue%3Aacme%2Fapi%231/ack", '{"attempt":{"source_id":"src-api","run_id":"r2"},"undo":{"by":"ana","at":"t"}}']], "the modern request has no unsafe legacy fallback");
     status = 409; body = { error: "A newer attempt has arrived. Open it.", code: "newer_attempt", run_id: "r3" };
     const e = await api.ackWork("issue:acme/api#1", "r2").catch((x: unknown) => x) as { status: number; code: string }; eq([e.status, e.code], [409, "newer_attempt"], "the refusal keeps its code");
   } finally { globalThis.fetch = was; }
@@ -248,11 +282,20 @@ await leg("signed payment incidents route to their team, group distinct orders a
   const { shipRecordDir, appendShip, newShipId } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
   const { paymentFinding } = await import(join(ROOT, "loki-ts/src/ship/after_ship.ts"));
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "payments-"))), repo = "acme/payments", orgId = "acme";
+  const host = "github.enterprise.test:8443", enterprise = `${host}/${repo}`;
+  const enrollment = { enrollment_id: "enrolled-payments", org: orgId, project: "default", team: "billing", host, repo,
+    app_id: 101, installation_id: 202, account_id: 303, repository_id: 404 };
+  let enrollmentLive = true, enrollmentId = enrollment.enrollment_id, providerState: "current" | "revoked" | "changed" = "current";
   execFileSync("git", ["init", "-q", dir]);
   execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/acme/payments.git"]);
   mkdirSync(join(dir, ".loki"));
   writeFileSync(join(dir, ".loki/policies.json"), JSON.stringify({ scope: { team: "billing" }, production: { targets: [] } }));
-  const hub = createApp({ dbPath: join(dir, "control.db"), repoDir: dir, token: "own", loopbackOnly: true, tenancy: true });
+  const hub = createApp({ dbPath: join(dir, "control.db"), repoDir: dir, token: "own", loopbackOnly: true, tenancy: true,
+    incidentEnrollment: viewer => enrollmentLive && viewer.host === host && viewer.repo === repo &&
+      (viewer.user === null && viewer.org === null || viewer.org === orgId && viewer.user === "alice") ?
+        { ...enrollment, enrollment_id: enrollmentId } : null,
+    incidentProvider: async exact => providerState === "revoked" ? null :
+      providerState === "changed" ? { ...exact, repository_id: exact.repository_id + 1 } : exact });
   const key = process.env.LOKI_RECEIPT_SIGNING_KEY;
   try {
     process.env.LOKI_RECEIPT_SIGNING_KEY = String(generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }));
@@ -275,7 +318,8 @@ await leg("signed payment incidents route to their team, group distinct orders a
         target: "orders", commit: "d".repeat(40), by: null, data: { act: "reported", generation: i + 1,
           observed_at, sha256: String(i + 1).repeat(64), boundary_sha256: boundary, payment_failure: paymentFinding(boundary, "billing", [order]) } });
     }
-    const read = (who: string, action = "", id = "") => hub.app.fetch(new Request("http://127.0.0.1/v1/ship/incidents" + (action ? "/" + action : "?repo=" + repo),
+    const read = (who: string, action = "", id = "", scope = repo) => hub.app.fetch(new Request("http://127.0.0.1/v1/ship/incidents" +
+      (action ? "/" + action : "?repo=" + encodeURIComponent(scope)),
       { headers: { host: "127.0.0.1", authorization: "Bearer " + who, "content-type": "application/json" },
         ...(action ? { method: "POST", body: JSON.stringify({ repo, id }) } : {}) }), { requestIP: () => ({ address: "127.0.0.1" }) });
     const response = await read(alice);
@@ -295,6 +339,71 @@ await leg("signed payment incidents route to their team, group distinct orders a
     eq([fresh.length, fresh[1].acknowledged_at, fresh[1].overdue], [2, null, false], "new installation has its own deadline");
     eq((await read(alice, "escalate", fresh[1].id)).status, 409, "early escalation refused");
     ok0(fresh[1].orders[0] !== incident.orders[0] && fresh[1].orders[0] !== incident.orders[1], "no cross-installation correlation");
+    let bodyRead!: () => void, resumeBody!: () => void;
+    const reading = new Promise<void>(resolve => { bodyRead = resolve; });
+    const resume = new Promise<void>(resolve => { resumeBody = resolve; });
+    const body = new ReadableStream<Uint8Array>({ async pull(controller) {
+      bodyRead(); await resume;
+      controller.enqueue(new TextEncoder().encode(JSON.stringify({ repo, id: fresh[1].id }))); controller.close();
+    } }, { highWaterMark: 0 });
+    const options: RequestInit & { duplex: "half" } = { method: "POST", duplex: "half", body,
+      headers: { host: "127.0.0.1", authorization: "Bearer " + alice, "content-type": "application/json" } };
+    const deferred = hub.app.fetch(new Request("http://127.0.0.1/v1/ship/incidents/ack", options),
+      { requestIP: () => ({ address: "127.0.0.1" }) });
+    await Promise.race([reading, Promise.resolve(deferred).then(() => { throw new Error("Incident request ended before its body was read."); })]);
+    ten.setMembership(hub.db, { orgId, userId: "alice", role: "viewer" });
+    resumeBody();
+    eq((await deferred).status, 403, "a downgrade while reading the request blocks disposition");
+    eq((await (await read(alice)).json()).incidents[1].acknowledged_at, null, "the denied disposition leaves no acknowledgment");
+    const peer = join(dir, "enterprise");
+    execFileSync("git", ["init", "-q", peer]);
+    execFileSync("git", ["-C", peer, "remote", "add", "origin", `https://${enterprise}.git`]);
+    mkdirSync(join(peer, ".loki"));
+    writeFileSync(join(peer, ".loki/policies.json"), JSON.stringify({ scope: { team: "billing" }, production: { targets: [] } }));
+    const peerRoot = shipRecordDir(peer), deployed = newShipId(new Date(observed_at));
+    appendShip(peerRoot, { id: deployed, kind: "deploy", at: observed_at, environment: "staging",
+      target: "orders", commit: "d".repeat(40), by: "owner", data: { end: "accepted", incident_scope: enrollment } });
+    const checked = new Date();
+    appendShip(peerRoot, { id: newShipId(checked), kind: "journey", at: checked.toISOString(), environment: "staging",
+      target: "orders", commit: "d".repeat(40), by: null, data: { act: "reported", generation: 1, deploy: deployed,
+        observed_at: checked.toISOString(), sha256: "1".repeat(64), boundary_sha256: boundary,
+        payment_failure: paymentFinding(boundary, "billing", [first]), incident_scope: enrollment } });
+    const ownerView = await read("own", "", "", enterprise);
+    eq(ownerView.status, 200, "machine owner can read the installed enterprise checkout");
+    const linked = await ownerView.json();
+    eq([linked.repo, linked.incidents.length, linked.incidents[0]?.deploy_id], [enterprise, 1, deployed], "enterprise read pins the selected host and deployment");
+    ok0(linked.incidents[0].id !== incident.id, "same slug and boundary do not share an incident identity across hosts");
+    const publicKey = `github.com/${repo}`;
+    const publicView = await (await read(alice, "", "", publicKey)).json();
+    eq([publicView.repo, publicView.incidents.map((p: { id: string }) => p.id)], [publicKey, fresh.map((p: { id: string }) => p.id)],
+      "public viewer still sees only the public namespace");
+    eq((await read(other, "", "", enterprise)).status, 403, "public membership without enrollment cannot read the same enterprise slug");
+    eq((await read(alice, "", "", enterprise)).status, 200, "exact enrolled viewer and their current billing membership can read");
+    enrollmentLive = false;
+    eq((await read(alice, "", "", enterprise)).status, 403, "withdrawn local enrollment cannot read signed history");
+    enrollmentLive = true;
+    providerState = "revoked";
+    eq((await read(alice, "", "", enterprise)).status, 403, "a removed installation cannot read signed history");
+    providerState = "changed";
+    eq((await read(alice, "", "", enterprise)).status, 403, "a replacement provider repository ID cannot read signed history");
+    providerState = "current";
+    enrollmentId = "replacement-enrollment";
+    eq((await read(alice, "", "", enterprise)).status, 409, "current authority cannot qualify a historical enrollment journal");
+    enrollmentId = enrollment.enrollment_id;
+    const legacyKey = `github.enterprise.test/${repo}`;
+    const history = (who: string) => hub.app.fetch(new Request(`http://127.0.0.1/v1/ship/history?repo=${encodeURIComponent(legacyKey)}`,
+      { headers: { host: "127.0.0.1", authorization: "Bearer " + who } }), { requestIP: () => ({ address: "127.0.0.1" }) });
+    const ownerHistory = (await (await history("own")).json()).repos;
+    eq(ownerHistory.map((r: { repo: string }) => r.repo), [legacyKey], "existing owner deployment history retains its legacy key");
+    const pinnedMove = ownerHistory[0].history.find((r: { id: string }) => r.id === deployed);
+    eq([pinnedMove.incident_repo, pinnedMove.data.incident_scope], [enterprise, undefined],
+      "owner history returns only the signed host-qualified locator, including the port");
+    eq((await (await history(alice)).json()).repos, [], "the generic history cannot bypass host authorization");
+    ten.revokeToken(hub.db, { orgId, ref: "alice" });
+    eq((await read(alice, "", "", publicKey)).status, 401, "revoked viewer cannot reopen the signed incident");
+    eq((await read(alice, "", "", enterprise)).status, 401, "revoked viewer cannot reopen enrolled enterprise evidence");
+    execFileSync("git", ["-C", peer, "remote", "set-url", "origin", `https://github.enterprise.test:9443/${repo}.git`]);
+    eq((await read("own", "", "", enterprise)).status, 409, "a stale host cannot fall back to the public repository");
   } finally {
     hub.close();
     if (key === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY;
@@ -987,7 +1096,9 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     (globalThis as Record<string, unknown>).location ??= { hash: "", origin: "http://127.0.0.1", hostname: "127.0.0.1", reload: () => undefined }; // the page has an address since 13.18.0
     const elsewhere = draw(st.TeamPolicy, { selectedOrg: "beta" });
     ok0(elsewhere.includes("home organisation") && !elsewhere.includes("<form"), "another organisation hides the home preview");
-    ok0(draw(st.TeamPolicy, {}).includes("<form"), "home organisation offers the preview");
+    const homePolicy = draw(st.TeamPolicy, {});
+    ok0(homePolicy.includes("<form") && homePolicy.includes("Select Preview again to refresh the same inputs."),
+      "home organisation offers a refreshable preview with explicit guidance");
     const preview = draw(st.TeamPreview, { impact: { org: "acme", team: "red", repos: ["acme/api"],
       usd: 5, days: 30, spent: 5, reached: true, aged: { runs: 1, logs: 0 } } });
     for (const text of ["acme/api", "$5", "30 days", "cap reached", "1 finished run", "protected evidence counts unavailable"])
@@ -1444,17 +1555,58 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     await api.postDecision("s 1", "r", "a1b2c3d4e5f60718", "fair");
     await api.markReady("s 1", "r");
     await api.sendBack(r.retry);
+    const requestId = (sent.at(-1)?.body as { request_id?: string })?.request_id;
+    ok0(requestId && /^\w{8}-\w{4}-4\w{3}-\w{4}-\w{12}$/.test(requestId), "send back carries a retry UUID");
     eq(sent.map((x) => [x.method, x.path, x.body, x.ct]), [
       ["GET", "/v1/runs/s%201/r/decisions", null, null],
       ["POST", "/v1/runs/s%201/r/decisions", { item: "a1b2c3d4e5f60718", decision: "not_fair", note: "keep the old assertion" }, "application/json"],
       ["POST", "/v1/runs/s%201/r/decisions", { item: "a1b2c3d4e5f60718", decision: "fair" }, "application/json"],
       ["POST", "/v1/runs/s%201/r/ready", {}, "application/json"],
-      ["POST", "/v1/runs/s%201/r/retry", {}, "application/json"],
+      ["POST", "/v1/runs/s%201/r/retry", { request_id: requestId }, "application/json"],
     ], "calls");
     sent = [];
     let refused = "";
     await api.sendBack({ method: "POST", path: "/v1/start", headers: {}, body: {}, note: "", note_carried: false }).catch((e: Error) => { refused = e.message; });
     if (!refused || sent.length) throw new Error("a retry request naming another route was sent");
+  });
+  await leg("retry reconciliation: same-tab refresh, exact inputs, sign-in isolation and expiry", async () => {
+    const g = globalThis as { localStorage?: unknown; sessionStorage?: unknown };
+    const saved = [g.localStorage, g.sessionStorage], values = new Map<string, string>();
+    let token = "fixture-sign-in-one";
+    g.localStorage = { getItem: () => token };
+    g.sessionStorage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) };
+    const source = "retry-fixture-source", run = "retry-fixture-run", note = "private retry wording";
+    const send = (value = note) => api.remarkRun(source, run, value);
+    const refusal = (p: Promise<unknown>) => p.then(() => "", (e: Error) => e.message);
+    try {
+      sent = []; answer = () => json({ code: "commit_unknown" }, 500);
+      ok0((await refusal(send())).includes("did not confirm"), "reports the unknown outcome");
+      const original = sent[0]?.body;
+      const [storageKey] = values.keys();
+      const stored = JSON.stringify([...values]);
+      ok0(storageKey && values.size === 1 && [source, run, note, token].every(secret => !stored.includes(secret)), "storage contains only opaque retry metadata");
+      api.forgetAnswers();
+      ok0((await refusal(send("different note"))).includes("original inputs") && sent.length === 1, "changed inputs cannot reuse an unresolved retry");
+      token = "fixture-sign-in-two";
+      answer = () => json({ ok: true, item_id: "second-user" });
+      await send();
+      ok0(JSON.stringify(sent[1]?.body) !== JSON.stringify(original), "another sign-in receives its own retry UUID");
+      token = "fixture-sign-in-one";
+      answer = () => json({ ok: true, deduped: true, item_id: "original" });
+      eq((await send()).item_id, "original", "the original result is returned to its sign-in");
+      eq(sent[2]?.body, original, "recovered bytes contain the original UUID and input");
+      eq(values.size, 0, "definitive result clears persisted identity");
+      answer = () => json({ code: "commit_unknown" }, 500);
+      await refusal(send());
+      ok0(JSON.stringify(sent[3]?.body) !== JSON.stringify(original), "a new intentional retry receives a fresh UUID");
+      const expired = JSON.parse(values.get(storageKey!)!);
+      values.set(storageKey!, JSON.stringify({ ...expired, expires: Date.now() - 1 }));
+      api.forgetAnswers();
+      ok0((await refusal(send())).includes("expired") && sent.length === 4 && values.size === 0, "expiry holds the next submission and discards the old identity");
+    } finally {
+      api.forgetAnswers();
+      [g.localStorage, g.sessionStorage] = saved;
+    }
   });
   await leg("hub wiring: To check shows who decided and when, a stale decision as stale, the ready button only when every item is fair, and a refusal in the server's words", async () => {
     const fresh = view(dec());
@@ -1640,6 +1792,22 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     const page = (issues: unknown) => html(createElement(rp.RepoView, { name: "acme/api", tab: "issues", d: { work: [], workErr: null, know: null, knowErr: null }, onShowWork: noop, issues }));
     const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
     const startBtnOff = (h: string, label: string) => new RegExp(`<button type="button" class="lk-btn lk-main"[^>]*disabled="[^>]*>${label}</button>`).test(h);
+
+    await leg("repo issues: only one exact scoped reference can open the worker's run", () => {
+      const issue = { number: 11, status: "queued", reason: null, code: null, item_id: "q-a" };
+      const ref = { number: 11, state: "exact", source_id: "worker-a", run_id: "run-a" };
+      const shown = (references: unknown[]) => view({ outcome: { ok: true, text: "Queued", issues: [issue], references } });
+      ok(shown([ref]).includes("#run/worker-a/run-a"), "unique exact worker link");
+      const conflict = shown([ref, { ...ref, source_id: "worker-b" }]);
+      ok(conflict.includes("Multiple runs match") && !conflict.includes("#run/worker-a/run-a") && !conflict.includes("#run/worker-b/run-a"), "conflicts never choose the last worker");
+      ok(!shown([{ ...ref, run_id: undefined }, { ...ref, number: 12 }]).includes("Open the run for issue 11"), "absent or foreign references have no action");
+      ok(!shown([{ ...ref, source_id: "a..b" }]).includes("Open the run for issue 11"), "invalid route identity has no action");
+      const other = { ...issue, number: 12, item_id: "q-b" };
+      const shared = view({ outcome: { ok: true, text: "Queued", issues: [issue, other], references: [ref, { ...ref, number: 12 }] } });
+      ok(!shared.includes("#run/worker-a/run-a") && shared.includes("Multiple runs match"), "one exact identity cannot be credited to two issues");
+      ok(ri.issueAnswersMatch([11, 12], [other, issue]), "each original issue can be answered in any order");
+      ok(!ri.issueAnswersMatch([11, 12], [issue, issue]) && !ri.issueAnswersMatch([11, 13], [issue, other]) && !ri.issueAnswersMatch([11, 12], [issue]), "duplicate, foreign and missing outcomes cannot bind the start");
+    });
 
     // Plants (each turned its leg red, then restored): the button for the next rows is gone (R1); the setup card above the totals again (R1); the sidebar lists every repository (R2).
     await leg("R1 a repository page has three tabs, one sentence and no tiles", () => {
@@ -1925,6 +2093,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     eq([model.canDo("start", { act: false, queue: true, repo_local: null }).ok, model.canDo("start", null).ok], [true, true], "queue or an older server");
     eq([model.startQueueLine({ act: false, queue: true, repo_local: null }), model.startQueueLine({ act: true, queue: false, repo_local: null }), model.startQueueLine(null)], ["A runner will pick this up.", null, null], "queue line");
     eq(model.startView({ state: "queued", queued: true, run_id: null }), { phase: "queued", text: "Queued. A runner will pick this up.", run: null }, "a queued start");
+    eq(model.startView({ state: "queued", item: { worker_wait: "No workers are currently authorized in east." } }).text,
+      "No workers are currently authorized in east.", "a queued start surfaces the worker diagnostic");
     eq(model.startView({ state: "running", run_id: "r", source_id: "s" }).phase, "running", "a started run is unchanged");
     eq([nwc.ackLine({ state: "queued", queued: true, item_id: "q-1" }), nwc.ackLine({ command: "start o/r#1", pid: 7 })], ["queued as q-1", "loki start o/r#1 (pid 7)"], "the Details line");
     const st = { data: { repo: "o/r", issues: [], prs_checked: true, truncated: false, can_start: true, checkouts: [] }, err: null, loading: false };
@@ -2242,6 +2412,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const bare = page("my-folder");
     ok(bare.includes("Repository on GitHub, as owner/name") && bare.includes(">Set it up</button>") && !bare.includes("#repo/owner/name"), "the form is not there");
     ok(!page("acme/api").includes("Repository on GitHub, as owner/name"), "the form is on a page that knows its repository");
+    const enterprise = "ghe.example:8443/acme/api", held = page(enterprise);
+    eq(vs.ownerName(enterprise), null, "a qualified enterprise repository cannot become a public slug");
+    eq(vs.setupLocation("https://ghe.example/acme/api/pull/8"), null, "an enterprise PR cannot open a public checks page");
+    eq(vs.ownerName("github.com/acme/api"), "acme/api", "explicit public repository remains supported");
+    ok(held.includes("reads github.com") && held.includes("full pull request URL") && !held.includes(">Refresh</button>") && !held.includes(">Set it up</button>"), "enterprise setup remains read-only with a host-specific next step");
   });
   await leg("goals H4: the palette has no Goals page to open: a goal is found by its row", () => {
     const a = pal.paletteActions({ repos: [], org: false, onNew: () => {}, onToggleTheme: () => {} }) as { label: string; go?: unknown }[];
@@ -2489,6 +2664,139 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     };
     const snap = async (p: { screenshot: (o: unknown) => Promise<unknown> }, name: string): Promise<void> => { if (shots) { mkdirSync(shots, { recursive: true }); await p.screenshot({ path: join(shots, `${name}.png`) }); } };
     try {
+      for (const indexed of [false, true]) await leg(`unconfirmed start is shared across composers and tabs (${indexed ? "IndexedDB" : "Web Locks"})`, async () => {
+        const context = await b.newContext({ viewport: { width: 1280, height: 900 } });
+        if (indexed) await context.addInitScript(() => { Object.defineProperty(navigator, "locks", { value: undefined }); });
+        let requestId = "", writes = 0, accepted = false;
+        try {
+          await context.route("**/v1/start", async route => {
+            if (route.request().method() !== "POST") return route.fallback();
+            writes++; requestId = route.request().postDataJSON().request_id;
+            await route.fulfill({ status: 503, json: { error: "Response lost" } });
+          });
+          await context.route("**/v1/start-receipts/*", async route => {
+            const matches = new URL(route.request().url()).pathname.endsWith("/" + requestId);
+            await route.fulfill({ json: accepted && matches ? { state: "accepted", mode: "local", source_id: "s", run_id: "rounds" } : { state: "unconfirmed" } });
+          });
+          const first = await context.newPage(), other = await context.newPage();
+          const composer = async (p: typeof first) => {
+            await p.goto(standIn.url + "#home");
+            await p.getByRole("button", { name: "New work", exact: true }).click();
+            return p.locator("dialog[open]");
+          };
+          const a = await composer(first), b = await composer(other);
+          await a.locator("textarea").fill("Restore the original order.");
+          await a.getByRole("button", { name: "Start", exact: true }).click();
+          const check = b.getByRole("button", { name: "Check request status", exact: true });
+          await check.waitFor();
+          await check.click();
+          await b.getByText("The Hub has not confirmed the outcome.", { exact: false }).waitFor();
+          eq(writes, 1, "uncertain status did not start a second request");
+          ok(await b.getByRole("button", { name: "I checked. Review a new request" }).count() === 0, "no client-only bypass clears the shared fence");
+          accepted = true;
+          await check.click();
+          await b.getByText("The Hub confirmed acceptance of the earlier request.", { exact: false }).waitFor();
+          await a.getByRole("button", { name: "Check request status", exact: true }).waitFor({ state: "hidden" });
+          eq(writes, 1, "reopen cleared both composers without resubmitting");
+        } finally { await context.close(); }
+      });
+      await leg("an unconfirmed issue start is claimed in one tab and reopened from shared storage by exact receipt", async () => {
+        const context = await b.newContext({ viewport: { width: 1280, height: 900 } });
+        const page = await context.newPage(), other = await context.newPage();
+        const item_id = "q-11111111-1111-1111-1111-111111111111", repo = "acme/api";
+        let request = "", writes = 0, reads = 0, known = false;
+        try {
+          await context.route(/\/v1\/repos\/issues\?/, route => route.fulfill({ json: { repo, key: `github.com/${repo}`, prs_checked: true, can_start: true,
+            issues: [{ number: 11, title: "Replay-safe issue", url: "https://github.com/acme/api/issues/11", labels: [], updated_at: null, covered_by_pr: false, live: false, leased_by: null, last_run: null }] } }));
+          await context.route("**/v1/repos/start-issues", async route => {
+            writes++;
+            request = route.request().postDataJSON().request_id;
+            return route.abort();
+          });
+          await context.route(/\/v1\/start-receipts\//, route => {
+            reads++;
+            const u = new URL(route.request().url());
+            eq([u.pathname, u.searchParams.get("issues")], [`/v1/start-receipts/${request}`, repo], "the original receipt and exact repository");
+            return route.fulfill({ json: known ? { state: "accepted", mode: "queued", issue_batch: { issues: [{ number: 11, status: "queued", reason: null, code: null, item_id }] } } : { state: "unconfirmed" } });
+          });
+          const url = standIn.url + "#repo/acme%2Fapi/issues";
+          const start = (p: any) => p.getByRole("button", { name: "Start 1 issue", exact: true });
+          await Promise.all([page, other].map(async p => {
+            await p.goto(url);
+            await p.locator('[data-testid="issues"] tr[data-row="11"] input[type="checkbox"]').check();
+            await p.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent?.trim() === "Start 1 issue" && !button.disabled));
+          }));
+          await Promise.all([page, other].map(p => start(p).evaluate((button: HTMLButtonElement) => button.click())));
+          await page.getByRole("button", { name: "Check original issue start" }).waitFor();
+          ok(/^[a-f0-9-]{36}$/.test(request), "the original start names its request before send");
+          await page.close();
+          const reopened = await context.newPage();
+          await reopened.goto(url);
+          const read = reopened.getByRole("button", { name: "Check original issue start" });
+          await read.waitFor();
+          eq([writes, reads], [1, 0], "a reopened tab reads browser storage only and simultaneous starts dispatch once");
+          await read.click();
+          await reopened.getByText("The Hub has no conclusive result", { exact: false }).waitFor();
+          eq(writes, 1, "unknown readback never starts another batch");
+          known = true;
+          await read.click();
+          await reopened.getByText("Queue item", { exact: false }).waitFor();
+          await read.waitFor({ state: "detached" });
+          await other.bringToFront();
+          await other.getByRole("button", { name: "Check original issue start" }).waitFor({ state: "detached" });
+          eq([writes, reads], [1, 2], "explicit reads confirm the original item without dispatching in either tab");
+        } finally { await context.close(); }
+      });
+      await leg("pending repository import reopens its original ID even after falling out of the pending list", async () => {
+        const page = await b.newPage({ viewport: { width: 1280, height: 900 } });
+        const first = "km-111111111111", second = "km-222222222222", reads: string[] = [];
+        let finished = false, writes = 0;
+        const place = "https://github.com/fixture-org";
+        const pending = [first, second].map((id) => ({ id, place, listed: 1, counts: {}, done_at: null, running: false }));
+        const at = "2026-12-10T12:00:00.000Z";
+        try {
+          await page.route("**/v1/knowledge/connect**", async route => {
+            const p = new URL(route.request().url()).pathname;
+            if (route.request().method() === "POST") { writes++; return route.fulfill({ status: 400, json: {} }); }
+            if (p.endsWith("/connect")) return route.fulfill({ json: { open: finished ? pending.slice(1) : pending, new: [], looked_at: at } });
+            const id = p.split("/").pop()!;
+            reads.push(id);
+            return route.fulfill({ json: { schema: 1, id, place, kind: "owner", org: "fixture-org", by: "owner",
+              at, listed: 1, rows: [{ name: id === first ? "fixture-org/repo" : "fixture-org/second", address: null, state: finished && id === first ? "added" : "to_add",
+                folder: null, archived: false, fork: false, empty: false, size_kb: 10, why: null }],
+              need_kb: 20, free_kb: 100, said: null, done_at: finished && id === first ? at : null, running: false } });
+          });
+          await page.goto(standIn.url + "#repos");
+          const panel = async () => {
+            await page.getByRole("button", { name: "Add a repository", exact: true }).click();
+            await page.getByRole("button", { name: "Add many at once", exact: true }).click();
+            return page.getByRole("dialog", { name: "Add many repositories" });
+          };
+          const imports = await panel();
+          const selected = imports.getByLabel("Select an import to review");
+          await selected.selectOption(first);
+          await imports.getByRole("button", { name: "Open selected import", exact: true }).click();
+          await imports.getByText("fixture-org/repo", { exact: true }).waitFor();
+          await page.waitForFunction((id: string) => Object.keys(sessionStorage).some(key =>
+            key.startsWith("loki.repository-imports.") && sessionStorage.getItem(key)?.includes(id)), first);
+          finished = true;
+          await page.reload();
+          const reopened = await panel();
+          await reopened.getByText(`Previously selected import (${first})`, { exact: true }).waitFor({ state: "attached" });
+          eq(await reopened.getByLabel("Select an import to review").inputValue(), first, "reload preserves the original import selection");
+          await reopened.getByRole("button", { name: "Open selected import", exact: true }).click();
+          await reopened.getByRole("link", { name: "Open fixture-org/repo" }).waitFor();
+          ok(reads.length >= 2 && reads.every(id => id === first), "readback never switches to the other pending entry");
+          const selector = reopened.getByLabel("Select an import to review");
+          await selector.selectOption("");
+          await reopened.getByRole("link", { name: "Open fixture-org/repo" }).waitFor({ state: "detached" });
+          await selector.selectOption(second);
+          await reopened.getByRole("button", { name: "Open selected import", exact: true }).click();
+          await reopened.getByText("fixture-org/second", { exact: true }).waitFor();
+          eq(reads.at(-1), second, "the new view opens only the deliberately selected entry");
+          eq(writes, 0, "opening and refreshing an import does not start it");
+        } finally { await page.close(); }
+      });
       await leg("knowledge: the repository, including a phone reload, only asks for its own facts and separates ambiguous trace evidence", async () => {
         const p = await b.newPage({ viewport: { width: 1280, height: 900 }, hasTouch: true, reducedMotion: "reduce" });
         p.setDefaultTimeout(10_000);
@@ -2728,6 +3036,86 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await Promise.all([post("/v1/ship/delivery/merge-many"), dialog.getByRole("button",{name:group,exact:true}).click()]);
           eq(sent[1]?.items.map((x:any)=>[x.change,x.receipt]),["a","b"].map(id=>[id,"2".repeat(64)]),"group submits only the original offers");
         } finally { await page.close(); }
+      });
+      await leg("paired rehearsal learning holds stale, denied and inconsistent recovery evidence", async () => {
+        const page = await b.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce", serviceWorkers: "block" });
+        page.setDefaultTimeout(5_000);
+        const repo = "acme/api", first = "q-11111111-1111-1111-1111-111111111111", second = "q-22222222-2222-2222-2222-222222222222";
+        const origin = new URL(F).origin, routePath = "/v1/learning/rehearsals";
+        const exactPath = (item: string) => `${origin}${routePath}?repo=${encodeURIComponent(repo)}&item=${item}`;
+        const url = (item?: string) => `${F}#repo/${encodeURIComponent(repo)}/knowledge${item ? `?item=${item}` : ""}`;
+        const order = "a".repeat(64), id = (n: number) => `ship-20261229T100000Z-${String(n).repeat(6)}`;
+        const receipt = (item_id: string, actor: string) => ({ scope: "offline_simulation", repo, item_id,
+          invocation_id: "req-88888888-8888-8888-8888-888888888888", trace_id: "b".repeat(32), evidence_sha256: "c".repeat(64),
+          retained_failure_sha256: "d".repeat(64), measurement_sha256: "e".repeat(64), metric: "order_errors", before_errors: 1, after_errors: 0, window_seconds: 1,
+          recovery: { hold: id(1), miss: id(2), repair: id(3), effect: id(4), action_sha256: "f".repeat(64),
+            authority_id: "hub-recovery-8", authority_at: ago(1), actor, project: "checkout", move: `offline-order-${order.slice(0, 24)}`,
+            release_sha256: "1".repeat(64), order_ref: order, boundary_sha256: "2".repeat(64), installation_sha256: "3".repeat(64), evidence_sha256: "4".repeat(64) } });
+        const a = receipt(first, "first-reviewer"), z = receipt(second, "second-reviewer");
+        const observed = (row: typeof z) => ({ state: "observed", observations: [row] });
+        let response: { status: number; json: unknown } = { status: 200, json: observed(z) }, waitOnFirst = false;
+        let releaseFirst = () => {};
+        const delayedFirst = new Promise<void>(resolve => { releaseFirst = resolve; });
+        const requests: (string | null)[] = [], forbidden: string[] = [], errors: string[] = [];
+        page.on("pageerror", (error: Error) => errors.push(error.message));
+        try {
+          await page.route("**/*", async r => {
+            const q = r.request(), u = new URL(q.url());
+            if (u.origin !== origin || !["GET", "HEAD"].includes(q.method())) { forbidden.push(q.method()); return r.abort(); }
+            if (u.pathname !== routePath) return r.continue();
+            if (u.searchParams.get("repo") !== repo) { forbidden.push("foreign repo"); return r.abort(); }
+            const item = u.searchParams.get("item");
+            requests.push(item);
+            if (item === first && waitOnFirst) await delayedFirst;
+            return r.fulfill(item === second ? response : { status: 200, json: observed(a) });
+          });
+          const card = page.getByRole("region", { name: "Offline rehearsal", exact: true });
+          const heading = card.getByRole("heading", { name: "Simulated order recovery", exact: true });
+          const refresh = card.getByRole("button", { name: "Check rehearsal evidence again", exact: true });
+          await page.goto(url());
+          await heading.waitFor();
+          await card.getByText("Current customer recovery is unconfirmed here.", { exact: false }).waitFor();
+          await card.getByText("This simulation grants no permission to promote a release.", { exact: true }).waitFor();
+          eq(await card.locator("time[datetime]").count(), 1, "the Hub readback time is exposed without inventing an observation date");
+          const exact = card.getByRole("link", { name: "Open this rehearsal item", exact: true });
+          eq(await exact.getAttribute("href"), new URL(url(first)).hash, "repository history links to the same exact item");
+          await Promise.all([page.waitForResponse(exactPath(first)), exact.press("Enter")]);
+          await card.getByText("Use these signed records to reproduce the local regression.", { exact: true }).waitFor();
+          waitOnFirst = true;
+          await Promise.all([page.waitForRequest(exactPath(first)), refresh.press("Enter")]);
+          await card.getByText("Checking the retained rehearsal evidence.", { exact: true }).waitFor();
+          eq(await heading.count(), 0, "refresh immediately removes the previous success");
+          await Promise.all([page.waitForResponse(exactPath(second)), page.evaluate(hash => { location.hash = hash; }, new URL(url(second)).hash)]);
+          await card.getByText("second-reviewer", { exact: true }).waitFor();
+          const late = page.waitForResponse(exactPath(first));
+          releaseFirst();
+          await late;
+          eq(await card.getByText("first-reviewer", { exact: true }).count(), 0, "a delayed exact response cannot cross the item switch");
+          const checkAgain = async () => { await Promise.all([page.waitForResponse(exactPath(second)), refresh.press("Enter")]); };
+          for (const status of [503, 403]) {
+            response = { status, json: { error: "The record could not be reopened" } };
+            await checkAgain();
+            await card.getByText("The rehearsal could not be read. The linked recovery is unconfirmed.", { exact: true }).waitFor();
+            eq(await heading.count(), 0, "failed and revoked readback both suppress recovery");
+            response = { status: 200, json: observed(z) };
+            await checkAgain();
+            await heading.waitFor();
+          }
+          for (const invalid of [ { ...z, after_errors: 1 }, { ...z, measurement_sha256: z.retained_failure_sha256 },
+            { ...z, item_id: first }, { ...z, scope: "deployment" } ]) {
+            response = { status: 200, json: observed(invalid) };
+            await checkAgain();
+            await card.getByText("Hub could not match the signed windows, repair approval and readback", { exact: false }).waitFor();
+            eq(await heading.count(), 0, "a contradictory count, reused digest, foreign item or deployment scope cannot claim recovery");
+          }
+          response = { status: 200, json: { state: "observed", observations: [z, z] } };
+          await checkAgain();
+          await card.getByText("Hub could not match the signed windows, repair approval and readback", { exact: false }).waitFor();
+          eq(await heading.count(), 0, "duplicate receipts for one exact item stay held");
+          ok0(requests.includes(null) && requests.filter(item => item === first).length >= 2 && requests.at(-1) === second &&
+            requests.every(item => item === null || item === first || item === second), "reads use only the requested repository and exact item");
+          eq([errors, forbidden], [[], []], "no page errors, host requests or writes");
+        } finally { releaseFirst(); await page.close(); }
       });
       await leg("delivery: a later PR follows its revision through merge, staging, a failed refresh and recovery without an external request", async () => {
         const page = await b.newPage({ viewport: { width: 1280, height: 920 }, reducedMotion: "reduce" });
@@ -3251,10 +3639,14 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       await leg("974 plan: a line is changed on the goal's page, Loki plans again, and the new plan with its Go comes back to the page by itself", async () => {
         const p = await b.newPage({ viewport: { width: 1280, height: 900 } }), at = new Date().toISOString();
         p.setDefaultTimeout(60_000); // the poll waits twice as long as a slow answer took, so a busy machine makes it slower, never wrong
-        const plan = (text: string, waiting: boolean) => ({ program_id: "p", text: "Plan", lines: [{ id: "L1", text, state: "open" }], shown: waiting ? { at, on: "record", waits: true, until: new Date(Date.now() + 600_000).toISOString() } : null, waiting, how: ["go"] });
+        const plan = (text: string, waiting: boolean) => ({ program_id: newer.GOAL, revision: waiting ? (text.includes("table") ? "a" : "b").repeat(64) : null, text: "Plan", lines: [{ id: "L1", text, state: "open" }], shown: waiting ? { at, on: "record", waits: true, until: new Date(Date.now() + 600_000).toISOString() } : null, waiting, how: ["go"] });
         let sent = 0, asked = 0;
         await p.route("**/v1/programs/*/plan*", async (r: any) => {
-          if (r.request().method() === "POST") { sent++; return r.fulfill({ json: { ok: true, applies: "Loki plans again." } }); }
+          if (r.request().method() === "POST") {
+            eq(r.request().postDataJSON().revision, "a".repeat(64), "post pins the plan the operator edited");
+            sent++;
+            return r.fulfill({ json: { ok: true, applies: "Loki plans again." } });
+          }
           if (sent) asked++;
           return r.fulfill({ json: sent === 0 ? plan("The export is a table", true) : asked <= 2 ? plan("The export is a file", false) : plan("The export is a file", true) });
         });
@@ -3467,6 +3859,113 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         }
         await p.close();
         eq(seen, [[0, "#settings/real"], [0, "#settings/real"]], "the panel and the address after each close");
+      });
+      await leg("Live removes an old deploy decision while refreshing and after a newer access refusal", async () => {
+        const p = await b.newPage({ viewport: { width: 375, height: 820 } });
+        const repo = "github.com/acme/held-app", target = "orders", environment = "staging", commit = "a".repeat(40);
+        const deploy = "ship-20261222T100000Z-aabbcc", at = "2026-12-22T10:00:00.000Z";
+        const allowed = { can_decide: true, repos: [{ repo, history: [], environments: [
+          { target, environment, commit, state: "held", healthy: false, url: null, at, deploy, verified: true, rehearsal: false, database: null },
+        ] }] };
+        let response: "allow" | "delay" | "deny" = "allow";
+        let release!: () => void, captured!: () => void, finished!: () => void;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        const inFlight = new Promise<void>(resolve => { captured = resolve; });
+        const delivered = new Promise<void>(resolve => { finished = resolve; });
+        try {
+          await p.route("**/v1/ship/history", async route => {
+            if (response === "delay") { captured(); await pending; await route.fulfill({ json: allowed }); finished(); return; }
+            await route.fulfill(response === "allow" ? { json: allowed } : { status: 403, json: {} });
+          });
+          await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment })}`);
+          const decision = p.getByRole("button", { name: "Accept this build" });
+          await decision.waitFor();
+          response = "delay";
+          await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+          await inFlight;
+          await decision.waitFor({ state: "hidden" });
+          response = "deny";
+          await p.evaluate(() => window.dispatchEvent(new Event("loki-hub-changed")));
+          await p.getByText("The Hub could not confirm access to deployment history", { exact: true }).waitFor();
+          release();
+          await delivered;
+          await p.getByRole("button", { name: "Check access again" }).press("Enter");
+          await p.getByText("The Hub could not confirm access to deployment history", { exact: true }).waitFor();
+          eq(await decision.count(), 0, "a delayed successful read cannot restore the old rollout decision");
+        } finally { release(); await p.close(); }
+      });
+      await leg("payment incident History pins the deployment, revision and team disposition on a phone", async () => {
+        const p = await b.newPage({ viewport: { width: 375, height: 820 } });
+        const publicRepo = "github.com/acme/payments", env = "staging", target = "orders", sha = "a".repeat(40);
+        let repo = publicRepo, incidentRepo: string | undefined;
+        const original = "ship-20261221T100000Z-aaaaaa", replacement = "ship-20261222T100000Z-bbbbbb", preview = "ship-20261222T100000Z-cccccc";
+        const opened = "2026-12-21T12:00:00.000Z", recovered = "2026-12-22T12:00:00.000Z";
+        const first = "a".repeat(64), second = "b".repeat(64), third = "d".repeat(64);
+        const entries = [original, replacement, preview].map((id, i) => ({ id, kind: "deploy", target, environment: i === 2 ? "preview" : env, commit: sha,
+          at: i ? "2026-12-22T10:00:00.000Z" : "2026-12-21T10:00:00.000Z", by: "owner", trusted: true,
+          data: { end: "accepted", rehearsal: false, verified: true } }));
+        const incidentUrl = (id: string) => `${standIn.url}#live/history?${new URLSearchParams({ repo, open: `app:${repo}|${original}`,
+          at: env, incident: id, ...(incidentRepo ? { incident_repo: incidentRepo } : {}) })}`;
+        let refused = false, previewCurrent = true, wrongHost = false;
+        try {
+          await p.route(/\/v1\/ship\/history(?:\?|$)/, route => route.fulfill({ json: { can_decide: false, repos: [{ repo,
+            history: entries.map(row => ({ ...row, incident_repo: incidentRepo })), environments: [{
+            target, environment: env, commit: sha, state: "live", healthy: true, url: null, at: entries[1]!.at, deploy: replacement, verified: true,
+            rehearsal: false, database: null }, { target, environment: "preview", commit: sha, state: "live", healthy: true, url: null,
+            at: entries[2]!.at, deploy: previewCurrent ? preview : "ship-20261222T100100Z-dddddd", verified: true, rehearsal: false, database: null }] }] } }));
+          await p.route(/\/v1\/ship\/incidents\?/, route => route.fulfill(refused ? { status: 403, json: {} } : { json: {
+            repo: wrongHost ? publicRepo : new URL(route.request().url()).searchParams.get("repo") === (incidentRepo ?? repo) ?
+              (incidentRepo ?? repo) : null, incidents: [
+            { id: first, deploy_id: original, target, environment: env, release: sha, opened, team: "billing", orders: ["c".repeat(64)],
+              acknowledged_at: "2026-12-21T12:05:00.000Z", escalated_at: "2026-12-21T12:03:00.000Z", overdue: false },
+            { id: second, deploy_id: replacement, target, environment: env, release: sha, opened: "2026-12-22T11:00:00.000Z", team: "billing", recovered_at: recovered },
+            { id: third, deploy_id: preview, target, environment: "preview", release: sha, opened: "2026-12-22T11:00:00.000Z", team: "billing" },
+          ] } }));
+          await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: env })}`);
+          const live = p.getByRole("link", { name: "Payment incidents for this deployment" });
+          await live.waitFor();
+          ok((await live.getAttribute("href"))?.includes(replacement), "Live links only to the current signed deployment when both used the same commit");
+          await p.goto(incidentUrl(first));
+          const panel = p.getByRole("region", { name: "Payment incident evidence" });
+          await panel.getByText("Verified recovery time is unknown.", { exact: false }).waitFor();
+          await panel.getByText("Acknowledged", { exact: false }).waitFor();
+          await panel.getByText("Escalated", { exact: false }).waitFor();
+          await panel.getByText("This evidence stays with the selected deployment.", { exact: false }).waitFor();
+          await panel.getByText("Review the incident with billing using this deployment’s retained records.", { exact: false }).waitFor();
+          eq(await panel.getByText("--environment preview", { exact: false }).count(), 0, "staging history offers no preview instruction");
+          eq(await panel.getByText("Signed recovery confirmed", { exact: false }).count(), 0, "replacement recovery cannot close the old incident");
+          ok((await p.getByRole("link", { name: "a different recorded deployment" }).getAttribute("href"))?.includes(replacement), "replacement is a separate exact link");
+          await p.goto(incidentUrl(second));
+          await panel.getByText("The selected incident could not be confirmed", { exact: false }).waitFor();
+          eq(await panel.getByText(first, { exact: false }).count(), 0, "a mismatched incident link never falls back to another incident");
+          await p.goto(incidentUrl(first));
+          await panel.getByText("Verified recovery time is unknown.", { exact: false }).waitFor();
+          refused = true;
+          await panel.getByRole("button", { name: "Refresh incident evidence" }).press("Enter");
+          await panel.getByText("This sign-in cannot read the incident", { exact: false }).waitFor();
+          eq(await panel.getByText(first, { exact: false }).count(), 0, "denial removes previously read evidence");
+          eq(await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, "incident History fits the phone");
+          refused = false;
+          const exactPreview = `${standIn.url}#live/history?${new URLSearchParams({ repo, open: `app:${repo}|${preview}`, at: "preview", incident: third })}`;
+          await p.goto(exactPreview);
+          const previewCheck = panel.getByText("loki journeys check --at live --target orders --environment preview", { exact: true });
+          await previewCheck.waitFor();
+          await panel.getByText("after settlement", { exact: false }).waitFor();
+          previewCurrent = false;
+          await panel.getByRole("button", { name: "Refresh incident evidence" }).press("Enter");
+          await panel.getByText("This evidence stays with the selected deployment.", { exact: false }).waitFor();
+          eq(await previewCheck.count(), 0, "a deployment that cannot be confirmed current offers no monitor command");
+          repo = "github.enterprise.test/acme/payments";
+          incidentRepo = "github.enterprise.test:8443/acme/payments";
+          wrongHost = true;
+          await p.goto(incidentUrl(first));
+          await p.reload();
+          await panel.getByText("The Hub could not match a single incident history", { exact: false }).waitFor();
+          eq(await panel.getByText(first, { exact: false }).count(), 0, "same-slug public data cannot answer an enterprise link");
+          wrongHost = false;
+          await panel.getByRole("button", { name: "Retry incidents" }).press("Enter");
+          await panel.getByText("Verified recovery time is unknown.", { exact: false }).waitFor();
+        } finally { await p.close(); }
       });
       await leg("frame D8 (goals H6): axe-core finds nothing on the frame's pages, with goals in them, at desktop and 375 px, in light and dark", async () => {
         const bad: string[] = [], crooked: string[] = [];
@@ -3845,6 +4344,69 @@ function learnAnswer(can: string[] | null = null, act = true): Record<string, un
     alone: { repo: "acme/api", say: "Loki may merge nothing by itself here.", kinds: [{ category: "docs", allowed: false, by: null, at: null, taken_back: { at: "2026-12-01T00:00:00Z", why: "it was reverted", pr_url: "https://github.com/acme/api/pull/4", by: null }, record, can: can ?? ["allow"], say: "Loki does not merge docs changes by itself." }],
       log: [{ at: "2026-12-01T00:00:00Z", act: "take_back", category: "docs", by: null, why: "it was reverted", pr_url: null, record: null }] } };
 }
+await leg("local writer learning uses the exact retained receipt and distinguishes reported repair from restoration", async () => {
+  const L = await import(join(ui, "components/Learning.tsx"));
+  const program = "a".repeat(16), sha = "f".repeat(64), repo = "acme/api", target = "orders", stage = "preview";
+  const id = (x: string) => `ship-20261229T100000Z-${x.repeat(6)}`;
+  const ts = (second: string) => `2026-12-29T10:00:${second}.000Z`;
+  const now = Date.parse(ts("08"));
+  const receipt = { rehearsed: true as const, program, move_id: id("a"), target, environment: stage as "preview",
+    assignment_sha256: sha, workspace_sha256: sha, heads_sha256: sha, composite_sha256: sha, review_sha256: sha, protected_sha256: sha };
+  const scope = { goal_sha256: program + "f".repeat(48), expectation_sha256: sha, installation_sha256: sha, release_sha256: sha, boundary_sha256: sha };
+  const report = { scope: "rehearsal", ...scope, composite_sha256: sha, target, environment: stage, move: receipt.move_id,
+    record: id("b"), sha256: sha, generation: 2, samples: 2, value: 1, started_at: ts("03"),
+    ended_at: ts("06"), observed_at: ts("07"), expires_at: ts("40") };
+  const incident = { miss: id("c"), miss_sha256: sha, state: "awaiting_observation", repair: { record: id("d"), reported_at: ts("02"), reference: "repair-1" } };
+  const plan = { rehearsal: true as const, ready: false, held: null, program, target, targets: [target], environment: stage as "preview",
+    receipt, steps: [{ service: repo, commit: "a".repeat(40) }, { service: "acme/worker", commit: "b".repeat(40) }],
+    writer_evidence: { repo, item_id: "q-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", result_sha256: sha },
+    protected_members: [[repo, ".", "a"], ["acme/worker", "worker", "b"]].map(([member, alias, head]) => ({
+      alias: alias!, host: "github.example.test", repo: member!, base_ref: "refs/heads/main",
+      base_sha: "c".repeat(40), start_sha: "c".repeat(40), head: head!.repeat(40), tree: "d".repeat(40), archive_sha256: sha,
+    })),
+    observation: { ...scope, observer_sha256: sha, deployed_at: ts("00"), next_generation: 3,
+      observation: "missed" as const, promotion_hold: "missed" as const, measurement: { ...report, incident } } };
+  const read = (p: Parameters<typeof L.localEvidence>[0], n = now) => L.localEvidence(p, repo, program, target, stage, n);
+  const missing = read({ ...plan, writer_evidence: undefined }), wrong = read({ ...plan, writer_evidence: { ...plan.writer_evidence, repo: "acme/worker" } });
+  const moved = read({ ...plan, receipt: { ...receipt, move_id: id("e") } });
+  ok0(!missing && !wrong && !moved, "missing terminal proof, foreign repo and wrong move must remain held");
+  const repaired = read(plan);
+  const newer = read({ ...plan, writer_evidence: { ...plan.writer_evidence, result_sha256: "e".repeat(64) } });
+  const reordered = read({ ...plan, steps: [...plan.steps].reverse() });
+  const differentArchive = read({ ...plan, protected_members: plan.protected_members.map((member, n) =>
+    n === 0 ? { ...member, archive_sha256: "d".repeat(64) } : member) });
+  const reversedRoster = read({ ...plan, protected_members: [...plan.protected_members].reverse() });
+  const missingWriter = read({ ...plan, protected_members: plan.protected_members.slice(0, 1) });
+  const otherGroup = read({ ...plan, receipt: { ...receipt, protected_sha256: "9".repeat(64) } });
+  ok0(!otherGroup && !missingWriter && !!differentArchive && !reversedRoster && !!repaired &&
+    JSON.stringify(repaired.pin) !== JSON.stringify(differentArchive.pin),
+    "a foreign release, incomplete roster, substituted archive or reordered grant cannot reopen the original pin");
+  ok0(!!repaired && !!newer && !!reordered && JSON.stringify(repaired.pin) !== JSON.stringify(newer.pin) &&
+    JSON.stringify(repaired.pin) !== JSON.stringify(reordered.pin), "the learning pin must change with terminal output or the ordered heads");
+  const restored = { ...plan, observation: { ...plan.observation, observation: "met" as const, promotion_hold: undefined, measurement: { ...report, value: 0,
+    incident: { ...incident, state: "target_restored", restored_by: report.record, restored: {
+      record: report.record, sha256: sha, started_at: ts("03"), admitted_at: ts("07"),
+    } } } } };
+  const draw = (evidence: ReturnType<typeof read>) => evidence ? renderToStaticMarkup(createElement(L.LocalLearningSummary, { evidence, stage, target })) : "";
+  const miss = draw(repaired), met = draw(read(restored)), stale = draw(read(restored, Date.parse(ts("45"))));
+  const pending = draw(read({ ...plan, observation: { ...plan.observation,
+    observation: "pending", next_generation: 1, promotion_hold: "missing", measurement: undefined } }));
+  const heldStale = draw(read({ ...restored, observation: { ...restored.observation,
+    observation: "stale", promotion_hold: "stale" } }, Date.parse(ts("45"))));
+  ok0(miss.includes("missed the target") && miss.includes("Operator-reported repair") && miss.includes("promotion check is held") &&
+    !miss.includes("confirmed local restoration"),
+    "a reported repair must not close a miss");
+  ok0(met.includes("confirmed local restoration") && met.includes("local regression example") &&
+    stale.includes("observation expired") && !stale.includes("confirmed local restoration"), "restoration requires a fresh window");
+  ok0(pending.includes("Waiting for a signed observation") && pending.includes("promotion check is held") &&
+    heldStale.includes("observation expired") && heldStale.includes("promotion check is held"), "missing and stale holds name their observation state");
+  for (const promotion_hold of ["missing", "missed", "stale"] as const)
+    ok0(!read({ ...restored, observation: { ...restored.observation, promotion_hold } }),
+      "a current met report cannot borrow a contradictory promotion hold");
+  ok0(!read({ ...restored, observation: { ...restored.observation, measurement: { ...report, scope: "deployment" } } }) &&
+    !read({ ...restored, observation: { ...restored.observation, measurement: undefined } }),
+    "strong wording requires a locally scoped signed observation");
+});
 await leg("learning U1 to U4 and U7: the kept number leads with its sentence and the cost line; the three sections; no button that the server did not offer; loading, empty, error and no checkout", async () => {
   const L = await import(join(ui, "components/Learning.tsx")), m = await import(join(ui, "components/Montrics.tsx"));
   const view = (data: unknown, err: unknown = null): string => renderToStaticMarkup(createElement(L.LearningView, { data, err, busy: false, said: null, onRetry() {}, onAct() {} }));
@@ -4197,7 +4759,28 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
     st.keepDraft({ text: "Fix the totals", pick: "api" });
     eq([st.takeDraft(), st.takeDraft()], [{ text: "Fix the totals", pick: "api" }, null], "the draft, read once");
     ok0(box.includes("keepDraft({ text, pick })") && box.includes("setPick(d.pick)"), "the choice is left behind");
-    ok0(box.includes('useEffect(() => { setPick(""); }, [defaultRepo]);') && !/setPick\(""\); void loadChoices/.test(box), "a new repository in the list empties the choice");
+    ok0(box.includes('useEffect(() => { setPick(defaultRepo ?? ""); }, [defaultRepo]);') && !/setPick\(""\); void loadChoices/.test(box), "a new repository in the list leaves the choice intact");
+  });
+  await leg("start handoff clears the old brief and repository on scope changes", async () => {
+    const st = await import(join(ui, "lib/started.ts"));
+    const { StartedLine } = await import(join(ui, "components/Started.tsx"));
+    const globals = globalThis as { LOKI_CONTROL_BASE?: string }, original = globals.LOKI_CONTROL_BASE;
+    const saved = { text: "Fix the original totals", pick: "original/payments" };
+    const note = { what: saved.text, where: saved.pick, kind: "idea" as const, phase: "queued" as const,
+      folder: null, poll: null, run: null, said: null, at: 0 };
+    try {
+      globals.LOKI_CONTROL_BASE = "/origin-a";
+      st.noteStarted(note);
+      ok0(draw(StartedLine, {}).includes(saved.text), "same-session handoff remains visible");
+      st.keepDraft(saved);
+      globals.LOKI_CONTROL_BASE = "/origin-b";
+      eq(st.takeDraft(), null, "a second Hub cannot consume the original draft");
+      ok0(!draw(StartedLine, {}).includes(saved.text), "a second Hub cannot display the original acknowledgement");
+      globals.LOKI_CONTROL_BASE = "/origin-a";
+      st.keepDraft(saved); st.clearStartMemory();
+      eq(st.takeDraft(), null, "the App scope-change reset drops a same-Hub draft");
+      ok0(!draw(StartedLine, {}).includes(saved.text), "the App scope-change reset clears the acknowledgement");
+    } finally { st.clearStartMemory(); globals.LOKI_CONTROL_BASE = original; }
   });
   // Plant: take "live" out of HUB_SET in lib/router.ts.
   await leg("frame: every address of the table opens its place, and every address href gives is one the router knows", async () => {

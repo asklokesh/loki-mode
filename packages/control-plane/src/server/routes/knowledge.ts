@@ -4,6 +4,7 @@
 // organisations on, and refuse until the organisation has a sign-in set up. The permission check, the audit row and the stale marks are in
 // loki-ts/src/knowledge/knowledge.ts, not here.
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -19,7 +20,7 @@ import { anyWaiting, dueForLook, isAddress, LOOK_EVERY_MS, readPush, recordPush 
 import { INDEX_FILE, knowledgeDir, KnowledgeStore, lastMeasured, LOCAL, type ItemState } from "../../../../../loki-ts/src/knowledge/store.ts";
 import { dbOf, isPgUrl } from "../../db/migrate.ts";
 import { getProvider } from "../../db/people.ts";
-import { holdsOf, ownerOrg, tenantOf } from "../../db/tenancy.ts";
+import { holdsOf, ownerOrg, standingNow, tenantOf, tokenScopesNow } from "../../db/tenancy.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
@@ -101,6 +102,7 @@ const MANY_ID = /^km-[0-9a-f]{12}$/;
 const MANY_PLACE_MAX = 2000;
 const WITH_SECRET = /^https?:\/\/[^/]*@/i; // the check keepClone makes: a user name or a token in an address
 const RELIST_TTL_MS = 10 * 60_000;
+const manyReview = (r: ManyRecord): string => createHash("sha256").update(JSON.stringify(["loki.connect-review/1", r])).digest("hex");
 
 /** The counts of a list's rows, as the page words them. */
 export function manyCounts(rows: readonly ManyRow[]): Record<ManyRow["state"], number> {
@@ -160,9 +162,9 @@ export function mount(ctx: RouteCtx): void {
     const at = where(c, false);
     if (at instanceof Response) return at;
     try {
-      return c.json({ notice: DATA_NOTICE, files: listFolder(at.dir).map((f) => ({ ...f, text: "" })) });
-    } catch (e) {
-      return c.json({ error: broke(e) }, 500);
+      return c.json({ notice: DATA_NOTICE, files: listFolder(at.dir).map(({ revision: _, ...f }) => ({ ...f, text: "" })) });
+    } catch {
+      return c.json({ error: "The local knowledge folder could not be read." }, 500);
     }
   });
   ctx.app.get("/v1/knowledge/folder/file", (c) => {
@@ -172,35 +174,37 @@ export function mount(ctx: RouteCtx): void {
     if (!inFolder(path)) return outside(c);
     try {
       const found = readFolderFile(at.dir, path);
-      return found ? c.json(found) : c.json({ error: "This file is no longer kept." }, 404);
-    } catch (e) {
-      return c.json({ error: broke(e) }, 500);
+      return found ? c.json(found, 200, { "cache-control": "no-store" }) : c.json({ error: "This file is no longer kept." }, 404);
+    } catch {
+      return c.json({ error: "This local knowledge file could not be read." }, 500);
     }
   });
   /** One change to one file, with its one audit row. */
-  const change = (c: Context, kind: string, act: (dir: string, path: string) => object): Response => {
+  const change = async (c: Context, kind: string, edit: boolean): Promise<Response> => {
+    const body = (await c.req.json().catch(() => null)) as { text?: unknown; revision?: unknown } | null;
     const at = where(c, true);
     if (at instanceof Response) return at;
     const path = c.req.query("path") ?? "";
     if (!inFolder(path)) return outside(c);
+    const { revision, text } = body ?? {};
+    if (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
+      return c.json({ error: "Open the current file before changing it.", code: "folder_revision_required" }, 428);
+    if (edit && (typeof text !== "string" || text.trim() === "")) return c.json({ error: "text is required" }, 400);
     const row = { kind, target: `${at.repo}:${path}` };
     try {
-      const done = act(at.dir, path);
+      const done = edit && typeof text === "string"
+        ? correctFolderFile(at.dir, path, text, actorLabel(), revision)
+        : deleteFolderFile(at.dir, path, actorLabel(), revision);
       const refused = "refused" in done ? String(done.refused) : null;
       audit(ctx.db, { ...row, result: refused === null ? "ok" : "refused", ...(refused === null ? {} : { detail: refused }) });
       return c.json(done, refused === null ? 200 : 409);
     } catch (e) {
       audit(ctx.db, { ...row, result: "error", detail: broke(e) });
-      return c.json({ error: broke(e) }, 500);
+      return c.json({ error: "The local knowledge file change could not be confirmed. Reopen the file to check its state." }, 500);
     }
   };
-  ctx.act.put("/v1/knowledge/folder/file", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { text?: unknown } | null;
-    const text = body?.text;
-    if (typeof text !== "string" || text.trim() === "") return c.json({ error: "text is required" }, 400);
-    return change(c, "knowledge.folder.correct", (dir, path) => correctFolderFile(dir, path, text, actorLabel()));
-  });
-  ctx.act.delete("/v1/knowledge/folder/file", (c) => change(c, "knowledge.folder.delete", (dir, path) => deleteFolderFile(dir, path, actorLabel())));
+  ctx.act.put("/v1/knowledge/folder/file", (c) => change(c, "knowledge.folder.correct", true));
+  ctx.act.delete("/v1/knowledge/folder/file", (c) => change(c, "knowledge.folder.delete", false));
   if (network && !ctx.tenancy) return; // a Hub on the network with organisations off cannot tell one reader from another
   /** Whose knowledge this request may ask for, and as whom; or why it may not. */
   const asked = (c: Context): { k: Knowledge; who: Who } | Response => {
@@ -278,7 +282,10 @@ export function mount(ctx: RouteCtx): void {
     }
   };
   /** A folder is a path of this machine, and the page never gets one: a row keeps its name and its address. */
-  const clean = (r: ManyRecord): ManyRecord => ({ ...r, rows: r.rows.map((x) => ({ ...x, folder: null })) });
+  const clean = (r: ManyRecord) => {
+    const { add_attempt: _attempt, ...visible } = r;
+    return { ...visible, review_token: manyReview(r), rows: r.rows.map((x) => ({ ...x, folder: null })) };
+  };
   /** Who may list and add here: on this machine its owner (a person, never an agent or a run); on a Hub people sign in to, an admin of the organisation not held to some repositories. */
   const connectGate = (c: Context, write: boolean): { org: string | null; store: KnowledgeStore } | Response => {
     const a = currentActor();
@@ -305,36 +312,68 @@ export function mount(ctx: RouteCtx): void {
     }
   };
   /** The rows that were added are read for search in a process of its own (an indexer takes minutes), then every added folder is a repository Start can pick. */
-  const goOn = (id: string, store: KnowledgeStore, org: string | null): void => {
-    running.set(id, { org: store.tenant });
-    stopped.delete(id);
+  const goOn = (id: string, store: KnowledgeStore, org: string | null, review: string): "running" | "changed" | "refused" | "unconfirmed" => {
+    const actor = currentActor();
+    const launch: { state: "running" | "changed" | "refused" | "unconfirmed" } = { state: "unconfirmed" };
     const index = new CodeIndex(dir), k = new Knowledge(store, index, { env: childEnv() });
     void (async () => {
       try {
-        const rec = await addListed(k, id, () => undefined, connectSeam.deps);
+        const rec = await addListed(k, id, () => undefined, connectSeam.deps, {
+          check(current) {
+            if (org !== null && (!actor || actor.kind !== "user" || !actor.userId ||
+                !tokenScopesNow(ctx.db, actor.tokenId)?.includes("org:admin") || standingNow(ctx.db, org, actor.userId).repos !== null)) {
+              launch.state = "refused";
+              throw new Error("Import approval is unavailable.");
+            }
+            if (manyReview(current) !== review) { launch.state = "changed"; throw new Error("Import review has changed."); }
+          },
+          saved() {
+            launch.state = "running";
+            running.set(id, { org: store.tenant });
+            stopped.delete(id);
+          },
+        });
+        if (launch.state !== "running") return;
         remember(k, rec);
         await syncApart(ctx.startBin ?? "loki", null, file, org ?? (store.tenant || null));
         audit(ctx.db, { kind: "knowledge.connect.add", target: id, result: "ok", detail: `${manyCounts(rec.rows).added} added of ${rec.listed}` });
       } catch (e) {
-        stopped.set(id, homeless(String((e as Error).message)));
-        audit(ctx.db, { kind: "knowledge.connect.add", target: id, result: "error", detail: homeless(String((e as Error).message)) });
+        if (launch.state === "running") {
+          stopped.set(id, homeless(String((e as Error).message)));
+          audit(ctx.db, { kind: "knowledge.connect.add", target: id, result: "error", detail: homeless(String((e as Error).message)) });
+        }
       } finally {
-        index.close();
-        running.delete(id);
+        try { index.close(); } finally { if (launch.state === "running") running.delete(id); }
       }
     })();
+    // addListed validates and writes the durable generation synchronously,
+    // before its first await. A response must never credit an unsaved claim.
+    return launch.state;
   };
   const connectPost = async (c: Context): Promise<Response> => {
     const g = connectGate(c, true);
     if (g instanceof Response) return g;
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "send JSON" }, 415);
-    const body = (await c.req.json().catch(() => null)) as { place?: unknown; add_anyway?: unknown; go?: unknown; id?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { place?: unknown; add_anyway?: unknown; go?: unknown; id?: unknown; review_token?: unknown } | null;
     if (body === null || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "send a JSON object with place" }, 400);
     if (body.go === true) {
       const rec = typeof body.id === "string" ? mineOf(body.id, g.org) : null;
       if (!rec) return c.json({ error: typeof body.id === "string" && MANY_ID.test(body.id) ? "No such list. Press List them again." : "Press List them first; the add goes on from that list.", code: "no_list" }, typeof body.id === "string" && MANY_ID.test(body.id) ? 404 : 400);
-      if (rec.done_at === null && !running.has(rec.id)) goOn(rec.id, g.store, g.org);
-      return c.json({ id: rec.id }, 202);
+      if (body.review_token !== undefined && (typeof body.review_token !== "string" || !/^[a-f0-9]{64}$/.test(body.review_token)))
+        return c.json({ error: "Read this import again before adding.", code: "bad_import_review" }, 400);
+      if (rec.done_at !== null || running.has(rec.id)) return body.review_token === undefined
+        ? c.json({ id: rec.id }, 202)
+        : c.json({ id: rec.id, state: rec.done_at ? "done" : "running", replayed: true }, 202);
+      if (body.review_token === undefined)
+        return c.json({ error: "Read this import by ID, review the current rows, then send its review_token with Add.", code: "import_review_required" }, 409);
+      const review = manyReview(rec);
+      if (body.review_token !== review)
+        return c.json({ error: "This import changed. Review the current rows before adding.", code: "import_changed" }, 409);
+      const state = goOn(rec.id, g.store, g.org, review);
+      if (state === "running") return c.json({ id: rec.id, state, replayed: false }, 202);
+      if (state === "refused") return c.json({ error: "Import approval is unavailable.", code: "import_refused" }, 403);
+      if (state === "changed") return c.json({ error: "This import changed. Review the current rows before adding.", code: "import_changed" }, 409);
+      return c.json({ error: "The import start could not be confirmed. Read this import again.", code: "import_unconfirmed" }, 409);
     }
     const place = typeof body.place === "string" ? body.place.trim() : "";
     if (place === "" || place.length > MANY_PLACE_MAX || /[\u0000-\u001f]/.test(place)) return c.json({ error: "Give a folder that holds your checkouts, or the address of your organisation on your code host.", code: "bad_place" }, 400);
@@ -360,6 +399,9 @@ export function mount(ctx: RouteCtx): void {
   const connectList = (c: Context): Response => {
     const g = connectGate(c, false);
     if (g instanceof Response) return g;
+    c.header("Cache-Control", "no-store");
+    const open = allRecords().filter((r) => (g.org === null || r.org === g.org) && r.done_at === null).map((r) => manySummary(r, running.has(r.id)));
+    if (c.req.query("pending_only") === "1") return c.json({ open, new: [], looked_at: null });
     const mem = looked.get(g.store.tenant) ?? { at: 0, found: [], asking: false };
     looked.set(g.store.tenant, mem);
     if (!mem.asking && Date.now() - mem.at > RELIST_TTL_MS && g.store.sources().length > 0) {
@@ -375,12 +417,12 @@ export function mount(ctx: RouteCtx): void {
         }
       })();
     }
-    const open = allRecords().filter((r) => (g.org === null || r.org === g.org) && r.done_at === null).map((r) => manySummary(r, running.has(r.id)));
     return c.json({ open, new: mem.found.filter((f) => f.new_rows.length > 0).map((f) => ({ place: f.place, new_rows: f.new_rows.map((x) => ({ ...x, folder: null })) })), looked_at: mem.at === 0 ? null : new Date(mem.at).toISOString() });
   };
   const connectOne = (c: Context): Response => {
     const g = connectGate(c, false);
     if (g instanceof Response) return g;
+    c.header("Cache-Control", "no-store");
     const rec = mineOf(c.req.param("id") ?? "", g.org);
     return rec ? c.json({ ...clean(rec), counts: manyCounts(rec.rows), running: running.has(rec.id), error: stopped.get(rec.id) ?? null }) : c.json({ error: "No such list.", code: "no_list" }, 404);
   };

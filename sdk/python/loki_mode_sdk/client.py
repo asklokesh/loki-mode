@@ -340,7 +340,7 @@ class AutonomiClient:
         """Not available: stop a run where it runs."""
         raise _unavailable(
             "cancel_run",
-            "run `loki stop` in the run's repository (or POST /v1/control/stop on a loopback Control Plane)",
+            'POST /v1/control/stop with {"run_id":"<run ID>"} on a loopback Control Plane, or run `loki stop` in the repository',
         )
 
     def replay_run(self, run_id: str) -> Run:

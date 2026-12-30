@@ -91,7 +91,8 @@ export function startServices(specs: readonly ServiceSpec[], env: NodeJS.Process
     const up = run(["start", id], left());
     if (up.status !== 0) return fail(`did not start: ${last(up.stderr)}`);
     for (;;) {
-      const [running, health] = run(["inspect", "-f", "{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", id], left()).stdout.trim().split(" ");
+      const inspected = run(["inspect", "-f", "{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", id], left());
+      const [running, health] = inspected.status === 0 ? inspected.stdout.trim().split(" ") : [];
       if (running === "true" && health === "healthy") { out.started.push(s.name); return; }
       if (running === "true" && !health) {
         const seen = run(["exec", id, "cat", "/proc/net/tcp", "/proc/net/tcp6"], left());
@@ -99,7 +100,7 @@ export function startServices(specs: readonly ServiceSpec[], env: NodeJS.Process
         if (seen.status === 126 || seen.status === 127) return fail("it has no health check and Loki cannot see whether it listens");
       }
       if (left() <= 0) return fail(late);
-      if (running !== "true") return fail("stopped right after start");
+      if (running === "false") return fail("stopped right after start");
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
     }
   });

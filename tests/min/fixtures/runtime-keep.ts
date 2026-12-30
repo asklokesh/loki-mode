@@ -52,15 +52,32 @@ try {
   check("watchParent calls onGone once when the parent is gone", gone === 1);
   stop();
   const kid = join(tmp, "kid.ts"), starter = join(tmp, "starter.ts");
-  writeFileSync(kid, `const { endWithStarter } = await import(${JSON.stringify(src("util/run_control.ts"))}); endWithStarter(process.env, 50); console.log(process.pid); setInterval(() => {}, 1000);`);
-  writeFileSync(starter, `Bun.spawn([process.execPath, ${JSON.stringify(kid)}], { stdout: "inherit", env: { ...process.env, LOKI_E10_END_WITH: String(process.pid) } }); setInterval(() => {}, 1000);`);
-  const first = Bun.spawn([process.execPath, starter], { stdout: "pipe" }), kidPid = Number(new TextDecoder().decode((await first.stdout.getReader().read()).value)), lives = (): boolean => { try { process.kill(kidPid, 0); return true; } catch { return false; } };
-  await new Promise((r2) => setTimeout(r2, 200));
-  const before = lives();
-  first.kill("SIGKILL");
-  for (let i = 0; i < 40 && lives(); i++) await new Promise((r2) => setTimeout(r2, 50));
-  check("a run that ends with its starter lives while it does and stops after a hard kill of it", before && !lives());
-  if (lives()) process.kill(kidPid, "SIGKILL");
+  // The grandchild reports its own shutdown and has a separate hard deadline.
+  // Never signal a PID parsed from stdout, even during cleanup.
+  const stopped = join(tmp, "stopped");
+  writeFileSync(kid, `
+    import { writeFileSync } from "node:fs";
+    setTimeout(() => process.exit(124), 5000);
+    const { endWithStarter } = await import(${JSON.stringify(src("util/run_control.ts"))});
+    process.once("SIGTERM", () => { writeFileSync(${JSON.stringify(stopped)}, String(process.pid)); process.exit(0); });
+    endWithStarter(process.env, 50);
+    console.log(process.pid);
+  `);
+  writeFileSync(starter, `Bun.spawn([process.execPath, ${JSON.stringify(kid)}], { stdout: "inherit", env: { ...process.env, LOKI_E10_END_WITH: String(process.pid) } }); setTimeout(() => process.exit(124), 8000);`);
+  const first = Bun.spawn([process.execPath, starter], { stdout: "pipe" });
+  const childStopped = (): string => { try { return readFileSync(stopped, "utf8"); } catch { return ""; } };
+  let kidPid = "", before = false;
+  try {
+    kidPid = new TextDecoder().decode((await first.stdout.getReader().read()).value).trim();
+    await Bun.sleep(200);
+    before = /^[1-9][0-9]*$/.test(kidPid) && Number(kidPid) > 1 && first.exitCode === null && first.signalCode === null && !childStopped();
+  } finally {
+    if (first.exitCode === null && first.signalCode === null) first.kill("SIGKILL");
+    await first.exited;
+  }
+  for (let i = 0; i < 40 && !childStopped(); i++) await Bun.sleep(50);
+  check("a run that ends with its starter lives while it does and stops after a hard kill of it",
+    before && first.signalCode === "SIGKILL" && childStopped() === kidPid);
 
   const s = await import(src("contrib/slack_inbound.ts"));
   const dd = join(tmp, "dedup");

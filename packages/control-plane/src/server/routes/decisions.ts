@@ -23,22 +23,25 @@ import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { DISPLAY_READY, displayLabel } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { DEFAULT_PUSH_SH, runPrReady, runReceiptStatus } from "../../../../../loki-ts/src/engine10/stages/pr.ts";
+import { verifyReceipt } from "../../../../../loki-ts/src/engine10/verify_cmd.ts";
+import { signedLine } from "../../../../../loki-ts/src/engine10/pr_body.ts";
 import { headCovered, sealedHeadOf, type SealedHead } from "../../../../../loki-ts/src/util/sealed_head.ts";
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts";
 import { findRun, keptRun, withMirrorLock } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { policyGate, type PolicyGate } from "../../../../../loki-ts/src/util/run_outputs.ts";
+import { repeatedName } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { stopOrderOf } from "../../../../../loki-ts/src/util/run_control.ts";
 import { actorLabel, currentActor } from "../actor.ts";
-import { audit } from "../audit.ts";
+import { audit, recordAction } from "../audit.ts";
 import type { Db } from "../../db/migrate.ts";
 import { isLoopbackHost, runInOrg } from "../auth.ts";
 import { defaultGh, managedWorktree, notLocalSentence, runBaseOf, runFileOf, runFolderOf, type GhRunner } from "../repos.ts";
-import { readRunJson } from "../diffstat.ts";
+import { readRunJson, runJsonState } from "../diffstat.ts";
 import { mergedNoOpen, noNewStart, resultLines } from "../result_lines.ts";
 import { stoppedFor } from "../stopper.ts";
 import { commandFailed } from "../error_words.ts";
-import { changeAt } from "../../../../../loki-ts/src/integrations/host_names.ts";
+import { changeAt, hostOf } from "../../../../../loki-ts/src/integrations/host_names.ts";
 import { otherHostFor } from "../../../../../loki-ts/src/integrations/other_hosts.ts";
 import { holdingItems, loadEvents, runDetail, type HoldingItem, displayFactsFor } from "../runs.ts";
 import { PUBLISH_ARGV, runCollect } from "../spawn.ts";
@@ -51,6 +54,27 @@ export { headCovered, sealedHeadOf };
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SHA256 = /^[0-9a-f]{64}$/, SHA1 = /^[0-9a-f]{40}$/;
 const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]{0,9})$/;
+const PUBLISH_OPERATION = "run.publish_operation";
+const PUBLISH_HELD = { error: "Publication is unconfirmed. Reopen the original sealed attempt on the Hub machine as its owner to check for the retained pull request.", code: "publish_outcome_unknown" };
+type PublishPin = { receipt: string; repo: string; head: string; branch: string; base: string; base_ref: string };
+type HostPull = { html_url?: unknown; number?: unknown; id?: unknown; created_at?: unknown; body?: unknown;
+  head?: { ref?: unknown; sha?: unknown; repo?: { full_name?: unknown } };
+  base?: { ref?: unknown; sha?: unknown; repo?: { full_name?: unknown } } };
+
+/** A positive observation of this exact change. Empty, unreadable and moved
+ * host responses all leave publication held. */
+export function observedPublication(p: HostPull | null, pin: PublishPin, candidate: { url: string; number: string; run: string; reservedAt: string; recordedAt: string }): number | null {
+  const reservedAt = Date.parse(candidate.reservedAt);
+  const recordedAt = Date.parse(candidate.recordedAt);
+  const project = (value: unknown) => typeof value === "string" && value.toLowerCase() === pin.repo;
+  return p?.html_url === candidate.url && String(p.number) === candidate.number &&
+    typeof p.id === "number" && Number.isSafeInteger(p.id) && p.id > 0 &&
+    p.base?.ref === pin.base_ref && p.base.sha === pin.base && project(p.base.repo?.full_name) &&
+    p.head?.ref === pin.branch && p.head.sha === pin.head && project(p.head.repo?.full_name) &&
+    typeof p.created_at === "string" && Date.parse(p.created_at) >= reservedAt && Date.parse(p.created_at) <= recordedAt &&
+    typeof p.body === "string" && p.body.split(/\r?\n/).filter(line => line === signedLine(candidate.run, pin.receipt, true)).length === 1
+    ? p.id : null;
+}
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
 export const MAX_BODY = 8_000, MAX_ITEM = 300, MAX_NOTE = 1_000;
 export const DECISIONS = ["fair", "not_fair"] as const;
@@ -107,15 +131,6 @@ export function prUrlIn(text: string): string | null {
   const all = [...text.matchAll(/https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}\/pull\/[1-9][0-9]{0,9}(?![0-9A-Za-z/])/g)].map((m) => m[0]);
   const last = all.length ? all[all.length - 1]! : null;
   return last && PR_URL.test(last) ? last : null;
-}
-/** Why the pull request was not opened, and what to do, in one plain sentence: by the class the push step gave its failure, never its own words. */
-export function publishFailedSay(printed: string, exit: number | null): string {
-  const cls = /\[class: ([a-z-]+)\]/.exec(printed)?.[1], not = "so the pull request was not opened";
-  if (exit === null) return `Loki did not finish, ${not}. Try again in a few minutes.`;
-  if (cls === "auth") return `The code host did not accept the sign-in of the computer that runs this Hub, ${not}. Sign in there, then press again.`;
-  if (cls === "network" || cls === "rate-limit") return `The code host did not answer, ${not}. Try again in a few minutes.`;
-  if (cls === "policy") return `A rule of the repository or its code host refused the change, ${not}. Ask the person who keeps that rule.`;
-  return "The pull request was not opened, and the work is still on its branch. Read what the command said, then press again.";
 }
 
 /** Caller text cleaned: control characters (newlines too) become one space, trimmed, capped. */
@@ -293,6 +308,101 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     try { const b = JSON.parse(text || "{}") as unknown; return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : c.json({ error: "body must be a JSON object", code: "invalid_body" }, 400); } catch { return c.json({ error: "invalid JSON", code: "invalid_json" }, 400); }
   };
 
+  const publishOrg = (source: string, run: string): string | null =>
+    (sql.query("select coalesce(org_id, (select id from orgs where owner = 1)) as org from runs where source_id = ? and run_id = ?")
+      .get(source, run) as { org: string | null } | null)?.org ?? null;
+  const publishAction = (target: string) => sql.query("select id, ts, actor, org_id, result, detail from actions where kind = ? and target = ? order by id desc limit 1")
+    .get(PUBLISH_OPERATION, target) as { id: number; ts: string; actor: string; org_id: string | null; result: string; detail: string | null } | null;
+  const publicationPin = (v: RunView, checkout: string): PublishPin | null => {
+    const origin = readOriginUrl(checkout), repo = githubRepoFromUrl(origin)?.toLowerCase();
+    if (!v.receipt || !repo || hostOf(origin ?? "") !== "github.com" || repo !== v.originRepo?.toLowerCase()) return null;
+    const sealed = sealedHeadOf(checkout, v.run, v.receipt);
+    if ("error" in sealed || !sealed.target) return null;
+    const baseRef = sealed.target.branch.replace(/^(?:refs\/remotes\/origin\/|refs\/heads\/|origin\/)/, "");
+    if (!BRANCH.test(baseRef) || baseRef.includes("..")) return null;
+    return { receipt: v.receipt, repo, head: sealed.head, branch: `loki/${v.run}`, base: sealed.target.sha, base_ref: baseRef };
+  };
+  const reconciliationOwner = (c: Context) =>
+    ctx.peerIsLoopback(c) && isLoopbackHost(c.req.header("host")) && sameOrigin(c) && currentActor()?.kind === "owner";
+  const reconciliationCandidate = (v: RunView) => {
+    const target = `${v.source}/${v.run}`, action = publishAction(target);
+    if (busy.has(`publish:${target}`) || !v.ended || v.prUrl || action?.result !== "reserved" || action.actor !== actorLabel() ||
+        action.org_id !== publishOrg(v.source, v.run)) return null;
+    const checkout = runFolderOf(db, v.source, v.run), pin = checkout && publicationPin(v, checkout);
+    if (!checkout || !pin || action.detail !== JSON.stringify(pin)) return null;
+    const dir = join(checkout, ".loki", "runs", v.run), marker = readRunJson(dir, "published-pr.json");
+    const url = marker?.["url"], recordedAt = marker?.["at"];
+    const pr = typeof url === "string" ? PR_URL.exec(url) : null;
+    if (!pr || pr[1]?.toLowerCase() !== pin.repo || marker?.["run_id"] !== v.run || marker["existing"] !== false ||
+        typeof recordedAt !== "string" || !(Date.parse(recordedAt) >= Date.parse(action.ts) && Date.parse(recordedAt) <= Date.now())) return null;
+    return { action, checkout, dir, pin, url: pr[0], number: pr[2]!, recordedAt, marker };
+  };
+  const publishState = (v: RunView) => {
+    const target = `${v.source}/${v.run}`, org = publishOrg(v.source, v.run);
+    const last = publishAction(target);
+    const pin = { source_id: v.source, run_id: v.run, receipt_sha256: v.receipt };
+    if (!last) return { ...pin, state: "ready" as const };
+    if (last.org_id === org && last.result === "published" && v.receipt && last.detail) {
+      try {
+        const proof = JSON.parse(last.detail) as { receipt: string; url: string };
+        if (proof.receipt === v.receipt && typeof proof.url === "string") return { ...pin, state: "published" as const, pr_url: proof.url };
+      } catch { /* an unreadable completion cannot settle the operation */ }
+    }
+    return { ...pin, state: "unconfirmed" as const };
+  };
+  app.get("/v1/runs/:source/:run/publish", (c) => sql.transaction(() => {
+    c.header("Cache-Control", "no-store");
+    const k = ids(c);
+    if (!k) return c.json({ error: "invalid run id", code: "invalid_run_id" }, 400);
+    const denied = scopedRefusal(c, k.source, k.run, "runs:read");
+    if (denied) return denied;
+    const v = runView(db, k.source, k.run);
+    if (!v) return c.json({ error: "run not found", code: "run_not_found" }, 404);
+    const state = publishState(v);
+    const candidate = state.state === "unconfirmed" && reconciliationOwner(c) ? reconciliationCandidate(v) : null;
+    return c.json({ ...state, ...(candidate ? { can_reconcile: true } : {}) });
+  })());
+  // An explicit reconciliation can record an existing effect. It cannot dispatch
+  // publication or interpret an absent change as evidence of no effect.
+  act.post("/v1/runs/:source/:run/publish/reconcile", async (c) => {
+    c.header("Cache-Control", "no-store");
+    if (!ctx.local(c) || !reconciliationOwner(c))
+      return c.json({ error: "Open this Hub on its machine as the owner.", code: "publish_reconcile_denied" }, 403);
+    const k = ids(c), body = await readBody(c);
+    if (body instanceof Response) return body;
+    if (!k || Object.keys(body).length !== 1 || typeof body.receipt_sha256 !== "string" || !SHA256.test(body.receipt_sha256))
+      return c.json({ error: "Choose the exact sealed attempt to reconcile.", code: "publish_receipt_changed" }, 400);
+    const target = `${k.source}/${k.run}`;
+    const held = () => c.json(PUBLISH_HELD, 409);
+    try {
+      const before = sql.transaction(() => {
+        const v = runView(db, k.source, k.run);
+        return v && v.receipt === body.receipt_sha256 ? reconciliationCandidate(v) : null;
+      })();
+      if (!before) return held();
+      const { action, dir, pin, url, number, recordedAt } = before;
+      const receiptFile = join(dir, "receipt.json");
+      const signed = async () => {
+        const result = await verifyReceipt(receiptFile);
+        return result.verdict === "VERIFIED" && !result.inFlight && result.receiptSha256 === pin.receipt;
+      };
+      if (!await signed()) return held();
+      const r = await (deps.gh ?? defaultGh)(["api", "--hostname", "github.com", "--method", "GET", `repos/${pin.repo}/pulls/${number}`]);
+      if (r.code !== 0 || r.stdout.length > 1_000_000 || repeatedName(r.stdout) !== null) return held();
+      const providerId = observedPublication(JSON.parse(r.stdout) as HostPull | null, pin, { url, number, run: k.run, reservedAt: action.ts, recordedAt });
+      if (!providerId || !await signed()) return held();
+      const confirmed = sql.transaction(() => {
+        const v = runView(db, k.source, k.run);
+        const current = v && reconciliationOwner(c) ? reconciliationCandidate(v) : null;
+        if (!v || !current || JSON.stringify(current) !== JSON.stringify(before)) return null;
+        recordAction(sql, { kind: PUBLISH_OPERATION, target, org: action.org_id, result: "published",
+          detail: JSON.stringify({ ...pin, url, provider_id: providerId, reconciled: true }) });
+        return publishState(v);
+      }).immediate();
+      return confirmed ? c.json(confirmed) : held();
+    } catch { return held(); }
+  });
+
   app.get("/v1/runs/:source/:run/decisions", (c) => sql.transaction(() => {
     const k = ids(c);
     if (!k) return c.json({ error: "invalid run id", code: "invalid_run_id" }, 400);
@@ -368,8 +478,8 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
   });
 
   // publish: a finished, sealed run whose pull request was not opened is published by the installed loki (PUBLISH_ARGV in spawn.ts, the one
-  // place its argv is spelled) in the run's own checkout. Same guards as ready: loopback only, same origin, a scoped token needs runs:write and an
-  // approver role, audited. Success is a pull request link for the run's own repository parsed from what the command printed, nothing less.
+  // place its argv is spelled) in the run's own checkout. The reservation survives lost replies and process restarts. After dispatch an ambiguous
+  // outcome stays held: an authorized read returns the retained result only for the exact current seal. A legacy local PR marker cannot settle it.
   act.post("/v1/runs/:source/:run/publish", async (c) => {
     const k = ids(c);
     const target = k ? `${k.source}/${k.run}` : "invalid";
@@ -386,10 +496,19 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     if (!v) return done(404, "refused", { error: "run not found", code: "run_not_found" });
     if (!v.ended) return done(409, "refused", { error: "the run has not finished", code: "run_not_finished" });
     if (!v.receipt) return done(409, "refused", { error: "the run has no sealed receipt, so there is nothing to publish", code: "no_receipt" });
+    if (b.receipt_sha256 !== undefined && b.receipt_sha256 !== v.receipt)
+      return done(409, "refused", { error: "The sealed result has changed. Refresh this attempt.", code: "publish_receipt_changed" });
+    const retained = publishState(v);
+    if (retained.state === "unconfirmed") return done(409, "held", PUBLISH_HELD);
+    if (retained.state === "published") return done(200, "unchanged", { ok: true, existing: true, pr_url: retained.pr_url, command: PUBLISH_ARGV("loki", k.run).slice(1).join(" ") });
     if (v.prUrl) return done(409, "refused", { error: "this run already has a pull request", code: "pr_exists", pr_url: v.prUrl });
     // A pull request an earlier publish opened (published-pr.json; the signed log is never appended, so v.prUrl stays null) is answered as success.
     const already = runDetail(db, k.source, k.run)?.delivery.published?.url ?? null;
-    if (already) return done(200, "unchanged", { ok: true, existing: true, pr_url: already, command: PUBLISH_ARGV("loki", k.run).slice(1).join(" ") }, `already published ${already}`);
+    if (already) {
+      const checkout = runFolderOf(db, k.source, k.run);
+      if (!checkout || changeAt(readOriginUrl(checkout) ?? "", already) === null) return done(409, "held", PUBLISH_HELD);
+      return done(200, "unchanged", { ok: true, existing: true, pr_url: already, command: PUBLISH_ARGV("loki", k.run).slice(1).join(" ") }, `already published ${already}`);
+    }
     if (!PUBLISHABLE.includes(String(v.label ?? ""))) return done(409, "refused", { error: `only a run labelled VERIFIED, ${DISPLAY_READY} or NOT PROVEN is published; this one reads ${v.label?.replace(/_/g, " ") ?? "no label"}`, code: "not_publishable", display_label: v.label });
     // the page and this route ask the same answer (result_lines.ts): the work is merged already, or the run changed nothing, was refused, or never tried
     const piece = pieceFor(db, k.run, undefined), merged = piece?.pr?.state === "merged" && piece.runs.some((x) => x.source_id === k.source && x.run_id === k.run) ? piece.pr.url : null;
@@ -411,18 +530,45 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
       }
       if (managedWorktree(repo) && !hasRunFolder(repo, k.source, k.run)) return gone();
       const argv = PUBLISH_ARGV(deps.bin ?? ctx.startBin ?? "loki", k.run), shown = argv.slice(1).join(" ");
-      const r = await (deps.publish ?? ((a, cwd) => runCollect(a, cwd)))(argv, repo);
-      if (r.exit !== 0) return done(502, "error", { ...commandFailed(`${r.stdout}\n${r.stderr}`, publishFailedSay(`${r.stdout}\n${r.stderr}`, r.exit)), code: "publish_failed", exit: r.exit }, `exit ${r.exit}`);
+      const origin = readOriginUrl(repo) ?? "", org = publishOrg(k.source, k.run);
+      const runDir = join(repo, ".loki", "runs", k.run);
+      const localReceipt = () => readRunJson(runDir, "receipt.json")?.["receipt_sha256"];
+      if (!origin || localReceipt() !== v.receipt)
+        return done(409, "refused", { error: "The checkout does not hold this sealed result. Restore the matching checkout and refresh.", code: "publish_receipt_changed" });
+      if (runJsonState(runDir, "published-pr.json") !== null) return done(409, "held", PUBLISH_HELD);
+      const reserved = sql.transaction(() => {
+        const fresh = runView(db, k.source, k.run);
+        if (!fresh || fresh.receipt !== v.receipt || publishOrg(k.source, k.run) !== org || scopedRefusal(c, k.source, k.run, "runs:write") ||
+          stopCovers(sql, k.source, k.run) || publishState(fresh).state !== "ready") return false;
+        recordAction(sql, { kind: PUBLISH_OPERATION, target, org, result: "reserved",
+          detail: JSON.stringify(publicationPin(fresh, repo) ?? { receipt: v.receipt }) });
+        return true;
+      }).immediate();
+      if (!reserved) return done(409, "held", PUBLISH_HELD);
+      let r: Awaited<ReturnType<typeof runCollect>>;
+      try { r = await (deps.publish ?? ((a, cwd) => runCollect(a, cwd)))(argv, repo); }
+      catch { return done(502, "held", PUBLISH_HELD); }
+      if (r.exit !== 0) return done(502, "error", { ...commandFailed(`${r.stdout}\n${r.stderr}`, PUBLISH_HELD.error), code: "publish_failed", exit: r.exit }, `exit ${r.exit}`);
       // loki start --resume prints "published run <id>: PR <url>" (or "PR reused <url>") on a new pull request and "publish: run <id> already opened its
       // pull request: <url>" when one exists; both exit 0 and both are success. Read both streams: the line goes to stdout today.
-      const printed = otherHostFor(readOriginUrl(repo) ?? "") ? null : prUrlIn(`${r.stdout}\n${r.stderr}`);
+      const printed = otherHostFor(origin) ? null : prUrlIn(`${r.stdout}\n${r.stderr}`.split(/\r?\n/).filter(line =>
+        line.startsWith(`published run ${k.run}: PR `) || line.startsWith(`publish: run ${k.run} already opened its pull request: `)).join("\n"));
       const repoOf = printed ? PR_URL.exec(printed)![1]!.toLowerCase() : null;
       // Another code host: the printed words prove nothing. The record the command wrote for this run does, when its link lies under the checkout's origin.
       const url = printed ?? (() => {
-        const rec = readRunJson(join(repo, ".loki", "runs", k.run), "published-pr.json"), link = rec?.["url"];
-        return rec?.["run_id"] === k.run && typeof link === "string" && changeAt(readOriginUrl(repo) ?? "", link) !== null ? link : null;
+        const rec = readRunJson(runDir, "published-pr.json"), link = rec?.["url"];
+        return rec?.["run_id"] === k.run && typeof link === "string" && changeAt(origin, link) !== null ? link : null;
       })();
-      if (!url || (printed && v.originRepo && repoOf !== v.originRepo.toLowerCase())) return done(502, "error", { ...commandFailed(`${r.stdout}\n${r.stderr}`, `Loki finished, but named no pull request of ${v.originRepo ?? "this repository"}, so the Hub cannot confirm that one was opened. Look at the repository's pull requests before you press again.`), code: "publish_unconfirmed" });
+      if (!url || localReceipt() !== v.receipt || readOriginUrl(repo) !== origin ||
+        (printed && (!v.originRepo || repoOf !== v.originRepo.toLowerCase() || changeAt(origin, printed) === null)))
+        return done(502, "error", { ...commandFailed(`${r.stdout}\n${r.stderr}`, PUBLISH_HELD.error), code: "publish_unconfirmed" });
+      const confirmed = sql.transaction(() => {
+        const fresh = runView(db, k.source, k.run);
+        if (!fresh || fresh.receipt !== v.receipt || publishOrg(k.source, k.run) !== org) return false;
+        recordAction(sql, { kind: PUBLISH_OPERATION, target, org, result: "published", detail: JSON.stringify({ receipt: v.receipt, url }) });
+        return true;
+      }).immediate();
+      if (!confirmed) return done(409, "held", PUBLISH_HELD);
       return done(200, "ok", { ok: true, pr_url: url, command: shown }, `${shown} opened ${url}`);
     } finally { busy.delete(key); }
   });

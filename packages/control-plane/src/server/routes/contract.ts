@@ -72,7 +72,10 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
 const lastLine = (s: string): string => s.split("\n").map((l) => text(l)).filter((l) => l !== "").pop() ?? "";
 const samePlan = (a: Plan, b: Plan): boolean => JSON.stringify([a.argv, a.cwd, Object.entries(a.env).sort()]) === JSON.stringify([b.argv, b.cwd, Object.entries(b.env).sort()]);
 /** Who made a preview: the owner (no tenancy, or the owner token), or a scoped token's organisation. */
-const ownerKey = (): string => { const a = currentActor(); return !a || a.kind === "owner" ? "owner" : `org:${a.orgId}`; };
+const ownerKey = (): string => {
+  const a = currentActor();
+  return !a || a.kind === "owner" ? "owner" : JSON.stringify([a.orgId, a.kind, a.userId ?? a.tokenId]);
+};
 
 /** The dry run's JSON (the last stdout line), reduced to the fields the page reads, each bounded. Null when there is no such object. */
 export function readDryRun(stdout: string): { ok: boolean; reason: string | null; acceptance: { line: string; source: string }[]; merges: Record<string, unknown> | null; estimate: { usd_low: number; usd_high: number; minutes: number | null; source: string; runs: number | null; size?: string } | null; estimate_line: string | null; cannot: string[]; raw: Record<string, unknown> } | null {
@@ -216,7 +219,7 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
     if (!isObj(b.v)) return done(400, "refused", { error: "the body must be a JSON object or empty", code: "bad_body" });
     // The engine takes no acceptance list from the caller (intake reads it from the issue or task text), so an edit is refused, never dropped.
     if ("acceptance" in b.v) return done(400, "refused", { error: "editing acceptance lines is not supported: the engine reads them from the issue or the task itself; edit the issue and preview again", code: "acceptance_edit_unsupported" });
-    const extraKey = Object.keys(b.v)[0];
+    const extraKey = Object.keys(b.v).find((key) => key !== "request_id");
     if (extraKey !== undefined) return done(400, "refused", { error: `unknown field '${text(extraKey, 40)}'; start takes no options, it starts the previewed run`, code: "bad_body" });
     const p = lookup(c);
     if (p instanceof Response) { audit(db, { kind: "contract.start", target: id, result: "refused", detail: `status ${p.status}` }); return p; }
@@ -231,7 +234,7 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
       const headers: Record<string, string> = { "content-type": "application/json", host: c.req.header("host") ?? "127.0.0.1" };
       for (const h of ["authorization", "origin"]) { const v = c.req.header(h); if (v !== undefined) headers[h] = v; }
       const peer = c.env as { requestIP?: (r: Request) => unknown } | undefined;
-      const r = await app.fetch(new Request(`http://${headers.host}/v1/start`, { method: "POST", headers, body: JSON.stringify({ target: p.input, ...(p.repoArg !== undefined ? { repo: p.repoArg } : {}), ...(p.newApp !== undefined ? { new_app: p.newApp } : {}), ...p.options }) }), { requestIP: () => peer?.requestIP?.(c.req.raw) ?? null });
+      const r = await app.fetch(new Request(`http://${headers.host}/v1/start`, { method: "POST", headers, body: JSON.stringify({ target: p.input, ...(p.repoArg !== undefined ? { repo: p.repoArg } : {}), ...(p.newApp !== undefined ? { new_app: p.newApp } : {}), ...p.options, ...(b.v.request_id !== undefined ? { request_id: b.v.request_id } : {}) }) }), { requestIP: () => peer?.requestIP?.(c.req.raw) ?? null });
       status = r.status;
       try { const j = await r.json(); res = isObj(j) ? j : { error: "the start route answered with no object" }; } catch { res = { error: `the start route answered ${r.status} with no JSON` }; }
     } catch (e) { res = { error: `could not reach the start route: ${(e as Error).message}` }; }
@@ -240,7 +243,8 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
       p.started = { status, body: res };
       return done(200, "started", { ...res, contract_id: p.id }, typeof res.command === "string" ? `pid ${String(res.pid)}; ${res.command}` : undefined);
     }
-    p.state = "ready"; // the start was refused or failed: nothing started, so the same preview may be started again
+    // An error after dispatch cannot reopen a preview for a second start.
+    if (status >= 400 && status < 500 && status !== 408 && res.code !== "start_request_reserved") p.state = "ready";
     const code = status === 409 ? 409 : status === 400 ? 400 : status === 403 ? 403 : status === 404 ? 404 : 500;
     return done(code, status === 409 ? "conflict" : "error", { ...res, contract_id: p.id, code: typeof res.code === "string" ? res.code : "start_failed" });
   });

@@ -65,6 +65,7 @@ export async function estateCmd(rest: readonly string[], env: NodeJS.ProcessEnv,
     const rule = (got.body as unknown as Answer).rules.find((x) => x.id === id);
     if (!rule) { err("loki control estate start: there is no such rule\n"); return 1; }
     if (!rule.repos?.length) { err("loki control estate start: every repository read so far meets this rule\n"); return 1; }
+    if (rule.can?.start === false) { err("loki control estate start: your sign-in cannot start work for this rule\n"); return 1; }
     out(`${rule.ask}\n`);
     return change("POST", `/v1/estate/rules/${encodeURIComponent(id)}/start`, { yes: true, shown: rule.shown });
   }

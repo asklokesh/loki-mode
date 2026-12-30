@@ -103,13 +103,17 @@ async function plan(r: DeployRequest): Promise<OpenPlan> {
 async function health(r: DeployRequest): Promise<Said> {
   const k = kept(r);
   if (!k) return no(`nothing is recorded as running for ${r.target.name} in ${r.environment}`);
-  const url = `${address(k.port)}${r.target.health_path ?? "/"}`;
+  const localUrl = address(k.port), url = `${localUrl}${r.target.health_path ?? "/"}`;
+  const ended = () => no(`the recorded process for ${r.target.name} in ${r.environment} is no longer running; ${WHERE}`,
+    { unhealthy: true, url: localUrl });
+  if (!stillOurs(k)) return ended();
   try {
     const got = await fetch(url, { redirect: "manual" });
-    if (got.status >= 400) return no(`${url} answered ${got.status}; ${WHERE}`, { unhealthy: true, url: address(k.port) });
-    return { ok: true, ref: null, url: address(k.port), note: `${url} answered ${got.status}; ${WHERE}` };
+    if (!stillOurs(k)) return ended();
+    if (got.status >= 400) return no(`${url} answered ${got.status}; ${WHERE}`, { unhealthy: true, url: localUrl });
+    return { ok: true, ref: null, url: localUrl, note: `${url} answered ${got.status}; ${WHERE}` };
   } catch {
-    return no(`nothing answered at ${url}; ${WHERE}`, { unhealthy: true, url: address(k.port) });
+    return no(`nothing answered at ${url}; ${WHERE}`, { unhealthy: true, url: localUrl });
   }
 }
 

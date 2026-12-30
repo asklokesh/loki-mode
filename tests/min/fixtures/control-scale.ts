@@ -388,7 +388,17 @@ async function shipRun(a: App, run: string, repo: string, o: { verdict?: string;
   const gone = await runs(tokens.bob!);
   const whole = cli("scope", "red", "bob", "--whole");
   say("C8 a repository that leaves the team's organisation leaves their view, and only an admin gives the whole back", gone === "" && whole.code === 0 && (await runs(tokens.bob!)) === "e10-red1", [gone, whole, await runs(tokens.bob!)]);
+  tn.createTeam(a.db, { orgId: "blue", id: "backend" });
+  tn.createTeam(a.db, { orgId: "blue", id: "platform" });
+  for (const teamId of ["backend", "platform"]) tn.addTeamRepos(a.db, { orgId: "blue", teamId, repos: ["blue/api"] });
+  const ready = a.db.$client.query("insert into org_ready (org_id, owner, repo, state, scan_id, at) values (?, ?, ?, 'ready', 'fixture', '2026-01-01T00:00:00Z')");
+  ready.run("red", "red", "red/api");
+  ready.run("blue", "blue", "blue/api");
+  a.db.$client.query("insert into org_scans (id, org_id, owner, repo, state, started_at) values (?, 'blue', 'blue', '', 'running', '2026-02-01T00:00:00Z')").run("ready_" + "a".repeat(24));
   const mine = await call(a, "GET", "/v1/company", tokens.ann!);
+  const readiness = mine.body.readiness;
+  say("C9b readiness counts overlapping repositories once and keeps incomplete teams visible",
+    readiness?.repos === 2 && readiness.ready === 1 && readiness.not_read === 1 && readiness.incomplete_teams === 3, readiness);
   const not = await call(a, "GET", "/v1/company", tokens.cat!);
   const viewer = [(await call(a, "PUT", "/v1/company/members/cat", tokens.ann!, { role: "viewer" })).status, (await call(a, "PUT", "/v1/company/members/bob", tokens.cat!, { role: "admin" })).body.code, (await call(a, "GET", "/v1/company", tokens.cat!)).body.company.members];
   say("C9 a company admin says who reads it; a viewer does not, and does not see who does", mine.body.role === "admin" && mine.body.company.organisations.length === 2 && not.status === 404 && viewer[0] === 200 && viewer[1] === "company_admin_only" && viewer[2] === undefined, [mine.body, not.status, viewer]);
@@ -636,5 +646,28 @@ const blocked = (a: App, run: string, repo: string): Promise<Answer> => shipRun(
   const [i1, i2] = [read(dir), read(dir)];
   say("G4 a config that includes another file is read each time", i1.n > 0 && i2.n === i1.n, [i1, i2]); // red: the include test removed
   process.env.PATH = path;
+}
+{
+  const { a, tokens } = hub({ queue: true });
+  const { setQueueSettings } = await import(`${cp}/server/routes/queue.ts`);
+  try {
+    tn.addProjectRepos(a.db, { orgId: "red", repos: ["red/web"] });
+    for (const [org, team, repo] of [["red", "right", "red/api"], ["red", "unplaced", "red/web"], ["blue", "other", "blue/api"]]) {
+      tn.createTeam(a.db, { orgId: org!, id: team! });
+      tn.addTeamRepos(a.db, { orgId: org!, teamId: team!, repos: [repo!] });
+    }
+    const worker = tn.createToken(a.db, { orgId: "red", name: "region-readback", role: "worker" });
+    const configured = setQueueSettings(a.db.$client, { org: "red", regions: [{ region: "east", workers: [worker.id], repos: ["red/api"] }] });
+    const pools = await call(a, "GET", "/v1/teams/pools", tokens.ann!);
+    const foreign = await call(a, "GET", "/v1/teams/pools", tokens.cat!);
+    const own = pools.body.teams?.find((row: { team: string }) => row.team === "right")?.regional_capacity;
+    const unplaced = pools.body.teams?.find((row: { team: string }) => row.team === "unplaced")?.regional_capacity;
+    say("regional readiness distinguishes permitted workers, no recent polls, and unknown free slots",
+      configured.status === 200 && pools.status === 200 && own?.length === 1 && own[0]?.authorized === 1 &&
+      own[0]?.recently_polling === 0 && own[0]?.free_slots === null && unplaced?.length === 0, [own, unplaced]);
+    say("regional readiness stays in the selected organisation",
+      foreign.status === 200 && foreign.body.teams?.length === 1 && foreign.body.teams[0]?.team === "other" &&
+      foreign.body.teams[0]?.regional_capacity?.length === 0, foreign.body.teams);
+  } finally { a.close(); }
 }
 process.exit(0);

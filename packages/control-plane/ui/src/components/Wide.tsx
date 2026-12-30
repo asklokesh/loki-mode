@@ -661,6 +661,9 @@ function One({ id }: { id: string }): ReactElement {
       {waits && v.held?.kind !== "waits_merge" ? v.needs.filter((n) => !v.held?.why || n.why !== v.held.why).map((n) => <Note key={n.id} tone="warn" icon="ask">{n.title === v.text ? null : <b>{n.title} </b>}{n.why || (n.title === v.text ? "This waits for you." : "")}</Note>) : null}
       <Actions id={id} v={v} done={r.reload} />
       {v.stage === "held" ? (v.held?.kind === "waits_merge" ? <MergeCard id={id} v={v} done={r.reload} /> : v.held?.kind === "machine" || v.held?.kind === "amount" ? <PlainHold id={id} v={v} done={r.reload} /> : <Held id={id} v={v} tick={r.at} done={r.reload} />) : null}
+      {v.blockers?.length ? <Sect title={r.error ? "Last recorded wave dependencies" : "Wave dependencies"}>
+        <ul>{v.blockers.map(b => <li key={b.repo}><strong>{b.repo}</strong> waits for {b.needs.join(", ")}.</li>)}</ul>
+      </Sect> : null}
       {v.stage === "way_waiting" || v.stage === "pilot" ? <PilotDiff id={id} v={v} tick={r.at} /> : null}
       {v.stage === "way_waiting" ? <Way id={id} v={v} done={r.reload} /> : null}
       {v.stage === "way_waiting" && v.counts.unsure > 0 ? <Note tone="warn" icon="alert">The pilot showed {plural(v.counts.unsure, "repository", "repositories")} Loki had left out, and {v.counts.unsure === 1 ? "it is" : "they are"} not sure now. Look at {v.counts.unsure === 1 ? "it" : "them"} in the list below. The way cannot be approved while any is not sure.</Note> : null}

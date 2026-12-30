@@ -2,20 +2,137 @@
 // one run per picked issue (POST /v1/repos/start-issues). New file beside Repo.tsx: the card has its own loading, selection and result state, and
 // Repo.tsx stays the page that lays the cards out. IssuesView is pure in its props so a test draws it from fixed data; IssuesCard loads and posts.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getRepoIssues, getWorkCaps, startIssues, type IssueAnswer, type IssuesResponse, type WorkCaps } from "../api";
+import { authToken, base, getIssueStartReceipt, getQueuedIssueRun, getRepoIssues, getStartRequest, getWorkCaps, HttpError, newRequestId, probeWhoami, startIssues, type IssueAnswer, type IssueRunReference, type IssuesResponse, type WhoAmI, type WorkCaps } from "../api";
 import { ago, canDo, startQueueLine } from "../lib/model";
 import { Field, Button, Radio, Select, TextField, Tip } from "./Controls";
 import { BacklogGroups } from "./BacklogGroups";
+import { href } from "../lib/router";
 import { Empty, ErrorNote, Note, Tag, Time } from "./Status";
 import { BulkBar, DataTable, FilterBar, usePhone, type Column } from "./Table";
 import { usd } from "../lib/pages";
 import { answerText, capWords, costLine, ISSUES_AT_ONCE, issueBlock, keepSelected, outcomeText, PARALLEL_DEFAULT, PARALLEL_MAX, selectable, selectFirst, startBar, startBody, type StartForm } from "../lib/issues";
 
 export interface IssuesState { data: IssuesResponse | null; err: string | null; loading: boolean }
-export interface StartOutcome { ok: boolean; text: string; issues: IssueAnswer[] }
+export interface StartOutcome { ok: boolean; text: string; issues: IssueAnswer[]; references?: IssueRunReference[]; poll?: string; cap?: string }
+
+const runKey = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const requestKey = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+type PendingIssues = { id: string; selection: string };
+type IssueInbox = { key: string; repo: string; current(): boolean };
+const canonicalRepo = (value: string): string | null => {
+  const slug = value.trim().toLowerCase().replace(/^github\.com\//, "").replace(/\.git$/, "");
+  return /^[a-z0-9][a-z0-9._-]*\/[a-z0-9._-]+$/.test(slug) && !slug.endsWith("/.") && !slug.endsWith("/..") ? slug : null;
+};
+async function fingerprint(value: unknown): Promise<string> {
+  const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value)));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+}
+const issueSelection = (numbers: readonly number[]): Promise<string> => fingerprint([...numbers].sort((a, b) => a - b));
+async function issueInbox(repo: string): Promise<IssueInbox> {
+  const token = authToken(), hub = base(), current = () => token === authToken() && hub === base();
+  const { status, body } = await probeWhoami(), who = body as WhoAmI | null;
+  const seat = (status === 404 && !token?.startsWith("lkt_")) || (status === 200 && who?.kind === "owner") ? ["owner"]
+    : status === 200 && who?.kind === "user" && who.org && who.user ? [who.org, who.user] : null;
+  if (!seat || !current() || !globalThis.crypto?.subtle) throw new Error("Confirm your Hub sign-in in a secure browser context.");
+  const key = "loki.issue-batch." + await fingerprint([hub, seat, repo]);
+  if (!current()) throw new Error("The Hub sign-in changed.");
+  return { key, repo, current };
+}
+function startReference(value: unknown): PendingIssues {
+  const saved = value as Partial<PendingIssues> | null;
+  if (!saved || typeof saved.id !== "string" || !requestKey.test(saved.id) || typeof saved.selection !== "string" || !/^[a-f0-9]{64}$/.test(saved.selection))
+    throw new Error("The saved issue start reference could not be read.");
+  return { id: saved.id, selection: saved.selection };
+}
+
+/** Each transaction serializes reads, reservations and exact-ID clears across browser tabs. */
+function issueInboxRecord(inbox: IssueInbox, edit?: (saved: PendingIssues | null) => PendingIssues | null): Promise<PendingIssues | null> {
+  return new Promise((resolve, reject) => {
+    if (!globalThis.indexedDB || !inbox.current()) { reject(new Error("The issue start inbox is unavailable for this sign-in.")); return; }
+    const open = indexedDB.open("loki-start-requests", 1);
+    let blocked = false;
+    const unavailable = () => reject(new Error("The browser could not read or save the issue start reference. Check site storage."));
+    open.onblocked = () => { blocked = true; unavailable(); };
+    open.onerror = unavailable;
+    open.onupgradeneeded = () => open.result.createObjectStore("pending");
+    open.onsuccess = () => {
+      const db = open.result;
+      if (blocked) { db.close(); return; }
+      let tx: IDBTransaction;
+      try { tx = db.transaction("pending", "readwrite", { durability: "strict" }); }
+      catch { db.close(); unavailable(); return; }
+      const table = tx.objectStore("pending"), read = table.get(inbox.key);
+      let next: PendingIssues | null = null, changed = false, legacy: string | null = null;
+      tx.onabort = () => { db.close(); unavailable(); };
+      tx.oncomplete = () => {
+        db.close();
+        try { if (legacy && sessionStorage.getItem(inbox.key) === legacy) sessionStorage.removeItem(inbox.key); } catch { /* The shared record still holds the request. */ }
+        if (changed && typeof BroadcastChannel === "function") {
+          try { const channel = new BroadcastChannel(inbox.key); channel.postMessage("refresh"); channel.close(); } catch { /* Focus also refreshes the inbox. */ }
+        }
+        resolve(next);
+      };
+      read.onsuccess = () => {
+        try {
+          if (!inbox.current()) throw new Error("The Hub sign-in changed.");
+          const raw: unknown = read.result;
+          const previous = raw as { closed?: unknown } | undefined;
+          const closed = typeof previous?.closed === "string" && requestKey.test(previous.closed) ? previous.closed : null;
+          const shared = raw === undefined || closed ? null : startReference(raw);
+          legacy = sessionStorage.getItem(inbox.key);
+          const old = legacy === null ? null : startReference(JSON.parse(legacy));
+          if (old && raw !== undefined && old.id !== (shared?.id ?? closed))
+            throw new Error("Another retained issue start conflicts with this tab’s older request. Review repository work before starting another batch.");
+          const saved = shared ?? (raw === undefined ? old : null);
+          next = edit ? edit(saved) : saved;
+          changed = next !== saved || (raw === undefined && !!next);
+          if (changed) table.put(next ?? { closed: saved!.id }, inbox.key);
+        } catch (error) { reject(error); tx.abort(); }
+      };
+    };
+  });
+}
+export function scopedIssueReferences(issues: readonly IssueAnswer[], references: readonly IssueRunReference[]): IssueRunReference[] {
+  if (!Array.isArray(references)) return [];
+  const exact = issues.flatMap((issue): IssueRunReference[] => {
+    if (issue.status !== "started" && issue.status !== "queued") return [];
+    const matches = references.filter(r => r?.number === issue.number);
+    if (matches.length > 1) return [{ number: issue.number, state: "ambiguous" }];
+    const match = matches[0];
+    if (!match) return [];
+    if (match.state === "exact" && typeof match.run_id === "string" && typeof match.source_id === "string" &&
+        runKey.test(match.run_id) && runKey.test(match.source_id) &&
+        !match.run_id.includes("..") && !match.source_id.includes("..")) return [match];
+    return ["pending", "missing", "ambiguous"].includes(match.state) ? [match] : [];
+  });
+  const key = (r: Extract<IssueRunReference, { state: "exact" }>) => JSON.stringify([r.source_id, r.run_id]);
+  const duplicates = new Set<string>(), seen = new Set<string>();
+  for (const r of exact) if (r.state === "exact") {
+    const id = key(r);
+    if (seen.has(id)) duplicates.add(id);
+    seen.add(id);
+  }
+  return exact.map(r => r.state === "exact" && duplicates.has(key(r)) ? { number: r.number, state: "ambiguous" } : r);
+}
+
+export function issueAnswersMatch(numbers: readonly number[], issues: readonly IssueAnswer[]): boolean {
+  if (!Array.isArray(issues) || issues.length !== numbers.length) return false;
+  const remaining = new Set(numbers);
+  return issues.every(i => !!i && ["started", "queued", "skipped", "refused"].includes(i.status) && remaining.delete(i.number));
+}
+
+function exactIssueSummary(outcome: StartOutcome): string {
+  const accepted = outcome.issues.filter((issue) => issue.status === "started");
+  if (!accepted.length) return outcome.text;
+  const exact = accepted.filter((issue) => outcome.references?.some((ref) => ref.number === issue.number && ref.state === "exact")).length;
+  const cap = outcome.cap ? ` Requested budget: ${outcome.cap}.` : "";
+  return `${accepted.length} ${accepted.length === 1 ? "issue accepted" : "issues accepted"} by the Hub. ${exact} of ${accepted.length} linked to a recorded run.${cap}`;
+}
 /** The start form with the tries asked for each issue (absent or 1: one try). */
 export type IssuesForm = StartForm & { tries?: number };
 export interface IssuesViewProps {
+  onReadReferences?: () => void; readingReferences?: boolean; referenceError?: string | null;
+  recovery?: { pending: boolean; locked: boolean; checking: boolean; error: string | null; onRead: () => void };
   repo: string; st: IssuesState; form: IssuesForm; busy: boolean; outcome: StartOutcome | null; now?: number;
   /** what this Hub can do (GET /v1/work caps): Start is off with canDo's reason when it cannot start or queue; null (an older server) leaves it on */
   caps?: WorkCaps | null;
@@ -27,6 +144,7 @@ export interface IssuesViewProps {
 export function listBlock(st: IssuesState, caps: WorkCaps | null = null): string | null {
   const can = canDo("start", caps);
   if (!can.ok) return can.why;
+  if (st.loading) return "Refresh is in progress. Wait for the current issue list before starting.";
   if (st.err || !st.data) return st.err ? "The issue list did not load, so Loki cannot tell which issues are free. Refresh first." : "The issue list is still loading.";
   if (st.data.can_start === false) return st.data.cannot_start_why || "This machine cannot start runs of this repository yet.";
   return null;
@@ -34,7 +152,11 @@ export function listBlock(st: IssuesState, caps: WorkCaps | null = null): string
 
 export function IssuesView(p: IssuesViewProps) {
   const { st, form, now } = p, d = st.data;
-  const blocked = listBlock(st, p.caps ?? null), queueLine = startQueueLine(p.caps);
+  const blocked = p.recovery?.pending ? "Check the original issue start before starting another batch here."
+    : p.recovery?.locked ? "The original issue request inbox is unavailable. Check your Hub sign-in and browser storage."
+      : listBlock(st, p.caps ?? null);
+  const queueLine = startQueueLine(p.caps);
+  const references = p.outcome ? scopedIssueReferences(p.outcome.issues, p.outcome.references ?? []) : [];
   const bar = startBar(form, d ? d.prs_checked : true, blocked);
   const chosen = new Set(form.selected.map(String)), free = d ? selectable(d.issues).length : 0;
   const checkouts = d?.checkouts ?? [];
@@ -49,13 +171,19 @@ export function IssuesView(p: IssuesViewProps) {
   return (
     <section aria-label="Open issues" data-testid="issues">
       <FilterBar filters={[]} lead={<span className="lk-f2 lk-sm" aria-live="polite">{d ? `${form.selected.length} of ${free} that can start selected${free < d.issues.length ? `, ${d.issues.length - free} cannot start now` : ""}` : "Open issues"}</span>}
-        right={<Button icon="running" busy={st.loading} onClick={p.onRefresh}>Refresh</Button>} />
+        right={<Button icon="running" busy={st.loading} onClick={p.onRefresh} aria-label={`Refresh issues for ${p.repo}`}>Refresh</Button>} />
       {blocked && !st.err && d ? <Note tone="warn">{blocked}</Note> : null}
+      {p.recovery?.pending ? <div className="lk-sect">
+        <p>The previous issue batch may already have started. Checking the original request only reads its retained status.</p>
+        <Button small busy={p.recovery.checking} onClick={p.recovery.onRead}>Check original issue start</Button>
+        <p><a className="lk-link" href={href.repo(p.repo)}>See this repository’s work</a></p>
+      </div> : null}
+      {p.recovery?.error ? <Note tone="warn">{p.recovery.error}</Note> : null}
       {d && !d.prs_checked ? <Note tone="warn">Loki could not read the open pull requests of {d.repo}, so it cannot tell which issues are already in review. Starting is off until a refresh can read them.</Note> : null}
       {d?.truncated ? <p className="lk-f3 lk-xs">Showing the {d.issues.length} newest open issues. {d.repo} has more on GitHub.</p> : null}
       {form.selected.length > 0 && d && !st.err ? (
         <BulkBar count={form.selected.length} onClear={p.onClear} note={bar.why ?? queueLine ?? undefined}>
-          <Button kind="main" disabled={!bar.canStart} busy={p.busy} onClick={p.onStart}>{p.busy ? "Starting" : `Start ${bar.count} ${bar.count === 1 ? "issue" : "issues"}`}</Button>
+          <Button kind="main" disabled={!bar.canStart || p.readingReferences} busy={p.busy} onClick={p.onStart}>{p.busy ? "Starting" : `Start ${bar.count} ${bar.count === 1 ? "issue" : "issues"}`}</Button>
         </BulkBar>
       ) : null}
       <div className="lk-scroll" tabIndex={0} aria-label="Open issues of the repository">
@@ -63,8 +191,8 @@ export function IssuesView(p: IssuesViewProps) {
         <DataTable label="Open issues" columns={phone ? cols.filter((c) => c.key === "issue") : cols} rows={d?.issues ?? []} rowId={(i) => String(i.number)} flush wrap={phone}
           loading={!d && !st.err}
           error={st.err ? <ErrorNote title="The issues did not load" what={st.err} action={<Button onClick={p.onRefresh}>Try again</Button>} /> : undefined}
-          empty={<Empty small icon="list" title="No open issues">{p.repo} has no open issues on GitHub.</Empty>}
-          select={{ ids: chosen, column: true, canSelect: (i) => issueBlock(i) === null && d?.can_start !== false,
+          empty={<Empty small icon="list" title="No open issues">{p.repo} has no open issues on GitHub. <a className="lk-link" href={href.repo(p.repo)}>Open repository work</a></Empty>}
+          select={{ ids: chosen, column: true, canSelect: (i) => !st.loading && !p.busy && issueBlock(i) === null && d?.can_start !== false,
             onChange: (ids) => { if (ids.size > ISSUES_AT_ONCE && ids.size > chosen.size) { p.onAll(); return; } for (const n of new Set([...chosen, ...ids])) if (chosen.has(n) !== ids.has(n)) p.onToggle(Number(n)); } }} />
       </div>
       {form.selected.length > 0 && d && !st.err ? (
@@ -86,8 +214,24 @@ export function IssuesView(p: IssuesViewProps) {
       ) : null}
       {p.outcome ? (
         <section className="lk-sect" aria-label="Result of the start">
-          <Note tone={p.outcome.ok ? "ok" : "bad"}>{p.outcome.text}</Note>
-          {p.outcome.issues.map((a) => <p key={a.number} className="lk-text"><b>#{a.number}</b> {answerText(a)}</p>)}
+          <Note tone={p.outcome.ok ? "ok" : "bad"}>{exactIssueSummary({ ...p.outcome,
+            references })}</Note>
+          {p.outcome.issues.some((a) => a.status === "started" || a.status === "queued") ? <p><a className="lk-link" href={href.repo(p.repo)}>See this repository’s work</a></p> : null}
+          {p.outcome.issues.map((a) => {
+            const ref = references.find(r => r.number === a.number);
+            const state = a.status === "started"
+              ? ref?.state === "exact" ? "Started." : "Accepted by the Hub."
+              : answerText(a);
+            return <p key={a.number} className="lk-text"><b>#{a.number}</b> {state} {ref?.state === "exact"
+              ? <a className="lk-link" href={href.run(ref.source_id, ref.run_id)} aria-label={`Open the run for issue ${a.number}`}>Open run</a>
+              : ref?.state === "ambiguous" ? "Multiple runs match this start. Open repository work to review them."
+              : ref?.state === "missing" ? "This request has ended. No matching run is recorded yet."
+              : ref?.state === "pending" ? "Waiting for a recorded run."
+              : a.status === "queued" && a.item_id ? <>Queue item <code>{a.item_id}</code>. A run reference has not been reported here.</>
+              : a.status === "started" ? "No exact run reference was returned." : null}</p>;
+          })}
+          {(p.outcome.poll || p.outcome.issues.some((a) => a.status === "queued" && a.item_id)) && p.onReadReferences ? <Button small busy={p.readingReferences} onClick={p.onReadReferences}>Refresh run references</Button> : null}
+          {p.referenceError ? <ErrorNote what={p.referenceError} /> : null}
         </section>
       ) : null}
     </section>
@@ -102,32 +246,199 @@ export function IssuesCard({ repo }: { repo: string }) {
   const [st, setSt] = useState<IssuesState>({ data: null, err: null, loading: true });
   const [form, setForm] = useState<IssuesForm>(EMPTY);
   const [busy, setBusy] = useState(false);
+  const starting = useRef(false);
+  const [inbox, setInbox] = useState<IssueInbox | null>(null), [pending, setPending] = useState<PendingIssues | null>(null);
+  const [storageReady, setStorageReady] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false), checkingRef = useRef(false);
   const [outcome, setOutcome] = useState<StartOutcome | null>(null);
+  const [readingReferences, setReadingReferences] = useState(false), [referenceError, setReferenceError] = useState<string | null>(null);
+  const readingRef = useRef(false);
   const [caps, setCaps] = useState<WorkCaps | null>(null);
-  const seq = useRef(0), alive = useRef(true);
+  const seq = useRef(0), scopeGeneration = useRef(0), alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const load = useCallback((): void => {
     const my = ++seq.current;
     setSt((o) => ({ ...o, loading: true }));
-    getRepoIssues(repo).then((d) => { if (my !== seq.current || !alive.current) return; setSt({ data: d, err: null, loading: false }); setForm((f) => ({ ...f, selected: keepSelected(f.selected, d.issues) })); })
-      .catch((e: unknown) => { if (my === seq.current && alive.current) setSt({ data: null, err: (e as Error).message || "Could not load the open issues.", loading: false }); });
+    getRepoIssues(repo, true).then((d) => { if (my !== seq.current || !alive.current) return; setSt({ data: d, err: null, loading: false }); setForm((f) => ({ ...f, selected: keepSelected(f.selected, d.issues) })); })
+      .catch((e: unknown) => {
+        if (my !== seq.current || !alive.current) return;
+        if (e instanceof HttpError && [401, 403, 404].includes(e.status)) {
+          scopeGeneration.current++;
+          setOutcome(null); setReferenceError(null); setForm(EMPTY);
+        }
+        setSt({ data: null, err: (e as Error).message || "Could not load the open issues.", loading: false });
+      });
   }, [repo]);
   useEffect(() => { if (repo) load(); }, [repo, load]);
   useEffect(() => { getWorkCaps().then((c) => { if (alive.current) setCaps(c); }).catch(() => { if (alive.current) setCaps(null); }); }, [repo]);
-  const start = (): void => {
+  const requestedRepo = canonicalRepo(repo), resolvedRepo = st.data ? canonicalRepo(st.data.key) : null;
+  const repoScope = requestedRepo ?? resolvedRepo;
+  const mismatchedRepo = !!(requestedRepo && resolvedRepo && requestedRepo !== resolvedRepo);
+  const activeInbox = !mismatchedRepo && inbox?.repo === repoScope && inbox.current() ? inbox : null;
+  useEffect(() => {
+    if (!repoScope || mismatchedRepo) return;
+    let live = true;
+    void issueInbox(repoScope).then(async next => {
+      const saved = await issueInboxRecord(next);
+      if (!live || !next.current()) return;
+      setPending(saved); setRecoveryError(null); setInbox(next); setStorageReady(true);
+    }).catch(e => { if (live) setRecoveryError((e as Error).message); });
+    return () => { live = false; };
+  }, [repoScope, mismatchedRepo]);
+  useEffect(() => {
+    if (!activeInbox) return;
+    let live = true, turn = 0, channel: BroadcastChannel | null = null;
+    const refresh = () => {
+      if (!activeInbox.current() || document.visibilityState !== "visible") return;
+      const thisRead = ++turn;
+      void issueInboxRecord(activeInbox).then(saved => {
+        if (live && thisRead === turn && activeInbox.current()) { setPending(saved); setStorageReady(true); }
+      }, (e: Error) => {
+        if (live && thisRead === turn && activeInbox.current()) { setStorageReady(false); setRecoveryError(e.message); }
+      });
+    };
+    if (typeof BroadcastChannel === "function") {
+      try { channel = new BroadcastChannel(activeInbox.key); channel.onmessage = e => { if (e.data === "refresh") refresh(); }; }
+      catch { /* Focus and visibility still refresh the shared record. */ }
+    }
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    const fallback = setInterval(refresh, 15_000);
+    refresh();
+    return () => {
+      live = false; channel?.close(); clearInterval(fallback);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [activeInbox]);
+  const clear = async (scope: IssueInbox, id: string): Promise<boolean> => {
+    const saved = await issueInboxRecord(scope, old => old?.id === id ? null : old);
+    if (scope.current() && alive.current) setPending(saved);
+    return saved === null;
+  };
+  const readPending = (): void => {
+    const scope = activeInbox;
+    if (!scope || !pending || checkingRef.current || starting.current) return;
+    checkingRef.current = true; setChecking(true); setRecoveryError(null);
+    const generation = scopeGeneration.current;
+    const current = () => scope.current() && alive.current && generation === scopeGeneration.current;
+    void (async () => {
+      if ((await issueInboxRecord(scope))?.id !== pending.id || !current()) return;
+      const receipt = await getIssueStartReceipt(pending.id, scope.repo);
+      if ((await issueInboxRecord(scope))?.id !== pending.id || !current()) return;
+      if (receipt.state !== "accepted" && receipt.state !== "refused") throw new Error("The Hub has no conclusive result for the original start. Review the repository’s work; this request stays held.");
+      const batch = receipt.issue_batch, issues = batch?.issues;
+      const numbers = Array.isArray(issues) ? issues.map(i => i.number) : [];
+      if (!issues || !numbers.length || numbers.some(n => !Number.isSafeInteger(n) || n <= 0) || !issueAnswersMatch(numbers, issues) ||
+          await issueSelection(numbers) !== pending.selection ||
+          (receipt.state === "accepted") !== issues.some(i => i.status === "started" || i.status === "queued"))
+        throw new Error("The retained receipt did not match the original issue selection.");
+      const started = issues.filter(i => i.status === "started"), queued = issues.filter(i => i.status === "queued");
+      if ((receipt.mode === "queued" && (started.length || queued.some(i => !i.item_id || !/^q-[a-f0-9-]{36}$/.test(i.item_id)))) ||
+          (receipt.mode === "local" && queued.length) || !["queued", "local"].includes(receipt.mode))
+        throw new Error("The retained receipt did not identify the original issue items.");
+      let references: IssueRunReference[] = [];
+      if (started.length) {
+        const poll = batch.poll;
+        if (!poll) throw new Error("The Hub accepted the original local start but has no confirmed run references. This request stays held.");
+        const watch = await getStartRequest(poll, true);
+        if ((await issueInboxRecord(scope))?.id !== pending.id || !current()) return;
+        if (watch.kind !== "run.start_issues" || poll !== `/v1/start-requests/${watch.id}`)
+          throw new Error("The Hub returned a different local start record. This request stays held.");
+        references = scopedIssueReferences(started, watch.issue_runs ?? []);
+        if (references.filter(r => r.state === "exact").length !== started.length) {
+          setOutcome({ ok: true, issues, poll, references, text: "The Hub accepted the original local start." });
+          throw new Error("Some runs for the original local start are unconfirmed. Check repository work; this request stays held.");
+        }
+      }
+      if (!current() || !await clear(scope, pending.id) || !current()) return;
+      setOutcome({ ok: receipt.state === "accepted", issues, poll: batch.poll, references,
+        text: receipt.state === "accepted" ? "The Hub confirmed acceptance of the original issue batch." : "The Hub recorded that none of the selected issues started." });
+      setForm(f => ({ ...f, selected: [] }));
+      load();
+    })().catch((e: unknown) => {
+      if (current()) setRecoveryError(e instanceof HttpError ? "The original receipt is unavailable to this sign-in. Review repository work before taking further action; this request stays held." : (e as Error).message);
+    }).finally(() => { checkingRef.current = false; if (alive.current) setChecking(false); });
+  };
+  const readReferences = (): void => {
+    if (!outcome || readingRef.current || starting.current) return;
+    const generation = scopeGeneration.current;
+    const poll = outcome.poll;
+    const local = outcome.issues.filter(issue => issue.status === "started");
+    const reads: Promise<IssueRunReference[]>[] = poll && local.length ? [getStartRequest(poll, true).then((r) => {
+      if (poll !== "/v1/start-requests/" + r.id || r.kind !== "run.start_issues") throw new Error("The Hub returned a different issue start request.");
+      return scopedIssueReferences(local, r.issue_runs ?? []);
+    })] : [];
+    for (const issue of outcome.issues) {
+      if (issue.status !== "queued" || !issue.item_id) continue;
+      reads.push(getQueuedIssueRun(issue.item_id).then((r) => r?.number === issue.number ? [r] : []));
+    }
+    const checking = { ...outcome, references: [] };
+    readingRef.current = true;
+    setOutcome(checking); setReadingReferences(true); setReferenceError(null);
+    void Promise.allSettled(reads).then((results) => {
+      if (!alive.current || scopeGeneration.current !== generation) return;
+      const refs = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
+      setOutcome((o) => o === checking ? { ...o, references: scopedIssueReferences(o.issues, refs) } : o);
+      if (results.some((result) => result.status === "rejected")) setReferenceError("Some run references could not be refreshed. Check access or try again.");
+    }).finally(() => { readingRef.current = false; if (alive.current) setReadingReferences(false); });
+  };
+  const start = async (): Promise<void> => {
+    const scope = activeInbox;
     const body = startBody(repo, form, st.data ? st.data.prs_checked : true, listBlock(st, caps));
-    if (!body || busy) return;
-    setBusy(true); setOutcome(null);
-    startIssues({ ...body, ...((form.tries ?? 1) > 1 ? { tries: form.tries } : {}) })
-      .then((r) => { if (!alive.current) return; setOutcome({ ok: r.ok, text: outcomeText(r.ok, r.issues, r.ok ? undefined : r.error, capWords(body.per_run_usd, body.numbers.length, usd)), issues: r.issues }); if (r.ok) setForm((f) => ({ ...f, selected: [] })); })
-      .catch((e: unknown) => { if (alive.current) setOutcome({ ok: false, text: (e as Error).message || "The start failed.", issues: [] }); }) // a lost answer says runs may have started (api.ts)
-      .finally(() => { if (!alive.current) return; setBusy(false); load(); });
+    if (!scope || !storageReady || pending || mismatchedRepo || !body || starting.current || readingRef.current || checkingRef.current) return;
+    const generation = scopeGeneration.current;
+    starting.current = true;
+    setBusy(true); setOutcome(null); setReferenceError(null);
+    setRecoveryError(null);
+    const current = () => scope.current() && alive.current && generation === scopeGeneration.current;
+    let submitted: PendingIssues | null = null;
+    try {
+      const request = { id: newRequestId(), selection: await issueSelection(body.numbers) };
+      if (!current()) return;
+      if (!requestKey.test(request.id)) throw new Error("The browser could not create a request reference.");
+      const saved = await issueInboxRecord(scope, old => old ?? request);
+      if (!current()) return;
+      setPending(saved);
+      if (saved?.id !== request.id) return;
+      submitted = request;
+      const r = await startIssues({ ...body, repo: scope.repo, request_id: request.id, ...((form.tries ?? 1) > 1 ? { tries: form.tries } : {}) });
+      if (!current()) return;
+      if (!r || typeof r.ok !== "boolean" || (r.client_request_id !== undefined && r.client_request_id !== request.id) || !issueAnswersMatch(body.numbers, r.issues) ||
+          r.ok !== r.issues.some(i => i.status === "started" || i.status === "queued")) throw new Error("The Hub did not confirm the selected issues.");
+      if (!await clear(scope, request.id) || !current()) return;
+      const cap = capWords(body.per_run_usd, body.numbers.length, usd);
+      setOutcome({ ok: r.ok, text: outcomeText(r.ok, r.issues, r.ok ? undefined : r.error, cap), issues: r.issues,
+        ...(r.ok ? { references: scopedIssueReferences(r.issues.filter(issue => issue.status === "started"), r.issue_runs ?? []), poll: r.poll, cap } : {}) });
+      if (r.ok) setForm((f) => ({ ...f, selected: [] }));
+    } catch (e: unknown) {
+      if (!current()) return;
+      const refused = e instanceof HttpError && ([400, 401, 403, 413].includes(e.status) || e.code === "start_request_unavailable" || e.code === "stopped");
+      if (submitted && !refused) {
+        try { const saved = await issueInboxRecord(scope); if (current()) setPending(saved); }
+        catch { if (current()) setStorageReady(false); }
+        if (!current()) return;
+        setRecoveryError("The Hub did not confirm this issue start. Check the original request before starting another.");
+      } else {
+        if (submitted) {
+          try { await clear(scope, submitted.id); }
+          catch { setRecoveryError("The browser could not confirm whether the issue fence was cleared. Check the original request."); return; }
+        }
+        setRecoveryError(e instanceof Error ? e.message : "The start could not be sent.");
+      }
+    } finally {
+      starting.current = false;
+      if (alive.current) { setBusy(false); if (current()) load(); }
+    }
   };
   return (
     <IssuesView repo={repo} st={st} form={form} busy={busy} outcome={outcome} caps={caps}
+      recovery={{ pending: !!activeInbox && !!pending, locked: !activeInbox || !storageReady, checking, error: recoveryError, onRead: readPending }}
+      onReadReferences={readReferences} readingReferences={readingReferences} referenceError={referenceError}
       onToggle={(n) => setForm((f) => ({ ...f, selected: f.selected.includes(n) ? f.selected.filter((x) => x !== n) : [...f.selected, n] }))}
       onAll={() => setForm((f) => ({ ...f, selected: st.data ? selectFirst(st.data.issues) : [] }))}
       onClear={() => setForm((f) => ({ ...f, selected: [] }))}
-      onForm={(q) => setForm((f) => ({ ...f, ...q }))} onStart={start} onRefresh={load} />
+      onForm={(q) => setForm((f) => ({ ...f, ...q }))} onStart={() => void start()} onRefresh={load} />
   );
 }

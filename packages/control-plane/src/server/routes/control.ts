@@ -8,6 +8,7 @@
 // retried the way the repository page starts an issue (planMany, where: managed): the CLI then continues an open draft or starts fresh by its own
 // rerun rule. An optional {note} is delivered to the new run as a Hub direction once its run has begun (routes/steer.ts deliverDirection); {red_check} adds what that check printed to it.
 import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { and, eq } from "drizzle-orm";
 import type { Database } from "bun:sqlite";
@@ -31,7 +32,7 @@ import { ownWords } from "../../../../../loki-ts/src/util/work_record.ts";
 import { cleanSteerText, deliverDirection, STEER_TEXT_MAX } from "./steer.ts";
 import { answersOf, askedOf, markTaken } from "../answers.ts";
 import type { RouteCtx } from "./index.ts";
-import { answerOnItsWay, enqueueHubBrief, enqueueHubStart, hubCancelRun, hubQueuedAnswer, hubQueues, itemOfRun, queueSettings, stopOf } from "./queue.ts";
+import { answerOnItsWay, enqueueHubBrief, enqueueHubStart, hubRetryReserved, hubCancelRun, hubQueuedAnswer, hubQueues, itemOfRun, queueSettings, reserveDirectHubRetry, stopOf, type QueueResult } from "./queue.ts";
 import { readRunControl, stopRunNow, writeRunControl } from "../../../../../loki-ts/src/util/run_control.ts";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -202,8 +203,10 @@ export function mount(ctx: RouteCtx): void {
   guarded("stop", async (a, done) => stopRun({ ...a, text: await a.c.req.text() }, done), { folderOptional: true });
 
   /** Spawns one watched start for a request, holding its in-flight keys until the process ends; answers the click with spawn.ts startAnswer. */
-  const launch = async (r: StartRequest, argv: string[], cwd: string, done: Done, env: Record<string, string>, keys: string[], extra: Record<string, unknown> = {}): Promise<Response> => {
+  const launch = async (r: StartRequest, argv: string[], cwd: string, done: Done, env: Record<string, string>, keys: string[], extra: Record<string, unknown> = {}, reserve?: () => Response | null): Promise<Response> => {
     if (startClash(keys, busy)) return done(409, "refused", { error: "a run is already starting or running in this repo, or this issue is already starting from this Hub", code: "start_busy", retry_after_s: 20 });
+    const held = reserve?.();
+    if (held) return held;
     const free = (): void => { for (const k of keys) busy.delete(k); };
     for (const k of keys) busy.add(k);
     const res = await spawnWatched(watch, r, argv, cwd, env, free);
@@ -225,12 +228,17 @@ export function mount(ctx: RouteCtx): void {
     let asked: unknown; // body {tries}: a retry makes one try unless it says more
     let budget: string | undefined, stronger: string | null = null; // body {budget, stronger}: what a person changes for this start of a run that stopped on its cost limit or its model
     let by: string | null = null; // body {by}: the person this Hub starts it for; only the owner's token may name somebody else
+    let requestId: string | undefined;
     const text = a.text;
     if (text.length > 20_000) return done(400, "refused", { error: "body too large", code: "body_too_large" });
     if (text.trim() !== "") {
       let b: unknown;
       try { b = JSON.parse(text); } catch { return done(400, "refused", { error: "invalid JSON", code: "invalid_json" }); }
       if (b !== null && (typeof b !== "object" || Array.isArray(b))) return done(400, "refused", { error: "the body must be a JSON object or empty", code: "bad_body" });
+      const id = (b as { request_id?: unknown } | null)?.request_id;
+      if (id !== undefined && (typeof id !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)))
+        return done(400, "refused", { error: "request_id must be a UUID.", code: "bad_request_id" });
+      if (typeof id === "string") requestId = id.toLowerCase();
       asked = (b as { tries?: unknown } | null)?.tries ?? undefined;
       const said = runFlags({ tries: asked });
       if (!said.ok) return done(400, "refused", { error: said.error, code: "bad_options" });
@@ -256,6 +264,26 @@ export function mount(ctx: RouteCtx): void {
     }
     const row = db.select().from(runs).where(and(eq(runs.sourceId, a.source), eq(runs.runId, a.run))).get();
     if (!row) return done(404, "refused", { error: "No run with this id on this machine.", code: "run_not_found" });
+    const org = row.orgId ?? tenantOf(db, row.originRepo ?? row.issueRef?.split("#")[0]);
+    const retry = requestId ? { id: requestId, org,
+      fingerprint: createHash("sha256").update(JSON.stringify([a.source, a.run, text])).digest("hex") } : undefined;
+    const queuedBefore = !!(ctx.sqlite && retry && hubRetryReserved(ctx.sqlite, org, retry.id));
+    const unknown = () => done(500, "unknown", { code: "commit_unknown", error: "The retry write is unconfirmed. Check the run or retry with the same request_id." });
+    const reserve = retry ? () => {
+      try {
+        if (ctx.sqlite && reserveDirectHubRetry(ctx.sqlite, org, retry.id)) return null;
+        return done(409, "refused", { code: "retry_reserved", error: "This retry cannot be safely launched again. Check the run first." });
+      } catch {
+        return unknown();
+      }
+    } : undefined;
+    const queueRetry = (enqueue: () => QueueResult): QueueResult | Response => {
+      try { return enqueue(); }
+      catch (e) {
+        if (retry && (e as { code?: string }).code === "commit_unknown") return unknown();
+        throw e;
+      }
+    };
     const ev = loadEvents(db, a.source, a.run);
     const started = ev.find((e) => e.type === "run.started")?.data as Record<string, unknown> | undefined;
     const task = ev.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data.task;
@@ -308,15 +336,16 @@ export function mount(ctx: RouteCtx): void {
     // HUB-QUEUE: the retry as a start item for a worker (routes/queue.ts): the same issue, the carried options, the change of the run it retries
     const viaQueue = (): Response => {
       const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : null;
-      const queued = enqueueHubStart(ctx.sqlite!, { ref: row.issueRef!, opts: carry.opts, via: "retry", from_run: a.run, changeId: change, note, by });
+      const queued = queueRetry(() => enqueueHubStart(ctx.sqlite!, { ref: row.issueRef!, opts: carry.opts, via: "retry", from_run: a.run, changeId: change, note, by, retry }));
+      if (queued instanceof Response) return queued;
       const joined = queued.body.deduped === true; // the item that was already open keeps its own request
-      const refused = notTaken(joined, "issue");
+      const refused = notTaken(!retry && joined, "issue");
       if (refused) return refused;
       const kept = (queued.body.item as { request?: { tries?: number } | null } | undefined)?.request?.tries; // an item already open keeps its own number
       const x = hubQueuedAnswer(ctx.sqlite!, queued, { where: "queue", ...said(joined ? kept ?? 1 : tries), carried: shownCarry, note_carried: note !== null && !joined && queued.status < 300, ...(note !== null && joined ? { note_reason: "this issue was already queued, so the note was not added; send it as a direction once the run has begun" } : {}), from_run: a.run });
       return done(x.status as 200 | 400 | 409, x.status === 200 ? "queued" : "refused", x.body);
     };
-    if (ref && hubQueues(ctx, true)) return viaQueue();
+    if (ref && (queuedBefore || hubQueues(ctx, true))) return viaQueue();
     const stop = everythingStopped(row.orgId);
     if (stop) return done(409, "refused", stop);
     if (ref) {
@@ -333,12 +362,12 @@ export function mount(ctx: RouteCtx): void {
         if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
         if (!fl.ok) return done(400, "refused", { error: fl.error, code: "retry_unplannable" });
         const r = requests.open({ kind: "run.retry", target: row.issueRef, cwd: plan.cwd, recordDir: rec, issues: [n], opts: carry.opts, note });
-        return launch(r, [...plan.argv, ...fl.flags], plan.cwd, done, { ...plan.env, ...fl.env, ...hub }, [issueKey(key, n)], { where: "managed", ...said(tries), carried: shownCarry, note_carried: note !== null, from_run: a.run });
+        return launch(r, [...plan.argv, ...fl.flags], plan.cwd, done, { ...plan.env, ...fl.env, ...hub }, [issueKey(key, n)], { where: "managed", ...said(tries), carried: shownCarry, note_carried: note !== null, from_run: a.run }, reserve);
       }
       const plan = planStart({ target: row.issueRef!.trim(), repo: a.repo, ...carry.opts }, [a.repo], bin);
       if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
       const r = requests.open({ kind: "run.retry", target: row.issueRef, cwd: plan.cwd, recordDir: key ? recordOf(key) : null, issues: [n], opts: carry.opts, note });
-      return launch(r, plan.argv, plan.cwd, done, { ...plan.env, ...hub }, startKeys(row.issueRef!, a.repo), { where: "checkout", ...said(tries), carried: shownCarry, note_carried: note !== null, from_run: a.run });
+      return launch(r, plan.argv, plan.cwd, done, { ...plan.env, ...hub }, startKeys(row.issueRef!, a.repo), { where: "checkout", ...said(tries), carried: shownCarry, note_carried: note !== null, from_run: a.run }, reserve);
     }
     const brief = typeof task === "string" ? ownWords(task).trim() : ""; // what the person wrote: a run that went on with a pull request had what was left open added to it
     if (!brief) return done(400, "refused", { error: "retry is not possible for this run: no issue ref or task text was recorded", code: "retry_unplannable" });
@@ -348,8 +377,10 @@ export function mount(ctx: RouteCtx): void {
     // a brief's retry joins the same change as the run it retries (engine10/events.ts changeIdFor honours LOKI_CHANGE_ID)
     const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : a.run;
     const at = own ?? (base?.kind === "checkout" && !hubQueues(ctx, true) ? base.git : null); // a Hub that queues everything starts nothing in a folder of a person
-    if (!at && row.originRepo && hubQueues(ctx, false)) {
-      const queued = enqueueHubBrief(ctx.sqlite!, { brief, repo: row.originRepo, opts: carry.opts, via: "retry", changeId: change, ...(by ? { by } : {}) }), refused = notTaken(queued.body.deduped === true, "task");
+    if (row.originRepo && (queuedBefore || (!at && hubQueues(ctx, false)))) {
+      const queued = queueRetry(() => enqueueHubBrief(ctx.sqlite!, { brief, repo: row.originRepo!, opts: carry.opts, via: "retry", changeId: change, retry, ...(by ? { by } : {}) }));
+      if (queued instanceof Response) return queued;
+      const refused = notTaken(!retry && queued.body.deduped === true, "task");
       if (refused) return refused;
       const x = hubQueuedAnswer(ctx.sqlite!, queued, { where: "queue", ...said(tries), carried: shownCarry, note_carried: false, ...(note !== null ? { note_reason: "a task in words goes to the runner as it was written, so the note was not added" } : {}), from_run: a.run });
       return done(x.status as 200 | 400 | 409, x.status === 200 ? "queued" : "refused", x.body);
@@ -359,7 +390,7 @@ export function mount(ctx: RouteCtx): void {
     const plan = planStart({ target: brief, repo: at, ...carry.opts }, [at], bin);
     if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
     const r = requests.open({ kind: "run.retry", target: null, cwd: plan.cwd, opts: carry.opts, note });
-    return launch(r, plan.argv, plan.cwd, done, { ...plan.env, LOKI_CHANGE_ID: change, ...hub }, startKeys(brief, at), { where: "checkout", ...said(tries), carried: shownCarry, change_id: change, note_carried: note !== null, from_run: a.run });
+    return launch(r, plan.argv, plan.cwd, done, { ...plan.env, LOKI_CHANGE_ID: change, ...hub }, startKeys(brief, at), { where: "checkout", ...said(tries), carried: shownCarry, change_id: change, note_carried: note !== null, from_run: a.run }, reserve);
   };
   guarded("retry", async (a, done) => retryRun({ ...a, text: await a.c.req.text(), url: a.c.req.url }, done), { folderOptional: true });
 

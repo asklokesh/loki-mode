@@ -524,11 +524,11 @@ export function fixNote(o: { can: boolean; whyNot: string | null; prUrl: string 
 /** "queued": the work queue took the start (the server answers state "queued"); a runner picks it up, so nothing on this screen waits for it. */
 export type StartPhase = "starting" | "running" | "refused" | "exited" | "queued";
 export const QUEUED_TEXT = "Queued. A runner will pick this up.";
-export function startView(a: { state?: string; run_id?: string | null; source_id?: string | null; reason?: string | null; tail?: string[]; queued?: boolean; tries_note?: string; here?: boolean; say?: string } | null, error: string | null = null): { phase: StartPhase; text: string; run: { source_id: string; run_id: string } | null } {
+export function startView(a: { state?: string; run_id?: string | null; source_id?: string | null; reason?: string | null; tail?: string[]; queued?: boolean; tries_note?: string; here?: boolean; say?: string; item?: { worker_wait?: string } } | null, error: string | null = null): { phase: StartPhase; text: string; run: { source_id: string; run_id: string } | null } {
   const last = (a?.tail ?? []).filter((l) => l.trim()).slice(-1)[0] ?? null;
   const note = a?.tries_note ? ` ${a.tries_note}` : "";
   if (error) return { phase: "refused", text: error, run: null };
-  if ((a?.state === "queued" || (a?.queued === true && a?.state !== "refused")) && !a?.run_id) return { phase: "queued", text: `${QUEUED_TEXT}${note}`, run: null };
+  if ((a?.state === "queued" || (a?.queued === true && a?.state !== "refused")) && !a?.run_id) return { phase: "queued", text: `${a?.item?.worker_wait ?? QUEUED_TEXT}${note}`, run: null };
   if (a?.state === "refused") return { phase: "refused", text: a.reason ?? last ?? "Loki refused to start this.", run: null };
   if (a?.state === "exited" && !a.run_id) { const why = a.reason ?? last; return { phase: "exited", text: `The start ended before a run began${why ? `: ${why}` : "."}`, run: null }; }
   if ((a?.state === "running" || a?.state === "exited") && a.run_id && a.source_id) return { phase: "running", text: "The new attempt is running.", run: { source_id: a.source_id, run_id: a.run_id } };
@@ -576,6 +576,33 @@ export interface GoalRow {
   /** Its plan is shown and waits for a person's go, by the record (routes/programs.ts planWaits). */ plan_waits?: boolean;
   /** owner/name of the folder's origin, when the route sends it; repo is the folder's name. */
   origin?: string | null;
+  outcome_required?: boolean;
+  outcome_finish?: GoalOutcomeFinish | null;
+}
+export interface GoalOutcomeFinish {
+  state: "met" | "missed" | "rehearsal" | "pending" | "unavailable" | "stale" | "stale_missed";
+  environment: "preview" | "staging" | "production" | null;
+  expires_at?: string;
+}
+/** Wording for a completed build with an explicit agreement. Validity can end while a view stays open. */
+export function finishedGoalOutcome(g: Partial<Pick<GoalRow, "state" | "outcome_required" | "outcome_finish">>, now = Date.now()) {
+  if (g.state !== "finished" || (!g.outcome_required && !g.outcome_finish)) return null;
+  const f = g.outcome_finish;
+  const expires = f?.expires_at ? Date.parse(f.expires_at) : NaN;
+  const current = Number.isFinite(expires) && expires > now;
+  const state = f?.state === "missed" && !current ? "stale_missed" :
+    (f?.state === "met" || f?.state === "rehearsal") && !current ? "stale" : f?.state ?? "unavailable";
+  const place = f?.environment ? ` in ${f.environment}` : "";
+  const sentence = {
+    met: `Code finished. The measured target was met${place}.`,
+    missed: `Code finished. The measured target was missed${place}.`,
+    rehearsal: `Code finished. The target was met in rehearsal${place}.`,
+    pending: "Code finished. The outcome is awaiting measurement.",
+    unavailable: "Code finished. The outcome could not be confirmed.",
+    stale: "Code finished. A current measurement is unavailable.",
+    stale_missed: "Code finished. The last measurement missed the target. Open the goal for current evidence.",
+  }[state];
+  return { state, sentence };
 }
 /** The goal a change belongs to: its change id is program-<first 16 characters of the program id> (the id every part run is tagged with), else null. */
 export const goalIdOf = (changeId: string | null | undefined): string | null => /^program-([0-9a-f]{16})$/.exec(changeId ?? "")?.[1] ?? null;
@@ -610,7 +637,9 @@ export function goalWait(g: Waits): GoalWait | null {
 /** The one plain sentence of a goal that waits on a person. */
 export const goalWaitLine = (g: Waits): string => `Waiting for you: ${goalWait({ ...g, bucket: "needs" })?.say ?? "an answer"}.`;
 /** The one plain sentence under a goal's row, by the list it is on. The goal's own page says the rest. */
-export function goalLine(g: Waits & Pick<GoalRow, "bucket">): string {
+export function goalLine(g: Waits & Pick<GoalRow, "bucket" | "outcome_required" | "outcome_finish">): string {
+  const outcome = finishedGoalOutcome(g);
+  if (outcome) return outcome.sentence;
   if (g.bucket === "needs") return goalWaitLine(g);
   if (g.bucket === "delivered") return "Finished.";
   if (g.bucket === "history") return "Stopped.";

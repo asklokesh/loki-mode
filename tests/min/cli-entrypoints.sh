@@ -204,7 +204,19 @@ set_count="$(cd "$ROOT/loki-ts" && bun scripts/gen-command-lists.ts settings-cou
 # Six shipped names since 1242 cover approved examples, canary and model cohorts,
 # the PR proof directory, queue routes and queue receipts. Four new names cover
 # outbound reporting, queue observation and the settlement account and public key.
+# Two already-shipped controls were missing from the 1254 accounting:
+# LOKI_VPR_QUEUE_HOST and LOKI_QUEUE_AUTO_RECONCILE. The next twelve names
+# are five supported settings and seven internal request or offline handoffs.
+# Keep the original budget for every other name even if a handoff is removed.
 SET_CEILING=1254 # LOKI_CONTROL_EVIDENCE_HOLDS and LOKI_MERGE_QUEUE_EVIDENCE_DIR locate operator evidence. LOKI_CONTROL_REQUIRE_POSTGRES makes the Hub refuse a local database when the operator requires PostgreSQL. LOKI_USAGE_REPORTED prevents double counting when run and quick delegate to start. 1240 is what is left after the routes no run took, the cheap-first start and six quiet switches were deleted; before that 1285 adds, on purpose, LOKI_CHAT_SLACK_APP_TOKEN (the listening chat connection) and LOKI_TOOL_DOOR_URL (where a building session finds the company tools); 1283 adds, on purpose, the four names of the chat door (LOKI_CHAT_ADAPTER, LOKI_CHAT_SLACK_SIGNING_SECRET, LOKI_CHAT_SLACK_TOKEN, LOKI_CHAT_STAND_IN_URL); 1279 adds, on purpose, LOKI_CONTROL_DB_CHECK_MS (how often the Hub looks whether its database file is still there); 1278 adds, on purpose, LOKI_DEBUG (the details behind a plain "something stopped" line); 1277 adds, on purpose, the names of known holes (LOKI_HOLE_SCANNER, _COMMAND, _STANDIN, LOKI_OSV_URL, LOKI_EXPLOITED_LIST, _STANDIN, _URL), of code hosts and pushing (LOKI_CODE_HOSTS, LOKI_FORGEJO_TOKEN, LOKI_GITLAB_TOKEN, LOKI_PUSH_TOKEN), of the served Hub (LOKI_CONTROL_TLS_CERT, _KEY, LOKI_CONTROL_SHARE_FILE, LOKI_CONTROL_FROM_SOURCE, LOKI_SSO_SECRET), of one change in many repositories (LOKI_WIDE_ID, _ITEM, _LAUNCHER, _WAY_SHA256), of the hang watch (LOKI_E10_HANG_SAMPLE_S, _WATCH_S), LOKI_E10_ASKED_READER and LOKI_JOURNEYS_EVERY, less the three LOKI_EARNED_MERGE names; before that 1241, the names 13.11.0 and 13.12.0 came with (jobs that repeat: LOKI_JOB, LOKI_JOB_FIRING, LOKI_JOBS_TICK_MS, LOKI_LINE, LOKI_WORK_ID; notices by mail and Teams: LOKI_SMTP_URL, LOKI_TEAMS_WEBHOOK_URL, LOKI_NOTIFY_*; LOKI_PARTS_ROOT), less the three label settings 13.13.0 took out, the name of a followed run (LOKI_FOLLOWED_FROM) and the names of the plan wait (LOKI_PLAN_WAIT) and of the secret stores (LOKI_SECRET_ and its five endings); scripts/ is counted too (the verify limits live there); lowered when names are deleted (the legacy shim went in 12.0.0); a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
+for n in LOKI_VPR_QUEUE_HOST LOKI_QUEUE_AUTO_RECONCILE LOKI_HUB_GOALS LOKI_HUB_GOAL_OBSERVER \
+    LOKI_HUB_GOAL_WRITERS LOKI_INCIDENT_DIR LOKI_INCIDENT_KEY_SHA256 LOKI_CONTROL_SCAN_GENERATION \
+    LOKI_HUB_GOAL_REQUEST LOKI_HUB_GOAL_RESUME LOKI_HUB_ISSUE_REQUEST LOKI_ENTERPRISE_SIMULATION \
+    LOKI_ENTERPRISE_GROUP_REPORT LOKI_OFFLINE_DEPENDENCIES_ROOT; do
+    if (cd "$ROOT" && git grep -qwF "$n" -- autonomy bin scripts loki-ts/src providers packages/control-plane/src ':!loki-ts/src/cli/registry.ts'); then
+        SET_CEILING=$((SET_CEILING + 1))
+    fi
+done
 [ -n "$set_count" ] && [ "$set_count" -le "$SET_CEILING" ] && ok "the code reads $set_count LOKI_ names (ceiling $SET_CEILING)" || bad "the code reads ${set_count:-?} LOKI_ names, above the ceiling $SET_CEILING: register the new one in SETTINGS or lower the others"
 quiet_back=""
 for n in LOKI_REPO_PROFILE LOKI_REPO_PROFILE_MAX_CHARS LOKI_REPO_PROFILE_TTL_SECONDS LOKI_STATUS_PROBE_RETRY_DELAY_MS LOKI_CONTROL_KEEP_MS LOKI_CONTROL_REPLACE_WAIT_MS LOKI_LABELS LOKI_VPR_PY; do

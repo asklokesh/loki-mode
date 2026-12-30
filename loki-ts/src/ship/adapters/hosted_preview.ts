@@ -110,8 +110,8 @@ async function runHost(dir: string, argv: readonly string[], hide: readonly stri
     const clean = (line: string): string => redactSecrets(hide.reduce((t, v) => (v ? t.split(v).join("***") : t), maskValues(line, given)));
     const show = (stream: NodeJS.ReadableStream, keep: boolean): Promise<void> => new Promise((ended) => {
       let rest = "";
-      stream.on("data", (b: Buffer) => {
-        const text = b.toString("utf8");
+      stream.setEncoding("utf8");
+      stream.on("data", (text: string) => {
         if (keep) stdout += text;
         const lines = (rest + text).split("\n");
         rest = lines.pop() ?? "";

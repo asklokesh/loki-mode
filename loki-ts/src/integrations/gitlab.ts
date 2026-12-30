@@ -94,8 +94,11 @@ const gitlab: RestDialect = {
   },
   async checks(w, id) {
     const r = await w.get(`/merge_requests/${id}`); if (!r.ok) return r;
-    const p = obj(obj(r.json)["head_pipeline"]), s = p["status"];
+    const change = obj(r.json), p = obj(change["head_pipeline"]), s = p["status"];
     if (typeof s !== "string") return { ok: true, value: { state: "none" } };
+    // A pipeline returned for an earlier head cannot describe this revision.
+    const head = change["sha"], piped = p["sha"];
+    if (typeof head === "string" && typeof piped === "string" && head !== piped) return { ok: true, value: { state: "pending" } };
     return { ok: true, value: { state: s === "success" ? "green" : s === "failed" || s === "canceled" ? "red" : "pending" } };
   },
   async reviews(w, id) {

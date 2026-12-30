@@ -12,21 +12,37 @@
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
-[ -d "$ROOT/loki-ts/node_modules" ] || { echo "typecheck: run 'bun install --cwd loki-ts --frozen-lockfile' first" >&2; exit 2; }
-[ -d "$ROOT/packages/control-plane/node_modules" ] || { echo "typecheck: run 'bun install --cwd loki-ts --frozen-lockfile' first (it installs packages/control-plane)" >&2; exit 2; }
+tsc=(bunx tsc)
+if _min_offline; then
+    nm="$ROOT/loki-ts/node_modules"
+    [ -x "$nm/.bin/tsc" ] && [ -d "$ROOT/packages/control-plane/node_modules" ] && [ -d "$ROOT/packages/github-app/node_modules" ] &&
+        bun --no-install --no-env-file --config=/dev/null -e '
+            const { readFileSync, realpathSync } = require("node:fs"), { join, sep } = require("node:path");
+            const modules = realpathSync(process.argv[1]), pkg = realpathSync(join(modules, "typescript"));
+            const meta = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8"));
+            if (meta.name !== "typescript" || meta.version !== "5.9.3" || !pkg.startsWith(modules + sep) ||
+                realpathSync(join(modules, ".bin/tsc")) !== join(pkg, "bin/tsc")) process.exit(1);
+        ' "$nm" || { echo "FAIL: offline typecheck requires staged Hub/App dependencies and the TypeScript 5.9.3 launcher" >&2; exit 2; }
+    tsc=("$nm/.bin/tsc")
+else
+    [ -d "$ROOT/loki-ts/node_modules" ] || { echo "typecheck: run 'bun install --cwd loki-ts --frozen-lockfile' first" >&2; exit 2; }
+    [ -d "$ROOT/packages/control-plane/node_modules" ] || { echo "typecheck: run 'bun install --cwd loki-ts --frozen-lockfile' first (it installs packages/control-plane)" >&2; exit 2; }
+fi
 
 echo "TEST: loki-ts type check"
 
-out="$(cd "$ROOT/loki-ts" && bunx tsc --noEmit 2>&1)"; rc=$?
+out="$(cd "$ROOT/loki-ts" && "${tsc[@]}" --noEmit 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok "bunx tsc --noEmit is clean" || bad "tsc reported errors: $(head -5 <<< "$out" | tr '\n' ' ')"
 
 echo "TEST: control-plane type check"
-out="$(cd "$ROOT/loki-ts" && bunx tsc --noEmit -p ../packages/control-plane/tsconfig.json 2>&1)"; rc=$?
+out="$(cd "$ROOT/loki-ts" && "${tsc[@]}" --noEmit -p ../packages/control-plane/tsconfig.json 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok "control plane: tsc --noEmit -p packages/control-plane/tsconfig.json is clean" || bad "control plane tsc reported errors: $(grep -c 'error TS' <<< "$out") ($(grep 'error TS' <<< "$out" | head -5 | tr '\n' ' '))"
 
 echo "TEST: github-app type check"
-[ -d "$ROOT/packages/github-app/node_modules" ] || bun install --cwd "$ROOT/packages/github-app" --frozen-lockfile --ignore-scripts >/dev/null 2>&1
-out="$(cd "$ROOT/loki-ts" && bunx tsc --noEmit -p ../packages/github-app/tsconfig.json 2>&1)"; rc=$?
+if ! _min_offline && [ ! -d "$ROOT/packages/github-app/node_modules" ]; then
+    bun install --cwd "$ROOT/packages/github-app" --frozen-lockfile --ignore-scripts >/dev/null 2>&1
+fi
+out="$(cd "$ROOT/loki-ts" && "${tsc[@]}" --noEmit -p ../packages/github-app/tsconfig.json 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok "github app: tsc --noEmit -p packages/github-app/tsconfig.json is clean" || bad "github app tsc reported errors: $(grep -c 'error TS' <<< "$out") ($(grep 'error TS' <<< "$out" | head -5 | tr '\n' ' '))"
 
 finish

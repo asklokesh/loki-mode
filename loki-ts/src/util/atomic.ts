@@ -30,6 +30,24 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 
+/** Read one bounded owner-only report without following links or accepting a replaced file. */
+export function privateReport(path: string, limit: number): Buffer {
+  const invalid = () => new Error("unsafe observation file");
+  if (typeof process.getuid !== "function" || !fsConstants.O_NOFOLLOW || !fsConstants.O_NONBLOCK) throw invalid();
+  const uid = process.getuid();
+  const entry = lstatSync(path);
+  if (!entry.isFile() || entry.nlink !== 1 || entry.uid !== uid || entry.mode & 0o077 || entry.size > limit) throw invalid();
+  const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  try {
+    const same = (s: typeof entry) => s.dev === entry.dev && s.ino === entry.ino && s.size === entry.size &&
+      s.ctimeMs === entry.ctimeMs && s.mtimeMs === entry.mtimeMs && s.nlink === 1 && s.isFile();
+    if (!same(fstatSync(fd))) throw invalid();
+    const b = Buffer.alloc(entry.size + 1), n = readSync(fd, b, 0, b.length, 0);
+    if (n !== entry.size || !same(fstatSync(fd)) || !same(lstatSync(path))) throw invalid();
+    return b.subarray(0, n);
+  } finally { closeSync(fd); }
+}
+
 let _tmpCounter = 0;
 
 // v7.77.0 (W77-D MED): durable tmp+rename. The prior writeFileSync + renameSync

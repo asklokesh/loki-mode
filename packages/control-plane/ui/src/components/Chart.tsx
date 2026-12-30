@@ -32,7 +32,7 @@ export interface ColumnSeries { name: string }
 /** One column: its label, and one segment per series (in the order of the series) with the words to print and the address of its rows. */
 export interface ColumnItem { key: string; label: string; note?: string; partial?: boolean; segments: { value: number; text: string; rows: string }[]; /** a part of the first series counted on its own: drawn in its own row, never added to it */ beside?: { value: number; text: string; rows: string } }
 
-function useBox(): [React.RefObject<HTMLDivElement | null>, { w: number; h: number }] {
+function useBox(enabled: boolean): [React.RefObject<HTMLDivElement | null>, { w: number; h: number }] {
   const ref = useRef<HTMLDivElement>(null), [box, set] = useState({ w: 640, h: 248 });
   useLayoutEffect(() => {
     const el = ref.current;
@@ -43,7 +43,7 @@ function useBox(): [React.RefObject<HTMLDivElement | null>, { w: number; h: numb
     const ro = new ResizeObserver(read);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [enabled]);
   return [ref, box];
 }
 const sum = (it: ColumnItem): number => it.segments.reduce((a, s) => a + s.value, 0);
@@ -51,14 +51,14 @@ const sum = (it: ColumnItem): number => it.segments.reduce((a, s) => a + s.value
 const NAME = 18, FIG = 16, DATES = 22;
 
 export function Columns({ aria, series, items, onOpen, column = "Week from", size = "page", besideName }: { besideName?: string; aria: string; series: readonly ColumnSeries[]; items: readonly ColumnItem[]; onOpen: (rows: string) => void; column?: string; size?: "page" | "panel" }) {
-  const [ref, { w, h }] = useBox(), [tip, setTip] = useState<number | null>(null);
+  const some = items.filter((it) => sum(it) > 0 || (it.beside?.value ?? 0) > 0).length;
+  const [ref, { w, h }] = useBox(some >= 5), [tip, setTip] = useState<number | null>(null);
   const touch = useTouch(), phone = usePhone(), picked = useRef<number | null>(null);
   const pick = (i: number): void => { picked.current = i; setTip(i); };
   // on a touch screen the first tap on a column picks it; the next one opens the rows
   const open = (i: number, rows: string): void => { if (touch && picked.current !== i) pick(i); else onOpen(rows); };
   const leave = (): void => { if (!touch) setTip(null); };
   const sentence = (i: number): string => `${items[i]!.label}: ${items[i]!.segments.map((s, k) => `${s.text}${series.length > 1 ? ` ${series[k]?.name ?? ""}` : ""}`).join(", ")}${besideName && items[i]!.beside ? `, ${items[i]!.beside!.text} ${besideName}` : ""}`;
-  const some = items.filter((it) => sum(it) > 0).length;
   type Bar = { value: number; text: string; rows: string } | undefined;
   const rows: { name: string; bars: Bar[]; max: number }[] = [...series.map((s, k) => ({ name: s.name, bars: items.map((it): Bar => it.segments[k]) })), ...(besideName ? [{ name: besideName, bars: items.map((it): Bar => it.beside) }] : [])]
     .map((r) => ({ ...r, max: Math.max(0, ...r.bars.map((b) => b?.value ?? 0)) }));
@@ -67,10 +67,13 @@ export function Columns({ aria, series, items, onOpen, column = "Week from", siz
   // Repeated peak amounts share a baseline. In a narrow row reserve
   // space for one peak or the selected value. Keep every value in the table.
   const labelWidth = (text: string) => 8 * text.length + 6;
+  const tableValue = (it: ColumnItem, name: string, value: Bar): ReactNode => value?.rows
+    ? <button type="button" className="lk-link lk-tap" aria-label={`${it.label}, ${name}: ${value.text}. Show source rows`} onClick={() => onOpen(value.rows)}>{value.text}</button>
+    : value?.text ?? "Not measured";
   const cols: Column<ColumnItem>[] = [
     { key: "label", label: column, cell: (it) => `${it.label}${it.note ? ` (${it.note})` : ""}` },
-    ...series.map((s, k) => ({ key: s.name, label: s.name, num: true, cell: (it: ColumnItem) => <button type="button" className="lk-link lk-tap" onClick={() => onOpen(it.segments[k]!.rows)}>{it.segments[k]?.text}</button> })),
-    ...(besideName ? [{ key: "beside", label: besideName, num: true, cell: (it: ColumnItem) => <button type="button" className="lk-link lk-tap" onClick={() => onOpen(it.beside!.rows)}>{it.beside?.text}</button> }] : []),
+    ...series.map((s, k) => ({ key: s.name, label: s.name, num: true, cell: (it: ColumnItem) => tableValue(it, s.name, it.segments[k]) })),
+    ...(besideName ? [{ key: "beside", label: besideName, num: true, cell: (it: ColumnItem) => tableValue(it, besideName, it.beside) }] : []),
   ];
   const table = <DataTable label={aria} flush columns={cols} rows={[...items]} rowId={(it) => it.key} />;
   if (some < 5) return <div data-testid="chart-table">{table}</div>;
@@ -102,12 +105,12 @@ export function Columns({ aria, series, items, onOpen, column = "Week from", siz
               </g>
             );
           })}
-          {items.map((it, i) => ((items.length - 1 - i) % every === 0 ? <text key={it.key} x={Math.min(w - 16, slot * i + slot / 2)} y={full - 5} textAnchor="middle">{it.label}</text> : null))}
+          {items.map((it, i) => ((items.length - 1 - i) % every === 0 ? <text key={it.key} x={Math.min(w - 16, slot * i + slot / 2)} y={full - 5} textAnchor="middle">{/^\d{4}-\d{2}-\d{2}$/.test(it.label) ? it.label.slice(5) : it.label}</text> : null))}
         </svg>
       </div>
       {/* the column being looked at, in words; the line keeps its place so nothing moves */}
-      <p className="lk-f2 lk-sm" aria-live="polite">{tip !== null && items[tip] ? `${sentence(tip)}.` : items.some((it) => it.partial) ? "The outlined week is still running." : "\u00a0"}</p>
-      <details className="lk-asTable"><summary className="lk-tap">The same as a table</summary>{table}</details>
+      <p className="lk-f2 lk-sm" aria-live="polite">{tip !== null && items[tip] ? `${sentence(tip)}.` : items.some((it) => it.partial) ? "The outlined week contains data through the latest read." : "\u00a0"}</p>
+      <details className="lk-asTable"><summary className="lk-tap">Show chart values as a table</summary>{table}</details>
     </>
   );
 }

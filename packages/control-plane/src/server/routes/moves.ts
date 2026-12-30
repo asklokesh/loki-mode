@@ -5,6 +5,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { isTransformId, readStatus, transformsDir, type SliceStatus } from "../../../../../loki-ts/src/transform/record.ts";
 import type { RouteCtx } from "./index.ts";
 import { checkoutsWith } from "./programs.ts";
+import { parseRemote, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 
 /** The newest moves of one folder that are listed; an old folder can hold many dry runs. */
 const MOVES_PER_FOLDER = 20;
@@ -19,15 +20,25 @@ const sliceView = (s: SliceStatus) => ({
   built: s.built && { run_id: s.built.run_id, verdict: s.built.verdict },
   proven: s.proven && { compared: s.proven.compared, commit: s.proven.commit },
   held: s.held,
-  targets: Object.entries(s.targets).map(([target, t]) => ({ target, side: t.side, at: t.at, by: t.by })),
+  targets: Object.entries(s.targets).map(([target, t]) => ({ target, side: t.side, at: t.at, by: t.by,
+    commit: /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(t.commit) ? t.commit : null })),
 });
 
 export function mount(ctx: RouteCtx): void {
   ctx.act.get("/v1/transforms", (c) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "Moves are read from the folders on the machine that serves the Hub, so open the Hub there.", code: "loopback_only" }, 403);
+    const named = c.req.query("repo");
+    const requested = named?.trim().toLowerCase();
+    const local = requested && /^local\/(?:[a-f0-9]{40}|[a-f0-9]{64}|path-[a-f0-9]{24})$/.test(requested);
+    const safe = requested && /^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+){1,4}$/.test(requested);
+    const scope = local ? requested : safe ? parseRemote(`https://${requested.split("/").length === 2 ? "github.com/" : ""}${requested}`)?.key ?? null : null;
+    if (named !== undefined && !scope) return c.json({ error: "Select a repository with its full code host and path to read its move records.", code: "move_scope_required" }, 400);
+    const candidates = checkoutsWith(ctx.db, ctx.repoDir, "transform");
+    const checkouts = scope ? candidates.filter((at) => repoId(at.dir).key === scope) : candidates;
+    if (scope && checkouts.length > 1) return c.json({ error: "More than one checkout has move records for this repository. Open Moves to inspect the checkouts separately.", code: "move_scope_ambiguous" }, 409);
     const moves = [];
     const unread: { repo: string; id: string }[] = [];
-    for (const at of checkoutsWith(ctx.db, ctx.repoDir, "transform")) {
+    for (const at of checkouts) {
       const dir = transformsDir(at.dir);
       const ids = existsSync(dir) ? readdirSync(dir).filter(isTransformId).sort().reverse().slice(0, MOVES_PER_FOLDER) : [];
       for (const id of ids) {
@@ -40,6 +51,6 @@ export function mount(ctx: RouteCtx): void {
       }
     }
     moves.sort((a, b) => b.started_at.localeCompare(a.started_at));
-    return c.json({ moves, unread });
+    return c.json({ scope, moves, unread }, 200, { "cache-control": "no-store" });
   });
 }

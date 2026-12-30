@@ -7,6 +7,9 @@ import { compositeVerdict, dirNames, ID_RE, isObj, readJson, sha, text, type Rec
 import { labelWords } from "../engine10/output.ts";
 import { currentLabel, LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import type { VerifyDeps } from "../engine10/verify_cmd.ts";
+import { receiverApprovalMatches, workspaceWriterApprovalMatches, type WorkspaceApproval } from "../plan/record.ts";
+import { contractStep } from "../knowledge/change_order.ts";
+import { cleanHost } from "./code_host.ts";
 import { type Facts, label, notCounted, openFindings, partsOf, readProof, readVerdict, type ProofBlock, proofBlock, type Verified } from "./label_gate.ts";
 
 // Composite receipt: one signed artifact over every child repo receipt of a workspace run.
@@ -259,6 +262,10 @@ export function workspaceHold(w: WorkspaceEvidence): string | null {
   return w.members.some((m) => m.expanded) && !w.compatibility ? MISSING_COMPATIBILITY : null;
 }
 export interface ProgramComposite {
+  /** Digest of the agreed expectation. Does not assert that the target was achieved. */
+  expectation_sha256?: string;
+  /** Captured at sealing. A restarted coordinator must not reset the start of the goal. */
+  goal_context?: { opened_at: string; plan_sha256?: string; frozen_sha256?: string; approved_revision?: string; hub_plan_sha256?: string; workspace_approval?: WorkspaceApproval; receiver_sha256?: string; workspace_sha256?: string };
   workspace?: WorkspaceEvidence;
   schema: typeof PROGRAM_COMPOSITE_SCHEMA;
   run_id: string;
@@ -272,7 +279,31 @@ export interface ProgramComposite {
   verdict: Verified | "NOT_PROVEN" | "FAILED";
   label_definition_version: number;
 }
-type ProgramRows = Pick<ProgramComposite, "steps" | "calls" | "interface_tests" | "workspace">;
+type ProgramRows = Pick<ProgramComposite, "steps" | "calls" | "interface_tests" | "workspace" | "goal_context">;
+export function writerWorkspaceEvidenceMatches(pin: string, approval: WorkspaceApproval | undefined,
+    workspace: WorkspaceEvidence | undefined, steps: readonly ProgramStep[]): boolean {
+  if (!approval || !workspace || !workspaceWriterApprovalMatches(pin, approval) ||
+      workspace.revision !== approval.revision || workspace.pull_requests !== false ||
+      !Array.isArray(workspace.members) || workspace.members.length !== approval.members.length ||
+      !Array.isArray(workspace.proof?.essential) || workspace.proof.essential.length !== approval.members.length ||
+      steps.length !== approval.members.length) return false;
+  return approval.members.every(member => {
+    const observed = workspace.members.find(row => row?.key === member.alias);
+    const step = steps.find(row => row?.name === member.alias);
+    return !!observed && observed.id === member.repo && observed.base === member.base_sha &&
+      observed.head !== member.start_sha && observed.expanded === undefined &&
+      workspace.proof!.essential.includes(member.repo) && !!step && step.origin === member.repo &&
+      step.base === member.base_ref.slice("refs/heads/".length) && step.head === observed.head &&
+      Array.isArray(step.proofs) && step.proofs.length > 0 && step.proofs.every(p => p?.phase !== "contract");
+  });
+}
+export function workspaceWriterHeadsDigest(pin: string, approval: WorkspaceApproval | undefined,
+    workspace: WorkspaceEvidence | undefined, steps: readonly ProgramStep[]): string | null {
+  if (!approval || !workspace || !writerWorkspaceEvidenceMatches(pin, approval, workspace, steps)) return null;
+  const heads = new Map(workspace.members.map(member => [member.key, member.head]));
+  return sha(JSON.stringify(["loki.goal.writer-heads/1", approval.members.map(member =>
+    [member.alias, member.repo, heads.get(member.alias)])]));
+}
 /** Why the statement is not VERIFIED, from its own rows; [] when it is. */
 export function programHolds(c: ProgramRows): string[] {
   const missing: string[] = [];
@@ -287,6 +318,21 @@ function checkProgramRows(c: ProgramRows, missing: string[]): string[] {
     else if (p.proof !== undefined) { const why = notCounted(p); if (why) out.push(`the proof of part ${p.part} in ${s.title} is not counted: ${why}`); }
   for (const t of c.interface_tests) if (t.passed !== true) out.push(`${t.line} did not pass with ${t.needs.join(" and ")} side by side`);
   const changed = new Set(c.steps.map((s) => s.name));
+  if (c.goal_context?.receiver_sha256 !== undefined) {
+    const approval = c.goal_context.workspace_approval, w = c.workspace;
+    const writer = w?.members[0], peer = w?.members[1];
+    if (!c.goal_context.hub_plan_sha256 || !approval || !receiverApprovalMatches(c.goal_context.receiver_sha256, approval) ||
+        !w || !w.proof || w.revision !== approval.revision || w.pull_requests !== false || w.members.length !== 2 ||
+        c.steps.length !== 1 || c.steps[0]?.name !== "." || writer?.key !== "." ||
+        writer.id !== approval.members[0]!.repo || writer.base !== approval.members[0]!.base_sha ||
+        !peer || peer.key !== approval.members[1]!.alias || peer.id !== approval.members[1]!.repo ||
+        peer.head !== approval.members[1]!.start_sha || peer.base !== peer.head)
+      out.push("the signed workspace must prove the approved writer with the exact unchanged receiver");
+  }
+  if (c.goal_context?.workspace_sha256 !== undefined &&
+      (!c.goal_context.hub_plan_sha256 || c.goal_context.receiver_sha256 !== undefined ||
+      !writerWorkspaceEvidenceMatches(c.goal_context.workspace_sha256, c.goal_context.workspace_approval, c.workspace, c.steps)))
+    out.push("every approved workspace writer needs its exact changed head and joint proof");
   if (c.workspace) {
     if (changed.size !== c.steps.length) out.push("a workspace delivery step was repeated");
     const w = c.workspace, hold = workspaceHold(w);
@@ -362,7 +408,42 @@ export function sealProgramComposite(body: Omit<ProgramComposite, "schema" | "ve
   const sig = signReceipt(body.run_id, hash);
   return { ...full, composite_sha256: hash, verification: { jwt: sig.jwt, kid: sig.kid } };
 }
+const approvalShapeOk = (c: ProgramComposite): boolean => {
+  const a = c.goal_context?.workspace_approval;
+  if (a === undefined) return c.goal_context?.receiver_sha256 === undefined && c.goal_context?.workspace_sha256 === undefined;
+  if (!isObj(a)) return false;
+  const commit = (v: unknown) => typeof v === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v) && !/^0+$/.test(v);
+  const transitions = a.transitions;
+  return !!c.goal_context?.hub_plan_sha256 &&
+    (c.goal_context.workspace_sha256 === undefined ||
+      (c.goal_context.receiver_sha256 === undefined && workspaceWriterApprovalMatches(c.goal_context.workspace_sha256, a))) &&
+    Object.keys(a).length === (transitions === undefined ? 2 : 3) &&
+    shaOk(a.revision) && a.revision === c.workspace?.revision && Array.isArray(a.members) && a.members.length > 0 &&
+    a.members.every((m, i) => isObj(m) && Object.keys(m).length === 6 && typeof m.alias === "string" &&
+      (!i || a.members[i - 1]!.alias < m.alias) && typeof m.host === "string" && cleanHost(m.host) === m.host &&
+      typeof m.repo === "string" && /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(m.repo) &&
+      typeof m.base_ref === "string" && m.base_ref.startsWith("refs/heads/") && commit(m.base_sha) && commit(m.start_sha)) &&
+    a.members.some(m => m.alias === ".") && new Set(a.members.map(m => `${m.host}/${m.repo}`)).size === a.members.length &&
+    (transitions === undefined || (Array.isArray(transitions) && transitions.length > 0 &&
+      transitions.every((item, i) => {
+        if (!isObj(item) || Object.keys(item).length !== 5 || typeof item.alias !== "string" || typeof item.member !== "string" ||
+            (i > 0 && transitions[i - 1]!.alias >= item.alias) || item.alias !== contractStep(item.member) ||
+            typeof item.base_ref !== "string" || !/^refs\/heads\/loki\/prog-[a-f0-9]{16}$/.test(item.base_ref)) return false;
+        const member = a.members.find(member => member.alias === item.member);
+        return !!member && (item.base_sha === null || item.base_sha === member.start_sha) &&
+          (item.start_sha === null || (item.base_sha !== null && commit(item.start_sha)));
+      })));
+};
 const programShapeOk = (c: ProgramComposite): boolean =>
+  (c.expectation_sha256 === undefined || (typeof c.expectation_sha256 === "string" && /^[a-f0-9]{64}$/.test(c.expectation_sha256))) &&
+  (c.goal_context === undefined || (!!c.expectation_sha256 && isObj(c.goal_context) &&
+    typeof c.goal_context.opened_at === "string" && Number.isFinite(Date.parse(c.goal_context.opened_at)) &&
+    new Date(c.goal_context.opened_at).toISOString() === c.goal_context.opened_at &&
+    (c.goal_context.hub_plan_sha256 === undefined || (!!c.goal_context.approved_revision &&
+     !!c.goal_context.plan_sha256 && !!c.goal_context.frozen_sha256)) &&
+    Object.entries(c.goal_context).every(([key, value]) => key === "opened_at" || key === "workspace_approval" ||
+      (["plan_sha256", "frozen_sha256", "approved_revision", "hub_plan_sha256", "receiver_sha256", "workspace_sha256"].includes(key) && typeof value === "string" && shaOk(value) && !/^0+$/.test(value))))) &&
+  approvalShapeOk(c) &&
   Array.isArray(c.steps) && Array.isArray(c.calls) && Array.isArray(c.interface_tests) && Array.isArray(c.rollback_order) &&
   c.steps.every((s) => isObj(s) && Array.isArray(s.owners) && Array.isArray(s.proofs) && s.proofs.every((p) => isObj(p) && typeof p.receipt === "string" && relOk(p.receipt))) &&
   c.calls.every((e) => isObj(e) && (e.incompleteFor === undefined || (Array.isArray(e.incompleteFor) && e.incompleteFor.every(n => typeof n === "string")))) && c.interface_tests.every((t) => isObj(t) && Array.isArray(t.needs));
@@ -423,6 +504,7 @@ function verifyProgramComposite(path: string, receipt: Record<string, unknown>, 
 export function programCompositeLines(c: ProgramComposite): string[] {
   return [
     `Composite statement: ${labelWords(text(c.verdict, 20))} over ${c.steps.length} change${c.steps.length === 1 ? "" : "s"}, in merge and deploy order`,
+    ...(c.expectation_sha256 ? [`  Customer target: ${c.expectation_sha256} (expectation only, no observed result)`] : []),
     ...c.steps.map((s, i) => `  ${i + 1}. ${text(s.title, 120)}: ${text(s.branch, 80)} at ${text(s.head, 12)}: ${labelWords(text(s.label, 20))}${s.owners.length > 0 ? `; owned by ${s.owners.map((o) => text(o, 60)).join(" ")}` : ""}`),
     ...(c.workspace ? [`  Workspace ${text(c.workspace.name, 80)}: ${c.workspace.members.length} repositories, ${c.workspace.observations.length} recorded checks`] : []),
     `  Roll back in this order: ${c.rollback_order.map((n) => text(c.steps.find((s) => s.name === n)?.title ?? n, 120)).join(", then ")}`,

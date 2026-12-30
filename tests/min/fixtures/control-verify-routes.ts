@@ -383,7 +383,7 @@ await leg("S3 fit is null without a checkout and is fitLines of the checkout thi
   const t2 = mk(setupGh(null)); // a fresh app: the first read above is kept for a minute
   t2.db.insert(schema.localRepos).values({ sourceId: "src-api", realpath: dir, name: "api", discoveredAt: "2026-12-18T00:00:00Z" }).run();
   const r = await call(t2, "/v1/verify-pr/setup?repo=acme/api");
-  ok(Array.isArray(r.json.fit) && r.json.fit[0].startsWith("What the check can run in this repository"), `fit ${JSON.stringify(r.json.fit)}`);
+  ok(Array.isArray(r.json.fit) && r.json.fit[0].includes("Runner execution and base dependencies are unchecked"), `fit ${JSON.stringify(r.json.fit)}`);
   eq(r.json.fit, vp.fitLines(dir, ["package.json", "tests/a.test.ts"]), "the same lines the command prints");
   ok(r.json.fit.some((l: string) => l.includes("1 file")), "the one test file is counted");
   ok(!JSON.stringify(r.json).includes(T), "no folder path leaves the server");

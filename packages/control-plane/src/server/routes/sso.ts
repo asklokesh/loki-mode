@@ -13,9 +13,9 @@ import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
 import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, inviterStill, isProvisioned, isRequired, lastTest, mayTakeIn, newToHub, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, SETTINGS_UNREADABLE, turnOn, unreadableSettings, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
 import { apiTokens, hubBrowsers, memberships, orgInvites, orgs, ssoRequests, teams, users } from "../../db/schema.ts";
-import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, USER_ID } from "../../db/tenancy.ts";
+import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, tokenScopesNow, USER_ID } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
-import { audit } from "../audit.ts";
+import { audit, recordAction } from "../audit.ts";
 import { cameTo, hubAddress, mayMakeSignIn } from "./door.ts";
 import { checkCaps, listCaps, memberNames, ownerMember, setCap, spent, unmatchedSpent } from "../../db/caps.ts";
 import { heldTo, holdTo } from "../../db/company.ts";
@@ -351,22 +351,77 @@ export function mount(ctx: RouteCtx): void {
     return change(c, "session.end_all", org, user, () => { ownersOnly(org, user, null); return { ended: endSessions(db, org, user) }; });
   });
   // ---- the first administrator, made by the person who installed the Hub ----
+  const setupKind = "setup.admin.receipt";
+  const setupId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+  app.get("/v1/setup/admin", (c) => {
+    c.header("Cache-Control", "no-store");
+    const a = currentActor(), ids = c.req.queries("request_id") ?? [], id = ids[0];
+    if (a?.kind !== "owner") return c.json({ error: "only the owner can check a setup request", code: "owner_only" }, 403);
+    if (ids.length !== 1 || !id || !setupId.test(id)) return c.json({ error: "use the original setup request ID" }, 400);
+    const receipt = db.$client.transaction(() => {
+      const org = ownerOrg(db);
+      if (!org || isRequired(db, org)) return null;
+      const rows = db.$client.query("select actor,ts,detail from actions where org_id=? and kind=? and target=? and result='accepted' limit 2")
+        .all(org, setupKind, id) as { actor: string; ts: string; detail: string }[];
+      if (rows.length !== 1 || rows[0]!.actor !== a.label) return null;
+      const row = rows[0]!;
+      let detail: { user?: string; request_sha256?: string; session_sha256?: string };
+      try { detail = JSON.parse(row.detail); } catch { return null; }
+      if (!detail || typeof detail.user !== "string" || !USER_ID.test(detail.user) ||
+          typeof detail.request_sha256 !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(detail.request_sha256) ||
+          typeof detail.session_sha256 !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(detail.session_sha256)) return null;
+      const member = db.select({ role: memberships.role }).from(memberships)
+        .where(and(eq(memberships.orgId, org), eq(memberships.userId, detail.user))).get();
+      if (member?.role !== "admin" && member?.role !== "owner") return null;
+      const sessions = db.select({ id: apiTokens.id, name: apiTokens.name }).from(apiTokens)
+        .where(and(eq(apiTokens.orgId, org), eq(apiTokens.userId, detail.user), eq(apiTokens.createdAt, row.ts))).all();
+      const original = sessions.find(s => s.name.startsWith("signin-setup-") && hash(s.id) === detail.session_sha256);
+      if (!original || !tokenScopesNow(db, original.id)?.includes("org:admin")) return null;
+      return { ok: true, org, user: detail.user, request_id: id, state: "accepted" };
+    })();
+    return receipt ? c.json(receipt) : c.json({ error: "No current setup receipt matches that request.", code: "setup_unconfirmed" }, 404);
+  });
   app.post("/v1/setup/admin", async (c) => {
     const a = currentActor();
     if (a && a.kind !== "owner") return c.json({ error: "only the owner of this Hub sets it up", code: "owner_only" }, 403);
     const b = await json(c), org = ownerOrg(db) ?? "", email = typeof b?.email === "string" ? b.email.trim().toLowerCase() : "", name = typeof b?.name === "string" ? b.name.trim().slice(0, 120) : "";
-    return change(c, "setup.admin", org, email.slice(0, 200), () => {
+    const make = (tx: Db, at: Date) => {
       if (!org) throw new TenancyError("this Hub has no organisation of its own to give an administrator");
       if (!USER_ID.test(email) || !email.includes("@") || !name) throw new TenancyError("give a name and an email address");
-      if (isRequired(db, org)) throw new TenancyError("Company sign-in is required here, so the administrator signs in through it.");
-      const at = new Date();
-      const made = db.transaction((t) => {
-        const tx = t as unknown as Db, now = tx.select({ r: memberships.role }).from(memberships).where(and(eq(memberships.orgId, org), eq(memberships.userId, email))).get()?.r;
-        if (!mayTakeIn(tx, org, email)) throw new TenancyError(`${email} belongs to another organisation of this Hub`);
-        if (!tx.select({ id: users.id }).from(users).where(eq(users.id, email)).get()) createUser(tx, { id: email, email, name, at });
-        if (now !== "owner" && now !== "admin") setMembership(tx, { orgId: org, userId: email, role: "admin", at });
-        return openSession(tx, org, email, "setup", at);
-      });
+      if (isRequired(tx, org)) throw new TenancyError("Company sign-in is required here, so the administrator signs in through it.");
+      const now = tx.select({ r: memberships.role }).from(memberships).where(and(eq(memberships.orgId, org), eq(memberships.userId, email))).get()?.r;
+      if (!mayTakeIn(tx, org, email)) throw new TenancyError(`${email} belongs to another organisation of this Hub`);
+      if (!tx.select({ id: users.id }).from(users).where(eq(users.id, email)).get()) createUser(tx, { id: email, email, name, at });
+      if (now !== "owner" && now !== "admin") setMembership(tx, { orgId: org, userId: email, role: "admin", at });
+      return openSession(tx, org, email, "setup", at);
+    };
+    const request = b?.request_id;
+    if (request !== undefined) {
+      if (a?.kind !== "owner") return c.json({ error: "only the owner of this Hub sets it up", code: "owner_only" }, 403);
+      if (typeof request !== "string" || !setupId.test(request)) return c.json({ error: "invalid setup request ID", code: "refused" }, 400);
+      c.header("Cache-Control", "no-store");
+      try {
+        const result = db.$client.transaction(() => {
+          if (ownerOrg(db) !== org) throw new TenancyError("The owner organisation changed. Check People before trying again.");
+          const prior = db.$client.query("select 1 from actions where org_id=? and ((kind=? and target=?) or (kind='setup.admin' and target=? and result='ok')) limit 1")
+            .get(org, setupKind, request, email);
+          const earlier = db.$client.query("select 1 from api_tokens where org_id=? and user_id=? and name like 'signin-setup-%' limit 1")
+            .get(org, email);
+          if (prior || earlier) return null;
+          const at = new Date(), made = make(db, at), ts = at.toISOString();
+          recordAction(db.$client, { ts, actor: a.label, kind: "setup.admin", target: email, result: "ok", org });
+          recordAction(db.$client, { ts, actor: a.label, kind: setupKind, target: request, result: "accepted", org,
+            detail: JSON.stringify({ user: email, request_sha256: hash(JSON.stringify([org, email, name])), session_sha256: hash(made.id) }) });
+          return { ok: true, org, user: email, request_id: request, token: made.token };
+        }).immediate();
+        return result ? c.json(result) : c.json({ error: "A setup request already exists. Check the original receipt or open People.", code: "setup_already_recorded" }, 409);
+      } catch (e) {
+        if (!(e instanceof TenancyError)) throw e;
+        return c.json({ error: e.message, code: "refused" }, 400);
+      }
+    }
+    return change(c, "setup.admin", org, email.slice(0, 200), () => {
+      const made = db.transaction(t => make(t as unknown as Db, new Date()));
       return { token: made.token, user: email };
     });
   });

@@ -6,6 +6,7 @@ import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createApp } from "./app.ts";
 import { localPrProofSource } from "./repos.ts";
+import { configuredIncidentAuthority, incidentReaderOptions } from "../../../../loki-ts/src/util/incident_connector.ts";
 import { postgresRefusal, storeLabel } from "../db/migrate.ts";
 import { background, failureOf } from "./error_words.ts";
 import { queueOn } from "./routes/queue.ts";
@@ -89,7 +90,13 @@ if (process.env.LOKI_CONTROL_PUBLIC_URL) { try { publicUrl = new URL(process.env
 const shareState: { problem: string | null } = { problem: null };
 const proofDir = process.env.LOKI_CONTROL_PR_PROOF_DIR;
 const prProofSource = loopbackBind && tenancyOn(process.env) && proofDir ? localPrProofSource(proofDir) : undefined;
-const { app, db } = start({ prProofSource, shareFile, shareState, publicUrl, startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath, token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: loopbackBind });
+// Use only an explicitly configured private connector on the authenticated, local Hub.
+// No provider credentials or tenant grants come from this option.
+const incidentAccess = loopbackBind && token && tenancyOn(process.env) ? configuredIncidentAuthority(process.env) : undefined;
+if (!incidentAccess && (process.env.LOKI_INCIDENT_DIR || process.env.LOKI_INCIDENT_KEY_SHA256)) {
+  process.stderr.write("loki control: Enterprise incident reads are unavailable. Check local binding, tenancy and the signed enrollment.\n");
+}
+const { app, db } = start({ ...(incidentAccess ? incidentReaderOptions(incidentAccess) : {}), prProofSource, shareFile, shareState, publicUrl, startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath, token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: loopbackBind });
 hubDb = db.$client;
 // A database file that is removed or replaced while the Hub runs still takes writes, into a file nobody can open again: the Hub says so and stops.
 if (dbPath !== ":memory:" && !/:\/\//.test(dbPath)) {

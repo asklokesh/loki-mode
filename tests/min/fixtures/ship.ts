@@ -2,9 +2,12 @@
 // provider, a loopback server standing in for the live app and for the company's error count, a stub gh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // Usage: HOME=<tmp>/home bun ship.ts <repo root> <tmp dir> [built CLI path]
 import { spawnSync } from "node:child_process";
-import { createHash, randomBytes, sign } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { rejects, throws } from "node:assert/strict";
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import type { OutcomeExpectation } from "../../../loki-ts/src/plan/record.ts";
+import type { OutcomeBoundary, OutcomeReport } from "../../../loki-ts/src/ship/business_outcome.ts";
 
 const [ROOT, T] = process.argv.slice(2) as [string, string];
 const HOME = process.env["HOME"]!;
@@ -49,6 +52,18 @@ printf '%s | token=%s config=%s other=%s\\n' "$*" "\${GH_TOKEN:-none}" "$(ls -A 
 case "$1 $2" in
   "workflow run")
     printf '%s\\n' "$*" | sed 's/.*loki_id=//' > "$HOME/gh.id"
+    if [ -f "$HOME/gh.signed-fixture" ]; then
+      for input in "$@"; do
+        case "$input" in
+          environment=*|commit=*|action=*|loki_target=*|image_digest=*|loki_id=*) printf -v "\${input%%=*}" '%s' "\${input#*=}" ;;
+        esac
+      done
+      run_id=$(cat "$HOME/gh.signed-fixture")
+      run_id=$((run_id + 1))
+      printf '%s' "$run_id" > "$HOME/gh.signed-fixture"
+      printf '[{"databaseId":%s,"headBranch":"main","attempt":1,"status":"completed","conclusion":"success","displayTitle":"%s %s %s %s %s %s","url":"https://github.com/acme/shop/actions/runs/%s"}]' \
+        "$run_id" "$action" "$loki_target" "$environment" "$commit" "$image_digest" "$loki_id" "$run_id" > "$HOME/gh.runs"
+    fi
     if [ "$3" = guarded.yml ]; then
       for input in "$@"; do
         case "$input" in
@@ -159,18 +174,20 @@ const put = (dir: string, files: Record<string, string>, message = "change"): st
 /** The proof record of a run with a check that was there before it, failed without the change and passes with it, written by the product's own function (a run's own test alone passes no label). */
 const provenBy = (tree: string): unknown => proofBlock([{ id: "old", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: { text: "make the page better", line: 1 }, rests_on: { kept: ["app.js"], invented: [] }, kept_lines_ran: null }], { defects: [], tree });
 /** A run whose receipt sealed HEAD, as `loki verify` reads it. base: what the run was measured from, the commit before when not said. */
-const seal = (dir: string, o: { verdict?: string; asked?: string; badsig?: boolean; base?: string; more?: Record<string, unknown> } = {}): string => {
+const seal = (dir: string, o: { verdict?: string; asked?: string; badsig?: boolean; base?: string; queued?: boolean; more?: Record<string, unknown> } = {}): string => {
   const id = `e10-20261221T09000${n % 10}Z-${Math.random().toString(16).slice(2, 6)}`;
   const d = join(dir, ".loki", "runs", id);
   mkdirSync(d, { recursive: true });
   const ev: string[] = [];
   const add = (type: string, stage: string | null, data: object): void => void ev.push(JSON.stringify({ v: 1, seq: ev.length, ts: `2026-12-21T09:00:0${ev.length}.000Z`, run: id, type, stage, data }));
-  add("run.started", null, { task_source: "text", provider: "claude", model: "sonnet", change_id: `chg-${n}` });
+  add("run.started", null, { task_source: "text", provider: "claude", model: "sonnet", change_id: `chg-${n}`,
+    ...(o.queued ? { queue_repo: ledgerKey(dir), queue_source: "local-worker", started_by: "queue:local-item", trace_id: "a".repeat(32) } : {}) });
   add("stage.completed", "intake", { title: o.asked ?? "", task: o.asked ?? "make the page better" });
   const verdict = o.verdict ?? "VERIFIED";
   const tree = git(dir, "rev-parse", "HEAD^{tree}");
   const before = o.base ?? spawnSync("git", ["rev-parse", "-q", "--verify", "HEAD^"], { cwd: dir, encoding: "utf8" }).stdout.trim();
   const r: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: id, ...(before ? { base_sha: before } : {}), head_sha: git(dir, "rev-parse", "HEAD"), tree, proof: provenBy(tree), verdict, events_sha256: createHash("sha256").update(`${ev.join("\n")}\n`).digest("hex"), time: { stages: {} }, ...o.more };
+  if (o.queued) r["log_seal"] = true;
   r["receipt_sha256"] = computeReceiptHash(r);
   const s = signReceipt(id, r["receipt_sha256"] as string);
   r["verification"] = { jwt: o.badsig ? `${s.jwt!.slice(0, -6)}AAAAAA` : s.jwt, kid: s.kid };
@@ -310,6 +327,79 @@ await leg("E4e a signed deploy can cite only the receipt the verifier authentica
   const changed = { ...checks, verifyReceipt: () => checks.verifyReceipt(other) };
   eq((await verifyDeployRecord(file, rec, changed, path)).verdict, "UNCHECKED", "another valid receipt");
 });
+await leg("E4e2 enterprise incident authority reopens only the private, pinned current enrollment", async () => {
+  const { openIncidentAuthority, incidentReaderOptions, configuredIncidentAuthority } = await import(src("util/incident_connector.ts"));
+  const { signDeployRecord } = await import(src("util/receipt_signer.ts"));
+  const root = realpathSync(T), dir = join(root, "incident-authority");
+  mkdirSync(dir, { mode: 0o700 });
+  const pem = join(dir, "operator.pem"), file = join(dir, "enrollment.json");
+  const operator = generateKeyPairSync("ed25519"), stranger = generateKeyPairSync("ed25519");
+  const bytes = operator.publicKey.export({ type: "spki", format: "pem" });
+  const pin = createHash("sha256").update(bytes).digest("hex");
+  writeFileSync(pem, bytes, { mode: 0o600 });
+  const scope = { enrollment_id: "fixture-invoices", org: "acme", project: "finance", team: "billing",
+    host: "github.enterprise.test:8443", app_id: 101, installation_id: 202, account_id: 303, repository_id: 404, repo: "acme/invoices" };
+  const now = Date.now();
+  const good = { schema: "loki.incident-enrollment/1", scope, viewers: ["owner", "alice"],
+    issued_at: new Date(now - 1000).toISOString(), expires_at: new Date(now + 30000).toISOString() };
+  const write = (body: Record<string, unknown>, key = operator.privateKey): string => {
+    const signed = signDeployRecord(body, key);
+    yes(signed, "synthetic operator signed the enrollment");
+    const raw = JSON.stringify(signed);
+    writeFileSync(file, raw, { mode: 0o600 });
+    return raw;
+  };
+  eq(openIncidentAuthority(dir, pin), undefined, "missing enrollment has no authority");
+  const original = write(good);
+  const authority = openIncidentAuthority(dir, pin);
+  yes(authority, "exact local enrollment opens with its independently pinned operator key");
+  const current = authority?.current();
+  yes(current && /^[a-f0-9]{64}$/.test(current.digest) && authority?.socket.startsWith(dir + "/"), "exact signed digest and socket boundary");
+  eq(current?.scope.host, scope.host, "nondefault HTTPS port is retained");
+  eq(current?.scope.repository_id, scope.repository_id, "immutable repository is retained");
+  eq(current?.viewers, good.viewers, "only signed viewers");
+  const location = { LOKI_INCIDENT_DIR: dir, LOKI_INCIDENT_KEY_SHA256: pin };
+  eq(configuredIncidentAuthority({ LOKI_INCIDENT_DIR: dir }), undefined, "a directory cannot nominate its own key");
+  const enrolled = configuredIncidentAuthority(location);
+  yes(enrolled, "operator settings open the signed directory");
+  const { incidentEnrollment } = incidentReaderOptions(enrolled);
+  const viewer = { org: scope.org, user: "alice", host: scope.host, repo: scope.repo };
+  eq(incidentEnrollment(viewer), scope, "the viewer matches the same enrolled repository");
+  eq(incidentEnrollment({ ...viewer, org: null, user: null }), scope, "explicit local owner");
+  for (const change of [{ org: "other" }, { user: "owner" }, { user: "other" }, { host: "github.enterprise.test" },
+    { repo: "acme/elsewhere" }, { user: null }]) eq(incidentEnrollment({ ...viewer, ...change }), null, "unrelated viewer is held");
+  write({ ...good, viewers: ["alice"] });
+  eq(incidentEnrollment(viewer), null, "same installation with a new signed audience needs a fresh binding");
+  writeFileSync(file, original);
+  eq(openIncidentAuthority(dir, createHash("sha256").update(stranger.publicKey.export({ type: "spki", format: "pem" })).digest("hex")),
+    undefined, "unknown pinned operator refuses the enrollment");
+  write(good, stranger.privateKey);
+  eq(authority?.current(), undefined, "previous authority cannot reopen a replacement signed by another operator");
+  write({ ...good, issued_at: new Date(now - 30000).toISOString(), expires_at: new Date(now - 1000).toISOString() });
+  eq(authority?.current(), undefined, "expired lease has no authority");
+  write({ ...good, scope: { ...scope, host: "github.enterprise.test:443" } });
+  eq(openIncidentAuthority(dir, pin), undefined, "noncanonical authority refuses even with a valid signature");
+  write({ ...good, scope: { ...scope, repository_id: 0 } });
+  eq(openIncidentAuthority(dir, pin), undefined, "missing immutable repository identity refuses");
+  writeFileSync(file, original.replace('"repository_id":404', '"repository_id":405'));
+  eq(authority?.current(), undefined, "editing a signed identity invalidates the grant");
+  writeFileSync(file, original.replace('"viewers":', '"viewers":[],"viewers":'));
+  eq(openIncidentAuthority(dir, pin), undefined, "duplicate JSON member refuses");
+  writeFileSync(file, original);
+  chmodSync(file, 0o644);
+  eq(authority?.current(), undefined, "enrollment must remain private");
+  chmodSync(file, 0o600);
+  chmodSync(pem, 0o644);
+  eq(openIncidentAuthority(dir, pin), undefined, "operator pin file must remain private");
+  chmodSync(pem, 0o600);
+  chmodSync(dir, 0o755);
+  eq(openIncidentAuthority(dir, pin), undefined, "authority directory must remain private");
+  chmodSync(dir, 0o700);
+  const alias = join(root, "incident-authority-alias");
+  symlinkSync(dir, alias);
+  eq(openIncidentAuthority(alias, pin), undefined, "directory alias cannot substitute for the canonical authority directory");
+  eq(openIncidentAuthority("./incident-authority", pin), undefined, "relative local authority path refuses");
+});
 await leg("E4f a later log entry cannot replace the request that determines policy holds", async () => {
   const dir = mkRepo(), id = seal(dir, { asked: "change billing policy" });
   const file = join(dir, ".loki", "runs", id, "events.jsonl"), before = readFileSync(file, "utf8");
@@ -318,6 +408,29 @@ await leg("E4f a later log entry cannot replace the request that determines poli
   writeFileSync(file, before + JSON.stringify(later) + "\n");
   const got = await envs.verifiedReceipt(dir, dir, head(dir));
   eq("asked" in got ? got.asked : got.why, "change billing policy\nchange billing policy", "policy input must be signed");
+});
+await leg("E4f2 a locally selected queued run keeps its signed log pin through branch coverage", async () => {
+  const dir = mkRepo(), base = head(dir), lower = put(dir, { "app.js": "queued\n" });
+  const log = (id: string) => join(dir, ".loki", "runs", id, "events.jsonl");
+  const queued = log(seal(dir, { queued: true })), saved = readFileSync(queued);
+  const chosen: { path: string; text: string; queueLog?: string }[] = [];
+  const selected = await envs.verifiedReceipt(dir, dir, lower, chosen);
+  eq([selected.queue?.item, chosen[0]?.queueLog], ["local-item", createHash("sha256").update(saved).digest("hex")], "local pre-write receipt and log");
+  const upper = put(dir, { "app.js": "ordinary\n" }), ordinary = log(seal(dir));
+  const proof = await envs.mergeEvidence(dir, dir, base, upper);
+  eq(proof.current(), true, "both signed receipts available");
+  try {
+    writeFileSync(queued, Buffer.concat([saved, Buffer.from("\n")]));
+    eq(proof.current(), false, "predecessor log changed with both receipt files intact");
+    rmSync(queued);
+    eq(proof.current(), false, "predecessor log missing");
+  } finally { writeFileSync(queued, saved); }
+  eq(proof.current(), true, "original bytes restored");
+  const legacy = readFileSync(ordinary);
+  try {
+    rmSync(ordinary);
+    eq(proof.current(), true, "ordinary runs retain receipt-only freshness checks");
+  } finally { writeFileSync(ordinary, legacy); }
 });
 await leg("E4g a registered build machine can prove its sealed run to a different checkout", async () => {
   const dir = mkRepo(), base = head(dir), tip = put(dir, { "app.js": "from another machine\n" });
@@ -877,6 +990,91 @@ await leg("M1 a schema change is proven with its reversal on a copy, then applie
   const cols = prov.rehearsalDatabase;
   await cols.run(dbOf(dir, "preview"), "web-preview", "update users set email = 'c' where id = 1");
 });
+await leg("M1b authority lost during migration proof preserves the original installation and data", async () => {
+  const end = "2099-01-01T00:00:00Z";
+  for (const change of ["window", "approval", "receipt", "adapter wait", "program approval"] as const) {
+    const dir = mkRepo({ ...withData, targets: [{ ...withData.targets[0], approvers: ["Dana"],
+      change_windows: [{ start: "2000-01-01T00:00:00Z", end }] }] });
+    await makeDb(dir, "preview");
+    const base = put(dir, M1);
+    sayYes(dir, base, "preview");
+    eq((await move(dir, "preview")).end, "accepted", "baseline");
+    const installed = now(dir, "preview"), before = await facts(dir, "preview");
+    const commit = put(dir, M2), path = join(dir, ".loki", "runs", seal(dir), "receipt.json");
+    const bytes = readFileSync(path);
+    sayYes(dir, commit, "preview");
+    const clock = Date.now, run = prov.rehearsalDatabase.run, deploy = prov.rehearsalDeploy.deploy;
+    let programCurrent = true;
+    const fromProgram = () => {
+      const p = place(dir), parent = ledger.newShipId(p.now());
+      const programExpectation = { goal_sha256: "1".repeat(64), expectation_sha256: "2".repeat(64), composite_sha256: "3".repeat(64) };
+      ledger.appendShip(p.recordDir, { id: parent, kind: "program", at: p.now().toISOString(), target: "web", environment: "preview",
+        commit: null, by: "Dana", data: { ...programExpectation, end: "started", reverse: false, pid: process.pid } });
+      return envs.moveTo({ ...place(dir), programExpectation, programCoordinator: { recordDir: p.recordDir, move: parent },
+        rehearsalParent: () => true, serviceGate: () => programCurrent }, { target: "web", environment: "preview", commit, program_move: parent,
+        deliveryOn: () => !place(dir).lines.some((row: { kind: string; commit: string; data: { end: string } }) =>
+          row.kind === "deploy" && row.commit === commit && row.data.end === "started") });
+    };
+    let observed = false, dispatches = 0;
+    prov.rehearsalDeploy.deploy = (...a: Parameters<typeof deploy>) => { dispatches++; return deploy(...a); };
+    prov.rehearsalDatabase.run = async (p: Parameters<typeof run>[0], id: string, sql: string) => {
+      if (change === "adapter wait" && id === "web-preview" && sql === M2["migrations/002_email.up.sql"]) {
+        await Promise.resolve();
+        observed = true;
+        Date.now = () => Date.parse(end);
+      }
+      await run(p, id, sql);
+      if (change === "adapter wait" || id === "web-preview" || sql !== M2["migrations/002_email.down.sql"]) return;
+      observed = true;
+      if (change === "window") Date.now = () => Date.parse(end);
+      if (change === "receipt") rmSync(path);
+      if (change === "program approval") programCurrent = false;
+      if (change === "approval") {
+        const p = place(dir);
+        ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(),
+          target: "web", environment: "preview", commit, by: "Other", data: envs.yesTo(p.policy.targets[0]) });
+      }
+    };
+    try {
+      const held = change === "program approval" ? await fromProgram() : await move(dir, "preview");
+      eq([observed, held.end, held.id, held.ok, dispatches], [true, "held", null, false, 0], change);
+      const rows = place(dir).lines.filter((row: { kind: string; commit: string }) => row.kind === "deploy" && row.commit === commit);
+      eq(rows.map((row: { data: { end: string } }) => row.data.end), ["started", "withdrawn"], "one reservation and a signed no-write withdrawal");
+      eq([await facts(dir, "preview"), now(dir, "preview"), prov.rehearsedCommit(place(dir).recordDir, "web", "preview")],
+        [before, installed, base], "same live data and installation identity");
+    } finally {
+      Date.now = clock;
+      prov.rehearsalDatabase.run = run;
+      prov.rehearsalDeploy.deploy = deploy;
+      if (change === "receipt") writeFileSync(path, bytes);
+    }
+    if (change !== "program approval") {
+      sayYes(dir, commit, "preview");
+      eq((await move(dir, "preview")).end, "accepted", "a fresh decision can use the original installation");
+    }
+  }
+});
+await leg("M1c a later live migration rechecks authority and reverses only the applied prefix", async () => {
+  const p = dbOf(mkRepo(withData), "preview"), real = prov.rehearsalDatabase;
+  const { id } = await real.create(p);
+  const steps = [
+    { name: "first", up: "create table first (id integer);", down: "drop table first;" },
+    { name: "second", up: "create table second (id integer);", down: "drop table second;" },
+  ];
+  let current = true;
+  const liveWrites: string[] = [];
+  const provider = { ...real, run: async (place: Parameters<typeof real.run>[0], on: string, sql: string) => {
+    await real.run(place, on, sql);
+    if (on !== id) return;
+    liveWrites.push(sql);
+    if (sql === steps[0]!.up) current = false;
+  } };
+  const held = await mig.applyMigrations(provider, p, id, steps, { check: () => current ? null : "approval withdrawn" });
+  eq([held.applied, held.blocked, held.left, liveWrites], [false, undefined, true, [steps[0]!.up, steps[0]!.down]],
+    "the second forward write never ran and the reversal does not claim a zero-write withdrawal");
+  has([held.note], "Review the live data", "the prefix requires review");
+  eq(await real.facts(p, id), {}, "the example reversal removes the first table");
+});
 await leg("M2 a reversal that loses a column's data, one that fails and one that is missing are refused, and the database is untouched", async () => {
   const drop = { "migrations/002_drop.up.sql": "alter table users drop column name;\n", "migrations/002_drop.down.sql": "alter table users add column name text;\n" };
   for (const [what, files, part] of [["loses data", drop, "it does not bring the data back: table users has"], ["fails", { ...M2, "migrations/002_email.down.sql": "drop table absent;\n" }, "no such table"]] as const) {
@@ -919,7 +1117,7 @@ await leg("M4 one file with up and down sections, folders of up.sql and down.sql
   yes(plan({ "prisma/schema.prisma": "x" }).problems[0].includes("no migration beside it"), "schema alone");
   yes(plan({ "migrations/1.up.sql": "u", "migrations/1.down.sql": "d" }, "modified").problems[0].includes("already have run"), "an edited migration");
 });
-await leg("M6 a migration that fails on the real database after it passed on the copy loses no row people wrote meanwhile", async () => {
+await leg("M6 a confirmed abort reverses only its prefix and reports later data differences", async () => {
   const p = dbOf(mkRepo(withData), "staging");
   const real = prov.rehearsalDatabase;
   const { id } = await real.create(p);
@@ -934,14 +1132,50 @@ await leg("M6 a migration that fails on the real database after it passed on the
       return copy;
     },
     run: async (q: unknown, on: string, sql: string) => {
-      if (on === id && sql.startsWith("create table c")) throw new Error("lock timeout");
+      if (on === id && sql.startsWith("create table c")) return real.run(q, on, "insert into absent values (1);");
       await real.run(q, on, sql);
     },
   };
   const step = await mig.applyMigrations(busy, p, id, m);
   const now_ = await real.facts(p, id);
   eq([step.proof.proven, step.applied, now_.users.rows, now_.users.schema === schema, Object.keys(now_)], [true, false, 3, true, ["users"]], step.note);
-  yes(step.note.includes("no row was lost"), step.note);
+  yes(step.left && step.note.includes("transaction aborted") && step.note.includes("differ from the proven baseline"), step.note);
+});
+await leg("M6b a lost commit response holds without reversing any live SQL", async () => {
+  for (const committed of [true, false]) {
+    const p = dbOf(mkRepo(withData), "preview"), real = prov.rehearsalDatabase;
+    const { id } = await real.create(p);
+    const m = [
+      { name: "first", up: "create table first (id integer);", down: "drop table first;" },
+      { name: "second", up: "create table second (id integer);", down: "drop table second;" },
+    ];
+    let reverseCalls = 0;
+    const provider = { ...real, run: async (place: Parameters<typeof real.run>[0], database: string, sql: string) => {
+      if (database === id && sql === m[committed ? 1 : 0]!.up) {
+        if (committed) await real.run(place, database, sql);
+        throw new Error("the reply was lost");
+      }
+      if (database === id && sql.startsWith("drop table")) { reverseCalls++; throw new Error("unexpected automatic reversal"); }
+      await real.run(place, database, sql);
+    } };
+    const held = await mig.applyMigrations(provider, p, id, m);
+    eq([held.left, held.blocked, held.applied, reverseCalls, Object.keys(await real.facts(p, id)).sort()],
+      [true, undefined, false, 0, committed ? ["first", "second"] : []], "the reply loss is held even when facts match the baseline");
+    has([held.note], "No automatic reversal ran.", held.note);
+    has([held.note], committed ? "differ from the proven baseline" : "match the proven baseline", held.note);
+  }
+  const p = dbOf(mkRepo(withData), "preview"), real = prov.rehearsalDatabase;
+  const { id } = await real.create(p);
+  const m = [{ name: "first", up: "create table first (id integer);", down: "drop table first;" }];
+  const aborted = await mig.applyMigrations({ ...real, run: (place: Parameters<typeof real.run>[0], database: string, sql: string) =>
+    real.run(place, database, database === id ? "insert into absent values (1);" : sql) }, p, id, m);
+  eq([aborted.left, aborted.aborted, aborted.applied, await real.facts(p, id)], [undefined, true, false, {}],
+    "a known SQLite transaction abort has no outstanding effect when the baseline matches");
+  has([aborted.note], "transaction aborted", aborted.note);
+  const applied = await mig.applyMigrations(real, p, id, m);
+  const reversal = await mig.reverseData({ ...real, async run() { throw new Error("lost reversal reply"); },
+    async restore() { throw new Error("unexpected snapshot restoration"); } }, p, applied);
+  eq([reversal.ok, reversal.how, Object.keys(await real.facts(p, id))], [false, "none", ["first"]], "an ambiguous reversal cannot trigger snapshot restoration");
 });
 await leg("M7 a migration that stops half way and cannot be taken back is left for a person, with every row and the snapshot's name", async () => {
   const p = dbOf(mkRepo(withData), "staging");
@@ -950,7 +1184,7 @@ await leg("M7 a migration that stops half way and cannot be taken back is left f
   await real.run(p, id, M1["migrations/001_users.up.sql"]!);
   const m = [{ name: "002", up: M2["migrations/002_email.up.sql"]!, down: M2["migrations/002_email.down.sql"]! }, { name: "003", up: "create table c (x integer);", down: "drop table c;" }];
   const stuck = { ...real, run: async (q: unknown, on: string, sql: string) => {
-    if (on === id && (sql === m[1]!.up || sql === m[0]!.down)) throw new Error("lock timeout");
+    if (on === id && (sql === m[1]!.up || sql === m[0]!.down)) throw new prov.DatabaseRunFailure("aborted", "lock timeout");
     await real.run(q, on, sql);
     if (on === id && sql === m[0]!.up) await real.run(q, on, "insert into users (id, name) values (3, 'meanwhile')");
   } };
@@ -1046,7 +1280,7 @@ await leg("R3 when the reversal fails the snapshot is put back only while nobody
   const before = await real.facts(p, id);
   const m = [{ name: "002", up: M2["migrations/002_email.up.sql"]!, down: M2["migrations/002_email.down.sql"]! }];
   const stuck = { ...real, run: async (q: unknown, on: string, sql: string) => {
-    if (sql === m[0]!.down) throw new Error("lock timeout");
+    if (sql === m[0]!.down) throw new prov.DatabaseRunFailure("aborted", "lock timeout");
     await real.run(q, on, sql);
   } };
   const quiet = await mig.applyMigrations(real, p, id, m);
@@ -1495,7 +1729,7 @@ await leg("P2 a pipeline that fails, or whose run cannot be found, is never read
   } finally { rmSync(runs, { force: true }); }
 });
 
-await leg("P2r a signed pipeline resumes the original dispatch after a dropped reply without issuing a second one", async () => {
+await leg("P2r a signed pipeline resumes one interrupted dispatch and carries its digest through all three stages", async () => {
   const { generateKeyPairSync } = await import("node:crypto");
   const builder = generateKeyPairSync("ed25519"), key = join(HOME, "pipeline-builder.pem");
   writeFileSync(key, builder.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
@@ -1520,7 +1754,8 @@ await leg("P2r a signed pipeline resumes the original dispatch after a dropped r
   } finally { delete process.env["LOKI_RECEIPT_SIGNING_KEY_FILE"]; }
   const imported = await image("import", doc);
   eq(imported.code, 0, imported.err);
-  secrets.putSecret(box(dir), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: null });
+  for (const environment of ledger.ENVIRONMENTS)
+    secrets.putSecret(box(dir, environment), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: null });
   const log = join(HOME, "gh.log"), runs = join(HOME, "gh.runs"), ack = join(HOME, "gh.start");
   const starts = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(l => l.startsWith("workflow run ")) : [];
   const before = starts().length;
@@ -1564,6 +1799,23 @@ await leg("P2r a signed pipeline resumes the original dispatch after a dropped r
     const state = now(dir, "preview");
     eq([state.provider_id, state.image_digest, starts().length], [invocation, pin, before + 1], "original installation survives retry");
     eq(JSON.parse(readFileSync(resumed.statement, "utf8")).provider_ref, "72", "attached to the exact run");
+    rmSync(ack);
+    const automatic = join(HOME, "gh.signed-fixture");
+    writeFileSync(automatic, "72");
+    try {
+      sayYes(dir, commit, "staging");
+      eq((await move(dir, "staging")).end, "accepted", "the original digest reaches staging");
+      sayYes(dir, commit, "production");
+      const p = place(dir);
+      ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(),
+        target: "web", environment: "production", commit, by: "Other", data: envs.yesTo(p.policy.targets[0]) });
+      has((await move(dir, "production")).refused, "service owner", "withdrawal blocks production dispatch");
+      eq(starts().length, before + 2, "production has not dispatched");
+      sayYes(dir, commit, "production");
+      eq((await move(dir, "production")).end, "accepted", "renewed approval permits production");
+      eq(ledger.ENVIRONMENTS.map(environment => now(dir, environment).image_digest), [pin, pin, pin], "all serving records retain the same digest");
+      eq(starts().length, before + 3, "one dispatch per stage");
+    } finally { rmSync(automatic, { force: true }); }
   } finally { rmSync(runs, { force: true }); rmSync(ack, { force: true }); }
 });
 
@@ -2217,7 +2469,8 @@ await leg("O1 a rollback and an incident are linked to the changes the build fir
   const third = put(dir, { "app.js": "// third\n" });
   seal(dir);
   await toProduction(dir);
-  eq((await said(() => runDeployCli(["incident", "--commit", third, "--link", "https://status.example.com/42", "--by", "Dana", "--dir", dir]))).code, 0, "incident");
+  const deployment = now(dir, "production")!.deploy;
+  eq((await said(() => runDeployCli(["incident", "--commit", third, "--deploy", deployment, "--target", "web", "--link", "https://status.example.com/42", "--by", "Dana", "--dir", dir]))).code, 0, "incident");
   const rollback = (kind: string) => said(() => runDeployCli(["rollback", "--target", "web", "--environment", "production", "--by", "Dana", "--reason", "release freeze", "--classification", kind, "--dir", dir]));
   eq((await rollback("unrecognized")).code, 2, "unknown classification");
   eq((await rollback("policy")).code, 0, "policy rollback");
@@ -2227,7 +2480,7 @@ await leg("O1 a rollback and an incident are linked to the changes the build fir
   eq([info[0].deploy_id, info[1].target, info[1].change_commit, info[1].classification], [info[1].deploy_id, "web", second, "policy"], "the exact change, deploy, target and rollback reason are joined");
   yes(!!info[1].deploy_id && (await said(() => runDeployCli(["history", "--dir", dir]))).out.includes("policy"), "a policy reversal appears in history");
 });
-await leg("O2 a rehearsed rollback is nobody's outcome, and an incident of a build Loki did not deploy is linked to that commit only", async () => {
+await leg("O2 a rehearsed rollback and an incident without an exact deployment are not attributed", async () => {
   const dir = mkRepo();
   const first = head(dir);
   seal(dir);
@@ -2240,7 +2493,7 @@ await leg("O2 a rehearsed rollback is nobody's outcome, and an incident of a bui
   eq([of(first), of(second)], [[], []], "a rehearsal");
   const elsewhere = put(dir, { "app.js": "// deployed by hand\n" });
   eq((await said(() => runDeployCli(["incident", "--commit", elsewhere, "--link", "https://status.example.com/43", "--by", "Dana", "--dir", dir]))).code, 0, "incident");
-  eq([of(first), of(second), of(elsewhere)], [[], [], ["incident"]], "an incident of an unknown build");
+  eq([of(first), of(second), of(elsewhere)], [[], [], []], "a legacy incident stays in the journal without an attribution");
 });
 
 await leg("O3 a signal names the build that was live and one change only when that build carried no other", async () => { // plant: take the first change of several
@@ -2255,25 +2508,28 @@ await leg("O3 a signal names the build that was live and one change only when th
   seal(dir);
   await toProduction(dir);
   const record = place(dir).recordDir;
-  const liveAt = (sha: string): number => Date.parse(ledger.readShip(record).find((l: { kind: string; environment: string; commit: string; data: { end: string } }) => l.kind === "deploy" && l.environment === "production" && l.commit === sha && l.data.end === "accepted")!.at);
+  const lineOf = (sha: string) => ledger.readShip(record).find(l => l.kind === "deploy" && l.environment === "production" && l.commit === sha && l.data.end === "accepted")!;
+  const liveAt = (sha: string): number => Date.parse(lineOf(sha).at);
+  const pin = (sha: string) => ({ id: lineOf(sha).id, target: "web", environment: "production" as const });
+  const last = pin(third);
   const later = new Date(liveAt(third) + 14 * 60_000).toISOString();
   const rec = (change: string, merge_commit: string, extra: Record<string, unknown> = {}) => ({ ...newRecord({ repo: "o/n", change, pr_url: `https://example.test/pull/${change}`, branch: "loki/x", base: "main", title: "A change", head: null, run_id: null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, targets: ["web"], now: new Date() }), merge_commit, ...extra });
-  const one = ship.causeOf(dir, record, [rec("1", second)], later);
-  eq([one.changes.length, one.named_by, one.build], [1, "time", third], "one recorded change");
+  const one = ship.causeOf(dir, record, [rec("1", second)], later, third, last);
+  eq([one.changes.length, one.named_by, one.build], [1, "deployment", third], "one recorded change");
   yes(!one.say.includes("Most likely") && one.evidence.includes("Some commits have no matching delivery record."), "a missing record is not evidence of a sole cause");
-  const two = ship.causeOf(dir, record, [rec("1", second), rec("2", third)], later);
+  const two = ship.causeOf(dir, record, [rec("1", second), rec("2", third)], later, third, last);
   eq([two.changes.length, two.say.includes("Most likely"), two.evidence.includes("Every new first-parent commit has a matching delivery record.")], [2, false, true], "several");
-  const early = ship.causeOf(dir, record, [rec("1", second)], new Date(liveAt(first) - 60_000).toISOString());
-  eq([early.build, early.changes, early.say], [null, [], "Loki cannot tell which change this belongs to: no deploy to production is in the record before the signal."], "before any deploy");
-  eq(ship.causeOf(dir, record, [rec("1", second)], new Date(liveAt(first) - 60_000).toISOString(), third).build, null, "a release that had not happened");
-  eq(ship.causeOf(dir, record, [rec("1", second, { targets: ["other"] }), rec("2", first, { head: third })], later).changes, [], "another target and an abandoned head are not evidence");
-  const named = ship.causeOf(dir, record, [], later, first);
-  eq([named.build, named.named_by, named.evidence[0]], [first, "release", "The sender names this build."], "release");
-  eq(ship.causeOf(dir, record, [], later, "--not-a-commit").named_by, "time", "a release the record does not hold");
+  const early = ship.causeOf(dir, record, [rec("1", second)], new Date(liveAt(first) - 60_000).toISOString(), third, last);
+  eq([early.build, early.changes, early.say], [null, [], "Loki cannot tell which change this belongs to: the named deployment and its scope could not be confirmed."], "before any deploy");
+  eq(ship.causeOf(dir, record, [rec("1", second)], new Date(liveAt(first) - 60_000).toISOString(), third, last).build, null, "a release that had not happened");
+  eq(ship.causeOf(dir, record, [rec("1", second, { targets: ["other"] }), rec("2", first, { head: third })], later, third, last).changes, [], "another target and an abandoned head are not evidence");
+  const named = ship.causeOf(dir, record, [], later, first, pin(first));
+  eq([named.build, named.named_by, named.evidence[0]], [first, "deployment", "The sender names this exact deployment."], "explicit earlier rollout");
+  eq(ship.causeOf(dir, record, [], later, third).named_by, null, "a release alone does not name a deployment");
   const step = { n: 3, at: later, state: "live", act: "deploy_production", by: null, say: "live", ok: true, undo: "take_back_production", undone: false, ids: { goal: null, work: null, run: null, session: null }, trace_id: null };
-  const undo = (state: string) => ship.causeOf(dir, record, [rec("1", second, { state, steps: [step] })], later).changes[0]!.undo_step;
+  const undo = (state: string) => ship.causeOf(dir, record, [rec("1", second, { state, steps: [step] })], later, third, last).changes[0]!.undo_step;
   eq([undo("live"), undo("taken_back")], [3, null], "take back");
-  const none = ship.causeOf(dir, join(T, "no-record"), [], later);
+  const none = ship.causeOf(dir, join(T, "no-record"), [], later, third, last);
   eq([none.build, none.say], [null, early.say], "no record");
   const elsewhere = put(dir, { "app.js": "// deployed by hand\n" });
   eq([ship.firstCarried(dir, [elsewhere], elsewhere, undefined), ship.firstCarried(dir, [second], elsewhere, undefined)], [true, false], "a build Loki did not put there");
@@ -2422,7 +2678,10 @@ const gitopsWithData = async (what: string, extra: Target = {}): Promise<{ dir: 
   eq((await accepts(dir)).end, "accepted", "a person saw the first build run");
   return { dir, config, standIn };
 };
-const accepts = (dir: string) => envs.acceptHeld(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "the cluster runs it" });
+const accepts = (dir: string) => {
+  const p = place(dir), config = p.policy.targets.find(t => t.name === "web")!.gitops!;
+  return envs.acceptHeld(p, { target: "web", environment: "preview", by: "Dana", reason: "the cluster runs configuration " + git(config.repo, "rev-parse", "refs/heads/main") });
+};
 const takesBack = (dir: string) => envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" });
 await leg("Q3 a gitops rollback leaves the data while the cluster may still run the new build; the person who accepts the rollback takes the data back with it", async () => {
   const { dir, config } = await gitopsWithData("back");
@@ -2437,6 +2696,8 @@ await leg("Q3 a gitops rollback leaves the data while the cluster may still run 
   has(r.say, "loki deploy accept --target web --environment preview", "it names the next step");
   has(r.say, "no migration reversal ran", "it says what happened to the data");
   has(r.say, "accept", "an unseen build defers migration reversal");
+  has((await envs.acceptHeld(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "the app answers" })).refused,
+    "full configuration commit", "health by itself cannot confirm the applied rollback");
   yes(!r.say.some((x: string) => x.includes("is back at")), `nothing claims the place is back: ${r.say.join(" | ")}`);
   const next = put(dir, { "app.js": "// next\n" });
   has((await move(dir, "preview", next)).refused, "loki deploy accept", "no new build goes there while the data waits");
@@ -3127,6 +3388,22 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
     return [r.status, await r.text()];
   };
   seal(dir);
+  if (mode === "fixture") {
+    const unchanged = ledger.readShipJournal(place(dir).recordDir);
+    for (const outcome of ["withdrawn", "unreadable", "changed after read"] as const) {
+      let active = true, reads = 0;
+      const r = await envs.moveTo(place(dir), { target: "web", environment: "preview", commit: base,
+        deliveryOn: () => active, queueApprovalCurrent: async () => {
+          reads++;
+          await Promise.resolve();
+          if (outcome === "unreadable") throw new Error("uncertain queue read");
+          active = false;
+          return outcome === "changed after read";
+        } });
+      eq([reads, r.id, r.end], [1, null, null], `${outcome}: late queue recheck cannot start a reserved rollout`);
+      eq(ledger.readShipJournal(place(dir).recordDir), unchanged, "no local rollout record or provider result was written");
+    }
+  }
   await toProduction(dir);
   if (engine) eq(await response("production"), [404, "no multiply"], "the original build lacks the requested feature");
   earned(dir, (i) => engine ? `src/earned-${i}.ts` : `docs/earned-${i}.md`);
@@ -3309,7 +3586,10 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
           await step(saved, deps());
           eq(calls, ["failure:" + tip, "disarm", "failure:" + tip], "only the withdrawal is retried");
         }
-        if (why === "head" || why === "target") continue;
+        if (why === "head" || why === "target") {
+          if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") lines.push("J20_WITHDRAWN " + why);
+          continue;
+        }
         const prior = [...calls], count = notices.length;
         eq((await deps().arm(saved, tip)).ok, false, "withdrawn permissions cannot arm directly");
         await step(saved, deps());
@@ -3318,6 +3598,8 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
           why + " cannot restore a stale approval or repeat the same guidance");
         has([saved.waits], why === "permission" ? "access" : why === "reviews" || why === "owner" ? "review" :
           why === "unknown" ? "rules" : why === "removed" ? "disarmed" : "queue", "the next action survives " + why);
+        if (process.env.LOKI_ENTERPRISE_SIMULATION === "1" && ["reviews", "permission", "lost"].includes(why))
+          lines.push("J20_WITHDRAWN " + why);
       }
       // Repair discovery ignores Loki's own failures. Merge authorization must still see
       // a new verify-pr receipt on the same commit, even when the local proof is unchanged.
@@ -4003,7 +4285,8 @@ async function journeyBuild() {
 }
 
 const JOURNEY = "J28 a signed workspace admits one local PR at a time, detects drift and rehearses a reversible rollout";
-for (const prs of [false, true]) await leg(prs ? JOURNEY
+for (const [prs, measure] of [[false, false], [true, false], [false, true]]) await leg(measure
+  ? "J30b a missed preview observation blocks staging until fresh signed recovery" : prs ? JOURNEY
   : "J27 two Engine 10 changes must work together, retain both receipts and earn both approvals before a reversible production rehearsal", async () => {
   const { startProgram } = await import(src("plan/driver.ts")), { finishedGoal } = await import(src("workspace/index.ts"));
   const pin = prs ? await journeyBuild() : null;
@@ -4016,7 +4299,11 @@ for (const prs of [false, true]) await leg(prs ? JOURNEY
   const home = mkRepo({ targets: [target({ url: checkout })] }), services = ["price", "stock"].map((id) => {
     const urls = Object.fromEntries(ledger.ENVIRONMENTS.map((e: string) => [e, `${URL_}/${id}/${e}`]));
     const dir = mkRepo({ targets: [target({ url: urls })], ...(prs ? { approvers: [{ name: "Dana" }] } : {}) });
-    return { id, urls, dir, before: put(dir, calculation()), commit: "", digest: "", run: "" };
+    const files = calculation();
+    // J30b's second incident is a committed calculation error. Both revisions
+    // answer the ordinary health probe correctly, including during replacement.
+    if (measure) files["serve.ts"] = files["serve.ts"].replace("calc.multiply(factor, 4)", "calc.multiply(factor, factor === 5 ? 3 : 4)");
+    return { id, urls, dir, before: put(dir, files), commit: "", digest: "", run: "" };
   });
   for (const dir of [home, ...services.map((s) => s.dir)]) {
     git(dir, "branch", "-M", "main");
@@ -4056,8 +4343,19 @@ then echo 'PASS existing cart additions stay correct'; else echo 'FAIL existing 
   process.exit(price.multiply?.(2, 3) * stock.multiply?.(5, 1) === 30 ? 0 : 1)';
 then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi\n`,
   });
+  const observer = measure ? generateKeyPairSync("ed25519") : null;
+  if (observer) {
+    const { openProgram, attachProgramOutcome, programKey } = await import(src("plan/record.ts"));
+    openProgram(home, goal);
+    const input = join(T, "program-promotion-expectation.json");
+    const public_key = Buffer.from(observer.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex");
+    writeFileSync(input, JSON.stringify({ goal_sha256: programKey(goal), request_ref: "cart-totals", owner: "checkout",
+      metric: "wrong_cart_totals", baseline: 1, direction: "decrease", target: 0, window_seconds: 1,
+      observer: { public_key, max_age_s: 120, min_samples: 2, target: "web", environment: "preview" } }), { mode: 0o600 });
+    await attachProgramOutcome(home, input);
+  }
   // The unchanged checkout receives both services and must also be running the tested revision.
-  if (prs) { seal(home); await toProduction(home); }
+  if (prs || measure) { seal(home); await toProduction(home); }
   // Fix the plan and scope, skip dependency installation, use the existing CLI provider stand-in. No injected verdict or receipt.
   const assertions = services.map(({ id }) => `multiply(2, 3) returns 6 in ${id}`);
   const orders = services.map(({ id }, i) => ({ id, repo: id + "/api", lines: ["L" + (i + 1)], title: "Add multiply(a,b) to calc.ts", files: ["calc.ts"], acceptance: [assertions[i]], depends_on: [] }));
@@ -4097,6 +4395,225 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
   if (pin) {
     eq((await journeyBuild()).digest,pin.digest,"the worker build stayed pinned");
     console.log("MILESTONE workspace-verified");
+  }
+  if (observer) {
+    const { deployProgram, historicalProgramMeasurement, planProgram, programMeasurement, rollBackProgram } = await import(src("ship/program_deploy.ts"));
+    const { outcomeMessage } = await import(src("ship/business_outcome.ts"));
+    const preview = await deployProgram(home, { ...ask, environment: "preview" });
+    yes(preview.ok && preview.move_id, "signed preview installation opens the metric window");
+    const request = { ...ask, move: preview.move_id!, environment: "preview" as const };
+    const staging = { ...ask, environment: "staging" as const };
+    const stageBefore = services.map(s => now(s.dir, "staging").deploy);
+    const held = async (why: string) => {
+      const result = await deployProgram(home, staging);
+      yes(!result.ok && !result.moved.length && result.refused.some((r: string) => /outcome|measurement|observ/i.test(r)), why);
+      eq(services.map(s => now(s.dir, "staging").deploy), stageBefore, "held promotion does not change staging");
+    };
+    eq((await programMeasurement(home, request, process.env)).observation, "pending", "preview has no observer report yet");
+    await held("missing preview report holds staging");
+    const standalone = await envs.moveTo(place(services[0]!.dir), { ...staging, commit: services[0]!.commit });
+    yes(!standalone.ok && standalone.refused.some((r: string) => /signed program expectation/i.test(r)), "standalone child cannot bypass the program gate");
+    await rejects(() => programMeasurement(home, { ...request, target: "other" }, process.env), /current|match|target/i);
+    eq(services.map(s => now(s.dir, "staging").deploy), stageBefore, "standalone or mismatched target causes no staging move");
+    const sample = async (reading = request, factor = 4) => {
+      const { boundary, next_generation } = await programMeasurement(home, reading, process.env);
+      const start = Date.now(), end = start + boundary.expectation.window_seconds * 1000;
+      const readings = await Promise.all(services.map(async s => {
+        const result = await fetch(s.urls.preview + "/hello?factor=" + factor);
+        return result.status !== 200 || await result.text() !== "product " + factor * 4;
+      }));
+      yes(Date.now() < end, "both cart observations ran within their window");
+      while (Date.now() < end) await Bun.sleep(end - Date.now());
+      const fields = { schema: "loki.outcome-window/1" as const, boundary_sha256: boundary.boundary_sha256,
+        generation: next_generation, started_at: new Date(start).toISOString(), ended_at: new Date(end).toISOString(),
+        observed_at: new Date().toISOString(), samples: readings.length, value: readings.filter(Boolean).length, complete: true as const };
+      return { ...fields, signature: sign(null, Buffer.from(outcomeMessage(fields)), observer.privateKey).toString("hex") };
+    };
+    const route = new URL(services[0]!.urls.preview).pathname + "/hello", original = rehearsalRoutes.get(route)!;
+    rehearsalRoutes.set(route, url => url?.searchParams.get("factor") === "4" ? new Response("wrong cart total") : original(url));
+    let missRecord = "";
+    try {
+      const miss = await sample();
+      const read = await programMeasurement(home, request, process.env, miss);
+      eq([read.observation, read.measurement?.value], ["missed", 1], "valid signed observation records a real fixture cart error");
+      missRecord = read.measurement!.record;
+      eq(read.measurement?.incident?.state, "open", "the missed metric opens an incident");
+      await held("missed preview result holds staging");
+    } finally { rehearsalRoutes.set(route, original); }
+    const beforeRepair = await sample();
+    await rejects(() => programMeasurement(home, request, process.env, beforeRepair), /fresh window/i);
+    await held("an unclaimed correction leaves staging held");
+    const repair = { miss: missRecord, reference: "cart-policy-corrected", by: "Dana" };
+    const awaiting = await programMeasurement(home, request, process.env, undefined, repair);
+    eq([awaiting.measurement?.incident?.state, awaiting.measurement?.incident?.miss, awaiting.measurement?.incident?.repair?.reference],
+      ["awaiting_observation", missRecord, repair.reference], "operator report records the claim for the exact missed window");
+    await held("claim alone leaves staging held");
+    await rejects(() => programMeasurement(home, request, process.env, beforeRepair), /fresh window/i);
+    const corrected = await programMeasurement(home, request, process.env, await sample());
+    eq([corrected.observation, corrected.measurement?.value, corrected.measurement?.prior_misses], ["met", 0, 1], "fresh correction preserves the miss");
+    eq([corrected.measurement?.incident?.state, corrected.measurement?.incident?.miss, corrected.measurement?.incident?.restored_by],
+      ["target_restored", missRecord, corrected.measurement?.record], "the independent reading closes the same incident");
+    // A valid current pass alone cannot override the decision that authorized work.
+    const basePath = join(home, ".loki/milestones", ask.program), goalFile = basePath + ".json";
+    const targetFile = basePath + ".outcome.json", statementFile = join(basePath + ".composite", "composite.json");
+    const goalBytes = readFileSync(goalFile), statementBytes = readFileSync(statementFile);
+    const saved = JSON.parse(goalBytes.toString("utf8"));
+    eq(saved.outcome_boundary, order.expectation_sha256, "execution retained the signed agreement");
+    const otherGo = { text: "go", applied: true, plan_revision: "a".repeat(64), outcome_action: "acknowledge", outcome_id: "b".repeat(64) };
+    try {
+      for (const edit of [{ outcome_boundary: null }, { outcome_boundary: undefined },
+        { first_opened: new Date(Date.parse(saved.first_opened) + 1).toISOString() }, { answers: [...saved.answers, otherGo] }]) {
+        writeFileSync(goalFile, JSON.stringify({ ...saved, ...edit }));
+        await rejects(() => programMeasurement(home, request, process.env), /agreed goal/i);
+        const blocked = await deployProgram(home, staging);
+        yes(!blocked.ok && !blocked.moved.length && blocked.refused.some((r: string) => r.includes("agreed customer target")),
+          "a missing or contradictory decision blocks dispatch despite a passing observation");
+      }
+    } finally { writeFileSync(goalFile, goalBytes); }
+    const { sealProgramComposite } = await import(src("util/composite_seal.ts"));
+    const { schema, verdict, composite_sha256, label_definition_version, verification, expectation_sha256, goal_context, ...unsignedBody } = order;
+    const legacy = sealProgramComposite(unsignedBody);
+    renameSync(targetFile, targetFile + ".held");
+    try {
+      writeFileSync(statementFile, JSON.stringify(legacy));
+      const review = () => planProgram(home, { ...staging, composite_sha256: legacy.composite_sha256 }, process.env);
+      for (const rec of [saved, { ...saved, outcome_boundary: undefined, answers: [otherGo] }]) {
+        writeFileSync(goalFile, JSON.stringify(rec));
+        const blocked = await review();
+        yes(!blocked.ok && blocked.refused.some((r: string) => r.includes("no matching signed commitment")),
+          "an older signed statement and lost sidecar cannot erase a retained execution or Go decision");
+      }
+      writeFileSync(goalFile, JSON.stringify({ ...saved, outcome_boundary: undefined, answers: [] }));
+      const prior = await review();
+      yes(prior.outcome === "VERIFIED" && !prior.refused.some((r: string) => r.includes("customer target")),
+        "an older goal without an agreement keeps its existing deployment rules");
+    } finally {
+      writeFileSync(goalFile, goalBytes);
+      writeFileSync(statementFile, statementBytes);
+      renameSync(targetFile + ".held", targetFile);
+    }
+    eq(services.map(s => now(s.dir, "staging").deploy), stageBefore, "all decision holds precede the first staging move");
+    const readClock = Date.now;
+    try {
+      Date.now = () => Date.parse(corrected.measurement!.expires_at) + 1;
+      await held("an expired correction cannot authorize promotion");
+    } finally { Date.now = readClock; }
+    const journal = ledger.shipFile(place(home).recordDir), intact = readFileSync(journal, "utf8");
+    try {
+      const altered = intact.split("\n").map(line => line.includes(corrected.measurement!.record)
+        ? line.replace('"value":0', '"value":9') : line).join("\n");
+      yes(altered !== intact, "tamper the exact recorded recovery observation");
+      writeFileSync(journal, altered);
+      await held("a tampered correction cannot authorize promotion");
+    } finally { writeFileSync(journal, intact); }
+    const promoted = await deployProgram(home, staging);
+    yes(promoted.ok && promoted.moved.length === services.length, "same-release staging is allowed after measured recovery");
+    renameSync(targetFile, targetFile + ".held");
+    try {
+      const reversed = await rollBackProgram(home, staging);
+      yes(reversed.ok, "rollback needs neither the agreement sidecar nor a staging observation");
+    } finally { renameSync(targetFile + ".held", targetFile); }
+
+    const broken = await programMeasurement(home, request, process.env, await sample(request, 5));
+    eq([broken.observation, broken.measurement?.value], ["missed", 2], "a new cart input exposes the committed fault on both services");
+    const miss = broken.measurement!;
+    const { readProgram, setAsideProgram, openProgram, attachProgramOutcome } = await import(src("plan/record.ts"));
+    const history = (reading = request) => historicalProgramMeasurement(home, reading, process.env);
+    await rejects(() => history(), /archiv/i);
+    const archive = setAsideProgram(home, goal, readProgram(home, goal), true);
+    yes(archive?.path, "retain the prior signed program and branches");
+    const savedJournal = readFileSync(journal, "utf8");
+    const archived = await history();
+    eq([archived.historical, archived.current, "next_generation" in archived, "observation" in archived, archived.boundary.boundary_sha256,
+      archived.history.map((r: { record: string; state: string }) => [r.record, r.state]), archived.repairs[0]?.miss],
+      [true, false, false, false, miss.boundary_sha256, [[missRecord, "missed"], [corrected.measurement!.record, "met"], [miss.record, "missed"]], missRecord],
+      "archived history retains the signed timeline while no new build is available and grants no current authority");
+    eq(readFileSync(journal, "utf8"), savedJournal, "history leaves the signed deployment journal untouched");
+    await rejects(() => history({ ...request, target: "other" }), /archiv/i);
+    await rejects(() => history({ ...request, composite_sha256: "a".repeat(64) }), /archiv/i);
+    const archivedBase = archive.path.slice(0, -5), sidecar = archivedBase + ".outcome.json";
+    const agreementBytes = readFileSync(sidecar, "utf8");
+    try {
+      writeFileSync(sidecar, agreementBytes.replace('"wrong_cart_totals"', '"other_metric"'));
+      await rejects(() => history(), /archiv/i);
+    } finally { writeFileSync(sidecar, agreementBytes); }
+    const proofFile = join(archivedBase + ".composite", order.steps[0].proofs[0].receipt);
+    renameSync(proofFile, proofFile + ".held");
+    try { await rejects(() => history(), /archiv/i); }
+    finally { renameSync(proofFile + ".held", proofFile); }
+    const ambiguous = join(home, ".loki/milestones", request.program + ".set-aside-20000101T000000000Z.composite");
+    mkdirSync(ambiguous);
+    try {
+      cpSync(join(archivedBase + ".composite", "composite.json"), join(ambiguous, "composite.json"));
+      await rejects(() => history(), /archiv/i);
+    } finally { rmSync(ambiguous, { recursive: true }); }
+    openProgram(home, goal);
+    await attachProgramOutcome(home, join(T, "program-promotion-expectation.json"));
+    for (const s of services) put(s.dir, { "serve.ts": calculation()["serve.ts"] }, "fix cart factor handling");
+    round = 0;
+    eq(await startProgram({ repoDir: home, goal, noPr: true, provider: "claude", env, explicit: true, parallel: 2,
+      inject: { plan, read, runner, out: () => {}, askPerson: null, landDeps: async () => [] } }), 0, "rebuild and reverify both changed services");
+    const fresh = await finishedGoal(home, goal);
+    yes(fresh?.composite_sha256 && fresh.program === ask.program && fresh.composite_sha256 !== ask.composite_sha256,
+      "the replacement earns a different signed statement for the same goal");
+    for (const s of services) {
+      const next = fresh.builds.find((b: { dir: string }) => b.dir === s.dir).commit;
+      yes(next !== s.commit && (await envs.verifiedReceipt(s.dir, place(s.dir).recordDir, next)).run_id !== s.run,
+        "the new version has its own commit and engine receipt");
+      await serveCalculation(s.dir, s.before, next, s.urls, s.commit);
+    }
+    const again = { ...ask, composite_sha256: fresh.composite_sha256, environment: "preview" as const };
+    const deployed = await deployProgram(home, again);
+    yes(deployed.ok && deployed.move_id && deployed.move_id !== request.move, "a fresh local rehearsal moves the changed order");
+    const replacement = { ...again, move: deployed.move_id! };
+    const retry = await deployProgram(home, again);
+    eq([retry.ok, retry.move_id], [true, replacement.move], "retry keeps the same replacement reservation");
+    await rejects(() => programMeasurement(home, request, process.env), /current|changed|review/i);
+    eq(await history(), archived, "a replacement cannot rewrite the archived installation's observations");
+    await rejects(() => history(replacement), /archiv/i);
+    const pending = await programMeasurement(home, replacement, process.env);
+    eq([pending.observation, pending.next_generation, pending.replacement?.state, pending.replacement?.source.miss,
+      pending.replacement?.source.miss_sha256, pending.boundary.predecessor?.move],
+      ["pending", 1, "awaiting_reference", miss.record, miss.sha256, request.move], "the new installation inherits the exact unresolved incident");
+    const reserved = place(home).lines.filter((r: { id: string }) => r.id === replacement.move);
+    yes(reserved.length === services.length + 2 && reserved.every((r: any) => r.trusted &&
+      r.data.outcome_predecessor?.boundary_sha256 === miss.boundary_sha256 && r.data.outcome_predecessor?.miss === miss.record),
+      "every signed parent prefix retains the same incident");
+    const promote = { ...again, environment: "staging" as const };
+    const blocked = async () => {
+      const held = await deployProgram(home, promote);
+      yes(!held.ok && !held.moved.length && held.refused.some((s: string) => /outcome|measurement|observ/i.test(s)),
+        "the replacement cannot advance without linked recovery");
+    };
+    const early = await sample(replacement, 5);
+    await rejects(() => programMeasurement(home, replacement, process.env, early), /repair|window|miss/i);
+    await blocked();
+    const claim = { miss: miss.record, reference: "cart-factor-fix", by: "Dana", from_move: request.move };
+    await rejects(() => programMeasurement(home, replacement, process.env, undefined, { ...claim, from_move: undefined }), /miss|move|repair|replacement/i);
+    await rejects(() => programMeasurement(home, replacement, process.env, undefined, { ...claim, from_move: replacement.move }), /miss|move|repair|replacement/i);
+    await rejects(() => programMeasurement(home, replacement, process.env, undefined, { ...claim, miss: missRecord }), /miss|move|repair|replacement/i);
+    const reported = await programMeasurement(home, replacement, process.env, undefined, claim);
+    eq([reported.replacement?.state, reported.replacement?.repair?.by], ["awaiting_observation", claim.by],
+      "the operator report alone cannot restore the outcome");
+    const replay = await programMeasurement(home, replacement, process.env, undefined, claim);
+    eq(replay.replacement?.repair?.record, reported.replacement?.repair?.record, "repeating a repair keeps its exact receipt");
+    await rejects(() => programMeasurement(home, replacement, process.env, undefined, { ...claim, by: "Lee" }), /different repair/i);
+    await rejects(() => programMeasurement(home, replacement, process.env, early), /repair|window/i);
+    await blocked();
+    const valid = await programMeasurement(home, replacement, process.env, await sample(replacement, 5));
+    eq([valid.observation, valid.measurement?.value, valid.replacement?.state, valid.replacement?.first_window?.record],
+      ["met", 0, "restored", valid.measurement?.record], "new version closes the original miss with its own fresh signed window");
+    const evidence = readFileSync(journal, "utf8");
+    try {
+      const missing = evidence.split("\n").filter(row => row && JSON.parse(row).id !== miss.record).join("\n") + "\n";
+      yes(missing !== evidence, "remove the old signed miss without changing any remaining signature");
+      writeFileSync(journal, missing);
+      await rejects(() => history(), /archiv/i);
+      await blocked();
+    } finally { writeFileSync(journal, evidence); }
+    yes((await deployProgram(home, promote)).ok, "the measured replacement qualifies for the next local rehearsal");
+    yes((await rollBackProgram(home, promote)).ok, "the local rehearsal remains reversible");
+    return;
   }
   const rollout = prs ? await rehearseProgramPulls(home, services, forges, ask) : null;
   await rehearseEnvironments(home,services,order,ask,rollout,false,pin?.digest);
@@ -5456,12 +5973,20 @@ for (const immediate of [true, false]) await leg("J13k a timed out Kubernetes ro
       if (current) eq([r.expectedDeployment.commit, r.expectedDeployment.deploy, r.expectedDeployment.template_sha256],
         [current.commit, current.deploy, current.template_sha256], "replace only the current installation");
       current = identity(r, deployed);
+      yes(r.kubernetesAdmitted({ template_sha256: deployed }), "record admission before waiting for rollout");
+      const pending = now(dir, "preview");
+      eq([pending.state, pending.healthy, pending.deploy, pending.template_sha256],
+        ["unknown", false, r.id, deployed], "a restart while waiting can recover only this template");
       return { ok: true, ref: r.id, url: URL_, note: "installed", template_sha256: deployed };
     },
     rollback: async (r: any) => {
       eq(r.expectedDeployment, current, "compare the failed rollout before the rollback");
       operation = r.id;
       current = identity(r, restored);
+      yes(r.kubernetesAdmitted({ template_sha256: restored }), "retain the separate rollback admission");
+      const pending = now(dir, "preview");
+      eq([pending.state, pending.healthy, pending.commit, pending.provider_id ?? pending.deploy, pending.template_sha256],
+        ["unknown", false, baseline, operation, restored], "admission alone is not a recovered rollout");
       return { ok: false, unsure: true, ref: null, url: null, note: "rollout timed out", template_sha256: restored };
     },
   };
@@ -5624,6 +6149,15 @@ await leg("Payment command pins two current hosted installations and the private
   eq(plan.code, 0, plan.out);
   eq(readFileSync(ledger.shipFile(p.recordDir), "utf8"), before, "read-only plan");
   const req = JSON.parse(plan.out).request;
+  const requested = hash(row.id + " " + outcome_sha256 + "\n");
+  const approved = hash([[row.id, outcome_sha256], [hash("other-order"), hash("other-result")]]
+    .sort().map(parts => parts.join(" ") + "\n").join(""));
+  eq([req.intake_scope, req.expected_outcomes_sha256], ["selected_file", requested], "plan scope is explicit");
+  const proof = "--expected-outcomes-sha256";
+  eq((await call("--plan", proof, requested)).code, 0, "the original intake is present");
+  eq((await call("--plan", proof, approved)).code, 1, "omitted order changes the approved outcomes");
+  eq((await call("--plan", proof, requested, proof, approved)).code, 2, "ambiguous intake pins");
+  eq((await call("--plan=0")).code, 2, "plan flag has no value");
   const check = () => call("--sha256", req.boundary_sha256);
   eq((await check()).code, 1, "no evidence yet");
   const observed_at = new Date(Date.now() - 1000).toISOString();
@@ -5635,8 +6169,13 @@ await leg("Payment command pins two current hosted installations and the private
     writeFileSync(report, JSON.stringify({ version: 3, role, boundary_sha256: req.boundary_sha256,
       generation: 1, observed_at, complete: true, operations: [i ? { ...row, status: "settled" } : row], signature }), { mode: 0o600 });
   }
+  eq((await call("--sha256", req.boundary_sha256, proof, approved)).code, 1, "matching reports cannot excuse a missing intake order");
+  eq(readFileSync(ledger.shipFile(p.recordDir), "utf8"), before, "a changed intake starts no observation");
+  const scoped = await call("--sha256", req.boundary_sha256, proof, requested);
+  eq([scoped.code, JSON.parse(scoped.out).intake_scope], [0, "supplied_digest"], "intake and payment scope are distinct");
   const checked = await check();
-  eq([checked.code, JSON.parse(checked.out).totals?.settled], [0, 1], "matching independent reports");
+  eq([checked.code, JSON.parse(checked.out).totals?.settled, JSON.parse(checked.out).intake_scope],
+    [0, 1, "selected_file"], "matching reports apply to the selected file only");
   yes(!checked.out.includes(row.id) && !checked.out.includes(row.event_id), "private identifiers stay local");
   install(p.policy.targets[1]);
   eq((await check()).code, 1, "another installation invalidates the pin");
@@ -6794,6 +7333,186 @@ await leg("J29f an interrupted journal cannot swallow off or revive permission, 
       eq([(await armByPerson(dir, "9", sha, "Lee")).ok, (await merge.deliverOn(dir, { by: "Lee" })).ok], [false, false], "no new permission " + kind);
     }
   }
+});
+
+await leg("J30 outcome windows require exact scope and independent evidence and keep the earlier miss", async () => {
+  const { outcomeBoundary, outcomeMessage, admitOutcome, outcomeHistory, reportOutcomeRepair, measurementView, historicalRehearsalWindow } = await import(src("ship/business_outcome.ts"));
+  const { outcomeId } = await import(src("plan/record.ts"));
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  const observer = generateKeyPairSync("ed25519"), machine = loadSigningKey();
+  yes(machine, "machine journal signer");
+  const raw = (key: typeof observer.publicKey) => Buffer.from(key.export({ format: "jwk" }).x!, "base64url").toString("hex");
+  const observerKey = raw(observer.publicKey);
+  const machineKey = raw(createPublicKey(machine!));
+  yes(observerKey !== machineKey, "the observer is not the machine journal signer");
+  const now = Date.now(), time = (offset: number) => new Date(now + offset).toISOString();
+  const expectation: OutcomeExpectation = { goal_sha256: hash("fewer order errors"), request_ref: "req-outcome",
+    owner: "order-owner", metric: "order_errors", baseline: 1, direction: "decrease", target: 0, window_seconds: 1,
+    observer: { public_key: observerKey, max_age_s: 120, min_samples: 2, target: "order-monitor", environment: "staging" } };
+  const site = { scope: "deployment", repository: "enterprise-01/orders", goal_sha256: expectation.goal_sha256,
+    expectation_sha256: outcomeId(expectation), composite_sha256: hash("combined"), release_sha256: hash("release"),
+    installation_sha256: hash("installed"), move: "move-one", target: "order-monitor", environment: "staging",
+    deployed_at: time(-10_000), observer: observerKey, max_age_s: 120 } as const;
+  const boundary: OutcomeBoundary = outcomeBoundary(site, expectation);
+  const root = join(T, "customer-outcome"), file = ledger.shipFile(root);
+  mkdirSync(root);
+  const current = () => true;
+  const signFields = (fields: Omit<OutcomeReport, "signature">, key = observer.privateKey): OutcomeReport =>
+    ({ ...fields, signature: sign(null, Buffer.from(outcomeMessage(fields)), key).toString("hex") });
+  const window = (pin: OutcomeBoundary, generation: number, start: number, value: number) =>
+    signFields({ schema: "loki.outcome-window/1", boundary_sha256: pin.boundary_sha256, generation,
+      started_at: time(start), ended_at: time(start + 1000), observed_at: time(start + 1100), samples: 2, value, complete: true });
+  const first = window(boundary, 1, -8_000, 1), beforeAdmission = window(boundary, 2, -5_000, 0);
+  const fields = (report: OutcomeReport): Omit<OutcomeReport, "signature"> => {
+    const { signature: _signature, ...body } = report;
+    return body;
+  };
+  const refused = (test: () => unknown, reason: RegExp, name: string) => {
+    const before = existsSync(file) ? readFileSync(file, "utf8") : null;
+    throws(test, reason, name);
+    eq(existsSync(file) ? readFileSync(file, "utf8") : null, before, name + " does not alter history");
+    yes(!existsSync(file + ".gate"), name + " releases the gate");
+  };
+
+  const rehearsal = outcomeBoundary({ ...site, scope: "rehearsal" }, expectation);
+  const historicalMiss = window(rehearsal, 1, -8_000, 1), historicalMet = window(rehearsal, 2, -5_000, 0);
+  eq(historicalRehearsalWindow(rehearsal, expectation, historicalMiss, time(-1)), {
+    state: "missed", value: 1, samples: 2, generation: 1, observed_at: historicalMiss.observed_at,
+    expires_at: time(113_000), evidence_sha256: hash(outcomeMessage(historicalMiss)),
+  }, "authenticated historical miss preserves the original readings and expiry");
+  eq(historicalRehearsalWindow(rehearsal, expectation, historicalMet, time(-1)).state, "met", "exact former reported value meets target");
+  refused(() => historicalRehearsalWindow(boundary, expectation, first, time(-1)),
+    /approved local rehearsal/, "installed deployment is outside historical rehearsal scope");
+  refused(() => historicalRehearsalWindow(rehearsal, expectation, historicalMiss, time(113_000)),
+    /fresh, complete window/, "expiry at the authenticated recording timestamp is stale");
+  refused(() => historicalRehearsalWindow(rehearsal, expectation, historicalMiss, time(-7_001)),
+    /fresh, complete window/, "recording cannot predate the reading");
+  refused(() => historicalRehearsalWindow({ ...rehearsal, release_sha256: hash("unrelated release") },
+    expectation, historicalMiss, time(-1)), /boundary changed/, "a reused boundary hash cannot substitute the release");
+  refused(() => historicalRehearsalWindow(rehearsal, { ...expectation, observer: { ...expectation.observer!, public_key: machineKey } },
+    historicalMiss, time(-1)), /agreement/, "a different trusted observer agreement cannot inherit the sample");
+  refused(() => historicalRehearsalWindow(rehearsal, expectation, signFields(fields(historicalMiss), machine!), time(-1)),
+    /configured observer/, "a valid signature from a different key cannot reopen the sample");
+  const replacement = outcomeBoundary({ ...site, scope: "rehearsal", move: "different-move",
+    installation_sha256: hash("replacement"), predecessor: { move: rehearsal.move, boundary_sha256: rehearsal.boundary_sha256,
+      installation_sha256: rehearsal.installation_sha256, composite_sha256: rehearsal.composite_sha256,
+      release_sha256: rehearsal.release_sha256, miss: "first-miss", miss_sha256: hash("first miss"), opened_at: time(-11_000) } }, expectation);
+  const successor = window(replacement, 1, -8_000, 0);
+  eq(historicalRehearsalWindow(replacement, expectation, successor, time(-1)).state, "met",
+    "one independently admitted replacement window can be read without inferring recovery");
+  refused(() => historicalRehearsalWindow({ ...replacement, predecessor: { ...replacement.predecessor!, miss: "unrelated" } },
+    expectation, successor, time(-1)), /boundary changed/, "replacement cannot inherit the report of another preceding miss");
+
+  const forgedExpectation = { ...expectation, goal_sha256: hash("different goal") };
+  refused(() => outcomeBoundary({ ...site, expectation_sha256: outcomeId(forgedExpectation) }, forgedExpectation),
+    /agreement and installation/, "a matching forged expectation id cannot replace the goal");
+  const inverted = { ...expectation, target: 2 };
+  refused(() => outcomeBoundary({ ...site, expectation_sha256: outcomeId(inverted) }, inverted),
+    /agreement and installation/, "decrease cannot target a value above baseline");
+  refused(() => outcomeHistory(root, { ...boundary, release_sha256: hash("copied release"), installation_sha256: hash("copied installation") }),
+    /boundary changed/, "copied roots do not retain the original boundary hash");
+  const other: OutcomeBoundary = outcomeBoundary({ ...site, repository: "enterprise-02/orders" }, expectation);
+  refused(() => admitOutcome(root, boundary, window(other, 1, -8_000, 1), current),
+    /different outcome/, "valid observer signature for another tenant");
+  refused(() => admitOutcome(root, other, window(other, 1, -8_000, 1), () => false),
+    /no longer current/, "matching but unauthorized roots cannot become current");
+  refused(() => admitOutcome(root, boundary, signFields(fields(first), machine!), current),
+    /configured observer/, "journal signer cannot impersonate the observer");
+  for (const [name, override] of [
+    ["cast generation", { generation: "1" }], ["cast complete", { complete: 1 }],
+    ["cast value", { value: "0" }], ["numeric sentinel", { value: Infinity }],
+    ["insufficient samples", { samples: 1 }], ["cast samples", { samples: "2" }],
+  ] as const) {
+    const malformed = { ...fields(first), ...override } as unknown as Omit<OutcomeReport, "signature">;
+    refused(() => admitOutcome(root, boundary, signFields(malformed), current), /report is incomplete/, name);
+  }
+  const { samples: _samples, ...missing } = fields(first);
+  refused(() => admitOutcome(root, boundary, signFields(missing as Omit<OutcomeReport, "signature">), current),
+    /report is incomplete/, "missing sample count");
+  refused(() => admitOutcome(root, boundary, signFields({ ...fields(first), ended_at: time(-7_001) }), current),
+    /fresh, complete window/, "one millisecond short of the agreed window");
+  const old: OutcomeBoundary = outcomeBoundary({ ...site, deployed_at: time(-130_000) }, expectation);
+  refused(() => admitOutcome(root, old, window(old, 1, -123_000, 1), current),
+    /fresh, complete window/, "a complete signed window can still be stale");
+
+  const miss = admitOutcome(root, boundary, first, current);
+  eq(miss.state, "missed", "the recorded wrong amount misses the outcome");
+  const recorded = readFileSync(file, "utf8");
+  eq(admitOutcome(root, boundary, first, current), miss, "replaying the same latest report returns its existing record");
+  eq(readFileSync(file, "utf8"), recorded, "replay does not append");
+  for (const change of [
+    { installation_sha256: hash("receiver installed again") },
+    { composite_sha256: hash("different signed build"), release_sha256: hash("different release") },
+  ]) {
+    const conflicting = outcomeBoundary({ ...site, ...change }, expectation);
+    refused(() => admitOutcome(root, conflicting, window(conflicting, 1, -6_000, 0), current),
+      /another outcome boundary|conflicting.*boundary/i, "a separately signed boundary cannot reset the same move");
+  }
+  refused(() => admitOutcome(root, boundary, window(boundary, 3, -5_000, 0), current),
+    /consecutive generations/, "missing generation");
+  refused(() => admitOutcome(root, boundary, window(boundary, 2, -7_001, 0), current),
+    /without overlap/, "a second window cannot start before the first reading finished");
+  refused(() => admitOutcome(root, boundary, first, () => false), /no longer current/, "replay after the release changes");
+  refused(() => admitOutcome(root, boundary, beforeAdmission, current), /fresh window/i, "a passing window before admission cannot clear the incident");
+  const liveWindow = async (generation = 2, value = 0) => {
+    const start = Date.now() + 1;
+    while (Date.now() < start + 1100) await Bun.sleep(start + 1100 - Date.now());
+    return window(boundary, generation, start - now, value);
+  };
+  const beforeRepair = await liveWindow();
+  refused(() => admitOutcome(root, boundary, beforeRepair, current), /fresh window/i, "a passing window before a repair claim cannot clear the incident");
+  const claim = { miss: miss.record, reference: "amount-policy-v2", by: "Dana" };
+  refused(() => reportOutcomeRepair(root, boundary, { ...claim, miss: "other-record" }, current), /miss|incident/i, "repair must cite the latest miss");
+  refused(() => reportOutcomeRepair(root, boundary, { ...claim, reference: "https://example.invalid/repair" }, current), /reference|repair/i, "repair reference cannot contain a URL");
+  reportOutcomeRepair(root, boundary, claim, current);
+  const claimed = readFileSync(file, "utf8");
+  reportOutcomeRepair(root, boundary, claim, current);
+  eq(readFileSync(file, "utf8"), claimed, "repeating a repair claim is idempotent");
+  refused(() => reportOutcomeRepair(root, boundary, { ...claim, reference: "another-repair" }, current), /reference|repair/i, "conflicting repair claim");
+  refused(() => admitOutcome(root, boundary, beforeRepair, current), /fresh window/i, "recording a repair cannot qualify a prior good window");
+  const second = await liveWindow();
+  let reads = 0;
+  refused(() => admitOutcome(root, boundary, second, () => ++reads === 1),
+    /installation changed/, "deployment changes during admission");
+  eq(reads, 2, "the installation is read twice before writing");
+  const met = admitOutcome(root, boundary, second, current);
+  eq(met.state, "met", "the corrected window meets the target");
+  const incident = measurementView(root, boundary).measurement?.incident;
+  eq([incident?.state, incident?.miss, incident?.miss_sha256, incident?.repair?.reference, incident?.restored_by],
+    ["target_restored", miss.record, miss.sha256, claim.reference, met.record], "recovery keeps the exact miss and repair reference");
+  refused(() => admitOutcome(root, boundary, first, current), /consecutive generations/, "a prior miss cannot be replayed after recovery");
+  const unrelated = admitOutcome(root, other, window(other, 1, -5_000, 0), current);
+  eq(outcomeHistory(root, boundary), [miss, met], "a different tenant does not replace either observation");
+  eq(outcomeHistory(root, other), [unrelated], "the other tenant sees only its own boundary");
+  const later = admitOutcome(root, boundary, await liveWindow(3), current);
+  const renewed = measurementView(root, boundary, time(-12_000)).measurement!;
+  eq([renewed.record, renewed.timing.goal_opened_at, renewed.timing.first_met_at,
+    renewed.timing.first_restored_at, renewed.incident?.restored_by, renewed.incident?.restored?.sha256],
+    [later.record, time(-12_000), met.admitted_at, met.admitted_at, met.record, met.sha256],
+    "renewing proof does not rewrite time to first result or the recovery receipt");
+  const again = admitOutcome(root, boundary, await liveWindow(4, 1), current);
+  const ongoing = admitOutcome(root, boundary, await liveWindow(5, 1), current);
+  const reopened = measurementView(root, boundary).measurement!;
+  eq([reopened.incident?.state, reopened.incident?.origin?.record, reopened.incident?.miss,
+    reopened.timing.first_met_at, reopened.incident?.restored_by, reopened.timing.first_restored_at],
+    ["open", again.record, ongoing.record, met.admitted_at, undefined, undefined],
+    "repeated misses preserve the beginning of this incident without reviving a previous recovery");
+  refused(() => reportOutcomeRepair(root, boundary, { ...claim, miss: again.record }, current),
+    /latest missed/, "only the latest miss can be repaired");
+  refused(() => reportOutcomeRepair(root, boundary, { ...claim, miss: ongoing.record, from_move: boundary.move }, current),
+    /latest missed/, "a same-installation correction cannot claim to be a replacement");
+
+  const mismatched = join(T, "customer-outcome-mismatched"); mkdirSync(mismatched);
+  const [stored] = ledger.readShip(root);
+  ledger.appendShip(mismatched, { id: stored.id, at: stored.at, kind: "journey", target: boundary.target,
+    environment: boundary.environment, commit: null, by: null,
+    data: { ...stored.data, report: window(other, 1, -8_000, 1) } });
+  throws(() => outcomeHistory(mismatched, boundary), /different outcome/,
+    "matching outer boundary and a valid machine signature cannot lend trust to another tenant's report");
+  writeFileSync(file, '{"kind":"journey"', { flag: "a" });
+  refused(() => outcomeHistory(root, boundary), /deployment record could not be confirmed/, "truncated journal cannot expose a trusted prefix");
+  refused(() => admitOutcome(root, boundary, window(boundary, 3, -2_000, 0), current),
+    /deployment record could not be confirmed/, "new observations cannot append after a torn journal");
 });
 
 server.stop(true);

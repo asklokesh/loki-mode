@@ -600,7 +600,7 @@ has "D7 an intact performed deploy reads performed by Loki, signed" "$(st)" "per
 # acceptHeld: no health probe -> D7; layersOf: count deploys only -> D7; readOnlyDoor: leave location alone -> D8
 # Not yet planted (the join of 13.0 with deploy.ts): deploy.ts executeForTarget: call execute() directly -> P4; providerIo: mask never -> P4
 # Each driver must finish successfully as well as report its individual results.
-# The Postgres leg runs only with LOKI_TEST_POSTGRES_URL.
+# Postgres conformance uses a private loopback cluster and is mandatory for the enterprise rehearsal.
 for f in ship ship-program ship-adapters ship-open-targets deliver-line; do
     mkdir -p "$T/$f/home"
     res="$(HOME="$T/$f/home" bun --no-install --no-env-file "$ROOT/tests/min/fixtures/$f.ts" "$ROOT" "$T/$f" 2>&1)"
@@ -610,6 +610,61 @@ for f in ship ship-program ship-adapters ship-open-targets deliver-line; do
     done <<< "$res"
     [ "$rc" = 0 ] || bad "$f exited $rc"
     grep -q '^PASS ' <<< "$res" || bad "$f printed no passing legs: $(head -3 <<< "$res" | tr '\n' ' ')"
+    case "$f" in
+        ship)
+            _min_enterprise_gate SCHEMA_WRITE_AUTHORITY "$rc" "$res" \
+                "prewrite_holds|PASS M1b authority lost during migration proof preserves the original installation and data" \
+                "prefix_held|PASS M1c a later live migration rechecks authority and reverses only the applied prefix" \
+                "uncertain_commit_held|PASS M6b a lost commit response holds without reversing any live SQL"
+            _min_enterprise_gate MERGE_WITHDRAWAL "$rc" "$res" \
+            "reviews|J20_WITHDRAWN reviews" "permission|J20_WITHDRAWN permission" "head|J20_WITHDRAWN head" \
+            "target|J20_WITHDRAWN target" "lost_reply|J20_WITHDRAWN lost" \
+            "j20|PASS J20 a verified pull request merges without a person and goes through rehearsal, a named production yes and rollback" ;;
+        ship-program)
+            _min_enterprise_gate SCHEMA_RETIREMENT "$rc" "$res" \
+                "delayed_held|DRAIN_CHECK delayed_held" "missing_held|DRAIN_CHECK missing_held" \
+                "retirement_applied|DRAIN_CHECK retirement_applied" "old_reader_restored|DRAIN_CHECK old_reader_restored" \
+                "sealed_drain_reversal|PASS schema retirement requires every sealed partition and a successful previous reader on reversal"
+            _min_enterprise_gate HOSTED_PAYMENTS "$rc" "$res" \
+                "swapped_two_failed|P51_CHECK swapped_two_failed" "expired_refused|P51_CHECK expired_refused" \
+                "unsettled_held|P51_CHECK unsettled_held" "partial_unknown|P51_CHECK partial_unknown" "duplicate_outstanding|P51_CHECK duplicate_outstanding" \
+                "p50|PASS P50 two signed reports must match the intake and the actual result of every order before staging" \
+                "p51|PASS P51 hosted payment reports reconcile each order against both live releases" ;;
+        deliver-line) _min_enterprise_gate QUEUE_RECOVERY "$rc" "$res" \
+            "lost_enqueue|QUEUE_CHECK lost_enqueue" "signed_entry|QUEUE_CHECK signed_entry" \
+            "two_restarts|QUEUE_CHECK two_restarts" "unconfirmed_final|QUEUE_CHECK unconfirmed_final" \
+            "withdrawn_both|QUEUE_CHECK withdrawn_both" "late_success|QUEUE_CHECK late_success" \
+            "signed_removal|QUEUE_CHECK signed_removal" ;;
+        ship-adapters) _min_enterprise_gate ROLLOUT_OWNERSHIP "$rc" "$res" \
+            "replica_scale|T6_OWNERSHIP replica_scale_preserved" "sidecar_no_patch|T6_OWNERSHIP restarted_sidecar_no_patch" \
+            "t6|PASS T6 kubernetes deploy and rollback test and write one installation at a time, with a stand-in kubectl (stand-in)" \
+            "t8|PASS T8 the postgres adapter conforms on a private loopback cluster (local PostgreSQL)" ;;
+    esac
+    if [ "$f" = ship-program ] && [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+        ship_fails="$(grep -c '^FAIL ' <<< "$res" || true)"
+        revoked_approval_held=false
+        closed_window_held=false
+        workspace_delivery=false
+        interrupted=false
+        grep -Fxq "PASS A later service's withdrawn approval stops the first queued dispatch" <<< "$res" && revoked_approval_held=true
+        grep -Fxq "PASS A later service's closed window stops the first queued dispatch" <<< "$res" && closed_window_held=true
+        [ "$rc" -lt 128 ] || interrupted=true
+        if [ "$rc" = 0 ] && [ "$ship_fails" = 0 ] &&
+            [ "$(grep -Fxc "PASS P18b workspace delivery retains the owner's approved service identities and starting commits" <<< "$res" || true)" = 1 ]; then
+            workspace_delivery=true
+        fi
+        printf 'ENTERPRISE_SHIP_PROGRAM {"rc":%s,"fail_count":%s,"interrupted":%s,"revoked_approval_held":%s,"closed_window_held":%s,"workspace_delivery":%s}\n' \
+            "$rc" "$ship_fails" "$interrupted" "$revoked_approval_held" "$closed_window_held" "$workspace_delivery"
+        [ "$rc" = 0 ] && [ "$ship_fails" = 0 ] && [ "$revoked_approval_held" = true ] &&
+            [ "$closed_window_held" = true ] && [ "$workspace_delivery" = true ] ||
+            bad "ship-program did not complete both dispatch holds and the workspace delivery case"
+        if [ "$rc" = 0 ] && ! grep -q '^FAIL ' <<< "$res" &&
+            [ "$(grep -c '^ENTERPRISE_DELIVERY ' <<< "$res")" = 2 ]; then
+            sed -n '/^ENTERPRISE_DELIVERY /p' <<< "$res"
+        else
+            bad "ship-program did not complete both enterprise delivery scenarios"
+        fi
+    fi
     if [ "$f" = ship ] && [ -z "${SHIP_LEGS:-}" ]; then
         if journey_summary check "$T/$f" <<< "$res"; then
             ok "ship completed the two-service journey and refused partial or reordered results"

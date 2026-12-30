@@ -7,7 +7,7 @@ import { hubGet } from "./pages";
 
 export type { AfterEnd, Sign, UndoLine, WideCounts, WideEvent, WideExample, WideForecast, WideItem, WidePlan };
 /** headline and by_owner come from the server (counts.headline, counts.byOwner); an older Hub sends neither. */
-export type WideView = WideSummary & { headline?: string; by_owner?: { owner: string; repos: number; open: number }[]; needs: Need[]; can: { act: boolean; whole: boolean; start: boolean; why_not: string | null } };
+export type WideView = WideSummary & { headline?: string; by_owner?: { owner: string; repos: number; open: number }[]; blockers?: { repo: string; needs: string[] }[]; needs: Need[]; can: { act: boolean; whole: boolean; start: boolean; why_not: string | null } };
 export interface ItemQuery { place?: string; state?: string; wave?: number; owner?: string; repo?: string; sampled?: 1; cursor?: string; limit?: number }
 
 const enc = encodeURIComponent;
@@ -18,7 +18,8 @@ const qs = (q: Readonly<Record<string, string | number | undefined | null>>): st
   return s ? `?${s}` : "";
 };
 
-export const createWide = (b: { text: string; only?: string[]; signs?: Sign[]; plan?: Partial<WidePlan>; example?: { kind: WideExample["kind"]; ref: string } }): Promise<{ id: string }> => sendJson("POST", "/v1/wide", b);
+export const createWide = (b: { text: string; only?: string[]; signs?: Sign[]; plan?: Partial<WidePlan>; example?: { kind: WideExample["kind"]; ref: string }; request_id?: string }, signal?: AbortSignal): Promise<{ id: string }> =>
+  sendJson("POST", "/v1/wide", b, signal);
 /** repo: only those that have this repository in scope. */
 export const listWide = (state: "open" | "all", repo?: string): Promise<{ read_at: string; wide: WideView[] }> => hubGet(`/v1/wide${qs({ state, repo })}`);
 export const getWide = (id: string): Promise<WideView> => hubGet(`/v1/wide/${enc(id)}`);

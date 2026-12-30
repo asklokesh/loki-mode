@@ -32,7 +32,7 @@ const words = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/&lt;/g,
 const has = (h: string, ...w: string[]): void => { for (const x of w) ok(words(h).includes(x), `missing "${x}" in: ${words(h).slice(0, 600)}`); };
 const hasNot = (h: string, ...w: string[]): void => { for (const x of w) ok(!words(h).includes(x), `"${x}" must not be there`); };
 
-const FIT = ["What the check can run in this repository (read from its files; nothing was run):", "  tests it can run     12 files: vitest in web, pytest in api", "  install              npm ci, install scripts off", "  not checked          whether the tests need a network, a database or install scripts: those fail in the container"];
+const FIT = ["Candidate tests detected from repository files. Runner execution and base dependencies are unchecked.", "  candidate tests      12 files: vitest in web, pytest in api", "  install              npm ci, install scripts off", "  not checked          whether the tests need a network, a database or install scripts: those fail in the container"];
 const file = initWorkflow("11.250.0"), file_no_action = initWorkflow("11.250.0", { runsOn: "ubuntu-latest" });
 const setup = (o: Record<string, unknown> = {}) => ({ repo: "acme/api", default_branch: "main", installed: null, file, file_no_action, link: newFileLink("github.com", "acme/api", "main", file), fit: FIT, ...o });
 const card = (o: Record<string, unknown> = {}, st: Record<string, unknown> = {}, p: Record<string, unknown> = {}): string =>
@@ -382,6 +382,47 @@ if (b) try {
       }
       ok(reads === 4, "a preview needs an explicit user action and a separate recheck");
     } finally { await page.context().close(); }
+  });
+  await leg("U3independent a workflow read failure leaves local preview usable and a refusal or superseded selection holds", async () => {
+    let allowed = true;
+    const { page } = await open("?p=repo&repo=acme%2Fapi#repo/acme%2Fapi/checks?pr=27", {
+      answer: () => allowed ? [502, { error: "GitHub could not read the workflow file." }] : [403, { error: "loopback only" }],
+    });
+    const head = "a".repeat(40), base = "b".repeat(40), seen: string[] = [];
+    let release!: () => void, started!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const inFlight = new Promise<void>(resolve => { started = resolve; });
+    try {
+      await page.getByText("Workflow status is unknown.", { exact: false }).waitFor();
+      await page.route("**/v1/verify-pr/preview**", async (route: any) => {
+        const q = new URL(route.request().url()).searchParams, number = Number(q.get("pr"));
+        ok(route.request().method() === "GET" && q.get("repo") === "acme/api", "preview read is scoped to the selected repository");
+        seen.push(`${number}:${q.get("preflight") ?? "preview"}`);
+        if (number === 27) { started(); await pending; }
+        return route.fulfill({ json: { repo: "acme/api", number, files: 2, branch: "main", base, head,
+          ...(q.get("preflight") === "1" && q.get("head") === head && q.get("base") === base ?
+            { preflight: { ready: true, missing_tools: [], docker_daemon: "running" } } : {}) } });
+      });
+      const number = page.getByLabel("Open pull request number");
+      ok(await number.inputValue() === "27" && !seen.length, "opening the selected PR does not run a preview");
+      await page.getByRole("button", { name: "Preview pull request" }).press("Enter");
+      await inFlight;
+      await page.evaluate(() => { location.hash = "#repo/acme%2Fapi/checks?pr=28"; });
+      await page.waitForFunction(() => document.querySelector<HTMLInputElement>('[data-testid="verify-setup"] input')?.value === "28");
+      release();
+      await page.getByRole("button", { name: "Preview pull request" }).press("Enter");
+      await page.getByRole("button", { name: "Recheck revisions for local verification" }).press("Enter");
+      await page.getByText(/loki verify-pr .*--expect-head/).waitFor();
+      const pageText = await text(page);
+      ok(pageText.includes("/pull/28") && !pageText.includes("/pull/27") && pageText.includes("This preview records no verification result."),
+        "only the current explicit PR and pinned local preflight produce a command");
+      allowed = false;
+      await page.getByRole("button", { name: "Refresh" }).press("Enter");
+      await page.getByText(vs.NOT_HERE, { exact: false }).waitFor();
+      ok(await page.getByRole("button", { name: "Preview pull request" }).count() === 0 && !(await text(page)).includes("--expect-head"),
+        "refused workflow read removes previous command and preview control");
+      ok(seen.join(",") === "27:preview,28:preview,28:1", "all three reads were explicit, with no request for a superseded recheck");
+    } finally { release(); await page.context().close(); }
   });
   await leg("U3retry setup can recover exactly once per preview, and a stale or missing answer cannot produce a command", async () => {
     const { page } = await open("?p=repo&repo=acme%2Fapi#repo/acme%2Fapi/checks?pr=27");

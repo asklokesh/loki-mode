@@ -99,6 +99,7 @@ export function serviceNowAdapter(env: Env = process.env, stop?: AbortSignal): S
     if (!NUMBER_RE.test(ref.key)) return { ok: false, reason: `${what}: not a ServiceNow number`, retryable: false };
     const r = await findOne(tableOf(ref.key), "number", ref.key, "sys_id,number,short_description,description,state", `${what} lookup`);
     if (!r.ok) return r;
+    if (r.value && r.value["number"] !== ref.key) return { ok: false, reason: `${what}: the returned record does not match the ticket number`, retryable: false };
     return r.value ? { ok: true, value: r.value } : { ok: false, reason: `${what}: ${ref.key} not found`, retryable: false };
   };
   /** One PATCH; the record as returned (sys_id and state, sysparm_fields) once the sys_id matches. */
@@ -114,9 +115,8 @@ export function serviceNowAdapter(env: Env = process.env, stop?: AbortSignal): S
   const patch = async (ref: TicketRef, fields: Record<string, string>, what: string): Promise<AdapterResult> => { const r = await patchRow(ref, fields, what); return r.ok ? { ok: true, value: undefined } : r; };
   /** The note and the phase state in one PATCH, then the state the record reports is compared with the one asked for. The Table API documents
    *  400 for a bad request on PATCH; it does not say whether an instance rejects an unknown state value with 400, stores it, or keeps the old
-   *  state, and business rules or data policies may refuse the update with other codes. So: a 4xx (not 404) with a state resends the note alone,
-   *  and a 200 whose returned state differs is reported as not applied. Either way the note is kept and the entry is final, not retried. A 5xx on
-   *  the combined PATCH sends the note alone, then the state on its own: retrying the whole PATCH could fail every time and never save the note. */
+   *  state, and business rules or data policies may refuse the update with other codes. A definitive 4xx can fall back to the note alone.
+   *  With a marker probe, a 5xx requires read-back before retrying either part of a combined update. */
   const noteAndState = async (ref: TicketRef, text: string, state: string | null, internal?: boolean, probe?: () => Promise<"found" | "absent" | "unknown">): Promise<AdapterResult> => {
     const field = noteField(internal);
     if (!state) return patch(ref, { [field]: text }, "ServiceNow note");
@@ -126,11 +126,23 @@ export function serviceNowAdapter(env: Env = process.env, stop?: AbortSignal): S
     if (r.ok) return String(r.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the note was saved; the record reports state ${shown(r.value["state"])})`, retryable: false };
     const st = (r as { status?: number }).status;
     if (st !== undefined && st >= 500) { // the state may be what the instance chokes on: save the note alone, then try the state on its own
-      // The combined PATCH may have landed before its 5xx. With a marker probe (outbox and marker on) the note is sent alone only when the probe says
-      // it is absent; when the probe cannot tell, it is not sent again and is reported unconfirmed. Without one, the note is sent alone as before.
-      const seen = probe ? await probe() : "absent";
-      if (seen === "absent") { const note = await patchRow(ref, { [field]: text }, "ServiceNow note", id); if (!note.ok) return note; }
-      else if (seen === "unknown") process.stderr.write(`writeback: ServiceNow note for ${ref.key} unconfirmed after a ${st} on the note-and-state update; not sent again, the state is sent alone\n`);
+      if (probe) {
+        const seen = await probe();
+        if (seen === "unknown") return { ok: false, reason: `ServiceNow note and state for ${ref.key} unconfirmed after HTTP ${st}`, retryable: true, unsure: true };
+        const current = await lookup(ref, "ServiceNow state recovery");
+        if (!current.ok) return current;
+        if (current.value["sys_id"] !== id) return { ok: false, reason: "ServiceNow state recovery stopped because the ticket identity changed", retryable: false };
+        if (seen === "absent") {
+          const note = await patchRow(ref, { [field]: text }, "ServiceNow note", id);
+          if (!note.ok) return note;
+          return String(note.value["state"] ?? "") === state ? { ok: true, value: undefined }
+            : { ok: false, reason: `ServiceNow state ${state} held after an unconfirmed update; the note was saved without changing state`, retryable: false };
+        }
+        return String(current.value["state"] ?? "") === state ? { ok: true, value: undefined }
+          : { ok: false, reason: `ServiceNow state ${state} not applied (the note was saved; the record now reports state ${shown(current.value["state"])})`, retryable: false };
+      }
+      const note = await patchRow(ref, { [field]: text }, "ServiceNow note", id);
+      if (!note.ok) return note;
       const s2 = await patchRow(ref, { state }, "ServiceNow state change", id);
       if (!s2.ok) return { ok: false, reason: `ServiceNow state ${state} failed after the note was saved alone (${s2.reason.replace(/^ServiceNow state change /, "")})`, retryable: false };
       return String(s2.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the note was saved; the record reports state ${shown(s2.value["state"])})`, retryable: false };

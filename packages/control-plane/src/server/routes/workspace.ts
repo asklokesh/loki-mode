@@ -220,9 +220,16 @@ export function mount(ctx: RouteCtx): void {
     try { return { ok: true, json: JSON.parse(t) }; } catch { return { ok: false, res: c.json({ error: "invalid JSON" }, 400) }; }
   };
   // tenancy on and the store holds organisations: they replace the file's; the account name still comes from the file (or this machine's user)
-  // A store that cannot be read falls back to the file (and says why on stderr), never a failed page.
-  const fromStore = () => { try { return storeWorkspaceOrgs(db); } catch (e) { console.error(`loki-control: workspace from the store failed, using workspace.json: ${(e as Error).message}`); return null; } };
-  const current = (active: string[]): Workspace => { const ws = loadWorkspace(active), so = ctx.tenancy ? fromStore() : null; return so ? { account: ws.account, orgs: so } : ws; };
+  const current = (active: string[]): Workspace & { discovery?: "stale" } => {
+    const ws = loadWorkspace(active);
+    if (!ctx.tenancy) return ws;
+    try {
+      const orgs = storeWorkspaceOrgs(db);
+      return orgs ? { account: ws.account, orgs } : ws;
+    } catch {
+      return { ...ws, discovery: "stale" };
+    }
+  };
   app.get("/v1/workspace", (c) => {
     if (!probeAllowed(ctx, c)) return c.json(deny, 403);
     if (c.req.query("impact") === "1") return reviewImpact(ctx, c);
@@ -234,10 +241,18 @@ export function mount(ctx: RouteCtx): void {
     const p = parseWorkspace(b.json); if (!p.ok) { audit(db, { kind: "workspace.save", result: "refused", detail: p.error }); return c.json({ error: p.error }, 400); }
     // tenancy (S3): a save that drops an organisation's owner/repo entry would silently remove that repository's access; refuse it, write nothing
     // #991: only a store that holds an organisation beside the owner's own is written; a one-person Hub keeps its grouping in the file, as it always did
-    let inStore = !!ctx.tenancy;
-    if (inStore) { try { inStore = storeWorkspaceOrgs(db) !== null; } catch { /* unreadable: the save below tries, and records why it failed */ } }
-    let lost: string[] = []; if (inStore) { try { lost = repoAccessLost(db, p.ws.orgs); } catch { lost = []; /* store unreadable: the file save goes ahead, as below */ } }
-    let clash: string[] = []; if (inStore) { try { clash = repoConflicts(db, p.ws.orgs); } catch { clash = []; } }
+    let inStore = false;
+    let lost: string[] = [], clash: string[] = [];
+    try {
+      inStore = !!ctx.tenancy && storeWorkspaceOrgs(db) !== null;
+      if (inStore) {
+        lost = repoAccessLost(db, p.ws.orgs);
+        clash = repoConflicts(db, p.ws.orgs);
+      }
+    } catch {
+      audit(db, { kind: "workspace.save", result: "refused", detail: "workspace access could not be checked" });
+      return c.json({ error: "Workspace access could not be confirmed. Reload the workspace before saving.", code: "workspace_unconfirmed" }, 503);
+    }
     if (clash.length) { audit(db, { kind: "workspace.save", result: "refused", detail: `repository in two organisations: ${clash.join(", ")}` }); return c.json({ error: `a repository can belong to one organisation only (${clash.join(", ")})`, code: "repo_in_two_orgs", repos: clash }, 409); }
     if (lost.length) { audit(db, { kind: "workspace.save", result: "refused", detail: `would remove repository access: ${lost.join(", ")}` }); return c.json({ error: `this save would remove repository access (${lost.join(", ")}); keep those owner/repo entries, or remove access with loki control tenancy`, code: "repo_access_would_be_removed", repos: lost }, 409); }
     try { saveWorkspace(p.ws); } catch (e) { return c.json({ error: `could not save: ${(e as Error).message}` }, 500); }

@@ -287,7 +287,7 @@ export class AutonomiClient {
   }
 
   async cancelRun(_runId: number): Promise<Run> {
-    return unavailable('cancelRun', 'run `loki stop` in the run\'s repository (or POST /v1/control/stop on a loopback Control Plane)');
+    return unavailable('cancelRun', 'POST /v1/control/stop with {"run_id":"<run ID>"} on a loopback Control Plane, or run `loki stop` in the repository');
   }
 
   async replayRun(_runId: number): Promise<Run> {

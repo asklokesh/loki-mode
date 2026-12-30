@@ -1,6 +1,6 @@
 // Company playbooks: a way of doing a kind of work, written once by a named person, shared with the organisation and given to every run started with it.
 // New file: no route owns a named, shared way of doing work (recurring jobs are schedules).
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { and, eq } from "drizzle-orm";
 import type { Context } from "hono";
@@ -15,7 +15,7 @@ import { SUCCESS_VERDICTS } from "../integrity.ts";
 import { fullTitleOf, loadEvents, promiseView } from "../runs.ts";
 import { mayAct } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
-import { normRepo } from "./queue.ts";
+import { enqueueHubBrief, hasStartReceipts, keepStartReceipt, normRepo, queuedWithReceipt, reserveStartReceipt } from "./queue.ts";
 import { canStart, startBrief } from "./start.ts";
 
 const BODY_MAX = 4_000, GOAL_MAX = 3_500, NAME_MAX = 80;
@@ -50,7 +50,8 @@ export function mount(ctx: RouteCtx): void {
     const rows = sqlite.query("select * from playbooks where org_id = ? order by removed_at is not null, name").all(org) as PRow[];
     const playbooks = rows.map((r) => ({ id: r.id, name: r.name, by: r.by, from_run: r.from_run, at: r.at, runs: counts.get(r.id) ?? 0, removed: r.removed_at !== null, body: r.body }));
     const live = playbooks.filter((p) => !p.removed).length;
-    return { playbooks, say: live === 0 ? "No playbooks yet." : `${live} playbook${live === 1 ? "" : "s"} shared with your organisation.`, can: { write: person(), run: mayRun() && !!ctx.sqlite && canStart(ctx.sqlite, !!ctx.queue) } };
+    return { playbooks, say: live === 0 ? "No playbooks yet." : `${live} playbook${live === 1 ? "" : "s"} shared with your organisation.`, can: { write: person(), run: mayRun() && !!ctx.sqlite && canStart(ctx.sqlite, !!ctx.queue) },
+      start_receipts: hasStartReceipts(sqlite) };
   };
   const note = (kind: string, target: string, org: string, id: string, extra: Record<string, unknown> = {}): void => {
     audit(db, { kind, target, result: "ok", detail: JSON.stringify({ by: actorLabel(), ...extra, trace_id: traceOfAct(null, `${kind}:${id}:${Date.now()}`) }), org: org || undefined });
@@ -133,9 +134,21 @@ export function mount(ctx: RouteCtx): void {
     if (a && a.kind !== "owner" && (tenantOf(db, repo) !== a.orgId || (a.repos !== null && !a.repos.includes(repo)))) return bad(c, `${repo} is not a repository of your organisation.`, "repo_not_in_org", 403);
     if (b?.["yes"] !== true) return bad(c, "Look at the expected cost first, then say yes.", "not_confirmed", 409);
     const brief = maskForModel(`${goal}\n\nThe playbook "${r.name}", written by ${r.by} of your organisation:\n${r.body}`);
-    const q = startBrief(sqlite, !!ctx.queue, { brief, repo, via: `playbook:${r.id}` });
-    if (q.status !== 200 && q.status !== 201) return c.json({ ok: false, ...q.body }, q.status as 400);
-    const no = await q.begun;
+    const claim = reserveStartReceipt(sqlite, b["request_id"], ["playbook", r.id]);
+    if ("refused" in claim) return c.json(claim.refused.body, claim.refused.status as 400 | 409);
+    const retry = claim.id ? { id: `playbook-${claim.id}`, fingerprint: createHash("sha256").update(JSON.stringify([r.id, repo, brief])).digest("hex"),
+      org: a?.kind === "user" ? a.orgId : null } : undefined;
+    const job = { brief, repo, via: `playbook:${r.id}`, retry };
+    const q = claim.id && ctx.queue
+      ? queuedWithReceipt(sqlite, claim.id, repo, () => enqueueHubBrief(sqlite, job))
+      : startBrief(sqlite, !!ctx.queue, job, undefined, claim.id);
+    if (q.status !== 200 && q.status !== 201) {
+      if (!ctx.queue && q.status >= 400 && q.status < 500) keepStartReceipt(sqlite, claim.id, { mode: "remote", repo, state: "refused" });
+      return c.json({ ok: false, ...q.body }, q.status as 400);
+    }
+    let no: string | null | undefined;
+    try { no = "begun" in q ? await (q.begun as Promise<string | null>) : undefined; }
+    catch { return bad(c, "Hub could not confirm the start. Check the original request.", "start_unknown", 503); }
     if (no) return bad(c, no, "not_started", 409);
     const item = (q.body.item as { id: string }).id;
     note("playbook.run", r.name, org, r.id, { goal: goal.slice(0, 300), work: item });

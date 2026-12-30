@@ -10,6 +10,7 @@ import { hubToken } from "../util/credential_env.ts";
 import { withheldFile, withheldKey } from "../util/withheld.ts";
 import { checkoutBase, copyRun, EXIT_WAIT, finishManaged, freshRunId, ISOLATED, integrationRefusal, makeWorktrees, managedIdentity, oneLineText, PRESET_RUN_ENV, RECORD_END_ENV, secs } from "../commands/issues_run.ts";
 import { makeDefaultRunner, type QueueDeps, type RunResult } from "../commands/queue.ts";
+import { receiptDollars } from "../util/child_ledger.ts";
 import { chooseSessionModel } from "../util/claude_model.ts";
 import { groupEnv, ledgerSum } from "../e10ext/budget_cap.ts";
 import { USAGE_POLL_MS, USAGE_RESET_SLACK_MS } from "../runner/retry_class.ts";
@@ -19,21 +20,22 @@ import { currentLabel, defaultBudgetsOn, noProgressRounds, proveByRunningOn } fr
 import * as co from "../knowledge/change_order.ts";
 import { GUIDE_FILES } from "../project_model/guides.ts";
 import { ownersOf, type Edge } from "../knowledge/edges.ts";
-import { programCompositeLines, programHolds, sealProgramComposite, type ProgramComposite, type ProgramStep } from "../util/composite_seal.ts";
+import { programCompositeLines, programHolds, programVerdict, sealProgramComposite, type ProgramComposite, type ProgramStep } from "../util/composite_seal.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
+import { approvedSlugOnHost } from "../util/code_host.ts";
 import { confirmRequested, issueAcceptance } from "../util/intent_card.ts";
 import { trustedKeys } from "../util/receipt_record.ts";
 import { lineHolds } from "../util/gauge.ts";
 import { notCounted, readProof } from "../util/label_gate.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { RUN_OWNER_ENV } from "../util/run_pid.ts";
-import { safeGit } from "../util/safe_git.ts";
+import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 import { run } from "../util/shell.ts";
 import { saveWorkRecord, workRefOf } from "../util/work_record.ts";
 import { originSlug, testCommand } from "../features/speed/run_group.ts";
 import { EventLog } from "../engine10/events.ts";
 import { actIds } from "../ship/ledger.ts";
-import { exampleHash, applyAnswers, applyChanges, ask, freezeLines, frozenProblem, goalFinished, goalLedger, goalLines, judgedCosts, ledgerText, lineChanges, lineProven, programOutcome, waitingDrops, type OracleState, type ProgramState } from "./ledger.ts";
+import { exampleHash, applyAnswers, applyChanges, ask, freezeLines, frozenProblem, goalFinished, goalLedger, recordedPartSpend, goalLines, judgedCosts, ledgerText, lineChanges, lineProven, programOutcome, waitingDrops, type OracleState, type ProgramState } from "./ledger.ts";
 import { inScope, scopesOverlap, workspaceOf, workspaceOrders, type Workspace, type WorkOrder } from "./orders.ts";
 import { validOrderContext } from "../util/context_pack.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
@@ -43,6 +45,9 @@ import * as rg from "./record.ts";
 import type * as R from "./record.ts";
 
 const sha256 = (t: string): string => createHash("sha256").update(t).digest("hex");
+export const programModelHash = (env: NodeJS.ProcessEnv): string => sha256(JSON.stringify(Object.keys(env).sort()
+  .filter(k => /^LOKI_(?:MODEL_(?:OVERRIDE|ROUTE|DEVELOPMENT|FAST|PLANNING)|SESSION_MODEL|ACP_MODEL|OPENCODE_MODEL|CLAUDE_MODEL_(?:DEVELOPMENT|FAST|PLANNING)|ROLE_[A-Z]+|MODELS)$/.test(k))
+  .map(k => [k, env[k]])));
 // The record is record.ts's (.loki/milestones/<goal sha>.json); the planner is planner.ts planRound. Fleet lane 1: the person's
 // checkout is never touched. The program branch loki/prog-<key> is created without being checked out anywhere and moves only by compare-and-swap
 // (util/group_integrate.ts mergeOnePart). Every part runs as an ordinary run in its own managed worktree (makeWorktrees with a ManagedBase: the
@@ -66,6 +71,8 @@ export function planWait(env: NodeJS.ProcessEnv): "now" | "go" | number {
   return n > 0 ? n : "now";
 }
 export interface ProgramDeps {
+  /** In-process only. The leased worker must confirm the original claim and grant again at every execution boundary. */
+  assignmentCurrent?: (request: R.HubGoalRequest) => boolean;
   plan: (o: PlanRoundOpts) => Promise<RoundPlan>;
   /** How the goal's lines are read before the first plan (plan/planner.ts readGoal), and how deep a model wants the plan. */
   read?: (o: { repoDir: string; runDir: string; runId: string; goal: string; env?: NodeJS.ProcessEnv }) => Promise<GoalRead>;
@@ -99,7 +106,13 @@ const lineTag = (id: string, text: string): string => `[${id}] ${text}`;
 function coversOf(files: readonly string[], text: string): string[] {
   const t = text.toLowerCase(), names = new Map<string, number>();
   for (const f of files) names.set(basename(f).toLowerCase(), (names.get(basename(f).toLowerCase()) ?? 0) + 1);
-  return files.filter((f) => { const lf = f.toLowerCase(), b = basename(lf); return t.includes(lf) || (names.get(b) === 1 && new RegExp(`(?<![\\w./-])${escapeRegex(b)}(?![\\w-])`).test(t)); });
+  const namesPath = (f: string, prefix = ""): boolean =>
+    new RegExp(`(?<![\\w./-])${prefix}${escapeRegex(f)}(?![\\w/-]|\\.[\\w.-])`).test(t);
+  return files.filter(f => {
+    const path = f.toLowerCase(), name = basename(path);
+    return (path.includes("/") ? namesPath(path, "(?:\\./)?") : namesPath(path, "\\./")) ||
+      (names.get(name) === 1 && namesPath(name));
+  });
 }
 const resetOf = (v: unknown): string | null => { const r = (v as { resets?: unknown } | null | undefined)?.resets; return typeof r === "string" ? r : null; };
 /** What stopped a part's run, read from its own event log (<cwd>/.loki/runs/<id>/events.jsonl), never from words in its output: an expired login, spent
@@ -124,16 +137,23 @@ export async function partStop(cwd: string, r: RunResult, since: number): Promis
 }
 /** The program's branch, loki/prog-<key>: created at the person's HEAD commit WITHOUT being checked out (git refuses one branch in two worktrees, and the
  *  person's checkout is never touched), by compare-and-swap from nothing. A checkout that an earlier Loki left on a program branch is refused, never moved. */
-function programBranch(repoDir: string, rec: { branch?: string | null; base_branch?: string | null }, progId: string): { branch: string; line: string; createdAt?: string } | { error: string } {
+function programBranch(repoDir: string, rec: { branch?: string | null; base_branch?: string | null }, progId: string,
+    predecessor?: { ref: string; commit: string }): { branch: string; line: string; createdAt?: string } | { error: string } {
   const g = (a: string[]): string => { try { return safeGit(repoDir, a).trim(); } catch { return ""; } };
   const cur = g(["symbolic-ref", "-q", "--short", "HEAD"]), name = `loki/${progId}`;
   if (cur.startsWith("loki/prog-")) return { error: `your checkout is on the program branch ${cur} (an earlier Loki checked it out); switch to another branch (for example git switch ${rec.base_branch ?? "main"}), then run loki start again` };
   const have = g(["rev-parse", "--verify", "-q", `refs/heads/${name}`]);
   if (!have) {
     const from = rec.branch && rec.branch !== name ? g(["rev-parse", "--verify", "-q", `refs/heads/${rec.branch}^{commit}`]) : ""; // a v11.234 program that landed on the person's own branch goes on from its tip
-    const start = from || g(["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+    const start = predecessor?.commit ?? (from || g(["rev-parse", "--verify", "-q", "HEAD^{commit}"]));
     if (!start) return { error: "this checkout has no commit to start the program from" };
-    try { safeGit(repoDir, ["update-ref", `refs/heads/${name}`, start, "0".repeat(start.length)]); } catch (e) { return { error: `cannot create the program branch ${name} (${(e as Error).message.split("\n")[0]})` }; }
+    try {
+      if (predecessor) {
+        const input = [`verify ${predecessor.ref}`, start, `create refs/heads/${name}`, start, ""].join("\0");
+        if (safeGitSpawn(repoDir, ["update-ref", "--stdin", "-z"], { input }).status !== 0)
+          return { error: "the predecessor changed or this contract branch was already created. Confirm the reviewed workspace before resuming" };
+      } else safeGit(repoDir, ["update-ref", `refs/heads/${name}`, start, "0".repeat(start.length)]);
+    } catch (e) { return { error: `cannot create the program branch ${name} (${(e as Error).message.split("\n")[0]})` }; }
     rec.base_branch ??= (from ? rec.branch : cur) || null;
     return { branch: name, createdAt: start, line: `loki: program ${progId} works on branch ${name}, made from ${(from ? rec.branch : cur) || "the detached HEAD"} at ${start.slice(0, 12)}; your checkout is not changed` };
   }
@@ -235,7 +255,7 @@ async function programStateOf(repoDir: string, progRef: string, rec: R.ProgramRe
   }
   const state: ProgramState = {
     parts: parts.map(({ w, x }) => ({ id: x.id, title: x.title, parent: null, wave: w, outcome: (x.result?.verdict ? currentLabel(x.result.verdict) : null) ?? (x.state === "done" ? "VERIFIED" : x.state === "held" || x.state === "lost" ? `${x.state.toUpperCase()}${x.note ? ` (${x.note})` : ""}` : `NOT RUN (${x.state})`),
-      pr: null, cost: x.closing ? "-" : typeof x.usd === "number" ? `$${x.usd.toFixed(2)}` : x.result ? "NOT RECORDED" : "-", usd: !x.closing && typeof x.usd === "number" ? x.usd : null, /* the closing check runs no session */ ...partialSpend(x), landed: x.state === "done", superseded_by: x.superseded_by ?? null, ...(x.withdrawn ? { withdrawn: true } : {}), lines: x.lines ?? [], receipt: x.result?.receipt ?? null, proof: x.result?.receipt ? readProof(rg.readJson(resolve(repoDir, x.result.receipt))) : null, ...(x.closing ? { closing: true } : {}) })),
+      pr: null, ...orderSpend(x), landed: x.state === "done", superseded_by: x.superseded_by ?? null, ...(x.withdrawn ? { withdrawn: true } : {}), lines: x.lines ?? [], receipt: x.result?.receipt ?? null, proof: x.result?.receipt ? readProof(rg.readJson(resolve(repoDir, x.result.receipt))) : null, ...(x.closing ? { closing: true } : {}) })),
     acceptance: rec.acceptance.map((l) => ({ id: l.id, text: l.text, state: lineProven(l) ? "proven" : l.state === "proven" ? "open" : l.state, proven_by: lineProven(l) ? l.proven_by?.receipt ?? null : null, reason: l.reason })),
     oracle, closing: closing ? { id: closing.id, outcome: currentLabel(closing.result?.verdict ?? "NOT RUN"), integrated, receipt: closing.result?.receipt ?? null } : null,
     complete: o.complete ?? rec.complete, uncovered: rg.inventoryAccount(rec).uncovered, stopped: o.stopped, nothingToCompare: nothing };
@@ -248,7 +268,19 @@ async function programStateOf(repoDir: string, progRef: string, rec: R.ProgramRe
  *  attempt runs on a Hub worker; kept in the record, so a start that continues the program stays remote. Refused (exit 2, nothing enqueued) when no
  *  Hub work queue answers or the checkout has no origin a worker can fetch: never a silent fallback to running the parts here. */
 export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; remote?: boolean; repos?: string[]; workspace?: Workspace; env?: NodeJS.ProcessEnv; signal?: AbortSignal; inject?: Partial<ProgramDeps> }): Promise<number> {
-  const env = o.env ?? process.env, goal = o.goal.trim(), rg = await import("./record.ts"), pid = await import("../util/run_pid.ts");
+  const rawRequest = (o.env ?? process.env).LOKI_HUB_GOAL_REQUEST;
+  const rawResume = (o.env ?? process.env).LOKI_HUB_GOAL_RESUME;
+  if (rawRequest !== undefined || rawResume !== undefined) {
+    const env = { ...(o.env ?? process.env) };
+    delete env.LOKI_HUB_GOAL_REQUEST;
+    delete env.LOKI_HUB_GOAL_RESUME;
+    if (!o.env || o.env === process.env) {
+      delete process.env.LOKI_HUB_GOAL_REQUEST;
+      delete process.env.LOKI_HUB_GOAL_RESUME;
+    }
+    o = { ...o, env };
+  }
+  const env = o.env ?? process.env, goal = o.goal.trim(), pid = await import("../util/run_pid.ts");
   const gi = await import("../util/group_integrate.ts"), fu = await import("../features/speed/fix_units.ts");
   const lokiDir = join(o.repoDir, ".loki"), key = rg.programKey(goal).slice(0, 16), progId = `prog-${key}`;
   const d: ProgramDeps = { plan: planRound, runner: makeDefaultRunner(lokiDir), out: (s) => void process.stdout.write(s), ...o.inject };
@@ -269,10 +301,80 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
   const g = (dir: string, a: string[]): string => { try { return safeGit(dir, a).trim(); } catch { return ""; } };
   const wantedNow = (w: "running" | "stopped" | "held", reason: string | null): void => { if (!p) return; p.rec.wanted = w; p.rec.stop_reason = reason; rg.writeProgram(p.path, p.rec); };
   try {
-    const oldRun = rg.readProgram(o.repoDir, goal), prior = o.fresh ? undefined : oldRun?.rec;
+    const refuse = (s: string) => { d.out(`loki: program ${progId}: ${s}. No work was started\n`); return 2; };
+    let resume: R.GoalResumePin | undefined;
+    let pinned: R.Program | null = null;
+    if (rawResume !== undefined) {
+      try { resume = rawResume.length <= 512 ? rg.goalResumePin(JSON.parse(rawResume)) ?? undefined : undefined; } catch { /* guarded below */ }
+      const current = resume && !o.fresh && rg.readGoalResume(o.repoDir, goal);
+      if (!current || !isDeepStrictEqual(current.pin, resume))
+        return refuse("the program record or checkout changed before continuation. Refresh the goal");
+      pinned = current.program;
+    }
+    const oldRun = pinned ?? rg.readProgram(o.repoDir, goal), prior = o.fresh ? undefined : oldRun?.rec;
     const binding = prior?.workspace, selected = o.workspace?.name ?? oldRun?.rec.workspace?.name;
     const ws = workspaceOf(o.repoDir, env, selected);
-    const refuse = (s: string) => { d.out(`loki: program ${progId}: ${s}. No work was started\n`); return 2; };
+    const request = rawRequest === undefined ? undefined : rg.hubGoalInvocation(rawRequest, o.repoDir, goal);
+    if (o.fresh && oldRun?.rec.hub_request?.assignment && !oldRun.rec.complete)
+      return refuse("the original worker must resolve the active delegated goal before it can be set aside");
+    if (request === null || (request && (o.fresh || (oldRun && !isDeepStrictEqual(oldRun.rec.hub_request, request)))) ||
+        (prior?.hub_request !== undefined && !rg.hubGoalRequest(prior.hub_request, o.repoDir, goal)))
+      return refuse("the local Hub request does not match this checkout and goal");
+    const linked = request ?? prior?.hub_request;
+    const receiver = linked?.assignment?.receiver_sha256;
+    const writers = linked?.assignment?.workspace_sha256;
+    const writerHold = "the authorized writer roster, checkout or original revision could not be confirmed. Review the original assignment before acting";
+    const openingWriters = writers && !prior?.workspace_approval ? rg.prospectiveWorkspaceWriters(o.repoDir, env, ws?.name) : null;
+    if (writers && (!ws || !o.noPr || named.length ||
+        (prior?.workspace_approval ? !rg.delegatedWritersMatch(prior) : !openingWriters || rg.workspaceWriterDigest(openingWriters) !== writers)))
+      return refuse(writerHold);
+    if (writers && prior && !prior.complete &&
+        (prior.workspace_advances?.length || prior.waves.some(w => Object.values(w.parts).some(part =>
+          part.run_id || part.started_at || part.result || part.merge || ["started", "done", "lost"].includes(part.state)))))
+      return refuse("the original writers may already have local effects. Reconcile their retained refs and evidence without restarting the work");
+    const receiverHold = "the assigned receiver must be the one approved, clean checkout at its original commit. Only the original repository may receive work";
+    if (receiver && (!ws || named.length || (prior && rg.linkedGoalUsesPeers(prior))))
+      return refuse(receiverHold);
+    const assignedSingle = !!linked?.assignment && !receiver && !writers;
+    const singleOrigin = assignedSingle ? approvedSlugOnHost(readOriginUrl(o.repoDir), env) : null;
+    // A persisted Go records consent, never a live lease. Once a check fails, this invocation cannot self-resume.
+    let assignmentLost = false;
+    const assignmentCurrent = (): boolean => {
+      if (!linked?.assignment) return true;
+      if (assignmentLost) return false;
+      try {
+        assignmentLost = d.assignmentCurrent?.(structuredClone(linked)) !== true ||
+          (assignedSingle && approvedSlugOnHost(readOriginUrl(o.repoDir), env) !== singleOrigin) ||
+          (!!(receiver || writers) && (!ws || workspaceOf(o.repoDir, env, ws.name)?.revision !== ws.revision)) ||
+          (!!receiver && !rg.receiverCurrent(o.repoDir, ws, receiver, env));
+      }
+      catch { assignmentLost = true; }
+      return !assignmentLost;
+    };
+    if (!assignmentCurrent()) return refuse(assignmentHold);
+    if (linked && (o.remote || prior?.remote)) return refuse("this local Hub request cannot dispatch work to remote runners");
+    // A queue grant has one writer. An explicitly authorized receiver may join the proof only.
+    const delegated = !!linked?.assignment;
+    const assignmentScope = "this operator assignment covers only its original checkout";
+    const ownerScope = "this linked goal covers only its original checkout. Declare the other repositories in a named workspace in loki.yaml and start a new Hub goal for owner review";
+    const singleLinked = !!linked && !ws;
+    const scopeAdvice = writers ? writerHold : receiver ? receiverHold : delegated ? assignmentScope : ownerScope;
+    const outsideLink = (rec: R.ProgramRecord | undefined): boolean =>
+      !!rec && (singleLinked ? !!rec.workspace || rg.linkedGoalUsesPeers(rec) : !!receiver && rg.linkedGoalUsesPeers(rec));
+    if (delegated && !receiver && !writers && (ws || o.workspace)) return refuse(assignmentScope);
+    if (singleLinked && (named.length || outsideLink(prior))) return refuse(scopeAdvice);
+    if (linked && ws) {
+      const declared = new Set(ws.repos.map(member => member.dir));
+      if ([...named, ...(prior?.repo_folders ?? [])].some(folder => {
+        const checkout = ownCheckout(folder);
+        return !("dir" in checkout) || !declared.has(checkout.dir);
+      })) return refuse("a checkout is outside the declared workspace. List every intended repository in loki.yaml for owner review");
+      named.length = 0; // The reviewed workspace owns names, including any explicit checkouts already listed there.
+    }
+    if (linked) {
+      o = { ...o, noPr: true };
+      d.out("loki: local Hub goal. Building requires Go on the current plan and its agreed metric in the Hub. Pull request publication is off.\n");
+    }
     if ((binding && binding.revision !== ws?.revision) || (o.workspace && o.workspace.revision !== ws?.revision))
       return refuse("workspace configuration, origin or checkout changed. Restore it or start a fresh goal");
     if (!ws && oldRun?.rec.workspace) return refuse("the original workspace is no longer declared here");
@@ -317,15 +419,19 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         }
       }
     }
-    const modelHash = sha256(JSON.stringify(Object.keys(env).sort().filter((k) => /^LOKI_(?:MODEL_(?:OVERRIDE|ROUTE|DEVELOPMENT|FAST|PLANNING)|SESSION_MODEL|ACP_MODEL|OPENCODE_MODEL|CLAUDE_MODEL_(?:DEVELOPMENT|FAST|PLANNING)|ROLE_[A-Z]+|MODELS)$/.test(k)).map((k) => [k, env[k]])));
+    const modelHash = programModelHash(env);
     const saved = prior?.constraints;
     const ledger = resolve(env.LOKI_BUDGET_LEDGER || rg.programRecordPath(o.repoDir, goal).replace(/\.json$/, ".ledger"));
     const ledgerId = () => sha256(existsSync(ledger) ? realpathSync(ledger) :
       join(existsSync(dirname(ledger)) ? realpathSync(dirname(ledger)) : dirname(ledger), basename(ledger)));
     const ledgerHash = ledgerId();
+    if (delegated && prior && (!saved?.no_pr || !saved.ledger_sha256))
+      return refuse("the assigned provider, model or local execution settings could not be confirmed");
     const under = (sum: number, floor: number) => sum + Number.EPSILON * Math.max(1, Math.abs(sum)) * 16 < floor;
     if (saved) {
-      if (saved.provider !== o.provider || saved.model_sha256 !== modelHash) return refuse("the original provider or model pin differs. Repeat the workspace start with the same options or use --fresh");
+      if (saved.provider !== o.provider || saved.model_sha256 !== modelHash) return refuse(delegated
+        ? "the assigned provider or model changed. Continue through the original worker with its original settings"
+        : "the original provider or model pin differs. Repeat the workspace start with the same options or use --fresh");
       const max = saved.cap_usd, now = o.capUsd ?? 0;
       o = { ...o, noPr: o.noPr || saved.no_pr, capUsd: max > 0 && (!now || now > max) ? max : now };
       if (saved.ledger_sha256 && saved.ledger_sha256 !== ledgerHash) return refuse("the shared cost ledger changed");
@@ -337,16 +443,95 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         if (under(total, floor)) return refuse("the shared cost ledger has decreased below its recorded charges");
       }
     }
+    if (ws && oldRun && prior?.complete) {
+      // A completed rerun can display the current signed hold without opening or rewriting the program.
+      const { readProgramBuilds } = await import("../ship/program_deploy.ts");
+      const walk = await readProgramBuilds(o.repoDir, { program: key }, env);
+      if (walk.refused.length && !walk.currentButHeld) return refuse(walk.refused.join(", "));
+      const sealed = walk.statement;
+      if (!sealed.workspace || sealed.goal_sha256 !== rg.programKey(goal) || !isDeepStrictEqual(sealed.workspace, prior.workspace_result))
+        return refuse("the completed workspace record differs from its signed checks");
+      if (walk.currentButHeld) {
+        const signed = relPath(o.repoDir, oldRun.path.replace(/\.json$/, ".composite/composite.json"));
+        const reasons = programHolds(sealed).map(reason => `  Held: ${reason.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")}`);
+        d.out([
+          `Program ${progId}: HELD (exit 2)`,
+          `Signed workspace account: ${signed}`,
+          ...(reasons.length ? reasons : ["  Held: the signed goal and joint checks are not VERIFIED"]),
+          "Next: review the signed reasons, correct the reported issue, then start a fresh workspace goal to collect current joint evidence.",
+          "No work was started.",
+        ].join("\n") + "\n");
+        return 2;
+      }
+    }
+    if (!assignmentCurrent()) return refuse(assignmentHold);
     const archived = rg.setAsideProgram(o.repoDir, goal, oldRun, !!o.fresh, env.LOKI_BUDGET_LEDGER);
     if (archived) d.out(`loki: --fresh: the ${oldRun?.rec.complete ? "completed" : "open"} program for this goal was set aside as ${relPath(o.repoDir, archived.path)}${archived.branch ? `, its branch kept as ${archived.branch}` : ""}; starting a new program\n`);
-    p = rg.openProgram(o.repoDir, goal);
+    p = rg.openProgram(o.repoDir, goal, undefined, request, resume);
+    if (!isDeepStrictEqual(linked, p.rec.hub_request)) return refuse("the local Hub request changed before opening the program");
     if (ws) {
       p.rec.workspace = { name: ws.name, revision: ws.revision, home: ws.home, ...(binding?.initial_home ? { initial_home: binding.initial_home } : {}), members: Object.fromEntries(ws.repos.map((r) => [r.name, r.id!])) };
-      p.rec.constraints = { provider: o.provider, no_pr: o.noPr, cap_usd: o.capUsd ?? 0, model_sha256: modelHash, ledger_sha256: ledgerHash };
+    }
+    if (ws || delegated) {
+      p.rec.constraints = { provider: o.provider, no_pr: o.noPr, cap_usd: o.capUsd ?? 0, model_sha256: modelHash, ledger_sha256: delegated ? ledgerId() : ledgerHash };
       rg.writeProgram(p.path, p.rec);
     }
     const checkWorkspace = (): void => {
       if (ws && workspaceOf(o.repoDir, env, ws.name)?.revision !== ws.revision) throw new Error("workspace configuration, origin or checkout changed during the run. Restore the original or use --fresh");
+    };
+    const ownerWorkspace = !!ws && !!linked && (!delegated || !!receiver || !!writers);
+    const workspaceChange = (): "base" | "identity" | null => {
+      if (!ownerWorkspace) return null;
+      const rec = p!.rec, approved = rec.workspace_approval, heads = rec.workspace_heads;
+      const current = rg.captureWorkspaceApproval(o.repoDir, rec, env);
+      if (!approved || !heads || !current || !rg.workspaceHeadLineage(rec) || approved.revision !== current.revision ||
+          approved.members.length !== current.members.length) return "identity";
+      let baseChanged = false;
+      for (const [i, member] of approved.members.entries()) {
+        const live = current.members[i]!;
+        if (live.alias !== member.alias || live.host !== member.host || live.repo !== member.repo || live.base_ref !== member.base_ref) return "identity";
+        const joined = member.alias === "." || !!rec.repos?.[member.alias];
+        if (live.start_sha !== heads[member.alias] &&
+            (joined || heads[member.alias] !== member.base_sha || live.start_sha !== live.base_sha)) return "identity";
+        const dir = member.alias === "." ? o.repoDir : ws?.repos.find(repo => repo.name === member.alias)?.dir;
+        if (!dir || (joined && member.start_sha !== live.start_sha &&
+            !safeGitSpawnOk(dir, ["merge-base", "--is-ancestor", member.start_sha, live.start_sha]))) return "identity";
+        if (live.base_sha !== member.base_sha) baseChanged = true;
+      }
+      const expected = (approved.transitions ?? []).map(item => ({
+        ...item, base_sha: item.member === "." || rec.repos?.[item.member] ? heads[item.member] ?? null : null,
+        start_sha: heads[item.alias] ?? null,
+      }));
+      if (!isDeepStrictEqual(current.transitions ?? [], expected)) return "identity";
+      for (const transition of approved.transitions ?? []) {
+        const head = heads[transition.alias];
+        if (!head) continue;
+        const dir = transition.member === "." ? o.repoDir : ws?.repos.find(repo => repo.name === transition.member)?.dir;
+        const start = transition.start_sha ?? transition.base_sha ??
+          approved.members.find(member => member.alias === transition.member)?.start_sha;
+        if (!dir || !start || !safeGitSpawnOk(dir, ["merge-base", "--is-ancestor", start, head])) return "identity";
+      }
+      return baseChanged ? "base" : null;
+    };
+    const workspaceHeadHold = () => {
+      const change = workspaceChange();
+      return change === "base" ? writers ? writerHold : "a reviewed workspace base moved. Continue the goal to review the updated revisions in Hub" :
+        change ? "the reviewed workspace repositories or program heads changed. Restore the reviewed revisions or start a fresh goal" : null;
+    };
+    const rememberWorkspaceHead = (alias: string, head: string) => {
+      const rec = p!.rec;
+      if (!ownerWorkspace || !rec.workspace_heads || !rec.workspace_advances || rec.workspace_heads[alias] === head) return;
+      rec.workspace_advances.push({ alias, before: rec.workspace_heads[alias] ?? null, after: head });
+      rec.workspace_heads[alias] = head;
+    };
+    const workspaceBasePin = (c: Ctx) => {
+      if (!ownerWorkspace) return undefined;
+      const rec = p!.rec, alias = c.name ?? ".", approval = rec.workspace_approval;
+      const member = approval?.members.find(item => item.alias === alias);
+      if (member) return { ref: member.base_ref, commit: member.base_sha };
+      const transition = approval?.transitions?.find(item => item.alias === alias);
+      const commit = transition && rec.workspace_heads?.[transition.member];
+      return transition && commit ? { ref: transition.base_ref, commit } : undefined;
     };
     if (named.length) p.rec.repo_folders = [...new Set([...(p.rec.repo_folders ?? []), ...named])]; // fleet lane 10: kept, so a bare start that continues the program finds them
     for (const f0 of p.rec.repo_folders ?? []) { const c0 = ownCheckout(f0); if ("dir" in c0 && !named.includes(c0.dir)) named.push(c0.dir); }
@@ -387,7 +572,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         }
       }
       const rec0 = p.rec, hb = `refs/heads/${p.rec.branch}`;
-      return await programAccount({ ...o, noPr: !retryPr }, hb, p, { stopped: null, sealed, verifyReceipt, out: d.out, progId, where: (x) => { const r = x.repo ? rec0.repos?.[x.repo] : null; return r?.branch ? { repoDir: r.path, target: `refs/heads/${r.branch}` } : { repoDir: o.repoDir, target: hb }; } });
+      return await programAccount({ ...o, noPr: !retryPr }, hb, p, { stopped: null, sealed, assignmentCurrent, verifyReceipt, out: d.out, progId, where: (x) => { const r = x.repo ? rec0.repos?.[x.repo] : null; return r?.branch ? { repoDir: r.path, target: `refs/heads/${r.branch}` } : { repoDir: o.repoDir, target: hb }; } });
     }
     let hub: import("../commands/queue.ts").Cp | null = null;
     if (o.remote || p.rec.remote) { // checked before the record says running, so a refused start changes nothing
@@ -410,10 +595,15 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     };
     if (hub) { const k0 = await registeredKeys(); d.out(`loki: program ${progId}: remote receipts count under ${k0.keys ? `${k0.keys.size} registered key${k0.keys.size === 1 ? "" : "s"} (loki.yaml and the Hub's trusted runners)` : "this machine's own keys only (no key is registered in loki.yaml or trusted on the Hub)"}\n`); }
     if (p.rec.wanted !== "running") wantedNow("running", null); // the one writer of "running": a new program, an explicit restart, or a person's own start of a held one (the helper resumes only a record that already says running)
-    const br = programBranch(o.repoDir, p.rec, progId);
+    const initialWriter = openingWriters?.[0];
+    if (writers && (!assignmentCurrent() || (p.rec.workspace_approval && workspaceHeadHold()))) return refuse(writerHold);
+    const br = programBranch(o.repoDir, p.rec, progId,
+      initialWriter ? { ref: initialWriter.base_ref, commit: initialWriter.start_sha } : undefined);
     if ("error" in br) { d.out(`loki: program ${progId}: ${br.error}\n`); return 1; }
     if (!prior && p.rec.workspace && br.createdAt) p.rec.workspace.initial_home = br.createdAt;
     p.rec.branch = br.branch;
+    if (initialWriter && (p.rec.base_branch !== initialWriter.base_ref.slice("refs/heads/".length) ||
+        g(o.repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${br.branch}^{commit}`]) !== initialWriter.start_sha)) return refuse(writerHold);
     if (!o.noPr && !p.rec.publish) { const og = readOriginUrl(o.repoDir); if (og) p.rec.publish = { origin: og }; } // pinned before any part runs: parts share this checkout's git config
     rg.writeProgram(p.path, p.rec); d.out(`${br.line}; record ${relPath(o.repoDir, p.path)}\n`);
     const progRef = `refs/heads/${br.branch}`, tipOf = (): string => g(o.repoDir, ["rev-parse", "--verify", "-q", `${progRef}^{commit}`]);
@@ -500,13 +690,32 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
      *  worktree, its pinned origin. A failure is a question for the person (the program is held), never a silent fallback to another repository. */
     const ctxOf = async (name: string | null | undefined): Promise<Ctx | { question: string }> => {
       if (!name || name === ".") return home;
+      if (singleLinked || (delegated && !writers)) return { question: scopeAdvice };
+      const writer = writers ? p!.rec.workspace_approval?.members.find(member => member.alias === name) : undefined;
+      if (writers && (!writer || !assignmentCurrent() || workspaceHeadHold())) return { question: writerHold };
       const have = ctxs.get(name); if (have) return have;
       const of = co.contractOf(name), main = of === null ? null : await ctxOf(of); if (main && "question" in main) return main; // the contract step of a repository: a branch of its own, made from the program branch there
       const f = main ? { dir: main.dir } : await findRepo(name); if ("question" in f) return f;
       const st0: R.ProgramRepo = p!.rec.repos?.[name] ?? { path: f.dir, branch: main?.branch ?? null, base_branch: main?.branch ?? null, integration: null, label_on: null };
-      const b2 = programBranch(f.dir, st0, main ? `${progId}-contract` : progId); if ("error" in b2) return { question: `repository ${name} (${f.dir}): ${b2.error}` };
+      const openingContract = ownerWorkspace && of !== null && !p!.rec.repos?.[name];
+      const transition = openingContract && p!.rec.workspace_approval?.transitions?.find(item => item.alias === name && item.member === of);
+      const parentHead = transition && p!.rec.workspace_heads?.[transition.member];
+      const floor = transition && (transition.base_sha ??
+        p!.rec.workspace_approval?.members.find(item => item.alias === transition.member)?.start_sha);
+      if (openingContract && (!transition || !parentHead || !floor || workspaceHeadHold() ||
+          !safeGitSpawnOk(f.dir, ["merge-base", "--is-ancestor", floor, parentHead])))
+        return { question: "this contract branch lacks an approved, current predecessor" };
+      if (writer && (ws?.repos.find(repo => repo.name === name)?.dir !== f.dir ||
+          !assignmentCurrent() || workspaceHeadHold())) return { question: writerHold };
+      const b2 = programBranch(f.dir, st0, main ? `${progId}-contract` : progId,
+        writer && !st0.branch ? { ref: writer.base_ref, commit: writer.start_sha }
+          : transition && parentHead ? { ref: transition.base_ref, commit: parentHead } : undefined);
+      if ("error" in b2) return { question: `repository ${name} (${f.dir}): ${b2.error}` };
+      if (writer && (!st0.branch && b2.createdAt !== writer.start_sha)) return { question: writerHold };
       st0.branch = b2.branch;
       if (!o.noPr && !st0.publish) { const og = readOriginUrl(f.dir); if (og) st0.publish = { origin: og }; }
+      if (openingContract && b2.createdAt !== parentHead) return { question: "the contract branch was created outside the reviewed predecessor" };
+      if (openingContract && parentHead) rememberWorkspaceHead(name, parentHead);
       p!.rec.repos = { ...(p!.rec.repos ?? {}), [name]: st0 }; rg.writeProgram(p!.path, p!.rec);
       const rmb = checkoutBase(f.dir, env), rwts = makeWorktrees(f.dir, { managed: rmb, say: d.out }), ridn = managedIdentity(rmb);
       if (!ridn.ok) return { question: `repository ${name} (${f.dir}): ${ridn.error}` };
@@ -597,6 +806,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const early = p.rec.waves.length > 0;
       if (!early) {
         say("reading the goal: its lines are written down and frozen before anything is planned");
+        if (!assignmentCurrent()) return hold(assignmentHold);
         const got = await (d.read ?? readGoal)({ repoDir: o.repoDir, runDir: jdir, runId: progId, goal, env: judgeEnv });
         rg.addAcceptance(p, 0, got.lines.map((text) => ({ text })));
         p.rec.reading = { at: rg.nowIso(), ...got.reading };
@@ -614,7 +824,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     } else {
       for (const q of p.rec.asks ?? []) {
         if (q.answered) continue;
-        if (q.kind === "plan") q.answered = { at: rg.nowIso(), text: "started again after the plan was shown: build it" }; // LOKI_CONFIRM=1: their start is the answer
+        if (q.kind === "plan" && !linked) q.answered = { at: rg.nowIso(), text: "started again after the plan was shown: build it" }; // LOKI_CONFIRM=1: their start is the answer
         else if (q.kind === "question" && !p.rec.waves.length && !p.rec.answers.some((a) => a.at >= q.at)) q.answered = { at: rg.nowIso(), text: "started again without an answer; Loki goes on with its own choice" };
       }
       rg.writeProgram(p.path, p.rec); // the round below reads the record from disk
@@ -641,10 +851,13 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     };
     /** Carries out what a person wrote about the lines since it was last read. True: a line changed, and the orders still waiting were taken back. */
     let heardGo = false; // the last hear() read the go word
+    let agreementHold: string | undefined;
     const hear = (): boolean => {
       rg.writeProgram(p!.path, p!.rec); // brings in the answers another process wrote to the file
       const got = applyAnswers(p!);
       heardGo = got.go;
+      agreementHold = got.agreement_hold;
+      if (agreementHold) { wantedNow("held", agreementHold); return false; }
       for (const t of got.said) say(t);
       if (got.changed) planAgain();
       return got.changed;
@@ -657,38 +870,67 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     const planEvent = (type: string, data: Record<string, unknown>): void => { // an event with ids is the span; the log is the goal's own, kept beside its record
       try { new EventLog(join(jdir, "events.jsonl"), progId).append(type, null, { ...data, ids: actIds(env, { goal: key, work: `program-${key}`, run: progId }) }); } catch { /* the record holds it all */ }
     };
-    const showPlan = async (seen: R.GoalPlan["shown"]): Promise<number | null | "again"> => {
+    const showPlan = async (seen: R.GoalPlan["shown"], refreshWorkspaceBase = false): Promise<number | null | "again"> => {
       const rec = p!.rec, plan = rec.plan;
+      const reviewer = linked ? null : askPerson;
+      if (linked && !plan) return hold("the local Hub request needs a complete product and technical plan");
+      if (ownerWorkspace && !seen) {
+        if (rec.workspace_approval) {
+          const why = workspaceHeadHold();
+          if (why && !(refreshWorkspaceBase && workspaceChange() === "base")) return hold(why);
+        }
+        const parts = Object.values(rec.waves.at(-1)?.parts ?? {}).filter(part => !part.closing);
+        const transitions = [...new Set([...(rec.workspace_approval?.transitions?.map(item => item.alias) ?? []),
+          ...parts.flatMap(part => part.phase === "contract" && part.repo && co.contractOf(part.repo) !== null ? [part.repo] : [])])];
+        const scope = rg.captureWorkspaceApproval(o.repoDir, rec, env, transitions);
+        if (!scope) return hold("the declared workspace repositories and exact local revisions could not be confirmed");
+        const aliases = new Set(scope.members.map(member => member.alias));
+        if (parts.some(part => !aliases.has(part.repo ?? ".") &&
+            !(part.phase === "contract" && scope.transitions?.some(item => item.alias === part.repo))))
+          return hold("the plan contains an order outside the reviewed workspace members. Review the repository assignments");
+        if (!writers || !rec.workspace_approval) {
+          rec.workspace_approval = scope;
+          rec.workspace_heads = Object.fromEntries([...scope.members.map(member => [member.alias, member.start_sha]),
+            ...(scope.transitions ?? []).flatMap(item => item.start_sha ? [[item.alias, item.start_sha]] : [])]);
+          rec.workspace_advances = [];
+        }
+      }
       const text = planText(rec), md = p!.path.replace(/\.json$/, ".plan.md");
-      try { writeFileSync(md, `${text}\n`); } catch { /* it is printed below */ }
+      try { writeFileSync(md, `${text}\n`); } catch { if (linked) return hold("the reviewed plan could not be written for the local Hub"); }
       d.out(`\n${text}\n\n`);
       if (seen) { if (plan) plan.shown = seen; rg.writeProgram(p!.path, rec); return null; }
       rewait = false;
-      const wait = askPerson ? null : planWait(env), ms = typeof wait === "number" ? wait : 0, until = ms ? new Date(Date.now() + ms).toISOString() : null;
-      if (plan) plan.shown = { at: rg.nowIso(), on: askPerson ? "terminal" : "record", waits: wait !== null && wait !== "now", ...(wait !== null && wait !== "now" ? { until } : {}) };
+      const wait = reviewer ? null : planWait(env), ms = typeof wait === "number" ? wait : 0, until = ms && !linked ? new Date(Date.now() + ms).toISOString() : null;
+      const waits = !!linked || (wait !== null && wait !== "now");
+      if (plan) plan.shown = { at: rg.nowIso(), on: reviewer ? "terminal" : "record", waits, ...(waits ? { until } : {}) };
       rg.writeProgram(p!.path, rec);
-      planEvent("plan.shown", { on: askPerson ? "terminal" : "record", waits: wait !== null && wait !== "now", until });
+      planEvent("plan.shown", { on: reviewer ? "terminal" : "record", waits, until });
       const how = 'change L1: <new words> | drop L1: <why> | add line: <words>';
-      if (!askPerson) {
-        if (wait === "now") { say(`the build starts now. To change a line of the goal: loki answer --text "<one of: ${how}>"; the next round reads it`); return null; }
+      if (!reviewer) {
+        if (!linked && wait === "now") { say(`the build starts now. To change a line of the goal: loki answer --text "<one of: ${how}>"; the next round reads it`); return null; }
         const q = ask(p!, { kind: "plan", text: "Look at the plan before the build starts" });
         const change = `To change a line write loki answer --text "<one of: ${how}>", and to build it now write loki answer --text "go"`;
-        if (wait === "go") return hold(`the plan waits for your go (LOKI_PLAN_WAIT=go or LOKI_CONFIRM=1); read ${relPath(o.repoDir, md)}. ${change}, then run loki start`);
-        say(`the plan waits ${ms / 1000} seconds, until ${until}, and then the build starts by itself. ${change}. Read ${relPath(o.repoDir, md)}`);
+        const consent = "approve the current plan and its success agreement in the local Hub, then continue the goal if held";
+        if (linked) say(consent);
+        else if (wait === "go") return hold(`the plan waits for your go (LOKI_PLAN_WAIT=go or LOKI_CONFIRM=1); read ${relPath(o.repoDir, md)}. ${change}, then run loki start`);
+        else say(`the plan waits ${ms / 1000} seconds, until ${until}, and then the build starts by itself. ${change}. Read ${relPath(o.repoDir, md)}`);
         for (let end = Date.now() + ms; ; ) {
           const left = end - Date.now();
+          if (linked && left <= 0) return hold(consent);
           if (left <= 0) { q.answered = { at: rg.nowIso(), text: "no change in the time given; built as shown" }; rg.writeProgram(p!.path, rec); planEvent("plan.wait.ended", { how: "time" }); say("no change in the time given; the plan is built as shown"); return null; }
           await sleep(Math.min(left, PLAN_POLL_MS));
+          if (!assignmentCurrent()) return hold(assignmentHold);
           const changed = hear();
+          if (agreementHold) return hold(agreementHold);
           if (p!.rec.wanted === "stopped") { planEvent("plan.wait.ended", { how: "stopped" }); say("stopped before the build; nothing was built"); return EXIT_WAIT; }
           if (changed) { if (p!.rec.plan) p!.rec.plan.shown = null; rg.writeProgram(p!.path, p!.rec); rewait = true; planEvent("plan.wait.ended", { how: "changed" }); return "again"; }
-          if (heardGo) { planEvent("plan.wait.ended", { how: "go" }); say("go heard; the build starts now"); return null; }
+          if (heardGo && (!linked || rg.hubPlanApproved(p!.rec))) { planEvent("plan.wait.ended", { how: "go" }); say("go heard; the build starts now"); return null; }
         }
       }
       const changes: ReturnType<typeof lineChanges> = [];
       for (;;) {
         let reply: string;
-        try { reply = (await askPerson(`${changes.length ? "Another change, or Enter" : "Enter"} to build this plan. To change a line: ${how}. Type stop to stop.\n> `)).trim(); }
+        try { reply = (await reviewer(`${changes.length ? "Another change, or Enter" : "Enter"} to build this plan. To change a line: ${how}. Type stop to stop.\n> `)).trim(); }
         catch (e) { if (plan) plan.shown = null; throw e; } // they left without an answer: the next start shows it again
         if (!reply) break;
         if (/^(stop|no)$/i.test(reply)) { wantedNow("stopped", "stopped by the person at the plan"); say("stopped before the build; nothing was built"); return EXIT_WAIT; }
@@ -723,7 +965,9 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const bn = boundary(x.id);
       const c = cOf(x);
       if (bn) { Object.assign(x, { state: "planned", started_at: null }); x.result = { verdict: "VERIFIED", rc: 0, head_sha: head, receipt }; history(x, `VERIFIED on its own base, not merged: the program was ${bn.kind === "cancel" ? "stopped" : "held"} before its merge; it runs again when the program continues`); rg.writeProgram(p!.path, p!.rec); keep(wt, runId, c.mb); return bn; }
-      const tip = c.tipOf(), proofDir = dirname(resolve(o.repoDir, receipt)), rows = rowsOf(receipt);
+      const tip = ownerWorkspace ? p!.rec.workspace_heads?.[c.name ?? "."] : c.tipOf();
+      if (!tip) throw new Error("the reviewed workspace lacks this integration head");
+      const proofDir = dirname(resolve(o.repoDir, receipt)), rows = rowsOf(receipt);
       const met = rows.map((r, i) => ({ k: i + 1, id: r.status === "met" && typeof r.line === "string" ? /^\[(L\d+)\] /.exec(r.line)?.[1] ?? null : null })).filter((r): r is { k: number; id: string } => !!r.id && (x.lines ?? []).includes(r.id) && sameWords(x, r.id));
       let green: string[] = [];
       const spans = (lid: string): boolean => (p!.rec.acceptance.find((l) => l.id === lid)?.needs ?? []).some((n) => n !== (c.name ?? ".")); // fleet lane 10: not judged on one repository's tree
@@ -741,25 +985,39 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           if (bad.length) return { ok: false, why: `its proof no longer passes on the merged tree for ${bad.map((b) => b.id).join(", ")}` };
           green = met.map((m) => m.id);
         }
-        return { ok: true };
+        // mergeOnePart advances the branch only when these asynchronous checks return green.
+        const scopeHold = workspaceHeadHold() ?? (ownerWorkspace ? rg.bindExecutionOutcome(p!) : null);
+        return assignmentCurrent() && !scopeHold ? { ok: true } : { ok: false, why: scopeHold ?? assignmentHold };
       };
-      const merge = () => gi.mergeOnePart({ wt: integrationOf(c), ref: c.ref, expectOld: tip, commit: head, source: incoming.get(runId), message: `loki program ${key}: land part ${x.id}`, ident: c.identArgs, checks });
+      const source = workspaceBasePin(c) ?? incoming.get(runId);
+      if (ownerWorkspace && !source) throw new Error("the reviewed workspace lacks this predecessor ref");
+      const merge = () => gi.mergeOnePart({ wt: integrationOf(c), ref: c.ref, expectOld: tip, commit: head, source, message: `loki program ${key}: land part ${x.id}`, ident: c.identArgs, checks });
       let m = await merge(), fault: Fault | null = null;
       if (m.kind === "red" || m.kind === "conflict") { // #967: whose fault it is is a judgment; the merge and the rerun are code
+        if (!assignmentCurrent()) throw new AssignmentLost();
+        const paused = ownerWorkspace && boundary(x.id);
+        if (paused) {
+          Object.assign(x, { state: "planned", started_at: null });
+          rg.writeProgram(p!.path, p!.rec);
+          return paused;
+        }
         const landed = p!.rec.waves.flatMap((w) => Object.values(w.parts)).filter((q) => q !== x && !q.closing && q.state === "done" && (q.repo ?? ".") === (x.repo ?? "."));
         fault = await judgeFault({ judgeDir: jdir, repoDir: o.repoDir, order: x, landed, why: m.kind === "conflict" ? `merge conflict in ${m.files.join(", ") || "unknown files"}` : m.why, output: (red as CommandRun | null)?.tail ?? "", env: judgeEnv });
+        if (!assignmentCurrent()) throw new AssignmentLost();
         if (fault.by === "model") say(`part ${x.id} does not fit beside what landed: ${fault.reason}`);
         if (fault.cause === "environment" && m.kind === "red") { say(`part ${x.id}: the same checks run once more on the merged tree`); m = await merge(); }
       }
       const at = new Date().toISOString();
       if (m.kind === "lost_race") throw new Error(`the program branch moved under this driver (it is now ${m.tip.slice(0, 12)}); another driver changed it`);
       if (m.kind !== "merged") {
+        if (!assignmentCurrent()) throw new AssignmentLost();
         x.merge = { state: m.kind === "conflict" ? "conflict" : "red", at, why: m.kind === "conflict" ? `merge conflict in ${m.files.join(", ") || "unknown files"}` : m.why, ...(m.kind === "conflict" ? { files: m.files } : {}), ...(fault ? { fault } : {}) };
         rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: "VERIFIED", rc: 0, head_sha: head, receipt }, c.ref); // VERIFIED on its own base, not landed: held
         history(x, `VERIFIED on its own base but not landed: ${x.merge.why}; a fix part rebuilds it next round`); keep(wt, runId, c.mb);
         return null;
       }
       x.merge = { state: "merged", at, tree: m.tree }; landedSince = true;
+      rememberWorkspaceHead(c.name ?? ".", m.head);
       Object.assign(x, { commands: cmds, checked_on: m.tree });
       rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: "VERIFIED", rc: 0, head_sha: head, receipt }, c.ref);
       if (ws && cmds.length) x.checked_inputs = checkInputs(x);
@@ -804,8 +1062,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const want = lines.map((l) => lineTag(l.id, l.text)), got = issueAcceptance(`${title}\n\n${base}`);
       if (lines.length && JSON.stringify(got) !== JSON.stringify(want)) { rg.finishPart(o.repoDir, p!, x.id, { run_id: null, verdict: `NOT RUN (its ${want.length} goal lines would reach the run as ${got.length}${got.length < want.length ? ": intake cut the list" : ""})`, rc: 1, head_sha: null, receipt: null }, progRef); return null; } // B3: word for word, or the part does not run
       if (hub) return remoteAttempt(x, (envelope) => withPack(x, lines, title, base, cOf(x).intWt, envelope), given); // fleet lane 5: where the attempt runs changes; nothing after it does
-      const c = cOf(x), current = c.tipOf(), runId = freshRunId(), wtPath = join(c.mb.record, "worktrees", runId);
-      const tip = c === home && ws && o.noPr && saved?.no_pr && current && binding?.initial_home === current
+      const c = cOf(x), current = ownerWorkspace ? p!.rec.workspace_heads?.[c.name ?? "."] ?? "" : c.tipOf();
+      if (ownerWorkspace && !current) return { part: x.id, kind: "wait", held: true, line: "the exact reviewed start commit is unavailable" };
+      const runId = freshRunId(), wtPath = join(c.mb.record, "worktrees", runId);
+      const tip = !ownerWorkspace && c === home && ws && o.noPr && saved?.no_pr && current && binding?.initial_home === current
         ? unstartedHomeBase(o.repoDir, p!.rec, current, integrationOf(c)) : current;
       if (tip !== current) {
         incoming.set(runId, { ref: `refs/heads/${p!.rec.base_branch}`, commit: tip });
@@ -817,15 +1077,17 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       try { wt = c.wts.create(runId, tip); } catch (e) { rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: `NOT RUN (its worktree could not be made: ${(e as Error).message.split("\n")[0]})`, rc: 1, head_sha: null, receipt: null }, c.ref); return null; }
       mkdirSync(partsDir, { recursive: true });
       const issue = await withPack(x, lines, title, base, wt), file = join(partsDir, `${x.id}.json`);
-      const paused = boundary(x.id);
-      if (paused) {
+      const pause = (paused: ProgramStopNote): ProgramStopNote => {
         Object.assign(x, { state: "planned", started_at: null }); history(x, paused.line);
         rg.writeProgram(p!.path, p!.rec); keep(wt, runId, c.mb); return paused;
-      }
+      };
+      const paused = boundary(x.id);
+      if (paused) return pause(paused);
       writeFileSync(file, JSON.stringify(issue, null, 2) + "\n");
       const controller = new AbortController(), signal = o.signal ? AbortSignal.any([o.signal, controller.signal]) : controller.signal;
-      liveParts.set(x.id, { wt, runId, controller });
       d.out(`loki: program ${progId}: part ${x.id} (attempt ${x.attempt}) starts on ${tip.slice(0, 12)} in ${wt}\n`);
+      if (!assignmentCurrent()) return pause({ part: x.id, kind: "wait", held: true, line: assignmentHold });
+      liveParts.set(x.id, { wt, runId, controller });
       let r: RunResult; const since = Date.now() - 1000;
       try { r = await d.runner(x.slice, { pr: false, cwd: wt, signal, logName: `program-${key}-${x.id}-${x.attempt}`, env: { ...c.childEnv, ...(shares.has(x.id) ? { LOKI_PROGRAM_PART_LIMIT: String(shares.get(x.id)) } : {}), [PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
       liveParts.delete(x.id);
@@ -945,7 +1207,9 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (v.verdict === "VERIFIED" && kid) x.signed_by = { kid, runner: who?.id ?? null }; // the key that vouched for this landing, kept after any later revocation
       const verdict = v.verdict !== "VERIFIED" ? `${said} (receipt ${v.verdict}${v.reasons[0] ? `: ${v.reasons[0]}` : ""}; not counted)` : wrongRun ? `${said} (the receipt names run ${String(rj["run_id"])}, not ${runId}; not counted)` : said;
       const cost = typeof item.result?.cost_usd === "number" ? item.result.cost_usd : undefined; // the worker's measure of what it spent; never part of the label
-      const rr: RunResult = { rc: verdict === "VERIFIED" ? 0 : 1, output: "", verdict, runId, ...(cost !== undefined ? { costUsd: cost } : {}) };
+      const partial = cost === undefined && v.verdict === "VERIFIED" && !wrongRun ? receiptDollars(rj["cost"]).partial : null;
+      const rr: RunResult = { rc: verdict === "VERIFIED" ? 0 : 1, output: "", verdict, runId,
+        ...(cost !== undefined ? { costUsd: cost } : {}), ...(partial ? { partial } : {}) };
       const st = await partStop(join(c.mb.record, "remote", runId), rr, 0);
       if (st) { spend(x, rr); Object.assign(x, { state: "planned", started_at: null }); history(x, st.line); rg.writeProgram(p!.path, p!.rec); return { part: x.id, ...st }; }
       return settle(x, rr, { runId, receipt: existsSync(receipt) ? receipt : null, head: fa.head, tip, wt: null });
@@ -964,13 +1228,22 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         if (todo.length) await new Promise<void>(resolve => setTimeout(resolve, 0));
         for (const x of todo) {
           if (stopNote || errors.length || running.size >= Math.max(1, hub && cap > 0 ? 1 : par)) break; // runners share no ledger, so under a cost limit their parts go one after another
-          const waits = x.depends_on.filter((dd) => rg.findPart(p!.rec, dd)?.state !== "done");
-          if (waits.some((dd) => { const y = rg.findPart(p!.rec, dd); return !y || y.state === "held" || y.state === "lost" || !wave.parts[dd]; })) { Object.assign(x, { state: "held", note: `waits on ${waits.join(", ")}, which did not land` }); rg.writeProgram(p!.path, p!.rec); continue; }
+          const waits = [...new Set([...x.depends_on, ...(x.inputs ?? []).map((i) => i.from)])].filter((dd) => {
+            const y = rg.findPart(p!.rec, dd);
+            return y?.state !== "done" || y.withdrawn || y.superseded_by;
+          });
+          if (waits.some((dd) => { const y = rg.findPart(p!.rec, dd); return !y || y.withdrawn || y.superseded_by || y.state === "held" || y.state === "lost" || !wave.parts[dd]; })) { Object.assign(x, { state: "held", note: `waits on ${waits.join(", ")}, which did not land` }); rg.writeProgram(p!.path, p!.rec); continue; }
           if (waits.length) continue; // a dependency is still running or planned
           if (live().some((y) => (!ws || member(x) === member(y)) && scopesOverlap(x.write_scope ?? [], y.write_scope ?? []))) continue;
           checkWorkspace();
           const bn = boundary(x.id); if (bn) { stopNote = bn; if (bn.kind === "cancel") await stopParts(); break; }
           if (x.repo && x.repo !== ".") {
+            const approved = p!.rec.workspace_approval;
+            if (ownerWorkspace && !approved?.members.some(member => member.alias === x.repo) &&
+                !(x.phase === "contract" && approved?.transitions?.some(item => item.alias === x.repo))) {
+              stopNote = { part: x.id, kind: "wait", held: true, line: "held: this order is outside the reviewed workspace members" };
+              break;
+            }
             const cx = await ctxOf(x.repo);
             if (stopNote || errors.length) break; // a sibling finished while the checkout was opening
             const after = boundary(x.id); if (after) { stopNote = after; if (after.kind === "cancel") await stopParts(); break; }
@@ -1022,18 +1295,39 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (disk) Object.assign(p!.rec, { wanted: disk.wanted, stop_reason: disk.stop_reason, resumes_without_progress: disk.resumes_without_progress });
       return p!.rec.wanted;
     };
-    const boundary = (id: string): ProgramStopNote | null => { const w = wanted(); return w === "stopped" ? { part: id, kind: "cancel", held: false, line: p!.rec.stop_reason ?? "stopped" } : w === "held" ? { part: id, kind: "wait", held: true, line: `held: ${p!.rec.stop_reason ?? "it waits for a person"}` } : null; }; // re-read at each part boundary and before each merge
+    const boundary = (id: string): ProgramStopNote | null => {
+      const w = wanted();
+      if (w === "stopped") return { part: id, kind: "cancel", held: false, line: p!.rec.stop_reason ?? "stopped" };
+      if (w === "held") return { part: id, kind: "wait", held: true, line: `held: ${p!.rec.stop_reason ?? "it waits for a person"}` };
+      if (!assignmentCurrent()) return { part: id, kind: "wait", held: true, line: assignmentHold };
+      const scopeHold = workspaceHeadHold();
+      if (scopeHold) return { part: id, kind: "wait", held: true, line: `held: ${scopeHold}` };
+      const agreement = rg.bindExecutionOutcome(p!);
+      return agreement ? { part: id, kind: "wait", held: true, line: `held: ${agreement}` } : null;
+    }; // re-read before dispatch and before each merge
     /** A usage limit is the provider's wait, not an end: the driver waits to the reset it named (else looks again every few minutes) and goes on with the same
      *  round. A stop or a hold written meanwhile ends the wait; the loop reads it next. */
     const waitUsage = async (u: { resets: string | null }): Promise<void> => {
       const at = u.resets ? Date.parse(u.resets) : NaN, ms = Number.isFinite(at) && at > Date.now() ? at - Date.now() + USAGE_RESET_SLACK_MS : 300_000;
       say(`the provider's usage limit was reached; the goal waits ${u.resets ? `until it resets (${u.resets})` : "and tries again in 5 minutes"} and goes on by itself`);
-      for (let left = ms; left > 0 && wanted() === "running"; left -= USAGE_POLL_MS) await sleep(Math.min(left, USAGE_POLL_MS));
+      for (let left = ms; left > 0 && wanted() === "running" && assignmentCurrent(); left -= USAGE_POLL_MS) await sleep(Math.min(left, USAGE_POLL_MS));
     };
     let shownBefore: R.GoalPlan["shown"] = null; // the plan is put before a person once, also when their change made Loki plan again
     for (;;) {
       p = rg.readProgram(o.repoDir, goal) ?? p; // answers `loki answer` wrote to the record on disk reach this round
+      if (!isDeepStrictEqual(linked, p.rec.hub_request)) throw new rg.ProgramWriteError("the local Hub request changed during execution");
       if (p.rec.wanted === "stopped") { stopped = p.rec.stop_reason ?? "stopped by loki control stop"; break; }
+      if (outsideLink(p.rec)) return hold(scopeAdvice);
+      if (!assignmentCurrent()) return hold(assignmentHold);
+      if (ownerWorkspace && p.rec.workspace_approval) {
+        if (!writers && workspaceChange() === "base") {
+          const shown = await showPlan(null, true);
+          if (typeof shown === "number") return shown;
+          return hold("review the updated workspace revisions and approve the current plan in Hub");
+        }
+        const why = workspaceHeadHold();
+        if (why) return hold(why);
+      }
       const before0 = frozenProblem(p.rec); // read before their changes are carried out, which freezes the lines again
       if (before0) throw new Error(before0);
       hear(); // #966: what a person said about the lines since the last round
@@ -1070,7 +1364,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const resume = last ? Object.values(last.parts).filter((x) => x.state === "planned" || x.state === "started") : [];
       const unlanded = p.rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => x.state === "held" && !x.superseded_by && (x.merge?.state === "conflict" || x.merge?.state === "red"));
       let wave: R.RecordWave, before: R.ProgramRecord;
-      if (last && resume.length && last.n === 1 && p.rec.plan && !p.rec.plan.shown && resume.every((x) => !x.attempt)) { // the plan was made and nobody has seen it: the process ended first, or they left it unanswered
+      if (!linked && last && resume.length && last.n === 1 && p.rec.plan && !p.rec.plan.shown && resume.every((x) => !x.attempt)) { // the plan was made and nobody has seen it: the process ended first, or they left it unanswered
         const shown = await showPlan(null);
         if (typeof shown === "number") return shown;
         shownBefore = p.rec.plan.shown;
@@ -1088,8 +1382,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           const lw = landWhere(u), c = u.merge?.state === "conflict" && u.branch ? fu.conflictInfo(lw.repoDir, lw.target, `refs/heads/${u.branch}`) : null;
           return { u, id, slice: `${u.slice}\n\nAn earlier attempt of part ${u.id} was VERIFIED on its own base but could not land on the program branch: ${u.merge?.why ?? "unknown"}.${c && c.files.length ? `\nConflicted files: ${c.files.join(", ")}\n${c.hunks}` : ""}${blame(u)}\nBuild this part again on the current program branch, keeping what the other parts already landed, so that it lands.`, files: [...(c?.files ?? []), ...(atFault(u)?.touched ?? [])] };
         });
-        wave = rg.addProgramWave(p, specs.map((s) => ({ id: s.id, title: `Rebuild ${s.u.title}`, slice: s.slice, depends_on: [] })));
-        for (const s of specs) { Object.assign(wave.parts[s.id]!, { lines: [...(s.u.lines ?? [])], write_scope: (s.u.write_scope ?? []).length ? [...new Set([...s.u.write_scope!, ...s.files])] : [], fix_of: s.u.id, inputs: (s.u.inputs ?? []).filter((i) => rg.findPart(p!.rec, i.from)), hands_over: s.u.hands_over ?? [], ...(s.u.repo ? { repo: s.u.repo } : {}), ...(s.u.phase ? { phase: s.u.phase } : {}) }); s.u.superseded_by = s.id; }
+        const replacements = new Map(specs.map((s) => [s.u.id, s.id]));
+        const replacedId = (id: string) => replacements.get(id) ?? id;
+        wave = rg.addProgramWave(p, specs.map((s) => ({ id: s.id, title: `Rebuild ${s.u.title}`, slice: s.slice, depends_on: s.u.depends_on.map(replacedId) })));
+        for (const s of specs) { Object.assign(wave.parts[s.id]!, { lines: [...(s.u.lines ?? [])], write_scope: (s.u.write_scope ?? []).length ? [...new Set([...s.u.write_scope!, ...s.files])] : [], fix_of: s.u.id, inputs: (s.u.inputs ?? []).map((i) => ({ ...i, from: replacedId(i.from) })), hands_over: s.u.hands_over ?? [], ...(s.u.repo ? { repo: s.u.repo } : {}), ...(s.u.phase ? { phase: s.u.phase } : {}) }); s.u.superseded_by = s.id; }
         rg.writeProgram(p.path, p.rec);
         d.out(`loki: program ${progId}: round ${n}: fix parts ${specs.map((s) => s.id).join(", ")} (parts that did not land)\n`);
       } else {
@@ -1104,9 +1400,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         say(`planning round ${n}; a model reads the repository${first ? " and writes the product plan, the technical plan and the work orders" : " and what the last round left open"}, which can take several minutes`);
         const calls = await co.programCalls(o.repoDir, known(), env).catch((): Edge[] => co.unavailableCalls(known()));
         if (known().length) p.rec.calls = ws ? co.joinCalls(p.rec.calls ?? [], calls) : calls;
+        if (!assignmentCurrent()) return hold(assignmentHold);
         const plan = await d.plan({ repoDir: o.repoDir, lokiDir, provider: o.provider, goal: { number: 0, title: oneLineText(goal), body: goal, labels: [] }, env: userEnv,
           program: { wave: n, recordPath: p.path, first, ...(depth ? { depth: depth.level } : {}), known: goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id), open: open.map((l) => l.id),
-            earlier: p.rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing && !x.withdrawn).map((x) => ({ id: x.id, repo: co.contractOf(x.repo ?? ".") ?? x.repo ?? "." })), technical: p.rec.plan?.technical ?? null,
+            earlier: p.rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing && !x.withdrawn).map((x) => ({ id: x.id, repo: co.contractOf(x.repo ?? ".") ?? x.repo ?? ".", landed: x.state === "done" && !x.superseded_by })), technical: p.rec.plan?.technical ?? null,
             ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(known().length ? { repos: known(), order: co.orderBrief(calls, [{ name: ".", path: o.repoDir }, ...known()].map((r) => ({ repo: r.name, owners: ownersOf(r.path).map((w) => w.owner) })).filter((r) => r.owners.length > 0)) } : {}) },
           onWait: say,
           remaining: cap > 0 ? capLeft : undefined,
@@ -1119,6 +1416,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
             }
           } });
         rg.writeProgram(p.path, p.rec);
+        if (!assignmentCurrent()) return hold(assignmentHold);
         if (capLeft() <= 0) return hold(capReason());
         if (plan.kind === "not_now") { // never a whole-goal run, and not a round without progress
           wantedNow(plan.cause === "auth" ? "held" : plan.cause === "stopped" ? "stopped" : "running", plan.cause === "auth" ? "waiting for login" : plan.cause === "stopped" ? "cancelled" : null);
@@ -1126,6 +1424,19 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           return EXIT_WAIT;
         }
         if (hear()) { say("a line of the goal was changed while this round was planned; it is planned again"); continue; }
+        if ((singleLinked || (delegated && !writers)) && plan.kind === "wave") {
+          const orders = receiver && ws ? workspaceOrders(ws, plan.orders) : plan.orders;
+          if (orders.some(order => (order.repo && order.repo !== ".") ||
+              order.needs?.some(repo => repo !== ".") || order.phase === "contract")) return hold(scopeAdvice);
+        }
+        if (writers && ws && plan.kind === "wave") {
+          const aliases = new Set([".", ...ws.repos.map(member => member.name)]);
+          let orders: ReturnType<typeof workspaceOrders>;
+          try { orders = workspaceOrders(ws, plan.orders); }
+          catch { return hold(writerHold); }
+          if (orders.some(order => !aliases.has(order.repo ?? ".") ||
+              order.needs?.some(repo => !aliases.has(repo)) || order.phase === "contract")) return hold(writerHold);
+        }
         if (n === 1 && plan.inventory?.length && !p.rec.inventory) {
           try { const inv = rg.measureInventory(o.repoDir, p, plan.inventory); rg.addAcceptance(p, 0, p.rec.acceptance.map((l) => ({ text: l.text, covers: coversOf(inv.files, l.text) }))); }
           catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the inventory could not be measured (${(e as Error).message})\n`); }
@@ -1144,10 +1455,16 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
             const yes = /^y(es)?$/i.test((await askPerson(`Loki proposes to drop ${l.id} (${l.text}): ${l.drop!.reason}\nDo you agree? [y/N] `)).trim());
             for (const t of applyChanges(p, [{ kind: yes ? "accept" : "keep", id: l.id }], "the person at the terminal").said) say(t);
           }
-          applyAnswers(p);
+          const heard = applyAnswers(p);
+          if (heard.agreement_hold) return hold(heard.agreement_hold);
           if (goalLines(p.rec).some((l) => l.state === "open")) continue; // a line that stays needs an order
         }
         if (plan.kind === "complete") {
+          if (linked && !rg.hubPlanApproved(p.rec)) {
+            const shown = await showPlan(null);
+            if (typeof shown === "number") return shown;
+            if (shown === "again") continue;
+          }
           // Item 6: the current target base is merged into the program branch first, then the closing check runs on that exact tree. Fleet lane 10: in
           // every repository the program changes, each on its own branch; a base that does not merge in any of them is a fix part in that repository.
           const all: Ctx[] = [home];
@@ -1157,15 +1474,30 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           for (const c of all) {
             const bb = c.st().base_branch ?? null, baseTip = bb ? g(c.dir, ["rev-parse", "--verify", "-q", `refs/heads/${bb}^{commit}`]) : ""; bases.set(c, baseTip);
             if (!baseTip || safeGitSpawnOk(c.dir, ["merge-base", "--is-ancestor", baseTip, c.ref])) continue;
-            const m = await serial(() => gi.mergeOnePart({ wt: integrationOf(c), ref: c.ref, expectOld: c.tipOf(), commit: baseTip, message: `loki program ${key}: merge ${bb} (${baseTip.slice(0, 12)})`, ident: c.identArgs, checks: async () => ({ ok: true }) }));
+            const approvedTip = ownerWorkspace ? p.rec.workspace_heads?.[c.name ?? "."] : c.tipOf();
+            if (!approvedTip || workspaceHeadHold()) return hold("the reviewed workspace moved before base integration");
+            const source = workspaceBasePin(c);
+            if (ownerWorkspace && source?.commit !== baseTip) return hold("the reviewed base moved before integration");
+            const m = await serial(() => gi.mergeOnePart({ wt: integrationOf(c), ref: c.ref, expectOld: approvedTip, commit: baseTip, source, message: `loki program ${key}: merge ${bb} (${baseTip.slice(0, 12)})`, ident: c.identArgs, checks: async () => ({ ok: assignmentCurrent() && !workspaceHeadHold() && (!ownerWorkspace || !rg.bindExecutionOutcome(p!)) }) }));
+            if (!assignmentCurrent()) return hold(assignmentHold);
             if (m.kind === "lost_race") throw new Error(`the program branch${c.name ? ` in ${c.name}` : ""} moved under this driver (it is now ${m.tip.slice(0, 12)}); another driver changed it`);
             if (m.kind !== "merged") fixes.push({ c, id: c.name ? `base-${n}-${c.name.replace(/[^A-Za-z0-9_.-]/g, "-")}` : `base-${n}`, base: bb!, tip: baseTip, why: m.kind === "conflict" ? "" : m.why, files: m.kind === "conflict" ? m.files : [] });
-            else d.out(`loki: program ${progId}: merged ${bb} (${baseTip.slice(0, 12)}) into the program branch${c.name ? ` in ${c.name}` : ""}\n`);
+            else {
+              rememberWorkspaceHead(c.name ?? ".", m.head);
+              if (ownerWorkspace) rg.writeProgram(p.path, p.rec);
+              d.out(`loki: program ${progId}: merged ${bb} (${baseTip.slice(0, 12)}) into the program branch${c.name ? ` in ${c.name}` : ""}\n`);
+            }
           }
           if (fixes.length) { // the target base does not merge: a fix part merges it next round; nothing is labelled on a tree that lacks it
             wave = rg.addProgramWave(p, fixes.map((f) => ({ id: f.id, title: `Merge ${f.base} into the program${f.c.name ? ` in ${f.c.name}` : ""}`, depends_on: [], slice: `Merge the branch ${f.base} (commit ${f.tip}) into this branch with git merge, resolve every conflict keeping the intent of both sides, and commit the merge. ${f.why ? f.why : `Conflicted files: ${f.files.join(", ")}.`}\n\nWhole goal: ${oneLineText(goal).slice(0, 2000)}` })));
-            for (const f of fixes) { Object.assign(wave.parts[f.id]!, { write_scope: [], ...(f.c.name ? { repo: f.c.name } : {}) }); d.out(`loki: program ${progId}: the target ${f.base} does not merge into the program branch${f.c.name ? ` in ${f.c.name}` : ""} (${f.why ? f.why : `conflict in ${f.files.join(", ")}`}); part ${f.id} merges it\n`); }
+            for (const f of fixes) { Object.assign(wave.parts[f.id]!, { write_scope: [], ...(f.c.name ? { repo: f.c.name } : {}),
+              ...(ownerWorkspace && f.c.name && co.contractOf(f.c.name) !== null ? { phase: "contract" } : {}) }); d.out(`loki: program ${progId}: the target ${f.base} does not merge into the program branch${f.c.name ? ` in ${f.c.name}` : ""} (${f.why ? f.why : `conflict in ${f.files.join(", ")}`}); part ${f.id} merges it\n`); }
             rg.writeProgram(p.path, p.rec);
+            if (delegated || ownerWorkspace) {
+              const shown = await showPlan(null);
+              if (typeof shown === "number") return shown;
+              if (shown === "again") continue;
+            }
             const sn = await runRound(wave); if (sn?.usage) { await waitUsage(sn.usage); continue; } if (sn) { const r0 = await stopFor(sn); if (r0 !== null) return r0; if (stopped) break; }
             if (idleRound()) break;
             continue;
@@ -1173,6 +1505,14 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           for (const c of all) { const t = c.tipOf(); safeGit(integrationOf(c), ["reset", "-q", "--keep", t]); if (g(c.intWt, ["rev-parse", "HEAD"]) !== t) throw new Error(`the integration worktree${c.name ? ` of ${c.name}` : ""} cannot be put at ${t.slice(0, 12)}`); }
           const tip = tipOf(), baseTip = bases.get(home) ?? "";
           checkWorkspace();
+          // A single delegated checkout has no workspace vector. Keep the
+          // commit tested by closeOnFinal distinct from its Git tree hash.
+          const singleCurrent = () => !!singleOrigin && !!tip && !!baseTip && assignmentCurrent() &&
+            tipOf() === tip && g(intWt, ["rev-parse", "--verify", "HEAD"]) === tip &&
+            g(o.repoDir, ["rev-parse", "--verify", "refs/heads/" + p!.rec.base_branch + "^{commit}"]) === baseTip &&
+            safeGitSpawnOk(intWt, ["diff", "--quiet", "HEAD", "--"]);
+          const singleHold = "the assigned origin, base, program commit or integration tree changed during closing. Review the retained work";
+          if (assignedSingle && !singleCurrent()) return hold(singleHold);
           let wsRun: CommandRun | null = null, wsSaid = "";
           // Pin all members, even an unchanged service. Detached snapshots keep ignored files and local edits out of the check.
           const workspaceVector = () => [{ id: ws!.home, name: ".", dir: o.repoDir }, ...ws!.repos].map((m) => {
@@ -1224,10 +1564,11 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           wave = await closeOnFinal(o.repoDir, intWt, p, n, { reprove, runCheck, install: async (tree) => { await landDeps(tree, tree, [], `close-${n}`).catch(() => []); } }, all.length > 1 || p.rec.acceptance.some((l) => (l.needs ?? []).length) ? { treeOf: (x: R.ProgramPart) => cOf(x).intWt, nameOf: (x: R.ProgramPart) => cOf(x).name ?? ".", trees: Object.fromEntries(all.map((c) => [c.name ?? ".", c.intWt])) } : undefined, wsRun, ordersChecked);
           checkWorkspace();
           if (snapshot && JSON.stringify(snapshot) !== JSON.stringify(workspaceVector())) throw new Error("workspace commits moved during the closing check");
+          if (assignedSingle && (!singleCurrent() || Object.values(wave.parts)[0]?.result?.head_sha !== tip)) return hold(singleHold);
           if (wsSaid) Object.values(wave.parts)[0]!.note = wsSaid;
           if (all.length > 1) await readCalls(p.rec);
           const at = new Date().toISOString();
-          for (const c of all) { const st = c.st(), b0 = bases.get(c) ?? ""; st.label_on = { base: b0 || null, tree: c.tipOf(), at }; }
+          for (const c of all) { const st = c.st(), b0 = bases.get(c) ?? ""; st.label_on = { base: b0 || null, tree: assignedSingle ? tip : c.tipOf(), at }; }
           rg.writeProgram(p.path, p.rec);
           const cx = Object.values(wave.parts)[0]!, rows = (cx.lines ?? []).length;
           d.out(`loki: program ${progId}: the planner answers complete; the closing check re-ran each proving part's proof on the final tree ${tip.slice(0, 12)}${baseTip ? ` (with ${p.rec.base_branch} at ${baseTip.slice(0, 12)})` : ""}${all.length > 1 ? ` and on ${all.slice(1).map((c) => `${c.name}'s at ${c.tipOf().slice(0, 12)}`).join(", ")}` : ""}: ${p.rec.acceptance.filter((l) => l.state === "proven").length} of ${rows} goal line${rows === 1 ? "" : "s"} green (${cx.result?.receipt})\n`);
@@ -1263,13 +1604,21 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           rg.writeProgram(p.path, p.rec);
           d.out(`loki: program ${progId}: round ${n}: ${Object.keys(wave.parts).join(", ")}\n`);
           saveLedger();
-          if (first) {
+          if (first && !linked) {
             const shown = await showPlan(seen);
             shownBefore = p.rec.plan?.shown ?? (rewait ? null : { at: rg.nowIso(), on: askPerson ? "terminal" : "record", waits: false });
             if (typeof shown === "number") return shown;
             if (shown === "again") { planAgain(); continue; }
           }
         }
+      }
+      // The answer names the next round, and covers the orders immediately before it. A closing check adds no orders.
+      const newOrders = (delegated || ownerWorkspace) && Object.values(wave.parts).some(x => !x.closing) &&
+        p.rec.answers.findLast(a => a.hub_plan_sha256 !== undefined)?.wave !== wave.n + 1;
+      if (linked && (newOrders || !rg.hubPlanApproved(p.rec))) {
+        const shown = await showPlan(null);
+        if (typeof shown === "number") return shown;
+        if (shown === "again") continue;
       }
       const sn = await runRound(wave);
       if (sn?.usage) { await waitUsage(sn.usage); continue; }
@@ -1290,10 +1639,12 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (stopped && p.rec.wanted === "running") wantedNow(stopped.startsWith("the user's cap") ? "held" : "stopped", stopped);
     if (peak > 1) d.out(`loki: program ${progId}: up to ${peak} parts ran side by side\n`);
     checkWorkspace();
+    const workspaceChanged = workspaceHeadHold();
+    if (workspaceChanged) return hold(workspaceChanged);
     if (draft && wanted() !== "running") return EXIT_WAIT;
     if (draft && (!reviewMatches(p.rec) || !observed || !completing))
       return hold("the reviewed customer examples need a fresh final workspace check");
-    const code = await programAccount(o, progRef, p, { stopped, verifyReceipt, out: d.out, progId, completing, observed, where: landWhere });
+    const code = await programAccount(o, progRef, p, { stopped, assignmentCurrent, workspaceHeadHold, verifyReceipt, out: d.out, progId, completing, observed, where: landWhere });
     saveLedger();
     return code;
 
@@ -1305,6 +1656,11 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       return EXIT_WAIT;
     }
   } catch (e) {
+    if (e instanceof AssignmentLost && p) {
+      if (p.rec.wanted !== "stopped") wantedNow("held", assignmentHold);
+      d.out(`loki: program ${progId} is held: ${assignmentHold}.\n`);
+      return EXIT_WAIT;
+    }
     if (e instanceof PersonLeft && p) {
       wantedNow("stopped", "stopped by the person at a question");
       d.out(`loki: program ${progId} was stopped at the question; nothing was built from it. Start it again with: loki start --program ${shq(goal)}\n`);
@@ -1317,6 +1673,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
 }
 /** The person ended the question (Ctrl-C or Ctrl-D) without an answer. That is never a yes: the goal stops. */
 export class PersonLeft extends Error {}
+const assignmentHold = "the original worker could not confirm its operator assignment. Resume through that worker";
+class AssignmentLost extends Error {}
 /** A terminal with a person at it, asked one line at a time; null for a start with nobody there, or one that said not to ask. */
 function terminal(env: NodeJS.ProcessEnv): ((text: string) => Promise<string>) | null {
   if (!process.stdin.isTTY || !process.stdout.isTTY || env["LOKI_NONINTERACTIVE"] || env["LOKI_E10_INTAKE_ASK"] === "0" || env["LOKI_E10_ASSUME"] === "1") return null;
@@ -1328,14 +1686,21 @@ function terminal(env: NodeJS.ProcessEnv): ((text: string) => Promise<string>) |
 }
 /** What one attempt cost, added to what the order's earlier attempts cost: `usd` stays unknown while one of them was not measured. */
 function spend(x: R.ProgramPart, r: RunResult): void {
-  x.spent = [...(x.spent ?? []), typeof r.costUsd === "number" ? r.costUsd : null];
-  x.usd = x.spent.every((v) => v !== null) ? x.spent.reduce<number>((a, b) => a + b!, 0) : null;
+  rg.recordAttemptSpend(x, r.costUsd, r.partial);
 }
-/** The known dollars of an order with an attempt that was not measured, for the one cost sum (plan/ledger.ts splitCost). */
-const partialSpend = (x: R.ProgramPart): { partial?: { usd: number; measured: number; total: number } } => {
-  const known = (x.spent ?? []).filter((v): v is number => v !== null);
-  return x.closing || typeof x.usd === "number" || !known.length ? {} : { partial: { usd: known.reduce((a, b) => a + b, 0), measured: known.length, total: x.spent!.length } };
-};
+/** Sum only reported amounts, preserving an incomplete denominator for the goal's order list. */
+function orderSpend(x: R.ProgramPart): OrderCostView {
+  if (x.closing) return { cost: "-", usd: null };
+  const records = recordedPartSpend(x);
+  if (x.state === "started") records.push({ usd: null, complete: false });
+  const known = records.flatMap(record => record.usd === null ? [] : [record.usd]);
+  const usd = known.reduce((a, b) => a + b, 0), measured = records.filter(record => record.complete).length;
+  if (!known.length || !Number.isFinite(usd)) return { cost: x.result || records.length ? "NOT RECORDED" : "-", usd: null };
+  const cost = usd > 0 && usd < 0.005 ? "less than $0.01" : `$${usd.toFixed(2)}`;
+  return measured === records.length ? { cost, usd }
+    : { cost: `${cost} known (partial)`, usd: null, partial: { usd, measured, total: records.length } };
+}
+type OrderCostView = { cost: string; usd: number | null; partial?: { usd: number; measured: number; total: number } };
 /** Both plans and the first orders, as a person reads them before the build. Written to <record>.plan.md and printed. */
 export function planText(rec: R.ProgramRecord): string {
   const plan = rec.plan, orders = Object.values(rec.waves.at(-1)?.parts ?? {});
@@ -1396,19 +1761,55 @@ async function oracleOnFinal(repoDir: string, progRef: string, p: R.Program, env
   rg.writeProgram(p.path, p.rec);
 }
 /** E: the end-of-program account, printed and written beside the record (<record>.account.txt). */
-async function programAccount(o: { repoDir: string; noPr: boolean; goal: string; env?: NodeJS.ProcessEnv }, progRef: string, p: R.Program, a: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; out: (s: string) => void; progId: string; completing?: boolean; sealed?: ProgramComposite; observed?: R.ProgramRecord["workspace_result"]; where?: (x: R.ProgramPart) => { repoDir: string; target: string } }): Promise<number> {
+async function programAccount(o: { repoDir: string; noPr: boolean; goal: string; env?: NodeJS.ProcessEnv }, progRef: string, p: R.Program, a: { stopped: string | null; assignmentCurrent: () => boolean; workspaceHeadHold?: () => string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; out: (s: string) => void; progId: string; completing?: boolean; sealed?: ProgramComposite; observed?: R.ProgramRecord["workspace_result"]; where?: (x: R.ProgramPart) => { repoDir: string; target: string } }): Promise<number> {
   const env = o.env ?? process.env;
   // The program reads complete on disk only after every pull request url was written: each push writes its url (complete still false), and complete
   // is written last, below. A crash between leaves a running program that a bare start continues; push-pr then finds the open pull requests.
   const { state, oracleNote } = await programStateOf(o.repoDir, progRef, p.rec, { stopped: a.stopped, verifyReceipt: a.verifyReceipt, ...(a.where ? { where: a.where } : {}), ...(a.completing ? { complete: true } : {}) });
+  if (!a.assignmentCurrent()) throw new AssignmentLost();
+  const agreementHold = a.completing ? rg.bindExecutionOutcome(p) : rg.outcomeAgreementProblem(p);
+  if (agreementHold) { a.out(`loki: program ${a.progId} is held: ${agreementHold}.\n`); return EXIT_WAIT; }
+  if (a.sealed) {
+    const agreement = rg.planOutcomeState(p), expected = agreement.state === "confirmed" ? agreement.outcome.id : undefined;
+    if (a.sealed.expectation_sha256 !== expected) {
+      a.out(`loki: program ${a.progId} is held: the success agreement differs from the signed goal.\n`);
+      return EXIT_WAIT;
+    }
+  }
   const rec = p.rec, others = Object.entries(rec.repos ?? {});
+  const writerPin = rec.hub_request?.assignment?.workspace_sha256;
+  const readRef = (ref: string): string => { try { return safeGit(o.repoDir, ["rev-parse", "--verify", "-q", ref]).trim(); } catch { return ""; } };
   if (a.observed && !a.sealed) {
     // Program completion is also recorded for held work. Only the actual acceptance outcome may clear the joint gate.
     a.observed.goal_verdict = programOutcome(state, rec.plan_usd ?? [], env).outcome;
     rec.workspace_result = a.observed;
   }
+  const multiple = others.length > 0 || !!rec.workspace;
+  const assignedSingle = !multiple && !!rec.hub_request?.assignment && !rec.hub_request.assignment.receiver_sha256 && !writerPin;
+  const singleOutcome = !multiple && a.completing === true && state.complete && !a.stopped && rg.programOutcomePresent(p) &&
+    programOutcome(state, rec.plan_usd ?? [], env).outcome === "VERIFIED";
+  const expectation = !a.sealed && (multiple || singleOutcome) ? await rg.programOutcome(p) : null;
+  const workspaceChanged = a.workspaceHeadHold?.();
+  if (workspaceChanged) { a.out(`loki: program ${a.progId} is held: ${workspaceChanged}.\n`); return EXIT_WAIT; }
+  const current = () => !!rec.branch && !!rec.base_branch && !!rec.label_on?.tree && !!rec.label_on.base &&
+    progRef === `refs/heads/${rec.branch}` && readRef(progRef + "^{commit}") === rec.label_on.tree &&
+    readRef(`refs/heads/${rec.base_branch}^{commit}`) === rec.label_on.base;
+  const writersCurrent = writerPin ? () => rg.delegatedWritersMatch(rec) && a.assignmentCurrent() &&
+    a.workspaceHeadHold?.() === null : undefined;
   const joint = a.sealed ? { file: p.path.replace(/\.json$/, ".composite/composite.json"), statement: a.sealed, lines: programCompositeLines(a.sealed) }
-    : others.length > 0 || rec.workspace ? programStatement(o.repoDir, p, a.progId, o.goal, repoAccount(o.repoDir, rec, ""), a.observed) : null;
+    : writerPin ? a.completing && !a.stopped && expectation && a.observed && writersCurrent?.()
+      ? programStatement(o.repoDir, p, a.progId, repoAccount(o.repoDir, rec, ""), expectation, a.assignmentCurrent, a.observed, writersCurrent, env) : null
+    : multiple ? programStatement(o.repoDir, p, a.progId, repoAccount(o.repoDir, rec, ""), expectation, a.assignmentCurrent, a.observed)
+    : singleOutcome && expectation && current()
+      ? programStatement(o.repoDir, p, a.progId, repoAccount(o.repoDir, rec, ""), expectation, a.assignmentCurrent, undefined, current, env) : null;
+  if ((writerPin || (assignedSingle && a.completing)) && (!joint || joint.statement.verdict !== "VERIFIED")) {
+    p.rec.wanted = "held";
+    p.rec.stop_reason = assignedSingle ? "the assigned repository lacks an exact signed result. Review its retained branch and proof" :
+      "the authorized writers do not have a complete signed joint result. Review the retained local workspace effects";
+    rg.writeProgram(p.path, p.rec);
+    a.out(`loki: program ${a.progId} is held: ${p.rec.stop_reason}.\n`);
+    return EXIT_WAIT;
+  }
   if (joint) state.joint_holds = programHolds(joint.statement);
   const res = programOutcome(state, p.rec.plan_usd ?? [], env), inv = rg.inventoryAccount(p.rec);
   const secsSince = rec.first_opened ? (Date.now() - Date.parse(rec.first_opened)) / 1000 : 0;
@@ -1433,9 +1834,10 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
   ];
   // Fleet lane 10: several repositories. No merge across repositories is atomic, so the label is one line per repository (its own lines on its own final
   // tree) plus the overall Outcome above, and the account says in what order the pull requests should be merged (a repository another depends on first).
-  const multi = joint ? repoAccount(o.repoDir, rec, res.outcome) : null;
+  const multi = joint && multiple ? repoAccount(o.repoDir, rec, res.outcome) : null;
   if (multi) L.push(...multi.lines);
   if (joint) L.push(...joint.lines, `  Signed: ${relPath(o.repoDir, joint.file)} (check it with: loki verify ${shq(relPath(o.repoDir, joint.file))})`);
+  if (singleOutcome && !joint) L.push("Customer measurement is unavailable. The agreement, current commits and signed proof could not be confirmed together.");
   const inBody = joint ? ["### Composite statement", "", "One statement covers every pull request of this goal.", "", ...joint.lines.map((l) => `- ${l.trim()}`), "", "<details><summary>The signed statement</summary>", "", "```json", JSON.stringify(joint.statement, null, 2), "```", "", "</details>", ""].join("\n") : "";
   // Fleet lane 10: the program's one pull request (programPublish). With no origin pinned (none at the start, or --no-pr) nothing is pushed, as before.
   const target = baseOf(o.repoDir, rec.base_branch), commands = `git push -u origin ${shq(rec.branch ?? "<branch>")} && gh pr create --head ${shq(rec.branch ?? "<branch>")} --base ${shq(target)} --title ${shq(oneLineText(o.goal).slice(0, 70))} --body-file ${shq(relPath(o.repoDir, p.path.replace(/\.json$/, ".pr-body.md")))}`;
@@ -1475,6 +1877,14 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
       if (!u.ok) L.push(`Pull request${l.name === "." ? "" : ` (${l.name})`}: its links to the other pull requests were not written: ${u.reason}`);
     }
   }
+  if (!a.assignmentCurrent()) throw new AssignmentLost();
+  if ((writersCurrent && !writersCurrent()) || (assignedSingle && a.completing && !current())) {
+    rec.wanted = "held";
+    rec.stop_reason = "the authorized writer refs changed before completion";
+    rg.writeProgram(p.path, rec);
+    a.out(`loki: program ${a.progId} is held: ${rec.stop_reason}.\n`);
+    return EXIT_WAIT;
+  }
   if (a.completing) { Object.assign(p.rec, { complete: true, finished_at: rg.nowIso(), wanted: "stopped", stop_reason: `complete: every goal line was ${goalLines(p.rec).some((l) => l.state === "dropped") ? "proven on the final tree, or dropped with a person's agreement" : "proven on the final tree"}` }); rg.writeProgram(p.path, p.rec); } // last: after every url above
   const text = `${L.join("\n")}\n`;
   try { writeFileSync(p.path.replace(/\.json$/, ".account.txt"), text); } catch { /* printed below */ }
@@ -1511,25 +1921,38 @@ function repoAccount(repoDir: string, rec: R.ProgramRecord, overall: string, pat
 }
 /** The signed composite statement of a program over several repositories (util/composite_seal.ts), in a folder of its own beside the record with a copy of
  *  each receipt it names, so the folder can be checked anywhere: loki verify <record>.composite/composite.json. */
-function programStatement(repoDir: string, p: R.Program, progId: string, goal: string, acc: ReturnType<typeof repoAccount>, observed?: R.ProgramRecord["workspace_result"]): { file: string; statement: ProgramComposite & Record<string, unknown>; lines: string[] } {
+function programStatement(repoDir: string, p: R.Program, progId: string, acc: ReturnType<typeof repoAccount>, expectation: R.ProgramOutcome | null, assignmentCurrent: () => boolean, observed?: R.ProgramRecord["workspace_result"], currentScope?: () => boolean, env = process.env): { file: string; statement: ProgramComposite & Record<string, unknown>; lines: string[] } | null {
   const rec = p.rec, dir = p.path.replace(/\.json$/, ".composite"), all = rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing);
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(join(dir, "receipts"), { recursive: true });
+  const writers = rec.hub_request?.assignment?.workspace_sha256;
+  const assigned = !!currentScope && !!rec.hub_request?.assignment;
+  const initialAgreement = rg.planOutcomeState(p);
+  if (rg.outcomeAgreementProblem(p, initialAgreement) ||
+      (initialAgreement.state === "confirmed" ? initialAgreement.outcome.id : null) !== (expectation?.id ?? null))
+    throw new Error("the success agreement changed before preparing the sealed goal");
+  const copies = new Map<string, Buffer>();
+  const makeReceipts = () => {
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(join(dir, "receipts"), { recursive: true });
+  };
+  if (!currentScope) makeReceipts();
   const { changed } = acc;
   const steps = changed.map((name): ProgramStep => {
     const r = name === "." ? { path: repoDir, branch: rec.branch ?? "", base_branch: rec.base_branch ?? null } : rec.repos?.[name] ?? null;
-    const at = r?.path ?? repoDir, landed = all.filter((x) => (x.repo ?? ".") === name && x.state === "done" && x.result?.receipt);
+    const at = r?.path ?? repoDir, landed = all.filter((x) => (x.repo ?? ".") === name && x.state === "done" && x.result?.receipt && (!currentScope || !x.superseded_by));
     const head = (() => { try { return safeGit(at, ["rev-parse", "--verify", "-q", `refs/heads/${r?.branch ?? ""}^{commit}`]).trim(); } catch { return ""; } })();
     const proofs = landed.flatMap((x) => {
       try {
         const bytes = readFileSync(resolve(repoDir, x.result!.receipt!)), receipt = `receipts/${x.id}.json`;
-        writeFileSync(join(dir, receipt), bytes);
-        return [{ part: x.id, phase: x.phase ?? null, verdict: x.result!.verdict, proof: readProof(JSON.parse(bytes.toString("utf8"))), receipt, receipt_sha256: createHash("sha256").update(bytes).digest("hex") }];
+        if (currentScope) copies.set(receipt, bytes);
+        else writeFileSync(join(dir, receipt), bytes);
+        const proof = readProof(JSON.parse(bytes.toString("utf8")));
+        return [{ part: x.id, phase: x.phase ?? null, verdict: x.result!.verdict, proof, receipt, receipt_sha256: createHash("sha256").update(bytes).digest("hex") }];
       } catch { return []; } // a receipt that is gone proves nothing: the step is held for it
     });
     const label = /^(VERIFIED|FAILED)\b/.exec(acc.labels[name] ?? "")?.[1] as "VERIFIED" | "FAILED" | undefined;
     const touched = [...new Set(landed.flatMap((x) => x.touched ?? []))], owners = [...new Set((touched.length ? touched : [null]).flatMap((f) => ownersOf(at, f)).map((w) => w.owner))].sort();
-    return { name, title: co.stepWords(name, basename(repoDir)), origin: originSlug(at) ?? null, branch: r?.branch ?? "", base: r?.base_branch ?? null, head, label: label ?? "NOT_PROVEN", owners, proofs };
+    const origin = assigned ? approvedSlugOnHost(readOriginUrl(at), env) : originSlug(at) ?? null;
+    return { name, title: co.stepWords(name, basename(repoDir)), origin, branch: r?.branch ?? "", base: r?.base_branch ?? null, head, label: label ?? "NOT_PROVEN", owners, proofs };
   });
   const interface_tests = rec.acceptance.filter((l) => l.state !== "dropped" && (l.needs ?? []).length > 0).map((l) => ({ line: l.id, needs: [...l.needs!], passed: lineProven(l) }));
   const calls = (rec.calls ?? []).map((c) => ({ from: c.from, to: c.to, kind: c.kind, name: c.name, path: c.path, line: c.line,
@@ -1537,9 +1960,48 @@ function programStatement(repoDir: string, p: R.Program, progId: string, goal: s
   const workspace = rec.workspace && (!observed || observed.revision !== rec.workspace.revision)
     ? { name: rec.workspace.name, revision: rec.workspace.revision, members: [], observations: [], held: "the configured workspace checks have not completed" }
     : observed;
-  const statement = sealProgramComposite({ run_id: progId, goal_sha256: createHash("sha256").update(goal).digest("hex"), steps, rollback_order: [...changed].reverse(), calls, interface_tests, ...(workspace ? { workspace } : {}) });
+  const opened = rec.first_opened;
+  const approval = expectation && rec.answers.findLast(a => a.applied && a.text === "go" && a.outcome_id === expectation.id);
+  const digest = (s?: string): s is string => !!s && /^[a-f0-9]{64}$/.test(s) && !/^0+$/.test(s);
+  const hubApproval = rec.hub_request && rg.hubApproval(rec, expectation?.id);
+  if (rec.hub_request && (!hubApproval || !opened || !digest(rec.plan?.sha256) || !digest(rec.frozen?.sha256)))
+    throw new Error("the Hub approval no longer matches the work that would be sealed");
+  const context = expectation && opened && Number.isFinite(Date.parse(opened)) && new Date(opened).toISOString() === opened
+    ? { opened_at: opened, ...(digest(rec.plan?.sha256) ? { plan_sha256: rec.plan.sha256 } : {}),
+        ...(digest(rec.frozen?.sha256) ? { frozen_sha256: rec.frozen.sha256 } : {}),
+        ...(hubApproval ?? (digest(approval?.plan_revision) ? { approved_revision: approval.plan_revision } : {})),
+        ...(rec.workspace_approval ? { workspace_approval: rec.workspace_approval } : {}) } : null;
+  if (rec.hub_request && !context) throw new Error("the original Hub opening time is unavailable");
+  const body = { run_id: progId, goal_sha256: rg.programKey(rec.goal), ...(expectation ? { expectation_sha256: expectation.id } : {}),
+    ...(context ? { goal_context: context } : {}), steps, rollback_order: [...changed].reverse(), calls, interface_tests, ...(workspace ? { workspace } : {}) };
+  if (assigned && steps.some(step => !step.origin)) return null;
+  if (currentScope && (!currentScope() || (!writers && (steps.length !== 1 || steps[0]?.name !== "." ||
+      steps[0].head !== rec.label_on?.tree)) || programVerdict(body) !== "VERIFIED")) return null;
+  const agreement = rg.planOutcomeState(p);
+  if (rg.outcomeAgreementProblem(p, agreement) ||
+      (agreement.state === "confirmed" ? agreement.outcome.id : null) !== (expectation?.id ?? null))
+    throw new Error("the success agreement changed before sealing");
+  if (!assignmentCurrent()) throw new AssignmentLost();
+  const statement = sealProgramComposite(body);
   const file = join(dir, "composite.json");
-  writeFileSync(file, `${JSON.stringify(statement, null, 2)}\n`);
+  const verification = statement.verification as { jwt?: string | null } | undefined;
+  if (currentScope && (!currentScope() || !verification?.jwt || existsSync(file))) return null;
+  if (currentScope) {
+    if (assigned) {
+      // Preserve any previous partial seal for explicit reconciliation.
+      if (existsSync(dir)) return null;
+      mkdirSync(dir);
+      mkdirSync(join(dir, "receipts"));
+    } else makeReceipts();
+    for (const [receipt, bytes] of copies) writeFileSync(join(dir, receipt), bytes, assigned ? { flag: "wx" } : undefined);
+  }
+  const latestAgreement = rg.planOutcomeState(p);
+  if (rg.outcomeAgreementProblem(p, latestAgreement) ||
+      (latestAgreement.state === "confirmed" ? latestAgreement.outcome.id : null) !== (expectation?.id ?? null))
+    throw new Error("the success agreement changed while sealing");
+  if (!assignmentCurrent()) throw new AssignmentLost();
+  if (currentScope && !currentScope()) return null;
+  writeFileSync(file, `${JSON.stringify(statement, null, 2)}\n`, assigned ? { flag: "wx" } : undefined);
   return { file, statement, lines: programCompositeLines(statement) };
 }
 /** A receipt named without this machine's paths: its run folder name and the sha256 of its bytes (a repository-relative path is kept as it is). */

@@ -111,6 +111,11 @@ export interface RouteCtx {
   local: (c: Context) => boolean;
   /** Binary for spawned runs (default `loki`) and a spawn seam for tests. */
   startBin?: string;
+  /** Trusted host dependencies for an offline worker. Never read from HTTP input. */
+  localGoalInject?: import("./start.ts").GoalWorker["inject"];
+  /** Optional local authority. An unconfigured installation exposes no scoped incident history. */
+  incidentProvider?: import("../../../../../loki-ts/src/util/code_host.ts").IncidentProvider;
+  incidentEnrollment?: import("./ship.ts").IncidentEnrollment;
   spawnImpl?: typeof spawnStart;
   /** Seam for POST /v1/start/check (`loki start ... --dry-run`); tests stub it. */
   checkImpl?: typeof runCheck;

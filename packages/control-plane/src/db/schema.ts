@@ -214,10 +214,11 @@ export const prState = sqliteTable("pr_state", {
 });
 
 // A person's "I have seen this" on a piece of work, kept on the server so every browser agrees. The row holds only for the attempt it was given on:
-// a later attempt (a different run id) takes the work back to Needs you without anyone removing the row.
+// a later source or run takes the work back to Needs you without anyone removing the row.
 export const workAcks = sqliteTable("work_acks", {
   workId: text("work_id").primaryKey(), // the id GET /v1/work gives the piece of work
   runId: text("run_id").notNull(),
+  sourceId: text("source_id"), // null for pre-upgrade marks whose original source cannot be proven
   actor: text("actor").notNull(),
   at: text("at").notNull(),
 });
@@ -504,6 +505,7 @@ export const apiTokens = sqliteTable("api_tokens", {
 // item's key can be queued again, as the file queue lets a processed ref be added again). The lease token is stored only as its sha256.
 export const queueOperationKeys = sqliteTable("queue_operation_keys", {
   digest: text("digest").primaryKey(),
+  startReceipt: text("start_receipt"),
 });
 
 export const queueItems = sqliteTable("queue_items", {

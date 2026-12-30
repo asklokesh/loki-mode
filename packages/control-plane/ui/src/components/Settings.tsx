@@ -4,9 +4,9 @@
 // knowledge is on its own page.
 import { byName } from "../lib/wide";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { dropToken, get, getHealth, getProviders, getService, restartService, sendJson, signOut, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
+import { dropToken, get, getHealth, getProviders, getService, HttpError, restartService, sendJson, signOut, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
 import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
-import { href, setQuery, useRoute, type SettingsPart, type SettingsTab } from "../lib/router";
+import { href, setQuery, useRoute, withQuery, type SettingsPart, type SettingsTab } from "../lib/router";
 import { Connect, ConnectNotAllowed } from "./Connect";
 import { Button, ConfirmDialog, Fold, MenuButton, PageHead, SidePanel, Switch, Tabs, TextField, type TabItem, CopyButton } from "./Controls";
 import { Empty, ErrorNote, FactList, Loading, NotAllowed, Note, Tag, Time, Unread } from "./Status";
@@ -131,7 +131,11 @@ function Dashboard({ tick }: { tick: number }) {
 const forget = (): void => { dropToken(); setTimeout(() => location.reload(), 600); };
 
 /** Who this browser is signed in as, in one sentence: the address or name they came in with, never the token's own label. */
-const personOf = (who: WhoAmI | null): string => { const name = who?.user || who?.actor?.replace(/^[a-z]+:/, "").replace(/@[^@.]+$/, ""); return name ? `You are signed in as ${name}.` : "You are signed in."; };
+const personOf = (who: WhoAmI | null): string => {
+  const name = who?.user || who?.actor?.replace(/^[a-z]+:/, "").replace(/@[^@.]+$/, "");
+  const identity = name ? `Signed in as ${name}` : who?.kind === "owner" ? "Signed in as Hub owner" : "Signed in";
+  return `${identity}${who?.org ? ` in ${who.org}` : ""}${who?.role ? ` with the ${who.role} role` : ""}.`;
+};
 
 /** Signs this browser out: the sign-in it holds stops working (DELETE /v1/sessions/<id>). Drawn only for a person's sign-in; the Hub's owner ends sessions in Browsers signed in. */
 function SignOut({ who }: { who: WhoAmI | null }) {
@@ -256,19 +260,25 @@ export interface SessionsViewProps {
   /** a person's own sign-ins, not every one of the Hub */ mine?: boolean; rows: SessionRow[] | null; busy: boolean; confirm: boolean; onOut: (s: SessionRow) => void; onAll: () => void; onConfirm: (open: boolean) => void }
 /** The card "Browsers signed in": every place that holds a sign-in, Sign out for each, and Sign out everywhere behind a question. */
 export function SessionsView({ mine = false, rows, busy, confirm, onOut, onAll, onConfirm }: SessionsViewProps) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const session = rows?.find((s) => s.id === selected);
+  const labelOf = (s: SessionRow): string => `End session for ${s.label}${s.current ? ", this browser" : `, created ${s.created_at}`}`;
   const cols: Column<SessionRow>[] = [
-    { key: "label", label: "Browser", cell: (s) => <span className="lk-line"><b className="lk-name lk-cut">{s.label}</b>{s.current ? <Tag>This browser</Tag> : null}</span> },
+    { key: "label", label: "Session", cell: (s) => <span className="lk-line"><b className="lk-name lk-long">{s.label}</b>{s.current ? <Tag>This browser</Tag> : null}</span> },
     { key: "how", label: "Signed in", w: 230, cell: (s) => howText(s.how) },
+    { key: "created", label: "Created", from: 1280, w: 120, cell: (s) => <Time at={s.created_at} ago={false} /> },
     { key: "last", label: "Last used", w: 120, cell: (s) => (s.last_used_at ? <Time at={s.last_used_at} /> : <span className="lk-f3">Not used yet</span>) },
-    { key: "do", label: "", w: 120, num: true, cell: (s) => <Button small disabled={busy} aria-label={`Sign out ${s.label}`} onClick={() => onOut(s)}>Sign out</Button> },
+    { key: "do", label: "", w: 120, num: true, cell: (s) => <Button small disabled={busy} aria-label={labelOf(s)} onClick={() => setSelected(s.id)}>End session</Button> },
   ];
   return (
-    <section className="lk-sect" aria-label="Browsers signed in"><h2>Browsers and computers signed in</h2>
-      <DataTable label="Browsers signed in" columns={cols} rows={rows ?? []} rowId={(s) => s.id} loading={rows === null} flush
-        summary={(s) => ({ title: `${s.label}${s.current ? " (this browser)" : ""}`, facts: howText(s.how), right: <Button small disabled={busy} aria-label={`Sign out ${s.label}`} onClick={() => onOut(s)}>Sign out</Button> })}
+    <section className="lk-sect" aria-label="Browsers signed in"><h2>{mine ? "Your signed-in browsers and computers" : "Hub owner browser sessions"}</h2>
+      <p className="lk-f2">{mine ? "These sessions belong to your account in this organisation." : "These sessions were granted owner access to this Hub."}</p>
+      <DataTable label={mine ? "Your sessions" : "Hub owner browser sessions"} columns={cols} rows={rows ?? []} rowId={(s) => s.id} loading={rows === null} flush
+        summary={(s) => ({ title: `${s.label}${s.current ? " (this browser)" : ""}`, facts: howText(s.how), right: <Button small disabled={busy} aria-label={labelOf(s)} onClick={() => setSelected(s.id)}>End session</Button> })}
         empty={<Empty small title="No browser is signed in">A browser shows up here once it signs in.</Empty>} />
-      {rows && rows.length ? <div><Button kind="harm" disabled={busy} onClick={() => onConfirm(true)}>Sign out everywhere</Button></div> : null}
-      {confirm ? <ConfirmDialog title="Sign out everywhere?" say={mine ? "Every browser and computer signed in as you stops working now, this one too. To come back, sign in through your company, or ask an admin of this Hub for a sign-in link." : "Every browser and computer signed in to this Hub stops working now, this one too. To come back, run loki dashboard."} verb="Sign out everywhere" busy={busy} onClose={() => onConfirm(false)} onConfirm={onAll} /> : null}
+      {rows && rows.length ? <div><Button kind="harm" disabled={busy} onClick={() => onConfirm(true)}>{mine ? "End all my sessions" : "End all owner browser sessions"}</Button></div> : null}
+      {session ? <ConfirmDialog key={session.id} title={`End session for ${session.label}?`} say={session.current ? "This browser loses access now. You will need to sign in again." : `${howText(session.how)}. Created ${session.created_at}. This session loses access now and must sign in again.`} verb="End session" busy={busy} onClose={() => setSelected(null)} onConfirm={() => { onOut(session); setSelected(null); }} /> : null}
+      {confirm ? <ConfirmDialog title={mine ? "End all your sessions?" : "End all owner browser sessions?"} say={mine ? "Ends all browser and connected-computer sessions for your account in this organisation. To return, use company sign-in or ask an administrator for a link." : "Revokes every Hub owner browser session. To return as the owner, run loki dashboard on the Hub's computer."} verb="End all sessions" busy={busy} onClose={() => onConfirm(false)} onConfirm={onAll} /> : null}
     </section>
   );
 }
@@ -591,12 +601,15 @@ export function TeamPolicy({ selectedOrg }: { selectedOrg?: string }) {
 
 function TeamPolicyForm() {
   const pools = useRead(getPools, []);
-  const [query, setQuery] = useState("");
+  const [preview, setPreview] = useState<{ query: string; attempt: number } | null>(null);
+  const attempt = useRef(0);
   return <details>
     <summary>Preview team spending and retention</summary>
-    {pools.err ? <p>Team list unavailable.</p> : <form onChange={() => setQuery("")} onSubmit={e => {
+    <p className="lk-f2">Choose a team, then preview its current budget and retention impact. Select Preview again to refresh the same inputs.</p>
+    {pools.err ? <Unread what="The team list could not be read." retry={pools.again} /> : <form onChange={() => setPreview(null)} onSubmit={e => {
       e.preventDefault();
-      setQuery(new URLSearchParams(Array.from(new FormData(e.currentTarget), ([key, value]) => [key, String(value)])).toString());
+      const query = new URLSearchParams(Array.from(new FormData(e.currentTarget), ([key, value]) => [key, String(value)])).toString();
+      setPreview({ query, attempt: ++attempt.current });
     }}>
       <label>Team <select name="team" required>
         <option value="">Choose a team</option>
@@ -606,42 +619,51 @@ function TeamPolicyForm() {
       <label>Retention days <input name="days" type="number" required min="1" max="36500" /></label>
       <button type="submit">Preview</button>
     </form>}
-    {query && <TeamResult key={query} query={query} />}
+    {preview && !pools.err && <TeamResult key={preview.attempt} query={preview.query} />}
   </details>;
 }
 
 function TeamResult({ query }: { query: string }) {
   const result = useRead(() => get<{ preview: TeamImpact }>(`/v1/teams/pools?preview=1&${query}`), [query]);
   const [owner, setOwner] = useState("");
-  const [confirm, setConfirm] = useState(false);
+  const [confirmedOwner, setConfirmedOwner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
   const [message, setMessage] = useState("");
   if (message) return <p role="status">{message}</p>;
-  if (result.err || (result.data && !result.data.preview)) return <p>Preview unavailable.</p>;
-  if (!result.data) return <p>Loading preview...</p>;
+  if (result.err?.status === 401 || result.err?.status === 403) return <NotAllowed>Only an administrator with access to the whole organisation can review team retention.</NotAllowed>;
+  if (result.err || (result.data && !result.data.preview)) return <Unread what="The team policy preview could not be read." retry={result.again} />;
+  if (!result.data) return <Loading what="Reading the team policy preview" />;
   const impact = result.data.preview;
   const apply = async () => {
-    if (busy || !impact.preview_sha256 || !owner.trim()) return;
+    if (inFlight.current || !impact.preview_sha256 || !confirmedOwner) return;
+    inFlight.current = true;
     setBusy(true);
     try {
-      await sendJson("PUT", "/v1/teams/pools", { team: impact.team, owner: owner.trim(), usd: impact.usd,
+      await sendJson("PUT", "/v1/teams/pools", { team: impact.team, owner: confirmedOwner, usd: impact.usd,
         days: impact.days, apply_retention: true, preview_sha256: impact.preview_sha256 });
       setMessage("The reviewed team budget and retention action were applied. Preview again for a new inventory.");
-    } catch {
-      setMessage("The action could not be confirmed. Check the team budget and audit history before previewing again.");
+    } catch (error) {
+      if (error instanceof HttpError && error.code === "preview_changed") {
+        setMessage("The team policy or evidence changed. Select Preview again to review the current impact.");
+      } else if (error instanceof HttpError && (error.status === 401 || error.status === 403)) {
+        setMessage("This sign-in no longer has permission to apply team policy. Ask an organisation administrator to review it.");
+      } else {
+        setMessage("The action could not be confirmed. Check the team budget and audit history before previewing again.");
+      }
     } finally {
-      setConfirm(false);
+      setConfirmedOwner(null);
       setBusy(false);
     }
   };
   return <>
     <TeamPreview impact={impact} />
     {impact.preview_sha256 ? <>
-      <label>Budget owner <input value={owner} onChange={e => setOwner(e.target.value)} /></label>
-      <button type="button" disabled={busy || !owner.trim()} onClick={() => setConfirm(true)}>Review application</button>
-      {confirm && <ConfirmDialog title={`Apply policy to ${impact.team}?`} typeName={impact.team}
-        say={`Set a monthly cap of $${impact.usd} for ${owner.trim()} and remove ${impact.expiring} expired run(s) and ${impact.expiring_logs} log(s) from this Hub. The action runs once. Future retention requires another review.`}
-        verb="Apply budget and retention" busy={busy} onClose={() => setConfirm(false)} onConfirm={() => void apply()} />}
+      <label>Budget owner <input value={owner} disabled={busy || confirmedOwner !== null} onChange={e => setOwner(e.target.value)} /></label>
+      <button type="button" disabled={busy || !owner.trim()} onClick={() => setConfirmedOwner(owner.trim())}>Review application</button>
+      {confirmedOwner && <ConfirmDialog title={`Apply policy to ${impact.team}?`} typeName={impact.team}
+        say={`In ${impact.org}, assign ${confirmedOwner} as budget owner, set the team’s monthly cap to $${impact.usd}, and remove ${impact.expiring} expired run(s) and ${impact.expiring_logs} log(s). Future retention requires another review.`}
+        verb="Apply budget and retention" busy={busy} onClose={() => setConfirmedOwner(null)} onConfirm={() => void apply()} />}
     </> : <p>Application unavailable. Check spending, current-month evidence, the hold inventory and organisation-wide retention.</p>}
   </>;
 }
@@ -701,11 +723,13 @@ export function Settings({ tab, part = null, tick = 0, who, tenancy, tenancyStat
   else body = <Real />;
   const narrow = away || (noConnections && !runnersAlone) || (shown === "hub" && !runnersAlone);
   const current = runnersAlone ? "" : shown;
-  const items: TabItem[] = tabs.map(([k, label]) => ({ id: k, label, href: href.settings(k) }));
+  const settingsHref = (key: SettingsTab): string => key === "people" && who?.kind === "owner"
+    ? withQuery(href.settings(key), { org: selectedOrg }) : href.settings(key);
+  const items: TabItem[] = tabs.map(([k, label]) => ({ id: k, label, href: settingsHref(k) }));
   return (
     <div className="lk-set" data-testid="settings">
       <nav className="lk-nav" aria-label="Settings">
-        {tabs.map(([k, label]) => <a key={k} className="lk-sub" href={href.settings(k)} aria-current={current === k ? "page" : undefined}>{label}</a>)}
+        {tabs.map(([k, label]) => <a key={k} className="lk-sub" href={settingsHref(k)} aria-current={current === k ? "page" : undefined}>{label}</a>)}
       </nav>
       <div className="lk-view">
         {phone ? <Tabs label="Settings" tabs={items} current={current} /> : null}

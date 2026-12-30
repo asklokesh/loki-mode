@@ -4,11 +4,11 @@
 // belongs to, through the same command the terminal runs (lib/ship.ts); anyone else reads who decides and the command. How delivered work stood is on Montrics.
 import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { getShipHistory, HttpError, sendJson, type DeployChecks, type NoPlace, type ShipEnvironment, type ShipLine, type ShipProgram, type ShipRepo, type Standing } from "../api";
+import { authToken, base, get, getShipHistory, HttpError, sendJson, type DeployChecks, type NoPlace, type ShipEnvironment, type ShipLine, type ShipProgram, type ShipRepo, type Standing } from "../api";
 import { useAct } from "../lib/data";
 import { ago, day, safeHttpsHref } from "../lib/model";
 import { hubGet } from "../lib/pages";
-import { href, setQuery, useRoute } from "../lib/router";
+import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { acceptDeploy, rollBackDeploy } from "../lib/ship";
 import { appHref, DoorActions, localSay, onThisComputer, Told } from "./AppDoor";
 import { Button, CopyButton, MenuButton, PageHead, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
@@ -33,10 +33,10 @@ export const PlaceWord = ({ word }: { word: Stand }) => <span data-testid="deplo
 
 /** One plain sentence for what is in an environment now. */
 function standingLine(x: Standing): string {
-  if (x.state === "empty") return "It has a database and no build yet.";
+  if (x.state === "empty") return "No build is recorded for this environment.";
   if (x.state === "held") return "A build is there and nobody has accepted it.";
   if (x.state === "unknown") return "A deploy was cut off or failed there, so nobody knows what it runs.";
-  return x.healthy ? "It answered when it was last checked." : "It was accepted, and nobody saw it answer.";
+  return x.healthy ? "It answered at the last recorded check." : "A build was accepted. A successful health check is pending.";
 }
 
 /** The word of one line of the record, how heavy it is, and what its place is after it. */
@@ -52,27 +52,26 @@ function wordOf(l: ShipLine): { word: string; mark: Stand | null; weight?: Weigh
   if (l.kind === "rollback" && end === "started") return { word: "Rollback incomplete", mark: "Moving", weight: "look" };
   if (l.kind === "rollback") return end === "rolled back" ? { word: "Taken back", mark: "Taken back", weight: "quiet" } : end === "held" && l.data.rolled_back?.unseen ? { word: "Waits for you", mark: "Held", weight: "look" } : { word: end === "held" ? "Take-back on hold" : "Take-back failed", mark: end === "held" ? "Held" : "Failed", weight: "look" };
   if (l.kind === "deploy") {
-    if (end === "accepted") return { word: "Live", mark: "Live" };
+    if (end === "accepted") return { word: "Accepted", mark: null };
     if (end === "rolled back") return { word: "Taken back", mark: "Taken back", weight: "quiet" };
     if (end === "held") return { word: "Held", mark: "Held", weight: "look" };
     return end === "started" ? { word: "Not finished", mark: "Moving", weight: "look" } : { word: "Failed", mark: "Failed", weight: "look" };
   }
   if (l.kind === "accept" && end === "held") return { word: "Still held", mark: "Held", weight: "look" };
-  if (l.kind === "accept") return l.data.withdrawn ? { word: "Acceptance taken back", mark: null, weight: "look" } : { word: "Accepted by a person", mark: "Live" };
+  if (l.kind === "accept") return l.data.withdrawn ? { word: "Acceptance taken back", mark: null, weight: "look" } : { word: "Accepted by a person", mark: null };
   const other = { yes: "Yes given", approval: "Approved", database: "Database", incident: "Incident", program: "Change" }[l.kind];
   return { word: other, mark: null, weight: l.kind === "incident" ? "look" : undefined };
 }
 function sayOf(l: ShipLine): string {
   const d = l.data;
   const by = l.by ? ` by ${l.by}` : "";
-  if (!l.trusted && (l.kind === "rollback" || d.rolled_back)) return "The rollback result could not be verified.";
   if (l.kind === "yes") return d.via ? `${l.by ?? "A named approver"}, a named approver, said yes, from ${d.via}, on ${stamp(l.at)}.` : `A yes for this build${by}, on ${stamp(l.at)}.`;
   if (l.kind === "approval") return `${ended(`approved ${(d.class ?? "a change").replace(/-/g, " ")}${by}`)}${d.note ? ` ${ended(d.note)}` : ""}`;
   if (l.kind === "accept" && d.finding) return `${ended(`${d.withdrawn ? "no longer accepted" : "a safety finding was accepted"}${by}: ${d.finding.plain ?? "not named"}`)}${d.reason ? ` The reason: ${ended(d.reason)}` : ""}`;
   if (l.kind === "accept" && d.end === "held") return ended(`asked to accept${by}, and it stays on hold: ${d.reason ?? "no reason was recorded"}`);
   if (l.kind === "accept") return `${ended(`accepted${by}: ${d.reason ?? "no reason was recorded"}`)}${d.held_for ? ` It was held because: ${ended(d.held_for)}` : ""}`;
   if (l.kind === "database") return `A database was made${by}.`;
-  if (l.kind === "incident") return `An incident was linked to this build${by}.`;
+  if (l.kind === "incident") return d.deploy ? `An incident was recorded against deployment ${d.deploy}${by}.` : `An incident was recorded${by}. Its exact deployment is unknown.`;
   const complete = d.end === "rolled back";
   const back = d.rolled_back?.unseen ? ` The files of build ${short(d.rolled_back.to)} are back in the repository. Loki cannot see when they run: look, then accept.`
     : complete && d.rolled_back?.to ? ` It went back to ${short(d.rolled_back.to)}.`
@@ -104,13 +103,21 @@ export function Checks({ c }: { c: DeployChecks }) {
 
 function Line({ l }: { l: ShipLine }) {
   const w = wordOf(l);
-  const link = safeHttpsHref(l.data.link);
+  const link = l.trusted ? safeHttpsHref(l.data.link) : null;
   const data = [l.data.data?.note, l.data.rolled_back?.data?.note, l.data.data_back?.note].filter((x): x is string => !!x);
-  const details = [l.data.statement ? `signed statement: ${l.data.statement}` : null, l.data.decision?.by ? `decided by: ${l.data.decision.by === "model" ? "a model that read the checks" : "a fixed rule"}` : null, `record: ${l.id}`].filter(Boolean).join("\n");
+  const details = [
+    `record: ${l.id}`,
+    l.trusted ? `recorded at: ${l.at}` : null,
+    l.trusted && l.by ? `recorded by: ${l.by}` : null,
+    l.trusted && l.commit ? `build: ${l.commit}` : null,
+    l.trusted && l.data.rolled_back?.to ? `rollback target: ${l.data.rolled_back.to}` : null,
+    l.trusted && l.data.statement ? `signed statement: ${l.data.statement}` : null,
+    l.trusted && l.data.decision?.by ? `decided by: ${l.data.decision.by === "model" ? "a model that read the checks" : "a fixed rule"}` : null,
+  ].filter(Boolean).join("\n");
   return (
     <div role="listitem" className="lk-sect" data-testid="record-line">
-      <div className="lk-line"><StateWord word={w.word} weight={w.weight} />{l.data.rehearsal ? <span className="lk-f3 lk-sm">rehearsal: nothing left this computer</span> : null}<span className="lk-grow" /><span className="lk-f3 lk-sm" title={l.at}>{ago(l.at)}{l.commit ? `, build ${short(l.commit)}` : ""}</span></div>
-      <p>{sayOf(l)}</p>
+      <div className="lk-line"><StateWord word={w.word} weight={w.weight} />{l.trusted && l.data.rehearsal ? <span className="lk-f3 lk-sm">rehearsal: nothing left this computer</span> : null}<span className="lk-grow" /><span className="lk-f3 lk-sm" title={l.at}>{ago(l.at)}{l.trusted && l.commit ? `, build ${short(l.commit)}` : ""}</span></div>
+      {l.trusted ? <p>{sayOf(l)}</p> : null}
       {link ? <div className="lk-line"><Button small icon="ext" href={link} target="_blank" rel="noopener noreferrer">Open the incident</Button></div> : null}
       {l.trusted && l.data.checks ? <Checks c={l.data.checks} /> : null}
       {l.trusted && data.map((x) => <p key={x} className="lk-f2">Data: {ended(x)}</p>)}
@@ -186,10 +193,17 @@ function appsOf(repos: readonly ShipRepo[]): App[] {
   });
 }
 const repoName = (r: string): string => r.replace(/^github\.com\//, "");
+const paymentRepoKey = /^(?!local\/)[a-z0-9_][a-z0-9_.-]{0,252}(?::[1-9][0-9]{0,4})?\/[a-z0-9_][a-z0-9_.-]{0,99}\/[a-z0-9_][a-z0-9_.-]{0,99}$/;
 /** The name a person knows a repository by: the server names the folder of one that has no code host. */
 const nameOf = (r: { repo: string; name?: string }): string => r.name ?? repoName(r.repo);
-/** A link names a repository in full, without its host, or by its folder (the page of a new app does). */
-const isNamed = (r: { repo: string; name?: string }, by: string): boolean => r.name === by || repoName(r.repo) === repoName(by) || r.repo.endsWith(`/${by}`);
+/** Only the canonical repository key or the full GitHub owner and repository is a scope. */
+const repoMatches = (key: string, scope: string): boolean => key.toLowerCase() === scope.toLowerCase() ||
+  (key.startsWith("github.com/") && /^[^/]+\/[^/]+$/.test(scope) && repoName(key).toLowerCase() === scope.toLowerCase());
+const programId = (repo: string, program: string): string => `change:${repo}|${program}`;
+const onlyMatch = <T,>(rows: readonly T[], matches: (row: T) => boolean): T | null => {
+  const found = rows.filter(matches);
+  return found.length === 1 ? found[0]! : null;
+};
 const rank: Record<Stand, number> = { Failed: 0, Unknown: 1, Held: 2, Moving: 3, "Taken back": 4, Live: 5, Rehearsal: 6, Never: 7 };
 
 /** The acts a cell's menu offers: only what can be done next here. Each opens the app's panel at the place, where the plan and the yes are. */
@@ -239,7 +253,7 @@ export function Recovery({ now, lines }: { now: Standing & { deploy?: string }; 
       <p>{follow}</p>
     </div>;
   if (!move) return note("Check the running build", undefined, "No signed move matches this environment. Confirm the running revision and review its record before deciding.");
-  const retry = here.slice(0, index).find(l => l.kind === "accept" && l.commit === now.commit);
+  const retry = here.slice(0, index).find(l => l.kind === "accept" && l.data.accepts === now.deploy && l.commit === now.commit);
   if (now.state === "held" && retry?.data.end === "held") return note("Still on hold", retry.data.data_back?.note, "Check the migration result and app health before another acceptance.");
   if (back?.unseen) return note("Confirm the rollback", undefined, "Only the repository change is confirmed. Check the running revision, data and customer flow before accepting.");
   if (restored) return note("Confirm recovery", move.data.decision?.reason, "Test the affected customer flow on the restored build and check for new errors.");
@@ -255,12 +269,17 @@ export function Recovery({ now, lines }: { now: Standing & { deploy?: string }; 
     : errors?.state === "watched" && errors.new_errors != null && errors.allowed != null && errors.new_errors > errors.allowed ? "Compare new errors with the previous build and check the affected customer flow."
     : errors?.state === "not read" ? "Restore the error measurement and check this build again."
     : "Review any missing checks in the record and confirm the customer flow on this build.";
-  return note("Before accepting", reason, follow);
+  const migration = move.data.data?.note;
+  return <>{note("Before accepting", reason, follow)}{migration && migration !== reason ?
+    <div className="lk-field lk-long" role="group" aria-label="Recorded migration result">
+      <h3>Recorded migration result</h3><p>{ended(migration)}</p>
+    </div> : null}</>;
 }
 
-function Place({ a, env, canDecide, onDecided, first }: { a: App; env: ShipEnvironment; canDecide: boolean; onDecided: () => void; first: boolean }) {
+function Place({ a, env, canDecide, onDecided, first, historical }: { a: App; env: ShipEnvironment; canDecide: boolean; onDecided: () => void; first: boolean; historical: boolean }) {
   const [all, setAll] = useState(false), phone = usePhone();
   const c = a.cells[env], lines = [...placeLines(a.repo, a.name, env)].reverse(), url = appHref(c.url);
+  const current = !historical && c.mark === "Live" && paymentRepoKey.test(a.repo.repo) ? currentPaymentDeployment(c.now, lines) : null;
   const SHOWN = 5;
   return (
     <section className="lk-sect" aria-label={`${cap(env)} of ${a.name}`} data-testid="place" data-first={first || undefined}>
@@ -269,10 +288,11 @@ function Place({ a, env, canDecide, onDecided, first }: { a: App; env: ShipEnvir
         c.now ? <p className="lk-f2">{standingLine(c.now)}{c.now.commit && (c.now.state === "live" || c.now.state === "held") ? <> Build <span className="lk-mono" title={c.now.commit}>{short(c.now.commit)}</span> {c.now.verified ? "had a VERIFIED receipt" : "had no VERIFIED receipt"} on {day(c.now.at)}.</> : null}</p> :
         <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The current build could not be confirmed."}</p>}
       {c.now && <Recovery now={c.now} lines={lines} />}
+      {current ? <p><a className="lk-link" href={paymentHistoryHref(a.repo.repo, current)}>Payment incidents for this deployment</a></p> : null}
       {c.mark === "Held" ? (canDecide ? <Decide repo={a.repo.repo} target={a.name} environment={env} onDone={onDecided} /> : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm"><Say text={`The person who runs this Hub decides this: \`loki deploy accept --target ${a.name} --environment ${env}\``} /></p></details>) : null}
       {!url && onThisComputer(c.url) ? <p className="lk-f2 lk-sm">{localSay(c.url!)}</p> : null}
       {url && phone ? <div className="lk-line"><span className="lk-long lk-sm">{url}</span><CopyButton text={url} small what="the app address" /></div> : null}
-      {url ? <div className={phone ? "lk-field" : "lk-line"}><Button small={!phone} full={phone} className="lk-tap" icon="ext" href={url} target="_blank" rel="noopener noreferrer">Open it</Button></div> : null}
+      {url ? <div className={phone ? "lk-field" : "lk-line"}><Button small={!phone} full={phone} className="lk-tap" icon="ext" href={url} target="_blank" rel="noopener noreferrer">Open {a.name} in {env}</Button></div> : null}
       {lines.length ? (
         <details><summary>Record of this place ({lines.length})</summary>
           <div role="list">{(all ? lines : lines.slice(0, SHOWN)).map((l, i) => <Line key={`${l.id}-${i}`} l={l} />)}</div>
@@ -283,17 +303,160 @@ function Place({ a, env, canDecide, onDecided, first }: { a: App; env: ShipEnvir
   );
 }
 
-function AppPanel({ a, at, canDecide, onDecided, onClose }: { a: App; at: ShipEnvironment | null; canDecide: boolean; onDecided: () => void; onClose: () => void }) {
-  const door = (a.repo.door ?? []).find((d) => d.target === a.name);
-  const order = at ? [at, ...ENVS.filter((e) => e !== at)] : [...ENVS].reverse();
+type Incident = { id: string; deploy_id?: string; target: string; environment: string; release: string; opened: string; recovered_at?: string; team: string; orders?: string[];
+  deadline?: string; acknowledged_at?: string | null; escalated_at?: string | null; overdue?: boolean };
+const incidentId = /^[a-f0-9]{64}$/;
+const deploymentId = /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/;
+const paymentScope = (repo: string, record: ShipLine): string | null =>
+  record.incident_repo === undefined ? (paymentRepoKey.test(repo) ? repo : null) :
+    (paymentRepoKey.test(record.incident_repo) ? record.incident_repo : null);
+const paymentHistoryHref = (repo: string, record: ShipLine, incident?: string) =>
+  withQuery("#live/history", { repo, open: `app:${repo}|${record.id}`, at: record.environment, incident, incident_repo: record.incident_repo });
+function hostedPaymentDeployment(line: ShipLine): boolean {
+  const scope = (line.data as { scope?: unknown }).scope;
+  return line.trusted && line.kind === "deploy" && line.data.end === "accepted" && line.data.rehearsal !== true &&
+    scope !== "offline_simulation" && scope !== "rehearsal" && deploymentId.test(line.id) && !!line.commit && !!line.environment && !!line.target;
+}
+export function currentPaymentDeployment(now: (Standing & { deploy?: string }) | undefined, history: readonly ShipLine[]): ShipLine | null {
+  if (!now?.deploy || now.state !== "live" || now.rehearsal || !now.commit) return null;
+  return onlyMatch(history, line => hostedPaymentDeployment(line) && line.id === now.deploy && line.commit === now.commit &&
+    line.target === now.target && line.environment === now.environment);
+}
+export function incidentReadback(repo: string, response: { repo: string; incidents: Incident[] }): Incident[] | null {
+  const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value));
+  if (response?.repo !== repo || !Array.isArray(response.incidents) || response.incidents.some(row =>
+    !row || typeof row.id !== "string" || !incidentId.test(row.id) || typeof row.target !== "string" ||
+    typeof row.environment !== "string" || typeof row.team !== "string" || typeof row.release !== "string" ||
+    (row.deploy_id !== undefined && (typeof row.deploy_id !== "string" || !deploymentId.test(row.deploy_id))) ||
+    !date(row.opened) || (row.recovered_at !== undefined && (!date(row.recovered_at) || Date.parse(row.recovered_at) < Date.parse(row.opened))) ||
+    (row.orders !== undefined && (!Array.isArray(row.orders) || !row.orders.every(order => typeof order === "string" && incidentId.test(order)) || new Set(row.orders).size !== row.orders.length))) ||
+    new Set(response.incidents.map(row => row.id)).size !== response.incidents.length) return null;
+  return response.incidents;
+}
+
+export function originalIncidentDeployment(history: readonly ShipLine[], incident: ShipLine): ShipLine | null {
+  if (incident.kind !== "incident" || !incident.trusted || typeof incident.data.deploy !== "string" || !incident.data.deploy ||
+      !incident.target || !incident.environment || !incident.commit) return null;
+  return onlyMatch(history, row => row.trusted && row.kind === "deploy" && row.id === incident.data.deploy &&
+    row.target === incident.target && row.environment === incident.environment && row.commit === incident.commit);
+}
+
+function PaymentIncidents({ repo, record, selected }: { repo: string; record: ShipLine; selected: string | null }) {
+  const token = authToken(), hub = base();
+  const exactRepo = paymentScope(repo, record);
+  const [read, setRead] = useState<{ token: string | null; hub: string; items: Incident[]; at: number; current: boolean } |
+    { token: string | null; hub: string; error: string }>();
+  const [retry, setRetry] = useState(0);
+  const refresh = useCallback(() => { setRead(undefined); setRetry(n => n + 1); }, []);
+  useEffect(() => {
+    const visible = () => { if (document.visibilityState === "visible") refresh(); };
+    window.addEventListener("focus", visible);
+    document.addEventListener("visibilitychange", visible);
+    return () => { window.removeEventListener("focus", visible); document.removeEventListener("visibilitychange", visible); };
+  }, [refresh]);
+  useEffect(() => {
+    if (!exactRepo) return;
+    let live = true;
+    const sameScope = () => live && token === authToken() && hub === base();
+    Promise.all([
+      get<{ repo: string; incidents: Incident[] }>(`/v1/ship/incidents?${new URLSearchParams({ repo: exactRepo })}`, { fresh: true }),
+      get<Awaited<ReturnType<typeof getShipHistory>>>(`/v1/ship/history?${new URLSearchParams({ repo })}`, { fresh: true }).catch(() => null),
+    ]).then(([x, history]) => {
+      if (!sameScope()) return;
+      const records = incidentReadback(exactRepo, x);
+      const found = Array.isArray(history?.repos) ? onlyMatch(history.repos, r => r?.repo === repo) : null;
+      const installed = found && Array.isArray(found.environments) ? onlyMatch(found.environments,
+        row => row?.target === record.target && row?.environment === record.environment) : null;
+      const active = installed?.healthy === true && found && Array.isArray(found.history) && found.history.every(row => row?.data)
+        ? currentPaymentDeployment(installed, found.history) : null;
+      const current = !!active && active.id === record.id && active.commit === record.commit && paymentScope(repo, active) === exactRepo;
+      setRead(records ? { token, hub, items: records, at: Date.now(), current } :
+        { token, hub, error: "The Hub could not match a single incident history to this repository." });
+    }, e => {
+      if (sameScope()) setRead({ token, hub, error: e instanceof HttpError && [401, 403].includes(e.status) ?
+        (exactRepo.startsWith("github.com/") ? "This sign-in cannot read the incident for this repository. Confirm access with the owning team." :
+          "Incident access could not be confirmed for this installation. Ask the Hub owner to check its enrollment and your team access.") :
+        e instanceof HttpError && e.code === "incident_evidence_unavailable" ?
+          "Signed incident evidence could not be matched to this installation. Ask the owning team for the signed deployment and incident records." :
+        e instanceof HttpError && e.status === 409 ? "The Hub could not confirm the signed incident history." : "The incident record did not answer." });
+    });
+    return () => { live = false; };
+  }, [repo, exactRepo, record.id, record.commit, record.target, record.environment, retry, token, hub]);
+  const answer = read && read.token === token && read.hub === hub ? read : undefined;
+  const items = answer && "items" in answer ? answer.items : undefined;
+  const error = answer && "error" in answer ? answer.error : undefined;
+  const current = answer && "current" in answer && answer.current;
+  const scoped = items?.filter(p => p.target === record.target && p.environment === record.environment && p.release === record.commit);
+  const exact = scoped?.filter(p => p.deploy_id === record.id && (!selected || p.id === selected)).sort((a, b) => Date.parse(a.opened) - Date.parse(b.opened));
+  const unknown = !selected ? scoped?.filter(p => !p.deploy_id) : null;
+  const dispositionTime = (time: unknown, p: Incident): time is string => typeof time === "string" && Date.parse(time) >= Date.parse(p.opened) && Date.parse(time) <= Date.now();
+  const previewCheck = current && record.environment === "preview" && record.target && /^[a-z0-9][a-z0-9-]{0,39}$/.test(record.target)
+    ? `loki journeys check --at live --target ${record.target} --environment preview` : null;
+  return <section className="lk-sect" aria-label="Payment incident evidence">
+    <h3>Payment incident evidence</h3>
+    <p><Button small busy={!answer} disabled={!answer} onClick={refresh}>{error ? "Retry incidents" : "Refresh incident evidence"}</Button>
+      {items && selected ? <> <a className="lk-link" href={paymentHistoryHref(repo, record)}>Show incidents for this deployment</a></> : null}</p>
+    {answer && "at" in answer ? <p className="lk-f2">Hub checked the incident history at <Time at={answer.at} ago={false} />.
+      {!current ? " This evidence stays with the selected deployment." : null}</p> : null}
+    {error ? <ErrorNote what={error} />
+      : !items ? <Loading what="Reading payment incidents" rows={2} />
+      : exact?.length ? <ul>{exact.map(p => {
+        const recovered = dispositionTime(p.recovered_at, p);
+        return <li key={p.id}>
+          <p><a className="lk-link lk-mono lk-long" href={paymentHistoryHref(repo, record, p.id)}>Incident {p.id}</a></p>
+          <p>Team {p.team}. Opened <Time at={p.opened} />. {recovered
+            ? <>Signed recovery confirmed <Time at={p.recovered_at} />.</> : "Verified recovery time is unknown."}</p>
+          {dispositionTime(p.acknowledged_at, p) ? <div>Acknowledged <Time at={p.acknowledged_at} />.</div> : null}
+          {dispositionTime(p.escalated_at, p) ? <div>Escalated <Time at={p.escalated_at} />.</div> : null}
+          {!recovered && !dispositionTime(p.acknowledged_at, p) ? exactRepo?.startsWith("github.com/") ?
+            <p>{p.overdue === true ? "Acknowledgment is overdue." : "No acknowledgment is recorded."}
+              {typeof p.deadline === "string" && Date.parse(p.deadline) >= Date.parse(p.opened) ? <> Due <Time at={p.deadline} ago={false} />.</> : null}</p> :
+            <p>Team acknowledgment is unavailable for this enrollment.</p> : null}
+          {!recovered ? <p className="lk-f2">{previewCheck ? <>Ask {p.team} to refresh both signed preview observations after settlement. For this target, run <code className="lk-long">{previewCheck}</code> from the authorised checkout.</>
+            : current ? `Ask ${p.team} for fresh signed observations from both services on this deployment after settlement.`
+              : `Review the incident with ${p.team} using this deployment’s retained records. Recovery on a later deployment belongs to its own history.`}</p> : null}
+          {p.orders?.length ? <details><summary>{p.orders.length} affected {p.orders.length === 1 ? "order" : "orders"}</summary>
+            <ul>{p.orders.map(order => <li key={order}><code className="lk-long">{order}</code></li>)}</ul>
+          </details> : null}
+        </li>;
+      })}</ul>
+      : <p>{selected ? "The selected incident could not be confirmed for this deployment, environment and revision." : "No payment incident is linked to this deployment in the available record."}</p>}
+    {unknown?.length ? <p>{unknown.length} older {unknown.length === 1 ? "incident has" : "incidents have"} no confirmed deployment ID for this build and target.</p> : null}
+  </section>;
+}
+
+function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, onClose, onAllPlaces }: { a: App; at: ShipEnvironment | null; record?: ShipLine; incident: string | null; historical: boolean; canDecide: boolean; onDecided: () => void; onClose: () => void; onAllPlaces: () => void }) {
+  const appDoor = onlyMatch(a.repo.door ?? [], (d) => d.target === a.name);
+  const door = appDoor && at ? { ...appDoor, actions: appDoor.actions.filter((act) => act.body?.["environment"] === at) } : appDoor;
+  const order = at ? historical ? [at, ...ENVS.filter((e) => e !== at)] : [at] : [...ENVS].reverse();
   const elsewhere = a.repo.history.filter((l) => !l.target || !l.environment);
+  const original = record ? originalIncidentDeployment(a.repo.history, record) : null;
+  const selectedDeployment = original ?? (record && hostedPaymentDeployment(record) ? record : null);
+  const current = selectedDeployment?.environment && paymentRepoKey.test(a.repo.repo)
+    ? currentPaymentDeployment(a.cells[selectedDeployment.environment].now, a.repo.history) : null;
+  const replacement = current && current.id !== selectedDeployment?.id ? current : null;
   return (
-    <SidePanel held title={a.name} onClose={onClose} label={`${a.name}: what is live`}>
+    <SidePanel held title={a.name} onClose={onClose} label={record ? `${a.name}: rollout history and current status` : `${a.name}: what is live`}>
       <div className="lk-pad">
         <p className="lk-f3 lk-sm">{nameOf(a.repo)}</p>
-        {order.map((e, i) => <Place key={e} a={a} env={e} canDecide={canDecide} onDecided={onDecided} first={i === 0} />)}
-        {door ? <section className="lk-sect" aria-label="Moves"><h2>Put it somewhere, or take back</h2>{canDecide ? <DoorActions repo={a.repo.repo} door={door} onDone={onDecided} /> : <p className="lk-f2">The person who runs this Hub makes these moves.</p>}</section> : null}
-        {door ? <section className="lk-sect" aria-label="Look after this app"><h2>Look after this app</h2><LookAfter target={a.name} repo={a.repo.repo} /></section> : null}
+        {at && !historical ? <Button small onClick={onAllPlaces}>See every environment for this app</Button> : null}
+        {record ? (
+          <section className="lk-sect" aria-label="Selected history record">
+            <h2>Recorded {record.kind === "rollback" ? "rollback" : record.kind === "accept" ? "acceptance" : record.kind === "incident" ? "incident" : "deployment"} in {record.environment}</h2>
+            <div role="list"><Line l={record} /></div>
+            {record.trusted && record.kind === "deploy" ? <>
+              {a.repo.history.filter(l => l.kind === "incident" && l.trusted && l.target === record.target && l.environment === record.environment && l.commit === record.commit && l.data.deploy === record.id).map(l => <Line key={l.id} l={l} />)}
+              {hostedPaymentDeployment(record) && paymentScope(a.repo.repo, record) ? <PaymentIncidents key={JSON.stringify([a.repo.repo, record.incident_repo, record.id, record.commit, incident])} repo={a.repo.repo} record={record} selected={incident} /> : null}
+            </> : null}
+            {original ? <Button small href={paymentHistoryHref(a.repo.repo, original)}>Inspect the original deployment</Button>
+              : record.kind === "incident" ? <p>The original deployment could not be confirmed for this incident.</p> : null}
+            {replacement ? <p>The current deployment is <a className="lk-link" href={paymentHistoryHref(a.repo.repo, replacement)}>a different recorded deployment</a>. This history entry stays on the original revision.</p> : null}
+            <p className="lk-f2">The environments below show the latest recorded status.</p>
+          </section>
+        ) : null}
+        {order.map((e, i) => <Place key={e} a={a} env={e} canDecide={canDecide} onDecided={onDecided} first={i === 0} historical={historical} />)}
+        {door && door.actions.length > 0 && !historical ? <section className="lk-sect" aria-label="Moves"><h2>{at ? `Moves in ${at}` : "Put it somewhere, or take back"}</h2>{canDecide ? <DoorActions repo={a.repo.repo} door={door} onDone={onDecided} /> : <p className="lk-f2">The person who runs this Hub makes these moves.</p>}</section> : null}
+        {appDoor && !historical && (!at || at === "production") ? <section className="lk-sect" aria-label="Look after this app"><h2>Look after this app</h2><LookAfter key={a.id} target={a.name} repo={a.repo.repo} /></section> : null}
         {elsewhere.length ? <details><summary>Approvals and notes ({elsewhere.length})</summary><div role="list">{[...elsewhere].reverse().map((l) => <Line key={l.id} l={l} />)}</div></details> : null}
       </div>
     </SidePanel>
@@ -303,19 +466,19 @@ function AppPanel({ a, at, canDecide, onDecided, onClose }: { a: App; at: ShipEn
 /* ---------- history ---------- */
 interface Past {
   id: string; line: ShipLine | ShipProgram; app: string; appId: string; env: string; word: string;
-  weight?: Weight; mark: Stand | null; repo: string; move?: ShipProgram;
+  weight?: Weight; mark: Stand | null; repo: string; repoKey: string; move?: ShipProgram;
 }
 /** One entry per recorded move, even when a rollout and its rollback share the same program and target. */
 function pastOf(repos: readonly ShipRepo[]): Past[] {
   const rows: Past[] = [];
   for (const r of repos) {
     for (const l of r.history) {
-      if (!l.target || !l.environment || !["deploy", "rollback", "accept"].includes(l.kind)) continue;
-      rows.push({ id: `app:${r.repo}|${l.id}`, line: l, app: l.target, appId: appId(r.repo, l.target), env: l.environment, ...wordOf(l), repo: nameOf(r) });
+      if (!l.target || !l.environment || !["deploy", "rollback", "accept", "incident"].includes(l.kind)) continue;
+      rows.push({ id: `app:${r.repo}|${l.id}`, line: l, app: l.target, appId: appId(r.repo, l.target), env: l.environment, ...wordOf(l), repo: nameOf(r), repoKey: r.repo });
     }
     for (const p of r.programs ?? []) {
       const id = `move:${r.repo}|${p.id}`, [word, weight] = moveResult({ ...p, now: undefined }, true);
-      rows.push({ id, line: p, move: p, app: p.trusted ? changeName(p) : "Unverified change", appId: id, env: p.environment, repo: nameOf(r), word, weight, mark: null });
+      rows.push({ id, line: p, move: p, app: p.trusted ? changeName(p) : "Unverified change", appId: id, env: p.environment, repo: nameOf(r), repoKey: r.repo, word, weight, mark: null });
     }
   }
   return rows;
@@ -340,12 +503,12 @@ async function hashText(text: string): Promise<string> {
 /** The lines a yes is for, the two fields that make them, and the yes. Pure in its props. */
 export function PlacePanel({ repo, start, port, lines, found, fixed, busy, ready, onStart, onPort, onYes, onClose }: { repo: string; start: string; port: string; lines: string; /** Loki found a start command */ found: boolean; /** this page cannot confirm changed lines */ fixed: boolean; busy: boolean; ready: boolean; onStart: (v: string) => void; onPort: (v: string) => void; onYes: () => void; onClose: () => void }) {
   return (
-    <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (ready) onYes(); }}>
+    <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) onYes(); }}>
       <p>Loki will write these lines into .loki/policies.json of {repoName(repo)}. Nothing is started by this. The app then runs on this computer only, not on the internet.</p>
       {fixed ? <Note>This browser cannot confirm a changed line over this address, so the fields are read only. Open the Hub over https or on its own computer to change them.</Note> : null}
       <TextField label="Start command" kind="code" value={start} readOnly={fixed} onChange={(e) => onStart(e.target.value)} autoComplete="off" help={found ? undefined : "Loki found no start command for this app. Write the command that starts it and reads the port from PORT."} />
       <TextField label="Port" kind="code" value={port} readOnly={fixed} onChange={(e) => onPort(e.target.value)} autoComplete="off" help="The app answers on this port of this computer." />
-      <pre className="lk-code">{lines}</pre>
+      {lines ? <pre className="lk-code">{lines}</pre> : <p className="lk-f2 lk-sm" role="status">Enter a start command and a port from 1 to 65535 to review the policy.</p>}
       <div className="lk-line"><Button type="submit" kind="main" busy={busy} disabled={!ready}>Set it up</Button><Button onClick={onClose}>Cancel</Button></div>
     </form>
   );
@@ -354,26 +517,30 @@ export function PlacePanel({ repo, start, port, lines, found, fixed, busy, ready
 /** One first place: the press reads the proposal, the yes sends the hash of the lines shown, and lines that changed meanwhile are read again. */
 export function SetUpPlace({ repo, name = repoName(repo), onDone }: { repo: string; name?: string; onDone: (say: string) => void }) {
   const [p, setP] = useState<Proposal | null>(null), [start, setStart] = useState(""), [port, setPort] = useState(""), [made, setMade] = useState<{ lines: string; sha256: string } | null>(null);
+  const [hashError, setHashError] = useState("");
   const read = useAct(), send = useAct(), phone = usePhone(), fixed = !globalThis.crypto?.subtle;
   const fill = async (): Promise<void> => {
     const a = await hubGet<PlaceAnswer>(`/v1/ship/place?repo=${encodeURIComponent(repo)}`);
     if (a.has) return onDone(`${name} has a place already.`);
     if (!a.can || !a.proposal) throw new Error(a.why_not ?? "A place cannot be set up for this app from here.");
+    JSON.parse(a.proposal.lines);
     setP(a.proposal); setStart(a.proposal.start); setPort(String(a.proposal.port)); setMade(a.proposal);
   };
-  const same = !!p && start.trim() === p.start && port === String(p.port), good = start.trim() !== "" && /^\d+$/.test(port);
+  const same = !!p && start.trim() === p.start && port === String(p.port), good = start.trim() !== "" && /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
+  const lines = p ? same ? p.lines : good && !fixed ? placeLinesFor(p.lines, start.trim(), Number(port)) : "" : "";
+  const ready = good && !!made && !!lines && made.lines === lines;
   useEffect(() => {
     if (!p) return;
+    setHashError("");
     if (same) { setMade(p); return; }
     let live = true;
     setMade(null);
-    if (!good || fixed) return;
-    const lines = placeLinesFor(p.lines, start.trim(), Number(port));
-    void hashText(lines).then((sha256) => { if (live) setMade({ lines, sha256 }); });
+    if (!lines) return;
+    void hashText(lines).then((sha256) => { if (live) setMade({ lines, sha256 }); }, () => { if (live) setHashError("Could not review these policy lines. Reopen setup and try again."); });
     return () => { live = false; };
-  }, [p, start, port, same, good, fixed]);
+  }, [p, same, lines]);
   const yes = (): void => {
-    if (!made) return;
+    if (!ready || !made || send.busy) return;
     void send.act(async () => {
       try {
         const r = await sendJson<{ say: string }>("POST", "/v1/ship/place", { repo, start: start.trim(), port: Number(port), shown: made.sha256 });
@@ -388,7 +555,8 @@ export function SetUpPlace({ repo, name = repoName(repo), onDone }: { repo: stri
   return (
     <div data-testid="set-up-place">
       <div className={phone ? "lk-field" : "lk-line"}><Button full={phone} busy={read.busy} aria-expanded={!!p} onClick={() => (p ? setP(null) : void read.act(async () => { await fill(); return ""; }))}>Set up a place on this computer</Button></div>
-      {p ? <PlacePanel repo={name} start={start} port={port} lines={made?.lines ?? (good ? p.lines : "")} found={p.start !== ""} fixed={fixed} busy={send.busy} ready={good && !!made} onStart={setStart} onPort={setPort} onYes={yes} onClose={() => setP(null)} /> : null}
+      {p ? <PlacePanel repo={name} start={start} port={port} lines={lines} found={p.start !== ""} fixed={fixed} busy={send.busy} ready={ready} onStart={setStart} onPort={setPort} onYes={yes} onClose={() => setP(null)} /> : null}
+      {hashError ? <Note tone="bad">{hashError}</Note> : null}
       <Told said={read.said?.bad ? read.said : null} />
       <Told said={send.said?.bad ? send.said : null} />
     </div>
@@ -400,26 +568,33 @@ export interface DeploysViewProps {
   repos: readonly ShipRepo[] | null; err: { status: number; message: string } | null; onRetry: () => void;
   /** this viewer may accept and take back here (the Hub's owner, on its own machine) */ canDecide?: boolean; onDecided?: () => void;
   filter?: string;
-  /** drawn under the deploys */ after?: ReactNode; tab?: "now" | "history"; open?: string | null; at?: string | null; onOpen?: (id: string | null, at?: ShipEnvironment | null) => void;
+  /** drawn under the deploys */ after?: ReactNode; tab?: "now" | "history"; open?: string | null; at?: string | null; incident?: string | null; incidentRepo?: string | null; onOpen?: (id: string | null, at?: ShipEnvironment | null) => void;
 }
 /** The page, pure in its props. */
-export function DeploysView({ repos, filter, err, onRetry, canDecide = false, onDecided = () => undefined, after = null, tab = "now", open = null, at = null, onOpen = () => undefined, noPlace = [] }: DeploysViewProps) {
+export function DeploysView({ repos, filter, err, onRetry, canDecide = false, onDecided = () => undefined, after = null, tab = "now", open = null, at = null, incident = null, incidentRepo = null, onOpen = () => undefined, noPlace = [] }: DeploysViewProps) {
   const [placed, setPlaced] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "when", dir: "desc" });
   const [q, setQ] = useState(""), [result, setResult] = useState<string[]>([]), [env, setEnv] = useState<string[]>([]);
   const apps = useMemo(() => (repos ? appsOf(repos) : []), [repos]);
   const changes = useMemo(() => (repos ?? []).flatMap((r) => changesOf(r.programs ?? []).map((c) => ({ repo: r.repo, c }))), [repos]);
   const past = useMemo(() => (repos ? pastOf(repos) : []), [repos]);
-  const nothing = !!repos && repos.length === 0;
-  const deployButton = <Button kind="main" icon="ship" href={href.state("delivered")}>Deploy a piece of work</Button>;
+  const deployButton = <Button kind="main" icon="ship" href={href.state("delivered", filter ? { repo: repoName(filter) } : undefined)}>Deploy a piece of work</Button>;
   const scope = filter ? `?repo=${encodeURIComponent(filter)}` : "";
   const tabs = <Tabs label="Live" current={tab} tabs={[{ id: "now", label: "Now", href: href.hub("deploys") + scope }, { id: "history", label: "History", href: "#live/history" + scope, count: past.length }]} />;
-  const selected = tab === "history" ? past.find((p) => p.move && p.id === open) : null;
+  const routeEnv = ENVS.find((env) => env === at) ?? null, validEnv = at == null || routeEnv !== null;
+  const selected = tab === "history" && validEnv ? onlyMatch(past, p => p.id === open && (!routeEnv || p.env === routeEnv) &&
+    (incidentRepo === null || (!!routeEnv && filter === p.repoKey && "commit" in p.line && hostedPaymentDeployment(p.line) && p.line.incident_repo === incidentRepo)) &&
+    (incident === null || (incidentId.test(incident) && !!routeEnv && filter === p.repoKey && paymentRepoKey.test(p.repoKey) && !p.move &&
+      ("commit" in p.line) && hostedPaymentDeployment(p.line)))) : null;
+  const record = selected && selected.line.kind !== "program" ? selected.line : undefined;
   const openCell = (id: string, where: ShipEnvironment): void => onOpen(id, where);
-  const openApp = apps.find((a) => a.id === open) ?? null, openChange = tab === "history" ? null : changes.find((x) => `change:${x.c.program}` === open) ?? null;
+  const openApp = !validEnv ? null : onlyMatch(apps, a => a.id === (selected?.appId ?? (tab === "now" ? open : null)));
+  const openChange = tab === "history" || !validEnv ? null : onlyMatch(changes, x =>
+    (!routeEnv || x.c.latest.environment === routeEnv) && (programId(x.repo, x.c.program) === open || `change:${x.c.program}` === open));
   const close = (): void => onOpen(null);
 
-  if (err && (err.status === 403 || err.status === 404)) return <><div className="lk-scroll"><Empty icon="lock" title="What is live is read on the computer that runs this Hub" action={<Button href={href.state("all")}>See all work</Button>} center>Open the Hub there.</Empty></div></>;
+  if (err && [401, 403, 404].includes(err.status)) return <div className="lk-scroll"><Empty icon="lock" title="The Hub could not confirm access to deployment history"
+    action={<Button onClick={onRetry}>Check access again</Button>} center>Check your sign-in and organization. For local deployment controls, open the Hub on its own machine.</Empty></div>;
   if (err) return <div className="lk-scroll"><ErrorNote what={err.message} who="Reading what was deployed failed." action={<Button onClick={onRetry}>Try again</Button>} /></div>;
   if (!repos) return <><div className="lk-scroll lk-pad"><Loading what="Reading what was deployed" rows={5} /></div></>;
   const places = noPlace.length || placed ? (
@@ -428,16 +603,16 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
       {placed ? <Note tone="ok">{placed}</Note> : null}
       {noPlace.map((n) => (
         <div key={n.repo} className="lk-field">
-          <p>{nameOf(n)} has an app and no place to run it.</p>
-          {canDecide ? <SetUpPlace repo={n.repo} name={nameOf(n)} onDone={(say) => { setPlaced(say); onDecided(); }} /> : null}
+          <p><a className="lk-link" href={href.repo(n.repo)}>{nameOf(n)}</a> needs a place to run.</p>
+          {canDecide ? <SetUpPlace repo={n.repo} name={nameOf(n)} onDone={(say) => { setPlaced(say); onDecided(); }} /> : <p className="lk-f2 lk-sm">Ask the Hub owner to set up a place on the Hub computer.</p>}
         </div>
       ))}
     </section>
   ) : null;
-  if (tab !== "history" && (nothing || (apps.length === 0 && past.length === 0 && changes.length === 0))) return <div className="lk-scroll">{places}<Empty icon="ship" title="Nothing has been deployed through this Hub yet." action={deployButton} center>An app gets a place first, then you put a build in it.</Empty>{after}</div>;
+  if (!open && tab !== "history" && apps.length === 0 && past.length === 0 && changes.length === 0) return <div className="lk-scroll"><div className="lk-pad lk-nobot">{tabs}</div>{places}{noPlace.length ? null : <Empty icon="ship" title={filter ? "No deployments for this repository" : "No deployments recorded"} action={filter ? <Button href={href.repo(filter)}>Open repository</Button> : deployButton} center>Set up a place for an app before deploying its first build.</Empty>}{after}</div>;
 
   const held = apps.flatMap((a) => ENVS.filter((e) => a.cells[e].mark === "Held").map((e) => ({ id: `${a.id}|${e}`, a, env: e }))), waiting = changes.filter(({ c }) => standingOf(c.latest) === "waiting");
-  const heldGroups: Group<{ id: string; a?: App; env?: ShipEnvironment; change?: Change }>[] = held.length + waiting.length ? [{ id: "held", label: "Held", count: held.length + waiting.length, rows: [...held.map((h) => ({ id: h.id, a: h.a, env: h.env })), ...waiting.map(({ c }) => ({ id: `change:${c.program}`, change: c }))] }] : [];
+  const heldGroups: Group<{ id: string; a?: App; env?: ShipEnvironment; change?: Change }>[] = held.length + waiting.length ? [{ id: "held", label: "Held", count: held.length + waiting.length, rows: [...held.map((h) => ({ id: h.id, a: h.a, env: h.env })), ...waiting.map(({ repo, c }) => ({ id: programId(repo, c.program), change: c }))] }] : [];
   const heldCols: Column<{ id: string; a?: App; env?: ShipEnvironment; change?: Change }>[] = [
     { key: "what", label: "Held", cell: (h) => <span className="lk-line"><span className="lk-cut"><b className="lk-name">{h.a ? `${h.a.name} to ${h.env}` : changeName(h.change!.latest)}</b> <span className="lk-f2">{h.a ? "held, waiting for a yes" : "waits for a yes at one of its steps"}</span></span></span> },
     { key: "age", label: "Held since", w: 124, num: true, cell: (h) => <Time at={h.a ? h.a.cells[h.env!].at : h.change!.latest.at} /> },
@@ -473,12 +648,13 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
     { key: "who", label: "Who", w: 150, cell: (p) => (p.line.trusted ? p.line.by : null) ?? <span className="lk-f3">not recorded</span> },
     { key: "when", label: "When", w: 120, num: true, sortable: true, cell: (p) => <Time at={p.line.at} /> },
   ];
-  const readEntry = (p: Past): void => onOpen(p.appId, (ENVS as readonly string[]).includes(p.env) ? (p.env as ShipEnvironment) : null);
+  const readEntry = (p: Past): void => onOpen(p.id, (ENVS as readonly string[]).includes(p.env) ? (p.env as ShipEnvironment) : null);
   const histSummary = (p: Past): Summary => ({ title: p.app, facts: `${cap(p.env)}, ${p.repo}, ${ago(p.line.at)}`, right: p.mark ? <PlaceWord word={p.mark} /> : <StateWord word={p.word} weight={p.weight} /> });
 
-  const panel = selected?.move ? <SidePanel held title={selected.app} onClose={close} label="Recorded change across repositories"><RecordedMove p={selected.move} /></SidePanel>
-    : openApp ? <AppPanel key={openApp.id} a={openApp} at={(ENVS as readonly string[]).includes(at ?? "") ? (at as ShipEnvironment) : null} canDecide={canDecide} onDecided={onDecided} onClose={close} />
-    : openChange ? <SidePanel held title={changeName(openChange.c.latest)} onClose={close} label="A change across repositories"><ChangeView repo={openChange.repo} c={openChange.c} canDecide={canDecide} onDone={onDecided} /></SidePanel> : null;
+  const panelEnv = record?.environment ?? routeEnv;
+  const panel = selected?.move ? <SidePanel held title={selected.app} onClose={close} label="Recorded change across repositories"><RecordedMove p={selected.move} repo={selected.repoKey} /></SidePanel>
+    : openApp && (incident === null || selected) ? <AppPanel key={JSON.stringify([selected?.id ?? openApp.id, panelEnv, tab, incident])} a={openApp} record={record} incident={incident} at={panelEnv} historical={tab === "history"} canDecide={canDecide && tab !== "history"} onDecided={onDecided} onClose={close} onAllPlaces={() => onOpen(openApp.id)} />
+    : openChange ? <SidePanel held title={changeName(openChange.c.latest)} onClose={close} label="A change across repositories"><ChangeView key={programId(openChange.repo, openChange.c.program)} repo={openChange.repo} c={openChange.c} canDecide={canDecide} onDone={onDecided} /></SidePanel> : open ? <SidePanel held title="Record unavailable" onClose={close}><p>The requested identity does not match a single record in this repository and environment. Choose the entry directly from Live.</p></SidePanel> : null;
 
   if (tab === "history") {
     return (
@@ -489,9 +665,9 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
           { key: "env", label: "Environment", value: env, onChange: setEnv, options: envs.map((v) => ({ value: v, label: cap(v) })) },
         ]} /> : null}
         <div className="lk-scroll" tabIndex={0}>
-          {open?.startsWith("move:") && !selected ? <Note tone="warn">That move is unavailable in this history.</Note> : null}
+          {!selected && !openApp && (open?.startsWith("move:") || open?.startsWith("app:")) ? <Note tone="warn">That move is unavailable in this history.</Note> : null}
           {changes.length ? <p className="lk-pad lk-f2 lk-sm">Recorded moves and their individual steps. A request blocked before it starts may have no entry.</p> : null}
-          <DataTable<Past> label="Deploy history" columns={histCols} rows={sorted} rowId={(p) => p.id} sort={sort} onSort={onSort} openId={selected?.id ?? (openApp ? undefined : null)}
+          <DataTable<Past> label="Deploy history" columns={histCols} rows={sorted} rowId={(p) => p.id} sort={sort} onSort={onSort} openId={selected?.id ?? null} panel={!!panel}
             onPeek={readEntry} onOpen={readEntry} summary={histSummary}
             empty={!past.length ? <Empty icon="ship" title="No rollout history yet" center>Deployments, rehearsals and rollbacks appear here once recorded.</Empty> : <Empty icon="search" title="Nothing in the record matches" action={<Button onClick={() => { setQ(""); setResult([]); setEnv([]); }}>Clear filters</Button>} center>Try fewer filters.</Empty>} />
         </div>
@@ -508,7 +684,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
         {heldGroups.length ? <DataTable label="Held for a yes" columns={heldCols} rows={[]} groups={heldGroups} rowId={(h) => h.id} summary={(h) => ({ title: h.a ? `${h.a.name} to ${h.env}` : changeName(h.change!.latest), facts: "held, waiting for a yes" })} onPeek={(h) => (h.a ? openCell(h.a.id, h.env!) : onOpen(h.id))} /> : null}
         <DataTable<App> label="What is live where" columns={matrixCols} rows={apps} rowId={(a) => a.id} openId={openApp?.id ?? null} panel={!!panel} onPeek={(a) => onOpen(a.id)} summary={sumry}
           empty={<Empty icon="ship" title="No app has a place yet." center />} />
-        {changes.length ? <DataTable<{ repo: string; c: Change }> label="Changes across repositories" columns={changeCols} rows={changes} rowId={({ c }) => `change:${c.program}`} openId={openChange ? `change:${openChange.c.program}` : null} panel={!!panel} onPeek={({ c }) => onOpen(`change:${c.program}`)} summary={({ c }) => ({ title: changeName(c.latest), facts: `${cap(c.latest.environment)} of ${c.latest.target}, ${ago(c.latest.at)}`, right: <StandWord p={c.latest} /> })} /> : null}
+        {changes.length ? <DataTable<{ repo: string; c: Change }> label="Changes across repositories" columns={changeCols} rows={changes} rowId={({ repo, c }) => programId(repo, c.program)} openId={openChange ? programId(openChange.repo, openChange.c.program) : null} panel={!!panel} onPeek={({ repo, c }) => onOpen(programId(repo, c.program))} summary={({ c }) => ({ title: changeName(c.latest), facts: `${cap(c.latest.environment)} of ${c.latest.target}, ${ago(c.latest.at)}`, right: <StandWord p={c.latest} /> })} /> : null}
         {after}
       </div>
       {panel}
@@ -519,20 +695,46 @@ const only = (repos: readonly ShipRepo[]): string => (repos.length === 1 ? `, ${
 
 export function Deploys() {
   const route = useRoute();
-  const [repos, setRepos] = useState<ShipRepo[] | null>(null), [canDecide, setCanDecide] = useState(false);
-  const [err, setErr] = useState<DeploysViewProps["err"]>(null), [noPlace, setNoPlace] = useState<readonly NoPlace[]>([]);
   const [again, setAgain] = useState(0);
-  const filter = route.query?.["repo"];
+  const token = authToken(), hub = base();
+  type HistoryRead = { token: typeof token; hub: string; request: number };
+  const [read, setRead] = useState<(HistoryRead & { history: Awaited<ReturnType<typeof getShipHistory>> }) |
+    (HistoryRead & { error: NonNullable<DeploysViewProps["err"]> })>();
+  const fresh = read?.request === again && read.token === token && read.hub === hub ? read : undefined;
+  const history = fresh && "history" in fresh ? fresh.history : null;
+  const err = fresh && "error" in fresh ? fresh.error : null;
+  const repos = history?.repos ?? null, noPlace = history?.no_place ?? [];
+  const filter = route.query?.["repo"], app = route.query?.["app"];
   useFrame({ title: "Live", repo: filter ?? null, ownMain: !!repos }); // Deploy a piece of work is the press of this page
+  const retry = useCallback((): void => setAgain(n => n + 1), []);
+  useEffect(() => {
+    const visible = () => { if (document.visibilityState === "visible") retry(); };
+    window.addEventListener("focus", visible);
+    document.addEventListener("visibilitychange", visible);
+    window.addEventListener("loki-hub-changed", retry);
+    return () => {
+      window.removeEventListener("focus", visible);
+      document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener("loki-hub-changed", retry);
+    };
+  }, [retry]);
   useEffect(() => {
     let live = true;
-    getShipHistory().then((x) => { if (live) { setErr(null); setRepos(x.repos); setCanDecide(x.can_decide === true); setNoPlace(x.no_place ?? []); } }).catch((e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
+    const current = () => live && token === authToken() && hub === base();
+    const scope = { token, hub, request: again };
+    get<Awaited<ReturnType<typeof getShipHistory>>>("/v1/ship/history", { fresh: true }).then(value => {
+      if (current()) setRead({ ...scope, history: value });
+    }, (e: unknown) => {
+      if (current()) setRead({ ...scope, error: { status: e instanceof HttpError ? e.status : 0, message: (e as Error).message } });
+    });
     return () => { live = false; };
-  }, [again]);
-  const retry = useCallback((): void => setAgain((n) => n + 1), []);
+  }, [again, token, hub]);
   // the held count is part of Needs you: the rest of the page reads it again
-  const decided = useCallback((): void => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }, []);
-  const onOpen = useCallback((id: string | null, at?: ShipEnvironment | null): void => setQuery({ open: id, at: id ? at ?? null : null }), []);
-  return <><div className="lk-pad lk-nobot"><PageHead title="Live" /></div><DeploysView filter={filter} repos={repos && filter ? repos.filter((r) => isNamed(r, filter)) : repos} err={err} onRetry={retry} noPlace={filter ? noPlace.filter((n) => isNamed(n, filter)) : noPlace} canDecide={canDecide} onDecided={decided} after={<Moved repo={filter ? repoName(filter) : undefined} />}
-    tab={route.tab === "history" ? "history" : "now"} open={route.query?.["open"] ?? null} at={route.query?.["at"] ?? null} onOpen={onOpen} /></>;
+  const decided = useCallback((): void => { window.dispatchEvent(new Event("loki-hub-changed")); }, []);
+  const onOpen = useCallback((id: string | null, at?: ShipEnvironment | null): void => setQuery({ ...route.query, open: id, app: null, incident: null, incident_repo: null, at: id ? at ?? null : null }), [route.query]);
+  const scoped = repos && filter ? repos.filter(r => repoMatches(r.repo, filter)) : repos;
+  const appScope = filter && app && scoped?.length === 1 ? appId(scoped[0]!.repo, app) : null;
+  const selected = route.query?.["open"], open = app ? appScope && (!selected || selected === appScope) ? appScope : "unavailable-app" : selected ?? null;
+  return <><div className="lk-pad lk-nobot"><PageHead title="Live" /></div><DeploysView key={filter ?? ""} filter={filter} repos={scoped} err={err} onRetry={retry} noPlace={filter ? noPlace.filter(n => repoMatches(n.repo, filter)) : noPlace} canDecide={history?.can_decide === true} onDecided={decided} after={<Moved repo={filter ? repoName(filter) : undefined} />}
+    tab={route.tab === "history" ? "history" : "now"} open={open} at={route.query?.["at"] ?? null} incident={route.query?.["incident"] ?? null} incidentRepo={route.query?.["incident_repo"] ?? null} onOpen={onOpen} /></>;
 }

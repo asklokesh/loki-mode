@@ -6,7 +6,7 @@
 #   (The sample's one test is the old one, which passes without the change as well, so a run that could test reads
 #   NOT PROVEN with that reason; VERIFIED needs a check that fails without the change, util/label_gate.ts.)
 #   real tool on PATH:   the tests run and pass through the real mvn / gradle / dotnet.
-#                        Needs the tool and its package registry; otherwise it prints SKIP, and
+#                        Runs in a separate tool and registry profile from offline enterprise. Missing coverage prints SKIP, and
 #                        LOKI_STACKS_REQUIRE=1 (set it on a machine that has all three tools) turns a
 #                        SKIP into a failure.
 #   tool missing:        a PATH with no mvn / gradle / dotnet / javac: the outcome is not VERIFIED and
@@ -158,10 +158,12 @@ REALPATH_ENV="$PATH"
 # ---------------------------------------------------------------- real tool legs
 for spec in maven:mvn gradle:gradle dotnet:dotnet; do
     stack="${spec%%:*}"; tool="${spec##*:}"
-    if ! command -v "$tool" >/dev/null 2>&1; then
-        skip_or_fail "$stack real tool" "$tool is not on PATH"
+    if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] || [ -n "${LOKI_OFFLINE_DEPENDENCIES_ROOT:-}" ]; then
+        skip_or_fail "$stack-real-tool" "requires a separate tool and package-registry profile"
+    elif ! command -v "$tool" >/dev/null 2>&1; then
+        skip_or_fail "$stack-real-tool" "$tool is not on PATH"
     elif ! network_for "$stack"; then
-        skip_or_fail "$stack real tool" "$tool is present but its package registry is unreachable"
+        skip_or_fail "$stack-real-tool" "$tool is present but its package registry is unreachable"
     else
         new_repo "$stack" "real-$stack"
         run_loki "$stack" "real-$stack" "$FIX/bin:$REALPATH_ENV"
@@ -188,7 +190,7 @@ if [ -f "$T/missing-maven/repo/.loki/state/repo-profile.json" ]; then
     NT="$(python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])); print(sum(1 for c in p["commands"] if c.get("kind")=="test"))' "$T/missing-maven/repo/.loki/state/repo-profile.json")"
     [ "$NT" = 0 ] && ok "maven tool missing: the persisted repo profile holds no test row (baseline and brief unchanged)" || bad "maven tool missing: repo-profile.json holds $NT test row(s)"
 else
-    echo "  SKIP: persisted-profile check: no repo-profile.json was written by this run"
+    bad "maven tool missing: no repo-profile.json was written by this run"
 fi
 DOC="$(cd "$T/missing-maven/repo" && PATH="$FIX/bin:$CLEAN" ${TO[@]+"${TO[@]}"} "$BASH_BIN" "$ROOT/bin/loki" doctor --repo 2>&1)"
 case "$DOC" in *"mvn -B test"*"Apache Maven"*) ok "doctor --repo shows the maven command and how to install Maven" ;; *) bad "doctor --repo does not show 'mvn -B test' and 'Apache Maven'"; printf '%s\n' "$DOC" | tail -20 | sed 's/^/    | /' ;; esac

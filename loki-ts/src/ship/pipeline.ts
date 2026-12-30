@@ -43,8 +43,12 @@ async function throughPipeline(r: DeployRequest, action: "deploy" | "rollback"):
     if (!r.resumePipeline) {
       const start = await gh(["workflow", "run", spec.workflow, "--repo", repo, ...(spec.ref ? ["--ref", spec.ref] : []), ...Object.entries(inputs).flatMap(([k, v]) => ["-f", `${k}=${v}`])]);
       // A failed acknowledgment can follow a successful dispatch. Only the original invocation may be watched.
-      if (start.code !== 0) return signed ? unknown() : { ...failed(`the pipeline did not start: ${(start.stderr || start.stdout).trim().split("\n")[0]!.slice(0, 200)}`),
-        ...(guarded ? { unsure: true } : {}) };
+      if (start.code !== 0) {
+        const detail = (start.stderr || start.stdout).trim().split("\n")[0] ?? "";
+        const rejected = /(?:^|: )HTTP (?:400|401|403|404|422)(?::|\s|$)/.test(detail);
+        if (signed || guarded || !rejected) return unknown();
+        return failed(`the pipeline rejected dispatch: ${detail.slice(0, 200)}`);
+      }
     }
     const every = (spec.poll_s ?? 10) * 1000;
     const watch = (spec.watch_s ?? 1800) * 1000;

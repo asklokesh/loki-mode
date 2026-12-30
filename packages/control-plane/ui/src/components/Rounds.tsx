@@ -13,7 +13,7 @@ const ended = (t: string): string => `${firstSentence(t, 280).replace(/[.\s]+$/,
 
 function Move({ m }: { m: RoundMove }) {
   return (
-    <p className="lk-text"><b>Moved to a stronger model{m.from ? <> from {m.from}</> : null} to {m.to}.</b> {m.reason ? `Why: ${ended(m.reason)}` : "The run recorded no reason."}{m.by === "model" ? " A model decided this." : m.by === "rule" ? " Loki's own rule decided this." : ""}</p>
+    <p className="lk-text lk-long"><b>Changed model{m.from ? <> from {m.from}</> : null} to {m.to}.</b> {m.reason ? ended(m.reason) : "The run recorded no reason."}{m.by === "model" ? " A model decided this." : m.by === "rule" ? " Loki's own rule decided this." : ""}</p>
   );
 }
 
@@ -31,7 +31,7 @@ function One({ r, last, running }: { r: Round; last: boolean; running: boolean }
       {r.n > 1 ? (
         <div className="lk-sect">
           <h2 className="lk-h2">What was sent back</h2>
-          {went ? <ul className="lk-text">{r.sent_back.map((g) => <li key={g.name} className="lk-cut">{g.name}{g.count > 1 ? ` (${g.count} times)` : ""}</li>)}</ul> : null}
+          {went ? <ul className="lk-text">{r.sent_back.map((g) => <li key={g.name} className="lk-long">{g.name}{g.count > 1 ? ` (${g.count} times)` : ""}</li>)}</ul> : null}
           {r.withheld ? <p className="lk-text">{r.withheld} independent check{s(r.withheld)} did not pass. The builder was told only that, so what {r.withheld === 1 ? "it runs" : "they run"} is not shown here.</p> : null}
           {!went && !r.withheld ? <p className="lk-text">{last && running ? "It is written down when the round ends." : "The run did not record what went back."}</p> : null}
         </div>
@@ -48,7 +48,7 @@ function Argued({ r }: { r: StoryRound }) {
     <li>{r.loop === "review" ? "After review" : "To close open items"} (round {r.n}): {r.raised} raised, {r.closed === null ? "closed not measured" : `${r.closed} closed`}, {r.declined} declined. Size {sizeWords(r.size)}.{r.again.length > 0 ? <> Changed again: <span className="lk-mono">{r.again.join(", ")}</span>.</> : null}{r.kept ? "" : " Undone."}</li>
   );
 }
-function Held({ f }: { f: StoryAskedItem }) { return <li className="lk-cut">{f.words}{f.why_not ? ` (${f.why_not})` : ""}</li>; }
+function Held({ f }: { f: StoryAskedItem }) { return <li className="lk-long">{f.words}{f.why_not ? ` (${f.why_not})` : ""}</li>; }
 
 /** The story of how the change was argued over: each round on expand, the findings that hold it and where they point, and what the asked reader said. */
 function Argument({ story, prUrl }: { story: Story; prUrl: string | null }) {
@@ -89,7 +89,7 @@ function Argument({ story, prUrl }: { story: Story; prUrl: string | null }) {
 export function Rounds({ rounds, built, running, cut, story = null }: { rounds: readonly Round[]; built: RunDetail | RunRow; running: boolean; cut: boolean; story?: Story | null }) {
   const st = built as RunStatement;
   const moves = rounds.reduce((t, r) => t + r.moves.length, 0);
-  const back = rounds.length - 1;
+  const back = Math.max(0, rounds.length - 1);
   const total = roundTotal(rounds);
   const engine = story?.rounds?.line ?? null; // the engine's own sentence; the page words it only for runs sealed by an older Loki
   const prUrl = (built as RunRow).pr_url ?? (built as RunDetail).delivery?.pr_url ?? null;
@@ -98,13 +98,13 @@ export function Rounds({ rounds, built, running, cut, story = null }: { rounds: 
       <div className="lk-sect">
         <h2>Why it took what it took</h2>
         {engine ? (
-          <p className="lk-text">{engine}{back < 1 ? "" : ` The list below shows the ${back === 1 ? "one time" : `${back} times`} it went back to repair a failed check or close an open item.`}{moves === 0 ? "" : ` It moved to a stronger model ${moves === 1 ? "once" : `${moves} times`}.`}</p>
-        ) : (
-          <p className="lk-text">{back === 0 ? (running ? "Nothing has gone back to the builder so far." : "It was built in one round. Nothing went back to the builder.") : `Work went back to the builder ${back === 1 ? "once" : `${back} times`}.`} {moves === 0 ? "It stayed on one model." : `It moved to a stronger model ${moves === 1 ? "once" : `${moves} times`}.`}</p>
+          <p className="lk-text">{engine}{back < 1 ? "" : ` The list below shows the ${back === 1 ? "one time" : `${back} times`} it went back to repair a failed check or close an open item.`}{moves === 0 ? "" : ` It changed models ${moves === 1 ? "once" : `${moves} times`}.`}</p>
+        ) : rounds.length === 0 ? <p className="lk-text">No build round was recorded in the available events.</p> : (
+          <p className="lk-text">{back === 0 ? "One build round was recorded." : `Work went back to the builder ${back === 1 ? "once" : `${back} times`}.`} {moves === 0 ? "No model changes were recorded." : `It changed models ${moves === 1 ? "once" : `${moves} times`}.`}</p>
         )}
         {story ? <Argument story={story} prUrl={prUrl} /> : null}
         <FactList items={[
-          ["Built with", st.adapter ? `${st.adapter}${st.adapter_version ? ` ${st.adapter_version}` : ""}` : "not recorded"], ["Model", built.model ?? "not recorded"], ["Built at", st.endpoint ?? "not recorded"], ["Label rules", st.label_version ?? "not recorded"], [running ? "Spent so far" : "Spent", roundMoney(total)], ["Odd input", story?.odd_input ?? null]]} />
+          ["Built with", st.adapter ? `${st.adapter}${st.adapter_version ? ` ${st.adapter_version}` : ""}` : "not recorded"], ["Model", built.model ?? "not recorded"], ["Built at", st.endpoint ?? "not recorded"], ["Label rules", st.label_version ?? "not recorded"], [running ? "Spent so far" : "Spent", rounds.length ? roundMoney(total) : "not measured"], ["Odd input", story?.odd_input ?? null]]} />
         {cut ? <p className="lk-f3 lk-sm">This run has more events than the page reads, so rounds and dollars may be missing.</p> : null}
       </div>
       <ol className="lk-rows">{rounds.map((r, i) => <One key={r.n} r={r} last={i === rounds.length - 1} running={running} />)}</ol>

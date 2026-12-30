@@ -64,7 +64,10 @@ export function buildRecords(recs: { iter: string; rec: Rec }[], expected: numbe
   if (ambiguous.length > 0) out.resume = "ambiguous"; else if (separate.length > 0) out.resume = "separate"; else if (delta.length > 0) out.resume = "delta";
   if (recs.length === 0 || recs.length !== expected) return out;
   const turns = recs.map((r) => r.rec["num_turns"]);
-  if (turns.every((t) => typeof t === "number")) out.turns = (turns as number[]).reduce((a, b) => a + b, 0);
+  if (turns.every((t): t is number => typeof t === "number" && Number.isSafeInteger(t) && t >= 0)) {
+    const total = turns.reduce((a, b) => a + b, 0);
+    if (Number.isSafeInteger(total)) out.turns = total;
+  }
   if (recs.every((r) => typeof r.rec["cache_creation_5m_tokens"] === "number" && typeof r.rec["cache_creation_1h_tokens"] === "number")) {
     out.cache_creation_main_loop = { ephemeral_5m_tokens: recs.reduce((a, r) => a + num(r.rec["cache_creation_5m_tokens"]), 0), ephemeral_1h_tokens: recs.reduce((a, r) => a + num(r.rec["cache_creation_1h_tokens"]), 0) };
   }

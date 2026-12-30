@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { create, type CreateIn } from "./record.ts";
 import { changeTry, forecast, isGood, isGoodLabel, isStood, pilotPast } from "./counts.ts";
 import { reviewCallers, sampleOut, whyLeft } from "./scope.ts";
-import { blockedBy, mergeWaits, ownerFull, pickPilot, proposeWaves, waitsOf, withNeeds } from "./waves.ts";
+import { blockedBy, mergeWaits, ownerFull, pendingCycle, pickPilot, proposeWaves, waitsOf, withNeeds } from "./waves.ts";
 import { answerNote, briefFor, editWay, headOfAnswer, runEnvFor, writeWay } from "./way.ts";
 import { changeIdOf } from "./record.ts";
 import {
@@ -433,9 +433,11 @@ async function runWave(rec: WideRecord, deps: WideDeps, w: Wave): Promise<boolea
     // Someone who may start is kept back only by an owner's limit of open pull requests: that ends when a pull request is merged, so nobody is asked.
     if (waiting.length > 0 && !waiting.some((i) => blockedBy(rec, i).length === 0)) {
       const blockers = [...new Set(waiting.flatMap((i) => blockedBy(rec, i)))];
+      const cycle = pendingCycle(rec, waiting);
       const decidable = blockers.filter((r) => { const b = findItem(rec, r); return b !== undefined && b.state === "ended" && !isGood(b) && !isStood(b); });
       const unmerged = [...new Set(waiting.flatMap((i) => mergeWaits(rec, i)))];
-      if (decidable.length === 0 && unmerged.length > 0 && unmerged.length === blockers.length) holdForMerge(rec, deps, w.n, unmerged);
+      if (cycle.length) hold(rec, deps, `Wave ${w.n}: ${cycle.join(", ")} depend on each other. Leave a member out of this change or stop and plan a compatible first step.`, w.n, cycle);
+      else if (decidable.length === 0 && unmerged.length > 0 && unmerged.length === blockers.length) holdForMerge(rec, deps, w.n, unmerged);
       else hold(rec, deps, `Wave ${w.n}: ${waiting.length} wait for ${blockers.length} that did not come out good or are not yet in a wave.`, w.n, decidable);
       deps.save(rec);
       return true;
@@ -708,6 +710,8 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
       const unsure = w.items.filter((i) => i.place === "unsure").map((i) => i.repo);
       if (unsure.length > 0) return no(400, "unsure_left", "Some repositories are still unsure: put each one in or out.", unsure);
       if (ins.length === 0) return no(400, "nothing_in", "Nothing is in the change yet.");
+      const cycle = pendingCycle(w, ins);
+      if (cycle.length) return no(409, "bad_plan", "These repositories depend on each other. Revise the scope or plan a compatible first step before approving it.", cycle);
       w.scope_approved = { by, at, items_sha256: itemsHash(w) };
       pending.push({ kind: "wide.scope.approved", data: { items_sha256: w.scope_approved.items_sha256, in: ins.length, pilot: w.waves[0]?.repos ?? [] } });
       const pilot = w.waves.find((x) => x.n === 0);

@@ -88,8 +88,8 @@ export function sumResultCosts(lokiRoot: string, iterations: string[], context: 
       sources.push(path);
       continue;
     }
-    // The file parsed, so its tokens are real even when total_cost_usd is absent (a tokens-only session): capture them regardless of a dollar figure below (dropping them was the E-06 bug).
-    if (typeof rec["input_tokens"] === "number" || typeof rec["output_tokens"] === "number") tokenSessions++; // a file that reported no token key is unknown, not a measured zero (reviewer cost records)
+    // Capture finite token readings even when the session has no dollar figure. A reported zero counts as measured.
+    if (Number.isFinite(rec["input_tokens"]) || Number.isFinite(rec["output_tokens"])) tokenSessions++;
     const inTok = num(rec["input_tokens"]);
     const outTok = num(rec["output_tokens"]);
     const cacheR = num(rec["cache_read_tokens"]);
@@ -98,8 +98,8 @@ export function sumResultCosts(lokiRoot: string, iterations: string[], context: 
     out.output_tokens += outTok;
     out.cache_read_tokens += cacheR;
     out.cache_creation_tokens += cacheC;
-    if (typeof rec["cache_read_tokens"] === "number") readSeen++;
-    if (typeof rec["cache_creation_tokens"] === "number") creationSeen++;
+    if (Number.isFinite(rec["cache_read_tokens"])) readSeen++;
+    if (Number.isFinite(rec["cache_creation_tokens"])) creationSeen++;
     if (typeof rec["duration_ms"] === "number" && Number.isFinite(rec["duration_ms"])) { out.duration_ms = (out.duration_ms ?? 0) + rec["duration_ms"]; durSeen++; }
     if (out.router) out.router["requests_total"] += num(rec["requests_total"]);
     if (out.router) out.router["requests_over_100k"] += num(rec["requests_over_100k"]);

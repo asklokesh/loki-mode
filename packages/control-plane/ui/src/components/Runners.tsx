@@ -10,7 +10,7 @@ import { useStops } from "../lib/data";
 import { hubGet } from "../lib/pages";
 import { setQuery, useRoute } from "../lib/router";
 import { useDo } from "./Admin";
-import { Button, Dialog, MenuButton, PageHead, Select, SidePanel, TextField, CopyButton, Tip } from "./Controls";
+import { Button, ConfirmDialog, Dialog, MenuButton, PageHead, Select, SidePanel, TextField, CopyButton, Tip } from "./Controls";
 import { StateWord, type Weight } from "./LabelWord";
 import { DataTable, FilterBar, type Column, type Group, type Summary } from "./Table";
 import { Empty, ErrorNote, FactList, Loading, Money, Note, NotAllowed, Time } from "./Status";
@@ -55,12 +55,12 @@ const stateWord = (r: Runner): React.ReactNode => <StateWord word={stateOf(r)[0]
 const nameNote = (r: Runner): string => (r.identity === "local" ? "This Hub's machine" : r.identity === "recorded" ? "From its runs" : "");
 const seen = (r: Runner): React.ReactNode => (r.identity !== "reported" ? <>Last run <Time at={r.last_heard_at} /></> : <Time at={r.last_heard_at} />);
 
-const settingsText = (origin: string | null): string => `export LOKI_CONTROL_URL=${origin ?? "<this Hub's address>"}\nexport LOKI_CONTROL_TOKEN=...   # a token this Hub accepts\nloki start owner/repo#123`;
+const settingsText = (origin: string | null): string => `export LOKI_CONTROL_URL='${origin ?? "https://your-hub.example.com"}'\nexport LOKI_CONTROL_TOKEN='REPLACE_WITH_YOUR_RUNNER_TOKEN'`;
 
 function AddPanel({ origin, onClose }: { origin: string | null; onClose: () => void }) {
   return (
     <SidePanel held title="Add a runner" onClose={onClose} label="Add a runner">
-      <p>Two settings make any Loki report here. Nothing else changes about how people use the CLI. A run on this Hub's own machine reports here with no settings.</p>
+      <p>On the runner host, configure this Hub’s address and a runner token issued for the intended organisation and repositories. Replace the placeholder through your secret manager. Then start the runner using its assigned service or job configuration.</p>
       <pre className="lk-code" tabIndex={0}>{settingsText(origin)}</pre>
       <div className="lk-acts"><CopyButton text={settingsText(origin)} label="Copy the settings" /></div>
       <section className="lk-sect"><h2>Names</h2>
@@ -73,14 +73,20 @@ function AddPanel({ origin, onClose }: { origin: string | null; onClose: () => v
 }
 
 function RunnerPanel({ r, owner, busy, onForget, onClose, th }: { r: Runner; owner: boolean; busy: boolean; onForget: () => void; onClose: () => void; th: RunnersData["thresholds"] }) {
+  const [forget, setForget] = useState(false);
+  const activity = r.state !== "live" ? "Current activity is unknown" : r.capacity !== null && r.holding !== null
+    ? `${r.running} run${r.running === 1 ? "" : "s"}, ${r.holding} of ${r.capacity} slot${r.capacity === 1 ? "" : "s"} held`
+    : r.kind === "queue" ? "Queue capacity has not been reported" : r.running > 0 ? `${r.running} run${r.running === 1 ? "" : "s"}` : "Idle";
   return (
     <SidePanel held title={r.name} onClose={onClose} label={`${r.name}, details`}>
       <p className="lk-line">{stateWord(r)}<span className="lk-f3">{seen(r)}</span></p>
       {waiting(r) ? <p>This runner lost its sign-in to the model provider and takes no work. Sign in on that machine; it takes work again by itself.</p> : null}
+      {r.state !== "live" ? <p>Check that the runner is still running and can reach this Hub. A fresh report will update its status.</p> : null}
       <FactList rail items={[["Kind", KIND_WORD[r.kind] ?? r.kind], ["Where", r.where ? WHERE_WORD[r.where] ?? r.where : "Not reported"], ["Pool", r.pool ?? ""], ["Version", r.version ? `${r.version}${r.version_behind ? ", behind the newest" : ""}` : "Not reported"], ["Repositories", (r.repos ?? []).join(", ")],
-        ["Running now", r.capacity !== null ? `${r.running} run${r.running === 1 ? "" : "s"}, ${r.holding ?? 0} of ${r.capacity} slot${r.capacity === 1 ? "" : "s"} held` : r.running > 0 ? `${r.running} run${r.running === 1 ? "" : "s"}` : "Idle"], ["Runs", r.runs_total === undefined ? "" : String(r.runs_total)], ["Note", nameNote(r)], ["Id", <code key="i">{r.id}</code>]]} />
+        ["Running now", activity], ["Runs", r.runs_total === undefined ? "" : String(r.runs_total)], ["Note", nameNote(r)], ["Id", <code key="i">{r.id}</code>]]} />
       {th ? <p className="lk-f2 lk-sm">A runner reports itself when a run starts and every minute while it works. Live: heard in the last {mins(th.live_s)}. Quiet: heard within {mins(th.gone_s)}. Gone: older. Loki forgets a gone pod, container or CI runner by itself, unless its key was trusted or revoked; a gone machine stays until the owner forgets it. A later report brings a runner back.</p> : null}
-      {canForget(r, owner) ? <div className="lk-acts"><Button kind="harm" busy={busy} onClick={onForget}>Forget this runner</Button></div> : r.state === "gone" ? <NotAllowed>Only the owner of this Hub can forget a runner, and only one that reported itself.</NotAllowed> : null}
+      {canForget(r, owner) ? <div className="lk-acts"><Button kind="harm" busy={busy} onClick={() => setForget(true)}>Forget this runner</Button></div> : r.state === "gone" ? <NotAllowed>Only the owner of this Hub can forget a runner, and only one that reported itself.</NotAllowed> : null}
+      {forget && canForget(r, owner) ? <ConfirmDialog title={`Forget ${r.name}?`} say={`Removes this runner’s registration (${r.id}) from the Hub. A later report can add it again.`} verb="Forget runner" busy={busy} onClose={() => setForget(false)} onConfirm={() => { setForget(false); onForget(); }} /> : null}
     </SidePanel>
   );
 }
@@ -179,11 +185,12 @@ export function StopEverything({ onClose, onDone, scope }: { onClose: () => void
   );
 }
 
-export interface RunnersViewProps { d: RunnersData; origin: string | null; owner?: boolean; busy?: boolean; onForget?: (id: string) => void; query?: Readonly<Record<string, string>>; onQuery?: (q: Record<string, string | null>) => void; stops?: StopView[]; stopBusy?: boolean; onLift?: (id: string) => void; onRetry?: (stop: StopView) => void; onStopped?: () => void; /** drawn as a part of another page, under that page's own title */ under?: boolean; /** the signed-in person's organisation, when there is one */ org?: { id: string; name: string } }
+export interface RunnersViewProps { d: RunnersData; origin: string | null; owner?: boolean; busy?: boolean; onForget?: (id: string) => void; query?: Readonly<Record<string, string>>; onQuery?: (q: Record<string, string | null>) => void; stops?: StopView[]; stopBusy?: boolean; onLift?: (id: string) => void; onRetry?: (stop: StopView) => void; onStopped?: () => void; onReload?: () => void; /** drawn as a part of another page, under that page's own title */ under?: boolean; /** the signed-in person's organisation, when there is one */ org?: { id: string; name: string } }
 /** The page, pure in its props. origin is this page's own address, the value LOKI_CONTROL_URL takes; null when it cannot be read. */
-export function RunnersView({ d, origin, owner = true, busy = false, onForget = () => {}, query = {}, onQuery = () => {}, stops = [], stopBusy = false, onLift = () => {}, onRetry, onStopped, under = false, org }: RunnersViewProps) {
+export function RunnersView({ d, origin, owner = true, busy = false, onForget = () => {}, query = {}, onQuery = () => {}, stops = [], stopBusy = false, onLift = () => {}, onRetry, onStopped, onReload, under = false, org }: RunnersViewProps) {
   const specs = runnerSpecs(d.rows ?? []), group = (["pool", "repo", "where"].includes(query.group ?? "") ? query.group : "none") as RunnerGroup, open = query.open ?? null;
-  const [stopping, setStopping] = useState<"all" | "org" | null>(null);
+  const [stopping, setStopping] = useState<{ kind: "all" } | { kind: "org"; target: string; name: string } | null>(null);
+  const stopAllowed = stopping?.kind === "all" ? owner : stopping?.kind === "org" && stopping.target === org?.id;
   const rows = d.rows ?? [], th = d.thresholds, one = rows.find((r) => r.id === open) ?? null;
   const filtered = Object.keys(query).some((k) => ["state", "repo", "where", "pool", "version", "q"].includes(k) && query[k]);
   const cols: Column<Runner>[] = [
@@ -200,16 +207,16 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
   const summary = (r: Runner): Summary => ({ title: r.name, facts: `${r.where ? WHERE_WORD[r.where] ?? r.where : "Not reported"} · ${r.version ?? "no version"}`, right: stateWord(r) });
   const noneText = filtered ? "No runner matches these filters." : (d.hiddenGone ?? 0) > 0 ? `No runner is live. ${d.hiddenGone} ${d.hiddenGone === 1 ? "is" : "are"} gone.` : "No runner has reported here yet.";
   const body = d.missing ? <Empty icon="server" title="This Hub does not list runners yet">Update Loki and restart the Hub, then come back.</Empty>
-    : d.err ? <ErrorNote what="Runners could not be read." who={d.err} />
+    : d.err ? <ErrorNote what="Runners could not be read." who="Check that this Hub is reachable and that you still have access." action={onReload ? <Button onClick={onReload}>Retry runner list</Button> : undefined} />
     : d.rows === null ? <Loading what="Reading the runners" rows={4} />
     : <DataTable label="Runners" columns={cols} rows={rows} rowId={(r) => r.id} groups={groups} openId={open && open !== "add" ? open : null} onPeek={(r) => onQuery({ ...query, open: r.id })} flush summary={summary}
-        empty={<Empty icon="server" title={noneText} action={(d.hiddenGone ?? 0) > 0 && query.include_gone !== "1" ? <Button onClick={() => onQuery({ ...query, include_gone: "1" })}>Show gone</Button> : !filtered ? <Button kind="main" icon="plus" onClick={() => onQuery({ ...query, open: "add" })}>Add a runner</Button> : <Button onClick={() => onQuery({ open: null })}>Clear filters</Button>}>{!filtered && !(d.hiddenGone ?? 0) ? "Add one with the two settings in the panel." : ""}</Empty>} />;
+        empty={<Empty icon="server" title={noneText} action={(d.hiddenGone ?? 0) > 0 && query.include_gone !== "1" ? <Button onClick={() => onQuery({ ...query, include_gone: "1" })}>Show gone</Button> : !filtered ? <Button kind="main" icon="plus" onClick={() => onQuery({ ...query, open: "add" })}>Add a runner</Button> : <Button onClick={() => onQuery({ state: null, repo: null, where: null, pool: null, version: null, q: null, open: null })}>Clear filters</Button>}>{!filtered && !(d.hiddenGone ?? 0) ? "Add one with the two settings in the panel." : ""}</Empty>} />;
   const set = (key: string) => (v: string[]): void => onQuery({ ...query, [key]: v[0] ?? null, open: null });
   const facts = d.rows ? <span className={under ? "lk-f2 lk-sm" : undefined}>{factsOf(rows, d.hiddenGone ?? 0)}</span> : null;
   const acts = <><Button kind={under ? "quiet" : "main"} icon="plus" onClick={() => onQuery({ ...query, open: "add" })}>Add a runner</Button>
     {owner || org ? <MenuButton ariaLabel="More runner actions" items={[
-      ...(owner ? [{ label: "Stop everything", icon: "stop" as const, harm: true, onSelect: () => setStopping("all") }] : []),
-      ...(org ? [{ label: "Stop this organisation", icon: "stop" as const, harm: true, onSelect: () => setStopping("org") }] : []),
+      ...(owner ? [{ label: "Stop everything", icon: "stop" as const, harm: true, onSelect: () => setStopping({ kind: "all" }) }] : []),
+      ...(org ? [{ label: `Stop organisation ${org.name}`, icon: "stop" as const, harm: true, onSelect: () => setStopping({ kind: "org", target: org.id, name: org.name }) }] : []),
     ]} /> : null}</>;
   return (
     <>
@@ -232,7 +239,8 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
       ) : null}
       {open === "add" ? <AddPanel origin={origin} onClose={() => onQuery({ ...query, open: null })} /> : null}
       {one ? <RunnerPanel r={one} owner={owner} busy={busy} th={th} onForget={() => onForget(one.id)} onClose={() => onQuery({ ...query, open: null })} /> : null}
-      {stopping ? <StopEverything scope={stopping === "org" && org ? { kind: "org", target: org.id, name: org.name } : undefined} onClose={() => setStopping(null)} onDone={onStopped} /> : null}
+      {stopping && stopAllowed ? <StopEverything key={stopping.kind === "org" ? stopping.target : "all"} scope={stopping.kind === "org" ? stopping : undefined} onClose={() => setStopping(null)} onDone={onStopped} /> : null}
+      {stopping && !stopAllowed ? <Note tone="bad">Stop authority changed. Review your current runner scope before opening a new stop. <Button small kind="plain" onClick={() => setStopping(null)}>Dismiss</Button></Note> : null}
     </>
   );
 }
@@ -263,5 +271,5 @@ export function Runners({ tick = 0, under = false, org }: { tick?: number; under
       try { return stopMessage(await requestStop(s.kind, s.target, s.reason ?? "", s.id)); }
       finally { hubChanged(); }
     })}
-    onStopped={() => setAgain((n) => n + 1)} />;
+    onStopped={() => setAgain((n) => n + 1)} onReload={() => setAgain((n) => n + 1)} />;
 }

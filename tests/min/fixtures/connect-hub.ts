@@ -11,7 +11,8 @@
 // knowledge/connect_many.ts placeKind for the C3 folder leg.
 // Plants (each restored): the clean() in routes/knowledge.ts removed -> C2; the headOf test in knownToKnowledge removed -> C4; the org:admin rows removed -> C3.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 
 const root = process.argv[2]!;
@@ -59,7 +60,7 @@ const call = async (a: { app: { fetch: (r: Request, e: unknown) => Promise<Respo
 };
 
 // ---- the owner's own machine ----
-const mine = createApp({ dbPath: join(scratch, "mine.db"), token: "owner-token", owner: "me", loopbackOnly: true, repoDir: scratch });
+const mine = createApp({ dbPath: join(scratch, "mine.db"), token: "owner-token", owner: "me", loopbackOnly: true, repoDir: scratch, startBin: "/bin/false" });
 const O = "owner-token", POST = "/v1/knowledge/connect";
 {
   const secret = await call(mine, "POST", POST, O, { place: "https://ann:tok3n@host.example.test/acme" });
@@ -149,6 +150,52 @@ for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"],
   const none = await addRepo(db, async () => ({ code: 1, stdout: "", stderr: "not found" }), "acme/missing", process.env);
   say("C5 a failed clone adds nothing", !none.ok && !new KnowledgeStore(db.$client, knowledgeDir(), "", undefined, () => "test").sources().some((s) => s.location.endsWith("/missing")), none);
 }
+{
+  const id = "km-123456789abc", url = `${POST}/${id}`, dir = join(knowledgeDir(), "many");
+  const folder = repo(join(scratch, "import-coordination", "selected"));
+  const rows = [{ name: "selected", address: null, folder, archived: false, fork: false, empty: false, size_kb: null, state: "to_add", why: null }];
+  record(id, null, { rows, listed: 1, free_kb: 9999 });
+  const viewed = await call(mine, "GET", url, O);
+  const legacy = await call(mine, "POST", POST, O, { id, go: true });
+  say("C2b legacy Add without a reviewed token returns instructions before any effect", legacy.status === 409 &&
+    legacy.body.code === "import_review_required" && /review_token/.test(legacy.body.error), legacy);
+  record(id, null, { rows, listed: 1, free_kb: 3000 });
+  const stale = await call(mine, "POST", POST, O, { id, go: true, review_token: viewed.body.review_token });
+  const fresh = await call(mine, "GET", url, O);
+  say("C2b a replaced import reading cannot authorize Add", stale.status === 409 && stale.body.code === "import_changed" &&
+    /^[a-f0-9]{64}$/.test(fresh.body.review_token) && fresh.body.review_token !== viewed.body.review_token && fresh.body.running === false, { stale, fresh });
+  const intent = { id, go: true, review_token: fresh.body.review_token };
+  const lock = join(dir, `${id}.lock`);
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, host: hostname() }), { flag: "wx", mode: 0o600 });
+  try {
+    const blocked = await call(mine, "POST", POST, O, intent);
+    const after = await call(mine, "GET", url, O);
+    say("C2c a live lock cannot be taken over or credited as an accepted import", blocked.status === 409 &&
+      blocked.body.code === "import_unconfirmed" && after.body.review_token === intent.review_token && after.body.running === false &&
+      JSON.parse(readFileSync(lock, "utf8")).pid === process.pid, { blocked, after });
+  } finally { unlinkSync(lock); }
+  // Two tabs submit the same reviewed state. Treat the first response as
+  // lost and recover solely through the exact existing import ID.
+  const concurrent = await Promise.all([call(mine, "POST", POST, O, intent), call(mine, "POST", POST, O, intent)]);
+  say("C2d concurrent Adds share one durable claim", concurrent.every(r => r.status === 202 && r.body.id === id) &&
+    concurrent.filter(r => r.body.replayed === false).length === 1 && concurrent.filter(r => r.body.replayed === true).length === 1, concurrent);
+  let current = await call(mine, "GET", url, O);
+  for (let i = 0; i < 300 && (!current.body.done_at || current.body.running); i++) {
+    await Bun.sleep(10);
+    current = await call(mine, "GET", url, O);
+  }
+  const history = await call(mine, "GET", `${POST}?pending_only=1`, O);
+  const replay = await call(mine, "POST", POST, O, intent);
+  const legacyReplay = await call(mine, "POST", POST, O, { id, go: true });
+  const persisted = readFileSync(join(dir, `${id}.json`), "utf8");
+  say("C2e a lost response resolves by exact ID without another import", current.body.done_at && current.body.counts.added === 1 &&
+    current.body.review_token !== intent.review_token && !!JSON.parse(persisted).add_attempt && !current.text.includes("add_attempt") &&
+    !history.body.open.some((r: { id: string }) => r.id === id) && history.body.new.length === 0 &&
+    replay.status === 202 && replay.body.state === "done" && replay.body.replayed === true &&
+    legacyReplay.status === 202 && JSON.stringify(legacyReplay.body) === JSON.stringify({ id }) &&
+    readFileSync(join(dir, `${id}.json`), "utf8") === persisted, { current, history, replay });
+}
+
 mine.close();
 net.close();
 process.exit(bad === 0 ? 0 : 1);

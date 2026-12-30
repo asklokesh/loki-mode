@@ -2,18 +2,233 @@
 // Drawn on the Knowledge tab of one repository, and Delivery on its Delivery tab. The sentences, counts and buttons are the server's: a button shows only when `can` offers it and can_act is true.
 // Text that came from outside (note words, reasons, names) is drawn as text nodes, a link only when it is https.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { allowAlone, deliveryOff, deliveryOn, setRehearsal, getDelivery, getLearning, HttpError, startRepair, takeBackAlone, takeBackLesson, tryLesson, acceptLesson, refuseLesson, approveReviewNote, takeBackReviewNote, type NoteSaid, bringBackReviewNote, dropReviewNote, confirmReviewCase, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally } from "../api";
+import { allowAlone, deliveryOff, deliveryOn, setRehearsal, getDelivery, getGoalRehearsal, getLearning, getOfflineLearning, HttpError, startRepair, takeBackAlone, takeBackLesson, tryLesson, acceptLesson, refuseLesson, approveReviewNote, takeBackReviewNote, type NoteSaid, bringBackReviewNote, dropReviewNote, confirmReviewCase, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally, type GoalRehearsalPlan, type GoalRehearsalStage } from "../api";
+import { authToken, base, type OfflineLearningObservation } from "../api";
 import { useAct, type Said as SaidLine } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
-import { href, withQuery } from "../lib/router";
+import { href, useRoute, withQuery } from "../lib/router";
 import { deliveryHold, deliveryLine } from "../lib/ship";
 import { shortSha } from "../lib/detail";
 import { Button, Checkbox, ConfirmDialog, Switch, TextField } from "./Controls";
 import { Icon } from "./Icon";
 import { Said } from "./Shell";
 import { DataTable, type Column } from "./Table";
-import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note } from "./Status";
+import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Time } from "./Status";
 import { Mark, type MarkState } from "./Mark";
+
+const learningDigest = (v: unknown): v is string => typeof v === "string" && /^(?!0+$)[a-f0-9]{64}$/.test(v);
+const learningRecord = (v: unknown): v is string => typeof v === "string" && /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(v);
+const evidenceObject = (v: unknown): Record<string, unknown> | undefined =>
+  v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
+const evidenceTime = (v: unknown): number => typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v) &&
+  Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v ? Date.parse(v) : NaN;
+const serviceName = (v: unknown): v is string => typeof v === "string" && /^[\w.-]+\/[\w.-]+$/.test(v);
+const gitObject = (v: unknown): v is string => typeof v === "string" && /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v);
+
+export function protectedLearningPin(plan: GoalRehearsalPlan, repo: string) {
+  const members = plan.protected_members, pin = plan.receipt ?? plan.approval ?? plan.review_only, group = pin?.protected_sha256;
+  const single = plan.scope_kind === "single_repository";
+  if (single ? !learningDigest(plan.single_sha256) || pin?.scope_kind !== "single_repository" ||
+    pin.single_sha256 !== plan.single_sha256 || pin.workspace_sha256 !== undefined || pin.heads_sha256 !== undefined :
+    plan.scope_kind !== undefined || plan.single_sha256 !== undefined || pin?.scope_kind !== undefined || pin?.single_sha256 !== undefined) return;
+  if (!learningDigest(group) || !Array.isArray(members) || !Array.isArray(plan.steps) || (single ? members.length !== 1 : members.length < 2) ||
+      members.length !== plan.steps.length || new Set(members.map(m => m?.alias)).size !== members.length ||
+      new Set(members.map(m => m?.repo)).size !== members.length ||
+      new Set(plan.steps.map(s => s?.service)).size !== plan.steps.length ||
+      members.length > 8 || members[0]?.alias !== "." || members[0]?.repo !== repo || members.some((m, i) => !m ||
+        (i > 0 && m.alias <= members[i - 1]!.alias) || m.host !== members[0]!.host || m.base_sha !== m.start_sha || m.head === m.base_sha ||
+        typeof m.alias !== "string" || !m.alias || typeof m.host !== "string" || !m.host || !serviceName(m.repo) ||
+        typeof m.base_ref !== "string" || !m.base_ref.startsWith("refs/heads/") ||
+        ![m.base_sha, m.start_sha, m.head, m.tree].every(gitObject) || !learningDigest(m.archive_sha256) ||
+        !plan.steps.some(s => s?.service === m.repo && s.commit === m.head))) return;
+  if (single) {
+    const host = members[0]!.host;
+    try {
+      if (!/^[a-z0-9][a-z0-9.-]*(?::[1-9][0-9]{0,4})?$/.test(host) || new URL(`https://${host}`).host !== host) return;
+    } catch { return; }
+  }
+  const refs = members.map(m => [m.alias, m.host, m.repo, m.base_ref, m.base_sha, m.start_sha, m.head, m.tree, m.archive_sha256]);
+  return single ? ["single_repository", plan.single_sha256, group, refs] : [group, refs];
+}
+
+export function localEvidence(p: GoalRehearsalPlan, repo: string, program: string, target: string, stage: GoalRehearsalStage, now = Date.now()) {
+  const r = p?.receipt, o = p?.observation, w = p?.writer_evidence;
+  const single = p?.scope_kind === "single_repository";
+  if (p?.rehearsal !== true || p.ready !== false || p.held !== null || p.approval !== undefined || p.review_only !== undefined ||
+      p.program !== program || p.target !== target || p.environment !== stage ||
+      w?.repo !== repo || !/^q-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(w.item_id) || !learningDigest(w.result_sha256) ||
+      r?.rehearsed !== true || r.program !== program || r.target !== target || r.environment !== stage || !learningRecord(r.move_id) ||
+      ![r.assignment_sha256, r.composite_sha256, r.review_sha256].every(learningDigest) ||
+      (single ? w.scope_kind !== "single_repository" || w.single_sha256 !== p.single_sha256 :
+        w.scope_kind !== undefined || w.single_sha256 !== undefined || ![r.workspace_sha256, r.heads_sha256].every(learningDigest)) ||
+      !o || o.release_sha256 !== r.protected_sha256 ||
+      ![o.goal_sha256, o.expectation_sha256, o.boundary_sha256, o.observer_sha256, o.release_sha256, o.installation_sha256].every(learningDigest) ||
+      o.goal_sha256.slice(0, 16) !== program ||
+      !(evidenceTime(o.deployed_at) <= now)) return;
+  const protectedPin = protectedLearningPin(p, repo);
+  if (!protectedPin) return;
+  const m = evidenceObject(o.measurement), incident = evidenceObject(m?.incident);
+  const replacement = evidenceObject(o.replacement), previous = evidenceObject(replacement?.source);
+  if (replacement && (replacement.scope !== "rehearsal" || replacement.move !== r.move_id ||
+      replacement.boundary_sha256 !== o.boundary_sha256 || replacement.expectation_sha256 !== o.expectation_sha256 ||
+      replacement.composite_sha256 !== r.composite_sha256 || replacement.installation_sha256 !== o.installation_sha256 ||
+      replacement.release_sha256 !== o.release_sha256 || replacement.environment !== stage || replacement.target !== target ||
+      !learningRecord(previous?.miss) || !learningDigest(previous?.miss_sha256))) return;
+  if (o.observation === "pending" ? o.measurement !== undefined || o.next_generation !== 1 :
+    !m || !["met", "missed", "stale"].includes(o.observation) || m.scope !== "rehearsal" || m.move !== r.move_id ||
+    m.target !== target || m.environment !== stage || m.goal_sha256 !== o.goal_sha256 || m.expectation_sha256 !== o.expectation_sha256 ||
+    m.boundary_sha256 !== o.boundary_sha256 || m.installation_sha256 !== o.installation_sha256 || m.release_sha256 !== o.release_sha256 ||
+    m.composite_sha256 !== r.composite_sha256 || !learningDigest(m.sha256) || !learningRecord(m.record) ||
+    typeof m.generation !== "number" || !Number.isSafeInteger(m.generation) || m.generation < 1 || m.generation + 1 !== o.next_generation ||
+    typeof m.samples !== "number" || !Number.isSafeInteger(m.samples) || m.samples <= 0 ||
+    typeof m.value !== "number" || !Number.isFinite(m.value) ||
+    !(evidenceTime(o.deployed_at) <= evidenceTime(m.started_at) && evidenceTime(m.started_at) < evidenceTime(m.ended_at) &&
+      evidenceTime(m.ended_at) <= evidenceTime(m.observed_at) && evidenceTime(m.observed_at) <= now &&
+      evidenceTime(m.expires_at) > evidenceTime(m.ended_at))) return;
+  const ownRepair = evidenceObject(incident?.repair), inheritedRepair = evidenceObject(replacement?.repair);
+  const repair = incident ? ownRepair : inheritedRepair;
+  const restored = evidenceObject(incident?.restored), first = evidenceObject(replacement?.first_window);
+  if (incident && (!learningRecord(incident.miss) || !learningDigest(incident.miss_sha256) ||
+    !["open", "awaiting_observation", "target_restored"].includes(String(incident.state)))) return;
+  for (const note of [ownRepair, inheritedRepair]) if (note && (!learningRecord(note.record) ||
+    !(evidenceTime(note.reported_at) <= now) || typeof note.reference !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(note.reference))) return;
+  if (restored && (!repair || incident?.restored_by !== restored.record || !learningRecord(restored.record) ||
+    !learningDigest(restored.sha256) || !(evidenceTime(restored.started_at) >= evidenceTime(repair.reported_at)) ||
+    !(evidenceTime(restored.admitted_at) <= now))) return;
+  if (first && (!learningRecord(first.record) || !learningDigest(first.sha256) || !["met", "missed"].includes(String(first.state)))) return;
+  const expiry = evidenceTime(m?.expires_at);
+  const hold = o.promotion_hold;
+  const expired = Number.isFinite(expiry) && expiry <= now;
+  if (hold !== undefined && (hold === "missing" ? o.observation !== "pending" :
+      hold === "missed" ? o.observation !== "missed" :
+      hold === "stale" ? !m || (o.observation !== "stale" && !expired) : true)) return;
+  if (incident && ((o.observation === "met" && incident.state !== "target_restored") ||
+      (o.observation === "missed" && incident.state === "target_restored"))) return;
+  const state = o.observation === "stale" || expired ? "stale" : o.observation;
+  const sameMoveRestored = incident?.state === "target_restored" && !!restored;
+  const replacedRestored = !incident && replacement?.state === "restored" && !!repair && first?.state === "met" &&
+    evidenceTime(first.started_at) >= evidenceTime(repair.reported_at) && evidenceTime(first.admitted_at) <= now;
+  const recovered = state === "met" && hold === undefined && (sameMoveRestored || replacedRestored);
+  const pin = [single ? "loki.single-repository.learning/1" : "loki.writer.learning/1", repo, w.item_id, w.result_sha256,
+    program, target, stage, r.move_id, r.review_sha256, r.assignment_sha256,
+    ...(single ? [p.single_sha256] : [r.workspace_sha256, r.heads_sha256]), r.composite_sha256,
+    o.goal_sha256, o.expectation_sha256, o.observer_sha256, o.boundary_sha256, o.installation_sha256, o.release_sha256,
+    o.next_generation, m?.record, m?.sha256, incident?.miss, incident?.miss_sha256, ownRepair?.record, restored?.record, restored?.sha256,
+    previous?.miss, previous?.miss_sha256, inheritedRepair?.record, first?.record, first?.sha256, protectedPin,
+    p.steps.map(s => [s.service, s.commit])];
+  return { pin, state, hold, expiry, recovered, assignment: r.assignment_sha256, steps: p.steps, repair: typeof repair?.reference === "string" ? repair.reference : undefined,
+    miss: typeof incident?.miss === "string" ? incident.miss : typeof previous?.miss === "string" ? previous.miss : undefined };
+}
+
+async function learningPin(pin: readonly unknown[]) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(pin)));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function LocalLearningLink({ repo, plan }: { repo: string; plan: GoalRehearsalPlan }) {
+  const [link, setLink] = useState<{ repo: string; plan: GoalRehearsalPlan; url: string }>();
+  useEffect(() => {
+    const input = localEvidence(plan, repo, plan.program, plan.target, plan.environment);
+    if (!input) return;
+    let live = true;
+    void learningPin(input.pin).then(pin => {
+      if (live) setLink({ repo, plan, url: withQuery(href.repo(repo, "knowledge"), {
+        "learn-program": plan.program, "learn-target": plan.target, "learn-stage": plan.environment, "learn-pin": pin,
+        scope_kind: plan.scope_kind, single_sha256: plan.single_sha256,
+      }) });
+    }, () => undefined);
+    return () => { live = false; };
+  }, [repo, plan]);
+  return link?.repo === repo && link.plan === plan ? <p><a className="lk-link" href={link.url}>Open this evidence in Learning</a></p> : null;
+}
+
+type LearningPin = { program: string; target: string; stage: GoalRehearsalStage; pin: string; scope_kind?: string; single_sha256?: string };
+function LocalLearningRead({ repo, claim }: { repo: string; claim: LearningPin }) {
+  const { program, target, stage, pin, scope_kind, single_sha256 } = claim;
+  const [current, setCurrent] = useState<Awaited<ReturnType<typeof getGoalRehearsal>>>();
+  const [status, setStatus] = useState<"loading" | "held" | "denied" | "missing" | "ready">("loading");
+  const [again, setAgain] = useState(0), [now, setNow] = useState(Date.now);
+  const refresh = () => { setCurrent(undefined); setStatus("loading"); setAgain(n => n + 1); };
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      try {
+        const readback = await getGoalRehearsal(program, stage, target);
+        const view = readback.scope_kind === scope_kind && readback.single_sha256 === single_sha256
+          ? localEvidence(readback, repo, program, target, stage) : undefined;
+        const matched = view && await learningPin(view.pin) === pin;
+        if (!live) return;
+        setNow(Date.now());
+        if (matched) setCurrent(readback);
+        setStatus(matched ? "ready" : "held");
+      } catch (error) {
+        if (live) setStatus(error instanceof HttpError && [401, 403, 404].includes(error.status)
+          ? error.status === 404 ? "missing" : "denied" : "held");
+      }
+    })();
+    return () => { live = false; };
+  }, [program, target, stage, repo, pin, scope_kind, single_sha256, again]);
+  const evidence = status === "ready" && current ? localEvidence(current, repo, program, target, stage, now) : undefined;
+  const expiry = evidence?.expiry;
+  useEffect(() => {
+    if (expiry === undefined || !Number.isFinite(expiry) || expiry <= now) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(2147483647, Math.max(1, expiry - Date.now() + 1)));
+    return () => clearTimeout(timer);
+  }, [expiry, now]);
+  return <section className="lk-sect" aria-label="Local rehearsal evidence">
+    <h2>Local rehearsal evidence</h2>
+    {status === "loading" ? <p role="status">Reopening the signed evidence…</p> :
+      !evidence ? <Note tone="warn">{status === "denied" ? "Open the original goal on the machine owner's local Hub." :
+        "This receipt could not be confirmed. Reopen Learning from the original goal to review current evidence."}</Note> :
+      <>
+        <LocalLearningSummary evidence={evidence} stage={stage} target={target} />
+        <details>
+          <summary>Reviewed revisions</summary>
+          <ol>{evidence.steps.map(step => <li key={step.service} className="lk-long">{step.service} <code>{step.commit}</code></li>)}</ol>
+        </details>
+      </>}
+    <p className="lk-line">
+      <a className="lk-link" href={withQuery(href.goal(program), { repo, assignment: evidence?.assignment })}>Open original goal</a>
+      {status === "loading" || status === "denied" ? null : <Button small onClick={refresh}>Check evidence again</Button>}
+    </p>
+  </section>;
+}
+
+export function LocalLearningSummary({ evidence, stage, target }: {
+  evidence: Pick<NonNullable<ReturnType<typeof localEvidence>>, "state" | "hold" | "recovered" | "repair" | "miss">;
+  stage: GoalRehearsalStage; target: string;
+}) {
+  const { state, hold, recovered, repair, miss } = evidence;
+  const result = state === "pending" ? "Waiting for a signed observation." : state === "stale" ? "The signed observation expired." :
+    state === "missed" ? "The latest signed window missed the target." : recovered ? "A fresh signed window confirmed local restoration." :
+    "The latest signed window met the local target.";
+  const next = state === "stale" || state === "pending" ? "Open the goal and ask the observer for a fresh window." :
+    recovered ? "Preserve the failing input and expected result as a local regression example." :
+    state === "missed" ? repair ? "Inspect the original incident and check whether the reported repair addresses it." :
+      "Inspect the original incident on the goal before recording a repair." : "Use the original goal to review the signed window.";
+  return <>
+    <p>{target} · {stage} · Local rehearsal</p>
+    <p role="status"><strong>{result}</strong></p>
+    {hold ? <p>The rehearsal promotion check is held for this receipt.</p> : null}
+    {miss ? <p>Retained miss <code className="lk-long">{miss}</code>.</p> : null}
+    {repair ? <p>Operator-reported repair <code className="lk-long">{repair}</code>.</p> : null}
+    <p>{next}</p>
+  </>;
+}
+
+function LocalRehearsalLearning({ repo }: { repo: string }) {
+  const { query } = useRoute();
+  const program = query?.["learn-program"], target = query?.["learn-target"], stage = query?.["learn-stage"], pin = query?.["learn-pin"];
+  const scope_kind = query?.["scope_kind"], single_sha256 = query?.["single_sha256"];
+  if (program === undefined && target === undefined && stage === undefined && pin === undefined) return null;
+  if (!program || !/^[a-f0-9]{16}$/.test(program) || !target || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(target) ||
+      (stage !== "preview" && stage !== "staging") || !learningDigest(pin) ||
+      (scope_kind === "single_repository" ? !learningDigest(single_sha256) : scope_kind !== undefined || single_sha256 !== undefined))
+    return <Note tone="warn">This learning link is incomplete. Open Learning again from the original goal.</Note>;
+  return <LocalLearningRead key={JSON.stringify([repo, program, target, stage, pin, scope_kind, single_sha256])}
+    repo={repo} claim={{ program, target, stage, pin, scope_kind, single_sha256 }} />;
+}
 
 /** What a person allows, said before the Allow button. */
 export const ALLOW_MEANS = "If you allow a kind, Loki answers yes on such a change by itself and your branch rule merges it; the first revert, rollback or incident ends this permission.";
@@ -369,6 +584,105 @@ export function LearningView({ data, err, busy, said, onRetry, onAct, onApprove,
 export const learningMessage = (result: LearningDone) => ({ t: result.say, warn: result.reach_complete === false });
 const CALL: Record<LearningAct, (repo: string, id: string) => Promise<LearningDone>> = { try: tryLesson, accept: acceptLesson, refuse: refuseLesson, take_back: takeBackLesson, allow: allowAlone, take_back_alone: takeBackAlone };
 
+export function OfflineLearning({ repo }: { repo: string }) {
+  const item = useRoute().query?.item;
+  const canonicalRepo = repo.toLowerCase().replace(/^github\.com\//, "");
+  return <ScopedOfflineLearning key={JSON.stringify([canonicalRepo, item])} repo={canonicalRepo} item={item} />;
+}
+
+function recoveryReceipt(row: OfflineLearningObservation, repo: string, item?: string) {
+  if (!row || row.scope !== "offline_simulation" || row.repo !== repo || (item !== undefined && row.item_id !== item) ||
+      typeof row.item_id !== "string" || !/^q-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(row.item_id) ||
+      typeof row.trace_id !== "string" || !/^(?!0+$)[0-9a-f]{32}$/.test(row.trace_id) ||
+      typeof row.invocation_id !== "string" || !/^[a-z0-9_.:-]{1,128}$/i.test(row.invocation_id) ||
+      row.metric !== "order_errors" || row.before_errors !== 1 || row.after_errors !== 0 ||
+      typeof row.window_seconds !== "number" || !Number.isFinite(row.window_seconds) || row.window_seconds < 1 ||
+      row.measurement_sha256 === row.retained_failure_sha256) return false;
+  const r = row.recovery;
+  if (!r || typeof r.actor !== "string" || !r.actor || typeof r.project !== "string" || !r.project ||
+      typeof r.authority_id !== "string" || !/^hub-recovery-[1-9]\d*$/.test(r.authority_id) || !Number.isFinite(evidenceTime(r.authority_at))) return false;
+  const records = [r.miss, r.hold, r.repair, r.effect];
+  return new Set(records).size === records.length && records.every(learningRecord) &&
+    [row.measurement_sha256, row.retained_failure_sha256, row.evidence_sha256, r.release_sha256, r.installation_sha256,
+      r.boundary_sha256, r.order_ref, r.evidence_sha256, r.action_sha256].every(learningDigest) &&
+    r.move === "offline-order-" + r.order_ref.slice(0, 24);
+}
+
+function ScopedOfflineLearning({ repo, item }: { repo: string; item?: string }) {
+  const token = authToken(), hub = base();
+  type RehearsalReport = Awaited<ReturnType<typeof getOfflineLearning>>;
+  const [read, setRead] = useState<{ report: RehearsalReport | null;
+    at: number; token: string | null; hub: string }>();
+  const [again, setAgain] = useState(0);
+  const scoped = read && read.token === token && read.hub === hub ? read : undefined;
+  const report = scoped?.report;
+  const retry = () => { setRead(undefined); setAgain(n => n + 1); };
+  useEffect(() => {
+    let live = true;
+    const put = (report: RehearsalReport | null) => {
+      if (live && token === authToken() && hub === base()) setRead({ report, token, hub, at: Date.now() });
+    };
+    getOfflineLearning(repo, item).then(
+      put,
+      (error: unknown) => { if (again > 0 || !(error instanceof HttpError && [401, 403, 404].includes(error.status))) put(null); },
+    );
+    return () => { live = false; };
+  }, [repo, item, again, token, hub]);
+  if ((!scoped && again === 0) || report?.state === "unavailable") return null;
+  const confirmed = scoped && report?.state === "observed" && Array.isArray(report.observations) && report.observations.length > 0 &&
+    report.observations.every(row => recoveryReceipt(row, repo, item)) &&
+    new Set(report.observations.map(row => row.item_id)).size === report.observations.length;
+  return <section className="lk-sect" aria-label="Offline rehearsal">
+    <h2>Offline rehearsal</h2>
+    {!scoped ? <p role="status">Checking the retained rehearsal evidence.</p> :
+      !report ? <ErrorNote what="The rehearsal could not be read. The linked recovery is unconfirmed." /> :
+      report.state === "pending" && Array.isArray(report.observations) && report.observations.length === 0 ?
+        <Note>Waiting for a signed observation for this {item === undefined ? "repository" : "item"}. Check again after the observer submits its window.</Note> :
+      confirmed ? <p className="lk-f2">Hub checked the retained rehearsal records at <Time at={scoped.at} ago={false} />. They describe a completed local exercise. Current customer recovery is unconfirmed here.</p> :
+        <Note tone="bad">Hub could not match the signed windows, repair approval and readback to the same authorised request. Review the receipt for the original queue item.</Note>}
+    <p><Button small busy={!scoped} disabled={!scoped} onClick={retry}>Check rehearsal evidence again</Button></p>
+    {confirmed ? report.observations.map((row) => (
+      <article className="lk-block" key={row.item_id}>
+        <h3>Simulated order recovery</h3>
+        <ol>
+          <li>The observer found {row.before_errors} order error. Promotion was held.</li>
+          <li>Hub authenticated <code className="lk-long">{row.recovery.actor}</code> and recorded approval for this repair.</li>
+          <li>The local payment adapter applied the repair and read back the corrected amount.</li>
+          <li>The independent observer found {row.after_errors} order errors in a fresh {row.window_seconds}-second window.</li>
+        </ol>
+        <p className="lk-f2">This simulation grants no permission to promote a release.</p>
+        {item === undefined ? <p><a className="lk-link" href={withQuery(href.repo(repo, "knowledge"), { item: row.item_id })}>Open this rehearsal item</a></p> :
+          <p className="lk-f2">Use these signed records to reproduce the local regression.</p>}
+        <details>
+          <summary>Recovery records</summary>
+          <FactList items={[
+            ["Queue item", <code className="lk-long">{row.item_id}</code>],
+            ["Invocation", <code className="lk-long">{row.invocation_id}</code>],
+            ["Trace", <code className="lk-long">{row.trace_id}</code>],
+            ["Project", <code className="lk-long">{row.recovery.project}</code>],
+            ["Order", <code className="lk-long">{row.recovery.order_ref}</code>],
+            ["Move", <code className="lk-long">{row.recovery.move}</code>],
+            ["Release digest", <code className="lk-long">{row.recovery.release_sha256}</code>],
+            ["Installation digest", <code className="lk-long">{row.recovery.installation_sha256}</code>],
+            ["Observation boundary", <code className="lk-long">{row.recovery.boundary_sha256}</code>],
+            ["Missed window", <code className="lk-long">{row.recovery.miss}</code>],
+            ["Earlier measurement receipt", <code className="lk-long">{row.retained_failure_sha256}</code>],
+            ["Service evidence at failure", <code className="lk-long">{row.recovery.evidence_sha256}</code>],
+            ["Promotion hold", <code className="lk-long">{row.recovery.hold}</code>],
+            ["Hub approval", <code className="lk-long">{row.recovery.authority_id}</code>],
+            ["Approved at", <code className="lk-long">{row.recovery.authority_at}</code>],
+            ["Approved action digest", <code className="lk-long">{row.recovery.action_sha256}</code>],
+            ["Repair record", <code className="lk-long">{row.recovery.repair}</code>],
+            ["Correction readback", <code className="lk-long">{row.recovery.effect}</code>],
+            ["Fresh measurement receipt", <code className="lk-long">{row.measurement_sha256}</code>],
+            ["Signed evidence", <code className="lk-long">{row.evidence_sha256}</code>],
+          ]} />
+        </details>
+      </article>
+    )) : null}
+  </section>;
+}
+
 export function Learning({ repo }: { repo: string }) {
   const [data, setData] = useState<(Answer & Reviews) | null>(null);
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
@@ -381,5 +695,5 @@ export function Learning({ repo }: { repo: string }) {
   }, [repo, again]);
   // useAct shows the server's sentence, calls pulse() and, on success, reads again
   const { busy, said, act } = useAct(retry);
-  return <LearningView delivery={<p className="lk-f2 lk-sm">Loki can request automatic merge. Production still requires approval. <a className="lk-link" href={href.repo(repo, "live")}>Open Live</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => learningMessage(await CALL[a](repo, id))); }} onApprove={(id, shown, given) => { if (!busy) void act(async () => (await approveReviewNote(repo, id, shown, given)).say); }} onTakeBackYes={(id) => { if (!busy) void act(async () => (await takeBackReviewNote(repo, id)).say); }} onDrop={(id, shown) => { if (!busy) void act(async () => (await dropReviewNote(repo, id, shown)).say); }} onCase={(id, shown) => { if (!busy) void act(async () => (await confirmReviewCase(repo, id, shown)).say); }} onBringBack={(id) => { if (!busy) void act(async () => (await bringBackReviewNote(repo, id)).say); }} />;
+  return <><LocalRehearsalLearning repo={repo} /><LearningView delivery={<p className="lk-f2 lk-sm">Loki can request automatic merge. Production still requires approval. <a className="lk-link" href={href.repo(repo, "live")}>Open Live</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => learningMessage(await CALL[a](repo, id))); }} onApprove={(id, shown, given) => { if (!busy) void act(async () => (await approveReviewNote(repo, id, shown, given)).say); }} onTakeBackYes={(id) => { if (!busy) void act(async () => (await takeBackReviewNote(repo, id)).say); }} onDrop={(id, shown) => { if (!busy) void act(async () => (await dropReviewNote(repo, id, shown)).say); }} onCase={(id, shown) => { if (!busy) void act(async () => (await confirmReviewCase(repo, id, shown)).say); }} onBringBack={(id) => { if (!busy) void act(async () => (await bringBackReviewNote(repo, id)).say); }} /></>;
 }

@@ -6,19 +6,29 @@ import { spawn } from "node:child_process";
 import type { AdapterResult, ClosedRow, GitHubQueueState, HostAsk, HostCall, HostCan, HostRemark, Listed, SourceControlAdapter, PipelineAdapter } from "./adapter.ts";
 import { HOST_CALLS, githubAppId, originRefusal, signedBy } from "./adapter.ts";
 import { DEFAULT_PUSH_SH, runPrReady, runPushPr, runReceiptStatus } from "../engine10/stages/pr.ts";
-import { ghHost, loginCommand, slugOnHost } from "../util/code_host.ts";
+import { cleanHost, ghHost, linkLocal, loginCommand, slugOnHost } from "../util/code_host.ts";
+import { parseOnce } from "../util/receipt_signer.ts";
 
 /** One gh call: fixed argv, no shell. Everything gh returns is data. */
-export type GhExec = (argv: string[], env?: NodeJS.ProcessEnv, timeoutMs?: number) => Promise<{ code: number; stdout: string; stderr: string }>;
+export type GhExec = (argv: string[], env?: NodeJS.ProcessEnv, timeoutMs?: number, maxBytes?: number) => Promise<{ code: number; stdout: string; stderr: string }>;
 /** The real gh: spawned with an argv list, never through a shell. */
 /** The exit code given for a gh that a signal ended. */
 const KILLED = 137;
-export const realGh: GhExec = (argv, env, timeoutMs) => new Promise((res) => {
+export const realGh: GhExec = (argv, env, timeoutMs, maxBytes) => new Promise((res) => {
   let stdout = "", stderr = "", done = false;
   const fin = (code: number): void => { if (!done) { done = true; res({ code, stdout, stderr }); } };
   let child: ReturnType<typeof spawn>;
   try { child = spawn("gh", argv, { env: { ...(env ?? process.env), GH_PROMPT_DISABLED: "1" }, stdio: ["ignore", "pipe", "pipe"], ...(timeoutMs ? { timeout: timeoutMs } : {}) }); } catch { fin(127); return; }
-  child.stdout?.on("data", (d) => { stdout += String(d); }); child.stderr?.on("data", (d) => { stderr += String(d); });
+  let bytes = 0;
+  const read = (data: Buffer, output: boolean) => {
+    if (done) return;
+    bytes += data.length;
+    if (maxBytes !== undefined && bytes > maxBytes) { child.kill(); fin(KILLED); return; }
+    if (output) stdout += String(data);
+    else stderr += String(data);
+  };
+  child.stdout?.on("data", d => read(d, true));
+  child.stderr?.on("data", d => read(d, false));
   child.on("error", () => fin(127)); child.on("close", (c) => fin(c ?? KILLED));
 });
 
@@ -95,6 +105,102 @@ export async function observeMergeQueue(host: Pick<SourceControlAdapter, "branch
   return report("queue_configured", "Queue and check rules found. Confirm the trusted App, pull request and combined revision separately. No merge requested.");
 }
 
+function readQueueObservation(payload: unknown, slug: string, a: { change: string; head: string; base: string }, repositoryId?: number): GitHubQueueState | null {
+  const response = payload as { errors?: unknown; data?: { repository?: { nameWithOwner?: unknown; databaseId?: unknown; pullRequest?: QueuePull } } } | null;
+  const repo = response?.data?.repository, pr = repo?.pullRequest;
+  if (response?.errors !== undefined || typeof repo?.nameWithOwner !== "string" ||
+      repo.nameWithOwner.toLowerCase() !== slug.toLowerCase() || (repositoryId !== undefined && repo.databaseId !== repositoryId) ||
+      !pr || !queueId(pr.id) ||
+      pr.number !== Number(a.change) || pr.headRefOid !== a.head || pr.baseRefName !== a.base ||
+      pr.baseRef?.name !== a.base || !queueOid(pr.baseRef.target?.oid) ||
+      typeof pr.isDraft !== "boolean" || pr.isCrossRepository !== false ||
+      (pr.reviewDecision !== null && pr.reviewDecision !== "APPROVED" && pr.reviewDecision !== "REVIEW_REQUIRED" && pr.reviewDecision !== "CHANGES_REQUESTED") ||
+      (pr.state !== "OPEN" && pr.state !== "MERGED" && pr.state !== "CLOSED")) return null;
+  const entry = pr.mergeQueueEntry;
+  if (repositoryId !== undefined && pr.autoMergeRequest !== null) {
+    const auto = pr.autoMergeRequest as { enabledAt?: unknown } | undefined;
+    if (typeof auto?.enabledAt !== "string" || !Number.isFinite(Date.parse(auto.enabledAt))) return null;
+  }
+  if (typeof pr.isInMergeQueue !== "boolean" || pr.isInMergeQueue !== !!entry ||
+      (pr.state === "OPEN" && !queueId(pr.mergeQueue?.id)) || (pr.state !== "OPEN" && entry !== null) ||
+      (pr.state === "MERGED" ? !queueOid(pr.mergeCommit?.oid) : pr.mergeCommit !== null)) return null;
+  const value: GitHubQueueState = {
+    autoMerge: pr.autoMergeRequest === null ? false : pr.autoMergeRequest ? true : null,
+    pullRequestId: pr.id, state: pr.state === "OPEN" ? "open" : pr.state === "MERGED" ? "merged" : "closed",
+    head: a.head, base: a.base, branchTip: pr.baseRef.target.oid, draft: pr.isDraft, reviewDecision: pr.reviewDecision,
+    entry: null, entryHead: null, entryBase: null, entryState: null,
+    mergeCommit: pr.state === "MERGED" && queueOid(pr.mergeCommit?.oid) ? pr.mergeCommit.oid : null,
+  };
+  if (entry === null) return value;
+  if (!entry || !queueId(entry.id) || entry.pullRequest?.id !== pr.id ||
+      (entry.state !== "AWAITING_CHECKS" && entry.state !== "LOCKED" && entry.state !== "MERGEABLE" &&
+       entry.state !== "QUEUED" && entry.state !== "UNMERGEABLE") ||
+      (entry.headCommit !== null && !queueOid(entry.headCommit?.oid)) ||
+      (entry.baseCommit !== null && !queueOid(entry.baseCommit?.oid))) return null;
+  return { ...value, entry: entry.id, entryState: entry.state,
+    entryHead: queueOid(entry.headCommit?.oid) ? entry.headCommit.oid : null,
+    entryBase: queueOid(entry.baseCommit?.oid) ? entry.baseCommit.oid : null };
+}
+
+type EnterpriseQueueObservation = HostAsk & { host: string; branch: string; repositoryId: number; pr?: { change: string; head: string } };
+
+/** One deliberately read-only call path. Existing queue methods and their
+ * mutation authority stay on GitHub.com. */
+export async function observeEnterpriseMergeQueue(a: EnterpriseQueueObservation, context: string, gh: GhExec = realGh) {
+  const env = a.env ?? process.env, host = ghHost(env);
+  const reading = { observation_only: true as const, may_merge: false as const };
+  const unknown = (say: string) => ({ ...reading, state: "unknown", say });
+  try {
+    const origin = new URL(a.pinnedOrigin);
+    const slug = slugOnHost(a.pinnedOrigin, env);
+    if (!host || host === "github.com" || host.endsWith(".ghe.com") || linkLocal(host) ||
+        cleanHost(a.host) !== a.host || a.host !== host || origin.protocol !== "https:" || origin.host !== host ||
+        origin.username || origin.password || origin.search || origin.hash || !slug || !SLUG.test(slug) ||
+        originRefusal(a.repoDir, a.pinnedOrigin) || !BRANCH.test(a.branch) ||
+        !Number.isSafeInteger(a.repositoryId) || a.repositoryId < 1 ||
+        (a.pr && (!/^[1-9]\d{0,8}$/.test(a.pr.change) || !queueOid(a.pr.head))))
+      return unknown("Use the exact enrolled enterprise HTTPS origin, GH_HOST, repository ID and optional full PR head.");
+    const [owner, name] = slug.split("/");
+    const childEnv = { ...env, GH_HOST: host, GH_TOKEN: undefined, GITHUB_TOKEN: undefined };
+    const repoPath = `repos/${slug}`;
+    const rulesPath = repoPath + `/rules/branches/${a.branch}`;
+    const encodedRules = repoPath + `/rules/branches/${encodeURIComponent(a.branch)}`;
+    const read = (args: string[]) => gh(["api", "--hostname", host, ...args], childEnv, 15_000, 262_144);
+    const opened = (result: Awaited<ReturnType<GhExec>>): unknown =>
+      result.code === 0 && Buffer.byteLength(result.stdout) <= 262_144 ? parseOnce(result.stdout, "enterprise queue evidence") : null;
+    const matches = (payload: unknown) => {
+      const row = payload as { id?: unknown; full_name?: unknown } | null;
+      return row?.id === a.repositoryId && typeof row.full_name === "string" && row.full_name.toLowerCase() === slug.toLowerCase();
+    };
+    if (!matches(opened(await read([repoPath]))))
+      return unknown("The enterprise server did not confirm the exact repository ID and name.");
+    const observer = githubAdapter({ gh: async argv => {
+      if (argv[0] !== "api" || argv.length !== 2 || (argv[1] !== repoPath && argv[1] !== rulesPath))
+        return { code: 1, stdout: "", stderr: "" };
+      const response = await read([argv[1] === rulesPath ? encodedRules : repoPath]);
+      const payload = opened(response);
+      if (payload === null || (argv[1] === repoPath && !matches(payload))) return { code: 1, stdout: "", stderr: "" };
+      return response;
+    } });
+    const rules = await observeMergeQueue(observer, a, context);
+    if (rules.state === "unknown") return unknown("The enterprise server did not confirm complete branch rules for this repository.");
+    let pull: GitHubQueueState | undefined;
+    if (a.pr) {
+      const payload = opened(await read(["graphql", "-f", `query=${QUEUE_READ.replace("nameWithOwner", "nameWithOwner databaseId")}`,
+        "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${a.pr.change}`]));
+      pull = readQueueObservation(payload, slug, { ...a.pr, base: a.branch }, a.repositoryId) ?? undefined;
+      if (!pull || pull.autoMerge === null)
+        return unknown("The enterprise server did not confirm that exact pull request and queue state. Queue fields may be unavailable on this server.");
+    }
+    if (!matches(opened(await read([repoPath]))) || originRefusal(a.repoDir, a.pinnedOrigin))
+      return unknown("The repository identity changed during observation. Check the origin and repository ID before retrying.");
+    return { ...rules, host, repo: slug.toLowerCase(), repository_id: a.repositoryId,
+      ...(pull ? { pull: { number: Number(a.pr!.change), ...pull } } : {}) };
+  } catch {
+    return unknown("Enterprise queue evidence was unavailable or incomplete. Check access and the server's supported API.");
+  }
+}
+
 /** scriptPath: the push script (tests inject a stub). gh: the one gh runner (tests inject a stub). Failures are final for the call (the script's own exit
  *  reason); a caller that wants retries spools them. The three calls that exist are the push child's, unchanged and made async; the others use gh with a fixed argv. */
 export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): SourceControlAdapter {
@@ -132,35 +238,8 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       const read = await run(["api", "--hostname", "github.com", "graphql", "-f", `query=${QUEUE_READ}`,
         "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${a.change}`], t.env, "reading the merge queue", 15_000);
       if (!read.ok) return read;
-      const response = read.json as { errors?: unknown; data?: { repository?: { nameWithOwner?: unknown; pullRequest?: QueuePull } } } | null;
-      const repo = response?.data?.repository, pr = repo?.pullRequest;
-      if (response?.errors !== undefined || typeof repo?.nameWithOwner !== "string" ||
-          repo.nameWithOwner.toLowerCase() !== t.slug.toLowerCase() || !pr || !queueId(pr.id) ||
-          pr.number !== Number(a.change) || pr.headRefOid !== a.head || pr.baseRefName !== a.base ||
-          pr.baseRef?.name !== a.base || !queueOid(pr.baseRef.target?.oid) ||
-          typeof pr.isDraft !== "boolean" || pr.isCrossRepository !== false ||
-          (pr.reviewDecision !== null && pr.reviewDecision !== "APPROVED" && pr.reviewDecision !== "REVIEW_REQUIRED" && pr.reviewDecision !== "CHANGES_REQUESTED") ||
-          (pr.state !== "OPEN" && pr.state !== "MERGED" && pr.state !== "CLOSED")) return unknown();
-      const entry = pr.mergeQueueEntry;
-      if (typeof pr.isInMergeQueue !== "boolean" || pr.isInMergeQueue !== !!entry ||
-          (pr.state === "OPEN" && !queueId(pr.mergeQueue?.id)) || (pr.state !== "OPEN" && entry !== null) ||
-          (pr.state === "MERGED" ? !queueOid(pr.mergeCommit?.oid) : pr.mergeCommit !== null)) return unknown();
-      const value: GitHubQueueState = {
-        autoMerge: pr.autoMergeRequest === null ? false : pr.autoMergeRequest ? true : null,
-        pullRequestId: pr.id, state: pr.state === "OPEN" ? "open" : pr.state === "MERGED" ? "merged" : "closed",
-        head: a.head, base: a.base, branchTip: pr.baseRef.target.oid, draft: pr.isDraft, reviewDecision: pr.reviewDecision,
-        entry: null, entryHead: null, entryBase: null, entryState: null,
-        mergeCommit: pr.state === "MERGED" && queueOid(pr.mergeCommit?.oid) ? pr.mergeCommit.oid : null,
-      };
-      if (entry === null) return { ok: true, value };
-      if (!entry || !queueId(entry.id) || entry.pullRequest?.id !== pr.id ||
-          (entry.state !== "AWAITING_CHECKS" && entry.state !== "LOCKED" && entry.state !== "MERGEABLE" &&
-           entry.state !== "QUEUED" && entry.state !== "UNMERGEABLE") ||
-          (entry.headCommit !== null && !queueOid(entry.headCommit?.oid)) ||
-          (entry.baseCommit !== null && !queueOid(entry.baseCommit?.oid))) return unknown();
-      return { ok: true, value: { ...value, entry: entry.id, entryState: entry.state,
-        entryHead: queueOid(entry.headCommit?.oid) ? entry.headCommit.oid : null,
-        entryBase: queueOid(entry.baseCommit?.oid) ? entry.baseCommit.oid : null } };
+      const value = readQueueObservation(read.json, t.slug, a);
+      return value ? { ok: true, value } : unknown();
     } catch { return unknown(); }
   };
   /** Every review thread of a pull request, page by page, with its head. host: the server of the address asked about; none leaves gh's own.

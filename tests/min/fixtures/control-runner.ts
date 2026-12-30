@@ -191,6 +191,201 @@ async function entry(w: { env: Record<string, string>; dir: string }): Promise<D
   };
 }
 
+async function privateGoalWorker(): Promise<void> {
+  const { runQueue } = await import(join(ROOT, "loki-ts/src/commands/queue.ts"));
+  const invocation = "1d14cf90-c8f7-4d13-90ca-ed18f40a0837", item = "q-2f784087-8636-413e-a320-faad942ca063";
+  const repo = "acme/calc", address = "http://127.0.0.1:47821", scopedToken = "lkt_" + "a".repeat(12) + "_" + "Z".repeat(43);
+  const leaseToken = "z".repeat(32), epoch = 1, assignment_sha256 = "a".repeat(64);
+  const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const operation = (phase: string) => sha(["loki.local-goal/1", phase, repo, item]);
+  const now = new Date("2026-12-30T08:00:00.000Z");
+  const future = new Date(now.getTime() + 120_000).toISOString();
+  const brief = "Preserve the exact expected order amounts.";
+  const agreement = { goal_sha256: createHash("sha256").update(brief).digest("hex"), request_ref: "req-" + invocation, owner: "requester",
+    metric: "wrong_amounts", baseline: 1, direction: "decrease", target: 0, window_seconds: 90 };
+  const picked = { id: item, kind: "goal", state: "leased", repo, request: { brief, by: "requester", local_goal: { invocation, agreement, project: "payments" } } };
+  const output = { assignment_sha256, watch_id: "rq-20261230080000-abcdef12", claim_sha256: "b".repeat(64),
+    plan_revision: "c".repeat(64), hub_plan_sha256: "d".repeat(64), integrated_head: "e".repeat(40), composite_sha256: "f".repeat(64) };
+  const receiver = "7".repeat(64), otherReceiver = "6".repeat(64), continuation = "5".repeat(64);
+  const pairedOutput = { ...output, receiver_sha256: receiver };
+  const argv = ["work-goal", "--item", item, "--repo", repo];
+  const play = async (mode: string, overrides: NodeJS.ProcessEnv = {}) => {
+    const calls: { path: string; body: any }[] = [], messages: string[] = [], stop = new AbortController();
+    let polls = 0, complete = 0, modelCalls = 0, reads = 0;
+    const paired = mode.startsWith("pair-");
+    const rejoin = mode === "pair-rejoin" || mode === "pair-rejoin-changed";
+    const terminal = paired && mode.startsWith("pair-terminal");
+    const fake = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      eq([url.origin, init?.method, init?.redirect, new Headers(init?.headers).get("authorization")],
+        [address, "POST", "error", `Bearer ${scopedToken}`], "only the scoped loopback worker route gets credentials");
+      const body = JSON.parse(String(init?.body));
+      calls.push({ path: url.pathname, body });
+      if (url.pathname.endsWith("/goal/status")) {
+        eq(body, { repo, lease_operation_id: operation("lease"), finish_operation_id: operation("finish") }, "exact stable readback pins");
+        const read = ++reads, committed = terminal || mode === "restart" || mode === "wrong-output" ||
+          ((mode === "full" || paired) && read === 2);
+        const observed = mode === "wrong-output" ? { ...output, composite_sha256: "8".repeat(64) } :
+          mode === "pair-terminal-output-missing" ? output : paired ? pairedOutput : output;
+        const state = committed && (mode !== "wrong-output" || read > 1) ? "committed" : read === 1 ? rejoin ? "active" : "ready" : "reconcile";
+        return Response.json({ ...body, item_id: mode === "wrong-status" ? "q-foreign" : item, state,
+          lease_epoch: mode === "pair-terminal-epoch" ? 2 : state === "ready" ? 0 : epoch,
+          ...(paired && mode !== "pair-terminal-pin-missing" ? { receiver_sha256: mode === "pair-terminal-pin-changed" ? otherReceiver : receiver } : {}),
+          ...(state === "active" ? { phase: "output", continuation, assignment_sha256 } : {}),
+          ...(state === "committed" ? { output: observed, assignment_sha256, result_sha256: sha(observed) } : {}) });
+      }
+      if (url.pathname === "/v1/queue/lease" || url.pathname.endsWith("/goal/continue")) {
+        const lease_expires_at = mode === "expired-lease" ? now.toISOString() : future;
+        const request = paired ? { ...picked.request, local_goal: { ...picked.request.local_goal,
+          receiver_sha256: mode === "pair-rejoin-changed" ? otherReceiver : receiver,
+          ...(mode === "pair-lease-conflicting" ? { workspace_sha256: "4".repeat(64) } : {}) } } : picked.request;
+        return Response.json({ item: { ...picked, request, kind: mode === "wrong-kind" ? "start" : "goal", lease_expires_at },
+          lease_token: leaseToken, lease_epoch: epoch, lease_expires_at, ...(rejoin ? { continuation, assignment_sha256 } : {}) });
+      }
+      if (url.pathname.endsWith("/heartbeat")) return mode === "revoked"
+        ? Response.json({ error: scopedToken }, { status: 403 })
+        : Response.json({ id: item, lease_expires_at: mode === "expired-heartbeat" ? now.toISOString() : future });
+      if (url.pathname.endsWith("/goal")) {
+        const n = ++polls, state = mode === "full" && n < 12 ? n === 3 ? "running" : "waiting" : n === 1 ? "waiting" : "output";
+        return Response.json({ item_id: item, lease_epoch: epoch, state,
+          assignment_sha256: mode === "changed" && n > 1 ? "9".repeat(64) : assignment_sha256,
+          ...(state === "output" ? { output: mode === "pair-output-changed" ? { ...pairedOutput, receiver_sha256: otherReceiver } :
+            mode === "pair-output-missing" ? output : paired ? pairedOutput : output } : {}) });
+      }
+      if (url.pathname.endsWith("/complete")) {
+        eq(++complete, 1, "completion is never resubmitted");
+        if (mode === "redirect") return Response.redirect("http://elsewhere.invalid", 307);
+        throw new Error(leaseToken);
+      }
+      throw new Error("unexpected goal worker endpoint");
+    }) as typeof fetch;
+    const rc = await runQueue(argv, {
+      now: () => now,
+      runner: async () => { modelCalls++; throw new Error("the private goal client must never launch a runner"); },
+      out: (line: string) => messages.push(line), err: (line: string) => messages.push(line),
+      control: { fetchImpl: fake, stop: stop.signal, sleep: async () => { if (mode === "abort") stop.abort(); },
+        env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: address, LOKI_CONTROL_TOKEN: scopedToken, ...overrides } },
+    });
+    eq(modelCalls, 0, "the private goal client never launches a runner");
+    ok(!messages.join("").includes(scopedToken) && !messages.join("").includes(leaseToken), "worker messages never include credentials");
+    return { rc, calls };
+  };
+  const full = await play("full");
+  eq(full.rc, 0, "exact committed readback proves output after an ambiguous response");
+  ok(full.calls[0]?.path.endsWith("/goal/status"), "read exact status before asking for a lease");
+  const first = full.calls.find(c => c.path.endsWith("/lease"))!.body;
+  eq([first.kinds, first.goal, first.repo, first.owner, first.lease_seconds],
+    [["goal"], { item }, repo, "local-goal-worker", 120], "select exactly one goal");
+  eq(first.operation_id, operation("lease"), "the lease receipt is stable for the exact item and repository");
+  const beats = full.calls.filter(c => c.path.endsWith("/heartbeat")).map(c => c.body);
+  eq(beats, [{ lease_token: leaseToken, lease_epoch: epoch, lease_seconds: 120, stage: "local goal claim" },
+    { lease_token: leaseToken, lease_epoch: epoch, lease_seconds: 120 }], "record the claim stage once and renew the same lease");
+  const completions = full.calls.filter(c => c.path.endsWith("/complete")).map(c => c.body);
+  eq(completions.length, 1, "check completion without retrying the write");
+  eq(completions[0]?.result, output, "completion uses only the exact output");
+  eq(completions[0]?.operation_id, operation("finish"), "completion has its own stable exact receipt");
+  ok(full.calls.at(-1)?.path.endsWith("/goal/status"), "lost response uses readback");
+  const restart = await play("restart");
+  eq([restart.rc, restart.calls.map(c => c.path)], [0, [`/v1/queue/items/${item}/goal/status`]],
+    "worker restart observes committed output without touching its lease or completion");
+  for (const mode of ["pair-full", "pair-rejoin"]) {
+    const result = await play(mode);
+    eq([result.rc, result.calls.filter(c => c.path.endsWith("/complete")).map(c => c.body.result)], [0, [pairedOutput]], mode);
+    eq(result.calls.filter(c => c.path === "/v1/queue/lease").length, mode === "pair-rejoin" ? 0 : 1,
+      "an active paired worker only rejoins the existing lease");
+  }
+  for (const [mode, code] of [["pair-terminal", 0], ["pair-terminal-pin-missing", 1], ["pair-terminal-output-missing", 1],
+    ["pair-terminal-pin-changed", 1], ["pair-terminal-epoch", 1]] as const) {
+    const result = await play(mode);
+    eq([result.rc, result.calls.map(c => c.path)], [code, [`/v1/queue/items/${item}/goal/status`]],
+      "terminal paired receipt never falls through to a lease: " + mode);
+  }
+  for (const mode of ["pair-rejoin-changed", "pair-output-changed", "pair-output-missing", "pair-lease-conflicting"]) {
+    const result = await play(mode);
+    eq([result.rc, result.calls.filter(c => c.path.endsWith("/complete")).length], [1, 0], mode);
+    if (mode === "pair-rejoin-changed") ok(!result.calls.some(c => c.path.endsWith("/lease") || c.path.endsWith("/heartbeat")), mode);
+  }
+  for (const [mode, rc, writes] of [["wrong-kind", 1, 0], ["changed", 1, 0], ["revoked", 1, 0], ["abort", 130, 0],
+    ["expired-lease", 1, 0], ["expired-heartbeat", 1, 0], ["uncertain", 1, 1], ["wrong-output", 1, 1], ["redirect", 1, 1]] as const) {
+    const result = await play(mode);
+    eq([result.rc, result.calls.filter(c => c.path.endsWith("/complete")).length], [rc, writes], mode);
+  }
+  const foreign = await play("wrong-status");
+  eq([foreign.rc, foreign.calls.length], [1, 1], "a mismatched upstream item never reaches lease");
+  for (const overrides of [{ LOKI_QUEUE: "file" }, { LOKI_CONTROL_URL: "https://example.invalid" }, { LOKI_CONTROL_TOKEN: "owner-token" }]) {
+    const result = await play("invalid", overrides);
+    eq([result.rc, result.calls.length], [2, 0], "missing opt-in or invalid authority makes no requests");
+  }
+  const checkout = join(T, "goal-recovery-list");
+  mkdirSync(checkout, { mode: 0o700 });
+  git(checkout, "init", "-q");
+  git(checkout, "remote", "add", "origin", `https://github.com/${repo}.git`);
+  const ordinaryId = "q-2f784087-8636-413e-a320-faad942ca064", retainedId = "q-2f784087-8636-413e-a320-faad942ca065";
+  const goal = { ...picked, ref: "goal:request", created_at: now.toISOString(), lease_expires_at: now.toISOString() };
+  const ordinary = { id: ordinaryId, created_at: now.toISOString(), kind: "start", repo, ref: `${repo}#7`, state: "queued",
+    ending: "held", held_reason: "Review budget.", request: {} };
+  const retained = { ...ordinary, id: retainedId, ref: `${repo}#8`,
+    held_reason: "Review the original goal assignment before dispatching any replacement." };
+  const queueProbe = async (args: string[], mistarget = false) => {
+    const calls: string[] = [], spoken: string[] = [];
+    const fake = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input)), method = init?.method ?? "GET";
+      calls.push(`${method} ${url.pathname}${url.pathname === "/v1/queue/items" ? ":" + url.searchParams.get("kind") : ""}`);
+      if (url.pathname === "/v1/queue/stats") return Response.json({});
+      if (url.pathname === "/v1/queue/items") return Response.json({ items: url.searchParams.get("kind") === "goal" ? [goal] : [ordinary, retained] });
+      if (url.pathname === `/v1/queue/items/${ordinaryId}/unhold` && method === "POST") return Response.json({ item: ordinary });
+      if (url.pathname.startsWith("/v1/queue/items/") && method === "GET")
+        return Response.json({ item: mistarget ? ordinary : [goal, ordinary, retained].find(i => url.pathname.endsWith(i.id)) });
+      throw new Error("unexpected queue recovery write");
+    }) as typeof fetch;
+    const rc = await runQueue(args, { now: () => now, lokiDir: join(checkout, ".loki"),
+      out: message => spoken.push(message), err: message => spoken.push(message),
+      control: { cwd: checkout, fetchImpl: fake, env: { HOME: T, LOKI_QUEUE: "control", LOKI_CONTROL_URL: address, LOKI_CONTROL_TOKEN: scopedToken } } });
+    return { rc, calls, text: spoken.join("") };
+  };
+  const listed = await queueProbe(["list"]);
+  eq([listed.rc, listed.calls.filter(path => path.startsWith("GET /v1/queue/items:"))],
+    [0, ["GET /v1/queue/items:start", "GET /v1/queue/items:goal"]], "human listing reads normal starts and current goals");
+  ok(listed.text.includes("original worker lease expired") && listed.text.includes("held for original-worker review") &&
+    listed.text.includes(`loki queue unhold ${ordinaryId}`) && !listed.text.includes(`loki queue unhold ${item}`) &&
+    !listed.text.includes(`loki queue unhold ${retainedId}`), "only an ordinary queue hold offers generic unhold");
+  const json = await queueProbe(["list", "--json"]);
+  ok(json.rc === 0 && !json.calls.includes("GET /v1/queue/items:goal") &&
+    JSON.stringify(JSON.parse(json.text).slice().sort()) === JSON.stringify([ordinary.ref, retained.ref]), "existing JSON issue list is unchanged");
+  for (const [key, mismatched] of [[item, false], [retainedId, false], [item, true]] as const) {
+    const blocked = await queueProbe(["unhold", key], mismatched);
+    eq([blocked.rc, blocked.calls.filter(path => path.startsWith("POST")), blocked.text.includes("No release requested")], [1, [], true],
+      "a goal or mismatched read cannot issue an unhold POST");
+  }
+  const released = await queueProbe(["unhold", ordinaryId]);
+  eq([released.rc, released.calls.slice(-2)], [0, [`GET /v1/queue/items/${ordinaryId}`, `POST /v1/queue/items/${ordinaryId}/unhold`]],
+    "a confirmed ordinary held item still accepts a release");
+  for (const kind of ["goal", "start"]) {
+    let modelCalls = 0;
+    const calls: string[] = [];
+    const fake = (async (input: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      calls.push(path);
+      if (path === "/v1/queue/stats") return Response.json({});
+      if (path === "/v1/queue/items") return Response.json({ items: [{ ...picked, kind: "start", state: "queued", request: {} }], total: 1 });
+      if (path === "/v1/queue/lease") {
+        ok(!JSON.parse(String(init?.body)).kinds.includes("goal"), "the ordinary worker never asks for a goal item");
+        return Response.json({ item: { ...picked, kind }, lease_token: leaseToken, lease_epoch: epoch });
+      }
+      return Response.json({});
+    }) as typeof fetch;
+    const rc = await runQueue(["work", "--once", "--any-repo"], {
+      lokiDir: join(T, "ordinary-guard-" + kind), governor: async () => ({ ok: true, hold: false, reason: "fixture" }),
+      runner: async () => { modelCalls++; throw new Error("ordinary worker must refuse a private goal"); },
+      out: () => undefined, err: () => undefined,
+      control: { cwd: T, fetchImpl: fake, stop: new AbortController().signal,
+        env: { HOME: T, LOKI_QUEUE: "control", LOKI_CONTROL_URL: address, LOKI_CONTROL_TOKEN: scopedToken } },
+    });
+    eq([rc, modelCalls, calls.filter(path => path.startsWith("/v1/queue/items/"))], [1, 0, []],
+      "a goal returned to the ordinary worker is never run, heartbeated or closed");
+  }
+}
+
 const legs: Record<string, () => Promise<void>> = {
   // A runner key the owner trusted checks a receipt on the Hub; a claimed or revoked one never does. In process, on a store of its own.
   async trust() {
@@ -256,6 +451,7 @@ const legs: Record<string, () => Promise<void>> = {
   // A marked run's pictures and record go to the Hub after its events, pictures first, then its log, app proof and receipt. A changed picture is not
   // sent, a refused log keeps the receipt back, and a Hub without the route (404) leaves no mark.
   async proof() {
+    await privateGoalWorker();
     const w = await world("proof"), source = "0123456789abcdef", held = heldRun("acme/calc"), run = held.run;
     const item = { kind: "proof", ref: `proof:${source}/${run}`, repo: "acme/calc", max_attempts: 1, request: { source, run, head: "" } };
     eq((await w.h.api("POST", "/v1/queue/items", item)).status, 400, "a proof item from outside");

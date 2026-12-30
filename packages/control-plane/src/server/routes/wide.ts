@@ -2,11 +2,13 @@
 // campaigns.ts a sealed list for queue workers. Only a person decides here (an agent's credential, a run token and a service are refused), every answer is
 // held to the repositories the caller may read, and the driver that moves a change on is started with the routes and goes on after a restart.
 import type { Context } from "hono";
+import { keepStartReceipt, reserveStartReceipt } from "./queue.ts";
 import { byOwner, changeTry, counts, eventsSeenBy, headline, hiddenNames, isGood, reasonGroups, seenBy, summary } from "../../../../../loki-ts/src/wide/counts.ts";
 import { markReady } from "../../../../../loki-ts/src/wide/local_deps.ts";
 import { act as machineAct, look as machineLook, mayTell, open as openWide, undo as machineUndo } from "../../../../../loki-ts/src/wide/machine.ts";
 import { allRefs, load, locked, readEvents, listRecords, WIDE_ID, type WideRef } from "../../../../../loki-ts/src/wide/record.ts";
 import { ITEM_PLACES, ITEM_STATES, type ActAnswer, type AfterEnd, type Sign, type UndoLine, type WideAct, type WideEvent, type WideItem, type WidePlan, type WideRecord, type WideSummary, type Who } from "../../../../../loki-ts/src/wide/types.ts";
+import { blockedBy } from "../../../../../loki-ts/src/wide/waves.ts";
 import { lastReadable, signedIn } from "../../../../../loki-ts/src/knowledge/access.ts";
 import { KnowledgeStore, knowledgeDir } from "../../../../../loki-ts/src/knowledge/store.ts";
 import { actorLabel, currentActor } from "../actor.ts";
@@ -28,7 +30,8 @@ import { mutationAllowed } from "./memory.ts";
  *  Hub starts the runs itself; why_not says why it does not. */
 export type WideView = WideSummary & { needs: Need[]; can: { act: boolean; whole: boolean; start: boolean; why_not: string | null };
   /** The one line every reader gets (counts.ts headline), and who has how many (counts.ts byOwner). */
-  headline: string; by_owner: { owner: string; repos: number; open: number }[] };
+  headline: string; by_owner: { owner: string; repos: number; open: number }[];
+  blockers?: { repo: string; needs: string[] }[] };
 export interface WideList { read_at: string; wide: WideView[] }
 export interface WideItems { items: WideItem[]; next: string | null }
 export interface WideEvents { events: WideEvent[] }
@@ -163,8 +166,17 @@ const viewOf = (ctx: RouteCtx, seat: Seat, rec: WideRecord): WideView => {
   delete sum.items; // the items come a page at a time, and the asker's id is never sent
   delete sum.asker;
   const elsewhere = net(ctx);
+  const active = seen.waves.findLast(w => w.started_at && !w.ended_at);
+  const visible = new Set(seen.items.map(i => i.repo.toLowerCase()));
+  const wanted = new Set(active?.repos.map(repo => repo.toLowerCase()) ?? []);
+  const blockers = seen.items.filter(i => i.state === "waiting" && wanted.has(i.repo.toLowerCase()) && i.needs.length > 0)
+    .slice(0, 20).flatMap(i => {
+      const actual = rec.items.find(item => item.repo === i.repo);
+      const needs = actual ? blockedBy(rec, actual).filter(repo => visible.has(repo.toLowerCase())) : [];
+      return needs.length ? [{ repo: i.repo, needs }] : [];
+    });
   return { ...(sum as WideSummary), needs: cardOf(ctx, seat, rec), can: { act: actsOn(seat, rec), whole: wholeOf(seat, rec), start: !elsewhere, why_not: elsewhere ? STARTS_ELSEWHERE : null },
-    headline: headline(seen), by_owner: byOwner(seen) };
+    headline: headline(seen), by_owner: byOwner(seen), ...(blockers.length ? { blockers } : {}) };
 };
 
 const bodyOf = async (c: Context): Promise<Record<string, unknown> | null> => {
@@ -266,7 +278,10 @@ export function mount(ctx: RouteCtx): void {
     if (ex !== null && (typeof ex !== "object" || Array.isArray(ex))) return c.json({ error: "example is { kind: commit, issue or file, ref }", code: "bad_example" }, 400);
     const given = ex === null ? null : await readExample(ctx, { org: seat.org, asker: seat.userId, asked_by: by }, (ex as Record<string, unknown>).kind, (ex as Record<string, unknown>).ref);
     if (given && !given.ok) return refuse(c, given.status, given.code, given.error);
+    const claim = reserveStartReceipt(ctx.sqlite, b.request_id);
+    if ("refused" in claim) return c.json(claim.refused.body, claim.refused.status as 400 | 409);
     const rec = openWide({ text, by, org: seat.org, asker: seat.userId, only, signs, plan, at: deps.now(), example: given?.ok ? { ...given.ex, text: given.text } : null }, deps);
+    keepStartReceipt(ctx.sqlite, claim.id, { mode: "wide", state: "accepted", wide_id: rec.id });
     listCache.clear();
     driver.kick();
     return c.json({ id: rec.id, ...(given && given.ok && given.cut ? { example_cut: true } : {}) }, 201);

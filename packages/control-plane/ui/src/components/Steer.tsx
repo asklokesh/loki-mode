@@ -4,7 +4,7 @@
 // received" turns into applied or not applied without a timer of its own. A server that does not serve the route (a non-loopback bind) shows nothing.
 import { Button, TextArea } from "./Controls";
 import { Note } from "./Status";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getSteer, notServed, postSteer, sendJson, steerLength, stopAfterStep, STEER_MAX, type SteerState } from "../api";
 import { clock, type RunEvent } from "../lib/detail";
 
@@ -89,23 +89,42 @@ export function SteerView({ st, text, busy, msg, onText, onSend, onStopAfterStep
   );
 }
 
-export function Steer({ source, run, events }: { source: string; run: string; events: RunEvent[] | null }) {
+type SteerProps = { source: string; run: string; events: RunEvent[] | null };
+export function Steer(props: SteerProps) {
+  return <CurrentSteer key={JSON.stringify([props.source, props.run])} {...props} />;
+}
+
+function CurrentSteer({ source, run, events }: SteerProps) {
   const [st, setSt] = useState<SteerState | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
+  const [readError, setReadError] = useState<string | null>(null), [retry, setRetry] = useState(0);
+  const pending = useRef(false), revision = useRef(0);
   const seen = events?.length ?? 0;
-  useEffect(() => { setSt(null); setText(""); setMsg(null); }, [source, run]);
   useEffect(() => {
     let alive = true;
-    getSteer(source, run).then((x) => { if (alive) setSt(x); }).catch((e: unknown) => { if (alive && notServed(e)) setSt(null); });
+    const read = revision.current;
+    getSteer(source, run).then((x) => {
+      if (alive && revision.current === read && !pending.current) { setSt(x); setReadError(null); }
+    }).catch((e: unknown) => {
+      if (alive && revision.current === read && !pending.current) {
+        setSt(null);
+        setReadError(notServed(e) ? null : (e as Error).message);
+      }
+    });
     return () => { alive = false; };
-  }, [source, run, seen]);
-  if (!st) return null;
+  }, [source, run, seen, retry]);
+  if (!st) return readError ? <p className="lk-line" role="alert">{readError} <Button small onClick={() => setRetry(n => n + 1)}>Read again</Button></p> : null;
   const act = async (f: () => Promise<string>): Promise<void> => {
+    if (pending.current) return;
+    pending.current = true;
+    revision.current++;
     setBusy(true);
     try { setMsg({ t: await f(), bad: false }); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); }
-    try { setSt(await getSteer(source, run)); } catch { /* keep what is shown */ }
+    try { setSt(await getSteer(source, run)); setReadError(null); }
+    catch (e) { setSt(null); setReadError((e as Error).message); }
+    pending.current = false;
     setBusy(false);
   };
   return <SteerView st={st} text={text} busy={busy} msg={msg} onText={setText}

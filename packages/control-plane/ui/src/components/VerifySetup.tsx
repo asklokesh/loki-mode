@@ -3,10 +3,10 @@
 // Get started points at it. VerifySetupView is pure in its props so a test draws each state from fixed data; VerifySetup loads. It writes
 // nothing: the person adds the file on GitHub.
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { HttpError, notServed } from "../api";
+import { authToken, base, HttpError, notServed } from "../api";
 import { plainScope, releaseLine } from "../lib/model";
 import { hubGet } from "../lib/pages";
-import { href, withQuery } from "../lib/router";
+import { href, useRoute, withQuery } from "../lib/router";
 import { Button, Checkbox, SidePanel, TextField, CopyButton } from "./Controls";
 import { useLive } from "../lib/touch";
 import { Note } from "./Status";
@@ -17,14 +17,16 @@ import { StateWord } from "./LabelWord";
 export interface Installed { version: string | null; no_action?: boolean; runs_on?: string | null; require_verified?: boolean }
 /** GET /v1/verify-pr/setup. */
 export interface Setup { repo: string; default_branch: string; installed: Installed | null; file: string; file_no_action: string; link: string; fit: string[] | null }
-export interface SetupState { data: Setup | null; err: ReactNode; loading: boolean }
+export interface SetupState { data: Setup | null; err: ReactNode; loading: boolean; previewAfterWorkflowFailure?: boolean }
 
 export const WORKFLOW_PATH = ".github/workflows/loki-verify.yml";
 export const NOT_HERE = "This page reads GitHub with the login of the machine that serves the Hub, so it works only when you open the Hub on that machine.";
+const publicGitHub = /^(?:https?:\/\/)?(?:www\.)?github\.com\//i;
 
 /** "owner/name" from what a person types or pastes (a name, or a github.com address), or null. */
 export function ownerName(text: string): string | null {
-  const t = text.trim().replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, "").replace(/[?#].*$/, "").split("/").slice(0, 2).join("/").replace(/\.git$/i, "");
+  const value = text.trim().replace(/[?#].*$/, "");
+  const t = (publicGitHub.test(value) ? value.replace(publicGitHub, "").split("/").slice(0, 2).join("/") : value).replace(/\.git$/i, "");
   return /^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$)[\w.-]+$/.test(t) ? t : null;
 }
 
@@ -75,7 +77,8 @@ export interface SetupViewProps { selectedPr?: string; repo: string; st: SetupSt
 /** The row, pure in its props: one line with the state (On, Off) and the act that opens the panel with the file. repo is what the page calls the repository; a name with no owner is said plainly
  *  and nothing is asked of GitHub. onOpen: the person went to GitHub with one of the panel's links. */
 export function VerifySetupView({ selectedPr, repo, st, noAction, onNoAction, onRefresh, onOpen, startOpen = false }: SetupViewProps) {
-  const d = st.data, on = d?.installed ?? null, slug = ownerName(repo);
+  const slug = ownerName(repo), otherHost = !slug && repo.trim().split("/").length > 2;
+  const d = !slug || st.err || st.loading ? null : st.data, on = d?.installed ?? null;
   const [panel, setPanel] = useState(startOpen);
   const file = d ? (noAction ? d.file_no_action : d.file) : "";
   const pinned = d ? pinnedIn(d.file) : null;
@@ -84,7 +87,9 @@ export function VerifySetupView({ selectedPr, repo, st, noAction, onNoAction, on
   const none = d?.fit?.slice(1).find((l) => /^\s*No \S.* test was found/.test(l)), fit = d?.fit?.filter((l) => l !== none) ?? null;
   const keeps = on ? [...(on.require_verified ? ["require-verified"] : []), ...(noAction && on.runs_on ? [`the runner label ${on.runs_on}`] : [])] : [];
   const newer = !!on?.version && !!pinned && releaseLine({ version: on.version, latest_version: pinned }) !== null;
-  const checks = withQuery(href.hub("checks"), { repo: d?.repo ?? slug });
+  const checkRepo = d?.repo ?? slug;
+  const checks = withQuery(href.hub("checks"), { repo: checkRepo, pr: checkRepo && selectedPr ? `${checkRepo}#${selectedPr}` : undefined });
+  const previewAvailable = !!slug && !st.loading && (!!d || st.previewAfterWorkflowFailure === true);
   // GitHub's own pages. The longer file does not fit in a link, so that one opens the empty new-file page with only the path filled in.
   const newPage = d ? (noAction ? d.link.split("&value=")[0]! : d.link) : "";
   const editPage = d ? `${d.link.split("/new/")[0]}/edit/${d.default_branch.split("/").map(encodeURIComponent).join("/")}/${WORKFLOW_PATH}` : "";
@@ -103,24 +108,28 @@ export function VerifySetupView({ selectedPr, repo, st, noAction, onNoAction, on
       </>
     );
   };
-  const state = !slug ? "Not known" : !d ? (st.err ? "Not read" : "Reading") : on ? "On" : "Off";
-  const sentence = !slug ? "The check works on repositories on GitHub, and Loki does not know this one's owner and name there."
+  const state = !slug ? "Not known" : !d ? (st.err ? "Not read" : "Reading") : on ? "Workflow found" : "Workflow missing";
+  const sentence = otherHost ? <>Workflow setup in Hub reads github.com. For this repository, use <code>loki verify-pr</code> with the full pull request URL from your code host.</>
+    : !slug ? "The check works on repositories on GitHub, and Loki does not know this one's owner and name there."
     : !d ? (st.err ?? "Reading GitHub")
     : !on ? "This repository does not run the check yet."
     : on.version ? `The file is on ${d.default_branch}. It uses loki-mode ${on.version}.${newer ? " A newer file is available." : ""}` : `The file is on ${d.default_branch}. It does not say which version of loki-mode it uses.${newer ? " A newer file is available." : ""}`;
   return (
     <section className="lk-sect" aria-label="Loki verify on pull requests" data-testid="verify-setup">
       <p className="lk-line">
-        <b>Loki verify on pull requests</b><StateWord word={state} weight={state === "On" ? undefined : "quiet"} /><span className="lk-grow" />
+        <b>Loki verify on pull requests</b><StateWord word={state} weight={state === "Workflow found" ? undefined : "quiet"} /><span className="lk-grow" />
         {slug ? <Button small className="lk-tap" busy={st.loading} onClick={() => { if (!st.loading) onRefresh(); }}>{st.loading ? "Reading" : "Refresh"}</Button> : null}
         {d && !on ? <Button small className="lk-tap" onClick={() => setPanel(true)}>Turn on</Button> : null}
         {d && on ? <Button small className="lk-tap" onClick={() => setPanel(true)}>{newer ? "Update the file" : "Replace the file"}</Button> : null}
       </p>
       <p className="lk-text lk-f2 lk-long" role="status">{sentence}</p>
-      {!slug ? <PickRepo /> : null}
-      {d && st.err ? <p className="lk-text lk-f2">This is from the last time GitHub answered. {st.err}</p> : null}
-      {none ? <Note tone="warn">{none.trim()}</Note> : null}
-      {slug && d && !st.err && !st.loading ? <Preview key={slug + ":" + (selectedPr ?? "")} repo={slug} selectedPr={selectedPr} /> : null}
+      {!slug && !otherHost ? <PickRepo /> : null}
+      {d && on ? <p className="lk-f2">This confirms the workflow file on the default branch. Check the target pull request to see whether its current revision ran and what it proved.</p> : null}
+      {none ? <Note tone="warn">{none.trim()} Before treating a check as proof, add a supported runner and declare its test dependencies on the base branch. <a href="https://github.com/asklokesh/loki-mode/blob/main/docs/verify-pr.md#runner-capabilities">See supported runners</a>.</Note> : null}
+      {previewAvailable && slug ? <>
+        {!d ? <p className="lk-f2">Workflow status is unknown. You can still preview an authorized pull request for local verification. A preview checks revisions before you run anything.</p> : null}
+        <Preview key={slug + ":" + (selectedPr ?? "")} repo={slug} selectedPr={selectedPr} />
+      </> : null}
       {d && on ? <div><Button small className="lk-tap" href={checks}>See its results on Pull request checks</Button></div> : null}
       {panel && d ? (
         <SidePanel label="Loki verify on pull requests" title="Loki verify on pull requests" onClose={() => setPanel(false)} foot={on ? <Button href={checks}>See its results</Button> : undefined}>
@@ -145,7 +154,7 @@ export function VerifySetupView({ selectedPr, repo, st, noAction, onNoAction, on
             </>
           )}
           {fit?.length !== 1 ? (
-            <details open={!on}><summary className="lk-tap">What the check can run here</summary>
+            <details open={!on}><summary className="lk-tap">Detected test setup</summary>
               {fit ? <Fit lines={fit} />
                 : <p className="lk-text">Loki has no copy of this repository on this machine, so it cannot read its files here. To see this, run <code className="lk-mono">loki verify-pr init</code> inside a copy of the repository. It also writes the file there if it is missing.</p>}
             </details>
@@ -182,6 +191,7 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
     setCommand("");
     setManual(false);
     if (!pins) setPreview(null);
+    const token = authToken(), hub = base(), sameViewer = () => token === authToken() && hub === base();
     const query = new URLSearchParams({ repo, pr });
     if (pins) {
       query.set("head", pins.head);
@@ -190,6 +200,7 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
     }
     try {
       const p = await hubGet<PullPreview>(`/v1/verify-pr/preview?${query}`, { fresh: true });
+      if (!sameViewer()) return;
       if (p.repo !== repo || !/^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/.test(repo) || !Number.isSafeInteger(p.number) ||
           String(p.number) !== pr || ![p.head, p.base].every(s => /^[0-9a-f]{40}$/.test(s)) ||
           (p.handoff !== undefined && (typeof p.handoff !== "string" || !/^[0-9a-f]{32}$/.test(p.handoff))) ||
@@ -205,6 +216,7 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
       setPreview(p);
       if (pins && setup?.ready) setCommand(previewCommand(p));
     } catch (e) {
+      if (!sameViewer()) return;
       if (!(e instanceof HttpError && e.status === 502)) setPreview(null);
       setError(setupError(e, location.hostname));
     }
@@ -233,6 +245,7 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
           {preview.handoff && <p className="lk-text">{manual ? "Run the pinned command directly." : "Run this once in a terminal on the Hub computer within ten minutes."}</p>}
           <pre className="lk-code lk-long">{shown}</pre>
           <CopyButton text={shown} />
+          <p className="lk-f2">Local setup passed. Read the command’s result for these revisions after it runs. This preview records no verification result.</p>
           {preview.handoff && <Button type="button" onClick={() => setManual(!manual)}>{manual ? "Use local Hub selection" : "Use manual command"}</Button>}
         </>}
       </>}
@@ -243,6 +256,11 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
 /** Loads the card on mount, on Refresh, and when the person comes back from GitHub after opening one of the card's links (refresh=1: past the answer the server
  *  keeps for a minute; each read asks GitHub twice, so never on a timer). An answer for another repository is dropped. */
 export function VerifySetup({ repo }: { repo: string }) {
+  return <SetupRead key={repo} repo={repo} />;
+}
+
+function SetupRead({ repo }: { repo: string }) {
+  const route = useRoute();
   const [st, setSt] = useState<SetupState>({ data: null, err: null, loading: true });
   const [pick, setPick] = useState<boolean | null>(null); // the switch as the person set it; until then it is the kind of file the repository has
   const seq = useRef(0), busy = useRef(false), away = useRef(false), slug = ownerName(repo);
@@ -253,12 +271,19 @@ export function VerifySetup({ repo }: { repo: string }) {
     setSt((o) => ({ ...o, loading: true }));
     hubGet<Setup>(`/v1/verify-pr/setup?repo=${encodeURIComponent(slug)}${again ? "&refresh=1" : ""}`)
       .then((data) => { if (my === seq.current) { busy.current = false; if (data.installed && data.installed.version === pinnedIn(data.file)) away.current = false; setSt({ data, err: null, loading: false }); } })
-      .catch((e: unknown) => { if (my === seq.current) { busy.current = false; setSt((o) => ({ ...o, err: setupError(e, location.hostname), loading: false })); } });
+      .catch((e: unknown) => {
+        if (my === seq.current) {
+          busy.current = false;
+          setSt({ data: null, err: setupError(e, location.hostname), loading: false,
+            previewAfterWorkflowFailure: e instanceof HttpError && e.status === 502 });
+        }
+      });
   }, [slug]);
   useEffect(() => { setSt({ data: null, err: null, loading: true }); setPick(null); away.current = false; load(); return () => { seq.current++; }; }, [load]);
   // Only after one of the card's links was opened; the interval is the longest a timer takes, because a read asks GitHub and is never on a timer.
   useLive(() => { if (away.current && !busy.current) load(true); }, 2_147_483_647);
-  const pr = new URLSearchParams(location.hash.split("?")[1]).get("pr");
+  const pr = slug && route.hub === "repo" && route.repo && ownerName(route.repo)?.toLowerCase() === slug.toLowerCase()
+    ? route.query?.["pr"] : undefined;
   return <VerifySetupView selectedPr={pr && /^[1-9]\d{0,15}$/.test(pr) && Number.isSafeInteger(Number(pr)) ? pr : undefined} repo={repo} st={st} noAction={pick ?? st.data?.installed?.no_action ?? false} onNoAction={setPick} onRefresh={() => load(true)} onOpen={() => { away.current = true; }} />;
 }
 

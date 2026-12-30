@@ -36,7 +36,142 @@ need curl
 cd "$ROOT" || exit 2
 APP="$ROOT/packages/github-app"
 echo "TEST: loki verify github app"
-[ -d "$APP/node_modules" ] || bun install --cwd "$APP" --frozen-lockfile --ignore-scripts >/dev/null 2>&1 || { echo "github-app: bun install failed in packages/github-app" >&2; exit 2; }
+if _min_offline; then
+    [ -r "$APP/node_modules/octokit/package.json" ] ||
+        { echo "FAIL: github-app requires staged GitHub App dependencies" >&2; exit 2; }
+elif [ ! -d "$APP/node_modules" ]; then
+    bun install --cwd "$APP" --frozen-lockfile --ignore-scripts >/dev/null 2>&1 || { echo "github-app: bun install failed in packages/github-app" >&2; exit 2; }
+fi
+
+# Inject only metadata readers. No startup pass, installation grant, webhook or external request.
+if (
+    # Nested Darwin test roots can exceed sockaddr_un. Use an owned short
+    # root only when necessary and validate cleanup inside this subshell.
+    export INCIDENT_FIXTURE="$T/i"
+    socket="$INCIDENT_FIXTURE/incident.sock"
+    if [ "${#socket}" -gt 103 ]; then
+        . <(sed -n '/^<!-- BEGIN LOKI_RUN_TMP_HELPERS -->$/,/^<!-- END LOKI_RUN_TMP_HELPERS -->$/p' CLAUDE.md | sed '1,2d; /^```/,$d')
+        export TMPDIR=/tmp
+        loki_run_tmp_create || exit 2
+        trap 'rc=$?; loki_run_tmp_cleanup || rc=1; exit "$rc"' EXIT
+        export INCIDENT_FIXTURE="$LOKI_RUN_TMP"
+    else
+        mkdir -m 700 "$INCIDENT_FIXTURE" || exit 2
+    fi
+    bun --no-install --no-env-file - <<'INCIDENT'
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { hostInfo } from "./packages/github-app/src/config.ts";
+import { incidentIdentityProvider, listenForIncidentReads } from "./packages/github-app/src/service.ts";
+import { currentIncidentProvider } from "./loki-ts/src/util/code_host.ts";
+import { incidentReaderOptions, openIncidentAuthority } from "./loki-ts/src/util/incident_connector.ts";
+import { signDeployRecord } from "./loki-ts/src/util/receipt_signer.ts";
+const pin = {host:"ghe.example.test:8443",app_id:12,installation_id:34,account_id:56,repository_id:78,repo:"acme/pay"};
+const cfg = {appId:12,hostInfo:hostInfo(pin.host)}, {api,web} = cfg.hostInfo;
+const account = {id:56,login:"Acme"}, membership = {id:34,app_id:12,account,target_id:56,target_type:"Organization",
+  repository_selection:"selected",updated_at:"2026-01-01T12:00:00Z",suspended_at:null,suspended_by:null};
+const repository = {id:78,owner:account,name:"Pay",full_name:"Acme/Pay",html_url:web+"/Acme/Pay",archived:false,disabled:false};
+const calls = [];
+function readers({before,repo,after,origin=api,metadata={},offline=false}={}) {
+  let n=0;
+  const reader = (app) => Object.assign(async (route,opts) => {
+    calls.push(route);
+    assert.equal(opts.owner,"acme"); assert.equal(opts.repo,"pay"); assert.equal(opts.baseUrl,api);
+    assert.equal(opts.request.redirect,"error"); assert.equal(opts.request.signal.aborted,false);
+    if (offline) throw Error("provider unavailable");
+    return {status:200,headers:{date:new Date().toUTCString()},url:api+"/repos/acme/pay"+(app?"/installation":""),
+      data:app?{...membership,...(n++===0?before:after)}:{...repository,...repo},...metadata};
+  }, {endpoint:{DEFAULTS:{baseUrl:origin}}});
+  return [cfg,{request:reader(true)},{installationId:34,request:reader(false)}];
+}
+const provider = options => incidentIdentityProvider(...readers(options));
+const check = (reader,scope=pin) => currentIncidentProvider(reader,scope);
+assert.deepEqual(await check(provider()),pin);
+const route="GET /repos/{owner}/{repo}";
+assert.deepEqual(calls,[route+"/installation",route,route+"/installation"]);
+calls.length=0;
+for(const diff of [{host:"ghe.example.test"},{host:"https://"+pin.host},{app_id:13},{installation_id:35},{repository_id:0},{repo:"acme/.."}])
+  assert.equal(await check(provider(),{...pin,...diff}),null);
+assert.equal(await check(provider({origin:"https://ghe.example.test/api/v3"})),null);
+assert.equal(calls.length,0);
+for(const change of [
+  {before:{app_id:13}},{before:{account:{...account,id:57}}},{before:{suspended_at:undefined}},
+  {after:{suspended_at:"2026-01-02T00:00:00Z"}},{after:{id:35}},{after:{repository_selection:"all"}},
+  {after:{updated_at:"2026-01-02T00:00:00Z"}},{repo:{id:79}},{repo:{full_name:"Acme/Other"}},
+  {repo:{owner:{...account,id:57}}},{repo:{archived:true}},{repo:{disabled:true}},
+  {metadata:{status:304}},{metadata:{url:"https://other.example.test/api/v3/repos/acme/pay/installation"}},
+  {metadata:{headers:{date:new Date(Date.now()-120000).toUTCString()}}},{metadata:{headers:{date:new Date().toUTCString(),age:"3"}}},
+  {offline:true}
+]) assert.equal(await check(provider(change)),null);
+assert.equal(await check(undefined),null);
+assert.equal(await check(async p=>({...p,org:"wrong"})),null);
+assert.equal(await check(async p=>({...p,repository_id:79})),null);
+assert.deepEqual(await check(async p=>p,{...pin,org:"private",user:"operator"}),pin);
+const dir = process.env.INCIDENT_FIXTURE, file = join(dir,"enrollment.json"), socket = join(dir,"incident.sock");
+const {privateKey,publicKey} = generateKeyPairSync("ed25519");
+const pem = publicKey.export({type:"spki",format:"pem"}), keyPin = createHash("sha256").update(pem).digest("hex");
+const scope = {...pin,org:"acme",project:"payments",team:"checkout",enrollment_id:"enroll-01"};
+const enroll = (viewers) => writeFileSync(file, JSON.stringify(signDeployRecord({
+  schema:"loki.incident-enrollment/1",scope,viewers,issued_at:new Date(Date.now()-1000).toISOString(),
+  expires_at:new Date(Date.now()+60000).toISOString()},privateKey)),{mode:0o600});
+writeFileSync(join(dir,"operator.pem"),pem,{flag:"wx",mode:0o600});
+enroll(["owner"]);
+const authority = openIncidentAuthority(dir,keyPin);
+assert.equal(authority.socket,socket);
+const {incidentProvider:read,incidentEnrollment} = incidentReaderOptions(authority);
+const owner = {org:null,user:null,host:pin.host,repo:pin.repo};
+assert.deepEqual(incidentEnrollment(owner),scope);
+assert.equal(incidentEnrollment({...owner,org:"acme",user:"other"}),null);
+assert.equal(incidentEnrollment({...owner,host:"ghe.example.test"}),null);
+calls.length=0;
+assert.equal(await check(read),null);
+const [settings,app,client] = readers();
+const listen = () => listenForIncidentReads(dir,keyPin,settings,app,client);
+const tooLong=join(dir,"a".repeat(105));
+mkdirSync(tooLong,{mode:0o700});
+for (const name of ["operator.pem","enrollment.json"])
+  writeFileSync(join(tooLong,name),readFileSync(join(dir,name)),{flag:"wx",mode:0o600});
+await assert.rejects(listenForIncidentReads(tooLong,keyPin,settings,app,client));
+assert.equal(lstatSync(join(tooLong,"incident.sock"),{throwIfNoEntry:false}),undefined);
+await assert.rejects(listenForIncidentReads(dir,"a".repeat(64),settings,app,client));
+await assert.rejects(listenForIncidentReads(dir,keyPin,settings,app,{...client,installationId:35}));
+await assert.rejects(listenForIncidentReads(dir,keyPin,...readers({origin:"https://other.example.test/api/v3"})));
+assert.equal(lstatSync(socket,{throwIfNoEntry:false}),undefined);
+writeFileSync(socket,"occupied",{flag:"wx",mode:0o600});
+await assert.rejects(listen());
+assert.equal(readFileSync(socket,"utf8"),"occupied");
+unlinkSync(socket);
+const server = await listen();
+try {
+  assert.ok(lstatSync(socket).isSocket());
+  await assert.rejects(listen());
+  assert.equal(await check(read,{...pin,repository_id:79}),null);
+  assert.equal(calls.length,0,"listening requires no provider calls");
+  assert.deepEqual(await check(read),pin);
+  assert.deepEqual(calls,[route+"/installation",route,route+"/installation"]);
+  const active = membership.suspended_at;
+  membership.suspended_at=new Date().toISOString();
+  assert.equal(await check(read),null);
+  membership.suspended_at=active;
+  const count = calls.length;
+  enroll(["owner","other"]);
+  assert.equal(authority.current(),undefined);
+  assert.equal(incidentEnrollment(owner),null);
+  const next = openIncidentAuthority(dir,keyPin);
+  assert.ok(next?.current());
+  const changed = incidentReaderOptions(next);
+  assert.deepEqual(changed.incidentEnrollment({...owner,org:"acme",user:"other"}),scope);
+  assert.equal(changed.incidentEnrollment({...owner,org:"other",user:"other"}),null);
+  assert.equal(await check(changed.incidentProvider),null,
+    "a fresh enrollment cannot reuse a listener opened for the old one");
+  assert.equal(calls.length,count);
+} finally { await new Promise(resolve => server.close(resolve)); }
+INCIDENT
+)
+then ok "G1d passive incident identity requires current App, installation and repository on the exact host"
+else bad "G1d passive incident identity"; fi
 
 PIDS=()
 stop_all() { local p; for p in "${PIDS[@]:-}"; do _min_signal_job "$p" || :; done; }
@@ -49,14 +184,14 @@ openssl genrsa -out "$T/key.pem" 2048 2>/dev/null || { echo "github-app: openssl
 
 wait_for() { local n=0; while [ "$n" -lt 150 ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.2; n=$((n + 1)); done; return 1; }
 sign() { printf '%s' "$1" | openssl dgst -sha256 -hmac "${2:-$SECRET}" | sed 's/^.*= *//; s/^/sha256=/'; }
-hook() { # hook <event> <body> [signature]: prints the HTTP status
+hook() { # hook <event> <body> [signature] [delivery]: prints the HTTP status
     local sig="${3:-$(sign "$2")}"
-    curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$SVC_PORT/webhook" -H "x-github-event: $1" -H "x-github-delivery: d-$RANDOM" -H "x-hub-signature-256: $sig" -H 'content-type: application/json' --data-binary "$2"
+    curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$SVC_PORT/webhook" -H "x-github-event: $1" -H "x-github-delivery: ${4:-d-$RANDOM}" -H "x-hub-signature-256: $sig" -H 'content-type: application/json' --data-binary "$2"
 }
 idle_ge() { [ "$(idles "$1")" -ge "$2" ]; }
 idles() { grep -c '"evt":"idle"' "$1" 2>/dev/null || true; }
 state() { curl -s "http://127.0.0.1:$FAKE_PORT/__state"; }
-pyj() { python3 -I -c "$1"; } # reads JSON state on stdin as S
+pyj() { python3 -I -c "$@"; } # ordinary state on stdin, enterprise evidence paths in argv
 
 # fake GitHub
 bun "$ROOT/tests/min/fixtures/github-app-fake.ts" "$T/fake.port" "$T/req.log" >"$T/fake.out" 2>&1 &
@@ -337,6 +472,231 @@ done
 cp "$T/creds.env" "$T/creds.before"
 env GH_HOST="$HOST_URL" bun "$APP/src/register.ts" --url https://svc.example --out "$T/creds.env" >/dev/null 2>"$T/reg2.err"; rc=$?
 [ "$rc" -eq 2 ] && cmp -s "$T/creds.env" "$T/creds.before" && ok "R4 an existing file is refused and unchanged" || bad "R4 exit $rc or the file changed"
+
+# Opt-in enterprise-shaped provisioning with real App handlers and loopback HTTP only.
+if [ "${LOKI_ENTERPRISE_SIMULATION:-}" = 1 ]; then
+    stage="${LOKI_OFFLINE_DEPENDENCIES_ROOT:-}"
+    [[ "$stage" = /* && "$stage" != "$ROOT" ]] || { bad "EAPP needs the detached build"; finish; exit 1; }
+    app_bundle="$stage/packages/github-app/dist/server.js"
+    bundle_pin="$(pyj '
+import hashlib,pathlib,sys
+path = pathlib.Path(sys.argv[1])
+if not path.is_absolute() or path.resolve(strict=True) != path or not path.is_file() or not path.stat().st_size:
+    raise SystemExit("missing or linked detached App bundle")
+print(hashlib.sha256(path.read_bytes()).hexdigest())
+' "$app_bundle")" || { bad "EAPP detached bundle unavailable"; finish; exit 1; }
+    cat > "$T/enterprise-preload.ts" <<'TS' || exit 1
+import { readFileSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+const digest = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+const entry = process.argv[1];
+if (!entry || realpathSync(entry) !== process.env.ENTERPRISE_APP_ENTRY ||
+    realpathSync(process.execPath) !== realpathSync(process.env.LOKI_EXERCISE_BUN_EXE!)) throw new Error("Unexpected App executable");
+const bundle = digest(entry);
+if (bundle !== process.env.ENTERPRISE_APP_PIN) throw new Error("App bundle changed");
+console.log("APP_RUNTIME " + JSON.stringify({bundle, bun:{version:Bun.version, sha256:digest(process.execPath)}}));
+// This fixture has no external listener or GitHub service. Route both sides
+// through local sockets and refuse a redirect outside the stand-in.
+const listen = Bun.serve.bind(Bun);
+Object.assign(Bun, {serve(options: Parameters<typeof Bun.serve>[0]) {
+  return listen({...options, hostname:"127.0.0.1"});
+}});
+const realFetch = globalThis.fetch;
+globalThis.fetch = Object.assign((input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(input instanceof Request ? input.url : input);
+  if (url.origin !== "https://github.enterprise.test") throw new Error("Unexpected enterprise fixture destination");
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  headers.set("x-fixture-origin", url.origin);
+  const target = new URL(url.pathname + url.search, process.env.ENTERPRISE_LOOPBACK);
+  if (target.origin !== process.env.ENTERPRISE_LOOPBACK || target.hostname !== "127.0.0.1") throw new Error("Unexpected loopback target");
+  return realFetch(target, { ...init, headers, redirect: "error" });
+}, { preconnect() {} }) as typeof fetch;
+TS
+    app_command=(GH_HOST=https://github.enterprise.test ENTERPRISE_LOOPBACK="$HOST_URL"
+        ENTERPRISE_APP_ENTRY="$app_bundle" ENTERPRISE_APP_PIN="$bundle_pin"
+        bun --no-install --no-env-file --preload "$T/enterprise-preload.ts" "$app_bundle")
+    if ! env "${app_command[@]}" --check >"$T/enterprise-check.log" 2>&1 ||
+        ! grep -qx 'loki-verify-app: --check ok' "$T/enterprise-check.log"; then
+        bad "EAPP local App bundle --check failed"; finish; exit 1
+    fi
+    start_enterprise() {
+        env $(svc_env) "${app_command[@]}" >"$1" 2>"$1.err" &
+        SVC_PID=$!; PIDS+=("$SVC_PID")
+        wait_for grep -q '"evt":"listening"' "$1" || return 1
+        SVC_PORT="$(sed -n 's/.*"evt":"listening".*"port":\([0-9]*\).*/\1/p' "$1" | head -1)"
+        [ -n "$SVC_PORT" ]
+    }
+    enterprise_edit() {
+        curl -fsS -X POST "$HOST_URL/__enterprise" -H 'Content-Type: application/json' --data-binary "$1" >/dev/null
+    }
+    enterprise_repo_writes() {
+        pyj 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if (r := json.loads(l)).get("origin") == "https://github.enterprise.test" and r["p"].startswith("/api/v3/repos/") and r["m"] in ("POST","PUT","DELETE")))' "$T/req.log"
+    }
+    enterprise_ready() {
+        grep -q '"evt":"startup-pass","installations":24' "$1" &&
+            [ "$(grep -c '"evt":"enumerated"' "$1")" = 24 ] &&
+            grep -q '"evt":"idle"' "$1"
+    }
+
+    ids="$(python3 -I -c 'print(",".join(map(str, range(1001, 1025))))')"
+    curl -fsS "$HOST_URL/__list?ids=$ids" >/dev/null
+    elog="$T/enterprise-app.log"
+    start_enterprise "$elog" && wait_for enterprise_ready "$elog" || { bad "EAPP startup did not finish all 24 installations"; finish; exit 1; }
+    state >"$T/enterprise-app-before.json"
+    if pyj '
+import json,sys
+rows = [r for r in json.load(open(sys.argv[1])) if r["owner"].startswith("enterprise-")]
+assert len(rows) == 300 and len({r["owner"] for r in rows}) == 24
+assert sum(len(r["prs"]) for r in rows) == 132
+for r in rows:
+    n = int(r["name"][5:])
+    if n == 1 or n >= 9:
+        assert len(r["prs"]) == r["created"] == len(r["written"]) == 1 and r["prs"][0]["state"] == "open", r["name"]
+        workflow = r["written"][0]["content"]
+        assert "github.enterprise.test" in workflow and "ubuntu-latest" not in workflow, workflow[:300]
+    else:
+        assert not r["prs"] and not r["branch"], r["name"]
+        assert r["created"] == r["deleted"] == (1 if n in (3,4) else 0), r["name"]
+        assert len(r["written"]) == (1 if n == 4 else 0), r["name"]
+requests = [json.loads(l) for l in open(sys.argv[2])]
+trunk = [r for r in requests if r.get("origin") == "https://github.enterprise.test" and r["m"] == "POST" and r["p"] == "/api/v3/repos/enterprise-04/repo-001/pulls"]
+assert len(trunk) == 1 and trunk[0]["base"] == "trunk"
+' "$T/enterprise-app-before.json" "$T/req.log"; then
+        ok "EAPP 24 installations and 300 repositories: 132 setup PRs and 168 permission or eligibility skips"
+    else
+        bad "EAPP initial inventory or permission boundaries"
+    fi
+
+    if [ -n "${LOKI_ENTERPRISE_INSTALLATION_REPORT:-}" ]; then
+        # Use the authenticated API pages that the real App consumed, not the seeded repository registry.
+        pyj '
+import hashlib,json,sys
+entries = [json.loads(line) for line in open(sys.argv[1])]
+seen = [r for r in entries if r.get("m") == "EVIDENCE" and r.get("origin") == "https://github.enterprise.test"]
+installations = [i for r in seen for i in r.get("installations", [])]
+accounts = {i["id"]: i["account"] for i in installations if i["suspended_at"] is None and not i.get("revoked")}
+assert len(installations) == len(accounts) == 24
+rows = []
+for page in (r for r in seen if "repositories" in r):
+    for repo in page["repositories"]:
+        assert accounts[page["installation"]] == repo["owner"]
+        rows.append(dict(installation_id=page["installation"], repository_id=repo["id"],
+            owner_id=repo["owner"]["id"], owner=repo["owner"]["login"], repository=repo["full_name"],
+            installation_state="active", state="disabled" if repo["disabled"] else "archived" if repo["archived"] else "fork" if repo["fork"] else "active"))
+rows.sort(key=lambda row: row["repository"])
+assert len(rows) == len({r["repository"] for r in rows}) == len({r["repository_id"] for r in rows}) == 300
+assert {r["installation_id"] for r in rows} == set(accounts)
+wire = json.dumps(rows, separators=(",", ":"))
+json.dump(dict(schema="loki.enterprise-installation/1", evidence="offline_synthetic_app_fixture",
+               host="github.enterprise.test", inventory_sha256=hashlib.sha256(wire.encode()).hexdigest(),
+               repository_names_sha256=hashlib.sha256("\n".join(r["repository"] for r in rows).encode()).hexdigest(),
+               repositories=rows), open(sys.argv[2], "x"), separators=(",", ":"))
+' "$T/req.log" "$T/enterprise-installation-rows.json" || { bad "EAPP exact installation inventory missing"; finish; exit 1; }
+        linked_body="$(pyj '
+import json,sys
+r, = [r for r in json.load(open(sys.argv[1]))["repositories"] if r["repository"] == "enterprise-01/repo-001"]
+assert r["state"] == r["installation_state"] == "active"
+print(json.dumps(dict(action="created", installation=dict(id=r["installation_id"], repository_selection="selected"),
+                      repositories=[dict(id=r["repository_id"], full_name=r["repository"])]), separators=(",", ":")))
+' "$T/enterprise-installation-rows.json")" || { bad "EAPP linked repository selection"; finish; exit 1; }
+        linked_delivery="enterprise-link-$(openssl rand -hex 12)"
+        app_offset="$(wc -l < "$elog")"
+        req_offset="$(wc -l < "$T/req.log")"
+        idle_before="$(idles "$elog")"
+        invalid_status="$(hook installation "$linked_body" "sha256=$(printf '%064d' 0)" "$linked_delivery-invalid")"
+        linked_status="$(hook installation "$linked_body" "" "$linked_delivery")"
+        if [ "$invalid_status" != 401 ] || [ "$linked_status" != 202 ] || ! wait_for idle_ge "$elog" "$((idle_before + 1))"; then
+            bad "EAPP linked signed event was not handled"; finish; exit 1
+        fi
+        pyj '
+import hashlib,json,sys
+artifact = json.load(open(sys.argv[1]))
+app = [json.loads(line) for line in list(open(sys.argv[2]))[int(sys.argv[3]):]]
+api = [json.loads(line) for line in list(open(sys.argv[4]))[int(sys.argv[5]):]]
+sent = json.loads(sys.argv[7])
+anchor, = [r for r in artifact["repositories"] if (r["installation_id"], r["repository_id"], r["repository"]) ==
+    (sent["installation"]["id"], sent["repositories"][0]["id"], sent["repositories"][0]["full_name"])]
+handled, = [r for r in app if r.get("evt") == "webhook" and r.get("event") == "installation.created"]
+assert (handled["installation"], handled["selection"], handled["repositories"]) == (anchor["installation_id"], "selected", 1)
+assert any(r.get("evt") == "webhook-refused" and r.get("reason") == "bad signature" for r in app)
+detail, = [r["repository"] for r in api if r.get("m") == "EVIDENCE" and r.get("installation") == anchor["installation_id"]
+           and r.get("origin") == "https://" + artifact["host"] and r.get("p") == "/api/v3/repos/" + anchor["repository"]]
+assert (detail["id"], detail["owner"]["id"], detail["full_name"]) == (anchor["repository_id"], anchor["owner_id"], anchor["repository"])
+artifact["signed_delivery"] = dict(**anchor, delivery_id=sys.argv[6], event=handled["event"],
+    status=int(sys.argv[8]), invalid_signature_status=int(sys.argv[9]), payload_sha256=hashlib.sha256(sys.argv[7].encode()).hexdigest())
+json.dump(artifact, open(sys.argv[10], "x"), separators=(",", ":"))
+' "$T/enterprise-installation-rows.json" "$elog" "$app_offset" "$T/req.log" "$req_offset" "$linked_delivery" "$linked_body" "$linked_status" "$invalid_status" "$T/enterprise-installation-linked.json" ||
+            { bad "EAPP signed delivery was not linked to the authenticated repository ID"; finish; exit 1; }
+    fi
+
+    enterprise_edit '{"action":"close","repo":"enterprise-01/repo-001"}' &&
+        enterprise_edit '{"action":"merge","repo":"enterprise-01/repo-009"}' || bad "EAPP synthetic PR transitions"
+    selected='{"action":"created","installation":{"id":1001,"repository_selection":"selected"},"repositories":[{"full_name":"enterprise-01/repo-001"},{"full_name":"enterprise-01/repo-009"},{"full_name":"enterprise-02/repo-001"}]}'
+    writes_before="$(enterprise_repo_writes)"
+    for replay in 1 2; do
+        idle_before="$(idles "$elog")"
+        [ "$(hook installation "$selected" "" simulation-duplicate-1)" = 202 ] &&
+            wait_for idle_ge "$elog" "$((idle_before + 1))" || bad "EAPP duplicate delivery $replay"
+    done
+    [ "$(enterprise_repo_writes)" = "$writes_before" ] && ok "EAPP duplicate deliveries leave closed, merged and cross-installation repositories untouched" || bad "EAPP replay caused a write"
+
+    enterprise_edit '{"action":"revoke","installation":1024}' || bad "EAPP revoke injection"
+    revoke='{"action":"deleted","installation":{"id":1024,"repository_selection":"selected"}}'
+    stale='{"action":"created","installation":{"id":1024,"repository_selection":"selected"},"repositories":[{"full_name":"enterprise-24/repo-003"}]}'
+    idle_before="$(idles "$elog")"
+    if [ "$(hook installation "$revoke")" = 202 ] && [ "$(hook installation "$stale")" = 202 ] &&
+        wait_for idle_ge "$elog" "$((idle_before + 1))" && [ "$(enterprise_repo_writes)" = "$writes_before" ]; then
+        ok "EAPP revoked installation cannot write after stale delivery"
+    else
+        bad "EAPP revoked installation still has access"
+    fi
+    _min_signal_job "$SVC_PID" && wait_for grep -q '"evt":"stopped"' "$elog" || bad "EAPP old App process did not stop"
+    enterprise_edit '{"action":"refresh","installation":1024}' &&
+        enterprise_edit '{"action":"grant_workflow_write","repo":"enterprise-24/repo-003"}' &&
+        curl -fsS "$HOST_URL/__list?ids=1024" >/dev/null || bad "EAPP refresh injection"
+    refreshed="$T/enterprise-app-refresh.log"
+    start_enterprise "$refreshed" && wait_for idle_ge "$refreshed" 1 || { bad "EAPP refreshed installation did not finish"; finish; exit 1; }
+    state >"$T/enterprise-app-after.json"
+    _min_signal_job "$SVC_PID" && wait_for grep -q '"evt":"stopped"' "$refreshed" || bad "EAPP refreshed App process did not stop"
+    if pyj '
+import hashlib,json,os,pathlib,sys
+rows = {r["owner"] + "/" + r["name"]: r for r in json.load(open(sys.argv[1])) if r["owner"].startswith("enterprise-")}
+assert len(rows) == 300 and sum(len(r["prs"]) for r in rows.values()) == 133
+assert rows["enterprise-24/repo-003"]["prs"][0]["state"] == "open"
+assert rows["enterprise-01/repo-001"]["prs"][0]["merged"] is False
+assert rows["enterprise-01/repo-009"]["prs"][0]["merged"] is True
+inventory = hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
+def tool(name):
+    key = "LOKI_EXERCISE_" + name.upper()
+    h = hashlib.sha256()
+    with open(os.environ[key + "_EXE"], "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return dict(version=os.environ[key + "_VERSION"], sha256=h.hexdigest())
+tools = {name:tool(name) for name in ("bun","node")}
+bundle = pathlib.Path(sys.argv[2])
+assert bundle.resolve(strict=True) == bundle
+runtime = dict(tools=tools, before=sys.argv[3], after=hashlib.sha256(bundle.read_bytes()).hexdigest())
+assert runtime["before"] == runtime["after"]
+for phase, log in zip(("check","first","restart"),sys.argv[4:]):
+    stamp, = [json.loads(line.split(" ",1)[1]) for line in open(log) if line.startswith("APP_RUNTIME ")]
+    assert stamp == dict(bundle=runtime["before"], bun=tools["bun"])
+    runtime[phase] = stamp["bundle"]
+print("ENTERPRISE_GITHUB_APP " + json.dumps(dict(inventory_sha256=inventory,host="github.enterprise.test", installations=24, repositories=300, initial_setup_prs=132, after_refresh_setup_prs=133, runtime=runtime), separators=(",",":")))
+' "$T/enterprise-app-after.json" "$app_bundle" "$bundle_pin" "$T/enterprise-check.log" "$elog" "$refreshed"; then
+        ok "EAPP refreshed installation opened one newly writable setup PR"
+    else
+        bad "EAPP refresh lost lifecycle state or duplicated setup"
+    fi
+    if [ -n "${LOKI_ENTERPRISE_INSTALLATION_REPORT:-}" ] && [ "$_min_fail" -eq 0 ]; then
+        pyj '
+import pathlib,sys
+evidence = pathlib.Path(sys.argv[1]).read_bytes()
+with open(sys.argv[2], "xb") as out:
+    out.write(evidence + b"\n")
+' "$T/enterprise-installation-linked.json" "$LOKI_ENTERPRISE_INSTALLATION_REPORT" || bad "EAPP linked installation evidence could not be written"
+    fi
+fi
 
 # D static
 df="$APP/Dockerfile"

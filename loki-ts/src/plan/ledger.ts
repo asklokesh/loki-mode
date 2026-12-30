@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import { exitCodeOf, labelCol, labelWords } from "../engine10/output.ts";
 import { readJudgments } from "../features/opus_consult.ts";
 import { label, notCounted, type ProofBlock, type Verified } from "../util/label_gate.ts";
-import { acceptDrop, addAcceptance, judgeDir, lineOf, nowIso, writeProgram, type AcceptanceLine, type GoalAsk, type OrderInput, type Program, type ProgramRecord } from "./record.ts";
+import { acceptDrop, addAcceptance, frozenLinesHash, hubPlanApproved, isPartialAttemptCost, judgeDir, lineOf, nowIso, outcomeAgreementProblem, writeProgram, type AcceptanceLine, type GoalAsk, type OrderInput, type Program, type ProgramPart, type ProgramRecord } from "./record.ts";
 
 // ---------- the rows of a split or a goal, their cost and their PR lines ----------
 export interface SliceResult {
@@ -44,7 +44,7 @@ export function splitCostText(c: ReturnType<typeof splitCost>): string {
 /** D48: at most `room` PR lines (the default output stays within 8 lines); past it the last line counts the rest, which the epic tree above lists. The first line is always a URL, so `loki backlog` still reads it. */
 export function prLines(urls: readonly string[], room: number): string[] {
   const r = Math.max(1, room);
-  if (urls.length <= r) return urls.map((u) => `${labelCol("PR")}${u}`);
+  if (urls.length <= r || r === 1) return urls.slice(0, r).map((u) => `${labelCol("PR")}${u}`);
   return [...urls.slice(0, r - 1).map((u) => `${labelCol("PR")}${u}`), `${labelCol("PR")}(+${urls.length - r + 1} more, one per slice; listed in the epic tree above)`];
 }
 
@@ -54,9 +54,7 @@ const oneLine = (s: string): string => s.replace(/[\x00-\x1f\x7f]+/g, " ").repla
 /** The goal's own lines: a check an order adds for itself is not one. */
 export const goalLines = (rec: Pick<ProgramRecord, "acceptance">): AcceptanceLine[] => rec.acceptance.filter((l) => !l.part);
 /** sha256 over every goal line's id and words, in order. A dropped line stays in it: a line is never taken out of the goal without a trace. */
-export function linesHash(rec: Pick<ProgramRecord, "acceptance">): string {
-  return createHash("sha256").update(JSON.stringify(goalLines(rec).map((l) => [l.id, l.text]))).digest("hex");
-}
+export const linesHash = frozenLinesHash;
 /** Bind the review to the exact goal, frozen revision and ordered checks. */
 export function exampleHash(rec: ProgramRecord): string {
   // The initial home commit is discovered after opening a new program. A
@@ -160,7 +158,9 @@ export function applyChanges(p: Program, changes: readonly LineChange[], by: str
   return { said, changed };
 }
 /** The answers a person gave through `loki answer` or the Hub since the last round, carried out once each; an answer also closes the questions open when it came. */
-export function applyAnswers(p: Program): { said: string[]; changed: boolean; go: boolean } {
+export function applyAnswers(p: Program): { said: string[]; changed: boolean; go: boolean; agreement_hold?: string } {
+  const agreement_hold = outcomeAgreementProblem(p);
+  if (agreement_hold) return { said: [], changed: false, go: false, agreement_hold };
   const out = { said: [] as string[], changed: false, go: false };
   for (const a of p.rec.answers) {
     if (a.applied) continue;
@@ -168,9 +168,15 @@ export function applyAnswers(p: Program): { said: string[]; changed: boolean; go
     const r = applyChanges(p, changes, a.source);
     out.said.push(...r.said);
     out.changed ||= r.changed;
-    out.go ||= changes.some((c) => c.kind === "go");
     a.applied = true;
-    for (const q of p.rec.asks ?? []) if (!q.answered && q.kind !== "drop" && q.at <= a.at) q.answered = { at: a.at, text: a.text.slice(0, 300) };
+    const go = changes.some(c => c.kind === "go") && (!p.rec.hub_request || (!!a.hub_plan_sha256 && hubPlanApproved(p.rec)));
+    out.go ||= go;
+    for (const q of p.rec.asks ?? []) {
+      if (q.answered || q.kind === "drop" || q.at > a.at) continue;
+      // A general answer, steer or CLI "yes" cannot close a local Hub plan review.
+      if (q.kind === "plan" && p.rec.hub_request && !go && !r.changed) continue;
+      q.answered = { at: a.at, text: a.text.slice(0, 300) };
+    }
   }
   for (const q of p.rec.asks ?? []) {
     if (q.kind !== "drop" || q.answered) continue;
@@ -205,15 +211,27 @@ export function goalFinished(rec: ProgramRecord): boolean {
 export interface LedgerLine { id: string; text: string; state: "shown" | "open" | "dropped";
   shown_by?: { order: string; statement: string; statement_sha256: string | null; tree: string | null };
   dropped?: { reason: string; agreed_by: string; at: string }; proposed_drop?: string; carried_by: string[] }
-export interface LedgerOrder { id: string; round: number; repo: string; title: string; state: string; lines: string[]; after: string[]; inputs: OrderInput[]; hands_over: string[]; pack_sha256: string | null; statement: string | null; usd: number | null }
+export interface LedgerOrder { id: string; round: number; repo: string; title: string; state: string; lines: string[]; after: string[]; inputs: OrderInput[]; hands_over: string[]; pack_sha256: string | null; statement: string | null; usd: number | null; outcome_id?: string }
 export interface GoalLedger { goal: string; lines: LedgerLine[]; shown: number; open: number; dropped: number; finished: boolean;
+  outcome?: import("./record.ts").ProgramOutcome;
   frozen: { sha256: string; revision: number; at: string; intact: boolean } | null; job: { kind: string; size: string } | null;
   plan: Pick<NonNullable<ProgramRecord["plan"]>, "depth" | "product" | "technical" | "sha256" | "shown"> | null; orders: LedgerOrder[];
-  asks: { total: number; open: { id: string; kind: string; text: string }[] }; days: number | null; usd: number | null; usd_unmeasured: number }
+  asks: { total: number; open: { id: string; kind: string; text: string }[] }; days: number | null; usd: number | null; usd_tracked: number; usd_unmeasured: number; usd_partial?: number }
 const fileSha = (path: string): string | null => { try { return createHash("sha256").update(readFileSync(path)).digest("hex"); } catch { return null; } };
+const knownUsd = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+/** Actual amount known for each recorded attempt, with completeness kept separately. */
+export function recordedPartSpend(part: ProgramPart): { usd: number | null; complete: boolean }[] {
+  if (Array.isArray(part.spent) && part.spent.length) return part.spent.map((value, index) => {
+    const partial = part.spent_partial?.[index];
+    return knownUsd(value) ? { usd: value, complete: true }
+      : { usd: value === null && isPartialAttemptCost(partial) ? partial.usd : null, complete: false };
+  });
+  return part.result ? [{ usd: knownUsd(part.usd) ? part.usd : null, complete: knownUsd(part.usd) }] : [];
+}
 /** The ledger of a goal, read from its record. `judged` is what the goal's own judgment calls cost (record.ts keeps them beside the record). */
-export function goalLedger(repoDir: string, rec: ProgramRecord, judged: readonly (number | null)[] = [], now: number = Date.now()): GoalLedger {
+export function goalLedger(repoDir: string, rec: ProgramRecord, judged: readonly (number | null)[] = [], now: number = Date.now(), localOutcome?: import("./record.ts").ProgramOutcome | null): GoalLedger {
   const parts = rec.waves.flatMap((w) => Object.values(w.parts).filter((x) => !x.closing).map((x) => ({ round: w.n, x })));
+  const outcome = localOutcome?.goal_sha256 === rec.spec_sha256 ? localOutcome : null;
   const lines = goalLines(rec).map((l): LedgerLine => {
     const state = lineProven(l) ? "shown" : l.state === "dropped" && l.accepted ? "dropped" : "open";
     return { id: l.id, text: oneLine(l.text), state, carried_by: parts.filter((p) => !p.x.superseded_by && !p.x.withdrawn && (p.x.lines ?? []).includes(l.id)).map((p) => p.x.id),
@@ -221,33 +239,46 @@ export function goalLedger(repoDir: string, rec: ProgramRecord, judged: readonly
       ...(state === "dropped" ? { dropped: { reason: l.reason ?? "", agreed_by: l.accepted!.by, at: l.accepted!.at } } : {}),
       ...(state === "open" && l.drop ? { proposed_drop: l.drop.reason } : {}) };
   });
-  const spent = [...parts.flatMap((p) => p.x.spent ?? (p.x.result ? [p.x.usd ?? null] : [])), ...(rec.plan_usd ?? []), ...judged];
-  const known = spent.filter((v): v is number => typeof v === "number");
+  const spent = parts.flatMap(({ x }) => {
+    const recorded = recordedPartSpend(x);
+    if (x.state === "started" || (!recorded.length && (x.run_id || x.state === "lost"))) recorded.push({ usd: null, complete: false });
+    return recorded;
+  });
+  const other = [...(Array.isArray(rec.plan_usd) ? rec.plan_usd : []), ...judged];
+  spent.push(...other.map(value => knownUsd(value) ? { usd: value, complete: true } : { usd: null, complete: false }));
+  const known = spent.flatMap(row => row.usd === null ? [] : [row.usd]), total = known.reduce((sum, usd) => sum + usd, 0);
+  const partial = spent.flatMap(row => row.usd === null || row.complete ? [] : [row.usd]);
+  const sumKnown = known.length > 0 && Number.isFinite(total);
   const started = rec.first_opened ? Date.parse(rec.first_opened) : NaN;
-  const ended = rec.finished_at ? Date.parse(rec.finished_at) : now;
+  const ended = rec.finished_at ? Date.parse(rec.finished_at) : rec.complete ? NaN : now;
+  const elapsed = ended - started;
   const asks = rec.asks ?? [];
   return {
     goal: oneLine(rec.goal), lines, shown: lines.filter((l) => l.state === "shown").length, open: lines.filter((l) => l.state === "open").length, dropped: lines.filter((l) => l.state === "dropped").length,
+    ...(outcome ? { outcome } : {}),
     finished: rec.complete && goalFinished(rec),
     frozen: rec.frozen ? { sha256: rec.frozen.sha256, revision: rec.frozen.revision, at: rec.frozen.at, intact: frozenProblem(rec) === null } : null,
     job: rec.reading?.job ? { kind: rec.reading.job.kind, size: rec.reading.job.size } : null,
     plan: rec.plan ? { depth: rec.plan.depth, product: rec.plan.product, technical: rec.plan.technical, sha256: rec.plan.sha256, shown: rec.plan.shown } : null,
-    orders: parts.map(({ round, x }) => ({ id: x.id, round, repo: x.repo ?? ".", title: x.title, state: x.withdrawn ? "withdrawn" : x.superseded_by ? "replaced" : x.state === "done" ? "landed" : x.state, lines: x.lines ?? [], after: x.depends_on, inputs: x.inputs ?? [], hands_over: x.hands_over ?? [], pack_sha256: x.pack?.sha256 ?? null, statement: x.result?.receipt ?? null, usd: x.usd ?? null })),
+    orders: parts.map(({ round, x }) => ({ id: x.id, round, repo: x.repo ?? ".", title: x.title, state: x.withdrawn ? "withdrawn" : x.superseded_by ? "replaced" : x.state === "done" ? "landed" : x.state, lines: x.lines ?? [], after: x.depends_on, inputs: x.inputs ?? [], hands_over: x.hands_over ?? [], pack_sha256: x.pack?.sha256 ?? null, statement: x.result?.receipt ?? null, usd: knownUsd(x.usd) ? x.usd : null, ...(outcome ? { outcome_id: outcome.id } : {}) })),
     asks: { total: asks.length, open: asks.filter((q) => !q.answered).map((q) => ({ id: q.id, kind: q.kind, text: q.text })) },
-    days: Number.isFinite(started) ? Math.max(0, Math.round(((ended - started) / 86_400_000) * 100) / 100) : null,
-    usd: known.length ? Math.round(known.reduce((a, b) => a + b, 0) * 10_000) / 10_000 : null, usd_unmeasured: spent.length - known.length,
+    days: Number.isFinite(elapsed) && elapsed >= 0 ? Math.round((elapsed / 86_400_000) * 100) / 100 : null,
+    usd: sumKnown ? total : null, usd_tracked: spent.length, usd_unmeasured: spent.filter(row => !row.complete).length,
+    ...(sumKnown && partial.length ? { usd_partial: partial.reduce((sum, usd) => sum + usd, 0) } : {}),
   };
 }
 /** What the goal's own judgment calls cost, from the folder beside its record (features/opus_consult.ts readJudgments: a call's first line only says it started). */
 export const judgedCosts = (recordPath: string): (number | null)[] => readJudgments(judgeDir(recordPath)).filter((j) => j.outcome !== "started").map((j) => j.usd);
 /** The ledger as a person reads it, in `loki status`, the goal's account and its pull request. `each`: with one row for every line. */
 export function ledgerText(l: GoalLedger, each = true): string[] {
-  const cost = l.usd === null ? "not measured" : `$${l.usd.toFixed(2)}${l.usd_unmeasured ? ` (${l.usd_unmeasured} session${l.usd_unmeasured === 1 ? "" : "s"} not measured)` : ""}`;
+  const amount = l.usd === null ? "not measured" : l.usd > 0 && l.usd < 0.005 ? "less than $0.01" : `$${l.usd.toFixed(2)}`;
+  const cost = l.usd === null || !l.usd_unmeasured ? amount
+    : `${amount} known (${l.usd_unmeasured} of ${l.usd_tracked} tracked charges ${l.usd_partial === undefined ? "unpriced" : "incomplete"})`;
   return [
     `Ledger: ${l.shown} shown, ${l.open} open, ${l.dropped} dropped with agreement, of ${l.shown + l.open + l.dropped}; ${l.finished ? "the goal is finished" : "the goal is not finished"}`,
     ...l.lines.filter((x) => each || x.proposed_drop).map((x) => `  ${x.id} ${x.state}: ${x.text}${x.shown_by ? ` (by order ${x.shown_by.order}, statement ${x.shown_by.statement})` : ""}${x.dropped ? ` (${x.dropped.reason}; agreed by ${x.dropped.agreed_by})` : ""}${x.proposed_drop ? ` (Loki proposes to drop it: ${x.proposed_drop}; it waits for your word)` : ""}`),
     ...l.asks.open.map((q) => `  Waits for you (${q.id}): ${q.text}`),
-    `  Asked of you: ${l.asks.total}; days: ${l.days ?? "not started"}; dollars: ${cost}`,
+    `  Asked of you: ${l.asks.total}; days: ${l.days ?? "not available"}; dollars: ${cost}`,
   ];
 }
 

@@ -234,13 +234,13 @@ export async function rerunOnQuota<R>(run: () => Promise<R>, kindOf: (r: R) => s
   const waitOut = async (u: UsageWait<R>, w: { reason: "usage_limit" | "provider_away"; line: string; resets: string | null; resetAtMs: number | null }, until: number): Promise<boolean> => {
     u.onWait({ ...w, leftMs: until - nowMs(), beat: false });
     let beatAt = nowMs();
-    while (nowMs() < until) { // the clock is read every step, so a machine that slept past the reset goes on at once
+    while (!ended() && nowMs() < until) { // the clock is read every step, so a machine that slept past the reset goes on at once
       const step = Math.min(USAGE_POLL_MS, until - nowMs());
       await sleep(step, signal); slept += step;
       if (ended()) return false;
       if (nowMs() - beatAt >= u.beatMs && nowMs() < until) { beatAt = nowMs(); u.onWait({ ...w, leftMs: until - nowMs(), beat: true }); }
     }
-    return true;
+    return !ended();
   };
   for (;;) {
     if (ended()) return r;

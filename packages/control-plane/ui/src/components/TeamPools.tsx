@@ -1,11 +1,12 @@
 // One row per team: what it spent of its shared monthly budget and who owns it. New file: no screen part shows a team's shared budget.
 // Built from the shared parts only (Status, Table, Controls). Buttons follow the server's `can`.
 import { moneyText } from "../lib/model";
-import { useCallback, useEffect, useState } from "react";
-import { getPools, removePool, setPool, type PoolRow, type PoolsAnswer } from "../lib/teams";
+import { get } from "../api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { removePool, setPool, type PoolRow, type PoolsAnswer } from "../lib/teams";
 import { useDo } from "./Admin";
-import { Button, SidePanel, TextField } from "./Controls";
-import { Empty, Loading, Unread } from "./Status";
+import { Button, ConfirmDialog, SidePanel, TextField } from "./Controls";
+import { Empty, Loading, Note, Unread } from "./Status";
 import { DataTable, type Column } from "./Table";
 
 /** A pool is an amount a person typed; what was spent is a cost. */
@@ -14,35 +15,58 @@ const used = (r: PoolRow): string => (r.pool_usd === null ? "no pool is set" : `
 
 export function TeamPools() {
   const [data, setData] = useState<PoolsAnswer | null>(null), [err, setErr] = useState<string | null>(null), [open, setOpen] = useState<string | null>(null);
+  const [refreshed, setRefreshed] = useState<string>();
+  const request = useRef(0);
+  const show = (answer: PoolsAnswer) => { setData(answer); setRefreshed(new Date().toISOString()); };
   const load = useCallback(() => {
+    const n = ++request.current;
     setErr(null);
-    getPools().then(setData, (e) => setErr(e instanceof Error ? e.message : String(e)));
+    setData(null);
+    get<PoolsAnswer>("/v1/teams/pools", { fresh: true }).then((answer) => { if (n === request.current) show(answer); },
+      (e) => { if (n === request.current) setErr(e instanceof Error ? e.message : String(e)); });
   }, []);
-  useEffect(load, [load]);
+  useEffect(() => { load(); return () => { request.current++; }; }, [load]);
   if (err) return <Unread what="The team budgets could not be read." details={err} retry={load} />;
   if (!data) return <Loading what="Reading the team budgets" />;
   const columns: Column<PoolRow>[] = [
     { key: "name", label: "Team", cell: (r) => <span className="lk-long">{r.name}</span> },
     { key: "used", label: "Spent of pool", cell: (r) => used(r) },
-    { key: "owner", label: "Owner", cell: (r) => r.owner ?? "" },
+    { key: "owner", label: "Owner", cell: (r) => <span className="lk-long">{r.owner ?? "Unassigned"}</span> },
     { key: "people", label: "People", num: true, cell: (r) => r.people },
     { key: "repos", label: "Repositories", num: true, cell: (r) => r.repos },
   ];
+  const regional = data.teams.some(team => team.regional_capacity !== undefined);
+  if (regional) {
+    columns.push({ key: "workers", label: "Regional workers", cell: (r) =>
+      r.regional_capacity == null ? "Placement policy unavailable" : !r.regional_capacity.length ?
+        "No regional assignment for repositories in view" : <ul className="lk-long">{r.regional_capacity.map(p => (
+          <li key={p.region}>{p.region}: {p.recently_polling === 0 ? "no recent polls" : `${p.recently_polling} recently polling`},
+            {" "}{p.authorized} authorized across {p.repos} {p.repos === 1 ? "repository" : "repositories"}</li>
+        ))}</ul> });
+  }
   const row = data.teams.find((t) => t.team === open) ?? null;
   return (
     <section className="lk-sect" aria-label="Team budgets">
       <h2>Team budgets</h2>
       {data.teams.length ? <p className="lk-f2">{data.say}</p> : null}
+      {regional ? <>
+        <p className="lk-f2">Recent polls cover the three minutes before this read. Free slots are unknown.</p>
+        <div className="lk-line">
+          {refreshed ? <span>Read <time dateTime={refreshed}>{refreshed.slice(11, 19)} UTC</time></span> : null}
+          <Button small onClick={load}>Refresh regional workers</Button>
+        </div>
+      </> : null}
       {data.teams.length === 0
         ? <Empty small title="No teams yet">A team with repositories can share one monthly budget.</Empty>
         : <DataTable label="Team budgets" columns={columns} rows={data.teams} rowId={(r) => r.team} openId={open ?? undefined} onPeek={(r) => setOpen(r.team)} wrap />}
-      {row ? <PoolPanel key={row.team} row={row} can={data.can.set} onClose={() => setOpen(null)} onSaved={setData} /> : null}
+      {row ? <PoolPanel key={row.team} row={row} can={data.can.set} onClose={() => setOpen(null)} onSaved={show} onRefresh={load} /> : null}
     </section>
   );
 }
 
-function PoolPanel({ row, can, onClose, onSaved }: { row: PoolRow; can: boolean; onClose: () => void; onSaved: (a: PoolsAnswer) => void }) {
+function PoolPanel({ row, can, onClose, onSaved, onRefresh }: { row: PoolRow; can: boolean; onClose: () => void; onSaved: (a: PoolsAnswer) => void; onRefresh: () => void }) {
   const [usd, setUsd] = useState(row.pool_usd === null ? "" : String(row.pool_usd)), [owner, setOwner] = useState(row.owner ?? "");
+  const [confirm, setConfirm] = useState(false), [failed, setFailed] = useState(false);
   const { busy, run } = useDo();
   const value = Number(usd), ok = Number.isFinite(value) && value > 0 && owner.trim() !== "";
   const save = async (): Promise<string> => {
@@ -53,6 +77,7 @@ function PoolPanel({ row, can, onClose, onSaved }: { row: PoolRow; can: boolean;
   const remove = async (): Promise<string> => {
     const a = await removePool(row.team);
     onSaved(a);
+    setConfirm(false);
     setUsd("");
     setOwner("");
     return a.say;
@@ -60,16 +85,22 @@ function PoolPanel({ row, can, onClose, onSaved }: { row: PoolRow; can: boolean;
   return (
     <SidePanel title={row.name} onClose={onClose} label={`${row.name}, shared budget`}>
       <section className="lk-sect"><h2>Shared monthly budget</h2>
+        <p className="lk-f2 lk-long">{row.name} · {row.people} people · {row.repos} repositories</p>
         <p className="lk-f2">{used(row)}.</p>
         {can ? (
-          <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (ok && !busy) void run(save); }}>
-            <TextField kind="number" label="Dollars a month" type="number" min="0.01" step="0.01" inputMode="decimal" value={usd} onChange={(e) => setUsd(e.target.value)} width="s" />
-            <TextField kind="name" label="Owner (name or email)" value={owner} onChange={(e) => setOwner(e.target.value)} />
-            <Button type="submit" kind="main" disabled={busy || !ok}>Save</Button>
-            {row.pool_usd !== null ? <Button disabled={busy} onClick={() => void run(remove)}>Remove pool</Button> : null}
+          <form className="lk-fields" onSubmit={(e) => { e.preventDefault(); if (ok && !busy && !failed && !confirm) void run(save).then((ok) => setFailed(!ok)); }}>
+            <TextField kind="number" label="Dollars a month" type="number" min="0.01" step="0.01" inputMode="decimal" value={usd} required disabled={busy} onChange={(e) => { setUsd(e.target.value); }} width="s" />
+            <TextField kind="name" label="Owner (name or email)" value={owner} required disabled={busy} onChange={(e) => { setOwner(e.target.value); }} />
+            {failed ? <Note tone="bad">The budget change could not be confirmed. <Button type="button" small onClick={onRefresh}>Reload team budget</Button> before making another change.</Note> : null}
+            <div className="lk-acts"><Button type="submit" kind="main" disabled={busy || failed || !ok}>Save team budget</Button>
+              {row.pool_usd !== null ? <Button disabled={busy || failed} onClick={() => setConfirm(true)}>Remove shared budget</Button> : null}</div>
           </form>
         ) : <p className="lk-f2">{row.owner ? `Owned by ${row.owner}.` : "An administrator sets this."}</p>}
       </section>
+      {can && confirm && row.pool_usd !== null ? <ConfirmDialog title={`Remove the shared budget for ${row.name}?`}
+        say={`${row.name} will no longer share the ${amount(row.pool_usd)} monthly cap. Other policy limits still apply.`}
+        verb="Remove shared budget" busy={busy} onClose={() => { if (!busy) setConfirm(false); }}
+        onConfirm={() => void run(remove).then((ok) => { if (!ok) { setConfirm(false); setFailed(true); } })} /> : null}
     </SidePanel>
   );
 }

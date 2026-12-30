@@ -34,13 +34,16 @@ export async function previewCmd(rest: readonly string[], env: NodeJS.ProcessEnv
     } catch { return { status: 0, body: { error: `nothing answered at ${o.url}` } }; }
   };
   const why = (r: { status: number; body: Record<string, unknown> }): string => String(r.body["error"] ?? `HTTP ${r.status}`);
-  type Row = { id: string; address: string; state: string; by: string; at: string };
+  type Row = { id: string; address: string; state: string; by: string; at: string; availability?: "reported" | "unconfirmed" };
 
   if (act === "list" && args.length === 1) {
     const r = await call("GET", "/v1/preview");
     if (r.status !== 200) return fail(why(r));
     process.stdout.write(`${String(r.body["say"] ?? "")}\n`);
-    for (const p of (r.body["previews"] ?? []) as Row[]) process.stdout.write(`${p.id}  ${p.state}  ${p.address}  ${p.by}  ${p.at}\n`);
+    for (const p of (r.body["previews"] ?? []) as Row[]) {
+      const unavailable = p.state === "up" && p.availability !== "reported";
+      process.stdout.write(`${p.id}  ${unavailable ? "unconfirmed" : p.state}  ${unavailable ? "" : p.address}  ${p.by}  ${p.at}\n`);
+    }
     return 0;
   }
   if (act === "down" && arg && args.length === 2) {
@@ -71,14 +74,22 @@ export async function previewCmd(rest: readonly string[], env: NodeJS.ProcessEnv
   // Kept for the whole command: a second signal must not cut the clean-up short.
   for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(s, end);
   let id = given ?? "", pid: number | null = null;
+  let published: string | null = null, polling = false;
   const poll = setInterval(() => {
     if (pid) {
       try { process.kill(pid, 0); } catch { end(); }
     }
-    if (!id) return;
-    void call("GET", "/v1/preview").then((r) => {
+    if (!id || polling || ended.signal.aborted) return;
+    polling = true;
+    void (async () => {
+      if (published) {
+        const beat = await call("PUT", "/v1/preview", { state: "heartbeat", id, commit, address: published });
+        if (beat.status === 200) return;
+        if (beat.body.code === "off" || beat.body.code === "preview_down" || beat.body.code === "preview_changed" || beat.body.code === "no_preview") return end();
+      }
+      const r = await call("GET", "/v1/preview");
       if (((r.body["previews"] ?? []) as Row[]).some((p) => p.id === id && p.state === "down")) end();
-    });
+    })().finally(() => { polling = false; });
   }, 5_000);
   const app = await cleanStart(dir, commit, ended.signal);
   if ("why" in app) {
@@ -96,6 +107,7 @@ export async function previewCmd(rest: readonly string[], env: NodeJS.ProcessEnv
     const up = await call("PUT", "/v1/preview", { state: "up", ...(given ? { id: given } : {}), repo, address: running.address, commit, data: app.data, ...(work ? { work } : {}) });
     if (up.status !== 200) return await failed(why(up));
     id = given ?? String(up.body["id"]);
+    published = running.address;
     process.stdout.write(`${String(up.body["say"] ?? "")}\n${app.data}\n${running.address}\n`);
     if (!ended.signal.aborted) await new Promise<void>((done) => ended.signal.addEventListener("abort", () => done(), { once: true }));
     const down = await call("PUT", "/v1/preview", { id, state: "down" });

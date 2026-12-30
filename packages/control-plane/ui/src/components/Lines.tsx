@@ -1,10 +1,10 @@
 // Recurring jobs (lines in the code): work that starts by itself, one file each (loki/jobs/<name>.json in the repository), read from GET /v1/jobs and drawn as the Recurring tab of Work:
 // the one table, and a panel for a job that says it in sentences (when, what, where, what it may do, who owns it), how it is doing with the server's reason, its last starts with
 // label and cost, and the buttons the server listed. Nothing is counted here: the words, the pace and every cost are the server's, and a cost it could not measure reads "not measured".
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { doAction, getLines, HttpError, type JobOffer, type LineRun, type LinesAnswer, type LineView, type NeedAction } from "../api";
 import { whenOf } from "../../../../../loki-ts/src/lines/schedule";
-import { ageText, Empty, ErrorNote, exactText, FactList, Money, Note, NotAllowed, Time, proofWord } from "./Status";
+import { ageText, Empty, ErrorNote, exactText, FactList, Loading, Money, Note, NotAllowed, Time, proofWord } from "./Status";
 import { LabelWord } from "./LabelWord";
 import { Button, Checkbox, ConfirmDialog, CopyButton, Dialog, Fold, Select, SidePanel, Switch, TextArea, TextField, toast } from "./Controls";
 import { DataTable, usePhone, type Column } from "./Table";
@@ -22,8 +22,20 @@ export interface JobsState { a: LinesAnswer | null; error: { status: number; mes
 /** Loads the jobs, and again after a button, on every beat of the page and once a minute while it is open. */
 export function useJobs(refresh?: unknown): JobsState {
   const [a, setA] = useState<LinesAnswer | null>(null), [error, setError] = useState<JobsState["error"]>(null);
+  const sequence = useRef(0);
   // rejects on a failed read, so useLive does not count it as the last good one
-  const read = useCallback((): Promise<void> => getLines().then((x) => { setA(x); setError(null); }, (e: unknown) => { setError({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); throw e; }), []);
+  const read = useCallback((): Promise<void> => {
+    const readId = ++sequence.current;
+    return getLines().then((x) => {
+      if (readId === sequence.current) { setA(x); setError(null); }
+    }, (e: unknown) => {
+      if (readId === sequence.current) {
+        setA(null);
+        setError({ status: e instanceof HttpError ? e.status : 0, message: said(e) });
+      }
+      throw e;
+    });
+  }, []);
   const load = useCallback((): void => { void read().catch(() => undefined); }, [read]);
   useLive(read, EVERY_MS);
   useEffect(() => { if (refresh !== undefined) load(); }, [refresh, load]);
@@ -190,8 +202,10 @@ function AddJob({ me, offers, start, made, onClose }: { me?: string | null; offe
 
 /** The jobs of a Hub that has done no work yet, under the first step: nothing while there is none. */
 export function Lines({ quiet = false }: { quiet?: boolean }) {
-  const { a } = useJobs();
-  if (!a || a.jobs.length === 0) return quiet ? null : <p className="lk-f2">No recurring job yet.</p>;
+  const { a, error, load } = useJobs();
+  if (!a) return quiet ? null : error ? <p className="lk-line" role="status">{[401, 403].includes(error.status) ? JOBS_NOT_ALLOWED : "Recurring jobs could not be read."}
+    <Button small onClick={load}>Read again</Button></p> : <Loading what="Reading recurring jobs" rows={1} />;
+  if (a.jobs.length === 0) return quiet ? null : <p className="lk-f2">No recurring job yet.</p>;
   return (
     <ListRows label="Recurring jobs">{a.jobs.map((l) => <ListRow key={l.id} href="#work/recurring" title={l.name} facts={`${isOn(l) ? "" : "Off \u00b7 "}${l.repo.replace(/^github\.com\//, "")} · ${l.when}`} />)}</ListRows>
   );

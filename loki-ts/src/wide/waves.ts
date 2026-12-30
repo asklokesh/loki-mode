@@ -5,7 +5,7 @@ import { changeTry, isGood, isStood } from "./counts.ts";
 import { asData } from "./way.ts";
 import type { Wave, WideDeps, WideItem, WideRecord } from "./types.ts";
 
-/** One layer of the order; cycle: its repositories depend on each other and go together. */
+/** A cycle is listed together for review, but cannot provide its own prerequisites. */
 export interface Layer { repos: string[]; cycle: boolean }
 
 const key = (s: string): string => s.toLowerCase();
@@ -95,20 +95,19 @@ export function proposeWaves(rec: WideRecord): Wave[] {
     fresh.push({ n: base + fresh.length, repos: cur, started_at: null, ended_at: null, let_go_by: null });
     cur = [];
   };
-  const needsCurrent = (repos: readonly string[], own: readonly string[]): boolean => {
+  const needsCurrent = (repo: string): boolean => {
     const here = new Set(cur.map(key));
-    const mine = new Set(own.map(key));
-    return repos.some((r) => needsOf(r).some((x) => here.has(x) && !mine.has(x)));
+    return needsOf(repo).some((x) => here.has(x));
   };
   for (const layer of layers(pending)) {
     if (layer.cycle) {
-      if (needsCurrent(layer.repos, layer.repos) || (cur.length > 0 && cur.length + layer.repos.length > cap())) flush();
+      flush();
       cur.push(...layer.repos);
-      if (cur.length >= cap()) flush();
+      flush();
       continue;
     }
     for (const r of layer.repos) {
-      if (needsCurrent([r], [])) flush();
+      if (needsCurrent(r)) flush();
       cur.push(r);
       if (cur.length >= cap()) flush();
     }
@@ -221,17 +220,20 @@ function lets(item: WideItem, need: WideItem): boolean {
   return t === undefined || t.pr_url === null || t.pr_state === "merged";
 }
 
-/** What keeps an item from starting: each repository in its needs that is "in" and does not let it start (see lets), unless it is left out or in the item's
- *  own cycle. [] : it may start. */
+/** Repositories in unfinished scope cycles, kept as one group for the operator. */
+export function pendingCycle(rec: WideRecord, waiting: readonly WideItem[]): string[] {
+  const pending = new Set(waiting.map(i => key(i.repo)));
+  return groups(rec.items.filter(live)).find(group => group.cycle &&
+    group.members.every(i => pending.has(key(i.repo))))?.members.map(i => i.repo).sort() ?? [];
+}
+
+/** What keeps an item from starting: an included dependency that does not let it start (see lets). */
 export function blockedBy(rec: WideRecord, item: WideItem): string[] {
-  const use = rec.items.filter(live);
   const by = new Map(rec.items.map((i) => [key(i.repo), i] as const));
-  const together = new Set<string>();
-  for (const g of groups(use)) if (g.cycle && g.members.some((m) => key(m.repo) === key(item.repo))) for (const m of g.members) together.add(key(m.repo));
   const names: string[] = [];
   for (const n of item.needs) {
     const need = by.get(key(n));
-    if (!need || need.place !== "in" || need.state === "left_out" || key(need.repo) === key(item.repo) || together.has(key(need.repo))) continue;
+    if (!need || need.place !== "in" || need.state === "left_out" || key(need.repo) === key(item.repo)) continue;
     if (lets(item, need)) continue;
     if (!names.includes(need.repo)) names.push(need.repo);
   }

@@ -53,7 +53,11 @@ function reasonsFor(doc: ItemRow, repos: readonly Checkout[]): string[] {
     if (at.length === 0) {
       missing.push(path);
       out.push(`it names ${path}, which no connected repository has`);
-    } else if (at.every((x) => changedAfter(x.c, x.f, doc.at))) out.push(`${path} changed after the document was last edited (${doc.at.slice(0, 10)})`);
+    } else {
+      const newer = at.filter((x) => changedAfter(x.c, x.f, doc.at));
+      if (newer.length === at.length) out.push(`${path} changed after the document was last edited (${doc.at.slice(0, 10)})`);
+      else if (newer.length) out.push(`${path} matches multiple repositories and some copies changed since the document was edited. Identify the intended repository.`);
+    }
   }
   for (const name of new Set([...doc.body.matchAll(CALL)].map((m) => m[1]!))) {
     if (repos.some((c) => hasWord(c, name))) ours = true;
@@ -67,6 +71,7 @@ function reasonsFor(doc: ItemRow, repos: readonly Checkout[]): string[] {
 export function driftReport(store: KnowledgeStore, sources: readonly SourceRow[]): Drift[] {
   const repos = checkouts(store);
   if (repos.length === 0) return [];
+  const complete = repos.length === store.sources().filter((s) => s.kind === "code").length;
   const out: Drift[] = [];
   for (const source of sources.filter((s) => s.kind === "documents")) {
     for (const doc of store.items(source.id)) {
@@ -74,7 +79,7 @@ export function driftReport(store: KnowledgeStore, sources: readonly SourceRow[]
       if (reasons.length > 0) {
         store.setState(doc.id, "stale", reasons.join("; ").slice(0, 500));
         out.push({ id: doc.id, title: doc.title, url: doc.url, at: doc.at, reasons });
-      } else if (doc.state === "stale") {
+      } else if (complete && doc.state === "stale") {
         store.setState(doc.id, "current", null);
       }
     }

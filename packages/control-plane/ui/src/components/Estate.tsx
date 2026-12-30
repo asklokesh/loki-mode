@@ -31,7 +31,8 @@ export function Estate() {
     { key: "act", label: "", cell: (r) => acts(r) },
   ];
   const want = filter.trim().toLowerCase();
-  const rows = data.rows.map((r) => ({ ...r, facts: r.facts.filter((f) => f.key.toLowerCase().includes(want)) })).filter((r) => r.facts.length > 0);
+  const rows = data.rows.map((r) => ({ ...r, facts: r.repo.toLowerCase().includes(want) ? r.facts :
+    r.facts.filter((f) => `${f.key} ${f.value}`.toLowerCase().includes(want)) })).filter((r) => r.facts.length > 0);
   const repos: Column<EstateRow>[] = [
     { key: "repo", label: "Repository", cell: (r) => <span className="lk-long">{r.repo}</span> },
     { key: "facts", label: "Versions", cell: (r) => <span>{r.facts.map((f) => <span key={f.key}><Tip text={`From ${f.evidence}`}><span className="lk-long">{f.key} {f.value}</span></Tip><br /></span>)}</span> },
@@ -40,6 +41,7 @@ export function Estate() {
     <section className="lk-sect">
       <h2>Versions</h2>
       <p>{data.say}</p>
+      <p className="lk-f2">The table shows recorded version evidence for repositories visible to this sign-in. Check the evidence source before starting a change.</p>
       {said ? <Note tone={said.ok ? "ok" : "bad"}>{said.text}</Note> : null}
       {data.rules.length > 0 ? <DataTable label="Rules" columns={rules} rows={data.rules} rowId={(r) => r.id} wrap
         summary={(r) => ({ title: `${r.key} at least ${r.version}`, facts: `Meets it ${r.yes} · Below it ${r.no} · Not read ${r.not_read}`, right: acts(r) })} /> : null}
@@ -65,8 +67,9 @@ export function Estate() {
         ? <Empty small title="No repository read yet">Loki reads the versions of every repository on this Hub's machine by itself. For a repository on another machine, its versions come with each scan for known holes.</Empty>
         : (
           <>
-            <TextField kind="search" label="Show only" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <TextField kind="search" label="Filter by repository or version" value={filter} onChange={(e) => setFilter(e.target.value)} />
             <DataTable label="Repositories" columns={repos} rows={rows} rowId={(r) => r.repo} wrap
+              empty={<Empty small title="No matching versions" action={<Button onClick={() => setFilter("")}>Clear filter</Button>} />}
               summary={(r) => ({ title: r.repo, facts: r.facts.map((f) => `${f.key} ${f.value} (from ${f.evidence})`).join(" · ") })} />
           </>
         )}

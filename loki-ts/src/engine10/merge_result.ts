@@ -53,13 +53,14 @@ export async function mergeResultCheck(ctx: RunContext, head: string, passed: re
   const ms = mergeState(ctx.repoDir, head, target);
   const valid_for = `head ${short(head)} merged with ${shown} at ${short(ms.target_sha)}: a later commit on the head, or a moved ${shown}, voids it`;
   const check: MergeCheck = { head, target: shown, target_sha: ms.target_sha, state: ms.state === false ? "conflict" : ms.state === "unknown" ? "unknown" : ms.behind === 0 ? "same" : "clean", result: "not_run", checks: [], valid_for, ...(refreshed === false ? { not_refreshed: true as const } : {}) };
+  if (refreshed === false) return { check: { ...check, state: "unknown" }, notes: [`merge result: ${shown} could not be refreshed, so the last known target cannot qualify this merge`] };
   if (check.state === "conflict") {
     check.conflicts = ms.conflicts;
     return { check, notes: intake?.["pr_base"] ? [] : [mergeHoldNote({ ...ms, target: shown })] }; // with a recorded target sealPrScope says it
   }
   if (check.state === "unknown") return { check, notes: run ? [`merge result: Loki could not merge the change with ${shown} (${ms.why ?? "unknown"}), so nothing shows that it holds there`] : [] };
-  if (check.state === "same") return { check: { ...check, result: "pass" }, notes: [] };
   if (!run) return { check, notes: [] };
+  if (check.state === "same") return { check: { ...check, result: "pass" }, notes: [] };
   const commit = ms.tree ? looseCommit(ctx.repoDir, ms.tree, [ms.target_sha!, head], `loki: ${short(head)} merged with ${shown}, for its checks`) : null;
   if (!ms.tree || !commit) return { check, notes: [`merge result: Loki could not build the merge of the change with ${shown}, so nothing shows that it holds there`] };
   check.tree = ms.tree;
@@ -83,7 +84,8 @@ export async function mergeResultCheck(ctx: RunContext, head: string, passed: re
   const at = `the merge of this change (${short(head)}) with ${shown} at ${short(ms.target_sha)}`;
   const red = (got ?? []).filter((r) => r.result === "fail");
   const silent = (got ?? []).filter((r) => r.result === "not_run");
-  if (target.startsWith("origin/")) fetchTarget(ctx.repoDir, target);
+  if (target.startsWith("origin/") && !fetchTarget(ctx.repoDir, target))
+    return { check: { ...check, state: "unknown", result: "void", not_refreshed: true }, notes: [`merge result: ${shown} could not be refreshed after the checks, so the result is void`] };
   const now = tipOf(ctx.repoDir, target);
   if (now !== ms.target_sha) return { check: { ...check, result: "void" }, notes: [`merge result: ${shown} moved from ${short(ms.target_sha)} to ${short(now)} while Loki checked the merge, so this label is void: run it again`] };
   if (red.length > 0) return { check: { ...check, result: "fail" }, notes: red.map((r) => `merge result: ${r.name}${r.ids.length ? ` (${r.ids.slice(0, 3).join(", ")}${r.ids.length > 3 ? ` and ${r.ids.length - 3} more` : ""})` : ""} fails on ${at}, and the change passes by itself`) };

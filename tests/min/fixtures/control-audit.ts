@@ -275,4 +275,5 @@ await leg("the queue hands out no work of a project that has reached its cap: it
   eq([take(), take()], ["ana/own#1", "spend_cap"], "the other work, then the reason"); caps.setCap(t.db, "acme", { scope: "project", subject: "acme/api", usd: 6 }, "ana"); eq(take(), "acme/api#1", "raised"); t.close();
 });
 for (const l of out) console.log(l);
+if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
 process.exit(0);

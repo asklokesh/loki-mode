@@ -23,8 +23,8 @@
 //   transaction kept with the same pause: green. The store race leg (four hammer processes) goes red under P2 (an item held twice) and stays
 //   green under P1b. Trigger server and consumer plants (trigger-server.sh): see its header; each turned its own leg red on 2026-12-09.
 //   Sealed replay (rel-hub-final, 2026-12-09): campaigns.ts addItems refusing a replayed batch on a sealed campaign again (the old 409) turns K2 red.
-import { existsSync, fstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, fstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 
 const mode = process.argv[2] === "worker" || process.argv[2] === "hammer" ? process.argv[2] : "legs";
 const ROOT = mode === "legs" ? process.argv[2]! : process.argv[3]!;
@@ -137,6 +137,164 @@ await leg("Restart preserves long leases and shared deadlines, and fences a repl
   eq(Q.heartbeat(db, first.item.id, stale, { now: at(expires + 2) }).status, 409, "stale renewal refused");
   eq(Q.finish(db, first.item.id, "complete", stale, { now: at(expires + 2) }).status, 409, "stale completion refused");
   eq(deadline(second.item.id), at(expires + 61).toISOString(), "new lease intact");
+});
+
+await leg("A retained goal claim or drive fences its assignment through expiry and generic hand-backs", async () => {
+  const { recordAction } = await import(join(CP, "server/audit.ts"));
+  const db = store(), org = "acme";
+  ten.createOrg(dbOf(db), { id: org });
+  ten.addProjectRepos(dbOf(db), { orgId: org, repos: ["acme/api"] });
+  const take = (owner: string, seconds: number) =>
+    Q.lease(db, { owner, lease_seconds: 5 }, { org, now: at(seconds), limits: LIM }).body;
+  let issue = 80;
+  const enqueue = () => add(db, "acme/api#" + ++issue).body.item.id;
+  const mark = (target: string, kind: string, tenant = org) =>
+    recordAction(db, { ts: at(2).toISOString(), org: tenant, target, kind, actor: "service:first@" + tenant, result: "bound" });
+  const read = (id: string) => db.query("select state, held_cause, lease_epoch, lease_owner, lease_token_sha256, lease_expires_at from queue_items where id = ?").get(id);
+  for (const ending of ["expire", "renew", "late", "release", "wait", "hold", "fail", "legacy", "cancel", "complete"]) {
+    const id = enqueue(), first = take("first", 1);
+    eq(first.item.id, id, ending);
+    const token = { lease_token: first.lease_token, lease_epoch: first.lease_epoch };
+    mark(id, ["expire", "wait", "fail", "late", "complete"].includes(ending) ? "goal.worker_claim" : "goal.drive");
+    const live = { now: at(3) }, expired = { now: at(6) };
+    if (ending === "complete") {
+      const done = { ...token, operation_id: "goal-completion-001", result: { run_id: "local" } };
+      eq(Q.finish(db, id, "complete", done, live).body.code, "goal_output_unconfirmed",
+        "a lease and a claim marker alone cannot supply the approved program output");
+      eq(Q.finish(db, id, "complete", done, expired).status, 409, "a missing terminal commitment cannot be replayed");
+    }
+    if (ending === "cancel") {
+      eq(Q.cancel(db, id, live).body.item.state, "cancelled", "cancellation still stops a live assignment");
+      eq(Q.heartbeat(db, id, token, live).status, 409, "the cancelled worker cannot renew");
+      continue;
+    }
+    if (ending === "expire") eq(Q.standStill(db, at(6)), 0, "a Hub restart cannot extend a claimed assignment");
+    if (ending === "renew") eq(Q.heartbeat(db, id, token, expired).status, 409, "no renewal after expiry");
+    if (ending === "late") eq(Q.finish(db, id, "complete", token, expired).status, 409, "no stale completion");
+    if (ending === "release" || ending === "wait")
+      eq(Q.release(db, id, { ...token, provider_wait: ending === "wait" }, live).body.held, true, ending);
+    if (ending === "hold") Q.hold(db, id, { ...token, cause: "login_expired", reason: "worker stopped" }, live);
+    if (ending === "fail") Q.finish(db, id, "fail", token, live);
+    if (ending === "legacy") db.query("update queue_items set state='queued', lease_token_sha256=null, lease_expires_at=null where id=?").run(id);
+    const next = enqueue();
+    mark(next, "goal.drive", "other");
+    const picked = take("other", 7);
+    eq(picked.item?.id, next, "unrelated work stays available despite an action from a different tenant");
+    eq(Q.finish(db, next, "complete", picked, { now: at(8) }).status, 200, "ordinary completion");
+    if (ending === "legacy") db.query("update queue_items set held_reason='older hold', held_cause='access_refused' where id=?").run(id);
+    const row = read(id);
+    eq([row.state, row.held_cause, row.lease_epoch, row.lease_owner, row.lease_token_sha256, row.lease_expires_at],
+      ["queued", ending === "legacy" ? "access_refused" : "unknown_act", first.lease_epoch, "first", null, null], ending);
+    eq(Q.unhold(db, id).body.code, "reconciliation_required", "a generic unhold cannot clear the original assignment");
+    eq(take("third", 9).item, null, "no repeat dispatch");
+    eq(Q.cancel(db, id, { now: at(10) }).body.item.state, "cancelled", "held assignments remain cancellable");
+  }
+});
+
+await leg("A project transfer fences only the original goal and audit retention keeps its open claim", async () => {
+  const { recordAction } = await import(join(CP, "server/audit.ts"));
+  const { applyRetention, setRetention } = await import(join(CP, "db/prune.ts"));
+  const db = store(), tx = dbOf(db), repo = "acme/api";
+  const project = (org: string, id: string, repos: string[]) =>
+    ({ id: org, name: org, projects: [{ id, name: id, repos }] });
+  const original = project("acme", "original", [repo]);
+  ten.saveWorkspaceOrgs(tx, [original, project("beta", "second", [])]);
+  const take = (org: string) => Q.lease(db, { owner: "first" }, { now: at(1), limits: LIM, org }).body;
+  const row = (id: string) => db.query("select org_id, state, held_cause, lease_token_sha256 from queue_items where id=?").get(id);
+  const mark = (target: string, kind: string, org = "acme") => recordAction(db, {
+    ts: at(2).toISOString(), org, target, kind, actor: "service:worker@" + org, result: "ok", detail: JSON.stringify({ project: "original" }),
+  });
+  const first = add(db, repo + "#1").body.item.id, claim = take("acme");
+  mark(first, "goal.worker_claim");
+  mark(first, "goal.drive");
+  mark(first, "goal.start");
+  mark(first, "goal.drive", "beta");
+  const second = add(db, repo + "#2").body.item.id;
+  eq(take("acme").item.id, second, "independent lease");
+  mark(second, "goal.drive");
+  const ordinary = add(db, repo + "#3").body.item.id;
+  ten.saveWorkspaceOrgs(tx, [original]);
+  eq(row(first).state, "leased", "the same project does not disrupt a live assignment");
+  for (const org of ["acme", "beta"]) eq(setRetention(db, org, { audit: 1 }, "owner", at(2)), null, "audit policy");
+  const prune = () => applyRetention(db, at(2 * 86400));
+  const guards = () => db.query("select kind from actions where kind like 'goal.%' and target = ? order by id").all(first).map((r: { kind: string }) => r.kind);
+  prune();
+  eq(guards(), ["goal.worker_claim", "goal.drive"], "an open item protects only its two scoped dispatch records");
+  ten.saveWorkspaceOrgs(tx, [project("acme", "moved", [repo])]);
+  const held = { org_id: "acme", state: "queued", held_cause: "unknown_act", lease_token_sha256: null };
+  eq(row(first), held, "even an in-tenant project replacement invalidates the original lease");
+  eq(Q.heartbeat(db, first, claim, { now: at(3) }).status, 409, "the worker cannot renew after transfer");
+  ten.saveWorkspaceOrgs(tx, [project("acme", "moved", []), project("beta", "second", [repo])]);
+  eq(row(second), held, "a drive alone prevents transferring the item to a different tenant");
+  eq(row(first), held, "a held goal stays in its original tenant");
+  eq(take("beta").item.id, ordinary, "only ordinary work follows the repository");
+  eq(take("beta").item, null, "no claimed work crosses tenants");
+  ten.saveWorkspaceOrgs(tx, [original, project("beta", "second", [])]);
+  prune();
+  eq(guards(), ["goal.worker_claim", "goal.drive"], "a queued reconciliation still needs its dispatch records");
+  eq(Q.unhold(db, first).body.code, "reconciliation_required", "restoring ownership never restores permission");
+  eq(take("acme").item, null, "neither assignment can be leased again");
+  eq(Q.cancel(db, first).status, 200, "cancel the original goal");
+  prune();
+  eq(guards(), [], "the closed item's audit history ages out normally");
+});
+
+await leg("Audit retention keeps only live scope revisions and never frees a reserved rehearsal", async () => {
+  const { recordAction } = await import(join(CP, "server/audit.ts"));
+  const { applyRetention, setRetention } = await import(join(CP, "db/prune.ts"));
+  const { holdTo } = await import(join(CP, "db/company.ts"));
+  const db = store(), tx = dbOf(db), org = "acme", repo = "acme/api", userId = "operator", actor = "user:admin@acme";
+  const home = ten.ensureOwnerTenant(tx, "host", at(0)).org;
+  const project = (repos: string[]) => ten.saveWorkspaceOrgs(tx,
+    [{ id: org, name: org, projects: [{ id: "original", name: org, repos }] }], at(0));
+  project([repo]);
+  ten.createUser(tx, { id: userId, at: at(0) });
+  ten.setMembership(tx, { orgId: org, userId, role: "operator", at: at(0) });
+  for (const tenant of [org, home]) eq(setRetention(db, tenant, { audit: 1 }, "owner", at(0)), null, "audit policy");
+  const scope = (repos: string[], t: number, teams: string[] = []) => {
+    holdTo(tx, { org, userId, repos, teams, by: actor, at: at(t) });
+    return recordAction(db, { org, actor, target: userId, ts: at(t).toISOString(), kind: "member.scope", result: "ok" });
+  };
+  const changes = () => db.query("select id from actions where kind='repo.scope_changed' and target=? order by id").all(repo)
+    .map((r: { id: number }) => r.id);
+  const grants = () => db.query("select id from actions where kind='member.scope' order by id").all().map((r: { id: number }) => r.id);
+  const prune = () => {
+    // Workspace project edits use the clock of the service, not the test's clock.
+    db.query("update actions set ts=? where kind='repo.scope_changed'").run(at(1).toISOString());
+    applyRetention(db, at(2 * 86400));
+  };
+  const first = scope([repo], 2), original = changes();
+  eq(original.length, 1, "one project revision");
+  for (const tenant of [org, home]) recordAction(db, { org: tenant, actor, target: userId, ts: at(3).toISOString(),
+    kind: "member.scope", result: tenant === org ? "refused" : "ok" });
+  const operation = "a".repeat(64), pending = JSON.stringify({ binding: "b".repeat(64), review_sha256: "c".repeat(64) });
+  db.query("insert into queue_operation_keys (digest,start_receipt) values (?,?)").run(operation, pending);
+  recordAction(db, { org, actor: "owner", target: "closed", kind: "goal.rehearsal_reserved", result: operation, ts: at(3).toISOString() });
+  prune();
+  eq([grants(), changes()], [[first], original], "live pins survive before intake, refused and unrelated actions expire");
+  eq(db.query("select count(*) n from actions where kind='goal.rehearsal_reserved'").get().n, 0, "closed audit ages out");
+  eq(db.query("select start_receipt from queue_operation_keys where digest=?").get(operation)?.start_receipt, pending,
+    "the operation stays reserved without a claim of completion");
+  scope([], 4);
+  project([]);
+  project([repo]);
+  const next = scope([repo], 5), latest = changes().at(-1);
+  ok(next !== first && latest && latest !== original[0], "a restored grant has new revisions");
+  prune();
+  eq([grants(), changes()], [[next], [latest]], "only the new revisions survive a revoke and regrant");
+  ten.createTeam(tx, { orgId: org, id: "ops", at: at(6) });
+  ten.addTeamRepos(tx, { orgId: org, teamId: "ops", repos: [repo] });
+  const team = scope([], 7, ["ops"]);
+  prune();
+  eq(grants(), [team], "the latest team scope also supplies a current grant");
+  ten.removeMembership(tx, { orgId: org, userId, at: at(8) });
+  prune();
+  eq([grants(), changes()], [[], [latest]], "an orphaned scope cannot keep a removed member's grant");
+  ten.setMembership(tx, { orgId: org, userId, role: "operator", at: at(9) });
+  scope([repo], 10);
+  project([]);
+  prune();
+  eq([grants(), changes()], [[], []], "no mapped project remains to keep the pins");
 });
 
 await leg("Q1 enqueue: the server mints the id, the item is queued, change_id comes from the issue (A1 rule), one queue.enqueue actions row", async () => {
@@ -583,6 +741,351 @@ await leg("R6 review M1: on a non-loopback bind the queue is not mounted without
 // ---------- loki queue (CLI) ----------
 const git = (cwd: string, ...a: string[]) => { const p = Bun.spawnSync(["git", ...a], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }); if (p.exitCode !== 0) throw new Error(`git ${a.join(" ")}: ${p.stderr}`); };
 const checkout = (name: string, origin = "https://github.com/acme/api.git") => { const d = join(T, name); mkdirSync(d, { recursive: true }); git(d, "init", "-q"); git(d, "remote", "add", "origin", origin); return d; };
+async function withCheckoutReplacement(path: string, name: string, exercise: () => Promise<void>, metadataOnly = false) {
+  const donor = checkout(name), original = join(T, name + "-original"), target = metadataOnly ? join(path, ".git") : path;
+  const replacement = metadataOnly ? join(donor, ".git") : donor;
+  renameSync(target, original);
+  try {
+    renameSync(replacement, target);
+    try { await exercise(); } finally { renameSync(target, replacement); }
+  } finally { renameSync(original, target); }
+}
+await leg("Local goal claim binds one accepted operator brief to its worker, grant revision, checkout and original lease", async () => {
+  const { programKey } = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+  const { actorStore } = await import(join(CP, "server/actor.ts"));
+  const before = process.env.LOKI_HUB_GOALS;
+  const dir = join(T, "goal-hub");
+  mkdirSync(dir, { recursive: true });
+  const opts = { queue: true, tenancy: true, token: "own", repoDir: realpathSync(checkout("local-goal")),
+    answerDir: join(dir, "answers"), dbPath: join(dir, "control.db") };
+  const a = createApp({ ...opts, loopbackOnly: false }), db = a.db.$client;
+  let local = createApp({ ...opts, loopbackOnly: true });
+  const org = "acme", repo = "acme/api", project = "orders", requester = "ada", provider = "claude";
+  const goal = "Restore the pending order after a failed dispatch.", invocation = "b24e4666-6cbc-44cb-b351-43031e9f8d84";
+  try {
+    const placement = { queue: true, sqlite: db, act: a.app, app: a.app };
+    eq([Q.hubQueues(placement, true, {}), Q.hubQueues(placement, true, { LOKI_HUB_WORK: "queue" })], [false, true], "explicit queue placement for a local folder");
+    ten.createOrg(a.db, { id: org });
+    ten.addProjectRepos(a.db, { orgId: org, projectId: project, repos: [repo, "acme/other"] });
+    for (const [userId, role] of [[requester, "operator"], ["bea", "admin"]]) {
+      ten.createUser(a.db, { id: userId });
+      ten.setMembership(a.db, { orgId: org, userId, role });
+    }
+    const person = ten.createToken(a.db, { orgId: org, name: requester, userId: requester }).token;
+    const admin = ten.createToken(a.db, { orgId: org, name: "bea", userId: "bea" }).token;
+    const worker = ten.createToken(a.db, { orgId: org, name: "first", role: "worker" });
+    const peer = ten.createToken(a.db, { orgId: org, name: "other", role: "worker" });
+    const scope = async (name: string) => eq((await call(a, "PUT", `/v1/org/members/${requester}/scope`,
+      { tok: admin, body: { repos: [name], teams: [] } })).status, 200, "admin scopes the operator");
+    await scope(repo);
+    const agreement = { goal_sha256: programKey(goal), owner: requester, request_ref: "req-" + invocation,
+      metric: "order_errors", baseline: 1, direction: "decrease", target: 0, window_seconds: 60 };
+    const intake = { target: goal, repo, provider, request_id: invocation, program: true, local_goal: { project, agreement } };
+    const start = (change = {}, tok = person) => call(a, "POST", "/v1/start", { tok, body: { ...intake, ...change } });
+    delete process.env.LOKI_HUB_GOALS;
+    eq((await start()).status, 403, "feature disabled");
+    process.env.LOKI_HUB_GOALS = "1";
+    eq((await start({}, "own")).status, 403, "machine owner cannot impersonate the operator");
+    for (const change of [{ program: false }, { request_id: undefined }, { provider: undefined }, { tries: 2 },
+      { local_goal: { project, agreement: { ...agreement, owner: "bea" } } }])
+      eq((await start(change)).status, 400, "opt-in shape and identity are required");
+    const poll = (hub: typeof a, body: unknown, tok = worker.token) => call(hub, "POST", "/v1/queue/lease", { tok, body });
+    const { createHash } = await import("node:crypto");
+    const operation = (item: string, phase: "lease" | "finish") =>
+      createHash("sha256").update(JSON.stringify(["loki.local-goal/1", phase, repo, item])).digest("hex");
+    const take = (item: string) => ({ owner: "local-goal-worker", repo, kinds: ["goal"], goal: { item }, lease_seconds: 120,
+      operation_id: operation(item, "lease") });
+    const additional = async (suffix: string) => {
+      const target = goal + " Case " + suffix, request_id = invocation.slice(0, -1) + suffix;
+      const r = await start({ target, request_id, local_goal: { project, agreement: { ...agreement,
+        request_ref: "req-" + request_id, goal_sha256: programKey(target) } } });
+      eq(r.status, 200, "additional scoped brief");
+      return r.body.item_id as string;
+    };
+    const stale = await additional("1");
+    await scope("acme/other");
+    await scope(repo);
+    eq((await poll(local, take(stale))).body.code, "goal_stale", "a replacement grant cannot authorize even the first lease");
+    eq((await call(a, "POST", `/v1/queue/items/${stale}/cancel`, { tok: person, body: {} })).status,
+      200, "the original scoped operator can cancel a stale unclaimed goal remotely");
+    const abandoned = await additional("2"), first = await poll(local, take(abandoned));
+    eq(first.status, 200, "an unclaimed goal can take its original lease");
+    const returned = await call(local, "POST", `/v1/queue/items/${abandoned}/release`, { tok: worker.token,
+      body: { lease_epoch: first.body.lease_epoch, lease_token: first.body.lease_token } });
+    eq(returned.body.held, true, "interrupted preclaim goes to review");
+    eq(Q.unhold(db, abandoned).body.code, "reconciliation_required", "no generic restart");
+    eq((await poll(local, take(abandoned))).body.code, "lease_ack_lost", "no new worker lease after interruption");
+    eq(Q.cancel(db, abandoned).status, 200, "the held original remains cancellable");
+    const request = await start();
+    eq([request.status, request.body.queued], [200, true], "scoped operator goal queued");
+    const item = request.body.item_id as string;
+    ok(Q.acceptedStartFor(db, org, requester, invocation, item), "prior successful operator receipt");
+    eq((await start()).status, 409, "replayed operator request stays reserved");
+    const specific = take(item);
+    const statusIds = { repo, lease_operation_id: specific.operation_id, finish_operation_id: operation(item, "finish") };
+    const statusRead = (change = {}, hub = local) => call(hub, "POST", `/v1/queue/items/${item}/goal/status`,
+      { tok: worker.token, body: { ...statusIds, ...change } });
+    const inspectStatus = async (phase: "ready" | "leased") => {
+      const snapshot = () => [
+        db.query("select state, lease_epoch, lease_expires_at, updated_at from queue_items where id=?").get(item),
+        db.query("select count(*) n from actions where target=? or kind='queue.lease_receipt'").get(item),
+      ];
+      const beforeRead = snapshot();
+      const r = await statusRead(), body = r.body;
+      if (phase === "ready" || r.status === 200) {
+        eq([r.status, body.item_id, body.repo, body.lease_operation_id, body.finish_operation_id],
+          [200, item, repo, statusIds.lease_operation_id, statusIds.finish_operation_id], "readback names the exact worker operations");
+        if (phase === "ready") eq([body.state, body.lease_epoch, body.assignment_sha256], ["ready", 0, undefined], "never leased");
+        else ok(body.state === "active" && body.lease_epoch === 1 &&
+          typeof body.continuation === "string" && /^[0-9a-f]{64}$/.test(body.continuation),
+          "the original worker can rejoin an active lease without taking a new epoch");
+      } else eq(r.status, 409, "active lease withheld");
+      ok(!("output" in body || "result_sha256" in body || "lease_token" in body || "request" in body) &&
+        !JSON.stringify(body).includes(goal), "status never discloses the brief, lease or unproved output");
+      for (const change of [{ lease_operation_id: operation(abandoned, "lease") },
+        { finish_operation_id: operation(abandoned, "finish") }, { repo: "acme/other" }]) {
+        const wrong = await statusRead(change);
+        ok([400,403,404,409].includes(wrong.status) && !("assignment_sha256" in wrong.body || "output" in wrong.body ||
+          "result_sha256" in wrong.body || "lease_token" in wrong.body), "mismatched operation or repo cannot read proof");
+      }
+      eq(snapshot(), beforeRead, "status reads never lease, renew or create receipts");
+    };
+    await inspectStatus("ready");
+    ok([403,404,409].includes((await statusRead({}, a)).status), "no remote worker status");
+    eq((await poll(local, { owner: "first", repo })).body.item, null, "generic worker cannot take the reserved goal");
+    eq((await poll(a, specific)).status, 403, "remote listener cannot offer a local worker");
+    eq((await poll(local, specific, "own")).status, 403, "a worker credential is mandatory");
+    git(opts.repoDir, "remote", "set-url", "origin", "https://github.com/acme/other.git");
+    eq((await poll(local, specific)).status, 403, "wrong Hub checkout cannot consume the first lease");
+    git(opts.repoDir, "remote", "set-url", "origin", "https://github.com/acme/api.git");
+    const leased = await poll(local, specific);
+    const picked = leased.body.item as { id: string; kind: string; lease_owner: string };
+    eq([leased.status, picked?.id, picked?.kind, picked?.lease_owner, leased.body.lease_epoch], [200, item, "goal", "first", 1], "one exact lease with authenticated name");
+    await inspectStatus("leased");
+    eq((await poll(local, specific)).body.code, "lease_ack_lost", "no second lease after a lost reply");
+    const spec = { org, repo, project, item, requester, invocation, goal, provider, model: null, checkout: opts.repoDir,
+      workerCredential: worker.token, leaseToken: leased.body.lease_token as string, lease_epoch: 1, agreement };
+    const bind = (change: Record<string, unknown> = {}) => Q.bindLocalGoalClaim(db, { ...spec, ...change });
+    const twin = realpathSync(checkout("same-origin"));
+    const asTwin = async (claimed: boolean) => {
+      const alternate = createApp({ ...opts, repoDir: twin, loopbackOnly: true });
+      const snapshot = () => [
+        db.query("select * from queue_items where id=?").get(item),
+        db.query("select id,kind,detail from actions where target=? order by id").all(item),
+      ];
+      const before = snapshot();
+      try {
+        const base = { lease_token: spec.leaseToken, lease_epoch: 1 };
+        for (const transition of ["heartbeat", "complete", "fail", "hold", "release", "goal"]) {
+          const reply = await call(alternate, "POST", `/v1/queue/items/${item}/${transition}`, {
+            tok: worker.token, body: transition === "heartbeat" ? { ...base, stage: "local goal claim" } : base,
+          });
+          eq(reply.status, transition === "goal" ? 409 : 403, `different same-origin checkout denied ${transition} ${claimed ? "after claim" : "before claim"}`);
+        }
+        const state = await statusRead({}, alternate);
+        eq([state.body.state, state.body.output], ["reconcile", undefined], "another checkout cannot reopen the lease");
+        eq(snapshot(), before, "another checkout cannot renew, claim or change the original lease");
+      } finally { alternate.close(); }
+    };
+    await asTwin(false);
+    for (const transition of ["heartbeat", "complete", "fail", "hold", "release"]) {
+      const path = `/v1/queue/items/${item}/${transition}`;
+      const params = { tok: worker.token, body: { lease_token: spec.leaseToken, lease_epoch: 1 } };
+      eq((await call(a, "POST", path, params)).status, 403, "remote worker cannot " + transition);
+      delete process.env.LOKI_HUB_GOALS;
+      eq((await call(local, "POST", path, params)).status, 403, "disabled worker cannot " + transition);
+      process.env.LOKI_HUB_GOALS = "1";
+    }
+    const beat = async (stage: string, epoch: number | null = 1) => (await call(local, "POST", `/v1/queue/items/${item}/heartbeat`,
+      { tok: worker.token, body: { lease_token: spec.leaseToken, lease_epoch: epoch, stage } })).status;
+    eq(bind(), null, "lease alone is insufficient");
+    const leaseAudit = db.query("select detail from actions where kind='queue.lease_receipt' and json_extract(detail,'$.item_id')=?").get(item);
+    eq(leaseAudit, { detail: JSON.stringify({ item_id: item, lease_epoch: 1 }) }, "audit omits the private checkout pin");
+    const expiry = () => db.query("select lease_expires_at from queue_items where id=?").get(item);
+    const replacement = async () => {
+      const before = expiry();
+      eq(await beat("local goal claim"), 403, "replacement at the same path cannot act with the original lease");
+      eq(bind(), null, "replacement at the same path cannot bind the original lease");
+      eq(expiry(), before, "the original lease was not renewed");
+    };
+    await withCheckoutReplacement(spec.checkout, "goal-replacement-before-claim", replacement);
+    await withCheckoutReplacement(spec.checkout, "goal-replacement-git-dir", replacement, true);
+    git(spec.checkout, "-c", "user.name=Goal Fixture", "-c", "user.email=goal@example.invalid", "-c", "commit.gpgSign=false",
+      "commit", "-q", "--allow-empty", "-m", "advance source without replacing checkout");
+    eq(await beat("reading"), 200, "ordinary progress");
+    eq(await beat("local goal claim", null), 409, "claim heartbeat requires explicit epoch");
+    eq(bind(), null, "unrelated progress is insufficient");
+    eq(await beat("local goal claim"), 200, "named heartbeat");
+    const wrong = realpathSync(checkout("different-origin", "https://github.com/acme/other.git"));
+    const unrelated = "cf23e15d-fd77-4d9e-b6ba-c1fce79c4b2d";
+    for (const change of [{ checkout: wrong }, { workerCredential: peer.token }, { leaseToken: "unrelated" }, { lease_epoch: 2 },
+      { project: "other" }, { model: "haiku" }, { provider: "codex" }, { agreement: { ...spec.agreement, owner: "bea" } },
+      { invocation: unrelated, agreement: { ...spec.agreement, request_ref: "req-" + unrelated } },
+      { goal: "Other task", agreement: { ...spec.agreement, goal_sha256: programKey("Other task") } }])
+      eq(bind(change), null, "a different offer cannot claim this receipt");
+    const raw = db.query("select request from queue_items where id=?").get(item).request;
+    const replace = db.query("update queue_items set request=? where id=?");
+    replace.run(JSON.stringify({ ...JSON.parse(raw), tries: 2 }), item);
+    eq(bind(), null, "multi-try work is outside this handoff");
+    replace.run(raw, item);
+    const postOffer = (tok = worker.token, change = {}, hub = local) =>
+      call(hub, "POST", `/v1/queue/items/${item}/goal`, { tok, body: { lease_token: spec.leaseToken, lease_epoch: 1, ...change } });
+    const inbox = (tok = "own", hub = local) => call(hub, "GET", "/v1/programs/assignments", { tok });
+    const privateReply = (reply: unknown, owner = false) => {
+      const value = JSON.stringify(reply);
+      ok([worker.token, peer.token, spec.leaseToken, person, admin, spec.checkout, ...(owner ? [] : [goal, agreement.metric])]
+        .every(secret => !value.includes(secret)), "no credentials, checkout or unauthorized brief in the reply");
+    };
+    const deny = (reply: Awaited<ReturnType<typeof call>>) => {
+      ok([401,403,404,409].includes(reply.status), "request must be denied");
+      privateReply(reply);
+    };
+    deny(await postOffer(peer.token));
+    deny(await postOffer("own"));
+    deny(await postOffer(worker.token, { lease_epoch: 2 }));
+    deny(await postOffer(worker.token, { lease_token: "unrelated" }));
+    deny(await postOffer(worker.token, { checkout: spec.checkout }));
+    deny(await postOffer(worker.token, {}, a));
+    eq((await inbox()).body.offers, [], "no unconfirmed slots visible");
+    const firstOffer = await postOffer();
+    privateReply(firstOffer);
+    const assignment = bind();
+    ok(assignment && Q.liveGoalAssignment(db, assignment) && Q.localGoalOfferMatches(db, assignment, spec), "exact live local offer");
+    const pin = Q.liveGoalAssignment(db, assignment).assignment_sha256;
+    eq([firstOffer.status, firstOffer.body.item_id, firstOffer.body.lease_epoch, firstOffer.body.assignment_sha256, firstOffer.body.state],
+      [200, item, 1, pin, "waiting"], "the original worker advertises the pending goal");
+    eq((await postOffer()).body, firstOffer.body, "a duplicate worker offer reopens the same slot");
+    const progress = await call(a, "GET", `/v1/queue/items/${item}`, { tok: person });
+    privateReply(progress, true);
+    eq([progress.status, (progress.body.goal_assignment_progress as { phase: string })?.phase], [200, "claimed"],
+      "the remote operator can still read progress for this assignment");
+    for (const token of [person, admin, worker.token, peer.token]) deny(await inbox(token));
+    deny(await inbox(person, a));
+    const lookup = (query = "item=" + item, tok = "own") =>
+      call(local, "GET", "/v1/programs/assignments?" + query, { tok });
+    for (const tok of [person, admin, worker.token]) deny(await lookup(undefined, tok));
+    for (const query of ["item=", "item=not-an-item", "item=" + item + "&item=" + item, "item=" + item + "&repo=acme/api", "other=" + item]) {
+      const bad = await lookup(query);
+      eq([bad.status, bad.body.code, bad.body.offers], [400, "bad_assignment_query", undefined], "invalid filters never open the full inbox");
+    }
+    const unavailableLookup = async (id: string) => {
+      const r = await lookup("item=" + id);
+      privateReply(r);
+      eq([r.status, r.body.lookup_item, r.body.offers, r.body.recovery, r.body.recent_decisions,
+        r.body.recovery_more, r.body.recent_more], [200, id, [], [], [], false, false], "lookup reveals no unrelated or unconfirmed assignment");
+    };
+    await unavailableLookup(abandoned);
+    const visible = async () => {
+      const opened = await inbox();
+      privateReply(opened, true);
+      const offers = opened.body.offers as Record<string, unknown>[];
+      eq([opened.status, opened.body.enabled, offers.length], [200, true, 1], "one machine owner offer");
+      const exact = await lookup();
+      eq([exact.status, exact.body.lookup_item, exact.body.offers, exact.body.recovery, exact.body.recent_decisions],
+        [200, item, offers, [], []], "only the live offer for this exact item takes precedence");
+      const slot = offers[0], outcome = slot.agreement as Record<string, unknown>;
+      eq([slot.item_id, slot.assignment_sha256, slot.worker, slot.operator, slot.request_ref, slot.goal, slot.action,
+        outcome.id, outcome.observation], [item, pin, "first", requester, agreement.request_ref, goal, "accept",
+        assignment.expectation_sha256, "pending"], "operator, worker, goal and exact agreement remain distinct");
+    };
+    await visible();
+    const staleResume = (key: string) => call(local, "POST", `/v1/programs/assignments/${key}/start`,
+      { tok: "own", body: { action: "resume", approved_revision: "0".repeat(64) } });
+    deny(await staleResume(pin));
+    deny(await staleResume("0".repeat(64)));
+    local.close();
+    local = createApp({ ...opts, loopbackOnly: true });
+    await inspectStatus("leased");
+    const disconnected = (await inbox()).body;
+    eq(disconnected.offers, [], "a restart forgets the ephemeral rendezvous");
+    const lost = (disconnected.recovery as Record<string, unknown>[]).find(r => r.item_id === item)!;
+    eq((await lookup()).body.recovery, [lost], "exact lookup after restart returns the same disconnected claim");
+    eq([lost.repo, lost.operator, lost.request_ref, lost.phase], [repo, requester, agreement.request_ref, "claimed"],
+      "the durable owner inbox still accounts for the disconnected worker");
+    ok(!("action" in lost || "goal" in lost || "lease_token" in lost || "program_id" in lost) &&
+      !JSON.stringify(lost).includes(goal), "the historical claim grants no new start or program link");
+    process.env.LOKI_HUB_GOALS = "0";
+    const disabled = (await inbox()).body;
+    await unavailableLookup(item);
+    eq([disabled.enabled, disabled.offers], [false, []], "turning off the worker closes the live inbox");
+    ok((disabled.recovery as Record<string, unknown>[]).some(r => r.item_id === item), "recovery remains visible when disabled");
+    process.env.LOKI_HUB_GOALS = "1";
+    deny(await staleResume(pin));
+    deny(await postOffer(peer.token));
+    eq((await postOffer()).body, firstOffer.body, "only the same worker can recover the original offer");
+    ok(!((await inbox()).body.recovery as Record<string, unknown>[]).some(r => r.item_id === item), "a live offer is not a second recovery task");
+    await inspectStatus("leased");
+    await visible();
+    eq(db.query("select count(*) n from actions where target=? and kind in ('goal.start','goal.drive','goal.resume')").get(item).n,
+      0, "reading and reoffering never launches a program");
+    const offer = () => Q.offerLocalItem(db, item, { lease_epoch: 1, lease_token: spec.leaseToken }, spec.checkout);
+    eq(offer(), null, "a bearer in the body cannot substitute for the authenticated worker");
+    eq(actorStore.run(ten.resolveToken(a.db, peer.token), offer), null, "different scoped worker");
+    eq(actorStore.run(ten.resolveToken(a.db, worker.token), offer)?.assignment, assignment, "authenticated worker receives the exact assignment");
+    eq(await beat("reading"), 200, "progress after binding");
+    eq(await beat("local goal claim"), 200, "lost heartbeat reply");
+    eq(bind(), assignment, "lost claim reply reopens the same binding");
+    // A terminal state string alone cannot stand in for a committed goal.
+    // Plant the inconsistent row only for this read and restore the real lease.
+    const localDb = local.db.$client;
+    localDb.exec("SAVEPOINT goal_status_missing_proof");
+    try {
+      localDb.query("update queue_items set state='done', result='{}', finished_at=?, lease_token_sha256=null, lease_expires_at=null where id=?")
+        .run(new Date().toISOString(), item);
+      const unproved = await statusRead();
+      eq([unproved.status, unproved.body.state, unproved.body.output, unproved.body.result_sha256],
+        [200, "reconcile", undefined, undefined], "a terminal row with no signed output or finish receipt stays held");
+    } finally {
+      localDb.exec("ROLLBACK TO goal_status_missing_proof; RELEASE goal_status_missing_proof");
+    }
+    eq(bind({ checkout: twin }), null, "cannot move the binding to a different checkout of the same repo");
+    await asTwin(true);
+    await withCheckoutReplacement(spec.checkout, "goal-replacement-after-claim", async () => {
+      await replacement();
+      eq(Q.localGoalOfferMatches(db, assignment, spec), false, "a cached owner offer rejects a replacement clone");
+      const status = await statusRead();
+      eq([status.body.state, status.body.output], ["reconcile", undefined], "same-path replacement cannot reopen a claim");
+    });
+    eq(Q.localGoalOfferMatches(db, assignment, { ...spec, checkout: twin }), false, "dispatch rechecks the checkout");
+    git(spec.checkout, "remote", "set-url", "origin", "https://github.com/acme/other.git");
+    eq(Q.localGoalOfferMatches(db, assignment, spec), false, "dispatch rechecks the origin");
+    git(spec.checkout, "remote", "set-url", "origin", "https://github.com/acme/api.git");
+    const claims = db.query("select detail from actions where org_id=? and target=? and kind='goal.worker_claim'").all(org, item);
+    eq([claims.length, JSON.parse(claims[0].detail).scope], [1, "local_goal_worker"], "one local claim");
+    ok([worker.token, spec.leaseToken, goal, spec.checkout].every(secret => !claims[0].detail.includes(secret)), "claim omits credentials, brief and local folder");
+    await scope("acme/other");
+    ok(!Q.liveGoalAssignment(db, assignment) && bind() === null, "revocation stops the offer");
+    deny(await postOffer());
+    eq((await inbox()).body.offers, [], "the owner cannot act on a revoked slot");
+    await unavailableLookup(item);
+    await scope(repo);
+    await unavailableLookup(item);
+    ok(!Q.liveGoalAssignment(db, assignment) && bind() === null, "restoring access never revives an earlier claim");
+    deny(await postOffer());
+    const unopened = await additional("3");
+    const mapping = (id: string, name: string, repos: string[]) => ({ id, name: id, projects: [{ id: name, name, repos }] });
+    const read = () => db.query("select org_id, held_cause from queue_items where id=?").get(unopened);
+    ten.saveWorkspaceOrgs(a.db, [mapping(org, project, [repo, "acme/other"])]);
+    eq(read(), { org_id: org, held_cause: null }, "unchanged mapping preserves first lease eligibility");
+    ten.saveWorkspaceOrgs(a.db, [mapping(org, "replacement", [repo, "acme/other"])]);
+    eq(read(), { org_id: org, held_cause: "unknown_act" }, "project replacement holds the goal before any claim");
+    ten.saveWorkspaceOrgs(a.db, [mapping(org, "replacement", ["acme/other"]), mapping("beta", "orders", [repo])]);
+    eq(read(), { org_id: org, held_cause: "unknown_act" }, "new tenant cannot inherit an earlier brief");
+    const incoming = ten.createToken(a.db, { orgId: "beta", name: "incoming", role: "worker" });
+    deny(await postOffer(incoming.token));
+    deny(await inbox(incoming.token));
+    const revoked = (await inbox()).body;
+    eq(revoked.offers, [], "no worker offer survives transfer");
+    const reference = (revoked.recovery as Record<string, unknown>[]).find(r => r.item_id === unopened)!;
+    ok(reference.phase === "unknown" && !("operator" in reference || "request_ref" in reference || "action" in reference),
+      "a disputed assignment exposes neither a former operator nor a dispatch action");
+    eq(Q.cancel(db, unopened).status, 200, "original owner may cancel after project transfer");
+  } finally {
+    if (before === undefined) delete process.env.LOKI_HUB_GOALS;
+    else process.env.LOKI_HUB_GOALS = before;
+    local.close(); a.close();
+  }
+});
 const cli = (a: ReturnType<typeof mk>, dir: string, env: Record<string, string | undefined> = {}) => {
   const outs: string[] = [], errs: string[] = [], calls: string[] = [];
   const fetchImpl = (async (u: string, init: RequestInit) => { calls.push(`${init?.method ?? "GET"} ${new URL(u).pathname}`); return a.app.fetch(new Request(u, { ...init, headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP); }) as unknown as typeof fetch;
@@ -593,6 +1096,2199 @@ const cli = (a: ReturnType<typeof mk>, dir: string, env: Record<string, string |
   });
   return { run, outs, errs, calls };
 };
+for (const [ownerSettlement, writerRoster, rehearsal, closePlanning] of [
+  [false, false, false, false], [true, false, false, false], [true, true, false, true],
+  [true, true, false, false], [true, true, true, false],
+] as const) await leg(closePlanning
+  ? "Only a first unanswered plan may release expired writer reservations after owner review and restart"
+  : rehearsal
+  ? "Terminal scoped writer output binds a local two-service preview and staging rehearsal"
+  : writerRoster
+  ? "Scoped writer goal leases and proves its declared Git workspace, then reopens the original owner settlement"
+  : ownerSettlement
+  ? "Local goal owner settles held output once after cancellation and reopens the lost reply"
+  : "Local goal CLI reopens a committed result after a lost finish reply and Hub restart", async () => {
+  const { createHash, generateKeyPairSync, sign, verify } = await import("node:crypto");
+  const { programKey, workspaceWriterDigest, outcomeId, outcomeInput } = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+  const { planRound } = await import(join(ROOT, "loki-ts/src/plan/planner.ts"));
+  const { EventLog } = await import(join(ROOT, "loki-ts/src/engine10/events.ts"));
+  const { compositeHash } = await import(join(ROOT, "loki-ts/src/util/composite_seal.ts"));
+  const { computeReceiptHash, verifyReceipt } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
+  const { signReceipt } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+  const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+  const invocation = rehearsal ? "cb3db205-878f-4a80-a797-cce1752b101a" : writerRoster ? "cb3db205-878f-4a80-a797-cce1752b100a"
+    : ownerSettlement ? "945fa304-f971-4ef2-968e-b0ae635ed711" : "b24e4666-6cbc-44cb-b351-43031e9f8d84";
+  const repo = rehearsal ? "writer-demo/api" : "acme/api", org = "acme", project = "orders";
+  const { writerOrder, writerContract } = await import("./writer-order.ts");
+  const goal = "Restore successful order dispatch.", file = "order.txt";
+  const acceptance = rehearsal ? "Refund a cancelled order once at settlement and reconcile to the agreed amount in order.txt." : "Record the ready order in order.txt.";
+  const peerRepo = rehearsal ? "writer-demo/fulfillment" : "acme/fulfillment", peerFile = "fulfillment.txt";
+  const peerAcceptance = rehearsal ? "Block cancelled shipments and ship a normal paid order once in fulfillment.txt." : "Record ready fulfillment in fulfillment.txt.";
+  const paymentRule = rehearsal ? writerContract("payment") : "ready";
+  const shippingRule = rehearsal ? writerContract("fulfillment") : "ready";
+  const singleRehearsal = !ownerSettlement && !writerRoster && !closePlanning;
+  const signedRehearsal = rehearsal || singleRehearsal;
+  const observerKey = signedRehearsal ? generateKeyPairSync("ed25519") : undefined;
+  const observer = observerKey ? {
+    public_key: Buffer.from(observerKey.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex"),
+    max_age_s: 120, min_samples: 2, target: "orders", environment: "staging" as const,
+  } : undefined;
+  const key = programKey(goal), goalPath = "/v1/programs/" + key.slice(0, 16) + "/plan";
+  const fixture = closePlanning ? "goal-close-planning" : rehearsal ? "goal-writer-rehearsal" : writerRoster ? "goal-writer-roster" : ownerSettlement ? "goal-owner-settlement" : "goal-cli-restart";
+  const d = realpathSync(checkout(fixture, "https://github.com/" + repo + ".git"));
+  git(d, "symbolic-ref", "HEAD", "refs/heads/main");
+  git(d, "config", "user.name", "Fixture");
+  git(d, "config", "user.email", "fixture@example.invalid");
+  writeFileSync(join(d, "README.md"), "Order dispatch fixture\n");
+  const peerPath = writerRoster ? realpathSync(checkout(fixture + "-peer", "https://github.com/" + peerRepo + ".git")) : null;
+  if (peerPath) {
+    git(peerPath, "symbolic-ref", "HEAD", "refs/heads/main");
+    git(peerPath, "config", "user.name", "Fixture");
+    git(peerPath, "config", "user.email", "fixture@example.invalid");
+    writeFileSync(join(peerPath, ".gitignore"), ".loki/\n");
+    git(peerPath, "add", ".gitignore");
+    if (rehearsal) {
+      writeFileSync(join(peerPath, "part-check.sh"), `test "$(cat ${peerFile} 2>/dev/null)" = '${shippingRule}'\n`);
+      git(peerPath, "add", "part-check.sh");
+    }
+    git(peerPath, "commit", "-qm", "fulfillment base");
+    writeFileSync(join(d, ".gitignore"), ".loki/\n");
+    writeFileSync(join(d, "loki.yml"), `workspaces:
+  dispatch:
+    repos:
+      - {repo: ${repo}, path: .}
+      - {repo: ${peerRepo}, path: ../${fixture}-peer}
+    integration:
+      proof: {script: joint.sh, assertion: order and fulfillment ready}
+`);
+    const peerEnv = "LOKI_WS_DIR_" + peerRepo.replace(/[^A-Za-z0-9]/g, "_").toUpperCase();
+    writeFileSync(join(d, "joint.sh"), `if [ "$(cat order.txt 2>/dev/null)" = '${paymentRule}' ] && [ "$(cat "$${peerEnv}/fulfillment.txt" 2>/dev/null)" = '${shippingRule}' ]; then
+  echo "PASS order and fulfillment ready"
+else
+  echo "FAIL order and fulfillment ready"
+  exit 1
+fi
+`);
+    git(d, "add", ".gitignore", "loki.yml", "joint.sh");
+    if (rehearsal) {
+      writeFileSync(join(d, "part-check.sh"), `test "$(cat ${file} 2>/dev/null)" = '${paymentRule}'\n`);
+      git(d, "add", "part-check.sh");
+    }
+  }
+  if (singleRehearsal) {
+    writeFileSync(join(d, ".gitignore"), ".loki/\n");
+    writeFileSync(join(d, "part-check.sh"), `test "$(cat ${file} 2>/dev/null)" = '${paymentRule}'\n`);
+    git(d, "add", ".gitignore", "part-check.sh");
+  }
+  git(d, "add", "README.md");
+  git(d, "commit", "-qm", "base");
+  const readGit = (cwd: string, ...argv: string[]) => {
+    const result = Bun.spawnSync(["git", ...argv], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
+    eq(result.exitCode, 0, "read Git fixture " + argv[0]);
+    return result.stdout.toString().trim();
+  };
+  const headOf = (cwd: string) => readGit(cwd, "rev-parse", "HEAD");
+  const primaryHead = headOf(d);
+  const members = peerPath ? [
+    { alias: ".", host: "github.com", repo, base_ref: "refs/heads/main", base_sha: primaryHead, start_sha: primaryHead },
+    { alias: "fulfillment", host: "github.com", repo: peerRepo, base_ref: "refs/heads/main", base_sha: headOf(peerPath), start_sha: headOf(peerPath) },
+  ] : null;
+  const writerPin = members ? workspaceWriterDigest(members) : null;
+  if (writerRoster) ok(writerPin, "exact writer roster from synthetic Git");
+  const replaceWriter = async (stage: string, exercise: () => Promise<void>) => {
+    if (!peerPath) throw new Error("writer fixture has no peer");
+    const copy = join(T, fixture + "-same-writer-" + stage);
+    git(d, "clone", "--quiet", "--no-hardlinks", peerPath, copy);
+    git(copy, "remote", "set-url", "origin", "https://github.com/" + peerRepo + ".git");
+    eq(headOf(copy), headOf(peerPath), "same-path replacement carries the same origin and current HEAD");
+    const metadata = join(peerPath, ".git"), replacement = join(copy, ".git"), kept = join(copy, "kept-original");
+    renameSync(metadata, kept);
+    try {
+      renameSync(replacement, metadata);
+      try { await exercise(); } finally { renameSync(metadata, replacement); }
+    } finally { renameSync(kept, metadata); }
+  };
+  const proof = { candidates: [{ id: "order.txt", reading: "old-test", author: "old", before: "assertion",
+    standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] };
+  const signingKey = generateKeyPairSync("ed25519");
+  let dispatches = 0;
+  let observedPart: { run_id: string; trace_id: string; change_id: string; started_by: string; goal_id: string } | undefined;
+  // The planner and individual part receipts use offline fixture stand-ins.
+  // All authority, durable goal output, completion and readback use Hub routes.
+  const localGoalInject: NonNullable<Parameters<typeof createApp>[0]["localGoalInject"]> = {
+    out: () => {},
+    read: async () => ({ lines: writerRoster ? [acceptance, peerAcceptance] : [acceptance], reading: { source: "goal", job: null, assumptions: [] }, questions: [] }),
+    plan: (o) => planRound({ ...o, sessions: { run: async (q) => {
+      const proposal = {
+        product: { for_whom: "order operators", parts: [{ name: "Order dispatch", must_do: [acceptance], lines: ["L1"] },
+          ...(writerRoster ? [{ name: "Fulfillment", must_do: [peerAcceptance], lines: ["L2"] }] : [])], not_included: [] },
+        technical: { structure: "One order record", interfaces: [{ name: "orders", between: ["writer", "reader"], contract: rehearsal ? "Read the settlement and cancellation rules for both orders" : "Read the ready state" }],
+          data: "Order state", risks: [{ risk: "Duplicate order", answer: "Keep a single record" }] },
+        orders: [{ id: "order", title: rehearsal ? "Apply the settlement refund rule" : "Record ready order", lines: ["L1"], acceptance: [acceptance], files: [file], depends_on: [], hands_over: [file] },
+          ...(writerRoster ? [{ id: "fulfillment", repo: "fulfillment", title: rehearsal ? "Apply the shipment rule" : "Record ready fulfillment", lines: ["L2"],
+            acceptance: [peerAcceptance], files: [peerFile], depends_on: [], hands_over: [peerFile] }] : [])],
+      };
+      writeFileSync(q.outputs![0]!, JSON.stringify(o.program.first ? proposal : { complete: true, orders: [], account: "Ready order recorded." }));
+      return { exit: 0, markers: { done: true, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: "", summary: "" };
+    } } }),
+    landDeps: async () => [],
+    ...(writerRoster ? {} : { runCheck: async () => ({ exitCode: 0 }) }),
+    reprove: async () => ({ exit: 0, seconds: 0, proved: 1, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0,
+      lines: { "1": { proved: 1, failed: 0 } } }),
+    verifyReceipt: async (receipt) => {
+      if (signedRehearsal) return verifyReceipt(receipt);
+      const record = JSON.parse(readFileSync(receipt, "utf8"));
+      const composite = receipt.endsWith("/composite.json");
+      if (composite) {
+        const [header, claims, signature] = (record.verification?.jwt as string).split(".");
+        const body = JSON.parse(Buffer.from(claims!, "base64url").toString("utf8"));
+        eq([record.verdict, body.run_id, body.receipt_sha256],
+          ["VERIFIED", record.run_id, compositeHash(record)], "signed composite pins the current engine output");
+        ok(verify(null, Buffer.from(header + "." + claims), signingKey.publicKey, Buffer.from(signature!, "base64url")),
+          "reopened composite verifies against the fixture's signing key");
+      }
+      return { verdict: "VERIFIED", reasons: [], ...(composite ? { programOutcome: "VERIFIED" } : {}) };
+    },
+    runner: async (_task, o) => {
+      ok(++dispatches <= (writerRoster ? 2 : 1), "only the owner-authorized writer orders dispatch");
+      const cwd = o.cwd!, runId = o.env!.LOKI_E10_PRESET_RUN_ID!;
+      const { LOKI_TRACE_ID, LOKI_CHANGE_ID, LOKI_STARTED_BY, LOKI_GOAL_ID } = o.env!;
+      if (LOKI_TRACE_ID && LOKI_CHANGE_ID && LOKI_STARTED_BY && LOKI_GOAL_ID)
+        observedPart = { run_id: runId, trace_id: LOKI_TRACE_ID, change_id: LOKI_CHANGE_ID, started_by: LOKI_STARTED_BY, goal_id: LOKI_GOAL_ID };
+      const issue = JSON.parse(readFileSync(o.env!.LOKI_E10_ISSUE_JSON!, "utf8"));
+      const tagged = (issue.body as string).split("\n").filter(l => /^- \[L\d+\] /.test(l)).map(l => l.slice(2));
+      ok(tagged.length, "one acceptance line passed to the part");
+      const dir = join(cwd, ".loki", "runs", runId);
+      mkdirSync(dir, { recursive: true });
+      const events = join(dir, "events.jsonl"), log = new EventLog(events, runId);
+      const changed = tagged.some(line => line.includes(peerAcceptance)) ? peerFile : file;
+      const base = headOf(cwd);
+      if (signedRehearsal) {
+        log.append("run.started", null, { provider: "claude", model: "sonnet" });
+        log.append("stage.completed", "intake", { task: goal, base_sha: base });
+        eq(Bun.spawnSync(["sh", "part-check.sh"], { cwd }).exitCode, 1, "the tracked check disagrees before its own build");
+      }
+      writeFileSync(join(cwd, changed), (changed === peerFile ? shippingRule : paymentRule) + "\n");
+      git(cwd, "add", changed);
+      git(cwd, "commit", "-qm", rehearsal ? "Record the approved order rule" : "Record ready order");
+      const head = headOf(cwd);
+      const receipt = { verdict: "VERIFIED", head_sha: head, checks: [], proof, issue_acceptance: tagged.map(line => ({ line, status: "met" })) };
+      if (signedRehearsal) {
+        eq(Bun.spawnSync(["sh", "part-check.sh"], { cwd }).exitCode, 0, "the tracked member proof reads the changed files");
+        const tree = readGit(cwd, "rev-parse", "HEAD^{tree}");
+        const proof = { candidates: [{ id: "part-check.sh", reading: "old-test", author: "old", before: "assertion",
+          standin: "not needed", after: "pass", statement: { text: "The approved service rule must match", line: 1 },
+          rests_on: { kept: [changed], invented: [] }, kept_lines_ran: null }] };
+        const signed = { ...receipt, schema: "loki.v10.receipt/1", run_id: runId, base_sha: base, tree, proof,
+          checks: [{ name: "sh:part-check.sh", cmd: "sh part-check.sh", cwd: ".", argv: ["sh", "part-check.sh"], result: "pass" }],
+          time: { stages: {} }, events_sha256: digest(readFileSync(events, "utf8")), log_seal: true };
+        const receipt_sha256 = computeReceiptHash(signed);
+        const verification = signReceipt(runId, receipt_sha256);
+        ok(verification.jwt && verification.kid, "fixture member receipt is signed");
+        writeFileSync(join(dir, "receipt.json"), JSON.stringify({ ...signed, receipt_sha256, verification }));
+        log.append("receipt.sealed", "seal", { verdict: receipt.verdict, signed: true, kid: verification.kid, receipt_sha256 });
+        log.append("run.completed", null, { verdict: receipt.verdict });
+        const events_sha256 = digest(readFileSync(events, "utf8"));
+        log.append("log.sealed", null, { tampered: false, kid: verification.kid, events_sha256,
+          sig: sign(null, Buffer.from(events_sha256 + ":false"), signingKey.privateKey).toString("base64url") });
+      } else {
+        log.append("run.completed", null, { verdict: receipt.verdict });
+        writeFileSync(join(dir, "receipt.json"), JSON.stringify(receipt));
+      }
+      writeFileSync(join(dir, "loki-proof.sh"), "true\n");
+      return { rc: 0, output: "", verdict: "VERIFIED", runId };
+    },
+  };
+  const keyFile = join(T, fixture + "-ed25519.pem");
+  writeFileSync(keyFile, signingKey.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600, flag: "wx" });
+  const saved = { LOKI_HUB_GOALS: process.env.LOKI_HUB_GOALS, LOKI_HUB_GOAL_WRITERS: process.env.LOKI_HUB_GOAL_WRITERS, GH_HOST: process.env.GH_HOST,
+    LOKI_HUB_GOAL_OBSERVER: process.env.LOKI_HUB_GOAL_OBSERVER,
+    LOKI_RECORD_LOOKUP: process.env.LOKI_RECORD_LOOKUP, LOKI_TRACE_ENDPOINT: process.env.LOKI_TRACE_ENDPOINT,
+    LOKI_OTEL_ENDPOINT: process.env.LOKI_OTEL_ENDPOINT, LOKI_TRACE_FILE: process.env.LOKI_TRACE_FILE,
+    LOKI_RECEIPT_SIGNING_KEY_FILE: process.env.LOKI_RECEIPT_SIGNING_KEY_FILE,
+    LOKI_RECEIPT_SIGNING_KEY: process.env.LOKI_RECEIPT_SIGNING_KEY };
+  process.env.LOKI_HUB_GOALS = "1";
+  if (writerRoster || singleRehearsal) {
+    process.env.LOKI_HUB_GOAL_WRITERS = "1"; process.env.GH_HOST = "github.com"; process.env.LOKI_RECORD_LOOKUP = "0";
+    delete process.env.LOKI_TRACE_ENDPOINT; delete process.env.LOKI_OTEL_ENDPOINT; delete process.env.LOKI_TRACE_FILE;
+    if (observer) process.env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project,
+      repositories: singleRehearsal ? [repo] : [repo, peerRepo], observer });
+    else delete process.env.LOKI_HUB_GOAL_OBSERVER;
+  }
+  process.env.LOKI_RECEIPT_SIGNING_KEY_FILE = keyFile;
+  delete process.env.LOKI_RECEIPT_SIGNING_KEY;
+  const opts = { dbPath: join(T, fixture + ".db"), repoDir: d, answerDir: join(T, fixture + "-answers"),
+    token: "own", queue: true, tenancy: true, startWatchMs: 0 };
+  const operatorApp = createApp({ ...opts, loopbackOnly: false });
+  const openOwner = () => createApp({ ...opts, loopbackOnly: true, localGoalInject });
+  let hub = openOwner();
+  try {
+    ten.createOrg(operatorApp.db, { id: org });
+    ten.addProjectRepos(operatorApp.db, { orgId: org, projectId: project, repos: writerRoster ? [repo, peerRepo] : [repo] });
+    for (const [userId, role] of [["ada", "operator"], ["bea", "admin"]]) {
+      ten.createUser(operatorApp.db, { id: userId });
+      ten.setMembership(operatorApp.db, { orgId: org, userId, role });
+    }
+    const person = ten.createToken(operatorApp.db, { orgId: org, name: "ada", userId: "ada" }).token;
+    const admin = ten.createToken(operatorApp.db, { orgId: org, name: "bea", userId: "bea" }).token;
+    const enrollment = ten.createToken(operatorApp.db, { orgId: org, name: "first", role: "worker" }), worker = enrollment.token;
+    const scope = async (repos: string[]) => eq((await call(operatorApp, "PUT", "/v1/org/members/ada/scope", { tok: admin, body: { repos, teams: [] } })).status, 200, "scoped operator");
+    const agreement = { goal_sha256: key, request_ref: "req-" + invocation, owner: "ada", metric: "order_errors",
+      baseline: 1, direction: "decrease", target: 0, window_seconds: observer ? 1 : 60 };
+    const expectedAgreement = outcomeInput({ ...agreement, ...(observer ? { observer } : {}) }, key);
+    ok(expectedAgreement, "canonical scoped model of the expected agreement");
+    const expectedOutcome = outcomeId(expectedAgreement!);
+    const observerPublic = observer && { observer_sha256: digest(JSON.stringify(expectedAgreement!.observer)),
+      target: observer.target, environment: observer.environment, max_age_s: observer.max_age_s, min_samples: observer.min_samples };
+    const singleObserverPin = singleRehearsal ? observerPublic?.observer_sha256 : undefined;
+    const local = { project, agreement, ...(writerPin ? { workspace_sha256: writerPin, intake_sha256: digest("unavailable roster") } : {}),
+      ...(singleObserverPin ? { observer_sha256: singleObserverPin } : {}) };
+    const intake = { target: goal, repo, provider: "claude", model: "sonnet", request_id: invocation, program: true, local_goal: local };
+    const submit = (body = intake, tok = person) => call(operatorApp, "POST", "/v1/start", { tok, body });
+    await scope([repo]);
+    const options = async () => {
+      const read = await call(operatorApp, "GET", "/v1/goal-options", { tok: person });
+      eq(read.status, 200, "operator reads own intake choices");
+      return (read.body.destinations as { repo: string; project: string; workspace?: { intake_sha256?: string } }[]).find(o => o.repo === repo && o.project === project)?.workspace;
+    };
+    const refreshIntake = async () => {
+      const workspace = await options(), pin = workspace?.intake_sha256;
+      if (typeof pin !== "string" || !/^[a-f0-9]{64}$/.test(pin)) throw new Error("writer roster lacks a canonical intake pin");
+      const advertised = workspace as { workspace_sha256?: string; members?: unknown; observer?: unknown };
+      eq([advertised.workspace_sha256, advertised.members, advertised.observer], [writerPin, members, observerPublic],
+        "operator sees only exact roster and public observer metadata");
+      if (observer) ok(!JSON.stringify(workspace).includes(observer.public_key), "intake omits observer key material");
+      local.intake_sha256 = pin;
+    };
+    const { setCap } = await import(join(CP, "db/caps.ts"));
+    const limitPeer = (usd: number | null) => setCap(operatorApp.db, org, { scope: "project", subject: peerRepo, usd }, "owner");
+    if (writerPin && peerPath && members) {
+      eq(await options(), undefined, "operator scoped to home cannot see a peer roster");
+      eq((await submit()).body.code, "workspace_changed", "partial grant has no writer admission");
+      await scope([repo, peerRepo]);
+      await refreshIntake();
+      if (observer) {
+        const fixedObserver = process.env.LOKI_HUB_GOAL_OBSERVER!;
+        const rotated = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!;
+        process.env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project, repositories: [repo, peerRepo],
+          observer: { ...observer, public_key: Buffer.from(rotated, "base64url").toString("hex") } });
+        try {
+          ok((await options())?.intake_sha256 !== local.intake_sha256, "a changed configured observer invalidates the reviewed intake");
+          eq((await submit()).status, 409, "the stale intake cannot adopt a different configured observer");
+        } finally { process.env.LOKI_HUB_GOAL_OBSERVER = fixedObserver; }
+        await refreshIntake();
+      }
+      eq((await submit(intake, "own")).status, 403, "machine owner cannot submit as this operator");
+      for (const local_goal of [{ ...local, workspace_sha256: digest("old workspace") }, { ...local, intake_sha256: digest("old intake") },
+        { ...local, members: members.slice(0, 1) }, { ...local, members: members.slice().reverse() },
+        { ...local, agreement: { ...agreement, owner: "bea" } },
+        { ...local, agreement: { ...agreement, observer: { observer_sha256: digest("operator-selected observer") } } }]) {
+        const denied = await submit({ ...intake, local_goal });
+        ok([400, 409].includes(denied.status) && !denied.body.item_id, "unretained roster, order, actor or revision cannot create a writer goal");
+      }
+      git(peerPath, "commit", "--allow-empty", "-qm", "advanced peer");
+      try {
+        eq((await submit()).body.code, "workspace_changed", "a moved branch invalidates the presented roster");
+      } finally { git(peerPath, "reset", "--hard", members[1]!.start_sha); }
+      const policy = (regions: unknown) => call(hub, "POST", "/v1/queue/settings", { tok: "own", body: { org, regions } });
+      const west = ten.createToken(operatorApp.db, { orgId: org, name: "west", role: "worker" });
+      eq((await policy([{ region: "east", workers: [enrollment.id], repos: [repo] },
+        { region: "west", workers: [west.id], repos: [peerRepo] }])).status, 200, "split regional enrollment");
+      eq(await options(), undefined, "cross-region workspace is not advertised");
+      eq((await submit()).body.code, "workspace_changed", "cross-region writer request is refused");
+      eq((await policy([])).status, 200, "restore one unpartitioned worker pool");
+      limitPeer(0);
+      try {
+        eq(await options(), undefined, "cap on a peer with no separate queued work hides the writer offer");
+        eq((await submit()).body.code, "workspace_changed", "peer cap blocks writer admission");
+      } finally { limitPeer(null); }
+      await refreshIntake();
+      const oldRequest = "cb3db205-878f-4a80-a797-cce1752b100c", oldGoal = goal + " Under the previous grant.";
+      const old = await submit({ ...intake, target: oldGoal, request_id: oldRequest, local_goal: {
+        ...local, agreement: { ...agreement, goal_sha256: programKey(oldGoal), request_ref: "req-" + oldRequest },
+      } });
+      eq(old.status, 200, "the original grant authorized the earlier intake");
+      const oldItem = old.body.item_id as string;
+      const staleLease = async () => {
+        const r = await call(hub, "POST", "/v1/queue/lease", { tok: worker, body: {
+          owner: "local-goal-worker", repo, kinds: ["goal"], goal: { item: oldItem }, lease_seconds: 120,
+          operation_id: digest(JSON.stringify(["loki.local-goal/1", "lease", repo, oldItem])),
+        } });
+        ok(!r.body.item && !r.body.lease_token, "an obsolete grant cannot lease the previous item");
+      };
+      await scope([repo]);
+      await staleLease();
+      await scope([repo, peerRepo]);
+      await staleLease();
+      eq((await submit()).status, 409, "an identical regrant cannot reuse the old intake pin");
+      eq(operatorApp.db.$client.query("select state,lease_epoch from queue_items where id=?").get(oldItem),
+        { state: "queued", lease_epoch: 0 }, "an identical replacement grant does not inherit the original action");
+      eq((await call(hub, "POST", `/v1/queue/items/${oldItem}/cancel`, { tok: "own", body: {} })).status, 200,
+        "owner cancels the retired fixture item without dispatch");
+      await refreshIntake();
+    }
+    if (singleRehearsal) {
+      ok(singleObserverPin && observer && observerPublic, "single destination has its own configured observer");
+      const read = await call(operatorApp, "GET", "/v1/goal-options", { tok: person });
+      eq([read.status, read.body.operator, read.body.destinations], [200, "ada", [{ project, repo, observer: observerPublic }]],
+        "one exact repository is offered without workspace expansion");
+      ok(!JSON.stringify(read.body).includes(observer!.public_key), "requester cannot read the configured observer key");
+      eq((await submit(intake, "own")).status, 403, "owner cannot originate the operator request");
+      const fixedObserver = process.env.LOKI_HUB_GOAL_OBSERVER!;
+      const absent = { project, agreement };
+      const wrongDigest = await submit({ ...intake, local_goal: { ...local, observer_sha256: digest("wrong observer") } });
+      eq([wrongDigest.status, wrongDigest.body.code, (await submit({ ...intake, local_goal: absent })).status],
+        [409, "observer_changed", 409], "stale or omitted observer consent cannot admit measured work");
+      const callerKey = await submit({ ...intake, local_goal: { ...local, agreement: { ...agreement, observer: observer! } } });
+      eq([callerKey.status, callerKey.body.code], [400, "bad_local_goal"], "operator cannot substitute a key in the agreement");
+      process.env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project, repositories: [repo, peerRepo], observer });
+      try {
+        const changed = await call(operatorApp, "GET", "/v1/goal-options", { tok: person });
+        eq(changed.body.destinations, [{ repo, project, observer: null }],
+          "a multi-repository policy withholds the single-repository measurement offer");
+        eq((await submit()).body.code, "observer_changed", "cannot take one member of a multi-repository policy");
+      } finally { process.env.LOKI_HUB_GOAL_OBSERVER = fixedObserver; }
+      eq(operatorApp.db.$client.query("select id from queue_items where kind='goal'").all(), [],
+        "denied single requests reserved no queue items");
+    }
+    const attempts = writerRoster ? await Promise.all([submit(), submit()]) : [await submit()];
+    const accepted = attempts.find(r => r.status === 200 && r.body.queued) ?? attempts[0]!;
+    eq([accepted.status, accepted.body.queued], [200, true], "actual operator intake");
+    const item = accepted.body.item_id as string, path = "/v1/queue/items/" + item, status = path + "/goal/status";
+    let db = hub.db.$client;
+    if (singleRehearsal) {
+      const read = await call(operatorApp, "GET", "/v1/start-receipts/" + invocation, { tok: person });
+      eq([read.status, read.body.state, read.body.item_id], [200, "accepted", item], "confirmed original measured request");
+      eq(Q.savedWriters(db, item), undefined, "measured single intake retains no writer-roster grant");
+      const fixedObserver = process.env.LOKI_HUB_GOAL_OBSERVER!;
+      delete process.env.LOKI_HUB_GOAL_OBSERVER;
+      try {
+        const denied = await call(hub, "POST", "/v1/queue/lease", { tok: worker, body: {
+          owner: "local-goal-worker", repo, kinds: ["goal"], goal: { item }, lease_seconds: 120,
+          operation_id: digest(JSON.stringify(["loki.local-goal/1", "lease", repo, item])),
+        } });
+        ok([200, 403, 409].includes(denied.status) && !denied.body.item && !denied.body.lease_token,
+          "withdrawn observer policy refuses lease of the exact already accepted item");
+        eq(db.query("select state,lease_epoch from queue_items where id=?").get(item), { state: "queued", lease_epoch: 0 },
+          "observer withdrawal does not alter the original item");
+      } finally { process.env.LOKI_HUB_GOAL_OBSERVER = fixedObserver; }
+    }
+    let rivalItem: string | undefined;
+    if (writerPin && peerPath) {
+      ok(attempts.every(r => r.status === 409 || r.body.item_id === item), "duplicate intake reports only the original item or an explicit hold");
+      const read = await call(operatorApp, "GET", "/v1/start-receipts/" + invocation, { tok: person });
+      eq([read.status, read.body.state, read.body.mode, read.body.item_id], [200, "accepted", "queued", item], "original scoped intake receipt");
+      eq(db.query("select id from queue_items where kind='goal' and state='queued'").all(), [{ id: item }], "concurrent intake created one active goal");
+      const take = (tok = worker) => call(hub, "POST", "/v1/queue/lease", { tok, body: {
+        owner: "local-goal-worker", repo, kinds: ["goal"], goal: { item }, lease_seconds: 120,
+        operation_id: digest(JSON.stringify(["loki.local-goal/1", "lease", repo, item])),
+      } });
+      const denied = async (why: string) => {
+        const refused = await take();
+        ok([200, 403, 409].includes(refused.status) && !refused.body.item && !refused.body.lease_token, why);
+        eq(db.query("select state,lease_epoch from queue_items where id=?").get(item), { state: "queued", lease_epoch: 0 }, why + " leaves no lease");
+      };
+      await replaceWriter("lease", () => denied("a replaced writer checkout is refused"));
+      limitPeer(0);
+      try { await denied("a newly exhausted peer budget blocks the workspace lease"); }
+      finally { limitPeer(null); }
+      const pinKey = digest(JSON.stringify(["loki.goal.writer-grant/1", item]));
+      for (const damage of [
+        () => db.query("delete from queue_operation_keys where digest=?").run(pinKey),
+        () => {
+          const saved = Q.savedWriters(db, item);
+          ok(saved, "durable workspace grant before tamper");
+          db.query("update queue_operation_keys set start_receipt=? where digest=?")
+            .run(JSON.stringify({ ...saved, members: saved!.members.slice().reverse() }), pinKey);
+        },
+      ]) {
+        db.exec("SAVEPOINT writer_grant_fixture");
+        try { damage(); await denied("missing or reordered durable writer grant"); }
+        finally { db.exec("ROLLBACK TO writer_grant_fixture; RELEASE writer_grant_fixture"); }
+      }
+      const secondId = "cb3db205-878f-4a80-a797-cce1752b100b", secondGoal = goal + " In another request.";
+      const rival = await submit({ ...intake, target: secondGoal, request_id: secondId, local_goal: {
+        ...local, agreement: { ...agreement, goal_sha256: programKey(secondGoal), request_ref: "req-" + secondId } } });
+      eq(rival.status, 200, "a separate authorized request may queue without reserving the workspace");
+      rivalItem = rival.body.item_id as string;
+      ok(rivalItem !== item, "distinct request has a distinct item");
+    }
+    const planTarget = "program-" + key.slice(0, 16);
+    const priorPlan = (n: number, pins: { item?: string; request_ref?: string; assignment_sha256?: string } = {}) => {
+      const decision = { request_ref: pins.request_ref ?? "30fa1311-2260-43eb-93cb-470980eb332" + n,
+        revision: digest("revision-" + n), outcome_id: digest("agreement-" + n),
+        assignment_sha256: pins.assignment_sha256 ?? digest("assignment-" + n) };
+      db.query("insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,'owner','goal.plan',?,'ok',?)")
+        .run(new Date().toISOString(), org, planTarget, JSON.stringify({ decision, operator: "ada",
+          checkout_sha256: digest("checkout-" + n), item: pins.item ?? "other-item-" + n, goal_sha256: key }));
+    };
+    // More than one history page of approvals for the same text in other
+    // checkouts must leave this claim, owner handoff and restart readable.
+    for (let n = 0; n < 7; n++) priorPlan(n);
+    const snapshot = () => ({
+      row: db.query("select * from queue_items where id=?").get(item),
+      actions: db.query("select id, kind, detail from actions where target=? or kind in ('goal.plan','queue.finish_receipt','queue.lease_receipt') order by id").all(item),
+    });
+    const calls: string[] = [];
+    let peerItem: string | undefined;
+    let ownerPhase = "accept", finishCalls = 0, terminal: ReturnType<typeof snapshot> | undefined;
+    let waiting: { revision: string; assignment: string } | undefined;
+    let retainedApproval: { revision: string; assignment_sha256: string; outcome_id: string } | undefined;
+    let interrupt = new AbortController(), pauseAfter = "", interruptedAt = "";
+    let previousHandle: Record<string, unknown> | undefined;
+    const stopAt = (point: string) => {
+      if (point === pauseAfter) { interruptedAt = point; interrupt.abort(); }
+    };
+    let finishBody: Record<string, unknown> | undefined;
+    const driveOwner = async () => {
+      const inbox = await call(hub, "GET", "/v1/programs/assignments", { tok: "own" });
+      const slot = (inbox.body.offers as Array<{ item_id: string; action: string; assignment_sha256: string; approved_revision?: string }> | undefined)
+        ?.find(o => o.item_id === item);
+      if (!slot || slot.action !== ownerPhase) return;
+      if (ownerPhase === "review") {
+        const shown = await call(hub, "GET", goalPath, { tok: "own" });
+        const shownAgreement = shown.body.assigned_outcome as { id?: string } | undefined;
+        ok(shown.body.waiting && shownAgreement?.id && shown.body.revision, "visible exact plan and original agreement");
+        eq(shownAgreement?.id, expectedOutcome, "the original agreement is pinned with only the locally configured observer");
+        if (observer) ok(!JSON.stringify(shownAgreement).includes(observer.public_key), "plan withholds the observer's raw key");
+        if (closePlanning) {
+          waiting = { revision: String(shown.body.revision), assignment: slot.assignment_sha256 };
+          stopAt("planning");
+          return;
+        }
+        if (writerPin && peerPath && members) {
+          eq((shown.body.workspace_approval as { members: unknown } | undefined)?.members, members, "Go shows every writer and exact starting commit");
+          const go = (revision: unknown, tok = "own") => call(hub, "POST", goalPath, { tok, body: {
+            go: true, revision, outcome_id: shownAgreement.id,
+          } });
+          eq((await go(digest("stale review"))).status, 409, "stale owner review cannot start the workspace");
+          ok((await go(shown.body.revision, person)).status >= 400, "the operator cannot approve the machine owner's plan");
+          await replaceWriter("review", async () => {
+            eq((await go(shown.body.revision)).status, 409, "a moved writer checkout cannot inherit Go");
+          });
+          eq(dispatches, 0, "no write order ran before the exact owner approval");
+        }
+        await withCheckoutReplacement(d, fixture + "-replaced-metadata", async () => {
+          const denied = await call(hub, "POST", goalPath, { tok: "own", body: { go: true,
+            revision: shown.body.revision, outcome_id: shownAgreement?.id } });
+          eq(denied.status, 409, "a replacement checkout cannot inherit the original owner decision");
+        }, true);
+        const decision = { go: true, revision: shown.body.revision, outcome_id: shownAgreement?.id };
+        const go = () => call(hub, "POST", goalPath, { tok: "own", body: decision });
+        if (!writerRoster && !ownerSettlement) {
+          const marker = { state: "pending_retention", item_id: item, operator: "ada", request_ref: "req-" + invocation,
+            assignment_sha256: slot.assignment_sha256, revision: shown.body.revision, outcome_id: shownAgreement?.id };
+          const retain = (body: object, tok = "own") => call(hub, "POST", goalPath, { tok, body: {
+            repo: fixture, ...decision, retain_only: true, ...body,
+          } });
+          const fromInbox = (which: string, pin = slot.assignment_sha256, tail = "") =>
+            call(hub, "GET", goalPath + "?repo=" + encodeURIComponent(which) + "&assignment=" + pin + tail, { tok: "own" });
+          for (const selector of [repo, fixture]) {
+            const matched = await fromInbox(selector);
+            eq([matched.status, matched.body.assignment_work?.item_id, matched.body.revision],
+              [200, item, shown.body.revision], "both the scoped repository and registered checkout identify the same approved assignment");
+          }
+          for (const res of [await fromInbox(repo, digest("unknown assignment")), await fromInbox("other/repo"),
+              await fromInbox(repo, slot.assignment_sha256, "&repo=" + encodeURIComponent(fixture)),
+              await fromInbox(repo, slot.assignment_sha256, "&assignment=" + slot.assignment_sha256)])
+            eq([res.status, res.body.assignment_work], [404, undefined], "a conflicting selector cannot choose or disclose another assignment");
+          eq((await retain({})).status, 409, "retention alone cannot create a plan approval");
+          db.exec("CREATE TEMP TRIGGER lost_goal_plan BEFORE INSERT ON actions WHEN NEW.kind='goal.plan' AND NEW.result='ok' BEGIN SELECT RAISE(ABORT,'interrupted goal plan retention'); END");
+          try {
+            const interrupted = await go();
+            eq([interrupted.status, interrupted.body.code, dispatches], [500,"write_failed",0],
+              "Go reaches the checkout but the SQL approval reply cannot confirm it");
+          } finally { db.exec("DROP TRIGGER lost_goal_plan"); }
+          const pending = (await call(hub, "GET", goalPath, { tok: "own" })).body;
+          eq([pending.waiting, pending.revision, pending.decision_readback], [false,null,marker],
+            "a fresh owner read confirms only the exact original approval and pending SQL receipt");
+          const file = join(d, ".loki", "milestones", key.slice(0,16) + ".json"), recordedBytes = readFileSync(file, "utf8");
+          eq((await retain({ revision: digest("unrelated approval") })).status, 409, "another revision cannot request retention");
+          ok((await retain({}, person)).status >= 400, "the scoped operator cannot retain the owner decision");
+          await withCheckoutReplacement(d, fixture + "-retain-replaced", async () => {
+            eq((await retain({})).status, 409, "changed checkout cannot retain the original approval");
+          }, true);
+          const confirmed = { ...marker, state: "retained" };
+          for (const attempt of [await retain({}), await retain({})])
+            eq([attempt.status, attempt.body.decision_readback], [200, confirmed], "one exact idempotent retention");
+          eq([(await call(hub, "GET", goalPath, { tok: "own" })).body.decision_readback, readFileSync(file, "utf8"), dispatches],
+            [confirmed,recordedBytes,0], "readback cannot write the plan again or dispatch work");
+          retainedApproval = { revision: confirmed.revision, assignment_sha256: confirmed.assignment_sha256, outcome_id: confirmed.outcome_id };
+          ok((db.query("select count(*) n from actions where kind='goal.plan' and result='ok' and json_extract(detail,'$.item')=?")
+            .get(item) as { n: number }).n === 1, "exactly one owner consent action");
+        } else eq((await go()).status, 200, "exact owner Go");
+        ownerPhase = "resume";
+        stopAt("approved");
+      } else {
+        const action = ownerPhase;
+        if (writerPin && action === "accept") {
+          eq((slot as { workspace?: unknown }).workspace, { workspace_sha256: writerPin, members }, "owner inbox shows the exact workspace from operator intake");
+          eq(dispatches, 0, "worker offer does not authorize write orders");
+        }
+        if (writerPin && action === "resume") {
+          const invalid = await call(hub, "POST", "/v1/programs/assignments/" + slot.assignment_sha256 + "/start", { tok: "own",
+            body: { action, approved_revision: digest("obsolete workspace approval") } });
+          ok(invalid.status >= 400 && !invalid.body.request_id, "resume cannot use a different approved workspace plan");
+          eq(dispatches, 0, "stale continuation dispatches nothing");
+        }
+        eq((await call(hub, "POST", "/v1/programs/assignments/" + slot.assignment_sha256 + "/start", { tok: "own",
+          body: { action, ...(slot.approved_revision ? { approved_revision: slot.approved_revision } : {}) } })).status, 200, "owner " + action);
+        ownerPhase = action === "accept" ? "review" : "finished";
+      }
+    };
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      const route = new URL(url).pathname;
+      calls.push(route);
+      const headers = new Headers(init.headers);
+      headers.set("host", "127.0.0.1");
+      const response = await hub.app.fetch(new Request(url, { ...init, headers }), LOOP);
+      if (response.status === 200 && (route === "/v1/queue/lease" || route === path + "/goal/continue")) {
+        const value = await response.clone().json() as Record<string, unknown>;
+        if (previousHandle) {
+          const stale = await call(hub, "POST", path + "/heartbeat", { tok: worker, body: previousHandle });
+          eq(stale.status, 409, "the previous process is fenced after the same worker rejoins");
+          const repeat = await call(hub, "POST", path + "/goal/continue", { tok: worker, body: JSON.parse(String(init.body)) });
+          eq(repeat.status, 409, "one readback authorizes at most one continuation");
+        }
+        previousHandle = { lease_token: value.lease_token, lease_epoch: value.lease_epoch };
+        if (route === "/v1/queue/lease") {
+          if (rivalItem) {
+            const rival = await call(hub, "POST", "/v1/queue/lease", { tok: worker, body: {
+              owner: "local-goal-worker", repo, kinds: ["goal"], goal: { item: rivalItem }, lease_seconds: 120,
+              operation_id: digest(JSON.stringify(["loki.local-goal/1", "lease", repo, rivalItem])),
+            } });
+            ok(!rival.body.item && !rival.body.lease_token, "a second goal cannot reserve any checkout in the existing workspace");
+            eq(db.query("select state,lease_epoch from queue_items where id=?").get(rivalItem), { state: "queued", lease_epoch: 0 }, "overlapping request stays queued");
+            const independent = await call(operatorApp, "POST", "/v1/start", { tok: person, body: { target: peerRepo + "#27", repo: peerRepo } });
+            eq([independent.status, independent.body.queued], [200, true], "ordinary peer work can queue during the workspace lease");
+            peerItem = independent.body.item_id as string;
+            const competing = await call(hub, "POST", "/v1/queue/lease", { tok: worker, body: {
+              owner: "general-worker", repo: peerRepo, kinds: ["start"], lease_seconds: 120,
+            } });
+            ok(!competing.body.item && !competing.body.lease_token, "a generic worker cannot acquire a different writer in the workspace");
+            eq(db.query("select state,lease_epoch from queue_items where id=?").get(peerItem), { state: "queued", lease_epoch: 0 }, "the unrelated peer item stays queued");
+          }
+          stopAt("issued");
+        }
+      }
+      if (response.status === 200 && route === path + "/goal") {
+        const value = await response.clone().json() as Record<string, unknown>;
+        if (value.state === "waiting" && ownerPhase === "accept") stopAt("claimed");
+        if (value.state === "output") stopAt("output");
+      }
+      if (route === path + "/complete") {
+        eq([++finishCalls, response.status], [1, 200], "one real committed HTTP finish");
+        finishBody = JSON.parse(String(init.body));
+        terminal = snapshot();
+        throw new Error("Finish reply lost after commit");
+      }
+      return response;
+    }) as unknown as typeof fetch;
+    const run = () => queueCmd.runQueue(["work-goal", "--item", item, "--repo", repo], {
+      lokiDir: join(d, ".loki"), out: () => {}, err: s => { errors.push(s); }, control: {
+        env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_CONTROL_TOKEN: worker },
+        fetchImpl, cwd: d, sleep: async () => { await driveOwner(); await new Promise(r => setTimeout(r, 25)); },
+        stop: AbortSignal.any([interrupt.signal, AbortSignal.timeout(45_000)]),
+      },
+    });
+    const errors: string[] = [];
+    for (const point of closePlanning ? ["planning"] : ownerSettlement ? ["output"] : ["issued", "claimed", "approved", "output"]) {
+      pauseAfter = point;
+      const rc = await run();
+      eq([rc, interruptedAt, finishCalls], [130, point, 0], "lost CLI and Hub before finish at " + point);
+      hub.close();
+      hub = openOwner();
+      db = hub.db.$client;
+      interrupt = new AbortController();
+      const original = snapshot();
+      const check = await call(hub, "POST", status, { tok: worker, body: {
+        repo, lease_operation_id: digest(JSON.stringify(["loki.local-goal/1", "lease", repo, item])),
+        finish_operation_id: digest(JSON.stringify(["loki.local-goal/1", "finish", repo, item])),
+      } });
+      eq([check.body.state, check.body.phase, check.body.lease_epoch, check.body.lease_token],
+        ["active", point === "issued" ? "leased" : point, 1, undefined], "reopen exactly the prior phase after " + point);
+      eq(snapshot(), original, "status must not change any durable state");
+    }
+    pauseAfter = "";
+    if (ownerSettlement) {
+      const inbox = "/v1/programs/assignments";
+      const exactInbox = async () => {
+        const r = await call(hub, "GET", inbox + "?item=" + item, { tok: "own" });
+        eq([r.status, r.body.lookup_item, r.body.offers, r.body.recovery_more, r.body.recent_more],
+          [200, item, [], false, false], "exact owner inbox contains no competing offers or unrelated pages");
+        return r.body;
+      };
+      const recovery = async () => {
+        const response = await call(hub, "GET", inbox, { tok: "own" });
+        eq(response.status, 200, "owner recovery inbox");
+        return (response.body.recovery as Record<string, unknown>[]).find(entry => entry.item_id === item);
+      };
+      const recent = async () => {
+        const response = await call(hub, "GET", inbox, { tok: "own" });
+        eq(response.status, 200, "fresh owner tab reads decision history");
+        const rows = (response.body.recent_decisions ?? []) as Record<string, unknown>[];
+        return rows.find(row => row.item_id === item);
+      };
+      const rediscover = async (kind: "planning_closure" | "settlement", assignment: string, review: string, result?: string) => {
+        const history = snapshot(), finished_at = (history.row as Record<string, unknown>).finished_at;
+        const verified = { item_id: item, kind, confirmed: true, assignment_sha256: assignment, review_sha256: review,
+          program_id: key.slice(0, 16), repo, finished_at, ...(result ? { result_sha256: result } : {}) };
+        const unavailable = { item_id: item, kind, finished_at, confirmed: false };
+        eq(await recent(), verified, "lost tab recovers the exact decision without a cached receipt or another write");
+        eq((await exactInbox()).recent_decisions, [verified], "an exact lookup can reopen the same owner decision after restart");
+        for (const tok of [person, admin, worker]) {
+          const foreign = await call(hub, "GET", inbox, { tok });
+          ok(foreign.status >= 400 && !foreign.body.recent_decisions, "no decision history for a tenant user or worker");
+        }
+        db.exec("SAVEPOINT withdrawn_decision_scope");
+        try {
+          db.query("delete from member_scopes where org_id=? and user_id='ada'").run(org);
+          eq(await recent(), unavailable, "withdrawn operator access withholds all decision details");
+          eq((await exactInbox()).recent_decisions, [], "exact lookup cannot disclose the withdrawn decision");
+        } finally { db.exec("ROLLBACK TO withdrawn_decision_scope; RELEASE withdrawn_decision_scope"); }
+        db.exec("SAVEPOINT replacement_decision_scope");
+        try {
+          db.query(`insert into actions(ts,org_id,actor,kind,target,result,detail)
+            select ts,org_id,actor,kind,target,result,detail from actions where org_id=? and target='ada'
+              and kind='member.scope' and result='ok' order by id desc limit 1`).run(org);
+          eq(await recent(), unavailable, "new identical scope cannot recover an earlier decision as current");
+        } finally { db.exec("ROLLBACK TO replacement_decision_scope; RELEASE replacement_decision_scope"); }
+        if (peerPath) await replaceWriter("recent", async () => {
+          eq(await recent(), unavailable, "a same-path peer clone cannot inherit decision confirmation");
+        });
+        eq(await recent(), verified, "the original evidence reopens after a temporary hold");
+        eq(snapshot(), history, "the recent list never repeats the owner decision");
+        return unavailable;
+      };
+      if (closePlanning) {
+        if (!waiting || !peerPath || !peerItem) throw new Error("missing first owner review or reserved peer");
+        const { assignment, revision } = waiting;
+        const route = inbox + "/" + assignment;
+        const checkpoint = db.query("select actor,detail from actions where target=? and kind='goal.plan_wait' and result='held'").all(item) as { actor: string; detail: string }[];
+        eq([checkpoint.length, checkpoint[0]?.actor], [1, "service:first@" + org], "only the original planner returned to owner review");
+        const watch = JSON.parse(checkpoint[0]!.detail).start_watch;
+        eq((await recovery())?.planning_close, undefined, "a live lease never offers closure after restart");
+        db.query("update queue_items set lease_expires_at=? where id=?").run(new Date().toISOString(), item);
+        const expired = (await recovery())?.planning_close as { review_sha256: string };
+        ok(expired?.review_sha256, "unswept expired planning is reviewable");
+        const takePeer = () => call(hub, "POST", "/v1/queue/lease", { tok: worker, body: {
+          owner: "general-worker", repo: peerRepo, kinds: ["start"], lease_seconds: 120,
+        } });
+        ok(!(await takePeer()).body.item, "expiry holds both writers until owner review");
+        const pending = await recovery(), preview = pending?.planning_close as { review_sha256: string };
+        const review = preview?.review_sha256;
+        ok(/^[0-9a-f]{64}$/.test(review) && expired.review_sha256 !== review, "swept expiry needs a fresh review");
+        eq([pending?.assignment_sha256, pending?.phase, pending?.settlement, preview], [assignment, "reconcile", undefined,
+          { review_sha256: review, worker: "first", lease_epoch: 1, plan_revision: revision, start_watch: watch }],
+          "review pins the original unanswered revision and exact start");
+        const close = (suffix = "close-planning", tok = "own", pin = review, base = route) =>
+          call(hub, "POST", base + "/" + suffix, { tok, body: { item_id: item, review_sha256: pin } });
+        const denied = async (attempt: ReturnType<typeof close>, reason: string) => {
+          const r = await attempt;
+          ok([403, 409].includes(r.status) && !r.body.closed, reason);
+        };
+        await denied(close("planning-closure"), "readback cannot release a pending reservation");
+        for (const token of [person, worker, admin]) await denied(close("close-planning", token), "only the original machine owner can close");
+        await denied(close("close-planning", "own", expired.review_sha256), "stale pre-sweep review refused");
+        await denied(close("close-planning", "own", review, inbox + "/" + digest("other")), "wrong assignment refused");
+        const held = snapshot();
+        for (const alter of [
+          () => db.query("delete from actions where target=? and kind='goal.plan_wait'").run(item),
+          () => db.query("delete from actions where target=? and kind='goal.drive'").run(item),
+          () => db.query("delete from actions where target='ada' and kind='member.scope'").run(),
+          () => db.query("update actions set detail='{}' where target=? and kind='queue.hold'").run(item),
+          () => db.query(`insert into actions(ts,org_id,actor,kind,target,result,detail)
+            select ts,org_id,actor,'goal.output',target,'recorded','{}' from actions where target=? and kind='goal.start'`).run(item),
+          () => db.query(`insert into actions(ts,org_id,actor,kind,target,result,detail)
+            select ts,org_id,actor,kind,target,result,detail from actions where target=? and kind='goal.drive'`).run(item),
+          () => priorPlan(8, { item, request_ref: invocation, assignment_sha256: assignment }),
+        ]) {
+          db.exec("SAVEPOINT incomplete_planning");
+          try {
+            alter();
+            eq((await recovery())?.planning_close, undefined, "missing authority or later evidence cannot prove planning only");
+            await denied(close(), "review cannot replace missing proof");
+          } finally { db.exec("ROLLBACK TO incomplete_planning; RELEASE incomplete_planning"); }
+        }
+        await replaceWriter("planning", () => denied(close(), "same-path replacement cannot release the original checkout"));
+        const markdown = join(d, ".loki", "milestones", key.slice(0, 16) + ".plan.md");
+        const originalPlan = readFileSync(markdown);
+        writeFileSync(markdown, "Replaced plan\n");
+        try { await denied(close(), "a changed displayed plan invalidates the same owner review"); }
+        finally { writeFileSync(markdown, originalPlan); }
+        writeFileSync(join(peerPath, peerFile), "unexpected change\n", { flag: "wx" });
+        try { await denied(close(), "unreviewed writer effects hold"); }
+        finally { unlinkSync(join(peerPath, peerFile)); }
+        eq(snapshot(), held, "refusals do not change the original planning evidence");
+        await close(); // lose the response after commit
+        hub.close(); hub = openOwner(); db = hub.db.$client;
+        const unavailable = await rediscover("planning_closure", assignment, review);
+        const receipt = await close("planning-closure");
+        eq([receipt.status, receipt.body], [200, { closed: true, item_id: item, assignment_sha256: assignment, review_sha256: review }],
+          "owner can reopen the exact cancellation after Hub and worker restart");
+        await denied(close(), "a second write never repeats closure");
+        await denied(close("planning-closure", worker), "worker cannot adopt the private owner receipt");
+        await denied(close("planning-closure", "own", digest("other")), "readback requires the original review");
+        db.exec("SAVEPOINT absent_planning_audit");
+        try {
+          db.query("delete from actions where target=? and kind='queue.goal_planning_closed'").run(item);
+          eq(await recent(), unavailable, "the terminal marker cannot confirm a missing owner audit");
+          await denied(close("planning-closure"), "cancelled state alone cannot replace a missing owner decision");
+        } finally { db.exec("ROLLBACK TO absent_planning_audit; RELEASE absent_planning_audit"); }
+        eq(await recovery(), undefined, "the closed item left recovery");
+        eq(db.query("select state,lease_epoch,lease_token_sha256 from queue_items where id=?").get(item),
+          { state: "cancelled", lease_epoch: 1, lease_token_sha256: null }, "cancelled without another lease or worker completion");
+        eq(db.query(`select kind,actor from actions where (target=? and kind in
+          ('goal.drive','goal.resume','goal.output','queue.complete','queue.goal_planning_closed')) or kind='queue.finish_receipt' order by id`).all(item),
+          [{ kind: "goal.drive", actor: "service:first@" + org }, { kind: "queue.goal_planning_closed", actor: "owner" }],
+          "one planning drive and one separately attributed closure");
+        eq([dispatches, finishCalls], [0, 0], "neither implementation nor worker completion ran");
+        eq(((await takePeer()).body.item as { id?: string })?.id, peerItem, "the independent peer request may now take its own lease");
+        return;
+      }
+      const effects = () => db.query(`select id,kind,actor,result,detail from actions
+        where (target=? and kind in ('goal.drive','goal.output','queue.complete','queue.cancel'))
+        or kind='queue.finish_receipt' order by id`).all(item) as { kind: string; detail: string }[];
+      const originalEffects = effects();
+      eq(originalEffects.map(event => event.kind), ["goal.drive", "goal.drive", "goal.output"],
+        "only the original planning and execution drives produced one result");
+      const bytes = originalEffects[2]!.detail, output = JSON.parse(bytes);
+      const route = inbox + "/" + output.assignment_sha256;
+      eq((await recovery())?.settlement, undefined, "an active lease cannot be settled by the owner");
+      const stop = await call(hub, "POST", path + "/cancel", { tok: "own", body: {} });
+      eq([stop.status, stop.body.held], [200, true], "cancellation after execution must hold the original work");
+      const held = snapshot(), row = held.row as Record<string, unknown>;
+      eq([row.state, row.held_cause, row.result, row.lease_token_sha256, row.lease_expires_at, row.finished_at],
+        ["queued", "unknown_act", null, null, null, null], "cancellation fences execution without claiming nondispatch");
+      const pending = await recovery(), preview = pending?.settlement as Record<string, unknown>;
+      eq(pending?.planning_close, undefined, "a later execution drive cannot reuse the first planning checkpoint");
+      eq([pending?.phase, pending?.assignment_sha256], ["reconcile", output.assignment_sha256], "review the original assignment");
+      const review = preview?.review_sha256 as string;
+      ok(typeof review === "string" && /^[a-f0-9]{64}$/.test(review), "owner review pin");
+      db.exec("SAVEPOINT older_owner_review");
+      try {
+        // A full inbox of newer disputes must not force resolving unrelated
+        // work before the owner can reopen this exact review.
+        const add = db.query(`insert into queue_items (id,kind,repo,ref,request,dedupe_key,state,created_at,updated_at,lease_epoch,org_id)
+          values (?,'goal',?,?,'{}',?,'queued',?,?,1,?)`);
+        const newer = new Date(Date.now() + 1000).toISOString();
+        for (let i = 0; i < 50; i++) {
+          const id = "q-00000000-0000-4000-8000-" + String(i).padStart(12, "0");
+          add.run(id, repo, id, "newer-" + id, newer, newer, org);
+        }
+        const page = (await call(hub, "GET", inbox, { tok: "own" })).body;
+        ok(page.recovery_more && !(page.recovery as { item_id: string }[]).some(r => r.item_id === item),
+          "the retained settlement is outside the ordinary inbox page");
+        eq((await exactInbox()).recovery, [pending], "the same review pin is available without clearing newer disputes");
+      } finally { db.exec("ROLLBACK TO older_owner_review; RELEASE older_owner_review"); }
+      eq(preview, { review_sha256: review, result_sha256: digest(bytes), worker: "first", lease_epoch: 1, integrated_head: output.integrated_head,
+        composite_sha256: output.composite_sha256, plan_revision: output.plan_revision,
+        ...(writerPin ? { workspace: { workspace_sha256: writerPin, members }, heads_sha256: output.heads_sha256 } : {}) },
+        "preview identifies the original worker's retained output and reviewed workspace");
+      const body = { item_id: item, review_sha256: review };
+      const settle = (suffix = "settle", tok = "own", request = body, base = route) =>
+        call(hub, "POST", base + "/" + suffix, { tok, body: request });
+      const denied = async (reply: ReturnType<typeof settle>, why: string) => {
+        const response = await reply;
+        ok([403, 409].includes(response.status) && !response.body.settled && !response.body.result_sha256, why);
+      };
+      await denied(settle("settlement"), "readback cannot settle pending work");
+      for (const tok of [person, admin, worker]) await denied(settle("settle", tok), "only the machine owner can settle");
+      await denied(settle("settle", "own", { ...body, review_sha256: digest("stale") }), "stale review refused");
+      await denied(settle("settle", "own", body, inbox + "/" + digest("other")), "wrong assignment refused");
+      await withCheckoutReplacement(d, fixture + "-replacement", async () => {
+        eq((await recovery())?.settlement, undefined, "a replaced checkout cannot offer the original settlement");
+        eq((await exactInbox()).recovery, [], "a replaced checkout cannot locate the original assignment by item");
+        await denied(settle(), "a reused checkout path does not authorize settlement");
+      }, true);
+      if (peerPath) await replaceWriter("settle", async () => {
+        eq((await recovery())?.settlement, undefined, "a replacement writer cannot offer settlement");
+        await denied(settle(), "a replacement writer cannot settle the original output");
+      });
+      const branch = "refs/heads/loki/prog-" + key.slice(0, 16);
+      git(d, "update-ref", branch, "refs/heads/main", output.integrated_head);
+      try {
+        await denied(settle(), "a stale signed head cannot settle a different current branch tip");
+      } finally { git(d, "update-ref", branch, output.integrated_head, "refs/heads/main"); }
+      const dir = join(d, ".loki", "milestones", key.slice(0, 16) + ".composite");
+      const statement = readFileSync(join(dir, "composite.json"), "utf8");
+      eq(digest(statement), preview.composite_sha256, "the owner review identifies the exact signed bytes on disk");
+      const signed = JSON.parse(statement);
+      const step = signed.steps.find((s: { name: string }) => s.name === ".");
+      eq([step.head, step.proofs.length], [preview.integrated_head, 1], "one sealed member at the reviewed head");
+      if (writerPin && peerPath && members) {
+        const peerStep = signed.steps.find((s: { name: string }) => s.name === "fulfillment");
+        eq(signed.steps.length, 2, "the signed result covers both writable members");
+        eq([readGit(d, "show", step.head + ":" + file), readGit(peerPath, "show", peerStep.head + ":" + peerFile)],
+          [paymentRule, shippingRule], "both current signed commits contain their actual changes");
+        eq(signed.workspace.observations.map((o: { phase: string; result: string; without?: string }) => [o.phase, o.result, o.without ?? null]),
+          [["base", "assertion", null], ["final", "pass", null], ["without", "assertion", repo],
+           ["without", "assertion", peerRepo]], "independently run joint proof discriminates both changed inputs");
+        const peerHead = signed.workspace.members.find((r: { id: string }) => r.id === peerRepo)?.head;
+        eq(peerHead, peerStep.head, "observed peer head is the peer's signed step");
+        const expectedHeads = digest(JSON.stringify(["loki.goal.writer-heads/1", [[members[0]!.alias, repo, step.head], [members[1]!.alias, peerRepo, peerHead]]]));
+        eq([output.workspace_sha256, output.heads_sha256], [writerPin, expectedHeads], "worker output binds both ordered signed heads");
+      }
+      const proofPath = step.proofs[0].receipt;
+      ok(/^receipts\/[a-zA-Z0-9_.-]+\.json$/.test(proofPath), "fixture proof is local to the composite");
+      const child = join(dir, proofPath);
+      const kept = readFileSync(child);
+      try {
+        writeFileSync(child, "{}");
+        await denied(settle(), "a matching database result cannot substitute for the signed member bytes");
+      } finally { writeFileSync(child, kept); }
+      for (const damage of [
+        () => db.query("delete from actions where target=? and kind='goal.output'").run(item),
+        () => db.query("delete from actions where target=? and kind='goal.drive'").run(item),
+        () => priorPlan(7, { item }),
+      ]) {
+        db.exec("SAVEPOINT disputed_goal");
+        try {
+          damage();
+          const disputed = snapshot();
+          eq((await recovery())?.settlement, undefined, "unconfirmed execution has no settlement action");
+          await denied(settle(), "missing or conflicting evidence blocks settlement");
+          eq(snapshot(), disputed, "failed settlement preserves disputed evidence");
+        } finally { db.exec("ROLLBACK TO disputed_goal; RELEASE disputed_goal"); }
+      }
+      eq(snapshot(), held, "no refused request changes the held work");
+      eq((await recovery())?.settlement, preview, "restored original evidence reopens the original review");
+      // Discard the response. Only the durable read route may establish the outcome after restart.
+      await settle();
+      hub.close();
+      hub = openOwner();
+      db = hub.db.$client;
+      const committed = snapshot();
+      await rediscover("settlement", output.assignment_sha256, review, digest(bytes));
+      const receipt = await settle("settlement");
+      eq([receipt.status, receipt.body], [200, { settled: true, item_id: item, assignment_sha256: output.assignment_sha256,
+        review_sha256: review, result_sha256: digest(bytes) }], "lost response reopens the exact owner settlement");
+      const closed = committed.row as Record<string, unknown>;
+      eq([closed.state, closed.result, closed.lease_epoch, closed.attempts, closed.held_cause],
+        ["done", bytes, 1, 0, null], "only the verified original output was settled");
+      eq(db.query("select actor,result from actions where org_id=? and target=? and kind='queue.goal_settled'").all(org, item),
+        [{ actor: "owner", result: "settled" }], "single separately attributed owner settlement");
+      await denied(settle("settlement", worker), "worker cannot read the private owner acknowledgement");
+      await denied(settle("settlement", "own", { ...body, review_sha256: digest("stale") }), "wrong review cannot reopen the receipt");
+      eq((await settle("settlement")).body, receipt.body, "readback is stable");
+      eq(snapshot(), committed, "readback does not write");
+      eq(effects(), originalEffects, "no replay, fabricated cancellation, worker completion or worker finish receipt");
+      eq([dispatches, finishCalls], [writerRoster ? 2 : 1, 0], "one dispatch per approved repository and no worker finish");
+      if (writerPin) {
+        const delivery = "/v1/programs/" + key.slice(0, 16) + "/plan-delivery";
+        const review = await call(hub, "GET", delivery, { tok: "own" });
+        eq([review.status, review.body.rehearsal, review.body.ready, review.body.approval],
+          [200, true, false, undefined], "the confirmed writer composite alone cannot authorize a rehearsal without configured loopback targets");
+        ok(review.body.held, "the rehearsal preview explains the hold");
+        eq((await call(hub, "GET", delivery, { tok: person })).status, 403, "the operator cannot act as the owner in rehearsal review");
+        eq((await call(hub, "GET", delivery + "?environment=production", { tok: "own" })).status, 400, "production is outside the rehearsal path");
+        const forged = await call(hub, "POST", "/v1/programs/" + key.slice(0, 16) + "/rehearse", { tok: "own", body: {
+          target: "orders", environment: "staging", review_sha256: digest("unoffered target"),
+          assignment_sha256: output.assignment_sha256, workspace_sha256: output.workspace_sha256,
+          heads_sha256: output.heads_sha256, composite_sha256: output.composite_sha256,
+        } });
+        ok([400, 409].includes(forged.status) && !forged.body.receipt, "the caller cannot invent a rehearsal approval");
+        eq(snapshot(), committed, "held rehearsal cannot change the original writer result");
+        if (rehearsal && peerPath) {
+          if (!members || !observer || !observerKey || !observerPublic) throw new Error("writer rehearsal requires the approved members and independent fixture observer");
+          const { placeOf } = await import(join(ROOT, "loki-ts/src/ship/environments.ts"));
+          const { readInstalledWriterArchive } = await import(join(ROOT, "loki-ts/src/ship/providers.ts"));
+          const { protectedWriterGroup } = await import(join(ROOT, "loki-ts/src/integrations/git_plain.ts"));
+          const { execFileSync } = await import("node:child_process");
+          const { readShip } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+          const program = key.slice(0, 16), target = "orders";
+          const canonical = signed.composite_sha256 as string;
+          const writerTerminal = digest(JSON.stringify(["loki.goal.writer-terminal/1", {
+            assignment_sha256: output.assignment_sha256, workspace_sha256: writerPin, heads_sha256: output.heads_sha256,
+            composite_sha256: output.composite_sha256,
+          }, item, digest(bytes)]));
+          const services = [
+            { name: "api", alias: ".", repo, dir: d, file, head: step.head as string },
+            { name: "fulfillment", alias: "fulfillment", repo: peerRepo, dir: peerPath, file: peerFile,
+              head: signed.steps.find((s: { name: string }) => s.name === "fulfillment").head as string },
+          ].map(service => ({ ...service, record: placeOf(service.dir).recordDir }));
+          const groupRoot = join(services[0]!.record, "writer-groups"), bare = join(groupRoot, output.assignment_sha256 + ".git");
+          const served_archives: { repo: string; deployment: string; archive_base64: string }[] = [];
+          let protected_sha256 = "";
+          // No checkout fallback. Stream one known regular file from the
+          // installed archive, without extracting any paths or running code.
+          const serving = (service: typeof services[number], environment: "preview" | "staging") => {
+            const placed = readInstalledWriterArchive(service.record, target, environment);
+            if (!placed || placed.commit !== service.head || placed.receipt_sha256 !== protected_sha256) return null;
+            const body = execFileSync("tar", ["-xOf", "-", service.file], { input: placed.archive,
+              env: { PATH: process.env.PATH }, timeout: 3000, maxBuffer: 4096 });
+            const rule = writerContract(service.name === "api" ? "payment" : "fulfillment");
+            return body.equals(Buffer.from(rule + "\n")) ? { ...placed, contract: body.toString("utf8").slice(0, -1) } : null;
+          };
+          let order: ReturnType<typeof writerOrder> | undefined;
+          const order_sha256 = digest(JSON.stringify(["loki.fixture.writer-order/1", invocation, item]));
+          const order_b_sha256 = digest(JSON.stringify(["loki.fixture.writer-order-b/1", invocation, item]));
+          const orderPaths = ["/api/staging/orders", "/fulfillment/staging/orders"] as const;
+          const orderRoles = ["payment", "fulfillment"] as const;
+          const observations: { service: string; environment: string; commit: string | null; healthy: boolean }[] = [];
+          const health = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => {
+            const pathname = new URL(request.url).pathname;
+            const dispatchPath = /^\/fulfillment\/staging\/orders\/([a-f0-9]{64})\/dispatch$/.exec(pathname);
+            if (dispatchPath) {
+              if (request.method !== "POST") return new Response("use POST", { status: 405 });
+              const selected = dispatchPath[1]!;
+              if (!order || (selected !== order_sha256 && selected !== order_b_sha256))
+                return new Response("no staged order", { status: 404 });
+              try {
+                // Both active installations must still own the same order pair.
+                // No service or order facts are taken from the request body.
+                for (const [i, role] of orderRoles.entries()) {
+                  const installed = serving(services[i]!, "staging");
+                  const evidence = order.serviceRead(role);
+                  if (!installed || request.headers.get("if-match") !== '"' + evidence.boundary_sha256 + '"' ||
+                      installed.receipt_sha256 !== evidence.protected_sha256 || installed.commit !== evidence.artifact.head ||
+                      installed.archive_sha256 !== evidence.artifact.archive_sha256 || installed.deployment !== evidence.artifact.deploy_id ||
+                      installed.contract !== evidence.artifact.contract || evidence.artifact.repo !== services[i]!.repo)
+                    return new Response("staged order boundary changed", { status: 412 });
+                }
+                const decision = order.dispatch(selected);
+                return Response.json(decision, { status: decision.result === "refused" ? 409 : 200, headers: { "Cache-Control": "no-store" } });
+              } catch {
+                // A held attempt is not evidence of a confirmed cancellation.
+                return Response.json({ held: true, reason: "dispatch_unconfirmed" },
+                  { status: 409, headers: { "Cache-Control": "no-store" } });
+              }
+            }
+            const orderIndex = orderPaths.findIndex(path => path === pathname);
+            if (orderIndex >= 0) {
+              if (request.method !== "GET") return new Response("read only", { status: 405 });
+              if (!order) return new Response("no staged orders", { status: 404 });
+              const service = services[orderIndex]!, installed = serving(service, "staging");
+              if (!installed) return new Response("the original archive is unavailable", { status: 409 });
+              const reading = order.serviceRead(orderRoles[orderIndex]!);
+              if (reading.artifact.repo !== service.repo || reading.artifact.head !== installed.commit ||
+                  reading.artifact.archive_sha256 !== installed.archive_sha256 || reading.artifact.deploy_id !== installed.deployment ||
+                  reading.artifact.contract !== installed.contract)
+                return new Response("the original service installation could not be confirmed", { status: 409 });
+              return Response.json(reading, { headers: { "Cache-Control": "no-store" } });
+            }
+            const m = /^\/([^/]+)\/(preview|staging)\/health$/.exec(pathname);
+            const service = services.find(s => s.name === m?.[1]), environment = m?.[2];
+            if (!service || (environment !== "preview" && environment !== "staging")) return new Response("unknown fixture target", { status: 404 });
+            const placed = serving(service, environment);
+            const commit = placed?.commit ?? null, healthy = !!placed;
+            observations.push({ service: service.repo, environment, commit, healthy });
+            return new Response(healthy ? "ready" : "not installed", { status: healthy ? 200 : 503 });
+          } });
+          const stages: Record<string, unknown>[] = [];
+          const readOwnerReservation = (digest: string) => {
+            const rows = db.query("select digest,start_receipt from queue_operation_keys where digest=? limit 2").all(digest) as
+              { digest: string; start_receipt: string }[];
+            if (rows.length !== 1 || rows[0]!.digest !== digest || typeof rows[0]!.start_receipt !== "string")
+              throw new Error("Missing exact owner rehearsal reservation.");
+            return rows[0]!;
+          };
+          const readOwnerStage = (operation: string) => {
+            const reservation = readOwnerReservation(operation);
+            const actions = db.query(`select id,ts,actor,org_id,kind,target,result,detail from actions
+                where org_id=? and target=? and result=? and kind in
+                ('goal.rehearsal_reserved','goal.rehearsal_reconciled','goal.rehearsal') order by id limit 4`)
+              .all(org, item, operation) as { id: number; ts: string; actor: string; org_id: string; kind: string;
+                target: string; result: string; detail: string }[];
+            return { reservation, actions };
+          };
+          const ownerStages: { environment: "preview" | "staging"; pending: ReturnType<typeof readOwnerStage>;
+            committed: ReturnType<typeof readOwnerStage> }[] = [];
+          const holds: { control: string; environment: string; status: number }[] = [];
+          try {
+            const environments = ["preview", "staging", "production"] as const;
+            const configs = services.map(service => JSON.stringify({ production: { targets: [{
+              name: target, provider: "rehearsal", environments, health_path: "/health",
+              url: Object.fromEntries(environments.map(e => [e, `http://127.0.0.1:${health.port}/${service.name}/${e}`])),
+            }] } }));
+            const policyPaths = services.map(service => {
+              mkdirSync(join(service.dir, ".loki"), { recursive: true });
+              return join(service.dir, ".loki", "policies.json");
+            });
+            const getPlan = (environment: "preview" | "staging") => call(hub, "GET",
+              delivery + "?target=" + target + "&environment=" + environment, { tok: "own" });
+            const move = (approval: unknown, tok = "own") => call(hub, "POST", "/v1/programs/" + program + "/rehearse", { tok, body: approval });
+            const journals = () => services.map(s => readShip(s.record));
+            const before = journals();
+            writeFileSync(policyPaths[0]!, configs[0]!);
+            const absent = await call(hub, "GET", delivery, { tok: "own" });
+            eq([absent.status, absent.body.ready, absent.body.approval], [200, false, undefined], "one configured writer cannot authorize either service");
+            holds.push({ control: "target_missing", environment: "preview", status: absent.status });
+            writeFileSync(policyPaths[1]!, configs[1]!);
+            const setups = services.map(s => placeOf(s.dir).policy.targets.filter(t => t.name === target));
+            const configuration_sha256 = digest(JSON.stringify(setups));
+            const approval_sha256 = digest(JSON.stringify(["loki.writer.local-approval/1", org, item, program, target,
+              output.assignment_sha256, writerPin, output.heads_sha256, canonical, writerTerminal, expectedOutcome, configuration_sha256]));
+            const group = { assignment_sha256: output.assignment_sha256, workspace_sha256: writerPin, heads_sha256: output.heads_sha256,
+              writer_terminal_sha256: writerTerminal, composite_sha256: canonical, approval_sha256,
+              members: members.map((m, i) => ({ ...m, dir: services[i]!.dir, head: services[i]!.head })) };
+            const inspect = protectedWriterGroup(groupRoot, group, "inspect", () => true);
+            if (!inspect || inspect.current()) throw new Error("an uncommitted inspection must offer only a proposed writer group");
+            protected_sha256 = inspect.receipt_sha256;
+            const protected_members = inspect.receipt.members;
+            const archives = protected_members.map(m => m.archive_sha256);
+            eq(protectedWriterGroup(groupRoot, group, "advance", () => false), null, "no private ref can move without explicit authority");
+            eq(protectedWriterGroup(groupRoot, { ...group, members: [...group.members].reverse() }, "inspect", () => true), null,
+              "a reversed approved roster is not the verified group");
+            const { planProgram } = await import(join(ROOT, "loki-ts/src/ship/program_deploy.ts"));
+            const direct = await planProgram(d, { program, target, environment: "preview",
+              composite_sha256: canonical, require_workspace_digest: true }, process.env);
+            ok(!direct.ok, "direct deploy preflight without Hub terminal authority cannot approve the writer group");
+            const early = await getPlan("staging");
+            eq([early.status, early.body.ready, early.body.approval], [200, false, undefined], "staging needs this exact preview first");
+            ok(early.body.held, "staging explains the missing preview");
+            holds.push({ control: "preview_missing", environment: "staging", status: early.status });
+            eq([journals(), observations.length], [before, 0], "held readbacks write nothing and issue no health probe");
+            for (const environment of ["preview", "staging"] as const) {
+              const review = await getPlan(environment), approval = review.body.approval;
+              eq([review.status, review.body.ready, review.body.held], [200, true, null], "live authority offers the reviewed local " + environment);
+              eq([review.body.protected_members, approval.protected_sha256], [protected_members, protected_sha256],
+                "owner sees exact ordered bases, heads, trees and archive identities");
+              eq(review.body.steps, signed.steps.map((s: { name: string; head: string }) => ({
+                service: services.find(service => service.alias === s.name)?.repo, commit: s.head,
+              })), "read-only plan shows both signed commits in order");
+              eq([approval?.target, approval?.environment, approval?.assignment_sha256, approval?.workspace_sha256,
+                approval?.heads_sha256, approval?.composite_sha256],
+                [target, environment, output.assignment_sha256, writerPin, output.heads_sha256, canonical], "approval pins terminal identity and exact local stage");
+              const untouched = journals(), probes = observations.length;
+              const omitted = await move({ ...approval, protected_sha256: undefined });
+              eq([omitted.status, omitted.body.move_id], [400, undefined], "an unpinned writer group cannot be approved");
+              for (const key of ["review_sha256", "heads_sha256", "composite_sha256", "protected_sha256"]) {
+                const stale = await move({ ...approval, [key]: digest("wrong " + key) });
+                eq([stale.status, stale.body.move_id], [409, undefined], "a wrong " + key + " cannot authorize " + environment);
+                holds.push({ control: key + "_stale", environment, status: stale.status });
+              }
+              const peerPolicy = policyPaths[1]!;
+              writeFileSync(peerPolicy, JSON.stringify({ production: { targets: [] } }));
+              try {
+                const missing = await move(approval);
+                eq([missing.status, missing.body.move_id], [409, undefined], "a removed member target invalidates the ready approval");
+                holds.push({ control: "member_target_removed", environment, status: missing.status });
+              } finally { writeFileSync(peerPolicy, configs[1]!); }
+              const absentCheckout = join(T, fixture + "-absent-" + environment);
+              renameSync(peerPath, absentCheckout);
+              try {
+                const missing = await move(approval);
+                eq([missing.status, missing.body.move_id], [409, undefined], "a removed writer checkout invalidates the ready approval");
+                holds.push({ control: "member_checkout_missing", environment, status: missing.status });
+              } finally { renameSync(absentCheckout, peerPath); }
+              eq([journals(), observations.length], [untouched, probes], "stale or partial review leaves no local effect");
+              if (environment === "preview") ok(!existsSync(bare), "inspection and rejected decisions create no private forge");
+              // Lose only the SQL completion, after the real signed move. The
+              // reservation must survive and the original approval is spent.
+              const operation = digest(JSON.stringify(["loki.writer.rehearsal/1", org, item, output.assignment_sha256, target, environment]));
+              const audit = () => db.query(`select actor,kind,detail from actions where org_id=? and target=? and result=?
+                and kind in ('goal.rehearsal_reserved','goal.rehearsal','goal.rehearsal_reconciled') order by kind`).all(org, item, operation);
+              const reservation = () => db.query("select start_receipt from queue_operation_keys where digest=?").get(operation) as { start_receipt: string };
+              db.exec(`create temp trigger lose_writer_completion before insert on main.actions
+                when new.kind='goal.rehearsal' begin select raise(abort,'lost writer completion'); end`);
+              const interrupted = await move(approval);
+              eq([interrupted.status, interrupted.body.move_id], [409, undefined], "the completion transaction did not commit");
+              hub.close(); hub = openOwner(); db = hub.db.$client;
+              const completed = journals(), checked = observations.length;
+              const signedMove = completed[0]!.findLast(l => l.kind === "program" && l.environment === environment);
+              if (!signedMove?.trusted || !signedMove.data["ok"]) throw new Error("missing signed writer move before reconciliation");
+              const confirm = { ...approval, confirm_move: signedMove.id };
+              const expectedReceipt = { ...approval, rehearsed: true, program, move_id: signedMove.id };
+              const reserved = { actor: "owner", kind: "goal.rehearsal_reserved", detail: JSON.stringify(approval) };
+              const pendingRow = reservation(), pendingBinding = JSON.parse(pendingRow.start_receipt);
+              eq([audit(), pendingBinding.review_sha256, pendingBinding.move_id], [[reserved], approval.review_sha256, undefined],
+                "the interrupted transaction leaves only the exact pending reservation");
+              const pendingOwnerSql = readOwnerStage(operation);
+              eq([pendingOwnerSql.reservation.start_receipt, pendingOwnerSql.actions.length, pendingOwnerSql.actions[0]?.detail],
+                [pendingRow.start_receipt, 1, reserved.detail], "retain the exact original pending owner SQL");
+              const pending = await getPlan(environment);
+              eq([pending.status, pending.body.ready, pending.body.held, pending.body.review_only, pending.body.protected_members,
+                pending.body.steps, pending.body.approval, pending.body.receipt, pending.body.observation],
+                [200, false, null, confirm, protected_members, review.body.steps, undefined, undefined, undefined],
+                "only the original signed move may be submitted for owner confirmation");
+              const ownerOnly = await move(confirm, person), ordinary = await move(approval);
+              const wrongMove = await move({ ...confirm, confirm_move: "ship-20000101T000000Z-aaaaaa" });
+              const changed = { ...approval, review_sha256: digest("never reviewed") };
+              const staleReview = await move({ ...changed, confirm_move: signedMove.id });
+              // A matching SQL reservation and audit entry cannot replace the
+              // approval actually signed into the parent deployment.
+              db.exec("SAVEPOINT stale_writer_review");
+              try {
+                db.query("update queue_operation_keys set start_receipt=? where digest=?")
+                  .run(JSON.stringify({ ...pendingBinding, review_sha256: changed.review_sha256 }), operation);
+                db.query("update actions set detail=? where org_id=? and target=? and result=? and kind='goal.rehearsal_reserved'")
+                  .run(JSON.stringify(changed), org, item, operation);
+                const stale = await getPlan(environment);
+                ok([200, 409].includes(stale.status) && !stale.body.review_only && !stale.body.receipt && !stale.body.approval,
+                  "the signed move must match the SQL review before it can be confirmed");
+              } finally { db.exec("ROLLBACK TO stale_writer_review; RELEASE stale_writer_review"); }
+              const peerRef = join(bare, "refs/heads/rehearsal/writer-1"), displacedRef = peerRef + ".hidden";
+              renameSync(peerRef, displacedRef);
+              let missingGroup;
+              try {
+                const missing = await getPlan(environment);
+                ok([200, 409].includes(missing.status) && !missing.body.review_only && !missing.body.receipt && !missing.body.approval,
+                  "an incomplete group cannot be offered for reconciliation");
+                missingGroup = await move(confirm);
+              } finally { renameSync(displacedRef, peerRef); }
+              eq([ownerOnly.status, ordinary.status, wrongMove.status, staleReview.status, missingGroup.status],
+                [403, 409, 409, 409, 409], "no implicit acceptance, role substitution, stale pin or missing writer");
+              eq([audit(), reservation(), journals(), observations.length], [[reserved], pendingRow, completed, checked],
+                "failed reconciliation does not reserve, move, redeploy or probe again");
+              const reconciled = await move(confirm);
+              eq([reconciled.status, reconciled.body], [200, expectedReceipt], "the owner acknowledges only the retained move");
+              // A lost confirmation reply is recoverable from the committed SQL
+              // receipt. Both request forms now reopen without another effect.
+              hub.close(); hub = openOwner(); db = hub.db.$client;
+              const replayed = await move(confirm);
+              eq([replayed.status, replayed.body], [200, expectedReceipt], "the confirmed move reopens once after restart");
+              const readback = await getPlan(environment), observed = readback.body.receipt;
+              eq([readback.status, readback.body.ready, readback.body.approval, readback.body.review_only],
+                [200, false, undefined, undefined], "a terminal stage reopens only as a receipt");
+              ok(observed && typeof observed.move_id === "string", "there is one retained move to verify");
+              eq(observed, { ...approval, rehearsed: true, program, move_id: observed.move_id }, "lost reply recovers only the original stage");
+              const merged = protectedWriterGroup(groupRoot, group, "read", () => true);
+              if (!merged?.current()) throw new Error("both protected writer refs must reopen after Hub restart");
+              eq([merged.receipt_sha256, merged.receipt, readback.body.protected_members], [protected_sha256, inspect.receipt, protected_members],
+                "identical approved private group on preview and staging");
+              eq(readGit(bare, "remote"), "", "the private forge has no remote");
+              eq(readGit(bare, "cat-file", "blob", "refs/loki/rehearsal/merged"), JSON.stringify(merged.receipt),
+                "the native protected receipt binds every writer");
+              const complete = journals();
+              const parent = complete[0]!.findLast(row => row.id === observed.move_id && row.kind === "program");
+              eq([parent?.trusted, parent?.by, parent?.environment, parent?.data["ok"], parent?.data["rehearsal"], parent?.data["writer_review_sha256"],
+                parent?.data["writer_terminal_sha256"], parent?.data["composite_sha256"], parent?.data["writer_protected_sha256"]],
+                [true, "owner", environment, true, true, approval.review_sha256, writerTerminal, canonical, protected_sha256],
+                "signed parent binds the owner review, terminal and protected result");
+              eq(parent?.data["writer_protected_members"], signed.steps.map((s: { name: string }) => {
+                const member = protected_members.find(m => m.alias === s.name)!;
+                return { step: s.name, tree: member.tree, archive_sha256: member.archive_sha256 };
+              }), "the signed parent retains deployment order independently of the grant order");
+              const children = services.map((service, n) => {
+                const child = complete[n]!.findLast(row => row.kind === "deploy" && row.data["program_move"] === observed.move_id);
+                eq([child?.trusted, child?.commit, child?.environment, child?.data["end"], child?.data["rehearsal"]],
+                  [true, service.head, environment, "accepted", true], "signed child matches its installed local commit");
+                const ref = "refs/heads/rehearsal/writer-" + n, member = protected_members[n]!;
+                eq([readGit(bare, "rev-parse", ref), readGit(bare, "rev-parse", ref + "^{tree}"), readGit(service.dir, "rev-parse", member.base_ref)],
+                  [service.head, member.tree, member.base_sha], "only the protected private ref advances to its signed descendant");
+                const installed = serving(service, environment);
+                if (!installed) throw new Error("no serving archive for " + service.repo);
+                const { receipt_sha256, tree, archive_sha256, deployment, archive } = installed;
+                eq([receipt_sha256, tree, archive_sha256, deployment, archive.equals(merged.archives[n])],
+                  [protected_sha256, member.tree, member.archive_sha256, child!.id, true], "the provider serves the exact protected bytes");
+                eq(child!.data["writer_protected"], { receipt_sha256, tree, archive_sha256 }, "child evidence names the protected installation");
+                served_archives.push({ repo: service.repo, deployment, archive_base64: archive.toString("base64") });
+                ok(observations.slice(probes).some(o => o.service === service.repo && o.environment === environment &&
+                  o.commit === service.head && o.healthy), "this service answered health from its installed build");
+                return { repo: service.repo, head: service.head, deploy_id: child!.id };
+              });
+              const reopened = await move(approval);
+              eq([reopened.status, reopened.body], [200, observed], "an exact repeated request only reopens the receipt");
+              eq(audit(), [
+                { actor: "owner", kind: "goal.rehearsal", detail: JSON.stringify(expectedReceipt) },
+                { actor: "owner", kind: "goal.rehearsal_reconciled", detail: JSON.stringify(confirm) }, reserved,
+              ], "the original reservation has one owner confirmation and one completion");
+              const confirmedBinding = JSON.stringify({ ...pendingBinding, move_id: signedMove.id, reconciled: true });
+              eq(reservation().start_receipt, confirmedBinding, "the completed receipt requires the retained owner confirmation");
+              for (const damage of ["audit", "flag"]) {
+                db.exec("SAVEPOINT lost_writer_confirmation");
+                try {
+                  if (damage === "audit") {
+                    eq(db.query("delete from actions where org_id=? and target=? and result=? and kind='goal.rehearsal_reconciled'")
+                      .run(org, item, operation).changes, 1, "remove only the owner confirmation");
+                  } else {
+                    eq(db.query("update queue_operation_keys set start_receipt=? where digest=? and start_receipt=?")
+                      .run(JSON.stringify({ ...pendingBinding, move_id: signedMove.id }), operation, confirmedBinding).changes, 1,
+                      "remove only the reconciliation flag");
+                  }
+                  const damaged = await getPlan(environment);
+                  ok([200, 409].includes(damaged.status) && !damaged.body.receipt && !damaged.body.review_only &&
+                    !damaged.body.approval && !damaged.body.observation, "a partial confirmation cannot become an ordinary completion");
+                  eq([(await move(confirm)).status, (await move(approval)).status], [409, 409],
+                    "neither replay can silently replace a missing confirmation " + damage);
+                } finally { db.exec("ROLLBACK TO lost_writer_confirmation; RELEASE lost_writer_confirmation"); }
+              }
+              eq([reservation().start_receipt, audit().length, journals(), observations.length], [confirmedBinding, 3, completed, checked],
+                "confirmation and repeat readback do not deploy or probe again");
+              const committedOwnerSql = readOwnerStage(operation);
+              const confirmedActions = [
+                reserved,
+                { actor: "owner", kind: "goal.rehearsal_reconciled", detail: JSON.stringify(confirm) },
+                { actor: "owner", kind: "goal.rehearsal", detail: JSON.stringify(expectedReceipt) },
+              ];
+              eq(committedOwnerSql.reservation.start_receipt, confirmedBinding, "retain the original completed reservation text");
+              eq(committedOwnerSql.actions[0], pendingOwnerSql.actions[0], "the original owner reservation action survives reconciliation");
+              eq(committedOwnerSql.actions.map(({ actor, kind, detail }) => ({ actor, kind, detail })), confirmedActions,
+                "one original owner action, one scoped reconciliation, and one completed receipt");
+              ok(committedOwnerSql.actions.every(({ id, ts, org_id, target, result }, i, rows) =>
+                Number.isSafeInteger(id) && id > 0 && new Date(ts).toISOString() === ts &&
+                org_id === org && target === item && result === operation &&
+                (!i || (rows[i - 1]!.id < id && rows[i - 1]!.ts <= ts))), "the original owner SQL rows retain scope and chronology");
+              ownerStages.push({ environment, pending: pendingOwnerSql, committed: committedOwnerSql });
+              if (environment === "preview") {
+                const peer = join(bare, "refs/heads/rehearsal/writer-1"), displaced = peer + ".absent";
+                renameSync(peer, displaced);
+                try {
+                  ok(!merged.current(), "a missing protected writer invalidates the authority immediately");
+                  eq(protectedWriterGroup(groupRoot, group, "read", () => true), null, "partial Git receipts cannot be reopened");
+                  const uncertain = await move(approval);
+                  eq([uncertain.status, uncertain.body.move_id, existsSync(peer)], [409, undefined, false],
+                    "a repeated preview never repairs a partial group by advancing again");
+                } finally { renameSync(displaced, peer); }
+                ok(merged.current(), "the restored native receipt reopens both protected refs");
+                const fence = digest(JSON.stringify(["loki.writer.protected/1", org, item, output.assignment_sha256]));
+                const preview = digest(JSON.stringify(["loki.writer.rehearsal/1", org, item, output.assignment_sha256, target, environment]));
+                const reservation = () => db.query("select start_receipt from queue_operation_keys where digest=?").get(fence);
+                const expected = { start_receipt: JSON.stringify({ target, preview, protected_sha256 }) };
+                eq(reservation(), expected, "one exact group reservation survives restart independently of target selection");
+                for (const substitute of [null, { target: "elsewhere", preview, protected_sha256 },
+                  { target, preview, protected_sha256: digest("unreviewed private group") }]) {
+                  db.exec("SAVEPOINT disputed_writer_group");
+                  try {
+                    if (substitute) db.query("update queue_operation_keys set start_receipt=? where digest=?").run(JSON.stringify(substitute), fence);
+                    else db.query("delete from queue_operation_keys where digest=?").run(fence);
+                    const lost = await getPlan("staging"), retry = await move(approval);
+                    eq([lost.status, lost.body.approval, retry.status, retry.body.move_id], [409, undefined, 409, undefined],
+                      "an absent or changed assignment reservation cannot authorize staging or replay preview");
+                  } finally { db.exec("ROLLBACK TO disputed_writer_group; RELEASE disputed_writer_group"); }
+                  eq(reservation(), expected, "the original reservation is unchanged after restoring the control");
+                }
+              }
+              eq(journals(), complete, "readback and exact replay add no deployment rows");
+              stages.push({ environment, review_sha256: approval.review_sha256, move_id: observed.move_id, protected_sha256, children,
+                reconciliation: { pending: pending.status, owner_only: ownerOnly.status, ordinary: ordinary.status,
+                  wrong_move: wrongMove.status, stale_review: staleReview.status, missing_group: missingGroup.status,
+                  reconciled: reconciled.status, replayed: replayed.status, no_redeploy: true } });
+            }
+            ok(journals().flat().every(row => row.environment !== "production"), "no production action or receipt exists");
+            const staging = await getPlan("staging"), receipt = staging.body.receipt, due = staging.body.observation;
+            eq([staging.status, receipt?.move_id, due?.observation, due?.next_generation, due?.goal_sha256,
+              due?.expectation_sha256, due?.observer_sha256],
+              [200, stages[1]?.move_id, "pending", 1, key, expectedOutcome, observerPublic.observer_sha256],
+              "the configured independent observer opens the exact staged receipt");
+            ok(typeof due?.boundary_sha256 === "string" && typeof due?.installation_sha256 === "string" &&
+              typeof due?.release_sha256 === "string" && Number.isFinite(Date.parse(due?.deployed_at)), "the scoped installation boundary is available");
+            ok(!JSON.stringify(staging.body).includes(observer.public_key), "the Hub exposes the observer digest only");
+            eq(due.release_sha256, protected_sha256, "the goal window is bound to this exact approved release");
+            const orderDir = join(realpathSync(T), fixture + "-order");
+            mkdirSync(orderDir, { mode: 0o700 });
+            const artifacts = orderRoles.map((role, i) => {
+              const service = services[i]!, installed = serving(service, "staging");
+              if (!installed || installed.archive_sha256 !== archives[i] || installed.deployment !== served_archives[i + 2]?.deployment)
+                throw new Error("The staged order service archive could not be confirmed.");
+              return { role, repo: service.repo, head: installed.commit, archive_sha256: installed.archive_sha256, deploy_id: installed.deployment, contract: installed.contract };
+            });
+            const identity = { order_sha256, order_b_sha256, protected_sha256, boundary_sha256: due.boundary_sha256,
+              installation_sha256: due.installation_sha256, move_id: receipt.move_id, services: [artifacts[0]!, artifacts[1]!] as const };
+            for (const contract of ["ready", shippingRule, paymentRule.replace('"maximum_refunds":1', '"maximum_refunds":2')]) {
+              let refused = false;
+              try {
+                writerOrder(orderDir, { ...identity, services: [{ ...identity.services[0], contract }, identity.services[1]] }, { create: true }).close();
+              } catch (e) { refused = e instanceof Error && e.message === "The staged order rules changed."; }
+              ok(refused, "a readiness marker, an exchanged rule or a second refund cannot initialize the order service");
+            }
+            order = writerOrder(orderDir, identity, { create: true });
+            const serviceLedger = () => {
+              const read = order!.serviceEvidence();
+              return [read.payment, read.fulfillment] as const;
+            };
+            const runOrderChild = (mode: "cancel" | "replay", exit: number) => {
+              const child = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", join(ROOT, "tests/min/fixtures/writer-order.ts"), mode, orderDir], {
+                timeout: 10_000, env: { PATH: process.env.PATH ?? "", LOKI_WRITER_FIXTURE_CHILD: "1" },
+                stdin: Buffer.from(JSON.stringify(identity)), stdout: "pipe", stderr: "pipe",
+              });
+              eq(child.exitCode, exit, "the isolated order process records its expected exit");
+              const result = JSON.parse(child.stdout.toString("utf8"));
+              ok(result?.mode === mode && Number.isSafeInteger(result.pid) && result.pid > 0 && result.pid !== process.pid &&
+                /^[a-f0-9]{64}$/.test(result.occurrence), "the new process reports the original occurrence");
+              return { mode, pid: result.pid as number, exit: child.exitCode, occurrence: result.occurrence as string };
+            };
+            order.close();
+            order = undefined;
+            const cancelChild = runOrderChild("cancel", 73);
+            order = writerOrder(orderDir, identity);
+            const interrupted = serviceLedger();
+            const captureLedgers = process.env.LOKI_ENTERPRISE_SIMULATION === "1";
+            const interruptedLedgers = captureLedgers ? order.ledgerFiles() : null;
+            const interruptedPayment = interrupted[0], interruptedFulfillment = interrupted[1];
+            ok("cancellation" in interruptedPayment && interruptedPayment.cancellation?.id === cancelChild.occurrence &&
+              interruptedPayment.cancellation.acknowledged === 0 && interruptedPayment.cancellation.attempts === 1,
+              "the original cancellation remains in its durable outbox after the process interrupted");
+            eq(interruptedFulfillment.rows.map(row => "shipments" in row && [row.status, row.shipments]),
+              [["ready", 0], ["ready", 0]], "neither order was shipped during interruption");
+            const origin = `http://127.0.0.1:${health.port}`;
+            const tryShip = (which: string, pin = due.boundary_sha256) =>
+              fetch(`${origin}${orderPaths[1]}/${which}/dispatch`, { method: "POST", headers: { "If-Match": '"' + pin + '"' },
+                redirect: "error", signal: AbortSignal.timeout(5000) });
+            const staleShipment = await tryShip(order_sha256, digest("replaced boundary"));
+            eq(staleShipment.status, 412, "a different staging boundary cannot invoke fulfillment");
+            await staleShipment.text();
+            eq(serviceLedger(), interrupted, "the refused boundary cannot claim a dispatch attempt");
+            const attemptPair = async () => {
+              const requests = await Promise.all([tryShip(order_sha256), tryShip(order_b_sha256)]);
+              const replies = await Promise.all(requests.map(async result => ({ status: result.status,
+                decision: await result.json() as ReturnType<ReturnType<typeof writerOrder>["dispatch"]> })));
+              eq(replies.map(({ status, decision: r }) => [status, r.order_sha256, r.result, r.reason, r.occurrence, r.acknowledged]), [
+                [409, order_sha256, "refused", "pending_cancellation", cancelChild.occurrence, 0],
+                [200, order_b_sha256, "shipped", "paid", null, null],
+              ], "dispatch refuses A on the pending cancellation while it admits B");
+              return replies;
+            };
+            const dispatch = await attemptPair();
+            const pendingDispatch = serviceLedger();
+            const pendingLedgers = captureLedgers ? order.ledgerFiles() : null;
+            eq(pendingDispatch[0], interruptedPayment, "shipment attempts cannot acknowledge the refund");
+            if (!("dispatches" in pendingDispatch[1])) throw new Error("No retained fulfillment attempts.");
+            eq(pendingDispatch[1].dispatches, dispatch.map(r => r.decision), "the service recorded both exact dispatch decisions");
+            eq(pendingDispatch[1].rows.map(row => "shipments" in row && [row.status, row.shipments]),
+              [["ready", 0], ["shipped", 1]], "A was denied before cancellation delivery and B shipped exactly once");
+            order.close();
+            order = undefined;
+            const replayChild = runOrderChild("replay", 0);
+            const restart = { cancel: cancelChild, replay: replayChild };
+            eq([replayChild.occurrence, replayChild.pid !== cancelChild.pid], [cancelChild.occurrence, true],
+              "a distinct process reopens the same cancellation");
+            order = writerOrder(orderDir, identity);
+            const beforeServices = serviceLedger();
+            const resumedDispatch = await attemptPair();
+            eq(resumedDispatch, dispatch, "after cancellation replay both dispatch requests return the original decisions");
+            eq(serviceLedger(), beforeServices, "reopening both decisions caused zero further shipments");
+            const beforeLedgers = captureLedgers ? order.ledgerFiles() : null;
+            const beforePayment = beforeServices[0], beforeFulfillment = beforeServices[1];
+            ok("cancellation" in beforePayment && beforePayment.cancellation?.id === cancelChild.occurrence &&
+              beforePayment.cancellation.acknowledged === 1 && beforePayment.cancellation.attempts === 2,
+              "the original pending cancellation was acknowledged once after restart");
+            eq(beforePayment.rows.map(row => "refunds" in row && [row.paid_minor, row.refunds, row.refunded_minor]),
+              [[301, 1, 302], [700, 0, 0]], "one refund is durable while only the cancelled order still has a recorded mismatch");
+            eq(beforeFulfillment.rows.map(row => "shipments" in row && [row.status, row.shipments]),
+              [["cancelled", 0], ["shipped", 1]], "only B remains shipped after the original cancellation resumed");
+            eq(order.replay(), cancelChild.occurrence, "another replay reads the same cancellation");
+            eq(serviceLedger(), beforeServices, "another replay changes neither refund nor shipment ledger");
+            const beforeEffect = order.evidence();
+            eq([beforeEffect.state, beforeEffect.generation, beforeEffect.effect_sha256], ["held", 0, null], "one initially held order");
+            const pins = { receipt, expectation_sha256: expectedOutcome, boundary_sha256: due.boundary_sha256 };
+            const postObservation = (body: object, tok = "own") => call(hub, "POST", "/v1/programs/" + program + "/observation", { tok, body });
+            const requestPath = "/v1/work/assigned-requests?" + new URLSearchParams({ item, request: "req-" + invocation });
+            const requestHistory = async () => {
+              const reading = await call(operatorApp, "GET", requestPath, { tok: person });
+              const row = reading.body.requests?.[0];
+              eq([reading.status, reading.body.requests?.length, row?.item_id, row?.phase, row?.agreement_sha256],
+                [200, 1, item, "settled", expectedOutcome], "operator reopens the exact settled assignment independently of delivery");
+              ok(!JSON.stringify(row).includes(observer.public_key) && !JSON.stringify(row).includes("worker_claim_sha256"),
+                "operator history has no internal signing or worker identity");
+              return row;
+            };
+            eq((await requestHistory()).outcome_history, undefined, "a healthy stage without a window carries no operator result");
+            eq((await call(operatorApp, "GET", requestPath, { tok: admin })).status, 404, "a different requester cannot open this order");
+            const deployed = () => journals().map(rows => rows.filter(row => row.kind === "program" || row.kind === "deploy"));
+            const originalDeployments = deployed();
+            const { outcomeMessage } = await import(join(ROOT, "loki-ts/src/ship/business_outcome.ts"));
+            type ServiceLedger = ReturnType<typeof serviceLedger>;
+            const orderErrors = ([payment, fulfillment]: ServiceLedger) => {
+              const [a, b] = payment.rows, [fulfillA, fulfillB] = fulfillment.rows;
+              if (!a || !b || !fulfillA || !fulfillB || !("paid_minor" in a) || !("paid_minor" in b) ||
+                  !("shipments" in fulfillA) || !("shipments" in fulfillB) || !("cancellation" in payment))
+                throw new Error("Both independent service responses must name the original orders.");
+              eq([a.order_sha256, b.order_sha256, fulfillA.order_sha256, fulfillB.order_sha256],
+                [order_sha256, order_b_sha256, order_sha256, order_b_sha256], "both services identify both original orders");
+              const cancellation = payment.cancellation;
+              const cancelled = a.paid_minor === a.expected_minor && a.settled_minor === a.expected_minor &&
+                a.refunds === 1 && a.refunded_minor === a.expected_minor && fulfillA.status === "cancelled" && fulfillA.shipments === 0 &&
+                cancellation?.id === restart.cancel.occurrence && cancellation.order_sha256 === order_sha256 &&
+                cancellation.amount_minor === a.expected_minor && cancellation.acknowledged === 1 && cancellation.attempts === 2;
+              const normal = b.paid_minor === b.expected_minor && b.settled_minor === b.expected_minor &&
+                b.refunds === 0 && b.refunded_minor === 0 && fulfillB.status === "shipped" && fulfillB.shipments === 1;
+              return Number(!cancelled) + Number(!normal);
+            };
+            const observe = async (generation: number, notBefore: string) => {
+              const start = Date.now(), end = start + expectedAgreement!.window_seconds * 1000;
+              ok(start >= Date.parse(notBefore), "the observation starts after the required boundary");
+              const samples: { at: string; healthy: boolean; generation: number; effect_sha256: string | null; services: ServiceLedger }[] = [];
+              for (let n = 0; n < observer.min_samples; n++) {
+                await Bun.sleep(Math.max(0, start + Math.floor((end - start) * n / observer.min_samples) - Date.now()));
+                const [payment, fulfillment, ...probes] = await Promise.all([...orderPaths.map(path => fetch(origin + path)),
+                  ...services.map(service => fetch(`${origin}/${service.name}/staging/health`))]);
+                if (!payment?.ok || !fulfillment?.ok) throw new Error("The original staged services did not answer independently.");
+                const readings = [await payment.json(), await fulfillment.json()] as ServiceLedger;
+                const actual = Date.now();
+                eq(readings.map(row => [row.schema, row.order_sha256, row.order_b_sha256, row.protected_sha256,
+                  row.boundary_sha256, row.installation_sha256, row.move_id, row.artifact]),
+                  identity.services.map(artifact => ["loki.fixture.writer-service/1", identity.order_sha256, identity.order_b_sha256,
+                    identity.protected_sha256, identity.boundary_sha256, identity.installation_sha256, identity.move_id, artifact]),
+                  "the observer sees both orders on their exact original staged archives");
+                const a = readings[0].rows[0];
+                if (!a || !("adjustments" in a)) throw new Error("The retained amount adjustment could not be read.");
+                eq([a.adjustments, a.repair_sha256], [generation - 1, order!.evidence().effect_sha256],
+                  "the independently served payment revision agrees with the durable effect");
+                ok(actual >= start && actual < end && probes.every(probe => probe.ok), "each sample sees both staged services healthy inside the window");
+                for (const probe of probes) await probe.text();
+                samples.push({ at: new Date(actual).toISOString(), healthy: true, generation: a.adjustments,
+                  effect_sha256: a.repair_sha256, services: readings });
+              }
+              await Bun.sleep(Math.max(0, end - Date.now()));
+              const observed = Date.now();
+              ok(observed >= end, "the observer closes a complete elapsed window");
+              const payload = { schema: "loki.outcome-window/1" as const, boundary_sha256: due.boundary_sha256, generation,
+                started_at: new Date(start).toISOString(), ended_at: new Date(end).toISOString(), observed_at: new Date(observed).toISOString(),
+                samples: samples.length, value: Math.max(...samples.map(sample => orderErrors(sample.services))), complete: true as const };
+              // Repeated reads of the same two orders do not create further effects.
+              const message = outcomeMessage(payload);
+              const sha256 = digest(message);
+              const samplesMessage = JSON.stringify(["loki.fixture.writer-samples/3", due.boundary_sha256, generation,
+                order_sha256, order_b_sha256, services.map(service => service.head), archives, samples, sha256]);
+              return { report: { ...payload, signature: sign(null, Buffer.from(message), observerKey.privateKey).toString("hex") },
+                samples, sha256, samples_signature: sign(null, Buffer.from(samplesMessage), observerKey.privateKey).toString("hex") };
+            };
+            const beforeReport = await observe(1, due.deployed_at);
+            eq([beforeReport.report.value, beforeReport.samples.every(sample => orderErrors(sample.services) === 1)], [1, true],
+              "healthy services still expose the original cancelled order's wrong recorded amount");
+            const attempt = { ...pins, report: beforeReport.report };
+            const wrongBoundary = await postObservation({ ...attempt, boundary_sha256: digest("foreign installation") });
+            const wrongReceipt = await postObservation({ ...attempt, receipt: { ...receipt, move_id: stages[0]?.move_id } });
+            eq([wrongBoundary.status, wrongReceipt.status], [409, 409], "wrong boundary or receipt cannot record the signed report");
+            eq((await getPlan("staging")).body.observation?.observation, "pending", "denials did not admit any observation");
+            await postObservation(attempt);
+            const missed = (await getPlan("staging")).body.observation;
+            const issue = missed?.measurement?.incident;
+            eq([missed?.observation, missed?.measurement?.value, missed?.measurement?.sha256, missed?.next_generation,
+              issue?.state, issue?.miss], ["missed", 1, beforeReport.sha256, 2, "open", missed?.measurement?.record],
+              "lost report reply reopens the independent miss");
+            const replay = await postObservation(attempt);
+            eq([replay.status, replay.body.observation?.measurement?.record], [200, issue.miss], "identical window reopens one record");
+            eq(missed.promotion_hold, "missed", "the controller refuses promotion on a measured miss despite healthy services");
+            const historyMiss = await requestHistory();
+            eq([historyMiss.outcome_history?.state, historyMiss.outcome_history?.evidence_sha256,
+              historyMiss.rehearsal_evidence?.installation_sha256, historyMiss.rehearsal_evidence?.incident],
+              ["missed", beforeReport.sha256, due.installation_sha256, undefined], "the operator sees the exact local miss after retry");
+            const intent = { subject_sha256: order_sha256, service_evidence_sha256: digest(JSON.stringify(beforeReport.samples)),
+              adjustment_sha256: digest(JSON.stringify(["loki.writer.adjustment/1", order_sha256, 301, 302])) };
+            const repairRequest = { ...pins, repair: { miss: issue.miss, reference: "fixture-reset-order-dispatch", local_adjustment: intent } };
+            const wrongActor = await postObservation(repairRequest, person);
+            eq(wrongActor.status, 403, "the assigned operator cannot record the local owner's repair reference");
+            const authoredRepair = await postObservation({ ...repairRequest, repair: { ...repairRequest.repair, by: "bea" } });
+            eq(authoredRepair.status, 400, "the request cannot choose the actor for a repair");
+            const peerArchive = join(services[1]!.record, "rehearsal", "writer-" + served_archives[3]!.deployment + ".tar");
+            const original = readFileSync(peerArchive);
+            try {
+              writeFileSync(peerArchive, Buffer.from(served_archives[2]!.archive_base64, "base64"));
+              eq(serving(services[1]!, "staging"), null, "the correct Git pointer cannot substitute for its changed archive");
+              const stale = await postObservation(repairRequest);
+              eq([stale.status, stale.body.observation], [409, undefined], "no repair credit after a staged archive swap");
+              const replaced = await tryShip(order_b_sha256);
+              eq(replaced.status, 412, "a swapped shipping archive cannot inherit an earlier dispatch receipt");
+              await replaced.text();
+            } finally { writeFileSync(peerArchive, original); }
+            const reference = await postObservation(repairRequest);
+            const recorded = reference.body.observation?.measurement?.incident;
+            eq([reference.status, reference.body.observation?.observation, recorded?.state, recorded?.miss,
+              recorded?.repair?.reference, recorded?.repair?.by], [200, "missed", "awaiting_observation", issue.miss,
+              repairRequest.repair.reference, "owner"], "recording a reference does not claim a recovered application");
+            eq(order.evidence(), beforeEffect, "the attributed reference alone cannot change a held order");
+            const pendingHistory = await requestHistory();
+            eq([pendingHistory.outcome_history?.state, pendingHistory.rehearsal_evidence?.incident?.state,
+              pendingHistory.rehearsal_evidence?.incident?.miss_sha256, pendingHistory.rehearsal_evidence?.incident?.reported_at],
+              ["missed", "awaiting_observation", beforeReport.sha256, recorded.repair.reported_at],
+              "repair attribution cannot clear the requester's missed target");
+            ok(!JSON.stringify(pendingHistory).includes(repairRequest.repair.reference), "repair reference remains private");
+            const authority = { miss: issue.miss, miss_sha256: beforeReport.sha256, ...recorded.repair };
+            const rowsForWindow = () => journals()[0]!.filter(r => r.data.boundary_sha256 === due.boundary_sha256);
+            const [initial, held, referenceRow] = rowsForWindow();
+            eq([initial?.id, held?.data.act, held?.data.reason, held?.data.miss_record, referenceRow?.id, referenceRow?.data.promotion],
+              [issue.miss, "outcome_promotion", "missed", issue.miss, authority.record, held?.id], "owner approval binds the signed refusal");
+            const { applyLocalOutcomeRepair, outcomeBoundary } = await import(join(ROOT, "loki-ts/src/ship/business_outcome.ts"));
+            const boundary = outcomeBoundary(initial!.data.site as Parameters<typeof outcomeBoundary>[0], expectedAgreement!);
+            eq(boundary.boundary_sha256, due.boundary_sha256, "the signed site is the staged grant");
+            const changedIntent = { ...repairRequest.repair, local_adjustment: { ...intent, subject_sha256: order_b_sha256 } };
+            eq((await postObservation({ ...pins, repair: changedIntent })).status, 409, "a repair cannot be switched to the normal order");
+            const approval = { hold: held!.id, actor: authority.by, id: authority.reference, at: held!.at,
+              action_sha256: held!.data.action_sha256 as string };
+            const { actorStore } = await import(join(CP, "server/actor.ts"));
+            const { retainedWriterObservationCurrent } = await import(join(CP, "server/routes/programs.ts"));
+            const asOwner = <T>(fn: () => T) => actorStore.run({ kind: "owner", label: "owner" }, fn) as T;
+            const retained = async () => {
+              const readback = (await getPlan("staging")).body;
+              eq([readback.receipt, readback.observation?.measurement?.incident], [receipt, recorded], "the original authority is still current");
+              const groupProof = protectedWriterGroup(groupRoot, group, "read", () => true);
+              const stagedCurrent = await asOwner(() => retainedWriterObservationCurrent(db, d, program, target, receipt));
+              ok(stagedCurrent && asOwner(stagedCurrent), "the exact approved stage and current terminal writer grant can be reopened");
+              return () => {
+                if (!stagedCurrent || !asOwner(stagedCurrent)) return false;
+                const rows = rowsForWindow(), last = rows.find(l => l.id === authority.record);
+                if (rows.length > 4 || (rows.length === 4 && rows[3]?.data.act !== "outcome_repair_effect")) return false;
+                return groupProof?.current() === true && last?.trusted === true && last.by === authority.by && last.id === authority.record &&
+                  last.at === authority.reported_at && last.data["act"] === "outcome_repair" && last.data["miss"] === authority.miss &&
+                  last.data["miss_sha256"] === authority.miss_sha256 && last.data["reference"] === authority.reference &&
+                  services.every((s, i) => serving(s, "staging")?.deployment === served_archives[i + 2]!.deployment);
+              };
+            };
+            // Lose the adjustment reply after the service commit. Reopen it from disk,
+            // then let the real gate reconcile that effect without issuing a second write.
+            const lost = new Error("writer adjustment reply lost");
+            let writes = 0;
+            const reconcile = (current: () => boolean, action = approval.action_sha256) =>
+              applyLocalOutcomeRepair(services[0]!.record, boundary, { ...approval, current, action_sha256: action }, current, {
+                adjustment_sha256: intent.adjustment_sha256,
+                read(token: string) {
+                  if (token !== approval.action_sha256 || !order) return "conflict";
+                  const row = order.evidence();
+                  if (row.state === "held") return "pending";
+                  return row.effect?.authority.record === authority.record && row.effect.authority.reference === authority.reference &&
+                    row.effect.authority.miss_sha256 === authority.miss_sha256 && row.effect.authority.miss === authority.miss &&
+                    row.effect.authority.by === authority.by && row.effect.authority.reported_at === authority.reported_at ? "applied" : "conflict";
+                },
+                applyOnce(token: string) {
+                  if (!current() || token !== approval.action_sha256 || !order) throw new Error("expired writer grant");
+                  order.repair(authority, current); writes++;
+                  throw lost;
+                },
+              });
+            let rejected = false;
+            try { reconcile(() => false); } catch { rejected = true; }
+            ok(rejected, "expired repair authority must refuse the local adjustment");
+            eq([order.evidence(), writes], [beforeEffect, 0], "a refused repair leaves the durable order held");
+            const beforeGrantChange = await retained();
+            db.exec("SAVEPOINT repair_grant_change");
+            try {
+              const key = digest(JSON.stringify(["loki.goal.writer-grant/1", item]));
+              eq(db.query("delete from queue_operation_keys where digest=?").run(key).changes, 1, "remove the exact original writer grant after readback");
+              eq(beforeGrantChange(), false, "a previously bound terminal authority must recheck the live grant");
+              rejected = false;
+              try { reconcile(beforeGrantChange); } catch (e) {
+                rejected = e instanceof Error && e.message === "The intervention does not have current authority.";
+              }
+              ok(rejected, "the same repair invocation refuses when the previously read writer grant is lost");
+              eq([order.evidence(), serviceLedger(), writes], [beforeEffect, beforeServices, 0], "a changed grant cannot apply or acknowledge the correction");
+            } finally { db.exec("ROLLBACK TO repair_grant_change; RELEASE repair_grant_change"); }
+            let interruptedWrite = false;
+            try { reconcile(await retained()); } catch (error) { if (error !== lost) throw error; interruptedWrite = true; }
+            ok(interruptedWrite, "the adjustment reply is lost");
+            const afterEffect = order.evidence(), afterServices = serviceLedger();
+            eq([afterEffect.state, afterEffect.generation, writes], ["adjusted", 1, 1], "one local adjustment applied to the original order");
+            order.close();
+            order = undefined;
+            order = writerOrder(orderDir, identity);
+            rejected = false;
+            const stillApproved = await retained();
+            try { reconcile(stillApproved, digest("conflicting-adjustment")); } catch { rejected = true; }
+            ok(rejected, "a different action cannot replace the original after restart");
+            const effect = reconcile(stillApproved);
+            eq([reconcile(await retained()), writes], [effect, 1], "the effect reopens without a second correction");
+            order.replay();
+            const reopenedEffect = order.evidence(), reopenedServices = serviceLedger();
+            const repairedDispatch = await attemptPair();
+            eq(repairedDispatch, dispatch, "the amount correction grants no second dispatch");
+            eq(serviceLedger(), reopenedServices, "the final dispatch readback is effect-free");
+            eq([reopenedEffect, reopenedServices], [afterEffect, afterServices], "restart preserves each order, refund, shipment and adjustment");
+            const afterReport = await observe(2, rowsForWindow().find(r => r.id === effect)!.at);
+            eq([afterReport.report.value, afterReport.samples.every(sample => orderErrors(sample.services) === 0)], [0, true],
+              "both staged services retain the same orders with the corrected amount and original effects");
+            // Simulate interruption after journal admission but before the
+            // requester receipt commits. An older result must disappear.
+            const repairWindow = { ...pins, report: afterReport.report };
+            db.exec(`create temp trigger interrupt_history before insert on actions
+              when new.kind='goal.observation' begin select raise(abort,'interrupted history projection'); end`);
+            try {
+              eq((await postObservation(repairWindow)).status, 409, "the owner cannot confirm a partially retained observation");
+              eq((await requestHistory()).outcome_history, undefined, "a pending newer observation conceals the previous result");
+            } finally { db.exec("drop trigger interrupt_history"); }
+            hub.close(); hub = openOwner(); db = hub.db.$client;
+            const reopenedWindow = (await getPlan("staging")).body.observation?.measurement;
+            eq([reopenedWindow?.sha256, (await requestHistory()).outcome_history],
+              [afterReport.sha256, undefined], "owner journal survives restart and pending operator history remains withheld");
+            const originalRead = await postObservation(repairWindow);
+            eq([originalRead.status, originalRead.body.observation?.measurement?.record], [200, reopenedWindow.record],
+              "an identical retry restores only the original admitted window");
+            hub.close(); hub = openOwner(); db = hub.db.$client;
+            const learned = (await getPlan("staging")).body;
+            const recovered = learned.observation;
+            const learning = { writer_evidence: learned.writer_evidence, receipt: learned.receipt,
+              protected_members: learned.protected_members, steps: learned.steps, observation: recovered };
+            eq([learning.writer_evidence, learning.receipt, learning.protected_members, learning.steps],
+              [{ repo, item_id: item, result_sha256: digest(bytes) }, receipt, protected_members, staging.body.steps],
+              "owner learning reopens the identical settlement, both protected members and the staged receipt after restart");
+            const incident = recovered?.measurement?.incident;
+            eq([recovered?.observation, recovered?.measurement?.value, recovered?.measurement?.sha256, recovered?.next_generation,
+              incident?.state, incident?.miss, incident?.restored_by], ["met", 0, afterReport.sha256, 3,
+              "target_restored", issue.miss, recovered?.measurement?.record], "fresh signed recovery follows the retained owner reference and preserves the miss");
+            for (const reading of [missed, recovered]) eq(
+              [reading.boundary_sha256, reading.installation_sha256, reading.release_sha256, reading.measurement.move],
+              [due.boundary_sha256, due.installation_sha256, due.release_sha256, receipt.move_id], "measurement stays on the original staged deployment");
+            const timeline = (await requestHistory()).rehearsal_evidence;
+            eq([timeline?.evidence_sha256, timeline?.release_sha256, timeline?.incident?.state, timeline?.incident?.miss_sha256,
+              timeline?.incident?.repair_sha256, timeline?.incident?.restored_sha256],
+              [afterReport.sha256, due.release_sha256, "target_restored", beforeReport.sha256,
+                pendingHistory.rehearsal_evidence.incident.repair_sha256, afterReport.sha256], "the operator sees the same observed local recovery");
+            const reader = operatorApp.db.$client;
+            const newest = "select id from actions where org_id=? and target=? and kind='goal.observation' order by id desc limit 1";
+            for (const [name, sql] of [
+              ["missing", "delete from actions where id=(" + newest + ")"],
+              ["duplicate", "insert into actions (ts,actor,kind,target,result,detail,org_id) select ts,actor,kind,target,result,detail,org_id from actions where id=(" + newest + ")"],
+              ["future", "update actions set ts='2999-01-01T00:00:00.000Z' where id=(" + newest + ")"],
+              ["missing payload", "delete from queue_operation_keys where digest=(select result from actions where id=(" + newest + "))"],
+            ] as const) {
+              reader.exec("savepoint withheld_request");
+              try {
+                eq(reader.query(sql).run(org, item).changes, 1, "withhold one requester witness");
+                const unclear = await requestHistory();
+                eq([unclear.outcome_history, unclear.rehearsal_evidence], [undefined, undefined], name + " latest receipt cannot reveal a result");
+              } finally { reader.exec("rollback to withheld_request; release withheld_request"); }
+            }
+            const old = await postObservation(attempt);
+            eq(old.status, 409, "a delayed earlier window cannot replace the recovery");
+            eq(deployed(), originalDeployments, "observation and repair add no deployment or rollback");
+            eq(recovered.promotion_hold, undefined, "the fresh measurement clears only the local hold");
+            eq(rowsForWindow().map(row => [row.id, row.data["act"], row.trusted]), [
+              [issue.miss, "outcome_window", true], [approval.hold, "outcome_promotion", true],
+              [recorded.repair.record, "outcome_repair", true], [effect, "outcome_repair_effect", true],
+              [incident.restored_by, "outcome_window", true],
+            ], "signed miss, refusal, owner adjustment, committed effect and independent recovery");
+            let evidence_sha256: string | undefined;
+            if (captureLedgers) {
+              const path = process.env.LOKI_ENTERPRISE_WRITER_EVIDENCE;
+              try {
+                if (!path || !isAbsolute(path) || realpathSync(dirname(path)) !== dirname(path) || !interruptedLedgers || !pendingLedgers || !beforeLedgers)
+                  throw new Error("unsafe destination");
+                const files: Record<string, string> = {};
+                const ledgers = { ...order.ledgerFiles(), interrupted_payment: interruptedLedgers.payment,
+                  interrupted_fulfillment: interruptedLedgers.fulfillment, pending_payment: pendingLedgers.payment,
+                  pending_fulfillment: pendingLedgers.fulfillment, before_payment: beforeLedgers.payment,
+                  before_fulfillment: beforeLedgers.fulfillment };
+                for (const [key, data] of Object.entries(ledgers)) {
+                  if (data.byteLength === 0 || data.byteLength > 1024 * 1024) throw new Error("unsafe writer snapshot size");
+                  writeFileSync(path + "." + key + ".sqlite", data, { flag: "wx", mode: 0o600 });
+                  files[key] = createHash("sha256").update(data).digest("hex");
+                }
+                const attempts = { pending: dispatch, resumed: resumedDispatch, repaired: repairedDispatch };
+                const ledgerMessage = JSON.stringify(["loki.fixture.writer-ledgers/3", due.boundary_sha256, order_sha256,
+                  order_b_sha256, restart, attempts, interrupted, pendingDispatch, beforeServices, afterServices, reopenedServices, files]);
+                const service_ledger = { restart, attempts, interrupted, pending: pendingDispatch, before: beforeServices, after: afterServices, reopened: reopenedServices,
+                  files, signature: sign(null, Buffer.from(ledgerMessage), observerKey.privateKey).toString("hex") };
+                const fence = readOwnerReservation(digest(JSON.stringify(["loki.writer.protected/1", org, item, output.assignment_sha256])));
+                eq(ownerStages.map(s => s.environment), ["preview", "staging"], "retain only the exact scoped stage reservations");
+                eq(fence.start_receipt, JSON.stringify({ target, preview: ownerStages[0]!.committed.reservation.digest, protected_sha256 }),
+                  "reopen the original assignment fence");
+                for (const stage of ownerStages)
+                  eq(readOwnerStage(stage.committed.reservation.digest), stage.committed, "reopen the original committed stage after observation");
+                const owner_sql = { schema: "loki.fixture.writer-owner-sql/1", org, fence, stages: ownerStages };
+                ok(Buffer.byteLength(JSON.stringify(owner_sql)) <= 16 * 1024, "bounded owner SQL evidence");
+                const evidence = JSON.stringify({ schema: "loki.fixture.writer-evidence/1", scope: "offline_fixture", service_ledger,
+                  writer_public_key: Buffer.from(signingKey.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex"),
+                  observer_public_key: observer.public_key, composite_text: statement, output_text: bytes,
+                  protected_text: readGit(bare, "cat-file", "blob", "refs/loki/rehearsal/merged"),
+                  served_archives, setups, configuration_sha256, learning, owner_sql,
+                  order_effect: { before: beforeEffect, after: afterEffect, reopened: reopenedEffect },
+                  journals: services.map(service => ({ repo: service.repo, lines: readFileSync(join(service.record, "ship.jsonl"), "utf8") })),
+                  miss: beforeReport, recovery: afterReport }) + "\n";
+                ok(Buffer.byteLength(evidence) <= 512 * 1024, "bounded writer evidence");
+                writeFileSync(path, evidence, { flag: "wx", mode: 0o600 });
+                evidence_sha256 = digest(evidence);
+              } catch { throw new Error("The private enterprise writer evidence could not be retained."); }
+            }
+            out.push("WRITER_REHEARSAL " + JSON.stringify({ schema: "loki.fixture.writer-rehearsal/1", scope: "offline_fixture",
+              program, item_id: item, request_ref: "req-" + invocation, assignment_sha256: output.assignment_sha256,
+              goal_sha256: signed.goal_sha256, expectation_sha256: signed.expectation_sha256, trace_id: closed.trace_id,
+              workspace_sha256: writerPin, heads_sha256: output.heads_sha256, composite_sha256: canonical, protected_sha256,
+              terminal_result_sha256: digest(bytes), writer_terminal_sha256: writerTerminal, terminal: "owner_settled", members, output, target, stages,
+              holds, ...(evidence_sha256 ? { evidence_sha256 } : {}), observation: { scope: "offline_fixture", metric: agreement.metric, window_seconds: agreement.window_seconds,
+                target, environment: "staging", move_id: receipt.move_id, boundary_sha256: due.boundary_sha256,
+                installation_sha256: due.installation_sha256, release_sha256: due.release_sha256, deployed_at: due.deployed_at,
+                observer_sha256: observerPublic.observer_sha256, order_sha256, order_b_sha256, promotion: approval.hold, effect,
+                miss: { sha256: beforeReport.sha256, record: issue.miss }, repair: recorded.repair,
+                recovery: { sha256: afterReport.sha256, record: incident.restored_by },
+                controls: { wrong_actor: wrongActor.status, forged_actor: authoredRepair.status, wrong_boundary: wrongBoundary.status,
+                  wrong_receipt: wrongReceipt.status, duplicate_window: replay.status, delayed_window: old.status } },
+            }));
+          } finally { order?.close(); health.stop(true); }
+        }
+      }
+      if (peerItem) {
+        const next = await call(hub, "POST", "/v1/queue/lease", { tok: worker, body: {
+          owner: "general-worker", repo: peerRepo, kinds: ["start"], lease_seconds: 120,
+        } });
+        eq([next.status, next.body.item?.id], [200, peerItem], "terminal reconciliation releases the separate peer reservation");
+        eq((await settle("settlement")).body, receipt.body, "new peer work cannot rewrite its historical settled output");
+      }
+      return;
+    }
+    eq(await run(), 0, "same exact terminal output reconciles the interrupted finish " + errors.join(""));
+    eq([calls.filter(c => c === "/v1/queue/lease").length, calls.filter(c => c === path + "/goal/continue").length],
+      [1, 4], "one original lease, four continuations");
+    eq([ownerPhase, dispatches, finishCalls], ["finished", 1, 1], "one real owner resume and worker finish");
+    eq(calls.slice(-2), [path + "/complete", status], "the lost finish reply leads to a single readback");
+    eq(snapshot(), terminal, "initial reconciliation did not write");
+    const row = terminal?.row as { state: string; result: string; attempts: number; lease_epoch: number };
+    eq([row.state, row.attempts, row.lease_epoch], ["done", 0, 1], "the original terminal lease is retained");
+    const actionCounts = db.query(`select kind, count(*) as count from actions
+      where (target=? and kind in ('queue.complete','goal.output','goal.start','goal.resume'))
+         or kind in ('queue.lease_receipt','queue.finish_receipt')
+      group by kind order by kind`).all(item);
+    eq(actionCounts, ["goal.output", "goal.resume", "goal.start", "queue.complete", "queue.finish_receipt", "queue.lease_receipt"]
+      .map(kind => ({ kind, count: 1 })), "one original start, resume, durable output, lease and finish");
+    hub.close();
+    hub = openOwner();
+    db = hub.db.$client;
+    calls.length = 0;
+    eq(await run(), 0, "a new Hub and CLI reopen the same committed output");
+    eq(calls.splice(0), [status], "committed restart never acquires another lease");
+    eq(snapshot(), terminal, "no restart writes");
+    if (!retainedApproval) throw new Error("the original owner approval was not confirmed");
+    const { revision, assignment_sha256, outcome_id } = retainedApproval;
+    const historyPath = goalPath + "?repo=" + encodeURIComponent(repo) + "&assignment=" + assignment_sha256;
+    const readHistory = (tok = "own") => call(hub, "GET", historyPath, { tok });
+    const historical = await readHistory();
+    eq([historical.status, historical.body.waiting, historical.body.revision, historical.body.decision_readback,
+      historical.body.assignment_work?.item_id, historical.body.assignment_work?.assignment_sha256,
+      historical.body.assignment_work?.approval_history],
+      [200, false, null, undefined, item, assignment_sha256, { state: "retained", revision, outcome_id }],
+      "a restarted owner reopens the original approval as history without a live decision");
+    const deniedHistory = await readHistory(person);
+    ok(deniedHistory.status >= 400 && deniedHistory.body.assignment_work === undefined, "the operator cannot reopen owner approval history");
+    const wrongHistory = await call(hub, "GET", historyPath.replace(assignment_sha256, digest("another assignment")), { tok: "own" });
+    eq([wrongHistory.status, wrongHistory.body.assignment_work], [404, undefined], "another assignment cannot inherit approval history");
+    eq((await call(hub, "POST", goalPath, { tok: "own", body: { repo: fixture, revision, outcome_id, go: true, retain_only: true } })).status,
+      409, "history cannot authorize another decision write");
+    const originalDecision = db.query("select id from actions where org_id=? and kind='goal.plan' and result='ok' and json_extract(detail,'$.item')=?")
+      .get(org, item) as { id: number };
+    db.exec("SAVEPOINT historical_approval");
+    try {
+      db.query("delete from actions where id=?").run(originalDecision.id);
+      eq((await readHistory()).status, 404, "a checkout answer alone cannot reconstruct owner approval history");
+    } finally { db.exec("ROLLBACK TO historical_approval; RELEASE historical_approval"); }
+    const operations = { repo, lease_operation_id: digest(JSON.stringify(["loki.local-goal/1", "lease", repo, item])),
+      finish_operation_id: digest(JSON.stringify(["loki.local-goal/1", "finish", repo, item])) };
+    const committed = await call(hub, "POST", status, { tok: worker, body: operations });
+    eq([committed.status, committed.body.state, committed.body.result_sha256, committed.body.output],
+      [200, "committed", digest(row.result), JSON.parse(row.result)], "the server reopens the identical committed bytes");
+    const leaseKey = db.query("select target from actions where kind='queue.lease_receipt' and json_extract(detail,'$.item_id')=?")
+      .get(item) as { target: string };
+    const checkoutKey = digest(JSON.stringify(["loki.goal.lease.checkout/1", leaseKey.target]));
+    const kept = db.query("select start_receipt from queue_operation_keys where digest=?").get(checkoutKey) as { start_receipt: string };
+    const pin = JSON.parse(kept.start_receipt);
+    ok(/^[a-f0-9]{64}$/.test(pin.checkout_identity_sha256) && !kept.start_receipt.includes(d),
+      "physical identity is retained only as a digest in the private lease lookup");
+    const alternate = createApp({ ...opts, repoDir: realpathSync(checkout("terminal-same-origin")), loopbackOnly: true });
+    try {
+      const changed = await call(alternate, "POST", status, { tok: worker, body: operations });
+      eq([changed.body.state, changed.body.output], ["reconcile", undefined], "another checkout cannot confirm committed output");
+      eq((await call(alternate, "POST", path + "/complete", { tok: worker, body: finishBody })).status, 403,
+        "the original completion request cannot be replayed on another checkout");
+      eq(snapshot(), terminal, "alternate checkout readback and finish do not change terminal receipt");
+    } finally { alternate.close(); }
+    await withCheckoutReplacement(d, "goal-replacement-terminal", async () => {
+      eq((await readHistory()).status, 404, "a replacement checkout cannot inherit owner approval history");
+      const changed = await call(hub, "POST", status, { tok: worker, body: operations });
+      eq([changed.body.state, changed.body.output], ["reconcile", undefined], "same-path replacement cannot recover terminal output");
+      eq((await call(hub, "POST", path + "/complete", { tok: worker, body: finishBody })).status, 403,
+        "same-path replacement cannot replay terminal finish");
+      eq(snapshot(), terminal, "same-path replacement cannot change terminal data");
+    });
+    // Plant damaged evidence transactionally. Each negative reads the real
+    // handler through a fresh CLI invocation and leaves it unchanged.
+    for (const damage of [
+      () => priorPlan(7, { item }),
+      () => priorPlan(7, { request_ref: invocation }),
+      () => priorPlan(7, { assignment_sha256: JSON.parse(row.result).assignment_sha256 }),
+      () => db.query("delete from actions where target=? and kind='goal.output'").run(item),
+      () => db.query("delete from queue_operation_keys where digest=?").run(checkoutKey),
+      () => db.query("update queue_items set result=? where id=?").run(JSON.stringify({ ...JSON.parse(row.result), composite_sha256: "1".repeat(64) }), item),
+    ]) {
+      db.exec("SAVEPOINT goal_restart_damage");
+      try {
+        damage();
+        const damaged = snapshot();
+        eq(await run(), 1, "damaged terminal evidence requires reconciliation");
+        eq(calls.splice(0), [status], "unconfirmed restart performs only status read");
+        eq(snapshot(), damaged, "negative restart does not mutate the retained state");
+      } finally { db.exec("ROLLBACK TO goal_restart_damage; RELEASE goal_restart_damage"); }
+    }
+    eq(snapshot(), terminal, "the original terminal bytes remain unchanged");
+    const receipt = db.query("select target,result from actions where org_id=? and kind='queue.finish_receipt'")
+      .get(org) as { target: string; result: string };
+    if (!singleRehearsal) ten.revokeToken(hub.db, { ref: enrollment.id, orgId: org });
+    hub.close();
+    hub = openOwner();
+    db = hub.db.$client;
+    const ownerRead = () => call(hub, "GET", path, { tok: "own" });
+    const retired = await ownerRead();
+    type Progress = { phase: string; plan_revision?: string; result_sha256?: string; terminal?: unknown };
+    const progressOf = (response: typeof retired) => response.body.goal_assignment_progress as Progress | undefined;
+    const progress = progressOf(retired);
+    eq([retired.status, (retired.body.item as { id?: string } | undefined)?.id, progress?.phase, progress?.plan_revision, progress?.result_sha256, progress?.terminal],
+      [200, item, "committed", revision, digest(row.result), { assignment_sha256, outcome_id,
+        output_sha256: digest(row.result), receipt_target: receipt.target, receipt_digest: receipt.result }],
+      "ordinary owner GET reopens the committed record without a worker credential");
+    if (!singleRehearsal) {
+      const deniedWorker = await call(hub, "GET", path, { tok: worker });
+      eq([deniedWorker.status, deniedWorker.body.goal_assignment_progress], [401, undefined], "retired credential cannot read the owner receipt");
+    }
+    const unrelated = await call(hub, "GET", path, { tok: admin });
+    eq(progressOf(unrelated)?.terminal, undefined, "another tenant member cannot read the owner receipt");
+    db.exec("SAVEPOINT owner_restart_missing_finish");
+    try {
+      eq(db.query("delete from actions where org_id=? and target=? and kind='queue.finish_receipt'").run(org, receipt.target).changes,
+        1, "remove only the exact finish receipt in the control");
+      const damaged = await ownerRead();
+      eq([damaged.status, progressOf(damaged)?.phase, progressOf(damaged)?.terminal],
+        [200, "reconcile", undefined], "the terminal row alone cannot confirm the owner's readback");
+    } finally { db.exec("ROLLBACK TO owner_restart_missing_finish; RELEASE owner_restart_missing_finish"); }
+    eq((await ownerRead()).body.goal_assignment_progress, progress, "restored evidence reopens the same owner receipt");
+    eq(snapshot(), terminal, "owner reads did not create a lease, dispatch, output or finish");
+    if (!observedPart) throw new Error("The dispatched part did not carry its original assignment stamps.");
+    const part = observedPart;
+    const source = "00112233445566cc";
+    const reportPart = (source_id: string, trace_id: string) => call(hub, "POST", "/v1/ingest", { tok: "own", body: {
+      source: source_id, run_id: part.run_id, events: [{
+        v: 1, seq: 0, ts: new Date().toISOString(), run: part.run_id, type: "run.started", stage: null,
+        data: { ...part, trace_id, origin_repo: repo, provider: "claude" },
+      }],
+    } });
+    eq((await reportPart(source, part.trace_id)).status, 200, "ingest the exact locally dispatched part");
+    const readWork = (tok = "own") => call(hub, "GET", "/v1/work/" + encodeURIComponent(part.change_id), { tok });
+    const attached = await readWork();
+    eq([attached.status, attached.body.goal_assignment_link], [200, { program_id: key.slice(0, 16), checkout: fixture,
+      repo, item_id: item, assignment_sha256, change_id: part.change_id, source_id: source, run_id: part.run_id }],
+      "ordinary owner Work detail links only the durable assignment from the dispatched run");
+    eq((await readWork(person)).body.goal_assignment_link, undefined, "operator Work detail cannot expose the owner assignment link");
+    db.exec("SAVEPOINT work_assignment_wrong_trace");
+    try {
+      db.query("update runs set trace_id=? where source_id=? and run_id=?").run("f".repeat(32), source, part.run_id);
+      eq((await readWork()).body.goal_assignment_link, undefined, "same run, checkout and change without the original trace cannot link");
+    } finally { db.exec("ROLLBACK TO work_assignment_wrong_trace; RELEASE work_assignment_wrong_trace"); }
+    const mine = "/v1/work/assigned-requests";
+    const requestRef = "req-" + invocation;
+    const original = mine + "?" + new URLSearchParams({ item, request: requestRef });
+    const readRequest = (tok = person, url = original) => call(operatorApp, "GET", url, { tok });
+    const publicRow = (r: Awaited<ReturnType<typeof readRequest>>) =>
+      (r.body.requests as Record<string, unknown>[] | undefined)?.[0];
+    const requested = await readRequest(), list = await readRequest(person, mine), ownRow = publicRow(requested);
+    eq([requested.status, list.status, ownRow, publicRow(list)], [200, 200, publicRow(list), ownRow],
+      "ordinary operator can reopen the same request from a durable exact link or the Work list");
+    ok(ownRow && ownRow.item_id === item && ownRow.request_ref === requestRef && ownRow.repo === repo &&
+      ownRow.phase === "committed" && ownRow.agreement_sha256 === outcome_id &&
+      !["terminal", "worker", "checkout", "authority"].some(field => Object.hasOwn(ownRow, field)),
+      "requester receives the original outcome agreement and terminal status without owner-only evidence");
+    eq([(await readRequest(admin)).status, (await readRequest(person, original.replace(requestRef, "req-" + randomUUID()))).status,
+      (await readRequest(person, original + "&item=" + item)).status],
+      [404, 404, 404], "same-org unrelated user and mismatched or duplicate selectors cannot discover a request");
+    db.exec("SAVEPOINT requester_missing_approval");
+    try {
+      db.query("delete from actions where id=?").run(originalDecision.id);
+      const held = await call(hub, "GET", original, { tok: person });
+      eq([held.status, publicRow(held)?.phase, publicRow(held)?.agreement_sha256], [200, "reconcile", outcome_id],
+        "an accepted item without its retained plan decision cannot earn a completed requester status");
+    } finally { db.exec("ROLLBACK TO requester_missing_approval; RELEASE requester_missing_approval"); }
+    eq(snapshot(), terminal, "requester history reads do not write queue or owner decisions");
+    // Exercise the normal scoped intake path. Only the fixture's acceptance
+    // timestamps are aligned to test the deterministic same-time seek.
+    const requesterDb = operatorApp.db.$client;
+    let revokedPage = "";
+    requesterDb.exec("SAVEPOINT requester_pagination");
+    try {
+      const ids: string[] = [];
+      for (let n = 0; n < 26; n++) {
+        const target = `Review pagination of the original order requests case ${n + 1}`;
+        const request_id = randomUUID();
+        const accepted = await submit({ ...intake, target, request_id, local_goal: {
+          ...local, agreement: { ...agreement, goal_sha256: programKey(target), request_ref: "req-" + request_id },
+        } });
+        eq(accepted.status, 200, "ordinary operator submits a separate exact queue request");
+        ok(typeof accepted.body.item_id === "string", "accepted pagination row has an item id");
+        ids.push(accepted.body.item_id);
+      }
+      const tie = new Date().toISOString();
+      ok(typeof ownRow?.created_at === "string" && ownRow.created_at < tie, "the original completed item precedes the tied scratch requests");
+      for (const id of ids) requesterDb.query("update queue_items set created_at=? where id=?").run(tie, id);
+      ids.sort();
+      const pageIds = (page: Awaited<ReturnType<typeof readRequest>>) =>
+        (page.body.requests as { item_id: string }[] | undefined)?.map(row => row.item_id);
+      const first = await readRequest(person, mine);
+      eq([first.status, pageIds(first), first.body.limited, first.body.total], [200, ids.slice(0, 25), true, undefined],
+        "same-timestamp page follows item ids and reveals no total");
+      const cursor = first.body.next_cursor;
+      if (typeof cursor !== "string") throw new Error("The first requester page needs an exact opaque cursor");
+      const older = mine + "?" + new URLSearchParams({ cursor });
+      const second = await readRequest(person, older);
+      eq([second.status, pageIds(second), second.body.limited, second.body.next_cursor],
+        [200, [ids[25], item], false, null], "seek crosses the timestamp tie with no skipped or duplicate requests");
+      eq(publicRow(await readRequest())?.item_id, item, "an older exact request link still opens directly");
+      const changedByte = cursor[0] === "A" ? "B" : "A";
+      const forged = mine + "?" + new URLSearchParams({ cursor: changedByte + cursor.slice(1) });
+      eq([(await readRequest(person, forged)).status, (await readRequest(admin, older)).status,
+        (await readRequest(person, older + "&cursor=" + cursor)).status,
+        (await readRequest(person, original + "&cursor=" + cursor)).status], [404, 404, 404, 404],
+        "tampered, foreign, repeated and mixed exact selectors cannot traverse a page");
+      const disposable = ten.createToken(operatorApp.db, { orgId: org, name: "pagination-reader", userId: "ada" });
+      eq(pageIds(await readRequest(disposable.token, older)), [ids[25], item], "same requester can read the exact current scope");
+      ten.revokeToken(operatorApp.db, { ref: disposable.id, orgId: org });
+      const denied = await readRequest(disposable.token, older);
+      eq([denied.status, denied.body.requests], [401, undefined], "revocation leaves no previous page available");
+      await scope([]);
+      const changed = await readRequest(person, older);
+      eq([changed.status, changed.body.requests], [404, undefined], "a changed current repository scope cannot reuse a prior cursor");
+      revokedPage = older;
+    } finally { requesterDb.exec("ROLLBACK TO requester_pagination; RELEASE requester_pagination"); }
+    eq(snapshot(), terminal, "pagination controls leave no queue or owner decision writes");
+    if (singleRehearsal) {
+      if (!observer || !observerKey || !observerPublic) throw new Error("The one-repository agreement requires its original observer.");
+      const { placeOf } = await import(join(ROOT, "loki-ts/src/ship/environments.ts"));
+      const { readInstalledWriterArchive } = await import(join(ROOT, "loki-ts/src/ship/providers.ts"));
+      const { outcomeMessage } = await import(join(ROOT, "loki-ts/src/ship/business_outcome.ts"));
+      const { execFileSync } = await import("node:child_process");
+      const program = key.slice(0, 16), route = "/v1/programs/" + program;
+      const delivery = route + "/plan-delivery", target = observer.target;
+      const output = JSON.parse(row.result);
+      const recordDir = placeOf(d).recordDir;
+      const correction = join(recordDir, "fixture-order-counter.txt");
+      const policy = join(d, ".loki", "policies.json");
+      const environmentNames = ["preview", "staging", "production"] as const;
+      type Stage = "preview" | "staging";
+      type Plan = import("../../../packages/control-plane/ui/src/api.ts").GoalRehearsalPlan;
+      type Measurement = NonNullable<ReturnType<typeof import("../../../loki-ts/src/ship/business_outcome.ts").measurementView>["measurement"]>;
+      type Review = Omit<Plan, "observation"> & {
+        observation?: Omit<NonNullable<Plan["observation"]>, "measurement"> & { measurement?: Measurement };
+      };
+      let protectedDigest = "";
+      const listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => {
+        const path = new URL(request.url).pathname;
+        const match = /^\/(preview|staging)\/(health|orders)$/.exec(path);
+        if (!match || request.method !== "GET") return new Response(null, { status: 404 });
+        const installed = readInstalledWriterArchive(recordDir, target, match[1] as Stage);
+        if (!installed || installed.receipt_sha256 !== protectedDigest || installed.commit !== output.integrated_head)
+          return new Response(null, { status: 503 });
+        const artifact = execFileSync("tar", ["-xOf", "-", file], { input: installed.archive,
+          env: { PATH: process.env.PATH }, timeout: 3000, maxBuffer: 4096 });
+        if (!artifact.equals(Buffer.from(paymentRule + "\n"))) return new Response(null, { status: 503 });
+        if (match[2] === "health") return new Response("ready");
+        if (match[1] !== "staging") return new Response(null, { status: 404 });
+        const amount = readFileSync(correction, "utf8");
+        if (amount !== "301\n" && amount !== "302\n") return new Response(null, { status: 503 });
+        return Response.json({ deployment: installed.deployment, head: installed.commit,
+          archive_sha256: installed.archive_sha256, amount: Number(amount) });
+      } });
+      try {
+        const origin = `http://127.0.0.1:${listener.port}`;
+        const query = (environment: Stage) => "?" + new URLSearchParams({ target, environment, assignment: assignment_sha256 });
+        const plan = async (environment: Stage, tok = "own") => {
+          const result = await call(hub, "GET", delivery + query(environment), { tok });
+          return { ...result, body: result.body as unknown as Review };
+        };
+        const effect = (suffix: string, body: unknown, tok = "own") => call(hub, "POST", route + suffix, { tok, body });
+        const held = await call(hub, "GET", delivery + "?assignment=" + assignment_sha256, { tok: "own" });
+        eq([held.status, held.body.ready, held.body.approval], [200, false, undefined], "a completed single worker needs an isolated local target");
+        writeFileSync(policy, JSON.stringify({ production: { targets: [{ name: target, provider: "rehearsal",
+          environments: environmentNames, health_path: "/health",
+          url: Object.fromEntries(environmentNames.map(environment => [environment, `${origin}/${environment}`])),
+        }] } }));
+        const early = await plan("staging");
+        eq([early.status, early.body.ready, early.body.approval], [200, false, undefined], "staging cannot bypass the original preview");
+        eq((await plan("preview", person)).status, 403, "requester cannot review owner targets");
+        eq((await call(hub, "GET", delivery + "?environment=production&assignment=" + assignment_sha256, { tok: "own" })).status,
+          400, "production is outside the single-repository rehearsal path");
+        const foreign = await call(hub, "GET", delivery + query("preview").replace(assignment_sha256, digest("another assignment")), { tok: "own" });
+        eq([foreign.status, foreign.body.approval], [409, undefined], "only the original assignment can resolve the checkout");
+        let receipt: Record<string, unknown> | undefined;
+        let archiveDigest: string | undefined;
+        const stages: { environment: string; move: string; head: string; archive_sha256: string }[] = [];
+        for (const environment of ["preview", "staging"] as const) {
+          const reviewed = await plan(environment), approval = reviewed.body.approval;
+          const members = reviewed.body.protected_members;
+          eq([reviewed.status, reviewed.body.ready, members?.length, reviewed.body.steps?.length], [200, true, 1, 1], "one protected artifact is ready for " + environment);
+          if (!approval || approval.scope_kind !== "single_repository" || !members?.[0]) throw new Error("Missing single-repository approval.");
+          eq([reviewed.body.scope_kind, reviewed.body.single_sha256, reviewed.body.writer_evidence,
+            reviewed.body.steps[0]?.service, reviewed.body.steps[0]?.commit, members[0]?.repo, members[0]?.base_sha, members[0]?.head],
+          ["single_repository", approval.single_sha256, { repo, item_id: item, result_sha256: digest(row.result),
+            scope_kind: "single_repository", single_sha256: approval.single_sha256 }, repo, output.integrated_head, repo, primaryHead,
+            output.integrated_head], "the review binds the original worker, base and one changed repository");
+          eq([approval.assignment_sha256, approval.workspace_sha256, approval.heads_sha256],
+            [assignment_sha256, undefined, undefined], "single scope cannot inherit writer-roster authority");
+          if (environment === "preview") {
+            protectedDigest = approval.protected_sha256;
+            archiveDigest = members[0]?.archive_sha256;
+            ok(/^[a-f0-9]{64}$/.test(protectedDigest) && typeof archiveDigest === "string", "review includes precise protected archive identity");
+          }
+          eq([approval.protected_sha256, members[0]?.archive_sha256], [protectedDigest, archiveDigest], "both stages use the same protected archive");
+          hub.close(); hub = openOwner(); db = hub.db.$client;
+          eq((await plan(environment)).body.approval, approval, "a restarted owner reopens exactly the same stage approval");
+          eq((await effect("/rehearse", { ...approval, single_sha256: digest("different single scope") })).status, 409,
+            "changed single scope cannot act on the original stage");
+          const moved = await effect("/rehearse", approval);
+          eq(moved.status, 200, "owner rehearse " + environment);
+          ok(moved.body.rehearsed === true && moved.body.program === program && typeof moved.body.move_id === "string", "stage returns its own receipt");
+          eq(moved.body, { ...approval, rehearsed: true, program, move_id: moved.body.move_id }, "stage receipt retains the exact approval pins");
+          if (receipt) ok(receipt.move_id !== moved.body.move_id, "staging has a separate move");
+          receipt = moved.body;
+          hub.close(); hub = openOwner(); db = hub.db.$client;
+          eq((await plan(environment)).body.receipt, receipt, "completed stage readback survives restart");
+          stages.push({ environment, move: moved.body.move_id, head: members[0].head, archive_sha256: members[0].archive_sha256 });
+        }
+        const due = (await plan("staging")).body.observation;
+        eq([due?.observation, due?.next_generation, due?.expectation_sha256, due?.release_sha256, due?.observer_sha256],
+          ["pending", 1, outcome_id, protectedDigest, observerPublic.observer_sha256], "the independent report is due on the exact staging installation");
+        if (!due || !receipt) throw new Error("Missing staged observer boundary.");
+        eq(publicRow(await readRequest())?.outcome_history, undefined, "successful installation alone adds no operator outcome history");
+        const pins = { receipt, expectation_sha256: outcome_id, boundary_sha256: due.boundary_sha256 };
+        const measure = async (generation: number, notBefore: string) => {
+          const start = Date.now(), end = start + agreement.window_seconds * 1000;
+          ok(start >= Date.parse(notBefore), "the observer begins after the required boundary");
+          const samples: number[] = [];
+          for (let n = 0; n < observer.min_samples; n++) {
+            await Bun.sleep(Math.max(0, start + Math.floor((end - start) * n / observer.min_samples) - Date.now()));
+            const read = await fetch(origin + "/staging/orders", { redirect: "error", signal: AbortSignal.timeout(2_000) });
+            eq(read.status, 200, "independent sample sees the exact staged order");
+            const sample = await read.json() as { deployment: string; head: string; archive_sha256: string; amount: number };
+            const installed = readInstalledWriterArchive(recordDir, target, "staging");
+            eq([sample.deployment, sample.head, sample.archive_sha256], [installed?.deployment, output.integrated_head, archiveDigest], "the observer read the protected archive and current installation");
+            ok(Date.now() < end, "sample is inside the observation window");
+            samples.push(Number(sample.amount !== 302));
+          }
+          await Bun.sleep(Math.max(0, end - Date.now()));
+          const report = { schema: "loki.outcome-window/1" as const, boundary_sha256: due.boundary_sha256, generation,
+            started_at: new Date(start).toISOString(), ended_at: new Date(end).toISOString(), observed_at: new Date().toISOString(),
+            samples: samples.length, value: Math.max(...samples), complete: true as const };
+          const message = outcomeMessage(report);
+          return { sha256: digest(message), report: { ...report, signature: sign(null, Buffer.from(message), observerKey.privateKey).toString("hex") } };
+        };
+        writeFileSync(correction, "301\n");
+        const first = await measure(1, due.deployed_at);
+        eq(first.report.value, 1, "the served amount misses despite a successful stage");
+        const signedMiss = { ...pins, report: first.report };
+        eq((await effect("/observation", { ...signedMiss, boundary_sha256: digest("wrong installation") })).status, 409,
+          "a genuine report cannot be attributed to a different boundary");
+        eq((await effect("/observation", signedMiss, person)).status, 403, "the original requester cannot import observations");
+        const interruptedHistory = async (kind: "window" | "repair", body: object) => {
+          const sqlKind = kind === "repair" ? "goal.observation_repair" : "goal.observation";
+          db.exec(`create temp trigger interrupt_single_history before insert on actions
+            when new.kind='${sqlKind}' begin select raise(abort,'interrupted requester receipt'); end`);
+          try {
+            eq((await effect("/observation", body)).status, 409, "journal acceptance alone leaves requester history unconfirmed");
+          } finally { db.exec("drop trigger interrupt_single_history"); }
+          hub.close(); hub = openOwner(); db = hub.db.$client;
+          const read = async () => (await plan("staging")).body.observation;
+          const pending = await read(), history = pending?.request_history;
+          if (history?.state !== "pending" || history.kind !== kind || !/^[0-9a-f]{64}$/.test(history.review_sha256))
+            throw new Error("Missing owner review of the interrupted " + kind);
+          const journal = () => digest(readFileSync(join(recordDir, "ship.jsonl"), "utf8"));
+          const evidence = journal();
+          const count = () => db.query("select count(*) n from actions where org_id=? and target=? and kind=?").get(org, item, sqlKind);
+          const resume = { ...pins, reconcile_sha256: history.review_sha256 };
+          eq((await effect("/observation", resume, person)).status, 403, "the requester cannot repair its own observation receipt");
+          eq((await effect("/observation", { ...resume, reconcile_sha256: digest("stale") })).status, 409, "reconciliation requires the original review pin");
+          eq((await effect("/observation", { ...resume, report: first.report })).status, 400, "reconciliation cannot introduce a new observation");
+          if (kind === "window") {
+            eq(publicRow(await readRequest())?.outcome_history, undefined, "unretained window stays private");
+            eq((await effect("/observation", { ...pins, repair: { miss: pending?.measurement?.record, reference: "early" } })).status,
+              409, "a new reference cannot skip a pending window");
+          }
+          eq([(await read())?.request_history, count(), journal()], [history, { n: 0 }, evidence], "reads and refusals never fill the gap");
+          await effect("/observation", resume); // lose the acknowledgement after it commits
+          hub.close(); hub = openOwner(); db = hub.db.$client;
+          const replay = await effect("/observation", resume);
+          const latest = await read();
+          eq([replay.status, latest?.request_history, latest?.measurement, latest?.next_generation, count(), journal()],
+            [200, { state: "confirmed" }, pending?.measurement, pending?.next_generation, { n: 1 }, evidence],
+            "the same owner readback restores exactly one requester record without another journal entry");
+          return resume;
+        };
+        const missResume = await interruptedHistory("window", signedMiss);
+        const missed = (await plan("staging")).body.observation;
+        const miss = missed?.measurement?.incident?.miss;
+        eq([missed?.observation, missed?.measurement?.sha256, missed?.next_generation, miss],
+          ["missed", first.sha256, 2, missed?.measurement?.record], "miss is tied to one original observation");
+        eq((publicRow(await readRequest())?.outcome_history as { state?: string } | undefined)?.state, "missed", "requester can read the dated signed miss");
+        const repair = { ...pins, repair: { miss, reference: "fixture-single-order-amount" } };
+        eq((await effect("/observation", repair, person)).status, 403, "requester cannot record the owner's repair reference");
+        const repairResume = await interruptedHistory("repair", repair);
+        eq((await effect("/observation", missResume)).status, 409, "a confirmed reference supersedes the old window review");
+        const repairRead = (await plan("staging")).body.observation;
+        const incident = repairRead?.measurement?.incident;
+        eq([repairRead?.observation, incident?.state, incident?.repair?.by],
+          ["missed", "awaiting_observation", "owner"], "the owner reference leaves the measurement missed");
+        if (!incident?.repair) throw new Error("The original repair reference did not survive its readback.");
+        eq(readFileSync(correction, "utf8"), "301\n", "the reference itself cannot adjust the synthetic order");
+        // Change this fixture's isolated amount as a separate operator action.
+        writeFileSync(correction, "302\n");
+        const fresh = await measure(2, incident.repair.reported_at);
+        eq(fresh.report.value, 0, "an independent fresh window reads the corrected amount");
+        // Simulate the separate crash point after reserving generation two
+        // but before its journal append. There is no signed row to reconcile.
+        const { newShipId } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+        const at = new Date();
+        const keyFor = (generation: number) =>
+          digest(JSON.stringify(["loki.request.observation/1", org, item, assignment_sha256, generation]));
+        const reserved = JSON.stringify({ generation: 2, boundary_sha256: due.boundary_sha256, sha256: fresh.sha256,
+          record: newShipId(at), admitted_at: at.toISOString() });
+        db.transaction(() => {
+          eq(db.query("update queue_operation_keys set start_receipt=? where digest=?").run(reserved, keyFor(0)).changes, 1,
+            "the original observation pointer exists");
+          db.query("insert into actions (ts,actor,kind,target,result,detail,org_id) values (?,'owner','goal.observation_reserved',?,?,?,?)")
+            .run(at.toISOString(), item, keyFor(2), digest(reserved), org);
+        }).immediate();
+        hub.close(); hub = openOwner(); db = hub.db.$client;
+        eq([(await plan("staging")).body.observation?.request_history, publicRow(await readRequest())?.outcome_history],
+          [{ state: "awaiting_window" }, undefined], "a reserved window cannot promote an earlier reading");
+        eq((await effect("/observation", repairResume)).status, 409, "an old reference cannot fill an unappended window");
+        const changed = { ...fresh.report, value: 1 };
+        changed.signature = sign(null, Buffer.from(outcomeMessage(changed)), observerKey.privateKey).toString("hex");
+        eq((await effect("/observation", { ...pins, report: changed })).status, 409,
+          "a different signed reading cannot replace the reserved window");
+        eq((await effect("/observation", { ...pins, report: fresh.report })).status, 200, "owner admits the signed recovery");
+        eq((await effect("/observation", repairResume)).status, 409, "history repair cannot overwrite a fresh observation");
+        hub.close(); hub = openOwner(); db = hub.db.$client;
+        const recovered = (await plan("staging")).body.observation;
+        eq([recovered?.observation, recovered?.next_generation, recovered?.measurement?.sha256,
+          recovered?.measurement?.incident?.miss, recovered?.measurement?.incident?.restored_by],
+        ["met", 3, fresh.sha256, miss, recovered?.measurement?.record], "restarted owner sees the original miss and first valid recovery");
+        for (const kind of ["goal.observation_repair", "goal.rehearsal_reserved"]) {
+          requesterDb.exec("savepoint lost_single_authority");
+          try {
+            eq(requesterDb.query("delete from actions where id=(select max(id) from actions where org_id=? and target=? and kind=?)")
+              .run(org, item, kind).changes, 1, "withhold the original " + kind);
+            const missing = publicRow(await readRequest());
+            eq([missing?.item_id, missing?.outcome_history, missing?.rehearsal_evidence], [item, undefined, undefined],
+              "a missing " + kind + " cannot establish recovery for the requester");
+          } finally { requesterDb.exec("rollback to lost_single_authority; release lost_single_authority"); }
+        }
+        const reopenedOperator = createApp({ ...opts, loopbackOnly: false });
+        try {
+          const retained = await call(reopenedOperator, "GET", original, { tok: person });
+          const retainedRow = publicRow(retained);
+          eq([retained.status, retainedRow?.item_id, retainedRow?.request_ref, retainedRow?.agreement_sha256, retainedRow?.outcome_history],
+            [200, item, requestRef, outcome_id, { scope: "rehearsal", environment: "staging", state: "met", generation: 2,
+              value: 0, samples: observer.min_samples, observed_at: fresh.report.observed_at, expires_at: recovered?.measurement?.expires_at,
+              prior_misses: 1, agreement_sha256: outcome_id, evidence_sha256: fresh.sha256 }], "a new listener reads the exact signed operator history");
+          const evidence = retainedRow?.rehearsal_evidence as { installation_sha256?: string; incident?: Record<string, string> } | undefined;
+          eq([evidence?.installation_sha256, evidence?.incident?.state, evidence?.incident?.miss_sha256, evidence?.incident?.restored_sha256],
+            [due.installation_sha256, "target_restored", first.sha256, fresh.sha256], "the same installation carries the original miss and recovery");
+          ten.revokeToken(hub.db, { ref: enrollment.id, orgId: org });
+          const deniedWorker = await call(hub, "GET", path, { tok: worker });
+          eq([deniedWorker.status, deniedWorker.body.goal_assignment_progress], [401, undefined], "retired credential cannot read the owner receipt");
+          const afterRevocation = await plan("staging");
+          eq([afterRevocation.status, afterRevocation.body.receipt], [409, undefined], "revoked worker authority cannot qualify a current stage read");
+          await scope([]);
+          const withdrawn = await call(reopenedOperator, "GET", original, { tok: person });
+          eq([withdrawn.status, withdrawn.body.requests], [404, undefined], "withdrawn repository scope cannot read retained history");
+        } finally { reopenedOperator.close(); }
+        eq([headOf(d), readGit(d, "rev-parse", "refs/heads/loki/prog-" + program)], [primaryHead, output.integrated_head],
+          "rehearsal leaves the original base unchanged and the approved commit on its private program branch");
+        if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") out.push("SINGLE_REHEARSAL " + JSON.stringify({
+          schema: "loki.fixture.single-rehearsal/1", scope: "offline_fixture", item_id: item, request_ref: requestRef,
+          repo, program, base: primaryHead, head: output.integrated_head, assignment_sha256, expectation_sha256: outcome_id,
+          terminal_result_sha256: digest(row.result), protected_sha256: protectedDigest, stages,
+          installation_sha256: due.installation_sha256, boundary_sha256: due.boundary_sha256,
+          missed_sha256: first.sha256, recovered_sha256: fresh.sha256,
+          recovery: "operator_correction", history_reopened: true, scope_withdrawn: true,
+        }));
+      } finally { listener.stop(true); }
+    }
+    await scope([]);
+    const withdrawn = await readRequest();
+    eq([withdrawn.status, withdrawn.body.requests], [404, undefined], "scope withdrawal removes access to the exact historical request");
+    eq((await readRequest(person, revokedPage)).status, 404, "a retained cursor cannot restore changed scope");
+  } finally {
+    hub.close();
+    operatorApp.close();
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
 await leg("C1 switch off: loki queue add, list, remove, clear, run and work make no request and keep the file queue's output", async () => {
   const a = mk({ queue: true }), d = checkout("c1");
   const c = cli(a, d, { LOKI_QUEUE: undefined });
@@ -1499,6 +4195,35 @@ await leg("GP1 a brief start item: queued for its GitHub repository; a dash-lead
   eq(Q.enqueueHubBrief(db, { brief: "x", repo: "checkout.local/abc", via: "start" }).body.code, "not_queueable", "no GitHub origin");
   eq(Q.enqueue(db, { kind: "start", ref: "Add a health check", repo: "acme/api" }).body.code, "bad_ref", "free text as a ref is still refused");
 });
+await leg("GP1r a delayed Hub brief retry reconciles completed work and refuses changed input or a retired identity", () => {
+  const db = store();
+  const retry = { id: "b24e4666-6cbc-44cb-b351-43031e9f8d84", fingerprint: "c".repeat(64), org: null };
+  const ask = { brief: "Add a health check", repo: "acme/api", via: "retry", changeId: "original-change", retry };
+  const submitted = Q.enqueueHubBrief(db, ask);
+  eq(submitted.status, 201, "the queue commits, even if the caller loses the response");
+  const id = submitted.body.item.id;
+  const leased = Q.lease(db, { owner: "worker" });
+  eq(leased.body.item.id, id, "the worker leases the original request");
+  eq(Q.finish(db, id, "complete", { lease_token: leased.body.lease_token }).status, 200, "the work completed before the caller retried");
+  const replay = Q.enqueueHubBrief(db, ask);
+  eq([replay.status, replay.body.deduped, replay.body.item.id, replay.body.item.state], [200, true, id, "done"], "exact delayed replay");
+  eq(Q.enqueueHubBrief(db, { ...ask, opts: { tries: 2 } }).body.code, "dedupe_conflict", "a changed request cannot inherit the replay");
+  const fresh = Q.enqueueHubBrief(db, { ...ask, retry: { ...retry, id: "bbb46ae1-f9a5-4957-bf12-026dc456cbdf" } });
+  eq(fresh.status, 201, "a new explicit retry can repeat the same task");
+  ok(fresh.body.item.id !== id, "an intentional retry gets distinct work");
+  db.query("delete from queue_items where id = ?").run(id);
+  eq(Q.enqueueHubBrief(db, ask).body.code, "retry_reserved", "pruning the result does not allow another dispatch");
+  const issueRetry = { ...retry, id: "3c4514e9-8171-4088-b653-230053b2329e" };
+  const issue = { ref: "acme/web#5", via: "retry", from_run: "run-original", retry: issueRetry };
+  const queuedIssue = Q.enqueueHubStart(db, issue);
+  eq(queuedIssue.status, 201, "an issue retry reserves the same kind of request identity");
+  eq(Q.enqueueHubStart(db, issue).body.item.id, queuedIssue.body.item.id, "an issue request joins its own item");
+  eq(Q.reserveDirectHubRetry(db, null, issueRetry.id), false, "adding a local checkout cannot authorize a second launch");
+  const directRetry = { ...retry, id: "42abd460-e38d-4c6c-9216-42969183df34" };
+  eq(Q.reserveDirectHubRetry(db, null, directRetry.id), true, "reserve before launching a process");
+  eq(Q.reserveDirectHubRetry(db, null, directRetry.id), false, "a lost direct response cannot lead to a second process");
+  eq(Q.enqueueHubStart(db, { ...issue, retry: directRetry }).body.code, "retry_reserved", "changing to queue dispatch cannot repeat a direct launch");
+});
 // E4: a person's realistic instruction (long, double quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, two lines) is accepted as a
 // campaign instruction through POST /v1/campaigns and as a brief start item. Red if instructionProblem or briefTextOk gains a character allowlist
 // (each text is stored as data and reaches loki start as one argv element), or refuses the newline.
@@ -1951,6 +4676,66 @@ await leg("SCIM removal fences a user lease across two Hubs after the lease audi
   } finally { b.close(); a.close(); }
 });
 
+await leg("pinned autoscaling needs a distinct stats-only service enrolled with the current regional worker", async () => {
+  const hub = mk({ queue: true, tenancy: true, token: "own" });
+  try {
+    const org = "fleet", db = hub.db.$client;
+    ten.createOrg(hub.db, { id: org });
+    ten.addProjectRepos(hub.db, { orgId: org, repos: ["fleet/orders", "fleet/store", "fleet/other"] });
+    const service = (name: string, scopes?: string[]) => ten.createToken(hub.db, { orgId: org, name, role: "worker", scopes });
+    const worker = service("east"), scaler = service("scale-east", ["queue:stats"]), west = service("west");
+    const enroll = (ids: string[]) => call(hub, "POST", "/v1/queue/settings", { tok: "own", body: { org, regions: [
+      { region: "east", workers: ids, repos: ["fleet/orders"] },
+      { region: "west", workers: [west.id], repos: ["fleet/store"] },
+    ] } });
+    const url = `/v1/queue/stats?org=fleet&region=east&worker=${worker.id}`;
+    const read = (path = url, tok = scaler.token) => call(hub, "GET", path, { tok });
+    const reject = async (path: string, status: number, tok = scaler.token) => {
+      const r = await read(path, tok);
+      eq([r.status, "regional_workers_wanted" in r.body, "workers_wanted" in r.body], [status, false, false], "no fallback demand");
+    };
+    eq((await enroll([worker.id])).status, 200, "worker enrolled");
+    for (const ref of ["fleet/orders#1", "fleet/store#2", "fleet/other#3"]) eq(add(db, ref).status, 201, "enqueue");
+    await reject(url, 409);
+    eq((await read("/v1/queue/stats")).body.workers_wanted, 1, "unenrolled default metric covers ordinary work only");
+    eq((await enroll([worker.id, scaler.id])).status, 200, "owner also enrolls stats credential");
+    eq(await read(), { status: 200, body: { regional_workers_wanted: 1 } }, "only the pinned regional metric");
+    eq(Q.regionalCapacity(db, org, ["fleet/orders"], new Date())?.[0]?.authorized, 1, "the scaler is never a worker slot");
+    await reject(url, 403, "own");
+    await reject(url, 403, worker.token);
+    await reject(url.replace(worker.id, west.id), 409);
+    await reject(url.replace("fleet", "other"), 403);
+    await reject(url.replace("east", "west"), 409);
+    await reject(url + "&region=east", 400);
+    await reject("/v1/queue/stats?region=east", 400);
+    eq((await call(hub, "POST", "/v1/queue/lease", { tok: scaler.token, body: { owner: "scale" } })).status, 403, "enrollment grants no lease");
+    const leased = await call(hub, "POST", "/v1/queue/lease", { tok: worker.token, body: { owner: "east" } });
+    eq(leased.status, 200, "worker leases");
+    eq(add(db, "fleet/orders#4").status, 201, "second local job");
+    eq((await read()).body.regional_workers_wanted, 2, "running plus waiting");
+    db.query("update queue_items set held_reason='review' where ref='fleet/orders#4'").run();
+    eq((await read()).body.regional_workers_wanted, 1, "held job cannot wake workers");
+    db.query("update queue_items set held_reason=null, lease_expires_at=? where ref='fleet/orders#4'").run("9999-01-01T00:00:00.000Z");
+    eq((await read()).body.regional_workers_wanted, 1, "a deferred retry cannot wake workers early");
+    db.query("update queue_items set lease_expires_at=null where ref='fleet/orders#4'").run();
+    db.exec("savepoint scaler_policy");
+    try {
+      db.query("update actions set detail='{}' where kind='hub.queue_settings' and target=?").run(org);
+      await reject(url, 409);
+    } finally { db.exec("rollback to scaler_policy; release scaler_policy"); }
+    eq((await read()).body.regional_workers_wanted, 2, "the intact enrollment and eligible job are visible again");
+    eq((await call(hub, "POST", "/v1/queue/settings", { tok: "own", body: { halt: true } })).status, 200, "halt");
+    eq((await read()).body.regional_workers_wanted, 1, "halt preserves the existing lease only");
+    eq((await enroll([scaler.id])).status, 200, "remove active worker enrollment");
+    await reject(url, 409);
+    eq((await enroll([worker.id, scaler.id])).status, 200, "restore enrollment");
+    ten.revokeToken(hub.db, { ref: worker.id, orgId: org });
+    await reject(url, 409);
+    ten.revokeToken(hub.db, { ref: scaler.id, orgId: org });
+    await reject(url, 401);
+  } finally { hub.close(); }
+});
+
 await leg("regional placement binds worker enrollment to authenticated tokens and keeps jobs waiting on pool loss", async () => {
   const a = mk({ queue: true, tenancy: true, token: "own" });
   try {
@@ -1972,6 +4757,74 @@ await leg("regional placement binds worker enrollment to authenticated tokens an
     eq(add(db, "acme/orders#1", { request: { region: "west" } }).status, 403, "wrong placement");
     const item = add(db, "acme/orders#1").body.item;
     eq(item.request.region, "east", "region pinned by Hub");
+    ten.createTeam(a.db, { orgId: org, id: "orders" });
+    ten.addTeamRepos(a.db, { orgId: org, teamId: "orders", repos: ["acme/orders"] });
+    ten.createUser(a.db, { id: "regional-admin" });
+    ten.setMembership(a.db, { orgId: org, userId: "regional-admin", role: "admin" });
+    const admin = ten.createToken(a.db, { orgId: org, name: "regional-admin", userId: "regional-admin" }).token;
+    const pool = async () => (await call(a, "GET", "/v1/teams/pools", { tok: admin })).body.teams[0].regional_capacity[0];
+    const diagnostic = async () => (await call(a, "GET", "/v1/queue/items/" + item.id, { tok: "own" })).body.view.worker_wait;
+    const identityPath = "/v1/queue/worker-identity";
+    const pins = { token_id: east.id, org, region: "east" };
+    const identity = (tok: string, suffix = "") => call(a, "GET", identityPath + suffix, { tok });
+    const lastUsed = () => db.query("select last_used_at from api_tokens where id=?").get(east.id);
+    const previouslyUsed = lastUsed();
+    eq((await identity(east.token)).body, pins, "the identity answer contains only the token ID, org and enrolled region");
+    eq(lastUsed(), previouslyUsed, "the identity probe leaves token use metadata unchanged");
+    eq((await identity(west.token)).body, { token_id: west.id, org, region: "west" }, "scope is derived from this exact token");
+    eq((await identity("own")).status, 403, "owner credential cannot masquerade as a worker");
+    ok((await identity(admin)).status >= 400, "an org administrator cannot read worker identity");
+    eq((await identity(east.token, "?region=west")).status, 400, "a caller cannot select identity fields");
+    const pinnedLease = (tok: string, worker_identity: unknown) => call(a, "POST", "/v1/queue/lease-pinned", {
+      tok, body: { owner: "bootstrap-fixture", worker_identity },
+    });
+    eq((await pinnedLease(east.token, { ...pins, region: "west" })).status, 409, "mismatched placement creates no lease");
+    eq((await pinnedLease(peer.token, pins)).status, 409, "another token in the exact same org and region creates no lease");
+    eq((await pinnedLease(east.token, { ...pins, org: "somewhere" })).status, 409, "another org creates no lease");
+    eq((await pinnedLease(east.token, { ...pins, token_id: undefined })).status, 400, "an incomplete pin creates no lease");
+    let calls = 0, output = "";
+    const checkIdentity = (args: string[]) => queueCmd.runQueue(args, {
+      out: s => { output += s; }, err: () => undefined,
+      control: { env: { LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_CONTROL_TOKEN: east.token },
+        fetchImpl: (async (url: string, init: RequestInit) => {
+          calls++;
+          eq([new URL(url).pathname, init.method, init.redirect], [identityPath,"GET","error"], "CLI identity uses one isolated read");
+          const result = await identity(east.token);
+          return new Response(JSON.stringify(result.body), { status: result.status });
+        }) as typeof fetch },
+    });
+    eq(await checkIdentity(["work-pinned", "--help"]), 0, "help works without an identity request");
+    ok(output.includes("--expect-token-id") && output.includes("--expect-org") && output.includes("--expect-region"), "help shows the complete pin set");
+    output = "";
+    eq(await checkIdentity(["work-pinned", "--expect-org", org]), 2, "partial pins refuse before the first HTTP request");
+    eq(await checkIdentity(["worker-identity", "--expect-token-id", east.id, "--expect-org", org, "--expect-region", "east", "--json"]), 0, "CLI confirms all expected fields");
+    eq([JSON.parse(output), calls], [pins,1], "CLI emits no credential or unrelated data");
+    eq(await checkIdentity(["worker-identity", "--expect-region", "west"]), 1, "CLI fails a region mismatch");
+    const pinnedCalls: string[] = [];
+    try {
+      const rc = await queueCmd.runQueue(["work-pinned", "--expect-token-id", east.id, "--expect-org", org, "--expect-region", "east", "--any-repo", "--once"], {
+        lokiDir: join(T, "pinned-worker-bootstrap"), out: () => undefined, err: () => undefined,
+        runner: async () => { throw new Error("an enrollment changed before leasing"); },
+        governor: async () => ({ ok: true, hold: false, reason: "fixture" }),
+        control: { cwd: T, env: { LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_CONTROL_TOKEN: east.token },
+          fetchImpl: (async (url: string, init: RequestInit) => {
+            const u = new URL(url), method = init.method ?? "GET";
+            pinnedCalls.push(u.pathname);
+            if (u.pathname === "/v1/queue/lease-pinned")
+              eq((await settings([{ ...regions[0], workers: [peer.id] }, regions[1]])).status, 200, "move the enrollment after bootstrap");
+            const r = await call(a, method, u.pathname + u.search, { tok: east.token,
+              ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) });
+            return new Response(JSON.stringify(r.body), { status: r.status });
+          }) as typeof fetch },
+      });
+      eq([rc, pinnedCalls[0], pinnedCalls.filter(path => path.startsWith("/v1/queue/lease"))],
+        [1, identityPath, ["/v1/queue/lease-pinned"]], "the lease checks the current pins and never falls back to the old route");
+    } finally { await settings(regions); }
+    eq(await pool(), { region: "east", repos: 1, authorized: 2, recently_polling: 0, free_slots: null }, "enrollment alone is not recent polling");
+    eq(await diagnostic(), "No authorized worker in east has polled recently. Available capacity is unknown.", "freshness is explicit");
+    const mismatched = await call(a, "POST", "/v1/queue/lease", { tok: peer.token, body: { owner: "peer", repo: "acme/store" } });
+    eq(mismatched.body.item, null, "wrong repository selector");
+    eq(await diagnostic(), "Recent workers in east did not request this repository and work type with the required capabilities.", "active worker does not match");
     const stats = async (tok: string) => (await call(a, "GET", "/v1/queue/stats", { tok })).body.workers_wanted;
     const lease = async (tok: string) => (await call(a, "POST", "/v1/queue/lease", { tok, body: { owner: "east", region: "east" } })).body;
     eq([await stats(east.token), await stats(west.token), await stats("own")], [1, 0, 0], "regional autoscaling");
@@ -1979,8 +4832,10 @@ await leg("regional placement binds worker enrollment to authenticated tokens an
     eq((await settings([regions[1]])).status, 409, "queued work prevents policy deletion");
     eq((await lease(west.token)).item, null, "worker cannot choose a different region");
     eq((await lease("own")).item, null, "owner cannot bypass placement");
-    const first = await lease(east.token);
+    const first = (await pinnedLease(east.token, pins)).body;
     eq(first.item.id, item.id, "approved worker");
+    eq((await pool()).recently_polling, 1, "count only the current worker polling for the team's repositories");
+    eq(Q.regionalCapacity(db, org, ["acme/orders"], new Date(Date.now() + 181_000))?.[0]?.recently_polling, 0, "expired poll does not count as regional capacity");
     const heartbeat = (tok: string) => call(a, "POST", "/v1/queue/items/" + item.id + "/heartbeat", { tok, body: { lease_token: first.lease_token } });
     eq((await settings([])).status, 409, "leased work prevents policy deletion");
     eq((await heartbeat(west.token)).status, 409, "foreign heartbeat");
@@ -1992,6 +4847,7 @@ await leg("regional placement binds worker enrollment to authenticated tokens an
     db.query("update queue_items set request = ? where id = ?").run(JSON.stringify(item.request), item.id);
     eq((await heartbeat(east.token)).status, 200, "current enrollment");
     eq((await settings([{ ...regions[0], workers: [] }, regions[1]])).status, 200, "pool removed");
+    eq([(await identity(east.token)).status, (await pinnedLease(east.token, pins)).status], [409,409], "bootstrap and work both refuse after enrollment is removed");
     eq((await heartbeat(east.token)).status, 409, "revoked enrollment");
     db.query("update queue_items set lease_expires_at = ? where id = ?").run("2020-01-01", item.id);
     eq((await lease(west.token)).item, null, "no cross-region failover");
@@ -2001,6 +4857,7 @@ await leg("regional placement binds worker enrollment to authenticated tokens an
     db.query("update queue_items set request = ? where id = ?").run(JSON.stringify(item.request), item.id);
     eq([await stats(west.token), await stats(east.token)], [0, 0], "no eligible worker");
     eq(db.query("select state from queue_items where id = ?").get(item.id), { state: "queued" }, "waiting");
+    eq(await diagnostic(), "No workers are currently authorized in east.", "removed enrollment takes effect");
     eq((await settings(regions)).status, 200, "restore approved pool");
     const other = item;
     const assigned = await lease(east.token);
@@ -2186,6 +5043,25 @@ await leg("GP5 a start of 2 issues with 3 tries reaches each queued start as 3; 
   a.close();
 });
 
+await leg("a queued issue batch reopens exact items without enqueuing a changed selection", async () => {
+  const a = mk({ queue: true }), db = a.db.$client;
+  const request_id = "ce5db205-878f-4a80-a797-cce1752b101a", path = `/v1/start-receipts/${request_id}`;
+  const body = { repo: "acme/api", numbers: [24, 25], request_id };
+  try {
+    const sent = await call(a, "POST", "/v1/repos/start-issues", { body });
+    const retained = await call(a, "GET", `${path}?issues=acme%2Fapi`);
+    eq([sent.status, sent.body.client_request_id, retained.status, retained.body.mode, retained.body.state], [200, request_id, 200, "queued", "accepted"], "durable queue acceptance");
+    const issueIds = (response: any) => response.map((i: any) => [i.number, i.status, i.item_id]);
+    eq(issueIds(retained.body.issue_batch.issues), issueIds(sent.body.issues), "each original issue reopens its exact queue item");
+    const changed = await call(a, "POST", "/v1/repos/start-issues", { body: { ...body, numbers: [26] } });
+    const foreign = await call(a, "POST", "/v1/repos/start-issues", { body: { ...body, repo: "acme/other" } });
+    eq([changed.status, changed.body.code, foreign.status, (await call(a, "GET", `${path}?issues=acme%2Fother`)).status],
+      [409, "start_request_reserved", 409, 404], "changed issues and destinations cannot reuse the request");
+    eq(db.query("select ref from queue_items where kind='start' order by rowid").values(), [["acme/api#24"], ["acme/api#25"]], "one enqueue per original issue");
+  } finally { a.close(); }
+});
+
 for (const l of out) console.log(l);
 // a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here, non-zero when any leg failed (review S8)
+if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
 process.exit(out.some((l) => l.startsWith("FAIL ")) ? 1 : 0);

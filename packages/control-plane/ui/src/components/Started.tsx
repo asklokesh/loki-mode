@@ -1,7 +1,7 @@
 // The line that says what was started and links to it. It lives outside the start box, so it is still there when Home draws
 // again or the dialog has closed (lib/started.ts keeps the start and reads its poll address until the run is known).
 import { useState } from "react";
-import { clearStarted, useStarted } from "../lib/started";
+import { clearStarted, requestedGoalHref, useStarted } from "../lib/started";
 import { href } from "../lib/router";
 import { CopyButton, Fold, IconButton } from "./Controls";
 import { CommandSaid } from "./Status";
@@ -19,7 +19,8 @@ export function StartedLine({ onFollow }: { onFollow?: () => void }) {
       <div className="lk-line">
         <p className={`lk-grow${bad ? " lk-name" : ""}`}>
           {bad ? `${s.said ?? "The start did not go through."} Nothing is running for ${said}.`
-            : s.phase === "queued" ? `${s.said ?? "Queued."} ${said}`
+            : s.phase === "queued" ? <>{s.said ?? "Queued."} {said}. <a href={s.requestedGoal ? requestedGoalHref(s.requestedGoal) : "#work/queued"}
+              onClick={() => onFollow?.()}>{s.requestedGoal ? "Open original goal request" : "Open queued work"}</a></>
             : s.said ? <>{s.said} {said}. <a href={link} onClick={() => onFollow?.()}>Follow it</a></>
             : <>Loki is {verb} {said}{s.where ? ` in ${s.where}` : ""}. {s.phase === "starting" ? "It is starting. " : ""}<a href={link} onClick={() => onFollow?.()}>Follow it</a></>}
         </p>

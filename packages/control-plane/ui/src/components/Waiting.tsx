@@ -1,15 +1,25 @@
 // Waiting {repo?}   queued work held behind a piece that touches the same files. New file: no list shows what waits on what.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getWaiting, type WaitingAnswer } from "../lib/footprint";
 import { Button } from "./Controls";
 import { Quiet } from "./Status";
 
 export function Waiting({ repo }: { repo?: string }) {
-  const [a, setA] = useState<WaitingAnswer | null>(null), [err, setErr] = useState<string | null>(null);
-  const load = useCallback(() => { getWaiting(repo).then((x) => { setA(x); setErr(null); }).catch((e: unknown) => setErr((e as Error).message)); }, [repo]);
-  useEffect(() => { load(); }, [load]);
+  const [read, setRead] = useState<{ repo: string | undefined; answer: WaitingAnswer | null; failed: boolean } | null>(null);
+  const request = useRef(0);
+  const load = useCallback(() => {
+    const id = ++request.current;
+    setRead(null);
+    void getWaiting(repo).then(
+      answer => { if (request.current === id) setRead({ repo, answer, failed: false }); },
+      () => { if (request.current === id) setRead({ repo, answer: null, failed: true }); },
+    );
+  }, [repo]);
+  useEffect(() => { load(); return () => { request.current++; }; }, [load]);
 
-  if (err && !a) return <div className="lk-pad"><Quiet action={<Button small onClick={load}>Try again</Button>}>The waiting work could not be read.</Quiet></div>;
+  const current = read?.repo === repo ? read : null;
+  if (current?.failed) return <div className="lk-pad"><Quiet action={<Button small onClick={load}>Try again</Button>}>The waiting work could not be read.</Quiet></div>;
+  const a = current?.answer;
   if (!a || !a.on) return null; // switched off, or not read yet: the work list stays as it is
   const held = a.rows.filter((r) => r.behind);
   if (held.length === 0) return null;

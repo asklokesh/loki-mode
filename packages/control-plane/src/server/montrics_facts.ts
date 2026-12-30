@@ -11,15 +11,15 @@ import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
 import { wideOfChange } from "../../../../loki-ts/src/wide/types.ts";
 import { personOfRun } from "../../../../loki-ts/src/e10ext/runner_report.ts";
 import type { deliveredFact } from "../../../../loki-ts/src/ship/deliver.ts";
-import { deployEnds, readShipJournal, type DeployEnd } from "../../../../loki-ts/src/ship/ledger.ts";
+import { deployEnds, readShipJournal, type DeployEnd, type ReadLine } from "../../../../loki-ts/src/ship/ledger.ts";
 import { paymentIncidents } from "../../../../loki-ts/src/ship/after_ship.ts";
-import { recordsHere } from "../../../../loki-ts/src/util/repo_record.ts";
+import { recordsHere, registeredCheckouts, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { riskOf } from "./risk_reading.ts";
 import { covers, within, type View } from "../db/company.ts";
 import type { Db } from "../db/migrate.ts";
 import { holdsOf, tenantOf } from "../db/tenancy.ts";
 import { currentActor } from "./actor.ts";
-import { changes, events, localRepos, orgs, runs, scorecards, teamRepos, teams } from "../db/schema.ts";
+import { changes, events, localRepos, orgs, projectRepos, runs, scorecards, teamRepos, teams } from "../db/schema.ts";
 import { readResult } from "./integrity.ts";
 import { ruleOf, type Rule } from "./routes/stats.ts";
 import { titleOf } from "./runs.ts";
@@ -73,8 +73,33 @@ function outcomesOf(db: Db, view: View | undefined, urls: readonly string[], rec
   return out;
 }
 
-/** The deploys of one repository's ship record on this machine (routes/ship.ts shipRecords). repo is null for a folder with no remote. */
-export interface ShipRecord { repo: string | null; ends: DeployEnd[]; delivered?: ReturnType<typeof deliveredFact>[] }
+type ShipHold = "repository_scope" | "journal_unconfirmed" | "change_unconfirmed";
+/** Canonical repository keys stay attached until observations are scoped to the viewer. */
+export interface ShipRecord {
+  key: string; repo: string | null; ends: DeployEnd[]; delivered: ReturnType<typeof deliveredFact>[];
+  state: "public" | "local" | Exclude<ShipHold, "change_unconfirmed">; observed: boolean;
+  ambiguousEnds?: DeployEnd[];
+  localActs?: string[];
+}
+
+/** One signed deployment identity must resolve before it contributes to a cohort. */
+export function observedDeployEnds(lines: readonly ReadLine[]) {
+  const localOnly = (line: ReadLine) => line.data.scope === "offline_simulation" || line.data.scope === "rehearsal" ||
+    line.data.rehearsal === true || line.data.provider === "rehearsal";
+  const real = lines.filter(line => !localOnly(line));
+  const localActs = lines.filter(line => localOnly(line) && ["deploy", "accept", "rollback"].includes(line.kind) && line.data.end !== "started")
+    .map(({ id }) => id);
+  const counts = new Map<string, number>();
+  const candidates = deployEnds(real);
+  for (const end of candidates) counts.set(end.id, (counts.get(end.id) ?? 0) + 1);
+  for (const id of localActs) if (counts.has(id)) counts.set(id, (counts.get(id) ?? 0) + 1);
+  return { real, localActs, ends: candidates.filter(end => counts.get(end.id) === 1),
+    ambiguousEnds: candidates.filter(end => counts.get(end.id) !== 1) };
+}
+export type MontricsFacts = Facts & {
+  ship_holds: { org: string | null; repo: string | null; reason: ShipHold; at?: string }[];
+};
+const deployIdentity = (d: { id: string; org: string | null; repo: string | null }): string => JSON.stringify([d.org, d.repo, d.id]);
 const deployStatus = (s: string | null): Deploy["status"] | null => {
   if (s === "succeeded" || s === "deployed") return "live";
   if (s === "rolled_back" || s === "deploy_rolled_back") return "taken_back";
@@ -84,7 +109,7 @@ const deployStatus = (s: string | null): Deploy["status"] | null => {
 
 /** A long goal as Needs you and Work count it: it stands for its parts, and waits once for each thing it asks of a person (routes/work.ts goalWaits). open: it has not ended. */
 interface Standing { id: string; goal: string; repo: string | null; open: boolean; waits: { id: string; on: "answer" | "decide" | "held"; why: string; run_id: string | null; since: string | null }[] }
-const ON = { question: "answer", approval: "decide", hold: "held", plan: "decide" } as const;
+const ON = { question: "answer", approval: "decide", hold: "held", plan: "decide", outcome: "held" } as const;
 const standingOf = (g: GoalView): Standing => ({
   id: g.program_id, goal: g.goal, repo: g.origin?.toLowerCase() ?? null, open: g.bucket === "needs" || g.bucket === "running",
   waits: g.bucket === "needs" ? goalWaits(g).map((w) => ({ id: w.id, on: ON[w.kind], why: w.asked ?? w.why, run_id: w.run_id, since: w.since })) : [],
@@ -97,7 +122,7 @@ function titlesOf(db: Db, want: ReadonlySet<string>): Map<string, string | null>
   return out;
 }
 
-function build(db: Db, view: View | undefined, now: number, goals: readonly Standing[], ships: readonly ShipRecord[]): Facts {
+function build(db: Db, view: View | undefined, now: number, goals: readonly Standing[], ships: readonly ShipRecord[]): MontricsFacts {
   const rows = db.select().from(runs).where(view ? within(view, runs.orgId, runs.originRepo) : undefined).all();
   rows.sort((a, b) => cmp(a.startedAt ?? "", b.startedAt ?? "") || cmp(b.sourceId, a.sourceId) || cmp(b.runId, a.runId)); // oldest first, exactly the reverse of Work's order, so the newest try is the same one
   const groups = new Map<string, Run[]>();
@@ -190,28 +215,96 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     pieces.push({ id: `paused:${k}`, title: titles.get(k) ?? r.issueRef ?? r.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: null, goal_id: null, tries: [], run: { source_id: r.sourceId, run_id: r.runId, model: r.model, person: personOfRun(r) }, pr: null, waiting: { on: "paused", since: p.at, why: pausedSay(p.why) } });
   }
 
-  const pieceOfChange = new Map<string, string>();
-  for (const [id, list] of groups) for (const r of list) if (r.changeId) pieceOfChange.set(r.changeId, id);
-  // A deploy made on this machine is in its ship record with what became of it since; the same deploy told to a Change keeps its place there and is one deploy.
-  const deploys: Deploy[] = [], told = new Map<string, Deploy>(), runAt = new Map<string, { piece: string; source_id: string }>(), actAt = (repo: string | null, env: string | null, at: string): string => JSON.stringify([repo, env, Date.parse(at)]);
-  for (const [id, list] of groups) for (const r of list) runAt.set(r.runId, { piece: id, source_id: r.sourceId });
+  const pieceOfChange = new Map<string, Set<string>>();
+  const runAt = new Map<string, { piece: string | null; row: Run }[]>();
+  const scopedRunKey = (org: string | null, repo: string | null, id: string): string => JSON.stringify([org, repo, id]);
+  for (const [id, list] of groups) {
+    const scope = new Set(list.map(r => JSON.stringify([r.orgId, r.originRepo?.toLowerCase() ?? null])));
+    for (const r of list) {
+      const repo = r.originRepo?.toLowerCase() ?? null;
+      if (scope.size === 1 && r.changeId && !r.tampered && !r.conflict) {
+        const key = scopedRunKey(r.orgId, repo, r.changeId), candidates = pieceOfChange.get(key) ?? new Set<string>();
+        candidates.add(id); pieceOfChange.set(key, candidates);
+      }
+      const key = scopedRunKey(r.orgId, repo, r.runId), candidates = runAt.get(key) ?? [];
+      candidates.push({ piece: scope.size === 1 ? id : null, row: r }); runAt.set(key, candidates);
+    }
+  }
+  const onePiece = (org: string | null, repo: string | null, change: string): string | null => {
+    const seen = pieceOfChange.get(scopedRunKey(org, repo, change));
+    return seen?.size === 1 ? [...seen][0]! : null;
+  };
+  const oneRun = (org: string | null, repo: string | null, run: string, trace?: string | null) => {
+    const seen = runAt.get(scopedRunKey(org, repo, run));
+    const candidate = seen?.length === 1 ? seen[0] : undefined;
+    return candidate && !candidate.row.tampered && !candidate.row.conflict && (!trace || candidate.row.traceId === trace) ? candidate : undefined;
+  };
+  const deploys: Deploy[] = [], told = new Map<string, (string | null)[]>();
+  const ship_holds: MontricsFacts["ship_holds"] = [];
+  const localShipIds = new Set<string>();
+  const actAt = (org: string | null, repo: string | null, env: string | null, at: string): string =>
+    JSON.stringify([org, repo, env, Date.parse(at)]);
   const delivered: Delivered[] = [];
+  const owners = new Map<string, Set<string>>();
+  if (ships.length) for (const r of db.select({ repo: projectRepos.repo, org: projectRepos.orgId }).from(projectRepos).all()) {
+    const repo = r.repo.toLowerCase(), memberships = owners.get(repo) ?? new Set<string>();
+    memberships.add(r.org); owners.set(repo, memberships);
+  }
+  const orgFor = (repo: string | null): string | null => {
+    const members = repo ? owners.get(repo) : undefined;
+    return members?.size === 1 ? [...members][0]! : null;
+  };
+  let shipRecords = 0;
   for (const s of ships) {
-    const org = tenantOf(db, s.repo);
+    const org = orgFor(s.repo);
+    const candidates = s.repo ? owners.get(s.repo) : undefined;
+    if (candidates && candidates.size > 1) {
+      if (s.observed) for (const candidate of candidates)
+        if (!view || covers(view, candidate, s.repo)) ship_holds.push({ org: candidate, repo: s.repo, reason: "repository_scope" });
+      continue;
+    }
     if (view && !covers(view, org, s.repo)) continue;
-    for (const d of s.delivered ?? []) delivered.push({ ...d, org, repo: s.repo, piece_id: (d.run_id ? runAt.get(d.run_id)?.piece : undefined) ?? null });
+    if (s.state === "repository_scope" || s.state === "journal_unconfirmed") {
+      if (s.observed) ship_holds.push({ org, repo: s.repo, reason: s.state });
+      continue;
+    }
+    if (s.observed) shipRecords++;
+    for (const id of s.localActs ?? []) {
+      localShipIds.add(deployIdentity({ id, org, repo: s.repo }));
+    }
+    for (const d of s.ambiguousEnds ?? []) {
+      ship_holds.push({ org, repo: s.repo, reason: "journal_unconfirmed", at: d.at });
+      for (const at of d.acts) {
+        const key = actAt(org, s.repo, d.environment, at), matches = told.get(key) ?? [];
+        matches.push(null);
+        told.set(key, matches);
+      }
+    }
+    for (const d of s.delivered) delivered.push({ ...d, org, repo: s.repo,
+      piece_id: s.repo && d.run_id ? oneRun(org, s.repo, d.run_id)?.piece ?? null : null });
     for (const d of s.ends) {
-      const run = d.run ? runAt.get(d.run) : undefined;
-      const row: Deploy = { id: d.id, piece_id: run?.piece ?? pieceOfChange.get(d.work ?? "") ?? null, org, repo: s.repo, env: d.environment, at: d.at, status: d.status, run: run ? { source_id: run.source_id, run_id: d.run! } : null, trace_id: d.trace_id };
+      const run = s.repo && d.run ? oneRun(org, s.repo, d.run, d.trace_id) : undefined;
+      const piece = run?.piece ?? (!d.run && s.repo && d.work ? onePiece(org, s.repo, d.work) : null);
+      const row: Deploy = { id: d.id, piece_id: piece, org, repo: s.repo, env: d.environment, at: d.at, status: d.status,
+        run: run ? { source_id: run.row.sourceId, run_id: run.row.runId } : null, trace_id: d.trace_id };
       deploys.push(row);
-      for (const at of d.acts) told.set(actAt(s.repo, d.environment, at), row);
+      for (const at of d.acts) {
+        const key = actAt(org, s.repo, d.environment, at), matches = told.get(key) ?? [];
+        matches.push(d.work); told.set(key, matches);
+      }
     }
   }
   for (const c of db.select().from(changes).where(view ? within(view, changes.orgId, changes.repo) : undefined).all()) {
     const status = deployStatus(c.deployStatus);
-    const known = status && c.deployAt ? told.get(actAt(c.repo?.toLowerCase() ?? null, c.deployEnv, c.deployAt)) : undefined;
-    if (known) known.piece_id ??= pieceOfChange.get(c.changeId) ?? null;
-    else if (status && c.deployAt) deploys.push({ id: c.changeId, piece_id: pieceOfChange.get(c.changeId) ?? null, org: c.orgId, repo: c.repo?.toLowerCase() ?? null, env: c.deployEnv, at: c.deployAt, status });
+    if (!status || !c.deployAt) continue;
+    const repo = c.repo?.toLowerCase() ?? null;
+    const time = actAt(c.orgId, repo, c.deployEnv, c.deployAt);
+    const known = told.get(time);
+    if (known?.length === 1 && known[0] === c.changeId) continue;
+    if (localShipIds.has(deployIdentity({ id: c.changeId, org: c.orgId, repo }))) continue;
+    // The legacy projection has no deployment scope. Even a trusted Change
+    // receipt cannot tell whether it describes real delivery or a rehearsal.
+    ship_holds.push({ org: c.orgId, repo, reason: "change_unconfirmed", at: c.deployAt });
   }
 
   // a machine that went silent, by the name a person knows it by: its runner's, else the folder it works in, and the repository. The id of its source says nothing to a reader.
@@ -229,7 +322,8 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   for (const t of db.select({ org: teams.orgId, id: teams.id, name: teams.name }).from(teams).all()) if (seenOrgs.has(t.org) && seenTeams.has(t.id) && t.name) { const have = names.teams[t.id]; names.teams[t.id] = have && have !== t.name ? `${have} or ${t.name}` : t.name; }
   const lastRun = rows.reduce((m, r) => (r.lastEventAt && r.lastEventAt > m ? r.lastEventAt : m), "");
   return {
-    now: iso(now), pieces, deploys, delivered, ship_records: ships.length, read_at: { runs: lastRun || iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
+    now: iso(now), pieces, deploys, delivered, ship_holds, ship_records: shipRecords,
+    read_at: { runs: lastRun || iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
     late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removedRuns(db, view), names,
   };
 }
@@ -237,7 +331,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
 /** Compare only observed deployment ends with an exact, signed run link. A team
  * is the current assignment of a repository. Never infer it from a name, an
  * issue reference, or the latest run of a group containing several attempts. */
-export function deliveryBaseline(db: Db, view: View | undefined, scope: Scope, period: Period, facts: Facts) {
+export function deliveryBaseline(db: Db, view: View | undefined, scope: Scope, period: Period, facts: MontricsFacts) {
   const team = scope.team;
   if (!team || scope.person || scope.model || scope.goal || scope.cause || scope.wait) return null;
   const split = Date.parse(period.from), until = Math.min(Date.parse(period.to), Date.parse(facts.now));
@@ -257,59 +351,77 @@ export function deliveryBaseline(db: Db, view: View | undefined, scope: Scope, p
   const owner = db.select().from(teams).where(and(eq(teams.id, team), eq(teams.orgId, org))).get();
   if (!owner || !(Date.parse(owner.createdAt) <= from)) return null;
   const records = recordsHere();
+  const enterpriseSlugs = new Set(registeredCheckouts().flatMap(dir => {
+    try {
+      const id = repoId(dir);
+      return id.local || id.host.toLowerCase() === "github.com" ? [] : [id.segments.join("/").toLowerCase()];
+    } catch { return []; }
+  }));
   const incomplete = removedRuns(db, { orgs: [org], repos: null }) > 0;
   const assignments = db.select().from(teamRepos).where(eq(teamRepos.orgId, org)).all();
   for (const assignment of visible) {
     const repo = assignment.repo.toLowerCase();
     const owners = assignments.filter(t => t.repo.toLowerCase() === repo);
     const local = records.filter(r => !r.key.startsWith("local/") && r.key.slice(r.key.indexOf("/") + 1).toLowerCase() === repo);
-    if (owners.length !== 1 || tenantOf(db, repo) !== org || local.length !== 1 ||
+    if (owners.length !== 1 || tenantOf(db, repo) !== org || enterpriseSlugs.has(repo) || local.length !== 1 ||
         local[0]!.key.toLowerCase() !== "github.com/" + repo) { missing.history++; continue; }
     const record = local[0]!, journal = readShipJournal(record.dir);
-    if (!journal.complete) { missing.history++; continue; }
+    // The baseline and run index are keyed by a hostless repository slug.
+    // An enrolled line cannot become a healthy legacy deployment merely
+    // because the legacy incident reader omits its corresponding failure.
+    if (!journal.complete || journal.lines.some(line =>
+      (line.kind === "deploy" || line.kind === "journey") && line.data.incident_scope !== undefined)) {
+      missing.history++; continue;
+    }
     let incidents: ReturnType<typeof paymentIncidents>;
     try {
       incidents = paymentIncidents(record.dir, record.key);
       if (JSON.stringify(journal) !== JSON.stringify(readShipJournal(record.dir))) { missing.history++; continue; }
     } catch { missing.history++; continue; }
-    const ends = deployEnds(journal.lines);
-    const signed = new Set(ends.map(end => end.id));
+    const { ends, real, ambiguousEnds } = observedDeployEnds(journal.lines);
+    missing.history += new Set(ambiguousEnds.filter(end => Date.parse(end.at) >= from && Date.parse(end.at) < until)
+      .map(end => end.id)).size;
     // Change-only observations lack the signed deployment link. A missing
     // record must not turn the remaining measured rows into a complete trend.
-    missing.links += facts.deploys.filter(d => d.org === org && d.repo === repo && !signed.has(d.id) &&
+    missing.links += facts.ship_holds.filter(d => d.reason === "change_unconfirmed" && d.org === org && d.repo === repo && d.at &&
       Date.parse(d.at) >= from && Date.parse(d.at) < until).length;
     const linked = db.select().from(runs).where(and(eq(runs.orgId, org), eq(runs.originRepo, repo))).all();
     for (const end of ends) {
       const deployed = Date.parse(end.at);
       if (!Number.isFinite(deployed)) { missing.history++; continue; }
       if (deployed < from || deployed >= until) continue;
-      const line = journal.lines.findLast(l => l.id === end.id && l.kind === "deploy");
+      const line = real.findLast(l => l.id === end.id && l.kind === "deploy" && l.data.end !== "started");
       const candidates = linked.filter(r => r.runId === end.run);
       const r = candidates[0];
       if (!line?.target || !line.commit || candidates.length !== 1 || !r || r.tampered || r.conflict || !r.endedAt ||
+          (end.trace_id !== null && end.trace_id !== r.traceId) ||
           r.attested !== 1 || r.sigChecked !== 1 || line.data.verified !== true || !(Date.parse(r.endedAt) <= deployed)) { missing.links++; continue; }
       const piece = facts.pieces.find(p => p.org === org && p.repo === repo && p.teams.length === 1 && p.teams[0] === team &&
         p.tries.some(t => t.source_id === r.sourceId && t.run_id === r.runId));
       if (!piece || piece.distrusted) { missing.links++; continue; }
       const risk = riskOf(db, r.sourceId, r.runId, null, actor)?.tier;
       if (!risk) { missing.risk++; continue; }
-      const matches = incidents.filter(i => i.target === line.target && i.environment === end.environment && i.release === line.commit);
-      const sameBuild = journal.lines.filter(l => l.kind === "deploy" && l.data.end !== "started" && l.data.rehearsal !== true &&
-        l.target === line.target && l.environment === end.environment && l.commit === line.commit);
+      const sameScope = incidents.filter(i => i.target === line.target && i.environment === end.environment && i.release === line.commit);
+      const matches = sameScope.filter(i => i.deploy_id === line.id);
       const cutoff = deployed < split ? split : until;
-      const failure = matches.length === 1 && matches[0]!.team === team && sameBuild.length === 1 &&
-        Date.parse(matches[0]!.opened) >= deployed && Date.parse(matches[0]!.opened) < cutoff ? matches[0] : undefined;
-      // Later events are not evidence for either earlier window. A shared build
-      // or another team's incident cannot be attributed to this deployment.
-      const ambiguous = matches.length > 0 && !failure || end.acts.some(at => !Number.isFinite(Date.parse(at)) || Date.parse(at) >= cutoff);
-      const failed = ambiguous || end.status === "replaced" ? null :
-        !!failure || end.status !== "live" || line.data.end !== "accepted";
+      const failures = matches.filter(i => i.team === team &&
+        Date.parse(i.opened) >= deployed && Date.parse(i.opened) < cutoff);
+      // A legacy match supplies no deployment ID. Its possible overlap leaves
+      // the outcome unknown; another deployment with the same build is distinct.
+      const ambiguous = matches.length !== failures.length || sameScope.some(i => !i.deploy_id) ||
+        end.acts.some(at => !Number.isFinite(Date.parse(at)) || Date.parse(at) >= cutoff);
+      // Several confirmed incidents still affect just one deployment. Recovery
+      // stays unknown until every incident attributed to it is confirmed closed.
+      const failed = failures.length > 0 ? true : ambiguous || end.status === "replaced" ? null :
+        end.status !== "live" || line.data.end !== "accepted";
+      const incidentAt = failures.length ? Math.min(...failures.map(i => Date.parse(i.opened))) : null;
+      const recoveredAt = !ambiguous && failures.length && failures.every(i => i.recovered_at)
+        ? Math.max(...failures.map(i => Date.parse(i.recovered_at!))) : null;
       const pr = piece.pr;
       const rework = pr?.state === "merged" && r.prUrl === pr.url && pr.checked_at &&
         Date.parse(pr.checked_at) >= deployed && Date.parse(pr.checked_at) < cutoff ? pr.fixed : null;
       const row = { id: end.id, team, repo, risk, started: r.startedAt ? Date.parse(r.startedAt) : null,
-        deployed, failed, rework, incident_at: failure ? Date.parse(failure.opened) : null,
-        verified_recovery: failure?.recovered_at ? Date.parse(failure.recovered_at) : null };
+        deployed, failed, rework, incident_at: incidentAt, verified_recovery: recoveredAt };
       let group = groups.find(g => g.repo === repo && g.target === line.target && g.environment === end.environment && g.risk === risk);
       if (!group) {
         group = { repo, target: line.target, environment: end.environment, risk, rows: [] };
@@ -344,22 +456,22 @@ export function ruleFor(db: Db, view: View | undefined, period?: { from: string;
   return ruleOf(db, rows);
 }
 
-const cache = new WeakMap<object, Map<string, { at: number; facts: Facts }>>();
+const cache = new WeakMap<object, Map<string, { at: number; facts: MontricsFacts }>>();
 /** The next question reads the store again: called after every request that changed something on this Hub (app.ts), so Montrics and Needs you say the same at once. */
 export const forgetFacts = (db: Db): void => void cache.delete(db.$client);
 /** Every piece of work in the caller's view with its tries, pull request, deploys and what became of them. Kept per view until something changes on this Hub, 30 seconds at
  *  most (another server of the same store, or a pull request read in the background, may change it too); a caller that names `now` (a fixture, a check that must see the
  *  store as it is) gets a fresh read. goals: the long goals the caller sees (routes/work.ts goalsSeenBy); each stands for its parts, as on Work and in Needs you. ships: the ship records of
- *  this machine, read only when the facts are made again. */
-export function factsOf(db: Db, view: View | undefined, now?: number, goals: readonly GoalView[] = [], ships?: () => ShipRecord[]): Facts {
+ *  this machine, reread before every host-scoped deployment projection. */
+export function factsOf(db: Db, view: View | undefined, now?: number, goals: readonly GoalView[] = [], ships?: () => ShipRecord[]): MontricsFacts {
   const standing = goals.map(standingOf);
-  if (now !== undefined) return build(db, view, now, standing, ships?.() ?? []);
-  const at = Date.now(), key = JSON.stringify([view ?? null, standing, ships !== undefined]);
+  if (now !== undefined || ships) return build(db, view, now ?? Date.now(), standing, ships?.() ?? []);
+  const at = Date.now(), key = JSON.stringify([view ?? null, standing]);
   let per = cache.get(db.$client);
   if (!per) { per = new Map(); cache.set(db.$client, per); }
   const hit = per.get(key);
   if (hit && at - hit.at < FACTS_TTL_MS) return hit.facts;
-  const facts = build(db, view, at, standing, ships?.() ?? []);
+  const facts = build(db, view, at, standing, []);
   for (const [k, v] of per) if (at - v.at >= FACTS_TTL_MS) per.delete(k);
   per.set(key, { at, facts });
   return facts;

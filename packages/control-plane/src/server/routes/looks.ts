@@ -115,7 +115,7 @@ export function mount(ctx: RouteCtx): void {
   const subject = (kind: Kind, id: string): Subject | null => {
     const a = currentActor(), own = a && a.kind !== "owner" ? a.orgId : null;
     if (kind === "proposal") {
-      const p = sqlite.query("select org_id, repo, title, why from proposals where id = ? and org_id = ?").get(id, own ?? tenantOf(db, null) ?? "") as { org_id: string; repo: string | null; title: string; why: string } | null;
+      const p = sqlite.query("select org_id, repo, title, why from proposals where id = ? and org_id = ? and (kind is null or kind <> 'feedback')").get(id, own ?? tenantOf(db, null) ?? "") as { org_id: string; repo: string | null; title: string; why: string } | null;
       return p ? { org: p.org_id, repo: p.repo, fields: [["title", p.title], ["why", p.why]] } : null;
     }
     const f = sqlite.query("select org_id, repo, tool, rule, file, line, severity, text from scan_findings where key = ?").get(id) as { org_id: string; repo: string; tool: string; rule: string; file: string; line: number | null; severity: string; text: string } | null;

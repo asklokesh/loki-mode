@@ -25,13 +25,32 @@ minus five reservations leaves the same two units on the shelf and the product p
 preview, staging and rollback in disposable projects. This [offline example](DEPLOYMENT.md#try-the-whole-flow-locally)
 needs no model account. The optional `--live` route above is separate and may incur model charges.
 
-Step 3 or step 4 gives the first label: VERIFIED, TESTED, NOT PROVEN or FAILED. On a first run each step prints how long it has been since the install, and
-the run that gives the first label prints the total (`First label: TESTED, 9 min 12 s after the install.`). The times stay on your machine, in
-`~/.loki/first-label.json`. After the first label nothing more is printed.
+Step 3 or step 4 can produce a first label such as VERIFIED, TESTED, NOT PROVEN or FAILED. The local clock starts at the inferred install time when available, or at the first timed `loki doctor` or engine start. The first label prints the total, for example `First label: TESTED, 9 min 12 s after the install.` Exact times stay on your machine in `~/.loki/first-label.json`. The clock can include a failed result and does not cover Hub profile setup or a first useful result for an approved pilot.
 
 Run `loki doctor --fix` from the project folder if you want local defaults. From your home directory it skips project settings and leaves the legacy `~/.loki/config` file alone. If a project settings path is occupied, inspect it before moving anything. A blocked repair exits with code 1.
 
-Fifteen minutes is the target; nobody outside the project has been timed yet. If a step stops you, `loki doctor` names the fix.
+Fifteen minutes is the quickstart target for a first label. If a step stops you, `loki doctor` names the fix.
+
+### Measure a first-use pilot
+
+Before inviting participants, record the candidate revision, authorized repositories, consent, task, minimum enrollment, observation window and criteria for a useful result. Use the same clock start and stop criteria for everyone. At enrollment mark the prerequisites ready or blocked. Keep that cohort even if the participant resolves a blocker. Count every participant, including those who stop before producing a useful result. Keep participant identities, repositories and raw local clocks in the approved pilot records.
+
+Run `loki onboard pilot-summary FILE` on the anonymized observations. Set `source` to `rehearsal` for synthetic rows and `consented_pilot` for approved observations. Each row needs an opaque unique ID, initial cohort, elapsed seconds and one outcome. Use `useful` only when the predeclared criteria are met. The other outcomes record `prerequisite`, `stopped`, `time_limit` or `no_useful_result`.
+
+```json
+{
+  "schema": "loki.first-use-pilot/1",
+  "source": "rehearsal",
+  "attempts": [
+    {"id":"p1","cohort":"ready","elapsed_seconds":210,"outcome":"useful"},
+    {"id":"p2","cohort":"blocked","elapsed_seconds":600,"outcome":"prerequisite"}
+  ]
+}
+```
+
+The report includes each cohort's enrollment, unfinished reasons, median among completed useful attempts and count of useful results strictly under 600 seconds. For the ready cohort, a majority of **all** enrolled participants must reach a useful result under 600 seconds to establish the ten-minute median target conservatively. Report cohort sizes and unfinished reasons with any approved pilot outcome.
+
+The summary runs locally on the supplied file. Setup completion, a bundled sample and a passed prerequisite check are intermediate milestones. Aggregate usage reporting groups activation by coarse time buckets and does not provide the enrollment or elapsed times for this pilot.
 
 One page: install, check, run, read the result, verify it. Everything else is in the [user guide](v10/GUIDE.md), and every command is in the [CLI reference](CLI-REFERENCE.md).
 

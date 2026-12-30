@@ -22,7 +22,7 @@ export const commitOf = (repoDir: string, rev: string): string | null => {
 
 /** The change between two commits (from nothing when base is null). Throws when git cannot read it: a change nobody can read is never "no change". */
 export function changeOf(repoDir: string, base: string | null, head: string): Change {
-  const range = [base ?? EMPTY_TREE, head];
+  const range = [base ?? EMPTY_TREE, head, "--"];
   const names = safeGit(repoDir, ["diff", "--name-status", "--no-renames", "-z", ...range]).split("\0").filter(Boolean);
   const files: ChangedFile[] = [];
   const blocks: ChangedFile[] = [];

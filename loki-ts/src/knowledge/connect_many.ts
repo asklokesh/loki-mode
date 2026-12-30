@@ -42,6 +42,8 @@ export interface ManyRecord {
   /** The host's own sentence about what it lists, shown beside the table. */
   said: string | null;
   done_at: string | null;
+  /** Opaque generation set before a reviewed Hub add can touch a row. */
+  add_attempt?: string;
 }
 export interface ManyDeps {
   env?: NodeJS.ProcessEnv;
@@ -118,7 +120,8 @@ export function placeKind(place: string): "folder" | "owner" | "file" | "one" | 
 }
 /** The sentence for a place placeKind called none. */
 export function refuseSentence(place: string): string {
-  try { if (statSync(resolve(place)).isDirectory()) return NO_CHECKOUTS; } catch { /* not a folder */ }
+  const p = place.trim();
+  try { if (p && statSync(resolve(p)).isDirectory()) return NO_CHECKOUTS; } catch { /* not a folder */ }
   return UNKNOWN_PLACE;
 }
 
@@ -172,7 +175,7 @@ function lock(k: Knowledge, id: string): () => void {
       let held: { pid?: unknown; host?: unknown } = {};
       try { held = JSON.parse(readFileSync(file, "utf8")) as typeof held; } catch { /* unreadable: taken over */ }
       let alive = false;
-      if (typeof held.pid === "number" && held.host === hostname() && held.pid !== process.pid) { try { process.kill(held.pid, 0); alive = true; } catch { alive = false; } }
+      if (typeof held.pid === "number" && held.host === hostname()) { try { process.kill(held.pid, 0); alive = true; } catch { alive = false; } }
       if (alive) throw new ManyBusy(`Another process (${String(held.pid)}) is adding this list right now. Wait for it, then run the same command.`);
       try { unlinkSync(file); } catch { /* a racing process took it */ }
     }
@@ -357,14 +360,23 @@ async function addRow(k: Knowledge, row: ManyRow, env: NodeJS.ProcessEnv): Promi
 /** Adds every row that waits (to add, waiting, or failed on an earlier go), one at a time, and writes the record after each. `each` is called once the row is on record.
  *  Safe to call again after a kill, a lost sign-in or a full disk: a row that is added stays added and a finished record adds nothing. When a sign-in or the host's
  *  answer stops the work, the rows after it wait; when the disk is full, that row fails and the rest wait. */
-export async function addListed(k: Knowledge, id: string, each: (row: ManyRow) => void = () => {}, deps: ManyDeps = {}): Promise<ManyRecord> {
+export async function addListed(k: Knowledge, id: string, each: (row: ManyRow) => void = () => {}, deps: ManyDeps = {},
+    claim?: { check: (current: ManyRecord) => void; saved: () => void }): Promise<ManyRecord> {
   const env = deps.env ?? process.env;
   let rec = readRecord(k, id);
   if (!rec) throw new ManyRefusal("There is no such list to add. List the place again.");
   if (rec.done_at !== null) return rec;
   const release = lock(k, id);
   try {
-    rec = readRecord(k, id)!;
+    rec = readRecord(k, id);
+    if (!rec) throw new ManyRefusal("There is no such list to add. List the place again.");
+    if (rec.done_at !== null) return rec;
+    if (claim) {
+      claim.check(rec);
+      rec.add_attempt = randomBytes(16).toString("hex");
+      save(k, rec);
+      claim.saved();
+    }
     let stop: { why: string } | null = null;
     for (const row of rec.rows) {
       if (!["to_add", "waiting", "failed"].includes(row.state)) continue;

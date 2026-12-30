@@ -88,7 +88,7 @@ PY
 # The publishing part of release.yml ends at publishing-done, which lets the next release start: it waits for every job that publishes, no such job waits for
 # a check, and an older version never takes a moving name. Plants: drop docker from its needs; put -t latest back in the fixed tags; unpin an action.
 rp="$(python3 - "$T" <<'PY'
-import json, os, pathlib, re, subprocess, sys, tempfile, textwrap
+import hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, textwrap
 y = open(".github/workflows/release.yml").read()
 jobs = dict(re.findall(r"\n  ([a-z][a-z0-9-]*):\n(.*?)(?=\n  [a-z][a-z0-9-]*:\n|\Z)", y.split("\njobs:", 1)[1], re.S))
 def needs(j):
@@ -117,6 +117,96 @@ for job, folder, report in (("pack-npm", "sbom-out", "npm"), ("release", "sbom/i
     want(report + " SBOM directory exists before scan", setup and setup.end() < steps.find(output))
 pack = jobs.get("pack-npm", "")
 want("npm publishing independent of Docker", needs("publish-npm") == {"pack-npm"})
+# Exercise only the two receipt steps. PATH has no system npm, git, registry
+# client or release tools. Even the tag script lives in this private fixture.
+publish = jobs["publish-npm"]
+def release_step(job, title):
+    _, step = job.split("      - name: " + title + "\n")
+    return step.split("\n      - ", 1)[0]
+def shell(step):
+    return textwrap.dedent(step.split("        run: |\n", 1)[1])
+pack_script = shell(release_step(pack, "Record the tarball sha256"))
+publish_script = shell(release_step(publish, "Verify digest, publish under next, then move latest and next if highest"))
+upload = release_step(pack, "Upload the tarball that is published")
+download = release_step(publish, "Download the packed tarball")
+want("immutable npm artifact handoff",
+     "tgz_artifact: ${{ steps.digest.outputs.artifact }}" in pack and
+     "tgz_sha256: ${{ steps.digest.outputs.sha256 }}" in pack and
+     "name: ${{ steps.digest.outputs.artifact }}" in upload and "overwrite: true" not in upload and
+     "name: ${{ needs.pack-npm.outputs.tgz_artifact }}" in download and
+     "PACK_ARTIFACT: ${{ needs.pack-npm.outputs.tgz_artifact }}" in publish and
+     "WANT_SHA256: ${{ needs.pack-npm.outputs.tgz_sha256 }}" in publish)
+with tempfile.TemporaryDirectory(dir=sys.argv[1]) as tmp:
+    base = pathlib.Path(tmp)
+    tools = base / "bin"
+    tools.mkdir()
+    for tool in ("bash", "tr", "grep", "cut"):
+        (tools / tool).symlink_to(pathlib.Path(shutil.which(tool)).resolve())
+    (base / "VERSION").write_text("1.2.3\n")
+    tarball = base / "npm-tarball/loki-mode-1.2.3.tgz"
+    tarball.parent.mkdir()
+    tarball.write_bytes(b"local package digest fixture")
+    digest = hashlib.sha256(tarball.read_bytes()).hexdigest()
+    output, summary, calls = (base / name for name in ("outputs", "summary", "calls"))
+    (base / "scripts").mkdir()
+    (base / "scripts/npm-dist-tags.sh").write_text(r'''
+[[ "$1" == 1.2.3 && "$LOKI_DISTTAG_TRIES" == 2 ]] || exit 2
+echo tags >> "$CALLS"
+''')
+    stub = r'''
+sha256sum() {
+    "$PYTHON" -IB -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest(), sys.argv[1])' "$1"
+}
+git() { [[ "$*" == "rev-parse HEAD" ]] && echo "$FIXTURE_HEAD"; }
+npm() {
+    echo "$1" >> "$CALLS"
+    case "$1" in
+        publish) [[ "$#" == 6 && "$2" == "$RUNNER_TEMP/npm-tarball/loki-mode-1.2.3.tgz" &&
+                    "${*:3}" == "--access public --tag next" && "$RESULT" == published ]] ;;
+        view) [[ "$*" == "view loki-mode@1.2.3 version --prefer-online" && "$RESULT" == preexisting ]] && echo 1.2.3 ;;
+        *) return 2 ;;
+    esac
+}
+'''
+    env = dict(PATH=str(tools), HOME=tmp, PYTHON=sys.executable, CALLS=str(calls), RUNNER_TEMP=tmp,
+               GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary), GITHUB_RUN_ID="1234", GITHUB_RUN_ATTEMPT="1",
+               GITHUB_SHA="a"*40, FIXTURE_HEAD="a"*40)
+    def invoke(script, **options):
+        return subprocess.run(["bash", "-c", stub + script], cwd=tmp, env={**env, **options},
+                              capture_output=True, text=True, timeout=10)
+    packed = invoke(pack_script)
+    values = dict(line.split("=",1) for line in output.read_text().splitlines())
+    want("pack attempt binds the original tarball", packed.returncode == 0 and
+         values == dict(sha256=digest, artifact="npm-tarball-1234-1"))
+    env.update(WANT_SHA256=values["sha256"], PACK_ARTIFACT=values["artifact"], GITHUB_RUN_ATTEMPT="2")
+    def publish_case(label, result, rc, actions, **overrides):
+        summary.write_text("")
+        calls.write_text("")
+        proc = invoke(publish_script, RESULT=result, **overrides)
+        logs = proc.stdout + proc.stderr
+        note = summary.read_text()
+        receipts = re.findall(r"^LOKI_NPM_PUBLISH (.*)$", logs, re.M)
+        good = proc.returncode == rc and calls.read_text().splitlines() == actions
+        if rc == 0 and result == "published":
+            attempt = overrides.get("GITHUB_RUN_ATTEMPT", env["GITHUB_RUN_ATTEMPT"])
+            expected = dict(schema="loki.npm-publisher/1", package="loki-mode", version="1.2.3", revision="a"*40,
+                            sha256=digest, run_id="1234", pack_attempt="1", publish_attempt=attempt, result="published")
+            good = (good and len(receipts) == 1 and logs.count("LOKI_NPM_PUBLISH") == 1 and
+                    sorted(json.loads(receipts[0], object_pairs_hook=list)) == sorted(expected.items()) and
+                    note.count(receipts[0]) == 1)
+        else:
+            good = good and "LOKI_NPM_PUBLISH" not in logs and "loki.npm-publisher/" not in logs + note
+        if rc == 0:
+            good = good and "npm " + result + " loki-mode@1.2.3." in note
+        want("npm publication custody " + label, good)
+    publish_case("same pack attempt", "published", 0, ["publish","tags"], GITHUB_RUN_ATTEMPT="1")
+    publish_case("previous pack attempt", "published", 0, ["publish","tags"])
+    publish_case("existing version", "preexisting", 0, ["publish","view","tags"])
+    publish_case("missing version", "failed", 1, ["publish","view"])
+    publish_case("other checkout", "published", 1, [], FIXTURE_HEAD="b"*40)
+    publish_case("other workflow", "published", 1, [], PACK_ARTIFACT="npm-tarball-1235-1")
+    publish_case("later pack attempt", "published", 1, [], PACK_ARTIFACT="npm-tarball-1234-3")
+    publish_case("other digest", "published", 1, [], WANT_SHA256="b"*64)
 for consumer, source in (("sbom_scan", "sbom_unpack"), ("sbom_upload", "sbom_scan")):
     want(consumer + " requires successful " + source, f"id: {consumer}\n        if: steps.{source}.outcome == 'success'" in pack)
 want("download only a successful upload", "steps.sbom_upload.outcome == 'success' && steps.sbom_upload.outputs.artifact-id != ''" in pack

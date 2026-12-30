@@ -732,8 +732,34 @@ done
 
 # ---------------------------------------------------------------------------
 echo "TEST: newcomer path (from a fresh install to the first label)"
+cat >"$T/first-use-pilot.json" <<'JSON'
+{"schema":"loki.first-use-pilot/1","source":"rehearsal","attempts":[
+  {"id":"r1","cohort":"ready","elapsed_seconds":120,"outcome":"useful"},
+  {"id":"r2","cohort":"ready","elapsed_seconds":600,"outcome":"useful"},
+  {"id":"r3","cohort":"ready","elapsed_seconds":520,"outcome":"stopped"},
+  {"id":"b1","cohort":"blocked","elapsed_seconds":600,"outcome":"prerequisite"},
+  {"id":"b2","cohort":"blocked","elapsed_seconds":790,"outcome":"useful"}]}
+JSON
+pilot="$(bash "$ROOT/bin/loki" onboard pilot-summary "$T/first-use-pilot.json")"; pilot_rc=$?
+if [ "$pilot_rc" = 0 ] && python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+r, b = d["by_cohort"]
+assert d["source"] == "rehearsal" and not d["ready_majority_under_ten_minutes"]
+assert (r["cohort"], r["enrolled"], r["useful"], r["unfinished"], r["completed_median_seconds"]) == ("ready", 3, 2, 1, 360)
+assert r["unfinished_by_reason"]["stopped"] == r["useful_within_600_seconds"] == 1
+assert (b["cohort"], b["enrolled"], b["useful"], b["unfinished"], b["completed_median_seconds"]) == ("blocked", 2, 1, 1, 790)
+assert b["unfinished_by_reason"]["prerequisite"] == 1
+ ' <<< "$pilot"; then
+    ok "first-use rehearsal counts unfinished attempts and treats exactly ten minutes as outside the target"
+else
+    bad "first-use rehearsal: rc=$pilot_rc $pilot"
+fi
+sed 's/"outcome":"useful"/"outcome":"stopped","outcome":"useful"/' "$T/first-use-pilot.json" > "$T/first-use-ambiguous.json"
+pilot="$(bash "$ROOT/bin/loki" onboard pilot-summary "$T/first-use-ambiguous.json" 2>/dev/null)"; pilot_rc=$?
+[ "$pilot_rc" = 2 ] && [ -z "$pilot" ] && ok "first-use rehearsal refuses duplicate outcome labels" || bad "first-use report accepted ambiguous labels"
 FL="$(bun -e '
-const { mkdtempSync, mkdirSync, readFileSync } = await import("node:fs"); const { join } = await import("node:path");
+const { mkdtempSync, mkdirSync, readFileSync, writeFileSync } = await import("node:fs"); const { join } = await import("node:path");
 const f = await import(process.argv[1] + "/loki-ts/src/util/first_label.ts"), T = process.argv[2];
 const home = () => mkdtempSync(join(T, "fl-")), root = join(home(), "node_modules", "loki-mode"); mkdirSync(root, { recursive: true });
 const t0 = (await import("node:fs")).statSync(root).birthtimeMs, out = [];
@@ -744,9 +770,15 @@ const kept = JSON.parse(readFileSync(join(env.HOME, ".loki", "first-label.json")
 out.push([kept.label, kept.seconds, kept.steps.length].join(","));
 const used = { HOME: home() }; mkdirSync(join(used.HOME, ".loki", "repos"), { recursive: true });
 out.push(f.firstRunStep("doctor", "Z", { env: used, root, now: t0 + 5000 }), f.firstRunStep("doctor", "Z", { env: { HOME: home(), CI: "true" }, root, now: t0 + 5000 }));
-out.push(f.firstRunStep("doctor", "Z", { env: { HOME: home() }, root: T, now: t0 + 5000 }));
+const fallback = { env: { HOME: home() }, root: T, now: t0 + 5000 };
+out.push(f.firstRunStep("doctor", "Z", fallback));
+const saved = join(fallback.env.HOME, ".loki", "first-label.json");
+const legacy = JSON.parse(readFileSync(saved, "utf8"));
+writeFileSync(saved, JSON.stringify({ ...legacy, since: "your first Loki command" }));
+out.push(f.firstRunStep("doctor", "Z", { ...fallback, now: t0 + 7000 }),
+  String(f.firstRunOpen({ ...fallback, now: t0 + 4000 })));
 console.log(out.join("|"));' "$ROOT" "$T" 2>&1)"
-[ "$FL" = "First run: 1 min 35 s since the install. Next: x|First run: 2 min 10 s since the install. Y.||First label: TESTED, 9 min 12 s after the install.|||TESTED,552,2|||First run: 0 s since your first Loki command. Z" ] \
+[ "$FL" = "First run: 1 min 35 s since the install. Next: x|First run: 2 min 10 s since the install. Y.||First label: TESTED, 9 min 12 s after the install.|||TESTED,552,2|||First run: 0 s since the first timed step. Z|First run: 2 s since the first timed step. Z|false" ] \
     && ok "first label: each step says the time so far, the first label says the total and only once; nothing in CI or on a machine that ran Loki before" || bad "first label: $FL"
 RD="$(bun -e '
 const f = await import(process.argv[1] + "/loki-ts/src/util/first_label.ts");
@@ -763,7 +795,7 @@ and 1 more after this. Loki names the next one when you start again.|A|true" ] \
 grep -q 'things to fix before this run can start:' "$ROOT/loki-ts/src/engine10/preflight.ts" && ok "first label: preflight still says the sentence firstFix reads" || bad "preflight no longer says 'things to fix before this run can start:'"
 ! grep -q 'loki tour --live\|Do the fixes above' "$ROOT/loki-ts/src/cli.ts" && ok "first label: doctor's two old roads are gone" || bad "cli.ts still holds an old doctor next line"
 flh="$T/fl-doctor"; mkdir -p "$flh"; fl_out="$(cd "$T" && env -u CI HOME="$flh" bun "$ROOT/loki-ts/src/cli.ts" doctor 2>/dev/null | tail -1)"
-case "$fl_out" in "First run: "*" since your first Loki command. "*) ok "first label: loki doctor on a new machine ends with the time so far and what is next" ;; *) bad "first label: doctor ended with: $fl_out" ;; esac
+case "$fl_out" in "First run: "*" since the first timed step. "*) ok "first label: loki doctor on a new machine ends with the time so far and what is next" ;; *) bad "first label: doctor ended with: $fl_out" ;; esac
 has_not "first label: the welcome names one next step" "$(sed -n '/^cmd_welcome_terminal() {/,/^}/p' "$ROOT/autonomy/loki")" "loki quickstart"
 has_not "first label: doctor's last line names no tour" "$fl_out" "loki tour"
 has_not "first label: doctor's last line asks for no issue number" "$fl_out" "owner/repo#N"

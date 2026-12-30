@@ -231,8 +231,25 @@ function Reading({ r, onDone }: { r: RiskView; onDone: () => void }) {
 /** The group an older server leaves out: what the need is, the way the server's own order reads it. */
 const groupOf = (n: Need): NeedGroup => n.group ?? (n.odd ? "harm" : n.kind === "question" ? "questions" : n.kind === "hold" ? "yes" : "review");
 const titleOf = (n: Need): string => firstSentence(n.id.startsWith("deploy:") ? `Deploy: ${n.title}` : n.about ?? n.title, 160);
-const seenRows = (n: Need) => (n.members?.length ? n.members : [{ id: n.id, run_id: n.run?.run_id }]).flatMap(({ id, run_id }) => run_id ? [{ id, run_id }] : []);
+const seenRows = (n: Need) => {
+  const members = n.members?.length ? n.members : [{ id: n.id, run_id: n.run?.run_id, source_id: n.run?.source_id }];
+  const attempts = members.flatMap(({ id, run_id, source_id }) => run_id && source_id ? [{ id, run_id, source_id }] : []);
+  return attempts.length === members.length ? attempts : [];
+};
 const canSee = (n: Need): boolean => n.kind !== "question" && n.items.length === 0 && (groupOf(n) === "stopped" || groupOf(n) === "old") && !!n.actions?.some((a) => a.id === "seen");
+/** Group by the recovery the server actually offers. A folded cause stays one row. */
+function stoppedStep(n: Need): string {
+  if (n.stand_in) return "Review runner access";
+  if (n.id.startsWith("provider-review:")) return "Confirm provider outcome";
+  if (n.id.startsWith("delivery:")) return "Review delivery";
+  if (n.jobs?.length || n.id.startsWith("job:")) return "Review recurring work";
+  const actions = n.actions ?? [];
+  if (actions.some((a) => a.id === "put_back")) return "Review queued retry";
+  if (actions.some((a) => a.id === "start_again" && a.ask.some((field) => field.name === "budget"))) return "Review cost limit";
+  if (actions.some((a) => a.id === "start_again" && a.ask.some((field) => field.name === "stronger"))) return "Review model choice";
+  if (actions.some((a) => a.id === "start_again" || a.id === "continue" || a.id === "go_on")) return "Review restart";
+  return "Inspect stopped work";
+}
 const firstLabel = (n: Need): string => n.actions?.find((a) => !a.instead)?.label ?? (n.kind === "question" ? "Answer" : "Open");
 
 /** The label and the count of a card, as the list of work shows them (server proof). A record that was changed reads from the run's own lines. */
@@ -412,7 +429,10 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
   const together = new Set<Need>([...alike.values()].flat());
   const heads: Group<Need>[] = [...alike].map(([k, v]) => ({ id: `alike:${k}`, label: v.length === v[0]!.alike!.size ? v[0]!.alike!.label : `${v.length} of ${v[0]!.alike!.label}`, count: v.length, rows: v, ...(stale ? {} : { action: <AcceptGroup rows={v} onDone={onDone} /> }) }));
   const groups: Group<Need>[] = NEED_GROUPS.map((g) => {
-    const mine = shown.filter((n) => groupOf(n) === g && !together.has(n)), count = !kind && counts ? counts[g] - [...together].filter((n) => groupOf(n) === g).length : mine.length;
+    const mine = shown.filter((n) => groupOf(n) === g && !together.has(n));
+    const loaded = mine.reduce((sum, n) => sum + (n.repeats ?? 1), 0);
+    const moved = [...together].filter((n) => groupOf(n) === g).reduce((sum, n) => sum + (n.repeats ?? 1), 0);
+    const count = counts && (!kind || kind === g) ? Math.max(0, counts[g] - moved) : loaded;
     const clear = mine.filter(canSee).flatMap(seenRows);
     return {
       id: g, label: GROUP_WORDS[g], count, rows: g === "old" && !oldOpen ? [] : mine,
@@ -422,11 +442,16 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
   }).filter((g) => g.count > 0 || g.rows.length > 0);
   groups.unshift(...heads);
   const row = (n: Need) => {
-    const facts = [factsOf(n), n.goal ? "Long goal" : null].filter(Boolean).join(" \u00b7 ");
-    const right = <>{wordFor(n)}<Time at={n.at} ago={false} />{stale ? null : <Button small={!touch} onClick={() => look(n)}>{firstLabel(n)}</Button>}</>;
+    const facts = [factsOf(n), groupOf(n) === "stopped" && (n.repeats ?? 1) < 2 ? firstSentence(n.lines?.next ?? "", 100) : null, n.goal ? "Long goal" : null].filter(Boolean).join(" \u00b7 ");
+    const right = <>{wordFor(n)}<Time at={n.at} ago={false} />{stale ? null : <Button small={!touch} onClick={() => look(n)} aria-label={`${groupOf(n) === "stopped" ? "Review" : firstLabel(n)}: ${titleOf(n)}`}>{groupOf(n) === "stopped" ? "Review" : firstLabel(n)}</Button>}</>;
     return <ListRow key={keyOf(n)} href={stale ? n.link : undefined} mark={sealFor(n)} title={titleOf(n)} facts={facts} right={right} />;
   };
-  const list = !!a && rows.length > 0, filtered = !!(person || repo || kind);
+  const stoppedRows = new Map<string, Need[]>();
+  for (const n of groups.find((g) => g.id === "stopped")?.rows ?? []) {
+    const step = stoppedStep(n);
+    stoppedRows.set(step, [...(stoppedRows.get(step) ?? []), n]);
+  }
+  const list = !!a && (rows.length > 0 || (a.count ?? a.total) > 0), filtered = !!(person || repo || kind);
   const elsewhere = a && !a.can.answer && a.others > 0 ? ` ${a.others} thing${s(a.others)} wait${a.others === 1 ? "s" : ""} on other people.` : "";
   const gone = told && told.state !== "waiting" ? told.say : null;
   return (
@@ -443,9 +468,14 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
         {error ? <Quiet action={<Button small kind="plain" onClick={onRetry}>Try again</Button>}>Could not refresh: {error}</Quiet> : null}
         {!a && !error ? <><Bar w="l" /><Bar w="l" /><Bar w="l" /><StillReading what="the work list" on /></> : null}
         {gone ? <p className="lk-f2">{gone}</p> : null}
-        {a && shown.length === 0 ? <p className="lk-f2">Nothing needs you.{elsewhere}</p> : null}
+        {a && shown.length === 0 ? <p className="lk-f2" role="status">{a.next_cursor && (kind ? !counts || counts[kind as NeedGroup] > 0 : list) ? "No matching decisions are loaded yet. Show more to keep looking." : stale ? "No decisions in the last available list." : filtered ? "No decisions match these filters." : `Nothing needs you.${elsewhere}`}</p> : null}
         {a && !stale ? <MergeGroup cards={mergeCards(shown)} onDone={onDone} /> : null}
-        {shown.length > 0 ? <ListRows label="Needs you">{groups.map((g) => <Fragment key={g.id}><ListGroup label={g.label} count={g.count} action={g.action} fold={g.fold} />{g.rows.map(row)}</Fragment>)}</ListRows> : null}
+        {groups.length > 0 ? <ListRows label="Needs you">{groups.map((g) => <Fragment key={g.id}>
+          <ListGroup label={g.label} count={g.count} action={g.action} fold={g.fold} />
+          {g.id === "stopped" ? <div data-stopped-groups="">
+            {[...stoppedRows].map(([step, items]) => <section key={step} aria-label={step}><h3 className="lk-sm lk-f2">{step}</h3>{items.map(row)}</section>)}
+          </div> : g.rows.map(row)}
+        </Fragment>)}</ListRows> : null}
         {list && !stale && a.next_cursor && onMore ? <div className="lk-pad"><Button disabled={loading} busy={loading} onClick={onMore}>Show more</Button></div> : null}
       </section>
       <Proposals />

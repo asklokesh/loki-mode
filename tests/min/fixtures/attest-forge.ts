@@ -135,8 +135,8 @@ async function signJob(o: { result?: Rec; id?: Rec; head?: string; fork?: boolea
   return { ...r, bundle: existsSync(file) ? readFileSync(file, "utf8") : null };
 }
 /** A forger's own job: any statement, signed with the identity GitHub gives that job. */
-async function forge(id: Rec, change: (s: Rec, p: Rec) => void = () => {}, o: { by?: Sigstore; log?: string; config?: string; res?: Rec } = {}): Promise<string> {
-  const ctx = { repo: String(id["repository"]), repoId: "42", visibility: "public", defaultBranch: String(id["ref"]).replace(/^refs\/heads\//, ""), workflowRef: String(id["workflow_ref"]), workflowSha: String(id["workflow_sha"]), event: String(id["event_name"]), runId: String(id["run_id"]), runAttempt: "1", prNumber: 7, headSha: A };
+async function forge(id: Rec, change: (s: Rec, p: Rec) => void = () => {}, o: { by?: Sigstore; log?: string; config?: string; res?: Rec; prNumber?: number } = {}): Promise<string> {
+  const ctx = { repo: String(id["repository"]), repoId: "42", visibility: "public", defaultBranch: String(id["ref"]).replace(/^refs\/heads\//, ""), workflowRef: String(id["workflow_ref"]), workflowSha: String(id["workflow_sha"]), event: String(id["event_name"]), runId: String(id["run_id"]), runAttempt: "1", prNumber: o.prNumber ?? 7, headSha: A };
   const res = o.res ?? result();
   const statement = S.buildPrStatement(res, JSON.stringify(res), ctx, o.log ?? "private") as Rec;
   change(statement, statement["predicate"] as Rec);
@@ -181,15 +181,30 @@ const must = (job: { rc: number; text: string; bundle: string | null }, what: st
   const digest = (s: string) => createHash("sha256").update(s).digest("hex");
   const permalink = "https://github.com/acme/shop/runs/1";
   const ref = { orgId: "one", head: A, base: BASE, check: permalink, bundle, sha256: digest(bundle), result: text, resultSha256: digest(text) };
+  const agentInput = { ...input, pr: { repo: REPO, number: 8 } };
+  const agentDecision = prDecision(agentInput), agentRecord = { ...agentInput, decision: agentDecision };
+  const agentBundle = await forge(identity({ run: "1002" }), undefined, { res: agentRecord, prNumber: 8 });
+  const agentText = JSON.stringify(agentRecord), agentPermalink = "https://github.com/acme/shop/runs/2";
+  const agentRef = { ...ref, check: agentPermalink, bundle: agentBundle, sha256: digest(agentBundle), result: agentText, resultSha256: digest(agentText) };
+  let currentAgent = agentRef;
   const token = "sdk-test-token";
   const hub = createApp({ dbPath: ":memory:", repoDir: SCRATCH, token, loopbackOnly: true,
-    prProofSource: { orgId: "one", repo: REPO, branch: BRANCH, root: sigstore.root, current: async (pr: number) => pr === 7 ? ref : null } });
+    prProofSource: { orgId: "one", repo: REPO, branch: BRANCH, root: sigstore.root, current: async (pr: number) => pr === 7 ? ref : pr === 8 ? currentAgent : null } });
   const local = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req, server) => hub.app.fetch(req, server) });
   try {
     const client = new AutonomiClient({ baseUrl: "http://127.0.0.1:" + local.port, token });
     const read = () => client.getPrDecision(REPO, 7, A, BASE, permalink);
     const got = await read();
     check("a signed current decision reaches the SDK through the Hub", got.outcome === "verified" && JSON.stringify(got) === JSON.stringify(decision), JSON.stringify(got));
+    const readAgent = () => client.getPrDecision(REPO, 8, A, BASE, agentPermalink);
+    const agent = await readAgent();
+    check("equivalent human and agent stand-ins yield matching signed decisions with separate evidence",
+      agent.outcome === got.outcome && agent.basis === got.basis && agent.head === got.head && agent.base === got.base &&
+      agent.evidence_ref !== got.evidence_ref && JSON.stringify(agent) === JSON.stringify(agentDecision), JSON.stringify([got, agent]));
+    currentAgent = { ...ref, check: agentPermalink };
+    check("one pull request cannot reuse another pull request's signed result", (await readAgent()).outcome === "unknown", "cross-PR replay");
+    currentAgent = { ...agentRef, base: B };
+    check("the prior agent decision does not apply after a target move", (await readAgent()).outcome === "unknown", "stale target");
     ref.result += " ";
     ref.resultSha256 = digest(ref.result);
     check("a changed result cannot inherit a signed decision", (await read()).outcome === "unknown", "the signed digest must match");

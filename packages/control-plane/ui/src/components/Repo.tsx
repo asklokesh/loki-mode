@@ -13,6 +13,8 @@ import { Button, FoldLine, MenuButton, PageHead, Tabs, type MenuItem } from "./C
 import { HolesLine } from "./Holes";
 import { Icon } from "./Icon";
 import { KnowledgeLine } from "./Knowledge";
+import { OrgReady } from "./OrgReady";
+import { VerifySetupView } from "./VerifySetup";
 import { LabelWord, StateWord } from "./LabelWord";
 import { Delivery } from "./Learning";
 import { Mark } from "./Mark";
@@ -119,6 +121,7 @@ interface RepoViewProps {
   issues?: ReactNode;
   /** wide changes that include this repository (WideForRepo) */
   wide?: ReactNode;
+  readiness?: ReactNode;
   hasMove?: boolean;
   /** when the work shown is a kept copy, the time it was read */
   asOf?: number | null;
@@ -141,12 +144,15 @@ function More({ onMore }: { onMore: () => void }) {
 }
 
 /** The repository page, pure in its props, so a test can draw it from fixed data. */
-export function RepoView({ name, d, tab = "work", part = null, folder = false, onShowWork, onHandIn, issues, wide, hasMove = false, asOf = null, onRetry, onMore }: RepoViewProps) {
+const readinessRepo = /^(?:([a-z0-9.-]+(?::[0-9]{1,5})?)\/)?([a-z0-9_.-]+\/[a-z0-9_.-]+)$/i;
+
+export function RepoView({ name, d, tab = "work", part = null, folder = false, onShowWork, onHandIn, issues, wide, readiness, hasMove = false, asOf = null, onRetry, onMore }: RepoViewProps) {
   useFrame({ title: name, repo: name, ownMain: !!onHandIn });
   const work = d.work, now = Date.now();
   const count = (s: WorkItem["state"]): number => work?.filter((w) => w.state === s).length ?? 0;
   const t: RepoTotals | null = d.totals ?? (work ? { waiting: count("waiting"), ready: count("ready"), running: count("running"), proven: work.filter(isProven).length, all: work.length, merged30: work.filter((w) => w.state === "merged" && inLast30(w, now)).length } : null);
   const code = name.includes("/") && !folder;
+  const qualified = readinessRepo.exec(name), checksRepo = qualified?.[1]?.toLowerCase() === "github.com" ? qualified[2]! : name;
   const start = onHandIn ? <Button kind="main" icon="plus" onClick={() => onHandIn(name)}>Start work here</Button> : null;
   const more: MenuItem[] = [
     ...(/^[\w.-]+\/[\w.-]+$/.test(name) ? [{ label: "Open on GitHub", icon: "ext" as const, onSelect: () => { window.open(`https://github.com/${name}`, "_blank", "noopener,noreferrer"); } }] : []),
@@ -161,17 +167,20 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
     <>
       <div className="lk-pad lk-nobot lk-long">
         <PageHead title={name} seal={t ? <RepoSeal size="page" c={t} /> : undefined}
-          facts={t ? <span>{needLine({ needs: t.waiting + t.ready, running: t.running, merged30: t.merged30, all: t.all })}</span> : undefined} actions={<>{start}<MenuButton ariaLabel="More" items={more} /></>} />
+          facts={t ? <span>{needLine({ needs: t.waiting + t.ready, running: t.running, merged30: t.merged30, all: t.all })}</span> : undefined} actions={<>{start}<MenuButton ariaLabel={`More actions for ${name}`} items={more} /></>} />
       </div>
-      <Tabs label="Repository" current={tab} tabs={tabs} />
+      <Tabs label={`Repository sections for ${name}`} current={tab} tabs={tabs} />
       {tab === "issues" ? <div className="lk-scroll">{issues ?? null}</div>
         : tab === "about" ? (
           <div className="lk-scroll lk-pad" tabIndex={0} aria-label="About this repository">
             {name ? (
               <>
                 <GuideIntro repo={name} />
+                {readiness}
                 <GuideLine {...line("guide")} />
-                <ChecksLine {...line("checks")} />
+                {!folder && checksRepo.split("/").length > 2 ? <FoldLine label="Checks" state="Code host setup" open={part === "checks"} onToggle={line("checks").onToggle}>
+                  <VerifySetupView repo={name} st={{ data: null, err: null, loading: false }} noAction={false} onNoAction={() => {}} onRefresh={() => {}} />
+                </FoldLine> : <ChecksLine {...line("checks")} repo={checksRepo} />}
                 <HolesLine {...line("holes")} />
                 <KnowledgeLine {...line("knowledge")} noCopy={d.knowErr === NO_COPY} />
                 {part === "knowledge" && d.knowErr !== NO_COPY ? knowledgeCard(d) : null}
@@ -194,13 +203,14 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
               {d.workErr ? <ErrorNote title="The work could not be read" what={d.workErr} action={onRetry ? <Button onClick={onRetry}>Try again</Button> : undefined} /> : null}
               {!work ? (d.workErr ? null : <Loading what="Reading the work" />)
                 : work.length ? <><ListRows label="Work">{work.map(workRow)}</ListRows>{onMore ? <More key={work.length} onMore={onMore} /> : null}</>
-                : <Empty icon="work" title="Nothing has been done here yet." action={start ?? undefined}>{null}</Empty>}
+                : d.workErr ? null : <Empty icon="work" title="No work in this repository" action={start ?? undefined}>{code ? <a className="lk-link" href={href.repo(name, "issues")}>Review open issues</a> : null}</Empty>}
               {importedPart(d.imported)}
+              {readiness ? <div className="lk-pad">{readiness}</div> : null}
               {name ? (
                 <div className="lk-pad">
                   <div className="lk-list-head"><h2>About this repository</h2><a className="lk-link" href={href.repo(name, "about")}>Open About</a></div>
                   <GuideIntro repo={name} />
-                  <p className="lk-f2">Its guide, its safety checks, its known holes, what Loki knows about it and where it runs.</p>
+                  {code ? <p className="lk-line"><a className="lk-link" href={href.repo(name, "checks")}>Review safety checks</a><a className="lk-link" href={href.repo(name, "live")}>Review deployment history</a></p> : null}
                 </div>
               ) : null}
             </div>
@@ -249,7 +259,9 @@ export function Repo({ name, tab = "work", part = null, folder = false, onShowWo
       .catch((e: unknown) => put({ know: null, knowErr: e instanceof HttpError && e.code === "repo_unknown" ? NO_COPY : (e as Error).message }));
     return () => { alive = false; };
   }, [name, wantKnow]);
+  const scanRepo = !folder && (tab === "work" || tab === "about") ? readinessRepo.exec(name) : null;
   return <RepoView name={name} d={{ ...d, work: seen?.rows ?? null, totals: seen?.totals, workErr: list.error }} tab={tab} part={part} folder={folder} onShowWork={onShowWork} onHandIn={onHandIn} hasMove={hasMove} asOf={live ? null : asOf} onMore={list.hasMore && !list.loading ? list.more : undefined} onRetry={() => { setAgain((n) => n + 1); list.retry(); }}
     wide={tab === "work" && !folder ? <WideForRepo repo={name} /> : null}
+    readiness={scanRepo ? <OrgReady repo={scanRepo[2]} host={scanRepo[1]?.toLowerCase()} /> : null}
     issues={folder ? <Empty icon="list" title="No issues to list">Loki recorded no GitHub repository for this folder, so it has no issues to list.</Empty> : issuesCard(name)} />;
 }

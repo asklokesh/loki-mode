@@ -285,7 +285,7 @@ export function startSetupCheck(repoDir: string, runDir: string, run: (setup: st
   } catch { /* no check: the brief then says what it said before */ }
 }
 /** Waits for that run (starting it now when no plan stage did). When the setup stopped with a non-zero exit, tries each stored one-file edit by itself: apply
- *  it, run the setup, take it out again, so the tree is as it was whatever happens. The first edit that gets the setup to its end is the answer; several
+ *  it, run the setup, and reverse the patch without overwriting other edits. A patch is the answer only when setup finishes and the tree is clean. Several
  *  edits are never tried together, which keeps an earlier issue's feature code out. Null when nothing was learned (no setup, the run did not finish, or the
  *  script ended itself with exit 0 before the appended line). Never throws. Call it only after the plan and already-done sessions have ended. */
 export async function settleSetupCheck(repoDir: string, runDir: string, run: (setup: string) => Promise<SetupRun>, env: NodeJS.ProcessEnv = process.env): Promise<SetupCheck | null> {
@@ -300,10 +300,14 @@ export async function settleSetupCheck(repoDir: string, runDir: string, run: (se
     for (const f of (readLocalCard(repoDir)?.facts ?? []).filter((x) => x.kind === "patch").sort((x, y) => x.text.length - y.text.length).slice(0, MAX_PATCHES)) { // smallest edit first
       if (seconds > TRIAL_BUDGET_S || !cleanTree(repoDir)) break;
       if (REAL_TOKEN.test(f.text) || !gitApply(repoDir, f.text, ["--check"])) continue; // the edit no longer applies here (the file moved on, or the checkout already has it)
-      const undo = (): void => { if (!gitApply(repoDir, f.text, ["-R"])) safeGitSpawn(repoDir, ["checkout", "--", f.key], { timeout: 20000 }); };
+      if (!gitApply(repoDir, f.text, [])) continue;
+      const undo = (): void => { gitApply(repoDir, f.text, ["-R"]); };
       let r: SetupRun | null = null;
-      process.once("exit", undo); // an exit in the middle of a trial still leaves the tree as it was
-      try { if (gitApply(repoDir, f.text, [])) { trials++; r = await run(p.setup).catch(() => null); } } finally { undo(); process.off("exit", undo); }
+      process.once("exit", undo);
+      try { trials++; r = await run(p.setup).catch(() => null); } finally {
+        process.off("exit", undo);
+        undo();
+      }
       seconds += r?.seconds ?? 0;
       if (r?.reached && cleanTree(repoDir)) return { result: "patch", seconds, trials, tail: first.tail, file: f.key, patch: f.text };
     }

@@ -8,7 +8,8 @@ _dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 . "$_dir/model_routes.sh"
 
 spec="$(loki_model_route_spec)"
-if [ -n "$spec" ] && loki_model_route_parse "$spec"; then
+if [ -n "$spec" ]; then
+    loki_model_route_parse "$spec" || { loki_model_route_refusal; exit 2; }
     token=""
     if [ -n "$LOKI_ROUTE_TOKEN_VAR" ]; then
         token="${!LOKI_ROUTE_TOKEN_VAR:-}"

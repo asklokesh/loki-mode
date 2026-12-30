@@ -14,6 +14,39 @@ export function cleanHost(v: string): string | null {
   return m && m[1]!.length <= 253 && Number(m[2] ?? 1) <= 65535 ? h : null;
 }
 
+/** Provider identity only. Tenant, operator and enrollment grants belong to the Hub. */
+export type IncidentProviderScope = Readonly<{
+  host: string; app_id: number; installation_id: number; account_id: number; repository_id: number; repo: string;
+}>;
+export type IncidentProvider = (expected: IncidentProviderScope, signal: AbortSignal) => Promise<IncidentProviderScope | null>;
+
+export function incidentProviderPin(scope: IncidentProviderScope): IncidentProviderScope | null {
+  try {
+    const { host, app_id, installation_id, account_id, repository_id, repo } = scope;
+    if (typeof host !== "string" || cleanHost(host) !== host || linkLocal(host) ||
+        new URL("https://" + host).host !== host || typeof repo !== "string" ||
+        !/^[a-z0-9_][a-z0-9_.-]{0,99}\/[a-z0-9_][a-z0-9_.-]{0,99}$/.test(repo) ||
+        ![app_id, installation_id, account_id, repository_id].every(n => Number.isSafeInteger(n) && n > 0)) return null;
+    return Object.freeze({ host, app_id, installation_id, account_id, repository_id, repo });
+  } catch { return null; }
+}
+
+/** Only a live, exact answer from the configured provider can corroborate an enrollment. */
+export async function currentIncidentProvider(provider: IncidentProvider | undefined, scope: IncidentProviderScope): Promise<IncidentProviderScope | null> {
+  const expected = incidentProviderPin(scope);
+  if (!provider || !expected) return null;
+  try {
+    const started = performance.now();
+    const signal = AbortSignal.timeout(5000);
+    const timeout = new Promise<null>(resolve => signal.addEventListener("abort", () => resolve(null), { once: true }));
+    const observed = await Promise.race([provider(expected, signal), timeout]);
+    if (!observed || signal.aborted || performance.now() - started >= 5000 || Object.keys(observed).length !== Object.keys(expected).length ||
+        !(Object.keys(expected) as (keyof IncidentProviderScope)[]).every(key =>
+          Object.hasOwn(observed, key) && observed[key] === expected[key])) return null;
+    return expected;
+  } catch { return null; }
+}
+
 /** True for an address every machine answers for itself, where a cloud keeps the machine's own keys (169.254.0.0/16, fe80::/10, AWS's fd00:ec2::254), however it is
  *  written: nothing a person names as a server is there, so no code and no key is ever sent to one. */
 export function linkLocal(host: string): boolean {
@@ -51,6 +84,17 @@ export function slugOnHost(url: string | null | undefined, env: Env = process.en
   if (web) return web[1]!.toLowerCase() === host ? web[2]! : null;
   const ssh = /^git@([^/:]+):([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(u) ?? /^ssh:\/\/git@([^/:]+)(?::\d+)?\/([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(u);
   return ssh && ssh[1]!.toLowerCase() === name ? ssh[2]! : null;
+}
+
+/** Execution and approval share an exact endpoint. Ordinary repository
+ * discovery may match a host running SSH on a separately configured port. */
+export function approvedSlugOnHost(url: string | null | undefined, env: Env = process.env): string | null {
+  const host = ghHost(env), origin = url?.trim();
+  if (!host || !origin) return null;
+  const ssh = /^ssh:\/\/git@([^/]+)\//i.exec(origin)?.[1]?.toLowerCase();
+  const scp = /^git@([^/:]+):/i.exec(origin)?.[1]?.toLowerCase();
+  if ((ssh && ssh !== host && ssh.replace(/:22$/, "") !== host) || (scp && scp !== host)) return null;
+  return slugOnHost(origin, env)?.toLowerCase() ?? null;
 }
 
 /** The address of a repository, or of a page of it, on the server GH_HOST names. */

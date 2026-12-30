@@ -5,9 +5,9 @@
 // Plants (each alone, its leg red, then restored): holes.ts listing without the view (the other organisation's rows appear); the scan route without orgFor (a token sends a scan
 // for another organisation's repository); the decide route without mayAct (a service token decides); startFixes without the go check (a breaking group starts); the report
 // cell without the formula guard; queue.ts without the scan ref check; queue.ts DEFAULT_LEASE_KINDS gaining scan (an older worker takes a scan item).
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!, CP = join(ROOT, "packages/control-plane/src");
 const { createApp } = await import(join(CP, "server/app.ts"));
@@ -34,6 +34,10 @@ const api = async (h: Hub, method: string, path: string, tok: string, body?: unk
   const r = await fetch(`${h.url}${path}`, { method, headers: { authorization: `Bearer ${tok}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await r.text(); let json: any = null; try { json = JSON.parse(text); } catch { /* csv */ }
   return { status: r.status, json, text, headers: r.headers };
+};
+const saveRule = async (h: Hub, tok: string, rule: unknown) => {
+  const before = await api(h, "GET", "/v1/holes/rule", tok);
+  return api(h, "PUT", "/v1/holes/rule", tok, { rule, revision: before.json?.revision });
 };
 const svc = (h: Hub, org: string, name: string, role = "admin") => ten.createToken(h.db, { orgId: org, name, role }).token as string;
 const person = (h: Hub, org: string, id: string, role: string, only?: string[]) => {
@@ -69,9 +73,11 @@ const incidentStandIn = async () => ({
     const rec = ship.newRecord({ repo, change: "7", pr_url: `https://github.com/${repo}/pull/7`, branch: "loki/x", base: "main", title: "Paging", head: sha, run_id: null, ids, trace_id: null, targets: ["prod"], now: at });
     ship.writeRecord(records, { ...rec, state: "watching", merge_commit: sha });
     const { appendShip, newShipId } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
-    appendShip(records, { id: newShipId(at), kind: "deploy", at: at.toISOString(), target: "prod", environment: "production", commit: sha, by: "suite", data: { end: "accepted", rehearsal: false, now: { commit: sha, state: "live", healthy: true, url: null } } });
+    const deploy = newShipId(at);
+    appendShip(records, { id: deploy, kind: "deploy", at: at.toISOString(), target: "prod", environment: "production", commit: sha, by: "suite", data: { end: "accepted", rehearsal: false, now: { commit: sha, state: "live", healthy: true, url: null } } });
     const schema = await import(join(CP, "db/schema.ts"));
     g.db.insert(schema.localRepos).values({ sourceId: "00000000000000a1", realpath: dir, name: "inc", discoveredAt: at.toISOString() }).run();
+    return { dir, sha, records, deploy };
   },
 });
 
@@ -90,7 +96,7 @@ await leg("a scan is stored and found; a second with the hole absent shows it go
 await leg("a rule that asks for first scans queues one for each repository of its organisation that nobody scanned, once", async () => {
   const f = hub(true), { holesTick } = await import(join(CP, "server/routes/holes.ts")), sql = f.db.$client;
   try {
-    const admin = person(f, "acme", "s-admin", "admin"), rule = (o: object) => api(f, "PUT", "/v1/holes/rule", admin, o);
+    const admin = person(f, "acme", "s-admin", "admin"), rule = (o: object) => saveRule(f, admin, o);
     const asked = () => (sql.query("select repo from queue_items where kind = 'scan' order by repo").all() as { repo: string }[]).map((r) => r.repo);
     await rule({}); holesTick(sql); eq(asked(), [], "a rule without the field queues nothing");
     await rule({ scan_new: true });
@@ -138,10 +144,15 @@ await leg("the rule: an admin sets it, a viewer reads it, a viewer cannot set it
   eq((await api(h, "PUT", "/v1/holes/rule", viewer, { rule: { fix_by_days: { high: 7 } } })).status, 403, "viewer cannot set");
   eq((await api(h, "PUT", "/v1/holes/rule", A, { rule: { fix_by_days: { high: 7 } } })).status, 403, "a service token cannot set");
   const admin = person(h, "acme", "ada", "admin");
-  eq((await api(h, "PUT", "/v1/holes/rule", admin, { rule: { fix_by_days: { high: 7 } } })).status, 200, "admin sets");
+  const before = await api(h, "GET", "/v1/holes/rule", admin);
+  eq((await api(h, "PUT", "/v1/holes/rule", admin, { rule: { fix_by_days: { high: 7 } } })).status, 428, "admin must read the current version");
+  eq((await api(h, "PUT", "/v1/holes/rule", admin, { rule: { fix_by_days: { high: 7 } }, revision: before.json.revision })).status, 200, "admin sets");
+  const conflict = await api(h, "PUT", "/v1/holes/rule", admin, { rule: { fix_by_days: { high: 2 } }, revision: before.json.revision });
+  eq([conflict.status, conflict.json.code], [409, "hole_rule_changed"], "stale editor cannot overwrite");
   eq((await api(h, "PUT", "/v1/holes/rule", admin, { rule: { fix_by_days: { high: "soon" } } })).status, 400, "a wrong type is refused");
   const g = await api(h, "GET", "/v1/holes/rule", viewer);
-  eq([g.json.set, g.json.rule.fix_by_days], [true, { high: 7 }], "read back");
+  eq([g.json.set, g.json.rule.fix_by_days, g.json.can_edit], [true, { high: 7 }, false], "viewer reads a read-only rule");
+  eq((await api(h, "GET", "/v1/holes/rule", admin)).json.can_edit, true, "admin receives edit capability");
   eq((await api(h, "GET", "/v1/holes/rule", B)).json.set, false, "another organisation has none");
 });
 await leg("the report is JSON or CSV with its own sha256, and a cell never reads as a formula", async () => {
@@ -172,7 +183,7 @@ await leg("the rule starts safe fixes by itself: none without the number, the nu
   const items = () => (f.db.$client.query("select id from queue_items where kind = 'start'").all() as unknown[]).length;
   const done = () => f.db.$client.query("update queue_items set state = 'done' where kind = 'start'").run();
   const day = (d: number) => new Date(Date.now() + d * 86_400_000);
-  const set = (rule: unknown) => api(f, "PUT", "/v1/holes/rule", boss, { rule });
+  const set = (rule: unknown) => saveRule(f, boss, rule);
   await set({}); holesTick(f.db.$client, day(0)); eq(items(), 0, "a rule without the field starts nothing");
   await set({ fix_safe_a_day: 2, open_at_once: 1 }); holesTick(f.db.$client, day(0)); eq(items(), 1, "open_at_once still refuses");
   await set({ fix_safe_a_day: 2 }); holesTick(f.db.$client, day(0)); eq(items(), 2, "two a day");
@@ -281,10 +292,21 @@ await leg("a consented payment report creates one redacted example linked to its
     spawnSync("git", ["init", "-q", dir]);
     spawnSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/acme/payments.git"]);
     const now = new Date(), release = "a".repeat(40), boundary = "b".repeat(64), record = ledger.shipRecordDir(dir);
+    const deployed = ledger.newShipId(now), rehearsal = ledger.newShipId(now);
+    ledger.appendShip(record, { id: deployed, kind: "deploy", target: "payments", environment: "staging", commit: release,
+      at: now.toISOString(), by: "Fixture", data: { end: "accepted", rehearsal: false, verified: true } });
     ledger.appendShip(record, { id: ledger.newShipId(now), kind: "journey", target: "payments", environment: "staging", commit: release,
       at: now.toISOString(), by: null, data: { act: "reported", observed_at: now.toISOString(), sha256: "c".repeat(64),
-        boundary_sha256: boundary, payment_failure: paymentFinding(boundary, "billing", ["d".repeat(64)]) } });
-    const incident = paymentIncidents(record, repoId(dir).key)[0]!.id;
+        deploy: deployed, boundary_sha256: boundary, payment_failure: paymentFinding(boundary, "billing", ["d".repeat(64)]) } });
+    ledger.appendShip(record, { id: rehearsal, kind: "deploy", target: "sandbox", environment: "staging", commit: release,
+      at: now.toISOString(), by: "Fixture", data: { end: "accepted", rehearsal: true, verified: true } });
+    const simulatedBoundary = "e".repeat(64);
+    ledger.appendShip(record, { id: ledger.newShipId(now), kind: "journey", target: "sandbox", environment: "staging", commit: release,
+      at: now.toISOString(), by: null, data: { act: "reported", scope: "offline_simulation", observed_at: now.toISOString(), sha256: "f".repeat(64),
+        deploy: rehearsal, boundary_sha256: simulatedBoundary, payment_failure: paymentFinding(simulatedBoundary, "billing", ["d".repeat(64)]) } });
+    const key = repoId(dir).key, incidents = paymentIncidents(record, key), incident = incidents.find(i => i.deploy_id === deployed)!.id;
+    const simulated = createHash("sha256").update(JSON.stringify(["payment-reconciliation", key, simulatedBoundary])).digest("hex");
+    ok(!incidents.some(i => i.id === simulated), "synthetic journal records cannot enter hosted incident history");
     ten.addProjectRepos(g.db, { orgId: org, repos: [repo] });
     const sql = g.db.$client;
     sql.query("insert into local_repos (source_id, realpath, name, discovered_at) values ('feedback', ?, 'payments', ?)").run(dir, now.toISOString());
@@ -312,40 +334,76 @@ await leg("a consented payment report creates one redacted example linked to its
     eq(sql.query("select count(*) n from signals").get().n, 0, "no customer text in the generic store");
     eq((await submit({ repo: "beta/app" })).status, 403, "intake cannot cross tenants");
     eq((await submit({ release: "e".repeat(40) })).status, 409, "wrong release");
+    eq((await submit({ incident: simulated })).status, 409, "a signed synthetic incident cannot enter customer feedback");
     const [first, copy] = await Promise.all([submit({}), submit({})]);
     eq([first.json.added + copy.json.added, first.json.repeated + copy.json.repeated, first.json.id === copy.json.id], [1, 1, true], "duplicate");
     const list = await api(g, "GET", "/v1/proposals", reviewer);
     eq(list.json.proposals.length, 1, "one proposal");
     ok(!list.text.includes(input.text) && !list.text.includes(input.report_id), "redaction");
+    const originalCard = list.json.proposals[0].feedback.card_sha256;
+    ok(/^[a-f0-9]{64}$/.test(originalCard), "the current decision card has its own opaque revision");
+    const origin = await api(g, "GET", `/v1/proposals?evidence=${first.json.id}`, reviewer);
+    eq([origin.status, origin.json.proposal_id, origin.json.work_id, origin.json.card_sha256, origin.json.code, origin.json.origin?.deployment, origin.json.origin?.repo_key],
+      [200, first.json.id, null, originalCard, "approval_missing", deployed, key], "the exact historical deployment is readable before a decision or run");
+    sql.exec("savepoint feedback_display");
+    try {
+      sql.query("update proposals set title=?, why=?, cause=json_set(cause,'$.customer_detail',?) where id=?")
+        .run(input.text, input.report_id, input.text, first.json.id);
+      const safe = await api(g, "GET", "/v1/proposals", reviewer);
+      ok(!safe.text.includes(input.text) && !safe.text.includes(input.report_id) && !safe.text.includes("customer_detail"), "feedback card projects only allowlisted redacted fields");
+    } finally { sql.exec("rollback to feedback_display; release feedback_display"); }
+    if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") out.push("FEEDBACK_CHECK duplicate_redacted");
     const decide = (id: string, args: object) => api(g, "POST", `/v1/proposals/${id}/decide`, reviewer, args);
     const queued = () => sql.query("select count(*) n from queue_items").get().n;
+    const look = await api(g, "POST", "/v1/looks", reviewer, { kind: "proposal", id: first.json.id });
+    eq([look.status, queued()], [404, 0], "feedback cannot launch a model look outside its decision path");
     const restricted = person(g, org, "other-reviewer", "admin", ["acme/web"]);
     const hidden = await api(g, "GET", "/v1/proposals", restricted);
     eq([hidden.status, hidden.json.proposals], [403, undefined], "hidden outside the repository");
     const reject = (actor: string) => api(g, "POST", `/v1/proposals/${first.json.id}/decide`, actor, { act: "reject" });
     eq([(await reject(restricted)).status, (await reject(intake)).status], [403, 403], "only a scoped person may decide");
-    eq((await reject(reviewer)).status, 200, "human rejection");
+    eq((await reject(reviewer)).json.code, "feedback_review_required", "legacy unpinned rejection cannot change the card");
+    const cli = (args: string[]) => signalsCmd(args, { LOKI_CONTROL_TOKEN: reviewer }, { url: g.url });
+    eq(await cli(["reject", first.json.id]), 2, "CLI requires an explicit card before rejecting");
+    eq(await cli(["reject", first.json.id, "--card", originalCard]), 0, "the CLI rejects the reviewed card");
     eq([queued(), sql.query("select count(*) n from runs").get().n], [0, 0], "no queue item or run");
     eq((await submit({})).json.repeated, 1, "original decision retained");
     const rejected = (await api(g, "GET", "/v1/proposals", reviewer)).json.proposals[0];
     eq([rejected.state, rejected.feedback.first_decision.state, rejected.work, rejected.work_run], ["rejected", "rejected", null, null], "replay cannot reopen a rejection");
+    eq((await decide(first.json.id, { act: "withdraw" })).json.code, "feedback_review_required", "legacy unpinned withdrawal cannot change the card");
+    eq((await decide(first.json.id, { act: "withdraw", card: originalCard })).status, 409, "a stale card cannot withdraw the newer decision");
+    eq(await cli(["withdraw", first.json.id, "--card", originalCard]), 1, "the CLI refuses a stale revision");
+    if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") out.push("FEEDBACK_CHECK rejected_no_run");
+    const secondIntake = svc(g, org, "second-feedback-intake", "intake");
+    const sameIdDifferentSource = await api(g, "POST", "/v1/signals", secondIntake, input);
+    eq([sameIdDifferentSource.status, sameIdDifferentSource.json.added, sameIdDifferentSource.json.id === first.json.id],
+      [200, 1, false], "a different authenticated sender may reuse its own report id");
     const next = (await submit({ report_id: "another" })).json.id;
     const preview = (await decide(next, { act: "accept", repo })).json;
     ok(preview.brief.includes(incident) && preview.brief.includes(release) && !preview.brief.includes(input.text), "signed example");
-    eq((await decide(next, { act: "accept", repo: "acme/web", yes: true, seen: preview.seen })).status, 409, "the review is repository-bound");
-    eq((await decide(next, { act: "accept", repo, yes: true, seen: "wrong" })).status, 409, "explicit review");
+    const card = preview.feedback_card_sha256;
+    ok(/^[a-f0-9]{64}$/.test(card) && card !== preview.seen, "the card revision and example digest are separate pins");
+    eq((await decide(next, { act: "accept", repo, yes: true, seen: preview.seen })).json.code, "feedback_review_required", "an older CLI with only the example digest cannot approve");
+    eq((await decide(next, { act: "accept", repo: "acme/web", yes: true, seen: preview.seen, card })).status, 409, "the review is repository-bound");
+    eq((await decide(next, { act: "accept", repo, yes: true, seen: "wrong", card })).status, 409, "explicit example review");
     const other = (await submit({ report_id: "separate-report" })).json.id;
-    eq((await decide(other, { act: "accept", repo, yes: true, seen: preview.seen })).status, 409, "identical text cannot authorize another report");
+    eq((await decide(other, { act: "accept", repo, yes: true, seen: preview.seen, card })).status, 409, "identical text cannot authorize another report");
+    const otherCard = (await api(g, "GET", "/v1/proposals", reviewer)).json.proposals.find((p: { id: string }) => p.id === other).feedback.card_sha256;
+    const dismissed = await decide(other, { act: "reject", card: otherCard });
+    const rejectedCard = dismissed.json.proposals.find((p: { id: string }) => p.id === other).feedback.card_sha256;
+    eq(await cli(["withdraw", other, "--card", rejectedCard]), 0, "the CLI can reopen only the reviewed rejection");
+    eq((await decide(other, { act: "reject", card: otherCard })).json.code, "changed", "reopening does not revive the first proposed revision");
     eq((await submit({ report_id: "another", example: "missing_payment" })).status, 409, "a report cannot replace the reviewed example");
     eq(queued(), 0, "review alone starts nothing");
-    const approve = () => decide(next, { act: "accept", repo, yes: true, seen: preview.seen });
+    const approve = () => decide(next, { act: "accept", repo, yes: true, seen: preview.seen, card });
     const results = await Promise.all([approve(), approve()]);
     eq([results.map(r => r.status).sort(), queued()], [[200, 409], 1], "only one approved example");
     const accepted = results.find(r => r.status === 200)!;
     const acceptedRow = accepted.json.proposals.find((x: { id: string }) => x.id === next);
     eq([acceptedRow.state, acceptedRow.feedback.incident, acceptedRow.feedback.release, acceptedRow.feedback.team,
       acceptedRow.feedback.first_decision.work], ["accepted", incident, release, "billing", acceptedRow.work], "signed incident and first approval");
-    const item = sql.query("select id, org_id, repo, request from queue_items").get();
+    if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") out.push("FEEDBACK_CHECK approved_incident");
+    const item = sql.query("select id, org_id, repo, request, trace_id, change_id from queue_items").get();
     const request = JSON.parse(item.request);
     eq([item.id, item.org_id, item.repo, request.via, request.brief], [acceptedRow.work, org, repo, `signal:${next}`, preview.brief], "approved item carries the exact reviewed example");
     const stored = JSON.stringify(["signals", "proposals", "actions", "queue_items"].map(table => sql.query(`select * from ${table}`).all()));
@@ -359,16 +417,388 @@ await leg("a consented payment report creates one redacted example linked to its
     run.run("conflicting", org, repo, "2030-01-02", `queue:${item.id}`);
     sql.query("update runs set conflict = 1 where run_id = 'conflicting'").run();
     sql.query("update runs set change_id = 'unrelated', ended_at = '2030-01-03', verdict = 'VERIFIED' where run_id = 'other-repo'").run();
-    sql.query("update queue_items set change_id = 'unrelated' where id = ?").run(item.id);
+    sql.query("update runs set change_id=?, trace_id=? where run_id='approved'").run(item.change_id, item.trace_id);
     const linked = (await api(g, "GET", "/v1/proposals", reviewer)).json.proposals.find((x: { id: string }) => x.id === next);
     eq([linked.work_source, linked.work_run, linked.end], ["worker", "approved", null], "only the original item and authorised repository link back");
-    eq((await decide(next, { act: "withdraw" })).status, 409, "observed work cannot be withdrawn as unstarted");
+    sql.query("update queue_items set change_id = 'unrelated' where id = ?").run(item.id);
+    const wrongChange = (await api(g, "GET", "/v1/proposals", reviewer)).json.proposals.find((x: { id: string }) => x.id === next);
+    eq([wrongChange.work_source, wrongChange.work_run], [null, null], "changing the queue item's work identity cannot retain an exact run link");
+    sql.query("update queue_items set change_id=? where id=?").run(item.change_id, item.id);
+    sql.query("update runs set trace_id=? where run_id='approved'").run("f".repeat(32));
+    const wrongTrace = (await api(g, "GET", "/v1/proposals", reviewer)).json.proposals.find((x: { id: string }) => x.id === next);
+    eq([wrongTrace.work_source, wrongTrace.work_run], [null, null], "a run with the right queue item cannot substitute a different trace");
+    sql.query("update runs set trace_id=? where run_id='approved'").run(item.trace_id);
+    sql.query("update queue_items set request=? where id=?").run(JSON.stringify({ ...request, via: "signal:other-approval" }), item.id);
+    const wrongClaim = (await api(g, "GET", "/v1/proposals", reviewer)).json.proposals.find((x: { id: string }) => x.id === next);
+    eq([wrongClaim.work_source, wrongClaim.work_run], [null, null], "a reused item without the reviewed request is refused");
+    ok(wrongClaim.end.includes("approved task could not be confirmed"), "no credit for a mismatched task");
+    sql.query("update queue_items set request=? where id=?").run(item.request, item.id);
+    sql.query("update runs set ended_at=?, verdict='VERIFIED' where run_id='approved'").run(now.toISOString());
+    const codeOnly = (await api(g, "GET", "/v1/proposals", reviewer)).json.proposals.find((x: { id: string }) => x.id === next);
+    ok(codeOnly.end.includes("Check the outcome evidence"), "terminal code verdict never credits the customer outcome");
+    const evidencePath = `/v1/proposals?evidence=${encodeURIComponent(next)}`;
+    const evidence = await api(g, "GET", evidencePath, reviewer);
+    eq([evidence.status, evidence.json.code, evidence.json.customer, evidence.json.offer],
+      [200, "regression_unconfirmed", "unconfirmed", undefined], "an indexed verdict without the signed regression proof cannot attach observations");
+    const concealed = await api(g, "GET", evidencePath, restricted);
+    ok([403, 404].includes(concealed.status) && !concealed.json.offer, "the original repository scope governs evidence");
+    eq((await decide(next, { act: "pin_outcome", seen: "f".repeat(64) })).status, 409, "no attachment without exact reviewed evidence");
+    eq((await decide(next, { act: "record_outcome", seen: "e".repeat(64) })).status, 409, "no observation admitted without exact reviewed evidence");
+    eq(queued(), 1, "outcome evidence cannot dispatch a run");
+
+    run.run("second-claim", org, repo, "2030-01-03", `queue:${item.id}`);
+    sql.query("update runs set change_id=?, trace_id=? where run_id='second-claim'").run(item.change_id, item.trace_id);
+    const ambiguous = (await api(g, "GET", "/v1/proposals", reviewer)).json.proposals.find((x: { id: string }) => x.id === next);
+    eq([ambiguous.work_source, ambiguous.work_run, ambiguous.feedback.incident, ambiguous.feedback.can_withdraw], [null, null, incident, false],
+      "two scoped claims preserve the incident and link neither run");
+    ok(ambiguous.end.includes("Multiple runs claim this regression task"), "ambiguous work has a human next action");
+    eq((await decide(next, { act: "withdraw", card: ambiguous.feedback.card_sha256 })).status, 409, "observed work cannot be withdrawn as unstarted even with a current card");
+
+    // A local Hub launches a reviewed feedback brief without a remote lease. Capture the actual child environment.
+    const localDir = join(T, "feedback-here"), begun: Record<string, string>[] = [];
+    mkdirSync(localDir, { recursive: true });
+    const app = createApp({ dbPath: join(localDir, "control.db"), repoDir: dir, answerDir: join(localDir, "a"),
+      loopbackOnly: true, token: OWNER, tenancy: true, queue: false, owner: "owner",
+      spawnImpl: (async (_argv: string[], _cwd: string, _exit: unknown, env: Record<string, string>) => {
+        begun.push(env); return { pid: 4_100_000 + begun.length };
+      }) as never });
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.app.fetch });
+    const here = { ...app, url: `http://127.0.0.1:${server.port}`, stop: () => { server.stop(true); app.close(); } };
+    try {
+      const db = here.db.$client, own = db.query("select id from orgs where owner=1").get().id;
+      ten.addProjectRepos(here.db, { orgId: own, repos: [repo] });
+      db.query("insert or ignore into local_repos (source_id, realpath, name, discovered_at) values ('feedback-local', ?, 'payments', ?)").run(dir, now.toISOString());
+      eq((await api(here, "PUT", "/v1/switches/signals", OWNER, { on: true })).status, 200, "local signals enabled");
+      const local = await api(here, "POST", "/v1/signals", OWNER, input);
+      eq(local.status, 200, local.text);
+      const route = `/v1/proposals/${local.json.id}/decide`, ask = { act: "accept", repo };
+      const shown = await api(here, "POST", route, OWNER, ask);
+      eq([shown.status, begun.length], [200, 0], "local review alone starts nothing");
+      const decision = await api(here, "POST", route, OWNER, { ...ask, yes: true, seen: shown.json.seen, card: shown.json.feedback_card_sha256 });
+      const stored = db.query("select id,change_id,trace_id from queue_items where kind='start'").get();
+      eq([decision.status, begun.length, begun[0]?.LOKI_RECORD_PRIOR_TEST, begun[0]?.LOKI_STARTED_BY],
+        [200, 1, "1", `queue:${stored.id}`], "the approved local brief requests prior-test evidence");
+      const { localFeedbackProof } = await import(join(CP, "server/routes/queue.ts"));
+      const eligible = () => localFeedbackProof(db, stored.id, repo, stored.change_id, stored.trace_id, shown.json.brief);
+      eq(eligible(), true, "the local claim still matches the exact approval");
+      db.query("delete from actions where kind='proposal.accept' and target=?").run(local.json.id);
+      eq(eligible(), false, "the local request alone cannot opt in after its approval disappears");
+    } finally { here.stop(); }
   } finally {
     g.stop();
     if (old === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY;
     else process.env.LOKI_RECEIPT_SIGNING_KEY = old;
   }
 });
+await leg("a hosted feedback follow-up earns credit only through the same approved work and current signed payment boundary", async () => {
+  const g = hub(true), org = "acme", repo = "acme/feedback-proof";
+  ten.addProjectRepos(g.db, { orgId: org, repos: [repo] });
+  const reviewer = person(g, org, "outcome-reviewer", "admin");
+  const intake = svc(g, org, "feedback-proof-intake", "intake"), h = (text: string) => createHash("sha256").update(text).digest("hex");
+  const old = process.env.LOKI_RECEIPT_SIGNING_KEY, signing = generateKeyPairSync("ed25519");
+  const obs = [generateKeyPairSync("ed25519"), generateKeyPairSync("ed25519")];
+  try {
+    process.env.LOKI_RECEIPT_SIGNING_KEY = String(signing.privateKey.export({ type: "pkcs8", format: "pem" }));
+    const src = (path: string) => join(ROOT, "loki-ts/src", path);
+    const ledger = await import(src("ship/ledger.ts")), envs = await import(src("ship/environments.ts"));
+    const { productionPolicy } = await import(src("ship/targets.ts"));
+    const { hostedPayments } = await import(src("ship/program_deploy.ts"));
+    const { confirmJourney } = await import(src("ship/journeys.ts"));
+    const { paymentIncidents } = await import(src("ship/after_ship.ts"));
+    const { repoId } = await import(src("util/repo_record.ts"));
+    const { computeReceiptHash, verifyReceipt } = await import(src("engine10/verify_cmd.ts"));
+    const { signReceipt } = await import(src("util/receipt_signer.ts"));
+    const { proofBlock } = await import(src("util/label_gate.ts"));
+    const dir = join(T, "hosted-feedback"), environment = "staging" as const;
+    mkdirSync(join(dir, ".loki", "journeys"), { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+      "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
+    git("init", "-q"); git("remote", "add", "origin", `https://github.com/${repo}.git`);
+    writeFileSync(join(dir, "calc.ts"), "export const amounts = [604, 302];\n");
+    writeFileSync(join(dir, "calc.test.ts"), 'import { expect, test } from "bun:test"; import { amounts } from "./calc"; test("prior orders", () => expect(amounts).toEqual([302, 604]));\n');
+    git("add", "calc.ts", "calc.test.ts"); git("commit", "-qm", "retain the regression case");
+    const base = git("rev-parse", "HEAD");
+    writeFileSync(join(dir, ".loki", "journeys", "hello.mjs"), "process.exitCode = 0;\n");
+    writeFileSync(join(dir, ".loki", "journeys.json"), JSON.stringify({ v: 1, journeys: [{ id: "hello", words: "Read an order", expected: "the order",
+      wrong: [], kind: "http", routes: ["GET /hello"], check: ".loki/journeys/hello.mjs", sha256: "",
+      coverage: { files: ["calc.ts"], input: "order", path: "/hello", limit: 1,
+        cases: [{ value: 1, status: 200, body: "one" }, { value: 2, status: 200, body: "two" }] } }] }));
+    const targets = ["orders", "charges"].map((name, i) => ({ name, environments: [environment], provider: "pipeline",
+      url: { [environment]: g.url }, health_path: "/health", pipeline: { workflow: "deploy.yml", repo: "acme/" + name, watch_s: 1, poll_s: 1 },
+      journey_monitor: { version: 1, public_key: Buffer.from(obs[i]!.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex"),
+        max_age_s: 120, auto_rollback: false } }));
+    writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ scope: { team: "billing" }, production: { targets } }));
+    ok((await confirmJourney(dir, "hello", "Fixture")).ok, "configured observer contract");
+    const root = ledger.shipRecordDir(dir), key = repoId(dir).key;
+    const place = () => ({ repoDir: dir, recordDir: root, policy: productionPolicy(dir), lines: ledger.readShipJournal(root).lines,
+      env: process.env, now: () => new Date(), tell: () => undefined });
+    const install = (target: string, commit: string, at: Date, run?: string, receipt?: string) => {
+      const dest = place().policy.targets.find((t: { name: string }) => t.name === target);
+      const id = ledger.newShipId(at);
+      ledger.appendShip(root, { id, kind: "deploy", at: at.toISOString(), target, environment, commit, by: "Fixture",
+        data: { end: "accepted", rehearsal: false, verified: true, provider: "pipeline", target_sha256: envs.yesTo(dest).setup,
+          ...(run && receipt ? { statement: `deploys/${id}.json` } : {}),
+          now: { commit, state: "live", healthy: true, url: g.url } } });
+      if (run && receipt) ledger.writeStatement(root, id, { id, kind: "deploy", end: "accepted", target,
+        destination: environment, head_sha: commit, authorizing_run_id: run, receipt_sha256: receipt,
+        provider: "pipeline", rehearsal: false, target_sha256: envs.yesTo(dest).setup, finished_at: at.toISOString(), recorded_at: at.toISOString() });
+      return id;
+    };
+    for (const name of ["orders", "charges"]) install(name, base, new Date(Date.now() - 20_000));
+    const initial = place();
+    const monitors = initial.policy.targets.map((t: unknown) => envs.targetMonitor(initial, t, environment));
+    const rows = [
+      { id: "a".repeat(64), event_id: h("local event A"), currency: "USD", amount_minor: 302 },
+      { id: "b".repeat(64), event_id: h("local event B"), currency: "USD", amount_minor: 604 },
+    ];
+    const correct = [302, 604], swapped = [604, 302];
+    const digest = (v: typeof rows[number]) => h(JSON.stringify([v.event_id, v.currency, v.amount_minor]));
+    const expected = { expected_operations_sha256: h(rows.map(row => row.id + "\n").join("")),
+      expected_outcomes_sha256: h(rows.map(row => row.id + " " + digest(row) + "\n").join("")) };
+    const before = hostedPayments(dir, monitors[0], monitors[1], expected);
+    ok(before, "both current hosted monitor identities");
+    const reports = (boundary: string, generation: number, observed_at: string, amounts: number[], badSignature = false) => {
+      for (const [i, role] of ["sender", "receiver"].entries()) {
+        const seen = i ? rows.map((row, n) => ({ ...row, amount_minor: amounts[n]! })) : rows;
+        const fields = ["loki-payments-v3", role, boundary, generation, observed_at, true,
+          seen.map(row => [row.id, i ? "settled" : null, digest(row)])];
+        const signature = sign(null, Buffer.from(JSON.stringify(fields)), obs[badSignature && i ? 0 : i]!.privateKey).toString("hex");
+        const folder = join(root, "journeys", "reports");
+        mkdirSync(folder, { recursive: true, mode: 0o700 });
+        writeFileSync(join(folder, boundary + "." + role + ".json"), JSON.stringify({ version: 3, role, boundary_sha256: boundary,
+          generation, observed_at, complete: true, operations: i ? seen.map(row => ({ ...row, status: "settled" })) : seen, signature }), { mode: 0o600 });
+      }
+    };
+    reports(before.boundary_sha256, 1, new Date(Date.now() - 5_000).toISOString(), swapped);
+    const negative = before.read();
+    eq([correct.reduce((a, b) => a + b), swapped.reduce((a, b) => a + b), negative?.state, negative?.totals?.failed],
+      [906, 906, "outstanding", 2], "two offsetting wrong amounts remain visible despite the equal total");
+    const incident = paymentIncidents(root, key)[0];
+    ok(incident?.id, "the signed failure opened an incident");
+    eq(incident.orders, rows.map(row => h(JSON.stringify(["payment-order", before.boundary_sha256, row.id]))).sort(),
+      "only the exact two opaque references belong to the incident");
+    const sql = g.db.$client, source = "feedback-test-source", run = "e10-feedback-proof";
+    sql.query("insert into local_repos (source_id, realpath, name, discovered_at) values (?, ?, 'feedback-proof', ?)").run(source, dir, new Date().toISOString());
+    eq((await api(g, "PUT", "/v1/switches/signals", reviewer, { on: true })).status, 200, "signals enabled");
+    const feedback = (report_id: string) => api(g, "POST", "/v1/signals", intake, { kind: "customer_feedback", consent: true,
+      repo, incident: incident.id, release: base, report_id, example: "wrong_amount", text: "private customer input" });
+    git("remote", "set-url", "origin", `https://github.enterprise.test/${repo}.git`);
+    try {
+      const foreign = await feedback("opaque-foreign-origin");
+      eq([foreign.status, sql.query("select count(*) n from proposals where kind='feedback'").get().n], [409, 0],
+        "hostless legacy feedback cannot use the same slug on another host");
+    } finally { git("remote", "set-url", "origin", `https://github.com/${repo}.git`); }
+    const [refused, duplicate] = await Promise.all([feedback("opaque-refused-report"), feedback("opaque-refused-report")]);
+    eq([refused.json.id, refused.json.added + duplicate.json.added, refused.json.repeated + duplicate.json.repeated],
+      [duplicate.json.id, 1, 1], "two receipts of the same report retain one redacted proposal");
+    const reviewed = (await api(g, "GET", "/v1/proposals", reviewer)).json.proposals.find((row: { id: string }) => row.id === refused.json.id);
+    const refusal = await api(g, "POST", `/v1/proposals/${refused.json.id}/decide`, reviewer, { act: "reject", card: reviewed.feedback.card_sha256 });
+    eq([refusal.status, sql.query("select count(*) n from queue_items").get().n,
+      sql.query("select count(*) n from runs").get().n], [200, 0, 0], "rejecting the incident example starts nothing");
+    const rejected = refusal.json.proposals.find((row: { id: string }) => row.id === refused.json.id);
+    eq([rejected?.feedback.incident, rejected?.feedback.first_decision.state], [incident.id, "rejected"], "the original rejection stays linked");
+    ok(!JSON.stringify(rejected).includes("private customer input") && !JSON.stringify(rejected).includes("opaque-refused-report"),
+      "the retained proposal omits submitted customer text and the report identifier");
+    const submitted = await feedback("opaque-local-report");
+    eq(submitted.status, 200, submitted.text);
+    const id = submitted.json.id, route = `/v1/proposals/${id}/decide`, read = () => api(g, "GET", `/v1/proposals?evidence=${id}`, reviewer);
+    const decide = (x: object, token = reviewer) => api(g, "POST", route, token, x);
+    const preview = await decide({ act: "accept", repo });
+    const brief = preview.json.brief as string;
+    const { signalsCmd } = await import(join(ROOT, "loki-ts/src/commands/signals.ts"));
+    const cli = (args: string[]) => signalsCmd(args, { LOKI_CONTROL_TOKEN: reviewer }, { url: g.url });
+    eq(await cli(["accept", id, "--repo", repo, "--yes", "--seen", preview.json.seen]), 1, "a missing card does not authorize the CLI to approve");
+    eq(await cli(["accept", id, "--repo", repo, "--yes", "--seen", preview.json.seen, "--card", preview.json.feedback_card_sha256]), 0,
+      "the CLI sends both exact pins for the scoped human approval");
+    const queued = sql.query("select id, trace_id, change_id from queue_items").get() as { id: string; trace_id: string; change_id: string };
+    const worker = svc(g, org, "feedback-proof-worker", "worker");
+    const lease = await api(g, "POST", "/v1/queue/lease", worker, { owner: "feedback-proof-worker", kinds: ["start"], repo });
+    eq([lease.status, lease.json.item?.id], [200, queued.id], "lease the exact approved task");
+    const { feedbackTestEnv } = await import(src("commands/queue.ts"));
+    const item = lease.json.item, pin = lease.json.prior_test_request;
+    const env = (subject: unknown, proof: unknown) => feedbackTestEnv(subject, proof).LOKI_RECORD_PRIOR_TEST;
+    eq(env(item, pin), "1", "the approved lease requests prior-test evidence");
+    eq([env({ ...item, trace_id: "stale" }, pin), env({ ...item, request: { ...item.request, brief: "different" } }, pin),
+      env({ ...item, request: { ...item.request, prior_test_request: pin } }, undefined)], [undefined, undefined, undefined],
+      "a different trace, changed brief or request-supplied pin cannot opt in");
+    const rejoin = () => api(g, "POST", `/v1/queue/items/${queued.id}/heartbeat`, worker,
+      { lease_token: lease.json.lease_token, lease_epoch: lease.json.lease_epoch });
+    sql.exec("savepoint stale_feedback_lease");
+    try {
+      sql.query("delete from proposals where id=?").run(id);
+      const unapproved = await rejoin();
+      eq([unapproved.status, unapproved.json.prior_test_request], [200, undefined], "a rejoining worker gets no opt-in without the proposal");
+    } finally { sql.exec("rollback to stale_feedback_lease; release stale_feedback_lease"); }
+    eq((await rejoin()).json.prior_test_request, pin, "a rejoining worker reopens the exact approval");
+    const regression = () => spawnSync(process.execPath, ["--no-env-file", "--config=/dev/null", "test", "calc.test.ts"], { cwd: dir, encoding: "utf8" });
+    const red = regression();
+    eq(red.status, 1, "the retained test fails on the exact base");
+    ok(red.stderr.includes("prior orders"), "base fails on the two-order amount assertion");
+    writeFileSync(join(dir, "calc.ts"), "export const amounts = [302, 604];\n");
+    git("add", "calc.ts"); git("commit", "-qm", "correct the individual amounts");
+    eq(regression().status, 0, "the same retained test passes on the exact replacement");
+    const head = git("rev-parse", "HEAD"), tree = git("rev-parse", "HEAD^{tree}");
+    const events: Record<string, unknown>[] = [];
+    const append = (type: string, stage: string | null, data: object) => events.push({ v: 1, seq: events.length, ts: new Date().toISOString(), run, type, stage, data });
+    const lines = () => events.map(event => JSON.stringify(event)).join("\n") + "\n";
+    append("run.started", null, { origin_repo: repo, task_source: "text", change_id: queued.change_id, trace_id: queued.trace_id,
+      started_by: `queue:${queued.id}`, queue_repo: key, queue_source: source });
+    append("stage.completed", "intake", { title: "Customer regression example", task: brief });
+    const proof = proofBlock([{ id: "calc.test.ts > prior orders", reading: "old-test", author: "old", before: "assertion",
+      standin: "not needed", after: "pass", statement: { line: 1, text: "the orders cost 302 and 604 in their original order" },
+      rests_on: { kept: ["calc.ts"], invented: [] }, kept_lines_ran: null, unentered: [] }], { defects: [], tree });
+    const body = { schema: "loki.v10.receipt/1", run_id: run, base_sha: base, head_sha: head, tree, verdict: "VERIFIED",
+      log_seal: true, events_sha256: h(lines()), proof, prior_test: { schema: "loki.prior-test/1", base_sha: base, head_sha: head, tree, proof },
+      checks: [{ name: "bun:calc.test.ts", cmd: "bun test calc.test.ts", result: "pass", provenance: "exogenous", n: 1 }],
+      task: { source: "text", sha256: h(brief) }, time: { stages: {} } };
+    const receipt_sha256 = computeReceiptHash(body), signed = signReceipt(run, receipt_sha256);
+    append("receipt.sealed", "seal", { verdict: "VERIFIED", signed: true, kid: signed.kid, receipt_sha256, path: `.loki/runs/${run}/receipt.json` });
+    append("run.completed", null, { verdict: "VERIFIED", not_proven: [] });
+    const log = h(lines());
+    append("log.sealed", null, { tampered: false, kid: signed.kid, events_sha256: log,
+      sig: sign(null, Buffer.from(log + ":false"), signing.privateKey).toString("base64url") });
+    const runDir = join(dir, ".loki", "runs", run), receiptFile = join(runDir, "receipt.json");
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(receiptFile, JSON.stringify({ ...body, receipt_sha256, verification: { jwt: signed.jwt, kid: signed.kid } }), { mode: 0o600 });
+    writeFileSync(join(runDir, "events.jsonl"), lines(), { mode: 0o600 });
+    const checked = await verifyReceipt(receiptFile, { readPriorTest: true, readQueue: true });
+    eq([checked.verdict, checked.priorTest, checked.queue?.item], ["VERIFIED", "calc.test.ts > prior orders", queued.id], "the production receipt reader checks the fixture's signed queue binding");
+    const ingest = await api(g, "POST", "/v1/ingest", OWNER, { source, run_id: run, events });
+    eq(ingest.status, 200, ingest.text);
+    const completion = await api(g, "POST", `/v1/queue/items/${queued.id}/complete`, worker,
+      { lease_token: lease.json.lease_token, lease_epoch: lease.json.lease_epoch, result: { run_id: run, source_id: source } });
+    eq([completion.status, completion.json.item?.state], [200, "done"], completion.text);
+    eq((await read()).json.code, "deployment_unconfirmed", "a verified run cannot by itself earn outcome credit");
+    await Bun.sleep(5);
+    const deployed = install("orders", head, new Date(), run, receipt_sha256);
+    const checkedOffer = (await read()).json;
+    eq([checkedOffer.code, checkedOffer.offer?.deployment, checkedOffer.origin],
+      ["attachment_needed", deployed, { incident: incident.id, release: base, deployment: incident.deploy_id, repo_key: key, environment }], JSON.stringify(checkedOffer));
+    eq([checkedOffer.proposal_id, checkedOffer.work_id, /^[a-f0-9]{64}$/.test(checkedOffer.card_sha256)], [id, queued.id, true], "the observation is bound to the exact proposal decision and approved item");
+    const firstOffer = checkedOffer.offer;
+    const statementPath = join(root, "deploys", `${deployed}.json`);
+    const statementBytes = readFileSync(statementPath);
+    try {
+      const { signature: _signature, ...statement } = JSON.parse(statementBytes.toString("utf8"));
+      ledger.writeStatement(root, deployed, { ...statement, rehearsal: true });
+      const mismatched = (await read()).json;
+      eq([mismatched.code, mismatched.customer, mismatched.offer], ["deployment_unconfirmed", "unconfirmed", undefined],
+        "a signed rehearsal statement cannot stand in for its hosted deployment line");
+      eq((await decide({ act: "pin_outcome", seen: firstOffer.binding })).status, 409, "the old offer cannot bypass the new statement bytes");
+    } finally { writeFileSync(statementPath, statementBytes, { mode: 0o600 }); }
+    sql.exec("savepoint unbound_feedback");
+    try {
+      eq(sql.query("update proposals set cause=json_remove(cause,'$.origin_deployment','$.origin_environment') where id=?").run(id).changes,
+        1, "simulate one legacy unbound proposal");
+      const historical = (await read()).json;
+      eq([historical.code, historical.origin, historical.offer], ["incident_unbound", checkedOffer.origin, undefined],
+        "historical incidence can be inspected without giving it an attachment");
+      eq((await decide({ act: "pin_outcome", seen: firstOffer.binding })).status, 409, "unbound history cannot attach current evidence");
+    } finally { sql.exec("rollback to unbound_feedback; release unbound_feedback"); }
+    const originalJournal = readFileSync(ledger.shipFile(root), "utf8");
+    try {
+      const source = ledger.readShipJournal(root).lines.findLast((line: { kind: string; data: Record<string, unknown> }) =>
+        line.kind === "journey" && line.data.payment_failure);
+      if (!source) throw new Error("The original signed payment failure is missing.");
+      const at = new Date();
+      ledger.appendShip(root, { kind: "journey", id: ledger.newShipId(at), at: at.toISOString(), target: source.target,
+        environment: source.environment, commit: source.commit, by: null, data: { ...source.data, deploy: deployed } });
+      eq((await decide({ act: "pin_outcome", seen: firstOffer.binding })).status, 409, "a competing signed source cannot use the old offer");
+    } finally { writeFileSync(ledger.shipFile(root), originalJournal, { mode: 0o600 }); }
+    try {
+      const source = ledger.readShipJournal(root).lines.findLast((line: { kind: string; data: Record<string, unknown> }) =>
+        line.kind === "journey" && line.data.payment_failure);
+      if (!source) throw new Error("The original signed payment failure is missing.");
+      const at = new Date();
+      ledger.appendShip(root, { kind: "journey", id: ledger.newShipId(at), at: at.toISOString(), target: source.target, environment: source.environment,
+        commit: source.commit, by: null, data: { ...source.data, incident_scope: { enrollment_id: "peer", org, project: "project", team: incident.team,
+          host: "github.enterprise.test", repo, app_id: 1, installation_id: 2, account_id: 3, repository_id: 4 } } });
+      eq([(await feedback("opaque-scoped-overlap")).status, (await read()).json.code], [409, "incident_unconfirmed"],
+        "an enrolled report on the same boundary cannot be adopted by legacy feedback or refresh existing credit");
+    } finally { writeFileSync(ledger.shipFile(root), originalJournal, { mode: 0o600 }); }
+    ok((await confirmJourney(dir, "hello", "Fixture")).ok, "reconfirm the example without changing either installation");
+    const refreshed = (await read()).json, offer = refreshed.offer;
+    eq([refreshed.code, refreshed.card_sha256, offer?.deployment], ["attachment_needed", checkedOffer.card_sha256, deployed],
+      "same proposal and deployment still require a reviewed attachment");
+    ok(offer.binding !== firstOffer.binding && offer.boundary_sha256 !== firstOffer.boundary_sha256,
+      "the confirmation changes both the review pin and payment boundary");
+    eq((await decide({ act: "pin_outcome", seen: firstOffer.binding, card: checkedOffer.card_sha256 })).status, 409,
+      "a current proposal card cannot authorize a stale observation contract");
+    eq(sql.query("select count(*) n from actions where kind='proposal.outcome' and org_id=? and target=?").get(org, id).n,
+      0, "the stale attachment created no decision");
+    const oldFailure = ledger.readShipJournal(root).lines.findLast(line => line.kind === "journey" && line.data.payment_failure);
+    if (!oldFailure) throw new Error("Missing the original signed payment failure.");
+    const currentPlace = place();
+    const [currentSender, currentReceiver] = currentPlace.policy.targets.map((t: unknown) => envs.targetMonitor(currentPlace, t, environment));
+    if (!currentSender || !currentReceiver) throw new Error("Missing the current signed payment monitors.");
+    const a = currentSender.request, b = currentReceiver.request;
+    const oldBinding = h(JSON.stringify(["loki.feedback.attachment/2", refreshed.card_sha256, key, oldFailure.id,
+      oldFailure.data.boundary_sha256, oldFailure.data.sha256, expected.expected_operations_sha256, expected.expected_outcomes_sha256,
+      source, run, receipt_sha256, checked.queueLog, queued.trace_id, deployed, a.deploy, a.boundary_sha256, b.deploy, b.boundary_sha256]));
+    const oldPair = hostedPayments(dir, currentSender, currentReceiver, expected, process.env, oldBinding);
+    if (!oldPair) throw new Error("Missing the legacy attachment boundary.");
+    const { recordAction } = await import(join(CP, "server/audit.ts"));
+    recordAction(sql, { actor: "legacy-fixture-reviewer", kind: "proposal.outcome", target: id, org, result: "ok",
+      detail: JSON.stringify({ ...offer, binding: oldBinding, boundary_sha256: oldPair.boundary_sha256 }) });
+    const priorAt = sql.query("select ts from actions where kind='proposal.outcome' and org_id=? and target=?").get(org, id).ts;
+    await Bun.sleep(5);
+    reports(oldPair.boundary_sha256, 1, new Date().toISOString(), correct);
+    const historicalAttachment = (await read()).json;
+    eq([historicalAttachment.code, historicalAttachment.customer, historicalAttachment.prior_attachment_at, historicalAttachment.offer],
+      ["attachment_needed", "unconfirmed", priorAt, offer], "the scoped old attachment supplies its date only and offers fresh review");
+    eq((await decide({ act: "pin_outcome", seen: oldBinding })).status, 409, "an older attachment cannot be replayed as the current review");
+    eq((await decide({ act: "pin_outcome", seen: "f".repeat(64) })).status, 409, "refuse another displayed binding");
+    eq((await decide({ act: "pin_outcome", seen: offer.binding })).status, 200, "attach the exact scoped follow-up");
+    const afterAttachment = (await read()).json;
+    eq([afterAttachment.code, afterAttachment.prior_attachment_at], ["observation_unconfirmed", priorAt],
+      "the new attachment preserves the old date and neither earlier report can be reused");
+    eq((await decide({ act: "pin_outcome", seen: offer.binding })).status, 409, "repeating attachment cannot create another decision");
+    await Bun.sleep(5);
+    const firstAt = new Date().toISOString();
+    reports(offer.boundary_sha256, 1, firstAt, correct, true);
+    eq((await read()).json.code, "observation_unconfirmed", "wrong independent signer cannot qualify");
+    reports(offer.boundary_sha256, 1, firstAt, correct);
+    const ready = (await read()).json;
+    eq([ready.code, ready.customer], ["observation_ready", "unconfirmed"], "a fresh report needs an admitted generation");
+    const beforeForged = readFileSync(ledger.shipFile(root), "utf8");
+    try {
+      const when = new Date();
+      ledger.appendShip(root, { id: ledger.newShipId(when), kind: "journey", at: when.toISOString(), target: "charges",
+        environment, commit: head, by: null, data: { act: "reported", deploy: incident.deploy_id,
+          boundary_sha256: offer.boundary_sha256, generation: 1, observed_at: firstAt,
+          payment_observed_through: firstAt, sha256: ready.observation_sha256 } });
+      const falseWatermark = (await read()).json;
+      eq([falseWatermark.code, falseWatermark.customer], ["observation_unconfirmed", "unconfirmed"],
+        "a signed amount digest cannot inherit an admission recorded against the wrong service");
+      eq((await decide({ act: "record_outcome", seen: ready.observation_sha256 })).status, 409,
+        "the wrong-service admission cannot be rewritten as a confirmed follow-up");
+    } finally { writeFileSync(ledger.shipFile(root), beforeForged, { mode: 0o600 }); }
+    const lost = person(g, org, "revoked-outcome-reviewer", "admin", [repo]);
+    company.holdTo(g.db, { org, userId: "revoked-outcome-reviewer", teams: [], repos: ["acme/web"], by: "suite" });
+    const deniedHistory = await api(g, "GET", `/v1/proposals?evidence=${encodeURIComponent(id)}`, lost);
+    eq([deniedHistory.status, deniedHistory.json.prior_attachment_at], [404, undefined], "revoked scope cannot read the older attachment date");
+    const journal = readFileSync(ledger.shipFile(root), "utf8");
+    eq((await decide({ act: "record_outcome", seen: ready.observation_sha256 }, lost)).status, 403, "revoked reviewer cannot record evidence");
+    eq(readFileSync(ledger.shipFile(root), "utf8"), journal, "denial writes no signed row");
+    const admitted = await decide({ act: "record_outcome", seen: ready.observation_sha256 });
+    eq([admitted.status, admitted.json.code, admitted.json.customer], [200, "observed_clear", "confirmed"], admitted.text);
+    await Bun.sleep(5);
+    reports(offer.boundary_sha256, 2, new Date().toISOString(), swapped);
+    const degraded = (await read()).json;
+    eq([degraded.code, degraded.customer], ["observation_ready", "unconfirmed"], "newer discrepancy withdraws prior credit");
+    eq((await decide({ act: "record_outcome", seen: degraded.observation_sha256 })).json.code, "outstanding", "record the current discrepancy");
+    reports(offer.boundary_sha256, 1, firstAt, correct);
+    eq((await read()).json.code, "observation_unconfirmed", "a replay cannot restore earlier credit");
+    install("charges", base, new Date());
+    eq((await read()).json.code, "deployment_unconfirmed", "replacing the unchanged peer invalidates the old boundary");
+    eq((sql.query("select count(*) n from queue_items").get() as { n: number }).n, 1, "observation actions dispatch no more work");
+  } finally {
+    g.stop();
+    if (old === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY;
+    else process.env.LOKI_RECEIPT_SIGNING_KEY = old;
+  }
+});
+
 await leg("a proposal starts only with the text the person was shown", async () => {
   const p = person(q, "acme", "sam", "admin"), I = svc(q, "acme", "a-intake", "intake"); await door(p, "signals");
   const say = "word ".repeat(100), sig = (id: string, tail: string) => [{ id, source: "desk", customer: "c1", text: `${say}${tail}`, count: 1, at: "2026-12-01T00:00:00Z" }];
@@ -422,6 +852,96 @@ await leg("every open sender passes its own check, and a rule is words, never a 
   eq([placed[0].repo, placed[0].service, placed[1].repo], ["a/b", "b", "a/b"], "repo and service are kept");
   eq(S.SOURCES.otlp.read(S.SOURCES.otlp.sample("s").body, "application/json")[0].service, "stand-in-service", "the service of a log");
 });
+await leg("an incident shows recovery only for its failed customer journey and a fresh signed pass", async () => {
+  const g = hub(false), repo = "acme/profile", old = process.env.LOKI_RECEIPT_SIGNING_KEY;
+  try {
+    ten.addProjectRepos(g.db, { orgId: "acme", repos: [repo] });
+    const { generateKeyPairSync, sign } = await import("node:crypto");
+    const key = generateKeyPairSync("ed25519");
+    process.env.LOKI_RECEIPT_SIGNING_KEY = String(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }));
+    const ledger = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+    const { placeOf, targetMonitor, yesTo } = await import(join(ROOT, "loki-ts/src/ship/environments.ts"));
+    const { confirmJourney } = await import(join(ROOT, "loki-ts/src/ship/journeys.ts"));
+    const { shipCauseStandIn } = await incidentStandIn();
+    const { dir, sha, records } = await shipCauseStandIn(g, repo, {
+      ...await import(join(ROOT, "loki-ts/src/ship/deliver.ts")), shipRecordDir: ledger.shipRecordDir,
+    });
+    const id = "profile", check = ".loki/journeys/profile.mjs", url = "https://stand-in.invalid";
+    mkdirSync(join(dir, ".loki/journeys"), { recursive: true });
+    writeFileSync(join(dir, check), "export {};\n");
+    writeFileSync(join(dir, ".loki/journeys.json"), JSON.stringify({ v: 1, journeys: [{
+      id, check, words: "Read profile", expected: "Matching profile", kind: "http", routes: ["GET /profile"],
+      coverage: { files: ["profile.ts"], path: "/profile", input: "id",
+        cases: [{ value: "a", status: 200, body: "A" }, { value: "b", status: 200, body: "B" }] },
+    }] }));
+    const policy = { version: 1, public_key: Buffer.from(key.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex"),
+      max_age_s: 120, auto_rollback: false };
+    writeFileSync(join(dir, ".loki/policies.json"), JSON.stringify({ production: { targets: [{
+      name: "prod", provider: "pipeline", pipeline: { workflow: "deploy.yml", repo, watch_s: 1, poll_s: 1 },
+      environments: ["preview", "staging", "production"], url: { preview: url, staging: url, production: url },
+      health_path: "/health", journey_monitor: policy,
+    }] } }));
+    ok((await confirmJourney(dir, id, "suite")).ok, "confirmed journey");
+    const spec = placeOf(dir).policy.targets[0]!, setup = yesTo(spec).setup;
+    const now = Date.now(), at = (offset: number) => new Date(now + offset);
+    const deploy = ledger.newShipId(at(-240_000));
+    const scope = { target: "prod", environment: "production", commit: sha };
+    ledger.appendShip(records, { ...scope, id: deploy, kind: "deploy", at: at(-240_000).toISOString(), by: "suite",
+      data: { end: "accepted", target_sha256: setup, now: { commit: sha, state: "live", healthy: true, url } } });
+    const monitor = targetMonitor(placeOf(dir), spec, "production");
+    ok(monitor, "monitor bound to the signed installation");
+    const { schema, boundary_sha256, file, checks } = monitor!.request;
+    const path = join(process.env.HOME!, file);
+    mkdirSync(join(path, ".."), { recursive: true });
+    const hex = (s: string) => createHash("sha256").update(s).digest("hex");
+    const append = (offset: number, data: object, extra: object = {}) => ledger.appendShip(records, {
+      ...scope, id: ledger.newShipId(at(offset)), kind: "journey", by: null, at: at(offset).toISOString(), data, ...extra,
+    });
+    const sample = (generation: number, offset: number, healthy: boolean) => {
+      const observed_at = at(offset).toISOString();
+      const readings = checks[0]!.values.map((value: string): [string, string, number, string] => [id, value, 200, hex(healthy ? value.toUpperCase() : "wrong")]);
+      const message = JSON.stringify([schema, boundary_sha256, generation, observed_at, true, readings]);
+      const pin = { boundary_sha256, generation, observed_at, sha256: hex(message) };
+      const signature = sign(null, Buffer.from(message), key.privateKey).toString("hex");
+      writeFileSync(path, JSON.stringify({ schema, boundary_sha256, generation, observed_at, complete: true, readings, signature }), { mode: 0o600 });
+      append(offset + 1, { act: "reported", ...pin });
+      return { act: "watched", id, setup, deploy, confirmation: checks[0]!.confirmation, report: pin, ok: healthy,
+        seen: readings.map(([, input, status, body]: [string, string, number, string]) => ({ input, status, body })) };
+    };
+
+    const failure = sample(1, -200_000, false);
+    append(-199_999, failure);
+    eq((await api(g, "PUT", "/v1/switches/signals", OWNER, { on: true })).status, 200, "signals enabled");
+    eq((await api(g, "POST", "/v1/signals", OWNER, [{
+      id, source: "desk", text: "Profile read failed", repo, release: sha, kind: "error", deployment_id: deploy, deployment_target: "prod", deployment_environment: "production", at: at(-190_000).toISOString(),
+    }])).status, 200, "signal received");
+    const read = async () => (await api(g, "GET", "/v1/proposals", OWNER)).json.proposals[0].incident.journeys;
+    const expected = (recovered_at: string | null) => [{ journey: id, failed_at: at(-199_999).toISOString(), recovered_at }];
+    eq(await read(), expected(null), "failure stays open");
+    append(-150_000, sample(2, -150_001, true));
+    eq(await read(), expected(null), "expired signed pass");
+    const fresh = sample(3, -1000, true);
+    eq(await read(), expected(null), "a fresh report alone does not show recovery");
+    for (const [example, data, otherScope] of [
+      ["journey", { ...fresh, id: "search" }, {}],
+      ["release", fresh, { commit: "f".repeat(40) }],
+      ["target", fresh, { target: "other" }],
+      ["installation", { ...fresh, deploy: ledger.newShipId(at(-120_000)) }, {}],
+    ] as const) {
+      append(-999, data, otherScope);
+      eq(await read(), expected(null), "a pass on another " + example + " does not close the failure");
+    }
+    append(-998, fresh);
+    eq(await read(), expected(at(-998).toISOString()), "current signed pass on the failed installation");
+    append(-997, { ...fresh, ok: null });
+    eq(await read(), expected(null), "a newer incomplete watch holds recovery");
+  } finally {
+    if (old === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY;
+    else process.env.LOKI_RECEIPT_SIGNING_KEY = old;
+    g.stop();
+  }
+});
+
 // Plant: signals.ts decide starting a one-change incident through startBrief with via signal: (the second press then starts a second repair).
 await leg("signals of one cause are one incident with one start", async () => {
   const { newRecord, writeRecord } = await import(join(ROOT, "loki-ts/src/ship/deliver.ts")), { shipRecordDir } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts")), schema = await import(join(CP, "db/schema.ts"));
@@ -432,11 +952,11 @@ await leg("signals of one cause are one incident with one start", async () => {
   try {
     const p = OWNER;
     eq((await api(g, "PUT", "/v1/switches/signals", p, { on: true })).status, 200, "on");
-    await shipCauseStandIn(g, repo, { newRecord, writeRecord, shipRecordDir });
+    const { deploy } = await shipCauseStandIn(g, repo, { newRecord, writeRecord, shipRecordDir });
     // a source's own address names the repository; these errors arrive as OpenTelemetry logs
     const secret = "made-up-for-this-suite";
     const src = (await api(g, "PUT", "/v1/signals/sources", p, { kind: "otlp", name: "desk", repo, secret })).json.sources[0];
-    const send = async (text: string, service?: string) => api(g, "POST", new URL(src.address).pathname, secret, { resourceLogs: [{ resource: { attributes: service ? [{ key: "service.name", value: { stringValue: service } }] : [] }, scopeLogs: [{ logRecords: [{ timeUnixNano: `${Date.now()}000000`, severityNumber: 17, body: { stringValue: text } }] }] }] });
+    const send = async (text: string, service?: string) => api(g, "POST", new URL(src.address).pathname, secret, { resourceLogs: [{ resource: { attributes: [...Object.entries({ "loki.deployment.id": deploy, "loki.deployment.target": "prod", "deployment.environment.name": "production", ...(service ? { "service.name": service } : {}) })].map(([key, stringValue]) => ({ key, value: { stringValue } })) }, scopeLogs: [{ logRecords: [{ timeUnixNano: `${Date.now()}000000`, severityNumber: 17, body: { stringValue: text } }] }] }] });
     await send("paging breaks");
     await send("the list is empty");
     await send("token refused", "ghp_" + "0123456789".repeat(3) + "012345");
@@ -456,7 +976,8 @@ await leg("signals of one cause are one incident with one start", async () => {
     const via = (v: string) => (sql.query("select count(*) n from queue_items where json_extract(request, '$.via') like ?").get(v) as { n: number }).n;
     eq([via(`repair:${repo}#${change}`), via("signal:%")], [1, 0], "one repair, no signal start");
     const items = via("%");
-    const resolved = (sql.query("select text, key from signals order by text").all() as { text: string; key: string }[]).map((s, i) => ({ id: `r${i}`, source: "desk", text: s.text, state: "resolved", ...(s.key.startsWith("key:") ? { key: s.key.slice(4) } : {}) }));
+    const resolved = (sql.query("select text, key from signals order by text").all() as { text: string; key: string }[]).map((s, i) => ({ id: `r${i}`, source: "desk", text: s.text, kind: "error", state: "resolved", repo, deployment_id: deploy, deployment_target: "prod", deployment_environment: "production",
+      ...(String(JSON.parse(s.key)[4]).startsWith("key:") ? { key: String(JSON.parse(s.key)[4]).slice(4) } : {}) }));
     eq((await api(g, "POST", "/v1/signals", p, resolved.slice(0, 1))).status, 200, "one resolved");
     eq((await read())[0].incident.well.state, "not yet", "one of three resolved is not well");
     eq((await api(g, "POST", "/v1/signals", p, resolved.slice(1))).status, 200, "resolved taken");
@@ -474,20 +995,21 @@ await leg("signals of one cause are one incident with one start", async () => {
     eq([back.state, back.incident.again], ["proposed", true], "came back");
     ok(back.incident.choices.find((x: { id: string }) => x.id === "repair").instead, "no second repair is offered");
     const joined = (await api(g, "POST", "/v1/signals", p, [{ id: "j1", source: "desk", text: "paging breaks", kind: "error" }])).json;
-    eq([joined.added, joined.proposals, joined.unplaced], [1, 0, 0], "a signal that joined the incident is not said to be lost");
+    eq([joined.added, joined.proposals, joined.unplaced], [1, 1, 1], "a signal without repository or deployment does not join the scoped incident");
   } finally { deliveryIo.run = run; g.stop(); }
 });
 // Plants: signals.ts take() dropping a repeated id without last_at (the second post then reads as well again); decide sending live: true for a change that is not live.
 await leg("a line sent again after the take back is not well, and the choices follow the record as it is now", async () => {
   const D = await import(join(ROOT, "loki-ts/src/ship/deliver.ts")), { shipRecordDir } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
   const { shipCauseStandIn } = await incidentStandIn();
-  const g = hub(true), repo = "acme/inc2", p = OWNER, secret = "made-up-for-this-suite";
+  const g = hub(true), repo = "acme/inc2", p = OWNER;
   let records = "";
   try {
     eq((await api(g, "PUT", "/v1/switches/signals", p, { on: true })).status, 200, "on");
-    await shipCauseStandIn(g, repo, { newRecord: D.newRecord, writeRecord: (d: string, r: unknown) => { records = d; D.writeRecord(d, r); }, shipRecordDir });
-    const src = (await api(g, "PUT", "/v1/signals/sources", p, { kind: "rule", name: "lines", repo, secret, rule: "payment failed" })).json.sources[0];
-    const post = async () => (await fetch(`${g.url}${new URL(src.address).pathname}`, { method: "POST", headers: { authorization: `Bearer ${secret}`, "content-type": "text/plain" }, body: "payment failed for order 7" })).json() as Promise<{ added: number; repeated: number }>;
+    const { deploy } = await shipCauseStandIn(g, repo, { newRecord: D.newRecord, writeRecord: (d: string, r: unknown) => { records = d; D.writeRecord(d, r); }, shipRecordDir });
+    const post = async () => (await api(g, "POST", "/v1/signals", p, [{ id: "same-alert", source: "lines", repo, kind: "error",
+      text: "payment failed for order 7", at: new Date().toISOString(), deployment_id: deploy,
+      deployment_target: "prod", deployment_environment: "production" }])).json;
     eq((await post()).added, 1, "taken");
     await Bun.sleep(5);
     D.writeRecord(records, { ...D.readRecords(records)[0], state: "taken_back", ended_at: new Date().toISOString() });
@@ -799,9 +1321,12 @@ await leg("one press opens a change once: not with the switch off, for a token o
     eq((await wanted(S)).json.code, "person_only", "a service token");
     const no = await wanted(OWNER);
     eq([no.status, /has no copy of main\/site/.test(no.json.error), rows().length], [409, true, 0], "no copy here starts nothing");
-    sql.query("insert into previews (id, org_id, work, repo, address, state, by, at) values ('prv-s', ?, 'w-open', 'main/site', '', 'starting', 'owner', ?)").run(org, new Date().toISOString());
+    const previewCommit = "a".repeat(40);
+    sql.query("insert into previews (id, org_id, work, repo, address, state, by, at, commit_sha) values ('prv-s', ?, 'w-open', 'main/site', '', 'starting', 'owner', ?, ?)").run(org, new Date().toISOString(), previewCommit);
     eq([(await wanted(OWNER)).json.id, rows().length], ["prv-s", 1], "a second press meets the row");
-    await api(h, "PUT", "/v1/preview", OWNER, { state: "up", id: "prv-s", repo: "main/site", address: "http://127.0.0.1:4100" });
+    const launch = { state: "up", id: "prv-s", repo: "main/site", address: "http://127.0.0.1:4100" };
+    eq((await api(h, "PUT", "/v1/preview", OWNER, { ...launch, commit: "b".repeat(40) })).json.code, "preview_changed", "a different checkout cannot publish");
+    eq((await api(h, "PUT", "/v1/preview", OWNER, { ...launch, commit: previewCommit })).status, 200, "the reserved checkout can publish");
     eq(rows().map((r) => r.state), ["up"], "one row");
     // Plants: the insert without its pid; the condition LIVE dropped from the end of a preview.
     const gone = spawnSync("true").pid;
@@ -819,7 +1344,7 @@ await leg("one press opens a change once: not with the switch off, for a token o
     eq([(sql.query("select count(*) n from queue_items").get() as { n: number }).n, (await api(h, "GET", "/v1/preview?work=w-open", OWNER)).json.points[0].state], [0, "said"], "nothing started, the point waits");
     eq((await api(h, "PUT", "/v1/preview/points", svc(h, "beta", "b-agent"), { work: "w-open", route: "/", text: "x" })).status, 404, "another organisation");
     sql.query("update work_index set bucket = 'delivered', change_id = 'c-open' where id = 'w-open'").run();
-    await api(h, "GET", "/v1/preview?work=w-open", OWNER);
+    eq((await api(h, "PUT", "/v1/preview", OWNER, { ...launch, state: "heartbeat", commit: previewCommit })).json.code, "preview_down", "a heartbeat settles ended work without a dashboard read");
     eq(rows()[0], { state: "down", why: "It ended with the work." }, "over");
     const { stopNow } = await import(join(CP, "server/stopper.ts")); await stopNow(sql, { kind: "all", target: "all", org: null, reason: null, by: "suite", driver: null });
     eq([(await wanted(OWNER)).status, rows().filter((r) => r.state === "starting").length], [409, 0], "a stop starts nothing");

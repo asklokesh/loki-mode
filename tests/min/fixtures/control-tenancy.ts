@@ -20,8 +20,10 @@
 // Review 3 (lead decision): scoped ingest was removed, so P9, P19, P20 and the review-2 source-claim plants targeted code that no longer
 //   exists. Planted (run 2026-12-09, all red): P25 auth.ts: POST /v1/ingest back to runs:write; P26 db/tenancy.ts: ingest back in SCOPES;
 //   P27 app.ts: the answer guard without the local-repository check.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!;
 process.env.LOKI_WORKSPACE_FILE = join(T, "workspace.json");
@@ -29,7 +31,7 @@ const CP = join(ROOT, "packages/control-plane/src");
 const { createApp } = await import(join(CP, "server/app.ts"));
 const auth = await import(join(CP, "server/auth.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
-const { holdTo } = await import(join(CP, "db/company.ts"));
+const { createCompany, holdTo, placeOrg } = await import(join(CP, "db/company.ts"));
 const { routeModules } = await import(join(CP, "server/routes/index.ts"));
 const { openDb } = await import(join(CP, "db/migrate.ts"));
 const schema = await import(join(CP, "db/schema.ts"));
@@ -41,6 +43,18 @@ const out: string[] = [];
 const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
+const saveEvidence = (path: string, value: object): string => {
+  const bytes = JSON.stringify(value) + "\n", staging = path + "." + randomUUID() + ".partial";
+  const fd = openSync(staging, "wx", 0o600);
+  try {
+    try { writeFileSync(fd, bytes); fsyncSync(fd); }
+    finally { closeSync(fd); }
+    linkSync(staging, path);
+    const parent = openSync(join(path, ".."), "r");
+    try { fsyncSync(parent); } finally { closeSync(parent); }
+  } finally { unlinkSync(staging); }
+  return bytes;
+};
 
 // Everything the code under test writes to the console is captured, so the secrecy legs can search it; results print at the end.
 const captured: string[] = [];
@@ -106,6 +120,1785 @@ const sweep = async (t: App, headers: (string | undefined)[]) => {
   return res;
 };
 const diff = (a: string[], b: string[]) => a.map((x, i) => (x === b[i] ? null : `${x.slice(0, 160)}  <>  ${b[i]?.slice(0, 160)}`)).filter(Boolean);
+const sha256 = (x: string) => createHash("sha256").update(x).digest("hex");
+const portfolioDir = process.env.LOKI_ENTERPRISE_PORTFOLIO_DIR;
+const company = "enterprise-portfolio", checkout = "checkout";
+const matrixActors = { owner: "enterprise-request-owner", approver: "enterprise-scope-admin", revoked: "enterprise-revoked-operator" };
+const matrixOrgs = () => Array.from({ length: 24 }, (_, i) => {
+  const id = `enterprise-${String(i + 1).padStart(2, "0")}`;
+  return { id, repos: Array.from({ length: i < 12 ? 13 : 12 }, (_, j) => ({
+    name: `${id}/repo-${String(j + 1).padStart(3, "0")}`, source: `${id}-src`, run: `run-${j + 1}`,
+  })) };
+});
+const matrixRoles = ["admin", "operator", "member", "viewer"] as const;
+const matrixPerson = (i: number, retained: boolean) => ({
+  userId: retained && i === 0 ? matrixActors.approver : retained && i === 24 ? matrixActors.owner :
+    retained && i === 96 ? matrixActors.revoked : `enterprise-user-${String(i + 1).padStart(3, "0")}`,
+  role: retained && i === 96 ? "operator" as const : matrixRoles[Math.floor(i / 24) % matrixRoles.length]!,
+});
+// Both processes reconstruct the original inventory before the intake narrows
+// two operators and removes one. The Hub's own tenant is outside this company.
+const matrixRecord = async (db: App["db"], create: boolean) => {
+  const sql = db.$client, orgs = matrixOrgs(), org = orgs[0]!.id, repo = orgs[0]!.repos[0]!.name;
+  const groups = orgs.map(o => [o.id, o.repos.map(r => r.name)] as const);
+  const projects = sql.query("select org_id, project_id, repo from project_repos order by org_id, project_id, repo").values();
+  const roles = sql.query("select org_id, user_id, role from memberships join orgs on org_id = orgs.id where owner = 0 order by org_id, user_id").values();
+  const people = Array.from({ length: 100 }, (_, i) => {
+    const { userId, role } = matrixPerson(i, true);
+    return [orgs[i % orgs.length]!.id, userId, role];
+  }).sort();
+  const same = (got: unknown, expected: unknown, label: string) => ok(JSON.stringify(got) === JSON.stringify(expected), label);
+  same(sql.query("select id, company_id from orgs where owner = 0 order by id").values(),
+    orgs.map(o => [o.id, company]), "matrix company ownership");
+  same(projects, groups.flatMap(([id, names]) => names.map(name => [id, checkout, name])), "matrix project mapping");
+  same(roles, people, "matrix primary memberships after the cross-tenant revocations");
+  same(sql.query("select user_id, role from company_members where company_id = ?").values(company),
+    [[matrixPerson(25, true).userId, "viewer"]], "separate portfolio viewer");
+  same(sql.query("select org_id, id from teams order by org_id, id").values(),
+    orgs.flatMap(o => [[o.id, "core"], [o.id, "operations"]]), "matrix teams");
+  same(sql.query("select org_id, team_id, repo from team_repos order by org_id, repo").values(),
+    orgs.flatMap(o => o.repos.map((r, i) => [o.id, i < 6 ? "core" : "operations", r.name])), "matrix team repositories");
+  same(sql.query("select org_id, source_id, run_id, origin_repo from runs order by origin_repo").values(),
+    orgs.flatMap(o => o.repos.map(r => [o.id, r.source, r.run, r.name])), "matrix run inventory");
+  ok(!sql.query("select 1 from member_scopes where org_id = ? and user_id in (?, ?, ?)").get(org,
+    matrixActors.approver, matrixActors.owner, matrixActors.revoked), "matrix administrators and operators begin without a repository restriction");
+  const token = (org: string, user: string, name: string) => sql.query(`select created_at, revoked_at from api_tokens
+    where org_id=? and user_id=? and name=?`).get(org, user, name) as { created_at: string; revoked_at: string | null } | null;
+  const history = orgs.slice(12).map((secondary, i) => {
+    const primary = orgs[i]!.id, user = matrixPerson(i, true).userId;
+    const removed = token(secondary.id, user, user + "-secondary"), kept = token(primary, user, user);
+    const [audit, extra] = sql.query(`select id, ts, actor from actions where org_id=? and target=?
+      and kind='member.remove' and result='ok' limit 2`).all(secondary.id, user) as { id: number; ts: string; actor: string }[];
+    const admin = matrixPerson(i + 12, true).userId;
+    if (!audit || extra || !removed?.revoked_at || !kept || kept.revoked_at !== null ||
+        audit.actor !== `user:${admin}@${secondary.id}` || !(removed.created_at <= removed.revoked_at && removed.revoked_at <= audit.ts) ||
+        !sql.query("select 1 from identities where org_id=? and user_id=? and active=0").get(secondary.id, user))
+      throw new Error("retained secondary revocation or live primary token changed");
+    return [primary, secondary.id, user, audit.id, audit.ts, removed.revoked_at];
+  });
+  const individual = matrixPerson(99, true).userId, individualOrg = orgs[99 % orgs.length]!.id;
+  const individuallyRevoked = token(individualOrg, individual, individual);
+  const transitionOrg = orgs[2]!.id, transitionUser = matrixPerson(26, true).userId;
+  const transitions = sql.query(`select id, ts, actor from actions where org_id=? and target=? and kind='member.set'
+    and result='ok' order by id`).values(transitionOrg, transitionUser);
+  const transitionActor = `user:${matrixPerson(2, true).userId}@${transitionOrg}`;
+  if (!individuallyRevoked?.revoked_at || individuallyRevoked.created_at > individuallyRevoked.revoked_at ||
+      transitions.length !== 2 || !transitions.every(row => row[2] === transitionActor) ||
+      token(transitionOrg, transitionUser, transitionUser)?.revoked_at !== null)
+    throw new Error("retained direct revocation or role transition changed");
+  const kind = "enterprise.matrix", actor = "fixture:enterprise-matrix";
+  const entries = sql.query("select id, actor, org_id, target, result, detail from actions where kind = ?").all(kind);
+  eq(entries.length, create ? 0 : 1, "one original matrix marker");
+  const row = entries[0];
+  const marker = create ? randomUUID() : JSON.parse(row.detail).marker;
+  ok(typeof marker === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(marker), "matrix marker");
+  const record = { marker, company, org, project: checkout, repo,
+    inventory_sha256: sha256(groups.flatMap(([, names]) => names).join("\n")),
+    organisation_mapping_sha256: sha256(JSON.stringify(groups)),
+    project_mapping_sha256: sha256(JSON.stringify(projects)), roles_sha256: sha256(JSON.stringify(roles)),
+    access_history_sha256: sha256(JSON.stringify([history, [individualOrg, individual, individuallyRevoked.revoked_at], transitions])) };
+  const detail = JSON.stringify(record);
+  if (create) {
+    const { recordAction } = await import(join(CP, "server/audit.ts"));
+    const audit_id = recordAction(sql, { org, kind, actor, target: repo, result: "ok", detail });
+    return { ...record, audit_id };
+  }
+  ok(row.actor === actor && row.org_id === org && row.target === repo && row.result === "ok" && row.detail === detail,
+    "retained Hub marker matches the original matrix");
+  return { ...record, audit_id: row.id };
+};
+// This dedicated read stage runs only after the independent GitHub and tenancy suites.
+const installationInput = process.env.LOKI_ENTERPRISE_INSTALLATION_INPUT;
+const installationLink = process.env.LOKI_ENTERPRISE_INSTALLATION_LINK;
+const offlineLearningReport = process.env.LOKI_ENTERPRISE_LEARNING_REPORT;
+const offlineLearningUiReport = process.env.LOKI_ENTERPRISE_LEARNING_UI_REPORT;
+const workerReport = process.env.LOKI_ENTERPRISE_WORKER_REPORT;
+if (process.argv[4] === "--reopen-detached-pair") {
+  const mode = process.argv[5], pin = process.env.LOKI_ENTERPRISE_WORKER_TRUST_SHA256;
+  if (process.env.LOKI_ENTERPRISE_SIMULATION !== "1" || !workerReport || !installationInput || (mode !== "pending" && mode !== "committed") ||
+      !pin || process.env.LOKI_ENTERPRISE_WORKER_KEY_FILE || process.env.LOKI_ENTERPRISE_PROGRAM_KEY_FILE)
+    throw new Error("Detached paired readback needs only isolated public evidence.");
+  const { createPublicKey } = await import("node:crypto"), { withOfflinePairedRead } = await import(join(CP, "server/routes/queue.ts"));
+  const { parseOnce, signedRecordProblem } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+  const workerKeysAbsent = () => ["worker.pem", "program.pem"].every(name =>
+    lstatSync(join(workerReport, "..", "keys", name), { throwIfNoEntry: false }) === undefined);
+  if (mode === "committed") ok(workerKeysAbsent(), "the original worker and program private keys must have been removed");
+  const retainedText = (path: string) => {
+    const f = lstatSync(path);
+    ok(f.isFile() && f.nlink === 1 && f.size > 0 && f.size <= 64 * 1024 && realpathSync(path) === path, "private detached receipt");
+    return readFileSync(path, "utf8");
+  };
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const admission = JSON.parse(retainedText(installationInput)), item = admission.queue_item_id, org = admission.org;
+  const raw = retainedText(workerReport + ".intent.json"), intent = parseOnce(raw, "detached worker intent") as Record<string, unknown>;
+  const receiptTarget = intent.receipt_target;
+  if (typeof receiptTarget !== "string" || !/^[a-f0-9]{64}$/.test(receiptTarget)) throw new Error("Missing detached finish receipt identity.");
+  const pem = retainedText(workerReport + ".pub.pem");
+  eq(hash(pem), pin, "the detached reader uses the original public trust anchor");
+  const proof = { intent: raw, key: createPublicKey(pem), trustSha256: pin };
+  if (mode === "committed") process.env.LOKI_HUB_GOALS = "1";
+  const dir = join(T, "linked-installation"), store = join(dir, "control.db");
+  ok(lstatSync(store).isFile() && realpathSync(store) === store, "reopen the original Hub store");
+  const hub = createApp({ dbPath: store, repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true,
+    token: OWNER, tenancy: true, queue: true });
+  try {
+    const sql = hub.db.$client, path = `/v1/queue/items/${encodeURIComponent(item)}`;
+    const read = (tok = OWNER) => withOfflinePairedRead(sql, item, proof, () => call(hub, "GET", path, { tok }));
+    const hold = { state: "reconcile", item_id: item };
+    const opened = await read();
+    eq(opened.status, 200, "real loopback machine-owner queue read");
+    if (mode === "pending") {
+      eq(opened.json.offline_pair, hold, "signed intent without a terminal commit stays unresolved");
+      realOut(JSON.stringify(opened.json.offline_pair) + "\n");
+    } else {
+      const workerBytes = retainedText(workerReport), report = parseOnce(workerBytes, "original worker report") as Record<string, any>;
+      const controlsBytes = retainedText(workerReport + ".controls.json"), controls = parseOnce(controlsBytes, "original worker controls") as Record<string, unknown>;
+      const committed = opened.json.offline_pair as Record<string, unknown>;
+      ok(!signedRecordProblem(report, "original worker report", proof.key) && !signedRecordProblem(controls, "original worker controls", proof.key) &&
+        report.schema === "loki.enterprise-worker/1" && report.scope === "offline_local_worker" && report.item_id === item &&
+        report.org === org && report.signer_sha256 === pin && report.intent_sha256 === hash(raw) && report.controls_sha256 === hash(controlsBytes) &&
+        controls.schema === "loki.enterprise-worker-controls/1" && controls.scope === "offline_local_worker" && controls.item_id === item &&
+        controls.worker_signer_sha256 === pin && controls.intent_sha256 === report.intent_sha256,
+        "the signed original worker report binds the original worker controls");
+      eq(controls.detached_pending, hold, "the original worker retained the independent pre-finish owner read");
+      const programPin = process.env.LOKI_ENTERPRISE_PROGRAM_TRUST_SHA256;
+      ok(programPin && /^[a-f0-9]{64}$/.test(programPin) && programPin !== pin, "distinct public program pin for the retained receiver and merge");
+      const work = join(workerReport, "..", "merge-work");
+      const prefix = "ENTERPRISE_MERGE_READBACK ";
+      const readback = () => {
+        const mergeRead = execFileSync(process.execPath, ["--no-install", "--no-env-file", join(ROOT, "tests/min/fixtures/verify-pr-group.ts"),
+          "--readback", work], { encoding: "utf8", timeout: 35_000, maxBuffer: 16 * 1024,
+          env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: T, LOKI_ENTERPRISE_PROGRAM_TRUST_SHA256: programPin } }).trim();
+        ok(mergeRead.startsWith(prefix), "the detached reader reopened the original paired checkout and archive");
+        eq(JSON.parse(mergeRead.slice(prefix.length)), intent.readback, "live Git readback corroborates the signed intent without re-driving the work");
+      };
+      readback();
+      const counts = { leases: 1, claim: 1, starts: 1, resumes: 1, drives: 2, outputs: 1, completions: 1, finish_receipts: 1 };
+      eq(committed, { state: "committed", item_id: item, org, repo: admission.repo, lease_epoch: 1, finished_at: (opened.json.item as { finished_at: string }).finished_at,
+        intent_sha256: hash(raw), result_sha256: report.completion_proof.result_sha256, receiver_sha256: admission.receiver_sha256,
+        output_sha256: report.output_sha256, program_sha256: report.program_sha256, consent_sha256: report.completion_proof.consent_sha256,
+        receipt_target: receiptTarget, receipt_digest: intent.receipt_digest, counts }, "detached owner readback identifies the original signed work");
+      const binding = sql.query("select lease_actor,lease_owner from queue_items where id=? and org_id=?").get(item, org) as { lease_actor: string; lease_owner: string };
+      const original = sql.query("select id,revoked_at from api_tokens where org_id=? and name=? and role='worker' and user_id is null limit 2")
+        .all(org, binding.lease_owner) as { id: string; revoked_at: string | null }[];
+      const [retirement, duplicate] = sql.query("select id,ts,actor,detail from actions where org_id=? and target=? and kind='goal.worker_retired' and result='revoked' limit 2")
+        .all(org, item) as { id: number; ts: string; actor: string; detail: string }[];
+      ok(original.length === 1 && original[0]?.revoked_at && "worker:" + hash(org + ":" + original[0].id) === binding.lease_actor &&
+        retirement && !duplicate, "the uniquely bound original worker credential is retired in the retained Hub");
+      eq([retirement!.ts, retirement!.actor, JSON.parse(retirement!.detail)], [original[0]!.revoked_at, "owner",
+        { worker: binding.lease_owner, lease_epoch: 1 }], "revocation is scoped to this original worker lease");
+      const [ordinary, anonymous] = [await call(hub, "GET", path, { tok: OWNER }), await read("")];
+      eq([ordinary.status, ordinary.json.offline_pair, anonymous.status, anonymous.json.offline_pair],
+        [200, undefined, 401, undefined], "ordinary and unauthenticated reads cannot use the private paired adapter");
+      let missing: unknown;
+      sql.exec("savepoint detached_missing_finish");
+      try {
+        eq(sql.query("delete from actions where org_id=? and target=? and kind='queue.finish_receipt'").run(org, receiptTarget).changes,
+          1, "remove the exact original finish receipt only in the isolated control");
+        const withheld = await read();
+        eq([withheld.status, withheld.json.offline_pair], [200, hold], "post-revocation missing terminal evidence stays unresolved");
+        missing = withheld.json.offline_pair;
+      } finally { sql.exec("rollback to detached_missing_finish; release detached_missing_finish"); }
+      const reopened = await read();
+      eq(reopened.json.offline_pair, committed, "the owner readback did not write another lease, drive, output or finish");
+      ok(workerKeysAbsent(), "the detached owner finished without either original private key");
+      const sidecar = saveEvidence(workerReport + ".detached.json", { schema: "loki.enterprise-paired-detached/1", scope: "offline_local_worker",
+        item_id: item, org, repo: admission.repo, worker_report_sha256: hash(workerBytes), original_credential_revoked: true,
+        retirement_audit_id: retirement!.id, revoked_at: retirement!.ts, committed, missing_finish: missing,
+        unscoped_omitted: true, counts_after: counts, pending: controls.detached_pending, worker_keys_absent: true });
+      realOut("ENTERPRISE_DETACHED_READBACK " + JSON.stringify({ sha256: hash(sidecar), worker_keys_absent: true, counts_unchanged: true }) + "\n");
+      const intentAudit = (store: typeof sql) => {
+        const rows = store.query("select id,ts,actor,result,detail from actions where org_id=? and target=? and kind='goal.finish_intent' order by id")
+          .all(org, item) as { id: number; ts: string; actor: string; result: string; detail: string }[];
+        const row = rows[0];
+        ok(rows.length === 1 && row?.actor === `service:${binding.lease_owner}@${org}` && row.result === "sealed" &&
+          row.detail === JSON.stringify({ intent_sha256: hash(raw), lease_epoch: 1 }), "one exact preterminal intent audit");
+        return row!;
+      };
+      const originalAudit = intentAudit(sql);
+      const lossStore = workerReport + ".loss.sqlite", lossBefore = workerReport + ".loss.before.sqlite";
+      const privateDb = (path: string) => {
+        const f = lstatSync(path);
+        ok(f.isFile() && f.nlink === 1 && (f.mode & 0o777) === 0o600 && realpathSync(path) === path &&
+          !existsSync(path + "-wal") && !existsSync(path + "-shm"), "private detached SQLite snapshot with no auxiliary files");
+        return createHash("sha256").update(readFileSync(path)).digest("hex");
+      };
+      const beforeHash = privateDb(lossBefore);
+      eq(privateDb(lossStore), beforeHash, "settlement fork is a byte-identical copy of the pre-terminal state");
+      const roots = readdirSync(work).filter(name => /^enterprise-group-[A-Za-z0-9]{6}$/.test(name));
+      eq(roots.length, 1, "exact original paired program checkout");
+      const checkout = join(work, roots[0]!), receiver = join(work, "receiver-checkout");
+      const openLoss = (repoDir = checkout) => createApp({ dbPath: lossStore, repoDir, answerDir: join(dir, "answers"),
+        loopbackOnly: true, token: OWNER, tenancy: true, queue: true });
+      let loss = openLoss(), store2 = loss.db.$client;
+      let lossEvidence: Record<string, unknown>;
+      try {
+        eq(intentAudit(store2), originalAudit, "the signed intent audit is the same original row on both stores");
+        const count = (kind: string, target = item) => (store2.query("select count(*) n from actions where org_id=? and target=? and kind=?")
+          .get(org, target, kind) as { n: number }).n;
+        const effectCounts = () => ({ leases: count("queue.lease"), claim: count("goal.worker_claim"), starts: count("goal.start"),
+          resumes: count("goal.resume"), drives: count("goal.drive"), outputs: count("goal.output"), completions: count("queue.complete"),
+          finish_receipts: count("queue.finish_receipt", receiptTarget), settlements: count("queue.paired_settled") });
+        const countsBefore = effectCounts();
+        eq(countsBefore, { ...counts, completions: 0, finish_receipts: 0, settlements: 0 }, "snapshot precedes every terminal effect");
+        const leaseRow = store2.query(`select state,lease_epoch,lease_actor,lease_owner,lease_token_sha256,lease_expires_at,result,finished_at
+          from queue_items where org_id=? and id=?`).get(org, item) as { state: string; lease_epoch: number; lease_actor: string; lease_owner: string;
+            lease_token_sha256: string; lease_expires_at: string; result: string | null; finished_at: string | null };
+        eq([leaseRow.state, leaseRow.lease_epoch, leaseRow.lease_actor, leaseRow.lease_owner, !!leaseRow.lease_token_sha256,
+          leaseRow.result, leaseRow.finished_at], ["leased", 1, binding.lease_actor, binding.lease_owner, true, null, null], "original preterminal worker still owns the unresolved lease");
+        const credential = store2.query("select revoked_at from api_tokens where id=? and org_id=?").get(original[0]!.id, org);
+        eq(credential, { revoked_at: null }, "the snapshot retains the active original credential before loss");
+        const { lease } = await import(join(CP, "server/routes/queue.ts"));
+        const row = store2.query("select detail from actions where org_id=? and target=? and kind='goal.output' and result='recorded'")
+          .get(org, item) as { detail: string };
+        const assignment = JSON.parse(row.detail).assignment_sha256;
+        ok(typeof assignment === "string" && /^[a-f0-9]{64}$/.test(assignment), "identify the assignment from the original worker output");
+        const retire = path + "/goal/retire";
+        const retirement = { assignment_sha256: assignment, intent_sha256: hash(raw), lease_epoch: 1 };
+        const lostOwner = ten.createToken(loss.db, { orgId: org, userId: admission.approval.actor, name: "offline-loss-not-owner" });
+        const requestRetirement = (body: object, tok = OWNER) => call(loss, "POST", retire, { tok, body });
+        const deniedRetire = await requestRetirement(retirement, lostOwner.token);
+        const staleRetire = await requestRetirement({ ...retirement, intent_sha256: hash("different intent") });
+        const wrongEpoch = await requestRetirement({ ...retirement, lease_epoch: 2 });
+        eq([deniedRetire.status, staleRetire.status, wrongEpoch.status,
+          store2.query("select revoked_at from api_tokens where id=? and org_id=?").get(original[0]!.id, org),
+          count("goal.worker_retired"), effectCounts()], [403, 409, 409, { revoked_at: null }, 0, countsBefore],
+          "an unrelated caller, different output or later epoch cannot retire the original worker");
+        const retiredReply = await requestRetirement(retirement);
+        const retired = retiredReply.json.action_id, at = retiredReply.json.retired_at;
+        if (retiredReply.status !== 200 || typeof at !== "string" || typeof retired !== "number" ||
+            !Number.isSafeInteger(retired)) throw new Error("The owner did not retain the original retirement.");
+        const lossAt = new Date(at);
+        eq(retiredReply.json, { item_id: item, retired: true, lease_epoch: 1, intent_sha256: hash(raw),
+          retired_at: lossAt.toISOString(), action_id: retired }, "one attributed worker retirement on the detached original");
+        const repeatedRetirement = await requestRetirement(retirement);
+        eq([repeatedRetirement.status, repeatedRetirement.json, count("goal.worker_retired")],
+          [200, retiredReply.json, 1], "retirement replay recovers its receipt without another revocation");
+        let missingRetirement: number;
+        store2.exec("savepoint omitted_retirement");
+        try {
+          eq(store2.query("delete from actions where id=? and org_id=? and target=? and kind='goal.worker_retired'")
+            .run(retired, org, item).changes, 1, "remove only the original owner's retirement on the isolated copy");
+          missingRetirement = (await requestRetirement(retirement)).status;
+          eq([missingRetirement, count("goal.worker_retired"),
+            store2.query("select revoked_at from api_tokens where id=? and org_id=?").get(original[0]!.id, org)],
+          [409, 0, { revoked_at: at }], "an unrelated revocation cannot stand in for owner authority");
+        } finally { store2.exec("rollback to omitted_retirement; release omitted_retirement"); }
+        // Simulate lease time only on the isolated fork. The product records
+        // retirement and the expiry hold. The original Hub stays unchanged.
+        eq(store2.query("update queue_items set lease_expires_at=? where id=? and org_id=? and lease_epoch=1 and state='leased' and lease_expires_at=?")
+          .run(at, item, org, leaseRow.lease_expires_at).changes, 1, "advance only the detached lease clock");
+        ok(!store2.query("select 1 from queue_items where kind='proof' and org_id=? and repo=?").get(org, admission.repo),
+          "the isolated sweep cannot take proof work");
+        const sweep = lease(store2, { kinds: ["proof"], repo: admission.repo, owner: "offline-expiry-observer" }, { now: lossAt, org });
+        eq([sweep.status, sweep.body.item], [200, null], "normal expiry sweep takes no additional lease");
+        const holdProof = store2.query("select org_id,ts,result,detail from actions where org_id=? and target=? and kind='queue.hold'")
+          .get(org, item) as { org_id: string; ts: string; result: string; detail: string } | null;
+        const state = () => store2.query("select state,held_cause,lease_epoch,result,finished_at from queue_items where id=? and org_id=?").get(item, org);
+        const held = state();
+        eq(held, { state: "queued", held_cause: "unknown_act", lease_epoch: 1, result: null, finished_at: null }, "retired work remains unresolved after expiry");
+        ok(holdProof?.org_id === org && holdProof.ts === at && holdProof.result === "held" &&
+          JSON.parse(holdProof.detail).transition === "expire", "expiry generated one attributable hold");
+        const escrowKey = hash(JSON.stringify(["loki.paired.finish-intent/1", org, item, hash(raw)]));
+        const retainedIntent = JSON.stringify({ intent: raw, worker_public_key: pem, program_sha256: programPin });
+        const escrow = () => (store2.query("select start_receipt from queue_operation_keys where digest=?")
+          .get(escrowKey) as { start_receipt: string } | null)?.start_receipt;
+        eq(escrow(), retainedIntent, "only the authenticated worker's committed intent supplies the isolated authority");
+        // The owner presents only a scoped review decision. This path must
+        // survive closing the Hub without injecting worker process state.
+        const use = (method: string, dest: string, opts: { tok: string; body?: unknown }) => call(loss, method, dest, opts);
+        const reviewQuery = () => use("GET", path, { tok: OWNER });
+        const view = await reviewQuery(), review = view.json.offline_pair as { state?: unknown; item_id?: unknown; assignment_sha256?: unknown; review_sha256?: unknown };
+        ok(view.status === 200 && review?.state === "review" && review.item_id === item &&
+          typeof review.assignment_sha256 === "string" && /^[a-f0-9]{64}$/.test(review.assignment_sha256) &&
+          typeof review.review_sha256 === "string" && /^[a-f0-9]{64}$/.test(review.review_sha256), "the machine owner must review the exact retained output before settlement");
+        const assignmentKey = review.assignment_sha256 as string;
+        const body = { item_id: item, review_sha256: review.review_sha256 as string };
+        const action = `/v1/programs/assignments/${assignmentKey}/settle`;
+        const receipt = `/v1/programs/assignments/${assignmentKey}/settlement`;
+        eq(assignmentKey, assignment, "settle only the assignment the owner retired");
+        const other = lostOwner;
+        const denied = await use("POST", action, { tok: other.token, body });
+        ok(denied.status === 403, "a tenant signer with valid access cannot settle as the machine owner");
+        const wrongHome = openLoss(join(dir, "repo"));
+        let unscoped: number;
+        try {
+          unscoped = (await call(wrongHome, "POST", action, { tok: OWNER, body })).status;
+          eq(unscoped, 409, "an unrelated Hub checkout cannot settle the original work");
+        } finally { wrongHome.close(); }
+        const withholdProof = async (replacement: string | null) => {
+          store2.exec("savepoint paired_escrow");
+          try {
+            const changed = replacement === null
+              ? store2.query("delete from queue_operation_keys where digest=?").run(escrowKey)
+              : store2.query("update queue_operation_keys set start_receipt=? where digest=?").run(replacement, escrowKey);
+            eq(changed.changes, 1, "change only the retained worker evidence on the isolated copy");
+            const read = await reviewQuery(), refused = await use("POST", action, { tok: OWNER, body });
+            eq([read.json.offline_pair, refused.status, state(), effectCounts()], [hold, 409, held, countsBefore],
+              "missing or changed worker evidence cannot authorize settlement or a second drive");
+            return refused.status;
+          } finally { store2.exec("rollback to paired_escrow; release paired_escrow"); }
+        };
+        const missingIntent = await withholdProof(null);
+        const invalid = await withholdProof(JSON.stringify({ ...JSON.parse(retainedIntent),
+          intent: JSON.stringify({ ...intent, receipt_digest: hash("changed pre-terminal intent") }) }));
+        const wrongProgram = await withholdProof(JSON.stringify({ ...JSON.parse(retainedIntent),
+          program_sha256: hash("unapproved paired program") }));
+        const wrongWorker = await withholdProof(JSON.stringify({ ...JSON.parse(retainedIntent),
+          worker_public_key: readFileSync(join(workerReport, "..", "keys", "program.pub"), "utf8") }));
+        eq(escrow(), retainedIntent, "the original exact worker evidence was restored");
+        const wrongReview = await use("POST", action, { tok: OWNER, body: { ...body, review_sha256: hash("stale owner review") } });
+        eq(wrongReview.status, 409, "a superseded review digest cannot settle");
+        let regrantedScope: number;
+        store2.exec("savepoint loss_regranted_scope");
+        try {
+          const member = `/v1/org/members/${admission.actor}`;
+          const role = (role: "viewer" | "operator") => call(loss, "PUT", member, { tok: other.token, body: { role } });
+          eq([(await role("viewer")).status, ten.startRight(loss.db, org, admission.actor, [admission.repo])],
+            [200, "no_right"], "the approver withdraws start authority only on the detached fork");
+          eq((await use("POST", action, { tok: OWNER, body })).status, 409, "revoked request cannot settle");
+          eq([(await role("operator")).status, ten.startRight(loss.db, org, admission.actor, [admission.repo])],
+            [200, "ok"], "operator rights are restored on the original repository");
+          eq((await reviewQuery()).json.offline_pair, hold, "restoring the role alone cannot revive the old approval");
+          const regrant = await call(loss, "PUT", member + "/scope", { tok: other.token, body: { repos: [admission.repo], teams: [] } });
+          eq([regrant.status, (regrant.json.held_to as { repos?: string[] })?.repos], [200, [admission.repo]],
+            "the same repository is approved again by the same administrator");
+          regrantedScope = (await use("POST", action, { tok: OWNER, body })).status;
+          eq([regrantedScope, state(), effectCounts()], [409, held, countsBefore], "fresh grants cannot inherit an old settlement");
+        } finally { store2.exec("rollback to loss_regranted_scope; release loss_regranted_scope"); }
+        let withdrawnReceiver: number;
+        store2.exec("savepoint loss_receiver_withdrawn");
+        try {
+          const viewer = admission.receiver_authorization.actor;
+          const removed = await call(loss, "DELETE", `/v1/org/members/${viewer}`, { tok: other.token });
+          eq([removed.status, ten.startRight(loss.db, org, viewer, [admission.receiver.repo]),
+            ten.startRight(loss.db, org, admission.actor, [admission.repo])], [200, "gone", "ok"],
+            "only the receiver viewer loses access on the detached fork");
+          eq((await reviewQuery()).json.offline_pair, hold, "the primary viewer grant cannot substitute for the withdrawn one");
+          withdrawnReceiver = (await use("POST", action, { tok: OWNER, body })).status;
+          eq([withdrawnReceiver, state(), effectCounts()], [409, held, countsBefore],
+            "the previous review cannot settle after receiver withdrawal");
+        } finally { store2.exec("rollback to loss_receiver_withdrawn; release loss_receiver_withdrawn"); }
+        let missingOutput: number;
+        store2.exec("savepoint loss_missing_output");
+        try {
+          eq(store2.query("delete from actions where org_id=? and target=? and kind='goal.output'").run(org, item).changes, 1, "withhold only original output in the loss control");
+          missingOutput = (await use("POST", action, { tok: OWNER, body })).status;
+          eq(missingOutput, 409, "missing output cannot settle");
+        } finally { store2.exec("rollback to loss_missing_output; release loss_missing_output"); }
+        const savedReceiver = join(work, "receiver-checkout.loss-original");
+        const moved: string[] = [];
+        let changedReceiver: number;
+        renameSync(receiver, savedReceiver);
+        try {
+          mkdirSync(receiver, { mode: 0o700 });
+          for (const entry of readdirSync(savedReceiver)) { renameSync(join(savedReceiver, entry), join(receiver, entry)); moved.push(entry); }
+          changedReceiver = (await use("POST", action, { tok: OWNER, body })).status;
+          eq(changedReceiver, 409, "the same receiver bytes in a different physical checkout cannot settle");
+        } finally {
+          for (const entry of moved) renameSync(join(receiver, entry), join(savedReceiver, entry));
+          if (existsSync(receiver)) rmdirSync(receiver);
+          renameSync(savedReceiver, receiver);
+        }
+        const group = JSON.parse(retainedText(join(work, "merge-report.json")));
+        // These three private blobs were written directly into the ephemeral
+        // bare repository. Leave refs intact while withholding the named bytes.
+        const withoutObject = async (id: string, endpoint: string) => {
+          if (!/^[a-f0-9]{40}$/.test(id)) throw new Error("Expected a fixture Git object.");
+          const file = join(work, "forge/remote.git/objects", id.slice(0, 2), id.slice(2));
+          const parked = file + ".unavailable";
+          ok(lstatSync(file).isFile() && realpathSync(file) === file && !existsSync(parked), "isolated loose fixture object");
+          renameSync(file, parked);
+          try {
+            const get = await reviewQuery(), post = await use("POST", endpoint, { tok: OWNER, body });
+            eq([get.json.offline_pair, post.status], [hold, 409], "a ref without the exact Git object cannot corroborate ownership");
+            return post.status;
+          } finally { renameSync(parked, file); }
+        };
+        const originalObjects = [group.queue_entry, group.approval.object, group.proof_object];
+        const missingObjects: number[] = [];
+        for (const id of originalObjects) missingObjects.push(await withoutObject(id, action));
+        eq([state(), effectCounts()], [held, countsBefore], "denied controls cause no lease, drive, output or terminal effect");
+        const settled = await use("POST", action, { tok: OWNER, body });
+        eq(settled.status, 200, "one in-process authorized owner settlement on the isolated fork");
+        const resultHash = hash(JSON.stringify(intent.result));
+        const terminal = { settled: true, item_id: item, assignment_sha256: assignmentKey, review_sha256: body.review_sha256, result_sha256: resultHash };
+        eq(settled.json, terminal, "the withheld settlement reply identifies the original result");
+        loss.close();
+        loss = openLoss();
+        store2 = loss.db.$client;
+        eq(escrow(), retainedIntent, "a fresh Hub instance finds the same original signed intent");
+        const reopenedLoss = await use("POST", receipt, { tok: OWNER, body });
+        eq([reopenedLoss.status, reopenedLoss.json], [200, terminal], "lost settlement reply is recoverable from the same digest without resubmission");
+        const duplicate = await use("POST", receipt, { tok: OWNER, body });
+        eq([duplicate.status, duplicate.json], [200, terminal], "repeat readback leaves the one settlement in place");
+        const repeat = await use("POST", action, { tok: OWNER, body });
+        eq([repeat.status, repeat.json], [200, terminal], "a repeated exact settle POST cannot create a second effect");
+        eq((await reviewQuery()).json.offline_pair, { state: "settled", item_id: item, assignment_sha256: assignmentKey,
+          review_sha256: body.review_sha256, result_sha256: resultHash }, "owner read distinguishes settled work from worker completion");
+        const missingSettledProof = await withoutObject(group.proof_object, receipt);
+        eq((await use("POST", receipt, { tok: OWNER, body })).json, terminal, "only restored original proof reopens the same settlement");
+        const afterCounts = effectCounts();
+        eq(afterCounts, { ...countsBefore, settlements: 1 }, "only one owner settlement, no retry or worker finish");
+        const settleAudit = store2.query("select id,actor,result,detail from actions where org_id=? and target=? and kind='queue.paired_settled'")
+          .get(org, item) as { id: number; actor: string; result: string; detail: string };
+        eq([settleAudit.actor, settleAudit.result, JSON.parse(settleAudit.detail)], ["owner", "settled", {
+          assignment_sha256: assignmentKey, review_sha256: body.review_sha256, result_sha256: resultHash,
+          intent_sha256: hash(raw), lease_epoch: 1,
+        }], "the only terminal audit names the retained worker result and owner settlement");
+        ok(workerKeysAbsent(), "the loss recovery used neither original private key");
+        lossEvidence = { schema: "loki.enterprise-preterminal-loss/1", scope: "offline_local_worker",
+          item_id: item, org, repo: admission.repo, assignment_sha256: assignmentKey, intent_sha256: hash(raw),
+          intent_audit: { id: originalAudit.id, ts: originalAudit.ts, sha256: hash(originalAudit.detail) },
+          snapshot_before_sha256: beforeHash, retirement_audit_id: retired, settlement_audit_id: settleAudit.id, revoked_at: at, held, review,
+          settlement: terminal, readback: reopenedLoss.json, controls: { wrong_owner: denied.status,
+            owner_route: "retained_intent", hub_reopened: true, escrow_sha256: hash(retainedIntent),
+            retirement: retiredReply.json, replay_retirement: repeatedRetirement.status, missing_retirement: missingRetirement,
+            missing_git_objects: missingObjects, missing_settled_proof: missingSettledProof,
+            denied_retire: deniedRetire.status, stale_retire: staleRetire.status, wrong_epoch: wrongEpoch.status,
+            missing_intent: missingIntent, wrong_program: wrongProgram, wrong_worker: wrongWorker,
+            invalid_intent: invalid, missing_output: missingOutput, changed_receiver: changedReceiver, unscoped,
+            wrong_review: wrongReview.status, regranted_scope: regrantedScope, withdrawn_receiver: withdrawnReceiver,
+            duplicate: duplicate.status, repeated_settle: repeat.status },
+          counts_before: countsBefore, counts_after: afterCounts, worker_keys_absent: true };
+        store2.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      } finally { loss.close(); }
+      eq(privateDb(lossBefore), beforeHash, "the before snapshot stayed byte-identical");
+      const lossBytes = saveEvidence(workerReport + ".loss.json", { ...lossEvidence, snapshot_sha256: privateDb(lossStore) });
+      realOut("ENTERPRISE_PRETERMINAL_LOSS " + JSON.stringify({ sha256: hash(lossBytes) }) + "\n");
+    }
+  } finally { hub.close(); }
+  process.exit(0);
+}
+if (workerReport && !offlineLearningReport && !installationLink) {
+  await leg("one scoped offline worker leases the admitted issue and runs its Git merge once", async () => {
+    const mergeReport = process.env.LOKI_ENTERPRISE_MERGE_REPORT, mergeWork = process.env.LOKI_ENTERPRISE_MERGE_WORK;
+    const workerKeyFile = process.env.LOKI_ENTERPRISE_WORKER_KEY_FILE, workerPin = process.env.LOKI_ENTERPRISE_WORKER_TRUST_SHA256;
+    const programKeyFile = process.env.LOKI_ENTERPRISE_PROGRAM_KEY_FILE, programPin = process.env.LOKI_ENTERPRISE_PROGRAM_TRUST_SHA256;
+    if (process.env.LOKI_ENTERPRISE_SIMULATION !== "1" || !installationInput || !mergeReport || !mergeWork || !workerKeyFile || !workerPin ||
+        !programKeyFile || !programPin || programPin === workerPin || programKeyFile === workerKeyFile)
+      throw new Error("The linked worker requires isolated fixture inputs and an independently pinned key.");
+    const { createHash, createPrivateKey, createPublicKey, randomUUID } = await import("node:crypto");
+    const { parseOnce, signDeployRecord, signedRecordProblem } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+    const digest = (data: string | Uint8Array): string => createHash("sha256").update(data).digest("hex");
+    const safeText = (path: string): string => {
+      const info = lstatSync(path);
+      if (realpathSync(path) !== path || !info.isFile() || info.nlink !== 1 || info.size > 2_000_000) throw new Error("Invalid local worker evidence file.");
+      return readFileSync(path, "utf8");
+    };
+    ok((lstatSync(workerKeyFile).mode & 0o077) === 0, "fixture worker key is private");
+    const key = createPrivateKey(safeText(workerKeyFile)), publicKey = createPublicKey(key);
+    const pem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    eq(digest(pem), workerPin, "fixture worker signing key pinned independently");
+    const admissionText = safeText(installationInput);
+    const admission = parseOnce(admissionText, "worker admission") as import("./enterprise-program.ts").Admission & {
+      schema: string; scope: string; request: unknown;
+    };
+    eq([admission.schema, admission.scope, admission.host, admission.repo, admission.change, digest(JSON.stringify(admission.request))],
+      ["loki.enterprise-installation-link/1", "linked_local_onboarding_intake", "github.enterprise.test", "enterprise-01/repo-001", "enterprise-01/repo-001#8", admission.request_sha256],
+      "worker names the admitted issue, distinct from the negative PR");
+    const dir = join(T, "linked-installation"), store = join(dir, "control.db");
+    ok(lstatSync(store).isFile() && realpathSync(store) === store, "the first stage's scoped Hub is required");
+    const openWorkerHub = () => createApp({ dbPath: store, repoDir: join(dir, "repo"), answerDir: join(dir, "answers"),
+      loopbackOnly: false, token: OWNER, tenancy: true, queue: true });
+    let hub = openWorkerHub();
+    let liveWorkerId: string | null = null;
+    try {
+      let db = hub.db, sql = db.$client;
+      const { org, repo, queue_item_id: itemId, trace_id: traceId, request_sha256: requestHash } = admission;
+      const row = sql.query("select org_id, repo, ref, state, attempts, trace_id from queue_items where id = ?").get(itemId) as {
+        org_id: string; repo: string; ref: string; state: string; attempts: number; trace_id: string;
+      } | null;
+      if (!row) throw new Error("The original installation queue item is unavailable.");
+      eq([row.org_id, row.repo, row.ref, row.attempts, row.trace_id], [org, repo, admission.change, 0, traceId],
+        "unchanged authorized item");
+      const grant = sql.query("select kind,actor,org_id,result,target from actions where id = ?").get(admission.approval.id);
+      eq(grant, { kind: "member.scope", actor: `user:${admission.approval.actor}@${org}`, org_id: org, result: "ok", target: admission.actor }, "intake grant is present");
+      const { acceptedStartFor, liveGoalAssignment, retainOfflineGoalClaim, withOfflinePairedFinish, withOfflinePairedIntent, withOfflinePairedLease } = await import(join(CP, "server/routes/queue.ts"));
+      const { retainedGoalCheckouts } = await import(join(CP, "server/routes/start.ts"));
+      ok(acceptedStartFor(sql, org, admission.actor, admission.invocation_id, itemId) && ten.startRight(db, org, admission.actor, [repo]) === "ok",
+        "accepted request still belongs to the authorized requester");
+      const registered = sql.query("select repo from project_repos where org_id = ? and project_id = ? and repo = ?").all(org, admission.project, repo);
+      eq(registered, [{ repo }], "authorized checkout remains scoped");
+      const receiverAudit = sql.query("select kind,actor,org_id,target,result,detail from actions where id=?").get(admission.receiver_scope_id);
+      eq(receiverAudit, { kind: "goal.receiver_scope", actor: "owner", org_id: org, target: itemId, result: "bound",
+        detail: JSON.stringify(admission.receiver) }, "worker reopens the exact separately authorized receiver");
+      const { offlineProgramConsent } = await import(join(CP, "server/routes/improve.ts"));
+      const intentPath = workerReport + ".intent.json", claimPath = workerReport + ".claim.json", controlsPath = workerReport + ".controls.json";
+      const detachPending = () => {
+        const home = join(T, "detached-owner-home");
+        mkdirSync(home, { recursive: true, mode: 0o700 });
+        const child = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", import.meta.path, ROOT, T, "--reopen-detached-pair", "pending"], {
+          env: { PATH: process.env.PATH ?? "", HOME: home, TMPDIR: T, LOKI_ENTERPRISE_SIMULATION: "1",
+            LOKI_ENTERPRISE_INSTALLATION_INPUT: installationInput, LOKI_ENTERPRISE_WORKER_REPORT: workerReport,
+            LOKI_ENTERPRISE_WORKER_TRUST_SHA256: workerPin, LOKI_ENTERPRISE_PROGRAM_TRUST_SHA256: programPin },
+          stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 45_000,
+        });
+        if (child.exitCode !== 0) throw new Error("The credential-free paired owner readback did not complete.");
+        return parseOnce(child.stdout.toString("utf8"), "detached paired owner readback") as Record<string, unknown>;
+      };
+      type FinishIntent = {
+        schema: string; scope: string; admission_sha256: string; worker_signer_sha256: string;
+        receipt_target: string; receipt_digest: string; program_sha256: string; consent_sha256: string;
+        result: { merge_sha256: string; artifact_sha256: string; merge_commit: string; claim_sha256: string; receiver_sha256: string; output_sha256: string };
+        readback: { merge_report_sha256: string };
+        controls: { lease_status: number; dispatch_heartbeat_status: number; lease_replay_status: number; revoked_lease_status: number };
+      };
+      const openIntent = (intentRaw: string) => {
+        const intent = parseOnce(intentRaw, "worker finish intent") as FinishIntent;
+        const claimBytes = safeText(claimPath), mergeBytes = safeText(mergeReport);
+        const result = parseOnce(mergeBytes, "terminal merge") as {
+          program: { integrated_head: string; composite_sha256: string; receiver_sha256: string }; program_sha256: string; merge_commit: string;
+          artifact: { archive: string; archive_sha256: string };
+          receiver: { receiver_sha256: string; head: string };
+        };
+        const claim = parseOnce(claimBytes, "terminal claim") as Record<string, unknown>;
+        if (signedRecordProblem(intent, "worker finish intent", publicKey) || signedRecordProblem(claim, "terminal claim", publicKey) ||
+            intent.schema !== "loki.enterprise-worker-finish-intent/1" || intent.scope !== "offline_local_worker" ||
+            intent.admission_sha256 !== digest(admissionText) || intent.worker_signer_sha256 !== workerPin ||
+            claim.item_id !== itemId || claim.org !== org || claim.repo !== repo || claim.invocation_id !== admission.invocation_id ||
+            claim.trace_id !== traceId || claim.request_sha256 !== requestHash || claim.lease_epoch !== 1 ||
+            claim.receiver_sha256 !== admission.receiver_sha256 || result.receiver.receiver_sha256 !== admission.receiver_sha256 ||
+            result.receiver.head !== admission.receiver.head || result.program.receiver_sha256 !== admission.receiver_sha256 ||
+            safeText(workerReport + ".pub.pem") !== pem ||
+            intent.program_sha256 !== result.program_sha256 || intent.program_sha256 !== digest(JSON.stringify(result.program)) ||
+            intent.readback.merge_report_sha256 !== digest(mergeBytes) ||
+            result.artifact.archive_sha256 !== digest(readFileSync(result.artifact.archive)))
+          throw new Error("The retained worker intent, claim or merge does not match.");
+        eq(intent.result, { merge_sha256: digest(mergeBytes), artifact_sha256: result.artifact.archive_sha256,
+          merge_commit: result.merge_commit, claim_sha256: digest(claimBytes), receiver_sha256: admission.receiver_sha256,
+          output_sha256: intent.result.output_sha256 }, "signed intent binds the exact paired merge and claim");
+        return { intent, result, claim, mergeBytes };
+      };
+      const reopenTerminal = (intentRaw: string, reopenedDb = db) => {
+        const sql = reopenedDb.$client;
+        const { intent, result, claim, mergeBytes } = openIntent(intentRaw);
+        const terminal = sql.query("select result,finished_at from queue_items where org_id=? and id=? and repo=? and ref=? and trace_id=? and kind='start' and state='done' and attempts=0 and lease_epoch=1")
+          .get(org, itemId, repo, admission.change, traceId) as { result: string; finished_at: string } | null;
+        const receipts = sql.query("select result,ts,actor from actions where org_id=? and kind='queue.finish_receipt' and target=? limit 2")
+          .all(org, intent.receipt_target) as { result: string; ts: string; actor: string }[];
+        eq(receipts, [{ result: intent.receipt_digest, ts: terminal?.finished_at, actor: `service:offline-merge-worker@${org}` }],
+          "retained queue operation accepted exactly this terminal result");
+        if (!terminal || terminal.result !== JSON.stringify(intent.result)) throw new Error("The exact intended queue result was not committed.");
+        const consent = offlineProgramConsent(reopenedDb, itemId, admission.invocation_id, intent.program_sha256);
+        eq([consent.consent_sha256, consent.output_sha256], [intent.consent_sha256, intent.result.output_sha256],
+          "terminal result reopens the same preflight consent and worker output");
+        const effects = sql.query("select id,ts,actor,kind,result,detail from actions where org_id=? and target=? and kind in ('goal.output','queue.complete') order by id")
+          .all(org, itemId) as { id: number; ts: string; actor: string; kind: string; result: string; detail: string }[];
+        eq(effects.map(row => [row.kind, row.result, row.actor]), [
+          ["goal.output", "recorded", `service:offline-merge-worker@${org}`],
+          ["queue.complete", "done", `service:offline-merge-worker@${org}`],
+        ], "one worker output and one terminal queue effect");
+        const [output, finished] = effects;
+        if (!output || !finished || Date.parse(output.ts) > Date.parse(terminal.finished_at) || finished.ts !== terminal.finished_at)
+          throw new Error("The worker output does not precede its retained completion.");
+        eq(output.detail, JSON.stringify({
+          assignment_sha256: consent.assignment_sha256, watch_id: consent.resume_watch_id, claim_sha256: intent.result.claim_sha256,
+          plan_revision: consent.plan_revision, hub_plan_sha256: consent.hub_plan_sha256, integrated_head: result.program.integrated_head,
+          composite_sha256: result.program.composite_sha256, receiver_sha256: admission.receiver_sha256,
+        }), "retained engine output identifies the exact verified program");
+        eq(intent.result.output_sha256, digest(output.detail), "exact proposed finish result binds verified program output");
+        eq(parseOnce(finished.detail, "retained queue effect"), { owner: "offline-merge-worker", goal: {
+          assignment_sha256: consent.assignment_sha256, watch_id: consent.resume_watch_id, result_sha256: digest(terminal.result),
+          receipt_target: intent.receipt_target, receipt_digest: intent.receipt_digest,
+        } }, "terminal queue effect identifies the retained engine output and finish receipt");
+        return { intent, claim, consent, mergeBytes, resultText: terminal.result, finishedAt: terminal.finished_at, intentSha256: digest(intentRaw),
+          paired: { item_id: itemId, receiver_sha256: admission.receiver_sha256, receiver_head: admission.receiver.head,
+            integrated_head: result.program.integrated_head, composite_sha256: result.program.composite_sha256,
+            output_sha256: digest(output.detail), result_sha256: digest(terminal.result) } };
+      };
+      type Terminal = ReturnType<typeof reopenTerminal>;
+      const terminalPin = ({ intent, resultText, finishedAt }: Terminal) => ({
+        receipt_target: intent.receipt_target, receipt_digest: intent.receipt_digest,
+        finished_at: finishedAt, terminal_result_sha256: digest(resultText),
+      });
+      const effectCounts = (source: typeof sql, receipt: string) => {
+        const count = (kind: string, target = itemId) => (source.query(
+          "select count(*) n from actions where org_id=? and target=? and kind=?").get(org, target, kind) as { n: number }).n;
+        return { leases: count("queue.lease"), claim: count("goal.worker_claim"), starts: count("goal.start"),
+          resumes: count("goal.resume"), drives: count("goal.drive"), outputs: count("goal.output"),
+          completions: count("queue.complete"), finish_receipts: count("queue.finish_receipt", receipt) };
+      };
+      const originalEffects = { leases: 1, claim: 1, starts: 1, resumes: 1, drives: 2, outputs: 1, completions: 1, finish_receipts: 1 };
+      const precommitEffects = { ...originalEffects, completions: 0, finish_receipts: 0 };
+      const expectedGuard = { missing_status: 409, missing_seal_status: 409, changed_intent_status: 409, replaced_receiver_status: 409, preflight_calls: 1 };
+      const expiredFence = { held_cause: "unknown_act", lease_epoch: 1, replacement_status: 200, replacement_item: null, unhold_status: 409 };
+      const firstLeaseFences = { preclaim_poll_refused: true, partial_expiry_retained: true, replacement_token_refused: true } as const;
+      const readFinishControls = (opened: Terminal) => {
+        if (!existsSync(controlsPath)) return null;
+        const raw = safeText(controlsPath), observed = parseOnce(raw, "retained worker HTTP controls") as {
+          schema: string; scope: string; intent_sha256: string; worker_signer_sha256: string; item_id: string; lease_epoch: number;
+          receipt_target: string; receipt_digest: string; finished_at: string; terminal_result_sha256: string;
+          finish: { status: number; item_id: string; state: string; result_sha256: string; response_sha256: string };
+          replay: { status: number; replayed: boolean; response_sha256: string };
+          no_work: { status: number; item: null; response_sha256: string };
+          revoked: { status: number; response_sha256: string };
+          detached_pending: { state: "reconcile"; item_id: string };
+          lost_finish_readback: ReturnType<typeof terminalPin> & { finish_attempts_before_readback: number };
+          paired_precommit: { hub_reopened: true; original_worker: true; intent_sha256: string; invalid_intent_refused: true; server_guard: typeof expectedGuard;
+            expired_without_intent: typeof expiredFence; writes_before: typeof precommitEffects; writes_after: typeof precommitEffects } & typeof firstLeaseFences;
+          paired_lost_finish: Terminal["paired"] & { reopened: true; missing_output_finish_status: number;
+            missing_output_terminal_readback: string; missing_output_replay_status: number; changed_head_replay_status: number;
+            writes_before: ReturnType<typeof effectCounts>; writes_after: ReturnType<typeof effectCounts> };
+        };
+        const terminal = terminalPin(opened);
+        if (signedRecordProblem(observed, "retained worker HTTP controls", publicKey) ||
+            observed.schema !== "loki.enterprise-worker-controls/1" || observed.scope !== "offline_local_worker" ||
+            observed.intent_sha256 !== opened.intentSha256 || observed.worker_signer_sha256 !== workerPin ||
+            observed.item_id !== itemId || observed.lease_epoch !== 1 ||
+            !Object.entries(terminal).every(([name, value]) => observed[name as keyof typeof terminal] === value))
+          throw new Error("The retained HTTP controls do not belong to this terminal result.");
+        eq(observed.lost_finish_readback, { ...terminal, finish_attempts_before_readback: 1 }, "lost finish readback commits to the original receipt");
+        eq(observed.detached_pending, { state: "reconcile", item_id: itemId }, "the signed pre-finish owner read did not manufacture a commit");
+        eq(observed.paired_precommit, { hub_reopened: true, original_worker: true, intent_sha256: opened.intentSha256,
+          invalid_intent_refused: true, server_guard: expectedGuard, expired_without_intent: expiredFence, ...firstLeaseFences,
+          writes_before: precommitEffects, writes_after: precommitEffects },
+          "retained controls distinguish Hub restart from lost worker authority");
+        eq(effectCounts(sql, opened.intent.receipt_target), originalEffects, "reopening cannot have repeated paired execution");
+        eq(observed.paired_lost_finish, { reopened: true, ...opened.paired, missing_output_finish_status: 409,
+          missing_output_terminal_readback: "reconcile", missing_output_replay_status: 409, changed_head_replay_status: 409,
+          writes_before: originalEffects, writes_after: originalEffects }, "retained paired output and restart evidence");
+        eq([observed.finish.status, observed.finish.item_id, observed.finish.state, observed.finish.result_sha256, observed.replay.status,
+          observed.replay.replayed, observed.no_work.status, observed.no_work.item, observed.revoked.status],
+        [200, itemId, "done", terminal.terminal_result_sha256, 200, true, 200, null, 401], "retained HTTP control outcomes");
+        ok([observed.finish, observed.replay, observed.no_work, observed.revoked].every(v => /^[a-f0-9]{64}$/.test(v.response_sha256)),
+          "retained controls agree on response digests");
+        return { finish_status: observed.finish.status, finish_replay_status: observed.replay.status,
+          revoked_finish_status: observed.revoked.status, controls_sha256: digest(raw) };
+      };
+      const emitTerminal = (opened: Terminal) => {
+        const { intent, claim, resultText, intentSha256, mergeBytes } = opened;
+        const controls = readFinishControls(opened);
+        const completion = signDeployRecord({ schema: "loki.linked-worker/1", scope: "offline_simulation",
+          item_id: itemId, org, repo, trace_id: traceId, invocation_id: admission.invocation_id,
+          lease_epoch: 1, result_sha256: digest(resultText), program_sha256: intent.program_sha256, consent_sha256: intent.consent_sha256 }, key);
+        const { signature: _signature, ...identity } = claim;
+        const report = signDeployRecord({ ...identity, ...intent.result, schema: "loki.enterprise-worker/1", dispatches: 1,
+          completion_proof: completion, program_sha256: intent.program_sha256, intent_sha256: intentSha256, state: "done",
+          ...intent.controls, ...(controls ?? { finish_status: null, finish_replay_status: null, revoked_finish_status: null, terminal_reconciled: true }),
+          signer_sha256: workerPin }, key);
+        if (!completion || !report || signedRecordProblem(report, "offline worker evidence", publicKey))
+          throw new Error("The scoped terminal worker report could not be sealed.");
+        const savedRaw = existsSync(workerReport) ? safeText(workerReport) : null;
+        const saved = savedRaw ? parseOnce(savedRaw, "retained worker report") as typeof report : null;
+        if (saved) {
+          if (signedRecordProblem(saved, "retained worker report", publicKey) || saved.intent_sha256 !== intentSha256)
+            throw new Error("The retained worker report does not match its finish intent.");
+          eq(saved.completion_proof, completion, "retained report reopens exact worker completion proof");
+          eq([saved.finish_status, saved.finish_replay_status, saved.revoked_finish_status, saved.controls_sha256],
+            [report.finish_status, report.finish_replay_status, report.revoked_finish_status, report.controls_sha256],
+            "retained report agrees with durable HTTP observations");
+        } else saveEvidence(workerReport, report);
+        out.push("ENTERPRISE_MERGE " + mergeBytes.trimEnd(), "ENTERPRISE_MERGE_READBACK " + JSON.stringify(intent.readback),
+          "ENTERPRISE_WORKER " + JSON.stringify(saved ?? report));
+      };
+      if (row.state === "done") {
+        emitTerminal(reopenTerminal(safeText(intentPath)));
+        return;
+      }
+      ok(row.state === "queued" && !existsSync(intentPath) && !existsSync(claimPath) &&
+        sql.query("select 1 from queue_items where id=? and lease_epoch=0 and held_cause is null and held_reason is null").get(itemId),
+        "an interrupted uncommitted dispatch requires review");
+      const worker = ten.createToken(db, { orgId: org, name: "offline-merge-worker", role: "worker" });
+      liveWorkerId = worker.id;
+      const removed = ten.createToken(db, { orgId: org, name: "offline-revoked-worker", role: "worker" });
+      ten.revokeToken(db, { ref: removed.id, orgId: org });
+      const leaseBody = { owner: "offline-merge-worker", operation_id: randomUUID(), kinds: ["start"], repo, lease_seconds: 3600 };
+      const refused = await call(hub, "POST", "/v1/queue/lease", { tok: removed.token, body: leaseBody });
+      eq(refused.status, 401, "revoked credential cannot reserve work");
+      const poll = () => call(hub, "POST", "/v1/queue/lease", { tok: worker.token, body: leaseBody });
+      const unpermitted = await poll();
+      eq([unpermitted.status, unpermitted.json.item], [200, null], "even the nominated worker cannot acquire paired work by ordinary polling");
+      const scope = { org, repo, project: admission.project, item: itemId, requester: admission.actor, invocation: admission.invocation_id,
+        change: admission.change, trace_id: traceId, request_sha256: requestHash, expectation_sha256: admission.expectation_sha256,
+        receiver_sha256: admission.receiver_sha256 };
+      const takePaired = () => withOfflinePairedLease(sql, scope, worker.id, leaseBody.operation_id, poll);
+      sql.exec("savepoint changed_paired_grant");
+      try {
+        const approver = ten.createToken(db, { orgId: org, userId: admission.approval.actor, name: "linked-regrant-control" });
+        const regrant = await call(hub, "PUT", `/v1/org/members/${admission.actor}/scope`, { tok: approver.token, body: { repos: [repo], teams: [] } });
+        eq(regrant.status, 200, "identical repo scope receives a new approval identity");
+        ok(ten.startRight(db, org, admission.actor, [repo]) === "ok", "matching role and repository rights do not revive the old approval");
+        const denied = await takePaired();
+        eq([denied.status, denied.json.code], [409, "goal_assignment_unavailable"], "paired lease needs the original approval ID");
+      } finally { sql.exec("rollback to changed_paired_grant; release changed_paired_grant"); }
+      const lease = await takePaired();
+      const item = lease.json.item as { id?: string; ref?: string; trace_id?: string; repo?: string; state?: string; attempts?: number } | null;
+      eq([lease.status, item?.id, item?.ref, item?.trace_id, item?.repo, item?.state, item?.attempts],
+        [200, itemId, admission.change, traceId, repo, "leased", 0], "exact queued issue leased once");
+      const epoch = lease.json.lease_epoch, token = lease.json.lease_token;
+      if (typeof token !== "string" || epoch !== 1) throw new Error("The first-epoch lease fence is unavailable.");
+      const repeat = await call(hub, "POST", "/v1/queue/lease", { tok: worker.token, body: leaseBody });
+      eq([repeat.status, repeat.json.code], [409, "lease_ack_lost"], "ambiguous lease replay cannot dispatch a second worker");
+      const claimBody = { schema: "loki.enterprise-worker-claim/1", scope: "offline_local_worker",
+        org, repo, change: admission.change, invocation_id: admission.invocation_id, item_id: itemId, trace_id: traceId,
+        request_sha256: requestHash, admission_sha256: digest(admissionText), lease_epoch: epoch, worker: "offline-merge-worker",
+        receiver_sha256: admission.receiver_sha256 };
+      const claim = signDeployRecord(claimBody, key);
+      ok(claim && signedRecordProblem(claim, "offline worker claim", publicKey) === null, "signed worker dispatch claim");
+      const claimBytes = JSON.stringify(claim) + "\n";
+      writeFileSync(claimPath, claimBytes, { flag: "wx", mode: 0o600 });
+      writeFileSync(workerReport + ".pub.pem", pem, { flag: "wx", mode: 0o600 });
+      let finishAttempts = 0;
+      const finish = (how: "complete" | "fail", body: object, credential = worker.token) => {
+        finishAttempts++;
+        return call(hub, "POST", `/v1/queue/items/${itemId}/${how}`, { tok: credential, body });
+      };
+      const operation = { operation_id: randomUUID(), lease_token: token, lease_epoch: epoch };
+      const early = await call(hub, "POST", `/v1/queue/items/${itemId}/complete`, {
+        tok: worker.token, body: { ...operation, operation_id: randomUUID(), result: { ok: true } },
+      });
+      eq([early.status, early.json.code], [409, "goal_output_unconfirmed"], "receiver-bound work cannot finish as a generic item before claiming");
+      const assignment = { org, repo, project: admission.project, item: itemId, requester: admission.actor,
+        invocation: admission.invocation_id, change: admission.change, trace_id: traceId, request_sha256: requestHash,
+        goal_sha256: admission.expectation.goal_sha256, expectation_sha256: admission.expectation_sha256,
+        lease_epoch: epoch, worker_claim_sha256: digest(claimBytes), receiver_sha256: admission.receiver_sha256 };
+      const proof = { agreement: admission.expectation, signedClaim: claimBytes, key: publicKey,
+        trustSha256: workerPin, workerCredential: worker.token, leaseToken: token };
+      ok(!retainOfflineGoalClaim(sql, assignment, proof) && !liveGoalAssignment(sql, assignment),
+        "lease without the worker heartbeat cannot bind or launch the goal");
+      const active = await call(hub, "POST", `/v1/queue/items/${itemId}/heartbeat`, {
+        tok: worker.token, body: { lease_token: token, lease_epoch: epoch, lease_seconds: 3600, stage: "offline goal claim" },
+      });
+      eq(active.status, 200, "lease holder authorized immediately before dispatch");
+      for (const [proposed, supplied] of [
+        [assignment, { ...proof, workerCredential: removed.token }],
+        [assignment, { ...proof, leaseToken: "wrong lease" }],
+        [{ ...assignment, lease_epoch: epoch + 1 }, proof],
+        [{ ...assignment, requester: admission.approval.actor }, proof],
+        [{ ...assignment, expectation_sha256: digest("another agreement") }, proof],
+        [{ ...assignment, request_sha256: digest("another request") }, proof],
+        [{ ...assignment, worker_claim_sha256: digest("another claim") }, proof],
+        [{ ...assignment, receiver_sha256: digest("another receiver") }, proof],
+      ] as const) ok(!retainOfflineGoalClaim(sql, proposed, supplied), "mismatched holder, epoch, operator, request, agreement or claim cannot bind");
+      ok(retainOfflineGoalClaim(sql, assignment, proof) && retainOfflineGoalClaim(sql, assignment, proof) &&
+        liveGoalAssignment(sql, assignment), "exact scoped claim is retained once and visible to the owner bridge");
+      eq((sql.query("select count(*) n from actions where org_id=? and target=? and kind='goal.worker_claim'").get(org, itemId) as { n: number }).n,
+        1, "claim replay preserves the one original bind");
+      const merge = Bun.spawn(["bash", join(ROOT, "tests/min/verify-pr.sh"), "--enterprise-merge"], {
+        cwd: ROOT, stdout: "pipe", stderr: "pipe", timeout: 600_000,
+        env: { HOME: process.env.HOME ?? T, TMPDIR: T, PATH: process.env.PATH ?? "",
+          LOKI_ENTERPRISE_SIMULATION: "1", LOKI_ENTERPRISE_MERGE_ADMISSION: installationInput,
+          LOKI_ENTERPRISE_PROGRAM_KEY_FILE: programKeyFile, LOKI_ENTERPRISE_PROGRAM_TRUST_SHA256: programPin,
+          LOKI_ENTERPRISE_MERGE_REPORT: mergeReport, LOKI_ENTERPRISE_MERGE_WORK: mergeWork,
+          LOKI_ENTERPRISE_WORKER_CLAIM: claimPath, LOKI_ENTERPRISE_WORKER_PUBLIC_KEY: workerReport + ".pub.pem", LOKI_ENTERPRISE_WORKER_TRUST_SHA256: workerPin },
+      });
+      const [exit, stdout, stderr] = await Promise.all([merge.exited, new Response(merge.stdout).text(), new Response(merge.stderr).text()]);
+      const failures = [stdout, stderr].flatMap(stream => stream.split("\n")
+        .filter(line => /^\s*(?:FAIL|SKIP)(?:\s|:|$)/.test(line)));
+      if (exit !== 0 || failures.length) {
+        const failed = await finish("fail", { ...operation, error: "Local merge rehearsal did not complete." });
+        eq(failed.status, 200, "record failed worker attempt");
+        out.push(...failures);
+        throw new Error("The leased worker's merge rehearsal failed.");
+      }
+      const markers = stdout.split("\n").filter(line => /^ENTERPRISE_MERGE /.test(line));
+      const readbacks = stdout.split("\n").filter(line => /^ENTERPRISE_MERGE_READBACK /.test(line));
+      eq(markers.length, 1, "one actual merge marker");
+      eq(readbacks.length, 1, "one independent merge readback");
+      const mergeText = safeText(mergeReport);
+      eq(markers[0]!.slice("ENTERPRISE_MERGE ".length), mergeText.trimEnd(), "child marker and artifact match");
+      const readback = JSON.parse(readbacks[0]!.slice("ENTERPRISE_MERGE_READBACK ".length)) as { merge_report_sha256: string };
+      eq(readback.merge_report_sha256, digest(mergeText), "child readback covers the same merge");
+      const result = parseOnce(mergeText, "worker merge report") as {
+        program: { item_id: string; trace_id: string; request_sha256: string; head: string; signer_sha256: string; worker_claim_sha256: string;
+          integrated_head: string; composite_sha256: string; receiver_sha256: string;
+          plan_revision: string; local_start: { watch_id: string; resume_watch_id: string; assignment_sha256: string; hub_plan_sha256: string } };
+        program_sha256: string; members: string[];
+        receiver: { receiver_sha256: string; head: string };
+        schema: string; scope: string; repo: string; change: string; trace_id: string; admission_sha256: string; request_sha256: string;
+        intake_queue_item: string; merge_commit: string; merge_count: number; worker_claim_sha256: string; artifact: { archive: string; archive_sha256: string };
+      };
+      eq([result.schema, result.scope, result.repo, result.change, result.trace_id, result.admission_sha256, result.request_sha256,
+        result.intake_queue_item, result.merge_count, result.worker_claim_sha256],
+        ["loki.enterprise-merge/1", "private_local_git_rehearsal", repo, admission.change, traceId, claimBody.admission_sha256,
+          requestHash, itemId, 1, digest(claimBytes)], "worker produced one exact merge");
+      eq(digest(readFileSync(result.artifact.archive)), result.artifact.archive_sha256, "worker's resulting archive agrees with its report");
+      const execution = result.program;
+      eq([result.receiver.receiver_sha256, result.receiver.head], [admission.receiver_sha256, admission.receiver.head],
+        "merge retained the original read-only receiver and its checkpoint");
+      eq([execution.item_id, execution.trace_id, execution.request_sha256, execution.worker_claim_sha256, execution.head,
+        execution.signer_sha256, result.program_sha256],
+        [itemId, traceId, requestHash, digest(claimBytes), result.members[0], programPin, digest(JSON.stringify(execution))],
+        "terminal result names this lease's planned, signed and merged work");
+      const start = execution.local_start;
+      const [engineOutput, extraOutput] = sql.query(
+        "select actor,result,detail from actions where org_id=? and target=? and kind='goal.output' limit 2"
+      ).all(org, itemId) as { actor: string; result: string; detail: string }[];
+      if (!engineOutput || extraOutput) throw new Error("Expected one retained worker output before signing the finish intent.");
+      eq([engineOutput.actor, engineOutput.result, execution.receiver_sha256, engineOutput.detail],
+        [`service:offline-merge-worker@${org}`, "recorded", admission.receiver_sha256, JSON.stringify({
+          assignment_sha256: start.assignment_sha256, watch_id: start.resume_watch_id, claim_sha256: digest(claimBytes),
+          plan_revision: execution.plan_revision, hub_plan_sha256: start.hub_plan_sha256, integrated_head: execution.integrated_head,
+          composite_sha256: execution.composite_sha256, receiver_sha256: admission.receiver_sha256,
+        })], "finish intent pins the retained output for the exact signed paired program");
+      const evidence = { merge_sha256: digest(mergeText), artifact_sha256: result.artifact.archive_sha256,
+        merge_commit: result.merge_commit, claim_sha256: digest(claimBytes), receiver_sha256: admission.receiver_sha256,
+        output_sha256: digest(engineOutput.detail) };
+      const completion = { ...operation, result: evidence };
+      const consent = offlineProgramConsent(db, itemId, admission.invocation_id, result.program_sha256, { result: JSON.stringify(evidence) });
+      eq([consent.watch_id, consent.resume_watch_id, consent.assignment_sha256, consent.hub_plan_sha256, consent.plan_revision],
+        [start.watch_id, start.resume_watch_id, start.assignment_sha256, start.hub_plan_sha256, execution.plan_revision],
+        "preflight has the original owner decision and both accepted starts");
+      const receiptTarget = digest(JSON.stringify(["worker:" + digest(org + ":" + worker.id), operation.operation_id]));
+      const writesBeforeRestart = effectCounts(sql, receiptTarget);
+      eq(writesBeforeRestart, precommitEffects, "one paired execution before the finish intent");
+      // Separate loss control. Output may already exist when a worker vanishes
+      // before signing. Expiry must fence the item, even for a different worker.
+      let expiredWithoutIntent;
+      sql.exec("savepoint lost_worker_without_intent");
+      try {
+        ok(!existsSync(intentPath), "no signed intent exists in the worker loss control");
+        ten.revokeToken(db, { ref: worker.id, orgId: org });
+        eq(sql.query("update api_tokens set name=? where org_id=? and id=?").run("offline-original-revoked", org, worker.id).changes, 1,
+          "stage a new credential under the same worker label without altering the old lease");
+        const other = ten.createToken(db, { orgId: org, name: "offline-merge-worker", role: "worker" });
+        const beat = (tok: string) => call(hub, "POST", `/v1/queue/items/${itemId}/heartbeat`, {
+          tok, body: { lease_token: token, lease_epoch: epoch, lease_seconds: 3600, stage: "offline goal claim" },
+        });
+        const [revokedBeat, replacementBeat] = [await beat(worker.token), await beat(other.token)];
+        eq([revokedBeat.status, replacementBeat.status, replacementBeat.json.code], [401, 409, "lease_lost"],
+          "a replacement with the same name and old handle cannot renew the original epoch");
+        eq(sql.query("delete from actions where org_id=? and target=? and kind in ('goal.worker_claim','goal.drive')")
+          .run(org, itemId).changes, 3, "simulate missing claim and drive rows while the owner scope and output survive");
+        eq(sql.query("update queue_items set lease_expires_at=? where id=? and org_id=? and state='leased' and lease_epoch=?")
+          .run("2000-01-01T00:00:00.000Z", itemId, org, epoch).changes, 1, "expire only the original lease");
+        const replacement = await call(hub, "POST", "/v1/queue/lease", { tok: other.token,
+          body: { ...leaseBody, operation_id: randomUUID() } });
+        const unhold = await call(hub, "POST", `/v1/queue/items/${itemId}/unhold`, { tok: OWNER, body: {} });
+        const ownerRead = await call(hub, "GET", `/v1/queue/items/${itemId}`, { tok: OWNER });
+        const visible = ownerRead.json.item as { state?: string; ending?: string; held_cause?: string; result?: unknown } | undefined;
+        eq([ownerRead.status, visible?.state, visible?.ending, visible?.held_cause, visible?.result, ownerRead.json.goal_assignment_progress],
+          [200, "queued", "held", "unknown_act", null, undefined], "the owner reads a held unresolved item without a synthetic committed state");
+        const held = sql.query("select state,held_cause,lease_epoch,lease_owner,lease_token_sha256,result,finished_at from queue_items where org_id=? and id=?")
+          .get(org, itemId) as { state: string; held_cause: string; lease_epoch: number; lease_owner: string;
+            lease_token_sha256: string | null; result: string | null; finished_at: string | null };
+        eq([held.state, held.lease_owner, held.lease_token_sha256 === null, held.result, held.finished_at, unhold.json.code],
+          ["queued", "offline-merge-worker", true, null, null, "reconciliation_required"], "loss preserves the original worker with no active handle or terminal effect");
+        expiredWithoutIntent = { held_cause: held.held_cause, lease_epoch: held.lease_epoch,
+          replacement_status: replacement.status, replacement_item: replacement.json.item, unhold_status: unhold.status };
+        eq(expiredWithoutIntent, expiredFence, "no replacement or generic retry for a lost paired worker");
+        ok(!liveGoalAssignment(sql, assignment), "an expired lease can no longer authorize the original drive");
+        eq(effectCounts(sql, receiptTarget), { ...precommitEffects, claim: 0, drives: 0 },
+          "even with missing history the replacement cannot lease, drive or manufacture completion");
+      } finally { sql.exec("rollback to lost_worker_without_intent; release lost_worker_without_intent"); }
+      const intent = signDeployRecord({ schema: "loki.enterprise-worker-finish-intent/1", scope: "offline_local_worker",
+        admission_sha256: digest(admissionText), worker_signer_sha256: workerPin,
+        receipt_target: receiptTarget,
+        receipt_digest: digest(JSON.stringify([itemId, "complete", epoch, token, evidence, null])),
+        program_sha256: result.program_sha256, consent_sha256: consent.consent_sha256, result: evidence, readback,
+        controls: { lease_status: lease.status, dispatch_heartbeat_status: active.status, lease_replay_status: repeat.status, revoked_lease_status: refused.status } }, key);
+      if (!intent) throw new Error("The worker's completion intent could not be sealed.");
+      saveEvidence(intentPath, intent);
+      const intentBytes = safeText(intentPath);
+      const intentAck = await withOfflinePairedIntent(sql, itemId,
+        { intent: intentBytes, key: publicKey, trustSha256: workerPin, programTrustSha256: programPin, operation_id: operation.operation_id }, () =>
+          call(hub, "POST", `/v1/queue/items/${itemId}/heartbeat`, { tok: worker.token,
+            body: { lease_token: token, lease_epoch: epoch, lease_seconds: 3600 } }));
+      eq([intentAck.status, intentAck.json.intent_sha256], [200, digest(intentBytes)], "the original authenticated worker sealed its finish intent on the Hub");
+      const lossBefore = workerReport + ".loss.before.sqlite", lossStore = workerReport + ".loss.sqlite";
+      writeFileSync(lossBefore, "", { flag: "wx", mode: 0o600 });
+      sql.query("vacuum into ?").run(lossBefore);
+      cpSync(lossBefore, lossStore, { force: false, errorOnExist: true });
+      for (const snapshot of [lossBefore, lossStore])
+        ok((lstatSync(snapshot).mode & 0o777) === 0o600, "preterminal snapshot remains private");
+      // Lose only the Hub before the first finish POST. The original worker
+      // still holds its credential, lease handle and operation id in memory.
+      hub.close(); hub = openWorkerHub(); db = hub.db; sql = db.$client;
+      const intentRaw = safeText(intentPath);
+      const { assertEnterpriseStart } = await import(join(ROOT, "tests/min/fixtures/enterprise-program.ts"));
+      const checkouts = readdirSync(mergeWork).filter(name => /^enterprise-group-[A-Za-z0-9]{6}$/.test(name));
+      eq(checkouts.length, 1, "exactly one original paired program checkout");
+      const primary = join(mergeWork, checkouts[0]!);
+      ok(realpathSync(primary) === primary && lstatSync(join(primary, ".git")).isDirectory(), "original local primary checkout");
+      const reopenPending = (raw: string) => {
+        const { intent: pending } = openIntent(raw);
+        if (safeText(installationInput) !== admissionText || pending.receipt_target !== receiptTarget ||
+            pending.receipt_digest !== digest(JSON.stringify([itemId, "complete", epoch, token, pending.result, null])) ||
+            JSON.stringify(pending.result) !== JSON.stringify(completion.result) || raw !== intentRaw ||
+            liveGoalAssignment(sql, assignment)?.assignment_sha256 !== start.assignment_sha256 ||
+            !retainedGoalCheckouts(sql, assignment, primary, { GH_HOST: admission.host }))
+          throw new Error("The original paired finish is no longer authorized.");
+        const reopened = offlineProgramConsent(db, itemId, admission.invocation_id, pending.program_sha256, { result: JSON.stringify(pending.result) });
+        eq([reopened.consent_sha256, reopened.output_sha256], [pending.consent_sha256, pending.result.output_sha256],
+          "the restarted Hub validates the same operator, owner, receiver and worker output");
+        return { ...operation, result: pending.result };
+      };
+      let invalidIntentRefused = false;
+      try { reopenPending(JSON.stringify({ ...intent, receipt_digest: digest("changed finish") })); } catch { invalidIntentRefused = true; }
+      ok(invalidIntentRefused, "an altered finish intent cannot cross a Hub restart");
+      assertEnterpriseStart(mergeWork, admission, evidence.claim_sha256, primary);
+      ok(retainOfflineGoalClaim(sql, assignment, proof), "the original signed worker claim survived Hub restart");
+      const pendingCompletion = reopenPending(intentRaw);
+      const writesAfterRestart = effectCounts(sql, receiptTarget);
+      eq([finishAttempts, writesAfterRestart], [0, precommitEffects], "Hub restart has no additional lease, drive, output or finish");
+      let beforeCommitRefused = false;
+      try { reopenTerminal(intentRaw); } catch { beforeCommitRefused = true; }
+      ok(beforeCommitRefused, "a signed intent alone is not a committed completion");
+      // A distinct rejected operation exercises the precondition before the
+      // only nominal finish attempt. Restore only the manipulated fixture row.
+      const absentOperation = randomUUID();
+      const absentReceipt = digest(JSON.stringify(["worker:" + digest(org + ":" + worker.id), absentOperation]));
+      let missingOutputFinishStatus: number;
+      sql.exec("savepoint missing_output_before_finish");
+      try {
+        eq(sql.query("delete from actions where org_id=? and target=? and kind='goal.output'").run(org, itemId).changes,
+          1, "remove exactly the intended worker output");
+        const refused = await call(hub, "POST", `/v1/queue/items/${itemId}/complete`, {
+          tok: worker.token, body: { ...completion, operation_id: absentOperation },
+        });
+        missingOutputFinishStatus = refused.status;
+        eq([refused.status, refused.json.code], [409, "goal_output_unconfirmed"], "missing output cannot create completion");
+        eq(sql.query("select state,result,finished_at from queue_items where org_id=? and id=?").get(org, itemId),
+          { state: "leased", result: null, finished_at: null }, "denied finish preserves the lease and leaves no result");
+        const counts = effectCounts(sql, absentReceipt);
+        eq([counts.outputs, counts.completions, counts.finish_receipts], [0, 0, 0], "denied finish did not record any terminal effect");
+      } finally { sql.exec("rollback to missing_output_before_finish; release missing_output_before_finish"); }
+      // Only the original in-process worker may present the signed intent.
+      // Its HTTP body contains no verifier, key or checkout path.
+      const pin = { org, item: itemId, lease_epoch: epoch, assignment_sha256: start.assignment_sha256, intent: intentRaw,
+        receiver_sha256: admission.receiver_sha256, receipt_target: receiptTarget,
+        receipt_digest: digest(JSON.stringify([itemId, "complete", epoch, token, evidence, null])), result: JSON.stringify(evidence) };
+      const guarded = (observe: () => void, post: () => ReturnType<typeof call>) =>
+        withOfflinePairedFinish(sql, pin, () => {
+          observe();
+          const restored = reopenPending(safeText(intentPath));
+          return JSON.stringify(restored) === JSON.stringify(pendingCompletion);
+        }, post);
+      const probe = async (fault: "missing" | "missing_seal" | "changed_intent" | "replaced_receiver") => {
+        const send = () => call(hub, "POST", `/v1/queue/items/${itemId}/complete`, { tok: worker.token, body: pendingCompletion });
+        const state = () => digest(JSON.stringify(sql.query("select * from queue_items where id=? and org_id=?").get(itemId, org)));
+        const before = state();
+        const receiver = join(mergeWork, "receiver-checkout"), original = receiver + ".original-" + randomUUID();
+        const saved = intentPath + ".original-" + randomUUID();
+        const moved: string[] = [];
+        let replaced = false, changed = false, attempts = 0;
+        sql.exec("savepoint paired_guard_refusal");
+        try {
+          if (fault === "missing_seal") {
+            eq(sql.query("delete from actions where org_id=? and target=? and kind='goal.finish_intent'").run(org, itemId).changes,
+              1, "remove the original authenticated seal while retaining the exact signed intent file");
+          } else if (fault === "changed_intent") {
+            renameSync(intentPath, saved);
+            changed = true;
+            writeFileSync(intentPath, JSON.stringify({ ...intent, receipt_digest: digest("unapproved finish") }) + "\n",
+              { flag: "wx", mode: 0o600 });
+          } else if (fault === "replaced_receiver") {
+            // Same path, Git metadata, origin, checkout bytes and commit.
+            // Only the physical checkout directory is different.
+            ok(realpathSync(receiver) === receiver && lstatSync(receiver).isDirectory(), "original synthetic receiver");
+            renameSync(receiver, original);
+            replaced = true;
+            mkdirSync(receiver, { mode: 0o700 });
+            for (const entry of readdirSync(original)) {
+              renameSync(join(original, entry), join(receiver, entry));
+              moved.push(entry);
+            }
+            ok(!retainedGoalCheckouts(sql, assignment, primary, { GH_HOST: admission.host }), "replacement receiver identity withheld");
+          }
+          const presented = safeText(intentPath);
+          const denied = fault === "missing" ? await send() : await guarded(() => { attempts++; }, send);
+          eq([denied.status, denied.json.code, attempts], [409, "goal_output_unconfirmed", fault === "missing" || fault === "missing_seal" ? 0 : 1],
+            fault + " rejected at the paired finish barrier");
+          eq([state(), effectCounts(sql, receiptTarget), finishAttempts], [before, precommitEffects, 0],
+            "rejected " + fault + " made no lease, drive, output, finish or terminal change before rollback");
+          ok(!existsSync(controlsPath) && !existsSync(workerReport) && safeText(intentPath) === presented && safeText(installationInput) === admissionText &&
+            safeText(claimPath) === claimBytes && safeText(mergeReport) === mergeText &&
+            digest(readFileSync(result.artifact.archive)) === evidence.artifact_sha256,
+            "rejected " + fault + " wrote no outside completion or changed artifact");
+          return denied.status;
+        } finally {
+          sql.exec("rollback to paired_guard_refusal; release paired_guard_refusal");
+          if (changed) renameSync(saved, intentPath);
+          if (replaced) {
+            for (const entry of moved) renameSync(join(receiver, entry), join(original, entry));
+            if (existsSync(receiver)) rmdirSync(receiver);
+            renameSync(original, receiver);
+          }
+        }
+      };
+      const missing_status = await probe("missing");
+      const missing_seal_status = await probe("missing_seal");
+      const changed_intent_status = await probe("changed_intent");
+      const replaced_receiver_status = await probe("replaced_receiver");
+      const pendingDetached = detachPending();
+      eq(pendingDetached, { state: "reconcile", item_id: itemId }, "independent owner view cannot convert an unfinished intent into a commit");
+      eq([effectCounts(sql, receiptTarget), finishAttempts], [precommitEffects, 0], "pending detached readback made no queue progress");
+      let preflight_calls = 0;
+      const complete = await guarded(() => { preflight_calls++; }, () => finish("complete", pendingCompletion));
+      const server_guard = { missing_status, missing_seal_status, changed_intent_status, replaced_receiver_status, preflight_calls };
+      eq(server_guard, expectedGuard, "one authorized in-transaction preflight after isolated refusals");
+      const pairedPrecommit = { hub_reopened: true, original_worker: true, intent_sha256: digest(intentRaw),
+        invalid_intent_refused: invalidIntentRefused, server_guard, expired_without_intent: expiredWithoutIntent, ...firstLeaseFences,
+        writes_before: writesBeforeRestart, writes_after: writesAfterRestart };
+      // Deliberately withhold the response from reconciliation. The readback
+      // precedes the separate, explicit replay and revoked-credential checks.
+      const opened = reopenTerminal(intentRaw);
+      eq(finishAttempts, 1, "lost reply readback used the retained result before a second nominal finish");
+      eq(readFinishControls(opened), null, "a committed result without durable HTTP controls cannot claim observed statuses");
+      const lostFinish = { ...terminalPin(opened), finish_attempts_before_readback: finishAttempts };
+      const viewer = ten.createToken(db, { orgId: org, userId: admission.actor, name: `offline-progress-${randomUUID().slice(0, 8)}`,
+        scopes: ["runs:read"], expiresMs: 15 * 60_000 });
+      const itemPath = `/v1/queue/items/${encodeURIComponent(itemId)}`;
+      const readQueue = (tok: string) => call(hub, "GET", itemPath, { tok });
+      const writesBefore = effectCounts(sql, opened.intent.receipt_target);
+      eq(writesBefore, originalEffects, "one lease, one planning drive, one execution and one completion");
+      let writesAfter: ReturnType<typeof effectCounts>;
+      let missingReadback: string | undefined, missingReplay: number | undefined, changedHeadReplay: number | undefined;
+      try {
+        const reopened = openWorkerHub();
+        try {
+          const restored = reopenTerminal(safeText(intentPath), reopened.db);
+          eq([restored.paired, terminalPin(restored)], [opened.paired, terminalPin(opened)], "separate Hub reopens the exact paired result from disk");
+          const fromOwner = await call(reopened, "GET", itemPath, { tok: OWNER });
+          const fromOperator = await call(reopened, "GET", itemPath, { tok: viewer.token });
+          for (const from of [fromOwner, fromOperator]) {
+            const item = from.json.item as Record<string, unknown>;
+            eq([from.status, item.id, item.repo, item.ref, item.trace_id, item.result], [200, itemId, repo, admission.change, traceId, evidence],
+              "owner and original operator reopen exactly the committed queue item");
+            eq(from.json.goal_assignment_progress, {
+              lease_epoch: epoch, worker_claim_sha256: evidence.claim_sha256, phase: "committed", updated_at: opened.finishedAt,
+              start_watch: opened.consent.watch_id, resume_watch: opened.consent.resume_watch_id, plan_revision: opened.consent.plan_revision,
+              hub_plan_sha256: opened.consent.hub_plan_sha256, result_sha256: digest(opened.resultText),
+            }, "ordinary queue GET corroborates exactly the committed worker trace");
+          }
+          writesAfter = effectCounts(reopened.db.$client, restored.intent.receipt_target);
+          eq(writesAfter, writesBefore, "reopen performed no lease, drive, output or finish");
+        } finally { reopened.close(); }
+        for (const damaged of ["missing completion", "stale output", "missing output", "changed integrated head"]) {
+          sql.exec("savepoint damaged_terminal_readback");
+          try {
+            const changed = damaged === "missing completion"
+              ? sql.query("delete from actions where org_id=? and target=? and kind='queue.complete'").run(org, itemId)
+              : damaged === "missing output"
+                ? sql.query("delete from actions where org_id=? and target=? and kind='goal.output'").run(org, itemId)
+                : damaged === "changed integrated head"
+                  ? sql.query("update actions set detail=json_set(detail,'$.integrated_head',?) where org_id=? and target=? and kind='goal.output'")
+                    .run((opened.paired.integrated_head[0] === "a" ? "b" : "a") + opened.paired.integrated_head.slice(1), org, itemId)
+                : sql.query("update actions set detail=json_set(detail,'$.watch_id',?) where org_id=? and target=? and kind='goal.output'")
+                .run("rq-20260101000000-00000001", org, itemId);
+            eq(changed.changes, 1, "changed one retained fixture action");
+            const held = await readQueue(viewer.token);
+            const p = held.json.goal_assignment_progress as { phase?: string; result_sha256?: string } | undefined;
+            eq([held.status, p?.phase, p?.result_sha256], [200, "reconcile", undefined], `${damaged} cannot expose a committed result`);
+            const denied = await call(hub, "POST", `/v1/queue/items/${itemId}/complete`, { tok: worker.token, body: completion });
+            eq(denied.status, 409, `${damaged} blocks exact receipt replay`);
+            eq(effectCounts(sql, opened.intent.receipt_target), {
+              ...writesBefore, outputs: damaged === "missing output" ? 0 : 1, completions: damaged === "missing completion" ? 0 : 1,
+            }, "damaged readbacks did not add terminal effects");
+            if (damaged === "missing output") {
+              missingReadback = p?.phase;
+              let blocked = false;
+              try { reopenTerminal(intentRaw); } catch { blocked = true; }
+              ok(blocked, "terminal row and receipt cannot replace the paired worker output");
+              missingReplay = denied.status;
+            }
+            if (damaged === "changed integrated head") {
+              let deniedLearning = false;
+              try { offlineProgramConsent(db, itemId, admission.invocation_id, result.program_sha256); } catch { deniedLearning = true; }
+              ok(deniedLearning, "a substituted valid commit ID cannot inherit the worker's signed terminal output");
+              changedHeadReplay = denied.status;
+            }
+          } finally { sql.exec("rollback to damaged_terminal_readback; release damaged_terminal_readback"); }
+        }
+      } finally { ten.revokeToken(db, { ref: viewer.id, orgId: org }); }
+      const pairedLostFinish = { reopened: true, ...opened.paired,
+        missing_output_finish_status: missingOutputFinishStatus, missing_output_terminal_readback: missingReadback,
+        missing_output_replay_status: missingReplay, changed_head_replay_status: changedHeadReplay,
+        writes_before: writesBefore, writes_after: writesAfter };
+      eq(finishAttempts, 1, "ordinary scoped readbacks made no finish attempt");
+      let editedIntentRefused = false;
+      try { reopenTerminal(JSON.stringify({ ...intent, receipt_digest: digest("changed finish") })); } catch { editedIntentRefused = true; }
+      ok(editedIntentRefused, "an edited intent cannot claim the completed result");
+      const replay = await finish("complete", completion);
+      eq(preflight_calls, 1, "committed replay never consumes a second paired permit");
+      const noWork = await call(hub, "POST", "/v1/queue/lease", { tok: worker.token, body: { ...leaseBody, operation_id: randomUUID() } });
+      const { actorStore } = await import(join(CP, "server/actor.ts"));
+      const { recordAction } = await import(join(CP, "server/audit.ts"));
+      const retiredAt = new Date();
+      actorStore.run({ kind: "owner", label: "owner" }, () => sql.transaction(() => {
+        const retained = sql.query("select lease_actor,lease_owner from queue_items where id=? and org_id=? and state='done' and lease_epoch=1").get(itemId, org);
+        eq(retained, { lease_actor: "worker:" + digest(org + ":" + worker.id), lease_owner: worker.name }, "retire only the original worker identity");
+        eq(ten.revokeToken(db, { ref: worker.id, orgId: org, at: retiredAt }), worker.id, "original credential revoked");
+        recordAction(sql, { ts: retiredAt.toISOString(), org, target: itemId, kind: "goal.worker_retired", result: "revoked",
+          detail: JSON.stringify({ worker: worker.name, lease_epoch: epoch }) });
+      }).immediate());
+      liveWorkerId = null;
+      const revoked = await finish("complete", completion);
+      eq([complete.status, replay.status, replay.json.replayed, noWork.status, noWork.json.item, revoked.status],
+        [200, 200, true, 200, null, 401], "completion replay and withdrawal leave one terminal dispatch");
+      const itemResponse = complete.json.item as { id?: unknown; state?: unknown; result?: unknown; finished_at?: unknown } | undefined;
+      eq([itemResponse?.id, itemResponse?.state, itemResponse?.result, itemResponse?.finished_at],
+        [itemId, "done", evidence, opened.finishedAt], "the original response matches the independently retained terminal result");
+      eq(replay.json.item, complete.json.item, "the exact replay returns the original item");
+      const retainedControls = signDeployRecord({ schema: "loki.enterprise-worker-controls/1", scope: "offline_local_worker",
+        intent_sha256: opened.intentSha256, worker_signer_sha256: workerPin, item_id: itemId, lease_epoch: epoch, ...terminalPin(opened),
+        finish: { status: complete.status, item_id: itemResponse?.id, state: itemResponse?.state,
+          result_sha256: digest(JSON.stringify(itemResponse?.result)), response_sha256: digest(complete.text) },
+        replay: { status: replay.status, replayed: replay.json.replayed, response_sha256: digest(replay.text) },
+        no_work: { status: noWork.status, item: noWork.json.item, response_sha256: digest(noWork.text) },
+        revoked: { status: revoked.status, response_sha256: digest(revoked.text) }, lost_finish_readback: lostFinish,
+        paired_precommit: pairedPrecommit, paired_lost_finish: pairedLostFinish, detached_pending: pendingDetached }, key);
+      if (!retainedControls) throw new Error("The original worker HTTP observations could not be sealed.");
+      saveEvidence(controlsPath, retainedControls);
+      emitTerminal(reopenTerminal(intentRaw));
+    } finally {
+      if (liveWorkerId) ten.revokeToken(hub.db, { ref: liveWorkerId });
+      hub.close();
+    }
+  });
+  process.stdout.write = realOut;
+  for (const line of out) realOut(line + "\n");
+  process.exit(out.some(line => line.startsWith("FAIL ")) ? 1 : 0);
+}
+if (offlineLearningReport) {
+  await leg("linked signed rehearsal is visible only through its scoped Hub observation", async () => {
+    const mergeInput = process.env.LOKI_ENTERPRISE_MERGE_INPUT, recheck = process.env.LOKI_ENTERPRISE_RECHECK_REPORT;
+    const keyInput = process.env.LOKI_ENTERPRISE_LEARNING_PUBLIC_KEY, keyPin = process.env.LOKI_ENTERPRISE_TRUST_SHA256;
+    if (process.env.LOKI_ENTERPRISE_SIMULATION !== "1" || !installationInput || !mergeInput || !recheck || !keyInput || !keyPin || !workerReport)
+      throw new Error("linked learning requires all local evidence and an independently pinned public key");
+    const { createHash, createPublicKey } = await import("node:crypto");
+    const { parseOnce, signedRecordProblem } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+    const { enableOfflineLearning, attachOfflineLearning, offlineProgramConsent } = await import(join(CP, "server/routes/improve.ts"));
+    const digest = (data: string): string => createHash("sha256").update(data).digest("hex");
+    const text = (path: string): string => {
+      const st = lstatSync(path);
+      if (!st.isFile() || st.nlink !== 1 || st.size > 2_000_000) throw new Error("Unexpected offline evidence file.");
+      return readFileSync(path, "utf8");
+    };
+    const admissionText = text(installationInput), link = parseOnce(admissionText, "offline intake") as Record<string, unknown>;
+    const merge = parseOnce(text(mergeInput), "offline merge") as Record<string, unknown>;
+    const review = parseOnce(text(recheck), "offline outcome review") as Record<string, unknown>;
+    const publicPem = text(keyInput);
+    eq([digest(publicPem), review.machine_public_key_sha256], [keyPin, keyPin], "independently pinned journal key");
+    eq([link.schema, link.scope, review.schema, review.scope], ["loki.enterprise-installation-link/1", "linked_local_onboarding_intake",
+      "loki.linked-learning-review/1", "offline_simulation"], "separate offline evidence schemas");
+    eq([merge.admission_sha256, merge.repo, merge.change, merge.intake_queue_item, merge.expectation_sha256],
+      [digest(admissionText), link.repo, link.change, link.queue_item_id, link.expectation_sha256], "merge reuses exact scoped intake");
+    const claimed = review.learning_credit as Record<string, unknown>;
+    const { signature: _signature, evidence_sha256, ...body } = claimed;
+    const details = { change: review.change, order_ref: review.order_ref, boundary_sha256: review.boundary_sha256,
+      retained_failure: review.retained_failure, measurement: review.measurement, broker: review.broker, credit: review.credit };
+    eq([review.change, review.evidence_sha256, digest(JSON.stringify({ body, details }))], [link.change, evidence_sha256, evidence_sha256],
+      "signed credit commits to the separately reviewed evidence");
+    eq([claimed.measurement_sha256, claimed.retained_failure_sha256, claimed.broker_sha256],
+      [(details.measurement as { sha256: string }).sha256, (details.retained_failure as { sha256: string }).sha256, digest(JSON.stringify(details.broker))],
+      "exact measurement, retained failure and broker digests");
+    for (const field of ["invocation_id", "trace_id", "request_sha256", "expectation_sha256", "host", "org", "repo", "actor", "installation_id", "repository_id"] as const)
+      eq(claimed[field], link[field], `credit preserves ${field}`);
+    eq(claimed.item_id, link.queue_item_id, "credit preserves queue item");
+    const recovery = claimed.recovery as Record<string, string>;
+    const orderRef = digest(JSON.stringify([link.invocation_id, link.request_sha256, "A"]));
+    eq([recovery.project, recovery.actor, recovery.order_ref, recovery.move, recovery.release_sha256,
+      recovery.boundary_sha256, recovery.miss, details.order_ref],
+      [link.project, (link.approval as { actor: string }).actor, orderRef, "offline-order-" + orderRef.slice(0, 24),
+        (merge.artifact as { archive_sha256: string }).archive_sha256, details.boundary_sha256,
+        (details.retained_failure as { record: string }).record, orderRef], "recovery belongs to the original order, release and admin");
+    const org = String(link.org), repo = String(link.repo), actor = String(link.actor), item = String(link.queue_item_id);
+    const dir = join(T, "linked-installation"), dbPath = join(dir, "control.db"), dbFile = lstatSync(dbPath);
+    ok(dbFile.isFile() && dbFile.nlink === 1, "original fixture database");
+    const uiDir = process.env.LOKI_UI_DIST;
+    if (offlineLearningUiReport) {
+      if (!uiDir || !existsSync(join(uiDir, "index.html")))
+        throw new Error("Linked Learning browser readback needs the built Hub via LOKI_UI_DIST.");
+      eq([link.host, repo, link.change], ["github.enterprise.test", "enterprise-01/repo-001", "enterprise-01/repo-001#8"],
+        "browser readback stays on the linked #8 intake");
+    }
+    const hub = createApp({ uiDir: offlineLearningUiReport ? uiDir : undefined, dbPath, repoDir: join(dir, "repo"), token: OWNER, tenancy: true, loopbackOnly: true,
+      answerDir: join(dir, "answers"), queue: true,
+      ghImpl: offlineLearningUiReport ? async () => ({ code: 1, stdout: "", stderr: "" }) : undefined });
+    try {
+      const { db } = hub, sql = db.$client;
+      const pem = text(workerReport + ".pub.pem"), pin = process.env.LOKI_ENTERPRISE_WORKER_TRUST_SHA256;
+      eq(digest(pem), pin, "worker public key independently pinned");
+      const workerKey = createPublicKey(pem);
+      const worker = parseOnce(text(workerReport), "worker completion") as Record<string, unknown>;
+      eq(signedRecordProblem(worker, "worker completion", workerKey), null, "worker report signature holds");
+      eq([worker.schema, worker.state, worker.dispatches, worker.item_id, worker.trace_id, worker.request_sha256, worker.admission_sha256,
+        worker.merge_sha256, worker.org, worker.repo, worker.claim_sha256, digest(text(workerReport + ".claim.json")), worker.artifact_sha256],
+        ["loki.enterprise-worker/1", "done", 1, item, link.trace_id, link.request_sha256, digest(admissionText), digest(text(mergeInput)), org, repo,
+          merge.worker_claim_sha256, merge.worker_claim_sha256, recovery.release_sha256],
+        "worker report identifies this exact terminal operation and recovered release");
+      const workerProof = JSON.stringify(worker.completion_proof);
+      const completion = worker.completion_proof as { program_sha256: string; consent_sha256: string };
+      const retainedConsent = () => offlineProgramConsent(db, item, String(link.invocation_id), completion.program_sha256);
+      const consent = retainedConsent();
+      eq([completion.program_sha256, worker.program_sha256, completion.consent_sha256, worker.output_sha256],
+        [merge.program_sha256, digest(JSON.stringify(merge.program)), consent.consent_sha256, consent.output_sha256],
+        "owner consent and worker output belong to the signed merged program");
+      enableOfflineLearning(db, createPublicKey(publicPem), workerKey);
+      // A retried learning leg reopens this same store. Avoid reusing an
+      // earlier run's credential or colliding with its retained token name.
+      const tokenSuffix = randomUUID().slice(0, 8), expiresMs = 15 * 60_000;
+      const intended = ten.createToken(db, { orgId: org, userId: actor, name: `offline-readback-${tokenSuffix}`, expiresMs });
+      const foreignUser = matrixPerson(73, true).userId, revokedUser = matrixPerson(72, true).userId;
+      const foreignOrg = matrixOrgs()[1]!.id;
+      ok(foreignOrg !== org && [ [foreignOrg, foreignUser], [org, revokedUser] ].every(([tenant, user]) =>
+        sql.query("select 1 from memberships where org_id = ? and user_id = ? and role = 'viewer'").get(tenant, user)),
+        "learning controls use existing matrix viewers");
+      const outsider = ten.createToken(db, { orgId: foreignOrg, userId: foreignUser, name: `offline-isolation-${tokenSuffix}`, expiresMs });
+      const revokedToken = ten.createToken(db, { orgId: org, userId: revokedUser, name: `offline-revocation-${tokenSuffix}`, expiresMs });
+      ten.revokeToken(db, { ref: revokedToken.id });
+      const path = `/v1/learning/rehearsals?repo=${encodeURIComponent(repo)}&item=${encodeURIComponent(item)}`;
+      const { signature: _sig, ...expected } = claimed;
+      const pending = await call(hub, "GET", path, { tok: intended.token });
+      const replay = pending.json.state === "observed";
+      eq([pending.status, pending.json.state, pending.json.observations], replay ? [200, "observed", [expected]] : [200, "pending", []],
+        "readback is pending or already shows the exact credit after an interrupted reply");
+      const [empty, duplicate] = await Promise.all([
+        call(hub, "GET", path.replace(/&item=.*/, "&item="), { tok: intended.token }),
+        call(hub, "GET", path + "&item=" + encodeURIComponent(item), { tok: intended.token }),
+      ]);
+      eq([empty.status, duplicate.status], [400, 400], "empty or duplicate item never falls back to repository readback");
+      const edited = JSON.stringify({ ...claimed, evidence_sha256: digest("edited") });
+      let editedRefused = false;
+      try { attachOfflineLearning(db, edited, workerProof); } catch { editedRefused = true; }
+      ok(editedRefused, "edited credit cannot certify the request");
+      const proofRows = () => sql.query("select kind, result from actions where org_id = ? and target = ? and actor = 'service:offline-rehearsal' and kind in ('learning.offline_rehearsal', 'learning.offline_recovery', 'learning.offline_worker') order by kind")
+        .all(org, item);
+      if (!replay) eq(proofRows(), [], "failed attachment leaves no worker or credit rows behind");
+      const signed = JSON.stringify(claimed);
+      attachOfflineLearning(db, signed, workerProof);
+      attachOfflineLearning(db, signed, workerProof);
+      attachOfflineLearning(db, signed);
+      eq(proofRows(), ["learning.offline_recovery", "learning.offline_rehearsal", "learning.offline_worker"]
+        .map(kind => ({ kind, result: "observed" })), "exact retries retain one complete proof");
+      sql.exec("savepoint orphan_worker");
+      try {
+        sql.query("delete from actions where org_id = ? and target = ? and actor = 'service:offline-rehearsal' and kind in ('learning.offline_rehearsal', 'learning.offline_recovery')")
+          .run(org, item);
+        const incomplete = await call(hub, "GET", path, { tok: intended.token });
+        eq([incomplete.status, incomplete.json.state, incomplete.json.observations], [200, "held", []], "orphan worker receipt cannot appear pending or observed");
+      } finally { sql.exec("rollback to orphan_worker; release orphan_worker"); }
+      sql.exec("savepoint changed_deployment");
+      try {
+        const changed = sql.query("update queue_items set result = json_set(result, '$.artifact_sha256', ?) where id = ? and org_id = ? and repo = ?")
+          .run(digest("unrelated deployment"), item, org, repo);
+        eq(changed.changes, 1, "changed only the selected fixture deployment");
+        const hidden = await call(hub, "GET", path, { tok: intended.token });
+        eq([hidden.status, hidden.json.state, hidden.json.observations], [200, "held", []], "a different terminal deployment cannot inherit the observation");
+      } finally { sql.exec("rollback to changed_deployment; release changed_deployment"); }
+      const controls = () => sql.query(`select id,ts,actor,kind,target,org_id,result,detail from actions where org_id=? and
+        ((kind='goal.plan' and result='ok' and json_extract(detail,'$.item')=?) or (kind='goal.drive' and target=?)) order by id`)
+        .all(org, item, item) as { id: number; kind: string }[];
+      const original = controls();
+      eq(original.map(row => row.kind), ["goal.drive", "goal.plan", "goal.drive"], "the owner decided between planning and building");
+      for (const missing of [true, false]) {
+        const reason = missing ? "missing owner approval" : "changed worker drive";
+        sql.exec("savepoint disputed_consent");
+        try {
+          const altered = missing
+            ? sql.query("delete from actions where id=? and org_id=? and kind='goal.plan'").run(original[1]!.id, org)
+            : sql.query("update actions set detail=json_set(detail,'$.watch_id',?) where id=? and org_id=? and kind='goal.drive'")
+              .run(consent.watch_id, original[2]!.id, org);
+          eq(altered.changes, 1, reason + " changes one record");
+          let refused = false;
+          try { attachOfflineLearning(db, signed, workerProof); } catch { refused = true; }
+          ok(refused, reason + " prevents reattachment");
+          const hidden = await call(hub, "GET", path, { tok: intended.token });
+          eq([hidden.status, hidden.json.state, hidden.json.observations], [200, "held", []], reason + " hides the signed observation");
+        } finally { sql.exec("rollback to disputed_consent; release disputed_consent"); }
+        eq(controls(), original, "rollback restored the original owner and worker records");
+        eq(retainedConsent(), consent, "the same signed chain is available again");
+      }
+      // An intact signed credit must still lose its standing without the exact
+      // authority. Roll back only this fixture's temporary audit change.
+      sql.exec("savepoint missing_recovery_authority");
+      try {
+        const absent = sql.query("update actions set result = 'unavailable' where org_id = ? and target = ? and kind = 'ship.recovery.approve' and result = 'ok' and 'hub-recovery-' || id = ?")
+          .run(org, item, recovery.authority_id);
+        eq(absent.changes, 1, "exactly one retained Hub authorization");
+        const hidden = await call(hub, "GET", path, { tok: intended.token });
+        eq([hidden.status, hidden.json.state, hidden.json.observations], [200, "held", []], "missing authority hides the signed observation");
+      } finally { sql.exec("rollback to missing_recovery_authority; release missing_recovery_authority"); }
+      const [got, denied, revoked, ownerWrite] = await Promise.all([
+        call(hub, "GET", path, { tok: intended.token }),
+        call(hub, "GET", path, { tok: outsider.token }),
+        call(hub, "GET", path, { tok: revokedToken.token }),
+        call(hub, "POST", path, { tok: OWNER, body: claimed }),
+      ]);
+      eq([got.status, got.json.state, denied.status, revoked.status], [200, "observed", 404, 401], "scoped readback, foreign denial and revoked denial");
+      ok(ownerWrite.status >= 400, "owner cannot self-certify through HTTP");
+      eq(got.json.observations, [expected], "returned observation is exact and contains no signature or private path");
+      const itemState = sql.query("select state, attempts from queue_items where id = ?").get(item) as { state: string; attempts: number };
+      eq([itemState.state, itemState.attempts], ["done", 0], "learning cannot mutate completed work");
+      const evidence = { schema: "loki.enterprise-learning/1", scope: "offline_simulation", host: link.host, org, repo, actor, item_id: item,
+        invocation_id: link.invocation_id, trace_id: link.trace_id, request_sha256: link.request_sha256,
+        expectation_sha256: link.expectation_sha256, credit_sha256: digest(signed), evidence_sha256, recovery,
+        consent_evidence: { program_sha256: completion.program_sha256, consent_sha256: completion.consent_sha256,
+          missing_plan_held: true, changed_drive_held: true, restored: true },
+        recovery_evidence: { authority_rechecked: true, absent_authority_held: true },
+        attachment_before: replay ? "observed_exact" : "pending",
+        checks: { pending: pending.status, authorized: got.status, wrong_tenant: denied.status, revoked: revoked.status,
+          owner_write_refused: ownerWrite.status, edited_credit_refused: editedRefused } };
+      if (offlineLearningUiReport) {
+        const executablePath = [process.env.LOKI_UI_BROWSER, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+          "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find(p => p && existsSync(p));
+        if (!executablePath) throw new Error("Linked Learning browser readback needs Chromium via LOKI_UI_BROWSER.");
+        const { chromium } = await import(join(ROOT, "packages/control-plane/node_modules/playwright-core/index.mjs"));
+        const browser = await chromium.launch({ executablePath, args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"] });
+        try {
+          const server = Bun.serve({ hostname: "127.0.0.1", port: 0,
+            fetch: (request, peer) => hub.app.fetch(request, { requestIP: peer.requestIP.bind(peer) }) });
+          try {
+            const origin = `http://127.0.0.1:${server.port}`;
+            const pageUrl = (id: string) => `${origin}/#repo/${encodeURIComponent(repo)}/knowledge?item=${encodeURIComponent(id)}`;
+            const open = async (token: string) => {
+              const context = await browser.newContext({ serviceWorkers: "block" });
+              await context.addInitScript(value => localStorage.setItem("loki-control-token", value), token);
+              await context.route("**/*", route => {
+                const request = route.request();
+                return new URL(request.url()).origin === origin && ["GET", "HEAD"].includes(request.method())
+                  ? route.continue() : route.abort();
+              });
+              const page = await context.newPage();
+              page.setDefaultTimeout(10_000);
+              return page;
+            };
+            const findProof = (page: Awaited<ReturnType<typeof open>>) => page.getByRole("region", { name: "Offline rehearsal" });
+            const authorizedPage = await open(intended.token);
+            const [response] = await Promise.all([
+              authorizedPage.waitForResponse(r => r.url() === origin + path),
+              authorizedPage.goto(pageUrl(item)),
+            ]);
+            eq(response.status(), 200, "browser received the exact scoped observation");
+            eq(await response.json(), got.json, "browser used the authorized Hub response");
+            const proof = findProof(authorizedPage);
+            await proof.getByText("Simulated order recovery", { exact: true }).waitFor();
+            await proof.getByText("The observer found 1 order error. Promotion was held.", { exact: true }).waitFor();
+            await proof.getByText(`Hub authenticated ${recovery.actor} and recorded approval for this repair.`, { exact: true }).waitFor();
+            await proof.getByText("The local payment adapter applied the repair and read back the corrected amount.", { exact: true }).waitFor();
+            await proof.getByText("The independent observer found 0 order errors in a fresh 1-second window.", { exact: true }).waitFor();
+            await proof.getByText("This simulation grants no permission to promote a release.", { exact: true }).waitFor();
+            await proof.getByText("Recovery records", { exact: true }).click();
+            const originalIds = [item, claimed.invocation_id, claimed.trace_id, evidence_sha256,
+              claimed.retained_failure_sha256, claimed.measurement_sha256, ...Object.values(recovery)].map(String);
+            for (const id of originalIds) await proof.getByText(id, { exact: true }).waitFor();
+
+            const otherItem = item.replace(/[a-f0-9]$/, digit => digit === "0" ? "1" : "0");
+            const otherPath = `/v1/learning/rehearsals?repo=${encodeURIComponent(repo)}&item=${encodeURIComponent(otherItem)}`;
+            let release = () => {};
+            const held = new Promise<void>(resolve => { release = resolve; });
+            await authorizedPage.route(url => url.href === origin + otherPath, async route => { await held; await route.continue(); });
+            try {
+              await Promise.all([
+                authorizedPage.waitForRequest(origin + otherPath),
+                authorizedPage.evaluate(url => { location.hash = new URL(url).hash; }, pageUrl(otherItem)),
+              ]);
+              await proof.waitFor({ state: "hidden" });
+              const otherResponse = authorizedPage.waitForResponse(origin + otherPath);
+              release();
+              eq((await otherResponse).status(), 404, "other queue item does not inherit evidence");
+              await proof.waitFor({ state: "hidden" });
+            } finally { release(); }
+
+            const foreignPage = await open(outsider.token);
+            let foreignLearningRequested = false;
+            foreignPage.on("request", request => {
+              if (request.url() === origin + path) foreignLearningRequested = true;
+            });
+            const workProbe = `/v1/work?${new URLSearchParams({ repo, limit: "1" })}`;
+            const [foreignResponse] = await Promise.all([
+              foreignPage.waitForResponse(r => r.url() === origin + workProbe),
+              foreignPage.goto(pageUrl(item)),
+            ]);
+            eq([foreignResponse.status(), (await foreignResponse.json()).code], [404, "repo_unknown"],
+              "the browser's scoped repository guard refuses the foreign tenant");
+            await foreignPage.getByText("There is no repository with this name that you can see.", { exact: true }).waitFor();
+            await findProof(foreignPage).waitFor({ state: "hidden" });
+            eq(foreignLearningRequested, false, "the refused route never requests the signed observation");
+            for (const id of originalIds)
+              eq(await foreignPage.getByText(id, { exact: true }).count(), 0, "foreign browser must not retain an evidence identifier");
+            const revokedPage = await open(revokedToken.token);
+            const [revokedResponse] = await Promise.all([
+              revokedPage.waitForResponse(r => r.url().startsWith(origin + "/v1/") && r.status() === 401),
+              revokedPage.goto(pageUrl(item)),
+            ]);
+            eq(revokedResponse.status(), 401, "revoked browser rejected by Hub");
+            await findProof(revokedPage).waitFor({ state: "hidden" });
+
+            const uiEvidence = { schema: "loki.enterprise-learning-ui/1", scope: "offline_simulation",
+              org, repo, change: link.change, item_id: item, invocation_id: claimed.invocation_id, trace_id: claimed.trace_id,
+              evidence_sha256, measurement_sha256: claimed.measurement_sha256, retained_failure_sha256: claimed.retained_failure_sha256,
+              metric: claimed.metric, before_errors: claimed.before_errors, after_errors: claimed.after_errors, window_seconds: claimed.window_seconds,
+              recovery, recovery_evidence: { hold_shown: true, operator_shown: true, repair_shown: true, effect_shown: true, observer_shown: true },
+              checks: { authorized: response.status(), foreign: foreignResponse.status(), revoked: revokedResponse.status(), stale_hidden: true } };
+            writeFileSync(offlineLearningUiReport, JSON.stringify(uiEvidence) + "\n", { flag: "wx", mode: 0o600 });
+            out.push("ENTERPRISE_LEARNING_UI " + JSON.stringify(uiEvidence));
+          } finally { server.stop(true); }
+        } finally { await browser.close(); }
+      }
+      writeFileSync(offlineLearningReport, JSON.stringify(evidence) + "\n", { flag: "wx", mode: 0o600 });
+      out.push("ENTERPRISE_LEARNING " + JSON.stringify(evidence));
+    } finally { hub.close(); }
+  });
+  process.stdout.write = realOut;
+  for (const line of out) realOut(line + "\n");
+  process.exit(out.some(line => line.startsWith("FAIL ")) ? 1 : 0);
+}
+if (installationInput || installationLink) {
+  await leg("linked enterprise installation authorizes exactly one scoped Hub intake", async () => {
+    if (process.env.LOKI_ENTERPRISE_SIMULATION !== "1" || !installationInput || !installationLink)
+      throw new Error("linked installation requires enterprise mode and both artifact paths");
+    const { programKey } = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+    const digest = (bytes: string | Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
+    const raw = readFileSync(installationInput);
+    type Repo = { installation_id: number; repository_id: number; owner_id: number; owner: string; repository: string; installation_state: string; state: string };
+    const app = JSON.parse(raw.toString("utf8")) as {
+      schema: string; evidence: string; host: string; inventory_sha256: string; repository_names_sha256: string;
+      repositories: Repo[]; signed_delivery: Repo & { delivery_id: string; event: string; status: number; invalid_signature_status: number; payload_sha256: string };
+    };
+    ok(app.schema === "loki.enterprise-installation/1" && app.evidence === "offline_synthetic_app_fixture" &&
+      app.host === "github.enterprise.test", "scoped synthetic installation artifact required");
+    const rows = app.repositories, names = rows.map(r => r.repository);
+    ok(rows.length === 300 && new Set(names).size === 300 && new Set(rows.map(r => r.repository_id)).size === 300 &&
+      new Set(rows.map(r => r.installation_id)).size === 24 &&
+      rows.every(r => [r.installation_id, r.repository_id, r.owner_id].every(n => Number.isSafeInteger(n) && n > 0) &&
+        /^enterprise-\d{2}$/.test(r.owner) && r.repository.startsWith(r.owner + "/") &&
+        r.installation_state === "active" && ["active", "archived", "disabled", "fork"].includes(r.state)), "complete scoped inventory");
+    eq(names, [...names].sort(), "canonical repository order");
+    eq([digest(JSON.stringify(rows)), digest(names.join("\n"))], [app.inventory_sha256, app.repository_names_sha256], "inventory digest");
+    const anchor = rows.find(r => r.repository === "enterprise-01/repo-001")!;
+    const receiverRepo = rows.find(r => r.repository === "enterprise-01/repo-002")!;
+    const outsider = rows.find(r => r.owner !== anchor.owner && r.state === "active")!;
+    const delivery = app.signed_delivery;
+    ok(anchor && outsider && receiverRepo && anchor.state === "active" && receiverRepo.state === "active" &&
+      receiverRepo.owner === anchor.owner && receiverRepo.installation_id === anchor.installation_id,
+      "distinct primary and receiver in the same active installation");
+    const selected = JSON.stringify({ action: "created", installation: { id: anchor.installation_id, repository_selection: "selected" },
+      repositories: [{ id: anchor.repository_id, full_name: anchor.repository }] });
+    eq(Object.fromEntries(Object.keys(anchor).map(k => [k, delivery[k as keyof Repo]])), anchor, "signed delivery equals authoritative API tuple");
+    eq([delivery.event, delivery.status, delivery.invalid_signature_status, delivery.payload_sha256],
+      ["installation.created", 202, 401, digest(selected)], "verified webhook request");
+    ok(/^enterprise-link-[0-9a-f]{24}$/.test(delivery.delivery_id), "specific delivery reference");
+
+    const dir = join(T, "linked-installation");
+    const store = join(dir, "control.db");
+    ok(portfolioDir === dir && realpathSync(dir) === dir && (lstatSync(dir).mode & 0o777) === 0o700 &&
+      lstatSync(store).isFile() && lstatSync(store).nlink === 1 && ["repo", "answers"].every(name => lstatSync(join(dir, name)).isDirectory()),
+      "linked installation requires the original private matrix database");
+    // Non-loopback routing in-process enables the actual scoped queue entry. No server socket, worker or model is started.
+    const hub = createApp({ dbPath: store, repoDir: join(dir, "repo"),
+      answerDir: join(dir, "answers"), loopbackOnly: false, token: OWNER, tenancy: true, queue: true });
+    const { db } = hub, sql = db.$client, org = anchor.owner, repo = anchor.repository, project = checkout;
+    const { owner, approver, revoked } = matrixActors;
+    const change = repo + "#8", invocation_id = randomUUID();
+    const request_ref = "req-" + invocation_id;
+    const goal = "Restore correct order handling after an interruption, with one refund and no shipment for the cancelled order.";
+    const observer = process.env.LOKI_ENTERPRISE_OBSERVER_PIN;
+    if (!observer || !/^[a-f0-9]{64}$/.test(observer) || /^0+$/.test(observer))
+      throw new Error("The public observation key is required at intake.");
+    const expectation = { goal_sha256: programKey(goal), request_ref, owner, metric: "order_errors",
+      baseline: 1, direction: "decrease", target: 0, window_seconds: 1,
+      observer: { public_key: observer, max_age_s: 300, min_samples: 2, target: "order-monitor", environment: "staging" } } as const;
+    const expectation_sha256 = digest(JSON.stringify(expectation));
+    const metric_sha256 = digest(JSON.stringify({ metric: expectation.metric, baseline: expectation.baseline,
+      direction: expectation.direction, target: expectation.target, window_seconds: expectation.window_seconds }));
+    const previousHost = process.env.GH_HOST;
+    process.env.GH_HOST = app.host;
+    try {
+      const matrix = await matrixRecord(db, false);
+      eq([matrix.org, matrix.project, matrix.repo, matrix.inventory_sha256], [org, project, repo, app.repository_names_sha256],
+        "GitHub inventory matches the retained Hub projects");
+      const syntheticGit = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null",
+        "-c", "user.name=Installation Fixture", "-c", "user.email=installation@example.test", "-c", "commit.gpgsign=false", ...args],
+      { cwd, encoding: "utf8", timeout: 5000, env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null", GIT_ALLOW_PROTOCOL: "file", GIT_TERMINAL_PROMPT: "0" } }).trim();
+      const receiverDir = join(dir, "receiver-checkout");
+      mkdirSync(receiverDir, { mode: 0o700 });
+      const receiverGit = (...args: string[]) => syntheticGit(receiverDir, ...args);
+      const peerRepo = receiverRepo.repository, base_ref = "refs/heads/main";
+      receiverGit("init", "-q", "-b", "main");
+      receiverGit("remote", "add", "origin", `https://${app.host}/${peerRepo}.git`);
+      writeFileSync(join(receiverDir, "receiver-contract.json"), JSON.stringify({ schema: "loki.enterprise-receiver-contract/1",
+        repository: peerRepo, expected_amount: 100, quoted_amount: 97, cancelled_may_ship: false, ready_may_ship: true }) + "\n",
+      { flag: "wx", mode: 0o600 });
+      receiverGit("add", "--", "receiver-contract.json");
+      receiverGit("commit", "-qm", "Record the read-only receiver contract before intake");
+      const head = receiverGit("rev-parse", base_ref), tree = receiverGit("rev-parse", `${head}^{tree}`);
+      const { receiverDigest } = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+      const receiver_sha256 = receiverDigest(app.host, peerRepo, base_ref, head);
+      ok(/^[a-f0-9]{40}$/.test(head) && /^[a-f0-9]{40}$/.test(tree) && /^[a-f0-9]{64}$/.test(receiver_sha256) &&
+        receiverGit("status", "--porcelain") === "", "original receiver checkpoint is committed and clean");
+      const receiver = { host: app.host, org, project, repo: peerRepo, installation_id: receiverRepo.installation_id,
+        repository_id: receiverRepo.repository_id, base_ref, head, tree, receiver_sha256 };
+      ok(sql.query("select 1 from project_repos where org_id=? and project_id=? and repo=?").get(org, project, peerRepo),
+        "the installed receiver is registered to the same exact project");
+      const runPath = (r: Repo) => {
+        const run = sql.query("select source_id, run_id from runs where org_id = ? and origin_repo = ?").get(r.owner, r.repository);
+        if (!run) throw new Error("original portfolio run missing");
+        return `/v1/runs/${run.source_id}/${run.run_id}`;
+      };
+      const admin = ten.createToken(db, { orgId: org, userId: approver, name: "scope-admin" });
+      const scope = async (user: string, target = repo) => call(hub, "PUT", `/v1/org/members/${user}/scope`, {
+        tok: admin.token, body: { repos: [target], teams: [] },
+      });
+      const adminIdentity = await call(hub, "GET", "/v1/whoami", { tok: admin.token });
+      eq([adminIdentity.status, adminIdentity.json.org, adminIdentity.json.user, adminIdentity.json.role], [200, org, approver, "admin"], "distinct authenticated scope approver");
+      for (const user of [owner, revoked]) {
+        const grant = await scope(user);
+        const held = grant.json.held_to as { repos?: string[] } | null | undefined;
+        eq([grant.status, grant.json.org, grant.json.user, held?.repos], [200, org, user, [repo]], "repository scope granted by administrator");
+      }
+      const audit = sql.query("select id, actor, kind, ts from actions where org_id = ? and target = ? and kind = 'member.scope' and result = 'ok'")
+        .all(org, owner) as { id: number; actor: string; kind: string; ts: string }[];
+      ok(audit.length === 1 && audit[0]!.actor === adminIdentity.json.actor && Number.isFinite(Date.parse(audit[0]!.ts)), "named scope grant persisted");
+      const grant = audit[0]!;
+      const approval = { id: String(grant.id), actor: approver, action: grant.kind, approved_at: grant.ts };
+      const projectGrant = sql.query("select org_id, project_id, repo from project_repos where org_id = ? and project_id = ? and repo = ?")
+        .get(org, project, repo);
+      ok(projectGrant, "exact Hub project repository registration");
+      const seat = ten.createToken(db, { orgId: org, userId: owner, name: "request-owner" });
+      const offboarded = ten.createToken(db, { orgId: org, userId: revoked, name: "revocation-control" });
+      const viewerId = matrixPerson(72, true).userId;
+      const viewerGrant = await scope(viewerId, peerRepo);
+      const viewerHeld = viewerGrant.json.held_to as { repos?: string[] } | undefined;
+      eq([viewerGrant.status, viewerHeld?.repos], [200, [peerRepo]], "receiver viewer is explicitly scoped");
+      const viewer = ten.createToken(db, { orgId: org, userId: viewerId, name: "receiver-read-only" });
+      const viewerIdentity = await call(hub, "GET", "/v1/whoami", { tok: viewer.token });
+      ok(viewerIdentity.status === 200 && viewerIdentity.json.role === "viewer" &&
+        Array.isArray(viewerIdentity.json.scopes) && !viewerIdentity.json.scopes.includes("work:start"), "receiver viewer has no dispatch capability");
+      const readReceiver = await call(hub, "GET", runPath(receiverRepo), { tok: viewer.token });
+      const writeReceiver = await call(hub, "POST", "/v1/start", { tok: viewer.token, body: { target: peerRepo + "#8", request_id: randomUUID() } });
+      eq([readReceiver.status, readReceiver.json.origin_repo, writeReceiver.status], [200, peerRepo, 403], "receiver viewer can inspect but cannot dispatch the receiver");
+      // Both repositories share one installation and one project. The new
+      // viewer scope replaces the original matrix grant to the primary.
+      const formerPrimary = await call(hub, "GET", runPath(anchor), { tok: viewer.token });
+      const peerRead = await call(hub, "GET", runPath(receiverRepo), { tok: seat.token });
+      const peerStart = await call(hub, "POST", "/v1/start", { tok: seat.token, body: { target: peerRepo + "#8" } });
+      eq([formerPrimary.status, formerPrimary.json.code, peerRead.status, peerRead.json.code, peerStart.status, peerStart.json.item_id],
+        [404, "run_not_found", 404, "run_not_found", 403, undefined],
+        "the primary operator and receiver viewer cannot inherit each other's repository rights");
+      const receiverGrant = sql.query("select id,actor from actions where org_id=? and kind='member.scope' and result='ok' and target=? order by id desc limit 1")
+        .get(org, viewerId);
+      ok(receiverGrant && receiverGrant.actor === adminIdentity.json.actor, "receiver read-only grant has distinct administrator attribution");
+      const receiver_authorization = { actor: viewerId, role: "viewer", grant_id: receiverGrant.id, granted_by: approver,
+        scope: "repository_read_only", read_status: readReceiver.status, start_status: writeReceiver.status };
+      const allowed = await call(hub, "GET", "/v1/whoami", { tok: seat.token });
+      eq([allowed.status, allowed.json.org, allowed.json.user, allowed.json.role, allowed.json.held_to],
+        [200, org, owner, "operator", [repo]], "current scoped request owner");
+      ok(Array.isArray(allowed.json.scopes) && allowed.json.scopes.includes("work:start"), "request owner actually has work:start");
+      const [ownRead, outsideRead, formerlyAllowed] = await Promise.all([
+        call(hub, "GET", runPath(anchor), { tok: seat.token }),
+        call(hub, "GET", runPath(outsider), { tok: seat.token }),
+        call(hub, "GET", runPath(anchor), { tok: offboarded.token }),
+      ]);
+      eq([ownRead.status, outsideRead.status, outsideRead.json.code, formerlyAllowed.status],
+        [200, 404, "run_not_found", 200], "positive scope, cross-tenant isolation, and pre-revocation access");
+      ok(ownRead.json.origin_repo === repo, "Hub read must name the artifact repository");
+      const preRevoke = await call(hub, "GET", "/v1/whoami", { tok: offboarded.token });
+      ok(Array.isArray(preRevoke.json.scopes) && preRevoke.json.scopes.includes("work:start"), "revoked control initially authorized to start");
+      const removed = await call(hub, "DELETE", `/v1/org/members/${revoked}`, { tok: admin.token });
+      const deniedRequest = randomUUID();
+      const [denied, deniedRead] = await Promise.all([
+        call(hub, "POST", "/v1/start", { tok: offboarded.token, body: { target: change, request_id: deniedRequest } }),
+        call(hub, "GET", runPath(anchor), { tok: offboarded.token }),
+      ]);
+      eq([removed.status, denied.status, deniedRead.status], [200, 401, 401], "removed operator cannot read or enqueue the same repository");
+      eq((sql.query("select count(*) n from queue_items").get() as { n: number }).n, 0, "denied request created no work");
+      const { withOfflinePairedAdmission } = await import(join(CP, "server/routes/queue.ts"));
+      const reservation = { org, repo, project, requester: owner, invocation: invocation_id, change,
+        host: "github.enterprise.test" as const, receiver_sha256, approval_id: approval.id };
+      eq(app.host, reservation.host, "the private reservation is limited to the isolated Git host");
+      const accepted = await withOfflinePairedAdmission(sql, reservation, () =>
+        call(hub, "POST", "/v1/start", { tok: seat.token, body: { target: change, request_id: invocation_id } }));
+      eq([accepted.status, accepted.json.ok, accepted.json.state, accepted.json.deduped], [200, true, "queued", false], "specific authorized request accepted by Hub queue");
+      const row = sql.query("select id, org_id, repo, ref, state, attempts, trace_id from queue_items where id = ?")
+        .get(String(accepted.json.item_id)) as { id: string; org_id: string; repo: string; ref: string; state: string; attempts: number; trace_id: string } | null;
+      ok(row && /^[0-9a-f]{32}$/.test(row.trace_id) && !/^0+$/.test(row.trace_id), "nonzero trace minted from the accepted request");
+      const admitted = row!;
+      eq([admitted.org_id, admitted.repo, admitted.ref, admitted.state, admitted.attempts], [org, repo, change, "queued", 0], "persisted issue admission, no dispatch");
+      eq((sql.query("select count(*) n from queue_items").get() as { n: number }).n, 1, "one exact accepted intake");
+      const [reserved, extraReservation] = sql.query("select id,ts,actor,result,detail from actions where org_id=? and target=? and kind='goal.paired_reserved' limit 2")
+        .all(org, admitted.id) as { id: number; ts: string; actor: string; result: string; detail: string }[];
+      const queued = sql.query("select id,ts from actions where org_id=? and target=? and kind='queue.enqueue' and result='ok'").get(org, admitted.id) as
+        { id: number; ts: string } | null;
+      ok(reserved && !extraReservation && queued && Number(approval.id) < queued.id && queued.id < reserved.id &&
+        approval.approved_at <= queued.ts && queued.ts <= reserved.ts, "the first queue transaction left one ordered paired reservation");
+      eq([reserved!.actor, reserved!.result, JSON.parse(reserved!.detail)],
+        [`user:${owner}@${org}`, "reserved", { scope: "offline_local_worker", ...reservation }], "reservation identifies the exact operator, request and intended receiver");
+      ok(!sql.query("select 1 from actions where org_id=? and target=? and kind in ('learning.offline_admission','goal.receiver_scope')").get(org, admitted.id),
+        "the first-poll refusal must exercise the interval before binding the receiver or intake");
+      sql.exec("savepoint paired_intake_probe");
+      try {
+        const probe = ten.createToken(db, { orgId: org, name: "paired-intake-probe", role: "worker" });
+        const poll = () => call(hub, "POST", "/v1/queue/lease", { tok: probe.token,
+          body: { owner: probe.name, operation_id: randomUUID(), kinds: ["start"], repo, lease_seconds: 120 } });
+        const unbound = await poll();
+        eq([unbound.status, unbound.json.item], [200, null], "ordinary polling cannot take the unbound paired item");
+        const ordinary = await call(hub, "POST", "/v1/start", { tok: seat.token,
+          body: { target: repo + "#9", request_id: randomUUID() } });
+        const lease = await poll(), ordinaryItem = lease.json.item as { id?: string; ref?: string } | undefined;
+        eq([ordinary.status, lease.status, ordinaryItem?.id, ordinaryItem?.ref], [200, 200, ordinary.json.item_id, repo + "#9"],
+          "ordinary single-repository work remains leasable through the same endpoint");
+        ok(ordinaryItem?.id && ordinaryItem.id !== admitted.id, "the positive control is a distinct work item");
+        eq(sql.query("select state,lease_epoch,result from queue_items where id=?").get(admitted.id),
+          { state: "queued", lease_epoch: 0, result: null }, "neither probe touched the paired item");
+      } finally { sql.exec("rollback to paired_intake_probe; release paired_intake_probe"); }
+      const receiptPath = `/v1/start-receipts/${invocation_id}`;
+      const [receipt, outsideReceipt, revokedReceipt] = await Promise.all([
+        call(hub, "GET", receiptPath, { tok: seat.token }),
+        call(hub, "GET", receiptPath, { tok: admin.token }),
+        call(hub, "GET", receiptPath, { tok: offboarded.token }),
+      ]);
+      eq([receipt.status, receipt.json.state, receipt.json.item_id, outsideReceipt.status, revokedReceipt.status],
+        [200, "accepted", admitted.id, 404, 401], "exact request receipt owned by requesting actor");
+      const machineOwner = await call(hub, "GET", "/v1/whoami", { tok: OWNER });
+      eq([machineOwner.status, machineOwner.json.kind], [200, "owner"], "machine owner authorizes the selected read-only peer");
+      const { actorStore } = await import(join(CP, "server/actor.ts"));
+      const { recordAction } = await import(join(CP, "server/audit.ts"));
+      const receiver_scope_id = actorStore.run({ kind: "owner", label: "owner" }, () =>
+        sql.transaction(() => recordAction(sql, { org, kind: "goal.receiver_scope", target: admitted.id, result: "bound",
+          detail: JSON.stringify(receiver) })).immediate());
+      ok(receiver_scope_id > reserved!.id, "machine owner receiver binding follows the operator's paired reservation");
+      // The installed repository is inspected from a synthetic checkout only.
+      // The scoped Hub route admits that inspection; its worker stand-in never
+      // clones, installs dependencies, or runs the discovered commands.
+      const inspection = await (async () => {
+        const priorHost = process.env.GH_HOST;
+        process.env.GH_HOST = app.host;
+        const checkoutDir = join(dir, "readiness-checkout");
+        const probePath = join(dir, "readiness-probe.json");
+        let local: App | undefined;
+        try {
+          mkdirSync(checkoutDir, { mode: 0o700 });
+          const git = (...args: string[]) => syntheticGit(checkoutDir, ...args);
+          git("init", "-q", "-b", "main");
+          git("remote", "add", "origin", `https://${app.host}/${repo}.git`);
+          const source = "package.json";
+          writeFileSync(join(checkoutDir, source), JSON.stringify({ private: true, scripts: { test: "node --test" } }), { flag: "wx", mode: 0o600 });
+          git("add", "--", source);
+          git("commit", "-qm", "Pin the synthetic readiness manifest");
+          const revision = git("rev-parse", "HEAD"), manifest = git("show", `${revision}:${source}`);
+          const { approvedSlugOnHost } = await import(join(ROOT, "loki-ts/src/util/code_host.ts"));
+          eq(approvedSlugOnHost(git("remote", "get-url", "origin")), repo, "static inspection origin matches the installed repository");
+          ok(/^[a-f0-9]{40}$/.test(revision), "committed static inspection revision");
+          const selector = { repo, org, project, host: app.host };
+          const launches: { argv: string[]; generation: string | undefined }[] = [];
+          local = createApp({ dbPath: store, repoDir: checkoutDir, answerDir: join(dir, "answers"), loopbackOnly: true,
+            token: OWNER, tenancy: true, spawnImpl: async (argv, _cwd, _onExit, env) => {
+              launches.push({ argv, generation: env?.LOKI_CONTROL_SCAN_GENERATION });
+              return { pid: process.pid };
+            } });
+          const path = `/v1/org/ready?org=${org}&repo=${encodeURIComponent(repo)}`;
+          const foreignIndex = matrixOrgs().findIndex(o => o.id === outsider.owner);
+          ok(foreignIndex > 0, "distinct registered foreign tenant");
+          const foreign = ten.createToken(db, { orgId: outsider.owner, userId: matrixPerson(24 + foreignIndex, true).userId,
+            name: "readiness-foreign" }).token;
+          const read = (tok = OWNER) => call(local!, "GET", path, { tok });
+          const requestScan = (tok: string) => call(local!, "POST", "/v1/org/ready/scan", { tok, body: { only: selector } });
+          const baseline = await read();
+          const baselineRows = baseline.json.rows as { state: string }[];
+          eq([baseline.status, baseline.json.scan_scope, baselineRows[0]?.state],
+            [200, selector, "not_read"], "machine owner previews one installed unread repository");
+          const receiverRead = await call(local, "GET", `/v1/org/ready?org=${org}&repo=${encodeURIComponent(peerRepo)}`, { tok: viewer.token });
+          const receiverRows = receiverRead.json.rows as Record<string, unknown>[];
+          const receiverCaps = receiverRead.json.can as Record<string, unknown>;
+          eq([receiverRead.status, receiverRows[0]?.repo, receiverRows[0]?.state, receiverRows[0]?.inspection,
+            receiverRead.json.scan_scope, receiverCaps.scan_repo], [200, peerRepo, "not_read", undefined, undefined, undefined],
+          "the receiver viewer can read their own unread state without seeing another inspection or scan controls");
+          const [foreignRead, foreignStart, revokedRead, revokedStart] = await Promise.all([
+            read(foreign), requestScan(foreign), read(offboarded.token), requestScan(offboarded.token),
+          ]);
+          eq([foreignRead.status, foreignStart.status, revokedRead.status, revokedStart.status, launches.length],
+            [404, 403, 401, 401, 0], "foreign and revoked sign-ins cannot read or dispatch the scan");
+          const start = await requestScan(OWNER), generation = start.json.generation as string;
+          ok(/^ready_[a-f0-9]{24}$/.test(generation), "Hub issued one scan generation");
+          const argv = ["loki", "onboard", "org", `${app.host}/${org}`, "--only", repo];
+          eq([start.status, start.json.scoped_scan, launches], [200, selector, [{ argv, generation }]], "owner dispatches only the pinned repository");
+          const { manifestCommands } = await import(join(ROOT, "loki-ts/src/runner/repo_profile.ts"));
+          const checks = manifestCommands(checkoutDir, checkoutDir, (name: string) => name === join(checkoutDir, source) ? manifest : "")
+            .filter(({ source: seen }: { source: string }) => seen === source)
+            .map(({ kind, cmd, source: file }: { kind: string; cmd: string; source: string }) => ({ kind, command: cmd, source: file }));
+          const testHint = checks.find((check: { kind: string }) => check.kind === "test");
+          ok(testHint && git("rev-parse", "HEAD") === revision && git("show", `${revision}:${source}`) === manifest,
+            "the native profile reader discovered a test hint on the selected unchanged commit");
+          const probe = { schema: "loki.enterprise-readiness-probe/1", scope: "offline_static_manifest", host: app.host, repo, org, project,
+            change, revision, source, manifest_sha256: digest(manifest), checks, executed: false };
+          const probeRaw = JSON.stringify(probe) + "\n";
+          writeFileSync(probePath, probeRaw, { flag: "wx", mode: 0o600 });
+          const report = (body: object) => call(local!, "PUT", "/v1/org/ready", { tok: OWNER, body: { owner: org, generation, partial: true, ...body } });
+          eq((await report({ begin: true, rows: [], scan: { repo: "", step: null, host: hostname(), pid: process.pid } })).status,
+            200, "inspection binds its original generation");
+          const readbackNote = "Static inspection only. The build and tests were not run.";
+          const reportRow = { repo, state: "not_read", commit: revision, test_cmd: testHint.command, first_error: readbackNote,
+            inspection: "static_manifest", inspection_sha256: digest(probeRaw) };
+          eq((await report({ done: true, rows: [{ ...reportRow, state: "ready" }] })).status, 409,
+            "a static inspection cannot report runnable readiness");
+          eq((await report({ done: true, rows: [reportRow] })).status, 200, "only static evidence is submitted to readiness");
+          const current = await read(), currentRows = current.json.rows as Record<string, unknown>[], currentRow = currentRows[0];
+          eq([current.status, currentRows.length, current.json.scanning, currentRow?.repo, currentRow?.state,
+            currentRow?.commit, currentRow?.test_cmd, currentRow?.completed_scan_id, currentRow?.first_error, currentRow?.inspection],
+          [200, 1, false, repo, "not_read", revision, testHint.command, generation, readbackNote, "static_manifest"],
+          "stored scoped hint and generation read back without promoting runnable readiness");
+          const operatorRead = await read(seat.token);
+          const operatorRows = operatorRead.json.rows as Record<string, unknown>[];
+          const operatorCaps = operatorRead.json.can as Record<string, unknown>;
+          eq([operatorRead.status, operatorRows[0]?.inspection, operatorRows[0]?.state, operatorRead.json.scan_scope,
+            operatorCaps.scan_repo], [200, "static_manifest", "not_read", undefined, undefined],
+          "primary operator can read current evidence and cannot dispatch a scan");
+          const retained = sql.query("select org_id, repo, state, commit_sha, scan_id, test_cmd from org_ready").all();
+          eq(retained, [{ org_id: org, repo, state: "not_read", commit_sha: revision, scan_id: `repo:${generation}`, test_cmd: testHint.command }],
+            "exactly one inspection row persisted, all other repositories remain untouched");
+          const scopeAudit = sql.query("select id, actor, org_id, result, detail from actions where kind='org.scan_scope' and target=?").all(generation);
+          const [scopeRow] = scopeAudit;
+          ok(scopeAudit.length === 1 && scopeRow.actor === "owner" && scopeRow.org_id === org && scopeRow.result === "bound", "durable owner scope decision");
+          const scoped = JSON.parse(scopeRow.detail), grantRevision = scoped.grant_revision;
+          eq(scoped, { ...selector, grant_revision: grantRevision }, "audit retains the exact selected scope");
+          const grantRow = sql.query("select id,org_id from actions where kind='repo.scope_changed' and target=? order by id desc limit 1").get(repo);
+          eq([grantRow?.id, grantRow?.org_id], [grantRevision, org], "scope is bound to the current repository grant revision");
+          const resultAudit = sql.query("select id,actor,org_id,detail from actions where kind='org.scan_result' and target=? and result='recorded'").all(generation);
+          const [resultRow] = resultAudit;
+          ok(resultAudit.length === 1 && resultRow.actor === "owner" && resultRow.org_id === org && resultRow.id > scopeRow.id, "one retained completion for this generation");
+          eq(JSON.parse(resultRow.detail), { ...selector, grant_revision: grantRevision, commit: revision, state: "not_read",
+            inspection: "static_manifest", inspection_sha256: digest(probeRaw) },
+            "result audit binds the same checkout revision and grant");
+          const readiness = await call(local, "GET", `/v1/company?company=${company}`, { tok: OWNER });
+          const totals = readiness.json.readiness as Record<string, unknown> | undefined;
+          eq([readiness.status, totals?.repos, totals?.ready, totals?.not_read, totals?.static_manifest_observed, totals?.static_manifest_unread],
+            [200, 300, 0, 300, 1, 299], "company readback keeps static coverage separate from runnable readiness");
+          return { schema: "loki.enterprise-readiness-inspection/1", scope: "offline_simulation", ...selector, change, revision,
+            repository_id: anchor.repository_id, installation_id: anchor.installation_id, generation,
+            scope_audit_id: scopeRow.id, result_audit_id: resultRow.id, grant_revision: grantRevision,
+            probe_sha256: digest(probeRaw), command_hint: testHint.command,
+            static_manifest_observed: 1, static_manifest_unread: 299, runnable_ready: 0, runnable_unread: 300,
+            native_checks_executed: false, readback_state: "not_read", foreign_read: foreignRead.status, foreign_start: foreignStart.status,
+            revoked_read: revokedRead.status, revoked_start: revokedStart.status };
+        } finally {
+          local?.close();
+          if (priorHost === undefined) delete process.env.GH_HOST;
+          else process.env.GH_HOST = priorHost;
+        }
+      })();
+      const request = { invocation_id, request_ref, owner, org, project, host: app.host, installation_id: anchor.installation_id,
+        repository_id: anchor.repository_id, repo, change, trace_id: admitted.trace_id, expectation_sha256 };
+      const evidence = { schema: "loki.enterprise-installation-link/1", scope: "linked_local_onboarding_intake", matrix,
+        host: app.host, repo, change, org, project, actor: owner, installation_id: anchor.installation_id,
+        repository_id: anchor.repository_id, installation_owner_id: anchor.owner_id, installation_sha256: digest(raw),
+        inventory_sha256: app.inventory_sha256, repository_names_sha256: app.repository_names_sha256, delivery_id: delivery.delivery_id,
+        invocation_id, request_ref, trace_id: admitted.trace_id, request, request_sha256: digest(JSON.stringify(request)),
+        goal, expectation, expectation_sha256, metric_sha256, approval, queue_item_id: admitted.id, readiness_inspection: inspection,
+        receiver, receiver_authorization, receiver_sha256, receiver_scope_id,
+        paired_intake: { reservation_id: reserved!.id, unbound_poll_refused: true, ordinary_single_repo_leased: true },
+        authorization: { owner, role: allowed.json.role, scope: "work:start", repository: repo, granted_by: approver, revoked_control: revoked },
+        checks: { grant: 200, owner_read: ownRead.status, foreign_read: outsideRead.status, before_revocation: formerlyAllowed.status,
+          revoke: removed.status, after_revocation_read: deniedRead.status, after_revocation_start: denied.status,
+          authorized_start: accepted.status, owner_receipt: receipt.status, other_actor_receipt: outsideReceipt.status, revoked_receipt: revokedReceipt.status } };
+      const { bindOfflineAdmission } = await import(join(CP, "server/routes/improve.ts"));
+      bindOfflineAdmission(db, evidence);
+      writeFileSync(installationLink, JSON.stringify(evidence) + "\n", { flag: "wx", mode: 0o600 });
+      out.push("ENTERPRISE_INSTALLATION_LINK " + JSON.stringify(evidence));
+    } finally {
+      if (previousHost === undefined) delete process.env.GH_HOST;
+      else process.env.GH_HOST = previousHost;
+      hub.close();
+    }
+  });
+  process.stdout.write = realOut;
+  for (const line of out) realOut(line + "\n");
+  process.exit(out.some(line => line.startsWith("FAIL ")) ? 1 : 0);
+}
+
 await leg("switch off (with a token set): every 11.208.0 route answers the same with or without tenancy data in the store, and a valid scoped token is a 401", async () => {
   const off = mk({ token: OWNER }), offData = mk({ token: OWNER });
   await seed(off, OWNER); await seed(offData, OWNER);
@@ -845,8 +2638,7 @@ await leg("fail open (review 2, item 2): with the tenancy tables gone, the owner
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // The tamper check (server/integrity.ts). Plants, each restored: the file as it was before (a first completion ends the run); endOf takes any completion as
 // resumable; the two seal checks dropped; keyed always true (the no-key run reads tampered); the rules left out of the fingerprint (the stored-row leg).
-const { createPublicKey, generateKeyPairSync, sign, createHash } = await import("node:crypto");
-const sha256 = (x: string) => createHash("sha256").update(x).digest("hex");
+const { createPublicKey, generateKeyPairSync, sign } = await import("node:crypto");
 const signer = generateKeyPairSync("ed25519").privateKey, { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts")), { verifyRunIntegrity } = await import(join(CP, "server/integrity.ts"));
 const KID = kidOf(createPublicKey(signer)) as string, keyed = Object.assign((k: string) => (k === KID ? createPublicKey(signer) : undefined), { configured: true, strict: false }), noKey = Object.assign(() => undefined, { configured: false, strict: false });
 type Line = ReturnType<typeof ev>;
@@ -1114,7 +2906,319 @@ await leg("startRight: role, narrowing, a removed member, the owner and a strict
   eq(said, "owner is the name of this Hub's own owner; use another user name", "nobody takes the owner's name");
 });
 
+await leg("solo repository readiness keeps legacy records read-only and unqualified", async () => {
+  const dir = join(T, "solo-readiness");
+  mkdirSync(dir, { recursive: true });
+  const hub = createApp({ dbPath: join(dir, "control.db"), repoDir: dir, answerDir: join(dir, "answers"),
+    loopbackOnly: true, token: OWNER, tenancy: false });
+  try {
+    const path = "/v1/org/ready", repo = "solo-owner/checkout", commit = "a".repeat(40);
+    const body = { owner: "solo-owner", rows: [{ repo, state: "ready", commit }, { repo: "solo-owner/sibling", state: "not_yet", commit }], partial: true };
+    eq((await call(hub, "PUT", path, { tok: OWNER, body })).status, 200, "retain legacy readback");
+    const saved = await call(hub, "GET", `${path}?repo=${encodeURIComponent(repo)}`, { tok: OWNER });
+    eq([saved.status, saved.json.retained_only, saved.json.read_host, saved.json.scan_scope, saved.json.can],
+      [200, true, undefined, undefined, { scan: false, forget: false }], "history cannot confer host or project authority");
+    const rows = saved.json.rows as { repo: string; state: string; retained_state?: string; commit: string }[];
+    eq(rows.map(row => [row.repo, row.state, row.retained_state, row.commit]), [[repo, "not_read", "ready", commit]], "only the exact prior result is visible as history");
+    const unread = await call(hub, "GET", `${path}?repo=solo-owner%2Fmissing`, { tok: OWNER });
+    eq([unread.status, unread.json.retained_only, unread.json.rows], [200, true, []], "no sibling fallback");
+    eq((await call(hub, "POST", `${path}/scan`, { tok: OWNER, body: { only: { repo, org: "solo-owner", project: "made-up", host: "github.com" } } })).status,
+      403, "solo readback never enables scoped execution");
+  } finally { hub.close(); }
+});
+
+await leg("one-repository readiness scan fences scope, stale callbacks and sibling evidence", async () => {
+  const dir = join(T, "scoped-readiness");
+  mkdirSync(dir, { recursive: true });
+  const launches: { argv: string[]; generation: string | undefined }[] = [];
+  const hub = createApp({ dbPath: join(dir, "control.db"), repoDir: dir, answerDir: join(dir, "answers"),
+    loopbackOnly: true, token: OWNER, tenancy: true, spawnImpl: async (argv, _cwd, _onExit, env) => {
+      launches.push({ argv, generation: env?.LOKI_CONTROL_SCAN_GENERATION });
+      return { pid: process.pid };
+    } });
+  try {
+    const { ghHost } = await import(join(ROOT, "loki-ts/src/util/code_host.ts"));
+    const host = ghHost(), owner = "shared-org", repo = owner + "/checkout", sibling = owner + "/fulfillment";
+    const org = "alpha", project = "shop";
+    const pin = { repo, org, project, host };
+    for (const id of [org, "beta"]) ten.createOrg(hub.db, { id });
+    const companyId = "scoped-scan-company";
+    createCompany(hub.db, { id: companyId });
+    for (const id of [org, "beta"]) placeOrg(hub.db, id, companyId);
+    ten.addProjectRepos(hub.db, { orgId: org, projectId: project, repos: [repo] });
+    ten.addProjectRepos(hub.db, { orgId: "beta", projectId: "warehouse", repos: [sibling] });
+    ten.createUser(hub.db, { id: "outsider" });
+    ten.setMembership(hub.db, { orgId: "beta", userId: "outsider", role: "operator" });
+    const outsider = ten.createToken(hub.db, { orgId: "beta", userId: "outsider", name: "outsider" }).token;
+    const endpoint = "/v1/org/ready", path = endpoint + "?org=" + org + "&repo=" + encodeURIComponent(repo);
+    const get = (url: string, tok = OWNER) => call(hub, "GET", url, { tok });
+    const start = (body: object, tok = OWNER) => call(hub, "POST", endpoint + "/scan", { tok, body });
+    const report = (body: object) => call(hub, "PUT", endpoint, { tok: OWNER, body: { owner, ...body } });
+    // Stand-in readiness callbacks exercise Hub storage, without running or claiming native readiness.
+    const commit = "a".repeat(40);
+    const observed = (name: string) => ({ repo: name, state: "not_yet", first_error: "Fixture setup incomplete", commit });
+    eq((await report({ rows: [observed(sibling)], partial: true })).status, 200, "retain an existing sibling result");
+    const preview = await get(path);
+    eq([preview.status, preview.json.scan_scope, (preview.json.rows as { state: string }[])[0]?.state],
+      [200, pin, "not_read"], "the owner sees an exact unread registered repository");
+    eq(preview.json.read_host, host, "repo page readback retains the registered host");
+    eq((await get(path, outsider)).status, 404, "operator cannot inspect foreign readiness");
+    eq((await start({ only: pin }, outsider)).status, 403, "operator cannot dispatch a scan");
+    for (const forged of [{ ...pin, org: "beta" }, { ...pin, project: "warehouse" }, { ...pin, host: "wrong.example" },
+      { ...pin, repo: owner + "/missing" }])
+      eq((await start({ only: forged })).status, 403, "a forged selector cannot start a scan");
+    eq((await start({ owner, only: pin })).status, 400, "the scoped form has no legacy owner fallback");
+    eq((await start({ owner, host: "wrong.example" })).status, 409, "a pinned broad request refuses a different host");
+    eq((await start({ only: { ...pin, repo: repo + "," + sibling } })).status, 400, "one repository only");
+    eq(launches.length, 0, "no refused request starts a process");
+    const started = await start({ only: pin });
+    const generation = started.json.generation as string;
+    eq([started.status, started.json.scoped_scan, launches[0]],
+      [200, pin, { argv: ["loki", "onboard", "org", host + "/" + owner, "--only", repo], generation }], "exact scoped scan argv");
+    eq((await start({ only: pin })).status, 409, "active consent does not start a second scan");
+    const scan = (name: string, step: string | null) => ({ repo: name, step, host: hostname(), pid: process.pid });
+    const current = { generation, partial: true, rows: [] };
+    eq((await report({ ...current, begin: true, scan: scan("", null) })).status, 200, "the original process binds its generation");
+    eq((await report({ ...current, scan: scan(sibling, "clone") })).status, 403, "foreign repository step rejected");
+    eq((await report({ ...current, rows: [observed(sibling)], done: true })).status, 403, "foreign repository result rejected");
+    eq((await report({ ...current, rows: [observed(repo)], done: true, partial: false })).status, 409, "scoped result cannot prune other rows");
+    eq((await report({ ...current, scan: scan(repo, "test") })).status, 200, "selected repository step");
+    ten.saveWorkspaceOrgs(hub.db, [{ id: org, name: "Alpha", projects: [{ id: project, name: "Shop", repos: [repo] }] }]);
+    eq((await report({ ...current, rows: [observed(repo)] })).status, 200, "intermediate observations await scoped completion");
+    const pending = (await get(path)).json.rows as { state: string; completed_scan_id?: string }[];
+    eq([pending[0]?.state, pending[0]?.completed_scan_id], ["not_read", undefined], "an intermediate callback cannot establish readiness");
+    eq((await report({ ...current, rows: [observed(repo)], done: true })).status, 200, "one scoped result");
+    eq((await report({ ...current, rows: [observed(repo)], done: true })).status, 409, "finished generation is stale");
+    const committed = (await get(path)).json.rows as { state: string; commit: string; completed_scan_id?: string }[];
+    eq([committed[0]?.state, committed[0]?.commit, committed[0]?.completed_scan_id],
+      ["not_yet", commit, generation], "completed result pins the scanned revision and original request");
+    const all = await get(endpoint + "?owner=" + owner);
+    eq((all.json.rows as { repo: string; state: string }[]).map(row => [row.repo, row.state]),
+      [[repo, "not_yet"], [sibling, "not_yet"]], "scoped finish keeps the sibling result");
+    const portfolioReadiness = async () => (await get("/v1/company?company=" + companyId)).json.readiness;
+    eq(await portfolioReadiness(), { repos: 2, ready: 0, not_yet: 2, not_read: 0, teams: 0, incomplete_teams: 0 },
+      "company counts include the exact current scoped result");
+    const regrant = () => {
+      eq(ten.runTenancyCommand(hub.db, ["org", "repos", org, "--remove", repo], { out: () => {}, err: () => {} }),
+        0, "the real admin path removes the repository grant");
+      ten.addProjectRepos(hub.db, { orgId: org, projectId: project, repos: [repo] });
+    };
+    regrant();
+    const historical = (await get(path)).json.rows as { state: string; commit: string | null; completed_scan_id?: string }[];
+    eq([historical[0]?.state, historical[0]?.commit, historical[0]?.completed_scan_id],
+      ["not_read", null, undefined], "identical regrant cannot revive a historical scoped result");
+    eq(await portfolioReadiness(), { repos: 2, ready: 0, not_yet: 1, not_read: 1, teams: 0, incomplete_teams: 0 },
+      "company counts leave the regranted repository unread and retain the sibling result");
+    const replacement = await start({ only: pin });
+    eq(replacement.status, 200, "a fresh owner request can start a new generation");
+    const lost = { ...current, generation: replacement.json.generation };
+    regrant();
+    eq((await report({ ...lost, begin: true, scan: scan("", null) })).status, 409, "identical regrant between callbacks closes the scan");
+    eq((await report({ ...lost, begin: true, scan: scan("", null) })).status, 409, "a repeated callback cannot reopen an invalid generation");
+  } finally { hub.close(); }
+});
+
+if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") {
+  await leg("enterprise tenancy checks 100 people, 24 organisations and 300 repositories through Hub routes", async () => {
+    const timeout = setTimeout(() => {
+      realOut("FAIL enterprise tenancy exceeded 60 seconds\n");
+      process.exit(1);
+    }, 60_000);
+    if (portfolioDir !== undefined) {
+      ok(portfolioDir.endsWith("/tenancy-install/linked-installation"), "dedicated enterprise portfolio directory");
+      mkdirSync(portfolioDir, { mode: 0o700 });
+      ok(realpathSync(portfolioDir) === portfolioDir && (lstatSync(portfolioDir).mode & 0o777) === 0o700,
+        "private matrix directory without path redirection");
+      for (const folder of ["repo", "answers"]) mkdirSync(join(portfolioDir, folder), { mode: 0o700 });
+    }
+    const hub = portfolioDir ? createApp({ dbPath: join(portfolioDir, "control.db"), repoDir: join(portfolioDir, "repo"),
+      answerDir: join(portfolioDir, "answers"), loopbackOnly: true, token: OWNER, tenancy: true }) : mk({ token: OWNER, tenancy: true });
+    let requests = 0;
+    const ask: typeof call = (...args) => { requests++; return call(...args); };
+    const orgs = matrixOrgs(), roles = matrixRoles;
+    const checked = { identity: 0, list: 0, detail: 0, permission: 0, isolated: 0, revoked: 0 };
+    const access_controls = { same_person_foreign_refused: 0, role_review: [] as number[] };
+    const operatorRepos = new Map<string, string[]>();
+    let ownOrgReads = 0, ownOrgEmpty = 0, foreignOrgRefusals = 0, observedRows = 0;
+    const name = (repo: typeof orgs[number]["repos"][number]) => `${repo.source}/${repo.run}`;
+    const path = (repo: typeof orgs[number]["repos"][number]) => `/v1/runs/${name(repo)}`;
+    try {
+      createCompany(hub.db, { id: company });
+      for (const org of orgs) {
+        ten.createOrg(hub.db, { id: org.id });
+        placeOrg(hub.db, org.id, company);
+        ten.addProjectRepos(hub.db, { orgId: org.id, ...(portfolioDir ? { projectId: checkout } : {}), repos: org.repos.map(r => r.name) });
+        for (const [teamId, repos] of [["core", org.repos.slice(0, 6)], ["operations", org.repos.slice(6)]] as const) {
+          ten.createTeam(hub.db, { orgId: org.id, id: teamId });
+          ten.addTeamRepos(hub.db, { orgId: org.id, teamId, repos: repos.map(r => r.name) });
+        }
+        for (const repo of org.repos) {
+          const seeded = await ask(hub, "POST", "/v1/ingest", { tok: OWNER, body: {
+            source: repo.source, run_id: repo.run, events: [started(repo.run, repo.name)],
+          } });
+          eq(seeded.status, 200, `seed ${repo.name}`);
+        }
+      }
+      const people = Array.from({ length: 100 }, (_, i) => {
+        const org = orgs[i % orgs.length]!, { role, userId } = matrixPerson(i, !!portfolioDir);
+        ten.createUser(hub.db, { id: userId });
+        ten.setMembership(hub.db, { orgId: org.id, userId, role });
+        if (role === "member") holdTo(hub.db, { org: org.id, userId, teams: [i % 2 ? "operations" : "core"], repos: [], by: "owner" });
+        if (role === "viewer") holdTo(hub.db, { org: org.id, userId, teams: [], repos: [org.repos[0]!.name], by: "owner" });
+        const visible = role === "member" ? (i % 2 ? org.repos.slice(6) : org.repos.slice(0, 6)) : role === "viewer" ? org.repos.slice(0, 1) : org.repos;
+        return { org, role, userId, visible, token: ten.createToken(hub.db, { orgId: org.id, userId, name: userId }) };
+      });
+      const collaborators = people.slice(0, 12).map((person, i) => {
+        const org = orgs[i + 12]!, userId = person.userId;
+        ten.setMembership(hub.db, { orgId: org.id, userId, role: "viewer" });
+        holdTo(hub.db, { org: org.id, userId, teams: ["operations"], repos: [], by: "owner" });
+        return { org, role: "viewer" as const, userId, visible: org.repos.slice(6),
+          token: ten.createToken(hub.db, { orgId: org.id, userId, name: userId + "-secondary" }) };
+      });
+      for (const actor of [...people, ...collaborators]) {
+        const { org, role, userId, visible } = actor;
+        const tok = actor.token.token;
+        const identity = await ask(hub, "GET", "/v1/whoami", { tok });
+        eq([identity.status, identity.json.org, identity.json.role, identity.json.actor], [200, org.id, role, `user:${userId}@${org.id}`], "tenant-bound identity");
+        checked.identity++;
+        const listed = await ask(hub, "GET", "/v1/runs", { tok });
+        const runIds = (listed.json.runs as { source_id: string; run_id: string }[]).map(r => `${r.source_id}/${r.run_id}`).sort();
+        eq([listed.status, listed.json.total, runIds], [200, visible.length, visible.map(name).sort()], "exact repository visibility");
+        if (role === "operator") {
+          const repositoryNames = (listed.json.runs as { origin_repo: string }[]).map(r => r.origin_repo).sort();
+          eq(repositoryNames, org.repos.map(r => r.name).sort(), `operator repository inventory for ${org.id}`);
+          const prior = operatorRepos.get(org.id);
+          if (prior) {
+            ok(userId === matrixActors.revoked && org.id === orgs[0]!.id, "only the revocation control repeats an operator inventory");
+            eq(repositoryNames, prior, "the second operator sees the same registered inventory before restriction");
+          } else {
+            operatorRepos.set(org.id, repositoryNames);
+            const ownReady = await ask(hub, "GET", `/v1/org/ready?org=${org.id}&owner=${org.id}`, { tok });
+            const ownRows = ownReady.json.rows as unknown[];
+            eq([ownReady.status, ownReady.json.owner, ownReady.json.counts, ownReady.json.scanning],
+              [200, org.id, { ready: 0, not_yet: 0, not_read: 0 }, false], "operator readiness has no completed scan");
+            ownOrgReads++;
+            eq(ownRows, [], "registered inventory did not create readiness rows");
+            ownOrgEmpty++;
+            observedRows += ownRows.length;
+            const foreign = orgs[(orgs.indexOf(org) + 1) % orgs.length]!.id;
+            const absent = await ask(hub, "GET", `/v1/org/ready?org=${foreign}&owner=${foreign}`, { tok });
+            eq([absent.status, absent.json.code, absent.json.rows, absent.json.counts],
+              [404, "org_not_found", undefined, undefined], "operator cannot read foreign organisation readiness");
+            foreignOrgRefusals++;
+          }
+        }
+        checked.list++;
+        const own = visible[0]!;
+        eq((await ask(hub, "GET", path(own), { tok })).status, 200, "permitted run");
+        checked.detail++;
+        const outside = orgs[(orgs.indexOf(org) + 1) % orgs.length]!.repos[0]!;
+        const pruned = [outside, ...org.repos.filter(r => !visible.includes(r)).slice(0, 1)];
+        for (const hidden of pruned) {
+          const refused = await ask(hub, "GET", path(hidden), { tok });
+          eq([refused.status, refused.json.code], [404, "run_not_found"], "tenant and repository boundaries");
+          checked.isolated++;
+        }
+        const tokens = await ask(hub, "GET", "/v1/org/tokens", { tok });
+        eq(tokens.status, role === "admin" ? 200 : 403, "admin-only token inventory");
+        if (role === "admin") ok((tokens.json.tokens as { org_id: string }[]).every(x => x.org_id === org.id), "inventory stays in the tenant");
+        const write = await ask(hub, "POST", path(own) + "/mark", { tok, body: {} });
+        const mayWrite = role === "admin" || role === "operator";
+        eq([write.status, write.json.code], mayWrite ? [400, "bad_body"] : [403, "scope_missing"], "write scopes are checked ahead of validation");
+        checked.permission += 2;
+      }
+      for (const [i, secondary] of collaborators.entries()) {
+        const { userId } = secondary;
+        const primary = people[i]!;
+        const hidden = await ask(hub, "GET", `${path(primary.visible[0]!)}?org=${primary.org.id}`, { tok: secondary.token.token });
+        eq([hidden.status, hidden.json.code], [404, "run_not_found"], "the same person cannot change the tenant pinned by this token");
+        access_controls.same_person_foreign_refused++;
+        const admin = people[i + 12]!.token.token;
+        eq((await ask(hub, "DELETE", `/v1/org/members/${userId}`, { tok: admin })).status, 200, "secondary membership removed");
+        eq((await ask(hub, "GET", "/v1/whoami", { tok: secondary.token.token })).status, 401, "removed tenant token refused");
+        eq((await ask(hub, "GET", "/v1/whoami", { tok: people[i]!.token.token })).status, 200, "primary tenant token still works");
+        checked.revoked++;
+      }
+      const transitioning = people[26]!, admin = people[2]!;
+      const probe = () => ask(hub, "POST", path(transitioning.visible[0]!) + "/mark", { tok: transitioning.token.token, body: {} });
+      const changeRole = (role: "viewer" | "operator") => ask(hub, "PUT", `/v1/org/members/${transitioning.userId}`, { tok: admin.token.token, body: { role } });
+      const beforeRole = await probe();
+      const lowered = await changeRole("viewer");
+      const held = await probe();
+      const heldIdentity = await ask(hub, "GET", "/v1/whoami", { tok: transitioning.token.token });
+      const restored = await changeRole("operator");
+      const afterRole = await probe();
+      eq([beforeRole.json.code, lowered.json.role, held.json.code, heldIdentity.json.role, restored.json.role, afterRole.json.code],
+        ["bad_body", "viewer", "scope_missing", "viewer", "operator", "bad_body"], "one credential follows current role without changing tenant or writing a run");
+      eq([heldIdentity.json.org, heldIdentity.json.actor], [transitioning.org.id, `user:${transitioning.userId}@${transitioning.org.id}`],
+        "downgrade preserves the exact signed-in person and tenant");
+      access_controls.role_review = [beforeRole.status, lowered.status, held.status, heldIdentity.status, restored.status, afterRole.status];
+      eq(access_controls.role_review, [400, 200, 403, 200, 200, 400], "membership change applies immediately to the original token");
+      const individual = people.at(-1)!;
+      ten.revokeToken(hub.db, { ref: individual.token.id });
+      eq((await ask(hub, "GET", "/v1/runs", { tok: individual.token.token })).status, 401, "revoked token refused");
+      checked.revoked++;
+      const registered = orgs.flatMap(org => ten.orgRepos(hub.db, org.id)).sort();
+      eq(registered, orgs.flatMap(org => org.repos.map(r => r.name)).sort(), "registered enterprise inventory");
+      const repoCount = registered.length;
+      const companyPath = `/v1/company?company=${company}`;
+      const companyRead = await ask(hub, "GET", companyPath, { tok: OWNER });
+      const organisations = (companyRead.json.company.organisations as { id: string }[]).map(org => org.id);
+      eq([companyRead.status, companyRead.json.company.id, organisations], [200, company, orgs.map(org => org.id)], "company contains the same 24 organisations");
+      const observed = organisations.map(org => [org, operatorRepos.get(org)!] as const);
+      eq(operatorRepos.size, organisations.length, "operator visibility covers each company organisation");
+      eq(observed.flatMap(([, repos]) => repos).sort(), registered, "operator-visible and registered repository inventories agree");
+
+      const operator = people.find(person => person.role === "operator" && person.userId !== matrixActors.owner)!;
+      const outsider = people.find(person => person.role === "admin")!;
+      const nonmember = await ask(hub, "GET", companyPath, { tok: outsider.token.token });
+      eq([nonmember.status, nonmember.json.code], [404, "no_company"], "an organisation admin has no implicit portfolio access");
+      const operatorWithoutGrant = await ask(hub, "GET", companyPath, { tok: operator.token.token });
+      eq([operatorWithoutGrant.status, operatorWithoutGrant.json.code, operatorWithoutGrant.json.readiness],
+        [404, "no_company", undefined], "an operator cannot read company readiness before a company grant");
+      const grant = await ask(hub, "PUT", `/v1/company/members/${operator.userId}?company=${company}`, { tok: OWNER, body: { role: "viewer" } });
+      eq(grant.status, 200, "company portfolio viewer explicitly granted");
+      const viewer = await ask(hub, "GET", companyPath, { tok: operator.token.token });
+      eq([viewer.status, viewer.json.role, viewer.json.company.id, viewer.json.company.members],
+        [200, "viewer", company, undefined], "operator sees the authorised portfolio without member inventory");
+      eq((viewer.json.company.organisations as { id: string }[]).map(org => org.id), organisations,
+        "authorised operator sees the exact company organisation mapping");
+      if (portfolioDir) {
+        const privateRun = await ask(hub, "GET", path(orgs[0]!.repos[0]!), { tok: operator.token.token });
+        eq([privateRun.status, privateRun.json.code], [404, "run_not_found"],
+          "portfolio visibility does not grant this other tenant access to the primary run");
+      }
+      const readiness = { repos: repoCount, ready: 0, not_yet: 0, not_read: repoCount, teams: orgs.length * 2, incomplete_teams: orgs.length * 2 };
+      eq(companyRead.json.readiness, readiness, "unscanned company repositories retain unknown readiness");
+      eq(viewer.json.readiness, companyRead.json.readiness, "authorised operator sees the same readiness counts");
+      const portfolio = {
+        schema: "loki.enterprise-portfolio/1", scope: "offline_simulation", organisations: organisations.length, repositories: repoCount,
+        inventory_sha256: sha256(observed.flatMap(([, repos]) => repos).sort().join("\n")),
+        organisation_mapping_sha256: sha256(JSON.stringify(observed)), operator_org_reads: operatorRepos.size,
+        company_viewer_status: viewer.status, company_nonmember_status: nonmember.status, readiness: viewer.json.readiness,
+      };
+      eq([people.length, orgs.length, repoCount, checked.identity, checked.revoked], [100, 24, 300, 112, 13], "enterprise matrix coverage");
+      const matrix = portfolioDir ? await matrixRecord(hub.db, true) : undefined;
+      if (matrix) eq([matrix.inventory_sha256, matrix.organisation_mapping_sha256],
+        [portfolio.inventory_sha256, portfolio.organisation_mapping_sha256], "retained project and operator inventories agree");
+      const readiness_scope = { schema: "loki.enterprise-readiness/1", scope: "offline_simulation",
+        inventory_sha256: portfolio.inventory_sha256, own_org_reads: ownOrgReads, own_org_empty: ownOrgEmpty,
+        foreign_org_refusals: foreignOrgRefusals, ungranted_operator_company_status: operatorWithoutGrant.status,
+        granted_operator_company_status: viewer.status, observed_rows: observedRows };
+      eq([ownOrgReads, ownOrgEmpty, foreignOrgRefusals, observedRows], [organisations.length, organisations.length, organisations.length, 0],
+        "every registered organisation has a read and an independently refused foreign read");
+      out.push("ENTERPRISE_TENANCY " + JSON.stringify({ users: people.length, organisations: orgs.length, repositories: repoCount,
+        inventory_sha256: sha256(registered.join("\n")), teams: orgs.length * 2, roles, cross_org_users: collaborators.length, requests, checks: checked,
+        portfolio, readiness_scope, access_controls, matrix }));
+    } finally {
+      clearTimeout(timeout);
+      hub.close();
+    }
+  });
+}
+
 t.close();
 process.stdout.write = realOut;
 for (const l of out) realOut(`${l}\n`);
-process.exit(0); // open timers (stream polls, reconcilers) must not keep the driver alive once every leg has printed
+if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
+process.exit(out.some(l => l.startsWith("FAIL ")) ? 1 : 0); // open timers must not keep the driver alive after its results

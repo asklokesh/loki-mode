@@ -4,10 +4,10 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { actKey as actKeyFor, publish, type ActKind, type ActOutcome, type ActResult, type LedgerRow } from "./publisher.ts";
+import { actKey as actKeyFor, actionRevision, publish, type ActKind, type ActOutcome, type ActResult, type LedgerRow } from "./publisher.ts";
 
 export interface ActCtx { run: string; runDir: string; check?: () => string | null; emit?: (type: "act.intent" | "act.result", data: Record<string, unknown>) => void }
-export interface ActionView { key: string; act: string; kind: ActKind; target: string; state: "sent" | "not_sent" | "unknown" | "in_progress"; plain: string; intent_at: string; result_at: string | null; why: string | null }
+export interface ActionView { key: string; act: string; kind: ActKind; target: string; state: "sent" | "not_sent" | "unknown" | "in_progress"; plain: string; intent_at: string; result_at: string | null; why: string | null; revision?: string }
 
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 type Maybe<T> = Promise<T> | T;
@@ -53,12 +53,12 @@ export async function replyAct(c: ActCtx, o: { step: string; target: string; tex
 }
 
 export async function mergeAct(c: ActCtx, o: { step: string; target: string; head: string; base: string; send: () => Maybe<unknown>; targetHead: () => Maybe<string | null>; contains: (commit: string) => Maybe<boolean | null> }): Promise<ActResult<unknown>> {
-  return publish({ ...base(c), act: "pr.merge", step: o.step, intent: `${o.target}|${o.head}|${o.base}`, target: o.target, send: o.send,
+  return publish({ ...base(c), act: "pr.merge", step: o.step, intent: `${o.target}|${o.head}|${o.base}`, target: o.target, revision: o.head, send: o.send,
     look: async (): Promise<ActOutcome> => { const t = await o.targetHead(); if (!t) return "unknown"; return toOutcome(await o.contains(o.head)); } });
 }
 
 export async function deployAct(c: ActCtx, o: { step: string; target: string; release: string; send: () => Maybe<unknown>; live: () => Maybe<string | null> }): Promise<ActResult<unknown>> {
-  return publish({ ...base(c), act: "deploy.run", step: o.step, intent: `${o.target}|${o.release}`, target: o.target, send: o.send, limitMs: Infinity,
+  return publish({ ...base(c), act: "deploy.run", step: o.step, intent: `${o.target}|${o.release}`, target: o.target, revision: o.release, send: o.send, limitMs: Infinity,
     look: async (): Promise<ActOutcome> => { const l = await o.live(); return l === null ? "unknown" : l === o.release ? "done" : "not_done"; } });
 }
 
@@ -90,9 +90,12 @@ export function actionsOf(rows: readonly LedgerRow[]): ActionView[] {
   const out: ActionView[] = [];
   for (const [key, e] of m) {
     const i = e.intent!, r = e.result;
-    const state: ActionView["state"] = !r ? "in_progress" : r.outcome === "done" ? "sent" : r.outcome === "not_done" ? "not_sent" : "unknown";
+    const revision = actionRevision(i.revision), observed = actionRevision(r?.revision);
+    const differs = !!(revision && observed && revision !== observed);
+    const state: ActionView["state"] = !r ? "in_progress" : differs ? "unknown" : r.outcome === "done" ? "sent" : r.outcome === "not_done" ? "not_sent" : "unknown";
     const why = r && typeof r.detail?.["why"] === "string" ? (r.detail["why"] as string) : null;
-    out.push({ key, act: i.act, kind: i.kind, target: i.target, state, plain: actionPlain({ act: i.act, target: i.target, state }), intent_at: i.at, result_at: r ? r.at : null, why });
+    out.push({ key, act: i.act, kind: i.kind, target: i.target, state, plain: actionPlain({ act: i.act, target: i.target, state }), intent_at: i.at, result_at: r ? r.at : null, why: differs ? "The recorded action names a different revision." : why,
+      ...(!differs && revision ? { revision } : {}) });
   }
   return out;
 }

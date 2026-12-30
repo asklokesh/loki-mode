@@ -138,6 +138,32 @@ Use a unique ID and a low, medium or high risk for each case. Only `verified` an
 
 This command summarizes supplied labels and measurements by risk. It cannot establish independent accuracy or authorize a merge.
 
+### Assess an independent pilot
+
+Freeze the candidate commit, label definition, risk classes, minimum case counts and maximum tolerated error rates before the evaluation. Obtain approval for the authorized repositories and evaluator. The evaluator independently labels cases before seeing the candidate's decisions and returns aggregate counts by risk. Include undecided good fixes in the count of good fixes that failed to receive approval.
+
+Use `loki verify-pr --history assess FILE REVISION` to check the aggregate report offline. The file uses schema `loki.verify-pr-calibration/1` with `source` of `independent_pilot` or `rehearsal`, a full candidate Git revision in `revision`, a `scorer` reference and `label_definition_version`. Include `limits` and `aggregates` objects keyed by `low`, `medium` and `high`. Under each risk include these three metrics.
+
+| Metric | Numerator | Denominator |
+| --- | --- | --- |
+| `wrong_approvals` | Incorrect approvals | Decided cases independently labeled hold |
+| `wrong_holds` | Incorrect holds | Decided cases independently labeled approve |
+| `good_fixes_not_approved` | Incorrect holds plus undecided good fixes | All cases independently labeled approve |
+
+Use `{"minimum_cases":50,"maximum_upper_95":0.1}` as the shape of each predeclared limit and `{"count":0,"of":50}` as the shape of each aggregate. Select the actual limits with the evaluator. The output reports the one-sided 95% Wilson upper bound and whether it meets each limit. Exit 1 indicates unmet limits or insufficient cases. Exit 2 indicates invalid input or a different revision. Keep the approved protocol and reviewer attestation with the aggregate output. Automatic actions require separate approval and remain off when the evidence is missing or a limit fails.
+
+For an independent cohort, use `loki verify-pr --history assess FILE REVISION --evidence-sha256 SHA256` with the exact aggregate SHA-256 obtained separately from the authorized evaluator. Include the approved protocol's `protocol_sha256`, `source: "independent_pilot"`, and both `labeled_incorrect` and `cohort` for each risk. The cohort contains four nonnegative counts: `screened`, `excluded` under the predeclared criteria, `eligibility_unresolved`, and eligible cases that are `unlabeled`. The assessor derives eligible cases and reconciles their labeled and unlabeled counts. It reports decided and undecided cases separately for each expected outcome. Excluded, unresolved, and unlabeled cases do not enter either wrong-decision denominator. Retain the scope, exclusion criteria, attestation and protocol separately. The digest confirms the exact supplied bytes. Evaluator independence, cohort representativeness and release qualification require external evidence. Use aggregate counts and an opaque scorer reference. Keep case-level details and identifying data out of the aggregate.
+
+To check the declared cohort itself, append `--protocol FILE --protocol-sha256 SHA256`. Obtain the predeclared protocol digest independently of the aggregate. Use schema `loki.verify-pr-protocol/1` with the same full `revision`, `label_definition_version`, and per-risk `limits`. Provide `screened_cases` as entries with `case_sha256`, `risk`, and `classification`, where classification is `approve`, `hold`, `unlabeled`, `excluded`, or `eligibility_unresolved`. Include `development_case_sha256s` for the declared development and tuning evaluations, using the same digest convention for every case. Use opaque digests and keep the protocol private. The assessor checks repeated and overlapping digests across all risks and checks the declared class totals and limits against the aggregate. The report excludes case identifiers.
+
+With a protocol, each risk aggregate also needs `undecided_breakdown` with separate `approve` and `hold` objects. Each contains counts for `blocked`, `stalled`, `stale`, `unproven`, and `unavailable` (no usable observation). Those counts must exactly account for the labeled undecided cases in their respective classes. The protocol check covers the supplied digests. Independent attestation must establish when the protocol was frozen, the completeness of the populations and whether different digests represent repeated or related cases.
+
+### Compare human and agent pull requests in shadow mode
+
+Use an approved disposable repository and freeze the candidate, protected target, independent check and expected equivalent diffs. Use the same permissions and reporting policy across human and agent authoring paths. Capture the decision and its basis, head and target pins, signed result digest and code-host check for each PR. Read the same proof with the Hub and both SDKs. Compare decision and basis across authors, then compare the exact pins and digest across consumers within each PR. Advance the target and repeat the lookup. Prior proof should become unknown until a current check exists.
+
+Replay the same delivery and record delivery identity, verification dispatch count, token requests and permission scope before and after. A replay should add zero verification dispatches and no access. Record the repository, candidate revision and observed IDs in the approved pilot record. The offline Hub, SDK and App fixtures use stand-ins.
+
 ## Make a pull request VERIFIED
 
 Name a test the base commit already has in the issue the pull request fixes (link it with `Fixes #N` in the pull request
@@ -204,14 +230,24 @@ A runner name in a path, filter or argument cannot qualify another command. For 
 replace `npm test -- jest` with `npx jest tests/calc.test.ts`. Use separate checks for
 separate runners. Pipelines and chained commands cannot establish which runner wrote the report.
 
-Unsupported commands cannot earn VERIFIED. Use a supported check with its dependencies available on base.
-If the runner failed to produce its report, verify the base lockfile and dependency setup before retrying.
+Trusted Python and JavaScript issue checks can verify the same code-only change with separate default
+runtime images and dependency snapshots. Each check needs its own readable base and head report.
+If the merge result differs from the head, Loki rechecks both runtime groups on that merge and runs
+the affected Node package suites. Changes to test-side files or dependency setup, conflicting base
+runtime versions, custom images and shared CI setup or services hold this mixed-runtime path.
+Have the repository owner review separate integrated evidence for those cases.
+
+Unsupported commands cannot earn VERIFIED through an issue check. The engine's Maven, Gradle and .NET full-suite checks use a separate verification path.
+Use a supported issue check with its dependencies available on base. If the runner failed to produce its report, verify the base lockfile and dependency setup before retrying, including when the command exited successfully.
 The local fixture `tests/min/fixtures/verify-pr.ts` supplies synthetic reports for each listed runner.
 It covers a correct fix, a wrong fix, a missing base dependency, a missing head report,
 an unavailable runner and an installation blocked on base. A blocked installation stops
 the check before the tests run. If both runs cannot find the runner, check the named
 runner's setup on base before retrying.
 These cases check the decision path without qualifying a new runtime or executing a real runner.
+To select the next runner, collect approved aggregate counts of checks blocked by unsupported tools.
+For the selected runner, exercise those same cases in its real sandbox against a frozen candidate and
+record the image, runner and lockfile versions, verdicts, and reports.
 A missing third-party dependency does not demonstrate a failing assertion. For a name introduced by the change,
 Loki can retry the base check with a stand-in. The check still needs a failing assertion on base and a pass on head. The table covers issue checks for `loki verify-pr`.
 
@@ -395,7 +431,7 @@ jobs:
   loki:
     if: github.event_name == 'pull_request'
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.119.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.120.0
   queue:
     name: ${{ github.event_name == 'merge_group' && 'Loki verify' || 'Queue only' }}
     if: github.event_name == 'merge_group'
@@ -406,7 +442,7 @@ jobs:
       - name: Install Loki Mode
         run: |
           cd "$RUNNER_TEMP"
-          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.119.0 bun@1.3.13
+          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.120.0 bun@1.3.13
           echo "$RUNNER_TEMP/loki/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Check the combined revision
         env:

@@ -90,8 +90,12 @@ export async function databaseConformance(p: DatabaseProvider, place: DatabasePl
   };
   const made = await step("create", () => p.create(place));
   if (!made) return out;
-  if (!made.id || typeof made.secrets["DATABASE_URL"] !== "string") out.push("create gave no id, or no DATABASE_URL for the app");
   const id = made.id;
+  if (typeof id !== "string" || !id.trim()) {
+    out.push("create gave no database id");
+    return out;
+  }
+  if (typeof made.secrets?.["DATABASE_URL"] !== "string") out.push("create gave no DATABASE_URL for the app");
   const dropped: string[] = [];
   try {
     await step("run", () => p.run(place, id, "create table loki_conformance (id integer); insert into loki_conformance (id) values (1)"));

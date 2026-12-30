@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { getChange, HttpError, type ChangeDetail, type ChangeFact } from "../api";
 import { accessText, ago, factFields, signedLine, splitFacts, UNSIGNED_KIND, type KindFact } from "../lib/model";
 import { Button } from "./Controls";
-import { ErrorNote, Loading, Note } from "./Status";
+import { Empty, ErrorNote, Loading, Note } from "./Status";
 
 const GROUP_PAGE = 25;
 const OWNER_ONLY = "the owner of this Control Plane (its LOKI_CONTROL_TOKEN) only";
@@ -31,8 +31,8 @@ function FactLines({ items, signedGroup }: { items: KindFact[]; signedGroup: boo
 }
 
 /** The record, pure in its props: the signed entries, then the others under a closed fold. c null: still reading, or err says why not. */
-export function RecordView({ c, err }: { c: ChangeDetail | null; err: Err | null }) {
-  if (!c) return err ? <ErrorNote title="The signed record could not be read" what={accessText("the signed record", OWNER_ONLY, err)} /> : <Loading what="Reading the signed record" rows={3} />;
+export function RecordView({ c, err, onRetry }: { c: ChangeDetail | null; err: Err | null; onRetry?: () => void }) {
+  if (!c) return err ? <ErrorNote title="The signed record could not be read" what={accessText("the signed record", OWNER_ONLY, err)} action={onRetry ? <Button onClick={onRetry}>Refresh record</Button> : undefined} /> : <Loading what="Reading the signed record" rows={3} />;
   const { signed, unsigned } = splitFacts(c);
   return (
     <>
@@ -41,8 +41,9 @@ export function RecordView({ c, err }: { c: ChangeDetail | null; err: Err | null
         <h2 className="lk-h2">Signed record <span className="lk-f3">{signed.length} entr{signed.length === 1 ? "y" : "ies"} from signed, untampered run logs</span></h2>
         <FactLines items={signed} signedGroup />
         {signed.length === 0 ? <p className="lk-f3 lk-sm">No decision, approval, deploy or link of this change is in a signed run log.</p> : null}
-        {c.deploy ? <p className="lk-text">Deploy {c.deploy.status}{c.deploy.environment ? ` in ${c.deploy.environment}` : ""}.</p> : null}
       </div>
+      {c.deploy ? <p className="lk-f2">Reported deployment: {c.deploy.status}{c.deploy.environment ? ` in ${c.deploy.environment}` : ""}. Check the signed entries for deployment evidence.</p> : null}
+      {c.runs_truncated ? <p className="lk-f2">The Hub returned only part of the run history.</p> : null}
       {unsigned.length > 0 ? (
         <details>
           <summary className="lk-tap">Not part of the signed record ({unsigned.length})</summary>
@@ -60,15 +61,21 @@ export const recordIds = (w: { id: string; change_id?: string; runs: readonly { 
 /** One record from several: a piece of work whose attempts carry different change ids (an old attempt's change is its run id) shows them all as one list. */
 export function mergeChanges(cs: readonly ChangeDetail[]): ChangeDetail {
   const cat = <K extends "policy_decisions" | "approvals" | "deploys" | "links">(k: K): ChangeFact[] => cs.flatMap((c) => c[k] ?? []);
-  return { ...cs[0]!, tampered: cs.some((c) => c.tampered), deploy: cs.find((c) => c.deploy)?.deploy ?? null, policy_decisions: cat("policy_decisions"), approvals: cat("approvals"), deploys: cat("deploys"), links: cat("links") };
+  return { ...cs[0]!, tampered: cs.some((c) => c.tampered), runs_truncated: cs.some(c => c.runs_truncated), deploy: cs.find((c) => c.deploy)?.deploy ?? null, policy_decisions: cat("policy_decisions"), approvals: cat("approvals"), deploys: cat("deploys"), links: cat("links") };
 }
 
 /** Reads the record of each change id of the piece of work when the tab is open, and again when the runs change (tick). */
-export function Record({ ids, tick }: { ids: readonly string[]; tick: number }) {
+export function Record(props: { ids: readonly string[]; tick: number }) {
+  if (!props.ids.length) return <Empty title="No change records were named" />;
+  return <RecordRead key={JSON.stringify(props.ids)} {...props} />;
+}
+
+function RecordRead({ ids, tick }: { ids: readonly string[]; tick: number }) {
   const [c, setC] = useState<ChangeDetail | null>(null);
   const [err, setErr] = useState<Err | null>(null);
-  const key = ids.join(" ");
-  useEffect(() => { setC(null); setErr(null); }, [key]);
+  const [again, retry] = useState(0);
+  const onRetry = (): void => retry(n => n + 1);
+  const key = JSON.stringify(ids);
   useEffect(() => {
     let live = true;
     Promise.allSettled(ids.map(getChange)).then((rs) => {
@@ -77,6 +84,6 @@ export function Record({ ids, tick }: { ids: readonly string[]; tick: number }) 
       setC(ok.length ? mergeChanges(ok) : null); setErr(bad ? errOf(bad.reason) : null);
     });
     return () => { live = false; };
-  }, [key, tick]); // eslint-disable-line react-hooks/exhaustive-deps -- key is ids
-  return <><RecordView c={c} err={err} />{c && err ? <p className="lk-f2" role="status">{ids.length > 1 ? "Part of the record could not be read. " : ""}{accessText("the signed record", OWNER_ONLY, err)}</p> : null}</>;
+  }, [key, tick, again]); // eslint-disable-line react-hooks/exhaustive-deps -- key is ids
+  return <><RecordView c={c} err={err} onRetry={onRetry} />{c && err ? <p className="lk-f2" role="status">{ids.length > 1 ? "Part of the record could not be read. " : ""}{accessText("the signed record", OWNER_ONLY, err)} <Button small onClick={onRetry}>Refresh record</Button></p> : null}</>;
 }

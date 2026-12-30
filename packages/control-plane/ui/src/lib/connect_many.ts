@@ -1,13 +1,13 @@
 // Add many repositories in one act (server routes/knowledge.ts, /v1/knowledge/connect). New file: api.ts holds the routes of runs and goals and is edited
 // elsewhere; the words of the list live here so they are pure and a leg can draw each state from fixed data.
-import { sendJson } from "../api";
+import { authToken, base, probeWhoami, sendJson, type WhoAmI } from "../api";
 import { hubGet } from "./pages";
 
 // The shapes of knowledge/connect_many.ts as the server sends them (a row's folder is always null here: the page never gets a path). Written out, not
 // imported: that file reaches server code the page build does not compile.
 export type ManyState = "to_add" | "added" | "already" | "skipped" | "failed" | "waiting";
 export interface ManyRow { name: string; address: string | null; folder: null; archived: boolean; fork: boolean; empty: boolean; size_kb: number | null; state: ManyState; why: string | null }
-export interface ManyRecord { schema: 1; id: string; place: string; kind: "folder" | "owner" | "file"; org: string | null; by: string; at: string; listed: number; rows: ManyRow[]; need_kb: number | null; free_kb: number; said: string | null; done_at: string | null }
+export interface ManyRecord { schema: 1; id: string; place: string; kind: "folder" | "owner" | "file"; org: string | null; by: string; at: string; listed: number; rows: ManyRow[]; need_kb: number | null; free_kb: number; said: string | null; done_at: string | null; review_token?: string }
 export type ManyCounts = Record<ManyState, number>;
 /** A list as the server answers it for one id: the record, its counts, and whether this Hub is adding it now. */
 export type ManyView = ManyRecord & { counts?: ManyCounts; running?: boolean; /** why the last add stopped, when it did */ error?: string | null };
@@ -16,9 +16,23 @@ export interface ManyNew { place: string; new_rows: ManyRow[] }
 export interface ManyOpenAnswer { open: ManyOpen[]; new: ManyNew[]; looked_at: string | null }
 
 export const listMany = (place: string, addAnyway: readonly string[]): Promise<ManyRecord> => sendJson("POST", "/v1/knowledge/connect", { place, ...(addAnyway.length ? { add_anyway: addAnyway } : {}) });
-export const addMany = (id: string): Promise<{ id: string }> => sendJson("POST", "/v1/knowledge/connect", { go: true, id });
-export const getMany = (id: string): Promise<ManyView> => hubGet(`/v1/knowledge/connect/${encodeURIComponent(id)}`);
-export const getManyOpen = (): Promise<ManyOpenAnswer> => hubGet("/v1/knowledge/connect");
+export const addMany = (id: string, review_token: string): Promise<{ id: string; state?: "done" | "running" }> =>
+  sendJson("POST", "/v1/knowledge/connect", { go: true, id, review_token });
+export const getMany = (id: string): Promise<ManyView> => hubGet(`/v1/knowledge/connect/${encodeURIComponent(id)}`, { fresh: true });
+export const getManyOpen = (pendingOnly = false): Promise<ManyOpenAnswer> => hubGet(`/v1/knowledge/connect${pendingOnly ? "?pending_only=1" : ""}`, { fresh: true });
+
+/** Tabs in the same authorized import scope exchange only an invalidation notice. */
+export async function importChannelName(): Promise<string | null> {
+  const hub = base(), token = authToken();
+  const { status, body } = await probeWhoami();
+  const who = body as WhoAmI | null;
+  const scope = status === 200 && who?.kind === "owner" ? ["owner"] : status === 200 && who?.kind === "user" &&
+    ["admin", "owner"].includes(who.role ?? "") && who.held_to === null && who.org && who.user ? ["org", who.org, who.user] : null;
+  if (!scope || !globalThis.crypto?.subtle || token !== authToken() || hub !== base()) return null;
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([hub, scope])));
+  if (token !== authToken() || hub !== base()) return null;
+  return "loki.repository-imports." + Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+}
 
 export function countsOf(rows: readonly ManyRow[]): ManyCounts {
   const c: ManyCounts = { to_add: 0, added: 0, already: 0, skipped: 0, failed: 0, waiting: 0 };

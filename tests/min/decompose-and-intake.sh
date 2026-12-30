@@ -1237,6 +1237,33 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
     && nowall.r?.status === "skipped" && nowall.briefs.length === 0 && stale.r?.status === "completed" && stale.r.data["behavior_change"] === true && stale.briefs.length === 1,
     { on: { st: on.r?.status, bc: on.r?.data["behavior_change"], n: on.briefs.length, asks: on.asks }, nowall: { st: nowall.r?.status, n: nowall.briefs.length }, stale: { st: stale.r?.status, n: stale.briefs.length } });
 }
+// A business expectation follows the same goal and its orders through a new wave and a stop.
+{
+  const R = repo("goal-outcome"), p = rg.openProgram(R, "Improve checkout latency");
+  const file = R + "/outcome.json";
+  const expectation = { goal_sha256: p.rec.spec_sha256, request_ref: "ticket:PAY-42", owner: "payments",
+    metric: "checkout_p95_ms", baseline: 400, direction: "decrease", target: 300, window_seconds: 604800 };
+  const answer = (input, env = {}) => {
+    fs.writeFileSync(file, JSON.stringify(input));
+    return ba.runAnswer(["--outcome", file], { repoDir: R, env, answerDir: R,
+      resume: async () => { throw new Error("outcome recording never resumes work"); }, out: () => {}, err: () => {} });
+  };
+  const wrong = await answer({ ...expectation, goal_sha256: "f".repeat(64) });
+  const agent = await answer(expectation, { LOKI_E10_STAGE: "implement" });
+  const first = await answer(expectation), duplicate = await answer(expectation), changed = await answer({ ...expectation, target: 250 });
+  rg.addProgramWave(p, [{ id: "measure", title: "Measure", slice: "Record the baseline" }]);
+  const resumed = rg.openProgram(R, p.rec.goal);
+  rg.addProgramWave(resumed, [{ id: "report", title: "Report", slice: "Report the observation", depends_on: ["measure"] }]);
+  resumed.rec.wanted = "stopped";
+  resumed.rec.stop_reason = "a hold remains open";
+  rg.writeProgram(resumed.path, resumed.rec);
+  const { programStatus } = await import(ROOT + "/loki-ts/src/commands/status.ts");
+  const { status } = await programStatus(R);
+  const saved = await rg.programOutcome(resumed);
+  f.push("GOALOUT " + [wrong, agent, first, duplicate, changed, status.state, status.stop_reason,
+    saved.observation, status.ledger.outcome.id === saved.id, status.ledger.orders.length,
+    status.ledger.orders.every(order => order.outcome_id === saved.id), !lg.goalLedger(R, resumed.rec).outcome].join("|"));
+}
 oc.__setJudgeCallForTests(null);
 console.log(out.join("\n"));
 ASKTS
@@ -2932,6 +2959,8 @@ grep -qF 'understandAtStart({ runDir, repoDir, runId }, task)' "$ROOT/loki-ts/sr
 mkdir -p "$T/pw"
 PW="$(cd "$T/pw" && ROOT="$ROOT" PT="$T/pw" bun --no-env-file --config=/dev/null -e '
 const src = process.env.ROOT + "/loki-ts/src/", ep = await import(src + "commands/issues_epic.ts"), pn = await import(src + "plan/planner.ts"), od = await import(src + "plan/orders.ts"), lg = await import(src + "plan/ledger.ts");
+const shortPr = lg.prLines(["https://example.invalid/pull/1", "https://example.invalid/pull/2"], 1);
+if (shortPr.length !== 1 || !shortPr[0].endsWith("https://example.invalid/pull/1")) throw Error("the only PR line must contain the first URL");
 const PT = process.env.PT, goal = { number: 0, title: "Port the billing system to Go", body: "the whole billing system", labels: [] };
 const part = (id, more = {}) => ({ id, title: "p " + id, acceptance: ["a " + id], depends_on: [], files: [], ...more });
 const P = (t, ctx = {}) => od.parseRound(JSON.stringify(t), ctx);
@@ -3062,6 +3091,33 @@ if (process.env.PD_CHILD === "kill") { // FL6, the child: part b's post-merge ch
   const merges = g(R, "log", "--merges", "--format=%s", ref).split("\n").filter((s) => / land part /.test(s)).length;
   f.push("FL1 " + [r.rc, run.peak, /up to 2 parts ran side by side/.test(r.out), part(q, "a").state, part(q, "b").state, JSON.stringify(part(q, "a").write_scope), merges, gok(R, "cat-file", "-e", ref + ":a.txt") && gok(R, "cat-file", "-e", ref + ":b.txt"),
     q.acceptance.map((l) => l.id + ":" + l.state + ":" + (l.proven_on ? "tree" : "none")).join(","), untouched(R, head), !gok(R, "show-ref", "--verify", "-q", "refs/heads/" + part(q, "a").branch) || !fs.existsSync(part(q, "a").worktree), q.wanted, /^Outcome: +VERIFIED$/m.test(r.out)].join(" ")); }
+
+// Only a verified completion of an explicitly scoped single-repo goal seals its expectation.
+for (const mode of ["agreed", "invalid", "missing", "held"]) {
+  const R = repo("fl-outcome-" + mode), goal = "single repository outcome " + mode;
+  const p = rg.openProgram(R, goal), input = path.join(R, ".loki", "operator-agreement.json");
+  const agreement = { goal_sha256: rg.programKey(goal), request_ref: "order", owner: "operator", metric: "order_errors",
+    baseline: 1, direction: "decrease", target: 0, window_seconds: 1,
+    observer: { public_key: "c".repeat(64), target: "app", environment: "staging", max_age_s: 60, min_samples: 1 } };
+  let expected = null;
+  if (mode === "invalid") fs.writeFileSync(rg.outcomePath(p), JSON.stringify({ id: "wrong", expectation: agreement }), { mode: 0o600 });
+  else if (mode !== "missing") {
+    fs.writeFileSync(input, JSON.stringify(agreement), { mode: 0o600 });
+    expected = await rg.attachProgramOutcome(R, input);
+  }
+  const lines = mode === "held" ? ["a works", "a second line remains unproven"] : ["a works"];
+  const plan = mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: lines }), DONE, DONE, DONE, DONE]);
+  const result = await go(R, goal, plan, withProof(mkRunner()));
+  const file = p.path.replace(/\.json$/, ".composite/composite.json");
+  const statement = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+  if (mode === "agreed") {
+    const verifier = await import(ROOT + "/loki-ts/src/engine10/verify_cmd.ts");
+    f.push("FLOUTCOME agreed " + [result.rc, rec(R, goal).complete,
+      statement?.expectation_sha256 === expected && statement?.steps.length === 1 &&
+        statement?.steps[0]?.head === g(R, "rev-parse", progRef(goal)),
+      statement ? (await verifier.verifyReceipt(file)).verdict : "no-statement"].join(" "));
+  } else f.push("FLOUTCOME " + mode + " " + [statement === null, mode === "held" ? result.rc !== 0 : result.rc === 0].join(" "));
+}
 
 // FL1s Complete both runners in the same turn, in a known order. No queued
 // or stopped part may start after one of those results stopped the round.
@@ -3210,7 +3266,7 @@ if (process.env.PD_CHILD === "kill") { // FL6, the child: part b's post-merge ch
 // shown to test the old code on the old tree and run green on the final program tree with the old files removed; an uncovered file caps the label
 { const R = repo("fl18", { "old/a.cbl": "A", "old/b.cbl": "B", "gen.cbl": "G", "t/old.test": "T" }), goal = "port the cobol app"; const codes = [];
   const runTests = (cwd) => { const c = fs.existsSync(cwd + "/t/old.test") && (fs.existsSync(cwd + "/old/a.cbl") || fs.existsSync(cwd + "/p2.txt")) ? 0 : 1; codes.push(c); return c; };
-  const r = await go(R, goal, mkPlan([W([S("c1", { lines: ["L1"], seals: ["t/old.test"] })], { goal_lines: ["old/a.cbl behaviour is kept"], inventory: ["*.cbl"], exclude: [{ file: "gen.cbl", reason: "generated" }] }), W([S("p2", { lines: ["L1"] })]), DONE]),
+  const r = await go(R, goal, mkPlan([W([S("c1", { lines: ["L1"], seals: ["t/old.test"] })], { goal_lines: ["./old/a.cbl behaviour is kept while old/b.cbl.bak, old/b.cblx and archive/old/b.cbl remain examples"], inventory: ["*.cbl"], exclude: [{ file: "gen.cbl", reason: "generated" }] }), W([S("p2", { lines: ["L1"] })]), DONE]),
     withProof(mkRunner()), { env: { LOKI_GROUP_TEST_CMD: "sh old-tests.sh" }, runTests }), q = rec(R, goal);
   f.push("FL18 " + [r.rc, q.inventory.files.join("+"), rg.inventoryAccount(q).uncovered.join("+"), q.oracle && q.oracle.files.map((x) => x.path).join("+"), q.oracle && q.oracle.sealed_by.receipt.includes("/.loki/repos/"), q.oracle && q.oracle.evidence && q.oracle.evidence.kind, codes.join(","), q.final_check && q.final_check.head === g(R, "rev-parse", progRef(goal)),
     /^Old behaviour: t\/old\.test sealed at [0-9a-f]{12}; shown to test the old code; green on the final tree with the old files removed \(sh old-tests\.sh\)$/m.test(r.out), /Not higher because: 1 inventoried file is named by no goal line/.test(r.out)].join(" ")); }
@@ -3365,8 +3421,15 @@ console.log(f.join("\n"));
 PDJS
 PD="$(cd "$T/pd" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE GIT_CONFIG_GLOBAL=/dev/null LOKI_JUDGE=off ROOT="$ROOT" PD_DIR="$T/pd" bun --no-env-file --config=/dev/null "$T/pd.js" 2>&1)"
 printf '%s\n' "$PD" | sed 's/^/    program driver: /'
+grep -qxF 'GOALOUT 2|2|0|0|2|stopped|a hold remains open|pending|true|2|true|true' <<< "$PD" \
+    && ok "goal outcome: the original expectation follows both orders through a restart and preserves a stop" || bad "GOALOUT: $(grep '^GOALOUT ' <<< "$PD")"
 grep -qxF 'FL1 0 2 true done done ["a.txt"] 2 true L1:proven:tree,L2:proven:tree,L3:proven:tree,L4:proven:tree true true stopped true' <<< "$PD" \
     && ok "program FL1: two parts with disjoint write scopes run side by side (2 live at once), each in its own managed worktree, and both land on the program branch through the one integrator (one --no-ff merge each); every goal line is proven on the merged tree; the person's checkout stays on main, clean, at the same commit; a landed attempt's worktree is removed; the finished program is recorded stopped" || bad "FL1: $(grep '^FL1 ' <<< "$PD")"
+grep -qxF 'FLOUTCOME agreed 0 true true VERIFIED' <<< "$PD" &&
+    grep -qxF 'FLOUTCOME invalid true true' <<< "$PD" &&
+    grep -qxF 'FLOUTCOME missing true true' <<< "$PD" &&
+    grep -qxF 'FLOUTCOME held true true' <<< "$PD" &&
+    ok "program: only a verified single-repository completion seals its agreed outcome" || bad "program outcome: $(grep '^FLOUTCOME ' <<< "$PD")"
 fl_stops="$(grep '^FL1s ' <<< "$PD")"
 [ "$fl_stops" = 'FL1s mixed 130 2 a+b stopped held planned planned false
 FL1s login 130 2 a+b held held planned planned true

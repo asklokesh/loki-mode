@@ -438,10 +438,11 @@ for (const [who, token] of askers) {
   const here = (repo: string): { dir: string; rec: string } => { const dir = join(scratch, `ship-${repo.replace("/", "-")}`); mkdirSync(dir, { recursive: true }); git(dir, "init", "-q"); git(dir, "remote", "add", "origin", `https://github.com/${repo}.git`); return { dir, rec: rr.repoRecord(dir, { env: process.env }).dir }; };
   const red = here("red/api"), blue = here("blue/api"), C = ["a", "b", "c", "d", "e"].map((x) => x.repeat(40)), tid = "cd".repeat(16);
   let k = 0;
-  const put = (rec: string, kind: string, commit: string, when: string, environment: string, end: string, now: { commit: string; state: string } | null, more: Record<string, unknown> = {}): void =>
-    void ledger.appendShip(rec, { id: `ship-${++k}`, kind, at: when, target: "web", environment, commit, by: null, data: { end, now: now ? { ...now, healthy: true, url: null } : null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, ...more } });
+  const put = (rec: string, kind: string, commit: string, when: string, environment: string, end: string, now: { commit: string; state: string } | null, more: Record<string, unknown> = {}, exact?: string): void =>
+    void ledger.appendShip(rec, { id: `ship-${++k}`, ...(exact ? { id: exact } : {}), kind, at: when, target: "web", environment, commit, by: null, data: { end, now: now ? { ...now, healthy: true, url: null } : null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, ...more } });
   const live = (c: string) => ({ commit: c, state: "live" }), held = (c: string) => ({ commit: c, state: "held" });
-  put(red.rec, "deploy", C[0]!, at(9), "production", "accepted", live(C[0]!), { ids: { goal: null, work: null, run: "ship-run", session: null }, trace_id: tid });
+  const exact = "ship-20300101T000000Z-001234";
+  put(red.rec, "deploy", C[0]!, at(9), "production", "accepted", live(C[0]!), { ids: { goal: null, work: null, run: "ship-run", session: null }, trace_id: tid }, exact);
   put(red.rec, "deploy", C[1]!, at(8), "production", "rolled back", live(C[0]!), { rolled_back: { ok: true } });
   put(red.rec, "deploy", C[2]!, at(7), "production", "accepted", live(C[2]!)); put(red.rec, "rollback", C[2]!, at(6), "production", "rolled back", live(C[0]!));
   put(red.rec, "deploy", C[3]!, at(5), "staging", "held", held(C[3]!)); put(red.rec, "deploy", C[4]!, at(4), "staging", "held", held(C[4]!));
@@ -450,13 +451,18 @@ for (const [who, token] of askers) {
   put(blue.rec, "deploy", C[0]!, at(5), "production", "accepted", live(C[0]!));
   const { a: h, tokens: t } = hub({ repoDir: red.dir }); rr.registerCheckout(blue.rec, blue.dir, "user");
   await ingest(h, "src-ship", "ship-run", eventsOf("ship-run", "red/api", "verified_no_pr", 10, { trace_id: tid }));
-  // the same two acts told to a Change, as delivery recording does: the deploy of another machine is one more, the take-back already known is not
+  // Change projections without independent scope stay unclassified, including
+  // a timestamp-only match and a report on a known local preview.
   const told = (changeId: string, deployStatus: string, deployAt: string) => ({ changeId, orgId: "red", repo: "red/api", status: "deployed", runCount: 1, tampered: 0, partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, decisionCount: 0, approvalCount: 0, deployStatus, deployEnv: "production", deployAt });
-  h.db.insert(schema.changes).values([told("chg-known", "rolled_back", at(6)), told("chg-far", "succeeded", at(1))]).run();
+  h.db.insert(schema.changes).values([told("chg-known", "rolled_back", at(6)), told("chg-far", "succeeded", at(1)),
+    { ...told("chg-local-preview", "succeeded", at(3)), deployEnv: "preview" }]).run();
   const page = async (tok: string): Promise<any> => (await call(h, "GET", "/v1/montrics", tok)).body.deploys, red1 = await page(t.ann!), n = (d: any) => [d.made.n, d.taken_back.n, d.held.n];
-  say("M9 deploys, take-backs and held ones are counted once each from the ship record and the Changes; a rehearsal and a program's own line are none", JSON.stringify(n(red1)) === JSON.stringify([6, 2, 1]), red1);
+  say("M9 only confirmed deployment records count as deploys, take-backs and holds", JSON.stringify(n(red1)) === JSON.stringify([5, 2, 1]), red1);
   const rows = (await call(h, "GET", red1.made.rows, t.ann!)).body, of = (r: string) => rows.rows.filter((x: any) => x.result === r).length, back = (await call(h, "GET", red1.taken_back.rows, t.ann!)).body, wait = (await call(h, "GET", red1.held.rows, t.ann!)).body;
-  say("M9 each number is its rows, with what became of each, and the deploy of a run opens that run and its trace", rows.total === 6 && back.total === 2 && wait.total === 1 && of("live") === 2 && of("taken back") === 2 && of("held for a yes") === 1 && of("replaced") === 1 && rows.rows.some((x: any) => x.run_id === "ship-run" && x.trace_id === tid), rows);
+  say("M9 each number is its rows, with what became of each, and the deploy of a run opens that run and its trace", rows.total === 5 && back.total === 2 && wait.total === 1 && of("accepted") === 1 && of("taken back") === 2 && of("held for a yes") === 1 && of("replaced") === 1 && rows.rows.some((x: any) => x.run_id === "ship-run" && x.trace_id === tid), rows);
+  say("M9 scoped signed deployment exposes exact history identity, while a legacy Change cannot impersonate it or promote rehearsal",
+    JSON.stringify(rows.rows.find((x: any) => x.id === exact)?.deployment) === JSON.stringify({ repo: "github.com/red/api", environment: "production", id: exact }) &&
+      !rows.rows.some((x: any) => x.id === "chg-far" || x.id === "chg-local-preview"), rows);
   const cat = await page(t.cat!), dan = await page(t.dan!);
   say("M9 an organisation counts only its own, and one with nothing held says 0 only where a record was read", JSON.stringify(n(cat)) === JSON.stringify([1, 0, 0]) && !JSON.stringify((await call(h, "GET", cat.made.rows, t.cat!)).body).includes("red/api") && dan.made.n === 0, [n(cat), n(dan)]);
   const tr = (await call(h, "GET", "/v1/runs/src-ship/ship-run/trace", t.ann!)).body;
@@ -466,6 +472,22 @@ for (const [who, token] of askers) {
   say("M9 the trace reports event continuity separately from tool coverage", tr.recording?.sequence === "continuous" && tr.recording.ended && tr.recording.tool_source === "none" && tr.recording.tools_reported === null, tr.recording);
   const local = await import(`${root}/loki-ts/src/measures/local.ts`), comp = await import(`${root}/loki-ts/src/measures/compute.ts`), lf = local.localFacts(red.dir, NOW), per = { from: at(30), to: at(-1) };
   say("M9 this checkout with no Hub counts the same ship record", JSON.stringify(["deploys", "rollbacks", "deploys_held"].map((x) => comp.rowsOf(x, lf, {}, per).length)) === JSON.stringify([5, 2, 1]), lf.deploys);
+  await ingest(h, "foreign-ship", "ship-run", eventsOf("ship-run", "blue/api", "verified_no_pr", 2, { trace_id: tid }));
+  const owned = await page("owner-token"), ownedRows = (await call(h, "GET", owned.made.rows, "owner-token")).body.rows;
+  const redMove = ownedRows.find((row: { id: string }) => row.id === exact);
+  say("M9 identical foreign run and trace identifiers cannot take over a signed public deployment",
+    redMove?.repo === "red/api" && redMove.source_id === "src-ship" && redMove.run_id === "ship-run", redMove);
+  say("M9 unclassified Change reports preserve their scoped count and exact date range outside signed counts",
+    red1.coverage?.state === "partial" && red1.coverage.reasons.includes("change_unconfirmed") && red1.made.change === null &&
+    red1.coverage.signed === 5 && red1.coverage.attributed_legacy === 0 &&
+    JSON.stringify(red1.coverage.unclassified) === JSON.stringify({ count: 3, first_at: at(6), last_at: at(1), reason: "change_unconfirmed" }), red1);
+  const reader = await page(t.bob!);
+  say("M9 admin and ordinary member see unclassified history separately from signed deployments and only in scope",
+    reader.coverage?.signed === 5 && reader.coverage.unclassified?.count === 3 && !cat.coverage?.unclassified, reader);
+  const csv = await call(h, "GET", "/v1/montrics.csv", t.ann!);
+  say("M9 CSV preserves the dated unclassified summary without adding any deployment rows",
+    csv.status === 200 && typeof csv.body === "string" && csv.body.includes(`unclassified_change_activity,Unclassified Change reports,3,Excluded from deployment and recovery counts,${at(6)},${at(1)},`) &&
+      csv.body.includes("deploys,Deploys,5,5 recorded,"), csv.body);
 }
 
 // Two isolated team histories. Use the existing signed ship fixture and seed
@@ -490,20 +512,50 @@ for (const [who, token] of askers) {
       h.db.$client.query("update runs set attested=1, sig_checked=1 where source_id=? and run_id=?").run(source, id);
       const commit = (i ? "a" : "b").repeat(40), bad = i === failure;
       ledger.appendShip(rec, { id: org + "-deploy-" + i, at: at(day, lead[i]!), kind: "deploy", target: "web", environment: "production",
-        commit, by: null, data: { end: bad ? "held" : "accepted", verified: true, ids: { run: id },
-          now: { commit, state: bad ? "held" : "live", healthy: !bad, url: null } } });
+        commit, by: null, data: { end: "accepted", verified: true, ids: { run: id },
+          now: { commit, state: "live", healthy: true, url: null } } });
+      if (bad) {
+        const observed = at(day, lead[i]! + 2);
+        ledger.appendShip(rec, { id: org + "-incident-" + i, at: observed, kind: "journey", target: "web", environment: "production",
+          commit, by: null, data: { act: "reported", deploy: org + "-deploy-" + i, observed_at: observed, boundary_sha256: "1".repeat(64), sha256: "2".repeat(64),
+            payment_failure: { team, orders: ["3".repeat(64)] } } });
+        if (org === "blue") {
+          const later = at(day, lead[i]! + 3);
+          ledger.appendShip(rec, { id: org + "-second-incident-" + i, at: later, kind: "journey", target: "web", environment: "production",
+            commit, by: null, data: { act: "reported", deploy: org + "-deploy-" + i, observed_at: later,
+              boundary_sha256: "4".repeat(64), sha256: "5".repeat(64), payment_failure: { team, orders: ["6".repeat(64)] } } });
+        }
+      }
     }
+    return rec;
   };
-  await put("red", "alpha", [45, 15], 0);
-  await put("blue", "beta", [15, 45], 1);
+  const redRecord = await put("red", "alpha", [45, 15], 0);
+  const blueRecord = await put("blue", "beta", [15, 45], 1);
+  ledger.appendShip(blueRecord, { id: "synthetic-blue-move", at: at(4), kind: "deploy", target: "web", environment: "production",
+    commit: "a".repeat(40), by: null, data: { end: "accepted", scope: "offline_simulation", verified: true, ids: { run: "blue-run-1" } } });
   const read = async (team: string, token: string) => (await call(h, "GET",
     `/v1/montrics?team=${team}&from=${at(10)}&to=${at(1)}`, token)).body.delivery_baseline;
   const a = (await read("alpha", tokens.ann!))?.comparisons[0], b = (await read("beta", tokens.cat!))?.comparisons[0];
   say("team baseline keeps opposite trends separate", a?.delta?.delivery_minutes === -30 && b?.delta?.delivery_minutes === 30 &&
     a?.cohort.repo === "red/baseline" && b?.cohort.repo === "blue/baseline", [a, b]);
-  say("an unfinished incident supplies no recovery time", b?.current.recovery_minutes.missing === 1 &&
+  say("two signed open incidents on one accepted deployment count as one failed deployment", b?.current.failures.n === 1 && b?.current.failures.value === 1, b);
+  say("a rehearsal scope cannot add to the real deployment cohort even without a rehearsal flag", b?.current.deployments === 1, b);
+  say("unfinished incidents supply no recovery time", b?.current.recovery_minutes.missing === 1 &&
     b?.current.recovery_minutes.value === null && b?.delta?.recovery_minutes === null, b);
   say("no foreign comparison", await read("beta", tokens.ann!) === null && await read("alpha", tokens.bob!) === null);
+  const peerCheckout = join(scratch, "same-slug-enterprise");
+  mkdirSync(peerCheckout, { recursive: true });
+  execFileSync("git", ["-C", peerCheckout, "init", "-q"]);
+  execFileSync("git", ["-C", peerCheckout, "remote", "add", "origin", "https://github.enterprise.test/red/baseline.git"]);
+  rr.registerCheckout(redRecord, peerCheckout, "user");
+  const collisionOnly = await read("alpha", tokens.ann!);
+  say("a known same-slug enterprise checkout invalidates hostless comparison even without its own ship record",
+    collisionOnly?.partial && collisionOnly.missing.history === 1 && collisionOnly.comparisons.length === 0, collisionOnly);
+  const generalCollision = (await call(h, "GET", "/v1/montrics?repo=red%2Fbaseline", tokens.ann!)).body.deploys;
+  say("an ambiguous same-slug deployment rollup is explicitly unmeasured even without an enterprise ship journal",
+    generalCollision?.coverage?.state === "unavailable" && generalCollision.coverage.reasons.includes("repository_scope") &&
+    generalCollision.made.n === 0 && generalCollision.made.value === null, generalCollision);
+  execFileSync("git", ["-C", peerCheckout, "remote", "set-url", "origin", "https://github.com/red/baseline.git"]);
   const collision = await ingest(h, "blue-worker", "blue-run-0",
     [ev("blue-run-0", 1, at(15, 1), "stage.completed", { title: "Different intake" }, "intake")]);
   const conflicted = await read("beta", tokens.cat!);
@@ -513,7 +565,96 @@ for (const [who, token] of askers) {
   h.db.$client.query("update runs set sig_checked=0 where run_id='red-run-0'").run();
   const partial = await read("alpha", tokens.ann!);
   say("no inference from an unchecked baseline", partial?.missing.links === 1 && partial.comparisons[0]?.delta === null, partial);
+  ledger.appendShip(redRecord, { id: "wrong-host-deploy", at: at(4), kind: "deploy", target: "web", environment: "production",
+    commit: "a".repeat(40), by: null, data: { end: "accepted", verified: true,
+      incident_scope: { enrollment_id: "enterprise", host: "github.enterprise.test", repo: "red/baseline", org: "red",
+        team: "alpha", project: "project", app_id: 1, installation_id: 2, account_id: 3, repository_id: 4 } } });
+  const mixed = await read("alpha", tokens.ann!);
+  say("enrolled evidence in a public journal cannot silently become a healthy hostless comparison",
+    mixed?.partial && mixed.missing.history === 1 && mixed.comparisons.length === 0, mixed);
+  const generalMixed = (await call(h, "GET", "/v1/montrics?repo=red%2Fbaseline", tokens.ann!)).body.deploys;
+  say("general deployment rollup keeps enrolled lines out of the hostless public counts",
+    generalMixed?.coverage?.state === "unavailable" && generalMixed.made.value === null, generalMixed);
+  const appendBlue = (id: string, target: string, extra = {}) => ledger.appendShip(blueRecord, { id, at: at(4), kind: "deploy", target,
+    environment: "production", commit: "a".repeat(40), by: null, data: { end: "accepted", verified: true,
+      ids: { run: "blue-run-1" }, now: { commit: "a".repeat(40), state: "live", healthy: true, url: null }, ...extra } });
+  appendBlue("blue-foreign-trace", "web", { trace_id: "9".repeat(32) });
+  const wrongTrace = await read("beta", tokens.cat!);
+  say("a signed deployment naming a different trace cannot borrow the verified run of the same ID",
+    wrongTrace?.missing.links === 2 && wrongTrace.comparisons[0]?.current.deployments === 1, wrongTrace);
+  const forBlue = async () => (await call(h, "GET", `/v1/montrics?repo=blue%2Fbaseline&from=${at(19)}&to=${at(1)}`, tokens.cat!)).body.deploys;
+  const beforeDuplicate = await forBlue();
+  appendBlue("ambiguous-blue-move", "first-target");
+  appendBlue("ambiguous-blue-move", "second-target");
+  const duplicateBaseline = await read("beta", tokens.cat!), duplicateRollup = await forBlue();
+  say("duplicate signed terminal identity withdraws both target claims without hiding other deployments",
+    duplicateBaseline?.missing.history === 1 && duplicateBaseline.comparisons.length === 1 &&
+    duplicateRollup?.coverage?.reasons.includes("journal_unconfirmed") && duplicateRollup.made.n === beforeDuplicate?.made.n,
+    [duplicateBaseline, duplicateRollup]);
   h.close();
+}
+
+// Enterprise rollups use the same enrolled viewer and exact repository as the
+// incident reader; the provider seam answers only with a synthetic identity.
+{
+  const ledger = await import(`${root}/loki-ts/src/ship/ledger.ts`), rr = await import(`${root}/loki-ts/src/util/repo_record.ts`);
+  const dir = join(scratch, "enterprise-montrics"), repo = "red/payments", host = "github.enterprise.test";
+  const scope = { enrollment_id: "approved-read", org: "red", project: "payments", team: "billing", host, repo,
+    app_id: 1, installation_id: 2, account_id: 3, repository_id: 4 };
+  const key = `${host}/${repo}`;
+  mkdirSync(join(dir, ".loki"), { recursive: true });
+  execFileSync("git", ["-C", dir, "init", "-q"]);
+  execFileSync("git", ["-C", dir, "remote", "add", "origin", `https://${key}.git`]);
+  writeFileSync(join(dir, ".loki/policies.json"), JSON.stringify({ scope: { team: "billing" }, production: { targets: [] } }));
+  let revoked = false, changed = false, probes = 0;
+  const { a: h, tokens } = hub({ repoDir: dir, loopbackOnly: true,
+    incidentEnrollment: (viewer: { host: string; repo: string; org: string | null; user: string | null }) =>
+      !revoked && viewer.host === host && viewer.repo === repo &&
+      (viewer.org === null && viewer.user === null || viewer.org === "red" && ["ann", "bob"].includes(viewer.user ?? "")) ? scope : null,
+    incidentProvider: async (expected: typeof scope) => {
+      probes++;
+      return changed ? { ...expected, repository_id: expected.repository_id + 1 } : expected;
+    },
+  });
+  try {
+    tn.addProjectRepos(h.db, { orgId: scope.org, projectId: scope.project, repos: [repo] });
+    tn.createTeam(h.db, { orgId: scope.org, id: scope.team });
+    tn.addTeamRepos(h.db, { orgId: scope.org, teamId: scope.team, repos: [repo] });
+    tn.addTeamMember(h.db, { orgId: scope.org, teamId: scope.team, userId: "ann" });
+    tn.addTeamMember(h.db, { orgId: scope.org, teamId: scope.team, userId: "bob" });
+    const rootDir = rr.repoRecord(dir).dir, commit = "b".repeat(40);
+    const put = (when: string, enrollment: typeof scope, wrong = false) => {
+      const id = ledger.newShipId(new Date(when));
+      ledger.appendShip(rootDir, { kind: "deploy", id, at: when, target: "orders", environment: "staging", commit, by: null,
+        data: { end: "accepted", rehearsal: false, provider: "pipeline", statement: `deploys/${id}.json`, incident_scope: enrollment } });
+      ledger.writeStatement(rootDir, id, { kind: "deploy", id, end: "accepted", target: "orders", destination: "staging", head_sha: commit,
+        provider: "pipeline", rehearsal: false, finished_at: when, recorded_at: when,
+        incident_scope: wrong ? { ...enrollment, repository_id: enrollment.repository_id + 1 } : enrollment });
+    };
+    put(at(3), scope);
+    put(at(2), { ...scope, enrollment_id: "other-enrollment", repository_id: 40 });
+    const read = (token: string, requested = key) =>
+      call(h, "GET", `/v1/montrics/installation?repo=${encodeURIComponent(requested)}&from=${at(5)}&to=${at(1)}`, token);
+    const selected = await read(tokens.ann!), member = await read(tokens.bob!);
+    say("installation metrics report the same scoped signed count to an authorized administrator and member",
+      selected.status === 200 && member.status === 200 && selected.body.state === "recorded" && selected.body.counts.total === 1 &&
+      selected.body.counts.staging === 1 && JSON.stringify(selected.body) === JSON.stringify(member.body) &&
+      !JSON.stringify(selected.body).includes(scope.enrollment_id), selected.body);
+    const before = probes;
+    const foreign = await read(tokens.cat!), wrongHost = await read(tokens.ann!, "elsewhere.example.test/" + repo), hostless = await read(tokens.ann!, repo);
+    say("foreign tenant, different host and hostless selection cannot reveal installation counts or call the configured provider",
+      foreign.status === 403 && wrongHost.status === 403 && hostless.status === 400 && probes === before, [foreign.status, wrongHost.status, hostless.status]);
+    put(at(2, 1), scope, true);
+    const partial = await read(tokens.ann!);
+    say("a signed statement from another immutable repository does not qualify and explicitly limits coverage",
+      partial.status === 200 && partial.body.state === "partial" && partial.body.counts.total === 1, partial.body);
+    changed = true;
+    const providerChanged = await read(tokens.ann!);
+    changed = false; revoked = true;
+    const enrollmentRemoved = await read(tokens.ann!);
+    say("changed provider identity or withdrawn enrollment holds the same selection",
+      providerChanged.status === 403 && enrollmentRemoved.status === 403 && !providerChanged.body.counts && !enrollmentRemoved.body.counts);
+  } finally { h.close(); }
 }
 
 // ---- a removal is told in the period it happened in ----
@@ -632,6 +773,11 @@ for (const [who, token] of askers) {
   say("9.5 one merge includes the earlier failure, one invoice and one review, with repair unpriced",
     result.accepted === 1 && result.tries === 2 && result.known_usd === 3.5 && result.missing === 1 &&
     result.total_usd === null && result.per_accepted_usd === null && result.stages.some((s: any) => s.stage === "Repair" && s.missing === 1), result);
+  a.db.$client.query("update runs set cost_usd=null, partial_usd=5 where source_id='src-cost' and run_id='retry'").run();
+  (await import(`${cp}/server/montrics_facts.ts`)).forgetFacts(a.db);
+  const period = (await call(a, "GET", `/v1/montrics?from=${at(7)}&to=${at(0)}`, tokens.ann!)).body;
+  say("9.5 incomplete period spend cannot quote full unit cost",
+    period.six.some((m: any) => m.id === "delivered" && m.n === 1) && period.cost_per_delivered === "Not measured in full", period.cost_per_delivered);
   const { a: isolated, tokens: users } = hub();
   const partial = eventsOf("partial", "red/api", "running", 3, issue);
   partial.push(
@@ -658,4 +804,27 @@ for (const [who, token] of askers) {
   say("9.5 a missing period is rejected", invalid.status === 400, invalid.body);
   const earlier = (await call(a, "GET", `/v1/montrics/accepted-cost?from=${at(12)}&to=${at(4)}`, tokens.ann!)).body;
   say("9.5 a period before the merge has no accepted work", earlier.accepted === 0 && earlier.per_accepted_usd === null, earlier);
+}
+
+{
+  const { a, tokens } = hub();
+  const pr = "https://github.com/red/api/pull/199", issue_ref = "red/api#199";
+  for (const [run, days, merge] of [["retry-a", 4, false], ["retry-b", 3, true]] as const) {
+    const own = eventsOf(run, "red/api", "running", days, { issue_ref });
+    own.push(
+      ev(run, 2, at(days, 2), "cost", { session_id: "build", invoice_id: "exact-provider-charge", usd: 2 }, "implement"),
+      ev(run, 3, at(days, 3), "run.completed", { verdict: merge ? "VERIFIED" : "FAILED", cost_usd: 2, ...(merge ? { pr_url: pr } : {}) }),
+    );
+    await ingest(a, "src-cost", run, own);
+  }
+  a.db.insert(schema.prState).values({ prUrl: pr, state: "merged", draft: 0, mergedAt: at(2), checkedAt: at(1) }).run();
+  const perRun = await call(a, "GET", "/v1/cost/run?source=src-cost&run=retry-b", tokens.ann!);
+  const perChange = await call(a, "GET", `/v1/montrics/accepted-cost?from=${at(7)}&to=${at(0)}`, tokens.ann!);
+  say("9.5 the run detail and company metrics count an invoice once across two tries",
+    perRun.body.bought?.tries === 2 && perRun.body.bought?.per_merged_usd === 2 &&
+    perChange.body.tries === 2 && perChange.body.per_accepted_usd === 2, [perRun.body.bought, perChange.body]);
+  a.db.$client.query("update runs set cost_usd=null, partial_usd=0, measured_sessions=1 where source_id='src-cost' and run_id='retry-b'").run();
+  const missing = await call(a, "GET", "/v1/cost/run?source=src-cost&run=retry-b", tokens.ann!);
+  say("9.5 no retained subtotal does not become measured zero",
+    missing.body.spent_usd === null && missing.body.spend_coverage === "partial" && missing.body.bought?.per_merged_usd === null, missing.body);
 }

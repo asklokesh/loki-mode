@@ -361,4 +361,5 @@ await leg("an offline organisation restore checks references and audit links, pr
   eq([rows(dst, "a"), rows(dst, "b")], [rows(src, "a"), before], "all rows and original audit ids");
 });
 for (const l of out) console.log(l);
+if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
 process.exit(0);

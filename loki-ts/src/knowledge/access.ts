@@ -103,7 +103,7 @@ export function allowedSources(store: KnowledgeStore, who: Who, only?: string): 
   }
   if (stale.length > 0) {
     const names = stale.map((s) => s.name).join(", ");
-    throw new KnowledgeRefusal("stale_snapshot", `Refused: who can read ${names} was last checked too long ago, or never. Check it again: loki knowledge sync ${stale.length === 1 ? stale[0]!.name : ""}`.trim());
+    throw new KnowledgeRefusal("stale_snapshot", `Refused: current read permissions for ${names} could not be verified. Refresh the permission snapshot: loki knowledge sync ${stale.length === 1 ? stale[0]!.name : ""}`.trim());
   }
   if (only !== undefined && out.length === 0) throw new KnowledgeRefusal("unknown_source", `No source named ${only} that you can read. See: loki knowledge sources`);
   return out;

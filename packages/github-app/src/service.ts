@@ -1,6 +1,11 @@
 // The service core: the Octokit App (official `octokit` package: JWT, installation tokens, webhook signature check), the rate-limit-aware client,
 // the queue, the two webhook handlers, and the startup pass. Nothing is stored: GitHub already keeps the installations and their repositories.
 import { App, Octokit } from "octokit";
+import { lstatSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { join } from "node:path";
+import { incidentProviderPin, type IncidentProvider, type IncidentProviderScope } from "../../../loki-ts/src/util/code_host.ts";
+import { incidentConnectorHandler, openIncidentAuthority } from "../../../loki-ts/src/util/incident_connector.ts";
 import { installUrl, type Config } from "./config.ts";
 import { errText, type Log } from "./log.ts";
 import { ALL, InstallQueue, type Item } from "./queue.ts";
@@ -29,6 +34,86 @@ export interface Service {
   startupPass(): Promise<void>;
   /** The link that installs the App, from APP_SLUG or one call to GitHub (which gives the App's own page address); undefined when neither is known. */
   installLink(): Promise<string | undefined>;
+}
+
+type IncidentReaders = [cfg: Pick<Config, "appId" | "hostInfo">, app: Pick<Octokit, "request">,
+  installation: Pick<Octokit, "request"> & { installationId: number }];
+
+function incidentReaderScope(scope: IncidentProviderScope, { appId, hostInfo }: IncidentReaders[0],
+    app: IncidentReaders[1], installation: IncidentReaders[2]) {
+  const pin = incidentProviderPin(scope), web = hostInfo.web, api = hostInfo.api;
+  if (!pin || !api || pin.host !== hostInfo.host || pin.app_id !== appId || pin.installation_id !== installation.installationId ||
+      web !== "https://" + pin.host || api !== web + "/api/v3" ||
+      app.request.endpoint.DEFAULTS.baseUrl !== api || installation.request.endpoint.DEFAULTS.baseUrl !== api) return null;
+  return { pin, web, api };
+}
+
+/** Inject already authenticated App and installation readers for one server-side enrollment.
+ * This performs only metadata GETs. It never starts the service or falls back to webhook inventory. */
+export function incidentIdentityProvider(...readers: IncidentReaders): IncidentProvider {
+  const [, app, installation] = readers;
+  return async (scope, signal) => {
+    try {
+      const current = incidentReaderScope(scope, ...readers);
+      if (!current || signal.aborted) return null;
+      const { pin, web, api } = current;
+      const [owner, repo] = pin.repo.split("/");
+      if (!owner || !repo) return null;
+      const params = { owner, repo, baseUrl: api, headers: { "cache-control": "no-cache, no-store" },
+        request: { signal, redirect: "error" as const, retries: 0 } };
+      const fresh = (r: { status: number; url: string; headers: Record<string, string | number | undefined> }, suffix: string) =>
+        !signal.aborted && r.status === 200 && r.url === api + "/repos/" + pin.repo + suffix &&
+        (r.headers.age === undefined || r.headers.age === "0" || r.headers.age === 0) &&
+        typeof r.headers.date === "string" && Math.abs(Date.now() - Date.parse(r.headers.date)) <= 60_000;
+      // A readable repository alone does not prove the App is still installed for it.
+      const membership = async () => {
+        const response = await app.request("GET /repos/{owner}/{repo}/installation", params);
+        const i = response.data;
+        if (!fresh(response, "/installation") || i.id !== pin.installation_id || i.app_id !== pin.app_id ||
+            i.target_type !== "Organization" || i.target_id !== pin.account_id || !i.account || i.account.id !== pin.account_id ||
+            !("login" in i.account) || i.account.login.toLowerCase() !== owner ||
+            i.suspended_at !== null || i.suspended_by !== null || !["all", "selected"].includes(i.repository_selection) ||
+            typeof i.updated_at !== "string" || !Number.isFinite(Date.parse(i.updated_at))) return null;
+        return i.repository_selection + "/" + i.updated_at;
+      };
+      const before = await membership();
+      if (!before || signal.aborted) return null;
+      const response = await installation.request("GET /repos/{owner}/{repo}", params);
+      const r = response.data;
+      if (!fresh(response, "") || r.archived !== false || r.disabled !== false || r.id !== pin.repository_id ||
+          r.owner.id !== pin.account_id || r.owner.login.toLowerCase() !== owner || r.name.toLowerCase() !== repo ||
+          r.full_name.toLowerCase() !== pin.repo || r.html_url !== web + "/" + r.full_name) return null;
+      return await membership() === before ? pin : null;
+    } catch { return null; }
+  };
+}
+
+/** Explicit opt-in for an operator embedding existing authenticated readers.
+ * The caller owns shutdown. Never replace even a stale socket or start a webhook service. */
+export async function listenForIncidentReads(dir: string, keyPin: string, ...readers: IncidentReaders): Promise<Server> {
+  const authority = openIncidentAuthority(dir, keyPin), enrolled = authority?.current();
+  if (!authority || !enrolled || authority.socket !== join(dir, "incident.sock") ||
+      process.platform === "win32" || Buffer.byteLength(authority.socket) > 103)
+    throw new Error("A current private incident enrollment and short local socket path are required.");
+  if (!incidentReaderScope(enrolled.scope, ...readers) || lstatSync(authority.socket, { throwIfNoEntry: false }))
+    throw new Error("Incident enrollment, installation or local socket could not be confirmed.");
+  const server = createServer(incidentConnectorHandler(authority, incidentIdentityProvider(...readers)));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(authority.socket, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  try {
+    const socket = lstatSync(authority.socket);
+    if (!socket.isSocket() || socket.uid !== process.getuid?.() || authority.current()?.digest !== enrolled.digest)
+      throw new Error("Incident socket or enrollment changed during startup.");
+    return server;
+  } catch (error) {
+    server.close();
+    throw error;
+  }
 }
 
 export function createService(cfg: Config, log: Log, sleep: (ms: number) => Promise<void> = sleepReal): Service {

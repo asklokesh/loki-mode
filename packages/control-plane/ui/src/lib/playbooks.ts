@@ -4,7 +4,7 @@ import { getExpected } from "./expected";
 import { hubGet } from "./pages";
 
 export interface PlaybookRow { id: string; name: string; by: string; from_run: string | null; at: string; runs: number; removed: boolean; body: string }
-export interface PlaybooksAnswer { playbooks: PlaybookRow[]; say: string; can: { write: boolean; run: boolean } }
+export interface PlaybooksAnswer { playbooks: PlaybookRow[]; say: string; can: { write: boolean; run: boolean }; start_receipts?: boolean }
 
 const at = (id: string): string => `/v1/playbooks/${encodeURIComponent(id)}`;
 export const getPlaybooks = (): Promise<PlaybooksAnswer> => hubGet<PlaybooksAnswer>("/v1/playbooks");
@@ -13,4 +13,5 @@ export const savePlaybook = (name: string, sourceId: string, runId: string): Pro
 export const removePlaybook = (id: string): Promise<PlaybooksAnswer> => sendJson("DELETE", at(id), {});
 export const restorePlaybook = (id: string): Promise<PlaybooksAnswer> => sendJson("POST", `${at(id)}/restore`, {});
 export const expectedCost = (repo: string, goal: string): Promise<{ output: string }> => getExpected(repo, goal).then((r) => ({ output: r.say }));
-export const runPlaybook = (id: string, repo: string, goal: string): Promise<{ say: string; item_id: string }> => sendJson("POST", `${at(id)}/run`, { repo, goal, yes: true });
+export const runPlaybook = (id: string, repo: string, goal: string, requestId?: string): Promise<{ say: string; item_id: string }> =>
+  sendJson("POST", `${at(id)}/run`, { repo, goal, yes: true, ...(requestId ? { request_id: requestId } : {}) });

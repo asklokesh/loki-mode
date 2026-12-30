@@ -5,6 +5,21 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # netlog reads what a container run's record says: a stand-in docker answers for the daemon and the image, so no row hangs on Docker running here
 mkdir -p "$T/docker-bin" && printf '#!/bin/sh\necho 1.0\n' > "$T/docker-bin/docker" && chmod 755 "$T/docker-bin/docker"
 for k in netlog watch grants identity trust trace hub; do
+    if [ "${1:-}" = --enterprise-supplement ]; then
+        case "$k" in
+            # traces and decompose-and-intake already own these in the 49.
+            trace|hub) continue ;;
+            netlog)
+                [ -x "$T/docker-bin/docker" ] || { bad "safe-netlog Docker stand-in missing"; continue; }
+                PATH="$T/docker-bin:$PATH" _min_supplement_case safe-netlog 'hosts|ok a fix round asks again which hosts are allowed' ;;
+            watch) _min_supplement_case safe-watch 'stop|ok the run is held before the Hub is asked, and the stop says why' ;;
+            grants) _min_supplement_case safe-grants 'lift|ok after the lift the leave counts again' 'pr|ok pr.open detail is unchanged' ;;
+            identity) _min_supplement_case safe-identity "revoked|ok the Hub refuses the ended session's token" 'trailer|ok a name cannot open a second trailer' ;;
+            trust) _min_supplement_case safe-trust 'labels|ok nothing that gives a label reads it' ;;
+            *) bad "unclassified safe-$k" ;;
+        esac
+        continue
+    fi
     f="$ROOT/tests/min/fixtures/safe-$k.ts"
     if [ ! -f "$f" ]; then
         echo "skipped: safe-$k (no fixture)"

@@ -25,14 +25,22 @@ export async function addressRefusal(address: string): Promise<string | null> {
 }
 
 export async function sendEvent(address: string, secret: string | null, e: OutEvent): Promise<AdapterResult> {
+  let attempted = false;
   try {
     const no = await addressRefusal(address);
     if (no) return { ok: false, reason: no, retryable: false };
     const body = JSON.stringify(e);
-    const r = await fetch(address, { method: "POST", headers: { "content-type": "application/cloudevents+json; charset=utf-8", ...(secret ? webhookHeaders(secret, e.id, body) : {}) }, body, redirect: "manual" });
+    const headers = { "content-type": "application/cloudevents+json; charset=utf-8", ...(secret ? webhookHeaders(secret, e.id, body) : {}) };
+    attempted = true;
+    const r = await fetch(address, { method: "POST", headers, body, redirect: "manual", signal: AbortSignal.timeout(20_000) });
     if (r.status >= 200 && r.status < 300) return { ok: true, value: undefined };
-    return { ok: false, reason: `the address answered ${r.status}, so the event was not taken`, retryable: r.status === 408 || r.status === 429 || r.status >= 500 };
-  } catch { return { ok: false, reason: "the address could not be reached", retryable: true }; }
+    if (r.status === 408 || r.status >= 500) return { ok: false, reason: `the address answered ${r.status} and did not confirm receipt`, retryable: true, unsure: true };
+    return { ok: false, reason: `the address answered ${r.status} and refused the event`, retryable: r.status === 429 };
+  } catch {
+    return attempted
+      ? { ok: false, reason: "the address did not confirm receipt of the event", retryable: true, unsure: true }
+      : { ok: false, reason: "the event could not be prepared for delivery", retryable: true };
+  }
 }
 
 /** A receiver that stands in for a real one: /refused says no, /slow gives up on the request, any other path takes a well formed event. */

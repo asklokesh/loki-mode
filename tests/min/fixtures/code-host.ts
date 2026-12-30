@@ -1,11 +1,13 @@
 // The code host contract on every host Loki can run against without a real one: plain git and the stand-in forge (the whole conformance list), then GitHub through a
 // stand-in gh. New file: tests/min/adapters.sh is the test that owns the adapters; this is its code host leg. Prints one "OK ..." or "NO ..." line per check.
+import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { createHmac } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, createHmac } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { githubAdapter, observeMergeQueue } from "../../../loki-ts/src/integrations/github.ts";
+import { githubAdapter, observeEnterpriseMergeQueue, observeMergeQueue } from "../../../loki-ts/src/integrations/github.ts";
+import type { GhExec } from "../../../loki-ts/src/integrations/github.ts";
 import { codeHostConformance, runCodeHostConformance } from "../../../loki-ts/src/integrations/code_host_conformance.ts";
 import { CODE_HOSTS, codeHost, codeHostSays } from "../../../loki-ts/src/integrations/code_hosts.ts";
 import { HOST_CALLS } from "../../../loki-ts/src/integrations/adapter.ts";
@@ -262,6 +264,70 @@ for (const kind of ["gitlab", "forgejo"] as const) {
   rmSync(dir, { recursive: true, force: true });
 }
 
+// The protected single checkout has its own approval digest and no workspace grant.
+{
+  const { protectedWriterGroup } = await import("../../../loki-ts/src/integrations/git_plain.ts");
+  const { singleWriterDigest } = await import("../../../loki-ts/src/plan/record.ts");
+  const root = realpathSync(mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-host-single.")));
+  try {
+    const dir = join(root, "local repo"), groups = join(root, "groups");
+    const git = (...args: string[]) => gitOut(["-c", "core.hooksPath=/dev/null", ...args], dir);
+    mkdirSync(dir);
+    git("init", "--quiet", "-b", "main");
+    git("remote", "add", "origin", "https://github.enterprise.test/o/r.git");
+    const commit = (text: string) => {
+      writeFileSync(join(dir, "ready.txt"), text);
+      git("add", "ready.txt");
+      git("commit", "--quiet", "-m", text);
+      return git("rev-parse", "HEAD");
+    };
+    const base = commit("base");
+    git("checkout", "--quiet", "-b", "loki/proposed");
+    const head = commit("ready");
+    const member = { alias: ".", host: "github.enterprise.test", repo: "o/r", base_ref: "refs/heads/main", base_sha: base, start_sha: base, head };
+    const single_sha256 = singleWriterDigest(member);
+    assert.ok(single_sha256);
+    const grant = { assignment_sha256: "1".repeat(64), scope_kind: "single_repository" as const, single_sha256,
+      writer_terminal_sha256: "2".repeat(64), composite_sha256: "3".repeat(64), approval_sha256: "4".repeat(64), members: [{ ...member, dir }] };
+    const bare = join(groups, grant.assignment_sha256 + ".git");
+    let active = true;
+    const open = (mode: "inspect" | "advance" | "read") => protectedWriterGroup(groups, grant, mode, () => active);
+    const proposal = open("inspect");
+    assert.ok(proposal && !proposal.current() && !existsSync(groups));
+    assert.equal(proposal.receipt.single_sha256, single_sha256);
+    assert.ok(!("workspace_sha256" in proposal.receipt) && !("heads_sha256" in proposal.receipt));
+    const mix = { workspace_sha256: "5".repeat(64), heads_sha256: "6".repeat(64) };
+    const { scope_kind, single_sha256: omitted, ...common } = grant;
+    for (const invalid of [{ ...grant, ...mix }, { ...common, ...mix }, { ...common, scope_kind }, { ...common, single_sha256: omitted },
+      { ...grant, single_sha256: "7".repeat(64) }, { ...grant, members: [{ ...member, dir, alias: "other" }] },
+      { ...grant, members: [...grant.members, { ...member, alias: "extra", dir }] }]) {
+      assert.equal(protectedWriterGroup(groups, invalid as typeof grant, "inspect", () => true), null);
+    }
+    mkdirSync(groups, { mode: 0o700 });
+    active = false;
+    assert.equal(open("advance"), null);
+    assert.ok(!existsSync(bare));
+    active = true;
+    const merged = open("advance"), reopened = open("read");
+    assert.ok(merged && reopened && merged.current() && reopened.current());
+    assert.equal(merged.receipt_sha256, proposal.receipt_sha256);
+    assert.equal(reopened.receipt_sha256, proposal.receipt_sha256);
+    assert.equal(git("rev-parse", "refs/heads/main"), base);
+    assert.equal(gitOut(["rev-parse", "refs/heads/rehearsal/writer-0"], bare), head);
+    const archive = join(bare, "writer-0.tar"), bytes = readFileSync(archive);
+    assert.deepEqual(reopened.archives, [bytes]);
+    assert.deepEqual(reopened.receipt.members, [{ ...member, tree: git("rev-parse", "HEAD^{tree}"),
+      archive_sha256: createHash("sha256").update(bytes).digest("hex") }]);
+    assert.equal(protectedWriterGroup(groups, { ...grant, approval_sha256: "8".repeat(64) }, "read", () => true), null);
+    active = false;
+    assert.equal(reopened.current(), false);
+    active = true;
+    writeFileSync(archive, "changed");
+    assert.ok(!merged.current() && !open("read") && !open("advance"));
+    assert.equal(readFileSync(archive, "utf8"), "changed");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
 // a fast-forward merge names no commit of its own: git on this machine says the head is in the base, else the merged commit stays unread
 {
   const { localDeps } = await import("../../../loki-ts/src/ship/deliver_local.ts");
@@ -441,6 +507,67 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
     mergeCommit: null, autoMergeRequest: null, mergeQueue: { id: "MQ_1" }, isInMergeQueue: false, mergeQueueEntry: null };
   const entry = { id: "MQE_1", state: "AWAITING_CHECKS", pullRequest: { id: pullRequestId },
     baseCommit: { oid: baseTip }, headCommit: { oid: "d".repeat(40) } };
+  {
+    const repoDir = mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-ghes-observe."));
+    try {
+      const host = "github.enterprise.test", pinnedOrigin = `https://${host}/o/r.git`;
+      gitOut(["init", "-q"], repoDir);
+      gitOut(["remote", "add", "origin", pinnedOrigin], repoDir);
+      const enterprise = { repoDir, pinnedOrigin, host, repositoryId: 481, branch: "main",
+        env: { GH_HOST: host, GH_TOKEN: "cloud-only", GITHUB_TOKEN: "cloud-only" }, pr: { change: "7", head } };
+      const graph = (pr: unknown = pull, databaseId: unknown = 481) =>
+        ({ data: { repository: { nameWithOwner: "o/r", databaseId, pullRequest: pr } } });
+      const fixture = (reply: unknown = graph(), finalId = 481) => {
+        let calls = 0, repoReads = 0;
+        const gh: GhExec = async (argv, env, timeout, cap) => {
+          calls++;
+          assert.deepEqual(argv.slice(0, 3), ["api", "--hostname", host]);
+          assert.equal(env?.GH_HOST, host);
+          assert.equal(env?.GH_TOKEN, undefined);
+          assert.equal(env?.GITHUB_TOKEN, undefined);
+          assert.equal(timeout, 15_000);
+          assert.equal(cap, 262_144);
+          const path = argv[3];
+          if (path === "graphql") {
+            assert.ok(argv[5]?.startsWith("query=query("));
+            assert.ok(argv[5]?.includes("nameWithOwner databaseId"));
+            assert.deepEqual(argv.slice(6), ["-f", "owner=o", "-f", "name=r", "-F", "number=7"]);
+          } else {
+            assert.equal(argv.length, 4);
+            assert.ok(path === "repos/o/r" || path === "repos/o/r/rules/branches/main");
+          }
+          const body = path === "graphql" ? reply : path === "repos/o/r" ?
+            { id: ++repoReads === 3 ? finalId : 481, full_name: "o/r", allow_auto_merge: true } : queue;
+          return { code: 0, stdout: JSON.stringify(body), stderr: "" };
+        };
+        return { gh, count: () => calls };
+      };
+      const current = fixture(graph({ ...pull, isInMergeQueue: true, mergeQueueEntry: entry }));
+      const read = await observeEnterpriseMergeQueue(enterprise, "loki/merge", current.gh);
+      say(read.state === "queue_configured" && read.observation_only && !read.may_merge && "repository_id" in read &&
+        read.repository_id === 481 && "pull" in read && read.pull?.entry === entry.id && current.count() === 5,
+        "GHES: same-host fixed read calls observe the exact repository and pull head");
+      for (const wrong of [{ repositoryId: 0 }, { repositoryId: -1 }, { repositoryId: Number.MAX_SAFE_INTEGER + 1 },
+        { host: "other.enterprise.test" }, { env: { GH_HOST: "other.enterprise.test" } },
+        { pinnedOrigin: "https://other.enterprise.test/o/r.git" }, { repoDir: repo }]) {
+        const unused = fixture();
+        say((await observeEnterpriseMergeQueue({ ...enterprise, ...wrong }, "loki/merge", unused.gh)).state === "unknown" &&
+          unused.count() === 0, "GHES: invalid origin, host or repository ID stays unknown before a request");
+      }
+      for (const response of [graph(null), graph(pull, 482), graph(pull, null), graph({ ...pull, headRefOid: baseTip }),
+        graph({ ...pull, mergeQueueEntry: undefined }), graph({ ...pull, autoMergeRequest: {} }), { ...graph(), errors: [{ message: "partial" }] }]) {
+        say((await observeEnterpriseMergeQueue(enterprise, "loki/merge", fixture(response).gh)).state === "unknown",
+          "GHES: missing, conflicting or partial PR records stay unknown");
+      }
+      say((await observeEnterpriseMergeQueue(enterprise, "loki/merge", fixture(graph(), 482).gh)).state === "unknown",
+        "GHES: a same-named replacement repository cannot keep the previous observation");
+      const untouched = fixture(), cloudQueue = githubAdapter({ gh: untouched.gh });
+      const enterpriseMutation = { ...input, repoDir, pinnedOrigin, env: enterprise.env };
+      say(!(await cloudQueue.queueState!(enterpriseMutation)).ok &&
+        !(await cloudQueue.enqueuePullRequest!(enterpriseMutation)).ok && untouched.count() === 0,
+        "GHES: cloud queue state and enqueue paths still refuse before calling the host");
+    } finally { rmSync(repoDir, { recursive: true, force: true }); }
+  }
   const reply = { data: { enqueuePullRequest: { clientMutationId: request, mergeQueueEntry: {
     id: entry.id, pullRequest: { ...pull, repository: { nameWithOwner: "o/r" } },
   } } } };

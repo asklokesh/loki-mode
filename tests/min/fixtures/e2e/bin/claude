@@ -92,6 +92,13 @@
 #   E2E_STUB_STASH_THEN=partial: it writes a second file extra.ts, sets only that file aside, and ends normally (not stopped);
 #   E2E_STUB_STASH_THEN=killworker: after the stash it also kills the engine worker (found as the child of the pid in run.pid), as a crash would.
 set -u
+# The linked rehearsal uses the existing patch and proof replay adapter. Refuse
+# any call that also received the launcher's signing material or key locations.
+if [ "${E2E_STUB_LINKED_PROGRAM:-}" = 1 ]; then
+    [ "${E2E_STUB_MODE:-}" = apply ] &&
+        [ -z "${LOKI_RECEIPT_SIGNING_KEY:-}${LOKI_RECEIPT_SIGNING_KEY_FILE:-}${LOKI_ENTERPRISE_PROGRAM_KEY_FILE:-}${LOKI_ENTERPRISE_WORKER_KEY_FILE:-}" ] ||
+        { echo "FAIL linked program provider environment" >&2; exit 125; }
+fi
 [ -n "${E2E_STUB_PY:-}" ] && python3() { "$E2E_STUB_PY" "$@"; } # E2E_STUB_PY=<path>: this stand-in's own python, for a leg whose PATH has none for Loki
 if [ -n "${E2E_STUB_STASH:-}" ] && [ "${LOKI_E10_STAGE:-}" = "$E2E_STUB_STASH" ] && [ -n "${E2E_STUB_STASH_MARK:-}" ] && [ ! -f "$E2E_STUB_STASH_MARK" ] && case " $* " in *" -p "*) true ;; *) false ;; esac; then
   _stub_set_aside() {
@@ -371,7 +378,14 @@ if [ "${E2E_STUB_MODE:-}" = "apply" ]; then
     implement)
       if [ ! -f "${E2E_STUB_APPLY_MARK:?}" ]; then git apply --whitespace=nowarn "${E2E_STUB_APPLY_PATCH:?}" >&2 && : > "$E2E_STUB_APPLY_MARK"; fi
       echo "LOKI_DONE"; exit 0 ;;
-    linecheck) [ -f "${E2E_STUB_LINECHECK_FILE:-}" ] || { python3 -I -c 'import json; print(json.dumps({"type": "result", "result": "\n".join("MET %d: replay stand-in (no model reading)" % n for n in range(1, 41)), "total_cost_usd": 0}))'; exit 0; } ;; # a row with a reading of its own is answered below
+    linecheck)
+      if [ "${E2E_STUB_LINKED_PROGRAM:-}" = 1 ]; then
+        # Model reading only. The program must separately rerun all three checks on the merged tree.
+        [ -f "${E2E_STUB_APPLY_MARK:?}" ] || exit 125
+        printf '%s\n' '{"type":"result","result":"MET 1: offline replay of amount check\nMET 2: offline replay of cancellation check\nMET 3: offline replay of shipment check","total_cost_usd":0}'
+        exit 0
+      fi
+      [ -f "${E2E_STUB_LINECHECK_FILE:-}" ] || { python3 -I -c 'import json; print(json.dumps({"type": "result", "result": "\n".join("MET %d: replay stand-in (no model reading)" % n for n in range(1, 41)), "total_cost_usd": 0}))'; exit 0; } ;; # a row with a reading of its own is answered below
     review) [ -n "${E2E_STUB_RV_SEQ:-}" ] || { echo '{"type":"result","result":"VERDICT: PASS","total_cost_usd":0}'; exit 0; } ;; # a row whose reviewer answers by sequence is answered below
     *) exit 0 ;;
   esac

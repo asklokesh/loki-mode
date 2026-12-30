@@ -223,9 +223,19 @@ export async function checkLocal(repoDir: string, hub: { url: string; headers: R
       const page = await get(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(id)}/events?${after === null ? "" : `after=${after}&`}limit=1000`);
       const b = page?.body as { events?: { seq: number }[]; next_after?: number | null; has_more?: boolean } | null | undefined;
       if (!page || page.status !== 200 || !b || !Array.isArray(b.events)) { ok = false; break; }
-      for (const e of b.events) held.add(e.seq);
-      more = b.has_more === true && typeof b.next_after === "number";
-      if (more) after = b.next_after as number;
+      let last: number = after ?? -1;
+      for (const e of b.events) {
+        if (typeof e?.seq !== "number" || !Number.isSafeInteger(e.seq) || e.seq <= last) { ok = false; break; }
+        held.add(e.seq);
+        last = e.seq;
+      }
+      if (!ok) break;
+      more = b.has_more === true;
+      if (more) {
+        const next = b.next_after;
+        if (!b.events.length || next !== last || last > 999_999_999_999_999) { ok = false; break; }
+        after = last;
+      }
     }
     if (!ok) { notCompared++; continue; }
     compared++;

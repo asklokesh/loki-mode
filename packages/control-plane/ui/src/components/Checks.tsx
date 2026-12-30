@@ -8,6 +8,7 @@ import { getJourneys, getWork, HttpError, type JourneysState } from "../api";
 import { ago, plainScope } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
+import { who } from "../lib/stream";
 import { Button, SidePanel, TextField, CopyButton, FoldLine, Tip, type AboutLineProps } from "./Controls";
 import { LabelWord, StateWord, type Weight } from "./LabelWord";
 import { filtersOf } from "./Repos";
@@ -242,26 +243,41 @@ export function ReviewComparison({ pr, review, stale }: { pr: CheckedPr; review?
 
 function ReviewDetails({ path, pr }: { path: string; pr: CheckedPr }) {
   const [review, setReview] = useState<Review>();
+  const [status, setStatus] = useState<"reading" | "unavailable" | "ready">("reading");
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
     let live = true;
     hubGet<Review>(path + "&decision=1").then(r => {
-      if (live && r.decision?.version === 1) setReview(r);
-    }).catch(() => {});
+      if (!live) return;
+      if (r.decision?.version === 1) { setReview(r); setStatus("ready"); }
+      else setStatus("unavailable");
+    }).catch(() => { if (live) setStatus("unavailable"); });
     return () => { live = false; };
-  }, [path]);
-  return <ReviewComparison pr={pr} review={review} stale={false} />;
+  }, [path, retry]);
+  return <><ReviewComparison pr={pr} review={review} stale={false} />
+    {status === "reading" ? <p className="lk-f2" role="status">Reading current revision evidence.</p> : null}
+    {status === "unavailable" ? <p className="lk-f2">The Hub could not confirm the revision comparison. <Button small onClick={() => { setStatus("reading"); setRetry(n => n + 1); }}>Retry comparison</Button></p> : null}</>;
 }
 
 function SignedProof({ path }: { path: string }) {
   const [statement, setStatement] = useState<string | null>(null);
+  const [open, setOpen] = useState(false), [failed, setFailed] = useState(false), [retry, setRetry] = useState(0);
   useEffect(() => {
+    if (!open || statement) return;
     let live = true;
     hubGet<{ statement: object }>(path).then((r) => {
-      if (live && r.statement) setStatement(JSON.stringify(r.statement, null, 2));
-    }).catch(() => {});
+      if (!live) return;
+      if (r.statement) setStatement(JSON.stringify(r.statement, null, 2));
+      else setFailed(true);
+    }).catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
-  }, [path]);
-  return statement ? <details><summary className="lk-tap">View signed statement (signature verified)</summary><pre className="lk-code lk-long">{statement}</pre></details> : null;
+  }, [open, path, retry, statement]);
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary className="lk-tap">{statement ? "Inspect signed statement (signature checked)" : "Inspect signed statement"}</summary>
+    {statement ? <pre className="lk-code lk-long" tabIndex={0} aria-label="Signed statement data">{statement}</pre>
+      : failed ? <p>The Hub could not check a signed statement for these revisions. <Button small onClick={() => { setFailed(false); setRetry(n => n + 1); }}>Retry statement</Button></p>
+      : open ? <Loading what="Reading signed statement" rows={2} /> : null}
+  </details>;
 }
 
 /** The open pull request, in the side panel: the result and its sentence first, what to do next, then the check's own text behind Details. */
@@ -277,6 +293,7 @@ function Detail({ r, fresh, checked, now, onClose }: { r: CheckRow; fresh: boole
       <div>
         <h3 className="lk-say">{rowSentence(r)}</h3>
         <p className="lk-facts"><Result state={state} /></p>
+        <p className="lk-f2">{r.repo} #{pr.number}{!fresh ? ". Last recorded result. Refresh to inspect current evidence." : ""}</p>
       </div>
       {proof ? <ReviewDetails key={proof} path={proof} pr={pr} /> : <ReviewComparison pr={pr} stale={stale} />}
       {proof && <SignedProof key={proof} path={proof} />}
@@ -436,25 +453,30 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
 
 // ---- loading: one read per repository, kept for a minute while the Hub is open, so coming back to the page is instant ----
 const FRESH_MS = 60_000;
-let reads: Reads = {};
+const EMPTY_READS: Reads = {};
+let reads: Reads = EMPTY_READS;
+let viewer = "", epoch = 0;
+const currentReads = (): Reads => viewer === who() ? reads : EMPTY_READS;
 const subs = new Set<() => void>();
 const onReads = (f: () => void): (() => void) => { subs.add(f); return () => { subs.delete(f); }; };
 const put = (repo: string, p: Partial<RepoRead>): void => { reads = { ...reads, [repo]: { ...(reads[repo] ?? { answer: null, error: null, status: 0, loading: false, at: 0 }), ...p } }; for (const f of subs) f(); };
 function read(repo: string, force: boolean): void {
-  const had = reads[repo];
+  const by = who();
+  if (viewer !== by) { viewer = by; reads = EMPTY_READS; epoch++; }
+  const generation = epoch, had = reads[repo];
   if (had?.loading || (!force && had && Date.now() - had.at < FRESH_MS)) return;
   put(repo, { loading: true });
   hubGet<ChecksAnswer>(`/v1/verify-pr/checks?repo=${encodeURIComponent(repo)}${force ? "&refresh=1" : ""}`)
-    .then((answer) => put(repo, { answer, error: null, status: 200, loading: false, at: Date.now() }))
-    .catch((e: unknown) => put(repo, { error: e instanceof HttpError ? e.message : "The Hub did not answer. Check that it is running, then refresh.", status: e instanceof HttpError ? e.status : 0, loading: false, at: Date.now() }));
+    .then((answer) => { if (generation === epoch && viewer === by && who() === by) put(repo, { answer, error: null, status: 200, loading: false, at: Date.now() }); })
+    .catch((e: unknown) => { if (generation === epoch && viewer === by && who() === by) put(repo, { answer: null, error: e instanceof HttpError ? e.message : "The Hub did not answer. Check that it is running, then refresh.", status: e instanceof HttpError ? e.status : 0, loading: false, at: Date.now() }); });
 }
 
 const ADDED = "loki-control-checks-repos";
-const savedRepos = (): string[] => { try { const v = JSON.parse(localStorage.getItem(ADDED) ?? "[]") as unknown; return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && OWNER_NAME.test(x)) : []; } catch { return []; } };
+const savedRepos = (): string[] => { try { const v = JSON.parse(localStorage.getItem(`${ADDED}.${who()}`) ?? "[]") as unknown; return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && OWNER_NAME.test(x)) : []; } catch { return []; } };
 
 /** Closed, it asks this machine alone: GitHub is read only by the open part. */
 export function ChecksLine(p: AboutLineProps) {
-  const all = useSyncExternalStore(onReads, () => reads, () => reads);
+  const all = useSyncExternalStore(onReads, currentReads, currentReads);
   const [j, setJ] = useState<JourneysState | null>(null), [broken, setBroken] = useState(false), [again, setAgain] = useState(0);
   useEffect(() => {
     if (p.folder) return;
@@ -475,9 +497,13 @@ export function ChecksLine(p: AboutLineProps) {
 }
 
 /** repo: one repository (its About line draws this); without it, every repository this Hub knows. */
-export function Checks({ tick, repo }: { tick: number; repo?: string }) {
+export function Checks(props: { tick: number; repo?: string }) {
+  return <ChecksRead key={JSON.stringify([who(), props.repo])} {...props} />;
+}
+
+function ChecksRead({ tick, repo }: { tick: number; repo?: string }) {
   const at = repo ? `${href.repo(repo)}/checks` : href.hub("checks"), route = useRoute();
-  const query = repo ? { ...(route.query ?? {}), repo } : route.query ?? {}, all = useSyncExternalStore(onReads, () => reads, () => reads);
+  const query = repo ? { ...(route.query ?? {}), repo } : route.query ?? {}, all = useSyncExternalStore(onReads, currentReads, currentReads);
   const [worked, setWorked] = useState<string[] | null>(null), [knownError, setKnownError] = useState<string | null>(null);
   const [added, setAdded] = useState<string[]>(savedRepos), [now, setNow] = useState(Date.now), [again, setAgain] = useState(0);
   // The repositories added here, the last one first, then the ones Loki has worked in, the most runs first: only the first ten are read.
@@ -493,7 +519,7 @@ export function Checks({ tick, repo }: { tick: number; repo?: string }) {
   useEffect(() => { for (const r of askKey.split(" ").filter(Boolean)) read(r, false); }, [askKey, tick]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t); }, []); // keeps "just now" true; it asks GitHub nothing
   useEffect(() => { setNow(Date.now()); }, [all]);
-  const save = (f: (o: string[]) => string[]): void => setAdded((o) => { const n = f(o); try { localStorage.setItem(ADDED, JSON.stringify(n)); } catch { /* storage blocked: kept until the page closes */ } return n; });
+  const save = (f: (o: string[]) => string[]): void => setAdded((o) => { const n = f(o); try { localStorage.setItem(`${ADDED}.${who()}`, JSON.stringify(n)); } catch { /* storage blocked: kept until the page closes */ } return n; });
   const refresh = useCallback((): void => { setAgain((k) => k + 1); for (const r of askKey.split(" ").filter(Boolean)) read(r, true); }, [askKey]);
 
   return <ChecksView at={at} known={known} knownError={knownError} listing={worked === null && knownError === null} added={added} reads={all} query={query} now={now} onRefresh={refresh}

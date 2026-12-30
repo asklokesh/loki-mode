@@ -5,6 +5,27 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.120.0 - Follow an assigned goal from request to recovery
+
+### Hub and onboarding
+
+- Find stopped work, its owner and the next decision in Home. Keep the selected issue, run and evidence together when moving between Work and repository views.
+- Follow a goal by queue item ID. Review the approved plan, worker progress and retained output after an interruption. The Hub asks for review when it cannot establish what happened.
+- Use `loki onboard pilot-summary` to summarize first-use attempts, including unfinished work. Rehearsals and participant observations are reported separately.
+
+### Verification and delivery
+
+- Review the affected repositories and their revisions together. Local assignments can name a read-only dependency or a separately approved group of writers.
+- Recheck merge eligibility, the current review and the change window before dispatch. Inspect GitHub Enterprise Server queue state with `loki deliver observe` and an explicit host and repository ID.
+- Rehearse preview and staging with protected local artifacts. Record a missed target, link the repair and import a fresh signed measurement. A successful deployment alone cannot close the incident.
+- See accepted deployments separately from service health. Links from delivery metrics open the corresponding history. Unattributed activity stays outside recovery rates.
+
+### Private installation and upgrade
+
+- Review regional capacity, held work and worker details in the Hub. The Helm guide describes the local enterprise exercise and its evidence limits.
+- Back up the Hub database before upgrading. The new migrations retain start receipts and identify the source of work acknowledgements. Review older items when their original scope cannot be established.
+- The new local assignment and rehearsal options are off by default. This release does not turn on automatic merging, production deployment or remote access. The combined regression and enterprise qualification remain pending.
+
 ## v13.119.0 - Keep work assigned through Hub recovery
 
 ### Private installations

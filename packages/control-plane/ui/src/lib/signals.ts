@@ -11,17 +11,31 @@ export interface Incident { kind: SignalKind; first_at: string; story: string; c
 
 export interface Feedback {
   incident: string; release: string; team: string; example: string;
-  first_decision?: { state: string; at: string | null; work: string | null }; last_unstarted?: string;
+  card_sha256: string; decided_at: string | null; can_review: boolean; can_withdraw: boolean;
+  first_decision?: { state: string; at: string | null; work: string | null }; last_unstarted?: boolean;
 }
-export interface Proposal { feedback?: Feedback; work_source?: string | null; incident?: Incident | null; id: string; title: string; why: string; repo: string | null; signals: number; customers: number; sources: string[]; state: string; /** how the accepted work ended; null while it runs */ end: string | null; work: string | null; work_run?: string | null; at: string }
+export interface Proposal { kind?: "feedback"; feedback?: Feedback | null; work_source?: string | null; incident?: Incident | null; id: string; title: string; why: string; repo: string | null; signals: number; customers: number; sources: string[]; state: string; /** how the accepted work ended; null while it runs */ end: string | null; work: string | null; work_run?: string | null; at: string }
 /** The only way an incident press leaves the page: the server's own path and body. */
 export const pressChoice = <T,>(c: Pick<IncidentChoice, "path" | "body">, more: Record<string, unknown> = {}): Promise<T> => sendJson<T>("POST", c.path, { ...c.body, ...more });
 export interface SignalRow { id: string; source: string; customer: string | null; text: string; at: string; mark: Exclude<PartMark, "not run"> }
 export interface ProposalsAnswer { proposals: Proposal[]; repos: string[]; recent: SignalRow[]; address: string; mark: PartMark; say: string; can: { decide: boolean }; /** accept without yes: the text a start hands over, its mark and its expected cost */ brief?: string; seen?: string; expected?: string }
 
-export const getProposals = (): Promise<ProposalsAnswer> => hubGet<ProposalsAnswer>("/v1/proposals");
-export const decideProposal = (id: string, body: { act: "accept" | "reject" | "withdraw"; repo?: string; yes?: boolean; seen?: string }): Promise<ProposalsAnswer> =>
+export const getProposals = (): Promise<ProposalsAnswer> => hubGet<ProposalsAnswer>("/v1/proposals", { fresh: true });
+export const decideProposal = (id: string, body: { act: "accept" | "reject" | "withdraw"; repo?: string; yes?: boolean; seen?: string; card?: string }): Promise<ProposalsAnswer> =>
   sendJson<ProposalsAnswer>("POST", `/v1/proposals/${encodeURIComponent(id)}/decide`, body);
+
+export interface FeedbackEvidence {
+  code: string; customer: "confirmed" | "unconfirmed"; observed_at?: string; expires_at?: string; observation_sha256?: string;
+  prior_attachment_at?: string;
+  proposal_id: string; work_id: string | null; card_sha256: string;
+  origin?: { incident: string; release: string; deployment: string; repo_key: string; environment: string };
+  offer?: { binding: string; boundary_sha256: string; deployment: string; environment: "preview" | "staging";
+    sender: string; receiver: string; expected_operations_sha256: string; expected_outcomes_sha256: string };
+}
+export const getFeedbackEvidence = (id: string): Promise<FeedbackEvidence> =>
+  hubGet<FeedbackEvidence>(`/v1/proposals?evidence=${encodeURIComponent(id)}`, { fresh: true });
+export const pinFeedbackEvidence = (id: string, act: "pin_outcome" | "record_outcome", seen: string, card: string): Promise<FeedbackEvidence> =>
+  sendJson<FeedbackEvidence>("POST", `/v1/proposals/${encodeURIComponent(id)}/decide`, { act, seen, card });
 
 export interface SignalSourceRow { id: string; kind: string; name: string; address: string; secret_ref: string | null; secret_from: string; repo: string | null; label: string | null; last_test: string | null; mark: string; removed: boolean; check: string; rule?: string | null; last_at?: string | null }
 export interface SourcesAnswer { sources: SignalSourceRow[]; kinds: string[]; say: string; can: { change: boolean; add: boolean } }

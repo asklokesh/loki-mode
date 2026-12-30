@@ -74,10 +74,13 @@ const fromFinding = (f: Finding, org: string, keep: { groupKey: string | null; i
 });
 
 /** The rule an organisation set, newest first; DEFAULT_RULE (null from the caller's side: no rule was set) is what reconcile reads when none is. */
-function ruleOf(db: Db, org: string): { rule: Rule | null; sha256: string | null; by: string | null; at: string | null } {
+function ruleOf(db: Db, org: string): { rule: Rule | null; sha256: string | null; by: string | null; at: string | null; revision: string } {
   const r = db.select().from(holeRules).where(eq(holeRules.orgId, org)).orderBy(desc(holeRules.at), desc(holeRules.id)).get();
-  if (!r) return { rule: null, sha256: null, by: null, at: null };
-  try { return { rule: readRule(JSON.parse(r.rule)) ?? null, sha256: r.sha256, by: r.by, at: r.at }; } catch { return { rule: null, sha256: null, by: null, at: null }; }
+  const revision = createHash("sha256").update(JSON.stringify([org, r?.id ?? null])).digest("hex");
+  if (!r) return { rule: null, sha256: null, by: null, at: null, revision };
+  let rule: Rule | null = null;
+  try { rule = readRule(JSON.parse(r.rule)); } catch { /* the damaged version can still be replaced explicitly */ }
+  return { rule, sha256: rule ? r.sha256 : null, by: rule ? r.by : null, at: r.at, revision };
 }
 /** The key of the person who set the newest rule: what a start by itself is held to. */
 function setterOf(db: Db, org: string): string | null {
@@ -651,16 +654,44 @@ export function mount(ctx: RouteCtx): void {
   // the organisation's rule
   const ruleOrg = (): string => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : (viewOf(a)?.orgs[0] ?? tenantOfOwner()); };
   const tenantOfOwner = (): string => (sqlite().query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
-  app.get("/v1/holes/rule", (c) => { const r = ruleOf(db, ruleOrg()); return c.json({ rule: r.rule ?? DEFAULT_RULE, set: r.rule !== null, sha256: r.sha256 ?? ruleSha(DEFAULT_RULE), by: r.by, at: r.at }); });
+  const ruleEditRight = () => {
+    const actor = currentActor();
+    const right = mayAct(actor, "publish");
+    const wholeOrg = !actor || actor.kind === "owner" || (actor.repos === null && actor.scopes.includes("org:admin"));
+    return { right, allowed: right.ok && wholeOrg };
+  };
+  app.get("/v1/holes/rule", (c) => {
+    const r = ruleOf(db, ruleOrg());
+    return c.json({ rule: r.rule ?? DEFAULT_RULE, set: r.rule !== null, sha256: r.sha256 ?? ruleSha(DEFAULT_RULE), by: r.by, at: r.at, revision: r.revision,
+      can_edit: ruleEditRight().allowed }, 200, { "cache-control": "no-store" });
+  });
   app.put("/v1/holes/rule", async (c) => {
-    const may = mayAct(currentActor(), "publish");
-    if (!may.ok) { audit(db, { kind: "holes.rule", target: "hub", result: "refused", detail: `${actorLabel()}: ${may.code}` }); return bad(c, "An admin of the organisation sets the rule, and it is a person, not a token.", may.code, 403); }
+    const { right, allowed } = ruleEditRight();
+    if (!allowed) {
+      const code = right.ok ? "whole_organisation" : right.code;
+      audit(db, { kind: "holes.rule", target: "hub", result: "refused", detail: `${actorLabel()}: ${code}` });
+      return bad(c, "An organisation admin with access to the whole organisation can set the rule.", code, 403);
+    }
     const b = await json(c), rule = readRule(b && typeof b.rule === "object" ? b.rule : b);
     if (!rule) return bad(c, "the rule is fix_by_days (by danger or exploited, in days), open_at_once, use_list_date, rescan_hours, hold_new_at, private_prefixes, send_unknown, fix_safe_a_day (a whole number of 1 or more, or null) and scan_new (true or false)", "bad_rule");
-    const org = ruleOrg(), sha256 = ruleSha(rule), at = new Date().toISOString(), by = actorLabel();
-    db.insert(holeRules).values({ id: `hr-${randomBytes(8).toString("hex")}`, orgId: org, rule: JSON.stringify(rule.fix_safe_a_day === null && !rule.scan_new ? rule : { ...rule, fix_by: personKey(currentActor()) }), sha256, by, at }).run();
+    const revision = b?.revision;
+    if (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
+      return c.json({ error: "Read the current organisation rule before saving.", code: "hole_rule_revision_required" }, 428);
+    const org = ruleOrg(), sha256 = ruleSha(rule), by = actorLabel();
+    const written = sqlite().transaction(() => {
+      const current = ruleOf(db, org);
+      if (revision !== current.revision) return null;
+      const previous = current.at ? Date.parse(current.at) : 0;
+      const at = new Date(Math.max(Date.now(), Number.isFinite(previous) ? previous + 1 : 0)).toISOString();
+      db.insert(holeRules).values({ id: `hr-${randomBytes(8).toString("hex")}`, orgId: org, rule: JSON.stringify(rule.fix_safe_a_day === null && !rule.scan_new ? rule : { ...rule, fix_by: personKey(currentActor()) }), sha256, by, at }).run();
+      return { at, revision: ruleOf(db, org).revision };
+    }).immediate();
+    if (!written) {
+      audit(db, { kind: "holes.rule", target: org || "hub", result: "refused", detail: "rule_revision_changed", org: org || undefined });
+      return bad(c, "The organisation rule changed. Read it again and compare before saving.", "hole_rule_changed", 409);
+    }
     audit(db, { kind: "holes.rule", target: org || "hub", result: "ok", detail: `${by} set rule ${sha256.slice(0, 12)}`, org: org || undefined });
-    return c.json({ ok: true, rule, sha256, by, at });
+    return c.json({ ok: true, rule, sha256, by, ...written });
   });
 
   const canDrop = (): boolean => { const a = currentActor(); return mayWork() && a?.kind !== "service"; };

@@ -108,5 +108,10 @@ for (const id of ["missing-round", "partial-bill"]) {
     ev(id, 5, 4, "run.completed", {})]);
   const result = led.runCostOf(db, "s1", id);
   say("PF9g an incomplete retry total stays unknown for " + id, result?.bought?.own_retries_usd === null, result);
+  if (id === "partial-bill") {
+    say("PF9h partial cost preserves known charges and withholds price per finished line",
+      result?.spend_coverage === "partial" && result.spent_usd === 0.25 && result.bought?.per_line_usd === null &&
+      result.spend_reason?.includes("only known charges") === true, result);
+  }
 }
 sqlite.close();

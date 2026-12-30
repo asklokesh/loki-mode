@@ -5,7 +5,7 @@
 // repositories can take many minutes, so its command runs on its own (a Hub that restarts does not stop it): the click is answered at once, and
 // GET /v1/ship/program/:id tells how it ended.
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -18,12 +18,12 @@ import type { ProgramMove } from "../../../../../loki-ts/src/ship/program_deploy
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import type { Db } from "../../db/migrate.ts";
-import { tenantOf } from "../../db/tenancy.ts";
+import { resolveToken, standingNow, startRight, tenantOf, USER_ID } from "../../db/tenancy.ts";
 import { audit, recordAction } from "../audit.ts";
 import { commandFailed } from "../error_words.ts";
 import { changes, prOutcomes, workIndex } from "../../db/schema.ts";
 import { stoppedFor } from "../stopper.ts";
-import { queueSettings } from "./queue.ts";
+import { acceptedStartFor, queueSettings } from "./queue.ts";
 import { headCovered, sealedHeadOf, sealedHeadIn, type MergeTarget } from "../../../../../loki-ts/src/util/sealed_head.ts";
 import { runCollect, spawnStart, StartRequests, type StartRequest } from "../spawn.ts";
 import { runView } from "./decisions.ts";
@@ -37,15 +37,15 @@ import { detectType, digest } from "../../../../../loki-ts/src/ship/providers.ts
 import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts";
 import type { NeedAction } from "./needs.ts";
-import { alive, deployEnds, ENVIRONMENTS as PLACES, nowOf, readShip, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { alive, ENVIRONMENTS as PLACES, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { REPO_RE } from "../../../../../loki-ts/src/workspace/select.ts";
 import { goesBackTo, moveJournal } from "../../../../../loki-ts/src/ship/environments.ts";
 import { addTarget, FIRST_PLACE, firstPlace, productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
 import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
-import { listRuns, readOutcomes, recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
-import { deliveredHeadOf, outcomesOn, refreshOutcomes } from "../../../../../loki-ts/src/util/receipt_record.ts";
+import { approvedSlugOnHost, cleanHost, currentIncidentProvider } from "../../../../../loki-ts/src/util/code_host.ts";
+import { recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { deliveredFact, readRecords, UNREADABLE_DELIVERIES } from "../../../../../loki-ts/src/ship/deliver.ts";
 import { deliveryAsks, deliveryOf, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
 import { journeysState, type JourneysState } from "../../../../../loki-ts/src/ship/journeys.ts";
@@ -59,12 +59,97 @@ import { getLine, lineId, runOfFiring, turnOff, turnOn, upsertLine } from "../..
 import { problemsOf, setClosing, type ProblemRow, type ProblemState } from "../../db/problems.ts";
 import { readResult } from "../integrity.ts";
 import { closingCheck, readCount } from "../../../../../loki-ts/src/ship/after_deploy.ts";
-import { liveSince, paymentIncidents } from "../../../../../loki-ts/src/ship/after_ship.ts";
+import { paymentIncidents, type PaymentIncidentScope } from "../../../../../loki-ts/src/ship/after_ship.ts";
 import { LINES_DIR, readLine, slug, writeLine, type LineSpec } from "../../../../../loki-ts/src/lines/line_file.ts";
 import { orgOfKey, outsideOrg } from "../lines_keeper.ts";
-import type { ShipRecord } from "../montrics_facts.ts";
+import { observedDeployEnds, type ShipRecord } from "../montrics_facts.ts";
 import type { RouteCtx } from "./index.ts";
 import { goalWords } from "./programs.ts";
+
+export type RecoveryDecision = {
+  org: string; repo: string; project: string; item: string; requester: string; invocation: string; change: string;
+  trace_id: string; request_sha256: string; hold: string; miss: string; action_sha256: string;
+};
+export type RecoveryApproval = { id: string; actor: string; at: string; action_sha256: string };
+const recoveryKind = "ship.recovery.approve";
+const recoveryId = /^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,159}$/;
+const recoveryHash = /^[a-f0-9]{64}$/;
+
+function recoveryDetail(a: RecoveryDecision): string {
+  const { org, repo, project, item, requester, invocation, change, trace_id, request_sha256, hold, miss, action_sha256 } = a;
+  if (![org, project, item, invocation, hold, miss].every(s => typeof s === "string" && recoveryId.test(s)) ||
+      typeof repo !== "string" || repo.length > 240 || !REPO_RE.test(repo) || repo !== repo.toLowerCase() ||
+      typeof change !== "string" || !change.startsWith(repo + "#") || !/^[1-9]\d{0,15}$/.test(change.slice(repo.length + 1)) ||
+      !USER_ID.test(requester) || !/^[0-9a-f]{32}$/.test(trace_id) || !recoveryHash.test(request_sha256) ||
+      !recoveryHash.test(action_sha256) || hold === miss) throw new Error("Invalid recovery decision");
+  const detail = JSON.stringify({ org, repo, project, item, requester, invocation, change, trace_id, request_sha256, hold, miss, action_sha256 });
+  if (detail.length > 1900) throw new Error("Recovery evidence exceeds audit storage");
+  return detail;
+}
+
+function recoveryTime(at: string): number {
+  const time = Date.parse(at);
+  return Number.isFinite(time) && new Date(time).toISOString() === at ? time : NaN;
+}
+
+function completedRecoveryAt(db: Db, a: RecoveryDecision): number {
+  const sql = db.$client;
+  if (!sql.query("select 1 from project_repos where org_id = ? and project_id = ? and repo = ?").get(a.org, a.project, a.repo) ||
+      tenantOf(db, a.repo) !== a.org || !acceptedStartFor(sql, a.org, a.requester, a.invocation, a.item)) return NaN;
+  const item = sql.query(`select finished_at from queue_items where id = ? and org_id = ? and repo = ? and ref = ? and trace_id = ?
+    and kind = 'start' and state = 'done' and result is not null`).get(a.item, a.org, a.repo, a.change, a.trace_id) as { finished_at: string } | null;
+  return item ? recoveryTime(item.finished_at) : NaN;
+}
+
+function recoveryRows(db: Db, a: RecoveryDecision) {
+  return db.$client.query(`select id, ts, actor, detail from actions
+    where org_id = ? and target = ? and kind = ? and result = 'ok' order by id`)
+    .all(a.org, a.item, recoveryKind) as { id: number; ts: string; actor: string; detail: string }[];
+}
+
+/** Internal local declaration. The caller supplies references from its verified ship journal. No route dispatches a repair. */
+export function approveLocalRecovery(db: Db, bearer: string, a: RecoveryDecision, readOnly = false): RecoveryApproval {
+  const detail = recoveryDetail(a);
+  return db.$client.transaction(() => {
+    const now = new Date(), actor = resolveToken(db, bearer, now);
+    const signIn = actor?.kind === "user" ? db.$client.query("select name from api_tokens where id = ? and user_id = ? and org_id = ?")
+      .get(actor.tokenId, actor.userId, a.org) as { name: string } | null : null;
+    const allowed = actor?.kind === "user" && actor.userId && actor.role === "admin" && actor.orgId === a.org &&
+      actor.userId !== a.requester && actor.scopes.includes("org:admin") &&
+      (standingNow(db, a.org, actor.userId).repos?.includes(a.repo) ?? true) &&
+      signIn && /^signin-(?:(?:invite|link|setup)-)?[a-f0-9]{16}$/.test(signIn.name);
+    const finished = allowed ? completedRecoveryAt(db, a) : NaN;
+    if (!allowed || !actor?.userId || !(finished <= now.getTime()) ||
+        startRight(db, a.org, a.requester, [a.repo]) !== "ok") throw new Error("Recovery decision is unavailable");
+    const matching = recoveryRows(db, a).filter(row => {
+      const saved = JSON.parse(row.detail);
+      return saved.hold === a.hold || saved.miss === a.miss;
+    });
+    const replayAt = matching.length === 1 ? recoveryTime(matching[0]!.ts) : NaN;
+    if (replayAt >= finished && replayAt <= now.getTime() && matching[0]!.detail === detail && matching[0]!.actor === actor.label) {
+      return { id: `hub-recovery-${matching[0]!.id}`, actor: actor.userId, at: matching[0]!.ts, action_sha256: a.action_sha256 };
+    }
+    if (matching.length || readOnly) throw new Error("Recovery decision conflicts with retained evidence");
+    const at = now.toISOString(), id = recordAction(db.$client,
+      { org: a.org, kind: recoveryKind, target: a.item, result: "ok", detail, ts: at, actor: actor.label });
+    return { id: `hub-recovery-${id}`, actor: actor.userId, at, action_sha256: a.action_sha256 };
+  }).immediate();
+}
+
+/** Historical read for a trusted local caller that already has the exact receipt. Does not assert current permission. */
+export function retainedLocalRecovery(db: Db, a: RecoveryDecision, receipt: RecoveryApproval): boolean {
+  return db.$client.transaction(() => {
+    const approved = recoveryTime(receipt.at);
+    if (!USER_ID.test(receipt.actor) || receipt.actor === a.requester || receipt.action_sha256 !== a.action_sha256 ||
+        !(approved >= completedRecoveryAt(db, a) && approved <= Date.now())) return false;
+    const rows = recoveryRows(db, a).filter(row => {
+      const saved = JSON.parse(row.detail);
+      return saved.hold === a.hold || saved.miss === a.miss;
+    });
+    return rows.length === 1 && rows[0]!.detail === recoveryDetail(a) && receipt.id === `hub-recovery-${rows[0]!.id}` &&
+      receipt.at === rows[0]!.ts && rows[0]!.actor === `user:${receipt.actor}@${a.org}`;
+  })();
+}
 
 /** The key of a folder's repository. The Hub asks for it of every checkout on every beat, and asking git takes two processes each time, so the answer is kept while the folder's git config is the same
  *  file at the same time. The name of a folder with no remote is its first commit, so it is kept only while HEAD's own log is the same too. A linked worktree is asked every time. */
@@ -136,10 +221,35 @@ export function slugDir(ctx: RouteCtx, repo: string): Found | null {
 
 /** What the ship records of this machine say was put where, for the counts of Montrics. A repository nothing was ever put anywhere from has no record; one
  *  whose folder is gone still counts, because what was put there was put there. */
-export const shipRecords = (): ShipRecord[] => recordsHere().flatMap(({ key, dir }) => {
-  const lines = readShip(dir), delivered = readRecords(dir).map(deliveredFact);
-  return lines.length || delivered.length ? [{ repo: key.startsWith("local/") ? null : key.slice(key.indexOf("/") + 1), ends: deployEnds(lines), delivered }] : [];
-});
+export function shipRecords(): ShipRecord[] {
+  const records = recordsHere();
+  const recordCounts = new Map<string, number>();
+  for (const { key } of records) recordCounts.set(key.toLowerCase(), (recordCounts.get(key.toLowerCase()) ?? 0) + 1);
+  const hosts = new Map<string, Set<string>>();
+  const keys = [...records.map(r => r.key), ...registeredCheckouts().flatMap(dir => {
+    try { return [repoId(dir).key]; } catch { return []; }
+  })];
+  for (const key of keys) {
+    const [host, ...parts] = key.toLowerCase().split("/");
+    if (!host || host === "local" || parts.length !== 2) continue;
+    const repo = parts.join("/"), seen = hosts.get(repo) ?? new Set<string>();
+    seen.add(host); hosts.set(repo, seen);
+  }
+  return records.map(({ key, dir }) => {
+    const local = key.startsWith("local/");
+    const repo = local ? null : key.slice(key.indexOf("/") + 1).toLowerCase();
+    const journal = readShipJournal(dir), history = readRecords(dir);
+    const observed = !journal.complete || !!journal.lines.length || !!history.length || !!history.unreadable;
+    let canonical = false;
+    try { canonical = dir === recordDir(key); } catch { /* The record has no usable canonical namespace. */ }
+    const holdsScope = !canonical || recordCounts.get(key.toLowerCase()) !== 1 || !local && (!repo || !REPO_NAME.test(repo) || key.toLowerCase() !== `github.com/${repo}` ||
+      hosts.get(repo)?.size !== 1) || journal.lines.some(l => l.data.incident_scope !== undefined) || history.some(r => r.repo !== key);
+    const state = holdsScope ? "repository_scope" : !journal.complete || history.unreadable ? "journal_unconfirmed" : local ? "local" : "public";
+    if (state === "repository_scope" || state === "journal_unconfirmed") return { key, repo, state, observed, ends: [], delivered: [] };
+    const { ends, ambiguousEnds, localActs } = observedDeployEnds(journal.lines);
+    return { key, repo, state, observed, ends, ambiguousEnds, localActs, delivered: history.map(deliveredFact) };
+  });
+}
 
 const TARGET = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SHIP_ID = /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/;
@@ -255,8 +365,8 @@ export function moveEnd(r: Pick<StartRequest, "log" | "exit" | "signal" | "comma
 export interface PlanView { target: string; environment: string; provider: string; commit: string; keys_from: string; ok: boolean; changes: string[]; note: string; unsupported?: true; /** the target names no plan command: the move can be made, what it changes is not listed */ unlisted?: true; /** what is missing before this build can go there, one sentence each */ blocked: string[]; /** the step a person can take now: put it in that environment first, or say yes to this build */ next: "preview" | "staging" | "yes" | null; /** this build runs there now */ there?: true; tried: { adapter: string; mark: "real" | "stand-in" | "not run"; words: string; against: string | null; checked_at: string | null } }
 export interface ShipPlanAnswer { plans: PlanView[]; digest: string; can_decide: boolean }
 /** One problem an app's alerts named, as the app card shows it. */
-export interface ProblemView { id: string; title: string; times: number; first_at: string; last_at: string; state: ProblemState; say: string; work: { source_id: string | null; run_id: string | null; pr_url: string | null; label: string | null } | null; live_at: string | null; before: number | null; after: number | null; checked_at: string | null }
-export interface LookAfterAnswer { target: string; on: boolean; waits: boolean; job: string | null; address: string | null; /** the name of the sender's secret, and where a person reads it */ sender: string; sender_at: string | null; say: string; mark: "stand-in" | "real" | "not run"; can: { switch: boolean }; /** a job file that is not the one Loki writes and nobody said yes to: what a person has to read before the yes, which is said to this sha256 */ shown: JobShown | null; problems: ProblemView[] }
+export interface ProblemView { deployment?: { id: string; repo: string; target: string; environment: "production"; commit: string | null } | null; id: string; title: string; times: number; first_at: string; last_at: string; state: ProblemState; say: string; work: { source_id: string | null; run_id: string | null; pr_url: string | null; label: string | null } | null; live_at: string | null; before: number | null; after: number | null; checked_at: string | null }
+export interface LookAfterAnswer { target: string; on: boolean; waits: boolean; job: string | null; monitor_owner: string | null; address: string | null; /** the name of the sender's secret, and where a person reads it */ sender: string; sender_at: string | null; say: string; mark: "stand-in" | "real" | "not run"; can: { switch: boolean }; /** a job file that is not the one Loki writes and nobody said yes to: what a person has to read before the yes, which is said to this sha256 */ shown: JobShown | null; problems: ProblemView[] }
 export interface JobShown { file: string; sha256: string; what: string; where: string; senders: string[]; leave: LineSpec["leave"]; owner: string; stand_in: string }
 export interface AppDoor { target: string; open: { environment: string; url: string } | null; actions: NeedAction[] }
 type PlanRow = Omit<PlanView, "tried" | "keys_from"> & { keys_from: string | null };
@@ -543,6 +653,76 @@ export function batchHold(v: DeliveryAsks, b: DeliveryAsks["batches"][number]): 
 }
 const ADMIN_SAY = "Only an administrator can do this.";
 const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
+const INCIDENT_REPO_KEY = /^(?!local\/)[a-z0-9_][a-z0-9_.-]{0,99}\/[a-z0-9_][a-z0-9_.-]{0,99}\/[a-z0-9_][a-z0-9_.-]{0,99}$/;
+export type IncidentEnrollment = (viewer: Readonly<{ org: string | null; user: string | null; host: string; repo: string }>) => PaymentIncidentScope | null;
+
+export function enterpriseIncidentName(input: string): { host: string; repo: string } | null {
+  const slash = input.indexOf("/"), host = input.slice(0, slash), repo = input.slice(slash + 1);
+  if (slash <= 0 || host === "github.com" || host === "local" || cleanHost(host) !== host ||
+      !INCIDENT_REPO_KEY.test(`github.com/${repo}`)) return null;
+  try { return new URL(`https://${host}`).host === host ? { host, repo } : null; } catch { return null; }
+}
+
+function publicShipOrigin(dir: string, repo: string): boolean {
+  try {
+    const urls = safeGit(dir, ["config", "--get-all", "remote.origin.url"]).trim().split("\n");
+    return urls.length === 1 && approvedSlugOnHost(urls[0], { GH_HOST: "github.com" }) === repo;
+  } catch { return false; }
+}
+
+/** Reopen the exact installation for a local authorized read. The callback
+ * receives evidence only while the enrolled viewer and checkout still match. */
+export async function withEnterpriseIncidentJournal(ctx: RouteCtx, c: Context, name: { host: string; repo: string },
+    read: (evidence: { scope: PaymentIncidentScope; key: string; root: string }) => Response): Promise<Response> {
+  const { host, repo } = name, actor = currentActor(), db = ctx.db.$client;
+  const hold = (status: 403 | 409, code: string, error: string) => c.json({ code, error }, status, { "Cache-Control": "private, no-store" });
+  const denied = () => hold(403, "incident_host_scope_unavailable", "The Hub could not confirm read access for this installation. Ask the Hub owner to review the enrolled scope.");
+  const missing = () => hold(409, "incident_evidence_unavailable", "The Hub could not confirm signed incident evidence for this installation.");
+  if (!ctx.peerIsLoopback(c) || !sameOrigin(c) || !actor || !deliveryRole().person ||
+      (actor.kind === "owner" && !ownerHere(ctx, c))) return denied();
+  const viewer = { org: actor.kind === "owner" ? null : actor.orgId, user: actor.kind === "user" ? actor.userId : null, host, repo };
+  const bearer = /^Bearer (.+)$/i.exec(c.req.header("authorization") ?? "")?.[1];
+  const authorized = (scope: PaymentIncidentScope): boolean => {
+    if (!/^[a-zA-Z0-9_.:-]{1,128}$/.test(scope.enrollment_id) || scope.host !== host || scope.repo !== repo ||
+        !db.query(`select 1 from project_repos p join team_repos t on t.org_id=p.org_id and t.repo=p.repo
+          where p.org_id=? and p.project_id=? and p.repo=? and t.team_id=?`).get(scope.org, scope.project, repo, scope.team)) return false;
+    if (actor.kind === "owner") return true;
+    const now = bearer && resolveToken(ctx.db, bearer, new Date(), undefined, false);
+    return !!now && now.kind === "user" && now.tokenId === actor.tokenId && now.userId === viewer.user &&
+      now.orgId === scope.org && now.orgId === viewer.org && now.scopes.includes("runs:read") &&
+      now.repos === null && !!db.query("select 1 from team_members where org_id=? and team_id=? and user_id=?")
+        .get(scope.org, scope.team, now.userId);
+  };
+  try {
+    const scope = paymentIncidentScope(ctx.incidentEnrollment?.(viewer));
+    if (!scope) return denied();
+    if (!authorized(scope) || !await currentIncidentProvider(ctx.incidentProvider, scope)) return denied();
+    const dirs = new Set<string>();
+    const candidates = new Set([ctx.repoDir, ...registeredCheckouts(), ...repoDirsOf(ctx.db, repo, ctx.repoDir)]);
+    for (const candidate of candidates) {
+      // Linked worker worktrees inherit a remote and are not installation checkouts.
+      if (lstatSync(join(candidate, ".git"), { throwIfNoEntry: false })?.isDirectory() &&
+          paymentIncidentOrigin(candidate, host, repo)) dirs.add(realpathSync(candidate));
+      if (dirs.size > 1) return missing();
+    }
+    const dir = dirs.values().next().value;
+    if (!dir) return missing();
+    return db.transaction(() => {
+      if (!isDeepStrictEqual(paymentIncidentScope(ctx.incidentEnrollment?.(viewer)), scope) || !authorized(scope)) return denied();
+      if (!paymentIncidentOrigin(dir, host, repo) || productionPolicy(dir).team !== scope.team) return missing();
+      const localKey = repoId(dir).key;
+      if (localKey !== `${host}/${repo}`) return missing();
+      const result = read({ scope, key: localKey, root: recordDir(localKey) });
+      if (!isDeepStrictEqual(paymentIncidentScope(ctx.incidentEnrollment?.(viewer)), scope) || !authorized(scope)) return denied();
+      if (!paymentIncidentOrigin(dir, host, repo) || productionPolicy(dir).team !== scope.team) return missing();
+      return result;
+    })();
+  } catch { return missing(); }
+}
+function enterpriseIncidentRead(ctx: RouteCtx, c: Context, name: { host: string; repo: string }): Promise<Response> {
+  return withEnterpriseIncidentJournal(ctx, c, name, ({ scope, key, root }) =>
+    c.json({ repo: key, incidents: paymentIncidents(root, key, scope) }, 200, { "Cache-Control": "private, no-store" }));
+}
 const CHANGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** The id of a piece of work; it may hold a colon. It is looked up, never passed to a command. */
 const WORK_ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -786,23 +966,36 @@ function mountDelivery(ctx: RouteCtx): void {
 
   // A named team is bound at report admission. A caller cannot choose a team,
   // installation or deadline, and a later policy change cannot transfer a hold.
-  const incidents = (c: Context, repo: string, action?: "ack" | "escalate", id?: string) => {
+  const incidents = (c: Context, requested: string, action?: "ack" | "escalate", id?: string) => {
+    const qualified = !action && requested.startsWith("github.com/") && INCIDENT_REPO_KEY.test(requested);
+    const repo = qualified ? requested.slice(requested.indexOf("/") + 1) : requested;
+    const exactKey = qualified ? requested : `github.com/${repo.toLowerCase()}`;
     const actor = currentActor(), org = tenantOf(ctx.db, repo), db = ctx.db.$client;
     const deny = () => c.json({ error: "This incident belongs to another team." }, 403);
     if (!ctx.peerIsLoopback(c) || !sameOrigin(c) || !actor || !deliveryRole().person || !org ||
         !REPO_NAME.test(repo) || !inOrg(repo) || (actor.kind !== "owner" && actor.repos !== null && !actor.repos.includes(repo.toLowerCase()))) return deny();
     if (action && (actor.kind !== "user" || !deliveryRole().write || !actor.userId)) return deny();
-    const found = slugDir(ctx, repo);
-    if (!found || found.copy) return c.json({ error: NO_COPY }, 409);
+    const found = folderOf(ctx, exactKey);
+    if (!found || Array.isArray(found) || found.copy) return c.json({ error: NO_COPY }, 409);
     try {
-      const team = productionPolicy(found.dir).team;
-      const member = actor.kind === "user" && db.query(`select 1 from team_members m
-        join team_repos r on r.org_id = m.org_id and r.team_id = m.team_id
-        join memberships u on u.org_id = m.org_id and u.user_id = m.user_id
-        where m.org_id = ? and m.team_id = ? and m.user_id = ? and r.repo = ?`).get(org, team, actor.userId, repo.toLowerCase());
-      if (actor.kind !== "owner" && !member) return deny();
-      const rows = paymentIncidents(recordDir(found.key), found.key).filter(row => row.team === team);
-      return db.transaction(() => {
+      const decide = db.transaction(() => {
+        if (tenantOf(ctx.db, repo) !== org || repoId(found.dir).key !== exactKey ||
+            !publicShipOrigin(found.dir, repo.toLowerCase())) return deny();
+        const team = productionPolicy(found.dir).team;
+        if (actor.kind === "user") {
+          if (action) {
+            const bearer = /^Bearer (.+)$/i.exec(c.req.header("authorization") ?? "")?.[1];
+            const now = bearer && resolveToken(ctx.db, bearer, new Date(), undefined, false);
+            if (!now || now.kind !== "user" || now.tokenId !== actor.tokenId || now.userId !== actor.userId ||
+                now.orgId !== org || !now.scopes.includes("runs:write") ||
+                (now.repos !== null && !now.repos.includes(repo.toLowerCase()))) return deny();
+          }
+          if (!db.query(`select 1 from team_members m
+            join team_repos r on r.org_id = m.org_id and r.team_id = m.team_id
+            join memberships u on u.org_id = m.org_id and u.user_id = m.user_id
+            where m.org_id = ? and m.team_id = ? and m.user_id = ? and r.repo = ?`).get(org, team, actor.userId, repo.toLowerCase())) return deny();
+        }
+        const rows = paymentIncidents(recordDir(found.key), found.key).filter(row => row.team === team);
         const status = (row: typeof rows[number]) => {
           const flags = db.query("select kind, actor, ts from actions where org_id = ? and target = ? and kind in ('incident.ack','incident.escalate') and result = 'ok' order by id")
             .all(org, row.id) as { kind: string; actor: string; ts: string }[];
@@ -810,18 +1003,27 @@ function mountDelivery(ctx: RouteCtx): void {
           return { ...row, acknowledged_by: ack?.actor ?? null, acknowledged_at: ack?.ts ?? null,
             escalated_at: escalation?.ts ?? null, overdue: !row.recovered_at && !ack && Date.now() >= Date.parse(row.deadline) };
         };
-        if (!action) return c.json({ repo, incidents: rows.map(status) });
+        if (!action) {
+          const history = rows.map(status);
+          if (repoId(found.dir).key !== exactKey || !publicShipOrigin(found.dir, repo.toLowerCase())) return deny();
+          return c.json({ repo: requested, incidents: history }, 200, { "Cache-Control": "private, no-store" });
+        }
         const row = rows.find(x => x.id === id);
-        if (!row || !member) return deny();
+        if (!row || actor.kind !== "user" || !publicShipOrigin(found.dir, repo.toLowerCase())) return deny();
         const state = status(row);
         if (row.recovered_at || (action === "ack" ? state.acknowledged_at : state.escalated_at)) return c.json({ changed: false, incident: state });
         if (action === "escalate" && !state.overdue) return c.json({ error: "This incident is not overdue." }, 409);
         recordAction(db, { org, actor: actorLabel(), kind: "incident." + action, target: row.id, result: "ok", detail: row.team });
         return c.json({ changed: true, incident: status(row) });
-      })();
+      });
+      return action ? decide.immediate() : decide();
     } catch { return c.json({ error: "The signed incident history could not be confirmed." }, 409); }
   };
-  ctx.app.get("/v1/ship/incidents", c => incidents(c, c.req.query("repo") ?? ""));
+  ctx.app.get("/v1/ship/incidents", c => {
+    if (c.req.queries("repo")?.length !== 1) return c.json({ error: "Name exactly one repository." }, 400);
+    const requested = c.req.query("repo") ?? "", enterprise = enterpriseIncidentName(requested);
+    return enterprise ? enterpriseIncidentRead(ctx, c, enterprise) : incidents(c, requested);
+  });
   for (const action of ["ack", "escalate"] as const) ctx.app.post("/v1/ship/incidents/" + action, async c => {
     if (!c.req.header("content-type")?.toLowerCase().startsWith("application/json")) return c.json({ error: "Use JSON." }, 400);
     const body = await c.req.json().catch(() => null);
@@ -1163,10 +1365,20 @@ export function mount(ctx: RouteCtx): void {
   ctx.app.get("/v1/ship/history", (c) => {
     const at = ctx.peerIsLoopback(c), reader = currentActor();
     if (!at && !ctx.token) return c.json({ error: "only this machine may read its own ship record" }, 403);
+    c.header("Cache-Control", "private, no-store");
     const read = new Map<string, ReturnType<typeof readShip>>(), linesIn = (dir: string) => { if (!read.has(dir)) read.set(dir, readShip(dir)); return read.get(dir)!; };
     const words = goalWords(ctx.db, ctx.repoDir);
     let records: ReturnType<typeof readShip>[] | null = null; // of every repository of this machine: the steps of a change lie in several
-    const theirs = repositories(ctx.repoDir, asked(c)).filter((r) => !reader || reader.kind === "owner" || tenantOf(ctx.db, r.key.split("/").slice(1).join("/")) === reader.orgId);
+    const requested = asked(c);
+    const theirs = repositories(ctx.repoDir, requested).filter(r => {
+      if (requested && INCIDENT_REPO_KEY.test(requested) && r.key !== requested) return false;
+      if (!reader || reader.kind === "owner") return true;
+      // Slug-only grants cannot establish this reader's authority on another
+      // host. This history also contains the signed incident source records.
+      if (!r.key.startsWith("github.com/")) return false;
+      const repo = r.key.slice(r.key.indexOf("/") + 1).toLowerCase();
+      return publicShipOrigin(r.dir, repo) && tenantOf(ctx.db, repo) === reader.orgId && (reader.repos?.includes(repo) ?? true);
+    });
     const repos = theirs.map(({ key, dir }) => {
       const lines = linesIn(recordDir(key));
       // a change across repositories is not a move of one build, so it has a list of its own: read as one, it would show an empty label and a wrong sentence
@@ -1182,7 +1394,17 @@ export function mount(ctx: RouteCtx): void {
       const here = standings(lines);
       const envsOf = environmentsIn(dir), door = doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines), { environmentsOf: envsOf, head: headOf(dir), delivers: deliverState(dir).on, local: localIn(dir) });
       // a repository with no code host is known by a hash, so a person is told the name of its folder
-      return { repo: key, ...(key.startsWith("local/") ? { name: basename(dir) } : {}), environments: here, matrix: matrixOf(lines, here, door, envsOf), door, history: all.filter((l) => l.kind !== "program").map((l) => ({ ...l, who: whoOf(l), took_s: tookOf(lines, l) })), programs };
+      const publicOrigin = key.startsWith("github.com/") && publicShipOrigin(dir, key.slice("github.com/".length));
+      const history = all.filter(l => l.kind !== "program" && (publicOrigin || l.kind !== "incident")).map(l => {
+        const { incident_scope, ...data } = l.data;
+        const scope = paymentIncidentScope(incident_scope);
+        const incident_repo = at && (!reader || reader.kind === "owner") && l.trusted && l.kind === "deploy" &&
+          data.end === "accepted" && data.rehearsal !== true && scope && paymentIncidentOrigin(dir, scope.host, scope.repo)
+          ? `${scope.host}/${scope.repo}` : undefined;
+        return { ...l, data, ...(incident_repo ? { incident_repo } : {}), who: whoOf(l), took_s: tookOf(lines, l) };
+      });
+      return { repo: key, ...(key.startsWith("local/") ? { name: basename(dir) } : {}), environments: here,
+        matrix: matrixOf(lines, here, door, envsOf), door, history, programs };
     });
     // can_decide: this viewer may accept, roll back and move a change here, by the one rule every button of the Hub goes by (work.ts ownerHere)
     const no_place = theirs.flatMap(({ key, dir }) => { const kind = noPlaceKind(dir); return kind ? [{ repo: key, ...(key.startsWith("local/") ? { name: basename(dir) } : {}), kind }] : []; });
@@ -1219,44 +1441,91 @@ export function mount(ctx: RouteCtx): void {
     if (Array.isArray(got)) return c.json({ error: "More than one repository on this machine has that name. Name it in full.", code: "repo_ambiguous" }, 409);
     return got ?? c.json({ error: NO_COPY, code: "repo_not_local" }, 404);
   };
-  const problemView = async (c: Context, where: { key: string; dir: string }, target: string, p: ProblemRow): Promise<ProblemView> => {
-    const org = callerOrg(), now = new Date(), nowIso = now.toISOString();
-    const f = p.firing_id ? (sqlite.query("select trace_id, item_id, source_id, run_id, state from line_firings where id = ?").get(p.firing_id) as { trace_id: string | null; item_id: string | null; source_id: string | null; run_id: string | null; state: string } | null) : null;
-    const run = f ? runOfFiring(sqlite, f, org) : null;
-    const pr = run ? (sqlite.query("select pr_url from runs where source_id = ? and run_id = ?").get(run.source_id, run.run_id) as { pr_url: string | null } | null)?.pr_url ?? null : null;
-    const label = run?.verdict ? readResult({ verdict: run.verdict, tampered: run.tampered === 1, attested: run.attested === 1, sig_checked: run.sig_checked === 1 }).word : null;
-    const work = run || f ? { source_id: run?.source_id ?? null, run_id: run?.run_id ?? null, pr_url: pr, label } : null;
-    const out = (state: ProblemState, say: string, live_at: string | null, before: number | null, after: number | null, checked: string | null): ProblemView => ({ id: p.id, title: p.title, times: p.times, first_at: p.first_at, last_at: p.last_at, state, say, work, live_at, before, after, checked_at: checked });
-    if (p.state === "stopped") return out("stopped", p.note ?? "Stopped.", p.live_at, p.count_before, p.count_after, p.checked_at);
-    if (!pr || !run) return out("watching", run?.ended_at ? "The work on it ended without a fix. Open the work to see why." : f?.state === "refused" ? "The work for it did not start, so no fix is coming. The job says why." : f ? "Loki is working on it. No fix is proposed yet." : "Counted. No work has started for it.", null, null, null, null);
-    let live: { at: string; commit: string } | null = null;
-    try {
-      const rec = recordDir(where.key), stored = readOutcomes(rec).get(run.run_id), ran = listRuns(rec).find((x) => x.start.run_id === run.run_id);
-      // what the pull request became is stored only after somebody asked for it; the commit the run delivered is on its receipt from the start
-      live = liveSince(where.dir, rec, { merge_sha: stored?.merge_sha ?? null, final_head: stored?.final_head ?? null, delivered_head: stored?.delivered_head ?? (ran ? deliveredHeadOf(rec, ran) : null) }, target);
-    } catch { /* a record that cannot be read says nothing is live */ }
+  const problemView = async (where: { key: string; dir: string }, target: string, p: ProblemRow): Promise<ProblemView> => {
+    const org = p.org_id, nowIso = new Date().toISOString();
+    const f = p.firing_id ? (sqlite.query("select trace_id, item_id, source_id, run_id, state from line_firings where id = ? and line_id = ? and org_id is ?").get(p.firing_id, p.line_id, org) as { trace_id: string | null; item_id: string | null; source_id: string | null; run_id: string | null; state: string } | null) : null;
+    const candidates = f?.source_id && f.run_id ? [{ source_id: f.source_id, run_id: f.run_id }] : f?.trace_id
+      ? sqlite.query("select source_id, run_id from runs where trace_id = ? and org_id is ? limit 2").all(f.trace_id, org) as { source_id: string; run_id: string }[] : [];
+    const identity = candidates.length === 1 ? candidates[0]! : null;
+    const run = identity ? runOfFiring(sqlite, { ...identity, trace_id: null, item_id: null }, org) : null;
+    const scoped = run ? sqlite.query("select pr_url, origin_repo, trace_id from runs where source_id = ? and run_id = ? and org_id is ?")
+      .get(run.source_id, run.run_id, org) as { pr_url: string | null; origin_repo: string | null; trace_id: string | null } | null : null;
+    const sameRepo = scoped?.origin_repo &&
+      (scoped.origin_repo === where.key || `github.com/${scoped.origin_repo}` === where.key);
+    const pr = sameRepo ? scoped?.pr_url ?? null : null;
+    const label = run?.verdict && sameRepo ? readResult({ verdict: run.verdict, tampered: run.tampered === 1, attested: run.attested === 1, sig_checked: run.sig_checked === 1 }).word : null;
+    const work = run && sameRepo ? { source_id: run.source_id, run_id: run.run_id, pr_url: pr, label } : null;
+    let deployment: ProblemView["deployment"] = null;
+    const out = (state: ProblemState, say: string, live_at: string | null, before: number | null, after: number | null, checked: string | null): ProblemView => ({ id: p.id, title: p.title, times: p.times, first_at: p.first_at, last_at: p.last_at, state, say, work, live_at, before, after, checked_at: checked, deployment });
+    const unknown = (say: string) => out("cannot_tell", say, null, null, null, null);
+    if (!pr || !run) {
+      if (p.live_at || candidates.length > 1) return unknown("The alert could not be matched to one recorded fix and deployment.");
+      return out("watching", run?.ended_at ? "The work on it ended without a fix. Open the work to see why." : f?.state === "refused" ? "The work for it did not start, so no fix is coming. The job says why." : f ? "Loki is working on it. No fix is proposed yet." : "Counted. No work has started for it.", null, null, null, null);
+    }
+
+    const binding = JSON.stringify([where.key, target, "production", p.firing_id, p.first_at]);
+    const orgKey = org ?? "";
+    const pinned = sqlite.query("select detail from actions where org_id is ? and kind = 'app.problem.deployment' and target = ? and result = 'ok' order by id desc limit 1")
+      .get(orgKey, p.id) as { detail: string } | null;
+    let pin: { binding?: string; deploy?: string } | null;
+    try { pin = pinned ? JSON.parse(pinned.detail) as typeof pin : null; } catch { return unknown("The deployment association could not be read."); }
+    if (pin?.binding !== binding) pin = null;
+    if (p.live_at && !pin) return unknown("This earlier monitoring record has no exact deployment ID. Its recovery is unconfirmed.");
+    const journal = readShipJournal(recordDir(where.key));
+    if (!journal.complete) return unknown("The signed deployment history could not be read.");
+    const signed = settled(journal.lines).filter(line => line.trusted && line.kind === "deploy" && line.target === target &&
+      line.environment === "production" && line.data.end === "accepted" && line.data.rehearsal !== true && nowOf(line)?.healthy === true &&
+      (line.data.ids as { run?: unknown } | undefined)?.run === run.run_id && !!scoped?.trace_id &&
+      line.data.trace_id === scoped.trace_id && !!line.commit);
+    const matches = pin ? signed.filter(line => line.id === pin?.deploy) : signed;
+    if (matches.length > 1) return unknown("Several deployments name this fix. Supply the exact deployment before attributing recovery.");
+    const live = matches[0] ?? null;
+    if (live) deployment = { id: live.id, repo: where.key, target, environment: "production", commit: live.commit };
+    if (p.state === "stopped") return deployment
+      ? out("stopped", p.note ?? "Stopped.", p.live_at, p.count_before, p.count_after, p.checked_at)
+      : unknown("The deployment recorded for this recovery could not be confirmed.");
+    if (pin && !live) return unknown("The recorded deployment could not be confirmed in the signed history.");
+    const current = standings(journal.lines).find(row => row.target === target && row.environment === "production");
+    if (live && (current?.deploy !== live.id || current.state !== "live" || !current.healthy || current.commit !== live.commit))
+      return unknown("The recorded fix deployment is no longer confirmed as live. Its recovery check is paused.");
+    const expected = { firing: p.firing_id, first_at: p.first_at };
     let tspec: Awaited<ReturnType<typeof productionPolicy>>["targets"][number] | undefined;
     try { tspec = productionPolicy(where.dir).targets.find((t) => t.name === target); } catch { /* no policy that can be read: no count is connected */ }
     const counted = !!tspec?.errors;
     const count = async (): Promise<number | null> => (counted && tspec ? readCount(tspec, "production", process.env, recordDir(where.key)) : null);
     if (!live) {
       // the count before the fix is read here, once, while the fix is not live: read any later it would not be the count before
-      if (p.state !== "fix_proposed") setClosing(sqlite, p.id, { state: "fix_proposed", count_before: await count(), checked_at: nowIso }, org);
-      return out("fix_proposed", "A fix is proposed. It is not live yet.", null, null, null, null);
+      if (p.state !== "fix_proposed") setClosing(sqlite, p.id, { state: "fix_proposed", count_before: await count(), checked_at: nowIso }, org, expected);
+      return out("fix_proposed", "A fix is proposed. The Hub has no matching signed deployment for it.", null, null, null, null);
     }
     const before = p.count_before;
     let after = p.count_after, since = p.since_live;
     if (!p.live_at) {
       // first look at a fix that is live: an alert that came after it went live counts as seen since
       since = Math.max(since, p.last_at > live.at ? 1 : 0);
-      setClosing(sqlite, p.id, { state: "live", live_at: live.at, checked_at: nowIso }, org);
-      sqlite.query("update app_problems set since_live = ? where id = ?").run(since, p.id);
+      const bound = sqlite.transaction(() => {
+        const row = sqlite.query("select live_at, last_at from app_problems where id = ? and firing_id is ? and first_at = ? and org_id is ?")
+          .get(p.id, expected.firing, expected.first_at, org) as { live_at: string | null; last_at: string } | null;
+        if (!row || row.live_at) return false;
+        if (!setClosing(sqlite, p.id, { state: "live", live_at: live.at, checked_at: nowIso }, org, expected)) return false;
+        sqlite.query("update app_problems set since_live = ? where id = ?").run(Math.max(since, row.last_at > live.at ? 1 : 0), p.id);
+        recordAction(sqlite, { kind: "app.problem.deployment", result: "ok", target: p.id, org: orgKey, detail: JSON.stringify({ binding, deploy: live.id }) });
+        return true;
+      }).immediate();
+      if (!bound) return unknown("The alert changed while reading its deployment. Refresh the monitor.");
     }
     const over = Date.parse(nowIso) >= Date.parse(live.at) + 24 * 3600_000;
-    if (over && after === null) after = await count();
+    if (over && after === null) {
+      after = await count();
+      const journal = readShipJournal(recordDir(where.key));
+      const active = journal.complete ? standings(journal.lines).find(row => row.target === target && row.environment === "production") : null;
+      if (active?.deploy !== live.id || active.state !== "live" || !active.healthy || active.commit !== live.commit)
+        return unknown("The deployment changed while the monitor was reading. Recovery is unconfirmed.");
+    }
     const closing = closingCheck({ live_at: live.at, now: nowIso, fired_since: since, before, after, count_read: counted });
     if (closing.state !== p.state || after !== p.count_after) {
-      setClosing(sqlite, p.id, { state: closing.state, live_at: live.at, count_after: after, checked_at: nowIso, note: closing.say }, org);
+      const changed = setClosing(sqlite, p.id, { state: closing.state, live_at: live.at, count_after: after, checked_at: nowIso, note: closing.say }, org, { ...expected, last_at: p.last_at });
+      if (!changed) return unknown("Another alert arrived while the monitor was reading. Refresh to see the current state.");
       audit(ctx.db, { kind: "app.problem.checked", target: p.id, result: "ok", org, detail: JSON.stringify({ trace_id: f?.trace_id ?? null, source: run.source_id, run: run.run_id, goal: null, work: null, session: null, say: closing.say.slice(0, 400) }) });
     }
     return out(closing.state, closing.say, live.at, before, after, nowIso);
@@ -1267,16 +1536,13 @@ export function mount(ctx: RouteCtx): void {
     try { named = productionPolicy(where.dir).targets.map((t) => t.name); } catch { /* a policy that cannot be read names none */ }
     return [...new Set([...named, ...readShip(recordDir(where.key)).map((l) => l.target)])].filter((t): t is string => typeof t === "string" && t !== "").sort();
   };
-  const asksAt = new Map<string, number>();
   const lookAfter = async (c: Context, where: { key: string; dir: string }, target: string): Promise<LookAfterAnswer> => {
     const org = callerOrg(), name = jobOf(target), line = getLine(sqlite, lineId(where.key, name), org), file = readLine(where.dir, name);
     const on = !!line && !!file && line.off === 0 && line.approved_sha256 === file.sha256;
     const waits = !!line && !!file && line.off === 0 && line.approved_sha256 !== file.sha256;
     const address = line ? `${new URL(c.req.url).origin}/v1/jobs/${line.id}/fire` : null;
     const rows = line ? problemsOf(sqlite, line.id, org) : [];
-    // a change that was merged as another commit is known by what its pull request became, so that is read again here, at most once a minute for a repository
-    if (rows.some((p) => p.firing_id && p.state !== "stopped" && !p.live_at) && outcomesOn(process.env) && Date.now() - (asksAt.get(where.key) ?? 0) > 60_000) { asksAt.set(where.key, Date.now()); await refreshOutcomes(where.dir); }
-    const problems = await Promise.all(rows.map((p) => problemView(c, where, target, p)));
+    const problems = await Promise.all(rows.map(p => problemView(where, target, p)));
     const part = listParts().find((x) => x.id.includes("alertmanager"));
     const sender = (file?.line.when.kind === "alertmanager" ? file.line.when.senders[0] : undefined) ?? senderOf(target, lineId(where.key, name));
     const proven = !on || kept(sender);
@@ -1285,7 +1551,7 @@ export function mount(ctx: RouteCtx): void {
       : waits ? `The job file for ${target} changed since somebody said yes, so no alert starts work. Read it below, then turn it on again.`
       : shown ? `Not looking after ${target}. ${shown.file} is there already and is not the file Loki writes. Read it below before you turn it on.`
       : `Not looking after ${target}. Turn it on to have Loki read its alerts and propose a fix for each problem as a draft pull request. That writes ${LINES_DIR}/${name}.json into this repository's folder.`;
-    return { target, on, waits, job: line?.id ?? null, address, sender, sender_at: line ? keptAt(sender) : null, say, mark: part?.mark ?? "not run", can: { switch: ownerHere(ctx, c) }, shown, problems };
+    return { target, on, waits, job: line?.id ?? null, monitor_owner: on ? file?.line.owner ?? null : null, address, sender, sender_at: line ? keptAt(sender) : null, say, mark: part?.mark ?? "not run", can: { switch: ownerHere(ctx, c) }, shown, problems };
   };
   // THE FIRST PLACE OF AN APP: one local target, written into the policy file after a yes to the exact lines. Nothing is started by it.
   const NOT_OWNER = "Only the person this Hub belongs to sets up a place, on the Hub's own computer.";

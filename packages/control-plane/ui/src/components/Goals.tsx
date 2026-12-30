@@ -2,20 +2,22 @@
 // what is proven, its parts, its pull request, and how to tell it something or stop it. New file: no component owns a program (WorkList and Changes own runs).
 // It reads GET /v1/programs and GET /v1/programs/:id, which read the program's own record through `loki status`; nothing is kept on either side.
 // GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
-import { actOnGoal, getPrState, getRunDetail, giveGrant, HttpError, listGrantAsks, listGrants, startRun, STEER_MAX, steerLength, takeBackGrant, type Grant, type GrantAsk, type PrStates, type QuestionCard as Card } from "../api";
+import { actOnGoal, authToken, base, getGoalAssignments, isGoalItem, matchesGoalLookup, getGoalRehearsal, rehearseGoal, recordGoalObservation, type SignedGoalWindow, type GoalRehearsalApproval, type GoalRehearsalPlan, type GoalRehearsalStage, getPrState, getRunDetail, getWorkItem, giveGrant, HttpError, listGrantAsks, listGrants, readGoalSettlement, settleGoalAssignment, closeGoalPlanning, readGoalPlanningClosure, type GoalPlanningClosure, startGoalAssignment, startRun, STEER_MAX, steerLength, takeBackGrant, type GoalAssignmentInbox, type GoalAssignmentOffer, type GoalAssignmentRecovery, type GoalRecentDecision, type GoalAssignmentSettlement, type GoalAssignmentWork, type GoalPlan, type GoalReceiverOffer, type GoalSettlementReceipt, type Grant, type GrantAsk, type PrStates, type QuestionCard as Card } from "../api";
 import { useAct, useStartWatch, useStops } from "../lib/data";
 import { useLive } from "../lib/touch";
-import { duration, goalWait, safeHttpsHref, type GoalRow } from "../lib/model";
+import { duration, finishedGoalOutcome, goalWait, safeHttpsHref, type GoalRow } from "../lib/model";
 import { hubGet, labelText, usd } from "../lib/pages";
-import { href, useRoute } from "../lib/router";
+import { withWorkReturn } from "../lib/nav";
+import { href, useHash, useRoute, withQuery } from "../lib/router";
+import { LocalLearningLink, protectedLearningPin } from "./Learning";
 import { GitHubCard } from "./GitHubCard";
 import { RepoDoor } from "./AppDoor";
-import { Button, Checkbox, ConfirmDialog, Fold, PageHead, Radio, TextArea, TextField } from "./Controls";
+import { ActionHold, Button, Checkbox, ConfirmDialog, CopyButton, Dialog, Fold, PageHead, Radio, Select, TextArea, TextField } from "./Controls";
 import { LabelWord, StateWord, type Weight } from "./LabelWord";
 import { Mark } from "./Mark";
-import { PlanStep } from "./PlanStep";
+import { matchReceiverWorkspace, matchWriterWorkspace, PlanStep, ReceiverRepositories, receiverWorkspace, validHubRequest, writerWorkspace, WriterRepositories } from "./PlanStep";
 import { cardOf, firstSentence, hasMore } from "./QuestionCard";
 import { choiceOptions, NO_CHOICE, RunChoices, type RunChoice } from "./RunChoices";
 import { DataTable, type Column, type Group } from "./Table";
@@ -37,15 +39,62 @@ export interface LedgerLine {
   id: string; text: string; state: "shown" | "open" | "dropped"; shown_by?: { order: string; statement: string }; dropped?: { reason: string; agreed_by: string; at: string }; /** why Loki wants to leave it out; nobody has agreed yet */ proposed_drop?: string;
   /** the orders that carry it now */ carried_by: string[];
 }
-export interface Ledger { lines: LedgerLine[]; shown: number; open: number; dropped: number; asks: { total: number; open: { id: string; kind: string; text: string }[] }; days: number | null }
+// Match the JSON fields consumed here without importing the Bun record reader into the browser.
+type OutcomeObservation = "pending" | "met" | "missed" | "stale" | "unavailable";
+type OutcomeEnvironment = "preview" | "staging" | "production";
+interface OutcomeReceipt { record: string; sha256: string; admitted_at: string; generation: number }
+interface OutcomePins { move: string; boundary_sha256: string; installation_sha256: string; composite_sha256: string; release_sha256: string }
+interface OutcomeRepair { record: string; reference: string; reported_at: string; by?: string }
+interface OutcomeIncident {
+  miss: string; miss_sha256: string; opened_at: string;
+  state: "open" | "awaiting_observation" | "target_restored";
+  repair?: OutcomeRepair;
+  origin?: OutcomeReceipt;
+  restored?: OutcomeReceipt & { started_at: string };
+  restored_by?: string;
+}
+interface OutcomeReplacement extends OutcomePins {
+  scope: "rehearsal"; goal_sha256: string; expectation_sha256: string;
+  source: OutcomePins & Pick<OutcomeIncident, "miss" | "miss_sha256" | "opened_at">;
+  target: string; environment: OutcomeEnvironment; deployed_at: string;
+  state: "awaiting_reference" | "awaiting_observation" | "missed_again" | "restored";
+  repair?: OutcomeRepair;
+  first_window?: Pick<OutcomeReceipt, "record" | "sha256" | "admitted_at"> & { started_at: string; state: "met" | "missed" };
+}
+interface OutcomeMeasurement extends OutcomePins {
+  scope: "deployment" | "rehearsal"; target: string; environment: OutcomeEnvironment;
+  record: string; value: number; samples: number; generation: number; sha256: string;
+  started_at: string; ended_at: string; observed_at: string; expires_at: string; prior_misses: number;
+  expectation_sha256: string; goal_sha256: string;
+  timing?: { deployed_at: string; admitted_at: string; goal_opened_at?: string; first_met_at?: string; first_restored_at?: string };
+  incident?: OutcomeIncident;
+}
+interface ProgramOutcome {
+  id: string; goal_sha256: string; request_ref: string; owner: string; metric: string;
+  baseline: number; target: number; direction: "increase" | "decrease"; window_seconds: number;
+  observation: OutcomeObservation;
+  observer?: { target: string; environment: OutcomeEnvironment; min_samples: number; max_age_s: number };
+  measurement?: OutcomeMeasurement;
+  replacement?: OutcomeReplacement;
+}
+export interface Ledger { outcome?: ProgramOutcome; usd?: number | null; usd_tracked?: number; usd_unmeasured?: number; usd_partial?: number; lines: LedgerLine[]; shown: number; open: number; dropped: number; asks: { total: number; open: { id: string; kind: string; text: string }[] }; days: number | null }
 type WorkspaceChecks = { checked: false; held: string } | {
-  checked: true; name: string; held: string | null;
+  checked: true; name: string; held: string | null; expectation_sha256?: string; composite_sha256?: string;
   members: { id: string; base: string; head: string; expanded?: string }[];
   steps?: number;
   observations: { phase: "base" | "expanded" | "final" | "without" | "command" | "forward" | "reverse";
     service?: string; change?: "expand" | "update" | "retire"; without?: string; exit: number; result: "assertion" | "pass" | "unknown"; commits: Record<string, string> }[];
 };
 export interface Goal {
+  outcome_required?: GoalRow["outcome_required"];
+  outcome_finish?: GoalRow["outcome_finish"];
+  hub_request?: GoalPlan["hub_request"];
+  assignment_work?: GoalAssignmentWork;
+  request_unavailable?: boolean;
+  resume_revision?: string;
+  hub_consent?: "awaiting" | "recorded" | "approved" | "unconfirmed";
+  fresh?: boolean;
+  goal_sha256?: string;
   workspace_checks?: WorkspaceChecks;
   origin?: string | null;
   /** present only for a goal that changes several repositories */ repos?: { name: string; parts_done: number; parts: number; pull_request: string | null; draft: boolean | null }[]; merge_order?: string[];
@@ -63,7 +112,293 @@ export interface Goal {
 export interface GoalsAnswer { read_at: string; /** false: answered from an earlier read, and the Hub is reading again */ fresh?: boolean; programs: Goal[]; skipped: { repo: string; why: string }[] }
 /** One goal in one folder: the same goal text in two folders is two goals with one id. */
 const keyOf = (g: { program_id: string; repo: string }): string => `${g.program_id} ${g.repo}`;
-const twice = (g: Goal, all: readonly Goal[]): boolean => all.some((x) => x.program_id === g.program_id && x.repo !== g.repo);
+
+const outcomeDigest = (value: unknown): boolean => typeof value === "string" && /^[a-f0-9]{64}$/.test(value) && !/^0+$/.test(value);
+const outcomeId = (value: unknown): boolean => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(value);
+const outcomeNumber = (value: number): string => value.toLocaleString(undefined, { maximumSignificantDigits: 15 });
+const outcomeTime = (stamp: unknown): number => {
+  if (typeof stamp !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(stamp)) return NaN;
+  const at = Date.parse(stamp);
+  return Number.isFinite(at) && new Date(at).toISOString() === (stamp.length === 20 ? stamp.replace("Z", ".000Z") : stamp) ? at : NaN;
+};
+const timeOfOutcome = (at: string): ReactNode => <time dateTime={at}>{at.slice(0, 19).replace("T", " ")} UTC</time>;
+const receiptValid = (r: OutcomeReceipt): boolean => outcomeId(r.record) && outcomeDigest(r.sha256) &&
+  Number.isSafeInteger(r.generation) && r.generation >= 1 && Number.isFinite(outcomeTime(r.admitted_at));
+const pinFields = ["move", "composite_sha256", "release_sha256", "installation_sha256", "boundary_sha256"] as const;
+const pinsValid = (p: OutcomePins): boolean => outcomeId(p.move) &&
+  [p.composite_sha256, p.release_sha256, p.installation_sha256, p.boundary_sha256].every(outcomeDigest);
+const repairValid = (repair: OutcomeRepair): boolean => outcomeId(repair.record) &&
+  typeof repair.reference === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(repair.reference) &&
+  (repair.by === undefined || (typeof repair.by === "string" && /^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,79}$/.test(repair.by) && repair.by === repair.by.trim()));
+
+function replacementOf(outcome: ProgramOutcome, now: number) {
+  const r = outcome.replacement, o = outcome.observer;
+  if (!r || !o || !r.source || r.scope !== "rehearsal" || r.environment === "production" ||
+      r.goal_sha256 !== outcome.goal_sha256 || r.expectation_sha256 !== outcome.id ||
+      r.target !== o.target || r.environment !== o.environment || !pinsValid(r) || !pinsValid(r.source) ||
+      pinFields.some((field) => r[field] === r.source[field]) ||
+      !outcomeId(r.source.miss) || !outcomeDigest(r.source.miss_sha256)) return null;
+  const opened = outcomeTime(r.source.opened_at), deployed = outcomeTime(r.deployed_at);
+  const repaired = outcomeTime(r.repair?.reported_at), first = r.first_window;
+  if (!(opened <= deployed && deployed <= now) ||
+      (r.repair && (!repairValid(r.repair) || !(deployed <= repaired && repaired <= now))) ||
+      (first && (!outcomeId(first.record) || !outcomeDigest(first.sha256) ||
+        !(deployed <= outcomeTime(first.started_at) && outcomeTime(first.started_at) < outcomeTime(first.admitted_at) &&
+          outcomeTime(first.admitted_at) <= now &&
+          (!r.repair || repaired <= outcomeTime(first.admitted_at)) &&
+          (first.state !== "met" || repaired <= outcomeTime(first.started_at))) ||
+        !["met", "missed"].includes(first.state)))) return null;
+  if (r.state === "awaiting_reference" ? !!r.repair || !!first : r.state === "awaiting_observation" ? !r.repair || !!first :
+      !first || (r.state === "missed_again" ? first.state !== "missed" : r.state !== "restored" || !r.repair || first.state !== "met")) return null;
+  const m = outcome.measurement;
+  if (m && (m.scope !== r.scope || m.target !== r.target || m.environment !== r.environment ||
+      pinFields.some((field) => m[field] !== r[field]))) return null;
+  return r;
+}
+
+const windowOfOutcome = (seconds: number): string => {
+  if (seconds === 0) return "Less than 1 second";
+  for (const [size, unit] of [[86400, "day"], [3600, "hour"], [60, "minute"]] as const)
+    if (seconds % size === 0) return `${seconds / size} ${unit}${s(seconds / size)}`;
+  return `${seconds} second${s(seconds)}`;
+};
+
+function measurementOf(outcome: ProgramOutcome | undefined, now: number) {
+  const m = outcome?.measurement, o = outcome?.observer;
+  if (!m || !o || !outcome || m.target !== o.target || m.environment !== o.environment ||
+      m.expectation_sha256 !== outcome.id || m.goal_sha256 !== outcome.goal_sha256 ||
+      ![m.composite_sha256, m.release_sha256, m.installation_sha256, m.boundary_sha256].every(outcomeDigest) ||
+      (m.scope !== "deployment" && m.scope !== "rehearsal") || !outcomeId(m.record) || !outcomeId(m.move) ||
+      !outcomeDigest(m.sha256) || !Number.isFinite(m.value) ||
+      !Number.isSafeInteger(m.generation) || m.generation < 1 ||
+      !Number.isSafeInteger(m.samples) || m.samples < o.min_samples ||
+      !Number.isSafeInteger(m.prior_misses) || m.prior_misses < 0 || m.prior_misses >= m.generation) return null;
+  const [start, end, observed, expiry] = [m.started_at, m.ended_at, m.observed_at, m.expires_at].map(outcomeTime);
+  if (!(start! < end! && end! - start! === outcome.window_seconds * 1000 && end! <= observed! &&
+      observed! <= now && observed! < expiry! && expiry! - end! === o.max_age_s * 1000)) return null;
+  const meets = outcome.direction === "increase" ? m.value >= outcome.target : m.value <= outcome.target;
+  const incident = m.incident;
+  const timing = m.timing;
+  if (timing) {
+    const deployed = outcomeTime(timing.deployed_at), admitted = outcomeTime(timing.admitted_at);
+    const opened = outcomeTime(timing.goal_opened_at), met = outcomeTime(timing.first_met_at), restored = outcomeTime(timing.first_restored_at);
+    if (!(deployed <= start! && observed! <= admitted && admitted <= now) ||
+        (timing.goal_opened_at !== undefined && !(opened <= deployed)) ||
+        (timing.first_met_at !== undefined && !(deployed <= met && met <= admitted)) ||
+        (timing.first_restored_at !== undefined && !(met <= restored && restored <= admitted))) return null;
+  }
+  if (!incident && (!meets || m.prior_misses) && !outcome.replacement) return null;
+  if (incident) {
+    const opened = outcomeTime(incident.opened_at), repaired = outcomeTime(incident.repair?.reported_at);
+    const origin = incident.origin, restored = incident.restored;
+    if (!outcomeId(incident.miss) || !outcomeDigest(incident.miss_sha256) || !(opened <= now) ||
+        (incident.repair && (!repairValid(incident.repair) || !(opened <= repaired && repaired <= now))) ||
+        (origin && (!receiptValid(origin) || outcomeTime(origin.admitted_at) > opened || origin.generation > m.generation ||
+          ((origin.record === incident.miss) !== (origin.sha256 === incident.miss_sha256)))) ||
+        (restored && (!receiptValid(restored) || restored.record !== incident.restored_by || !incident.repair ||
+          !(repaired <= outcomeTime(restored.started_at) && outcomeTime(restored.started_at) < outcomeTime(restored.admitted_at) &&
+            outcomeTime(restored.admitted_at) <= now) ||
+          (timing?.first_restored_at && timing.first_restored_at !== restored.admitted_at)))) return null;
+    if (meets) {
+      if ((!m.prior_misses && !outcome.replacement) || !incident.repair || incident.state !== "target_restored" ||
+          (!restored && incident.restored_by !== m.record) ||
+          incident.miss === m.record || start! < repaired) return null;
+    } else if (incident.miss !== m.record || incident.miss_sha256 !== m.sha256 || opened < observed! ||
+        (incident.restored_by && !restored) || incident.state !== (restored ? "target_restored" : incident.repair ? "awaiting_observation" : "open")) return null;
+  }
+  return { m, expiry: expiry!, meets };
+}
+
+function CustomerOutcome({ goal, current, now, refresh, assignmentOwner, canReviewLocal }: {
+  goal: Goal; current: boolean; now?: number; refresh?: () => void; assignmentOwner?: boolean; canReviewLocal?: boolean;
+}) {
+  const [, rerender] = useState(0);
+  const at = now ?? Date.now();
+  const outcome = goal.ledger?.outcome;
+  const checks = goal.workspace_checks;
+  const pinned = checks?.checked ? checks.expectation_sha256 : undefined;
+  const accepted = !!outcome && outcomeDigest(goal.goal_sha256) && outcome.goal_sha256 === goal.goal_sha256 &&
+    outcomeDigest(outcome.id) && (!pinned || outcome.id === pinned) &&
+    [outcome.request_ref, outcome.owner, outcome.metric].every(outcomeId) &&
+    Number.isFinite(outcome.baseline) && Number.isFinite(outcome.target) &&
+    (outcome.direction === "increase" ? outcome.target > outcome.baseline : outcome.direction === "decrease" && outcome.target < outcome.baseline) &&
+    Number.isSafeInteger(outcome.window_seconds) && outcome.window_seconds >= 1 && outcome.window_seconds <= 31_536_000;
+  const o = accepted ? outcome?.observer : undefined;
+  const observerValid = !!o && outcomeId(o.target) &&
+    ["preview", "staging", "production"].includes(o.environment) &&
+    Number.isSafeInteger(o.min_samples) && o.min_samples >= 1 &&
+    Number.isSafeInteger(o.max_age_s) && o.max_age_s >= 1 && o.max_age_s <= 86_400;
+  const checkedComposite = checks?.checked ? checks.composite_sha256 : undefined;
+  const replacement = observerValid && outcome ? replacementOf(outcome, at) : null;
+  const mixed = !!outcome?.replacement && !replacement;
+  const workspaceCurrent = (!checks && !replacement) || (checks?.checked && !checks.held && outcomeDigest(pinned) &&
+    outcomeDigest(checkedComposite) && checkedComposite === (replacement?.composite_sha256 ?? outcome?.measurement?.composite_sha256));
+  const reading = observerValid && !mixed ? measurementOf(outcome, at) : null;
+  const expiry = reading?.expiry ?? null;
+  useEffect(() => {
+    if (now !== undefined || expiry === null) return;
+    const delay = expiry - Date.now();
+    if (delay > 0) {
+      const timer = setTimeout(() => rerender((n) => n + 1), delay + 10);
+      return () => clearTimeout(timer);
+    }
+  }, [expiry, now]);
+
+  if (!accepted || !outcome) return <Sect title="Customer outcome" id="goal-outcome">
+    <p role="status">{outcome || pinned ? "Outcome record unconfirmed" : "No outcome target recorded"}</p>
+    <p>{outcome || pinned ? "Refresh this goal and have its owner confirm the target for this exact goal before relying on measurements."
+      : "Ask the goal owner to record the metric, baseline, target and observation window."}</p>
+    {refresh ? <Button small onClick={refresh}>Refresh goal evidence</Button> : null}
+  </Sect>;
+
+  const state = outcome.observation;
+  const old = !!reading && (reading.expiry <= at || state === "stale");
+  const agrees = !!reading && (state === "met" && reading.meets || state === "missed" && !reading.meets);
+  const active = current && workspaceCurrent && agrees && !old;
+  const replacementCurrent = !!(replacement && current && workspaceCurrent &&
+    (active || (!outcome.measurement && state === "pending")));
+  const writerLocal = !!goal.hub_request?.assignment || !!goal.assignment_work;
+  const commandReady = !writerLocal && /^[a-f0-9]{16}$/.test(goal.program_id);
+  const command = (move: Pick<OutcomeReplacement, "move" | "target" | "environment" | "composite_sha256">) =>
+    `loki deploy outcome ${goal.program_id} --move ${move.move} --target ${move.target} --environment ${move.environment} --sha256 ${move.composite_sha256}`;
+  const label = active ? `${reading?.m.scope === "rehearsal" ? "Rehearsal target" : "Target"} ${state === "met" ? "met" : "missed"} in this window`
+    : old ? "Observation expired or stale" : state === "unavailable" ? "Current installation evidence unavailable" : !current || !observerValid || mixed || (!!(outcome.measurement || replacement) && !workspaceCurrent) ||
+      (state !== "pending" && !agrees) || (state === "pending" && !!outcome.measurement)
+      ? "Current measurement unavailable" : "Awaiting measurement";
+  const incident = reading?.m.incident;
+  const incidentCurrent = !!incident && active;
+  const restored = incidentCurrent && incident.state === "target_restored" && !!incident.repair;
+  const next = writerLocal
+    ? !assignmentOwner ? "Ask the machine owner to review the original assignment and its local rehearsal evidence."
+      : !canReviewLocal ? "Refresh the original assignment to confirm the local rehearsal and its signed evidence."
+      : "Open Local delivery rehearsal and review the exact target and move. Use Independent observation to record a repair reference or import the configured observer’s signed window."
+    : replacement
+    ? !replacementCurrent ? "Refresh goal evidence before using the replacement instructions. Then review the original miss and the exact replacement move with the owner."
+        : !replacement.repair ? "Record the repair against the original miss for this replacement, then ask the independent observer for a new window."
+        : active && reading?.meets ? "Review the first recovery receipt and the latest window. This rehearsal does not establish a production outcome."
+          : "Ask the independent observer for a complete new window on this replacement, then submit the signed report and refresh."
+    : incident && incidentCurrent && !restored
+    ? incident.repair
+      ? "Ask the configured observer to measure a complete new window after the reported repair. Submit it with loki deploy outcome and --report FILE."
+      : "Review the missed receipt with the accountable owner. To record a repair reference, use loki deploy outcome with --repair-ref REF, --miss MISS_ID and --by NAME. Then ask the observer for a fresh window."
+    : active ? state === "met" ? "Review the scope and receipt before using this result in a release decision."
+    : "Review the affected service and receipt with the accountable owner. Record a fresh window after the correction."
+    : old && reading && !reading.meets ? "Refresh goal evidence to confirm the missed receipt and installation. If the miss remains current, review it with the owner and record the repair against that receipt before requesting a new window."
+    : !observerValid ? "Ask the goal owner to configure the observer, service and environment."
+      : label === "Awaiting measurement" ? "Wait for the configured observer to finish the agreed window, then refresh this goal."
+        : "Refresh this goal or ask the owner for a current observation of the agreed service and environment.";
+  const r = reading?.m;
+  const history = r && (active || old || agrees || state === "unavailable") ? r : undefined;
+  const lastMiss = history && !active && !reading?.meets && ["missed", "stale", "unavailable"].includes(state);
+  const firstMet = history?.timing?.first_met_at;
+  const elapsedToMet = (from: string) => windowOfOutcome(Math.floor((outcomeTime(firstMet) - outcomeTime(from)) / 1000));
+  return <Sect title="Customer outcome" id="goal-outcome">
+    <p role="status" className="lk-name">{label}</p>
+    <FactList items={[
+      ["Metric", <span className="lk-long">{outcome.metric}</span>],
+      ["Baseline and target", `${outcomeNumber(outcome.baseline)} to ${outcomeNumber(outcome.target)} (${outcome.direction})`],
+      ["Agreed window", windowOfOutcome(outcome.window_seconds)],
+      ["Accountable owner", <span className="lk-long">{outcome.owner}</span>],
+      ["Request", <span className="lk-mono lk-long">{outcome.request_ref}</span>],
+      ["Service and environment", observerValid && o ? <span className="lk-long">{o.target} in {o.environment}{history?.scope === "rehearsal" ? " rehearsal" : ""}</span> : "Observer unconfirmed"],
+      ...(history ? [["Evidence scope", history.scope === "rehearsal" ? "Local rehearsal" : "Configured deployment"]] as [string, string][] : []),
+    ]} />
+    {replacement ? <div aria-label="Outcome replacement">
+      <p className="lk-name">Replacement rehearsal</p>
+      <p>{!replacementCurrent ? "Replacement history. Current evidence is unconfirmed."
+        : active && reading?.meets ? "The latest replacement window met the rehearsal target."
+        : replacement.first_window?.state === "missed" ? "The first replacement window missed the rehearsal target."
+        : replacement.repair ? "Repair reference recorded. Awaiting independent observation."
+        : "Awaiting a repair reference tied to the original miss."}</p>
+      <FactList items={[
+        ["Original move and miss", <code className="lk-long">{replacement.source.move} / {replacement.source.miss}</code>],
+        ["Original miss SHA-256", <code className="lk-long">{replacement.source.miss_sha256}</code>],
+        ["Original incident opened", timeOfOutcome(replacement.source.opened_at)],
+        ["Replacement move", <code className="lk-long">{replacement.move}</code>],
+        ["Replacement deployed", timeOfOutcome(replacement.deployed_at)],
+        ["Replacement combined change", <code className="lk-long">{replacement.composite_sha256}</code>],
+        ...(replacement.repair ? [["Operator-reported repair", <><code className="lk-long">{replacement.repair.reference}</code>
+          {replacement.repair.by ? <> by {replacement.repair.by} (self-reported)</> : null}</>]] as [string, ReactNode][] : []),
+        ...(replacement.first_window ? [["First replacement window", <><code className="lk-long">{replacement.first_window.record}</code>
+          {" "}{replacement.first_window.state}, started {timeOfOutcome(replacement.first_window.started_at)}, accepted {timeOfOutcome(replacement.first_window.admitted_at)}</>],
+          ["First replacement window SHA-256", <code className="lk-long">{replacement.first_window.sha256}</code>]] as [string, ReactNode][] : []),
+      ]} />
+      {replacementCurrent && commandReady ? <details><summary className="lk-tap">Terminal commands for this replacement</summary>
+        <p>Read the signed account for the replacement move.</p>
+        <p><code className="lk-long">{command(replacement)}</code></p>
+        {!replacement.repair ? <>
+          <p>Record the operator reference against the exact original miss.</p>
+          <p><code className="lk-long">{`${command(replacement)} --repair-ref REF --miss ${replacement.source.miss} --by NAME --from-move ${replacement.source.move}`}</code></p>
+        </> : null}
+        <p>Submit a fresh report from the configured observer after the repair reference is accepted.</p>
+        <p><code className="lk-long">{`${command(replacement)} --report FILE`}</code></p>
+      </details> : null}
+    </div> : null}
+    {history ? <>
+      <p>{history.scope === "rehearsal" ? "Rehearsal evidence for the recorded service." : "Deployment evidence for the recorded service and observation window. Release approval is recorded separately."}</p>
+      {lastMiss ? <Note tone="warn">The last recorded measurement missed the target. Current results are unconfirmed.</Note> : null}
+      {history.prior_misses > 0 ? <p>{history.prior_misses} earlier observation window{history.prior_misses === 1 ? " missed" : "s missed"} the target.</p> : null}
+      <FactList items={[
+        [active ? "Measured value" : "Last recorded value", outcomeNumber(history.value)],
+        ["Observed window", <>{timeOfOutcome(history.started_at)} to {timeOfOutcome(history.ended_at)}</>],
+        ["Observer report time", timeOfOutcome(history.observed_at)],
+        ...(history.timing ? [
+          ["Deployment recorded", timeOfOutcome(history.timing.deployed_at)],
+          ["Journal accepted report", timeOfOutcome(history.timing.admitted_at)],
+          ...(history.timing.goal_opened_at ? [["Goal opened", timeOfOutcome(history.timing.goal_opened_at)]] : []),
+          ...(firstMet ? [["First target met (journal accepted)", timeOfOutcome(firstMet)],
+            ["Time from deployment to first met", elapsedToMet(history.timing.deployed_at)],
+            ...(history.timing.goal_opened_at ? [["Time from goal opened to first met", elapsedToMet(history.timing.goal_opened_at)]] : [])] : []),
+          ...(history.timing.first_restored_at ? [["First recovery (journal accepted)", timeOfOutcome(history.timing.first_restored_at)]] : []),
+        ] as [string, ReactNode][] : []),
+        ["Evidence expiry", timeOfOutcome(history.expires_at)],
+        ["Samples", String(history.samples)],
+      ]} />
+      {incident ? <div aria-label="Outcome incident">
+        <p>{restored && reading?.meets ? "A fresh independent window met the target after the incident."
+          : !incidentCurrent ? "Incident history. The current result is unconfirmed."
+          : restored ? "The target recovered earlier. The latest window missed."
+          : incident.repair ? "Operator repair reference recorded. Awaiting a qualifying independent window."
+          : "Outcome incident open."}</p>
+        {incident.repair ? <p>Operator reference <code className="lk-long">{incident.repair.reference}</code>{incident.repair.by ? <> by {incident.repair.by} (self-reported)</> : null}, reported {timeOfOutcome(incident.repair.reported_at)}. The independent observation supplies measurement evidence.</p> : null}
+        {!replacement && incidentCurrent && !restored && commandReady ? <details><summary className="lk-tap">Terminal commands for this installation</summary>
+          {!incident.repair ? <p><code className="lk-long">{`${command(history)} --repair-ref REF --miss ${incident.miss} --by NAME`}</code></p> : null}
+          <p><code className="lk-long">{`${command(history)} --report FILE`}</code></p>
+        </details> : null}
+        <details><summary className="lk-tap">Incident receipts</summary>
+          <FactList items={[
+            ["Missed window record", <code className="lk-long">{incident.miss}</code>],
+            ["Missed window SHA-256", <code className="lk-long">{incident.miss_sha256}</code>],
+            ["Opened", timeOfOutcome(incident.opened_at)],
+            ...(incident.origin && incident.origin.record !== incident.miss ? [
+              ["Original missed window", <code className="lk-long">{incident.origin.record}</code>],
+              ["Original miss SHA-256", <code className="lk-long">{incident.origin.sha256}</code>],
+              ["Original miss accepted", timeOfOutcome(incident.origin.admitted_at)],
+            ] as [string, ReactNode][] : []),
+            ...(incident.repair ? [["Repair report record", <code className="lk-long">{incident.repair.record}</code>] as [string, ReactNode]] : []),
+            ...(incident.restored_by ? [["First recovery record", <code className="lk-long">{incident.restored_by}</code>] as [string, ReactNode]] : []),
+            ...(incident.restored ? [["First recovery SHA-256", <code className="lk-long">{incident.restored.sha256}</code>],
+              ["First recovery accepted", timeOfOutcome(incident.restored.admitted_at)]] as [string, ReactNode][] : []),
+          ]} />
+        </details>
+      </div> : null}
+      <details><summary className="lk-tap">Measurement receipt</summary>
+        <FactList items={[
+          ["Move", <code className="lk-long">{history.move}</code>], ["Record", <code className="lk-long">{history.record}</code>],
+          ["Generation", String(history.generation)], ["SHA-256", <code className="lk-long">{history.sha256}</code>],
+          ["Expectation", <code className="lk-long">{history.expectation_sha256}</code>],
+          ["Combined change", <code className="lk-long">{history.composite_sha256}</code>],
+          ["Release", <code className="lk-long">{history.release_sha256}</code>],
+          ["Installation", <code className="lk-long">{history.installation_sha256}</code>],
+          ["Observation boundary", <code className="lk-long">{history.boundary_sha256}</code>],
+        ]} />
+      </details>
+    </> : null}
+    {checks && !pinned ? <p className="lk-f2 lk-sm">No signed workspace record links this target to a release.</p> : null}
+    <p><strong>Next step</strong> {next}</p>
+    {refresh ? <Button small onClick={refresh}>Refresh goal evidence</Button> : null}
+  </Sect>;
+}
 const pick = (gs: readonly Goal[], id: string | null, repo: string | null): Goal | null => gs.find((g) => g.program_id === id && (!repo || g.repo === repo)) ?? null;
 /** One read. data stays while a newer read runs or fails, so nothing vanishes under the reader. */
 export interface Read<T> { data: T | null; error: string | null; status: number; loading: boolean; at: number }
@@ -106,6 +441,10 @@ const partNames = (now: number[]): string => `part${s(now.length)} ${listed(now)
 
 /** The one plain sentence of a goal. */
 export function sentenceOf(g: Goal): string {
+  const outcome = finishedGoalOutcome(g);
+  const hold = workerHold(g);
+  if (hold) return `Code finished. ${hold[0]}.${outcome?.state === "missed" ? " The measured target was missed." : ""}`;
+  if (outcome) return outcome.sentence;
   const c = countOf(g), parts = liveParts(g), done = parts.filter((p) => p.state === "done").length, wait = goalWait(g), now = running(g);
   if (g.state === "finished") {
     if (!c.total) return "Finished. It wrote down no lines to prove.";
@@ -127,13 +466,107 @@ export function sentenceOf(g: Goal): string {
   return parts.length ? `Planning the next parts. ${done} of ${parts.length} ${parts.length === 1 ? "is" : "are"} done.` : "Planning the first parts.";
 }
 /** What to do now, with no command in it: `loki status` words its own next step for a terminal, and that text is under Details. */
+const assignmentStatus: Record<GoalAssignmentWork["state"], [string, string]> = {
+  leased: ["Worker lease confirmed", "Open the assigned run when the Hub can confirm one."],
+  waiting: ["Waiting for a worker", "Refresh this goal to check for a worker."],
+  held: ["Queue item held", "Check retained evidence in Goal assignments before deciding what to do next."],
+  paused: ["Work is paused", "Review the stop in the Hub before taking further action."],
+  access_unavailable: ["Operator access unavailable", "Ask an administrator to review the original operator’s access."],
+  done: ["Queue item marked done", "The Hub has no confirmed worker result here. Review the original queue item."],
+  failed: ["Queue item failed", "Review the original queue item and any confirmed run."],
+  cancelled: ["Queue item cancelled", "Check the original assigned work before deciding what to do next."],
+  unknown: ["Current worker unconfirmed", "Refresh or inspect the original queue item before taking action."],
+};
+type AssignmentProgress = NonNullable<GoalAssignmentWork["progress"]>;
+const progressStatus: Record<AssignmentProgress["phase"], [string, string]> = {
+  claimed: ["Worker claim recorded", "Wait for the machine owner to accept this assignment."],
+  accepted: ["Owner accepted the assignment", "Check the original assignment for a planning update."],
+  planning: ["Planning started", "Review the plan and assigned metric when they are ready."],
+  approved: ["Owner approved the plan", "The worker still needs to confirm the approval before building."],
+  resuming: ["Owner accepted continuation", "The assigned worker still needs to confirm it can continue."],
+  executing: ["Worker execution recorded", "Check the assigned run for its result."],
+  committed: ["Worker result recorded", "Review the assigned run and any separate outcome evidence."],
+  settled: ["Owner recorded existing signed local output", "Review the settlement and any separate verification or delivery evidence."],
+  reconcile: ["Worker result needs reconciliation", "Check retained evidence in Goal assignments and share the original request references with the Hub owner."],
+  cancelled: ["Worker cancellation recorded", "Review the cancellation on the original queue item."],
+};
+const assignmentDigest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+const assignmentWatch = (value: unknown): value is string => typeof value === "string" && /^rq-[0-9]{14}-[a-f0-9]{8}$/.test(value);
+function assignmentProgressOf(work: GoalAssignmentWork) {
+  const p = work.progress;
+  if (!p || !Object.hasOwn(progressStatus, p.phase) || !Number.isSafeInteger(p.lease_epoch) || p.lease_epoch < 1 ||
+      !assignmentDigest(p.worker_claim_sha256) || typeof p.updated_at !== "string") return null;
+  const at = Date.parse(p.updated_at);
+  if (!Number.isFinite(at) || at > Date.now() || new Date(at).toISOString() !== p.updated_at) return null;
+  if (work.state === "cancelled") return p.phase === "cancelled" ? p : null;
+  if (work.state === "done") return p.phase === "reconcile" ||
+    (assignmentDigest(p.result_sha256) && (p.phase === "committed" ||
+      (p.phase === "settled" && assignmentDigest(p.review_sha256)))) ? p : null;
+  return work.state === "leased" && p.phase !== "committed" && p.phase !== "settled" && p.phase !== "cancelled" ? p : null;
+}
+
+function assignmentTerminalOf(work: GoalAssignmentWork, progress: AssignmentProgress | null, owner?: boolean) {
+  const terminal = progress?.terminal;
+  if (!owner || progress?.phase !== "committed" || progress.lease_epoch !== 1 || !terminal ||
+      !assignmentDigest(terminal.assignment_sha256) || terminal.assignment_sha256 !== work.assignment_sha256 ||
+      !assignmentDigest(terminal.outcome_id) || terminal.outcome_id !== work.agreement?.id ||
+      !assignmentDigest(terminal.output_sha256) || terminal.output_sha256 !== progress.result_sha256 ||
+      !assignmentDigest(terminal.receipt_target) || !assignmentDigest(terminal.receipt_digest) ||
+      !assignmentDigest(progress.plan_revision) || !assignmentDigest(progress.hub_plan_sha256) ||
+      !assignmentWatch(progress.start_watch) || !assignmentWatch(progress.resume_watch) || progress.start_watch === progress.resume_watch ||
+      (work.approval_history && (work.approval_history.outcome_id !== terminal.outcome_id ||
+        work.approval_history.revision !== progress.plan_revision))) return null;
+  return terminal;
+}
+const delegatedGoal = (g: Goal): boolean => !!(g.hub_request?.assignment || g.assignment_work);
+/** Finishing the build cannot resolve a missing worker result or an unrelated assignment. */
+function workerHold(g: Goal): [string, string] | null {
+  if (g.state !== "finished" || !delegatedGoal(g)) return null;
+  const w = g.assignment_work, a = g.hub_request?.assignment;
+  if (!w) return assignmentStatus.unknown;
+  if (w.state !== "done") return assignmentStatus[w.state] ?? assignmentStatus.unknown;
+  const p = assignmentProgressOf(w);
+  if (!p) return assignmentStatus.done;
+  if (p.phase === "reconcile") return progressStatus.reconcile;
+  if (g.request_unavailable || !validHubRequest(g.hub_request) || !a || a.owner !== w.operator ||
+      a.request_ref !== w.request_ref || a.assignment_sha256 !== w.assignment_sha256 ||
+      a.workspace_sha256 !== w.workspace_sha256 || a.receiver_sha256 !== w.receiver_sha256 ||
+      ((a.workspace_sha256 !== undefined || w.program_id !== undefined) && w.program_id !== g.program_id)) return assignmentStatus.unknown;
+  return null;
+}
 export function nextOf(g: Goal): string {
+  const hold = workerHold(g);
+  if (hold) return hold[1];
   if (g.state === "finished" && g.workspace_checks?.held) return "Check the workspace record below before relying on these changes.";
+  const outcome = finishedGoalOutcome(g);
+  if (outcome) return outcome.state === "missed" ? "Read Customer outcome on this page. Review the linked incident and confirm the recovery path before starting a repair."
+    : outcome.state === "met" || outcome.state === "rehearsal" ? "Read Customer outcome for the measured environment and window."
+    : "Refresh Customer outcome for current evidence and any recovery steps.";
   if (g.state === "finished") return countOf(g).changed ? "Nothing more will run. Look at the lines marked Check this before you rely on the result."
     : severalRepos(g) && g.repos!.some((r) => r.pull_request) ? "This goal is finished. Check each pull request on the code host to see whether it merged."
     : g.pull_request ? "This goal is finished. Check the pull request on the code host to see whether it merged." : "Nothing more will run. Each finished part below carries its own proof.";
+  if (delegatedGoal(g)) {
+    const assigned = g.assignment_work;
+    if (assigned && assigned.state !== "leased" && assigned.state !== "waiting") {
+      const progress = assignmentProgressOf(assigned);
+      return progress ? progressStatus[progress.phase][1] : assignmentStatus[assigned.state]?.[1] ?? assignmentStatus.unknown[1];
+    }
+    if (g.hub_consent === "unconfirmed") return "Hub could not confirm the retained Go decision. Refresh and check the original assignment.";
+    if (g.hub_consent === "awaiting" && g.plan_waits && !g.request_unavailable)
+      return "Review the assigned metric and plan, then press Go as the machine owner.";
+    if (g.hub_consent === "recorded" && !g.request_unavailable)
+      return "Hub recorded Go for this plan. The assigned worker still has to confirm it before building.";
+    if (!g.assignment_work) return "Refresh this goal or check the original worker assignment.";
+    const progress = assignmentProgressOf(g.assignment_work);
+    return progress ? progressStatus[progress.phase][1] : assignmentStatus[g.assignment_work.state]?.[1] ?? assignmentStatus.unknown[1];
+  }
+  if (g.request_unavailable) return "Refresh the goal to confirm the original Hub request.";
+  if (g.hub_request && g.hub_consent === "awaiting" && g.plan_waits) return "Review the plan and success metric, then press Go as the machine owner.";
+  if (g.hub_request && g.hub_consent === "awaiting" && isStopped(g)) return "Continue planning on this computer. Work waits for the machine owner’s approval.";
   const wait = goalWait(g); if (wait) return wait.how;
   if (stopping(g)) return `No new part starts. When ${running(g).length === 0 ? "that step ends" : running(g).length === 1 ? "that part ends" : "those parts end"}, you can continue the goal.`;
+  if (isStopped(g) && g.hub_request && (g.hub_consent === "recorded" || g.hub_consent === "approved"))
+    return "Choose Continue local goal to resume on this computer.";
   if (isStopped(g)) return "Continue it when you like. Finished parts are kept.";
   if (g.state === "unknown") return "Open the Hub on that computer to follow it.";
   const stuck = liveParts(g).filter((p) => p.where?.waits).length; // a part on a runner that a person has to help, listed under Waiting on you
@@ -142,6 +575,12 @@ export function nextOf(g: Goal): string {
 }
 /** The word and the mark of a goal that has no State mark of its own (finished, stopped, stopping, not known), and for the one that has. */
 export function chipOf(g: Goal): { word: string; /** a person should look at it, or nothing moves */ weight?: Weight } {
+  const outcome = finishedGoalOutcome(g);
+  if (workerHold(g)) return { word: "Check assignment", weight: "look" };
+  if (g.workspace_checks?.held) return { word: "Check workspace", weight: "look" };
+  if (outcome) return outcome.state === "missed" ? { word: "Target missed", weight: "look" }
+    : outcome.state === "met" ? { word: g.outcome_finish?.environment === "staging" ? "Staging target met" : g.outcome_finish?.environment === "preview" ? "Preview target met" : "Target met" }
+    : outcome.state === "rehearsal" ? { word: "Rehearsal met", weight: "quiet" } : { word: "Code finished", weight: "quiet" };
   if (g.state === "finished") return g.acceptance.total > 0 && countOf(g).proven === g.acceptance.total ? { word: "Finished" } : { word: "Finished", weight: "look" };
   if (goalWait(g)) return { word: "Needs you", weight: "look" };
   if (stopping(g)) return { word: "Stopping", weight: "quiet" };
@@ -151,9 +590,21 @@ export function chipOf(g: Goal): { word: string; /** a person should look at it,
 }
 /** What it cost so far. A run without a price is named, never counted as nothing. */
 export function costOf(g: Goal): string {
-  if (!g.cost_runs) return "no part has run yet";
-  if (!g.cost_measured || g.usd_so_far === null) return "not measured";
-  return g.cost_measured < g.cost_runs ? `${usd(g.usd_so_far)} (${g.cost_measured} of ${g.cost_runs} parts priced)` : usd(g.usd_so_far);
+  const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  const money = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  const amount = (n: number): string => n === 0 ? "$0.00" : n < 0.005 ? "less than $0.01" : usd(n);
+  const ledger = g.ledger;
+  if (ledger?.usd_tracked !== undefined) {
+    const { usd: known, usd_tracked: tracked, usd_unmeasured: unpriced } = ledger;
+    if (!count(tracked) || !count(unpriced) || unpriced > tracked) return "not measured";
+    if (tracked === 0) return "no model charges recorded";
+    if (!money(known) || (unpriced === tracked && (!money(ledger.usd_partial) || ledger.usd_partial !== known))) return "not measured";
+    return unpriced ? `${amount(known)} known (${unpriced} of ${tracked} tracked charges ${ledger.usd_partial === undefined ? "unpriced" : "incomplete"})` : amount(known);
+  }
+  if (g.cost_runs === 0 && g.cost_measured === 0) return "no part has run yet";
+  if (!count(g.cost_runs) || !count(g.cost_measured) || g.cost_measured === 0 ||
+      g.cost_measured > g.cost_runs || !money(g.usd_so_far)) return "not measured";
+  return g.cost_measured < g.cost_runs ? `${amount(g.usd_so_far)} (${g.cost_measured} of ${g.cost_runs} parts priced)` : amount(g.usd_so_far);
 }
 /** The registry's own word on long goals: code only until a real run is recorded (loki-ts/src/cli/registry.ts, `loki start --program`). */
 export const unprovenYet = (): boolean => { const f = REGISTRY.find((c) => c.name === "start")?.flags?.find((x) => x.name === "--program"); return !f || evidenceOf(f).cls === "code-only"; };
@@ -175,9 +626,29 @@ const tampered = (p: GoalPart | undefined): boolean => /^TAMPERED/i.test(p ? res
 const ResultMark = ({ label }: { label: string }) => { const p = proofWord(labelText(label)); return p ? <LabelWord label={p} /> : <Tag>{labelText(label)}</Tag>; };
 /** What came of an act, as a note; focus goes to it when the sender asks, so a screen reader hears it. */
 const Told = ({ t, bad, hold }: { t: string; bad: boolean; hold?: RefObject<HTMLDivElement | null> }) => <div ref={hold} tabIndex={-1}><Note tone={bad ? "bad" : "ok"}>{t}</Note></div>;
+// Link only to unique detail sections. Repeated offer cards do not get shared IDs.
+const evidenceSections = {
+  "goal-hub-request": "Request", "goal-assignment": "Worker", "goal-ledger": "Requirements",
+  "goal-promises": "Requirements", "goal-parts": "Work", "goal-workspace": "Repositories",
+  "goal-rehearsal": "Local delivery", "goal-outcome": "Outcome",
+} as const;
+type EvidenceSection = keyof typeof evidenceSections;
+
+function GoalEvidence({ sections }: { sections: EvidenceSection[] }) {
+  return <nav className="lk-goal-evidence" aria-label="Goal evidence">
+    {sections.map((id) => <button key={id} type="button" aria-controls={id} onClick={() => {
+      // The route owns location.hash. Move the reading position without navigating away.
+      const heading = document.getElementById(id);
+      heading?.focus({ preventScroll: true });
+      heading?.scrollIntoView({ block: "start", inline: "nearest" });
+    }}>{evidenceSections[id]}</button>)}
+  </nav>;
+}
+
 /** One section of the goal's page. */
 function Sect({ title, count, id, children }: { title: string; count?: string; id: string; children: ReactNode }) {
-  return <section className="lk-sect" aria-label={title} data-testid={id}><h2>{title}{count ? <> <span className="lk-f3">{count}</span></> : null}</h2>{children}</section>;
+  const link = Object.hasOwn(evidenceSections, id) ? { id, tabIndex: -1 } : {};
+  return <section className="lk-sect" aria-label={title} data-testid={id}><h2 {...link}>{title}{count ? <> <span className="lk-f3">{count}</span></> : null}</h2>{children}</section>;
 }
 
 type Impact = {
@@ -574,21 +1045,46 @@ interface Acts { onStopped?: (g: Goal) => void; onContinued?: (g: Goal, going: b
 const AMOUNT = /^(?:[1-9][0-9]{0,5}|0)(?:\.[0-9]{1,2})?$/; // what POST /v1/start takes (server/spawn.ts BUDGET)
 /** Continue a stopped goal. The goal's record keeps its parts and its answers, not the limit, the provider or the models of the start before: they are asked
  *  for again here, and a goal held at its limit does not go on until a person sets a new one or says there is none. */
-function Continue({ g, going, lead, onContinued, onActed }: { g: Goal; /** set going a moment ago, and the machine has not said so yet */ going: boolean; lead: Lead } & Acts) {
+function Continue({ g, going, lead, current, onContinued, onActed }: { g: Goal; /** set going a moment ago, and the machine has not said so yet */ going: boolean; lead: Lead; current: boolean } & Acts) {
   const sw = useStartWatch(), wait = goalWait(g), spent = wait?.kind === "limit", left = openQuestions(g).length;
   const [limit, setLimit] = useState(""), [none, setNone] = useState(false), [choice, setChoice] = useState<RunChoice>(NO_CHOICE);
+  const sending = useRef(false);
+  const linked = g.hub_request;
+  const unavailable = !current || g.request_unavailable || (linked !== undefined && (!validHubRequest(linked) ||
+    !["awaiting", "recorded", "approved"].includes(g.hub_consent ?? "")));
+  const planning = !!linked && g.hub_consent === "awaiting";
+  const planWaiting = planning && g.plan_waits === true;
+  const assigned = !!linked?.assignment;
+  const revision = typeof g.resume_revision === "string" && outcomeDigest(g.resume_revision) && /^[0-9a-f]{16}$/.test(g.program_id)
+    ? g.resume_revision : null;
   const amount = dollarText(limit), wrong = amount !== "" && !(AMOUNT.test(amount) && Number(amount) > 0), busy = sw.busy || going, ready = !busy && !wrong && (!spent || none || amount !== "");
   const goOn = async (): Promise<void> => {
-    const o = { repo: g.repo, ...choiceOptions(choice), ...(amount && !none ? { budget: amount } : {}), program: true }; // the same goal, as a program, in its own folder: Loki finds its record there and goes on
+    if (!ready || unavailable || planWaiting || assigned || !revision || sending.current) return;
+    sending.current = true;
+    const o = { repo: g.repo, ...choiceOptions(choice), ...(amount && !none ? { budget: amount } : {}), program: true,
+      resume_goal: { program_id: g.program_id, revision, ...(linked ? { request_ref: linked.request_ref } : {}) } };
     onContinued?.(g, true);
-    const v = await sw.run(() => startRun(g.goal, o));
-    if (v.phase === "refused" || v.phase === "exited") onContinued?.(g, false); else onActed?.();
+    try {
+      const v = await sw.run(() => startRun(g.goal, o));
+      if (v.phase === "refused" || v.phase === "exited") onContinued?.(g, false);
+      onActed?.();
+    } finally { sending.current = false; }
   };
+  if (unavailable) return <Sect title="Continue this goal" id="goal-continue"><p>Refresh the goal to confirm its current request and approval before continuing.</p>
+    {onActed ? <Button small onClick={onActed}>Refresh goal</Button> : null}</Sect>;
+  if (planWaiting) return <Sect title="Continue this goal" id="goal-continue"><p>Review the plan and agree to the success metric first.</p>
+    <Button onClick={() => document.getElementById("goal-plan-section")?.focus()}>Review the plan</Button></Sect>;
+  if (assigned) return <Sect title="Continue this goal" id="goal-continue"><p>Open the original worker assignment to resume this goal.</p></Sect>;
+  if (!revision) return <Sect title="Continue this goal" id="goal-continue"><p>Refresh the goal to confirm its saved record and checkout.</p>
+    {onActed ? <Button small onClick={onActed}>Refresh goal</Button> : null}</Sect>;
   const bad = sw.view?.phase === "refused" || sw.view?.phase === "exited";
   return (
     <form className="lk-sect lk-read" aria-label="Continue this goal" data-testid="goal-continue" onSubmit={(e) => { e.preventDefault(); if (ready) void goOn(); }}>
       <h2>Continue this goal</h2>
-      <p>It goes on where it stopped. {!left ? "Parts that are done are not done again." : wait ? "Answer the question first, or it stops there again." : `It left ${left} question${s(left)} open: continue it first, then answer here.`}</p>
+      <p>{planning ? "Continue preparing the plan on this computer. Building waits for your approval of the plan and success metric."
+        : linked ? `${g.hub_consent === "recorded" ? "Hub recorded your Go. Loki reads it when the goal continues." : "The owner approved this plan."} The goal resumes on this computer without opening a pull request automatically.`
+          : `It goes on where it stopped. ${!left ? "Parts that are done are not done again." : wait ? "Answer the question first, or it stops there again." : `It left ${left} question${s(left)} open: continue it first, then answer here.`}`}</p>
+      {linked && !planning && left ? <p>Review the open questions before continuing.</p> : null}
       <TextField label={spent ? "New limit, in USD" : "Stop at this cost (USD)"} width="s" inputMode="decimal" value={limit} disabled={none} onChange={(e) => setLimit(e.target.value)} placeholder={spent ? "More than before" : "No limit"}
         error={wrong ? "Write the limit as an amount in dollars, such as 5 or 7.50." : undefined}
         help={spent ? `What was spent under the old limit counts toward the new one, so set more than that one. Cost so far: ${costOf(g)}.` : "A limit you set before is not carried over, so set it again here if you want one. What was spent under it still counts."} />
@@ -597,8 +1093,10 @@ function Continue({ g, going, lead, onContinued, onActed }: { g: Goal; /** set g
         <p className="lk-f2">A provider or a model you chose before is not carried over either. Default is what this folder is set up to use.</p>
         <div className="lk-sect"><RunChoices value={choice} onChange={setChoice} /></div>
       </details>
-      <div><Button type="submit" kind={lead === "continue" ? "main" : "quiet"} busy={busy} disabled={!ready}>{busy ? "Continuing" : "Continue"}</Button></div>
-      {sw.view || going ? <Told bad={bad} t={sw.view && (bad || sw.view.phase === "queued") ? sw.view.text : "Continuing. Loki reads where it stopped, and the next part shows here when it starts."} /> : null}
+      <div><Button type="submit" kind={lead === "continue" ? "main" : "quiet"} busy={busy} disabled={!ready}>{busy ? "Continuing" : planning ? "Continue planning" : linked ? "Continue local goal" : "Continue"}</Button></div>
+      {sw.view || going ? <Told bad={bad} t={sw.view && (bad || sw.view.phase === "queued") ? sw.view.text
+        : planning ? "Continuing planning. Refresh the goal to see the new plan when it is ready."
+          : "Continuing. The next part shows here when it starts."} /> : null}
     </form>
   );
 }
@@ -631,7 +1129,9 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
 /** LOKI_PLAN_WAIT=go: the goal is held with its plan shown, and nothing works on it until somebody says go. */
 export const planHeld = (g: Goal): boolean => isStopped(g) && g.wanted === "held" && g.plan_waits === true;
 /** The goal's page draws the plan step: while the goal goes on, and when it is held by its plan. */
-export const showsPlan = (g: Goal): boolean => g.state !== "finished" && (!isStopped(g) || planHeld(g));
+export const showsPlan = (g: Goal): boolean => g.state !== "finished" &&
+  (!isStopped(g) || planHeld(g) || (!!g.hub_request && g.hub_consent === "awaiting" && g.plan_waits === true) ||
+    (!!g.hub_request?.assignment && g.hub_consent === "unconfirmed" && !g.request_unavailable));
 /** The State mark of a goal that has one of the six states; a goal that finished, stopped or is not known is marked by a Tag (stateTag). */
 const stateOf = (g: Goal): WorkState | null => (g.state === "finished" || stopping(g) || isStopped(g) ? null : goalWait(g) ? "waiting" : g.state === "running" ? "running" : g.state === "waiting" ? "waiting" : null);
 /** What the goal's Details hold: the record, in the machine's own words, and each part's receipt. Pure; drawn only while Details are open. */
@@ -643,49 +1143,782 @@ export function GoalRecord({ g, codeOnly }: { g: Goal; codeOnly: boolean }) {
         ["Preview", codeOnly ? NEW_LINE : ""], ["Cost so far", costOf(g)], ["Time", g.elapsed_s === null ? "no part has started yet" : `${duration(g.elapsed_s)} since the first part started`],
         ["Rounds", `${g.wave} planned; a round is a set of parts planned together`], ["From people", g.answers ? `${g.answers} answer${s(g.answers)} or direction${s(g.answers)} given` : "no answer or direction given yet"],
         ["Started by", `${o.this_host ? "this computer" : "another computer"} (${o.host}), process ${o.pid}${o.alive === true ? ", working now" : o.alive === false ? ", no longer running" : ""}`],
-        ["Record", g.record], ["Next, from the command line", g.next], ["Recorded reason", g.stop_reason && g.state !== "finished" ? g.stop_reason : ""],
-        ["Continue it from a terminal", still ? "loki start --program with the same goal, in its folder" : ""],
+        ["Record", g.record], ["Next, from the command line", delegatedGoal(g) || g.request_unavailable ? "" : g.next], ["Recorded reason", g.stop_reason && g.state !== "finished" ? g.stop_reason : ""],
+        ["Continue it from a terminal", still && !delegatedGoal(g) && !g.request_unavailable ? "loki start --program with the same goal, in its folder" : ""],
       ]} />
       {kept.length ? <div><h3 className="lk-label">Receipts</h3><ul className="lk-left" aria-label="Receipts">{kept.map((p) => <li key={partId(p)}><span className="lk-long">{p.title}: <code>{p.receipt}</code></span><span /></li>)}</ul></div> : null}
       {wrote.length ? <div><h3 className="lk-label">What Loki wrote about the parts</h3><ul className="lk-left" aria-label="What Loki wrote about the parts">{wrote.map((p) => <li key={partId(p)}><span>{p.title}: <code>{p.note}</code></span><span /></li>)}</ul></div> : null}
     </>
   );
 }
-function Detail({ g, prs, going, back, notes, codeOnly, ...acts }: { g: Goal; prs: PrStates | null; going: boolean; back: Back; notes?: ReactNode; codeOnly: boolean } & Acts) {
+type OpenAssignment = (source: string, run: string, identity: GoalAssignmentWork, checkout: string) => void;
+export function assignmentRunMatches(work: Pick<GoalAssignmentWork, "change_id" | "repo" | "item_id">, run: Pick<Awaited<ReturnType<typeof getRunDetail>>, "started_by" | "origin_repo" | "change_id">): boolean {
+  return !!work.change_id && run.change_id === work.change_id && run.origin_repo === work.repo &&
+    run.started_by === `queue:${work.item_id}`;
+}
+type RehearsalScope = import("../api").GoalRehearsalScopePin & Pick<GoalRehearsalApproval, "assignment_sha256" | "composite_sha256"> &
+  { program: string; repo: string; item_id: string; result_sha256: string; members: { id: string; base: string; head: string }[]; agreement?: Agreement };
+const writerDigest = (v: unknown): v is string => assignmentDigest(v) && !/^0+$/.test(v);
+/** A retained approval is historical evidence only, never a worker lease. */
+function pastDecision(work: GoalAssignmentWork | undefined, program: string, goal: string | undefined) {
+  const h = work?.approval_history, a = work?.agreement;
+  if (!work || !h || !a || h.state !== "retained" || work.state === "leased" || work.state === "access_unavailable" ||
+      !writerDigest(work.assignment_sha256) || !writerDigest(h.revision) || !writerDigest(h.outcome_id) ||
+      !writerDigest(goal) || goal.slice(0, 16) !== program || a.goal_sha256 !== goal || a.id !== h.outcome_id ||
+      a.owner !== work.operator || a.request_ref !== work.request_ref || !work.operator || !work.request_ref || !work.item_id ||
+      (work.progress?.plan_revision !== undefined && work.progress.plan_revision !== h.revision)) return null;
+  return h;
+}
+function rehearsalScope(g: Goal): RehearsalScope | null {
+  const w = g.assignment_work, c = g.workspace_checks, a = g.hub_request?.assignment;
+  if (w?.scope_kind === "single_repository") {
+    const p = assignmentProgressOf(w), agreement = w.agreement, observer = agreement?.observer;
+    const commit = (v: unknown): v is string => typeof v === "string" && /^(?!0+$)[a-f0-9]{40}$/.test(v);
+    if (g.state !== "finished" || !a || !validHubRequest(g.hub_request) || g.request_unavailable ||
+        w.receiver_sha256 !== undefined || w.workspace_sha256 !== undefined || a.workspace_sha256 !== undefined || a.receiver_sha256 !== undefined || c !== undefined ||
+        (g.repos?.length ?? 0) !== 0 || w.program_id !== g.program_id || !writerDigest(g.goal_sha256) || g.goal_sha256!.slice(0, 16) !== g.program_id ||
+        a.assignment_sha256 !== w.assignment_sha256 || w.operator !== a.owner || w.request_ref !== a.request_ref ||
+        !agreement || agreement.id !== a.expectation_sha256 || agreement.goal_sha256 !== g.goal_sha256 ||
+        agreement.owner !== a.owner || agreement.request_ref !== a.request_ref ||
+        (observer !== undefined && (!observer || !writerDigest(observer.observer_sha256) ||
+          !/^[a-z0-9][a-z0-9-]{0,39}$/.test(observer.target) || !["preview", "staging"].includes(observer.environment) ||
+          !Number.isSafeInteger(observer.min_samples) || observer.min_samples < 1 ||
+          !Number.isSafeInteger(observer.max_age_s) || observer.max_age_s < 1 || observer.max_age_s > 86400)) ||
+        !/^[\w.-]+\/[\w.-]+$/.test(w.repo) || !/^q-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(w.item_id) ||
+        !writerDigest(w.single_sha256) || !writerDigest(w.composite_sha256) ||
+        !commit(w.base_sha) || !commit(w.program_head) || w.base_sha === w.program_head ||
+        p?.phase !== "committed" || p.heads_sha256 !== undefined || !writerDigest(p.result_sha256) || !assignmentTerminalOf(w, p, true)) return null;
+    return { scope_kind: "single_repository", single_sha256: w.single_sha256, composite_sha256: w.composite_sha256,
+      program: g.program_id, repo: w.repo, item_id: w.item_id, assignment_sha256: w.assignment_sha256, result_sha256: p.result_sha256,
+      members: [{ id: w.repo, base: w.base_sha, head: w.program_head }], agreement };
+  }
+  if (!w || !a || w.state !== "done" || !validHubRequest(g.hub_request) || g.request_unavailable ||
+      w.receiver_sha256 !== undefined || a.receiver_sha256 !== undefined ||
+      w.scope_kind !== undefined || w.single_sha256 !== undefined ||
+      !c?.checked || c.held !== null || !writerDigest(c.composite_sha256) || !Array.isArray(c.members) || c.members.length < 2 ||
+      !/^[a-f0-9]{16}$/.test(g.program_id) || w.program_id !== g.program_id || a.assignment_sha256 !== w.assignment_sha256 ||
+      !writerDigest(w.workspace_sha256) || a.workspace_sha256 !== w.workspace_sha256 || w.operator !== a.owner ||
+      w.request_ref !== a.request_ref || c.expectation_sha256 !== a.expectation_sha256 ||
+      new Set(c.members.map(m => m?.id)).size !== c.members.length || !c.members.some(m => m?.id === w.repo) ||
+      c.members.some(m => !m || typeof m.id !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(m.id) ||
+        typeof m.head !== "string" || !/^[a-f0-9]{40}([a-f0-9]{24})?$/.test(m.head) || /^0+$/.test(m.head) || m.base === m.head)) return null;
+  const p = assignmentProgressOf(w);
+  if (!p || (p.phase !== "committed" && p.phase !== "settled") || !writerDigest(p.heads_sha256) || !writerDigest(p.result_sha256)) return null;
+  if (w.agreement && (w.agreement.id !== a.expectation_sha256 || w.agreement.goal_sha256 !== g.goal_sha256 ||
+      w.agreement.owner !== a.owner || w.agreement.request_ref !== a.request_ref)) return null;
+  return { program: g.program_id, assignment_sha256: w.assignment_sha256, workspace_sha256: w.workspace_sha256,
+    agreement: w.agreement, repo: w.repo, item_id: w.item_id, result_sha256: p.result_sha256,
+    heads_sha256: p.heads_sha256, composite_sha256: c.composite_sha256, members: c.members.map(({id, base, head}) => ({id, base, head})) };
+}
+
+// Match the displayed services, exact ordered revisions and the original assignment before enabling a rehearsal.
+// The Hub independently reopens the signed record and checks current permissions before each effect.
+export function matchesRehearsal(p: GoalRehearsalPlan, scope: RehearsalScope, environment: GoalRehearsalStage, target?: string): boolean {
+  const name = (s: unknown) => typeof s === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(s);
+  const single = scope.scope_kind === "single_repository", evidence = p?.writer_evidence;
+  if (!p || p.rehearsal !== true || p.program !== scope.program || p.environment !== environment ||
+      (environment !== "preview" && environment !== "staging") || (target !== undefined && target !== p.target) ||
+      p.scope_kind !== scope.scope_kind || p.single_sha256 !== scope.single_sha256 ||
+      !Array.isArray(p.targets) || !p.targets.every(name) || new Set(p.targets).size !== p.targets.length || !Array.isArray(p.steps)) return false;
+  if (single ? !writerDigest(p.single_sha256) || scope.members.length !== 1 :
+    scope.members.length < 2 || evidence?.scope_kind !== undefined || evidence?.single_sha256 !== undefined) return false;
+  const held = p.ready === false && typeof p.held === "string" && !!p.held.trim() &&
+    p.approval === undefined && p.receipt === undefined && p.review_only === undefined && p.observation === undefined;
+  if (!p.targets.length) return held && !p.steps.length && p.target === "";
+  if (!p.targets.includes(p.target) || p.steps.length !== scope.members.length ||
+      new Set(p.steps.map(s => s?.service)).size !== p.steps.length ||
+      !p.steps.every(s => !!s && scope.members.some(m => m.id === s.service && m.head === s.commit))) return false;
+  if (held) return true;
+  const pin = p.approval ?? p.receipt ?? p.review_only, members = p.protected_members;
+  if (!pin || !members || !protectedLearningPin(p, scope.repo) ||
+      members.some(m => !scope.members.some(s => s.id === m.repo && s.base === m.base_sha && s.head === m.head)) ||
+      p.held !== null || pin.target !== p.target || pin.environment !== environment ||
+      pin.assignment_sha256 !== scope.assignment_sha256 || pin.composite_sha256 !== scope.composite_sha256 ||
+      pin.scope_kind !== scope.scope_kind || pin.single_sha256 !== scope.single_sha256 ||
+      pin.workspace_sha256 !== scope.workspace_sha256 || pin.heads_sha256 !== scope.heads_sha256 || !writerDigest(pin.review_sha256)) return false;
+  const exactEvidence = evidence?.item_id === scope.item_id && evidence?.result_sha256 === scope.result_sha256 && evidence?.repo === scope.repo &&
+    evidence.scope_kind === scope.scope_kind && evidence.single_sha256 === scope.single_sha256;
+  if (single && !exactEvidence) return false;
+  if (p.ready === true) return p.receipt === undefined && p.review_only === undefined &&
+    !!p.approval && Object.keys(p.approval).length === 8 && p.observation === undefined;
+  if (p.ready !== false || p.approval !== undefined || !exactEvidence) return false;
+  const move = p.review_only?.confirm_move ?? p.receipt?.move_id;
+  if (typeof move !== "string" || !/^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(move)) return false;
+  if (p.review_only !== undefined) return !!p.review_only && p.receipt === undefined && p.observation === undefined && Object.keys(p.review_only).length === 9;
+  return p.receipt?.rehearsed === true && Object.keys(p.receipt).length === 11 && p.receipt.program === scope.program;
+}
+const rehearsalOrder = (p: GoalRehearsalPlan) => JSON.stringify([
+  p.scope_kind, p.single_sha256, (p.approval ?? p.receipt ?? p.review_only)?.protected_sha256,
+  p.protected_members, p.steps.map(({service, commit}) => [service, commit]),
+]);
+type ObservationView = NonNullable<GoalRehearsalPlan["observation"]>;
+type Agreement = NonNullable<GoalAssignmentWork["agreement"]>;
+function observerMatches(a: Agreement, p: GoalRehearsalPlan) {
+  return a.observer?.target === p.target && a.observer.environment === p.environment;
+}
+export function currentObservation(p: GoalRehearsalPlan, a: Agreement, now: number) {
+  const v = p.observation, pin = p.receipt;
+  if (!v || !pin || p.scope_kind !== pin.scope_kind || p.single_sha256 !== pin.single_sha256 ||
+      (p.scope_kind === "single_repository" && !writerDigest(p.single_sha256)) || (v.promotion_hold !== undefined &&
+      !((v.promotion_hold === "missed" && v.observation === "missed") ||
+        (v.promotion_hold === "missing" && v.observation === "pending") ||
+        (v.promotion_hold === "stale" && v.observation === "stale"))) ||
+      v.release_sha256 !== pin.protected_sha256 || !observerMatches(a, p) || v.observer_sha256 !== a.observer?.observer_sha256 ||
+      v.goal_sha256 !== a.goal_sha256 || v.expectation_sha256 !== a.id ||
+      ![v.installation_sha256, v.release_sha256, v.observer_sha256, v.boundary_sha256].every(writerDigest) ||
+      !(outcomeTime(v.deployed_at) <= now) || !Number.isSafeInteger(v.next_generation) || v.next_generation < 1) return;
+  const observer = a.observer, environment = observer?.environment;
+  if (!observer || (environment !== "preview" && environment !== "staging")) return;
+  const outcome: ProgramOutcome = { ...a, observer: { ...observer, environment }, observation: v.observation,
+    measurement: v.measurement as OutcomeMeasurement | undefined, replacement: v.replacement as OutcomeReplacement | undefined };
+  if (v.replacement !== undefined) {
+    const replacement = replacementOf(outcome, now);
+    if (!replacement || replacement.move !== pin.move_id || replacement.composite_sha256 !== pin.composite_sha256 ||
+        replacement.boundary_sha256 !== v.boundary_sha256 || replacement.installation_sha256 !== v.installation_sha256 ||
+        replacement.release_sha256 !== v.release_sha256 || replacement.deployed_at !== v.deployed_at) return;
+  }
+  if (v.observation === "pending") return v.next_generation === 1 && v.measurement === undefined ? outcome : undefined;
+  const reading = measurementOf(outcome, now), m = reading?.m;
+  if (!reading || !m || m.scope !== "rehearsal" || m.move !== pin.move_id || m.generation + 1 !== v.next_generation ||
+      m.boundary_sha256 !== v.boundary_sha256 || m.composite_sha256 !== pin.composite_sha256 ||
+      m.release_sha256 !== v.release_sha256 || m.installation_sha256 !== v.installation_sha256 ||
+      m.timing?.deployed_at !== v.deployed_at || !["met","missed","stale"].includes(v.observation) ||
+      (v.observation === "met" && !reading.meets) || (v.observation === "missed" && reading.meets)) return;
+  return now >= reading.expiry ? { ...outcome, observation: "stale" as const } : outcome;
+}
+export function RehearsalRecoverySummary({ outcome, canAct = true }: { outcome: ProgramOutcome; canAct?: boolean }) {
+  const m = outcome.measurement, incident = m?.incident, replacement = outcome.replacement;
+  const opened = incident?.opened_at ?? replacement?.source.opened_at;
+  const repair = incident?.repair ?? replacement?.repair;
+  if (!opened) return null;
+  const recovery = incident?.restored;
+  const accepted = recovery?.admitted_at ?? (incident?.restored_by === m?.record ? m?.timing?.admitted_at : undefined);
+  const restored = outcome.observation === "met" && incident?.state === "target_restored" && !!repair && !!accepted;
+  const stale = outcome.observation === "stale";
+  return <div aria-label="Local rehearsal recovery">
+    <p><strong>{restored ? "Independent observation confirmed local recovery" : stale ? "Current recovery is unconfirmed"
+      : repair ? "Repair recorded. Independent recovery proof pending" : "Miss open. Repair reference pending"}</strong></p>
+    <FactList items={[
+      ["Miss opened", timeOfOutcome(opened)],
+      ...(repair ? [["Operator repair reference", <><code className="lk-long">{repair.reference}</code> reported {timeOfOutcome(repair.reported_at)}{repair.by ? <> by {repair.by}</> : null}</>]] as [string, ReactNode][] : []),
+      ...(accepted ? [["First recovery accepted", timeOfOutcome(accepted)]] as [string, ReactNode][] : []),
+    ]} />
+    <p>{!canAct ? "Refresh the exact local rehearsal to confirm the current evidence before recording anything."
+      : restored ? "Keep the signed report with the local incident record. This evidence applies to the rehearsal only."
+      : stale ? "Ask the configured observer for a fresh window on this same move."
+      : repair ? "Ask the configured observer to start a new signed window after the repair was recorded."
+      : "Record the reference from the exact incident once the correction is made."}</p>
+    {!restored && repair ? <p>A repair reference records the operator’s report. The latest signed window determines whether the agreed target recovered.</p> : null}
+  </div>;
+}
+export function readSignedWindow(raw: string, v: ObservationView, a: Agreement, now: number): SignedGoalWindow | null {
+  try {
+    // This report has ten flat scalar fields. Reject repeated and escaped
+    // names before JSON parsing can silently replace a value.
+    if (raw.length > 4096 || raw.includes("\\") || raw.match(/"[^"]*"\s*:/g)?.length !== 10) return null;
+    const r = JSON.parse(raw) as SignedGoalWindow;
+    if (!a.observer || !r || !writerDigest(v.observer_sha256) || v.observer_sha256 !== a.observer.observer_sha256 ||
+        v.expectation_sha256 !== a.id || v.goal_sha256 !== a.goal_sha256 || !writerDigest(v.boundary_sha256) ||
+        Object.keys(r).sort().join(",") !==
+        "boundary_sha256,complete,ended_at,generation,observed_at,samples,schema,signature,started_at,value" ||
+        r.schema !== "loki.outcome-window/1" || r.complete !== true || r.boundary_sha256 !== v.boundary_sha256 ||
+        r.generation !== v.next_generation || !Number.isSafeInteger(r.samples) || r.samples < a.observer.min_samples ||
+        !Number.isFinite(r.value) || typeof r.signature !== "string" || !/^[a-f0-9]{128}$/.test(r.signature)) return null;
+    if (![r.started_at, r.ended_at, r.observed_at].every(stamp => typeof stamp === "string" && stamp.length === 24)) return null;
+    const start = outcomeTime(r.started_at), end = outcomeTime(r.ended_at), read = outcomeTime(r.observed_at);
+    if (!(start >= outcomeTime(v.deployed_at) && end - start === a.window_seconds * 1000 && end <= read && read <= now &&
+          now - end < a.observer.max_age_s * 1000)) return null;
+    const previous = v.measurement as OutcomeMeasurement | undefined, replacement = v.replacement as OutcomeReplacement | undefined;
+    if (r.generation !== (previous?.generation ?? 0) + 1 || (previous &&
+        !(start >= outcomeTime(previous.ended_at) && read >= outcomeTime(previous.observed_at) &&
+          now >= outcomeTime(previous.timing?.admitted_at)))) return null;
+    const meets = (value: number) => a.direction === "increase" ? value >= a.target : value <= a.target;
+    const repair = previous ? previous.incident?.repair : replacement?.repair;
+    if (repair && !(now >= outcomeTime(repair.reported_at))) return null;
+    if (meets(r.value) && (previous ? !meets(previous.value) : !!replacement) &&
+        (!repair || !(start >= outcomeTime(repair.reported_at)))) return null;
+    return r;
+  } catch { return null; }
+}
+async function windowDigest(r: SignedGoalWindow) {
+  const json = JSON.stringify([r.schema,r.boundary_sha256,r.generation,r.started_at,r.ended_at,r.observed_at,r.samples,r.value,r.complete]);
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(json));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,"0")).join("");
+}
+// A committed signed observation and its visibility on the original request are separate facts.
+export function observationHistory(v: ObservationView): NonNullable<ObservationView["request_history"]> | { state: "empty" } {
+  const history = v.request_history;
+  if (v.measurement === undefined && history === undefined && v.next_generation === 1 && v.observation === "pending")
+    return { state: "empty" };
+  if (v.measurement && v.next_generation > 1 && history) {
+    if ((history.state === "confirmed" || history.state === "awaiting_window") && Object.keys(history).length === 1) return history;
+    if (history.state === "pending" && Object.keys(history).length === 3 && writerDigest(history.review_sha256) &&
+        (history.kind === "window" || history.kind === "repair")) return history;
+  }
+  return { state: "unavailable" };
+}
+
+function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
+  scope: RehearsalScope; plan: GoalRehearsalPlan; agreement: Agreement; enabled: boolean; put: (p: GoalRehearsalPlan) => void;
+}) {
+  const [raw, setRaw] = useState(""), [reference, setReference] = useState(""), [busy, setBusy] = useState(false);
+  const [message, say] = useState(""), [now, setNow] = useState(Date.now);
+  const [unconfirmed, setUnconfirmed] = useState<GoalRehearsalPlan>();
+  const reload = unconfirmed === plan;
+  const flight = useRef(false), turn = useRef(0), mounted = useRef(false);
+  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useLayoutEffect(() => { turn.current++; return () => { turn.current++; }; }, [enabled, plan]);
+  const v = plan.observation, receipt = plan.receipt;
+  const outcome = currentObservation(plan, agreement, Math.max(now, Date.now())), m = outcome?.measurement;
+  const expiration = outcomeTime(m?.expires_at);
+  useEffect(() => {
+    if (!Number.isFinite(expiration) || expiration <= now) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(1, expiration - Date.now() + 1));
+    return () => clearTimeout(timer);
+  }, [expiration, now]);
+  if (!observerMatches(agreement, plan)) return null;
+  const writer = plan.writer_evidence;
+  const protectedPin = writer && protectedLearningPin(plan, writer.repo);
+  if (!v || !receipt || !outcome || !writer || !protectedPin) return <Note tone="warn">The signed measurement history for this move is unavailable. Refresh evidence before reporting an outcome.</Note>;
+  const incoming = readSignedWindow(raw, v, agreement, Date.now());
+  const incident = m?.incident;
+  const source = outcome.replacement?.state === "awaiting_reference" && !outcome.replacement.repair
+    ? outcome.replacement.source : undefined;
+  const miss = source?.miss ?? (incident?.state === "open" && !incident.repair ? incident.miss : undefined);
+  const validReference = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(reference);
+  const history = observationHistory(v);
+  const shared = history.state === "confirmed" || history.state === "empty";
+  const canImport = shared || history.state === "awaiting_window";
+  const submit = async (action: "repair" | "import" | "reconcile") => {
+    const repair = action === "repair";
+    const reconcile = action === "reconcile" && history.state === "pending" ? history : undefined;
+    if (!enabled || reload || flight.current || (action === "reconcile" ? !reconcile :
+        (repair ? !shared || !miss || !validReference : !canImport || !incoming))) return;
+    const from = location.hash, epoch = turn.current, token = authToken(), hub = base();
+    const active = () => turn.current === epoch && location.hash === from && token === authToken() && hub === base();
+    const pins = { receipt, expectation_sha256: v.expectation_sha256, boundary_sha256: v.boundary_sha256 };
+    flight.current = true; setBusy(true); say("");
+    try {
+      const read = async () => {
+        const next = await getGoalRehearsal(scope.program, plan.environment, plan.target,
+          scope.scope_kind === "single_repository" ? scope.assignment_sha256 : undefined);
+        if (!active() || !matchesRehearsal(next, scope, plan.environment, plan.target) || !next.observation ||
+            next.writer_evidence?.repo !== writer.repo || next.writer_evidence.item_id !== writer.item_id ||
+            next.writer_evidence.result_sha256 !== writer.result_sha256 ||
+            JSON.stringify(protectedLearningPin(next, writer.repo)) !== JSON.stringify(protectedPin) ||
+            next.receipt?.move_id !== receipt.move_id || next.receipt.review_sha256 !== receipt.review_sha256 ||
+            next.observation.boundary_sha256 !== v.boundary_sha256 || next.observation.observer_sha256 !== v.observer_sha256 ||
+            next.observation.release_sha256 !== v.release_sha256 || next.observation.installation_sha256 !== v.installation_sha256 ||
+            next.observation.deployed_at !== v.deployed_at ||
+            rehearsalOrder(next) !== rehearsalOrder(plan)) throw new Error();
+        const state = currentObservation(next, agreement, Date.now());
+        if (!state) throw new Error();
+        return { next, state };
+      };
+      const sha = action === "import" && incoming ? await windowDigest(incoming) : null;
+      const before = await read();
+      const latest = before.next.observation;
+      const fresh = latest && observationHistory(latest);
+      if (!active() || !latest || latest.next_generation !== v.next_generation || fresh?.state !== history.state ||
+          (reconcile && (fresh?.state !== "pending" || fresh.kind !== reconcile.kind || fresh.review_sha256 !== reconcile.review_sha256)) ||
+          before.state.measurement?.sha256 !== m?.sha256 ||
+          before.state.replacement?.repair?.record !== outcome.replacement?.repair?.record ||
+          (source && (before.state.replacement?.state !== "awaiting_reference" ||
+            before.state.replacement.source.miss !== source.miss || before.state.replacement.source.move !== source.move)) ||
+          (before.state.measurement?.incident?.repair?.record ?? null) !== (incident?.repair?.record ?? null) ||
+          (action === "import" && !readSignedWindow(raw, latest, agreement, Date.now()))) throw new Error();
+      setUnconfirmed(plan);
+      try {
+        await recordGoalObservation(scope.program, reconcile ? { ...pins, reconcile_sha256: reconcile.review_sha256 }
+          : repair ? { ...pins, repair: { miss: miss!, reference,
+          ...(source ? { from_move: source.move } : {}) } } : { ...pins, report: incoming! });
+      } catch { /* Look for the exact recording. A failed transport response is inconclusive. */ }
+      const { next, state } = await read();
+      const observed = state.measurement;
+      const note = source ? state.replacement?.source.move === source.move && state.replacement.source.miss === miss
+        ? state.replacement.repair : null : observed?.incident?.miss === miss ? observed?.incident?.repair : null;
+      if (reconcile ? !m || !observed || observed.sha256 !== m.sha256 || observed.generation !== m.generation ||
+          observed.incident?.repair?.record !== m.incident?.repair?.record ||
+          state.replacement?.repair?.record !== outcome.replacement?.repair?.record
+          : repair ? note?.reference !== reference || note?.by !== "owner" : !incoming || !observed || observed.sha256 !== sha ||
+          observed.generation !== incoming.generation || observed.started_at !== incoming.started_at ||
+          observed.ended_at !== incoming.ended_at || observed.observed_at !== incoming.observed_at ||
+          observed.value !== incoming.value || observed.samples !== incoming.samples) throw new Error();
+      if (!active() || !next.observation) return;
+      const recorded = observationHistory(next.observation);
+      setRaw(""); setReference(""); put(next);
+      if (recorded.state === "confirmed") {
+        say(reconcile ? "The original request now shows this evidence." :
+          repair ? "Repair reference recorded. A new observation is required." : "Signed observation recorded on the original request.");
+      } else if (repair && source && recorded.state === "empty") {
+        say("Replacement reference recorded locally. A fresh signed window is required.");
+      } else {
+        say("Evidence recorded locally. The original request has not confirmed this update.");
+      }
+    } catch { if (active()) { setUnconfirmed(plan); say("The original receipt could not confirm this entry. Refresh evidence before trying again."); } }
+    finally { flight.current = false; if (mounted.current) setBusy(false); }
+  };
+  return <section aria-label="Independent observation" className="lk-sect">
+    <h3>Independent observation</h3>
+    <p>These signed windows measure this local rehearsal.</p>
+    {enabled && !reload && shared ? <LocalLearningLink repo={writer.repo} plan={plan} /> : null}
+    <p role="status"><strong>{history.state === "awaiting_window" ? "A later report is incomplete. The values below are historical." : outcome.observation === "stale" ? "Last observation expired." : outcome.observation === "pending" ? "Waiting for the first signed window."
+      : outcome.observation === "missed" ? "The last window missed the target." : "The last window met the local target."}</strong>
+      {m ? <> {agreement.metric} measured {outcomeNumber(m.value)} across {m.samples.toLocaleString()} samples. Window ended {timeOfOutcome(m.ended_at)}.</> : null}</p>
+    <FactList items={[
+      ...(v.promotion_hold || outcome.observation === "stale" ? [["Local promotion", outcome.observation === "stale" ? "Held for a fresh observation"
+        : v.promotion_hold === "missed" ? "Held for a missed target" : "Held for the first observation"]] as [string, string][] : []),
+      ["Agreed target", agreement.metric + (agreement.direction === "increase" ? " at least " : " at most ") + outcomeNumber(agreement.target)],
+      ["Required window", windowOfOutcome(agreement.window_seconds)],
+      ...(m ? [["Last window started", timeOfOutcome(m.started_at)], ["Last window expires", timeOfOutcome(m.expires_at)]] as [string, ReactNode][] : []),
+      ["Next report", v.next_generation.toString()],
+      ["Observation boundary", <span className="lk-line lk-long"><code>{v.boundary_sha256}</code><CopyButton small text={v.boundary_sha256} what="observation boundary" /></span>],
+    ]} />
+    {history.state !== "awaiting_window" ? <RehearsalRecoverySummary outcome={outcome} canAct={enabled && !reload && shared} /> : null}
+    {history.state === "awaiting_window" ? <Note tone="warn">The next window was reserved but never recorded. Import the same signed report to finish. Prior results cannot authorize promotion.</Note>
+      : history.state === "unavailable" ? <Note tone="warn">Request history is unavailable. Refresh evidence before continuing.</Note>
+      : history.state === "pending" ? <>
+        <Note tone="warn">The {history.kind === "repair" ? "repair reference" : "signed window"} is saved locally but missing from the original request. Link this record without repeating the work or importing another report.</Note>
+        <Button busy={busy} disabled={!enabled || reload} onClick={() => void submit("reconcile")}>Update request history</Button>
+      </> : history.state === "confirmed" ? <p className="lk-f2">Latest evidence recorded on the original request.</p> : null}
+    {shared && miss ? <>
+      {source ? <p>This incident began on the previous local move <code className="lk-long">{source.move}</code>.</p> : null}
+      <p>Resolve the failure in the original environment. Recording a repair reference keeps the incident open until a fresh signed window confirms recovery.</p>
+      <TextField label="Repair reference" value={reference} maxLength={128} onChange={e => setReference(e.target.value)}
+        help="Use the identifier from your incident or change record." />
+      <Button busy={busy} disabled={!enabled || reload || !validReference} onClick={() => void submit("repair")}>Record repair reference</Button>
+    </> : null}
+    {canImport ? <>
+      {shared && miss ? <p>Further missed windows can still be recorded. A successful recovery window must start after the repair is recorded.</p> : null}
+      <TextArea label="Signed observation JSON" help="Paste a complete report from the configured observer. The Hub checks its signature and timing."
+        value={raw} maxLength={4096} rows={4} onChange={e => setRaw(e.target.value)} />
+      {raw && !incoming ? <p role="status">Check the report format, boundary, generation, sample count and window times. A successful recovery window must follow the recorded repair.</p> : null}
+      {incoming ? <p>Reported value {incoming.value} across {incoming.samples} samples. Signature check pending.</p> : null}
+      <Button busy={busy} disabled={!enabled || reload || !incoming} onClick={() => void submit("import")}>Import signed report</Button>
+    </> : null}
+    {message ? <p role="status">{message}</p> : null}
+  </section>;
+}
+
+function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: boolean }) {
+  const single = scope.scope_kind === "single_repository";
+  const [plan, setPlan] = useState<GoalRehearsalPlan>();
+  const [busy, setBusy] = useState(false), [problem, setProblem] = useState(""), [confirm, setConfirm] = useState(false);
+  const live = useRef(false), lock = useRef(false), pending = useRef<GoalRehearsalPlan | undefined>(undefined);
+  const lastPlan = useRef<{ environment: GoalRehearsalStage; target: string } | undefined>(undefined);
+  const singlePreview = useRef<{ target: string; protected: string } | undefined>(undefined);
+  const freshness = useRef(0);
+  useLayoutEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  useLayoutEffect(() => {
+    freshness.current++;
+    if (!current) { setConfirm(false); setPlan(undefined); singlePreview.current = undefined; }
+  }, [current]);
+  const review = async (environment: GoalRehearsalStage, target?: string, send?: GoalRehearsalPlan) => {
+    if (!current || lock.current || (pending.current && send)) return;
+    const from = location.hash, epoch = freshness.current, token = authToken(), hub = base();
+    const here = () => live.current && epoch === freshness.current && location.hash === from && token === authToken() && hub === base();
+    lock.current = true; setBusy(true); setProblem(""); setConfirm(false);
+    const read = async () => {
+      const p = await getGoalRehearsal(scope.program, environment, target,
+        single ? scope.assignment_sha256 : undefined);
+      if (!matchesRehearsal(p, scope, environment, target)) throw new Error();
+      if (single && environment === "staging" && !p.held) {
+        if (!singlePreview.current) {
+          const preview = await getGoalRehearsal(scope.program, "preview", p.target, scope.assignment_sha256);
+          if (!here() || !matchesRehearsal(preview, scope, "preview", p.target) || !preview.receipt) throw new Error();
+          singlePreview.current = { target: preview.target, protected: preview.receipt.protected_sha256 };
+        }
+        const archive = p.approval ?? p.receipt ?? p.review_only;
+        if (singlePreview.current?.target !== p.target || singlePreview.current?.protected !== archive?.protected_sha256)
+          throw new Error("The staging archive differs from the reviewed preview.");
+      }
+      return p;
+    };
+    try {
+      let p = await read();
+      if (!here()) return;
+      const decision = send?.approval ?? send?.review_only;
+      if (send && decision && !p.receipt && !p.held) {
+        if ((p.approval ?? p.review_only)?.review_sha256 !== decision.review_sha256 ||
+            p.review_only?.confirm_move !== send.review_only?.confirm_move || rehearsalOrder(p) !== rehearsalOrder(send)) {
+          setPlan(p); setProblem("The plan changed. Review the current revisions before continuing."); return;
+        }
+        pending.current = send;
+        try { await rehearseGoal(scope.program, decision); } catch { /* Only read back. Never repeat a write on lost acknowledgement. */ }
+        if (!here()) return;
+        p = await read();
+      }
+      if (!here()) return;
+      const expected = pending.current ?? send;
+      if (pending.current && p.held) {
+        setPlan(undefined); setProblem(p.held + " Reopen the original receipt before continuing."); return;
+      }
+      if (expected && ((p.receipt ?? p.review_only)?.review_sha256 !== (expected.approval ?? expected.review_only)?.review_sha256 ||
+          (expected.review_only && (p.receipt?.move_id ?? p.review_only?.confirm_move) !== expected.review_only.confirm_move) ||
+          rehearsalOrder(p) !== rehearsalOrder(expected))) {
+        if (pending.current) throw new Error();
+        setProblem("The local plan changed. No new rehearsal was requested.");
+      }
+      if (pending.current?.review_only && p.review_only)
+        setProblem("The receipt is still pending. Refresh evidence to check whether the Hub recorded it.");
+      if (single && p.environment === "preview" && p.receipt)
+        singlePreview.current = { target: p.target, protected: p.receipt.protected_sha256 };
+      lastPlan.current = { environment: p.environment, target: p.target };
+      pending.current = undefined; setPlan(p);
+    } catch {
+      if (here()) {
+        setPlan(undefined);
+        setProblem(pending.current ? "The rehearsal may have run. Check the original receipt before doing anything else." :
+          "Hub could not match the local target, current permissions and signed builds. Refresh the assignment before trying again.");
+      }
+    } finally {
+      lock.current = false;
+      if (live.current) setBusy(false);
+    }
+  };
+  const waiting = pending.current;
+  const previewVerb = single ? "Rehearse local preview" : "Merge locally and preview";
+  return <Sect title="Local delivery rehearsal" id="goal-rehearsal">
+    <p>{single ? "Preview uses the approved repository archive in an isolated local copy." :
+      "Preview merges the approved changes together in an isolated local copy."} Staging reuses the same files.
+      Your branches, remote repositories and production stay untouched.</p>
+    {single && !scope.agreement?.observer ? <p className="lk-f2">There is no observer for this request. Local rehearsal leaves the business outcome unmeasured.</p> : null}
+    {problem ? <p role="alert">{problem}</p> : null}
+    {!plan ? <Button disabled={!current} busy={busy} onClick={() => void review(waiting?.environment ?? lastPlan.current?.environment ?? "preview",
+      waiting?.target || lastPlan.current?.target || undefined)}>
+      {waiting ? "Check original receipt" : lastPlan.current ? "Refresh evidence" : "Review local targets"}</Button> : <>
+      <div className="lk-line">
+        {plan.targets.length > 0 ? <Select label="Local rehearsal target" value={plan.target} disabled={busy || !current}
+          options={plan.targets.map(value => ({ value, label: value }))} onChange={value => void review("preview", value)} /> : null}
+        <Button disabled={!current} busy={busy} onClick={() => void review(plan.environment, plan.target || undefined)}>Refresh evidence</Button>
+      </div>
+      <p role="status"><strong>{plan.environment === "preview" ? "Local preview" : "Local staging"}.</strong>{" "}
+        {busy ? "Checking the original evidence." : !current ? "Refreshing this assignment." : plan.held ??
+          (plan.review_only ? "The signed move finished locally. The Hub still needs its receipt." :
+           plan.receipt ? "Rehearsal recorded. Customer outcomes require a separate observation." : "Review the order and revisions before continuing.")}</p>
+      {plan.steps.length ? <ol className="lk-left" aria-label="Rehearsal order">{plan.steps.map(step =>
+        <li key={step.service} className="lk-long"><strong>{step.service}</strong> <code>{step.commit}</code></li>)}</ol> : null}
+      {plan.protected_members && !plan.held ? <details>
+        <summary>{single ? "Review the protected branch and archive" : `Review ${plan.protected_members.length} protected branches and files`}</summary>
+        <FactList items={[[single ? "Protected archive receipt" : "Local group", <code className="lk-long">{(plan.approval ?? plan.receipt ?? plan.review_only)?.protected_sha256}</code>]]} />
+        {plan.protected_members.map(m => <div className="lk-long" key={m.repo}>
+          <strong>{m.repo}</strong> <code>{m.base_ref.slice("refs/heads/".length)}</code>
+          <FactList items={[["Base", <code>{m.base_sha}</code>], ["Final", <code>{m.head}</code>],
+            ["Git tree", <code>{m.tree}</code>], ["Archive SHA-256", <code>{m.archive_sha256}</code>]]} />
+        </div>)}
+      </details> : null}
+      {plan.receipt || plan.review_only ? <FactList items={[["Local move", <code className="lk-long">{plan.receipt?.move_id ?? plan.review_only?.confirm_move}</code>]]} /> : null}
+      {plan.review_only ? <>
+        <Button disabled={busy || !current} onClick={() => setConfirm(true)}>Record existing move</Button>
+        {confirm && current ? <ConfirmDialog title="Record this local move?"
+          say={"Match " + plan.review_only.confirm_move + " to its original approval and save the receipt. This will not run the deployment again."}
+          verb="Record existing move" onClose={() => setConfirm(false)}
+          onConfirm={() => void review(plan.environment, plan.target, plan)} /> : null}
+      </> : null}
+      {scope.agreement?.observer && plan.receipt ? <RehearsalEvidence
+        key={JSON.stringify([plan.receipt.move_id, plan.receipt.review_sha256, plan.observation?.boundary_sha256])}
+        scope={scope} agreement={scope.agreement} plan={plan} enabled={current && !busy} put={setPlan} /> : null}
+      {plan.approval ? <Button kind="main" disabled={busy || !current} onClick={() => setConfirm(true)}>{plan.environment === "preview" ? previewVerb : "Rehearse staging"}</Button> : null}
+      {plan.receipt && plan.environment === "preview" ?
+        <Button disabled={busy || !current} onClick={() => void review("staging", plan.target)}>Review staging</Button> : null}
+      {plan.environment === "staging" ? <Button disabled={busy || !current} onClick={() => void review("preview", plan.target)}>View preview</Button> : null}
+      {confirm && plan.approval && current ? <ConfirmDialog title={plan.environment === "preview" ?
+        single ? "Rehearse using the approved local archive?" : "Merge in the local copy and preview?" : "Rehearse local staging?"}
+        say={single ? (plan.environment === "preview" ? "Install the exact approved archive on " : "Reuse the exact archive from preview on ") +
+          plan.target + ". This can replace the current local rehearsal." :
+          (plan.environment === "preview" ? "Merge the approved heads only in the private local copy. " : "Reuse the exact files from preview. ") +
+          "Install the " + plan.steps.length + " listed revisions on " + plan.target + " in order. This can replace the current local rehearsal."}
+        verb={plan.environment === "preview" ? previewVerb : "Rehearse staging"} onClose={() => setConfirm(false)}
+        onConfirm={() => void review(plan.environment, plan.target, plan)} /> : null}
+    </>}
+  </Sect>;
+}
+
+type QueueIdentity = { item_id: string; repo: string; request_ref?: string; operator?: string };
+type QueueEvidence = "held" | "expired" | "leased" | "queued" | "done" | "failed" | "cancelled";
+type QueueItemRead = { item?: { id?: unknown; repo?: unknown; kind?: unknown; state?: unknown; ending?: unknown; held_cause?: unknown;
+  lease_expires_at?: unknown; request?: { local_goal?: { invocation?: unknown }; by?: unknown } } };
+
+export function originalGoalQueueState(identity: QueueIdentity, read: QueueItemRead, now: number): QueueEvidence | null {
+  const item = read?.item;
+  const kind = item?.kind === "goal" || (item?.kind === "start" && !!identity.request_ref && !!identity.operator &&
+    typeof item.request?.local_goal?.invocation === "string");
+  if (!item || !kind || item.id !== identity.item_id || item.repo !== identity.repo ||
+      (identity.request_ref !== undefined && (typeof item.request?.local_goal?.invocation !== "string" ||
+        "req-" + item.request.local_goal.invocation !== identity.request_ref)) ||
+      (identity.operator !== undefined && item.request?.by !== identity.operator)) return null;
+  if (item.state === "leased") {
+    const at = outcomeTime(item.lease_expires_at);
+    return Number.isFinite(at) ? (at <= now ? "expired" : "leased") : null;
+  }
+  if (item.state === "queued" && item.ending === "held") return item.held_cause === "unknown_act" ? "held" : null;
+  return item.state === "queued" || item.state === "done" || item.state === "failed" || item.state === "cancelled" ? item.state : null;
+}
+
+const queueEvidenceWords: Record<QueueEvidence, string> = {
+  held: "The original item is held for review. Check the existing run or signed output with the Hub owner before requesting any replacement.",
+  expired: "The original worker’s lease expired. The last read did not establish whether its work finished. Ask the Hub owner to review the original request.",
+  leased: "The queue still reports a lease. This confirms the reservation only. Check again before relying on worker activity.",
+  queued: "The original item is queued. A queue position does not confirm worker activity.",
+  done: "The queue marked the item done. Open the original assignment to check its retained receipt before relying on the result.",
+  failed: "The queue marked the item failed. Review any retained work on this item before requesting a replacement.",
+  cancelled: "The queue marked the item cancelled. Review its existing work before starting another request.",
+};
+
+function OriginalQueueStatus({ identity }: { identity: QueueIdentity }) {
+  const [read, setRead] = useState<{ checking: true } | { state: QueueEvidence; at: number } | { error: true }>();
+  const turn = useRef(0);
+  const check = async () => {
+    const id = ++turn.current, token = authToken(), hub = base(), address = location.hash;
+    const current = () => id === turn.current && token === authToken() && hub === base() && address === location.hash;
+    setRead({ checking: true });
+    try {
+      const value = await hubGet<QueueItemRead>(`/v1/queue/items/${encodeURIComponent(identity.item_id)}`, { fresh: true });
+      if (!current()) return;
+      const at = Date.now(), state = originalGoalQueueState(identity, value, at);
+      setRead(state ? { state, at } : { error: true });
+    } catch { if (current()) setRead({ error: true }); }
+  };
+  useEffect(() => {
+    const clear = () => { turn.current++; setRead(undefined); };
+    const visible = () => { if (document.visibilityState === "visible") clear(); };
+    window.addEventListener("hashchange", clear);
+    window.addEventListener("loki-hub-changed", clear);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      turn.current++;
+      window.removeEventListener("hashchange", clear);
+      window.removeEventListener("loki-hub-changed", clear);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, []);
+  useEffect(() => {
+    if (!read || !("at" in read)) return;
+    const timer = setTimeout(() => setRead(undefined), 30_000);
+    return () => clearTimeout(timer);
+  }, [read]);
+  return <div className="lk-field">
+    <Button small busy={!!read && "checking" in read} onClick={() => void check()}>Check original queue item</Button>
+    {!read || "checking" in read ? null : "error" in read ?
+      <p role="status">The Hub could not confirm this queue item. Check your access or refresh the original assignment before acting.</p> :
+      <p role="status">{queueEvidenceWords[read.state]} Checked <time dateTime={new Date(read.at).toISOString()}>{new Date(read.at).toLocaleTimeString()}</time>.</p>}
+  </div>;
+}
+
+function AssignmentWork({ work, checkout, owner, onOpen }: { work: GoalAssignmentWork; checkout: string; owner?: boolean; onOpen?: OpenAssignment }) {
+  const [busy, setBusy] = useState(false), [problem, setProblem] = useState(false);
+  const active = useRef(false), sending = useRef(false);
+  const route = useRoute(), focused = useRef<string | null>(null);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  useEffect(() => {
+    if (!owner || route.query?.focus !== "assigned-work" || route.query.repo !== checkout ||
+        route.query.assignment !== work.assignment_sha256) return;
+    const address = location.hash;
+    if (focused.current === address) return;
+    const heading = document.getElementById("goal-assignment");
+    if (!heading) return;
+    focused.current = address;
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: "start", inline: "nearest" });
+  }, [owner, route.query?.focus, route.query?.repo, route.query?.assignment, checkout, work.assignment_sha256]);
+  const canReadRun = ["leased", "waiting", "held", "paused", "done", "failed", "cancelled"].includes(work.state);
+  const follow = async (): Promise<void> => {
+    if (!canReadRun || !work.change_id || !onOpen || sending.current) return;
+    const from = location.hash, token = authToken(), hub = base();
+    sending.current = true; setBusy(true); setProblem(false);
+    const current = () => active.current && location.hash === from && token === authToken() && hub === base();
+    try {
+      const { work: candidate, goal_assignment_link: link } = await getWorkItem(work.change_id, true);
+      if (!current()) return;
+      if (candidate.origin_repo !== work.repo || ![candidate.change_id, ...candidate.runs.map(run => run.change_id)].includes(work.change_id))
+        throw new Error("Assignment changed");
+      const attempts = [candidate.latest, candidate.shown, ...candidate.runs].filter((run): run is NonNullable<typeof run> => !!run);
+      const unique = [...new Map(attempts.filter(run => run.source_id && run.run_id)
+        .map(run => [JSON.stringify([run.source_id, run.run_id]), run] as const)).values()];
+      const pinned = link?.assignment_sha256 === work.assignment_sha256 && link.repo === work.repo &&
+        link.item_id === work.item_id && link.change_id === work.change_id && link.checkout === checkout &&
+        (work.program_id === undefined || link.program_id === work.program_id) &&
+        unique.find(run => run.source_id === link.source_id && run.run_id === link.run_id);
+      if (!pinned && unique.length > 12) throw new Error("Too many attempts to confirm this assignment");
+      const matches = await Promise.all((pinned ? [pinned] : unique).map(async ({ source_id, run_id }) => {
+        const exact = await getRunDetail(source_id, run_id, true);
+        return exact.source_id === source_id && exact.run_id === run_id && assignmentRunMatches(work, exact) ? exact : null;
+      }));
+      if (!current()) return;
+      const exact = matches.filter(match => match !== null);
+      if (exact.length !== 1) throw new Error("The original assigned run is unavailable or ambiguous");
+      onOpen(exact[0]!.source_id, exact[0]!.run_id, work, checkout);
+    } catch { if (current()) setProblem(true); }
+    finally { sending.current = false; if (current()) setBusy(false); }
+  };
+  const status = assignmentStatus[work.state] ?? assignmentStatus.unknown;
+  const progress = assignmentProgressOf(work);
+  const terminal = assignmentTerminalOf(work, progress, owner);
+  const unmatchedReceipt = owner && progress?.phase === "committed" && progress.terminal && !terminal;
+  const refs: [string, string | undefined][] = progress ? [
+    ["Worker claim digest", progress.worker_claim_sha256],
+    ["Approved workspace", assignmentDigest(work.workspace_sha256) ? work.workspace_sha256 : undefined],
+    ["Read-only receiver digest", owner && writerDigest(work.receiver_sha256) ? work.receiver_sha256 : undefined],
+    ["Combined output heads", assignmentDigest(progress.heads_sha256) ? progress.heads_sha256 : undefined],
+    ["Owner start watch", assignmentWatch(progress.start_watch) ? progress.start_watch : undefined],
+    ["Owner continuation watch", assignmentWatch(progress.resume_watch) ? progress.resume_watch : undefined],
+    ["Plan revision", assignmentDigest(progress.plan_revision) ? progress.plan_revision : undefined],
+    ["Owner decision digest", assignmentDigest(progress.hub_plan_sha256) ? progress.hub_plan_sha256 : undefined],
+    ["Worker result digest", (progress.phase === "committed" || progress.phase === "settled") ? progress.result_sha256 : undefined],
+    ["Settlement review digest", progress.phase === "settled" ? progress.review_sha256 : undefined],
+    ["Planning closure digest", progress.phase === "cancelled" && writerDigest(progress.review_sha256) ? progress.review_sha256 : undefined],
+  ] : [];
+  const a = work.agreement;
+  const description = unmatchedReceipt ? ["Retained finish receipt unconfirmed", "Refresh the goal and review the original assignment before relying on this receipt."]
+    : progress?.phase === "cancelled" && writerDigest(progress.review_sha256)
+    ? ["Expired plan closed", "The owner released this reservation. Any new work requires a fresh request and approval."]
+    : progress ? progressStatus[progress.phase] : status;
+  return <Sect title="Assigned work" id="goal-assignment">
+    <p role="status"><strong>{description[0]}.</strong> {description[1]}</p>
+    {progress ? <p className="lk-f2">Recorded <time dateTime={progress.updated_at}>{new Date(progress.updated_at).toLocaleString()}</time>.</p> : null}
+    {owner && writerDigest(work.receiver_sha256) ? work.receiver && work.receiver.receiver_sha256 === work.receiver_sha256 &&
+      receiverWorkspace(work.receiver, work.repo) ? <ReceiverScope receiver={work.receiver} checkHome={work.repo} /> :
+      <p>This assignment can change {work.repo}. Review the read-only receiver and its pinned revision in the original plan or assignment.</p> : null}
+    <FactList items={[
+      ["Working repository", <code className="lk-long">{work.repo}</code>],
+      ["Queue item", <span className="lk-line lk-long"><code>{work.item_id}</code><CopyButton small text={work.item_id} what="queue item" /></span>],
+      ["Assigned operator", <code className="lk-long">{work.operator}</code>],
+      ["Assignment request", <span className="lk-line lk-long"><code>{work.request_ref}</code><CopyButton small text={work.request_ref} what="assignment request reference" /></span>],
+      ...(a ? [["Operator metric", <code className="lk-long">{a.metric}</code>],
+        ["Target", `${a.direction === "increase" ? "Increase" : "Decrease"} from ${a.baseline} to ${a.target}`],
+        ["Observation window", `${a.window_seconds.toLocaleString()} seconds`]] as [string, ReactNode][] : []),
+    ]} />
+    {progress ? <details><summary className="lk-tap">Assignment trace references</summary>
+      <FactList items={[["Lease epoch", progress.lease_epoch.toLocaleString()], ...refs.flatMap(([name, value]): [string, ReactNode][] =>
+        value ? [[name, <span className="lk-line lk-long"><code>{value}</code><CopyButton small text={value} what={name.toLowerCase()} /></span>]] : [])]} />
+    </details> : null}
+    {terminal ? <details>
+      <summary className="lk-tap">Retained worker receipt</summary>
+      <p>The Hub matched the finished result to the original plan, outcome agreement and finish receipt. Keep these references if you need to review the work with a Hub owner.</p>
+      <FactList items={[
+        ["Assignment digest", terminal.assignment_sha256],
+        ["Outcome agreement digest", terminal.outcome_id],
+        ["Committed output digest", terminal.output_sha256],
+        ["Finish reference", terminal.receipt_target],
+        ["Finish receipt digest", terminal.receipt_digest],
+      ].map(([name, value]): [string, ReactNode] => [name,
+        <span className="lk-line lk-long"><code>{value}</code><CopyButton small text={value} what={name.toLowerCase()} /></span>])} />
+    </details> : null}
+    <p className="lk-f2">This queue status does not measure the goal’s outcome.</p>
+    {["held", "paused", "unknown"].includes(work.state) || progress?.phase === "reconcile" || unmatchedReceipt ?
+      <OriginalQueueStatus identity={work} /> : null}
+    {problem ? <p role="alert">Hub could not confirm a run for this queue item. Refresh the goal to check the assignment.</p> : null}
+    {canReadRun && work.change_id && onOpen ? <Button busy={busy} onClick={() => void follow()}>Open assigned run</Button> : null}
+    {owner && (unmatchedReceipt || progress?.phase === "reconcile" || ["held", "paused", "access_unavailable", "failed", "unknown"].includes(work.state) ||
+      (work.state === "done" && !progress)) ? <Button href={isGoalItem(work.item_id) ? withQuery(href.goalAssignments(), { item: work.item_id }) : href.goalAssignments()}>Review retained assignments</Button> : null}
+  </Sect>;
+}
+function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsCurrent, now: outcomeNow, assignmentOwner, onAssignmentOpen, ...acts }: { assignmentOwner?: boolean; onAssignmentOpen?: OpenAssignment; g: Goal; prs: PrStates | null; going: boolean; back: Back; notes?: ReactNode; codeOnly: boolean; now?: number; outcomeCurrent: boolean; actionsCurrent: boolean } & Acts) {
   // What a stop does, in the route's words, for as long as it is true; the focus goes there, because the button that had it is gone. The same when a goal goes on.
   const [effect, setEffect] = useState<{ t: string; ending: boolean } | null>(null), now = useRef<HTMLParagraphElement>(null), ending = stopping(g), still = isStopped(g), did = useRef<"stop" | "go" | null>(null);
+  const [, rerenderSummary] = useState(0), expires = g.outcome_finish?.expires_at;
+  useEffect(() => {
+    if (outcomeNow !== undefined || !expires) return;
+    const wait = Date.parse(expires) - Date.now();
+    if (wait > 0) {
+      const timer = setTimeout(() => rerenderSummary(n => n + 1), wait + 1);
+      return () => clearTimeout(timer);
+    }
+  }, [expires, outcomeNow]);
   useEffect(() => {
     if ((did.current === "stop" || (did.current === "go" && !still)) && (!document.activeElement || document.activeElement === document.body)) now.current?.focus();
     if (going) did.current = "go"; else if (!still || did.current === "stop") did.current = null;
   }, [effect, still, going]);
+  const rehearsal = assignmentOwner && actionsCurrent && !going && !still ? rehearsalScope(g) : null;
+  const actionHold = outcomeCurrent ? null : "Confirming the latest goal and permissions";
   const heldPlan = planHeld(g), lead: Lead = g.plan_waits && showsPlan(g) ? "plan" : still ? "continue" : goalWait(g)?.kind === "question" ? "answer" : null;
   const [more, setMore] = useState(false);
   const chip = chipOf(g), whole = g.goal.trim(), title = firstSentence(whole, 180), rest = whole.startsWith(title) ? whole.slice(title.length).trim() : whole, o = g.opened_by, mark = stateOf(g), n = countOf(g), pr = safeHttpsHref(g.pull_request?.url);
+  const finish = finishedGoalOutcome(g, outcomeNow);
   useFrame({ title, repo: g.repo });
-  const next = <p ref={now} tabIndex={-1}>{effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>;
+  const showRequest = outcomeCurrent && validHubRequest(g.hub_request) && !g.request_unavailable && !g.plan_waits;
+  const assignmentWork = g.assignment_work, assignedReceiver = g.hub_request?.assignment?.receiver_sha256;
+  const receiverMatched = assignmentWork?.receiver_sha256 === assignedReceiver &&
+    (assignedReceiver === undefined ? assignmentWork?.receiver === undefined :
+      writerDigest(assignedReceiver) && !assignmentWork?.workspace_sha256 && assignmentWork?.scope_kind === undefined &&
+      (assignmentWork?.receiver === undefined || (assignmentWork.receiver.receiver_sha256 === assignedReceiver &&
+        receiverWorkspace(assignmentWork.receiver, assignmentWork.repo))));
+  const showAssignment = outcomeCurrent && receiverMatched && assignmentWork;
+  const history = assignmentOwner && showAssignment
+    ? pastDecision(g.assignment_work, g.program_id, g.goal_sha256) : null;
+  const pastOnly = !!g.assignment_work?.approval_history && (g.request_unavailable || !g.hub_request?.assignment);
+  const activeControls = actionsCurrent && !pastOnly;
+  const refreshing = !outcomeCurrent && delegatedGoal(g);
+  const needsReview = refreshing || !!workerHold(g) || !!g.workspace_checks?.held || !!(finish && finish.state !== "met");
+  const headerMark = needsReview ? null : mark;
+  const sections: EvidenceSection[] = [];
+  if (showRequest) sections.push("goal-hub-request");
+  if (showAssignment) sections.push("goal-assignment");
+  sections.push(g.ledger ? "goal-ledger" : "goal-promises", "goal-parts");
+  if (g.workspace_checks) sections.push("goal-workspace");
+  if (rehearsal && outcomeCurrent) sections.push("goal-rehearsal");
+  sections.push("goal-outcome");
+  const next = <p ref={now} tabIndex={-1}>{refreshing ? "Refresh the goal to confirm the assignment and approval." : effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>;
   return (
     <div className="lk-split" data-testid="goal-page">
-      <PageHead title={title} state={mark ?? undefined} seal={<Mark size="page" state={mark ?? (g.state === "finished" ? "ready" : "queued")} proven={n.proven} total={n.total} label={n.changed ? "not_proven" : undefined} say={`${chip.word}, ${n.proven} of ${n.total} lines proven`} />}
-        facts={<>{mark ? null : <StateWord word={chip.word} weight={chip.weight} data-testid="goal-state" />}{codeOnly ? <Tag>Preview</Tag> : null}<span className="lk-f3">{g.repo}</span></>}
+      <PageHead title={title} state={headerMark ?? undefined} seal={<Mark size="page" state={headerMark ?? (needsReview ? "waiting" : g.state === "finished" ? "ready" : "queued")} proven={n.proven} total={n.total} label={n.changed || needsReview ? "not_proven" : undefined} say={`${refreshing ? "Assignment unconfirmed" : chip.word}, ${n.proven} of ${n.total} lines proven`} />}
+        facts={<>{headerMark ? null : <StateWord word={refreshing ? "Assignment unconfirmed" : chip.word} weight={refreshing ? "look" : chip.weight} data-testid="goal-state" />}{codeOnly ? <Tag>Preview</Tag> : null}<span className="lk-f3">{g.repo}</span></>}
         actions={<><Button kind="plain" icon="back" href={back.href}>{back.label}</Button><Button onClick={acts.onActed}>Refresh</Button></>} />
-      <div className="lk-grow">
+      <div className="lk-grow" aria-busy={actionsCurrent && !outcomeCurrent || undefined}
+        onSubmitCapture={e => { if (actionHold) { e.preventDefault(); e.stopPropagation(); } }}
+        onKeyDownCapture={e => {
+          if (actionHold && e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); }
+        }}>
         {notes}
-        {g.state === "finished" ? <RepoDoor repo={g.repo} openOnly={!!g.workspace_checks?.held} /> : null}
+        {g.state === "finished" ? <RepoDoor repo={g.repo} openOnly={needsReview || !outcomeCurrent} /> : null}
         {!rest ? null : rest.length > 700 ? <details><summary className="lk-tap">The whole goal</summary><p className="lk-text">{whole}</p></details> : <Sect title="The goal" id="goal-text"><p className="lk-text">{rest}</p></Sect>}
-        <Sect title="Result" id="goal-result"><p role="status">{sentenceOf(g)}</p></Sect>
+        <Sect title="Result" id="goal-result"><p role="status">{refreshing ? "The current worker result is unconfirmed." : sentenceOf(g)}</p></Sect>
         <Sect title="What to do now" id="goal-next">{next}</Sect>
+        {g.ledger || sections.length > 3 ? <GoalEvidence sections={sections} /> : null}
+        <CustomerOutcome goal={g} current={outcomeCurrent} now={outcomeNow} refresh={acts.onActed} assignmentOwner={assignmentOwner} canReviewLocal={!!rehearsal && outcomeCurrent} />
+        {showRequest && g.hub_request ? <Sect title="Hub request" id="goal-hub-request">
+          <FactList items={[
+            ["Approval authority", "Machine owner"],
+            ["Original Hub request", <span className="lk-line lk-long"><code>{g.hub_request.request_ref}</code><CopyButton small text={g.hub_request.request_ref} what="original Hub request reference" /></span>],
+            ...(g.hub_request.assignment && !g.assignment_work ? [
+              ["Assigned operator", <code className="lk-long">{g.hub_request.assignment.owner}</code>],
+              ["Assignment request", <span className="lk-line lk-long"><code>{g.hub_request.assignment.request_ref}</code><CopyButton small text={g.hub_request.assignment.request_ref} what="assignment request reference" /></span>],
+            ] as [string, ReactNode][] : []),
+          ]} />
+        </Sect> : null}
+        {history ? <section className="lk-sect" aria-label="Past plan approval">
+          <h2 className="lk-name">Original plan approval</h2>
+          <p>The Hub confirmed the saved owner decision. The original worker lease ended. This record cannot start or resume work.</p>
+          <details><summary className="lk-tap">View approval references</summary>
+            <FactList items={[
+              ["Plan revision", <code className="lk-long">{history.revision}</code>],
+              ["Outcome agreement", <code className="lk-long">{history.outcome_id}</code>],
+            ]} />
+          </details>
+        </section> : null}
+        {showAssignment && g.assignment_work ? <AssignmentWork key={JSON.stringify([g.repo, g.assignment_work.repo,
+          g.assignment_work.item_id, g.assignment_work.assignment_sha256, g.assignment_work.change_id,
+          g.assignment_work.state, g.assignment_work.progress?.result_sha256, g.assignment_work.receiver_sha256, assignmentOwner])}
+          work={g.assignment_work} checkout={g.repo} owner={assignmentOwner} onOpen={onAssignmentOpen} /> : null}
+        {assignmentOwner && outcomeCurrent && assignmentWork && !receiverMatched ?
+          <Note tone="warn">The read-only receiver could not be matched to the original assignment. Refresh the owner inbox to review the current scope.</Note> : null}
+        {rehearsal ? <LocalRehearsal key={JSON.stringify(rehearsal)} scope={rehearsal} current={outcomeCurrent} /> : null}
+        <ActionHold.Provider value={actionHold}>
         {g.plan_waits && showsPlan(g) ? <WorkspaceReview goal={g} /> : null}
-        {showsPlan(g) ? <PlanStep id={g.program_id} repo={g.repo} held={heldPlan} stamp={`${g.wave} ${g.parts.length} ${g.state} ${g.wanted ?? ""}`} waits={g.plan_waits === true} onMoved={acts.onActed} onSent={() => acts.onPlanSent?.(g)} /> : null}
+        {showsPlan(g) && activeControls ? <PlanStep id={g.program_id} repo={g.repo} request={g.hub_request} held={heldPlan || (!!g.hub_request && still)} stamp={`${g.wave} ${g.parts.length} ${g.state} ${g.wanted ?? ""}`} waits={g.plan_waits === true} onMoved={acts.onActed} onSent={() => acts.onPlanSent?.(g)} /> : null}
         {g.ledger ? <Needed g={g} ledger={g.ledger} /> : null}
-        <Waiting g={g} lead={lead} onActed={acts.onActed} onAnswered={acts.onAnswered} />
-        {still ? <Continue g={g} going={going} lead={lead} {...acts} /> : null}
+        {activeControls ? <Waiting g={g} lead={lead} onActed={acts.onActed} onAnswered={acts.onAnswered} /> : null}
+        {!pastOnly && still && (!g.assignment_work || (g.plan_waits && !g.request_unavailable)) ? <Continue key={JSON.stringify([g.hub_request?.request_ref, g.hub_request?.assignment?.assignment_sha256])} g={g} current={outcomeCurrent} going={going} lead={lead} {...acts} /> : null}
+        </ActionHold.Provider>
         {g.ledger ? <LedgerLines g={g} ledger={g.ledger} /> : <Promises g={g} />}
         {g.workspace_checks ? <WorkspaceRecord checks={g.workspace_checks} /> : null}
         <Parts g={g} />
         <Repositories g={g} prs={prs} />
-        <Grants g={g} />
+        <ActionHold.Provider value={actionHold}>
+        {activeControls ? <Grants g={g} /> : null}
         {g.pull_request && !severalRepos(g) ? <GitHubCard merge={null} prUrl={g.pull_request.url} prDraft={g.pull_request.draft} prState={prs?.states[g.pull_request.url] ?? null} checking={prs?.checking ?? false} /> : null}
-        {still || ending || g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host) ? null : <StepIn g={g} {...acts} onStop={(t) => { const then: Goal = { ...g, wanted: "stopped" }; did.current = "stop"; setEffect({ t, ending: stopping(then) }); acts.onStopped?.(g); }} />}
+        {!activeControls || still || ending || g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host) ? null : <StepIn g={g} {...acts} onStop={(t) => { const then: Goal = { ...g, wanted: "stopped" }; did.current = "stop"; setEffect({ t, ending: stopping(then) }); acts.onStopped?.(g); }} />}
+        </ActionHold.Provider>
         <section className="lk-sect" aria-label="Details" data-testid="goal-details">
           <Fold label="Details" open={more} onToggle={() => setMore(!more)} />
           {more ? <GoalRecord g={g} codeOnly={codeOnly} /> : null}
@@ -781,23 +2014,48 @@ function Grants({ g }: { g: Goal }) {
 export interface Back { href: string; label: string }
 export interface GoalsViewProps extends Acts {
   list: Read<GoalsAnswer>; /** the goal in the address */ id: string; /** its folder, when two hold the same goal */ repo?: string | null; /** that goal, read on its own: its parts then carry their runs */ one?: Read<Goal> | null;
-  now?: number; prs?: PrStates | null; codeOnly?: boolean; /** the goal on screen was set going again a moment ago */ going?: boolean; back: Back;
+  verified?: boolean; returnToken?: string | null; assignmentOwner?: boolean; onAssignmentOpen?: OpenAssignment; now?: number; prs?: PrStates | null; codeOnly?: boolean; /** the goal on screen was set going again a moment ago */ going?: boolean; back: Back;
 }
-const away = (r: Read<unknown> | null | undefined): boolean => r?.status === 403;
+const away = (r: Read<unknown> | null | undefined): boolean => r?.status === 401 || r?.status === 403;
 
-export function GoalsView({ list, id, repo = null, one = null, prs = null, codeOnly = unprovenYet(), going = false, back, ...acts }: GoalsViewProps) {
+export function GoalsView({ list, id, repo = null, one = null, prs = null, verified = true, returnToken, assignmentOwner, onAssignmentOpen, now, codeOnly = unprovenYet(), going = false, back, ...acts }: GoalsViewProps) {
+  const candidates = (list.data?.programs ?? []).filter(g => g.program_id === id && (!repo || g.repo === repo));
+  const choices = [...new Set(candidates.map(g => g.repo))];
   const row = pick(list.data?.programs ?? [], id, repo);
-  const open = one?.data && (row ? keyOf(one.data) === keyOf(row) : one.data.program_id === id) ? one.data : row;
+  const detail = one?.data;
+  const match = detail?.program_id === id && (!repo || detail.repo === repo) &&
+    (!row || (keyOf(detail) === keyOf(row) && (!row.goal_sha256 || row.goal_sha256 === detail.goal_sha256)));
+  const open = one?.status === 404 ? null : match ? detail : row;
+  const ambiguous = candidates.length > 1;
+  const actionsCurrent = verified && !!match && one?.status === 200 && !one.error && detail?.fresh !== false && !ambiguous;
+  const outcomeCurrent = actionsCurrent && !one?.loading;
   const gone = <Button href={back.href}>{back.label}</Button>;
-  if ((away(list) && !list.data) || (away(one) && !open)) return <div className="lk-pad" data-testid="goal-page"><Empty title="Goals are not shown here" action={gone} center>{NOT_HERE}</Empty></div>;
+  if (away(list) || away(one)) return <div className="lk-pad" data-testid="goal-page"><Empty title="Goals are not shown here" action={gone} center>{NOT_HERE}</Empty></div>;
+  if (ambiguous) return <div className="lk-pad" data-testid="goal-page">
+    <Empty title={repo || choices.length < 2 ? "Goal checkout is ambiguous" : "Choose the goal checkout"} action={gone}>
+      {repo || choices.length < 2 ? "Hub found more than one record for this checkout. Refresh before taking action." : "More than one checkout has this goal. Open the one you want to review."}
+    </Empty>
+    {repo || choices.length < 2 || list.data?.fresh === false || list.error ? <Button onClick={acts.onActed}>Refresh checkouts</Button>
+      : <ul className="lk-left">{choices.map(choice => <li key={choice}><a className="lk-link lk-long"
+        href={withWorkReturn(withQuery(href.goal(id), { repo: choice }), returnToken)}>{choice}</a></li>)}</ul>}
+  </div>;
+  if (detail && one?.status === 200 && !match) return <div className="lk-pad" data-testid="goal-page">
+    <ErrorNote what="The returned goal does not match this checkout. Refresh before taking action."
+      action={<><Button onClick={acts.onActed}>Refresh goal</Button>{gone}</>} />
+  </div>;
   if (open) {
     const kept = !one?.data && list.data?.fresh === false ? Math.max(0, Math.round((Date.now() - Date.parse(list.data.read_at)) / 1000)) : null;
     const notes = <>
       {kept === null ? null : <p className="lk-f3 lk-sm" role="status">Read {kept} s ago, reading again</p>}
+      {actionsCurrent && one?.loading ? <span className="lk-f2 lk-sm">Refreshing goal and permissions. Actions are paused.</span> : null}
       {one?.error ? <Note>Could not read this goal again. {one.error} <Button small onClick={acts.onActed}>Try again</Button></Note> : null}
     </>;
-    const shown = one?.error && open.workspace_checks ? { ...open, workspace_checks: { checked: false as const, held: "The workspace checks could not be refreshed." } } : open;
-    return <Detail key={keyOf(open)} g={shown} prs={prs} going={going} back={back} notes={notes} codeOnly={codeOnly} {...acts} />;
+    const f = open.outcome_finish;
+    const scoped = !outcomeCurrent && f && ["met", "missed", "rehearsal"].includes(f.state)
+      ? { ...open, outcome_finish: { ...f, state: f.state === "missed" ? "stale_missed" as const : "stale" as const } } : open;
+    const shown = (one?.error || detail?.fresh === false) && scoped.workspace_checks
+      ? { ...scoped, workspace_checks: { checked: false as const, held: "The workspace checks could not be refreshed." } } : scoped;
+    return <Detail key={`${keyOf(open)} ${open.goal_sha256 ?? ""}`} g={shown} prs={prs} going={going} back={back} notes={notes} codeOnly={codeOnly} outcomeCurrent={outcomeCurrent} actionsCurrent={actionsCurrent} assignmentOwner={assignmentOwner} onAssignmentOpen={onAssignmentOpen} now={now} {...acts} />;
   }
   return (
     <div className="lk-pad" data-testid="goal-page">
@@ -813,6 +2071,8 @@ export function GoalsView({ list, id, repo = null, one = null, prs = null, codeO
 const LIST = "/v1/programs", LIST_MS = 60_000, ONE_MS = 20_000, AGAIN_MS = 2_500, NEVER: Read<never> = { data: null, error: null, status: 0, loading: false, at: 0 };
 const pathOf = (id: string, repo: string | null): string => `${LIST}/${encodeURIComponent(id)}${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`;
 let reads: Readonly<Record<string, Read<unknown>>> = {}, answered: Readonly<Record<string, string>> = {}, due: Due | null = null;
+const latestRead = new Map<string, object>();
+let goalViewer: string | null = null;
 let version = 0;
 const subs = new Set<() => void>(), told = (): void => { version++; for (const f of subs) f(); };
 const onChange = (f: () => void): (() => void) => { subs.add(f); return () => { subs.delete(f); }; };
@@ -821,10 +2081,16 @@ const onChange = (f: () => void): (() => void) => { subs.add(f); return () => { 
 function read(path: string, every: number, force = false): Promise<void> {
   const had = reads[path] ?? NEVER, at = Date.now(), put = (r: Partial<Read<unknown>>): void => { reads = { ...reads, [path]: { ...(reads[path] ?? NEVER), ...r } }; told(); };
   if (!force && (had.loading || at - had.at < every)) return Promise.resolve();
+  const request = {};
+  latestRead.set(path, request);
   put({ loading: true });
-  const end = (r: Partial<Read<unknown>>): void => put({ ...r, loading: false, at });
+  const end = (r: Partial<Read<unknown>>): void => {
+    if (latestRead.get(path) !== request) return;
+    latestRead.delete(path);
+    put({ ...r, loading: false, at });
+  };
   const done = hubGet<unknown>(path, { fresh: force }).then((data) => end({ data, error: null, status: 200 }), (e: unknown) => {
-    end(e instanceof HttpError ? { error: e.message, status: e.status, ...(e.status === 404 || e.code === "goal_stopped" ? { data: null } : {}) } : { error: "The Hub did not answer. Check that it is running, then try again.", status: 0 });
+    end(e instanceof HttpError ? { error: e.message, status: e.status, ...(e.status === 401 || e.status === 403 || e.status === 404 || e.code === "goal_stopped" ? { data: null } : {}) } : { error: "The Hub did not answer. Check that it is running, then try again.", status: 0 });
     if (!(e instanceof HttpError && e.status === 404)) throw e;
   });
   done.catch(() => undefined); // the page shows the error; only a poll acts on the rejection
@@ -837,6 +2103,7 @@ function patchStopped(g: Goal): void {
 }
 /** A go or a changed line the route accepted: the plan no longer waits, whatever was read before it says, so the page does not show the old plan until the next read is in. */
 function patchPlanSent(g: Goal): void {
+  if (g.hub_request || g.request_unavailable) return;
   const f = (x: Goal): Goal => (keyOf(x) === keyOf(g) ? { ...x, plan_waits: false } : x);
   reads = Object.fromEntries(Object.entries(reads).map(([k, v]) => [k, !v.data ? v : { ...v, data: k === LIST ? { ...(v.data as GoalsAnswer), programs: (v.data as GoalsAnswer).programs.map(f) } : f(v.data as Goal) }])); told();
 }
@@ -849,17 +2116,602 @@ interface Due { goal: string; repo: string | null; at: number }
 const DUE_EVERY = 3_000, DUE_FOR = 120_000;
 export function goalSetGoing(goal: string, repo: string | null = null): void { due = { goal: goal.trim(), repo, at: Date.now() }; told(); read(LIST, 0, true); }
 /** That start was refused, or ended before a goal was opened. */
-export function goalNotStarted(goal: string): void { if (due?.goal === goal.trim()) { due = null; told(); } }
+export function goalNotStarted(goal: string, repo: string | null = null): void { if (due?.goal === goal.trim() && due.repo === repo) { due = null; told(); } }
 const isDue = (d: Due | null, g: Pick<Goal, "goal" | "repo">): boolean => !!d && d.goal === g.goal.trim() && (d.repo === null || d.repo === g.repo);
 const arrived = (d: Due, l: Read<GoalsAnswer>): boolean => l.at >= d.at && (l.data?.programs ?? []).some((g) => isDue(d, g) && !isStopped(g) && g.state !== "finished");
 
-export function Goals({ tick, id, back }: { tick: number; id: string; back: Back }) {
+const offerStage: Record<GoalAssignmentOffer["action"], string> = {
+  accept: "Awaiting owner acceptance", review: "Review the original plan", resume: "Approved plan ready to resume",
+  running: "Worker activity recorded", reconcile: "Original request needs review",
+};
+type OfferAttempt = "accepted" | "unconfirmed" | "recoverable";
+const offerKey = (o: GoalAssignmentOffer): string => JSON.stringify([o.assignment_sha256, o.action, o.approved_revision, o.workspace,
+  ...(o.receiver ? [o.receiver] : [])]);
+const offerGoal = (o: GoalAssignmentOffer): string => withQuery(href.goal(o.program_id), { repo: o.repo, assignment: o.assignment_sha256 });
+function ReceiverScope({ receiver, checkHome }: { receiver: GoalReceiverOffer; checkHome?: string }) {
+  const identity = JSON.stringify([receiver, checkHome]);
+  const [checked, setChecked] = useState<{ identity: string; valid: boolean }>();
+  useEffect(() => {
+    if (!checkHome) return;
+    let live = true;
+    void matchReceiverWorkspace(receiver, checkHome).then(() => { if (live) setChecked({ identity, valid: true }); },
+      () => { if (live) setChecked({ identity, valid: false }); });
+    return () => { live = false; };
+  }, [checkHome, identity, receiver]);
+  if (checkHome && (checked?.identity !== identity || !checked.valid)) return <p role="status">{checked?.identity === identity
+    ? "The receiver references could not be confirmed. Refresh the original assignment."
+    : "Confirming the retained receiver references."}</p>;
+  return <section className="lk-sect" aria-label="Paired repositories">
+    <h3>Paired repositories</h3>
+    <ReceiverRepositories members={receiver.members} />
+    <p>The integration check reads the receiver at its pinned commit. This assignment grants writes only to the first repository.</p>
+    <details><summary className="lk-tap">Receiver reference</summary><code className="lk-long">{receiver.receiver_sha256}</code></details>
+  </section>;
+}
+function recoveryRows(data?: GoalAssignmentInbox) {
+  return Array.isArray(data?.recovery) ? data.recovery : [];
+}
+function recoveryBlocks(rows: readonly GoalAssignmentRecovery[], o: GoalAssignmentOffer) {
+  return rows.some(r => r?.item_id === o.item_id || r?.assignment_sha256 === o.assignment_sha256);
+}
+function validRecovery(r: GoalAssignmentRecovery, now: number) {
+  if (!r || typeof r.item_id !== "string" || !/^q-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(r.item_id) ||
+      (r.request_ref !== undefined && (typeof r.request_ref !== "string" ||
+        !/^req-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(r.request_ref))) ||
+      typeof r.repo !== "string" || !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(r.repo) ||
+      (r.operator !== undefined && (typeof r.operator !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(r.operator))) ||
+      (r.phase !== "unknown" && !Object.hasOwn(progressStatus, r.phase)) || typeof r.updated_at !== "string") return false;
+  const recorded = Date.parse(r.updated_at);
+  return Number.isFinite(recorded) && recorded <= now && new Date(recorded).toISOString() === r.updated_at &&
+    ((r.program_id === undefined && r.assignment_sha256 === undefined) ||
+      (typeof r.program_id === "string" && /^[a-f0-9]{16}$/.test(r.program_id) && assignmentDigest(r.assignment_sha256)));
+}
+type OwnerReview = GoalAssignmentRecovery & { request_ref: string; program_id: string; assignment_sha256: string };
+type SettlementReview = OwnerReview & (
+  { settlement: GoalAssignmentSettlement; planning_close?: never } |
+  { planning_close: NonNullable<GoalAssignmentRecovery["planning_close"]>; settlement?: never }
+);
+function settlementReview(data: GoalAssignmentInbox | undefined, row: GoalAssignmentRecovery): row is SettlementReview {
+  if ((row.settlement === undefined) === (row.planning_close === undefined)) return false;
+  const s = row.settlement ?? row.planning_close;
+  if (!s || !writerDigest(s.plan_revision) || !writerDigest(s.review_sha256) || s.lease_epoch !== 1 ||
+      typeof s.worker !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(s.worker)) return false;
+  if (row.planning_close) {
+    if (!assignmentWatch(row.planning_close.start_watch)) return false;
+  } else {
+    const output = row.settlement;
+    if (!output || !writerDigest(output.composite_sha256) || !writerDigest(output.result_sha256) ||
+        (output.receiver !== undefined && (output.workspace !== undefined || !receiverWorkspace(output.receiver, row.repo))) ||
+        (output.workspace === undefined ? output.heads_sha256 !== undefined :
+          !writerWorkspace(output.workspace, row.repo) || !writerDigest(output.heads_sha256)) ||
+        typeof output.integrated_head !== "string" || !/^(?!0+$)[a-f0-9]{40}([a-f0-9]{24})?$/.test(output.integrated_head)) return false;
+  }
+  return data?.enabled === true && !data.recovery_unavailable && Array.isArray(data.offers) &&
+    validRecovery(row, Date.now()) && !!row.operator && !!row.request_ref && !!row.program_id && writerDigest(row.assignment_sha256) &&
+    row.phase === "reconcile" &&
+    !data.offers.some(o => o?.item_id === row.item_id || o?.assignment_sha256 === row.assignment_sha256 || o?.request_ref === row.request_ref) &&
+    recoveryRows(data).filter(r => r?.item_id === row.item_id || r?.request_ref === row.request_ref ||
+      r?.assignment_sha256 === row.assignment_sha256).length === 1;
+}
+const settlementKey = (row: SettlementReview): string => row.planning_close ? JSON.stringify([
+  "close-planning", row.repo, row.item_id, row.request_ref, row.assignment_sha256, row.operator, row.program_id,
+  row.planning_close.review_sha256, row.planning_close.plan_revision, row.planning_close.worker,
+  row.planning_close.lease_epoch, row.planning_close.start_watch,
+]) : JSON.stringify([
+  row.repo, row.item_id, row.request_ref, row.assignment_sha256, row.operator, row.program_id,
+  row.settlement.review_sha256, row.settlement.integrated_head, row.settlement.composite_sha256,
+  row.settlement.plan_revision, row.settlement.worker, row.settlement.lease_epoch,
+  row.settlement.result_sha256, row.settlement.workspace, row.settlement.heads_sha256, row.settlement.receiver,
+]);
+type ReviewAction = (...args: Parameters<typeof settleGoalAssignment>) => Promise<GoalSettlementReceipt | GoalPlanningClosure>;
+export async function reconcileGoalSettlement(row: SettlementReview, readOnly: boolean, current: () => boolean,
+  beforeWrite: () => void, transport: { readInbox: typeof getGoalAssignments; settle: ReviewAction; reopen: ReviewAction } = row.planning_close
+    ? { readInbox: getGoalAssignments, settle: closeGoalPlanning, reopen: readGoalPlanningClosure }
+    : { readInbox: getGoalAssignments, settle: settleGoalAssignment, reopen: readGoalSettlement },
+): Promise<"confirmed" | "unconfirmed" | "changed" | "unavailable" | "cancelled"> {
+  const body = { item_id: row.item_id, review_sha256: (row.planning_close ?? row.settlement).review_sha256 };
+  const matches = (ack: GoalSettlementReceipt | GoalPlanningClosure) => ack?.item_id === body.item_id &&
+    ack.review_sha256 === body.review_sha256 && ack.assignment_sha256 === row.assignment_sha256 &&
+    (row.planning_close ? "closed" in ack && ack.closed === true && !("settled" in ack) && !("result_sha256" in ack)
+      : "settled" in ack && ack.settled === true && !("closed" in ack) &&
+        writerDigest(ack.result_sha256) && ack.result_sha256 === row.settlement.result_sha256);
+  if (!readOnly) {
+    let inbox: GoalAssignmentInbox;
+    try { inbox = await transport.readInbox(row.item_id); } catch { return "unavailable"; }
+    if (!current()) return "cancelled";
+    if (!matchesGoalLookup(inbox, row.item_id)) return "changed";
+    const candidate = recoveryRows(inbox).find(r => r?.item_id === row.item_id);
+    if (!candidate || !settlementReview(inbox, candidate) || settlementKey(candidate) !== settlementKey(row)) return "changed";
+    if (candidate.settlement?.workspace) {
+      try { await matchWriterWorkspace(candidate.settlement.workspace, candidate.repo); } catch { return "changed"; }
+      if (!current()) return "cancelled";
+    }
+    if (candidate.settlement?.receiver) {
+      try { await matchReceiverWorkspace(candidate.settlement.receiver, candidate.repo); } catch { return "changed"; }
+      if (!current()) return "cancelled";
+    }
+    beforeWrite();
+    try {
+      const ack = await transport.settle(row.assignment_sha256, body);
+      if (matches(ack)) return current() ? "confirmed" : "cancelled";
+    } catch { /* Reopen the exact receipt below. */ }
+  }
+  if (!current()) return "cancelled";
+  try {
+    const ack = await transport.reopen(row.assignment_sha256, body);
+    return !current() ? "cancelled" : matches(ack) ? "confirmed" : "unconfirmed";
+  } catch { return current() ? "unconfirmed" : "cancelled"; }
+}
+function RecoveryCard({ row, onReview }: { row: GoalAssignmentRecovery; onReview?: () => void }) {
+  const committed = row.phase === "committed" || row.phase === "settled", cancelled = row.phase === "cancelled";
+  const headline = row.phase === "settled" ? "Owner recorded existing output" : committed ? "Worker result committed"
+    : cancelled ? "Cancellation recorded" : onReview && row.planning_close ? "Worker stopped after planning" : onReview ? "Retained output evidence available" : "Assignment needs review";
+  const last = row.phase === "unknown" ? "No worker progress confirmed" : progressStatus[row.phase][0];
+  const headingId = "goal-assignment-recovery-" + row.item_id;
+  return <section className="lk-sect" aria-labelledby={headingId} data-testid="goal-assignment-recovery">
+    <h2 id={headingId}>{headline}</h2>
+    <p>{committed ? "Review the retained worker result and any separate delivery or outcome evidence."
+      : cancelled ? "Review the original cancellation before deciding on any new work."
+      : onReview && row.planning_close ? "The lease expired before build approval. The owner can review and release the reservation."
+      : onReview ? "Review the retained references. The Hub checks signed local evidence when you submit."
+      : row.phase === "unknown" ? "The Hub could not confirm worker activity or its effects. Check the original queue item before taking further action."
+      : "The inbox offers no current worker action for this assignment. Check the original queue item for retained evidence before taking further action."}</p>
+    <FactList items={[
+      ["Repository", <code className="lk-long">{row.repo}</code>], ["Operator", row.operator ?? "Unconfirmed"],
+      ["Last recorded phase", last],
+      ["Recorded at", <time dateTime={row.updated_at}>{new Date(row.updated_at).toLocaleString()}</time>],
+      ["Request", row.request_ref ? <span className="lk-line lk-long"><code>{row.request_ref}</code><CopyButton small text={row.request_ref} what="request reference" /></span> : "Unconfirmed"],
+      ["Queue item", <span className="lk-line lk-long"><code>{row.item_id}</code><CopyButton small text={row.item_id} what="queue item" /></span>],
+    ]} />
+    {row.program_id && row.assignment_sha256 ? <details><summary className="lk-tap">Retained program references</summary><FactList items={[
+      ["Program", <code className="lk-long">{row.program_id}</code>],
+      ["Assignment digest", <code className="lk-long">{row.assignment_sha256}</code>],
+    ]} /></details> : null}
+    {!committed && !cancelled ? <OriginalQueueStatus key={JSON.stringify([row.item_id, row.repo, row.request_ref, row.operator, row.updated_at])} identity={row} /> : null}
+    {onReview ? <Button kind="main" onClick={onReview}>{row.planning_close ? "Review expired plan" : "Review retained evidence"}</Button> : null}
+  </section>;
+}
+function validOffer(o: GoalAssignmentOffer): boolean {
+  const agreement = o?.agreement;
+  return !!agreement && Object.hasOwn(offerStage, o.action) && assignmentDigest(o.assignment_sha256) &&
+    typeof o.repo === "string" && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(o.repo) &&
+    (o.workspace === undefined || writerWorkspace(o.workspace, o.repo)) &&
+    (o.receiver === undefined || (o.workspace === undefined && agreement.observer === undefined && receiverWorkspace(o.receiver, o.repo))) &&
+    [o.operator, o.worker, o.item_id, o.provider].every(v => typeof v === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(v)) &&
+    (o.model === null || (typeof o.model === "string" && /^[A-Za-z0-9._/:+-]{1,128}$/.test(o.model))) &&
+    typeof o.goal === "string" && !!o.goal.trim() && o.goal.length <= 8000 &&
+    typeof o.request_ref === "string" && /^req-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(o.request_ref) &&
+    Number.isSafeInteger(o.lease_epoch) && o.lease_epoch > 0 && typeof o.expires_at === "string" &&
+    Number.isFinite(Date.parse(o.expires_at)) && new Date(o.expires_at).toISOString() === o.expires_at &&
+    /^[a-f0-9]{16}$/.test(o.program_id) && assignmentDigest(agreement.id) && assignmentDigest(agreement.goal_sha256) &&
+    o.program_id === agreement.goal_sha256.slice(0, 16) && o.operator === agreement.owner && o.request_ref === agreement.request_ref &&
+    typeof agreement.metric === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(agreement.metric) &&
+    (agreement.direction === "increase" || agreement.direction === "decrease") &&
+    Number.isFinite(agreement.baseline) && Number.isFinite(agreement.target) &&
+    Number.isSafeInteger(agreement.window_seconds) && agreement.window_seconds > 0 &&
+    (agreement.observer === undefined || (writerDigest(agreement.observer?.observer_sha256) &&
+      Object.keys(agreement.observer).length === 5 &&
+      (agreement.observer.environment === "preview" || agreement.observer.environment === "staging") &&
+      typeof agreement.observer.target === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(agreement.observer.target) &&
+      Number.isSafeInteger(agreement.observer.min_samples) && agreement.observer.min_samples > 0 &&
+      Number.isSafeInteger(agreement.observer.max_age_s) && agreement.observer.max_age_s > 0 && agreement.observer.max_age_s <= 86400)) &&
+    (o.action !== "resume" || assignmentDigest(o.approved_revision));
+}
+
+function RecentDecisions({ data, now }: { data: GoalAssignmentInbox; now: number }) {
+  const raw = data.recent_decisions;
+  const list = Array.isArray(raw) ? raw : [];
+  const rows = list.slice(0, 8).filter((d): d is GoalRecentDecision => {
+    if (!d || typeof d.item_id !== "string" || !/^q-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(d.item_id) ||
+        !["planning_closure", "settlement"].includes(d.kind) || typeof d.finished_at !== "string" ||
+        !Number.isFinite(Date.parse(d.finished_at)) || Date.parse(d.finished_at) > now ||
+        new Date(d.finished_at).toISOString() !== d.finished_at ||
+        list.filter(o => o?.item_id === d.item_id).length !== 1 ||
+        !Array.isArray(data.offers) || data.offers.some(o => o?.item_id === d.item_id) ||
+        recoveryRows(data).some(o => o?.item_id === d.item_id)) return false;
+    return d.confirmed === false || (d.confirmed === true && writerDigest(d.assignment_sha256) && writerDigest(d.review_sha256) &&
+      typeof d.program_id === "string" && /^[a-f0-9]{16}$/.test(d.program_id) &&
+      typeof d.repo === "string" && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(d.repo) &&
+      (d.kind === "settlement" ? writerDigest(d.result_sha256) : d.result_sha256 === undefined));
+  });
+  const missing = data.recent_unavailable || (raw !== undefined && !Array.isArray(raw)) || rows.length !== list.length;
+  if (!rows.length && !missing && !data.recent_more) return null;
+  return <Sect title="Recent owner decisions" id="goal-recent-decisions">
+    <p className="lk-f2">These receipts describe past decisions. Check the goal for delivery and customer outcomes.</p>
+    {missing ? <Note>Some decisions could not be confirmed. Refresh assignments before taking further action.</Note> : null}
+    {rows.length ? <ul className="lk-left">{rows.map(d => <li key={d.item_id}>
+      <div className="lk-field lk-long">
+        <h3>{d.confirmed ? d.kind === "planning_closure" ? "Expired plan closed" : "Existing output recorded" : "Decision unconfirmed"}</h3>
+        <p>{d.confirmed ? <>{d.repo} · </> : null}<time dateTime={d.finished_at}>{new Date(d.finished_at).toLocaleString()}</time></p>
+        {d.confirmed ? <>
+          <details><summary className="lk-tap">Receipt references</summary><FactList items={[
+            ["Queue item", <code className="lk-long">{d.item_id}</code>],
+            ["Assignment", <code className="lk-long">{d.assignment_sha256}</code>],
+            ["Review", <code className="lk-long">{d.review_sha256}</code>],
+            ...(d.kind === "settlement" ? [["Output", <code className="lk-long">{d.result_sha256}</code>]] as [string, ReactNode][] : []),
+          ]} /></details>
+          {d.kind === "settlement" ? <a href={withQuery(href.goal(d.program_id), { repo: d.repo, assignment: d.assignment_sha256 })}>Open recorded work in {d.repo}</a>
+            : <p>Reservation released. Further work needs a new request and approval.</p>}
+        </> : <p>Ask the Hub owner to check <code>{d.item_id}</code> before requesting another action.</p>}
+      </div>
+    </li>)}</ul> : null}
+    {data.recent_more ? <p>Older decisions may be outside this recent history.</p> : null}
+  </Sect>;
+}
+
+function AssignmentFinder({ lookup, busy, onRefresh }: { lookup?: string; busy?: boolean; onRefresh?: () => void }) {
+  const [value, setValue] = useState(lookup ?? "");
+  const [invalid, setInvalid] = useState(false);
+  return <form className="lk-line" role="search" aria-label="Find a goal assignment" onSubmit={event => {
+    event.preventDefault();
+    if (busy) return;
+    const item = value.trim();
+    if (!isGoalItem(item)) { setInvalid(true); return; }
+    if (item === lookup) onRefresh?.();
+    else location.hash = withQuery(href.goalAssignments(), { item });
+  }}>
+    <div className="lk-grow">
+      <TextField label="Queue item ID" value={value} required disabled={busy} autoComplete="off" spellCheck={false}
+        help="Use the ID from the original goal or worker receipt."
+        error={invalid ? "Enter the complete item ID, starting with q-." : undefined}
+        onChange={event => { setValue(event.target.value); setInvalid(false); }} />
+    </div>
+    <Button type="submit" disabled={busy}>Find assignment</Button>
+    {lookup ? <Button href={href.goalAssignments()} disabled={busy}>All assignments</Button> : null}
+  </form>;
+}
+
+export function GoalAssignmentInboxView({ owner, data, loading, error, now, back, lookup, attempted, busy, onRefresh, onChoose, onSettle, settlementBlocked }: {
+  lookup?: string;
+  owner: boolean; data?: GoalAssignmentInbox; loading?: boolean; error?: boolean; now: number; back: Back;
+  attempted?: ReadonlyMap<string, OfferAttempt>; busy?: boolean; onRefresh?: () => void; onChoose?: (offer: GoalAssignmentOffer) => void;
+  onSettle?: (row: SettlementReview) => void; settlementBlocked?: ReadonlySet<string>;
+}) {
+  if (!owner) return <div className="lk-pad"><Empty title="Goal assignments are unavailable" action={<Button href={back.href}>{back.label}</Button>} /></div>;
+  if (data && !matchesGoalLookup(data, lookup)) {
+    data = undefined;
+    error = true;
+  }
+  const raw = data?.enabled === true && Array.isArray(data.offers) ? data.offers : [];
+  const recovery = recoveryRows(data);
+  const offers = raw.filter(o => validOffer(o) && !recoveryBlocks(recovery, o));
+  const recoverable = recovery.filter(o => validRecovery(o, now) &&
+    recovery.filter(other => other?.item_id === o.item_id || (o.request_ref && other?.request_ref === o.request_ref) ||
+      (o.assignment_sha256 && other?.assignment_sha256 === o.assignment_sha256)).length === 1);
+  const counts = new Map<string, number>();
+  for (const o of raw) if (assignmentDigest(o?.assignment_sha256))
+    counts.set(o.assignment_sha256, (counts.get(o.assignment_sha256) ?? 0) + 1);
+  return <div className="lk-pad" data-testid="goal-assignment-inbox">
+    <PageHead title="Goal assignments" actions={<Button href={back.href}>{back.label}</Button>} />
+    <AssignmentFinder key={lookup} lookup={lookup} busy={busy} onRefresh={onRefresh} />
+    {loading ? <Loading what="Reading current worker assignments" rows={3} /> : error
+      ? <ErrorNote what="The Hub could not confirm current worker assignments." action={<Button onClick={onRefresh}>Refresh assignments</Button>} />
+      : <>
+        {data?.enabled === true ? <p className="lk-f2">Accepting prepares a plan on the Hub computer. Building requires your approval of that plan and its outcome agreement.</p>
+          : <Note>New worker assignments are unavailable.</Note>}
+        <Button small onClick={onRefresh} busy={busy}>Refresh assignments</Button>
+        {data?.enabled === true && offers.length === 0 && recovery.length === 0 && !data.recovery_unavailable && !data.recovery_more && !data.recent_decisions?.length && !data.recent_unavailable && !data.recent_more
+          ? <Empty title={lookup ? "This assignment is unavailable for review" : "No current worker assignments"} /> : null}
+        {data?.recovery_unavailable ? <Note>Some recovery evidence is unavailable. Refresh assignments to try reading it again.</Note> : null}
+        {raw.some(o => o?.receiver !== undefined && !validOffer(o)) ? <Note>A paired assignment could not confirm its read-only receiver. Refresh assignments before acting.</Note> : null}
+        {data?.recovery_more || recoverable.length > 50 ? <Note>More assignments need review. Use the queue item ID to open an older record.</Note> : null}
+        {recoverable.slice(0, 50).map(o => <RecoveryCard key={o.item_id} row={o}
+          onReview={!busy && !settlementBlocked?.has(o.item_id) && onSettle && settlementReview(data, o) ? () => onSettle(o) : undefined} />)}
+        {recovery.length !== recoverable.length ? <Note>Some retained records could not be matched. Refresh assignments or ask the Hub owner to check the original requests.</Note> : null}
+        {offers.filter(o => counts.get(o.assignment_sha256) === 1).slice(0, 50).map(o => {
+          const expired = Date.parse(o.expires_at) <= now, title = firstSentence(o.goal, 140);
+          const waiting = attempted?.get(offerKey(o)), reconcile = waiting === "recoverable" && !data?.recovery_unavailable;
+          const canChoose = !!onChoose && !expired && !data?.recovery_unavailable && (!waiting || reconcile) && !busy && (o.action === "accept" || o.action === "resume");
+          const a = o.agreement;
+          return <Sect key={o.assignment_sha256} title={title} id="goal-assignment-offer">
+            {o.goal !== title ? <details><summary className="lk-tap">Full goal</summary><p className="lk-text">{o.goal}</p></details> : null}
+            <p><strong>{expired ? "Worker lease expired" : offerStage[o.action]}.</strong> {o.action === "reconcile" ? "Refresh and inspect the original request before taking action." : null}</p>
+            <FactList items={[
+              ["Repository", <code className="lk-long">{o.repo}</code>],
+              ["Operator", o.operator], ["Worker", o.worker],
+              ["Lease expires", <time dateTime={o.expires_at}>{new Date(o.expires_at).toLocaleString()}</time>],
+              ["Success metric", <code className="lk-long">{a.metric}</code>],
+              ["Target", `${a.direction === "increase" ? "Increase" : "Decrease"} from ${a.baseline} to ${a.target}`],
+              ["Observation window", `${a.window_seconds.toLocaleString()} seconds`],
+              ...(a.observer ? [["Independent observer", `${a.observer.target} in ${a.observer.environment}, at least ${a.observer.min_samples.toLocaleString()} samples`]] as [string, string][] : []),
+              ["Execution", o.model ? `${o.provider}, ${o.model}` : o.provider],
+            ]} />
+            {o.receiver ? <ReceiverScope receiver={o.receiver} /> : null}
+            <details><summary className="lk-tap">Assignment references</summary><FactList items={[
+              ["Request", <code className="lk-long">{o.request_ref}</code>], ["Queue item", <code className="lk-long">{o.item_id}</code>],
+              ["Assignment digest", <code className="lk-long">{o.assignment_sha256}</code>], ["Lease epoch", o.lease_epoch.toLocaleString()],
+              ["Outcome agreement", <code className="lk-long">{a.id}</code>],
+              ...(assignmentDigest(o.approved_revision) ? [["Approved plan revision", <code className="lk-long">{o.approved_revision}</code>]] as [string, ReactNode][] : []),
+            ]} /></details>
+            <div className="lk-line">
+              {o.action !== "accept" ? <Button href={offerGoal(o)}>{o.action === "review" ? "Review original plan" : "Open original goal"}</Button> : null}
+              {canChoose ? <Button kind="main" onClick={() => onChoose?.(o)}>{reconcile ? "Review request recovery"
+                : o.action === "accept" ? "Review acceptance" : "Review continuation"}</Button> : null}
+              {waiting ? <span role="status">{reconcile ? "The Hub still offers this exact action." : "Check this original request before acting again."}</span> : null}
+            </div>
+          </Sect>;
+        })}
+        {data ? <RecentDecisions data={data} now={now} /> : null}
+        {offers.some(o => (counts.get(o.assignment_sha256) ?? 0) > 1) ? <Note>Conflicting assignments were hidden. Refresh the inbox.</Note> : null}
+      </>}
+  </div>;
+}
+
+function GoalAssignmentPage({ owner, back, lookup }: { owner: boolean; back: Back; lookup?: string }) {
+  const [data, setData] = useState<GoalAssignmentInbox>(), [error, setError] = useState(false), [loading, setLoading] = useState(owner);
+  const [choice, setChoice] = useState<GoalAssignmentOffer>(), [pending, setPending] = useState<ReadonlyMap<string, OfferAttempt>>(() => new Map());
+  const [busy, setBusy] = useState(false), [message, setMessage] = useState<string>(), [now, setNow] = useState(Date.now);
+  const [review, setReview] = useState<SettlementReview>();
+  const [unconfirmed, setUnconfirmed] = useState<SettlementReview>();
+  const [settlementGoal, setSettlementGoal] = useState<string>();
+  const [settlementBlocked, setSettlementBlocked] = useState<ReadonlySet<string>>(() => new Set());
+  const alive = useRef(false), sending = useRef(false), readId = useRef(0);
+  const reload = useCallback((manual = false) => {
+    if (!owner) return;
+    const id = ++readId.current, token = authToken(), hub = base();
+    const current = () => alive.current && id === readId.current && token === authToken() && hub === base();
+    setLoading(true); setError(false); setChoice(undefined); setReview(undefined);
+    void getGoalAssignments(lookup).then(next => {
+      if (!current()) return;
+      const observed = Date.now();
+      const offers = manual && next?.enabled === true && !next.recovery_unavailable && Array.isArray(next.offers) ? next.offers : [];
+      setPending(prior => new Map([...prior].map(([key, state]) => {
+        if (state === "accepted") return [key, state] as const;
+        const current = offers.find(o => validOffer(o) && !recoveryBlocks(recoveryRows(next), o) &&
+          offerKey(o) === key && Date.parse(o.expires_at) > observed);
+        return [key, current && offers.filter(o => o?.assignment_sha256 === current.assignment_sha256).length === 1
+          ? "recoverable" : "unconfirmed"] as const;
+      })));
+      setData(next); setNow(observed); setLoading(false);
+    }, () => {
+      if (current()) { setData(undefined); setError(true); setLoading(false); }
+    });
+  }, [owner, lookup]);
+  useEffect(() => { alive.current = true; reload(); return () => { alive.current = false; readId.current++; }; }, [reload]);
+  useEffect(() => {
+    const visible = () => { if (document.visibilityState === "visible" && !sending.current) reload(); };
+    window.addEventListener("focus", visible);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      window.removeEventListener("focus", visible);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [reload]);
+  useEffect(() => {
+    if (!Array.isArray(data?.offers)) return;
+    const deadline = data.offers.slice(0, 50).filter(validOffer).map(o => Date.parse(o.expires_at)).filter(at => at > now).sort((a, b) => a - b)[0];
+    if (deadline === undefined) return;
+    const timer = setTimeout(() => {
+      setNow(Date.now()); setChoice(undefined);
+      if (!sending.current) reload();
+    }, Math.min(2_147_483_647, Math.max(0, deadline - Date.now() + 1)));
+    return () => clearTimeout(timer);
+  }, [data, now, reload]);
+  const submit = async () => {
+    const previous = choice && pending.get(offerKey(choice));
+    if (!owner || !choice || loading || sending.current || (previous && previous !== "recoverable") || !validOffer(choice) ||
+        Date.parse(choice.expires_at) <= Date.now() || data?.enabled !== true ||
+        !Array.isArray(data.offers) || recoveryBlocks(recoveryRows(data), choice) || data.recovery_unavailable) return;
+    const matching = data.offers.filter(o => o?.assignment_sha256 === choice.assignment_sha256);
+    if (matching.length !== 1 || matching[0] !== choice) return;
+    const request = choice.action === "accept" ? { action: "accept" } as const : choice.action === "resume" && assignmentDigest(choice.approved_revision)
+      ? { action: "resume" as const, approved_revision: choice.approved_revision } : null;
+    if (!request) return;
+    const from = location.hash, seen = readId.current, token = authToken(), hub = base();
+    const current = () => alive.current && location.hash === from && token === authToken() && hub === base();
+    if (choice.receiver) {
+      sending.current = true;
+      setBusy(true);
+      try {
+        await matchReceiverWorkspace(choice.receiver, choice.repo);
+        const fresh = await getGoalAssignments(choice.item_id);
+        const offers = Array.isArray(fresh.offers) ? fresh.offers.filter(o => o?.assignment_sha256 === choice.assignment_sha256) : [];
+        const candidate = offers.length === 1 ? offers[0] : undefined;
+        if (!matchesGoalLookup(fresh, choice.item_id) || fresh.enabled !== true || fresh.recovery_unavailable ||
+            !candidate || !candidate.receiver || !validOffer(candidate) || recoveryBlocks(recoveryRows(fresh), candidate) ||
+            offerKey(candidate) !== offerKey(choice) || candidate.item_id !== choice.item_id || candidate.repo !== choice.repo ||
+            candidate.request_ref !== choice.request_ref || candidate.worker !== choice.worker || candidate.lease_epoch !== choice.lease_epoch ||
+            candidate.agreement.id !== choice.agreement.id || candidate.goal !== choice.goal || Date.parse(candidate.expires_at) <= Date.now())
+          throw new Error();
+      } catch {
+        if (current() && readId.current === seen) {
+          setChoice(undefined);
+          setMessage("The paired repositories or original assignment changed. Refresh and review them again before acting.");
+        }
+        return;
+      } finally {
+        sending.current = false;
+        if (current()) setBusy(false);
+      }
+      if (!current() || readId.current !== seen || Date.parse(choice.expires_at) <= Date.now()) return;
+    }
+    if (choice.workspace) {
+      try { await matchWriterWorkspace(choice.workspace, choice.repo); }
+      catch { if (current() && readId.current === seen) setMessage("The workspace references could not be matched. Refresh the inbox before acting."); return; }
+      if (!current() || readId.current !== seen || sending.current || Date.parse(choice.expires_at) <= Date.now()) return;
+    }
+    const key = offerKey(choice);
+    sending.current = true; setBusy(true); setChoice(undefined); setPending(prior => new Map(prior).set(key, "unconfirmed")); setMessage(undefined);
+    try {
+      const ack = await startGoalAssignment(choice.assignment_sha256, request);
+      if (!current()) return;
+      if (ack.ok !== true || !assignmentWatch(ack.request_id) || (ack.state !== "starting" && ack.state !== "running") ||
+          (request.action === "accept" ? ack.client_request_id !== choice.request_ref.slice(4) : ack.client_request_id !== undefined))
+        throw new Error("Unconfirmed acceptance");
+      setPending(prior => new Map(prior).set(key, "accepted"));
+      setMessage(request.action === "accept" ? "The Hub accepted the assignment. Refresh to review the original plan when it is available."
+        : "The Hub accepted continuation of the approved plan. Refresh the original goal to check worker activity.");
+      reload();
+    } catch (e) {
+      if (!current()) return;
+      const refused = e instanceof HttpError && e.status >= 400 && e.status < 500 && e.status !== 408;
+      if (refused) setPending(prior => new Map([...prior].filter(([work]) => work !== key)));
+      setMessage(refused ? "The Hub refused this action. Refresh to see the current assignment."
+        : "The Hub did not confirm the request. Refresh to check the original assignment before acting again.");
+      reload();
+    } finally {
+      sending.current = false;
+      if (current()) setBusy(false);
+    }
+  };
+  // The review fingerprint is matched against a fresh owner read before any write.
+  // A lost reply can only reopen that receipt. It never repeats the write.
+  const handleSettlement = async (row: SettlementReview, readOnly: boolean) => {
+    if (!owner || loading || sending.current || (!readOnly && (settlementBlocked.has(row.item_id) ||
+        !settlementReview(data, row) || !recoveryRows(data).includes(row)))) return;
+    const from = location.hash, read = readId.current, token = authToken(), hub = base();
+    const current = () => alive.current && location.hash === from && readId.current === read && token === authToken() && hub === base();
+    sending.current = true;
+    setBusy(true); setReview(undefined); setMessage(undefined);
+    try {
+      const result = await reconcileGoalSettlement(row, readOnly, current,
+        () => setSettlementBlocked(prior => new Set(prior).add(row.item_id)));
+      if (!current() || result === "cancelled") return;
+      if (result === "confirmed" || result === "unconfirmed") {
+        setUnconfirmed(result === "confirmed" ? undefined : row);
+        setSettlementGoal(row.planning_close ? undefined : withQuery(href.goal(row.program_id), { repo: row.repo, assignment: row.assignment_sha256 }));
+      }
+      setMessage(row.planning_close && result === "confirmed" ? "The reservation was closed. No build was approved or started. New work needs a new request."
+        : row.planning_close && result === "unconfirmed" ? "Closure is unconfirmed. Check the original receipt before requesting more work."
+        : result === "confirmed" ? "The Hub confirmed that the owner recorded this signed local output."
+        : result === "unconfirmed" ? "The Hub could not confirm whether the existing output was recorded. Reopen the exact settlement receipt to check."
+        : result === "changed" ? "The Hub no longer offers this exact review. Read the current assignment before acting."
+        : "The Hub could not refresh this review. Read the current assignment before acting.");
+    } finally {
+      sending.current = false;
+      if (current()) { setBusy(false); reload(); }
+    }
+  };
+  const recovering = choice && pending.get(offerKey(choice)) === "recoverable";
+  return <>
+    {owner && (message || unconfirmed || settlementGoal) ? <div className="lk-pad">{message ? <div role="status"><Note>{message}</Note></div> : null}
+      {unconfirmed ? <Button disabled={busy || loading} onClick={() => void handleSettlement(unconfirmed, true)}>{unconfirmed.planning_close ? "Check closure receipt" : "Reopen settlement receipt"}</Button> : null}
+      {settlementGoal ? <Button href={settlementGoal}>Open original goal</Button> : null}
+    </div> : null}
+    <GoalAssignmentInboxView owner={owner} data={data} lookup={lookup} error={error} loading={loading} now={now} back={back}
+      attempted={pending} busy={busy} onRefresh={() => { if (!sending.current) reload(true); }} onChoose={setChoice}
+      onSettle={unconfirmed ? undefined : setReview} settlementBlocked={settlementBlocked} />
+    {review?.planning_close && owner ? <Dialog slim title="Close this expired plan?" onClose={() => setReview(undefined)}
+      foot={<><Button onClick={() => setReview(undefined)}>Keep on hold</Button>
+        <Button kind="main" onClick={() => void handleSettlement(review, false)}>Close reservation</Button></>}>
+      <p>The worker reached plan review before its lease expired. The Hub will recheck the plan, worker and repository state before releasing the reservation.</p>
+      <p>This cancels the queue item and keeps its history. Any new work requires a fresh request and approval.</p>
+      <FactList items={[
+        ["Repository", <code className="lk-long">{review.repo}</code>], ["Operator", review.operator],
+        ["Request", <code className="lk-long">{review.request_ref}</code>],
+        ["Worker", review.planning_close.worker], ["Queue item", <code className="lk-long">{review.item_id}</code>],
+        ["Original start", <code className="lk-long">{review.planning_close.start_watch}</code>],
+        ["Unapproved plan", <code className="lk-long">{review.planning_close.plan_revision}</code>],
+        ["Review digest", <code className="lk-long">{review.planning_close.review_sha256}</code>],
+      ]} />
+    </Dialog> : review?.settlement && owner ? <Dialog slim title="Review retained output evidence" onClose={() => setReview(undefined)}
+      foot={<><Button onClick={() => setReview(undefined)}>Cancel</Button>
+        <Button kind="main" onClick={() => void handleSettlement(review, false)}>Check and record output</Button></>}>
+      <p>This preview shows retained references for the worker’s output. On submit, the Hub reopens the signed proof from disk and records the output only if it still matches the approved plan and these references.</p>
+      <p>Recording output does not rebuild, merge or deploy the change.</p>
+      <FactList items={[
+        ["Repository", <code className="lk-long">{review.repo}</code>],
+        ["Request", <code className="lk-long">{review.request_ref}</code>],
+        ["Queue item", <code className="lk-long">{review.item_id}</code>],
+        ["Assignment", <code className="lk-long">{review.assignment_sha256}</code>],
+        ["Worker", review.settlement.worker], ["Lease epoch", review.settlement.lease_epoch.toString()],
+        ["Approved plan", <code className="lk-long">{review.settlement.plan_revision}</code>],
+        ["Integrated head", <code className="lk-long">{review.settlement.integrated_head}</code>],
+        ["Composite digest", <code className="lk-long">{review.settlement.composite_sha256}</code>],
+        ["Result digest", <code className="lk-long">{review.settlement.result_sha256}</code>],
+        ["Review digest", <code className="lk-long">{review.settlement.review_sha256}</code>],
+      ]} />
+      {review.settlement.workspace ? <section aria-label="Repositories included in this output">
+        <p className="lk-name">All {review.settlement.workspace.members.length} repositories must match</p>
+        <WriterRepositories members={review.settlement.workspace.members} />
+        <FactList items={[
+          ["Approved workspace", <code className="lk-long">{review.settlement.workspace.workspace_sha256}</code>],
+          ["Combined output heads", <code className="lk-long">{review.settlement.heads_sha256}</code>],
+        ]} />
+      </section> : null}
+      {review.settlement.receiver ? <ReceiverScope receiver={review.settlement.receiver} /> : null}
+    </Dialog> : null}
+    {choice && owner ? <Dialog slim title={recovering ? "Recover this original request?" : choice.action === "accept" ? "Accept this assignment?" : "Continue this approved plan?"}
+      onClose={() => setChoice(undefined)} foot={<><Button onClick={() => setChoice(undefined)}>Cancel</Button>
+        <Button kind="main" onClick={() => void submit()}>{recovering ? "Retry this exact request" : choice.action === "accept" ? "Accept assignment" : "Continue approved plan"}</Button></>}>
+      <p>{choice.action === "accept" ? "The worker can prepare the plan on this Hub. Review it and its outcome agreement before building."
+        : "This continues the original assignment under the approved plan revision and current worker lease."}</p>
+      <p className="lk-text">{choice.goal}</p>
+      {choice.workspace ? <section className="lk-sect" aria-label="Requested writable workspace">
+        <h3>Requested writable repositories</h3>
+        <p>{choice.action === "accept" ? "Acceptance starts planning. Review these repositories and starting commits again before approving changes." :
+          "Continuation uses the approved plan for these repositories."}</p>
+        <WriterRepositories members={choice.workspace.members} />
+      </section> : null}
+      {choice.receiver ? <ReceiverScope receiver={choice.receiver} /> : null}
+      <FactList items={[
+        ["Request", <code className="lk-long">{choice.request_ref}</code>],
+        ["Outcome", `${choice.agreement.metric} from ${choice.agreement.baseline} to ${choice.agreement.target}`],
+        ...(choice.agreement.observer ? [["Observer policy", <code className="lk-long">{choice.agreement.observer.observer_sha256}</code>]] as [string, ReactNode][] : []),
+        ...(choice.action === "resume" ? [["Approved revision", <code className="lk-long">{choice.approved_revision}</code>]] as [string, ReactNode][] : []),
+      ]} />
+    </Dialog> : null}
+  </>;
+}
+
+type GoalsProps = { tick: number; id: string; back: Back; onAssignmentOpen?: OpenAssignment; viewer: string; assignmentOwner?: boolean };
+export function assignmentLookup(hash: string): string | undefined | null {
+  const pos = hash.indexOf("?");
+  if (pos < 0) return undefined;
+  const params = new URLSearchParams(hash.slice(pos + 1));
+  const item = params.get("item");
+  return params.size === 1 && isGoalItem(item) ? item : null;
+}
+
+function AssignmentRoute({ viewer, assignmentOwner, back }: GoalsProps) {
+  const lookup = assignmentLookup(useHash());
+  if (lookup === null) return <div className="lk-pad"><Empty title="This assignment link is incomplete"
+    action={<Button href={href.goalAssignments()}>All assignments</Button>} /></div>;
+  const owner = assignmentOwner === true;
+  return <GoalAssignmentPage key={JSON.stringify([viewer, owner, lookup])} owner={owner} back={back} lookup={lookup} />;
+}
+
+export function Goals(props: GoalsProps) {
+  return props.id === "assignments" ? <AssignmentRoute {...props} />
+    : <GoalPage {...props} />;
+}
+
+function GoalPage({ tick, id, back, assignmentOwner, onAssignmentOpen, viewer }: GoalsProps) {
   useSyncExternalStore(onChange, () => version, () => version);
-  const [, setNow] = useState(Date.now), [prs, setPrs] = useState<PrStates | null>(null);
-  const repo = useRoute().query?.["repo"] ?? null, raw = (reads[LIST] ?? NEVER) as Read<GoalsAnswer>, all = raw.data ? { ...raw, data: { ...raw.data, programs: raw.data.programs.map(withAnswers) } } : raw, goals = all.data?.programs ?? [];
-  const row = pick(goals, id, repo), shown = pathOf(id, repo ?? (row && twice(row, goals) ? row.repo : null));
-  const got = (reads[shown] ?? null) as Read<Goal> | null, one = got?.data ? { ...got, data: withAnswers(got.data) } : got, coming = due && (!arrived(due, raw) || (one?.data && isDue(due, one.data) && isStopped(one.data))) ? due : null; // both reads have to say so, or the open goal would look stopped again for a moment
-  const look = useCallback((force = false): Promise<void> => { const both = Promise.all([read(LIST, LIST_MS, force), read(shown, ONE_MS, force)]).then(() => undefined); both.catch(() => undefined); return both; }, [shown]);
+  const [, setNow] = useState(Date.now), [prRead, setPrs] = useState<{ key: string; data: PrStates } | null>(null);
+  const [opened, setOpened] = useState<string | null>(null);
+  const route = useRoute(), repo = route.query?.["repo"] ?? null, sameViewer = goalViewer === viewer;
+  const assignmentPin = route.query?.assignment;
+  const selectors = new URLSearchParams((globalThis.location?.hash ?? "").split("?").slice(1).join("?"));
+  const repoSelectors = selectors.getAll("repo");
+  const pins = selectors.getAll("assignment");
+  const invalidRepo = repoSelectors.length > 1 || (repoSelectors.length === 1 && !repo) || pins.length > 1 ||
+    (pins.length === 1 && (!writerDigest(assignmentPin) || assignmentPin !== pins[0] || !repo));
+  const raw = ((sameViewer ? reads[LIST] : null) ?? NEVER) as Read<GoalsAnswer>, all = raw.data ? { ...raw, data: { ...raw.data, programs: raw.data.programs.map(withAnswers) } } : raw, goals = all.data?.programs ?? [];
+  const row = pick(goals, id, repo), shown = pathOf(id, repo) +
+    (repo && writerDigest(assignmentPin) ? "&assignment=" + assignmentPin : "");
+  const mark = JSON.stringify([viewer, shown, assignmentPin, assignmentOwner === true]);
+  const got = ((sameViewer ? reads[shown] : null) ?? null) as Read<Goal> | null, one = got?.data ? {
+    ...got, loading: got.loading || opened !== mark, data: withAnswers(got.data),
+  } : got, coming = sameViewer && due && (!arrived(due, raw) || (one?.data && isDue(due, one.data) && isStopped(one.data))) ? due : null; // both reads have to say so, or the open goal would look stopped again for a moment
+  const look = useCallback((force = false): Promise<void> => {
+    if (goalViewer !== viewer || invalidRepo) return Promise.resolve();
+    const both = Promise.allSettled([read(LIST, LIST_MS, force), read(shown, ONE_MS, force)]).then(results => {
+      const first = results.find(result => result.status === "rejected");
+      if (first?.status === "rejected") throw first.reason;
+    });
+    both.catch(() => undefined);
+    return both;
+  }, [shown, viewer, invalidRepo]);
+  useEffect(() => {
+    let live = true;
+    if (goalViewer !== viewer) {
+      goalViewer = viewer;
+      reads = {}; answered = {}; due = null; latestRead.clear(); setPrs(null);
+    }
+    void look(true).then(() => { if (live) setOpened(mark); }, () => { if (live) setOpened(mark); });
+    return () => { live = false; };
+  }, [look, viewer, mark]);
   useEffect(() => { void look(); }, [tick, look]); // a run's event may mean a part changed; the waits above keep that to a read now and then
   const askedAgain = useRef(false); // an answer from before gets one more read after a moment, not a chain of them
   useEffect(() => {
@@ -872,11 +2724,37 @@ export function Goals({ tick, id, back }: { tick: number; id: string; back: Back
   useLive(() => { if (due && Date.now() - due.at > DUE_FOR) { due = null; told(); return undefined; } return look(true); }, DUE_EVERY, !!coming);
   useEffect(() => { if (due && !coming) { due = null; look(true); } }, [coming, look]); // it is there: the goal's own read follows
   const pr = one?.data?.pull_request?.url ?? one?.data?.repos?.find((r) => r.pull_request)?.pull_request ?? null;
-  useEffect(() => { if (!pr) return; let alive = true; getPrState().then((x) => { if (alive) setPrs(x); }).catch(() => undefined); return () => { alive = false; }; }, [pr, tick]);
+  const prKey = pr && opened === mark && one?.status === 200 && !one.error && !one.loading && one.data?.fresh !== false
+    ? JSON.stringify([mark, one.data?.goal_sha256, pr, one.data?.repos?.map(r => r.pull_request)]) : null;
+  const prs = prKey && prRead?.key === prKey ? prRead.data : null;
+  useEffect(() => {
+    if (!prKey) { setPrs(null); return; }
+    let alive = true;
+    getPrState().then(data => { if (alive) setPrs({ key: prKey, data }); }, () => { if (alive) setPrs(null); });
+    return () => { alive = false; };
+  }, [prKey, tick]);
   const acted = useCallback((): void => { void look(true); }, [look]);
-  const onStopped = useCallback((g: Goal): void => { patchStopped(g); look(true); }, [look]);
-  const onContinued = useCallback((g: Goal, going: boolean): void => { if (going) goalSetGoing(g.goal, g.repo); else goalNotStarted(g.goal); }, []);
-  const onPlanSent = useCallback((g: Goal): void => { patchPlanSent(g); look(true); }, [look]);
-  const onAnswered = useCallback((g: Goal, run: string, text: string): void => { answered = { ...answered, [answerKey(g, run)]: text }; told(); }, []);
-  return <GoalsView list={all} id={id} one={one} prs={prs} repo={repo} back={back} going={!!coming && coming.repo !== null && isDue(coming, one?.data ?? row ?? { goal: "", repo: "" })} onStopped={onStopped} onContinued={onContinued} onAnswered={onAnswered} onPlanSent={onPlanSent} onActed={acted} />;
+  const onStopped = useCallback((g: Goal): void => { if (goalViewer === viewer) { patchStopped(g); look(true); } }, [look, viewer]);
+  const onContinued = useCallback((g: Goal, going: boolean): void => { if (goalViewer === viewer) { if (going) goalSetGoing(g.goal, g.repo); else goalNotStarted(g.goal, g.repo); } }, [viewer]);
+  const onPlanSent = useCallback((g: Goal): void => { if (goalViewer === viewer) { patchPlanSent(g); look(true); } }, [look, viewer]);
+  const onAnswered = useCallback((g: Goal, run: string, text: string): void => { if (goalViewer === viewer) { answered = { ...answered, [answerKey(g, run)]: text }; told(); } }, [viewer]);
+  if (invalidRepo) return <div className="lk-pad" data-testid="goal-page">
+    <ErrorNote what="The goal link does not identify a single checkout." action={<Button href={back.href}>{back.label}</Button>} />
+  </div>;
+  const requestAssignment = one?.data?.hub_request?.assignment, work = one?.data?.assignment_work;
+  const selected = !!assignmentOwner && writerDigest(assignmentPin) && opened === mark && one?.status === 200 && !one.error &&
+    one.data?.fresh !== false && one.data?.program_id === id && !!repo &&
+    (one.data.repo === repo || work?.repo === repo) && work?.assignment_sha256 === assignmentPin &&
+    (work.program_id === undefined || work.program_id === id);
+  const pinned = selected && !!work && (requestAssignment
+    ? !one?.data?.request_unavailable && requestAssignment.assignment_sha256 === assignmentPin &&
+      work.operator === requestAssignment.owner && work.request_ref === requestAssignment.request_ref &&
+      (work.workspace_sha256 === undefined || work.workspace_sha256 === requestAssignment.workspace_sha256) &&
+      work.receiver_sha256 === requestAssignment.receiver_sha256
+    : !one?.data?.hub_request && !!pastDecision(work, id, one?.data?.goal_sha256));
+  if (assignmentPin !== undefined && !pinned) return <div className="lk-pad" data-testid="goal-page">
+    {(!one || one.loading || opened !== mark) && writerDigest(assignmentPin) ? <Loading what="Confirming the original assigned goal" rows={3} />
+      : <ErrorNote what="The Hub could not confirm the original assigned goal." action={<Button href={href.goalAssignments()}>Open goal assignments</Button>} />}
+  </div>;
+  return <GoalsView list={all} id={id} one={one} prs={prs} repo={pinned ? one?.data?.repo : repo} back={back} returnToken={route.query?.back} verified={opened === mark} assignmentOwner={assignmentOwner} onAssignmentOpen={onAssignmentOpen} going={!!coming && coming.repo !== null && isDue(coming, one?.data ?? row ?? { goal: "", repo: "" })} onStopped={onStopped} onContinued={onContinued} onAnswered={onAnswered} onPlanSent={onPlanSent} onActed={acted} />;
 }

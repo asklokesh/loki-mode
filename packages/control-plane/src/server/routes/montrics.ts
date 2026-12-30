@@ -4,6 +4,7 @@
 import { and, eq, gte, inArray, lt, ne } from "drizzle-orm";
 import type { Context } from "hono";
 import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, scoped, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
 import { MEASURES, OUTSIDE_DEFINITIONS, outsideOf, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
@@ -11,18 +12,20 @@ import { contradictedHolds, wrongHolds } from "../../../../../loki-ts/src/metric
 import { endSealSeq, SEAL_TYPES } from "../integrity.ts";
 import { readerReads, stageRows, type Looks, type PieceTimes, type RunStep, type RunTime, type StageCost, type StageSpan, type TokenSplit } from "../../../../../loki-ts/src/measures/stages.ts";
 import { receiptSplit, runSpans, trySeconds } from "../../../../../loki-ts/src/measures/local.ts";
-import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
+import { effectBytes, paymentIncidentScope, readShipJournal, type PaymentIncidentScope } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { parseOnce, signedRecordProblem } from "../../../../../loki-ts/src/util/receipt_signer.ts";
+import { lastDays, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import { within, type View } from "../../db/company.ts";
 import type { Db } from "../../db/migrate.ts";
-import { events, looks, montricsSettings, orgs, runs, scorecards } from "../../db/schema.ts";
+import { events, looks, montricsSettings, orgs, runs, scorecards, teamRepos } from "../../db/schema.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
-import { address, deliveryBaseline, factsOf, ruleFor, removedRuns } from "../montrics_facts.ts";
+import { address, deliveryBaseline, factsOf, ruleFor, removedRuns, type MontricsFacts } from "../montrics_facts.ts";
 import { lastCheck } from "./drift.ts";
 import { runFileOf } from "../repos.ts";
 import { byLokiVersion } from "./stats.ts";
-import { shipRecords } from "./ship.ts";
+import { enterpriseIncidentName, shipRecords, withEnterpriseIncidentJournal } from "./ship.ts";
 import type { RouteCtx } from "./index.ts";
 import { deliveryNeeds, deliveryRepos, heldDeployNeeds, jobRepos, wideRepos } from "./needs.ts";
 import { wideNeeds } from "./wide.ts";
@@ -52,13 +55,55 @@ function periodOf(c: Context): Period | Response {
   return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
 }
 
+/** Count signed acceptances only. Rollbacks, unsigned history and legacy
+ * change-only sightings have no immutable installation scope here. */
+function installationDeployments(root: string, scope: PaymentIncidentScope, period: Period) {
+  const journal = readShipJournal(root), counts = { preview: 0, staging: 0, production: 0 };
+  if (!journal.complete) throw new Error("Unconfirmed installation history");
+  const accepted = journal.lines.filter(l => l.kind === "deploy" && l.data.end === "accepted");
+  const selected = accepted.filter(l => isDeepStrictEqual(paymentIncidentScope(l.data.incident_scope), scope));
+  const seen = new Map<string, number>();
+  for (const line of accepted) seen.set(line.id, (seen.get(line.id) ?? 0) + 1);
+  let withheld = false, anchored = false;
+  for (const l of selected) {
+    const when = Date.parse(l.at);
+    const validTime = Number.isFinite(when) && new Date(when).toISOString() === l.at && when <= Date.now();
+    const inPeriod = validTime && l.at >= period.from && l.at < period.to;
+    if (validTime && !inPeriod && anchored) continue;
+    try {
+      if (!validTime || seen.get(l.id) !== 1 || !/^ship-\d{8}T\d{6}Z-[0-9a-f]{6}$/.test(l.id) ||
+          !l.environment || !Object.hasOwn(counts, l.environment) || !l.target ||
+          !l.commit || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(l.commit) ||
+          l.data.rehearsal !== false || l.data.scope === "rehearsal" || l.data.scope === "offline_simulation" ||
+          typeof l.data.provider !== "string" || !l.data.provider || l.data.provider === "rehearsal" ||
+          l.data.statement !== `deploys/${l.id}.json`) throw new Error("Unconfirmed deployment");
+      const raw = effectBytes(root, `deploys/${l.id}.json`, 256 * 1024).toString("utf8");
+      const statement = parseOnce(raw, "installation deployment") as Record<string, unknown>;
+      if (signedRecordProblem(statement, "installation deployment") || statement.schema !== "loki.deploy/1" ||
+          statement.kind !== "deploy" || statement.id !== l.id || statement.end !== "accepted" ||
+          statement.target !== l.target || statement.destination !== l.environment || statement.head_sha !== l.commit ||
+          statement.provider !== l.data.provider || statement.rehearsal !== false || statement.finished_at !== l.at ||
+          statement.recorded_at !== l.at || !isDeepStrictEqual(paymentIncidentScope(statement.incident_scope), scope))
+        throw new Error("Unconfirmed deployment statement");
+      anchored = true;
+      if (inPeriod) counts[l.environment]++;
+    } catch {
+      if (!validTime || inPeriod) withheld = true;
+    }
+  }
+  if (!isDeepStrictEqual(journal, readShipJournal(root))) throw new Error("Installation history changed");
+  const total = counts.preview + counts.staging + counts.production;
+  return { state: !anchored || (!total && withheld) ? "unavailable" : withheld ? "partial" : "recorded",
+    counts: !anchored || (!total && withheld) ? null : { ...counts, total } };
+}
+
 const namesOn = (db: Db, orgIds: readonly string[]): boolean => {
   if (orgIds.length === 0) return false;
   const on = new Set(db.select().from(montricsSettings).all().filter((s) => s.peopleNames === 1).map((s) => s.orgId));
   return orgIds.every((o) => on.has(o));
 };
 
-interface Asked { view: View | undefined; scope: Scope; p: Period; f: Facts; names: boolean; /** the deploys held on this machine that Needs you counts and Waiting on people does not */ heldDeploys: number; /** the same for its cards about recurring jobs */ jobCards: number; /** and for its cards about one change in every repository */ wideCards: number }
+interface Asked { view: View | undefined; scope: Scope; p: Period; f: MontricsFacts; names: boolean; /** the deploys held on this machine that Needs you counts and Waiting on people does not */ heldDeploys: number; /** the same for its cards about recurring jobs */ jobCards: number; /** and for its cards about one change in every repository */ wideCards: number }
 /** The view, filters, period and facts of one request, or the answer that refuses it. */
 function ask(ctx: RouteCtx, c: Context): Asked | Response {
   const { db } = ctx;
@@ -165,11 +210,39 @@ function compared(pieces: readonly Piece[], tried: ReadonlySet<string>, versions
   return { versions: names, a, b, both, flipped };
 }
 
+const unclassifiedReason = "Legacy Change reports lack independently confirmed deployment scope or identity.";
+function deploymentCoverage(db: Db, { f, scope: s, p }: Asked) {
+  const teamScope = s.team ? db.select().from(teamRepos).where(eq(teamRepos.teamId, s.team)).all() : null;
+  const holds = f.ship_holds.filter(h => (!s.org || h.org === s.org) && (!s.repo || h.repo === s.repo) &&
+    (!teamScope || teamScope.some(t => t.orgId === h.org && t.repo.toLowerCase() === h.repo)) &&
+    (!h.at || (Date.parse(h.at) >= Date.parse(p.from) && Date.parse(h.at) < Date.parse(p.to))));
+  const reasons = [...new Set(holds.map(h => h.reason))].sort();
+  if (!reasons.length) return;
+  const signed = rowsOf("deploys", f, s, p).length;
+  const dates = s.person || s.model || s.goal || s.cause || s.wait ? [] : holds.flatMap(h =>
+    h.reason === "change_unconfirmed" && h.at ? [new Date(h.at).toISOString()] : []).sort();
+  return { state: signed ? "partial" as const : "unavailable" as const, reasons, signed, attributed_legacy: 0,
+    ...(dates.length ? { unclassified: { count: dates.length, first_at: dates[0]!, last_at: dates.at(-1)!,
+      reason: "change_unconfirmed" as const } } : {}) };
+}
+
+function deploymentFigure(value: Figure, coverage: ReturnType<typeof deploymentCoverage>): Figure {
+  if (!coverage) return value;
+  const counted = value.n > 0 && value.value !== null;
+  const count = value.id === "deploys" || value.id === "rollbacks" || value.id === "deploys_held";
+  return { ...value, value: counted ? value.value : null, text: counted ? (count ? `${value.n} recorded` : value.text) : "Not measured", change: null,
+    unmeasured: "Some deployment records lack a confirmed repository, deployment identity or change." };
+}
+
 function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
   const { f, scope: s, p } = a, addr = address(s, p);
   const days = Math.max(1, Math.round((Date.parse(p.to) - Date.parse(p.from)) / DAY_MS));
   const before: Period = { from: new Date(Date.parse(p.from) - (Date.parse(p.to) - Date.parse(p.from))).toISOString(), to: p.from };
   const fig = (id: MeasureId): Figure => figure(id, f, s, p, addr);
+  const coverage = deploymentCoverage(db, a);
+  const shipFigure = (id: MeasureId): Figure => {
+    return deploymentFigure(fig(id), coverage);
+  };
   const beside = [...(a.heldDeploys ? [`${a.heldDeploys} held ${a.heldDeploys === 1 ? "deploy" : "deploys"}`] : []), ...(a.jobCards ? [`${a.jobCards} ${a.jobCards === 1 ? "card" : "cards"} about recurring jobs`] : []), ...(a.wideCards ? [`${a.wideCards} ${a.wideCards === 1 ? "card" : "cards"} about a change in every repository`] : [])];
   const gone = removedRuns(db, a.view, p);
   const held = beside.length ? `${beside.join(" and ")} ${a.heldDeploys + a.jobCards + a.wideCards === 1 ? "is" : "are"} counted in Needs you, not here` : "";
@@ -177,7 +250,8 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
   const figures = SIX.map(fig);
   const six = figures.map((x) => (x.id === "waiting" && held ? { ...x, note: x.n ? `${x.note}; ${held}` : held } : x));
   const delivered = six[0]!, spent = six[5]!;
-  const per = delivered.n === 0 ? "Nothing delivered" : spent.value === null ? "Not measured" : usdText(spent.value / delivered.n);
+  const per = delivered.n === 0 ? "Nothing delivered" : spent.n === 0 || spent.value === null || spent.unmeasured
+    ? "Not measured in full" : usdText(spent.value / delivered.n);
 
   const started = f.pieces.filter((x) => (!s.org || x.org === s.org) && (!s.repo || x.repo === s.repo) && (!s.team || x.teams.includes(s.team)) && (!s.goal || x.goal_id === s.goal) && x.tries.some((t) => t.started_at !== null && t.started_at >= p.from && t.started_at < p.to && (!s.model || t.model === s.model) && (!s.person || t.person === s.person)));
   const tryPeople = new Set<string>(), tried = new Set<string>();
@@ -220,8 +294,8 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
     weeks: weeks(f, s, 13),
     causes: [...causes.values()].sort((x, y) => y.n - x.n || x.cause.localeCompare(y.cause)),
     waits: [...waits.values()].sort((x, y) => y.n - x.n || x.on.localeCompare(y.on)),
-    deploys: { made: fig("deploys"), taken_back: fig("rollbacks"), held: fig("deploys_held") },
-    delivery: { person_acts: fig("person_acts"), opened_to_live: fig("opened_to_live") },
+    deploys: { made: shipFigure("deploys"), taken_back: shipFigure("rollbacks"), held: shipFigure("deploys_held"), ...(coverage ? { coverage } : {}) },
+    delivery: { person_acts: shipFigure("person_acts"), opened_to_live: shipFigure("opened_to_live") },
     ...(s.team ? { delivery_baseline: deliveryBaseline(db, a.view, s, p, f) } : {}),
     time_buckets: BUCKETS.map(([label, lo, hi]) => ({ label, n: times.filter((t) => t >= lo && t < hi).length })),
     removed: gone > 0 ? `${gone} ${gone === 1 ? "run was" : "runs were"} removed from this Hub in this period. The numbers above count what is still here.` : null,
@@ -362,6 +436,7 @@ const cell = (v: string | number | boolean | null): string => {
 };
 const ROW_COLUMNS: readonly (keyof Row)[] = ["kind", "id", "title", "org", "repo", "result", "tries", "n", "usd", "priced", "at", "source_id", "run_id", "trace_id", "pr_url", "ms"];
 const rowsCsv = (rows: readonly Row[]): string => [ROW_COLUMNS.join(","), ...rows.map((r) => ROW_COLUMNS.map((k) => cell(r[k] as string | number | boolean | null)).join(","))].join("\n") + "\n";
+const recordResult = (r: Row): Row => r.kind === "deploy" && r.result === "live" ? { ...r, result: "accepted" } : r;
 
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
@@ -375,6 +450,16 @@ export function mount(ctx: RouteCtx): void {
     const a = ask(ctx, c);
     return a instanceof Response ? a : c.json(page(db, a, { a: c.req.query("va"), b: c.req.query("vb") }));
   });
+  app.get("/v1/montrics/installation", async (c) => {
+    const query = c.req.queries(), repo = c.req.query("repo"), name = repo && enterpriseIncidentName(repo);
+    if (!name || Object.entries(query).some(([key, values]) => !["repo", "from", "to"].includes(key) || values.length !== 1))
+      return err(c, 400, "Select one exact enterprise repository as host/owner/name.", "bad_installation_scope");
+    const period = periodOf(c);
+    if (period instanceof Response) return period;
+    return withEnterpriseIncidentJournal(ctx, c, name, ({ scope, key, root }) =>
+      c.json({ repo: key, organization: scope.org, team: scope.team, period, ...installationDeployments(root, scope, period) },
+        200, { "Cache-Control": "private, no-store" }));
+  });
   app.get("/v1/montrics/stages", (c) => {
     const a = ask(ctx, c);
     return a instanceof Response ? a : c.json(stagesOf(db, a));
@@ -383,7 +468,16 @@ export function mount(ctx: RouteCtx): void {
     const a = ask(ctx, c);
     if (a instanceof Response) return a;
     const addr = address(a.scope, a.p);
-    return csv(c, csvOf((Object.keys(MEASURES) as MeasureId[]).map((id) => figure(id, a.f, a.scope, a.p, addr)), a.p));
+    const coverage = deploymentCoverage(db, a);
+    const figures = (Object.keys(MEASURES) as MeasureId[]).map(id => {
+      const fig = figure(id, a.f, a.scope, a.p, addr);
+      return ["deploys", "rollbacks", "deploys_held", "opened_to_live", "person_acts"].includes(id)
+        ? deploymentFigure(fig, coverage) : fig;
+    });
+    const held = coverage?.unclassified;
+    const unclassified = held ? ["unclassified_change_activity", "Unclassified Change reports", held.count,
+      "Excluded from deployment and recovery counts", held.first_at, held.last_at, unclassifiedReason].map(cell).join(",") + "\n" : "";
+    return csv(c, csvOf(figures, a.p) + unclassified);
   });
   app.get("/v1/montrics/split", (c) => {
     const by = c.req.query("by") ?? "repo";
@@ -408,13 +502,21 @@ export function mount(ctx: RouteCtx): void {
     if (a instanceof Response) return a;
     const from = Math.max(Number.parseInt(c.req.query("cursor") ?? "0", 10) || 0, 0);
     const all = rowsOf(id, a.f, a.scope, a.p);
-    return c.json({ measure: id, name: MEASURES[id].name, say: MEASURES[id].say, total: all.length, rows: all.slice(from, from + ROWS_PAGE), next_cursor: from + ROWS_PAGE < all.length ? String(from + ROWS_PAGE) : null });
+    const page = all.slice(from, from + ROWS_PAGE).map(raw => {
+      const r = recordResult(raw);
+      if (r.kind !== "deploy" || !r.repo || !/^ship-\d{8}T\d{6}Z-[0-9a-f]{6}$/.test(r.id)) return r;
+      const ends = a.f.deploys.filter(d => d.id === r.id && d.org === r.org && d.repo === r.repo && d.at === r.at);
+      const environment = ends[0]?.env;
+      return ends.length === 1 && environment && ["preview", "staging", "production"].includes(environment)
+        ? { ...r, deployment: { repo: `github.com/${r.repo}`, environment, id: r.id } } : r;
+    });
+    return c.json({ measure: id, name: MEASURES[id].name, say: MEASURES[id].say, total: all.length, rows: page, next_cursor: from + ROWS_PAGE < all.length ? String(from + ROWS_PAGE) : null });
   });
   app.get("/v1/montrics/rows.csv", (c) => {
     const id = measureOf(c);
     if (id instanceof Response) return id;
     const a = ask(ctx, c);
-    return a instanceof Response ? a : csv(c, rowsCsv(rowsOf(id, a.f, a.scope, a.p)));
+    return a instanceof Response ? a : csv(c, rowsCsv(rowsOf(id, a.f, a.scope, a.p).map(recordResult)));
   });
   app.put("/v1/montrics/settings", async (c) => {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return err(c, 400, "a JSON object is required", "bad_body");

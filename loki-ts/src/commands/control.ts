@@ -20,7 +20,7 @@ import { parseBefore, pruneRuns, type PruneFilter } from "../../../packages/cont
 import { ensureOwnerTenant, runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { installRoot } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
-import { registeredCheckouts, repoRecord } from "../util/repo_record.ts";
+import { registeredCheckouts, repoRecord, withGate } from "../util/repo_record.ts";
 import { folderLockPath, inContainer, processStartTime, runLockOn } from "../util/run_pid.ts";
 export { inContainer };
 import { noProgressRounds } from "../engine10/types.ts";
@@ -1283,12 +1283,12 @@ export function openProgramRecords(folder: string): { path: string; mtime: numbe
 /** Sets only the given shared fields (wanted, stop_reason, resumes_without_progress) in a program record: re-read from disk, merged, written
  *  atomically, so every other field (and a driver's newer write) is kept. False when the record is gone or now belongs to another goal. */
 export function setProgramFields(path: string, spec: unknown, f: { wanted?: "stopped" | "held"; stop_reason?: string; resumes_without_progress?: number }): boolean {
-  try {
+  try { return withGate(path + ".gate", () => {
     const disk = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
     if (!disk || typeof disk !== "object" || disk.spec_sha256 !== spec) return false;
     atomicWriteJson(path, { ...disk, ...f });
     return true;
-  } catch { return false; }
+  }); } catch { return false; }
 }
 
 /** A live process holds the folder: its .loki/run.lock names a pid whose start time still matches (read only, never taken). */

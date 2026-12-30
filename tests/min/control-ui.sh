@@ -40,13 +40,23 @@
 need bun
 CP="$ROOT/packages/control-plane"
 [ -d "$CP/node_modules" ] || { echo "control-ui: run 'bun install --cwd loki-ts --frozen-lockfile' first (it installs packages/control-plane)" >&2; exit 2; }
-[ -d "$CP/ui/node_modules" ] || (cd "$CP/ui" && bun install --frozen-lockfile >/dev/null 2>&1) || { echo "control-ui: bun install failed in packages/control-plane/ui" >&2; exit 2; }
+if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] || [ -n "${LOKI_OFFLINE_DEPENDENCIES_ROOT:-}" ]; then
+    for tool in tsc vite; do
+        [ -x "$CP/ui/node_modules/.bin/$tool" ] || { echo "control-ui: missing pinned local UI executable: $tool" >&2; exit 2; }
+    done
+    tsc=("$CP/ui/node_modules/.bin/tsc")
+    vite=("$CP/ui/node_modules/.bin/vite")
+else
+    [ -d "$CP/ui/node_modules" ] || (cd "$CP/ui" && bun install --frozen-lockfile >/dev/null 2>&1) || { echo "control-ui: bun install failed in packages/control-plane/ui" >&2; exit 2; }
+    tsc=(bunx tsc)
+    vite=(bunx vite)
+fi
 
 echo "TEST: dashboard UI logic, Start route, build"
 
 # The build comes first: the frame legs (D1, D3, D8) open it in a real browser engine.
-out="$(cd "$CP/ui" && bunx tsc --noEmit 2>&1)" && ok "the UI type-checks" || bad "UI tsc errors: $(head -3 <<< "$out" | tr '\n' ' ')"
-out="$(cd "$CP/ui" && bunx vite build --outDir "$T/dist" --emptyOutDir 2>&1)"; rc=$?
+out="$(cd "$CP/ui" && "${tsc[@]}" --noEmit 2>&1)" && ok "the UI type-checks" || bad "UI tsc errors: $(head -3 <<< "$out" | tr '\n' ' ')"
+out="$(cd "$CP/ui" && "${vite[@]}" build --outDir "$T/dist" --emptyOutDir 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -s "$T/dist/index.html" ] && ok "the UI builds into a scratch directory" || bad "vite build failed: $(tail -3 <<< "$out" | tr '\n' ' ')"
 
 res="$(LOKI_UI_DIST="$T/dist" bun "$ROOT/tests/min/fixtures/control-ui.ts" "$ROOT" 2>&1)"
@@ -209,10 +219,20 @@ case "$res" in *PASS*) ;; *) bad "reads driver printed no legs: $(head -3 <<< "$
 echo "TEST: control plane tenancy (organisations, roles, scoped tokens)"
 mkdir -p "$T/tenancy"
 res="$(bun "$ROOT/tests/min/fixtures/control-tenancy.ts" "$ROOT" "$T/tenancy" 2>&1)"
+tenancy_rc=$?
+tenancy_summaries=0
 while IFS= read -r l; do
-    case "$l" in PASS\ *) ok "tenancy: ${l#PASS }" ;; FAIL\ *) bad "tenancy: ${l#FAIL }" ;; esac
+    case "$l" in
+        PASS\ *) ok "tenancy: ${l#PASS }" ;;
+        FAIL\ *) bad "tenancy: ${l#FAIL }" ;;
+        ENTERPRISE_TENANCY\ *) printf '%s\n' "$l"; tenancy_summaries=$((tenancy_summaries + 1)) ;;
+    esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "tenancy driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+[ "$tenancy_rc" -eq 0 ] || bad "tenancy driver exited $tenancy_rc"
+if [ "${LOKI_ENTERPRISE_SIMULATION:-}" = 1 ] && [ "$tenancy_summaries" -ne 1 ]; then
+    bad "enterprise tenancy summary count was $tenancy_summaries"
+fi
 
 # `loki enterprise` writes the store through `loki control tenancy`; LOKI_TENANCY=0 turns organisations off and both refuse.
 ent() { (cd "$T" && env HOME="$T/home" LOKI_CONTROL=0 LOKI_CONTROL_DB="$T/tenancy/cli.db" "$@" </dev/null 2>&1); }
@@ -315,11 +335,30 @@ case "$res" in *PASS*) ;; *) bad "hub driver printed no legs: $(head -3 <<< "$re
 echo "TEST: control plane decisions (fair / not fair per holding item, mark ready)"
 mkdir -p "$T/decisions/home"
 # its own throwaway HOME: the B3 ready leg writes a machine record (~/.loki/repos) that no other block should see
-res="$(env HOME="$T/decisions/home" bun "$ROOT/tests/min/fixtures/control-decisions.ts" "$ROOT" "$T/decisions" 2>&1)"
+decision_rc=0
+res="$(env HOME="$T/decisions/home" bun "$ROOT/tests/min/fixtures/control-decisions.ts" "$ROOT" "$T/decisions" 2>&1)" || decision_rc=$?
 while IFS= read -r l; do
     case "$l" in PASS\ *) ok "decisions: ${l#PASS }" ;; FAIL\ *) bad "decisions: ${l#FAIL }" ;; esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "decisions driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
+[ "$decision_rc" = 0 ] || bad "decisions driver exited $decision_rc"
+if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+    decision_fails="$(grep -c '^FAIL ' <<< "$res" || true)"
+    stale_refused=false
+    unpinned_refused=false
+    fresh_accepted=false
+    interrupted=false
+    [ "$(grep -Fxc 'PASS a new receipt makes the old decisions stale: all_fair false, ready refused again' <<< "$res" || true)" = 1 ] && stale_refused=true
+    [ "$(grep -Fxc 'PASS the replacement receipt refuses both unpinned decision types' <<< "$res" || true)" = 1 ] && unpinned_refused=true
+    [ "$(grep -Fxc 'PASS a fresh pinned dispute has its own resolution and a delayed duplicate cannot change it' <<< "$res" || true)" = 1 ] && fresh_accepted=true
+    [ "$decision_rc" -lt 128 ] || interrupted=true
+    printf 'ENTERPRISE_CONTROL_DECISIONS {"rc":%s,"fail_count":%s,"interrupted":%s,"stale_refused":%s,"unpinned_refused":%s,"fresh_accepted":%s}\n' \
+        "$decision_rc" "$decision_fails" "$interrupted" "$stale_refused" "$unpinned_refused" "$fresh_accepted"
+    [ "$decision_rc" = 0 ] && [ "$decision_fails" = 0 ] && [ "$stale_refused" = true ] &&
+        [ "$unpinned_refused" = true ] && [ "$fresh_accepted" = true ] ||
+        bad "decisions driver did not complete the replacement receipt checks"
+fi
 
 # ---- Control Plane work queue (lane B1, LOKI_QUEUE=control): driver tests/min/fixtures/control-queue.ts, in-process, stub runner ----
 echo "TEST: control plane work queue (store, routes, loki queue with a Control Plane)"
@@ -331,6 +370,37 @@ done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "queue driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 fails="$(grep -c '^FAIL ' <<< "$res")"
 { [ "$fails" = 0 ] && [ "$qrc" = 0 ]; } || { [ "$fails" != 0 ] && [ "$qrc" != 0 ]; } && ok "queue driver exit code agrees with its legs (rc $qrc, $fails failed)" || bad "queue driver exited $qrc with $fails failed legs"
+if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+    goal_queue_fails="$fails"
+    goal_restart=false
+    goal_settled=false
+    if [ "$qrc" = 0 ] && [ "$goal_queue_fails" = 0 ] &&
+        [ "$(grep -Fxc 'PASS Terminal scoped writer output binds a local two-service preview and staging rehearsal' <<< "$res" || true)" = 1 ] &&
+        [ "$(grep -c '^WRITER_REHEARSAL ' <<< "$res" || true)" = 1 ]; then
+        # Only the parent knows how the driver terminated. Bind its result
+        # to the same marker as the evidence, as with the other controls.
+        sed -n "s/^WRITER_REHEARSAL {/ENTERPRISE_WRITER_REHEARSAL {\"rc\":$qrc,\"fail_count\":$goal_queue_fails,\"interrupted\":false,/p" <<< "$res"
+    else
+        bad "expected one complete delegated two-writer rehearsal receipt"
+    fi
+    if [ "$qrc" = 0 ] && [ "$goal_queue_fails" = 0 ] &&
+        [ "$(grep -Fxc 'PASS Local goal CLI reopens a committed result after a lost finish reply and Hub restart' <<< "$res" || true)" = 1 ] &&
+        [ "$(grep -Ec '^SINGLE_REHEARSAL \{' <<< "$res" || true)" = 1 ] &&
+        [ "$(grep -c '^SINGLE_REHEARSAL ' <<< "$res" || true)" = 1 ]; then
+        sed 's/^SINGLE_REHEARSAL {/ENTERPRISE_SINGLE_REHEARSAL {"rc":0,"fail_count":0,"interrupted":false,/' <<< "$res" |
+            grep '^ENTERPRISE_SINGLE_REHEARSAL ' || bad "could not retain the single-repository rehearsal receipt"
+    else
+        bad "expected one complete single-repository rehearsal receipt"
+    fi
+    if [ "$qrc" = 0 ] && [ "$goal_queue_fails" = 0 ] &&
+        [ "$(grep -Fxc 'PASS Local goal CLI reopens a committed result after a lost finish reply and Hub restart' <<< "$res" || true)" = 1 ]; then
+        goal_restart=true
+    fi
+    if [ "$qrc" = 0 ] && [ "$goal_queue_fails" = 0 ] &&
+        [ "$(grep -Fxc 'PASS Local goal owner settles held output once after cancellation and reopens the lost reply' <<< "$res" || true)" = 1 ]; then
+        goal_settled=true
+    fi
+fi
 
 # Two real servers on one SQLite file and six real worker processes (`loki queue work` with a stub runner), two per repository, one per server.
 # No item may be held twice and the caps (3 at once, 2 per repository) may never be passed, read back from the store's own actions rows in order.
@@ -430,39 +500,90 @@ case "$hv" in OK\ *) ok "four processes on one store, cap 1: 400 items leased on
 # ---- The store on Postgres (#1000): control-store.ts, then the drivers above again with every store a Postgres database (fixtures/on-postgres.ts). A server
 # of this suite's own under $T on a free port, stopped by its PID. Skipped by name when this machine has no initdb.
 echo "TEST: the Hub's store on Postgres (two servers on one database, and the route drivers again)"
-PGBIN=""; for d in /opt/homebrew/opt/postgresql@*/bin /usr/local/opt/postgresql@*/bin /usr/lib/postgresql/*/bin; do [ -x "$d/pg_ctl" ] && [ -x "$d/initdb" ] && PGBIN="$d"; done
+PGBIN="$(_min_postgres_bin)" || PGBIN=""
 if [ -z "$PGBIN" ]; then
     echo "  SKIP: postgres (no pg_ctl and initdb on this machine)"
 else
     PGPORT_="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-    "$PGBIN/initdb" -D "$T/pgdata" -A trust -U loki --locale=C -E UTF8 >"$T/pg-init.log" 2>&1
-    "$PGBIN/pg_ctl" -D "$T/pgdata" -l "$T/pg.log" -o "-p $PGPORT_ -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off -c max_connections=200" -w start >/dev/null 2>&1 </dev/null
+    if [ -z "$PGPORT_" ] ||
+        ! "$PGBIN/initdb" -D "$T/pgdata" -A trust -U loki --locale=C -E UTF8 >"$T/pg-init.log" 2>&1 ||
+        ! "$PGBIN/pg_ctl" -D "$T/pgdata" -l "$T/pg.log" -o "-p $PGPORT_ -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off -c max_connections=200" -w start >/dev/null 2>&1 </dev/null; then
+        bad "postgres: could not start the suite-owned database"
+        exit 1
+    fi
     trap '"$PGBIN/pg_ctl" -D "$T/pgdata" -m immediate stop >/dev/null 2>&1; _min_cleanup' EXIT
     PGU="postgres://loki@127.0.0.1:$PGPORT_"; mkdir -p "$T/pg"
-    # Legs about the SQLite file itself: its catalogue, its query plan, its older schemas, its tables dropped by hand, a second process that opens the file.
-    PG_FILE_ONLY='review 3 decision: no scoped token may ingest|#991 upgrade|fail open \(review 2, item 2\)|migration order with lane A1|R4 rule 2|tenancy_status|loki control status says tenancy'
-    bun "$ROOT/tests/min/fixtures/control-store.ts" "$ROOT" "$T/pg/store" "$PGU" >"$T/pg/store.log" 2>&1 & pgpids=("$!")
+    # Exact labels for assertions about SQLite's files, migrations and catalogue.
+    pg_file_only() {
+        case "$1:$2" in
+            'tenancy:FAIL review 3 decision: no scoped token may ingest (refused at the scope check before the body is read), write a change event, read /v1/changes or import; ingest cannot be minted; the source commands are gone: '*) echo ingest ;;
+            'tenancy:FAIL #991 upgrade: a 12.0.0 store keeps every row, each one gets a tenant, the start says so once, and the local owner is let in: '*) echo migration-991 ;;
+            'tenancy:FAIL fail open (review 2, item 2): with the tenancy tables gone, the owner still ingests; a scoped token fails closed: '*) echo dropped-tenancy-tables ;;
+            'tenancy:FAIL migration order with lane A1: a store at 0008, at 0009 only, and a fresh one each end with 0009 and 0010 applied, old rows kept: '*) echo migration-order ;;
+            'tenancy:FAIL review 3: loki control status says tenancy is on and how many tokens exist; with tenancy off it says nothing new: '*) echo on-disk-tenancy-status ;;
+            'queue:FAIL R4 rule 2: with queue_items dropped the server still starts, runs and ingest answer, and the queue routes answer 503 with one stderr line: '*) echo dropped-queue-table ;;
+            *) return 1 ;;
+        esac
+    }
+    # Re-run store coverage under the same offline environment. Enterprise
+    # handoff writers ran on the primary path and own exclusive destinations.
+    pg_fixture_env=(env -u LOKI_ENTERPRISE_PORTFOLIO_DIR -u LOKI_ENTERPRISE_WRITER_EVIDENCE
+        LOKI_ENTERPRISE_SIMULATION=0 LOKI_TEST_PG="$PGU")
+    "${pg_fixture_env[@]}" bun "$ROOT/tests/min/fixtures/control-store.ts" "$ROOT" "$T/pg/store" "$PGU" >"$T/pg/store.log" 2>&1 & pgpids=("$!")
     for fx in tenancy people audit decisions runners queue; do
         mkdir -p "$T/pg/$fx/home"
-        HOME="$T/pg/$fx/home" LOKI_CONTROL=0 LOKI_TEST_PG="$PGU" bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/control-$fx.ts" "$ROOT" "$T/pg/$fx" >"$T/pg/$fx.log" 2>&1 & pgpids+=("$!")
+        "${pg_fixture_env[@]}" HOME="$T/pg/$fx/home" LOKI_CONTROL=0 bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/control-$fx.ts" "$ROOT" "$T/pg/$fx" >"$T/pg/$fx.log" 2>&1 & pgpids+=("$!")
     done
-    for p in "${pgpids[@]}"; do wait "$p"; done
+    pg_rc=()
+    for p in "${pgpids[@]}"; do
+        if wait "$p"; then pg_rc+=(0); else pg_rc+=("$?"); fi
+    done
+    pg_index=0 pg_ok=true pg_omissions=()
     for fx in store tenancy people audit decisions runners queue; do
+        pg_exempt=0
         while IFS= read -r l; do
-            case "$l" in PASS\ *) ok "postgres, $fx: ${l#PASS }" ;; FAIL\ *) grep -qE "$PG_FILE_ONLY" <<< "$l" || bad "postgres, $fx: ${l#FAIL }" ;; esac
+            case "$l" in
+                PASS\ *) ok "postgres, $fx: ${l#PASS }" ;;
+                FAIL\ *)
+                    if omission="$(pg_file_only "$fx" "$l")"; then
+                        pg_exempt=$((pg_exempt + 1))
+                        pg_omissions+=("\"$omission\"")
+                        printf 'NOTE  postgres, %s: SQLite-only assertion omitted (%s)\n' "$fx" "$omission"
+                    else
+                        bad "postgres, $fx: ${l#FAIL }"
+                        pg_ok=false
+                    fi ;;
+            esac
         done < "$T/pg/$fx.log"
-        grep -q '^PASS' "$T/pg/$fx.log" || bad "postgres, $fx: the driver printed no legs: $(head -c 400 "$T/pg/$fx.log" | tr '\n' ' ')"
+        got="${pg_rc[$pg_index]}"
+        pg_index=$((pg_index + 1))
+        if [ "$(grep -Fxc 'PG_FIXTURE_COMPLETE' "$T/pg/$fx.log")" != 1 ] ||
+            ! grep -q '^PASS ' "$T/pg/$fx.log" ||
+            { [ "$got" != 0 ] && { [ "$got" != 1 ] || [ "$pg_exempt" = 0 ]; }; }; then
+            bad "postgres, $fx: incomplete driver or unexpected exit $got"
+            pg_ok=false
+        fi
     done
     # The stop fixture has its own ok/bad protocol and opens two handles to the same store.
     mkdir -p "$T/pg/stop/home"
-    if HOME="$T/pg/stop/home" LOKI_CONTROL=0 LOKI_TEST_PG="$PGU" bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/runtime-stop.ts" "$ROOT" >"$T/pg/stop.log" 2>&1 &&
-       grep -q '^ok a queue transfer during gate shutdown' "$T/pg/stop.log" && ! grep -q '^bad ' "$T/pg/stop.log"; then
+    if "${pg_fixture_env[@]}" HOME="$T/pg/stop/home" LOKI_CONTROL=0 bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/runtime-stop.ts" "$ROOT" >"$T/pg/stop.log" 2>&1 &&
+       grep -q '^ok a queue transfer during gate shutdown' "$T/pg/stop.log" &&
+       [ "$(grep -Fxc PG_FIXTURE_COMPLETE "$T/pg/stop.log")" = 1 ] && ! grep -q '^bad ' "$T/pg/stop.log"; then
         ok "postgres, runtime-stop"
     else
         bad "postgres, runtime-stop: $(tail -5 "$T/pg/stop.log" | tr '\n' ' ')"
+        pg_ok=false
     fi
-    "$PGBIN/pg_ctl" -D "$T/pgdata" -m immediate stop >/dev/null 2>&1
-    trap _min_cleanup EXIT
+    if "$PGBIN/pg_ctl" -D "$T/pgdata" -m immediate stop >/dev/null 2>&1; then
+        trap _min_cleanup EXIT
+    else
+        bad "postgres: could not stop the suite-owned database"
+        pg_ok=false
+    fi
+    if [ "$pg_ok" = true ] && [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+        omissions="$(IFS=,; printf '%s' "${pg_omissions[*]-}")"
+        printf 'ENTERPRISE_HUB_POSTGRES {"rc":0,"fail_count":0,"interrupted":false,"complete":true,"children":8,"sqlite_only_omissions":[%s]}\n' "$omissions"
+    fi
 fi
 
 # ---- B2 campaigns across processes: one real server, the real `loki queue campaign` CLI and real worker processes (stub runner) ----
@@ -647,17 +768,41 @@ else
 fi
 
 # control-verify-routes.ts: GET /v1/verify-pr/checks and /setup (stubbed gh). control-checks.ts: the Pull request checks page. control-setup.ts: the Loki verify setup card and the network card. control-pages.ts: the pages of 13.x, from the public proof page to moves. control-montrics.ts: the Montrics numbers, their rows, the drift check and the trace.
+goal_roster_rc=127
+goal_roster_fails=0
+goal_roster=false
 for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:control-checks:" "setup:control-setup:" "programs-routes:control-programs-routes:$T/programs-routes" "goals:control-goals:" "pages:control-pages:$T/pages" "scale:control-scale:$T/scale" "montrics:control-montrics:$T/montrics"; do
     tag="${spec%%:*}"; rest="${spec#*:}"; fx="${rest%%:*}"; dir="${rest#*:}"
     echo "TEST: Hub $tag fixture ($fx.ts)"
     if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi
     mkdir -p "$T/home-$tag"; [ -n "$dir" ] && mkdir -p "$dir"
-    res="$(LOKI_CONTROL=0 HOME="$T/home-$tag" bun "$ROOT/tests/min/fixtures/$fx.ts" "$ROOT" ${dir:+"$dir"} 2>&1)"
+    fixture_rc=0
+    res="$(LOKI_CONTROL=0 HOME="$T/home-$tag" bun "$ROOT/tests/min/fixtures/$fx.ts" "$ROOT" ${dir:+"$dir"} 2>&1)" || fixture_rc=$?
     while IFS= read -r l; do
         case "$l" in PASS\ *) ok "$tag: ${l#PASS }" ;; FAIL\ *) bad "$tag: ${l#FAIL }" ;; esac
     done <<< "$res"
     case "$res" in *PASS*) ;; *) bad "$tag driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+    if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] && [ "$fx" = control-programs-routes ]; then
+        goal_roster_rc="$fixture_rc"
+        goal_roster_fails="$(grep -c '^FAIL ' <<< "$res" || true)"
+        if [ "$goal_roster_rc" = 0 ] && [ "$goal_roster_fails" = 0 ] &&
+            [ "$(grep -Fxc 'PASS P10c machine owner reviews the exact workspace commits and cannot approve an outdated roster' <<< "$res" || true)" = 1 ]; then
+            goal_roster=true
+        fi
+    fi
 done
+if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+    goal_rc="$qrc"
+    [ "$goal_rc" != 0 ] || goal_rc="$goal_roster_rc"
+    goal_fails=$((goal_queue_fails + goal_roster_fails))
+    goal_interrupted=false
+    [ "$qrc" -lt 128 ] && [ "$goal_roster_rc" -lt 128 ] || goal_interrupted=true
+    printf 'ENTERPRISE_GOAL_PATH {"rc":%s,"fail_count":%s,"interrupted":%s,"restart_committed":%s,"roster_reviewed":%s,"held_output_reconciled":%s}\n' \
+        "$goal_rc" "$goal_fails" "$goal_interrupted" "$goal_restart" "$goal_roster" "$goal_settled"
+    [ "$goal_rc" = 0 ] && [ "$goal_fails" = 0 ] && [ "$goal_interrupted" = false ] &&
+        [ "$goal_restart" = true ] && [ "$goal_roster" = true ] && [ "$goal_settled" = true ] ||
+        bad "goal restart, settlement and workspace roster fixtures did not complete their required cases"
+fi
 
 # Release 13.11.0: the Connections routes (list, test, remove, put back, test notice) against a throwaway home; its page is drawn by frame leg D9b of control-ui.ts and the axe leg D8.
 TEST_NAME="Hub connections routes (control-connections.ts)"; echo "TEST: $TEST_NAME"
@@ -680,6 +825,12 @@ for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "ans
     if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi
     mkdir -p "$T/$tag/home"
     res="$(env HOME="$T/$tag/home" bun "$ROOT/tests/min/fixtures/$fx.ts" "$ROOT" "$T/$tag" 2>&1)"
+    fixture_rc=$?
+    if [ "$fx" = control-needs ]; then
+        [ "$fixture_rc" = 0 ] || bad "control-needs exited $fixture_rc"
+        _min_enterprise_gate QUEUE_ADVICE "$fixture_rc" "$res" \
+            "retired_revision|PASS merge queue observations route to one owner and retire replaced group revisions without an override"
+    fi
     while IFS= read -r l; do
         case "$l" in PASS\ *) ok "$tag: ${l#PASS }" ;; FAIL\ *) bad "$tag: ${l#FAIL }" ;; esac
     done <<< "$res"

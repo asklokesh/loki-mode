@@ -28,6 +28,7 @@ import { defaultGh } from "../repos.ts";
 import { stoppedFor } from "../stopper.ts";
 import { askAgain, headMoved } from "./stations.ts";
 import { switchOn } from "./switches.ts";
+import { hasStartReceipts, keepStartReceipt, readOperationReceipt, reserveStartReceipt } from "./queue.ts";
 
 type ChangeRow = typeof changes.$inferSelect;
 const prStates = (db: Db, urls: (string | null)[]): Map<string, { state: string; merged_at: string | null; checked_at: string }> => {
@@ -201,19 +202,26 @@ export function mount(ctx: RouteCtx): void {
   ctx.app.post("/v1/changes/:id/update", async (c) => {
     // JSON only, as every route that changes something: a page of another site cannot send it without asking first
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
+    const body = await c.req.json<{ request_id?: unknown }>().catch(() => null);
     const asked = askedView(c, ctx.db);
     if (asked instanceof Response) return asked;
     const row = changeRow(ctx.db, c.req.param("id") ?? "", asked.view);
     if (!row) return c.json({ error: "change not found", code: "change_not_found" }, 404);
     const may = mayUpdate(c, row);
-    if (!may.ok) return c.json({ ok: false, say: may.why, request: null, ...(may.code ? { code: may.code } : {}) }, may.status);
-    const started = await startOn(row, may, c.req.url);
-    if ("error" in started) return c.json({ ok: false, say: clipSay(started.error), request: null }, 409);
+    if (!may.ok) return c.json({ ok: false, say: may.why, request: null, code: may.code ?? "update_refused" }, may.status);
+    const claim = reserveStartReceipt(sqlite, body?.request_id, ["change_update", row.changeId]);
+    if ("refused" in claim) return c.json(claim.refused.body, claim.refused.status as 400 | 409);
+    keepStartReceipt(sqlite, claim.id, { mode: "change_update", state: "recorded" });
+    const started = await startOn(row, may, c.req.url, undefined, claim.id);
+    if ("error" in started) {
+      keepStartReceipt(sqlite, claim.id, { mode: "change_update", state: "refused" });
+      return c.json({ ok: false, say: clipSay(started.error), request: null }, 409);
+    }
     return c.json({ ok: true, say: "Updating the branch now. It is merged with its target, checked again and pushed only if the check holds. The result shows here when it ends.", request: started.request });
   });
 
   /** The one update of one change: the button and the keep-up pass both come here. */
-  async function startOn(row: ChangeRow, may: { ref: string; dir: string }, url: string | undefined, then?: (say: string, stopped: boolean) => void): Promise<{ request: string } | { error: string }> {
+  async function startOn(row: ChangeRow, may: { ref: string; dir: string }, url: string | undefined, then?: (say: string, stopped: boolean) => void, receipt: string | null = null): Promise<{ request: string } | { error: string }> {
     const last = row.lastRunId && row.lastSourceId ? traceOfRun(ctx.db, row.lastSourceId, row.lastRunId) : null;
     const ids = (say: string) => JSON.stringify({ trace_id: last ?? traceOfAct(null, `change:${row.changeId}`), source: row.lastSourceId, run: row.lastRunId, goal: null, work: row.changeId, session: null, say: clipSay(say) });
     const argv = [ctx.startBin ?? "loki", "address", may.ref, "--watch", "--once", "--update", "--post"];
@@ -232,6 +240,8 @@ export function mount(ctx: RouteCtx): void {
       updating.delete(row.changeId);
       const said = sayOfLog(logTail(r.log, 40)), say = own.stopped && !(said && stateOfSay(said) === "updated") ? "Not updated: work was stopped. Look at the pull request." : said ?? `Not updated: loki stopped${code ? ` with code ${code}` : signal ? ` on ${signal}` : ""} and said nothing. Look at the pull request.`;
       audit(ctx.db, { actor: who, kind: UPDATE_KINDS[1], target: row.changeId, result: stateOfSay(say) === "not_updated" ? "refused" : "ok", org: row.orgId, detail: ids(say) });
+      const result = stateOfSay(say);
+      if (result !== "running") keepStartReceipt(sqlite, receipt, { mode: "change_update", state: "accepted", update_result: result });
       then?.(say, own.stopped);
       if (stateOfSay(say) !== "updated") return;
       headMoved(sqlite, org, row.changeId); // until the new head is known, no older answer counts for it
@@ -453,7 +463,13 @@ export function mount(ctx: RouteCtx): void {
     const d = changeDetail(ctx.db, c.req.param("id"), asked.view);
     if (!d) return c.json({ error: "change not found", code: "change_not_found" }, 404);
     const row = changeRow(ctx.db, d.change_id, asked.view), may = row ? mayUpdate(c, row) : null;
-    return c.json({ ...d, update: { can: may?.ok === true, why: may && !may.ok ? may.why : null, last: lastUpdate(d.change_id), keep: row ? keptUp(row) : { on: false, last: null } } });
+    const askedUpdate = c.req.query("update_request"), actor = currentActor();
+    const mayReadReceipt = !!row && ctx.peerIsLoopback(c) && (!actor || actor.kind === "owner");
+    const receipt = mayReadReceipt && askedUpdate ? readOperationReceipt(sqlite, askedUpdate, ["change_update", d.change_id]) : null;
+    const own = receipt?.state === "unconfirmed" ? receipt : receipt?.mode === "change_update" ? { state: receipt.state, result: receipt.update_result } : null;
+    return c.json({ ...d, update: { can: may?.ok === true, why: may && !may.ok ? may.why : null, last: lastUpdate(d.change_id), keep: row ? keptUp(row) : { on: false, last: null },
+      start_receipts: mayReadReceipt && hasStartReceipts(sqlite), ...(askedUpdate ? { own_receipt: own } : {}) } }, 200,
+      askedUpdate ? { "cache-control": "no-store" } : {});
   });
 }
 

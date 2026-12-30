@@ -4,6 +4,7 @@ import { endDeadLooks, endLook } from "../features/visual_evidence.ts";
 import { cleanupScratchRecord, cleanupStaleScratches, readExitCleanup } from "../runner/worker_proc.ts";
 import { spawnSync } from "node:child_process"; import { currentBranch, restoreBranch } from "../e10ext/stop_restore.ts";
 import { createHash, createPublicKey, sign, type Hash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { outer, settleWithin } from "./hooks.ts"; import { traceIdFor, traceIdOfLog } from "../trace/ids.ts"; import { noteCalls } from "../trace/record.ts";
 import { diffAgainstBase } from "../util/safe_git.ts"; import { redactEventData } from "../util/redact.ts"; import { deadlineCapS, localBranchNote, parseDurationS, resolveRunCapS, TIME_FLAGS } from "../util/run_cap.ts"; import { safeGit } from "../util/safe_git.ts";
 import { taskTitle, terminalWidth } from "../util/term_width.ts"; import { ROLE_FLAG_ENV } from "../util/claude_model.ts";
@@ -692,6 +693,9 @@ export const resumeMain = (args: string[]): Promise<number> => {
 };
 export const runSummaryCost = (events: EventEnvelope[], tampered: boolean, repoDir: string): ReturnType<typeof summaryCost> => summaryCost(events, tampered, join(repoDir, ".loki"));
 export async function main(args: string[], noGoalCode = 64): Promise<number> { // `loki "<task>"` (cli.ts routes every run here): P0 of one run, ending in the 5-line summary
+  // The Hub supplies this binding to its local program driver only. No provider or subprocess needs it.
+  const hubRequest = process.env.LOKI_HUB_GOAL_REQUEST;
+  delete process.env.LOKI_HUB_GOAL_REQUEST;
   startFirstRunClock();
   const gone = await import("../commands/start.ts"); // one line per removed setting, then no child sees the name again
   for (const l of gone.removedSettingLines([], process.env)) process.stderr.write(`${l}\n`);
@@ -750,6 +754,11 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
     else words.push(a);
   }
   let task = words.join(" ").trim();
+  if (hubRequest !== undefined && (!program || !briefWords || !task || remote || fresh || resume || repos.length ||
+      prdFile !== null || specFile !== null || sealPatch !== null || deep || json || label !== null)) {
+    process.stderr.write("loki: the local Hub request requires its original text program.\n");
+    return 2;
+  }
   if (resume && (prdFile !== null || words.length > 1 || (words.length === 1 && !/^e10-[A-Za-z0-9-]+$/.test(words[0]!)))) {
     process.stderr.write("loki: --resume takes one optional run id, not a replacement task.\n"); return 2;
   }
@@ -819,6 +828,27 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
     try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { process.stderr.write("loki: not inside a git repository\n"); noteRefusal("not_a_repo"); return 2; }
   }
   delete process.env.LOKI_FIRST_RUN_FILES; // read only by the first-run init above; never handed to a model session
+  let linkedProgram = hubRequest !== undefined;
+  const mayContinueGoal = !spec && sealPatch === null && !deep && !json && !process.env.LOKI_UNIT_ID &&
+    !process.env.LOKI_MILESTONE && !process.env[SPLIT_PART_ENV] &&
+    (briefWords || !isIssueTask(task));
+  if (linkedProgram || ((program || mayContinueGoal) && existsSync(join(repoDir, ".loki", "milestones")))) {
+    const goals = await import("../plan/record.ts");
+    const stored = goals.readProgram(repoDir, task)?.rec;
+    const prior = !fresh && (program || (process.env.LOKI_NO_RESUME !== "1" && !stored?.complete && stored?.wanted !== "stopped")) ? stored : undefined;
+    const request = hubRequest === undefined ? prior?.hub_request : goals.hubGoalInvocation(hubRequest, repoDir, task);
+    if (request === null || (request !== undefined && (!goals.hubGoalRequest(request, repoDir, task) ||
+        (prior && !isDeepStrictEqual(prior.hub_request, request)) || remote))) {
+      process.stderr.write("loki: the local Hub request does not match this checkout and goal.\n");
+      return 2;
+    }
+    if (request?.assignment || (stored?.hub_request?.assignment && !stored.complete)) {
+      process.stderr.write("loki: only the original leased worker can run this delegated Hub goal.\n");
+      return 2;
+    }
+    linkedProgram = request !== undefined;
+    if (linkedProgram) { program = true; noPr = true; }
+  }
   if (!providerNamed) { // the project's saved choice (`loki provider set`), after --provider and LOKI_PROVIDER: a removed or unknown one is refused with how to clear it
     const rp = resolveRunProvider(undefined, process.env, repoDir);
     if (rp.refusal) { process.stderr.write(rp.refusal); noteRefusal("no_provider"); return 2; }
@@ -826,6 +856,10 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
   }
   { // ISOLATION (#232): after the provider is settled (the child inherits it) and before the many-issue split, the folder lock and any run state
     const iso = await settleIsolation(isoFlag, provider, repoDir); if (typeof iso === "number") return iso;
+    if (linkedProgram && iso.mode === "worktree" && iso.named) {
+      process.stderr.write("loki: continue this Hub goal in its original checkout. Its parts use managed worktrees.\n");
+      return 2;
+    }
     if (iso.mode === "worktree") { const cap = resolveCap(maxCost, repoDir); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; } const r = await runIsolated({ repoDir, args: args.filter((_, k) => !isoDrop.has(k)), capUsd: cap.usd, task, label, words: briefWords, spec: spec !== null, sealPatch: sealPatch !== null, json, byDefault: !iso.named, program }); if (r !== null) return r; }
   }
   if (spec === null && sealPatch === null && !process.env.LOKI_UNIT_ID && !briefWords) { // MANY: several issues of one repository (two or more refs, or owner/repo --label L) run at once, each a whole-issue run in its own worktree with its own pull request and label (commands/issues_run.ts startMany); one issue takes the single path below
@@ -885,14 +919,14 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
   if (recS && "refused" in recS) { process.stdout.write(`loki: ${recS.refused}\n`); noteRefusal("other"); return 2; }
   if (recS?.note) process.stderr.write(`loki: ${recS.note}\n`);
   if (trackerRef && !process.env.LOKI_WRITEBACK_ISSUE) { process.env.LOKI_WRITEBACK_ISSUE = env.LOKI_WRITEBACK_ISSUE = trackerRef.key; process.env.LOKI_WRITEBACK_KIND = env.LOKI_WRITEBACK_KIND = trackerRef.source; } // writeback keys off the intake ref (direct `loki jira:KEY` path)
-  { const rp = await (await import("../util/pr_lessons.ts")).replayKnownVerdict(repoDir, task, { fresh, json, skip: isIssue || from.cont !== null || spec !== null || sealPatch !== null || deep, provider, model }); if (rp !== null) return rp; } // L007: an identical rerun with a known verdict replays at zero cost, before any run state; --fresh runs the full pipeline
+  { const rp = await (await import("../util/pr_lessons.ts")).replayKnownVerdict(repoDir, task, { fresh, json, skip: linkedProgram || isIssue || from.cont !== null || spec !== null || sealPatch !== null || deep, provider, model }); if (rp !== null) return rp; } // L007: an identical rerun with a known verdict replays at zero cost, before any run state; --fresh runs the full pipeline
   { // D61-11b: unit intake first (fails closed, so a unit is never split into a group); its frozen spec and cost cap reach the worker env
     const u = (await import("../features/speed/unit_mode.ts")).unitIntake(process.env, repoDir, cap.usd);
     if (u && !u.ok) { process.stderr.write(`loki: ${u.note}\n`); return 2; }
     if (u?.ok && u.note) process.stderr.write(`loki: ${u.note}\n`);
     if (u) { Object.assign(env, u.env); cap.usd = parseCapUsd(env.LOKI_E10_MAX_COST_USD) ?? cap.usd; }
   }
-  if (spec === null && process.env.LOKI_SPEED !== "0" && !isIssue && from.cont === null) { const [rt, sl, vc] = await Promise.all([import("../features/speed/route.ts"), import("./stages/seal.ts"), import("./verify_cmd.ts")]); const g = await rt.maybeRunGroup(task, repoDir, groupEnv(process.env, cap.usd, repoDir), { provider, sealExisting: sealPatch !== null, seal: { receiptSha256: sl.receiptSha256, verifyReceipt: vc.verifyReceipt, refuse: (await import("../util/run_outputs.ts")).sealRefusal } }); if (g.code !== null) return g.code; task = g.task; } // D61-16: group entry; fallback runs on the text the group saw
+  if (!linkedProgram && spec === null && process.env.LOKI_SPEED !== "0" && !isIssue && from.cont === null) { const [rt, sl, vc] = await Promise.all([import("../features/speed/route.ts"), import("./stages/seal.ts"), import("./verify_cmd.ts")]); const g = await rt.maybeRunGroup(task, repoDir, groupEnv(process.env, cap.usd, repoDir), { provider, sealExisting: sealPatch !== null, seal: { receiptSha256: sl.receiptSha256, verifyReceipt: vc.verifyReceipt, refuse: (await import("../util/run_outputs.ts")).sealRefusal } }); if (g.code !== null) return g.code; task = g.task; } // D61-16: group entry; fallback runs on the text the group saw
   if (spec) { // the worker reads the snapshot of exactly the bytes hashed here, never the live file
     mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, "spec.snapshot.md"), spec.raw);
     for (const e of [env, process.env]) { e.LOKI_E10_SPEC_PATH = relative(repoDir, spec.path); e.LOKI_E10_SPEC_SHA256 = spec.sha256; e.LOKI_E10_REPO_DIR = repoDir; }
@@ -935,6 +969,10 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
     if (remote && !program) { process.stderr.write("loki: --hub runs the parts of a program on Hub workers; give it with --program\n"); noteRefusal("unsupported_flag"); return 2; } // fleet lane 5 (#828)
     if (program && !textGoal) { process.stderr.write("loki: --program takes a one-line text goal (not an issue, a --spec file, --seal-existing, --deep or --json); nothing was run\n"); noteRefusal("unsupported_flag"); return 2; } // #827
     if (textGoal) {
+      if (hubRequest !== undefined) return (await import("../plan/driver.ts")).startProgram({
+        repoDir, noPr, provider, capUsd: cap.usd, goal: task, explicit: true,
+        env: { ...process.env, LOKI_HUB_GOAL_REQUEST: hubRequest },
+      });
       const open = existsSync(join(repoDir, ".loki", "milestones")) && process.env.LOKI_NO_RESUME !== "1" ? (await import("../plan/record.ts")).openProgramFor(repoDir, task) : null; // #827: the same goal with an open program continues it (--fresh sets the old record aside and starts a new program), never as one run beside it
       if (open) return (await import("../plan/driver.ts")).startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: open.rec.goal, ...(repos.length ? { repos } : {}), ...(fresh ? { fresh: true } : {}), ...(remote ? { remote: true } : {}) });
       if (program) return (await import("../plan/driver.ts")).startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: task, explicit: true, ...(repos.length ? { repos } : {}), ...(fresh ? { fresh: true } : {}), ...(many.parallel !== undefined ? { parallel: many.parallel } : {}), ...(remote ? { remote: true } : {}) }); // #827: --program, the one way in for a new program (and the one way to restart a stopped one)
@@ -979,6 +1017,7 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
     workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "worker", runId, provider, model, deep ? "deep" : "fast"], deepArgv: noPr ? undefined : [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model], status: statusStep,
     started: {
       task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, ...(baseUnread ? { base_unread: baseUnread } : {}), ...(localReason ? { no_pr: localReason } : {}), ...(costEst ? { quote: JSON.parse(costEst) as unknown } : {}), ...(isIssue ? {} : { title: taskTitle(task, modelTitle) }), road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd, // CLEAN-TITLE: the title
+      ...(isIssue && /^rq-\d{14}-[a-f0-9]{8}$/.test(env.LOKI_HUB_ISSUE_REQUEST ?? "") ? { hub_issue_request: env.LOKI_HUB_ISSUE_REQUEST } : {}),
       model_override_applied: !!process.env.LOKI_MODEL_OVERRIDE && provider === "claude", branch: `loki/${runId}`,
       model_policy: policy, model_inputs: resumeModelInputs(provider), ...(downgrades.length ? { downgrades } : {}), ...runIdentity(repoDir, process.env, model),
       ...(await import("../e10ext/runner_report.ts").then((m) => m.recordedRunner(process.env, provider)).catch(() => ({}))), // RELEASE C: the runner and who started it, and how (#850), recorded in the signed log

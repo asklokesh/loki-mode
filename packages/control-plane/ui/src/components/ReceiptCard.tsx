@@ -12,23 +12,28 @@ const SHAPES = [{ value: "wide", label: "Wide, 1200 by 630" }, { value: "tall", 
 export function ReceiptCard({ source, run, merged, signerSay }: { source: string; run: string; merged: boolean; /** whose key sealed the receipt, the server's sentence */ signerSay?: string | undefined }) {
   const [show, setShow] = useState<CardShow>({ repo: true, ask: true, cost: true });
   const [shape, setShape] = useState<CardShape>("wide");
-  const [answer, setAnswer] = useState<CardAnswer | null>(null);
-  const [png, setPng] = useState<Blob | "none" | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [made, setAnswer] = useState<{ key: string; card: CardAnswer } | null>(null);
+  const [rendered, setPng] = useState<{ svg: string; picture: Blob | "none" } | null>(null);
+  const [failure, setError] = useState<{ key: string; text: string } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const key = JSON.stringify([source, run, show, attempt]);
+  const answer = made?.key === key ? made.card : null;
+  const error = failure?.key === key ? failure.text : null;
   // A changed switch clears the old card first: a button never shares a part that was just switched off.
   useEffect(() => {
     let on = true;
     setAnswer(null);
     setError(null);
-    getCard(source, run, show).then((a) => { if (on) setAnswer(a); }, (e: Error) => { if (on) setError(e.message); });
+    getCard(source, run, show).then((a) => { if (on) setAnswer({ key, card: a }); }, (e: Error) => { if (on) setError({ key, text: e.message }); });
     return () => { on = false; };
-  }, [source, run, show]);
+  }, [key, source, run, show]);
   const svg = answer?.svg[shape] ?? null;
+  const png = rendered && rendered.svg === svg ? rendered.picture : null;
   // The picture is made before a press, because a browser lets a page copy or share only right after one.
   useEffect(() => {
     let on = true;
     setPng(null);
-    if (svg) pngOf(svg).then((b) => { if (on) setPng(b); }, () => { if (on) setPng("none"); });
+    if (svg) pngOf(svg).then((b) => { if (on) setPng({ svg, picture: b }); }, () => { if (on) setPng({ svg, picture: "none" }); });
     return () => { on = false; };
   }, [svg]);
 
@@ -43,15 +48,11 @@ export function ReceiptCard({ source, run, merged, signerSay }: { source: string
   const picture = png instanceof Blob ? png : null, card = answer?.card ?? null;
   return (
     <>
-      {error ? <Note tone="bad">{error}</Note> : null}
+      {error ? <div className="lk-field"><Note tone="bad">{error}</Note><Button onClick={() => setAttempt(n => n + 1)}>Try again</Button></div> : null}
       {svg && card ? <img src={svgSrc(svg)} alt={`Receipt card: ${card.label}. ${card.under}`} style={{ display: "block", width: "100%", maxWidth: shape === "wide" ? 600 : 360, height: "auto" }} /> : error ? null : <Loading what="Drawing the card" />}
-      {error && !card ? null : (
-        <>
-          <p className="lk-f2">This picture is everything that is shared. Nothing leaves this page until you press a button.</p>
-          <Segmented label="Shape of the picture" value={shape} options={SHAPES} onChange={(v) => setShape(v === "tall" ? "tall" : "wide")} />
-          {PARTS.map(([key, label]) => <p key={key} className="lk-line"><Switch label={label} checked={show[key]} onChange={(v) => setShow({ ...show, [key]: v })} /><span>{label}</span></p>)}
-        </>
-      )}
+      <p className="lk-f2">The preview shows what will be shared. Use the receipt to verify the signature and inspect the evidence for this run.</p>
+      <Segmented label="Shape of the picture" value={shape} options={SHAPES} onChange={(v) => setShape(v === "tall" ? "tall" : "wide")} />
+      {PARTS.map(([part, label]) => <p key={part} className="lk-line"><Switch label={label} checked={show[part]} onChange={(v) => setShow({ ...show, [part]: v })} /><span>{label}</span></p>)}
       {answer && card ? (
         <>
           <div className="lk-line">
@@ -70,7 +71,7 @@ export function ReceiptCard({ source, run, merged, signerSay }: { source: string
               <p>What to do: {todoOf(answer.lowered, merged)}</p>
             </>
           ) : null}
-          <FactList items={[["What was asked", card.ask], ["Repository", card.repo], ...card.rows, ["Date", card.date], ["Receipt", card.id]]} />
+          <FactList items={[["What was asked", card.ask], ["Repository", card.repo], ...card.rows, ["Date", card.date], ["Receipt", card.id], ["Source", source], ["Run", run]]} />
           <p className="lk-f2">{card.check}</p>
         </>
       ) : null}

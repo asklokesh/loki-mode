@@ -373,6 +373,11 @@
 
 ORIG_HOME="$HOME" # cargo's rustup proxy finds its toolchain under the real home; lib.sh swaps HOME for a throwaway one
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+if _min_offline; then
+    LOKI_STACKS_REQUIRE=1; export LOKI_STACKS_REQUIRE
+    [ -n "${RV_PREINSTALLED_ROOT:-}" ] && [ -d "$RV_PREINSTALLED_ROOT" ] ||
+        { echo "FAIL: scope-and-fix requires preinstalled Vitest 2.1.9 and 5.1.0 via RV_PREINSTALLED_ROOT" >&2; exit 2; }
+fi
 need bun
 need git
 need python3
@@ -2676,12 +2681,25 @@ else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "pytest pub cap: pytest is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: pytest pub cap: pytest is not installed"; fi
 fi
 
-# pub cap on the REAL vitest, 2.x and latest (rule 22): installed into a throwaway dir; skipped cleanly when npm or the network is not there.
+
+# Offline release uses the exact preinstalled runner profiles.
+prepare_scope_vitest() {
+    local dest="$1" profile="$2" version=2.1.9
+    shift 2
+    mkdir -p "$dest" && printf '{"name":"c","private":true,"type":"module"}\n' > "$dest/package.json" || return 1
+    if _min_offline || [ -n "${RV_PREINSTALLED_ROOT:-}" ]; then
+        [ "$profile" != latest ] || version=5.1.0
+        local tsc=()
+        if [ "${1:-}" = typescript@5 ]; then tsc=("$ROOT/loki-ts/node_modules/typescript"); fi
+        bash "$ROOT/tests/min/run-safety.sh" --stage-fixture-node-modules "$version" "$dest/node_modules" vitest "$version" vitest ${tsc[@]+"${tsc[@]}"}
+    else
+        (cd "$dest" && npm install --no-audit --no-fund --silent "vitest@$profile" "$@" >/dev/null 2>&1)
+    fi
+}
 for vt in 2 latest; do
     VT_NM="$T/vt-$vt/node_modules"
-    if [ ! -d "$VT_NM/vitest" ]; then mkdir -p "$T/vt-$vt"; printf '{"name":"c","private":true,"type":"module"}\n' > "$T/vt-$vt/package.json"; (cd "$T/vt-$vt" && npm install --no-audit --no-fund --silent "vitest@$vt" >/dev/null 2>&1); fi
-    if [ ! -x "$VT_NM/.bin/vitest" ]; then
-        if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "vitest $vt pub cap: vitest@$vt could not be installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: vitest $vt pub cap: vitest@$vt could not be installed (offline?)"; fi
+    if ! prepare_scope_vitest "$T/vt-$vt" "$vt" || [ ! -x "$VT_NM/.bin/vitest" ]; then
+        if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "vitest $vt pub cap: required runner is unavailable (LOKI_STACKS_REQUIRE=1)"; else echo "  SKIP: vitest $vt pub cap: vitest@$vt could not be prepared"; fi
         continue
     fi
     export VT_NM
@@ -3780,8 +3798,7 @@ fl_run() { MAKE_REPO=make_fl_repo run_engine "$FL_TASK" E2E_WALL= E2E_STUB_MODE=
     E2E_STUB_TEST_FILE2='frontend/src/app/(dashboard)/search/__tests__/page.test.ts' E2E_STUB_TEST_APPEND2=$'import { expect, test } from "vitest";\nimport * as api from "../../../../lib/api";\n\ntest("searchIssues filters the issue list", () => {\n  const search = (api as { searchIssues?: (q: string) => string[] }).searchIssues;\n  expect(search ? search("a").length : -1).toBe(1);\n});' LOKI_E10_PLAN=auto "$@"; }
 fl_sig() { printf '%s|%s|fix=%s|%s' "$(outcome)" "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(";".join(sorted(c["name"].split(":",1)[1].split("/")[-3]+"/"+c["name"].rsplit("/",1)[-1] for c in r["checks"] if c["result"]=="fail" and c["name"].startswith("vitest:"))))' "$RUNDIR/receipt.json" 2>/dev/null)" "$(fix_sessions)" "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print("quick" if any(n.startswith("quick re-verify only") for n in r["not_proven"]) else "complete")' "$RUNDIR/receipt.json" 2>/dev/null)"; }
 FL_VT_NM="$T/vt-fl/node_modules"
-if [ ! -x "$FL_VT_NM/.bin/vitest" ]; then mkdir -p "$T/vt-fl"; printf '{"name":"c","private":true,"type":"module"}\n' > "$T/vt-fl/package.json"; (cd "$T/vt-fl" && timeout 300 npm install --no-audit --no-fund --silent vitest@2 >/dev/null 2>&1); fi
-if [ -x "$FL_VT_NM/.bin/vitest" ]; then
+if prepare_scope_vitest "$T/vt-fl" 2 && [ -x "$FL_VT_NM/.bin/vitest" ]; then
     VT_NM="$FL_VT_NM"; export VT_NM
     FL_ALL='[id]/page.test.ts;charts/issue-trends-chart.test.ts;issues/page.test.ts;layout/Sidebar.test.ts;login/page.test.ts'
     FL_OFF="LOKI_E10_NAMED_EXACT=0 LOKI_E10_OWN_BY_PATH=0 LOKI_E10_TOUCHED_BASE_RED=0 LOKI_E10_COLLATERAL_BASELINE=0 LOKI_E10_ID_PKG_RELATIVE=0 LOKI_E10_PROOF_PROJECT_API=0 LOKI_E10_DEFAULT_BUDGETS=1 LOKI_SESSION_MODEL=sonnet" # the FireLater#24 run had budgets (one stall round)
@@ -3965,8 +3982,7 @@ done
 # Fix-round input on the REAL tsc and the real vitest (rule 22): an unused-declaration error in a file the change neither touched nor the task named (legacy.ts) is pre-existing and starts no fix
 # session; the same error in a file the change wrote is fix-round input; a tsconfig edit keeps even an untouched-file error blocking. Skipped cleanly when npm or the network is not there.
 TSC_DIR="$T/tsc-vt"; TSC_NM="$TSC_DIR/node_modules"
-if [ ! -x "$TSC_NM/.bin/tsc" ] || [ ! -x "$TSC_NM/.bin/vitest" ]; then mkdir -p "$TSC_DIR"; printf '{"name":"c","private":true,"type":"module"}\n' > "$TSC_DIR/package.json"; (cd "$TSC_DIR" && npm install --no-audit --no-fund --silent vitest@latest typescript@5 >/dev/null 2>&1); fi
-if [ -x "$TSC_NM/.bin/tsc" ] && [ -x "$TSC_NM/.bin/vitest" ]; then
+if prepare_scope_vitest "$TSC_DIR" latest typescript@5 && [ -x "$TSC_NM/.bin/tsc" ] && [ -x "$TSC_NM/.bin/vitest" ]; then
     make_tsc_repo() {
         VT_NM="$TSC_NM" make_vt_repo "$1"
         printf '{"compilerOptions":{"strict":true,"noEmit":true,"noUnusedLocals":true,"target":"ES2022","module":"ESNext","moduleResolution":"Bundler","skipLibCheck":true},"include":["*.ts"]}\n' > "$1/tsconfig.json"
@@ -4090,6 +4106,14 @@ for (const k of process.argv[2]!.split(" ")) {
   const env0 = { ...process.env }; if (k === "off") process.env["LOKI_E10_DECLARED_INSTALLS"] = "0"; if (k === "pyve") process.env["VIRTUAL_ENV"] = d + "/outside-venv"; if (k === "pynopip") process.env["G2_VENV_NOPIP"] = "1"; if (k === "pyfail") process.env["G2_VENV_FAIL"] = "1"; if (k === "pyfailrec") process.env["G2_PIP_FAIL"] = "1";
   const model = { installFor: () => ({ cmd: cmdOf[k] ?? "poetry install", cwd: ".", cite: citeOf[k] ?? ["pyproject.toml"] }), packages: () => [] } as any;
   const r = await prepareDeps({ repoDir: d + "/" + k, model, failed: [{ root: ".", harnessOwned: true }], signal: new AbortController().signal, timeoutMs: 60000, opts: { runId: "di-" + k }, intake: k !== "pyverify" });
+  if (k === "script") {
+    const pending = new AbortController();
+    pending.abort();
+    const retry = { repoDir: d + "/" + k, model, failed: [{ root: ".", harnessOwned: true }], timeoutMs: 60000, opts: { runId: "di-aborted" } };
+    const stopped = await prepareDeps({ ...retry, signal: pending.signal });
+    const resumed = await prepareDeps({ ...retry, signal: new AbortController().signal });
+    if (stopped.checks[0]?.reason !== "aborted" || resumed.checks[0]?.result !== "pass") throw Error("an untouched install must remain retryable");
+  }
   for (const x of ["LOKI_E10_DECLARED_INSTALLS", "VIRTUAL_ENV", "G2_VENV_NOPIP", "G2_VENV_FAIL", "G2_PIP_FAIL"]) { if (env0[x] === undefined) delete process.env[x]; else process.env[x] = env0[x]; }
   const und = r.notProven.filter((l) => l.startsWith(UNDECLARED_INSTALL)), na = unusedInstallNotes(r.notProven, model, [], [], d + "/" + k);
   const f = (n: string) => existsSync(d + "/" + k + "/" + n) ? 1 : 0;

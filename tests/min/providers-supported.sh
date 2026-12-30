@@ -139,6 +139,29 @@ stand_in() {
 }
 expect_msg() { printf "loki: provider '%s' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), codex and gemini (in a container, through the Agent Client Protocol), and loki (Loki's own loop, any model behind an API, in a container). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER." "$1"; }
 
+# The Bash Claude provider includes this prefix even on the argv-only path.
+route_wrap() {
+    bash -c '. "$1/providers/model_routes.sh"; shift; loki_model_route_prefix; "${_LOKI_ROUTE_EXEC[@]+"${_LOKI_ROUTE_EXEC[@]}"}" "$@"' _ "$ROOT" "$@"
+}
+for entry in 'other/engine|' 'custom/engine|' 'custom/engine|file:///private/config' 'custom/engine|https://' 'custom/engine|https://models.invalid:65536'; do
+    spec="${entry%%|*}"; endpoint="${entry#*|}"
+    route_out="$(LOKI_MODEL_ROUTE="$spec" LOKI_MODEL_OVERRIDE=sonnet LOKI_MODEL_BASE_URL="$endpoint" route_wrap bash -c 'printf "provider invoked"' 2>&1)"; route_rc=$?
+    if [ "$route_rc" = 2 ] && [[ "$route_out" == *"Set LOKI_MODEL_ROUTE"* && "$route_out" != *"provider invoked"* ]]; then
+        ok "Bash model route refuses invalid configuration before provider invocation"
+    else
+        bad "Bash invalid route rc=$route_rc: $route_out"
+    fi
+done
+route_out="$(LOKI_MODEL_ROUTE= LOKI_MODEL_OVERRIDE=custom/engine LOKI_MODEL_BASE_URL= route_wrap bash -c 'printf "provider invoked"' 2>&1)"; route_rc=$?
+[ "$route_rc" = 2 ] && [[ "$route_out" == *"Set LOKI_MODEL_OVERRIDE"* && "$route_out" != *"provider invoked"* ]] \
+    && ok "Bash model route refuses an invalid routed override" || bad "Bash routed override rc=$route_rc: $route_out"
+route_out="$(LOKI_MODEL_ROUTE= LOKI_MODEL_OVERRIDE=sonnet ANTHROPIC_BASE_URL=https://inherited.invalid route_wrap bash -c 'printf "%s %s" "$LOKI_MODEL_OVERRIDE" "$ANTHROPIC_BASE_URL"')"; route_rc=$?
+[ "$route_rc" = 0 ] && [ "$route_out" = "sonnet https://inherited.invalid" ] \
+    && ok "Bash model route preserves a plain model override and inherited endpoint" || bad "Bash plain override rc=$route_rc: $route_out"
+route_out="$(LOKI_MODEL_ROUTE=custom/other/engine LOKI_MODEL_OVERRIDE=sonnet LOKI_MODEL_BASE_URL='http://[::1]:8080/v1' route_wrap bash -c 'printf "%s %s" "$ANTHROPIC_MODEL" "$ANTHROPIC_BASE_URL"')"; route_rc=$?
+[ "$route_rc" = 0 ] && [ "$route_out" = 'other/engine http://[::1]:8080/v1' ] \
+    && ok "Bash model route applies valid custom endpoint and nested model ID" || bad "Bash custom override rc=$route_rc: $route_out"
+
 # --- removed providers ------------------------------------------------------
 mkdir -p "$T/empty"
 for p in cline aider; do

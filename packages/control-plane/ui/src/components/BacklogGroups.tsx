@@ -1,8 +1,8 @@
 // The open issues of a repository, sorted into groups, above the issue list. New file: no component shows the sorted backlog.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getBacklog, offerTake, putTake, sortBacklog, stopTake, type BacklogAnswer, type BacklogRow } from "../lib/backlog";
 import { Button, CopyButton, Fold, TextField } from "./Controls";
-import { ErrorNote, Loading, Quiet } from "./Status";
+import { ErrorNote, Loading } from "./Status";
 import { DataTable, usePhone, type Column } from "./Table";
 
 const said = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -19,19 +19,26 @@ const TAKE_GROUPS: readonly [string, string][] = [["ready", "Ready"], ["ask", "N
 /** One standing order: up to this many issues a day. The sentence shown is what the yes counts for. */
 function StandingTake({ a, onDone }: { a: BacklogAnswer; onDone: (next: BacklogAnswer) => void }) {
   const [per, setPer] = useState(a.take ? String(a.take.per_day) : ""), [groups, setGroups] = useState<string[]>(a.take?.groups ?? ["ready"]);
-  const [offer, setOffer] = useState<{ sentence: string; shown: string } | null>(null), [error, setError] = useState<string | null>(null);
+  const [quoted, setQuote] = useState<{ key: string; offer: BacklogAnswer["take_offer"] } | null>(null), [error, setError] = useState<string | null>(null);
   const [comments, setComments] = useState(a.take?.comments === true), [itself, setItself] = useState(a.take?.itself === true);
-  const n = Number(per), picked = groups.join(","), good = Number.isInteger(n) && n > 0 && picked !== "";
+  const [busy, setBusy] = useState(false), [retry, setRetry] = useState(0), pending = useRef(false);
+  const n = Number(per), picked = groups.join(","), good = Number.isSafeInteger(n) && n > 0 && picked !== "";
+  const quoteKey = JSON.stringify([a.repo, n, picked, comments, itself, retry]);
+  const offer = good && quoted?.key === quoteKey ? quoted.offer : null;
   useEffect(() => {
     let live = true;
-    setOffer(null);
+    setQuote(null);
     setError(null);
-    if (good) offerTake(a.repo, n, picked.split(","), comments, itself).then((r) => { if (live) setOffer(r.take_offer ?? null); }).catch((e: unknown) => { if (live) setError(said(e)); });
+    if (good) offerTake(a.repo, n, picked.split(","), comments, itself).then((r) => { if (live) setQuote({ key: quoteKey, offer: r.can.take ? r.take_offer : undefined }); }).catch((e: unknown) => { if (live) setError(said(e)); });
     return () => { live = false; };
-  }, [a.repo, n, picked, good, comments, itself]);
-  const act = (p: Promise<BacklogAnswer>): void => {
+  }, [a.repo, n, picked, good, comments, itself, quoteKey]);
+  const act = (start: () => Promise<BacklogAnswer>): void => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
     setError(null);
-    p.then(onDone).catch((e: unknown) => setError(said(e)));
+    start().then(onDone).catch((e: unknown) => { setQuote(null); setError(said(e)); })
+      .finally(() => { pending.current = false; setBusy(false); });
   };
   return (
     <div data-testid="standing-take">
@@ -40,17 +47,22 @@ function StandingTake({ a, onDone }: { a: BacklogAnswer; onDone: (next: BacklogA
       <span className="lk-line">{TAKE_GROUPS.map(([grp, name]) => <label key={grp} className="lk-tap"><input type="checkbox" checked={groups.includes(grp)} onChange={(e) => setGroups((g) => (e.target.checked ? [...g, grp] : g.filter((x) => x !== grp)))} /> {name}</label>)}</span>
       <div><label className="lk-tap"><input type="checkbox" data-testid="take-comments" checked={comments} onChange={(e) => setComments(e.target.checked)} /> Also go on when people write on Loki's pull requests, inside the same number a day.</label></div>
       <div><label className="lk-tap"><input type="checkbox" data-testid="take-itself" checked={itself} onChange={(e) => setItself(e.target.checked)} /> Also go on when the repository's checks fail on Loki's pull request, or when the next step is Loki's own, inside the same number a day.</label></div>
-      {offer ? <p className="lk-f2">{offer.sentence}</p> : null}
+      {offer ? <p className="lk-f2" role="status">{offer.sentence}</p> : null}
       <span className="lk-line">
-        <Button small className="lk-tap" disabled={!offer || groups.length === 0} onClick={() => act(putTake(a.repo, n, groups, offer!.shown, comments, itself))}>Agree and start taking</Button>
-        {a.take ? <Button small className="lk-tap" onClick={() => act(stopTake(a.repo))}>Stop taking</Button> : null}
+        <Button small className="lk-tap" busy={busy} disabled={!offer} reason="Enter a daily limit, choose a group and review the offer"
+          onClick={() => { if (offer) act(() => putTake(a.repo, n, groups, offer.shown, comments, itself)); }}>Agree and start taking</Button>
+        {a.take ? <Button small className="lk-tap" disabled={busy} onClick={() => act(() => stopTake(a.repo))}>Stop taking</Button> : null}
       </span>
-      {error ? <ErrorNote what={error} /> : null}
+      {error ? <ErrorNote what={error} action={<Button small onClick={() => setRetry(n => n + 1)}>Read offer again</Button>} /> : null}
     </div>
   );
 }
 
 export function BacklogGroups({ repo }: { repo: string }) {
+  return <CurrentBacklog key={repo} repo={repo} />;
+}
+
+function CurrentBacklog({ repo }: { repo: string }) {
   const [a, setA] = useState<BacklogAnswer | null>(null), [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
   const [shut, setShut] = useState<Record<string, boolean>>({}), [again, setAgain] = useState(0);
   const phone = usePhone();
@@ -66,7 +78,7 @@ export function BacklogGroups({ repo }: { repo: string }) {
     setError(null);
     sortBacklog(repo).then(setA).catch((e: unknown) => setError(said(e))).finally(() => setBusy(false));
   };
-  if (error && !a) return <div className="lk-pad"><Quiet action={<Button small onClick={() => setAgain((n) => n + 1)}>Try again</Button>}>The sorted backlog could not be read.</Quiet></div>;
+  if (error && !a) return <div className="lk-pad"><ErrorNote what="The sorted backlog could not be read." details={error} action={<Button small onClick={() => setAgain((n) => n + 1)}>Try again</Button>} /></div>;
   if (!a) return <Loading what="Reading the sorted backlog" />;
   return (
     <div className="lk-pad"><section className="lk-sect" data-testid="backlog-groups">

@@ -17,6 +17,29 @@
 # Plants for the deploy and clone legs (not run yet): front.ts deployGoal without the `program` branch; front.ts without workspaceDeployRefusal; index.ts
 # cloneMissing without the `e.path` test; index.ts without the call of cloneMissing.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+offline_env=()
+if _min_offline; then
+    offline_env=(GIT_ALLOW_PROTOCOL=file BUN_INSTALL_AUTO=disable npm_config_offline=true PIP_NO_INDEX=1
+        "LOKI_OFFLINE_DEPENDENCIES_ROOT=${LOKI_OFFLINE_DEPENDENCIES_ROOT:-}" "npm_config_cache=$npm_config_cache")
+fi
+
+if [ "${1:-}" = "--reopen-linked" ]; then
+    need bun
+    env -i HOME="$HOME" TMPDIR="$T" PATH="$PATH" \
+        ${offline_env[@]+"${offline_env[@]}"} \
+        LOKI_ENTERPRISE_SIMULATION="${LOKI_ENTERPRISE_SIMULATION:-}" \
+        LOKI_ENTERPRISE_MERGE_INPUT="${LOKI_ENTERPRISE_MERGE_INPUT:-}" \
+        LOKI_ENTERPRISE_INSTALLATION_INPUT="${LOKI_ENTERPRISE_INSTALLATION_INPUT:-}" \
+        LOKI_ENTERPRISE_SERVING_INPUT="${LOKI_ENTERPRISE_SERVING_INPUT:-}" \
+        LOKI_ENTERPRISE_WORKER_TRUST_SHA256="${LOKI_ENTERPRISE_WORKER_TRUST_SHA256:-}" \
+        LOKI_ENTERPRISE_LINKED_ORDER_REPORT="${LOKI_ENTERPRISE_LINKED_ORDER_REPORT:-}" \
+        LOKI_ENTERPRISE_OUTCOME_REPORT="${LOKI_ENTERPRISE_OUTCOME_REPORT:-}" \
+        LOKI_ENTERPRISE_RECHECK_REPORT="${LOKI_ENTERPRISE_RECHECK_REPORT:-}" \
+        LOKI_ENTERPRISE_TRUST_SHA256="${LOKI_ENTERPRISE_TRUST_SHA256:-}" \
+        LOKI_ENTERPRISE_OBSERVER_PIN="${LOKI_ENTERPRISE_OBSERVER_PIN:-}" \
+        bun --no-install --no-env-file "$ROOT/tests/min/fixtures/workspace-cancellation.ts" "$T" --reopen-linked
+    exit $?
+fi
 
 if [ "${1:-}" = "--cancellation" ]; then
     need git
@@ -35,10 +58,34 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 # Add --broker for a private Redis Streams exercise. Never connect to an existing server.
 broker=""
 if [ "${1:-}" = "--cancellation" ] && [ "${2:-}" = "--broker" ]; then broker=--broker; fi
+cancel_report=""
+if [ "$broker" = "--broker" ]; then cancel_report="${LOKI_ENTERPRISE_CANCELLATION_REPORT:-}"; fi
 # Fixed dates keep the example commit IDs reproducible. The program signing key is new on every run.
 if env -i HOME="$HOME" TMPDIR="$T" PATH="$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+    ${offline_env[@]+"${offline_env[@]}"} \
     GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t \
     GIT_AUTHOR_DATE=2001-01-01T00:00:00Z GIT_COMMITTER_DATE=2001-01-01T00:00:00Z \
+    LOKI_ENTERPRISE_CANCELLATION_REPORT="$cancel_report" \
+    LOKI_ENTERPRISE_SIMULATION="${LOKI_ENTERPRISE_SIMULATION:-}" \
+    LOKI_ENTERPRISE_LINKED_ORDER_REPORT="${LOKI_ENTERPRISE_LINKED_ORDER_REPORT:-}" \
+    LOKI_ENTERPRISE_MERGE_INPUT="${LOKI_ENTERPRISE_MERGE_INPUT:-}" \
+    LOKI_ENTERPRISE_OUTCOME_REPORT="${LOKI_ENTERPRISE_OUTCOME_REPORT:-}" \
+    LOKI_ENTERPRISE_INSTALLATION_INPUT="${LOKI_ENTERPRISE_INSTALLATION_INPUT:-}" \
+    LOKI_ENTERPRISE_SERVING_INPUT="${LOKI_ENTERPRISE_SERVING_INPUT:-}" \
+    LOKI_ENTERPRISE_WORKER_TRUST_SHA256="${LOKI_ENTERPRISE_WORKER_TRUST_SHA256:-}" \
+    LOKI_ENTERPRISE_JOURNAL_KEY_FILE="${LOKI_ENTERPRISE_JOURNAL_KEY_FILE:-}" \
+    LOKI_ENTERPRISE_OBSERVER_KEY_FILE="${LOKI_ENTERPRISE_OBSERVER_KEY_FILE:-}" \
+    LOKI_ENTERPRISE_OBSERVER_PIN="${LOKI_ENTERPRISE_OBSERVER_PIN:-}" \
+    LOKI_ENTERPRISE_TRUST_SHA256="${LOKI_ENTERPRISE_TRUST_SHA256:-}" \
+    LOKI_ENTERPRISE_CUSTOMER_POLICY="${LOKI_ENTERPRISE_CUSTOMER_POLICY:-}" \
+    LOKI_ENTERPRISE_CUSTOMER_SHA256="${LOKI_ENTERPRISE_CUSTOMER_SHA256:-}" \
+    LOKI_ENTERPRISE_CUSTOMER_HEAD="${LOKI_ENTERPRISE_CUSTOMER_HEAD:-}" \
+    LOKI_ENTERPRISE_CUSTOMER_BASE_POLICY="${LOKI_ENTERPRISE_CUSTOMER_BASE_POLICY:-}" \
+    LOKI_ENTERPRISE_CUSTOMER_BASE_SHA256="${LOKI_ENTERPRISE_CUSTOMER_BASE_SHA256:-}" \
+    LOKI_ENTERPRISE_CUSTOMER_BASE_HEAD="${LOKI_ENTERPRISE_CUSTOMER_BASE_HEAD:-}" \
+    LOKI_ENTERPRISE_REQUEST_SHA256="${LOKI_ENTERPRISE_REQUEST_SHA256:-}" \
+    LOKI_ENTERPRISE_INVOCATION_ID="${LOKI_ENTERPRISE_INVOCATION_ID:-}" \
+    LOKI_ENTERPRISE_TRACE_ID="${LOKI_ENTERPRISE_TRACE_ID:-}" \
     bun --no-install --no-env-file "$ROOT/tests/min/fixtures/workspace-cancellation.ts" "$T" "$broker"; then
     if [ "$broker" = "--broker" ]; then
         ok "cancellation: recovered the pending message after a Redis crash, one refund, no cancelled shipment, one ordinary shipment"
@@ -114,7 +161,13 @@ acme/docs
 [ "$golden" = "$want" ] && ok "infer output is byte-identical to origin/main (golden)" || bad "infer golden differs: $golden"
 # Known holes on the Hub (routes/holes.ts): scans, state, organisations and held repositories, decisions by a person, the rule, the report, the queue (fixtures/control-holes.ts).
 mkdir -p "$T/holes"
-res="$(bun "$ROOT/tests/min/fixtures/control-holes.ts" "$ROOT" "$T/holes" 2>&1)"
+res="$(bun "$ROOT/tests/min/fixtures/control-holes.ts" "$ROOT" "$T/holes" 2>&1)"; holes_rc=$?
+[ "$holes_rc" = 0 ] || bad "control-holes exited $holes_rc"
+_min_enterprise_gate FEEDBACK "$holes_rc" "$res" \
+    "duplicate_redacted|FEEDBACK_CHECK duplicate_redacted" "rejected_no_run|FEEDBACK_CHECK rejected_no_run" \
+    "approved_incident|FEEDBACK_CHECK approved_incident" \
+    "redacted_example|PASS a consented payment report creates one redacted example linked to its signed release" \
+    "approved_followup|PASS a hosted feedback follow-up earns credit only through the same approved work and current signed payment boundary"
 while IFS= read -r l; do
     case "$l" in
         "PASS "*) ok "holes: ${l#PASS }" ;;

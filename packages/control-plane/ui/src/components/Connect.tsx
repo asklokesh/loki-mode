@@ -193,7 +193,7 @@ export function Connect() {
   const [find, setFind] = useState(""), [kind, setKind] = useState<string[]>([]), [state, setState] = useState<string[]>([]);
   const { busy, run } = useDo();
   const alive = useRef(true);
-  const load = (): Promise<void> => getConnections().then((d) => { if (alive.current) { setData(d); setErr(null); } }).catch((e: Error) => { if (alive.current) setErr({ text: plainScope(e.message), denied: e instanceof HttpError && e.status === 403 }); });
+  const load = (): Promise<void> => getConnections().then((d) => { if (alive.current) { setData(d); setErr(null); } }).catch((e: Error) => { if (alive.current) setErr({ text: e instanceof HttpError && e.status === 403 ? plainScope(e.message) : "", denied: e instanceof HttpError && e.status === 403 }); });
   useEffect(() => { alive.current = true; void load(); return () => { alive.current = false; }; }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const then = (f: () => Promise<string>): void => void run(async () => { const t = await f(); await load(); return t; });
   const on = {
@@ -206,19 +206,19 @@ export function Connect() {
   const kinds = data ? data.groups.filter((g) => data.rows.some((r) => r.kind === g.kind)).map((g) => ({ value: g.kind, label: g.title })) : [];
   const openRow = data?.rows.find((r) => r.id === open) ?? null;
   const tests = (data?.rows ?? []).filter((r) => r.actions.includes("test")).length;
-  const body = err && !data ? <Unread what="The outside parts could not be read." details={err.text} retry={() => void load()} />
+  const body = err ? <Unread what="The outside parts could not be read." details="Check the connection to this Hub and try again." retry={() => void load()} />
     : data === null ? <Loading what="Reading the outside parts this Hub uses" rows={4} />
     : data.rows.length === 0 ? <Empty icon="plug" title={NO_PARTS} action={<Button onClick={() => void load()}>Read again</Button>} />
     : <ConnectionTable data={data} open={open} busy={busy} find={find} kind={kind} state={state} on={{ test: on.test, peek: (r) => setQuery({ open: r.id }) }} />;
   return (
     <>
-      <div className="lk-line lk-outside"><div className="lk-grow"><h2 className="lk-h2">Outside systems</h2>{data ? <p className="lk-f2">{data.rows.length} outside parts, {tests} you can test</p> : null}</div>{tests > 0 ? <Button busy={busy} onClick={on.all}>Test all</Button> : null}</div>
+      <div className="lk-line lk-outside"><div className="lk-grow"><h2 className="lk-h2">Outside systems</h2>{data ? <p className="lk-f2">{data.rows.length} outside parts, {tests} you can test</p> : null}</div>{!err && tests > 0 ? <Button busy={busy} onClick={on.all}>Test all</Button> : null}</div>
       <FilterBar search={{ value: find, onChange: setFind, placeholder: "Search in list" }}
         filters={[{ key: "kind", label: "Kind", options: kinds, value: kind, onChange: setKind }, { key: "state", label: "State", options: STATES.map((s) => ({ value: s, label: s })), value: state, onChange: setState }]} />
       {body}
-      {data && data.groups.some((g) => g.kind === "notices") ? <TellHere /> : null}
+      {!err && data && data.groups.some((g) => g.kind === "notices") ? <TellHere /> : null}
       <ConnectDetails />
-      {openRow ? <PartPanel key={openRow.id} r={openRow} says={says[openRow.id] ?? null} busy={busy} on={{ test: () => on.test(openRow), remove: () => on.remove(openRow), restore: () => on.restore(openRow), close: () => setQuery({ open: null }) }} /> : null}
+      {!err && openRow ? <PartPanel key={openRow.id} r={openRow} says={says[openRow.id] ?? null} busy={busy} on={{ test: () => on.test(openRow), remove: () => on.remove(openRow), restore: () => on.restore(openRow), close: () => setQuery({ open: null }) }} /> : null}
     </>
   );
 }

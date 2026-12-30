@@ -50,6 +50,7 @@ jobs:
       attestations: write
     outputs:
       tgz_sha256: ${{ steps.digest.outputs.sha256 }}
+      tgz_artifact: ${{ steps.digest.outputs.artifact }}
       sbom_ready: ${{ steps.sbom_upload.outcome == 'success' && steps.sbom_upload.outputs.artifact-id != '' }}
     steps:
       - name: Checkout
@@ -130,12 +131,12 @@ jobs:
           sha="$(sha256sum "$RUNNER_TEMP"/npm-tarball/*.tgz | cut -d' ' -f1)"
           printf '%s' "$sha" | grep -Eq '^[0-9a-f]{64}$' || { echo "FATAL: bad sha256 '$sha'"; exit 1; }
           echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "artifact=npm-tarball-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Upload the tarball that is published
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: npm-tarball
-          overwrite: true
+          name: ${{ steps.digest.outputs.artifact }}
           path: ${{ runner.temp }}/npm-tarball/*.tgz
           if-no-files-found: error
           retention-days: 14
@@ -215,13 +216,14 @@ jobs:
       - name: Download the packed tarball
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: npm-tarball
+          name: ${{ needs.pack-npm.outputs.tgz_artifact }}
           path: ${{ runner.temp }}/npm-tarball
 
       - name: Verify digest, publish under next, then move latest and next if highest
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           WANT_SHA256: ${{ needs.pack-npm.outputs.tgz_sha256 }}
+          PACK_ARTIFACT: ${{ needs.pack-npm.outputs.tgz_artifact }}
         run: |
           set -euo pipefail
           VERSION="$(tr -d '\n' < VERSION)"
@@ -232,10 +234,23 @@ jobs:
           got="$(sha256sum "$tgz" | cut -d' ' -f1)"
           [ -n "$WANT_SHA256" ] && [ "$got" = "$WANT_SHA256" ] || {
             echo "FATAL: tarball sha256 ${got} != pack-npm digest '${WANT_SHA256}'"; exit 1; }
-          if ! npm publish "$tgz" --access public --tag next; then
+          # The publisher can reuse an earlier packaging attempt in the same run.
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ &&
+             "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$VERSION" =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || exit 1
+          [[ "$PACK_ARTIFACT" =~ ^npm-tarball-${GITHUB_RUN_ID}-([1-9][0-9]*)$ ]] || exit 1
+          pack_attempt="${BASH_REMATCH[1]}"
+          [ "$pack_attempt" -le "$GITHUB_RUN_ATTEMPT" ] && [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || exit 1
+          if npm publish "$tgz" --access public --tag next; then
+            outcome=published
+            receipt="$(printf '{"schema":"loki.npm-publisher/1","package":"loki-mode","version":"%s","revision":"%s","sha256":"%s","run_id":"%s","pack_attempt":"%s","publish_attempt":"%s","result":"published"}' \
+              "$VERSION" "$GITHUB_SHA" "$got" "$GITHUB_RUN_ID" "$pack_attempt" "$GITHUB_RUN_ATTEMPT")"
+            printf 'LOKI_NPM_PUBLISH %s\n' "$receipt"
+            printf 'Original npm publication\n\n```json\n%s\n```\n' "$receipt" >> "$GITHUB_STEP_SUMMARY"
+          else
             # Rerun case: the version is already on the registry. Anything else is a real failure.
             if [ "$(npm view "loki-mode@${VERSION}" version --prefer-online 2>/dev/null || true)" = "$VERSION" ]; then
-              echo "loki-mode@${VERSION} is already published; re-asserting dist-tags only if highest"
+              outcome=preexisting
+              echo "loki-mode@${VERSION} already exists. Use the original publisher receipt for custody."
             else
               echo "FATAL: npm publish failed and loki-mode@${VERSION} is not on the registry"; exit 1
             fi
@@ -245,10 +260,10 @@ jobs:
           # Best-effort only (FC-DIST-TAG-MOVED-BACKWARDS, RQ-102): the registry lags 4 to 11
           # min, so a short settle here fails every release. verify-npm-registry converges.
           if LOKI_DISTTAG_TRIES=2 bash scripts/npm-dist-tags.sh "$VERSION"; then
-            echo "PUBLISHED loki-mode@${VERSION} latest+next" >> "$GITHUB_STEP_SUMMARY"
+            echo "npm $outcome loki-mode@${VERSION}. Tag reconciliation completed." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::dist-tags not settled yet for loki-mode@${VERSION}; verify-npm-registry converges them"
-            echo "PUBLISHED loki-mode@${VERSION} (tags converge in verify-npm-registry)" >> "$GITHUB_STEP_SUMMARY"
+            echo "npm $outcome loki-mode@${VERSION}. Tags pending in verify-npm-registry." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   # FC-RELEASE-GREEN-WITHOUT-REGISTRY-PROOF: "+ loki-mode@X" in the publish log is

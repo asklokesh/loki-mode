@@ -71,7 +71,11 @@ const answerRun = async (source: string, run: string, answer: string | { decide:
   return sentLine(await resumeRun(source, run), run, decide); // the answer file is stored; a second send would leave a new one behind after the run read this one
 };
 /** sendTo: where the answer goes when the question is not a run's own (a goal's, NeedsYou.tsx). onSent: it was taken. */
-export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card; source: string; run: string; sendTo?: Send; onSent?: () => void }) {
+export function QuestionCard(props: Parameters<typeof ScopedQuestionCard>[0]) {
+  return <ScopedQuestionCard key={JSON.stringify([props.source, props.run, props.card.revision ?? props.card.summary])} {...props} />;
+}
+
+function ScopedQuestionCard({ card, source, run, sendTo, onSent }: { card: Card; source: string; run: string; sendTo?: Send; onSent?: () => void }) {
   const field = useId();
   const [text, setText] = useState("");
   const [own, setOwn] = useState(card.choices.length === 0);
@@ -79,6 +83,7 @@ export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card
   const [sent, setSent] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean; reload?: boolean; conflict?: boolean } | null>(null);
   const status = useRef<HTMLParagraphElement>(null);
+  const sending = useRef(false);
   const [said, setSaid] = useState<RunAnswers | null>(null);
   const [asked, setAsked] = useState(0);
   // Another person's answer changes nothing in the run's own events, so it is asked for while the question is on screen.
@@ -99,6 +104,8 @@ export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card
   useEffect(() => { setText(""); setOwn(card.choices.length === 0); setSent(false); setBusy(false); setMsg(null); }, [key, card.choices.length]);
   useEffect(() => { if (msg) status.current?.focus(); }, [msg]);
   const send = async (answer: string | { decide: true } | { choose: number; candidates: number[] }): Promise<void> => {
+    if (sending.current || card.can_answer === false || msg?.reload) return;
+    sending.current = true;
     setBusy(true);
     try {
       const taken = sendTo && (typeof answer === "string" || "decide" in answer) ? await sendTo(answer) : await answerRun(source, run, answer, card.revision);
@@ -110,7 +117,7 @@ export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card
       if (shown.current !== key) return;
       const code = e instanceof HttpError ? e.code : undefined;
       setMsg({ t: (e as Error).message, bad: true, reload: code === "question_changed" || code === "answers_changed", conflict: code === "answers_conflict" });
-    } finally { if (shown.current === key) { setBusy(false); setAsked((n) => n + 1); } }
+    } finally { sending.current = false; if (shown.current === key) { setBusy(false); setAsked((n) => n + 1); } }
   };
   const readOnly = card.can_answer === false;
   const off = busy || !!msg?.reload || (sent && !said?.conflict);

@@ -32,7 +32,7 @@ export function routeSpecFromEnv(env: Env): string {
   const b = (env["LOKI_MODEL_OVERRIDE"] ?? "").trim();
   if (b.startsWith("custom/")) return b;
   const kind = b.split("/")[0] ?? "";
-  return b.includes("/") && kind in MODEL_ROUTES ? b : "";
+  return b.includes("/") && Object.hasOwn(MODEL_ROUTES, kind) ? b : "";
 }
 
 export function resolveModelRoute(spec: string, env: Env = process.env): ModelRoute | null {
@@ -47,9 +47,9 @@ export function resolveModelRoute(spec: string, env: Env = process.env): ModelRo
   let token = "";
   if (kind === "custom") {
     baseUrl = (env["LOKI_MODEL_BASE_URL"] ?? "").trim();
-    if (!baseUrl) return null;
+    if (!/^https?:\/\//i.test(baseUrl) || !URL.canParse(baseUrl)) return null;
     token = env["LOKI_MODEL_API_KEY"] ?? "";
-  } else if (kind in MODEL_ROUTES) {
+  } else if (Object.hasOwn(MODEL_ROUTES, kind)) {
     const r = MODEL_ROUTES[kind]!;
     baseUrl = r.baseUrl;
     if (r.tokenVar) token = env[r.tokenVar] ?? "";
@@ -71,14 +71,24 @@ export function resolveModelRoute(spec: string, env: Env = process.env): ModelRo
   };
 }
 
+/** Reject invalid explicit routes before selecting a default model or endpoint. */
+function activeModelRoute(env: Env): ModelRoute | null {
+  const spec = routeSpecFromEnv(env);
+  if (!spec) return null;
+  const route = resolveModelRoute(spec, env);
+  if (route) return route;
+  const source = env["LOKI_MODEL_ROUTE"]?.trim() ? "LOKI_MODEL_ROUTE" : "LOKI_MODEL_OVERRIDE";
+  throw new Error(`Set ${source} to a supported <kind>/<model> route. Custom routes require an HTTP(S) LOKI_MODEL_BASE_URL.`);
+}
+
 /** Child env overrides for the active route, or {} when no route is configured. */
 export function modelRouteEnv(env: Env = process.env): Record<string, string> {
-  return resolveModelRoute(routeSpecFromEnv(env), env)?.env ?? {};
+  return activeModelRoute(env)?.env ?? {};
 }
 
 /** Model id the route serves, or null when no route is configured. */
 export function modelRouteModel(env: Env = process.env): string | null {
-  return resolveModelRoute(routeSpecFromEnv(env), env)?.model ?? null;
+  return activeModelRoute(env)?.model ?? null;
 }
 
 /** Claude Code's alias pinning vars (cloud platforms pin the family aliases by env). */

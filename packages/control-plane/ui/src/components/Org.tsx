@@ -259,7 +259,7 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
       {invites.data ? <Invites org={org} invites={invites.data} again={invites.again} /> : null}
       <PeopleNames who={who} />
       <OrgReady org={org} />
-      <SavedEnvs org={org} />
+      <SavedEnvs org={org} orgName={orgs.find((o) => o.id === org)?.name} />
       <Playbooks />
       {inviting ? <InviteDialog org={org} company={company.data} onClose={() => setInviting(false)} onDone={reload} /> : null}
       {openRow ? <PersonPanel key={openRow.user_id} m={openRow} cap={capOf(openRow, caps.data ?? [])} each={each} leave={leaveOf(openRow, grants.data ?? [])} onClose={() => setQuery({ org, open: null })} acts={acts} company={company.data} qs={qs} org={held.org} teams={held.teams} /> : null}
@@ -300,7 +300,7 @@ export function Access({ who, tick = 0 }: { who: WhoAmI | null; tick?: number })
       <section className="lk-sect" aria-label="Roles"><h2>What each role may do</h2><RolesTable /></section>
       <CompanySignIn org={org} mayChange={owner} />
       {load(ends, "the allowed endpoints", (d) => <Endpoints endpoints={d} onSet={async (host, allowed) => { ends.set((await setEndpoint(org, host, allowed)).endpoints); }} />)}
-      {load(keep, "how long records are kept", (d) => <RetentionForm key={JSON.stringify(d)} retention={d} onSet={async (r) => { keep.set((await setRetention(org, r)).retention); }} />)}
+      {load(keep, "how long records are kept", (d) => <RetentionForm key={JSON.stringify([org, d])} retention={d} onSet={async (r) => { keep.set((await setRetention(org, r)).retention); }} />)}
       {load(tens, "the organisations", (d) => <Tenants tenants={d} onAdd={owner ? async (id, name) => { tens.set((await addTenant(id, name)).orgs); } : null} onRepo={owner ? async (id, repo) => { tens.set((await addTenantRepo(id, repo)).orgs); } : null} />)}
       {load(toks, "the keys for programs", (d) => <Tokens tokens={d} />, ORG_CLI.tokens)}
     </>

@@ -18,7 +18,8 @@
 //   the goal page has no way back to the list it came from (G7); Escape on a goal page stays there (G11).
 // Usage: bun control-goals.ts <repo root>   (LOKI_GOALS_SHOTS=<dir> also writes screenshots, desktop and 375 px, light and dark)
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -47,7 +48,8 @@ const PARTS = [done("p1", "Store each team's own settings"), done("p2", "Let an 
   part("p4", "Let an owner remove a person", "held", { run_id: "e10-p4", receipt: ".loki/runs/e10-p4/receipt.json", label: "NOT_PROVEN", run: run("e10-p4", "NOT_PROVEN") }), part("p5", "Write the help page", "held", { note: "waits on p3, p4, which did not land" }),
   part("p6", "Send a note when an invite is used", "not started"), part("p7", "Keep a record of every change", "lost", { run_id: "e10-p7", label: "VERIFIED", note: GONE }), part("p8", "Show a notice to new people", "held", { run_id: "e10-p8", receipt: ".loki/runs/e10-p8/receipt.json", label: "VERIFIED", run: run("e10-p8", "VERIFIED"), note: NOT_LANDED }), part("p3", "An earlier try", "superseded", { run_id: "e10-p3a", label: "FAILED" })];
 const LINES = [line("a1", "Each team sees only its own settings", "proven", "p1"), line("a2", "An owner can invite a person by email", "proven", "p2"), line("a3", "The team page shows who joined and when", "open"), line("a4", "An owner can remove a person", "open"), line("a5", "An invite can be used once", "proven", "p2"), line("a6", "Invites work over text message", "dropped", null, "this project has no text message service")];
-const goal = (id: string, o: O = {}): O => ({ program_id: id.padEnd(16, "0"), change_id: `program-${id.padEnd(16, "0")}`, goal: "Let teams share one account. Owners invite people, see who joined, and can remove them.", repo: "web", record: `.loki/milestones/${id.padEnd(16, "0")}.json`, wave: 2, state: "running", waiting_for: null,
+const RESUME_REVISION = "4".repeat(64);
+const goal = (id: string, o: O = {}): O => ({ resume_revision: RESUME_REVISION, program_id: id.padEnd(16, "0"), change_id: `program-${id.padEnd(16, "0")}`, goal: "Let teams share one account. Owners invite people, see who joined, and can remove them.", repo: "web", record: `.loki/milestones/${id.padEnd(16, "0")}.json`, wave: 2, state: "running", waiting_for: null,
   counts: {}, parts: PARTS, acceptance: promised(LINES), questions: [], answers: 1, wanted: o["state"] === "stopped" ? "stopped" : "running", stop_reason: null, usd_so_far: 4.2, cost_measured: 3, cost_runs: 5, elapsed_s: 8040, opened_by: { host: "studio", pid: 4242, this_host: true, alive: o["state"] !== "stopped" }, next: "Nothing to do. To steer it: loki answer --text \"<your direction>\" (the next round's planner reads it).", pull_request: null, ...o });
 const ASK = { part: "p4", run_id: "e10-p4", question: "Should a removed person keep the files they made?", answer_with: 'loki answer e10-p4 --text "<your answer>"' };
 const ASK2 = { part: "p5", run_id: "e10-p5", question: "Which languages should the help page have?", answer_with: 'loki answer e10-p5 --text "<your answer>"' };
@@ -79,6 +81,126 @@ const record = (g: O, codeOnly = false): string => renderToStaticMarkup(createEl
 const words = (html: string): string => html.replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 const idsOf = (goals: O[]): string[] => goals.map((g) => (g["program_id"] as string).replace(/0+$/, ""));
 const one = (g: O, o: O = {}): string => draw({ list: read(answer([g])), id: g["program_id"], one: read(g), ...o });
+const writerFixture = (() => {
+  const program = "a".repeat(16), repo = "acme/payments", request = "a69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf", operator = "ada";
+  const item_id = "q-b69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf", request_ref = "req-" + request;
+  const members = [
+    { alias: ".", host: "github.com", repo, base_ref: "refs/heads/main", base_sha: "b".repeat(40), start_sha: "b".repeat(40) },
+    { alias: "orders", host: "github.com", repo: "acme/orders", base_ref: "refs/heads/main", base_sha: "c".repeat(40), start_sha: "c".repeat(40) },
+  ];
+  const workspace_sha256 = createHash("sha256").update(JSON.stringify(["loki.goal.writers/1",
+    members.map(m => [m.alias, m.host, m.repo, m.base_ref, m.base_sha, m.start_sha])])).digest("hex");
+  const heads = ["d".repeat(40), "e".repeat(40)];
+  const heads_sha256 = createHash("sha256").update(JSON.stringify(["loki.goal.writer-heads/1",
+    members.map((m, i) => [m.alias, m.repo, heads[i]])])).digest("hex");
+  const assignment_sha256 = "2".repeat(64), composite_sha256 = "3".repeat(64), expectation_sha256 = "4".repeat(64);
+  const result_sha256 = "5".repeat(64), review_sha256 = "6".repeat(64);
+  const commits = members.map((m, i) => ({ id: m.repo, base: m.base_sha, head: heads[i]! }));
+  const assignment = { owner: operator, request_ref, expectation_sha256, assignment_sha256, workspace_sha256 };
+  const progress = { phase: "settled", lease_epoch: 1, worker_claim_sha256: "7".repeat(64), result_sha256, review_sha256,
+    heads_sha256, updated_at: at(1) };
+  const work = { state: "done", repo, item_id, operator, request_ref, assignment_sha256, workspace_sha256, program_id: program, progress };
+  const workspaceChecks = { checked: true, name: "orders", held: null, composite_sha256, expectation_sha256, members: commits, observations: [] };
+  const goal = { ...G.finished, goal: "Restore the order writers.", goal_sha256: program + "a".repeat(48), program_id: program, repo, fresh: true,
+    assignment_work: work, hub_request: { owner: "owner", request_ref: request, assignment }, workspace_checks: workspaceChecks };
+  const scope = { program, repo, item_id, result_sha256, assignment_sha256, workspace_sha256, heads_sha256, composite_sha256, members: commits };
+  const target = "orders", environment = "preview" as const;
+  const protected_members = members.map((m, i) => ({ ...m, head: heads[i]!, tree: String(1 + i).repeat(40),
+    archive_sha256: String(3 + i).repeat(64) }));
+  const approval = { target, environment, review_sha256, assignment_sha256, workspace_sha256, heads_sha256, composite_sha256,
+    protected_sha256: "a".repeat(64) };
+  const ready = { program, target, targets: [target], environment, rehearsal: true as const, ready: true, held: null, protected_members,
+    steps: commits.map(({ id, head }) => ({ service: id, commit: head })), approval };
+  const receipt = { ...approval, rehearsed: true as const, program, move_id: "ship-20261219T100000Z-a2b3c4" };
+  const terminal = { ...ready, ready: false, approval: undefined, receipt, writer_evidence: { item_id, result_sha256, repo } };
+  const recovery = { item_id, repo, request_ref, operator, updated_at: at(1), assignment_sha256, program_id: program, phase: "reconcile" as const,
+    settlement: { review_sha256, integrated_head: heads[0]!, composite_sha256, plan_revision: "8".repeat(64),
+      worker: "first", lease_epoch: 1 as const, workspace: { workspace_sha256, members }, heads_sha256, result_sha256 } };
+  const reconcile = { ...terminal, receipt: undefined, review_only: { ...approval, confirm_move: receipt.move_id } };
+  return { goal, scope, work, progress, workspaceChecks, ready, terminal, reconcile, recovery };
+})();
+
+function singleRehearsalFixture(now: number) {
+  const { goal, ready, scope, work } = writerFixture, { agreement, pending } = writerObservation(now);
+  const { workspace_sha256: _workspace, ...assignment } = goal.hub_request.assignment;
+  const { workspace_sha256: _workSpace, ...assigned } = work;
+  const { heads_sha256: _heads, review_sha256: _review, ...progress } = work.progress;
+  const { workspace_sha256: _scopeSpace, heads_sha256: _scopeHeads, ...basis } = scope;
+  const { workspace_sha256: _approvalSpace, heads_sha256: _approvalHeads, ...writerApproval } = ready.approval;
+  const member = ready.protected_members[0]!, single = { scope_kind: "single_repository" as const, single_sha256: "8".repeat(64) };
+  const approval = { ...writerApproval, ...single };
+  const workSingle = { ...assigned, ...single, composite_sha256: approval.composite_sha256, program_head: member.head, base_sha: member.base_sha, agreement,
+    progress: { ...progress, phase: "committed" as const, start_watch: "rq-20261219100100-a2b3c4d5", resume_watch: "rq-20261219100200-a2b3c4d5",
+      plan_revision: "7".repeat(64), hub_plan_sha256: "9".repeat(64), terminal: { assignment_sha256: approval.assignment_sha256,
+        outcome_id: agreement.id, output_sha256: work.progress.result_sha256, receipt_target: "3".repeat(64), receipt_digest: "4".repeat(64) } } };
+  const singleGoal = { ...goal, assignment_work: workSingle, workspace_checks: undefined,
+    hub_request: { ...goal.hub_request, assignment } };
+  const writer_evidence = { ...pending.writer_evidence, ...single };
+  const preview = { ...ready, ...single, approval, protected_members: [member], steps: ready.steps.slice(0, 1), writer_evidence };
+  const receipt = { ...approval, environment: pending.environment, move_id: pending.receipt.move_id, program: pending.program, rehearsed: true as const };
+  const staged = { ...pending, ...single, receipt, protected_members: [member], steps: preview.steps, writer_evidence };
+  return { goal: singleGoal, scope: { ...basis, ...single, members: scope.members.slice(0, 1), agreement }, preview, staged, agreement };
+}
+
+function requesterHistoryFixture(now: number) {
+  const { recovery } = writerFixture, agreement_sha256 = "8".repeat(64);
+  const time = (offset: number) => new Date(now + offset).toISOString();
+  return { item_id: recovery.item_id, request_ref: recovery.request_ref, repo: recovery.repo, project: "checkout",
+    title: "Verify refund behavior", created_at: time(-500_000), updated_at: time(-400_000), observer_configured: true,
+    phase: "committed" as const, agreement_sha256,
+    agreement: { metric: "refund_errors", baseline: 2, direction: "decrease" as const, target: 0, window_seconds: 60 },
+    outcome_history: { scope: "rehearsal" as const, environment: "staging" as const, state: "met" as const, generation: 2,
+      value: 0, samples: 21, observed_at: time(-2_000), expires_at: time(-1_000), prior_misses: 1, agreement_sha256, evidence_sha256: "d".repeat(64) },
+    rehearsal_evidence: { agreement_sha256, evidence_sha256: "d".repeat(64), installation_sha256: "a".repeat(64),
+      release_sha256: "b".repeat(64), deployed_at: time(-200_000), incident: { state: "target_restored" as const,
+        miss_sha256: "c".repeat(64), missed_at: time(-100_000), repair_sha256: "e".repeat(64), reported_at: time(-80_000),
+        restored_sha256: "d".repeat(64), restored_at: time(-1_900) } } };
+}
+
+// These are public Hub projections. The UI checks shape and readback. The
+// live writer fixture in control-queue exercises the observer signature.
+function writerObservation(now: number) {
+  const { goal, terminal, work } = writerFixture;
+  const when = (seconds: number) => new Date(now + seconds * 1000).toISOString();
+  const record = (seconds: number, suffix: string) => "ship-" + when(seconds).replace(/[-:]/g, "").slice(0, 15) + "Z-" + suffix;
+  const environment = "staging" as const, target = terminal.target;
+  const receipt = { ...terminal.receipt, environment, move_id: record(-240, "111111"), review_sha256: "1".repeat(64) };
+  const observer = { observer_sha256: "9".repeat(64), target, environment, min_samples: 2, max_age_s: 600 };
+  const agreement = { id: goal.hub_request.assignment.expectation_sha256, goal_sha256: goal.goal_sha256, owner: work.operator,
+    request_ref: work.request_ref, metric: "order_errors", baseline: 1, direction: "decrease" as const, target: 0, window_seconds: 60,
+    observer, observation: "pending" as const };
+  const assigned = { ...goal, hub_consent: "approved", assignment_work: { ...work, agreement } };
+  const boundary = { boundary_sha256: "b".repeat(64), installation_sha256: "c".repeat(64), release_sha256: receipt.protected_sha256,
+    expectation_sha256: agreement.id, goal_sha256: agreement.goal_sha256 };
+  const deployed_at = when(-240);
+  const observation = { ...boundary, deployed_at, observer_sha256: observer.observer_sha256, next_generation: 1, observation: "pending" as const };
+  const pending = { ...terminal, environment, receipt, observation };
+  const window = (generation: number, value: number, end: number) => {
+    const report = { schema: "loki.outcome-window/1" as const, boundary_sha256: boundary.boundary_sha256, generation,
+      started_at: when(end - 60), ended_at: when(end), observed_at: when(end + 1), samples: 3, value, complete: true as const,
+      signature: "ab".repeat(64) };
+    const { signature: _signature, complete: _complete, schema: _schema, ...fields } = report;
+    const sha256 = createHash("sha256").update(JSON.stringify([report.schema, report.boundary_sha256, generation,
+      report.started_at, report.ended_at, report.observed_at, report.samples, value, true])).digest("hex");
+    const measurement = { ...fields, ...boundary, target, environment, move: receipt.move_id, scope: "rehearsal" as const,
+      composite_sha256: receipt.composite_sha256, sha256, record: record(end + 2, generation === 1 ? "222222" : "444444"),
+      timing: { deployed_at, admitted_at: when(end + 2) }, expires_at: when(end + observer.max_age_s), prior_misses: generation - 1 };
+    return { report, measurement };
+  };
+  const first = window(1, 1, -120), second = window(2, 0, -10);
+  const point = (m: typeof first.measurement) => ({ record: m.record, sha256: m.sha256, admitted_at: m.timing.admitted_at, generation: m.generation });
+  const incident = { state: "open", miss: first.measurement.record, miss_sha256: first.measurement.sha256,
+    opened_at: first.measurement.timing.admitted_at, origin: point(first.measurement) };
+  const repair = { reference: "fix-42", by: "owner", reported_at: when(-100), record: record(-100, "333333") };
+  const missed = { ...pending, observation: { ...observation, observation: "missed", next_generation: 2, measurement: { ...first.measurement, incident } } };
+  const waiting = { ...missed, observation: { ...missed.observation, measurement: { ...first.measurement,
+    incident: { ...incident, state: "awaiting_observation", repair } } } };
+  const restored = { ...point(second.measurement), started_at: second.measurement.started_at };
+  const recovered = { ...pending, observation: { ...observation, next_generation: 3, observation: "met",
+    measurement: { ...second.measurement, incident: { ...incident, state: "target_restored", repair, restored_by: restored.record, restored },
+      timing: { ...second.measurement.timing, first_met_at: restored.admitted_at, first_restored_at: restored.admitted_at } } } };
+  return { assigned, agreement, pending, missed, waiting, recovered, first: first.report, second: second.report };
+}
 /** A section of the page, by its name. */
 const block = (html: string, title: string): string => { const i = html.indexOf(`<section class="lk-sect" aria-label="${title}"`); ok(i >= 0, `no section "${title}"`); return html.slice(i, html.indexOf("</section>", i)); };
 const li = (html: string, text: string): string => { const m = [...html.matchAll(/<li[\s>][\s\S]*?<\/li>|<tr data-row[\s\S]*?<\/tr>/g)].find((x) => x[0].includes(text.replace(/'/g, "&#x27;"))); ok(m, `no row "${text}"`); return m![0]; };
@@ -89,6 +211,109 @@ await leg("workspace: a failed refresh hides the old commit and leaves the goal'
   has(fresh, head); has(fresh, "No workspace test was recorded.");
   hasNot(stale, head); has(stale, "The workspace checks could not be refreshed."); hasNot(stale, "Review the pull request when you are ready.");
   hasNot(one(G.finished), "Workspace checks");
+});
+
+await leg("customer outcome uses exact goal identity and only renders a current scoped measurement as met", async () => {
+  const { goalOutcomeView } = await import(join(CP, "src/server/routes/programs.ts"));
+  const { outcomeId, programKey } = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+  const goal_sha256 = programKey(String(G.finished.goal)), program_id = goal_sha256.slice(0, 16);
+  const expectation = { goal_sha256, request_ref: "checkout-7", owner: "payments", metric: "order_errors",
+    baseline: 1, direction: "decrease" as const, target: 0, window_seconds: 60,
+    observer: { public_key: "8".repeat(64), max_age_s: 120, min_samples: 2, target: "checkout", environment: "staging" as const } };
+  const id = outcomeId(expectation);
+  const measurement = { goal_sha256, expectation_sha256: id, composite_sha256: "a".repeat(64),
+    release_sha256: "b".repeat(64), installation_sha256: "c".repeat(64), boundary_sha256: "d".repeat(64),
+    scope: "deployment", move: "ship-20261219T115700Z-123456", record: "ship-20261219T115910Z-abcdef",
+    target: "checkout", environment: "staging", value: 0, samples: 2, generation: 2, sha256: "e".repeat(64),
+    started_at: at(2), ended_at: at(1), observed_at: at(1), expires_at: at(-1), prior_misses: 1,
+    signature: "never-export", observer_report: { file: "/private-window" } };
+  const miss = { miss: "ship-20261219T115610Z-000001", miss_sha256: "9".repeat(64), opened_at: at(4) };
+  const repair = { record: "ship-20261219T115710Z-000002", reference: "ticket-42", reported_at: at(3) };
+  const raw = { ...expectation, id, observation: "met", measurement: { ...measurement,
+    incident: { ...miss, state: "target_restored", repair, restored_by: measurement.record } } };
+  const outcome = goalOutcomeView(raw, goal_sha256, NOW);
+  ok(outcome, "canonical outcome projected");
+  for (const secret of [expectation.observer.public_key, "never-export", "/private-window"]) hasNot(JSON.stringify(outcome), secret);
+  eq(goalOutcomeView(raw, "1".repeat(64)), null, "different goal cannot reuse outcome");
+  eq(goalOutcomeView({ ...raw, measurement: { ...measurement, expectation_sha256: "2".repeat(64) } }, goal_sha256, NOW)?.observation,
+    "unavailable", "different expectation cannot carry a measurement");
+  eq(goalOutcomeView(raw, goal_sha256, NOW - 120_000)?.observation, "unavailable", "future report refused");
+  eq(goalOutcomeView(raw, goal_sha256, NOW + 60_000)?.observation, "stale", "expiry boundary is exclusive");
+  const g = { ...G.finished, goal_sha256, program_id, ledger: { outcome, lines: [], shown: 0, open: 0, dropped: 0, asks: { total: 0, open: [] }, days: null } };
+  const confirmed = one(g);
+  has(confirmed, "Target met in this window"); has(confirmed, "1 earlier observation window missed the target");
+  for (const state of [read({ ...g, fresh: false }), read(g, { loading: true }), read(g, { error: "Forbidden", status: 403 })])
+    hasNot(one(g, { one: state }), "Target met in this window");
+  eq(goalOutcomeView({ ...raw, measurement }, goal_sha256, NOW)?.observation, "unavailable", "missing incident cannot prove recovery");
+  const withIncident = (incident: O, options: O = {}) => goalOutcomeView({ ...raw,
+    measurement: { ...measurement, ...options, incident } }, goal_sha256, NOW);
+  const repaired = withIncident({ ...miss, state: "target_restored", repair: { ...repair, private_note: "never-export-repair" },
+    restored_by: measurement.record });
+  const incidentGoal = (outcome: O | null) => ({ ...g, ledger: { ...g.ledger, outcome } });
+  has(one(incidentGoal(repaired)), "A fresh independent window met the target after the incident.");
+  hasNot(JSON.stringify(repaired), "never-export-repair");
+  hasNot(one(incidentGoal(repaired), { one: read({ ...incidentGoal(repaired), fresh: false }) }), "A fresh independent window met the target after the incident.");
+  const early = withIncident({ ...miss, state: "target_restored", repair: { ...repair, reported_at: at(1) }, restored_by: measurement.record });
+  eq(early?.observation, "unavailable", "a window started before the reported repair cannot restore the target");
+  const unconfirmed = withIncident({ ...miss, state: "awaiting_observation", repair });
+  eq(unconfirmed?.observation, "unavailable", "a passing value cannot use an unresolved incident");
+  const waiting = goalOutcomeView({ ...raw, observation: "missed", measurement: { ...measurement, value: 1,
+    incident: { miss: measurement.record, miss_sha256: measurement.sha256, opened_at: at(1),
+      state: "awaiting_observation", repair: { ...repair, reported_at: at(0) } } } }, goal_sha256, NOW);
+  hasNot(one(incidentGoal(waiting)), "Target met in this window");
+  has(one(incidentGoal(waiting)), "Operator repair reference recorded. Awaiting a qualifying independent window.");
+  const priorRestored = { record: "ship-20261219T115540Z-000005", sha256: "7".repeat(64),
+    generation: 2, started_at: at(6), admitted_at: at(5) };
+  const recoveryMiss = { ...miss, opened_at: at(8) }, recoveryRepair = { ...repair, reported_at: at(7), by: "Dana" };
+  const timing = { deployed_at: at(10), goal_opened_at: at(20), admitted_at: at(1), first_met_at: at(5), first_restored_at: at(5), secret: "drop-timing" };
+  const recoveredIncident = { ...recoveryMiss, state: "target_restored", repair: recoveryRepair, restored: priorRestored, restored_by: priorRestored.record };
+  const retained = withIncident(recoveredIncident, { timing, generation: 3 });
+  const retainedMeasure = (retained?.measurement ?? {}) as O;
+  eq([(retainedMeasure.incident as O)?.restored_by, (retainedMeasure.timing as O)?.first_restored_at], [priorRestored.record, at(5)],
+    "later fresh observation retains the first qualifying recovery and exact timing");
+  hasNot(JSON.stringify(retained), "drop-timing");
+  eq(withIncident({ ...recoveredIncident, restored_by: measurement.record }, { timing, generation: 3 })?.observation,
+    "unavailable", "mismatched earlier recovery receipt is refused");
+  eq(withIncident(recoveredIncident, { timing: { ...timing, admitted_at: at(-1) }, generation: 3 })?.observation,
+    "unavailable", "future admission cannot establish a current outcome");
+  const replacement = { scope: "rehearsal", goal_sha256, expectation_sha256: id, move: measurement.move,
+    composite_sha256: measurement.composite_sha256, release_sha256: measurement.release_sha256,
+    installation_sha256: measurement.installation_sha256, boundary_sha256: measurement.boundary_sha256,
+    target: "checkout", environment: "staging", deployed_at: at(3), state: "awaiting_reference",
+    source: { move: "ship-20261219T115500Z-000042", boundary_sha256: "4".repeat(64), installation_sha256: "5".repeat(64),
+      composite_sha256: "6".repeat(64), release_sha256: "7".repeat(64), ...miss } };
+  const pending = (supplied: O, observation = "pending") =>
+    goalOutcomeView({ ...expectation, id, observation, replacement: supplied }, goal_sha256, NOW);
+  eq(((pending(replacement)?.replacement ?? {}) as O).move, replacement.move, "pending replacement is shown without inventing a measurement");
+  for (const override of [{ scope: "deployment" }, { expectation_sha256: "1".repeat(64) }, { environment: "preview" },
+    { deployed_at: at(-1) }, { release_sha256: replacement.source.release_sha256 },
+    { composite_sha256: replacement.source.composite_sha256 }, { target: "other" }])
+    eq(pending({ ...replacement, ...override })?.replacement, undefined, "incorrect replacement cannot provide a recovery action");
+  eq(pending(replacement, "stale")?.replacement, undefined, "stale replacement cannot provide a recovery action");
+  const first = { record: measurement.record, sha256: measurement.sha256, started_at: measurement.started_at,
+    admitted_at: at(1), state: "missed" };
+  const missedAgain = { ...replacement, state: "missed_again", first_window: first };
+  const afterReplacement = (replacement: O, passed = false) => goalOutcomeView({ ...expectation, id, replacement,
+    observation: passed ? "met" : "missed", measurement: { ...measurement, scope: "rehearsal", generation: 1,
+      prior_misses: 0, timing: { deployed_at: at(3), admitted_at: at(1), ...(passed ? { first_met_at: at(1) } : {}) },
+      ...(passed ? {} : { value: 1, incident: { state: "open", miss: first.record, miss_sha256: first.sha256, opened_at: first.admitted_at } }) }
+  }, goal_sha256, NOW);
+  eq(afterReplacement(missedAgain)?.observation, "missed", "a negative first window remains visible without an operator repair");
+  eq((afterReplacement(missedAgain)?.replacement as O)?.state, "missed_again", "the prior installation is retained alongside the new miss");
+  const restored = { ...replacement, state: "restored", first_window: { ...first, state: "met" } };
+  eq(afterReplacement(restored, true)?.observation, "unavailable", "a positive first window alone cannot clear the prior miss");
+  eq(afterReplacement({ ...restored, repair }, true)?.observation, "met", "an exact earlier repair and later measured first window are reported");
+  eq(afterReplacement({ ...restored, repair: { ...repair, reported_at: at(1) } }, true)?.observation, "unavailable",
+    "a repair accepted after the fresh window began cannot receive credit");
+  const other = { ...g, repo: "another checkout" };
+  const switched = draw({ list: read(answer([g, other])), one: read(g), id: program_id, repo: other.repo });
+  hasNot(switched, "Target met in this window");
+  hasNot(one(g, { one: read(g, { error: "Forbidden", status: 403 }) }), String(measurement.sha256));
+  hasNot(one({ ...g, workspace_checks: { checked: false, held: "unavailable" } }), "Target met in this window");
+  hasNot(one({ ...g, workspace_checks: { checked: true, name: "checkout", held: "approval withdrawn", expectation_sha256: id,
+    composite_sha256: measurement.composite_sha256, members: [], observations: [] } }), "Target met in this window");
+  hasNot(one({ ...g, workspace_checks: { checked: true, name: "checkout", held: null, expectation_sha256: id,
+    composite_sha256: "6".repeat(64), members: [], observations: [] } }), "Target met in this window");
 });
 
 await leg("G1 one row per goal: its first sentence, its repository, a chip in words and one plain sentence for every state", () => {
@@ -169,6 +394,28 @@ await leg("G7 loading, an error, a goal that is gone and the wrong machine each 
   has(draw({ list: read(answer([G.working])), id: idOf0(G.working), one: read(G.working) }), 'class="lk-btn lk-plain lk-tap" href="#needs"');
 });
 
+await leg("a finished build stays out of Delivered until its attached outcome is currently evidenced", async () => {
+  const { goalBucket, goalOutcomeFinish } = await import(join(CP, "src/server/routes/programs.ts"));
+  const { needsOfGoal } = await import(join(CP, "src/server/routes/needs.ts"));
+  const { goalLine } = await import(join(UI, "src/lib/model.ts"));
+  const future = new Date(Date.now() + 60_000).toISOString(), expired = new Date(Date.now() - 1000).toISOString();
+  const build = { ...G.finished, outcome_required: true };
+  const scenario = (observation: string, value: number, expires_at = future, scope = "deployment") => ({
+    ...build, ledger: { outcome: { observation, direction: "decrease", target: 0,
+      measurement: { value, expires_at, scope, environment: "staging", sha256: "1".repeat(64) } } },
+  });
+  const met = scenario("met", 0), missed = scenario("missed", 1), stale = scenario("missed", 1, expired);
+  const pending = { ...build, ledger: { outcome: { observation: "pending" } } }, bad = { ...build, ledger: { outcome: null } };
+  eq([G.finished, met, missed, stale, pending, bad, scenario("met", 0, future, "rehearsal")].map(g => goalBucket(g)),
+    ["delivered", "delivered", "needs", "history", "history", "history", "history"], "only a fresh measured deployment can deliver the explicit outcome");
+  const view = (g: O) => ({ ...g, bucket: goalBucket(g), outcome_finish: goalOutcomeFinish(g) });
+  has(goalLine(view(met)), "met in staging"); has(goalLine(view(stale)), "last measurement missed");
+  has(gp.sentenceOf(view(pending)), "awaiting measurement"); has(gp.nextOf(view(missed)), "linked incident");
+  const waits = needsOfGoal(view(missed), () => null);
+  eq(waits.map((n: any) => n.actions.map((a: any) => [a.id, a.label])), [[["open", "Open outcome evidence"]]],
+    "a finished miss offers evidence instead of continuing the build");
+});
+
 await leg("G8 no percent, no sample text, no score and no estimate; a question is above everything else, and a finished goal has nothing to press", () => {
   for (const g of Object.values(G)) { const t = words(draw({ list: read(answer(Object.values(G))), id: g["program_id"], one: read(g), codeOnly: true })); const m = /.{0,20}(%|\bsample|\bdemo\b|lorem|\bscore|\blevel|estimate|remaining|time left).{0,20}/i.exec(t); ok(!m, `a word that does not belong: ${m?.[0]}`); ok(!/<progress|role="progressbar"/.test(draw({ list: read(answer([g])) })), "a progress bar"); }
   const a = one(G.asking), order = ["Waiting on you", "What the goal promised", "Parts", "Step in", "Details"].map((x) => a.indexOf(`aria-label="${x}"`)); ok(order.every((x, i) => x > 0 && (i === 0 || x > order[i - 1]!)), `the order ${order.join()}`); has(words(a), "About the part: Let an owner remove a person"); has(a, ASK.question);
@@ -178,6 +425,554 @@ await leg("G8 no percent, no sample text, no score and no estimate; a question i
   const long = goal("a1", { goal: `Share an account. ${"More words about it. ".repeat(60)}` }); has(words(one(long)), "The whole goal Share an account. More words"); has(one(G.working), "Let teams share one account.</h1>"); has(words(block(one(G.working), "The goal")), "Owners invite people, see who joined, and can remove them."); eq(words(one(G.working)).split("Let teams share one account.").length, 2, "its first sentence is not said twice");
   const evil = one(goal("a1", { goal: "<img src=x onerror=alert(1)>", pull_request: { url: "javascript:alert(1)", draft: null } })); ok(!/<img|href="javascript/.test(evil), "markup from a record was drawn");
   const src = readFileSync(join(UI, "src/components/Goals.tsx"), "utf8") + readFileSync(import.meta.path, "utf8"); ok(!/[\u2013\u2014]|\p{Extended_Pictographic}/u.test(src), "a dash or picture character in the source");
+});
+await leg("G8b a linked stopped goal distinguishes planning, Go recorded and an unavailable request", () => {
+  const request_ref = "a69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf";
+  const linked = { ...G.stopped, hub_request: { owner: "owner", request_ref } };
+  const planning = words(one({ ...linked, hub_consent: "awaiting", plan_waits: false }));
+  has(planning, "Continue planning"); has(planning, "Building waits"); has(planning, request_ref);
+  const waiting = words(one({ ...linked, hub_consent: "awaiting", plan_waits: true }));
+  has(waiting, "Review the plan"); hasNot(waiting, "Continue local goal");
+  const recorded = words(one({ ...linked, hub_consent: "recorded", plan_waits: false }));
+  has(recorded, "Continue local goal"); has(recorded, "Hub recorded your Go"); has(recorded, "without opening a pull request automatically");
+  const unavailable = words(one({ ...linked, request_unavailable: true }));
+  has(unavailable, "Refresh goal"); hasNot(unavailable, "Continue local goal"); hasNot(unavailable, request_ref);
+  const assignment = { owner: "delegate-ops", request_ref: "assigned-order-8", expectation_sha256: "1".repeat(64), assignment_sha256: "2".repeat(64) };
+  const delegated = words(one({ ...linked, hub_consent: "recorded", hub_request: { ...linked.hub_request, assignment } }));
+  has(delegated, "Machine owner"); has(delegated, "delegate-ops"); has(delegated, "assigned-order-8"); has(delegated, request_ref); has(delegated, "Open the original worker assignment"); hasNot(delegated, "Continue local goal");
+  const missingRecord = words(one({ ...linked, hub_consent: "recorded", resume_revision: undefined }));
+  has(missingRecord, "confirm its saved record and checkout"); hasNot(missingRecord, "Continue local goal");
+  const scoped = { ...linked, hub_consent: "recorded", hub_request: { ...linked.hub_request, assignment },
+    assignment_work: { state: "leased", repo: "acme/payments", item_id: "q-payments-9", change_id: "change-payment",
+      operator: assignment.owner, request_ref: assignment.request_ref, assignment_sha256: assignment.assignment_sha256,
+      agreement: { metric: "wrong_amounts", direction: "decrease", baseline: 5, target: 1, window_seconds: 90 } } };
+  const active = one(scoped, { onAssignmentOpen: () => undefined });
+  for (const fact of ["Worker lease confirmed", "acme/payments", "q-payments-9", "wrong_amounts", "90 seconds", "still has to confirm it"]) has(active, fact);
+  has(active, "Open assigned run"); hasNot(active, "#work/change-payment"); hasNot(active, "Continue local goal");
+  const progress = { phase: "approved", lease_epoch: 1, worker_claim_sha256: "3".repeat(64),
+    start_watch: "rq-20260101000000-abcdef12", plan_revision: "4".repeat(64), hub_plan_sha256: "5".repeat(64),
+    updated_at: "2026-01-01T00:00:01.000Z" };
+  const withProgress = (state: string, change = {}) => ({ ...scoped, assignment_work: { ...scoped.assignment_work, state,
+    progress: { ...progress, ...change } } });
+  const approved = one(withProgress("leased"));
+  for (const fact of ["Owner approved the plan", "Assignment trace references", "Lease epoch", "Owner start watch",
+    progress.start_watch, progress.plan_revision, progress.hub_plan_sha256]) has(approved, fact);
+  has(approved.toLowerCase(), `datetime="${progress.updated_at.toLowerCase()}"`);
+  hasNot(approved, "Continue local goal");
+  const paused = one(withProgress("paused"));
+  has(paused, "Work is paused"); hasNot(paused, "Owner approved the plan"); hasNot(paused, progress.start_watch);
+  const committed = one(withProgress("done", { phase: "committed", result_sha256: "6".repeat(64) }));
+  has(committed, "Worker result recorded"); has(committed, "Worker result digest"); has(committed, "does not measure the goal");
+  const settled = { phase: "settled", result_sha256: "6".repeat(64), review_sha256: "7".repeat(64) };
+  const reopened = one(withProgress("done", settled));
+  has(reopened, "Owner recorded existing signed local output"); has(reopened, "Settlement review digest");
+  has(reopened, "does not measure the goal"); hasNot(reopened, "Worker result recorded");
+  hasNot(one(withProgress("done", { ...settled, review_sha256: undefined })), "Owner recorded existing signed local output");
+  hasNot(one(withProgress("leased", settled)), "Owner recorded existing signed local output");
+  const unknownDone = one(withProgress("done", { phase: "committed", result_sha256: "invalid" }));
+  has(unknownDone, "Queue item marked done"); hasNot(unknownDone, "Worker result recorded");
+  const reconciliation = one(withProgress("done", { phase: "reconcile" }));
+  has(reconciliation, "Worker result needs reconciliation"); hasNot(reconciliation, "Worker result recorded");
+  hasNot(reconciliation, "Review retained assignments");
+  has(one(withProgress("done", { phase: "reconcile" }), { assignmentOwner: true }), "#goal/assignments");
+  const future = one(withProgress("leased", { updated_at: "2099-01-01T00:00:01.000Z" }));
+  has(future, "Worker lease confirmed"); hasNot(future, "Owner approved the plan");
+  const malformedWatch = one(withProgress("leased", { start_watch: "<secret>" }));
+  hasNot(malformedWatch, "Owner start watch"); hasNot(malformedWatch, "&lt;secret&gt;");
+  const revoked = one({ ...scoped, hub_request: undefined, hub_consent: undefined, request_unavailable: true,
+    assignment_work: { ...scoped.assignment_work, state: "access_unavailable", progress } }, { onAssignmentOpen: () => undefined });
+  has(revoked, "Operator access unavailable"); hasNot(revoked, "Worker lease confirmed"); hasNot(revoked, "Continue local goal");
+  hasNot(revoked, "Open assigned run"); hasNot(revoked, "Assignment trace references");
+  const stale = one(scoped, { one: read({ ...withProgress("leased"), fresh: false }) });
+  hasNot(stale, "q-payments-9"); hasNot(stale, "Open assigned run"); hasNot(stale, "Continue local goal");
+  hasNot(stale, "Assignment trace references");
+  const malformed = words(one({ ...linked, hub_consent: "recorded", hub_request: { ...linked.hub_request, assignment: { ...assignment, assignment_sha256: "invalid" } } }));
+  has(malformed, "Refresh goal"); hasNot(malformed, "Continue local goal"); hasNot(malformed, assignment.request_ref);
+});
+
+await leg("G8history requester outcome requires a matching retained agreement, terminal phase and defensible dates", () => {
+  const row = requesterHistoryFixture(NOW), o = row.outcome_history;
+  eq(wl.requestedOutcomeHistory(row, NOW), o, "a dated elapsed rehearsal remains historical evidence");
+  eq(wl.requestedOutcomeHistory({ ...row, phase: "settled", outcome_history: { ...o, value: 1, state: "missed" } }, NOW)?.state,
+    "missed", "a retained miss is independent of how the worker result was recorded");
+  for (const changed of [
+    { phase: "executing" }, { observer_configured: false }, { agreement_sha256: "f".repeat(64) },
+    { outcome_history: { ...o, value: 1 } }, { outcome_history: { ...o, samples: 0 } },
+    { outcome_history: { ...o, prior_misses: 2 } }, { outcome_history: { ...o, environment: "production" } },
+    { outcome_history: { ...o, observed_at: o.expires_at } }, { outcome_history: { ...o, observed_at: new Date(NOW + 1).toISOString() } },
+    { outcome_history: { ...o, evidence_sha256: "0".repeat(64) } },
+  ]) eq(wl.requestedOutcomeHistory({ ...row, ...changed } as typeof row, NOW), undefined, "unknown, foreign or contradictory evidence stays held");
+  const e = row.rehearsal_evidence, i = e.incident;
+  eq(wl.requestedRehearsalEvidence(row, NOW), e, "first signed restoration can be admitted after its observation time");
+  const { restored_at: _at, restored_sha256: _sha, ...reported } = i;
+  eq(wl.requestedRehearsalEvidence({ ...row, outcome_history: { ...o, value: 1, state: "missed" },
+    rehearsal_evidence: { ...e, incident: { ...reported, state: "awaiting_observation" } } }, NOW)?.incident?.state,
+  "a repair reference beside a miss can only await fresh observation");
+  for (const changed of [
+    { ...e, agreement_sha256: "f".repeat(64) }, { ...e, evidence_sha256: "f".repeat(64) },
+    { ...e, installation_sha256: "0".repeat(64) }, { ...e, deployed_at: o.expires_at },
+    { ...e, incident: { ...i, restored_sha256: i.miss_sha256 } },
+    { ...e, incident: { ...i, restored_at: i.missed_at } },
+  ]) eq(wl.requestedRehearsalEvidence({ ...row, rehearsal_evidence: changed }, NOW), undefined, "mixed or impossible timeline is withheld");
+});
+
+await leg("G8single the owner can review one protected archive behind its exact committed worker receipt", async () => {
+  const { goal, scope, preview, staged, agreement } = singleRehearsalFixture(NOW);
+  const learning = await import(join(UI, "src/components/Learning.tsx"));
+  has(one(goal, { assignmentOwner: true }), "Review local targets");
+  hasNot(one(goal, { assignmentOwner: false }), "Review local targets");
+  hasNot(one(goal, { assignmentOwner: true, one: read({ ...goal, fresh: false }) }), "Review local targets");
+  for (const changed of [
+    { ...goal.assignment_work, state: "held" },
+    { ...goal.assignment_work, base_sha: goal.assignment_work.program_head },
+    { ...goal.assignment_work, progress: { ...goal.assignment_work.progress, terminal: undefined } },
+    { ...goal.assignment_work, progress: { ...goal.assignment_work.progress, phase: "settled" } },
+    { ...goal.assignment_work, workspace_sha256: "2".repeat(64) },
+  ]) hasNot(one({ ...goal, assignment_work: changed }, { assignmentOwner: true }), "Review local targets");
+  ok(gp.matchesRehearsal(preview, scope, "preview"), "one exact archive can be reviewed within the explicit single scope");
+  ok(gp.matchesRehearsal(staged, scope, "staging"), "same single scope admits exact isolated staging receipt");
+  ok(gp.currentObservation(staged, agreement, NOW), "original stage and observer permit local measurement");
+  ok(learning.localEvidence(staged, scope.repo, scope.program, staged.target, "staging", NOW), "Learning reopens the exact single protected archive");
+  for (const bad of [
+    { ...preview, scope_kind: undefined, single_sha256: undefined },
+    { ...preview, approval: { ...preview.approval, workspace_sha256: "2".repeat(64) } },
+    { ...preview, protected_members: [{ ...preview.protected_members[0]!, head: "b".repeat(40) }] },
+    { ...preview, steps: [...preview.steps, preview.steps[0]!] },
+    { ...preview, writer_evidence: { ...preview.writer_evidence, single_sha256: "3".repeat(64) } },
+  ]) ok(!gp.matchesRehearsal(bad as typeof preview, scope, "preview"), "mixed scope, mismatched result or wrong archive cannot enable preview");
+  ok(!gp.currentObservation({ ...staged, observation: { ...staged.observation, observer_sha256: "f".repeat(64) } }, agreement, NOW),
+    "a changed observer cannot admit single-repository evidence");
+  ok(!learning.localEvidence(staged, scope.repo, scope.program, staged.target, "preview", NOW), "a staging receipt cannot answer a preview link");
+});
+
+await leg("G8rehearsal only the current owner sees controls for the exact two terminal writers", () => {
+  const { goal, scope, work, workspaceChecks, ready, terminal } = writerFixture;
+  const owner = { assignmentOwner: true };
+  const show = (g: O, props: O = {}) => one(g, { ...owner, ...props });
+  has(show(goal), "Local delivery rehearsal");
+  has(show(goal), "Review local targets");
+  has(show(goal), 'aria-label="Goal evidence"');
+  for (const target of ["hub-request", "assignment", "workspace", "rehearsal", "outcome", "parts"]) {
+    has(show(goal), `aria-controls="goal-${target}"`);
+    has(show(goal), `<h2 id="goal-${target}"`);
+  }
+  hasNot(show(goal, { assignmentOwner: false }), 'aria-controls="goal-rehearsal"');
+  const held = show({ ...goal, assignment_work: { ...work, state: "held" } });
+  has(block(held, "Result"), "Queue item held");
+  has(block(held, "What to do now"), "Check retained evidence");
+  hasNot(held, 'aria-controls="goal-rehearsal"');
+  const { agreement } = writerObservation(NOW);
+  const archivedWork = { ...work, agreement, approval_history: { state: "retained", revision: "b".repeat(64), outcome_id: agreement.id } };
+  const historical = { ...goal, hub_request: undefined, request_unavailable: true, assignment_work: archivedWork };
+  const savedApproval = show(historical);
+  has(savedApproval, "Original plan approval"); has(savedApproval, "The original worker lease ended");
+  has(savedApproval, archivedWork.approval_history.revision);
+  for (const action of ["Review local targets", "Record approval receipt", "Continue local goal", "Rehearse staging"])
+    hasNot(savedApproval, action);
+  hasNot(show(historical, { assignmentOwner: false }), "Original plan approval");
+  hasNot(show(historical, { one: read(historical, { loading: true }) }), "Original plan approval");
+  for (const change of [{ state: "leased" }, { state: "access_unavailable" }, { request_ref: "foreign" },
+    { agreement: { ...agreement, id: "f".repeat(64) } }, { agreement: { ...agreement, goal_sha256: "1".repeat(64) } },
+    { progress: { ...work.progress, plan_revision: "d".repeat(64) } }])
+    hasNot(show({ ...historical, assignment_work: { ...archivedWork, ...change } }), "Original plan approval");
+  const noProof = show({ ...goal, assignment_work: { ...work, progress: undefined } });
+  has(block(noProof, "What to do now"), "no confirmed worker result");
+  has(noProof, "Check assignment");
+  const stale = show(goal, { one: read({ ...goal, fresh: false }) });
+  has(block(stale, "Result"), "worker result is unconfirmed");
+  const resuming = { ...goal, state: "running" };
+  const refreshing = show(resuming, { one: read(resuming, { loading: true }) });
+  has(refreshing, "Assignment unconfirmed");
+  hasNot(refreshing, "Merge locally and preview");
+  const scopeChanged = { ...resuming, workspace_checks: { ...workspaceChecks, held: "changed" } };
+  has(show(scopeChanged), "Check workspace");
+  hasNot(show(scopeChanged), "Review local targets");
+  hasNot(stale, 'aria-controls="goal-assignment"');
+  hasNot(show(goal), "Merge locally and preview");
+  hasNot(show(goal, { assignmentOwner: false }), "Local delivery rehearsal");
+  hasNot(show(goal, { one: read({ ...goal, fresh: false }) }), "Local delivery rehearsal");
+  ok(/<button[^>]+aria-disabled="true"[^>]*>Review local targets<\/button>/.test(show(goal, { one: read(goal, { loading: true }) })),
+    "refreshing goal detail keeps the review action disabled");
+  for (const unrelated of [
+    { ...goal, assignment_work: { ...work, program_id: "f".repeat(16) } },
+    { ...goal, assignment_work: { ...work, workspace_sha256: "0".repeat(64) } },
+    { ...goal, assignment_work: { ...work, state: "access_unavailable" } },
+    { ...goal, assignment_work: { ...work, progress: { ...work.progress, heads_sha256: undefined } } },
+    { ...goal, workspace_checks: { ...workspaceChecks, members: workspaceChecks.members.slice(0, 1) } },
+    { ...goal, workspace_checks: { ...workspaceChecks, members: [workspaceChecks.members[0], workspaceChecks.members[0]] } },
+    { ...goal, workspace_checks: { ...workspaceChecks, held: "another writer is missing" } },
+  ]) hasNot(show(unrelated), "Local delivery rehearsal");
+  ok(gp.matchesRehearsal(ready, scope, "preview"), "the ready plan matches both exact revisions");
+  ok(gp.matchesRehearsal(terminal, scope, "preview", ready.target), "the owner can reopen the exact terminal receipt");
+  const { reconcile } = writerFixture;
+  ok(gp.matchesRehearsal(reconcile, scope, "preview"), "a lost Hub write offers receipt-only reconciliation");
+  const held = { ...ready, ready: false, approval: undefined, held: "No target exists on the other writer." };
+  ok(gp.matchesRehearsal(held, scope, "preview"), "held evidence can be shown without authorizing a mutation");
+  ok(gp.matchesRehearsal({ ...held, target: "", targets: [], steps: [] }, scope, "preview"), "no configured targets is an explicit hold");
+  for (const bad of [
+    { ...ready, program: "f".repeat(16) },
+    { ...ready, target: "foreign", targets: ["foreign"] },
+    { ...held, observation: writerObservation(NOW).pending.observation },
+    { ...reconcile, approval: ready.approval },
+    { ...reconcile, receipt: terminal.receipt },
+    { ...reconcile, ready: true },
+    { ...reconcile, review_only: { ...reconcile.review_only, confirm_move: "unknown" } },
+    { ...reconcile, writer_evidence: undefined },
+    { ...ready, targets: [ready.target, ready.target] },
+    { ...ready, steps: ready.steps.slice(0, 1) },
+    { ...ready, protected_members: undefined },
+    { ...ready, protected_members: [...ready.protected_members].reverse() },
+    { ...ready, protected_members: ready.protected_members.slice(0, 1) },
+    { ...ready, protected_members: ready.protected_members.map(m => ({ ...m, tree: "" })) },
+    { ...ready, protected_members: ready.protected_members.map(m => ({ ...m, archive_sha256: "0".repeat(64) })) },
+    { ...ready, protected_members: ready.protected_members.map(m => ({ ...m, base_sha: m.head })) },
+    { ...ready, approval: { ...ready.approval, protected_sha256: "0".repeat(64) } },
+    { ...terminal, writer_evidence: { ...terminal.writer_evidence, result_sha256: "5".repeat(63) + "a" } },
+    { ...ready, steps: [ready.steps[0]!, { ...ready.steps[1]!, commit: "f".repeat(40) }] },
+    { ...ready, steps: [ready.steps[0]!, { ...ready.steps[1]!, service: "foreign/repo" }] },
+    { ...ready, approval: { ...ready.approval, review_sha256: "0".repeat(64) } },
+    { ...ready, approval: { ...ready.approval, assignment_sha256: "f".repeat(64) } },
+    { ...ready, approval: { ...ready.approval, heads_sha256: "f".repeat(64) } },
+    { ...ready, approval: { ...ready.approval, composite_sha256: "f".repeat(64) } },
+    { ...ready, approval: { ...ready.approval, workspace_sha256: "f".repeat(64) } },
+    { ...terminal, receipt: { ...terminal.receipt, program: "f".repeat(16) } },
+    { ...terminal, receipt: { ...terminal.receipt, move_id: "unconfirmed" } },
+  ]) ok(!gp.matchesRehearsal(bad, scope, "preview", ready.target), "a foreign or incomplete read cannot expose rehearsal controls");
+  ok(!gp.matchesRehearsal(ready, scope, "staging"), "preview approval cannot appear as staging");
+});
+
+await leg("G8windows the owner can submit only a complete report for the displayed observation boundary", () => {
+  const { agreement, pending, missed, waiting, first, second } = writerObservation(NOW);
+  const parse = (raw: string, now = NOW) => gp.readSignedWindow(raw, pending.observation, agreement, now);
+  const exact = JSON.stringify(first);
+  eq(parse(exact), first, "the ten original scalar fields are preserved");
+  for (const changed of [{ observer_sha256: undefined }, { observer_sha256: "7".repeat(64) },
+    { goal_sha256: "f".repeat(64) }, { expectation_sha256: "e".repeat(64) }])
+    eq(gp.readSignedWindow(exact, { ...pending.observation, ...changed }, agreement, NOW), null, "an unconfirmed observer or goal cannot admit a report");
+  eq(gp.readSignedWindow(exact, pending.observation, { ...agreement, observer: { ...agreement.observer, observer_sha256: undefined } }, NOW),
+    null, "the approved observer digest is mandatory");
+  for (const raw of [
+    "", "null", "[]", "{" + exact, " ".repeat(4096) + exact, '{"value":0,' + exact.slice(1),
+    exact.replace('"value"', '"va\\u006cue"'), JSON.stringify(second),
+    ...[{ complete: false }, { schema: "other" }, { signature: undefined }, { signature: "f".repeat(127) },
+      { value: "0" }, { samples: 1 }, { samples: 2.5 }, { boundary_sha256: "e".repeat(64) }, { generation: 0 },
+      { started_at: first.ended_at }, { started_at: at(6), ended_at: at(5) }, { observed_at: first.started_at },
+      { observed_at: at(-1) }, { public_key: "8".repeat(64) }, { state: "met" }, { path: "/private/observer" }]
+      .map(change => JSON.stringify({ ...first, ...change })),
+  ]) eq(parse(raw), null, "a malformed, foreign, future or incomplete report cannot be submitted");
+  eq(parse(exact, Date.parse(first.ended_at) + agreement.observer.max_age_s * 1000), null, "exact expiration is already stale");
+  const earlier = (start: number, value: number) => ({ ...second, value, started_at: new Date(NOW + start * 1000).toISOString(),
+    ended_at: new Date(NOW + (start + 60) * 1000).toISOString(), observed_at: new Date(NOW + (start + 61) * 1000).toISOString() });
+  const check = (report: typeof second, view: Parameters<typeof gp.readSignedWindow>[1]) =>
+    gp.readSignedWindow(JSON.stringify(report), view, agreement, NOW);
+  eq(check(second, missed.observation), null, "a pass cannot clear a miss before the owner records the repair");
+  eq(check(earlier(-110, 0), waiting.observation), null, "a successful window must start after the repair");
+  const negative = earlier(-110, 1);
+  eq(check(negative, waiting.observation), negative, "negative evidence before the repair remains recordable without overlap");
+  eq(check(earlier(-121, 1), missed.observation), null, "even a missed window cannot overlap the previous observation");
+  eq(check(second, waiting.observation), second, "a complete later recovery report can reach signature admission");
+  const replacement = { ...pending.observation, replacement: { state: "awaiting_reference" } };
+  eq(check({ ...first, value: 0 }, replacement), null, "a positive replacement cannot clear its preceding miss without repair");
+  eq(check(first, replacement), first, "a negative first replacement window remains recordable");
+});
+
+await leg("G8outcome guidance sends an assigned writer owner to the exact local rehearsal", () => {
+  const { assigned, agreement, missed } = writerObservation(NOW);
+  const ledger = { outcome: { ...agreement, observation: "missed", measurement: missed.observation.measurement },
+    lines: [], shown: 0, open: 0, dropped: 0, asks: { total: 0, open: [] }, days: null };
+  const writer = { ...assigned, ledger };
+  const section = (g: O, assignmentOwner: boolean) => block(one(g, { assignmentOwner }), "Customer outcome");
+  const owner = section(writer, true);
+  has(owner, "Open Local delivery rehearsal and review the exact target and move.");
+  hasNot(owner, "loki deploy outcome");
+  const single = { ...writer, hub_request: { ...writer.hub_request,
+    assignment: { ...writer.hub_request.assignment, workspace_sha256: undefined } },
+    assignment_work: { ...writer.assignment_work, workspace_sha256: undefined, single_sha256: "1".repeat(64) } };
+  hasNot(section(single, true), "loki deploy outcome");
+  has(section(single, false), "Ask the machine owner");
+  const operator = section(writer, false);
+  has(operator, "Ask the machine owner to review the original assignment");
+  hasNot(operator, "--repair-ref");
+  const ordinary = { ...writer, hub_request: undefined, assignment_work: undefined,
+    ledger: { ...ledger, outcome: { ...ledger.outcome, measurement: { ...missed.observation.measurement, scope: "deployment" } } } };
+  has(section(ordinary, true), "Terminal commands for this installation");
+});
+
+await leg("G8recovery dates the correction and holds until a fresh, exact signed window", () => {
+  const { agreement, pending, missed, waiting, recovered } = writerObservation(NOW);
+  const pin = "1".repeat(64);
+  const visibility = (request_history: O | undefined) => gp.observationHistory({ ...missed.observation, request_history }).state;
+  eq(gp.observationHistory(pending.observation).state, "empty", "no shared record before first window");
+  eq(visibility({ state: "awaiting_window" }), "awaiting_window", "incomplete later report withholds credit");
+  eq(visibility(undefined), "unavailable", "local measurement does not imply shared confirmation");
+  eq(visibility({ state: "pending", kind: "repair", review_sha256: pin }), "pending", "specific repair awaits projection");
+  eq(visibility({ state: "pending", kind: "window", review_sha256: "0".repeat(64) }), "unavailable", "empty review pin");
+  eq(visibility({ state: "confirmed", kind: "window" }), "unavailable", "mixed projection");
+  eq(visibility({ state: "confirmed" }), "confirmed", "current shared record");
+  const summary = (plan: Parameters<typeof gp.currentObservation>[0], now = NOW) => {
+    const outcome = gp.currentObservation(plan, agreement, now);
+    return outcome ? renderToStaticMarkup(createElement(gp.RehearsalRecoverySummary, { outcome })) : "";
+  };
+  for (const [plan, text] of [[missed, "Miss open. Repair reference pending"],
+    [waiting, "Repair recorded. Independent recovery proof pending"]] as const) {
+    const html = summary(plan);
+    has(html, text); has(html, plan.observation.measurement.incident.opened_at);
+    hasNot(html, "Independent observation confirmed local recovery");
+  }
+  const repair = waiting.observation.measurement.incident.repair;
+  has(summary(waiting), repair.reported_at); has(summary(waiting), repair.reference);
+  const met = summary(recovered);
+  has(met, "Independent observation confirmed local recovery");
+  has(met, recovered.observation.measurement.incident.restored.admitted_at);
+  has(met, "evidence applies to the rehearsal only");
+  const expired = summary(recovered, Date.parse(recovered.observation.measurement.expires_at));
+  has(expired, "Current recovery is unconfirmed"); hasNot(expired, "Independent observation confirmed local recovery");
+  const v = pending.observation, receipt = pending.receipt;
+  const predecessor = { move: "ship-20260101T000000Z-111111", miss: "ship-20260101T000000Z-222222", miss_sha256: "a".repeat(64),
+    opened_at: "2026-01-01T00:00:00.000Z", composite_sha256: "4".repeat(64), boundary_sha256: "4".repeat(64),
+    installation_sha256: "4".repeat(64), release_sha256: "4".repeat(64) };
+  const replacement = { ...v, scope: "rehearsal", target: pending.target, environment: pending.environment,
+    move: receipt.move_id, composite_sha256: receipt.composite_sha256, source: predecessor, state: "awaiting_reference" };
+  ok(!!gp.currentObservation({ ...pending, observation: { ...v, replacement } }, agreement, NOW), "the exact replacement can retain the original miss");
+  for (const moved of [{ ...replacement, move: predecessor.miss }, { ...replacement, installation_sha256: "f".repeat(64) }])
+    ok(!gp.currentObservation({ ...pending, observation: { ...v, replacement: moved } }, agreement, NOW), "foreign replacement must hold even before its first window");
+});
+
+await leg("G8assign owner inbox shows exact offers and holds stale or ambiguous actions", async () => {
+  const { goalAssignmentInboxAvailable } = await import(join(ROOT, "packages/control-plane/ui/src/api.ts"));
+  const goalHash = "a".repeat(64), assignment = "b".repeat(64), request_ref = "req-a69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf";
+  const offer = { assignment_sha256: assignment, repo: "acme/payments", item_id: "q-pay-1", request_ref, operator: "requester",
+    worker: "payments-worker", lease_epoch: 1, expires_at: at(-1), goal: "Fix a wrong payment amount.", provider: "claude", model: "sonnet",
+    program_id: goalHash.slice(0, 16), action: "accept", agreement: { id: "c".repeat(64), goal_sha256: goalHash, request_ref,
+      owner: "requester", metric: "payment_errors", direction: "decrease", baseline: 1, target: 0, window_seconds: 60 } };
+  const inbox = (offers: O[], more: O = {}) => renderToStaticMarkup(createElement(gp.GoalAssignmentInboxView, {
+    owner: true, data: { enabled: true, offers }, now: NOW, back: { href: "#work", label: "Work" }, onChoose: () => undefined, ...more,
+  }));
+  const ready = inbox([offer]);
+  has(ready, "Find assignment"); has(ready, "Queue item ID");
+  const observer = { observer_sha256: "f".repeat(64), target: "billing", environment: "preview", min_samples: 20, max_age_s: 600 };
+  const measured = (observation: O) => inbox([{ ...offer, agreement: { ...offer.agreement, observer: observation } }]);
+  has(measured(observer), "Review acceptance"); has(measured(observer), "billing in preview");
+  for (const invalid of [{ ...observer, environment: "production" }, { ...observer, observer_sha256: "0".repeat(64) },
+    { ...observer, min_samples: 0 }, { ...observer, additional: true }]) hasNot(measured(invalid), "Review acceptance");
+  for (const fact of ["Review acceptance", "Awaiting owner acceptance", "payments-worker", "payment_errors", "Decrease from 1 to 0",
+    "60 seconds", request_ref, "q-pay-1", 'href="#work"']) has(ready, fact);
+  hasNot(ready, "Continue approved plan");
+  const review = inbox([{ ...offer, action: "review" }]);
+  has(review, "Review original plan"); has(review, `#goal/${offer.program_id}?repo=acme%2Fpayments`);
+  has(review, "assignment=" + assignment); hasNot(review, "Review continuation");
+  hasNot(inbox([{ ...offer, action: "resume" }]), "Review continuation");
+  const revision = "d".repeat(64), resume = { ...offer, action: "resume", approved_revision: revision };
+  has(inbox([resume]), "Review continuation");
+  const members = writerFixture.recovery.settlement.workspace.members;
+  const peer = members[1]!;
+  const receiver = { members: [members[0]!, peer] as [typeof peer, typeof peer], receiver_sha256: createHash("sha256").update(JSON.stringify([
+    "loki.goal.receiver/1", peer.host, peer.repo, peer.base_ref, peer.start_sha,
+  ])).digest("hex") };
+  const paired = inbox([{ ...resume, receiver }]);
+  has(paired, "Review continuation"); has(paired, "Writable"); has(paired, "Read-only for integration proof");
+  has(paired, peer.host + "/" + peer.repo); has(paired, peer.start_sha);
+  for (const invalid of [
+    { ...resume, receiver, workspace: writerFixture.recovery.settlement.workspace },
+    { ...resume, receiver: { ...receiver, members: [peer, members[0]] } },
+    { ...resume, receiver: { ...receiver, members: [members[0], { ...peer, start_sha: "9".repeat(40) }] } },
+  ]) hasNot(inbox([invalid]), "Review continuation");
+  const resumeKey = JSON.stringify([assignment, "resume", revision, undefined]);
+  hasNot(inbox([resume], { attempted: new Map([[resumeKey, "unconfirmed"]]) }), "Review continuation");
+  has(inbox([resume], { attempted: new Map([[resumeKey, "recoverable"]]) }), "Review request recovery");
+  hasNot(inbox([{ ...resume, approved_revision: "e".repeat(64) }], { attempted: new Map([[resumeKey, "recoverable"]]) }), "Review request recovery");
+  hasNot(inbox([{ ...resume, expires_at: at(1) }]), "Review continuation");
+  hasNot(inbox([offer, resume]), "Review continuation");
+  hasNot(inbox([offer], { owner: false }), request_ref);
+  hasNot(inbox([offer], { data: { enabled: false, offers: [offer] } }), request_ref);
+  const recovery = { item_id: "q-a69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf", repo: offer.repo, request_ref,
+    operator: offer.operator, phase: "executing", updated_at: new Date(NOW - 1000).toISOString(),
+    assignment_sha256: assignment, program_id: offer.program_id };
+  const original = { id: recovery.item_id, repo: recovery.repo, kind: "goal", state: "queued", ending: "held",
+    held_cause: "unknown_act", request: { by: recovery.operator, local_goal: { invocation: request_ref.slice(4) } } };
+  eq(gp.originalGoalQueueState(recovery, { item: original }, NOW), "held", "current held queue state matches the original request");
+  for (const item of [{ ...original, id: "q-different" }, { ...original, repo: "other/repo" }, { ...original, kind: "start", request: undefined },
+    { ...original, request: { ...original.request, by: "another-operator" } },
+    { ...original, request: { ...original.request, local_goal: { invocation: "another-request" } } }])
+    eq(gp.originalGoalQueueState(recovery, { item }, NOW), null, "an unrelated or simulated start cannot answer the original goal");
+  eq(gp.originalGoalQueueState(recovery, { item: { ...original, kind: "start" } }, NOW), "held",
+    "a legacy start can answer only with matching retained local-goal request and operator");
+  eq(gp.originalGoalQueueState(recovery, { item: { ...original, state: "leased", lease_expires_at: new Date(NOW - 1).toISOString() } }, NOW),
+    "expired", "a lease row can remain after its worker reservation expired");
+  eq(gp.originalGoalQueueState(recovery, { item: { ...original, state: "leased", lease_expires_at: null } }, NOW),
+    null, "missing expiry cannot establish current worker status");
+  eq(gp.originalGoalQueueState(recovery, { item: { ...original, state: "done" } }, NOW), "done",
+    "a terminal queue read is only the queue state");
+  const disconnected = inbox([], { data: { enabled: false, offers: [], recovery: [recovery], recovery_more: true } });
+  ok(goalAssignmentInboxAvailable({ enabled: false, offers: [], recovery: [recovery] }), "disabled worker feature keeps the inbox discoverable");
+  ok(goalAssignmentInboxAvailable({ enabled: false, offers: [], recovery_unavailable: true }), "unavailable recovery can still be explained");
+  ok(!goalAssignmentInboxAvailable({ enabled: false, offers: [], recovery: [] }), "disabled empty worker inbox stays out of navigation");
+  for (const fact of ["Assignment needs review", "Worker execution recorded", "Last recorded phase",
+    "The inbox offers no current worker action", "Check original queue item", "More assignments need review", recovery.item_id, request_ref]) has(disconnected, fact);
+  hasNot(disconnected, "Review acceptance"); hasNot(disconnected, "Review continuation");
+  hasNot(disconnected, "#goal/" + offer.program_id);
+  const second = { ...recovery, item_id: "q-b69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf", request_ref: undefined,
+    program_id: undefined, assignment_sha256: undefined };
+  const two = inbox([], { data: { enabled: true, offers: [], recovery: [recovery, second] } });
+  has(two, `aria-labelledby="goal-assignment-recovery-${recovery.item_id}"`);
+  has(two, `aria-labelledby="goal-assignment-recovery-${second.item_id}"`);
+  const overlap = inbox([resume], { data: { enabled: true, offers: [resume], recovery: [recovery] },
+    attempted: new Map([[resumeKey, "recoverable"]]) });
+  has(overlap, "Assignment needs review"); hasNot(overlap, "Review request recovery");
+  const unknown = { ...recovery, operator: undefined, request_ref: undefined, program_id: undefined,
+    assignment_sha256: undefined, phase: "unknown" };
+  const partial = inbox([], { data: { enabled: true, offers: [], recovery: [unknown], recovery_unavailable: true } });
+  has(partial, "No worker progress confirmed"); has(partial, "Some recovery evidence is unavailable");
+  hasNot(partial, "No current worker assignments"); hasNot(partial, request_ref);
+  const ambiguous = inbox([], { data: { enabled: true, offers: [], recovery: [recovery, { ...recovery, phase: "approved" }] } });
+  has(ambiguous, "Some retained records could not be matched"); hasNot(ambiguous, request_ref);
+  hasNot(inbox([], { owner: false, data: { enabled: true, offers: [], recovery: [recovery] } }), request_ref);
+
+  const heldOutput = { ...recovery, phase: "reconcile" as const, settlement: {
+    review_sha256: "e".repeat(64), integrated_head: "f".repeat(40), composite_sha256: "1".repeat(64),
+    plan_revision: revision, worker: offer.worker, lease_epoch: 1 as const, result_sha256: "2".repeat(64),
+  } };
+  const heldInbox = { enabled: true, offers: [], recovery: [heldOutput] };
+  const reviewProps = { data: heldInbox, onSettle: () => undefined };
+  const exact = { ...heldInbox, lookup_item: heldOutput.item_id, recent_decisions: [] };
+  const route = "#goal/assignments", selector = "?item=" + exact.lookup_item;
+  eq(gp.assignmentLookup(route), undefined, "plain inbox");
+  eq(gp.assignmentLookup(route + selector), heldOutput.item_id, "selected item");
+  for (const suffix of ["?item=", "?item=invalid", selector + "&item=" + exact.lookup_item, selector + "&extra=1"])
+    eq(gp.assignmentLookup(route + suffix), null, "one unambiguous queue item");
+  const selected = (data: O) => inbox([], { ...reviewProps, data, lookup: exact.lookup_item });
+  has(selected(exact), "Review retained evidence"); has(selected(exact), "All assignments");
+  has(selected({ ...exact, recovery: [] }), "This assignment is unavailable for review");
+  for (const data of [heldInbox, { ...exact, recovery_more: true }, { ...exact, lookup_item: "q-wrong" },
+    { ...exact, offers: [offer] }, { ...exact, recovery: [heldOutput, heldOutput] }]) {
+    hasNot(selected(data), "Review retained evidence"); has(selected(data), "could not confirm");
+  }
+  const offered = inbox([], reviewProps);
+  has(offered, "Review retained evidence");
+  has(offered, "checks signed local evidence when you submit");
+  hasNot(offered, "Signed local output available for review");
+  hasNot(offered, "Owner recorded existing output");
+  hasNot(inbox([], { ...reviewProps, owner: false }), "Review retained evidence");
+  hasNot(inbox([], { ...reviewProps, loading: true }), "Review retained evidence");
+  hasNot(inbox([], { ...reviewProps, data: { ...heldInbox, recovery_unavailable: true } }), "Review retained evidence");
+  hasNot(inbox([], { ...reviewProps, data: { ...heldInbox, offers: [offer] } }), "Review retained evidence");
+  hasNot(inbox([], { ...reviewProps, settlementBlocked: new Set([heldOutput.item_id]) }), "Review retained evidence");
+  hasNot(inbox([], { ...reviewProps, data: { ...heldInbox, recovery: [] } }), "Review retained evidence");
+  const writer = writerFixture.recovery;
+  const heldWriter = (row: O) => inbox([], { ...reviewProps, data: { ...heldInbox, recovery: [row] } });
+  has(heldWriter(writer), "Review retained evidence");
+  for (const row of [
+    { ...writer, phase: "unknown" }, { ...writer, phase: "claimed" }, { ...writer, phase: "settled" },
+    { ...writer, operator: undefined },
+    { ...writer, settlement: { ...writer.settlement, result_sha256: undefined } },
+    { ...writer, settlement: { ...writer.settlement, result_sha256: "0".repeat(64) } },
+    { ...writer, settlement: { ...writer.settlement, heads_sha256: "0".repeat(64) } },
+    { ...writer, settlement: { ...writer.settlement, workspace: { ...writer.settlement.workspace, members: writer.settlement.workspace.members.slice(0, 1) } } },
+  ]) hasNot(heldWriter(row), "Review retained evidence");
+
+  const ack = { settled: true as const, item_id: heldOutput.item_id, assignment_sha256: assignment,
+    review_sha256: heldOutput.settlement.review_sha256, result_sha256: "2".repeat(64) };
+  const calls: string[] = [];
+  const checkPin = (id: string, body: { item_id: string; review_sha256: string }) => {
+    eq(id, assignment, "exact assignment");
+    eq(body, { item_id: ack.item_id, review_sha256: ack.review_sha256 }, "exact settlement body");
+  };
+  const transport = {
+    readInbox: async (item?: string) => { eq(item, ack.item_id, "review the exact queue item"); calls.push("preview"); return exact; },
+    settle: async (id: string, body: { item_id: string; review_sha256: string }) => {
+      calls.push("write"); checkPin(id, body); throw new Error("lost reply");
+    },
+    reopen: async (id: string, body: { item_id: string; review_sha256: string }) => {
+      calls.push("read"); checkPin(id, body); return ack;
+    },
+  };
+  const receiverOutput = { ...heldOutput, settlement: { ...heldOutput.settlement, receiver } };
+  const receiverInbox = { ...exact, recovery: [receiverOutput] };
+  has(selected(receiverInbox), "Review retained evidence");
+  hasNot(selected({ ...receiverInbox, recovery: [{ ...receiverOutput, settlement: { ...receiverOutput.settlement, heads_sha256: "9".repeat(64) } }] }),
+    "Review retained evidence");
+  const movedPeer = { ...peer, base_sha: "9".repeat(40), start_sha: "9".repeat(40) };
+  const changedRoster = { ...receiverOutput, settlement: { ...receiverOutput.settlement,
+    receiver: { ...receiver, members: [members[0]!, movedPeer] as [typeof peer, typeof peer] } } };
+  eq(await gp.reconcileGoalSettlement(receiverOutput, false, () => true, () => calls.push("hold"),
+    { ...transport, readInbox: async () => { calls.push("preview"); return { ...receiverInbox, recovery: [changedRoster] }; } }),
+  "changed", "a changed read-only receiver cannot settle original output");
+  eq(calls.splice(0), ["preview"], "changed paired settlement uses readback only");
+  const trySettlement = (readOnly: boolean, use = transport, current = () => true) =>
+    gp.reconcileGoalSettlement(heldOutput, readOnly, current, () => calls.push("hold"), use);
+  eq(await trySettlement(false), "confirmed", "lost response is recovered from exact receipt");
+  eq(calls.splice(0), ["preview", "hold", "write", "read"], "only one mutation");
+  eq(await trySettlement(true, { ...transport, reopen: async () => { calls.push("read"); return { ...ack, review_sha256: "3".repeat(64) }; } }),
+    "unconfirmed", "unrelated receipt stays unconfirmed");
+  eq(calls.splice(0), ["read"], "manual recovery never writes");
+  eq(await trySettlement(true, { ...transport, reopen: async () => { calls.push("read"); return { ...ack, result_sha256: "3".repeat(64) }; } }),
+    "unconfirmed", "a contradictory terminal result cannot settle the observed preview");
+  eq(calls.splice(0), ["read"], "contradictory result triggers no mutation");
+  eq(await trySettlement(false, { ...transport, readInbox: async () => ({ ...exact, lookup_item: "q-wrong" }) }),
+    "changed", "an uncorroborated lookup cannot authorize settlement");
+  eq(await trySettlement(false, { ...transport, readInbox: async () => ({ ...exact, recovery: [
+    { ...heldOutput, settlement: { ...heldOutput.settlement, integrated_head: "4".repeat(40) } },
+  ] }) }), "changed", "stale displayed output cannot authorize a write");
+  eq(calls.splice(0), [], "changed review makes neither write nor receipt request");
+  eq(await trySettlement(false, transport, () => false), "cancelled", "changed owner view invalidates preflight");
+  eq(calls.splice(0), ["preview"], "no mutation after leaving original owner view");
+
+  const planned = { ...recovery, phase: "reconcile" as const, planning_close: {
+    review_sha256: ack.review_sha256, start_watch: "rq-20260101000000-abcdef12",
+    worker: offer.worker, lease_epoch: 1 as const, plan_revision: revision,
+  } };
+  const closeInbox = { ...heldInbox, recovery: [planned] };
+  const closeProps = { ...reviewProps, data: closeInbox };
+  has(inbox([], closeProps), "Review expired plan");
+  hasNot(inbox([], closeProps), "Review retained evidence");
+  for (const changed of [
+    { ...planned, settlement: heldOutput.settlement }, { ...planned, phase: "executing" },
+    { ...planned, planning_close: { ...planned.planning_close, start_watch: "<untrusted>" } },
+    { ...planned, planning_close: { ...planned.planning_close, review_sha256: "0".repeat(64) } },
+  ]) hasNot(inbox([], { ...reviewProps, data: { ...closeInbox, recovery: [changed] } }), "Review expired plan");
+  const closed = { closed: true as const, item_id: ack.item_id, assignment_sha256: assignment, review_sha256: ack.review_sha256 };
+  const closeTransport = { ...transport, readInbox: async (item?: string) => { eq(item, ack.item_id, "exact planning item"); calls.push("preview"); return { ...exact, ...closeInbox }; },
+    reopen: async () => { calls.push("read"); return closed; } };
+  eq(await gp.reconcileGoalSettlement(planned, false, () => true, () => calls.push("hold"), closeTransport), "confirmed",
+    "a lost closure response reopens exactly that decision");
+  eq(calls.splice(0), ["preview", "hold", "write", "read"], "planning closure has only one owner mutation");
+  eq(await gp.reconcileGoalSettlement(planned, true, () => true, () => calls.push("hold"), transport), "unconfirmed",
+    "a settlement is never a planning closure receipt");
+  eq(calls.splice(0), ["read"], "manual planning readback cannot write");
+  eq(await gp.reconcileGoalSettlement(planned, false, () => true, () => calls.push("hold"), transport), "changed",
+    "an existing output cannot be cancelled as unbuilt");
+  eq(calls.splice(0), ["preview"], "the newly available output blocks the mutation");
+
+  const history = { kind: "planning_closure", item_id: closed.item_id, repo: offer.repo, finished_at: at(2),
+    program_id: offer.program_id, confirmed: true, assignment_sha256: assignment, review_sha256: closed.review_sha256 };
+  const past = (rows: O[], owner = true) => inbox([], { owner, data: { enabled: true, offers: [], recent_decisions: rows } });
+  has(past([history]), "Expired plan closed");
+  hasNot(past([history]), "Review expired plan");
+  hasNot(past([history], false), "Receipt references");
+  hasNot(past([history, history]), "Expired plan closed");
+  const settled = { ...history, kind: "settlement", result_sha256: ack.result_sha256 };
+  has(past([settled]), "Existing output recorded");
+  hasNot(past([{ ...settled, result_sha256: "invalid" }]), "Existing output recorded");
+  const hidden = past([{ ...settled, confirmed: false }]);
+  has(hidden, "Decision unconfirmed"); hasNot(hidden, history.review_sha256); hasNot(hidden, "Open recorded work");
+});
+
+await leg("G8c duplicate goal checkout requires an explicit link before any action", () => {
+  const a = { ...G.stopped, repo: "one/web" }, b = { ...G.stopped, repo: "two/web" };
+  const dashboard = read(answer([a, b]));
+  const bare = one(a, { list: dashboard });
+  has(bare, "Choose the goal checkout"); has(bare, "repo=one%2Fweb"); has(bare, "repo=two%2Fweb");
+  hasNot(bare, 'data-testid="goal-continue"');
+  const exact = one(b, { list: dashboard, repo: "two/web" });
+  has(exact, 'data-testid="goal-continue"');
+  const mixed = one(a, { list: dashboard, repo: "two/web" });
+  hasNot(mixed, 'data-testid="goal-continue"');
+  const assignment = { repo: "acme/payments", item_id: "q-9", change_id: "change-payment" };
+  const run = { origin_repo: assignment.repo, change_id: assignment.change_id, started_by: "queue:q-9" };
+  ok(gp.assignmentRunMatches(assignment, run), "only the exact queue item and repository enable assignment navigation");
+  ok(!gp.assignmentRunMatches(assignment, { ...run, started_by: "queue:q-8" }), "a different item is refused");
+  ok(!gp.assignmentRunMatches(assignment, { ...run, origin_repo: "other/payments" }), "a different repository is refused");
+
 });
 
 // ---- what the real routes send: a goal's record on disk, read by the real `loki status`, sent by the real route, drawn by the page ----
@@ -240,12 +1035,73 @@ else await leg("G17 the real route's answer has every field the fixed data here 
     const rg = await import(join(LK, "plan/record.ts")), { createApp } = await import(join(CP, "src/server/app.ts")), p = rg.openProgram(web, "Let teams share one account. Owners invite people.");
     rg.addAcceptance(p, 1, [{ text: "Each team sees only its own settings" }, { text: "An owner can invite a person by email" }]); rg.addProgramWave(p, [{ id: "p1", title: "Store each team's own settings", slice: "x" }, { id: "p2", title: "Invite people by email", slice: "x" }]); rg.startPart(p, "p1", { run_id: "e10-p1", worktree: null });
     Object.assign(rg.findPart(p.rec, "p1"), { state: "done", result: { verdict: "VERIFIED", rc: 0, head_sha: null, receipt: ".loki/runs/e10-p1/receipt.json" } }); rg.proveLine(p, p.rec.acceptance[0].id, { part: "p1", receipt: ".loki/runs/e10-p1/receipt.json" }); p.rec.wanted = "running"; rg.writeProgram(p.path, p.rec);
+    const outcomeFile = join(t, "outcome.json"), observerKey = "7".repeat(64);
+    writeFileSync(outcomeFile, JSON.stringify({ goal_sha256: p.rec.spec_sha256, request_ref: "team-settings",
+      owner: "team-access", metric: "wrong_team_reads", baseline: 1, direction: "decrease", target: 0, window_seconds: 60,
+      observer: { public_key: observerKey, max_age_s: 120, min_samples: 2, target: "account", environment: "staging" } }), { mode: 0o600 });
+    const expectationId = await rg.attachProgramOutcome(web, outcomeFile);
     const app = createApp({ dbPath: join(t, "control.db"), repoDir: join(t, "hub"), answerDir: join(t, "answers"), loopbackOnly: true, startBin: bin }), id = p.rec.spec_sha256.slice(0, 16);
     const call = async (path: string, method = "GET"): Promise<O> => { const a = await app.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", "content-type": "application/json" }, ...(method === "GET" ? {} : { body: "{}" }) }), { requestIP: () => ({ address: "127.0.0.1" }) }); ok(a.status === 200, `${method} ${path}: ${a.status}`); return (await a.json()) as O; };
+    const pin = "1".repeat(64), nextPin = "2".repeat(64), source = "the owner in the Loki Hub";
+    const decisionGoal = rg.openProgram(web, "Fixture for plan revision compare and append");
+    const currentRevision = (record: typeof decisionGoal.rec) => record.answers.length ? nextPin : pin;
+    const commit = (revision: string, words: string, by = source) =>
+      rg.recordPlanAnswer(decisionGoal.path, decisionGoal.rec.spec_sha256, revision, words, by, currentRevision);
+    eq([commit(nextPin, "go"), commit(pin, "go"), commit(pin, "go"), commit(pin, "change L1: revise"), commit(pin, "go", "other")],
+      ["changed", "ok", "same", "changed", "changed"], "one decision per revision with exact lost-reply recovery");
+    const recordedGoal = rg.readProgram(web, decisionGoal.rec.goal)!;
+    const agreement = { goal_sha256: recordedGoal.rec.spec_sha256, request_ref: "request-8", owner: "operator", metric: "errors",
+      baseline: 1, target: 0, direction: "decrease" as const, window_seconds: 1 };
+    const sidecar = rg.outcomePath(recordedGoal), agreementId = rg.outcomeId(agreement);
+    writeFileSync(sidecar, JSON.stringify({ id: agreementId, expectation: agreement }), { mode: 0o600 });
+    const checkpoint = "3".repeat(64);
+    const decide = (choice: { outcome?: typeof agreement; outcome_id?: string }) => rg.recordPlanAnswer(recordedGoal.path,
+      recordedGoal.rec.spec_sha256, checkpoint, "go", source, () => checkpoint, choice);
+    eq([decide({}), decide({ outcome: agreement }), decide({ outcome_id: agreementId }), decide({ outcome_id: agreementId })],
+      ["outcome_changed", "outcome_changed", "ok", "same"], "existing agreement requires explicit acknowledgment and disallows repeated paste");
+    decisionGoal.rec.complete = true;
+    rg.writeProgram(decisionGoal.path, decisionGoal.rec);
+    const persistedDecision = rg.readProgram(web, decisionGoal.rec.goal)?.rec.answers;
+    eq(persistedDecision?.map(a => [a.text, a.plan_revision]), [["go", pin], ["go", checkpoint]], "a driver write retains the accepted decision and acknowledgment");
     const got = await call(`/v1/programs/${id}`), missing = (want: O, have: O, at: string): string[] => Object.keys(want).filter((k) => !(k in have)).map((k) => `${at}${k}`);
     eq([...missing(G.working, got, ""), ...missing(G.working["acceptance"] as O, got["acceptance"] as O, "acceptance."), ...missing(PARTS[0]!, (got["parts"] as O[])[0]!, "parts[].")], [], "fields the page is drawn from here that the route does not send");
+    const outcome = (got.ledger as O).outcome as O;
+    eq([got.goal_sha256, outcome.goal_sha256, outcome.id, outcome.observation],
+      [p.rec.spec_sha256, p.rec.spec_sha256, expectationId, "pending"], "CLI ledger reaches the exact Hub goal");
+    hasNot(JSON.stringify(got), observerKey);
+    has(one(got), "Awaiting measurement");
     const b = block(one(got), "The goal, line by line"); has(words(li(b, "Each team sees only its own settings")), "Shown by Store each team's own settings"); has(words(li(b, "An owner can invite a person by email")), "Not shown yet"); // this Loki sends its ledger; the page of a Loki that does not is drawn by the legs above
-    await call(`/v1/programs/${id}/stop`, "POST"); for (const g of [((await call("/v1/programs"))["programs"] as O[])[0], await call(`/v1/programs/${id}`)]) eq([g?.["program_id"], g?.["wanted"], g?.["stop_reason"]], [id, "stopped", "stopped by you in the Loki Hub"], "a stopped goal is still there"); app.close();
+    await call(`/v1/programs/${id}/stop`, "POST"); for (const g of [((await call("/v1/programs"))["programs"] as O[])[0], await call(`/v1/programs/${id}`)]) eq([g?.["program_id"], g?.["wanted"], g?.["stop_reason"]], [id, "stopped", "stopped by you in the Loki Hub"], "a stopped goal is still there");
+    const old = rg.readGoalResume(web, p.rec.goal);
+    ok(old, "stopped goal is pinnable");
+    eq((await call(`/v1/programs/${id}`)).resume_revision, old!.pin.revision, "detail exposes exact checkout and record revision");
+    const attempt = async (resume_goal: unknown): Promise<void> => {
+      const response = await app.app.fetch(new Request("http://127.0.0.1/v1/start", {
+        method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" },
+        body: JSON.stringify({ target: p.rec.goal, repo: "web", program: true, resume_goal }),
+      }), { requestIP: () => ({ address: "127.0.0.1" }) });
+      eq([response.status, (await response.json() as O).code], [409, "goal_resume_changed"], "changed resume refused at Hub admission");
+    };
+    const opened = rg.openProgram(web, p.rec.goal, undefined, undefined, old!.pin);
+    eq([opened.created, opened.path, opened.rec.waves.length], [false, p.path, p.rec.waves.length],
+      "a current pin opens the existing record and preserves its work");
+    const afterOpen = rg.readGoalResume(web, p.rec.goal)!;
+    const altered = rg.readProgram(web, p.rec.goal)!;
+    altered.rec.stop_reason = "changed in the original checkout";
+    rg.writeProgram(altered.path, altered.rec);
+    await attempt(afterOpen.pin);
+    const latest = rg.readGoalResume(web, p.rec.goal)!;
+    await attempt({ ...latest.pin, request_ref: "a69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf" });
+    unlinkSync(p.path);
+    await attempt(latest.pin);
+    try {
+      rg.openProgram(web, p.rec.goal, undefined, undefined, latest.pin);
+      throw new Error("a pinned continuation was allowed to recreate its record");
+    } catch (error) {
+      ok(error instanceof rg.ProgramWriteError, "driver record open rejects a removed goal");
+    }
+    ok(!existsSync(p.path), "a vanished record never becomes a new goal");
+    app.close();
   } finally { process.env["HOME"] = was; rmSync(t, { recursive: true, force: true }); }
 });
 
@@ -285,7 +1141,22 @@ try {
     writeFileSync(join(dir, "index.html"), '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Loki Hub</title><link rel="icon" href="data:,"><link rel="stylesheet" href="main.css"></head><body><div id="root"></div><script type="module" src="main.js"></script></body></html>');
     // The stand-in answers as the real routes do (server/routes/programs.ts): a stop is written in the record and the goal stays listed; its driver ends when it ends
     // (ended()); an answer is stored at once, but a status that began before it still lists the question (lag); a start opens the goal a moment later (opening).
-    let programs: O[] = [], denied = false, lag = false, opening = 0;
+    let programs: O[] = [], denied = false, lag = false, opening = 0, localGoalConsent: boolean | undefined;
+    let operatorIntake = false, operatorReceipt = "remote", singleGoalObserver: O | null | undefined;
+    let pairedGoalOffer: O | undefined;
+    let writerRole: "owner" | "operator" | undefined, rehearsalRead: ((query: URLSearchParams) => unknown) | undefined;
+    let assignedWorkRead: ((path: string) => unknown) | undefined;
+    let approvalPlan: O | undefined, recoveryRead: O | undefined, requestedRead: ((query: URLSearchParams) => Response) | undefined;
+    const assignedItem = "q-f367c193-962e-4747-9302-e51a56c23449";
+    const assignedOperator = "checkout-operator";
+    const fixtureWriters = [
+      { alias: ".", host: "github.com", repo: "acme/payments", base_ref: "refs/heads/main", base_sha: "a".repeat(40), start_sha: "a".repeat(40) },
+      { alias: "orders", host: "github.com", repo: "acme/orders", base_ref: "refs/heads/main", base_sha: "b".repeat(40), start_sha: "b".repeat(40) },
+    ];
+    const fixtureWorkspace = { members: fixtureWriters, intake_sha256: "5".repeat(64),
+      observer: { observer_sha256: "6".repeat(64), target: "orders", environment: "staging", max_age_s: 90, min_samples: 8 },
+      workspace_sha256: createHash("sha256").update(JSON.stringify(["loki.goal.writers/1",
+      fixtureWriters.map(m => [m.alias, m.host, m.repo, m.base_ref, m.base_sha, m.start_sha])])).digest("hex") };
     const alter = (id: string, f: (g: O) => O): void => { programs = programs.map((g) => (g["program_id"] === id ? { ...g, ...f(g) } : g)); };
     const ended = (id: string, o: O = {}): void => alter(id, (g) => ({ state: "stopped", opened_by: { ...(g["opened_by"] as O), alive: false }, parts: (g["parts"] as O[]).map((p) => (p["state"] === "running" ? { ...p, note: "its process is gone; loki start here resumes it" } : p)), ...o }));
     const posts: { path: string; body: O }[] = [], says: Record<string, () => Response> = {};
@@ -296,19 +1167,43 @@ try {
       if (req.method === "POST") {
         posts.push({ path: p, body: (await req.json().catch(() => ({}))) as O }); if (says[p]) return says[p]!();
         const gid = p.split("/")[3]!, sent = posts.at(-1)!.body;
+        if (p === "/v1/start" && operatorIntake && sent.local_goal)
+          return json({ ok: true, state: "queued", queued: true, item_id: assignedItem, run_id: null, source_id: null, runs: [], poll: "/v1/queue/items/" + assignedItem });
         if (p.endsWith("/answer") && !lag) alter(gid, (g) => ({ questions: (g["questions"] as O[]).filter((q) => q["run_id"] !== sent["run_id"]) }));
         if (p.endsWith("/answer") || p.endsWith("/steer")) return json({ ok: true, applies: "Read before the next round of parts." });
         if (p.endsWith("/stop")) { alter(gid, () => ({ wanted: "stopped", stop_reason: "stopped by you in the Loki Hub" })); return json({ ok: true, effect: EFFECT }); }
         if (p === "/v1/start") { const go = (): void => { const had = programs.find((g) => g["goal"] === sent["target"]); programs = [{ ...G.working, ...had, goal: sent["target"], state: "running", wanted: "running", stop_reason: null, opened_by: G.working["opened_by"] }, ...programs.filter((g) => g !== had)]; }; if (sent["program"]) { if (opening) setTimeout(go, opening); else go(); } return json({ ok: true, state: "running", run_id: "e10-p3", source_id: "0123456789abcdef", pid: 1, command: "start" }); }
         return json({ ok: true, path: "x", resume: "" });
       }
+      if (operatorIntake && p === "/v1/whoami") return json({ kind: "user", actor: `user:${assignedOperator}@acme`, user: assignedOperator,
+        org: "acme", role: "member", token_id: "test-operator", scopes: ["runs:read","work:start"], held_to: ["acme/payments"] });
+      if (operatorIntake && p === "/v1/work/assigned-requests" && requestedRead) return requestedRead(u.searchParams);
+      if (writerRole && p === "/v1/whoami") return json(writerRole === "owner"
+        ? { kind: "owner", actor: "owner", user: "owner", org: null, role: "owner", token_id: null, scopes: [], held_to: null }
+        : { kind: "user", actor: "user:ada@acme", user: "ada", org: "acme", role: "operator", token_id: "writer-operator", scopes: ["runs:read"], held_to: ["acme/payments", "acme/orders"] });
+      if (writerRole && p === "/v1/programs/assignments") return writerRole === "owner"
+        ? json({ enabled: true, offers: [], recovery: [recoveryRead ?? writerFixture.recovery] }) : json({ error: "owner only" }, 403);
+      if (rehearsalRead && p === "/v1/programs/" + writerFixture.scope.program + "/plan-delivery")
+        return writerRole === "owner" ? json(rehearsalRead(u.searchParams)) : json({ error: "owner only" }, 403);
+      if (approvalPlan && p === "/v1/programs/" + writerFixture.scope.program + "/plan")
+        return writerRole === "owner" ? json(approvalPlan) : json({ error: "owner only" }, 403);
+      if (operatorIntake && p === "/v1/goal-options") return json({ operator: assignedOperator, providers: ["claude"],
+        destinations: [{ project: "checkout", repo: "acme/payments", ...(pairedGoalOffer ? { receiver: pairedGoalOffer } :
+          { workspace: fixtureWorkspace, ...(singleGoalObserver === undefined ? {} : { observer: singleGoalObserver }) }) }] });
+      if (operatorIntake && p.startsWith("/v1/start-receipts/")) {
+        const original = posts.find(entry => entry.path === "/v1/start" && entry.body.local_goal);
+        return p === "/v1/start-receipts/" + original?.body.request_id
+          ? json({ state: "accepted", mode: operatorReceipt, item_id: assignedItem })
+          : json({ error: "No start receipt for this sign-in." },404);
+      }
       if (denied && p.startsWith("/v1/programs")) return json({ error: "loopback only" }, 403);
       if (p === "/v1/programs") return json({ ...answer(programs.map(placed).map((g) => ({ ...g, parts: (g["parts"] as O[]).map(({ run: _r, ...x }) => x) }))), read_at: new Date().toISOString() });
       if (p.startsWith("/v1/programs/")) { const g = programs.find((x) => x["program_id"] === p.split("/")[3]); return g ? json(placed(g)) : json({ error: "no goal with this id on this machine", code: "program_not_found" }, 404); }
+      if (assignedWorkRead) { const found = assignedWorkRead(p); if (found) return json(found); }
       if (p === "/v1/runs/0123456789abcdef/e10-p4") return json({ question: CARD });
       if (p === "/v1/providers") return json({ providers: [{ id: "claude", installed: true }, { id: "opencode", installed: true }] });
       if (p === "/v1/repos") return json({ repos: ["web", "api"], default_repo: "web" });
-      if (p === "/v1/work") { const q = Object.fromEntries(u.searchParams); return json({ ...listed(programs, { bucket: q["bucket"], q: q["q"], label: q["label"], repo: q["repo"] }), states: { queued: 0, running: 0, waiting: 0, ready: 0, merged: 0, closed: 0, all: 0 }, caps: { act: true, queue: false, repo_local: null } }); }
+      if (p === "/v1/work") { const q = Object.fromEntries(u.searchParams); return json({ ...listed(programs, { bucket: q["bucket"], q: q["q"], label: q["label"], repo: q["repo"] }), states: { queued: 0, running: 0, waiting: 0, ready: 0, merged: 0, closed: 0, all: 0 }, caps: { act: !operatorIntake, queue: operatorIntake, repo_local: null, local_goal_consent: operatorIntake ? false : localGoalConsent, ...(operatorIntake ? { assigned_goals: true, start: true } : {}) } }); }
       if (p === "/v1/pr-state") return json({ states: {}, checking: false });
       if (p === "/v1/stream") return new Response(new ReadableStream({ start() { /* held open: no run changes */ } }), { headers: { "content-type": "text/event-stream" } });
       if (p === "/v1/runs") return json({ runs: [], next_cursor: null });
@@ -335,9 +1230,14 @@ try {
         await inParts.check(); if (shots) await page.screenshot({ path: join(shots, "desktop-light-new-work.png") });
         await page.evaluate(axeSrc); eq(await page.evaluate("axe.run(document.querySelector('dialog')).then((r) => r.violations.map((v) => v.id + ': ' + v.nodes[0].html.slice(0, 120)))"), [], "axe on the dialog");
         await page.click('button:text-is("Start the goal")'); eq(await page.getAttribute('dialog a:text-is("Follow it")', "href"), "#work", "where the goal is followed: the one list that holds it while it builds and while its plan waits for a go");
-        eq(posts.at(-1), { path: "/v1/start", body: { target: "Let teams share one account", repo: "web", program: true } }, "what was sent");
+        const { request_id, ...goalBody } = posts.at(-1)!.body;
+        ok(typeof request_id === "string" && /^[a-f0-9-]{36}$/i.test(request_id), "goal launch keeps its request identity");
+        eq([posts.at(-1)!.path, goalBody], ["/v1/start", { target: "Let teams share one account", repo: "web", program: true }], "what was sent");
         await inParts.check(); await page.fill('dialog textarea', "https://github.com/acme/web/issues/12"); await page.waitForSelector('dialog [role="alert"]:has-text("not as an issue link")'); ok(await page.isDisabled('button:text-is("Start the goal")'), "an issue is not a long goal"); await inParts.uncheck();
-        await page.fill('dialog textarea', "Fix the footer"); await page.click('dialog .lk-acts button:text-is("Start")'); await page.waitForFunction("!document.querySelector('dialog textarea').value"); eq(posts.at(-1)!.body, { target: "Fix the footer", repo: "web" }, "an ordinary start");
+        await page.fill('dialog textarea', "Fix the footer"); await page.click('dialog .lk-acts button:text-is("Start")'); await page.waitForFunction("!document.querySelector('dialog textarea').value");
+        const { request_id: ordinaryRequest, ...ordinary } = posts.at(-1)!.body;
+        ok(typeof ordinaryRequest === "string" && ordinaryRequest !== request_id, "ordinary start has its own identity");
+        eq(ordinary, { target: "Fix the footer", repo: "web" }, "an ordinary start");
         await page.setViewportSize(SIZES.phone); if (shots) await page.screenshot({ path: join(shots, "phone-light-new-work.png") });
       } finally { await close(); programs = []; }
     });
@@ -413,7 +1313,7 @@ try {
         ended(id); await again(page); await page.waitForSelector('[data-testid=goal-result]:has-text("Stopped by you.")'); hasNot((await page.textContent('[data-testid=goal-page]'))!, EFFECT); await page.reload(); await page.waitForSelector('[data-testid=goal-result]:has-text("Stopped by you.")'); eq(await page.evaluate("location.hash"), `#goal/${id}`, "still here after a reload");
         says["/v1/start"] = () => Response.json({ error: "Loki refused: a run is live in this folder.", code: "cli_refused" }, { status: 409 }); await page.click('button:text-is("Continue")'); await page.waitForSelector('[data-testid=goal-page] [role=alert]:has-text("a run is live in this folder")'); await page.waitForSelector('button:text-is("Continue"):not([aria-disabled]):not([aria-busy])');
         delete says["/v1/start"]; opening = 400; await page.locator('[data-testid=goal-page]').getByLabel("Stop at this cost (USD)").fill("12"); await page.click('summary:text-is("Provider and models")'); await page.locator('[data-testid=goal-page]').getByLabel("Provider").selectOption("claude"); await page.locator('[data-testid=goal-page]').getByLabel("Build model").selectOption("sonnet"); await page.click('button:text-is("Continue")'); await page.waitForSelector('[data-testid=goal-result]:has-text("Working on part 3 of 8.")');
-        eq(posts.at(-1), { path: "/v1/start", body: { target: G.working["goal"], repo: "web", provider: "claude", roles: { dev: "sonnet" }, budget: "12", program: true } }, "the same goal, with what was set"); ok(await page.evaluate("document.activeElement !== document.body"), "the focus is not lost"); eq(errors, [], "page errors");
+        eq(posts.at(-1), { path: "/v1/start", body: { target: G.working["goal"], repo: "web", provider: "claude", roles: { dev: "sonnet" }, budget: "12", program: true, resume_goal: { program_id: id, revision: RESUME_REVISION } } }, "the same goal, with what was set"); ok(await page.evaluate("document.activeElement !== document.body"), "the focus is not lost"); eq(errors, [], "page errors");
         programs = [G.stopped]; await page.goto(`${url}#goal/${idOf(G.stopped)}`); await page.reload(); await page.waitForSelector('[data-testid=goal-result]:has-text("Stopped: 3 rounds in a row proved nothing new.")'); ok(await page.isVisible('button:text-is("Continue"):not([aria-disabled]):not([aria-busy])'), "one Loki gave up on can be continued");
         denied = true; await page.reload(); await page.waitForSelector('[data-testid=empty]:has-text("open the Hub there")');
       } finally { denied = false; opening = 0; await close(); }
@@ -422,7 +1322,7 @@ try {
       programs = [G.capped]; posts.length = 0; const { page, close } = await open("phone", "light", `goal/${idOf(G.capped)}`, '[data-testid=goal-page] h1'), box = page.getByLabel("New limit, in USD"), go = page.locator('button:text-is("Continue")');
       try {
         has((await page.textContent('[data-testid=goal-page]'))!, "What was spent under the old limit counts toward the new one"); ok(await go.isDisabled(), "not without a word about the limit"); await box.fill("a lot"); await page.waitForSelector('text=Write the limit as an amount in dollars'); ok(await go.isDisabled(), "not an amount"); await box.fill("7.50"); await go.click(); await page.waitForSelector('[data-testid=goal-result]:has-text("Working on part 3 of 8.")');
-        eq(posts.at(-1)!.body, { target: G.capped["goal"], repo: "pay", budget: "7.50", program: true }, "the new limit"); programs = [G.capped]; await page.reload(); await page.getByLabel("Go on with no limit").check(); await go.click(); await page.waitForSelector('[data-testid=goal-result]:has-text("Working on")'); eq(posts.at(-1)!.body, { target: G.capped["goal"], repo: "pay", program: true }, "no limit, because a person said so");
+        eq(posts.at(-1)!.body, { target: G.capped["goal"], repo: "pay", budget: "7.50", program: true, resume_goal: { program_id: idOf(G.capped), revision: RESUME_REVISION } }, "the new limit"); programs = [G.capped]; await page.reload(); await page.getByLabel("Go on with no limit").check(); await go.click(); await page.waitForSelector('[data-testid=goal-result]:has-text("Working on")'); eq(posts.at(-1)!.body, { target: G.capped["goal"], repo: "pay", program: true, resume_goal: { program_id: idOf(G.capped), revision: RESUME_REVISION } }, "no limit, because a person said so");
       } finally { await close(); }
     });
     await leg("G16 a goal started from the New work dialog shows as a row under Running once Loki has opened it, without a reload", async () => {
@@ -431,6 +1331,684 @@ try {
         await page.click('button[aria-label="New work"]'); await page.fill('dialog textarea', "Sell gift cards"); await page.locator("dialog").getByLabel("Work on it in parts (a long goal)").check(); await page.click('button:text-is("Start the goal")'); await page.click('dialog a:text-is("Follow it")');
         await page.waitForSelector('main a[href^="#goal/"]:has-text("Sell gift cards")'); if (shots) await page.screenshot({ path: join(shots, "desktop-light-starting.png") });
       } finally { opening = 0; await close(); }
+    });
+    await leg("G17 linked and runner goal setup explain different approval behavior before sending", async () => {
+      localGoalConsent = true; programs = []; posts.length = 0;
+      const { page, close } = await open("desktop", "light", "running", 'button[aria-label="New work"]');
+      try {
+        await page.click('button[aria-label="New work"]');
+        await page.fill('dialog textarea', "Track gift card redemption errors");
+        await page.locator("dialog").getByLabel("Work on it in parts (a long goal)").check();
+        await page.waitForSelector('dialog button:text-is("Prepare the goal plan")');
+        const local = (await page.textContent("dialog"))!;
+        has(local, "agree to a success metric"); has(local, "approval has no timeout"); has(local, "opens no pull request automatically");
+        await page.locator("dialog").getByLabel("Run the parts on runners").check();
+        await page.waitForSelector('dialog button:text-is("Start goal with runners")');
+        const runners = (await page.textContent("dialog"))!;
+        has(runners, "this Hub’s queue"); hasNot(runners, "approval has no timeout");
+        eq(posts.length, 0, "switching setup modes starts nothing");
+      } finally { localGoalConsent = undefined; await close(); }
+    });
+    await leg("G17b operator submits one scoped metric request and recovers only its queued receipt", async () => {
+      operatorIntake = true; operatorReceipt = "remote"; programs = []; posts.length = 0;
+      const { page, close } = await open("desktop", "light", "all", 'button[aria-label="New work"]');
+      const brief = "Check refunds for café orders";
+      try {
+        await page.click('button[aria-label="New work"]');
+        const dialog = page.locator("dialog[open]");
+        const assign = dialog.getByLabel("Assign a measurable goal to a local worker");
+        await dialog.getByRole("button", { name: "More options" }).click();
+        const budget = dialog.getByLabel("Stop at this cost (USD)"), build = dialog.getByLabel("Model for the build");
+        await budget.fill("12.50"); await build.selectOption("sonnet");
+        await assign.click();
+        ok(!await assign.isChecked(), "cost and model overrides keep the composer in ordinary mode");
+        eq([await budget.inputValue(),await build.inputValue()],["12.50","sonnet"],"refusing assignment preserves explicit options");
+        await dialog.getByText("Clear the cost limit, the provider or model overrides", { exact: false }).waitFor();
+        await budget.fill("");
+        await assign.click();
+        ok(!await assign.isChecked(), "removing the cap leaves the explicit model override protected");
+        await build.selectOption("");
+        await assign.check();
+        const workspace = dialog.getByLabel("Request changes across the declared workspace");
+        ok(!await workspace.isChecked(), "the assigned request defaults to one repository");
+        await workspace.check();
+        await dialog.getByRole("list", { name: "Writable repositories" }).getByText("github.com/acme/orders").waitFor();
+        await dialog.locator('[data-testid=select][aria-label="Provider"]').click();
+        await page.locator('.lk-menu [role^=menuitem]:text-is("claude")').click();
+        await dialog.locator("textarea").fill("  " + brief + "  ");
+        await dialog.getByLabel("Metric ID").fill("refund_errors");
+        await dialog.locator('[data-testid=select][aria-label="Direction"]').click();
+        await page.locator('.lk-menu [role^=menuitem]:text-is("Decrease")').click();
+        await dialog.getByLabel("Baseline").fill("2.5");
+        await dialog.getByLabel("Target").fill("3");
+        await dialog.getByLabel("Observation window (seconds)").fill("60");
+        const submit = dialog.getByRole("button", { name: "Request owner review" });
+        ok(await submit.isDisabled(), "an increase cannot satisfy a decrease agreement");
+        eq(posts.length,0,"invalid metric sent no write");
+        await dialog.getByLabel("Target").fill("0");
+        const startPath = url + "v1/start";
+        await page.route(startPath, async route => {
+          const response = await route.fetch();
+          await page.evaluate(() => localStorage.setItem("loki-control-token", "lkt_fixture_scope_changed"));
+          await route.fulfill({ response });
+        }, { times: 1 });
+        await submit.evaluate(button => { (button as HTMLButtonElement).click(); (button as HTMLButtonElement).click(); });
+        const check = dialog.getByRole("button", { name: "Check request status" });
+        await check.waitFor();
+        await dialog.locator('button:text-is("Request owner review"):not([aria-busy="true"])').waitFor();
+        await page.evaluate(() => localStorage.removeItem("loki-control-token"));
+        const { request_id, ...sent } = posts[0]!.body;
+        ok(typeof request_id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(request_id), "the operator start has one request UUID");
+        eq(posts.map(entry => entry.path),["/v1/start"],"one scoped operator write");
+        const local = sent.local_goal as O;
+        eq([local.workspace_sha256,local.intake_sha256], [fixtureWorkspace.workspace_sha256,fixtureWorkspace.intake_sha256],
+          "explicit writer opt-in pins the displayed roster and Hub policy");
+        eq(Object.keys(local).sort(), ["agreement", "intake_sha256", "project", "workspace_sha256"], "no writer paths, observer or caller-supplied roster are sent");
+        eq([sent.target,sent.repo,sent.provider,sent.program,local.project],[brief,"acme/payments","claude",true,"checkout"],"the intended destination and provider");
+        eq(local.agreement,{ goal_sha256: createHash("sha256").update(brief).digest("hex"), owner: assignedOperator, request_ref: "req-" + request_id,
+          metric: "refund_errors", direction: "decrease", baseline: 2.5, target: 0, window_seconds: 60 }, "the agreement binds the exact normalized UTF-8 brief");
+        eq(Object.keys(sent).sort(),["local_goal","program","provider","repo","target"],"no checkout, release, budget or observer is sent");
+        await Promise.all([page.waitForResponse(r => r.url().endsWith("/v1/start-receipts/" + request_id)), check.click()]);
+        await dialog.getByText("The receipt does not identify a queued assignment.", { exact: false }).waitFor();
+        ok(await check.isVisible(),"a remote receipt cannot accept an assigned request");
+        const rawDraftStored = await page.evaluate(plain => Object.values(localStorage).some(value =>
+          value.includes(plain) || value.includes("refund_errors")), brief);
+        ok(!rawDraftStored, "scope recovery keeps no brief or metric in local storage");
+        await page.reload();
+        await page.click('button[aria-label="New work"]');
+        await check.waitFor();
+        operatorReceipt = "queued";
+        const receiptPath = url + "v1/start-receipts/" + request_id;
+        await page.route(receiptPath, async route => {
+          const response = await route.fetch();
+          await page.evaluate(() => localStorage.setItem("loki-control-token", "lkt_fixture_scope_changed"));
+          await route.fulfill({ response });
+        }, { times: 1 });
+        await Promise.all([page.waitForResponse(receiptPath), check.click()]);
+        await dialog.locator('button:text-is("Check request status"):not([aria-disabled="true"])').waitFor();
+        ok(await check.isVisible(), "a queued response from another current sign-in cannot clear the original reminder");
+        await page.evaluate(() => localStorage.removeItem("loki-control-token"));
+        await check.click();
+        await dialog.getByText(`The Hub accepted queue item ${assignedItem}. Its execution is separate.`, { exact: false }).waitFor();
+        eq(posts.length,1,"checking the original receipt never resubmits");
+      } finally { operatorIntake = false; operatorReceipt = "remote"; await close(); }
+    });
+    await leg("G17b2 single-repository observer policy is displayed, freshly pinned and never resent", async () => {
+      const observer = { observer_sha256: "7".repeat(64), target: "refunds", environment: "preview", max_age_s: 120, min_samples: 4 };
+      operatorIntake = true; operatorReceipt = "queued"; singleGoalObserver = undefined; programs = []; posts.length = 0;
+      const { page, close } = await open("phone", "light", "all", 'button[aria-label="New work"]');
+      try {
+        await page.getByRole("button", { name: "New work" }).click();
+        const dialog = page.locator("dialog[open]");
+        await dialog.getByRole("button", { name: "More options" }).click();
+        await dialog.getByLabel("Assign a measurable goal to a local worker").check();
+        const submit = dialog.getByRole("button", { name: "Request owner review" });
+        const refresh = dialog.getByRole("button", { name: "Refresh projects" });
+        const chooseProvider = async () => {
+          await dialog.locator('[data-testid=select][aria-label="Provider"]').click();
+          await page.locator('.lk-menu [role^=menuitem]:text-is("claude")').click();
+        };
+        await dialog.getByText("The business outcome will remain unmeasured.", { exact: false }).waitFor();
+        await chooseProvider();
+        await dialog.locator("textarea").fill("Verify that refunds are correct");
+        await dialog.getByLabel("Metric ID").fill("refund_errors");
+        await dialog.locator('[data-testid=select][aria-label="Direction"]').click();
+        await page.locator('.lk-menu [role^=menuitem]:text-is("Decrease")').click();
+        await dialog.getByLabel("Baseline").fill("2");
+        await dialog.getByLabel("Target").fill("0");
+        await dialog.getByLabel("Observation window (seconds)").fill("60");
+        singleGoalObserver = null;
+        await submit.press("Enter");
+        await dialog.getByText("operator, project, workspace or observer changed", { exact: false }).waitFor();
+        eq(posts.length, 0, "an unavailable policy cannot silently downgrade the displayed unmeasured request");
+        await refresh.press("Enter");
+        await dialog.getByText("The observer policy for this repository is unavailable.", { exact: false }).waitFor();
+        ok(await submit.isDisabled(), "an explicitly unavailable observer holds the single-repository request");
+        singleGoalObserver = observer;
+        await refresh.press("Enter");
+        await dialog.getByText("Each measurement needs at least 4 samples and stays current for 120 seconds.", { exact: false }).waitFor();
+        await dialog.locator("summary").filter({ hasText: "Observer digest" }).press("Enter");
+        await dialog.getByText(observer.observer_sha256, { exact: true }).waitFor();
+        await chooseProvider();
+        singleGoalObserver = { ...observer, max_age_s: 121 };
+        await submit.press("Enter");
+        await dialog.getByText("operator, project, workspace or observer changed", { exact: false }).waitFor();
+        eq(posts.length, 0, "changing metadata with the same digest still requires another review");
+        singleGoalObserver = observer;
+        await refresh.press("Enter");
+        await chooseProvider();
+        const confirmed = page.waitForResponse(response => response.url().includes("/v1/start-receipts/"));
+        await submit.evaluate(button => { (button as HTMLButtonElement).click(); (button as HTMLButtonElement).click(); });
+        await confirmed;
+        eq(posts.length, 1, "a double click cannot send another assignment");
+        const sent = posts[0]!.body.local_goal as O;
+        eq([Object.keys(sent).sort(), sent.observer_sha256], [["agreement", "observer_sha256", "project"], observer.observer_sha256],
+          "only the reviewed digest accompanies the original single-repository request");
+      } finally { operatorIntake = false; operatorReceipt = "remote"; singleGoalObserver = undefined; await close(); }
+    });
+    await leg("G17b3 assigned read-only peer requires explicit review and the exact current intake", async () => {
+      const peer = fixtureWriters[1]!;
+      const receiver_sha256 = createHash("sha256").update(JSON.stringify(["loki.goal.receiver/1", peer.host, peer.repo, peer.base_ref, peer.start_sha])).digest("hex");
+      const offer = { receiver_sha256, members: fixtureWriters, intake_sha256: "7".repeat(64) };
+      operatorIntake = true; operatorReceipt = "queued"; pairedGoalOffer = offer; programs = []; posts.length = 0;
+      const { page, close } = await open("phone", "light", "all", 'button[aria-label="New work"]');
+      try {
+        await page.getByRole("button", { name: "New work" }).click();
+        const dialog = page.locator("dialog[open]");
+        await dialog.getByRole("button", { name: "More options" }).click();
+        await dialog.getByLabel("Assign a measurable goal to a local worker").check();
+        const submit = dialog.getByRole("button", { name: "Request owner review" });
+        const verifyPeer = dialog.getByLabel("Confirm the writable repository and read-only peer");
+        const chooseProvider = async () => {
+          await dialog.locator('[data-testid=select][aria-label="Provider"]').click();
+          await page.locator('.lk-menu [role^=menuitem]:text-is("claude")').click();
+        };
+        await dialog.getByRole("heading", { name: `${peer.host}/${peer.repo}` }).waitFor();
+        await dialog.getByText(peer.start_sha, { exact: true }).waitFor();
+        await chooseProvider();
+        await dialog.locator("textarea").fill("Verify that refunds match the contract");
+        await dialog.getByLabel("Metric ID").fill("refund_errors");
+        await dialog.locator('[data-testid=select][aria-label="Direction"]').click();
+        await page.locator('.lk-menu [role^=menuitem]:text-is("Decrease")').click();
+        await dialog.getByLabel("Baseline").fill("2");
+        await dialog.getByLabel("Target").fill("0");
+        await dialog.getByLabel("Observation window (seconds)").fill("60");
+        ok(await submit.isDisabled(), "initial destination selection is no peer consent");
+        eq(await dialog.getByLabel("Request changes across the declared workspace").count(), 0, "no writer roster fallback");
+        await verifyPeer.check();
+        pairedGoalOffer = { ...offer, intake_sha256: "8".repeat(64) };
+        await submit.press("Enter");
+        await dialog.getByText("operator, project, workspace or observer changed", { exact: false }).waitFor();
+        eq(posts.length, 0, "regranted scope requires a fresh review");
+        await dialog.getByRole("button", { name: "Refresh projects" }).press("Enter");
+        await verifyPeer.waitFor();
+        ok(!(await verifyPeer.isChecked()), "refresh resets explicit peer consent");
+        await verifyPeer.check();
+        await chooseProvider();
+        const confirmed = page.waitForResponse(response => response.url().includes("/v1/start-receipts/"));
+        await submit.press("Enter");
+        await confirmed;
+        eq(posts.length, 1, "the original confirmed request is submitted once");
+        const submitted = posts[0]!.body.local_goal as O;
+        eq([Object.keys(submitted).sort(), submitted.receiver_sha256, submitted.intake_sha256],
+          [["agreement", "intake_sha256", "project", "receiver_sha256"], receiver_sha256, "8".repeat(64)],
+          "only the exact read-only intake pins accompany the agreement");
+      } finally { operatorIntake = false; operatorReceipt = "remote"; pairedGoalOffer = undefined; await close(); }
+    });
+    await leg("G18approval the owner deep link reopens only the original historical approval", async () => {
+      const { goal, work } = writerFixture;
+      const { agreement } = writerObservation(NOW);
+      const revision = "b".repeat(64);
+      // The route's canonical repository and the Hub's local checkout label
+      // can legitimately differ. The pin must bind both to the same record.
+      const historical = { ...goal, repo: "checkout-payments", hub_request: undefined, request_unavailable: true,
+        assignment_work: { ...work, agreement, approval_history: { state: "retained", revision, outcome_id: agreement.id } } };
+      const link = (repo: string, pin: string) => `goal/${idOf(goal)}?repo=${encodeURIComponent(repo)}&assignment=${pin}`;
+      const exact = link(work.repo, work.assignment_sha256), wrong = link(work.repo, "9".repeat(64));
+      const writes = posts.length;
+      programs = [historical]; writerRole = "owner";
+      try {
+        const { page, close } = await open("phone", "light", exact, '[aria-label="Past plan approval"]');
+        let release: (() => void) | undefined;
+        try {
+          const approval = page.getByRole("region", { name: "Past plan approval" });
+          const noAction = async () => {
+            for (const name of ["Go", "Record approval receipt", "Continue local goal", "Review local targets", "Rehearse staging"])
+              eq(await page.getByRole("button", { name, exact: true }).count(), 0, `${name} is unavailable in this view`);
+            eq(posts.length, writes, "approval history never submits a write");
+          };
+          await approval.getByText("The original worker lease ended.", { exact: false }).waitFor();
+          await approval.getByText("View approval references").click();
+          await approval.getByText(revision, { exact: true }).waitFor();
+          await noAction();
+          const hold = new Promise<void>(resolve => { release = resolve; });
+          const pinnedRead = (url: URL) => url.pathname === "/v1/programs/" + idOf(goal) &&
+            url.searchParams.get("repo") === work.repo && url.searchParams.get("assignment") === work.assignment_sha256;
+          await page.route(pinnedRead, async route => {
+            await hold;
+            await route.fulfill({ json: placed(historical) });
+          }, { times: 1 });
+          await Promise.all([page.waitForRequest(r => pinnedRead(new URL(r.url()))), page.getByRole("button", { name: "Refresh", exact: true }).click()]);
+          await approval.waitFor({ state: "hidden" });
+          await noAction();
+          await page.evaluate(hash => { location.hash = hash; }, "#" + wrong);
+          const error = page.getByText("The Hub could not confirm the original assigned goal.", { exact: true });
+          await error.waitFor();
+          const late = page.waitForResponse(r => pinnedRead(new URL(r.url())));
+          release?.();
+          await late;
+          await error.waitFor();
+          eq(await approval.count(), 0, "a late response for the old assignment cannot reveal history on the new link");
+          await noAction();
+          const wrongRepo = "acme/another-checkout";
+          await Promise.all([page.waitForResponse(r => new URL(r.url()).searchParams.get("repo") === wrongRepo),
+            page.evaluate(hash => { location.hash = hash; }, "#" + link(wrongRepo, work.assignment_sha256))]);
+          await error.waitFor();
+          eq(await approval.count(), 0, "the right assignment digest cannot authorize another checkout");
+          await noAction();
+          programs = [{ ...historical, fresh: false }];
+          await Promise.all([page.waitForResponse(r => pinnedRead(new URL(r.url()))),
+            page.evaluate(hash => { location.hash = hash; }, "#" + exact)]);
+          await error.waitFor();
+          eq(await approval.count(), 0, "an exact but stale read has no approval display");
+          await noAction();
+        } finally { release?.(); await close(); }
+        programs = [historical]; writerRole = "operator";
+        const operator = await open("desktop", "light", exact, '[data-testid="goal-page"]');
+        try {
+          await operator.page.getByText("The Hub could not confirm the original assigned goal.", { exact: true }).waitFor();
+          eq(await operator.page.getByRole("region", { name: "Past plan approval" }).count(), 0, "operator receives no owner approval history");
+          eq(posts.length, writes, "cross-context views do not submit requests");
+        } finally { await operator.close(); }
+      } finally { programs = []; writerRole = undefined; }
+    });
+    await leg("G18consent a receiver change or pending goal refresh blocks receipt recording", async () => {
+      const { goal, work } = writerFixture, { agreement } = writerObservation(NOW);
+      const receiver_sha256 = "c".repeat(64), revision = "b".repeat(64);
+      const request = { ...goal.hub_request, assignment: { ...goal.hub_request.assignment, workspace_sha256: undefined, receiver_sha256 } };
+      const assignment_work = { ...work, workspace_sha256: undefined, state: "leased", progress: undefined, agreement };
+      const active = { ...goal, state: "running", wanted: "running", hub_request: request, hub_consent: "unconfirmed",
+        assignment_work, workspace_checks: undefined, plan_waits: false };
+      const pending = { program_id: idOf(goal), goal_sha256: goal.goal_sha256, text: "Review the linked checkout.", lines: [], how: [],
+        shown: { at: at(1), on: "record", waits: true, until: null }, waiting: false, revision: null, hub_request: request,
+        assignment_work, outcome_state: "confirmed", outcome: agreement,
+        decision_readback: { state: "pending_retention", item_id: work.item_id, operator: work.operator, request_ref: work.request_ref,
+          assignment_sha256: work.assignment_sha256, revision, outcome_id: agreement.id } };
+      approvalPlan = { ...pending, hub_request: { ...request, assignment: { ...request.assignment, receiver_sha256: "d".repeat(64) } } };
+      programs = [active]; writerRole = "owner";
+      const writes = posts.length;
+      const { page, close } = await open("desktop", "light", `goal/${idOf(goal)}?repo=${encodeURIComponent(work.repo)}`, '[data-testid="goal-plan"]');
+      let releasePlan: (() => void) | undefined, releaseGoal: (() => void) | undefined;
+      try {
+        await page.getByText("The plan, request or signed-in account changed.", { exact: false }).waitFor();
+        const record = page.getByRole("button", { name: "Record approval receipt", exact: true });
+        eq(await record.count(), 0, "a different receiver does not inherit pending consent");
+        approvalPlan = pending;
+        await page.getByRole("button", { name: "Try again", exact: true }).click();
+        await record.waitFor();
+        const planPath = (url: URL) => url.pathname === `/v1/programs/${idOf(goal)}/plan`;
+        const goalPath = (url: URL) => url.pathname === `/v1/programs/${idOf(goal)}`;
+        const planHold = new Promise<void>(resolve => { releasePlan = resolve; });
+        const goalHold = new Promise<void>(resolve => { releaseGoal = resolve; });
+        await page.route(planPath, async route => { await planHold; await route.fulfill({ json: pending }); }, { times: 1 });
+        await page.route(goalPath, async route => { await goalHold; await route.fulfill({ json: placed(active) }); }, { times: 1 });
+        await Promise.all([page.waitForRequest(r => planPath(new URL(r.url()))), record.click()]);
+        await Promise.all([page.waitForRequest(r => goalPath(new URL(r.url()))), page.getByRole("button", { name: "Refresh", exact: true }).click()]);
+        await page.getByText("Refreshing goal and permissions. Actions are paused.", { exact: true }).waitFor();
+        const readback = page.waitForResponse(r => planPath(new URL(r.url())));
+        releasePlan?.();
+        await readback;
+        await page.waitForFunction(() => !document.querySelector('[data-testid="goal-plan"] button[aria-busy="true"]'));
+        eq(posts.length, writes, "a delayed receipt response cannot write during goal refresh");
+      } finally {
+        releasePlan?.(); releaseGoal?.(); approvalPlan = undefined; programs = []; writerRole = undefined; await close();
+      }
+    });
+    await leg("G18loss the exact original queue read stays read-only across expiry, refusal and a mismatched response", async () => {
+      const { settlement: _withheld, ...original } = writerFixture.recovery;
+      const writes = posts.length;
+      writerRole = "owner"; recoveryRead = original;
+      const view = await open("phone", "light", "goal/assignments", '[data-testid="goal-assignment-recovery"]');
+      const { page } = view;
+      try {
+        let state: "expired" | "refused" | "wrong" | "done" = "expired", reads = 0;
+        await page.route(`**/v1/queue/items/${original.item_id}`, route => {
+          reads++;
+          eq(route.request().method(), "GET", "queue readback uses GET only");
+          return state === "refused" ? route.fulfill({ status: 403, json: {} }) : route.fulfill({ json: {
+            item: { id: original.item_id, kind: "goal", repo: state === "wrong" ? "another/repo" : original.repo,
+              state: state === "done" ? "done" : "leased", lease_expires_at: new Date(Date.now() - 1000).toISOString(),
+              request: { by: original.operator, local_goal: { invocation: original.request_ref!.slice(4) } } },
+            offline_pair: { state: "settled", item_id: original.item_id },
+          } });
+        });
+        const card = page.locator('[data-testid="goal-assignment-recovery"]'), read = card.getByRole("button", { name: "Check original queue item" });
+        await read.press("Enter");
+        await card.getByText("The original worker’s lease expired.", { exact: false }).waitFor();
+        state = "wrong";
+        await read.press("Enter");
+        await card.getByText("The Hub could not confirm this queue item.", { exact: false }).waitFor();
+        eq(await card.getByText("The original worker’s lease expired.", { exact: false }).count(), 0, "a mismatched read clears earlier expiry evidence");
+        state = "done";
+        await read.press("Enter");
+        await card.getByText("The queue marked the item done.", { exact: false }).waitFor();
+        eq(await card.getByText("Owner recorded existing output", { exact: false }).count(), 0, "queue state cannot stand in for a retained owner receipt");
+        state = "refused";
+        await read.press("Enter");
+        await card.getByText("The Hub could not confirm this queue item.", { exact: false }).waitFor();
+        eq(await card.getByText("The queue marked the item done.", { exact: false }).count(), 0, "denial removes the old queue facts");
+        eq([reads, posts.length], [4, writes], "only four requested reads, with no settle, continue or retry write");
+      } finally { recoveryRead = undefined; writerRole = undefined; await view.close(); }
+    });
+    await leg("G18request an operator sees dated historical rehearsal evidence and loses it on a denied refresh", async () => {
+      const row = requesterHistoryFixture(Date.now());
+      const start = posts.length;
+      operatorIntake = true;
+      requestedRead = () => Response.json({ requests: [row], limited: false });
+      const address = "work?" + new URLSearchParams({ requests: "1", item: row.item_id, request: row.request_ref });
+      const view = await open("phone", "light", address, 'h1:text-is("Original goal request")');
+      try {
+        const { page } = view, evidence = page.getByRole("region", { name: "Last observed local rehearsal" });
+        await page.getByText("Worker result recorded.", { exact: false }).waitFor();
+        await evidence.getByText("Met the agreed target in staging.", { exact: false }).waitFor();
+        await evidence.getByText("Its freshness window elapsed", { exact: false }).waitFor();
+        await evidence.getByText("Earlier missed windows on this rehearsal", { exact: false }).waitFor();
+        await evidence.getByText("Local rehearsal timeline", { exact: true }).press("Enter");
+        await evidence.getByText("A fresh independent window confirmed the local target was restored", { exact: false }).waitFor();
+        await evidence.getByText(row.rehearsal_evidence.incident.repair_sha256, { exact: true }).waitFor();
+        await evidence.getByText("Local rehearsal timeline", { exact: true }).press("Enter");
+        await evidence.getByText("Signed evidence reference", { exact: true }).press("Enter");
+        await evidence.locator("details[open]").getByText(row.outcome_history.evidence_sha256, { exact: true }).waitFor();
+        eq(await evidence.getByText("recovered", { exact: false }).count(), 0, "historical passage after a miss does not prove recovery");
+        requestedRead = () => Response.json({ error: "revoked" }, { status: 403 });
+        await page.getByRole("button", { name: "Refresh requests" }).press("Enter");
+        await page.getByText("The Hub could not confirm this request with your current access.", { exact: false }).waitFor();
+        eq([await evidence.count(), await page.getByText(row.title, { exact: true }).count(), posts.length], [0, 0, start],
+          "a denied refresh removes historical evidence and writes nothing");
+      } finally { requestedRead = undefined; operatorIntake = false; await view.close(); }
+    });
+    await leg("G18requests an operator can seek past an empty slice and renew an expired cursor", async () => {
+      const latest = requesterHistoryFixture(Date.now());
+      const olderId = "2aeadacc-648f-470a-b3aa-5c92da67259d";
+      const older = { ...latest, item_id: "q-" + olderId, request_ref: "req-" + olderId, title: "Earlier original request" };
+      const one = "v".repeat(100), two = "w".repeat(100), reads: (string | null)[] = [];
+      const start = posts.length;
+      let denyOlder = false;
+      operatorIntake = true;
+      requestedRead = query => {
+        const cursor = query.get("cursor");
+        reads.push(cursor);
+        if (!cursor) return Response.json({ requests: [latest], limited: true, next_cursor: one });
+        if (cursor === one) return Response.json({ requests: [], limited: true, next_cursor: two });
+        if (cursor === two && !denyOlder) return Response.json({ requests: [older], limited: false, next_cursor: null });
+        return Response.json({ error: "Current scope no longer confirms the cursor." }, { status: 404 });
+      };
+      const view = await open("phone", "light", "work?requests=1", 'h1:text-is("My goal requests")');
+      try {
+        const { page } = view, next = page.getByRole("button", { name: "Older requests" });
+        await page.getByRole("link", { name: latest.title }).waitFor();
+        eq(await page.getByText("Local rehearsal timeline", { exact: true }).count(), 0, "the compact list leaves the timeline to the exact request");
+        await next.press("Enter");
+        await page.getByText("No requests were confirmed on this page.", { exact: true }).waitFor();
+        eq(await page.getByRole("link", { name: latest.title }).count(), 0, "old rows clear on page change");
+        await next.press("Enter");
+        const link = page.getByRole("link", { name: older.title });
+        await link.waitFor();
+        const route = new URL(await link.getAttribute("href") ?? "", "http://127.0.0.1");
+        const pins = new URLSearchParams(route.hash.split("?")[1]);
+        eq([pins.get("item"), pins.get("request")], [older.item_id, older.request_ref], "exact older request link");
+        await page.getByRole("button", { name: "Refresh requests" }).press("Enter");
+        await link.waitFor();
+        await page.getByRole("button", { name: "Newer requests" }).press("Enter");
+        await page.getByText("No requests were confirmed on this page.", { exact: true }).waitFor();
+        denyOlder = true;
+        await next.press("Enter");
+        await page.getByText("The Hub could not confirm this request with your current access.", { exact: false }).waitFor();
+        eq(await link.count(), 0, "denied cursor does not reuse old evidence");
+        await page.getByRole("button", { name: "Refresh requests" }).press("Enter");
+        await page.getByRole("link", { name: latest.title }).waitFor();
+        eq([reads, posts.length], [[null, one, two, two, one, two, null], start], "pagination, refresh and restart use read-only exact seeks");
+      } finally { requestedRead = undefined; operatorIntake = false; await view.close(); }
+    });
+    await leg("G18assignment an owner opens the original attempt and keeps a historical return link", async () => {
+      const { goal: original } = singleRehearsalFixture(Date.now());
+      const change_id = "change-original-assignment", work = { ...original.assignment_work, change_id };
+      const goal = { ...original, assignment_work: work };
+      const source_id = "0123456789abcdef", originalRun = "e10-original", newerRun = "e10-newer";
+      const originalAttempt = { source_id, run_id: originalRun, change_id };
+      const newerAttempt = { source_id, run_id: newerRun, change_id };
+      let duplicate = true;
+      assignedWorkRead = path => {
+        if (path === "/v1/work/" + change_id) return { work: { id: change_id, change_id, origin_repo: work.repo,
+          latest: newerAttempt, runs: [newerAttempt, originalAttempt] } };
+        const r = path === `/v1/runs/${source_id}/${originalRun}` ? originalAttempt :
+          path === `/v1/runs/${source_id}/${newerRun}` ? newerAttempt : null;
+        if (r) return { ...r, status: "ended", verdict: "VERIFIED", origin_repo: work.repo, title_full: "Original assignment attempt",
+          started_by: duplicate || r === originalAttempt ? `queue:${work.item_id}` : "queue:q-another-item", ended_at: new Date().toISOString() };
+      };
+      writerRole = "owner"; programs = [goal];
+      const view = await open("phone", "light", "goal/" + idOf(goal) + "?repo=acme%2Fpayments", 'button:text-is("Open assigned run")');
+      try {
+        const { page } = view, openRun = page.getByRole("button", { name: "Open assigned run" });
+        await openRun.press("Enter");
+        await page.getByRole("alert").filter({ hasText: "could not confirm a run" }).waitFor();
+        duplicate = false;
+        await openRun.press("Enter");
+        await page.waitForURL(url => url.hash.startsWith(`#run/${source_id}/${originalRun}`));
+        const backward = page.getByRole("link", { name: "Reopen original goal link" });
+        await backward.waitFor();
+        ok((await backward.getAttribute("href"))?.includes(`assignment=${work.assignment_sha256}`), "history reopens the original pinned goal");
+        eq(await page.getByRole("link", { name: "Back to assigned work" }).count(), 0, "a missing current assignment receipt cannot present a confirmed return");
+      } finally { assignedWorkRead = undefined; writerRole = undefined; programs = []; await view.close(); }
+    });
+    await leg("G18single a one-repository owner can review and reopen local stage evidence without sending an effect", async () => {
+      const { goal, preview, staged } = singleRehearsalFixture(Date.now());
+      const route = "goal/" + idOf(goal) + "?repo=acme%2Fpayments";
+      const start = posts.length;
+      writerRole = "owner"; programs = [goal]; rehearsalRead = query => {
+        eq(query.get("assignment"), goal.assignment_work.assignment_sha256, "the single plan selects its original assignment");
+        return preview;
+      };
+      const view = await open("phone", "light", route, 'button:text-is("Review local targets")');
+      const { page } = view;
+      try {
+        await page.getByRole("button", { name: "Review local targets" }).press("Enter");
+        const order = page.getByRole("list", { name: "Rehearsal order" });
+        await order.waitFor();
+        eq(await order.getByRole("listitem").count(), 1, "the single scope exposes one exact protected archive");
+        await page.getByRole("button", { name: "Rehearse local preview" }).press("Enter");
+        const confirm = page.getByRole("dialog", { name: "Rehearse using the approved local archive?" });
+        await confirm.getByText("Install the exact approved archive", { exact: false }).waitFor();
+        await confirm.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
+        await page.getByRole("button", { name: "Refresh goal evidence" }).press("Enter");
+        await order.waitFor({ state: "detached" });
+        eq(await page.getByRole("button", { name: "Rehearse local preview" }).count(), 0, "goal refresh clears a previously valid local approval");
+        await page.getByRole("button", { name: "Refresh evidence" }).press("Enter");
+        await order.waitFor();
+        rehearsalRead = () => ({ ...preview, protected_members: [{ ...preview.protected_members[0]!, head: "f".repeat(40) }] });
+        await page.getByRole("button", { name: "Refresh evidence" }).press("Enter");
+        await page.getByRole("alert").filter({ hasText: "could not match" }).waitFor();
+        eq(await page.getByRole("button", { name: "Rehearse local preview" }).count(), 0, "a changed protected head disables the old action");
+        const previewReceipt = { ...preview.approval, rehearsed: true, program: preview.program, move_id: "ship-20261219T100000Z-abcd12" };
+        rehearsalRead = query => query.get("environment") === "staging" ?
+          { ...staged, receipt: { ...staged.receipt, protected_sha256: "b".repeat(64) } } :
+          { ...preview, ready: false, approval: undefined, receipt: previewReceipt };
+        await page.getByRole("button", { name: "Refresh evidence" }).press("Enter");
+        await page.getByRole("button", { name: "Review staging" }).press("Enter");
+        await page.getByRole("alert").filter({ hasText: "could not match" }).waitFor();
+        rehearsalRead = query => query.get("environment") === "staging" ? staged :
+          { ...preview, ready: false, approval: undefined, receipt: previewReceipt };
+        await page.getByRole("button", { name: "Refresh evidence" }).press("Enter");
+        await page.getByRole("button", { name: "Review staging" }).press("Enter");
+        const link = page.getByRole("link", { name: "Open this evidence in Learning" });
+        await link.waitFor();
+        const href = await link.getAttribute("href");
+        ok(href?.includes("learn-stage=staging") && href.includes("scope_kind=single_repository") &&
+          href.includes("single_sha256=" + staged.single_sha256), "Learning pins the single scope and exact staging receipt");
+        eq(posts.length, start, "review, cancel and reopen issue no preview, stage or observer write");
+      } finally { writerRole = undefined; programs = []; rehearsalRead = undefined; await view.close(); }
+    });
+    await leg("G18writers the owner reopens two-writer rehearsal and settlement evidence without sending a write", async () => {
+      const { goal, ready, terminal, recovery } = writerFixture;
+      const route = "goal/" + idOf(goal) + "?repo=acme%2Fpayments";
+      const start = posts.length;
+      programs = [goal]; writerRole = "owner"; rehearsalRead = () => ready;
+      try {
+        const { page, close } = await open("desktop", "light", route, 'button:text-is("Review local targets")');
+        try {
+          await page.getByRole("button", { name: "Review local targets" }).click();
+          const order = page.getByRole("list", { name: "Rehearsal order" });
+          await order.waitFor();
+          eq(await order.getByRole("listitem").allTextContents(), ready.steps.map(s => s.service + " " + s.commit), "both reviewed revisions are present in order");
+          await page.getByRole("button", { name: "Merge locally and preview", exact: true }).click();
+          const confirm = page.getByRole("dialog", { name: "Merge in the local copy and preview?" });
+          await confirm.waitFor();
+          rehearsalRead = () => ({ ...ready, protected_members: ready.protected_members.map((m, i) =>
+            i ? { ...m, archive_sha256: "9".repeat(64) } : m) });
+          await confirm.getByRole("button", { name: "Merge locally and preview", exact: true }).click();
+          await page.getByRole("alert").filter({ hasText: "The plan changed." }).waitFor();
+          eq(posts.length, start, "a changed archive with an otherwise identical review sends no rehearsal request");
+          rehearsalRead = () => ({ ...ready, steps: ready.steps.map((s, i) => i ? { ...s, commit: "f".repeat(40) } : s) });
+          await page.getByRole("button", { name: "Refresh evidence" }).click();
+          await page.getByRole("alert").filter({ hasText: "could not match" }).waitFor();
+          ok(await page.getByRole("list", { name: "Rehearsal order" }).count() === 0, "a replaced writer head clears the stale plan");
+          rehearsalRead = () => writerFixture.reconcile;
+          await page.getByRole("button", { name: "Refresh evidence" }).click();
+          await page.getByRole("button", { name: "Record existing move" }).click();
+          const recover = page.getByRole("dialog", { name: "Record this local move?" });
+          await recover.getByText("will not run the deployment again", { exact: false }).waitFor();
+          await recover.getByRole("button", { name: "Cancel", exact: true }).click();
+          ok(!(await page.getByRole("button", { name: "Merge locally and preview" }).count()),
+            "a pending receipt cannot repeat the provider action");
+          eq(posts.length, start, "reviewing an existing move never writes");
+          rehearsalRead = () => terminal;
+          await page.getByRole("button", { name: "Refresh evidence" }).click();
+          await page.getByText(terminal.receipt.move_id, { exact: true }).waitFor();
+          await page.getByText("Customer outcomes require a separate observation.", { exact: false }).waitFor();
+          ok(await page.getByRole("button", { name: "Merge locally and preview", exact: true }).count() === 0, "a terminal receipt does not offer another rehearsal");
+          rehearsalRead = () => ({ ...ready, environment: "staging", ready: false, approval: undefined, held: "Confirm the matching preview before staging." });
+          await page.getByRole("button", { name: "Review staging" }).click();
+          await page.getByText("Confirm the matching preview before staging.", { exact: false }).waitFor();
+          ok(await page.getByRole("button", { name: "Rehearse staging" }).count() === 0, "staging hold has no write action");
+          await page.evaluate(() => { location.hash = "#goal/assignments"; });
+          await page.getByRole("button", { name: "Review retained evidence" }).click();
+          const settlement = page.getByRole("dialog", { name: "Review retained output evidence" });
+          await settlement.getByText("reopens the signed proof from disk", { exact: false }).waitFor();
+          await settlement.getByText(recovery.settlement.result_sha256, { exact: true }).waitFor();
+          await settlement.getByText("github.com/acme/orders", { exact: true }).waitFor();
+          await settlement.getByRole("button", { name: "Cancel", exact: true }).click();
+          eq(posts.length, start, "review and cancellation never write");
+        } finally { await close(); }
+        writerRole = "operator";
+        const operator = await open("desktop", "light", route, '[data-testid=goal-page] h1');
+        try {
+          await Promise.all([operator.page.waitForResponse(r => r.url().endsWith("/v1/whoami") && r.status() === 200), operator.page.reload()]);
+          await operator.page.locator('[data-testid=goal-page] h1').waitFor();
+          eq(await operator.page.getByRole("button", { name: "Review local targets" }).count(), 0, "the scoped operator has no owner rehearsal action");
+          eq(posts.length, start, "the operator view cannot request either action");
+        } finally { await operator.close(); }
+      } finally { programs = []; writerRole = undefined; rehearsalRead = undefined; }
+    });
+    await leg("G18windows only a reopened owner receipt can confirm a missed or recovered rehearsal window", async () => {
+      const { assigned, pending, missed, waiting, recovered, first, second } = writerObservation(Date.now());
+      const path = "/v1/programs/" + assigned.program_id + "/observation", start = posts.length;
+      const route = "goal/" + assigned.program_id + "?repo=acme%2Fpayments";
+      const pins = { receipt: pending.receipt, expectation_sha256: pending.observation.expectation_sha256,
+        boundary_sha256: pending.observation.boundary_sha256 };
+      let stage: O = { ...pending, observation: { ...pending.observation, observer_sha256: "6".repeat(64) } };
+      programs = [assigned]; writerRole = "owner";
+      rehearsalRead = query => query.get("environment") === "staging" ? stage : writerFixture.terminal;
+      try {
+        const { page, close, errors } = await open("desktop", "light", route, 'button:text-is("Review local targets")');
+        try {
+          const button = (name: string) => page.getByRole("button", { name, exact: true });
+          const text = (value: string) => page.getByText(value, { exact: false }).waitFor();
+          const nav = page.getByRole("navigation", { name: "Goal evidence" });
+          const originalRoute = page.url();
+          const originalSize = page.viewportSize();
+          await page.setViewportSize({ width: 360, height: 800 });
+          for (const [label, target] of [["Worker", "assignment"], ["Local delivery", "rehearsal"]] as const) {
+            const jump = nav.getByRole("button", { name: label });
+            await jump.focus(); await page.keyboard.press("Enter");
+            eq(await page.evaluate(() => document.activeElement?.id), "goal-" + target, "keyboard jump lands on the evidence heading");
+            eq(page.url(), originalRoute, "review keeps the same goal and checkout");
+          }
+          ok(await nav.evaluate(node => node.scrollWidth <= node.clientWidth), "narrow evidence controls wrap");
+          if (originalSize) await page.setViewportSize(originalSize);
+          const evidence = page.getByRole("region", { name: "Independent observation" });
+          const box = evidence.getByRole("textbox", { name: "Signed observation JSON" });
+          const submit = button("Import signed report");
+          const refresh = async () => {
+            await button("Refresh evidence").click();
+            await page.waitForSelector('button:text-is("Refresh evidence"):not([aria-disabled="true"]):not([aria-busy="true"])');
+          };
+          await button("Review local targets").click();
+          await button("Review staging").waitFor();
+          eq(await evidence.count(), 0, "a staging observer is unavailable on preview");
+          await button("Review staging").click();
+          await text("signed measurement history for this move is unavailable");
+          eq(await submit.count(), 0, "a changed observer cannot offer an import");
+          stage = { ...pending, observation: { ...pending.observation, release_sha256: "d".repeat(64) } };
+          await refresh();
+          await text("signed measurement history for this move is unavailable");
+          eq(await submit.count(), 0, "a different protected group cannot receive a report even while pending");
+          stage = pending;
+          await refresh();
+          await text("Waiting for the first signed window.");
+          await box.fill(JSON.stringify({ ...first, complete: false }));
+          await text("Check the report format");
+          ok(await submit.isDisabled(), "an incomplete report has no action");
+          await box.fill(JSON.stringify(first));
+          await text("Signature check pending.");
+          stage = { ...pending, observation: { ...pending.observation, installation_sha256: "8".repeat(64) } };
+          await submit.click();
+          await text("could not confirm this entry");
+          eq(posts.length, start, "a changed installation at preflight sends no write");
+          stage = pending;
+          await refresh();
+          await box.fill(JSON.stringify(first));
+          // A plausible POST response is insufficient without a matching new GET.
+          says[path] = () => Response.json(missed);
+          await submit.click();
+          await page.waitForSelector('button:text-is("Import signed report")[aria-disabled="true"]:not([aria-busy="true"])');
+          await text("could not confirm this entry");
+          eq(posts.slice(start), [{ path, body: { ...pins, report: first } }], "one request carries only the reviewed receipt and complete signed window");
+          eq(await button("Record repair reference").count(), 0, "an unreopened miss offers no repair");
+          stage = missed;
+          await refresh();
+          await text("The last window missed the target.");
+          await box.fill(JSON.stringify(second));
+          await text("A successful recovery window must follow the recorded repair.");
+          ok(await submit.isDisabled(), "a passing window needs an exact repair reference before import");
+          await box.fill(JSON.stringify({ ...second, value: first.value }));
+          await text("Signature check pending.");
+          ok(await submit.isEnabled(), "the owner can still import a later missed window");
+          eq(posts.length, start + 1, "previewing a later miss sends nothing");
+          const repair = evidence.getByRole("textbox", { name: "Repair reference" });
+          await repair.fill("../wrong");
+          ok(await button("Record repair reference").isDisabled(), "no paths in a reference");
+          await repair.fill("fix-42");
+          // Lose the next two POST responses. The exact signed readback is enough.
+          const lostReply = (next: O) => { stage = next; return Response.json({ error: "private-transport-detail" }, { status: 503 }); };
+          says[path] = () => lostReply(waiting);
+          await button("Record repair reference").click();
+          await text("Repair recorded. Start the next window after the repair.");
+          await text("The last window missed the target.");
+          eq(posts.at(-1), { path, body: { ...pins, repair: { miss: missed.observation.measurement.record, reference: "fix-42" } } },
+            "the owner submits a reference for this miss without choosing an actor");
+          says[path] = () => lostReply(recovered);
+          await box.fill(JSON.stringify(second));
+          await submit.click();
+          await text("The last window met the local target.");
+          eq(posts.at(-1), { path, body: { ...pins, report: second } }, "fresh generation on the same installation");
+          eq(posts.length, start + 3, "no repeated reports, repairs or deployments");
+          eq(await box.inputValue(), "", "the recorded report is cleared");
+          const shown = await evidence.innerText();
+          has(shown, "order_errors");
+          for (const hidden of [first.signature, "private-transport-detail", "Production delivered"]) hasNot(shown, hidden);
+          eq(errors, [], "no client exceptions during signed report review");
+        } finally { await close(); }
+        writerRole = "operator";
+        const operator = await open("phone", "dark", route, "[data-testid=goal-page] h1");
+        try {
+          eq(await operator.page.getByRole("button", { name: "Review local targets" }).count(), 0, "operator cannot open writer evidence");
+          eq(await operator.page.getByRole("region", { name: "Independent observation" }).count(), 0, "operator has no import form");
+          eq(posts.length, start + 3, "no additional writes on operator view");
+        } finally { await operator.close(); }
+      } finally { delete says[path]; programs = []; writerRole = undefined; rehearsalRead = undefined; }
+    });
+    await leg("G18 a goal opened from Home returns to the same Home panel in this tab", async () => {
+      programs = [G.working];
+      const home = "#home?flow=needs";
+      const { page, close } = await open("desktop", "light", home.slice(1), 'button[aria-label="New work"]');
+      try {
+        await page.evaluate((target: string) => { location.hash = target; }, `#goal/${idOf(G.working)}?repo=web`);
+        const back = page.locator('[data-testid=goal-page] a:text-is("Home")');
+        await back.waitFor();
+        eq(await back.getAttribute("href"), home, "back restores the originating Home panel");
+        await back.click();
+        eq(await page.evaluate("location.hash"), home, "the same Home panel is visible again");
+      } finally { await close(); }
     });
   }
 } catch (e) { console.log(`FAIL G9 to G16 setup: ${String((e as Error).message).slice(0, 400)}`); }

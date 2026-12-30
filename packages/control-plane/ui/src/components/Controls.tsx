@@ -33,6 +33,8 @@ export const vars = (v: Record<string, string | number>): CSSProperties => v as 
 const cx = (...c: (string | false | null | undefined)[]): string => c.filter(Boolean).join(" ");
 
 /* ---------- buttons ---------- */
+/** Suspend actions while refreshing their authority, without destroying the form or its draft. */
+export const ActionHold = createContext<string | null>(null);
 export type ButtonKind = "quiet" | "main" | "plain" | "harm";
 export interface ButtonProps {
   kind?: ButtonKind; full?: boolean; small?: boolean; icon?: IconId; busy?: boolean; disabled?: boolean; reason?: string; active?: boolean;
@@ -40,6 +42,8 @@ export interface ButtonProps {
 }
 const kindClass = (k: ButtonKind | undefined, full?: boolean, small?: boolean, active?: boolean, icon?: boolean): string => cx("lk-btn", k && k !== "quiet" && `lk-${k}`, k === "harm" && full && "lk-full", small && "lk-small", active && "lk-on", icon && "lk-icon", (small || k === "plain") && "lk-tap");
 export function Button({ kind = "quiet", full, small, icon, busy, disabled, reason, active, href, onClick, type = "button", children, className, ...aria }: ButtonProps) {
+  const hold = useContext(ActionHold);
+  if (hold && !href && !disabled) { disabled = true; reason = hold; }
   const off = !!disabled || !!busy;
   const cls = cx(kindClass(kind, full, small, active), className);
   const inner = <>{icon || busy ? <Icon id={busy ? "running" : icon!} spin={!!busy} /> : null}{children}</>;

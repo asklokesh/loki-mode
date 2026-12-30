@@ -159,7 +159,6 @@ export function blameRun(events: readonly EventEnvelope[], receipt: Record<strin
   const pushCheck = (name: string, cls: ReturnType<typeof classOf>, evidence: EvidenceRef[], at: EventEnvelope | null, stage: string | null): void => {
     const d = cls === "introduced" ? { layer: "model" as const, cause: "a check fails", confidence: "recorded" as const, plain: `The check ${name} fails with the change.` }
       : cls === "pre_existing" ? { layer: "environment" as const, cause: "a failing check also fails without the change", confidence: "recorded" as const, plain: `The check ${name} fails, and it also fails without the change.` }
-      : cls.why === V2_NO_RECORD && verdict === "FAILED" ? { layer: "model" as const, cause: "a check fails", confidence: "mapped" as const, plain: `The check ${name} fails with the change.` }
       : { layer: "unknown" as const, cause: "a failing check Loki could not compare with the base", confidence: null, plain: `The check ${name} fails, and Loki could not compare it with the code before the change.` };
     b07.push({ rule: "B07", ...d, subject: cut(name, 120), plain: cut(d.plain, 300), evidence, stage: stage ?? (at && typeof at.stage === "string" ? at.stage : null), at });
   };
@@ -217,9 +216,15 @@ export function blameRun(events: readonly EventEnvelope[], receipt: Record<strin
   // B08: a check Loki itself owns did not pass.
   const b08: Draft[] = [], seen08 = new Set<string>();
   const own = (name: string, ref: EvidenceRef, at: EventEnvelope | null): void => { if (seen08.has(name)) return; seen08.add(name); b08.push({ rule: "B08", layer: "harness", cause: "a check Loki owns did not pass", subject: cut(name, 120), confidence: "recorded", plain: cut(`The check ${name}, which Loki itself owns, did not pass.`, 300), evidence: [ref], stage: at ? (typeof at.stage === "string" ? at.stage : null) : "seal", at }); };
-  arr(rc?.["checks"]).forEach((c, i) => { if (isObj(c) && c["owner"] === "harness" && c["result"] !== "pass") own(String(c["name"] ?? ""), rcRef(`checks[${i}].owner`, "harness"), null); });
-  if (verifyEv) arr(verifyEv.data["checks"]).forEach((c, i) => { if (isObj(c) && c["owner"] === "harness" && c["result"] !== "pass") own(String(c["name"] ?? ""), evRef(verifyEv, `data.checks[${i}].owner`, "harness"), verifyEv); });
-  for (const e of attempt) if (e.type === "test.result" && e.data["owner"] === "harness" && e.data["result"] !== "pass") own(String(e.data["name"] ?? ""), evRef(e, "data.owner", "harness"), e);
+  const sealedChecks = arr(rc?.["checks"]), sealedNames = new Set(sealedChecks.filter(isObj).map(c => String(c["name"] ?? "")));
+  sealedChecks.forEach((c, i) => { if (isObj(c) && c["owner"] === "harness" && c["result"] !== "pass") own(String(c["name"] ?? ""), rcRef(`checks[${i}].owner`, "harness"), null); });
+  if (verifyEv) arr(verifyEv.data["checks"]).forEach((c, i) => { if (isObj(c) && !sealedNames.has(String(c["name"] ?? "")) && c["owner"] === "harness" && c["result"] !== "pass") own(String(c["name"] ?? ""), evRef(verifyEv, `data.checks[${i}].owner`, "harness"), verifyEv); });
+  const accounted = new Set([...arr(rc?.["checks"]), ...arr(verifyEv?.data["checks"])].filter(isObj).map(c => String(c["name"] ?? "")));
+  const latestTests = new Map<string, EventEnvelope>();
+  for (const e of attempt) if (e.type === "test.result" && typeof e.data["name"] === "string") latestTests.set(e.data["name"], e);
+  for (const [name, e] of latestTests) {
+    if (!accounted.has(name) && e.data["owner"] === "harness" && e.data["result"] !== "pass") own(name, evRef(e, "data.owner", "harness"), e);
+  }
   if (b08.length > 1) b08[0]!.plain = cut(`${b08.length} checks Loki itself owns did not pass; the first is ${b08[0]!.subject}.`, 300);
   drafts.push(...b08.slice(0, PER_RULE));
 

@@ -654,17 +654,34 @@ if command -v npm >/dev/null 2>&1; then
     printf '{"commit":false,"access":"public","baseBranch":"main","ignore":[]}\n' > "$T/real-cs/.changeset/config.json"
     printf -- '---\n"@acme/core": patch\n---\n\nOlder fix.\n' > "$T/real-cs/.changeset/old.md"
     printf 'node_modules\n' > "$T/real-cs/.gitignore"
-    if (cd "$T/real-cs" && timeout 120 npm install --no-audit --no-fund --silent @changesets/cli@2 >/dev/null 2>&1 && [ -x node_modules/.bin/changeset ]); then
+    if { if _min_offline; then
+        if [ -n "${LOKI_OFFLINE_CHANGESETS_VERSION:-}" ]; then
+            bash "$ROOT/tests/min/run-safety.sh" --stage-fixture-node-modules "changesets-$LOKI_OFFLINE_CHANGESETS_VERSION" \
+                "$T/real-cs/node_modules" @changesets/cli "$LOKI_OFFLINE_CHANGESETS_VERSION" changeset
+        else false; fi
+    else
+        (cd "$T/real-cs" && timeout 120 npm install --no-audit --no-fund --silent @changesets/cli@2 >/dev/null 2>&1)
+    fi; } && [ -x "$T/real-cs/node_modules/.bin/changeset" ]; then
         git -C "$T/real-cs" init -q -b main && git -C "$T/real-cs" add -A . && git -C "$T/real-cs" -c user.name=c -c user.email=c@x commit -q -m base && FW_REAL_CS="$T/real-cs"
     fi
 fi
-if command -v python3 >/dev/null 2>&1 && timeout 60 python3 -I -m venv "$T/tc-venv" >/dev/null 2>&1 && timeout 120 "$T/tc-venv/bin/pip" install -q towncrier >/dev/null 2>&1 && [ -x "$T/tc-venv/bin/towncrier" ]; then
+towncrier_exe=""
+if _min_offline; then
+    towncrier_exe="$(command -v towncrier || true)"
+elif command -v python3 >/dev/null 2>&1 && timeout 60 python3 -I -m venv "$T/tc-venv" >/dev/null 2>&1 &&
+    timeout 120 "$T/tc-venv/bin/pip" install -q towncrier >/dev/null 2>&1; then
+    towncrier_exe="$T/tc-venv/bin/towncrier"
+fi
+if [ -n "$towncrier_exe" ] && [ -x "$towncrier_exe" ]; then
     mkdir -p "$T/real-tc/changes" "$T/real-tc/.venv/bin" "$T/real-tc/pkg"
-    ln -s "$T/tc-venv/bin/towncrier" "$T/real-tc/.venv/bin/towncrier"
+    ln -s "$towncrier_exe" "$T/real-tc/.venv/bin/towncrier"
     printf '[tool.towncrier]\nname = "demo"\ndirectory = "changes"\n' > "$T/real-tc/pyproject.toml"
     printf 'Added a thing.\n' > "$T/real-tc/changes/7.feature.rst"; printf 'x = 1\n' > "$T/real-tc/pkg/mod.py"
     FW_REAL_TC="$T/real-tc"
 fi
+
+[ -n "$FW_REAL_CS" ] || printf '  SKIP: real-changesets-cli: optional Changesets CLI profile is unavailable\n'
+[ -n "$FW_REAL_TC" ] || printf '  SKIP: real-towncrier-cli: optional Towncrier CLI profile is unavailable\n'
 
 probe="$(LOKI_E10_SR_COVERAGE=1 LOKI_E10_DOC_ENUM=1 LOKI_E10_WALL_CASES=1 LOKI_E10_DOC_UPDATE_RULE=1 bun "$T/probe.ts" "$SRC" "$T" "$CTX" 2>"$T/probe.err")" # 11.141.0: these knobs ship off (A3.2); the probe tests them opted in
 [ -n "$probe" ] || { bad "probe produced no output: $(tail -5 "$T/probe.err")"; finish; exit $?; }
@@ -879,8 +896,8 @@ eqv sn_restate empty "FW summary: a sentence that restates the title yields noth
 eqv sn_table empty "FW summary: tables and code fences yield nothing"
 eqv pr_line "true,false" "FW notice: the PR body carries the added-fragment line only when the writer wrote one"
 eqv knob "true,true,false" "FW knob: the writer is on by default and LOKI_E10_SCAFFOLD=0 opts out"
-case "$(get fw_real_cs)" in offline) ok "FW real changeset: skipped (registry unreachable)";; ok) ok "FW real changeset: the repo's own changeset status accepts the written fragment";; *) bad "FW real changeset: $(get fw_real_cs)";; esac
-case "$(get fw_real_tc)" in offline) ok "FW real towncrier: skipped (registry unreachable)";; ok) ok "FW real towncrier: towncrier build --draft renders the written fragment";; *) bad "FW real towncrier: $(get fw_real_tc)";; esac
+case "$(get fw_real_cs)" in offline) :;; ok) ok "FW real changeset: the repo's own changeset status accepts the written fragment";; *) bad "FW real changeset: $(get fw_real_cs)";; esac
+case "$(get fw_real_tc)" in offline) :;; ok) ok "FW real towncrier: towncrier build --draft renders the written fragment";; *) bad "FW real towncrier: $(get fw_real_tc)";; esac
 
 # ---- end to end on the stub provider ----
 export LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js"
@@ -1102,7 +1119,7 @@ done <<< "$KL"
 mkdir -p "$T/knowledge-speed"
 KS="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/knowledge-speed.ts" "$ROOT/loki-ts/src" "$T/knowledge-speed" 2>&1)"
 while IFS= read -r l; do
-    case "$l" in *=true) ok "knowledge speed: ${l%=true}" ;; *=skipped*) printf 'SKIP: knowledge speed: %s\n' "$l" ;; *) bad "knowledge speed: ${l:0:500}" ;; esac
+    case "$l" in *=true) ok "knowledge speed: ${l%=true}" ;; 'textSearchConformance-zoekt=skipped zoekt is not installed here') printf 'SKIP: zoekt-conformance: zoekt is not installed\n' ;; *) bad "knowledge speed: ${l:0:500}" ;; esac
 done <<< "$KS"
 
 # ORDER PACK (#968): one work order of a goal starts with a pack of its own. Two repositories; the order changes web and takes a route from an order in api. A model

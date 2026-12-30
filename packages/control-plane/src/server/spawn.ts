@@ -46,7 +46,7 @@ export function briefFileArgvOnce(argv: string[]): { argv: string[]; cleanup: ()
 /** Child env: the server's own secrets and bind config never reach a spawned run. */
 export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const e: NodeJS.ProcessEnv = { ...env, LOKI_NO_BROWSER: "1" };
-  for (const k of ["LOKI_CONTROL_TOKEN", "LOKI_CONTROL_DB", "LOKI_CONTROL_HOST", "PORT"]) delete e[k];
+  for (const k of ["LOKI_CONTROL_TOKEN", "LOKI_CONTROL_DB", "LOKI_CONTROL_HOST", "LOKI_INCIDENT_DIR", "LOKI_INCIDENT_KEY_SHA256", "LOKI_HUB_GOAL_REQUEST", "LOKI_HUB_GOAL_RESUME", "PORT"]) delete e[k];
   return e;
 }
 
@@ -349,13 +349,14 @@ export function spawnStart(argv: string[], cwd: string, onExit: OnExit = () => {
 // events.jsonl. The route waits a few seconds before it answers, so a start the CLI refuses at once (the rerun guard, a bad flag, a folder already
 // in use) is answered with the CLI's own sentence, never with "started". GET /v1/start-requests/:id (routes/start.ts) reads the state back.
 export type StartState = "starting" | "running" | "refused" | "exited";
-export interface FoundRun { run_id: string; source_id: string; folder: string }
+export interface FoundRun { run_id: string; source_id: string; folder: string; issue?: number }
 export interface StartRequest {
   id: string; kind: string; target: string | null; created_ms: number; pid: number; command: string; cwd: string; recordDir: string | null; issues: number[];
   exit?: number | null; signal?: string | null; ended_ms?: number; log: string | null; runs: FoundRun[]; opts: RunOpts | null;
   note?: { text: string; status: "pending" | "delivered" | "not_delivered"; reason: string | null; run_id?: string };
 }
-export interface StartView { id: string; kind: string; state: StartState; run_id: string | null; source_id: string | null; runs: { run_id: string; source_id: string }[]; reason: string | null; /** what the command printed, when reason is not all of it */ command_said?: string; exit: number | null; pid: number; command: string; created_at: string; ended_at: string | null; tail: string[]; note: { status: string; reason: string | null } | null }
+export type IssueRunReference = { number: number; state: "pending" | "missing" | "ambiguous" } | { number: number; state: "exact"; source_id: string; run_id: string };
+export interface StartView { id: string; kind: string; state: StartState; run_id: string | null; source_id: string | null; runs: { run_id: string; source_id: string }[]; issue_runs?: IssueRunReference[]; reason: string | null; /** what the command printed, when reason is not all of it */ command_said?: string; exit: number | null; pid: number; command: string; created_at: string; ended_at: string | null; tail: string[]; note: { status: string; reason: string | null } | null }
 export const START_WATCH_MS = 4000, START_FIND_MS = 15 * 60_000, START_KEEP = 200;
 export const ISSUE_OF = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 
@@ -385,13 +386,17 @@ export function cliReason(tail: string[]): string | null {
 
 /** True when the run's own events.jsonl holds one of the begin events (run.started; run.resumed for a resume) stamped at or after `after`: a run
  *  folder touched since the click (its ship.json, a steer) is not a new run. Reads at most 8 MB. */
-const beganIn = (folder: string, run: string, after: number, types: readonly string[]): boolean => {
+const beganIn = (folder: string, run: string, after: number, types: readonly string[], pin?: { id: string; issue: string }): boolean => {
   try {
     const f = join(folder, ".loki", "runs", run, "events.jsonl"), fd = openSync(f, "r"), size = Math.min(statSync(f).size, 8 << 20), buf = Buffer.alloc(size);
     try { readSync(fd, buf, 0, size, 0); } finally { closeSync(fd); }
     for (const l of buf.toString("utf8").split("\n")) {
       if (!l.includes('"run.')) continue;
-      try { const e = JSON.parse(l) as { type?: unknown; ts?: unknown }; if (typeof e.type === "string" && types.includes(e.type) && typeof e.ts === "string" && Date.parse(e.ts) >= after) return true; } catch { /* torn line */ }
+      try {
+        const e = JSON.parse(l) as { type?: unknown; ts?: unknown; data?: { hub_issue_request?: unknown; issue_ref?: unknown } };
+        if (typeof e.type !== "string" || !types.includes(e.type) || typeof e.ts !== "string" || Date.parse(e.ts) < after || !Number.isFinite(Date.parse(e.ts))) continue;
+        if (!pin || (e.data?.hub_issue_request === pin.id && typeof e.data.issue_ref === "string" && e.data.issue_ref.toLowerCase() === pin.issue)) return true;
+      } catch { /* torn line */ }
     }
     return false;
   } catch { return false; }
@@ -399,17 +404,26 @@ const beganIn = (folder: string, run: string, after: number, types: readonly str
 /** The runs a start began: a start line in the record (any issue of the request, started after the click) or a new run folder in the folder it ran
  *  in, each counted only once that run's own events.jsonl holds run.started stamped after the click (a start line alone is written before the rerun
  *  guard; a folder's mtime moves for other reasons). A resume counts its run.resumed. */
-export function findStartedRuns(r: Pick<StartRequest, "created_ms" | "cwd" | "recordDir" | "issues" | "kind">): FoundRun[] {
+export function findStartedRuns(r: Pick<StartRequest, "created_ms" | "cwd" | "recordDir" | "issues" | "kind"> & Partial<Pick<StartRequest, "id" | "target">>): FoundRun[] {
+  // An assigned plan is an in-process reservation. Do not attribute an
+  // unrelated run discovered by time and directory to its watch.
+  if (r.kind === "goal.start" || r.kind === "goal.resume") return [];
   const after = r.created_ms - 2000, out: FoundRun[] = [], seen = new Set<string>(), types = r.kind === "run.resume" ? ["run.resumed"] : ["run.started"];
-  const add = (folder: string, run: string): void => { if (seen.has(run) || !beganIn(folder, run, after, types)) return; seen.add(run); out.push({ run_id: run, source_id: shipSourceId(folder), folder }); };
+  const issueStart = r.kind === "run.start_issues";
+  const add = (folder: string, run: string, issue?: number): void => {
+    const pin = issueStart && r.id && r.target && issue !== undefined ? { id: r.id, issue: `${r.target.toLowerCase()}#${issue}` } : undefined;
+    const source_id = shipSourceId(folder), key = issueStart ? `${source_id}/${run}` : run;
+    if ((issueStart && !pin) || seen.has(key) || !beganIn(folder, run, after, types, pin)) return;
+    seen.add(key); out.push({ run_id: run, source_id, folder, ...(issueStart ? { issue } : {}) });
+  };
   if (r.recordDir) {
     for (const { start } of listRecordRuns(r.recordDir)) {
       const at = Date.parse(start.started_at);
       if (!Number.isFinite(at) || at < after || (r.issues.length > 0 && (start.issue === null || !r.issues.includes(start.issue)))) continue;
-      add(start.path, start.run_id);
+      add(start.path, start.run_id, start.issue ?? undefined);
     }
   }
-  if (r.cwd !== r.recordDir) {
+  if (!issueStart && r.cwd !== r.recordDir) {
     try {
       const root = join(r.cwd, ".loki", "runs");
       for (const d of readdirSync(root)) { try { if (statSync(join(root, d)).mtimeMs >= after) add(r.cwd, d); } catch { /* vanished */ } }
@@ -426,8 +440,10 @@ export class StartRequests {
   readonly found: ((r: StartRequest, runs: FoundRun[]) => void)[] = [];
   constructor(readonly dir: string | null) {}
   /** A new request and its log file (null when the directory cannot be made: the output is then not kept, which the view says). */
-  open(o: { kind: string; target: string | null; cwd: string; recordDir?: string | null; issues?: number[]; opts?: RunOpts | null; note?: string | null }): StartRequest {
-    const id = `rq-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${randomBytes(4).toString("hex")}`;
+  open(o: { kind: string; target: string | null; cwd: string; recordDir?: string | null; issues?: number[]; opts?: RunOpts | null; note?: string | null }, retainedWatch?: string): StartRequest {
+    if (retainedWatch !== undefined && (!(o.kind === "goal.start" || o.kind === "goal.resume") || !/^rq-[0-9]{14}-[a-f0-9]{8}$/.test(retainedWatch)))
+      throw new Error("invalid retained start watch");
+    const id = retainedWatch ?? `rq-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${randomBytes(4).toString("hex")}`;
     let log: string | null = null;
     if (this.dir) {
       try { mkdirSync(this.dir, { recursive: true, mode: 0o700 }); chmodSync(this.dir, 0o700); log = join(this.dir, `${id}.log`); this.prune(); } catch { log = null; }
@@ -450,7 +466,7 @@ export class StartRequests {
   }
   /** Looks for the run(s) the request began; tells onFound once per new run. */
   look(r: StartRequest): void {
-    const found = findStartedRuns(r).filter((f) => !r.runs.some((x) => x.run_id === f.run_id));
+    const found = findStartedRuns(r).filter((f) => !r.runs.some((x) => x.run_id === f.run_id && (r.kind !== "run.start_issues" || x.source_id === f.source_id)));
     if (found.length === 0) return;
     r.runs.push(...found);
     if (r.opts && this.dir) for (const f of found) { // the options the user gave this start, so a retry of its run carries them (routes/control.ts)
@@ -463,7 +479,7 @@ export class StartRequests {
   /** Started: keep looking for its run in the background (unref'd, every 500 ms, at most START_FIND_MS or until it ended and was looked at). */
   follow(r: StartRequest): void {
     const t = setInterval(() => {
-      if (r.runs.length > 0 && (r.exit !== undefined || r.issues.length <= 1)) { clearInterval(t); return; }
+      if (r.runs.length > 0 && (r.exit !== undefined || (r.kind !== "run.start_issues" && r.issues.length <= 1))) { clearInterval(t); return; }
       if (r.exit !== undefined || Date.now() - r.created_ms > START_FIND_MS) { this.look(r); clearInterval(t); return; }
       this.look(r);
     }, 500);
@@ -486,7 +502,13 @@ export class StartRequests {
     const reason = state === "refused" ? (cliReason(tail) ?? (r.signal ? `loki stopped on ${r.signal} before its run began` : `loki exited with code ${r.exit} before its run began`))
       : state === "exited" && r.runs.length === 0 ? cliReason(tail) : null;
     const first = r.runs[0], told = reason === null ? null : commandFailed(tail.join("\n"), START_FAILED, reason);
-    return { id: r.id, kind: r.kind, state, run_id: first?.run_id ?? null, source_id: first?.source_id ?? null, runs: r.runs.map((x) => ({ run_id: x.run_id, source_id: x.source_id })), reason: told?.error ?? null, ...(told?.command_said ? { command_said: told.command_said } : {}), exit: alive ? null : r.exit ?? null, pid: r.pid, command: r.command, created_at: new Date(r.created_ms).toISOString(), ended_at: r.ended_ms ? new Date(r.ended_ms).toISOString() : null, tail: r.log ? tail : ["this start's output was not kept: the Hub could not write its requests folder"], note: r.note ? { status: r.note.status, reason: r.note.reason } : null };
+    const issue_runs = r.kind === "run.start_issues" ? r.issues.map((number): IssueRunReference => {
+      const matches = r.runs.filter((run) => run.issue === number);
+      const match = matches[0];
+      if (matches.length === 1 && match) return { number, state: "exact", source_id: match.source_id, run_id: match.run_id };
+      return { number, state: matches.length > 1 ? "ambiguous" : alive ? "pending" : "missing" };
+    }) : undefined;
+    return { id: r.id, kind: r.kind, state, ...(issue_runs ? { issue_runs } : {}), run_id: first?.run_id ?? null, source_id: first?.source_id ?? null, runs: r.runs.map((x) => ({ run_id: x.run_id, source_id: x.source_id })), reason: told?.error ?? null, ...(told?.command_said ? { command_said: told.command_said } : {}), exit: alive ? null : r.exit ?? null, pid: r.pid, command: r.command, created_at: new Date(r.created_ms).toISOString(), ended_at: r.ended_ms ? new Date(r.ended_ms).toISOString() : null, tail: r.log ? tail : ["this start's output was not kept: the Hub could not write its requests folder"], note: r.note ? { status: r.note.status, reason: r.note.reason } : null };
   }
   /** Keeps the newest START_KEEP log files. */
   private prune(): void {

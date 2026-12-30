@@ -13,7 +13,7 @@ import type { CheckpointStore } from "../ckpt/types.ts";
 import { harnessOutputs } from "../../util/config_fence.ts";
 import { hubHeaders, namedHub, SECRET_DIRS, SECRET_FILE_GLOBS } from "../../util/credential_env.ts";
 import { githubRepoOf } from "../../util/receipt_record.ts";
-import { envStoreDir, envStoreOf, folderStore, stale, type EnvStore } from "./env_store.ts";
+import { envStoreDir, envStoreOf, folderStore, stale, type EnvRef, type EnvStore } from "./env_store.ts";
 import { commitBox, spawnExec, type BoxLimits } from "./container.ts";
 import { boxIdFor, installId } from "./labels.ts";
 import { boxEndMinutes, isolationRefusal, openDriver, requiredIsolation } from "./open.ts";
@@ -173,10 +173,12 @@ export interface BoxIo { out: (chunk: string) => void; err: (line: string) => vo
   keeping?: (saved: Promise<void>) => void; now?: () => number; sleep?: (ms: number) => Promise<void> }
 
 /** The Hub's row for a saved environment gets the last start; a Hub that does not answer changes nothing. */
-async function tellUsed(repo: string, ms: number, fellBack: boolean, run: string): Promise<void> {
+async function tellUsed(repo: string, ref: EnvRef, ms: number, fellBack: boolean, run: string): Promise<void> {
   const url = namedHub(process.env);
   if (!url) return;
-  await fetch(`${url}/v1/envs/used`, { method: "PUT", headers: { ...hubHeaders(process.env, url), "content-type": "application/json" }, body: JSON.stringify({ repo, ms, fell_back: fellBack, run }), signal: AbortSignal.timeout(3000) }).catch(() => undefined);
+  await fetch(`${url}/v1/envs/used`, { method: "PUT", headers: { ...hubHeaders(process.env, url), "content-type": "application/json" }, body: JSON.stringify({
+    repo, ms, fell_back: fellBack, run, saved: { commit: ref.commit, ref: ref.ref, store: ref.store },
+  }), signal: AbortSignal.timeout(3000) }).catch(() => undefined);
 }
 
 /** Whether the Hub says to keep environments; no Hub or no answer means no. */
@@ -205,6 +207,21 @@ async function tellKept(ref: unknown): Promise<void> {
   await fetch(`${url}/v1/envs`, { method: "PUT", headers: { ...hubHeaders(process.env, url), "content-type": "application/json" }, body: JSON.stringify(ref), signal: AbortSignal.timeout(3000) }).catch(() => undefined);
 }
 
+interface WorkerRuntimeReport {
+  kind: "worker_runtime"; environment: "worker_box"; repo: string; box: string; run: string; head: string;
+  observed_at: string; expires_at: string; saved: Pick<EnvRef, "commit" | "ref" | "store">;
+}
+
+const runtimeHub = (): string | null => {
+  const url = namedHub(process.env);
+  return url && hubHeaders(process.env, url).authorization?.startsWith("Bearer lkr_") ? url : null;
+};
+
+async function tellRuntime(url: string, report: WorkerRuntimeReport, action: "observed" | "ended"): Promise<void> {
+  await fetch(`${url}/v1/envs`, { method: "PUT", headers: { ...hubHeaders(process.env, url), "content-type": "application/json" },
+    body: JSON.stringify({ ...report, action }), signal: AbortSignal.timeout(3000) }).catch(() => undefined);
+}
+
 export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Promise<BoxSessionResult> {
   const now = io.now ?? Date.now, sleep = io.sleep ?? realSleep, store = io.store ?? null;
   const key = boxKey(p), id = boxIdFor(key), workDir = resolve(p.workDir);
@@ -214,9 +231,11 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   const bareDir = p.runDir ? join(p.runDir, "box", `import-${id.slice(-20)}.git`) : mkdtempSync(join(tmpdir(), "loki-box-import-"));
   const hide = (p.hide ?? []).map((x) => resolve(x));
   let created = false;
+  let runtime: { url: string; report: WorkerRuntimeReport } | undefined;
   let toKeep: { store: EnvStore; repo: string; commit: string } | null = null;
   const finish = async (r: BoxSessionResult): Promise<BoxSessionResult> => {
     if (created) {
+      if (runtime) await tellRuntime(runtime.url, runtime.report, "ended");
       note("box.ended", { box: id, state: r.state, exit: r.exit });
       // The image is taken while the box still exists; writing it to the store goes on after the box is gone. Neither fails the run.
       const k = r.state === "exited" && r.exit === 0 && !r.why ? toKeep : null;
@@ -313,16 +332,19 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   if (dropped.length > 0) io.err(`these settings name a path outside the work folder and were not sent to the box: ${dropped.sort().join(", ")}`);
   // The saved environment of this repository, when this machine keeps one; anything that goes wrong starts the box today's way and says so.
   let image = p.image;
+  let restored: EnvRef | undefined;
   const keeps = d.name === "container" && (p.keep ?? await hubKeeps());
   const envs = d.name === "container" ? (keeps ? folderStore(envStoreDir(process.env)) : envStoreOf(process.env)) : null;
   const repo = envs ? p.repo ?? githubRepoOf(workDir) : null;
   if (envs && repo) {
     const from = now();
     let why: string | null = null, had = false, fresh = false;
+    let attempted: EnvRef | null = null;
     try {
-      had = envs.age(repo) !== null;
+      attempted = envs.age(repo);
+      had = attempted !== null;
       const got = had ? await envs.restore(repo) : null;
-      if (got) { image = got.image; fresh = !stale(got.ref, base); }
+      if (got) { attempted = got.ref; image = got.image; restored = got.ref; fresh = !stale(got.ref, base); }
       else if (had) why = "the saved environment could not be loaded";
     } catch (e) {
       had = true;
@@ -332,7 +354,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
       const ms = now() - from;
       note(why ? "env.fallback" : "env.restored", why ? { repo, why, ms } : { repo, ms });
       io.err(why ? `the saved environment of ${repo} was not used (${why}); this run starts the usual way` : `started from the saved environment of ${repo} in ${(ms / 1000).toFixed(1)} seconds`);
-      await tellUsed(repo, ms, why !== null, p.run);
+      if (attempted) await tellUsed(repo, attempted, ms, why !== null, p.run);
     }
     if (keeps && !fresh) toKeep = { store: envs, repo, commit: base };
   }
@@ -375,6 +397,21 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
     if (c.code !== 0) return await finish(result("refused", null, `the box could not take the work: ${c.out.trim().split("\n").pop()?.slice(0, 160) || "its setup step failed"}`, null));
   } catch (e) {
     return await finish(result("refused", null, `the box could not take the work: ${plain(e)}`, null));
+  }
+  // Observe inside the box after CLONE has set HEAD. The restore result by itself supplies no runtime revision.
+  const observerHub = d.name === "container" && restored && repo ? runtimeHub() : null;
+  if (observerHub && restored && repo) {
+    try {
+      const checked = await step(`cd ${BOX_WORK} && git rev-parse --verify HEAD`, [], 5_000);
+      const head = checked.out.trim();
+      if (checked.code === 0 && head === base && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) {
+        const { commit, ref, store } = restored;
+        const report: WorkerRuntimeReport = { kind: "worker_runtime", environment: "worker_box", repo, box: id, run: p.run,
+          head, observed_at: new Date().toISOString(), expires_at: endTime, saved: { commit, ref, store } };
+        runtime = { url: observerHub, report };
+        await tellRuntime(observerHub, report, "observed");
+      }
+    } catch { /* Missing post-checkout evidence leaves the Hub without a worker observation. */ }
   }
   // e. the session
   let job: Job;

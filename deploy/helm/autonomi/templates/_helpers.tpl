@@ -158,6 +158,20 @@ it is set to false.
 {{- fail "worker.hubQueue.externalUrl must be an HTTPS origin with a DNS host and optional port, without credentials, path, query or fragment." }}
 {{- end }}
 {{- $keda := or (eq $mode "serverless") .Values.keda.enabled }}
+{{- if eq $mode "deployment" }}
+{{- $hpa := .Values.worker.autoscaling }}
+{{- if $keda }}
+{{- if gt (int .Values.keda.minReplicaCount) (int .Values.keda.maxReplicaCount) }}
+{{- fail "profile.workerOnly requires keda.minReplicaCount <= keda.maxReplicaCount." }}
+{{- end }}
+{{- else if $hpa.enabled }}
+{{- if or (lt (int $hpa.minReplicas) 1) (gt (int $hpa.minReplicas) (int $hpa.maxReplicas)) }}
+{{- fail "profile.workerOnly needs 1 <= worker.autoscaling.minReplicas <= maxReplicas. CPU and memory cannot wake a zero-worker fleet." }}
+{{- end }}
+{{- else if lt (int .Values.worker.replicas) 1 }}
+{{- fail "profile.workerOnly needs worker.replicas >= 1 for a static Deployment. Use queue-driven KEDA for scale to zero." }}
+{{- end }}
+{{- end }}
 {{- $refs := list "tokenSecret" }}
 {{- if $keda }}
 {{- if or (not (include "autonomi.on" (list $q "scaleOnQueued"))) .Values.keda.triggers (ne (toString $q.queuedPerWorker) "1") }}
@@ -271,6 +285,17 @@ airgap (on top of enterprise):
     when the init clone is enabled.
 */}}
 {{- define "autonomi.profile.preflight" -}}
+{{- if and (kindIs "map" .Values.worker.hubQueue) (hasKey .Values.worker.hubQueue "identity") }}
+{{- $q := .Values.worker.hubQueue }}
+{{- if or (not (include "autonomi.workerOnly" .)) (not (kindIs "map" $q.identity)) (ne (len $q.identity) 3) (not (regexMatch "^[a-f0-9]{12}$" (include "autonomi.str" (list $q "identity" "tokenId")))) }}
+{{- fail "worker.hubQueue.identity requires profile.workerOnly and exactly org, region and a 12-character lowercase hex tokenId." }}
+{{- end }}
+{{- range $field := list "org" "region" }}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9-]{0,39}$" (include "autonomi.str" (list $q "identity" $field))) }}
+{{- fail (printf "worker.hubQueue.identity.%s must be a lowercase Hub slug." $field) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if and (hasKey .Values.worker "privateServices") (not (include "autonomi.workerOnly" .)) }}
 {{- fail "worker.privateServices requires a separate values-worker-only.yaml installation." }}
 {{- end }}
@@ -295,6 +320,30 @@ airgap (on top of enterprise):
 {{- end }}
 {{- if not (include "autonomi.on" (list .Values "controlplane" "tenancy")) }}
 {{- fail "profile.enterpriseHA needs controlplane.tenancy=true for scoped worker tokens." }}
+{{- end }}
+{{- /* Only /ready consults the configured writer. Keep /live independent of a database outage. */}}
+{{- $port := include "autonomi.controlPort" . }}
+{{- range $name, $path := dict "readiness" "/ready" "liveness" "/live" }}
+{{- $probe := get $.Values.controlplane.probes $name }}
+{{- if or (ne $probe.path $path) (not (has (toString (default "http" $probe.port)) (list "http" $port))) }}
+{{- fail (printf "profile.enterpriseHA requires controlplane.probes.%s to check %s on the Hub's HTTP port." $name $path) }}
+{{- end }}
+{{- end }}
+{{- /* Mirror pdb.yaml's precedence, including explicit zero. Percentages round up. */}}
+{{- $budget := .Values.pdb }}
+{{- $count := int64 .Values.controlplane.replicas }}
+{{- $useMin := or (not (empty $budget.minAvailable)) (eq (toString $budget.minAvailable) "0") }}
+{{- $limit := toString (ternary $budget.minAvailable $budget.maxUnavailable $useMin) }}
+{{- if or (not (or $budget.enabled (dig "multiHub" true $budget))) (not (regexMatch "^(0|[1-9][0-9]{0,9})%?$" $limit)) }}
+{{- fail "profile.enterpriseHA requires a Hub disruption budget with a count or percentage." }}
+{{- end }}
+{{- $n := int64 (trimSuffix "%" $limit) }}
+{{- if hasSuffix "%" $limit }}
+{{- if gt $n 100 }}{{ fail "profile.enterpriseHA disruption budget percentage must be at most 100%." }}{{ end }}
+{{- $n = div (add (mul $n $count) 99) 100 }}
+{{- end }}
+{{- if or (and $useMin (or (lt $n 1) (gt $n $count))) (and (not $useMin) (ge $n $count)) }}
+{{- fail "profile.enterpriseHA requires a disruption budget keeping at least one Hub available during voluntary evictions." }}
 {{- end }}
 {{- if or (not .Values.security.networkPolicy.enabled) (empty .Values.security.networkPolicy.ingressFrom) (empty .Values.security.networkPolicy.egress) }}
 {{- fail "profile.enterpriseHA requires NetworkPolicy with explicit ingressFrom and egress. An empty list would admit every address." }}
@@ -655,6 +704,25 @@ queue is on and a secret is named there, else the chart's control token.
 {{- end }}
 {{- end }}
 
+{{/* Check the service identity in the same process and with the same credential used to lease. */}}
+{{- define "autonomi.workerQueueCommand" -}}
+- loki
+- queue
+{{- if and (include "autonomi.workerOnly" .) .Values.worker.hubQueue.identity }}
+{{- with .Values.worker.hubQueue.identity }}
+- work-pinned
+- --expect-token-id
+- {{ .tokenId | quote }}
+- --expect-org
+- {{ .org | quote }}
+- --expect-region
+- {{ .region | quote }}
+{{- end }}
+{{- else }}
+- work
+{{- end }}
+{{- end }}
+
 {{/* The worker's Hub queue switches; empty when the Hub queue is off. */}}
 {{- define "autonomi.hubQueueEnv" -}}
 {{- if include "autonomi.hubQueueOn" . -}}
@@ -682,7 +750,14 @@ or being built (workers_wanted): an item keeps its worker until it is finished.
 {{- $t := list }}
 {{- range .Values.keda.triggers }}{{- $t = append $t . }}{{- end }}
 {{- if and (include "autonomi.hubQueueOn" .) .Values.worker.hubQueue.scaleOnQueued }}
-{{- $t = append $t (dict "type" "metrics-api" "metadata" (dict "url" (printf "%s/v1/queue/stats" (include "autonomi.hubQueueUrl" .)) "valueLocation" "workers_wanted" "targetValue" (toString .Values.worker.hubQueue.queuedPerWorker) "authMode" "bearer") "authenticationRef" (dict "name" (printf "%s-hub-queue" (include "autonomi.fullname" .)))) }}
+{{- $url := printf "%s/v1/queue/stats" (include "autonomi.hubQueueUrl" .) }}
+{{- $metric := "workers_wanted" }}
+{{- if and (include "autonomi.workerOnly" .) .Values.worker.hubQueue.identity }}
+{{- $id := .Values.worker.hubQueue.identity }}
+{{- $url = printf "%s?org=%s&region=%s&worker=%s" $url $id.org $id.region $id.tokenId }}
+{{- $metric = "regional_workers_wanted" }}
+{{- end }}
+{{- $t = append $t (dict "type" "metrics-api" "metadata" (dict "url" $url "valueLocation" $metric "targetValue" (toString .Values.worker.hubQueue.queuedPerWorker) "authMode" "bearer") "authenticationRef" (dict "name" (printf "%s-hub-queue" (include "autonomi.fullname" .)))) }}
 {{- end }}
 {{- if $t }}
 {{- toYaml $t }}

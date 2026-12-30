@@ -2,7 +2,7 @@
 // Assessment {repo}   step 1 of the Move tab; self-reading: GET /v1/assess. Read and Forget show only when the server says so.
 import { useCallback, useEffect, useState } from "react";
 import { type AssessAnswer, forgetAssessment, getAssessment, leadOf, makeAssessment, movableParts } from "../lib/assess";
-import { Button, MenuButton } from "./Controls";
+import { Button, ConfirmDialog, MenuButton } from "./Controls";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 import { DataTable } from "./Table";
 
@@ -11,9 +11,14 @@ const short = (e: { usd: [number, number] | null; minutes: [number, number] | nu
   !e ? "Not known" : !e.usd ? e.text : `$${e.usd[0].toFixed(2)} to $${e.usd[1].toFixed(2)}${e.minutes ? `, ${e.minutes[0]} to ${e.minutes[1]} min` : ""}`;
 
 export function Assessment({ repo }: { repo: string }) {
+  return <RepositoryAssessment key={repo} repo={repo} />;
+}
+
+function RepositoryAssessment({ repo }: { repo: string }) {
   const [a, setA] = useState<AssessAnswer | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [forget, setForget] = useState(false);
   const run = useCallback((call: (repo: string) => Promise<AssessAnswer>) => {
     setBusy(true);
     setErr(null);
@@ -24,21 +29,24 @@ export function Assessment({ repo }: { repo: string }) {
   if (err && !a) return <ErrorNote what="The assessment could not be read." action={<Button onClick={() => run(getAssessment)}>Try again</Button>} details={err} />;
   if (!a) return <Loading what="Reading the assessment" />;
   const s = a.assessment;
-  const make = a.can.make ? <Button kind="main" busy={busy} onClick={() => run(makeAssessment)}>{s ? "Read it again" : "Assess"}</Button> : null;
+  const make = a.can.make ? <Button kind="main" busy={busy} onClick={() => run(makeAssessment)}>{s ? "Assess again" : "Assess this repository"}</Button> : null;
   if (!s) return <>{err ? <Note tone="bad">{err}</Note> : null}<Empty small title="Assessment" action={make}>{a.say}</Empty></>;
   const first = movableParts(s)[0];
   return (
     <section>
+      <p className="lk-f2 lk-long">{repo} · Recorded <Time at={s.at} /> · Commit <code>{s.commit.slice(0, 7)}</code></p>
       <p>{leadOf(s)}</p>
       {first ? <p>To start, open New work and ask Loki to move {first}.</p> : null}
       {err ? <Note tone="bad">{err}</Note> : null}
       <div className="lk-acts">
         {make}
-        {a.can.forget ? <MenuButton label="More" items={[{ label: "Forget this assessment", harm: true, disabled: busy, onSelect: () => run(forgetAssessment) }]} /> : null}
+        {a.can.forget ? <MenuButton label="More" items={[{ label: "Forget this assessment", harm: true, disabled: busy, onSelect: () => setForget(true) }]} /> : null}
       </div>
+      {forget && a.can.forget ? <ConfirmDialog title="Forget the saved assessment?" say={`This removes the recorded assessment for ${repo} at commit ${s.commit.slice(0, 7)}.`}
+        verb="Forget assessment" busy={busy} onClose={() => setForget(false)} onConfirm={() => { setForget(false); run(forgetAssessment); }} /> : null}
       <details>
       <summary className="lk-tap">How this was counted</summary>
-      <p className="lk-f2">{a.say} <Time at={s.at} />. Commit <span className="lk-mono">{s.commit.slice(0, 7)}</span></p>
+      <p className="lk-f2">{a.say}</p>
       <h3>Languages</h3>
       <DataTable label="Languages" rows={s.languages} rowId={(r) => r.name} columns={[
         { key: "name", label: "Language", cell: (r) => r.name },

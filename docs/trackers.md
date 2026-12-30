@@ -41,6 +41,8 @@ When the run starts from a `jira:` or `linear:` ref, `loki start` exports `LOKI_
 
 Optional status moves happen only on done: `LOKI_JIRA_DONE_TRANSITION` (a Jira transition id) and `LOKI_LINEAR_DONE_STATE` (a Linear workflow state id). Failures warn on stderr and never change a verdict or exit code. Tokens are never logged.
 
+For ServiceNow writeback with outbox delivery markers enabled, an interrupted update is checked against the ticket journal before a note is retried. A later outbox attempt can deliver a missing note, while the current ticket state is left for the operator to review. If the journal cannot confirm whether a note landed, the outbox keeps that uncertainty visible and holds the retry until it can check again.
+
 ## Self-hosted Jira
 
 `<JIRA_BASE_URL>/browse/KEY` is accepted as a ref only when its origin equals the origin of `JIRA_BASE_URL`. A browse URL on any other host is not treated as a tracker ref.

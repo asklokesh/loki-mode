@@ -87,16 +87,17 @@ export function mount(ctx: RouteCtx): void {
   };
 
   /** The newest end of work this person was just told of, for the worker: a push carries no text, so it reads this after sign-in. */
-  const newsOf = (sqlite: Database, org: string, person: string): { title: string; body: string; open: string; also: boolean } | null => {
+  const newsOf = (sqlite: Database, org: string, person: string) => {
     const recent = sqlite.query("select need_id from push_sent where org_id = ? and person = ? and at >= ? order by at desc, need_id").all(org, person, new Date(Date.now() - NEWS_MS).toISOString()) as { need_id: string }[];
+    const attention_notice = recent.some((r) => !r.need_id.startsWith("end:"));
     const end = recent.find((r) => r.need_id.startsWith("end:"));
-    if (!end) return null;
+    if (!end) return { news: null, attention_notice };
     const piece = end.need_id.slice(4, end.need_id.lastIndexOf(":"));
     const w = sqlite.query("select title, state, closed_because, change_id from work_index where id = ? and (org_id = ? or (org_id is null and ? = 'owner'))").get(piece, org, person) as { title: string; state: string; closed_because: string | null; change_id: string | null } | null;
-    if (!w || !w.change_id) return null;
+    if (!w || !w.change_id) return { news: null, attention_notice };
     const how = w.state === "merged" ? "merged" : ENDED[w.closed_because ?? ""] ?? "closed";
     // also: something needs this person too, so the worker shows both
-    return { title: "Work ended", body: `${w.title}: ${how}.`, open: `#work/${encodeURIComponent(w.change_id)}`, also: recent.some((r) => !r.need_id.startsWith("end:")) };
+    return { news: { title: "Work ended", body: `${w.title}: ${how}.`, open: `#work/${encodeURIComponent(w.change_id)}`, also: attention_notice }, attention_notice };
   };
 
   const answer = async (c: Context, sqlite: Database) => {
@@ -105,7 +106,7 @@ export function mount(ctx: RouteCtx): void {
     const ends = subs.filter((s) => s.ends).length;
     const also = ends ? ` ${ends} also when work you started ends.` : "";
     const say = why_not ?? (subs.length === 0 ? "No device of yours gets notices yet." : `${subs.length} of your devices get${subs.length === 1 ? "s" : ""} a notice when something needs you.${also}`);
-    return { key: (await keys()).publicKey, subs, news: newsOf(sqlite, orgOfCaller(), me()), why_not, say, can: { subscribe: !why_not && currentActor()?.kind !== "service" } };
+    return { key: (await keys()).publicKey, subs, ...newsOf(sqlite, orgOfCaller(), me()), why_not, say, can: { subscribe: !why_not && currentActor()?.kind !== "service" } };
   };
 
   app.get("/v1/push", async (c) => c.json(await answer(c, ctx.sqlite!)));

@@ -192,12 +192,19 @@ const counted = (n: number | null | undefined, mark: "+" | "-"): ReactNode => (t
 interface Opened { id: number; lines: string[]; more: number; next: number; page: number; loaded: boolean; busy: boolean; say: string | null }
 type Pick = { path: string; side: "+" | "-"; from: number; to: number };
 
-export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href: string; label: string; short?: string } }) {
+interface ChangeViewProps { workId: string | null; expectedHead?: string; mayReview?: boolean; pr?: { href: string; label: string; short?: string } }
+
+export function ChangeView(props: ChangeViewProps) {
+  return <ChangeRead key={JSON.stringify([props.workId, props.expectedHead])} {...props} />;
+}
+
+function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewProps) {
   const phone = usePhone();
   const [road, setRoad] = useState<Road | null>(null);
   const [remarks, setRemarks] = useState<Remarks | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [remarksErr, setRemarksErr] = useState<string | null>(null);
+  const [loadingRoad, setLoadingRoad] = useState(true);
   const [open, setOpen] = useState<Record<string, Opened>>({});
   const [mode, setMode] = useState("unified");
   const [onlySince, setOnlySince] = useState(false);
@@ -211,6 +218,8 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
   const reload = (): void => {
     if (!workId) return;
     const mine = ++seq.current;
+    setLoadingRoad(true);
+    setRemarks(null);
     // The remarks wait on the code host, so the files do not wait on them.
     getRemarks(workId).then((m) => {
       if (seq.current !== mine) return;
@@ -222,27 +231,21 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
     getRoad(workId).then((r) => {
       if (seq.current !== mine) return;
       // Lines read at an older head are not the lines of this one.
-      if (head.current !== null && head.current !== r.head) {
+      if (head.current !== r.head) {
         setOpen({});
         setPick(null);
+        setRowErr({});
       }
       head.current = r.head;
       setRoad(r);
       setErr(null);
     }).catch((e: unknown) => {
-      if (seq.current === mine) setErr(sentence(e));
-    });
+      if (seq.current !== mine) return;
+      setErr(sentence(e));
+      if (e instanceof HttpError && [401, 403, 404].includes(e.status)) setRoad(null);
+    }).finally(() => { if (seq.current === mine) setLoadingRoad(false); });
   };
   useEffect(() => {
-    head.current = null;
-    setRoad(null);
-    setRemarks(null);
-    setRemarksErr(null);
-    setErr(null);
-    setOpen({});
-    setPick(null);
-    setRowErr({});
-    setOnlySince(false);
     reload();
     return () => { seq.current++; };
   }, [workId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -251,6 +254,9 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
   if (!workId) return <div data-testid="change-view"><p className="lk-f2">The change of this work is not on this Hub.</p>{link}</div>;
   const retry = <><Button small onClick={reload}>Try again</Button>{link}</>;
   if (!road) return <div data-testid="change-view">{err ? <ErrorNote what={err} action={retry} /> : <Loading what="Reading the change" rows={4} />}</div>;
+  if (expectedHead && road.head !== expectedHead) return <div data-testid="change-view"><ErrorNote what="The current diff uses a different revision. Open the latest attempt or review the pull request." action={retry} /></div>;
+  const canReview = mayReview && !!expectedHead && !!road.head && !err && !loadingRoad;
+  const canRemark = canReview && !remarksErr && remarks?.can_remark === true;
   if (!road.files.length) return <div data-testid="change-view">{road.say ? <p className="lk-f2">{road.say}</p> : <Empty title="No files changed">Nothing in this change touches a file.</Empty>}{link}</div>;
 
   const folds: RoadFold[] = road.folds ?? [];
@@ -261,12 +267,20 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
   const read = (path: string, id: number, from: number, sinceOnly: boolean): void => {
     const put = (change: (o: Opened) => Opened): void => setOpen((all) => (all[path]?.id === id ? { ...all, [path]: change(all[path]!) } : all));
     put((o) => ({ ...o, busy: true, say: null }));
-    getRoadPatch(workId, path, from, sinceOnly).then((x) => put((o) => {
+    getRoadPatch(workId, path, from, sinceOnly).then((x) => {
+      const pin = x as typeof x & { work_id?: string; head?: string | null };
+      if (pin.work_id !== road.work_id || pin.head !== road.head) {
+        put((o) => ({ ...o, lines: [], more: 0, loaded: true, busy: false, say: "This patch could not be matched to the displayed revision." }));
+        setPick(null);
+        return;
+      }
+      put((o) => {
       const delta = sinceOnly ? x.since?.lines : undefined;
       if (delta) return { ...o, lines: delta, more: 0, loaded: true, busy: false, say: x.say };
       if (!x.patch) return { ...o, loaded: true, busy: false, say: x.say ?? "This Hub holds no patch for this file. The pull request has it." };
       return { ...o, lines: [...o.lines, ...x.patch.lines], more: x.patch.more ?? 0, next: (x.patch.from ?? from) + x.patch.lines.length, page: x.patch.lines.length, loaded: true, busy: false, say: x.say };
-    })).catch((e: unknown) => put((o) => ({ ...o, busy: false, say: sentence(e), more: e instanceof HttpError && e.code === "not_allowed" ? 0 : o.more })));
+      });
+    }).catch((e: unknown) => put((o) => ({ ...o, busy: false, say: sentence(e), more: e instanceof HttpError && e.code === "not_allowed" ? 0 : o.more })));
   };
   const toggle = (f: RoadFile): void => {
     if (open[f.path]) {
@@ -281,9 +295,10 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
 
   /** The marks move at once; a refusal puts the named files back and stands under its row. */
   const mark = (key: string, body: { read: boolean } & ({ file: string } | { all: "generated" | "moved" }), paths: string[]): void => {
+    if (!canReview || road.can_mark !== true) return;
     const before = new Map(road.files.filter((f) => paths.includes(f.path)).map((f) => [f.path, f]));
     const merge = (next: (f: RoadFile) => RoadFile): void => setRoad((r) => {
-      if (!r || r.work_id !== road.work_id) return r;
+      if (!r || r.work_id !== road.work_id || r.head !== road.head) return r;
       const files = r.files.map(next);
       return { ...r, files, read: r.read && { ...r.read, n: files.filter((f) => f.read === "read").length } };
     });
@@ -297,12 +312,13 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
       });
     }).catch((e: unknown) => {
       merge((f) => before.get(f.path) ?? f);
-      setRowErr((all) => ({ ...all, [key]: sentence(e) }));
+      if (head.current === road.head) setRowErr((all) => ({ ...all, [key]: sentence(e) }));
       if (e instanceof HttpError && e.code === "head_moved") reload();
     });
   };
 
-  const thread = (m: Remark): ReactNode => <RemarkThread key={m.id} workId={workId} remark={m} onDone={reload} />;
+  const thread = (m: Remark): ReactNode => canRemark ? <RemarkThread key={m.id} workId={workId} remark={m} onDone={reload} />
+    : <p key={m.id} className="lk-long">{m.by}: {m.words}</p>;
 
   const row = (f: RoadFile): ReactNode => {
     const o = open[f.path];
@@ -310,7 +326,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
     const mine = (remarks?.rows ?? []).filter((m) => m.path === f.path);
     const onLineOf = (l: DiffLine): Remark[] => mine.filter((m) => typeof l.n === "number" && m.state !== "moved" && m.side === sideOf(l) && m.line_to === l.n);
     const drawn = new Set(lines.flatMap((l) => onLineOf(l).map((m) => m.id)));
-    const onLine = remarks?.can_remark === true ? (l: DiffLine): void => {
+    const onLine = canRemark ? (l: DiffLine): void => {
       const n = l.n as number;
       const side = sideOf(l);
       setPick((p) => (p && p.path === f.path && p.side === side ? { ...p, from: Math.min(p.from, n), to: Math.max(p.to, n) } : { path: f.path, side, from: n, to: n }));
@@ -320,7 +336,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
       const box = pick && pick.path === f.path && pick.side === sideOf(l) && pick.to === l.n ? pick : null;
       if (!here.length && !box) return null;
       const quote = box ? lines.filter((x) => sideOf(x) === box.side && typeof x.n === "number" && x.n >= box.from && x.n <= box.to).map((x) => x.text) : [];
-      return <div>{here.map(thread)}{box ? <RemarkBox workId={workId} path={f.path} side={box.side} from={box.from} to={box.to} quote={quote} head={road.head} onDone={() => { setPick(null); reload(); }} /> : null}</div>;
+      return <div>{here.map(thread)}{box && canRemark ? <RemarkBox workId={workId} path={f.path} side={box.side} from={box.from} to={box.to} quote={quote} head={road.head} onDone={() => { setPick(null); reload(); }} /> : null}</div>;
     };
     const copy = (): string => lines.map((l) => `${l.sign}${l.text}`).join("\n");
     return (
@@ -334,7 +350,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
         <div className="lk-line lk-under">
           <span className="lk-sm lk-f2 lk-long lk-grow">{[f.why, f.promise].filter(Boolean).join(". ")}</span>
           {f.read === "changed" ? <span className="lk-sm">Changed since you read it</span> : null}
-          {road.can_mark !== undefined ? <Checkbox label="Read" checked={f.read === "read"} disabled={road.can_mark !== true} onChange={(v) => mark(f.path, { file: f.path, read: v }, [f.path])} /> : null}
+          {road.can_mark !== undefined ? <Checkbox label="Read" checked={f.read === "read"} disabled={!canReview || road.can_mark !== true} onChange={(v) => mark(f.path, { file: f.path, read: v }, [f.path])} /> : null}
         </div>
         {rowErr[f.path] ? <p className="lk-sm lk-name" role="alert">{rowErr[f.path]}</p> : null}
         {mine.filter((m) => !drawn.has(m.id)).map(thread)}
@@ -372,7 +388,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
               <p className="lk-sm">{x.say}</p>
               <div className="lk-line">
                 <Button small aria-expanded={showFold[x.kind]} onClick={() => setShowFold((s) => ({ ...s, [x.kind]: !s[x.kind] }))}>{showFold[x.kind] ? "Hide these files" : "Show these files"}</Button>
-                {road.can_mark !== undefined ? <Button small disabled={road.can_mark !== true} onClick={() => mark(x.kind, { all: x.kind, read: true }, road.files.filter((f) => f.kind === x.kind).map((f) => f.path))}>Mark all as read</Button> : null}
+                {road.can_mark !== undefined ? <Button small disabled={!canReview || road.can_mark !== true} onClick={() => mark(x.kind, { all: x.kind, read: true }, road.files.filter((f) => f.kind === x.kind).map((f) => f.path))}>Mark all as read</Button> : null}
               </div>
               {rowErr[x.kind] ? <p className="lk-sm lk-name" role="alert">{rowErr[x.kind]}</p> : null}
             </li>
@@ -381,7 +397,7 @@ export function ChangeView({ workId, pr }: { workId: string | null; pr?: { href:
       </ul>
       {remarks?.host?.say && remarks.host.say !== remarks.verdict?.can ? <p className="lk-sm lk-f2">{remarks.host.say}</p> : null}
       {remarksErr ? <ErrorNote what={remarksErr} action={<Button small onClick={reload}>Try again</Button>} /> : !remarks ? <Loading what="Reading the remarks" rows={2} /> : null}
-      {remarks ? <ReviewEnd workId={workId} road={road} remarks={remarks} onDone={reload} /> : null}
+      {canReview && remarks && remarks.verdict.head === road.head ? <ReviewEnd workId={workId} road={road} remarks={remarks} onDone={reload} /> : null}
     </div>
   );
 }
@@ -445,29 +461,30 @@ export function TraceView({ t, runId, mayStop = false }: { t: RunTrace; runId: s
 }
 
 /** tick: changes while the run is live, so the bars follow it; the last answer stays on screen while the next is read. */
-export function TraceTimeline({ source, run, tick }: { source: string; run: string; tick?: unknown }) {
+interface TraceTimelineProps { source: string; run: string; tick?: unknown; allowStop?: boolean }
+export function TraceTimeline({ source, run, tick, allowStop }: TraceTimelineProps) {
   // Preserve the last response across refreshes, never across runs or repositories.
-  return <RunTimeline key={JSON.stringify([source, run])} source={source} run={run} tick={tick} />;
+  return <RunTimeline key={JSON.stringify([source, run])} source={source} run={run} tick={tick} allowStop={allowStop} />;
 }
 
-function RunTimeline({ source, run, tick }: { source: string; run: string; tick?: unknown }) {
-  const [t, setT] = useState<RunTrace | null>(null), [error, setError] = useState<string | null>(null);
+function RunTimeline({ source, run, tick, allowStop = true }: TraceTimelineProps) {
+  const [t, setT] = useState<RunTrace | null>(null), [error, setError] = useState<string | null>(null), [retry, setRetry] = useState(0);
   useEffect(() => {
     let live = true;
     getRunTrace(source, run).then((r) => { if (live) { setT(r); setError(null); } }).catch((e: Error) => { if (live) setError(e.message); });
     return () => { live = false; };
-  }, [source, run, tick]);
+  }, [source, run, tick, retry]);
   const [env, setEnv] = useState<string | null>(null);
-  const { mayStop } = useStops(tick);
+  const { mayStop } = useStops(tick, allowStop);
   useEffect(() => {
     let live = true;
     setEnv(null);
     getEnvOfRun(run).then((r) => { if (live) setEnv(r.say); }, () => undefined);
     return () => { live = false; };
   }, [run]);
-  if (error) return <ErrorNote title="The trace could not be read" what={error} />;
+  if (error) return <ErrorNote title="The trace could not be read" what={error} action={<Button small onClick={() => setRetry(n => n + 1)}>Try again</Button>} />;
   if (!t) return <Loading what="Reading the trace" rows={2} />;
-  return <>{env ? <p className="lk-sm lk-f2">{env}</p> : null}<TraceView t={t} runId={run} mayStop={mayStop} /></>;
+  return <>{env ? <p className="lk-sm lk-f2">{env}</p> : null}<TraceView t={t} runId={run} mayStop={allowStop && mayStop} /></>;
 }
 
 /* ---------- marks ---------- */
@@ -488,17 +505,28 @@ export function MarksView({ why, busy, onMark }: { why: RunWhy; busy: boolean; o
     </div>
   );
 }
-export function RunMarks({ source, run, tick }: { source: string; run: string; tick?: unknown }) {
+interface RunMarksProps { source: string; run: string; tick?: unknown }
+export function RunMarks(props: RunMarksProps) {
+  return <RunMarksRead key={JSON.stringify([props.source, props.run])} {...props} />;
+}
+
+function RunMarksRead({ source, run, tick }: RunMarksProps) {
   const [why, setWhy] = useState<RunWhy | null>(null), [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
     let live = true;
     setError(null);
-    getRunWhy(source, run).then((w) => { if (live) setWhy(w); }, (e: unknown) => { if (live && !(e instanceof HttpError && e.status === 404)) setError(sentence(e)); });
+    getRunWhy(source, run).then((w) => { if (live) { setWhy(w); setError(null); } }, (e: unknown) => {
+      if (!live) return;
+      setWhy(null);
+      setError(e instanceof HttpError && e.status === 404 ? null : sentence(e));
+    });
     return () => { live = false; };
-  }, [source, run, tick]);
+  }, [source, run, tick, retry]);
   const onMark = (item: "blame" | number, mark: "right" | "wrong"): void => {
+    if (!why?.local || !why.can_mark || busy || error) return;
     setBusy(true); setError(null);
-    postRunMark(source, run, item, mark).then(setWhy, (e: unknown) => setError(sentence(e))).finally(() => setBusy(false));
+    postRunMark(source, run, item, mark).then(setWhy, (e: unknown) => { setWhy(null); setError(sentence(e)); }).finally(() => setBusy(false));
   };
-  return <>{why ? <MarksView why={why} busy={busy} onMark={onMark} /> : null}{error ? <ErrorNote what={error} /> : null}</>;
+  return <>{why ? <MarksView why={why} busy={busy} onMark={onMark} /> : null}{error ? <ErrorNote what={error} action={<Button small onClick={() => setRetry(n => n + 1)}>Try again</Button>} /> : null}</>;
 }

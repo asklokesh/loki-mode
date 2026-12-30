@@ -1,7 +1,7 @@
 // "See it" on a piece of work: what changed (pictures and answers), the change opened running, and what should change. New file: no screen part showed input from a preview.
 // Built from the shared parts only (Status, Controls). Buttons follow the server's `can`. Routes, requests, bodies and remarks are text from outside and are drawn as text.
 import { byName } from "../lib/wide";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { dropChange, getPreview, getSeen, makeChange, openRunning, pictureOf, remark, seeWords, stateWord, stopRunning, type PreviewAnswer, type Reply, type Seen } from "../lib/preview";
 import { Button, CopyButton, Fold, TextArea, vars } from "./Controls";
 import { Loading, Note, Time, Unread } from "./Status";
@@ -124,13 +124,20 @@ function Changes({ workId, source, run, seen, canRemark, done }: { workId: strin
 
 /** onLines is told the run whose checked lines stand here, so the page draws them once. */
 export function PreviewPoint({ workId, onLines }: { workId: string; onLines?: (run: string | null) => void }) {
-  const [data, setData] = useState<PreviewAnswer | null>(null), [err, setErr] = useState<string | null>(null), [said, setSaid] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const [read, setRead] = useState<{ work: string; data: PreviewAnswer | null; error: string | null } | null>(null);
+  const [said, setSaid] = useState<string | null>(null), [busy, setBusy] = useState(false);
   const [seen, setSeen] = useState<Seen | null>(null), [seenErr, setSeenErr] = useState<string | null>(null);
+  const request = useRef(0);
+  const selected = read?.work === workId ? read : null;
+  const data = selected?.data ?? null, err = selected?.error ?? null;
   const load = useCallback(() => {
-    setErr(null);
-    getPreview(workId).then(setData, (e) => setErr(why(e)));
+    const id = ++request.current;
+    void getPreview(workId).then(
+      data => { if (id === request.current) setRead({ work: workId, data, error: null }); },
+      e => { if (id === request.current) setRead({ work: workId, data: null, error: why(e) }); },
+    );
   }, [workId]);
-  useEffect(load, [load]);
+  useEffect(() => { load(); return () => { request.current++; }; }, [load]);
   const source = data?.of?.source, run = data?.of?.run;
   const loadSeen = useCallback(() => {
     setSeen(null);
@@ -138,10 +145,10 @@ export function PreviewPoint({ workId, onLines }: { workId: string; onLines?: (r
     if (source && run) getSeen(source, run).then(setSeen, (e) => setSeenErr(why(e)));
   }, [source, run]);
   useEffect(loadSeen, [loadSeen]);
-  // While the app starts, the answer is asked again until the Hub says it runs or why it did not.
+  // Refresh both startup and heartbeat state while the Hub still owns the preview.
   useEffect(() => {
-    if (!data?.starting || data.running) return;
-    const t = setTimeout(load, 3000);
+    if (!data?.starting && !data?.running) return;
+    const t = setTimeout(load, data.starting ? 3000 : 5000);
     return () => clearTimeout(t);
   }, [data, load]);
   const act = (p: Promise<{ say?: string }>) => {
@@ -160,20 +167,25 @@ export function PreviewPoint({ workId, onLines }: { workId: string; onLines?: (r
   const words = data ? seeWords(data, seen) : null, shown = (seen?.pictures?.length ?? 0) + (seen?.answers?.length ?? 0) + (seen?.lines?.length ?? 0) > 0;
   const lined = source && run && !words?.only && !seenErr && seen?.lines?.length ? `${source}/${run}` : null;
   useEffect(() => { onLines?.(lined); }, [lined]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!data || !words || words.only || !(shown || said || data.running || data.starting || words.open || data.points.length)) return null;
+  if (err) return <Unread what="The preview could not be read." details={err} retry={load} />;
+  if (!data || !words || words.only || !(shown || said || data.running || data.starting || words.open || words.lines.length || data.points.length)) return null;
   const running = data.running;
+  const reported = running?.availability === "reported";
   return (
     <section className="lk-sect">
-      {err ? <Unread what="The preview could not be read." details={err} retry={load} /> : null}
       {seenErr ? <Unread what="What there is to see could not be read." details={seenErr} retry={loadSeen} /> : shown && seen?.say ? <p>{seen.say}</p> : null}
       {source && run && seen && shown ? <Changes workId={workId} source={source} run={run} seen={seen} canRemark={!!data.can.remark} done={kept} /> : null}
       {words.note ? <p className="lk-f3 lk-sm">{words.note}</p> : null}
       {said ? <Note tone="ok">{said}</Note> : null}
       {running ? (
         <div className="lk-block">
-          <p className="lk-long">{/^https?:\/\//i.test(running.address) ? <a href={running.address} target="_blank" rel="noreferrer">{running.address}</a> : running.address}, started by {byName(running.by)}, <Time at={running.at} /></p>
-          <CopyButton text={running.address} label="Copy the address" small />
-          <p>It runs on the Hub's computer. Open the address on that computer.</p>
+          <p className="lk-long">Preview {running.commit ? <code title={running.commit}>{running.commit.slice(0, 12)}</code> : "revision unknown"}, started by {byName(running.by)}, <Time at={running.at} /></p>
+          {reported && /^http:\/\/(127\.0\.0\.1|localhost):\d{2,5}$/.test(running.address) ? <>
+            <p><a href={running.address} target="_blank" rel="noreferrer">{running.address}</a>{" "}<CopyButton text={running.address} label="Copy the address" small /></p>
+            <p>The launcher reported this local preview. Open it on the Hub's computer. Promotion requires its own deployment checks.</p>
+          </> : <p>{running.availability === "superseded"
+            ? "This preview is for an earlier revision. Stop it and open a preview of the current revision."
+            : "The preview address is unconfirmed. Wait for the launcher or stop this preview and open it again."}</p>}
           <p className="lk-long">It has no key of yours. Loki does not cut its network.{running.data ? ` ${running.data}` : ""}</p>
           {words.stop ? <Button small busy={busy} onClick={() => act(stopRunning(running.id))}>Stop it</Button> : null}
         </div>

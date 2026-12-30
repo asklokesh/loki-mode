@@ -5,6 +5,11 @@ profile:
   workerOnly: true
 worker:
   mode: deployment
+  # Static Deployments and CPU/memory autoscaling require at least one
+  # replica. Only queue-driven KEDA supports waking a fleet from zero.
+  # Select the actual regional nodes with worker.nodeSelector and separately
+  # register the worker token ID in that region's Hub placement policy.
+  # Queue demand does not prove regional capacity.
   # Optional private routing. Set config.airgap=true, leave externalUrl and
   # workerEgress empty, and name three existing HTTPS Services in this namespace.
   # privateServices: {hub: hub-proxy, git: enterprise-git, model: model-proxy}
@@ -17,8 +22,18 @@ worker:
   hubQueue:
     externalUrl: ""
     anyRepo: true
+    # Opt in only after the Hub has enrolled this exact worker token ID.
+    # identity: {org: enterprise-01, region: us-east, tokenId: "aaaaaaaaaa01"}
+    # All three pins must match before work and at each lease. A new token
+    # needs a new enrollment and pin. Never put the bearer token in values.
+    # The Hub region is a logical assignment. Set physical node placement
+    # separately using worker.nodeSelector or worker.affinity.
     # Set tokenSecret.name and tokenSecret.key to a pre-created worker token.
     # KEDA also needs statsTokenSecret.name and statsTokenSecret.key.
+    # For pinned KEDA use a second worker service token with queue:stats
+    # only. Enroll both public IDs under the same organization and region.
+    # One autoscaler per region should consume regional_workers_wanted.
+    # If that enrollment is unavailable, use a static worker Deployment.
 security:
   rbac:
     enabled: false

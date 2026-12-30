@@ -53,6 +53,17 @@ try {
     const r = await publish(plan(d, { check: () => "the claim was taken over", send: () => { sent = true; return 1; } }));
     say(r.outcome === "not_done" && !sent, "check refusing means send is never called");
   }
+  {
+    const d = fresh("e-later-intent");
+    const act = "deploy.run";
+    await publish(plan(d, { act, check: () => "temporarily held", look: () => "not_done" }));
+    try {
+      await publish(plan(d, { act, check: () => { throw new Error("interrupted after intent"); }, look: () => "not_done" }));
+    } catch { /* mimic the action process ending between the intent and result */ }
+    let sent = false;
+    const replay = await publish(plan(d, { act, look: () => "not_done", send: () => { sent = true; } }));
+    say(replay.outcome === "unknown" && !sent, "a previous refusal cannot clear a later unresolved deploy intent");
+  }
   // 6. rows carry no body or token
   {
     const d = fresh("f"); const events: string[] = [];

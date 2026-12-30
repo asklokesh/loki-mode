@@ -227,9 +227,22 @@ lines are kept word for word. The lines are then frozen: only you can change the
 the result is for and what each part must do) and a technical plan (how the parts fit, the interfaces between them, the data and
 the risks), and cuts the goal into work orders. Every goal line is in at least one order.
 
-You see the plan once, before anything is built. At a terminal, Enter builds it, and you can change a line there. Anywhere else the
-build goes on, unless you set `LOKI_CONFIRM=1`: then it waits until you run `loki start` again. The plan is kept beside the goal's
-record as `.loki/milestones/<id>.plan.md`.
+At a terminal, review the plan and press Enter to build it, or change a line before it builds. For unattended work, set
+`LOKI_PLAN_WAIT=go` when you need an explicit approval. `LOKI_CONFIRM=1` has the same effect. A timed wait such as
+`LOKI_PLAN_WAIT=10m` lets the build proceed when the timer expires. The plan is kept beside the goal record as
+`.loki/milestones/<id>.plan.md`.
+
+Open the waiting goal in Hub **Work** and review **The plan, before it builds**. An edit or **Go** applies to the plan revision
+you saw. If another person changes or approves it first, refresh and review the new plan. An exact retry of a recorded
+decision returns its existing result. If the Hub loses the response, refresh the goal before sending another decision.
+For your own local goal, choose **Continue local goal** after **Go** if the driver has stopped to wait.
+The Hub reopens the exact saved goal and checkout. If either changed, refresh the goal and review the new state.
+If the Hub cannot find the original, check the request receipt before starting new work.
+
+For a goal assigned to a worker, the original worker must continue it. Check the requester, repository, success
+measure and time window before approving. Approval allows only the work you reviewed. A changed plan needs
+a new decision. A lost assignment or unavailable decision puts work on hold. The offline enterprise rehearsal
+uses this path with a scripted worker. It does not enable unattended deployment.
 
 Each order runs as its own run, and starts with a context pack: its lines, what the orders before it hand over, and the code and
 facts chosen for it. The orders that pass are merged into one branch of the goal's own; your own branch is not touched. Each order's
@@ -243,6 +256,13 @@ workspace gives, when its checkout is beside this one or under `~/.loki/repos`. 
 **The ledger.** A goal is finished when every line is shown, or dropped with your agreement, and never before. Loki may propose to
 drop a line, with its reason; the line stays open until you answer. The ledger is in `loki status`: each line, the order and
 statement that showed it, what was asked of you, days and dollars.
+
+The Cost line in Hub uses tracked model charges for the goal. This includes recorded attempts, planning and judgment.
+A completed receipt can supply a full cost. A partial receipt contributes its known dollars once, and the attempt stays
+incomplete. For example, `$4.25 known (4 of 5 tracked charges incomplete)` is a subtotal. With no measured amount,
+Hub shows `not measured`. A recorded zero is a measured value. Older records that never stored a subtotal remain unknown.
+These figures describe tracked model spend. A budget still needs the full-cost evidence required by its policy.
+The goal's elapsed time comes from its own record and is separate from the time and cost per independently verified customer outcome.
 
 **Where to watch it.** Run `loki status` in the top folder of the repository, the one that holds `.git`; the goal's record is
 kept there, also when you started the goal from a folder inside it. It shows the parts with their receipts, each goal line as
@@ -271,11 +291,65 @@ Run these in the top folder of the repository too:
 |-------------|-----|
 | Answer a question a part asked | the `loki answer ...` command that `loki status` prints |
 | Tell it something before the next round | `loki answer --text "<your direction>"` |
+| Record a measurable customer target before approving or starting the build | `loki answer --outcome target.json` |
 | Agree to drop a line, or keep it | `loki answer --text "accept drop L3"`, or `"keep L3"`, then `loki start` if the goal is held |
 | Change a line of the goal | `loki answer --text "change L2: <new words>"`, `"drop L2: <why>"` or `"add line: <words>"` |
 | Continue after the computer restarted or the terminal closed | `loki start` |
 | Stop it while Loki is working on it | `loki stop` |
 | Go on with a goal that was stopped | `loki start --program "<the same goal>"`, which `loki status` prints for you |
+
+**Agree on a target.** For a target your team will check manually, choose **Define success** under **Success agreement**
+in the waiting Hub plan. Enter the owner, request reference, metric, direction, baseline, target and window in seconds.
+Choose **Review agreement** to check the draft. **Go** records it with the plan revision you reviewed. To collect signed
+measurements, attach the full agreement from the terminal first, then refresh the plan and review it in Hub.
+
+**Go** approves work on that revision with the exact attached agreement, or records that you chose to proceed without one
+if none is attached or proposed. You cannot add or replace the agreement after approval. If Hub cannot confirm it, choose
+**Refresh plan** and check the saved agreement with the owner. The driver checks that decision before starting work, on
+resume and before signing the result. Deployment and promotion require their own decisions.
+
+To attach the agreement from a terminal, use `loki answer --outcome target.json` before approval or dispatch.
+Copy the open program's `program.goal_sha256` from
+`loki status --json` into a small JSON file outside source control. Use opaque
+identifiers for the request, owner and metric. Here the team wants the
+number of duplicate refunds to fall from three to zero over a week.
+
+```json
+{
+  "goal_sha256": "<replace with the 64-character goal digest>",
+  "request_ref": "REQ-24",
+  "owner": "orders",
+  "metric": "duplicate_refunds",
+  "baseline": 3,
+  "direction": "decrease",
+  "target": 0,
+  "window_seconds": 604800
+}
+```
+
+For signed measurement, add this member to the original JSON object before running the command from the program's checkout.
+Replace the example target and key with your deployment target ID and the independent observer's raw Ed25519 public key.
+
+```json
+{
+  "observer": {
+    "target": "order-monitor",
+    "environment": "staging",
+    "public_key": "<replace with 64 lowercase hex characters>",
+    "min_samples": 2,
+    "max_age_s": 300
+  }
+}
+```
+
+Here the observer must measure at least two samples over the full week. The report expires five minutes after the window
+ends. Choose `preview`, `staging` or `production` for the environment. Keep the observer's private key outside the checkout
+and Hub, separate from the delivery journal key. Repeating the exact agreement is safe while the goal is open. Hub shows
+the configured target and environment for review.
+
+A finished program can still have a pending or missed target. Follow the
+[deployment outcome commands](../DEPLOYMENT.md#read-or-submit-a-measured-business-outcome) to read the current installation,
+record a repair against the missed window and submit a fresh independent observation.
 
 `loki stop` is for a goal Loki is working on. A goal that says "is stopped (nothing is working on it)" costs nothing while it
 waits, but `loki start` with nothing after it goes on with it (and so may the background helper, if you installed it with
@@ -295,6 +369,9 @@ open, or else the last one that finished or was stopped.
   the reason when it was dropped.
 - `ledger` is the whole ledger: `finished`, every line as `shown`, `open` or `dropped` (with who agreed), both plans, the orders with
   their inputs, hand-over and pack hash, `asks`, `days`, `usd`, and the hash the lines were frozen under.
+- `ledger.outcome`, when present, carries the agreement and current `observation`. Check `measurement.scope` before using a
+  result. A local rehearsal establishes only what happened in that rehearsal. A replacement's first window stays in
+  `replacement.first_window` even if a later observation changes the current result.
 - `state` is `stopped` both when the goal was stopped and when only its process ended; `wanted` is `stopped` in the first case
   only. `stop_reason` says why it stopped or what it waits for, or is `null`.
 - `pull_request` is `{ "url", "draft" }`, or `null` until one is open. With several repositories (`--repo`) it is the one of the
@@ -608,9 +685,9 @@ jobs:
       pull-requests: write
       issues: write
       statuses: write
-    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.119.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.120.0
     with:
-      version: '13.119.0'
+      version: '13.120.0'
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
