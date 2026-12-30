@@ -25,7 +25,7 @@ import { SPREAD_LONGEST_MS } from "../../../../../loki-ts/src/runner/endings.ts"
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { actorLabel, actorStore, awayStore, currentActor, HUB_SERVICE } from "../actor.ts";
 import { LIVE_MS, liveWorker, placement, type WorkerRegion } from "./runners.ts";
-import { recordAction } from "../audit.ts";
+import { recordAction, recordGoalOwnerAction } from "../audit.ts";
 import { stoppedFor } from "../stopper.ts";
 import { repairLeaseReview } from "../follow.ts";
 import { checkCaps, reachedRepos } from "../../db/caps.ts";
@@ -2786,7 +2786,7 @@ export function closeGoalPlanning(sqlite: Database, checkout: string, assignment
         and finished_at is null and ((state='leased' and lease_expires_at<=?) or (state='queued' and held_cause='unknown_act'))`)
         .run(CLOSED_PLAN, now, now, item, row.org_id!, row.state, row.updated_at, now).changes;
       if (changed !== 1) return;
-      recordAction(sqlite, { ts: now, org: row.org_id!, kind: "queue.goal_planning_closed", target: item,
+      recordGoalOwnerAction(sqlite, { ts: now, org: row.org_id!, kind: "queue.goal_planning_closed", target: item,
         result: "cancelled", detail: JSON.stringify(candidate.identity) });
       const saved = receipt();
       if (!saved || !candidate.unchanged()) throw new Error("Cannot reopen the planning closure");
@@ -2940,7 +2940,7 @@ export async function settleGoal(sqlite: Database, checkout: string, assignment:
         and finished_at is null and ((state='leased' and lease_expires_at<=?) or (state='queued' and held_cause='unknown_act'))`)
         .run(fresh.result, now, now, item, fresh.a.org, r.state, r.updated_at, now).changes;
       if (updated !== 1) return;
-      recordAction(sqlite, { ts: now, org: fresh.a.org, kind: "queue.goal_settled", target: item, result: "settled",
+      recordGoalOwnerAction(sqlite, { ts: now, org: fresh.a.org, kind: "queue.goal_settled", target: item, result: "settled",
         detail: JSON.stringify(fresh.identity) });
       const saved = receipt();
       if (!saved) throw new Error("Cannot reopen the owner settlement");

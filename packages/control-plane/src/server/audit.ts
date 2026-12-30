@@ -32,6 +32,38 @@ export function recordAction(sqlite: Database, e: AuditEntry & { ts?: string }):
   return id;
 }
 
+const goalOwnerKinds = [
+  "goal.start", "goal.resume", "goal.plan", "goal.rehearsal_reserved", "goal.rehearsal_reconciled", "goal.rehearsal",
+  "goal.observation_reserved", "goal.observation", "goal.observation_repair", "goal.correction_reserved",
+  "goal.correction_armed", "goal.correction_observed", "learning.rehearsal_example",
+  "queue.goal_settled", "queue.goal_planning_closed",
+] as const;
+
+/** Assigned goals pin the authenticated machine role in their original receipt.
+ * Keep the configured owner label on a separate linked audit row, atomically.
+ * A label alone never identifies an owner, including the literal "owner". */
+export function recordGoalOwnerAction(sqlite: Database, e: {
+  kind: typeof goalOwnerKinds[number]; org: string; target: string; result: string; detail: string; ts?: string;
+}): number {
+  const actor = currentActor();
+  if (actor?.kind !== "owner" || !actor.label.trim() || awayStore.getStore() || !goalOwnerKinds.includes(e.kind) ||
+      !e.org || !e.target || e.target.length > 500 || e.detail.length > 2000)
+    throw new Error("The local owner decision cannot be attributed.");
+  const ts = e.ts ?? new Date().toISOString();
+  return sqlite.transaction(() => {
+    const id = recordAction(sqlite, { ...e, ts, actor: "owner" });
+    if (actor.label !== "owner") {
+      const named = recordAction(sqlite, { ts, org: e.org, target: e.target, actor: actor.label,
+        kind: "goal.owner_attribution", result: String(id), detail: e.kind });
+      if (!sqlite.query(`select 1 from actions where id=? and org_id=? and target=? and ts=?
+          and kind='goal.owner_attribution' and actor=? and result=? and detail=?`)
+          .get(named, e.org, e.target, ts, actor.label, String(id), e.kind))
+        throw new Error("The original owner attribution was not retained.");
+    }
+    return id;
+  })();
+}
+
 /** Records an action. Returns true when the row was written, and never throws: an audit failure must not break the action. */
 export function audit(db: Db, e: AuditEntry): boolean {
   try {

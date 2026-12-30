@@ -113,6 +113,7 @@ export interface RouteCtx {
   startBin?: string;
   /** Trusted host dependencies for an offline worker. Never read from HTTP input. */
   localGoalInject?: import("./start.ts").GoalWorker["inject"];
+  localOutcomeCorrection?: import("./programs.ts").LocalOutcomeCorrection;
   /** Optional local authority. An unconfigured installation exposes no scoped incident history. */
   incidentProvider?: import("../../../../../loki-ts/src/util/code_host.ts").IncidentProvider;
   incidentEnrollment?: import("./ship.ts").IncidentEnrollment;

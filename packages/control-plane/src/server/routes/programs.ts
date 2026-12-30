@@ -41,13 +41,13 @@ import { actIds, readShipJournal, shipFile } from "../../../../../loki-ts/src/sh
 import { completed } from "../../../../../loki-ts/src/ship/environments.ts";
 import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
 import type { localItemPin } from "./queue.ts";
-import { historicalRehearsalWindow, measurementView, outcomeHistory, type OutcomeBoundary, type OutcomeMeasurement, type OutcomeSample } from "../../../../../loki-ts/src/ship/business_outcome.ts";
+import { historicalRehearsalWindow, measurementView, outcomeHistory, type OutcomeBoundary, type OutcomeMeasurement, type OutcomeSample, type OutcomeIncident, type AppliedOutcomeEffect, type LocalOutcomeAdapter, type OutcomeRepairEffect, type RehearsalAdjustment } from "../../../../../loki-ts/src/ship/business_outcome.ts";
 import { writerTerminalDigest, type PairedReceiverRead, type WriterTerminalAuthority } from "../../../../../loki-ts/src/ship/program_deploy.ts";
 import { contractOf } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { PROGRAM_COMPOSITE_SCHEMA, programHolds, workspaceHold, type WorkspaceEvidence } from "../../../../../loki-ts/src/util/composite_seal.ts";
 import { repeatedName } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
-import { parseRemote, recordDir, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { parseRemote, recordDir, registeredCheckouts, repoId, withGate } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { liveRuns } from "../../../../../loki-ts/src/util/run_control.ts";
 import { readIntentRevisions } from "../../../../../loki-ts/src/util/steer.ts";
 import { startRight, tenantOf } from "../../db/tenancy.ts";
@@ -55,7 +55,7 @@ import { stoppedFor } from "../stopper.ts";
 import type { Db } from "../../db/migrate.ts";
 import { localRepos, queueItems, runs } from "../../db/schema.ts";
 import { actorLabel, currentActor } from "../actor.ts";
-import { audit, recordAction } from "../audit.ts";
+import { audit, recordGoalOwnerAction } from "../audit.ts";
 import { managedWorktree, ownCheckout } from "../repos.ts";
 import { displayFor, parseRun } from "../runs.ts";
 import { childEnv, registryRepos } from "../spawn.ts";
@@ -219,7 +219,7 @@ function retainGoalDecision(sqlite: Database, request: HubGoalRequest, revision:
           !isDeepStrictEqual(captureWorkspaceApproval(dir, rec, childEnv()), rec.workspace_approval))
         throw new Error("The reviewed writer assignment changed before consent was retained");
     }
-    const written = recordAction(sqlite, { org, kind: "goal.plan", target, result: "ok", detail });
+    const written = recordGoalOwnerAction(sqlite, { org, kind: "goal.plan", target, result: "ok", detail });
     if (retainedGoalDecision(sqlite, request, revision, outcomeId) !== written) throw new Error("Plan approval not retained");
   }).immediate();
 }
@@ -857,7 +857,8 @@ type RequestObservation = {
   org: string; item: string; assignment_sha256: string; result_sha256: string;
   receipt: Rec; operation: string; move_sha256: string; boundary: OutcomeBoundary;
   report: Rec; record: string; admitted_at: string; prior_misses: number;
-  restored?: { generation: number; record: string; sha256: string; admitted_at: string; started_at: string; miss: string; repair_sha256: string };
+  restored?: { generation: number; record: string; sha256: string; admitted_at: string; started_at: string; miss: string; repair_sha256: string;
+    correction?: { repair: NonNullable<OutcomeIncident["repair"]>; effect: AppliedOutcomeEffect } };
 };
 type ObservationPin = { generation: number; boundary_sha256: string; sha256: string; record: string; admitted_at: string };
 const observationPin = (sample: OutcomeSample): ObservationPin => ({
@@ -936,7 +937,7 @@ function reserveRequestObservation(sqlite: Database, org: string, item: string, 
     if (retainedText(sqlite, key) !== undefined || observationEvents(sqlite, org, item, key).length) return false;
     if (old === undefined) sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?)").run(head, text);
     else sqlite.query("update queue_operation_keys set start_receipt=? where digest=? and start_receipt=?").run(text, head, old);
-    const id = recordAction(sqlite, { org, kind: "goal.observation_reserved", target: item, result: key, detail: historyHash(next) });
+    const id = recordGoalOwnerAction(sqlite, { org, kind: "goal.observation_reserved", target: item, result: key, detail: historyHash(next) });
     const audit = latestObservation(sqlite, org, item);
     if (retainedText(sqlite, head) !== text || audit?.id !== id || audit.result !== key ||
         audit.kind !== "goal.observation_reserved" || audit.detail !== historyHash(next) || !observationTime(audit, next.admitted_at))
@@ -979,7 +980,7 @@ function retainRequestObservation(sqlite: Database, row: RequestObservation, mea
     if (!save) return "pending" as const;
     const text = JSON.stringify(row);
     sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?)").run(key, text);
-    const id = recordAction(sqlite, { org, kind: "goal.observation", target: item, result: key, detail: historyHash(row) });
+    const id = recordGoalOwnerAction(sqlite, { org, kind: "goal.observation", target: item, result: key, detail: historyHash(row) });
     const [saved, extra] = observationEvents(sqlite, org, item, key);
     if (extra || saved?.id !== id || confirmedReservation(sqlite, org, item, pin, saved)?.id !== latest.id || !observationTime(saved, admitted_at) ||
         saved.detail !== historyHash(row) || retainedText(sqlite, key) !== text || latestObservation(sqlite, org, item)?.id !== id)
@@ -992,10 +993,12 @@ function retainRequestObservation(sqlite: Database, row: RequestObservation, mea
 // The operator gets a digest and dates. The repair reference may contain
 // internal identifiers and stays in the owner's journal.
 type RepairHistory = {
-  generation: number; miss_sha256: string; missed_at: string; reported_at: string; repair_sha256: string;
+  generation: number; miss_sha256: string; missed_at: string; reported_at: string; repair_sha256: string; correction_sha256?: string;
 };
 const repairKey = (item: string, assignment: string, boundary: string, record: string) =>
   historyHash(["loki.request.repair/1", item, assignment, boundary, record]);
+const correctionDigest = (effect: OutcomeRepairEffect, repair: string) =>
+  historyHash(["loki.request.local-correction/1", effect.hold, effect.action_sha256, repair]);
 const repairDigest = (boundary: string, issue: NonNullable<OutcomeMeasurement["incident"]>) =>
   historyHash(["loki.request.repair-reference/1", boundary, issue.miss, issue.miss_sha256, issue.repair]);
 
@@ -1012,7 +1015,8 @@ function retainRequestRepair(sqlite: Database, org: string, item: string, assign
       issue.opened_at !== measurement.timing.admitted_at || !shipId(repair.record)) return false;
   const key = repairKey(item, assignment, measurement.boundary_sha256, issue.miss);
   const detail = JSON.stringify({ generation: measurement.generation, miss_sha256: issue.miss_sha256, missed_at: issue.opened_at,
-    reported_at: repair.reported_at, repair_sha256: repairDigest(measurement.boundary_sha256, issue) });
+    reported_at: repair.reported_at, repair_sha256: repairDigest(measurement.boundary_sha256, issue),
+    ...(issue.effect ? { correction_sha256: correctionDigest(issue.effect, repair.record) } : {}) });
   const inspect = sqlite.transaction(() => {
     const latest = latestObservation(sqlite, org, item);
     if (!current() || latest?.kind !== "goal.observation" ||
@@ -1025,7 +1029,7 @@ function retainRequestRepair(sqlite: Database, org: string, item: string, assign
     const [saved, extra] = repairEvents(sqlite, org, item, key);
     if (saved) return !extra && saved.detail === detail && saved.id > latest.id && observationTime(saved, repair.reported_at);
     if (!save) return "pending" as const;
-    const id = recordAction(sqlite, { org, kind: "goal.observation_repair", target: item, result: key, detail });
+    const id = recordGoalOwnerAction(sqlite, { org, kind: "goal.observation_repair", target: item, result: key, detail });
     const [recorded, duplicate] = repairEvents(sqlite, org, item, key);
     if (!recorded || duplicate || recorded.id !== id || id <= latest.id || recorded.detail !== detail ||
         !observationTime(recorded, repair.reported_at)) throw new Error("The owner repair reference was not retained.");
@@ -1078,6 +1082,20 @@ function requestIncident(sqlite: Database, row: RequestObservation, state: "miss
   if (!after || after.reserved.id <= repair.id || after.reserved.ts < repair.ts || after.sample.state !== "met" || after.snapshot.record !== restored.record ||
       after.sample.evidence_sha256 !== restored.sha256 || after.snapshot.admitted_at !== restored.admitted_at ||
       after.snapshot.report.started_at !== restored.started_at || restored.started_at < reported_at) return;
+  // A customer-visible restoration must reopen the same owner reservation,
+  // one-use dispatch and effect readback, even after the process exits.
+  if (history.correction_sha256 !== undefined || restored.correction) {
+    const note = restored.correction?.repair, effect = restored.correction?.effect;
+    if (!note || note.by !== "owner" || note.reported_at !== reported_at || !shipId(note.record) ||
+        effect?.state !== "applied" || !shipId(effect.hold) || !shipId(effect.record) || !digest(effect.action_sha256) ||
+        !isoTime(effect.observed_at) || effect.observed_at >= restored.started_at ||
+        history.correction_sha256 !== correctionDigest(effect, note.record)) return;
+    const incident: OutcomeIncident = { state: "target_restored", miss, miss_sha256, opened_at: missed_at, repair: note, effect };
+    if (repairDigest(boundary.boundary_sha256, incident) !== repair_sha256) return;
+    const confirmed = correctionRecord(sqlite, org, item, assignment, { ...boundary, incident }, row.receipt)?.read();
+    if (confirmed?.stage !== 3 || confirmed.reserved <= first.event.id || confirmed.reserved >= repair.id ||
+        confirmed.armed <= repair.id || confirmed.observed >= after.reserved.id) return;
+  } else if (retainedText(sqlite, correctionKey(org, item, assignment, boundary.boundary_sha256, miss)) !== undefined) return;
   return { ...evidence, state: "target_restored" as const, restored_sha256: restored.sha256, restored_at: restored.admitted_at };
 }
 
@@ -1284,11 +1302,117 @@ export function requestedOutcomeHistory(sqlite: Database, item: string,
   } catch { return; }
 }
 
+/** An embedding host may enroll one fixed adapter for its own isolated
+ * service. Resolve and open are read-only. Only applyOnce can change service
+ * state, under the server's one-use authorization. No code or path comes
+ * from an HTTP request, a checkout, a model or an environment variable. */
+type CorrectionScope = Readonly<{
+  program: string; environment: "preview" | "staging"; target: string; receipt: Readonly<Rec>;
+  expectation_sha256: string; boundary_sha256: string; miss: string; miss_sha256: string;
+}>;
+type CorrectionCommand = Pick<CorrectionScope, "expectation_sha256" | "boundary_sha256" | "miss"> &
+  { receipt: Rec; review_sha256: string; mode: "apply" | "resume" | "reconcile" };
+export type LocalOutcomeCorrection = (scope: CorrectionScope) => {
+  enrollment_sha256: string; description: string; reference: string; adjustment: RehearsalAdjustment;
+  open(binding: Readonly<{ action_sha256: string; repair: string; current(): boolean; mode: "apply" | "reconcile" }>): LocalOutcomeAdapter;
+} | undefined;
+type CorrectionView = {
+  state: "available" | "reserved" | "unconfirmed" | "applied"; review_sha256: string; miss: string;
+  description: string; reference: string; action_sha256?: string;
+};
+
+function correctionCommand(body: Rec, program: string): CorrectionCommand | undefined {
+  const { expectation_sha256, boundary_sha256, miss, review_sha256, mode } = body, receipt = object(body.receipt);
+  if (Object.keys(body).length !== 6 || !receipt || receipt.program !== program || receipt.rehearsed !== true ||
+      !shipId(receipt.move_id) || !digest(expectation_sha256) || !digest(boundary_sha256) || !shipId(miss) ||
+      !digest(review_sha256) || (mode !== "apply" && mode !== "resume" && mode !== "reconcile")) return;
+  return { receipt, expectation_sha256, boundary_sha256, miss, review_sha256, mode };
+}
+
+function correctionOffer(resolve: LocalOutcomeCorrection | undefined, scope: CorrectionScope, key: string,
+    assignment_sha256: string, installation_sha256: string) {
+  const service = resolve?.(scope);
+  if (!service) return;
+  const { enrollment_sha256, description, reference } = service;
+  const { subject_sha256, service_evidence_sha256, adjustment_sha256 } = service.adjustment;
+  if (![subject_sha256, service_evidence_sha256, adjustment_sha256, enrollment_sha256].every(digest) ||
+      typeof service.open !== "function" || typeof description !== "string" || redactSecrets(description) !== description ||
+      !/^[A-Za-z][A-Za-z0-9 .,'()$%_+/-]{0,159}$/.test(description) ||
+      typeof reference !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(reference) ||
+      redactSecrets(reference) !== reference) return;
+  const { receipt, miss, miss_sha256, boundary_sha256, expectation_sha256 } = scope;
+  const adjustment = { subject_sha256, service_evidence_sha256, adjustment_sha256 };
+  const review_sha256 = historyHash(["loki.local-correction-review/1", key, receipt, miss_sha256,
+    enrollment_sha256, description, reference, adjustment]);
+  const detail = { review_sha256, move: receipt.move_id, miss, miss_sha256, boundary_sha256, expectation_sha256,
+    assignment_sha256, installation_sha256, reference, enrollment_sha256, description, adjustment };
+  return { detail, service };
+}
+
+const correctionKey = (org: string, item: string, assignment: string, boundary: string, miss: string) =>
+  historyHash(["loki.local-correction/1", org, item, assignment, boundary, miss]);
+const correctionKinds = ["goal.correction_reserved", "goal.correction_armed", "goal.correction_observed"] as const;
+
+// The Hub's unique reservation fences dispatch. The signed service journal
+// alone cannot establish which owner action authorized it. Reopen both.
+function correctionRecord(sqlite: Database, org: string, item: string, assignment: string,
+    m: Pick<OutcomeMeasurement, "incident" | "boundary_sha256" | "expectation_sha256" | "move" | "installation_sha256">,
+    receipt: Rec) {
+  const issue = m.incident;
+  if (!issue) return;
+  const key = correctionKey(org, item, assignment, m.boundary_sha256, issue.miss);
+  const arm = historyHash(["loki.local-correction-arm/1", key]);
+  const read = () => {
+    const raw = retainedText(sqlite, key), committedArm = retainedText(sqlite, arm);
+    const events = sqlite.query(`select id,ts,actor,result,detail,kind from actions where org_id=? and target=? and result=?
+      and kind in ('goal.correction_reserved','goal.correction_armed','goal.correction_observed') order by id limit 4`)
+      .all(org, item, key) as ObservationEvent[];
+    if (raw === undefined && !events.length && committedArm === undefined && !issue.effect)
+      return { stage: 0 as const };
+    if (!raw || repeatedName(raw) !== null || !events.length || events.length > 3 || events[0]?.detail !== raw ||
+        events.some((e, i) => e.actor !== "owner" || e.kind !== correctionKinds[i] || !isoTime(e.ts) ||
+          e.ts < (events[i - 1]?.ts ?? issue.opened_at) || Date.parse(e.ts) > Date.now())) return;
+    const stored = object(JSON.parse(raw));
+    if (!stored || stored.move !== m.move || stored.miss !== issue.miss || stored.miss_sha256 !== issue.miss_sha256 ||
+        stored.boundary_sha256 !== m.boundary_sha256 || stored.expectation_sha256 !== m.expectation_sha256 ||
+        stored.installation_sha256 !== m.installation_sha256 || stored.assignment_sha256 !== assignment ||
+        !digest(stored.review_sha256) || !digest(stored.enrollment_sha256) || typeof stored.reference !== "string" ||
+        !object(stored.adjustment) || typeof stored.description !== "string" ||
+        historyHash(["loki.local-correction-review/1", key, receipt, issue.miss_sha256, stored.enrollment_sha256,
+          stored.description, stored.reference, stored.adjustment]) !== stored.review_sha256) return;
+    const { repair, effect } = issue;
+    if (repair && (repair.by !== "owner" || repair.reference !== stored.reference || repair.reported_at < events[0]!.ts)) return;
+    if (events.length === 1) return committedArm === undefined && effect?.state !== "applied"
+      ? { stage: 1 as const, raw } : undefined;
+    if (!effect || !repair || repair.reported_at > events[1]!.ts) return;
+    const armed = { review_sha256: stored.review_sha256, repair: repair.record, hold: effect.hold, action_sha256: effect.action_sha256 };
+    if (events[1]!.detail !== JSON.stringify(armed) || committedArm !== events[1]!.detail) return;
+    if (events.length === 2) return { stage: 2 as const, raw };
+    if (effect.state !== "applied" || effect.observed_at < events[1]!.ts || effect.observed_at > events[2]!.ts ||
+        events[2]!.detail !== JSON.stringify({ ...armed, record: effect.record, observed_at: effect.observed_at })) return;
+    return { stage: 3 as const, raw, reserved: events[0]!.id, armed: events[1]!.id, observed: events[2]!.id };
+  };
+  const transition = (expected: 0 | 1 | 2, detail: object, current: () => boolean) => sqlite.transaction(() => {
+    if (read()?.stage !== expected || !current()) return false;
+    const text = JSON.stringify(detail);
+    // The immutable dispatch key survives loss of an audit projection.
+    // Neither missing half of a committed arm permits another service call.
+    if (expected < 2 && sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?) on conflict do nothing")
+        .run(expected === 0 ? key : arm, text).changes !== 1) return false;
+    recordGoalOwnerAction(sqlite, { org, kind: correctionKinds[expected], target: item, result: key, detail: text });
+    if (read()?.stage !== expected + 1) throw new Error("The original correction decision could not be confirmed.");
+    return true;
+  }).immediate();
+  return { key, read, transition };
+}
+
 type WriterObservationInput = {
   receipt: Rec; expectation_sha256: string; boundary_sha256: string;
   reconcile_sha256?: string;
   report?: Rec; repair?: import("../../../../../loki-ts/src/ship/business_outcome.ts").OutcomeRepair;
-  adjustment?: import("../../../../../loki-ts/src/ship/business_outcome.ts").RehearsalAdjustment;
+  // Only the server-created, one-use owner reservation can supply these.
+  adjustment?: RehearsalAdjustment;
+  correctionCurrent?: () => boolean;
 };
 
 function observationInput(body: Rec, program: string): WriterObservationInput | null {
@@ -1308,19 +1432,9 @@ function observationInput(body: Rec, program: string): WriterObservationInput | 
     return { ...pins, report };
   }
   const repair = object(body.repair);
-  if (!repair || Object.keys(repair).length !== (repair.from_move === undefined && repair.local_adjustment === undefined ? 2 : 3) ||
+  if (!repair || Object.keys(repair).length !== (repair.from_move === undefined ? 2 : 3) ||
       !shipId(repair.miss) || (repair.from_move !== undefined && !shipId(repair.from_move)) ||
       typeof repair.reference !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(repair.reference)) return null;
-  // An explicit local acknowledgment is narrower than a general repair reference.
-  // The request cannot choose the actor, activation, serving commit or effect receipt.
-  if (repair.local_adjustment !== undefined) {
-    const intent = object(repair.local_adjustment);
-    if (!intent || Object.keys(intent).length !== 3 || repair.from_move !== undefined ||
-        !digest(intent.subject_sha256) || !digest(intent.service_evidence_sha256) || !digest(intent.adjustment_sha256)) return null;
-    return { ...pins, repair: { miss: repair.miss, reference: repair.reference, by: "owner" },
-      adjustment: { subject_sha256: intent.subject_sha256, service_evidence_sha256: intent.service_evidence_sha256,
-        adjustment_sha256: intent.adjustment_sha256 } };
-  }
   return { ...pins, repair: { miss: repair.miss, reference: repair.reference, by: "owner",
     ...(repair.from_move === undefined ? {} : { from_move: repair.from_move }) } };
 }
@@ -1341,6 +1455,8 @@ function requestHistory(sqlite: Database, home: string,
   const unavailable = { state: "unavailable" } as const;
   const { org, item, assignment_sha256 } = context;
   const incident = m.incident;
+  if (incident?.state === "target_restored" && incident.effect &&
+      correctionRecord(sqlite, org, item, assignment_sha256, m, context.receipt)?.read()?.stage !== 3) return unavailable;
   const sample = outcomeHistory(home, boundary).at(-1);
   if (!sample || sample.record !== m.record || sample.sha256 !== m.sha256 ||
       sample.admitted_at !== m.timing.admitted_at || sample.report.generation !== m.generation ||
@@ -1351,6 +1467,7 @@ function requestHistory(sqlite: Database, home: string,
     admitted_at: sample.admitted_at, prior_misses: m.prior_misses,
     ...(incident?.state === "target_restored" && incident.restored && incident.repair ? { restored: {
       ...incident.restored, miss: incident.miss, repair_sha256: repairDigest(boundary.boundary_sha256, incident),
+      ...(incident.effect?.state === "applied" ? { correction: { repair: incident.repair, effect: incident.effect } } : {}),
     } } : {}) };
   const repairing = incident?.state === "awaiting_observation";
   const kind = repairing ? "repair" : "window";
@@ -1378,6 +1495,7 @@ function requestHistory(sqlite: Database, home: string,
 type WriterObservation = Omit<Awaited<ReturnType<typeof import("../../../../../loki-ts/src/ship/program_deploy.ts").programMeasurement>>, "boundary"> & {
   boundary_sha256: string; goal_sha256: string; expectation_sha256: string; observer_sha256: string;
   request_history?: RequestHistory;
+  correction?: CorrectionView;
   release_sha256: string; installation_sha256: string; deployed_at: string;
 };
 type RegressionExample =
@@ -1390,6 +1508,7 @@ type WriterReview = {
   rehearse?: () => Promise<Rec | undefined>;
   observe?: (input?: WriterObservationInput) => Promise<WriterObservation | undefined>;
   currentObservation?: (expectedReceipt: unknown) => boolean;
+  correction?: (provider: LocalOutcomeCorrection | undefined, view: WriterObservation, command?: CorrectionCommand) => Promise<WriterObservation | undefined>;
   currentAdjustment?: (expectedReceipt: unknown) => Promise<(() => boolean) | undefined>;
   regressionExample?: (view: WriterObservation, consent?: RegressionConsent) => RegressionExample | undefined;
 };
@@ -1451,7 +1570,7 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   // including changes to paths or ports under the same target name.
   const setups = (lists: typeof initial) => lists.map(list => list.filter(t => t.name === target));
   const configuration = hash(setups(initial));
-  const { planProgram, deployProgram, programMeasurement, writerTerminalDigest } = await import("../../../../../loki-ts/src/ship/program_deploy.ts");
+  const { planProgram, deployProgram, programMeasurement, applyProgramAdjustment, writerTerminalDigest } = await import("../../../../../loki-ts/src/ship/program_deploy.ts");
   const { protectedWriterGroup } = await import("../../../../../loki-ts/src/integrations/git_plain.ts");
   const { recordDir, repoId, ensureSub } = await import("../../../../../loki-ts/src/util/repo_record.ts");
   const ask = { program, target, environment, composite_sha256: canonical, require_workspace_digest: true } as const;
@@ -1582,9 +1701,9 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
           sqlite.query("update queue_operation_keys set start_receipt=? where digest=? and start_receipt=?")
             .run(JSON.stringify({ binding, review_sha256: d.review_sha256, move_id: move,
               ...(reconcile ? { reconciled: true } : {}) }), operation, pendingFor(d)).changes !== 1) return;
-      if (reconcile) recordAction(sqlite, { org, kind: "goal.rehearsal_reconciled", target: item,
+      if (reconcile) recordGoalOwnerAction(sqlite, { org, kind: "goal.rehearsal_reconciled", target: item,
         result: operation, detail: JSON.stringify({ ...d, confirm_move: move }) });
-      recordAction(sqlite, { org, kind: "goal.rehearsal", target: item, result: operation, detail: JSON.stringify(receipt) });
+      recordGoalOwnerAction(sqlite, { org, kind: "goal.rehearsal", target: item, result: operation, detail: JSON.stringify(receipt) });
       if (!isDeepStrictEqual(committedReview(environment, snapshot()?.start_receipt, events())?.receipt, receipt))
         throw new Error("Could not read the recorded rehearsal");
       return receipt;
@@ -1620,7 +1739,14 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
       const move = receipt.move_id;
       const read = (change?: WriterObservationInput, previous?: ReturnType<typeof measurementView>) => programMeasurement(root, {
         program, target, environment, move, composite_sha256: canonical,
-      }, env, change?.report, change?.repair, exact, change?.adjustment, change?.report
+      }, env, change?.report, change?.repair, change?.repair ? expected => {
+        // A general ticket can never replace a reserved local action. Check
+        // again inside the same journal gate that signs the repair.
+        if (change.correctionCurrent) return change.correctionCurrent() ? exact(expected) : null;
+        const prior = previous?.measurement;
+        if (prior?.incident && correctionRecord(sqlite, org, item, pin.assignment_sha256, prior, receipt)?.read()?.stage !== 0) return null;
+        return exact(expected);
+      } : exact, change?.adjustment, change?.report
         ? sample => reserveRequestObservation(sqlite, org, item, pin.assignment_sha256, sample, () => {
           if (!previous || !currentObservation(receipt)) return false;
           // Reopen under the journal gate. A concurrent repair or new window
@@ -1629,6 +1755,10 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
           if (!isDeepStrictEqual(prior.measurement, previous.measurement) ||
               !isDeepStrictEqual(prior.replacement, previous.replacement)) return false;
           if (!prior.measurement) return true;
+          if (prior.measurement.incident) {
+            const r = correctionRecord(sqlite, org, item, pin.assignment_sha256, prior.measurement, receipt)?.read();
+            if (!r || (r.stage !== 0 && r.stage !== 3)) return false;
+          }
           const authority = requestHistory(sqlite, home, context, prior, () => currentObservation(receipt));
           return authority?.state === "confirmed" || authority?.state === "awaiting_window";
         })
@@ -1688,6 +1818,101 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
         return currentRepair() ? currentRepair : undefined;
       } catch { return; }
     };
+    const correction: NonNullable<WriterReview["correction"]> = async (resolveService, input, command) => {
+      // An embedded, local owner is the only caller. Never grant authority
+      // to a single-repository target, a replacement or a production move.
+      const m = input.measurement, issue = m?.incident;
+      if (!m || !issue || issue.state === "target_restored" ||
+          input.replacement || (!paired && (single || environment !== "staging")) ||
+          !currentObservation(receipt) || m.record !== issue.miss || m.sha256 !== issue.miss_sha256 ||
+          input.request_history?.state !== "confirmed")
+        return command ? undefined : input;
+      const { boundary_sha256, expectation_sha256, installation_sha256 } = input;
+      const { miss, miss_sha256 } = issue;
+      const scope: CorrectionScope = Object.freeze({ program, environment, target, receipt: Object.freeze({ ...receipt }),
+        expectation_sha256, boundary_sha256, miss, miss_sha256 });
+      const log = correctionRecord(sqlite, org, item, pin.assignment_sha256, m, receipt)!;
+      const initial = log.read();
+      if (!initial) throw new Error("The correction record is incomplete.");
+      if (!initial.stage && (issue.repair || input.observation !== "missed"))
+        return command ? undefined : input;
+      const offer = () => correctionOffer(resolveService, scope, log.key, pin.assignment_sha256, installation_sha256);
+      const chosen = offer();
+      if (!chosen && !initial.stage) return command ? undefined : input;
+      if (!chosen) throw new Error("Reopen the original service enrollment.");
+      const { detail } = chosen, raw = JSON.stringify(detail);
+      const { review_sha256, reference, description, adjustment } = detail;
+      if (initial.stage && initial.raw !== raw) throw new Error("The local correction proposal changed.");
+      const project = (v: WriterObservation, stage: number, effect?: OutcomeRepairEffect): WriterObservation => ({
+        ...v, correction: { state: stage === 3 ? "applied" : stage === 1 && v.observation === "missed"
+          ? "reserved" : stage ? "unconfirmed" : "available",
+          review_sha256, reference, description, miss, ...(effect ? { action_sha256: effect.action_sha256 } : {}) },
+      });
+      if (!command) return project(input, initial.stage, issue.effect);
+      const mode = command.mode === "resume" ? "apply" : command.mode;
+      if (command.miss !== miss || command.boundary_sha256 !== boundary_sha256 ||
+          command.expectation_sha256 !== expectation_sha256 || command.review_sha256 !== review_sha256 ||
+          !isDeepStrictEqual(command.receipt, receipt)) return;
+      const enrolled = () => currentObservation(receipt) && JSON.stringify(offer()?.detail) === raw;
+      const reserved = () => {
+        const retained = log.read();
+        return retained?.stage === 1 && retained.raw === raw && enrolled();
+      };
+      let active = input;
+      if (mode === "apply") {
+        const resume = command.mode === "resume";
+        if ((resume ? initial.stage !== 1 : initial.stage !== 0 || issue.state !== "open" || !!issue.repair) ||
+            input.observation !== "missed" || !exampleBoundary || exampleBoundary.boundary_sha256 !== boundary_sha256 || exampleBoundary.predecessor) return;
+        const boundary = exampleBoundary;
+        // Serialize the miss, its current request projection and the unique
+        // service reservation with manual notes and new window admission.
+        const accepted = resume ? reserved() : withGate(shipFile(home) + ".gate", () => log.transition(0, detail, () => {
+          if (!enrolled()) return false;
+          const now = measurementView(home, boundary, m.timing.goal_opened_at);
+          return now.observation === "missed" && isDeepStrictEqual(now.measurement, m) &&
+            requestHistory(sqlite, home, context, now, () => currentObservation(receipt))?.state === "confirmed";
+        }));
+        if (!accepted || !reserved()) return;
+        const next = await observe({ receipt, expectation_sha256, boundary_sha256,
+          repair: { miss, by: "owner", reference }, adjustment, correctionCurrent: reserved });
+        if (!next) return;
+        active = next;
+      } else if (initial.stage < 2) return;
+      const measurement = active.measurement, pending = measurement?.incident;
+      const repair = pending?.repair, effect = pending?.effect;
+      if (!measurement || !repair || !effect || pending?.miss !== miss || pending.state !== "awaiting_observation" ||
+          repair.by !== "owner" || repair.reference !== reference || active.request_history?.state !== "confirmed") return;
+      const armed = { review_sha256, repair: repair.record, hold: effect.hold, action_sha256: effect.action_sha256 };
+      const action = correctionRecord(sqlite, org, item, pin.assignment_sha256, measurement, receipt)!;
+      const valid = await currentAdjustment(receipt);
+      if (!valid) return;
+      if (mode === "apply" && (effect.state !== "awaiting_effect" ||
+          !action.transition(1, armed, () => valid() && reserved()))) return;
+      const current = () => {
+        const row = action.read();
+        return !!row && (row.stage === 2 || (mode === "reconcile" && row.stage === 3)) &&
+          row.raw === raw && valid() && enrolled();
+      };
+      if (!current()) return;
+      const adapter = chosen.service.open(Object.freeze({ action_sha256: effect.action_sha256, repair: repair.record, current, mode }));
+      const observed = await applyProgramAdjustment(root, { program, target, environment, move: receipt.move_id,
+        composite_sha256: canonical }, env, exact, { expectation_sha256, boundary_sha256, miss, repair: repair.record,
+          reference, adjustment, current }, adapter, mode);
+      // Reading the service and appending to its journal may have succeeded
+      // before the Hub lost a reply. Reopen, without another service write.
+      const next = await observe(), after = next?.measurement;
+      if (!next || !after || next.request_history?.state !== "confirmed" || after.incident?.miss !== miss ||
+          !isDeepStrictEqual(after.incident?.effect, observed) || after.incident?.repair?.record !== repair.record) return;
+      const committed = correctionRecord(sqlite, org, item, pin.assignment_sha256, after, receipt)!;
+      const matches = await currentAdjustment(receipt);
+      if (!matches || !matches() || !enrolled()) return;
+      const before = committed.read();
+      if (before?.raw !== raw) return;
+      if (before.stage === 2) committed.transition(2, { ...armed, record: observed.record, observed_at: observed.observed_at },
+        () => matches() && enrolled());
+      const retained = committed.read();
+      return retained?.stage === 3 && retained.raw === raw && matches() && enrolled() ? project(next, 3, observed) : undefined;
+    };
     const regressionExample = (view: WriterObservation, consent?: RegressionConsent): RegressionExample | undefined => {
       const example_sha256 = hash(["loki.rehearsal.example/1", org, item, scope, approval.review_sha256, receipt.move_id]);
       const access = sqlite.transaction(() => {
@@ -1737,14 +1962,14 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
           boundary_sha256: view.boundary_sha256 });
         if (!sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?) on conflict do nothing")
             .run(example_sha256, entry).changes) return;
-        recordAction(sqlite, { org, ts: recorded_at, kind: "learning.rehearsal_example", target: item,
+        recordGoalOwnerAction(sqlite, { org, ts: recorded_at, kind: "learning.rehearsal_example", target: item,
           result: example_sha256, detail: historyHash(entry) });
         return { scope: "rehearsal", state: "retained", evidence_sha256, example_sha256, recorded_at } as const;
       });
       return consent ? access.immediate() : access();
     };
     return { plan: { ...summary, steps, protected_members, ready: false, held: null, receipt,
-      writer_evidence: worker }, approval, observe, currentObservation, currentAdjustment, regressionExample };
+      writer_evidence: worker }, approval, observe, currentObservation, currentAdjustment, correction, regressionExample };
   }
   if (plan.confirmed_move || recorded.length) return hold(uncertain);
   if (priorReview && previewSaved && observer?.environment === "preview") {
@@ -1761,7 +1986,8 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
     const keys = outcomeHistory(home, view.boundary).filter(s => relevant.has(s.record))
       .map(s => observationKey(org, item, pin.assignment_sha256, s.report.generation));
     const head = observationKey(org, item, pin.assignment_sha256, 0);
-    const witness = () => [latestObservation(sqlite, org, item), retainedText(sqlite, head),
+    const correction = correctionRecord(sqlite, org, item, pin.assignment_sha256, m, receipt);
+    const witness = () => [latestObservation(sqlite, org, item), retainedText(sqlite, head), correction?.read(),
       ...keys.map(key => [retainedText(sqlite, key), observationEvents(sqlite, org, item, key),
         observationReservation(sqlite, org, item, key)]), ...(m.incident ? repairEvents(sqlite, org, item,
         repairKey(item, pin.assignment_sha256, m.boundary_sha256, m.incident.miss)) : [])];
@@ -1789,7 +2015,7 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
         .run(reviewKey(operation), JSON.stringify({ host, steps_sha256 }));
       if (environment === "preview")
         sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?)").run(fence, reservation);
-      recordAction(sqlite, { org, kind: "goal.rehearsal_reserved", target: item, result: operation, detail: JSON.stringify(approval) });
+      recordGoalOwnerAction(sqlite, { org, kind: "goal.rehearsal_reserved", target: item, result: operation, detail: JSON.stringify(approval) });
       return true;
     }).immediate();
     if (!reserved) return;
@@ -1830,14 +2056,15 @@ function writerOwner(ctx: RouteCtx, c: Context) {
 function mountWriterDelivery(ctx: RouteCtx) {
   const { act, sqlite } = ctx;
   if (!sqlite || !ctx.loopback || ctx.far || act !== ctx.app || !ctx.queue || !ctx.tenancy || !ctx.token) return;
-  const route = async (c: Context, mode: "plan" | "rehearse" | "observe" | "example") => {
+  const route = async (c: Context, mode: "plan" | "rehearse" | "observe" | "correction" | "example") => {
     const execute = mode !== "plan";
     c.header("Cache-Control", "no-store");
     const no = (error: string, status: 400 | 403 | 409 = 409) =>
       c.json({ code: "writer_rehearsal_unavailable", error }, status);
     if (!writerOwner(ctx, c) || (execute && !ctx.local(c)))
       return no("Only the local Hub owner can review or rehearse this program.", 403);
-    const invalid = () => no(mode === "example" ? "Use the exact rehearsal and signed evidence shown in Learning." :
+    const invalid = () => no(mode === "correction" ? "Use the correction reviewed for this exact local observation." :
+      mode === "example" ? "Use the exact rehearsal and signed evidence shown in Learning." :
       mode === "observe" ? "Use the exact rehearsal receipt and one signed report or repair reference." :
       "Use one reviewed local target and either preview or staging.", 400);
     const stale = () => no("Refresh the original assignment. Its permissions, writer checkouts or signed output could not be confirmed.");
@@ -1846,9 +2073,10 @@ function mountWriterDelivery(ctx: RouteCtx) {
     const query = c.req.queries();
     if (Object.keys(query).some(key => execute || !["target", "environment", "assignment"].includes(key) || query[key]?.length !== 1)) return invalid();
     let body: Rec | null = null, input: WriterObservationInput | null = null, consent: RegressionConsent | undefined;
+    let command: CorrectionCommand | undefined;
     if (execute) {
       const raw = await c.req.text();
-      if (raw.length > (mode === "observe" ? 4096 : 2048)) return invalid();
+      if (raw.length > (mode === "observe" || mode === "correction" ? 4096 : 2048)) return invalid();
       try {
         body = object(JSON.parse(raw));
         if (!body || repeatedName(raw) !== null) return invalid();
@@ -1859,6 +2087,10 @@ function mountWriterDelivery(ctx: RouteCtx) {
             (environment !== "preview" && environment !== "staging") ||
             !digest(assignment_sha256) || !digest(review_sha256) || !digest(evidence_sha256)) return invalid();
         consent = { target, environment, assignment_sha256, review_sha256, evidence_sha256 };
+      } else if (mode === "correction") {
+        command = correctionCommand(body, program);
+        if (!command) return invalid();
+        body = command.receipt;
       } else if (mode === "observe") {
         input = observationInput(body, program);
         if (!input) return invalid();
@@ -1908,8 +2140,11 @@ function mountWriterDelivery(ctx: RouteCtx) {
         const receipt = review.rehearse ? await review.rehearse() : review.plan.receipt;
         return receipt ? c.json(receipt) : no(uncertain);
       }
-      const observation = await review.observe?.(input ?? undefined);
-      if (mode === "observe" && !observation) return no(unconfirmed);
+      let observation = await review.observe?.(input ?? undefined);
+      if (observation && review.correction && (command || mode === "plan" || mode === "observe"))
+        observation = await review.correction(ctx.localOutcomeCorrection, observation, command);
+      else if (command) return no(unconfirmed);
+      if ((mode === "observe" || command) && !observation) return no(unconfirmed);
       if (consent && review.plan.receipt?.review_sha256 !== consent.review_sha256) return no(unconfirmed);
       let regression_example: RegressionExample | undefined;
       if (observation && mode !== "observe") {
@@ -1919,13 +2154,14 @@ function mountWriterDelivery(ctx: RouteCtx) {
       if (consent) return regression_example?.state === "retained" ? c.json(regression_example) : no(unconfirmed);
       return c.json({ ...review.plan, observation, regression_example });
     } catch {
-      return no(mode === "observe" || mode === "example" ? unconfirmed : execute ? uncertain :
+      return no(mode === "observe" || mode === "example" || mode === "correction" ? unconfirmed : execute ? uncertain :
         "The local rehearsal policy or its signed history could not be confirmed.");
     }
   };
   act.get("/v1/programs/:id/plan-delivery", c => route(c, "plan"));
   act.post("/v1/programs/:id/rehearse", c => route(c, "rehearse"));
   act.post("/v1/programs/:id/observation", c => route(c, "observe"));
+  act.post("/v1/programs/:id/local-correction", c => route(c, "correction"));
   act.post("/v1/programs/:id/regression-example", c => route(c, "example"));
 }
 
@@ -2260,7 +2496,7 @@ export function registerPrograms(ctx: RouteCtx): void {
             const decision = goalDecision(sqlite, request, pending.revision, pending.outcome_id);
             if (!currentOwnerStart(sqlite, request, f.dir) || decision.id !== null ||
                 !isDeepStrictEqual(readGoalResume(f.dir, before.program.rec.goal), before)) return;
-            const id = recordAction(sqlite, { org: decision.org, kind: "goal.plan", target: decision.target, result: "ok", detail: decision.detail });
+            const id = recordGoalOwnerAction(sqlite, { org: decision.org, kind: "goal.plan", target: decision.target, result: "ok", detail: decision.detail });
             if (retainedGoalDecision(sqlite, request, pending.revision, pending.outcome_id) !== id ||
                 !isDeepStrictEqual(readGoalResume(f.dir, before.program.rec.goal), before))
               throw new Error("Plan approval was not retained");

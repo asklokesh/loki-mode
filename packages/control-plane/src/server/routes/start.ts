@@ -17,7 +17,7 @@ import { isLoopbackHost } from "../auth.ts";
 import { sameOrigin } from "./session_control.ts";
 import { askedOf } from "../answers.ts";
 import { dbOf } from "../../db/migrate.ts";
-import { audit, recordAction } from "../audit.ts";
+import { audit, recordAction, recordGoalOwnerAction } from "../audit.ts";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseRemote, writeBatch } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { processStartTime } from "../../../../../loki-ts/src/util/run_pid.ts";
@@ -1474,7 +1474,7 @@ export function mount(ctx: RouteCtx): void {
             if (!latest || latest.id >= leased.consent.approval_action ||
                 !isDeepStrictEqual(approvedGo(sqlite, goal, leased.worker), leased.consent)) throw new Error("decision changed");
           }
-          return recordAction(sqlite, { org: details.org, kind, target: details.item, ts, result: "ok",
+          return recordGoalOwnerAction(sqlite, { org: details.org, kind, target: details.item, ts, result: "ok",
             detail: leasedStartDetail(leased, goal, req.id) });
         }).immediate();
         leased.work = acceptedProgram(sqlite, leased, goal, req.id, action, finish);
