@@ -41,6 +41,12 @@ const { migrate } = await import(Bun.resolveSync("drizzle-orm/bun-sqlite/migrato
 
 const out: string[] = [];
 const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
+// Declare the backend boundary before a leg starts. A failed assertion on
+// either store must never be reclassified as a store-specific omission.
+const sqliteLeg = (id: string, name: string, f: () => Promise<void>) => {
+  if (process.env.LOKI_TEST_PG) return out.push(`PG_SQLITE_ONLY ${id}`);
+  return leg(name, async () => { await f(); out.push(`SQLITE_VERIFIED ${id}`); });
+};
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 const saveEvidence = (path: string, value: object): string => {
@@ -72,11 +78,12 @@ const mk = (o: { token?: string; tenancy?: boolean; loopbackOnly?: boolean } = {
   return createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: o.loopbackOnly ?? true, token: o.token, tenancy: o.tenancy });
 };
 type App = ReturnType<typeof mk>;
-const call = async (t: App, method: string, path: string, o: { tok?: string; body?: unknown } = {}) => {
+const call = async (t: App, method: string, path: string, o: { tok?: string; body?: unknown; peer?: string } = {}) => {
   const headers: Record<string, string> = { host: "127.0.0.1" };
   if (o.tok !== undefined) headers.authorization = `Bearer ${o.tok}`;
   if (o.body !== undefined) headers["content-type"] = "application/json";
-  const r = await t.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers, body: o.body === undefined ? undefined : JSON.stringify(o.body) }), LOOP);
+  const r = await t.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers, body: o.body === undefined ? undefined : JSON.stringify(o.body) }),
+    o.peer === undefined ? LOOP : { requestIP: () => ({ address: o.peer }) });
   const text = await r.text(); bodies.push(text);
   let json: unknown = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
   return { status: r.status, text, json: json as Record<string, unknown> };
@@ -2140,7 +2147,14 @@ await leg("review 3 decision: no scoped token may ingest (refused at the scope c
   ok(!(ten.SCOPES as readonly string[]).includes("ingest") && ten.ROLES.every((r: string) => !(ten.ROLE_SCOPES[r] as readonly string[]).includes("ingest")), "no role or scope list holds ingest");
   ok(/unknown scope 'ingest'/.test((() => { try { ten.createToken(t.db, { orgId: "acme", name: "ship-try", role: "member", scopes: ["ingest"] }); return ""; } catch (e) { return (e as Error).message; } })()), "a token cannot be minted with ingest");
   for (const sub of [["source", "list"], ["source", "release", "x"], ["source", "assign", "x", "acme"]]) eq(ten.runTenancyCommand(t.db, sub, { out: () => {}, err: () => {} }), 2, `loki control tenancy ${sub.join(" ")} no longer exists (usage, exit 2)`);
-  for (const tb of ["source_orgs", "scoped_runs"]) eq(t.db.$client.query("select name from sqlite_master where type = 'table' and name = ?").get(tb), null, `table ${tb} is gone`);
+  const { PgDatabase } = await import(join(CP, "db/pg.ts"));
+  const client = t.db.$client, postgres = client instanceof PgDatabase;
+  ok(process.env.LOKI_TEST_PG ? postgres : client instanceof Database, "the scope checks ran on the requested store");
+  const catalog = client.query(postgres
+    ? "select table_name as name from information_schema.tables where table_schema = current_schema() and table_name = ?"
+    : "select name from sqlite_master where type = 'table' and name = ?");
+  eq(catalog.get("orgs"), { name: "orgs" }, "the active tenancy schema is visible");
+  for (const tb of ["source_orgs", "scoped_runs"]) eq(catalog.get(tb), null, `table ${tb} is gone`);
 });
 await leg("threat: a repository outside a person's organisation answers as one that does not exist, so the page says not found and never draws zeros; their own answers, with or without work", async () => {
   const own = mk({ token: OWNER, tenancy: true }); // its own store: a repository added here must not be seen by the legs after it
@@ -2396,7 +2410,7 @@ await leg("#991 isolation: a second tenant reads none of the first's runs, chang
   eq(u.db.$client.query("select count(*) n from runs where org_id is null").get(), { n: 0 }, "no run without a tenant");
   u.close();
 });
-await leg("#991 upgrade: a 12.0.0 store keeps every row, each one gets a tenant, the start says so once, and the local owner is let in", async () => {
+await sqliteLeg("migration-991", "#991 upgrade: a 12.0.0 store keeps every row, each one gets a tenant, the start says so once, and the local owner is let in", async () => {
   const dir = join(T, "up-1200"), mig = join(T, "mig-1200"), file = join(dir, "control.db"); mkdirSync(join(dir, "repo"), { recursive: true });
   cpSync(join(ROOT, "packages/control-plane/drizzle"), mig, { recursive: true });
   const j = JSON.parse(readFileSync(join(mig, "meta/_journal.json"), "utf8")); j.entries = j.entries.filter((e: { idx: number }) => e.idx <= 19); writeFileSync(join(mig, "meta/_journal.json"), JSON.stringify(j)); // what 12.0.0 shipped
@@ -2730,12 +2744,80 @@ await leg("fail open: with the switch on, a store whose tenancy tables cannot be
   ok(/the store was not updated/.test(String(u.db.$client.query("select detail from actions where kind = 'workspace.save' order by id desc").get()?.detail)), "the store failure is recorded");
   u.close();
 });
-await leg("fail open (review 2, item 2): with the tenancy tables gone, the owner still ingests; a scoped token fails closed", async () => {
-  const drop = (u: { db: { $client: { exec: (q: string) => void } } }) => { for (const tb of ["api_tokens", "team_members", "memberships", "project_repos", "projects", "teams", "users", "orgs"]) u.db.$client.exec(`drop table if exists ${tb}`); };
-  const withTok = mk({ token: OWNER, tenancy: true }); const k = tenants(withTok.db); drop(withTok);
-  eq((await call(withTok, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcF", run_id: "rf1", events: [started("rf1", "acme/api")] } })).status, 200, "owner ingest with a token");
-  ok((await call(withTok, "GET", "/v1/runs", { tok: k.alice.token })).status >= 400, "a scoped token fails closed");
-  withTok.close();
+await leg("review 2: a previously valid scoped token fails closed with the tenancy tables gone", async () => {
+  const u = mk({ token: OWNER, tenancy: true });
+  try {
+    const k = tenants(u.db);
+    const runs = () => call(u, "GET", "/v1/runs", { tok: k.alice.token });
+    await seed(u, OWNER);
+    const before = await runs();
+    eq([before.status, before.json.total], [200, 1], "scoped access before losing the tenancy tables");
+    for (const tb of ["api_tokens", "team_members", "memberships", "project_repos", "projects", "teams", "users", "orgs"])
+      u.db.$client.exec(`drop table if exists ${tb}`);
+    const denied = await runs();
+    ok([401, 403, 500, 503].includes(denied.status) && typeof denied.json?.error === "string" &&
+      !("runs" in denied.json) && !["ra1", "rb1", "rn1", "rf1"].some(id => denied.text.includes(id)),
+      "a scoped request gets only a refusal or store error");
+  } finally { u.close(); }
+});
+await leg("missing tenancy: only a fresh machine-owner start can create an isolated run and Change", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), db = u.db.$client;
+  try {
+    tenants(u.db);
+    await seed(u, OWNER);
+    const send = (run: string, tok = OWNER, source = "srcF", event = started(run, "acme/api"), peer?: string) =>
+      call(u, "POST", "/v1/ingest", { tok, peer, body: { source, run_id: run, events: [event] } });
+    const counts = () => ["sources", "events", "runs", "changes"].map(table => db.query(`select count(*) n from ${table}`).get().n);
+    const held = async (reply: ReturnType<typeof send>, why: string) => eq((await reply).status, 403, why);
+    const before = counts();
+    db.exec("drop table project_repos");
+    eq((await send("rf1")).status, 500, "a partial schema remains a store error");
+    eq(counts(), before, "partial schema writes nothing");
+    for (const tb of ["api_tokens", "team_members", "memberships", "projects", "teams", "users", "orgs"])
+      db.exec(`drop table ${tb}`);
+    db.exec("create view orgs as select 'acme' as id, 1 as owner");
+    try {
+      eq((await send("rf1")).status, 500, "a shadow relation is not proof that tenancy is absent");
+    } finally { db.exec("drop view orgs"); }
+    const now = new Date().toISOString();
+    db.query("insert into queue_items (id,kind,ref,request,state,created_at,updated_at) values ('q-test-legacy','start','x','{}','leased',?,?)").run(now, now);
+    const token = ten.mintRunToken(OWNER, "q-test-legacy", new Date(Date.now() + 60000));
+    ok(token, "fixture worker has an active run token");
+    await held(send("rf1", token, "srcF", started("rf1")), "a run token cannot use machine-owner fallback even without a repo");
+    await held(send("rf1", OWNER, "srcF", started("rf1"), "192.0.2.10"), "the owner bearer and a loopback Host cannot substitute for a loopback socket peer");
+    await held(send("ra1", OWNER, "srcA", ev("ra1", 2, "stage.started", {})), "an existing scoped run cannot be appended");
+    await held(send("rf1", OWNER, "srcF", ev("rf1", 0, "run.started", { change_id: "ra1" })), "an existing Change cannot be adopted");
+    eq(counts(), before, "refusals leave no event, run, source or Change");
+    eq(db.query("select org_id from runs where run_id='ra1'").get(), { org_id: "acme" }, "original tenant preserved");
+    const accepted = await send("rf1");
+    eq([accepted.status, accepted.json.accepted], [200, 1], "owner starts one new run");
+    eq(db.query("select r.org_id as run_org, c.org_id as change_org from runs r join changes c on r.change_id=c.change_id where r.source_id='srcF' and r.run_id='rf1' and c.change_id='rf1'").all(),
+      [{ run_org: null, change_org: null }], "both projections exist without assigning an organisation");
+    const after = counts();
+    eq(after, before.map(n => n + 1), "one source, event, run and Change");
+    await held(send("rf1"), "fallback cannot be used again on an existing stream");
+    eq(counts(), after, "no duplicate write");
+    db.query("update sources set last_seen = ? where id = 'srcA'").run("2026-01-01T00:00:00.000Z");
+    const sourcesBefore = db.query("select id, first_seen, last_seen from sources order by id").all();
+    const sameSource = await send("rf2", OWNER, "srcA");
+    eq([sameSource.status, sameSource.json.accepted], [200, 1], "a fresh standalone run can refer to an existing source");
+    eq(counts(), [after[0], after[1] + 1, after[2] + 1, after[3] + 1], "only the new event, run and Change are written");
+    eq(db.query("select id, first_seen, last_seen from sources order by id").all(), sourcesBefore,
+      "the existing source and unrelated source timestamps stay untouched");
+  } finally { u.close(); }
+});
+
+await leg("missing tenancy: a LAN listener cannot use the machine-owner fallback", async () => {
+  const u = mk({ token: OWNER, tenancy: true, loopbackOnly: false }), db = u.db.$client;
+  try {
+    await seed(u, OWNER);
+    for (const tb of ["api_tokens", "team_members", "memberships", "project_repos", "projects", "teams", "users", "orgs"])
+      db.exec(`drop table ${tb}`);
+    const refused = await call(u, "POST", "/v1/ingest", { tok: OWNER,
+      body: { source: "srcF", run_id: "rf-lan", events: [started("rf-lan")] } });
+    eq([refused.status, db.query("select id from sources where id='srcF'").get()], [403, null],
+      "even an actual loopback peer with the owner bearer cannot use the fallback on a LAN listener");
+  } finally { u.close(); }
 });
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // The tamper check (server/integrity.ts). Plants, each restored: the file as it was before (a first completion ends the run); endOf takes any completion as
@@ -2815,7 +2897,7 @@ await leg("a line added after a sealed end gives the run no pull request and lif
     const was = await read(real); eq(was, ["NOT_PROVEN", null, "NOT_PROVEN", null, false], "as sealed"); eq(await read(added), was, "with lines added by hand");
   } finally { if (save === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY; else process.env.LOKI_RECEIPT_SIGNING_KEY = save; u.close(); }
 });
-await leg("migration order with lane A1: a store at 0008, at 0009 only, and a fresh one each end with 0009 and 0010 applied, old rows kept", async () => {
+await sqliteLeg("migration-order", "migration order with lane A1: a store at 0008, at 0009 only, and a fresh one each end with 0009 and 0010 applied, old rows kept", async () => {
   const full = JSON.parse(readFileSync(join(ROOT, "packages/control-plane/drizzle/meta/_journal.json"), "utf8"));
   const whens = full.entries.map((e: { when: number }) => e.when);
   eq(whens.every((w: number, i: number) => i === 0 || w > whens[i - 1]), true, "journal when rises with idx");
@@ -3383,5 +3465,5 @@ if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") {
 t.close();
 process.stdout.write = realOut;
 for (const l of out) realOut(`${l}\n`);
-if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
+if (process.env.LOKI_TEST_PG) realOut("PG_FIXTURE_COMPLETE\n"); // console.log stays captured for the secrecy checks
 process.exit(out.some(l => l.startsWith("FAIL ")) ? 1 : 0); // open timers must not keep the driver alive after its results

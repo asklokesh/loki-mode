@@ -265,7 +265,9 @@ export function createApp(opts: { prProofSource?: PrProofSource; dbPath: string;
     if (a && a.kind !== "owner" && typeof stream === "string" && stream.startsWith("merge-queue-"))
       return c.json({ error: "Queue observations require the Hub owner." }, 403);
     if (opts.tenancy && a && a.kind !== "owner" && a.item && strayRun(db, a.item, body)) return c.json({ error: "this run token is for another organisation's work", code: "run_not_in_org" }, 403);
-    const r = ingest(db, body);
+    const localOwnerStart = opts.loopbackOnly === true && !far && peerIsLoopback(c) && !!opts.token &&
+      a?.kind === "owner" && a.browser === undefined && tokenMatches(c.req.header("authorization"), opts.token);
+    const r = ingest(db, body, localOwnerStart);
     return c.json(r.body, r.status);
   });
 

@@ -4,6 +4,7 @@
 // repository, else the owner's tenant (ownerOrg), which the person who runs this Hub gets on the first start. A token is stored only as the sha256 of its secret: the secret is printed once by
 // createToken's caller and is never stored, logged, returned by a list or written to an audit row.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { Database } from "bun:sqlite";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
 import { readFileSync } from "node:fs";
@@ -183,13 +184,33 @@ export function holdsOf(db: Db, orgId: string, userId: string): string[] {
 // ---- The tenant of a record (#991) ----
 /** The owner's tenant: the one organisation marked owner, or null in a store that never had tenancy on. */
 export const ownerOrg = (db: Db): string | null => db.select({ id: orgs.id }).from(orgs).where(eq(orgs.owner, 1)).get()?.id ?? null;
-/** The tenant a record of this repository belongs to: the organisation whose project lists the full owner/repo, else the owner's tenant. Tables that
- *  cannot be read give null: the record is still written, only the owner sees it, and the next start puts it in a tenant. */
+/** PostgreSQL aborts a transaction on a missing relation. Check the original
+ * tenancy tables before ingest. information_schema hides tables on denied
+ * access, so inspect the catalogue directly and require a visible runs table. */
+export function ingestTenancy(client: Db["$client"]): "present" | "absent" {
+  const names = "('runs','api_tokens','memberships','orgs','project_repos','projects','team_members','teams','users')";
+  const rows = client.query<{ name: string; active: number }, []>(client instanceof Database
+    ? `select lower(name) as name, type = 'table' as active from main.sqlite_master where lower(name) in ${names}
+       union all select lower(name), 0 from sqlite_temp_master where lower(name) in ${names}`
+    : `select c.relname as name, case when n.nspname = current_schema() and c.relkind in ('r','p')
+         and pg_catalog.pg_table_is_visible(c.oid) and pg_catalog.has_table_privilege(c.oid, 'SELECT')
+         and not pg_catalog.row_security_active(c.oid) then 1 else 0 end as active
+       from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+       where c.relname in ${names}`).all();
+  const active = new Set(rows.filter(r => r.active === 1).map(r => r.name));
+  if (active.size === 9 && (!(client instanceof Database) || rows.length === 9)) return "present";
+  if (rows.length === 1 && active.has("runs")) return "absent";
+  throw new Error("The Hub tenancy schema is incomplete or unavailable.");
+}
+
+/** A failed lookup must abort ingest instead of changing the record's owner. */
+export function assignedTenant(db: Db, repo: string | null | undefined): string | null {
+  const held = repo && REPO.test(repo) ? db.select({ o: sql<string | null>`min(${projectRepos.orgId})` }).from(projectRepos).where(sql`lower(${projectRepos.repo}) = ${repo.toLowerCase()}`).get()?.o : null;
+  return held ?? ownerOrg(db);
+}
+/** Best-effort lookup for existing readers. Ingest checks the schema separately. */
 export function tenantOf(db: Db, repo: string | null | undefined): string | null {
-  try {
-    const held = repo && REPO.test(repo) ? db.select({ o: sql<string | null>`min(${projectRepos.orgId})` }).from(projectRepos).where(sql`lower(${projectRepos.repo}) = ${repo.toLowerCase()}`).get()?.o : null;
-    return held ?? ownerOrg(db);
-  } catch { return null; }
+  try { return assignedTenant(db, repo); } catch { return null; }
 }
 /** True when a record of this tenant is not one the run token of this queue item (mintRunToken) speaks for: the item is of another organisation. An item
  *  that is gone, or a tenant nobody knows, says nothing. */

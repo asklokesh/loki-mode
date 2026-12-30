@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { validateEnvelope } from "../../../../loki-ts/src/engine10/events.ts";
-import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
+import { CHANGE_STREAM_PREFIX, type EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import { redactEnvelope } from "../../../../loki-ts/src/util/redact.ts";
 import type { Db } from "../db/migrate.ts";
-import { events, localRepos, runs, sources } from "../db/schema.ts";
+import { changes, events, localRepos, runs, sources } from "../db/schema.ts";
 import { pastRetention, retiredStream } from "../db/prune.ts";
-import { outsideItem, tenantOf } from "../db/tenancy.ts";
+import { assignedTenant, ingestTenancy, outsideItem } from "../db/tenancy.ts";
+import { currentActor } from "./actor.ts";
 import { TEST_RUN_ID, tempRoots, underTemp } from "../db/fixture-cleanup.ts";
 import { rebuildRun } from "./runs.ts";
 
@@ -14,7 +15,7 @@ export const MAX_EVENTS = 500;
 
 export type IngestResult =
   | { status: 200; body: { accepted: number; duplicate: number; conflict: number; last_seq: number; /** events of a run the organisation keeps no longer: taken and dropped */ expired?: number } }
-  | { status: 400; body: { error: string } }
+  | { status: 400 | 403; body: { error: string } }
   | { status: 409; body: { accepted: number; duplicate: number; conflict: number; last_seq: number; error: string } };
 
 /** True when a run token sends events of a run that is another organisation's than its item: one this Hub already holds there, or a new one whose start names
@@ -24,11 +25,11 @@ export function strayRun(db: Db, item: string, body: unknown): boolean {
   if (typeof source !== "string" || typeof b?.run_id !== "string") return false;
   const known = db.select({ org: runs.orgId, repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, b.run_id))).get();
   if (known?.repo) return outsideItem(db, item, known.org);
-  return (Array.isArray(b.events) ? b.events : []).some((e: { type?: unknown; data?: { origin_repo?: unknown } } | null) => e?.type === "run.started" && typeof e.data?.origin_repo === "string" && outsideItem(db, item, tenantOf(db, e.data.origin_repo)));
+  return (Array.isArray(b.events) ? b.events : []).some((e: { type?: unknown; data?: { origin_repo?: unknown } } | null) => e?.type === "run.started" && typeof e.data?.origin_repo === "string" && outsideItem(db, item, assignedTenant(db, e.data.origin_repo)));
 }
 
 /** Body: {source, run_id, events: EventEnvelope[]}. Event id = source:run:seq; same id and same hash is a no-op, a different hash is a 409 that flags the run and never overwrites. */
-export function ingest(db: Db, body: unknown): IngestResult {
+export function ingest(db: Db, body: unknown, localOwnerStart = false): IngestResult {
   const b = body as { source?: unknown; source_id?: unknown; run_id?: unknown; events?: unknown } | null;
   const sourceId = b?.source ?? b?.source_id;
   if (typeof sourceId !== "string" || !sourceId || typeof b?.run_id !== "string" || !b.run_id) return { status: 400, body: { error: "source and run_id required" } };
@@ -66,16 +67,31 @@ export function ingest(db: Db, body: unknown): IngestResult {
   // #992: a runner that still holds an old log must not bring back what retention removed; the run's own end says how old it is
   const known = db.select({ org: runs.orgId, ended: runs.endedAt }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get();
   const repo = rows.find((r) => r.e.type === "run.started")?.e.data.origin_repo, over = known ? known.ended !== null : rows.some((r) => r.e.type === "run.completed");
-  if (over && rows.length > 0 && pastRetention(db.$client, known ? known.org : tenantOf(db, typeof repo === "string" ? repo : null), rows.map((r) => r.e.ts).reduce((a, b) => (a > b ? a : b)))) return { status: 200, body: { accepted: 0, duplicate: 0, conflict: 0, last_seq: Math.max(...rows.map((r) => r.e.seq)), expired: rows.length } };
+  if (over && rows.length > 0 && pastRetention(db.$client, known ? known.org : assignedTenant(db, typeof repo === "string" ? repo : null), rows.map((r) => r.e.ts).reduce((a, b) => (a > b ? a : b)))) return { status: 200, body: { accepted: 0, duplicate: 0, conflict: 0, last_seq: Math.max(...rows.map((r) => r.e.seq)), expired: rows.length } };
 
   const now = new Date().toISOString();
-  let accepted = 0, duplicate = 0, conflict = 0, removed = false;
+  let accepted = 0, duplicate = 0, conflict = 0, removed = false, ownerOnlyRefused = false;
   db.transaction((tx) => {
     // Check inside the same writer transaction as insertion. The marker is
     // independent of the batch contents, including a partial run or an advisory.
     if (retiredStream(db.$client, sourceId, runId)) {
       removed = true;
       return;
+    }
+    const tenancy = ingestTenancy(db.$client);
+    if (tenancy === "absent") {
+      // Compatibility for the machine owner's fresh standalone start only.
+      // Never append to an existing stream or adopt another run's Change.
+      const actor = currentActor(), first = rows[0]?.e;
+      if (!localOwnerStart || actor?.kind !== "owner" || actor.browser !== undefined || queue || runId.startsWith(CHANGE_STREAM_PREFIX) ||
+          rows.length !== 1 || first?.type !== "run.started" || first.seq !== 0 || first.data.issue_ref ||
+          (first.data.change_id != null && first.data.change_id !== runId) ||
+          tx.select({ id: events.runId }).from(events).where(eq(events.runId, runId)).limit(1).get() ||
+          tx.select({ id: runs.runId }).from(runs).where(sql`${runs.runId} = ${runId} or ${runs.changeId} = ${runId}`).limit(1).get() ||
+          tx.select({ id: changes.changeId }).from(changes).where(eq(changes.changeId, runId)).get()) {
+        ownerOnlyRefused = true;
+        return;
+      }
     }
     if (queue) {
       const parent = runId.slice("merge-queue-".length);
@@ -86,7 +102,9 @@ export function ingest(db: Db, body: unknown): IngestResult {
         return;
       }
     }
-    tx.insert(sources).values({ id: sourceId, firstSeen: now, lastSeen: now }).onConflictDoUpdate({ target: sources.id, set: { lastSeen: now } }).run();
+    const source = tx.insert(sources).values({ id: sourceId, firstSeen: now, lastSeen: now });
+    if (tenancy === "absent") source.onConflictDoNothing({ target: sources.id }).run();
+    else source.onConflictDoUpdate({ target: sources.id, set: { lastSeen: now } }).run();
     for (const { e, sha } of rows) {
       const prior = tx.select({ sha: events.lineSha256 }).from(events)
         .where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), eq(events.seq, e.seq))).get();
@@ -94,9 +112,10 @@ export function ingest(db: Db, body: unknown): IngestResult {
       tx.insert(events).values({ sourceId, runId, seq: e.seq, ts: e.ts, type: e.type, stage: e.stage, data: e.data, lineSha256: sha, receivedAt: now }).run();
       accepted++;
     }
-    if (accepted > 0 && !queue) rebuildRun(tx as unknown as Db, sourceId, runId);
+    if (accepted > 0 && !queue) rebuildRun(tx as unknown as Db, sourceId, runId, tenancy);
     if (conflict > 0) tx.update(runs).set({ conflict: 1 }).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).run();
   });
+  if (ownerOnlyRefused) return { status: 403, body: { error: "Restore the Hub tenancy schema before ingesting this stream." } };
   if (removed) return { status: 400, body: { error: "The run, parent or log is no longer retained." } };
   const last = db.select({ m: sql<number | null>`max(${events.seq})` }).from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId))).get()?.m ?? -1;
   const out = { accepted, duplicate, conflict, last_seq: last };

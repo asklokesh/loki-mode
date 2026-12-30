@@ -627,6 +627,14 @@ them without a refusal.
 - Resource requests and limits, and liveness and readiness probes on the
   Control Plane's own routes. `/live` checks the process and `/ready` queries the store.
 - Organisations are on by default; `controlplane.tenancy` sets `LOKI_TENANCY=1` as well.
+  On an already-running, loopback-only Hub whose dedicated database has lost
+  all tenancy relations, temporary compatibility allows a loopback socket
+  peer with the machine-owner bearer to ingest the first event of a fresh
+  standalone run. It creates a run and Change with no organisation
+  and leaves existing source timestamps intact. Partial or shadowed schemas
+  fail closed. This mode grants no access. Restore the tenancy schema and
+  its repository mappings so normal restamping can assign organisations.
+  Startup schema repair is independent of this fallback.
 - No Kubernetes API token in the Control Plane pod
   (`controlplane.automountServiceAccountToken=false`) and no Role
   (`security.rbac.enabled=false`): the Control Plane never calls the API.

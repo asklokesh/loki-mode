@@ -218,8 +218,26 @@ case "$res" in *PASS*) ;; *) bad "reads driver printed no legs: $(head -3 <<< "$
 # ---- Control Plane tenancy (lane A4; on by default since #991): driver tests/min/fixtures/control-tenancy.ts, in-process, nothing bound or spawned ----
 echo "TEST: control plane tenancy (organisations, roles, scoped tokens)"
 mkdir -p "$T/tenancy"
-res="$(bun "$ROOT/tests/min/fixtures/control-tenancy.ts" "$ROOT" "$T/tenancy" 2>&1)"
+ingest_leg='review 3 decision: no scoped token may ingest (refused at the scope check before the body is read), write a change event, read /v1/changes or import; ingest cannot be minted; the source commands are gone'
+refusal_leg='review 2: a previously valid scoped token fails closed with the tenancy tables gone'
+owner_ingest_leg='missing tenancy: only a fresh machine-owner start can create an isolated run and Change'
+sqlite_legs=(migration-991 migration-order)
+res="$(env -u LOKI_TEST_PG bun "$ROOT/tests/min/fixtures/control-tenancy.ts" "$ROOT" "$T/tenancy" 2>&1)"
 tenancy_rc=$?
+sqlite_coverage=false
+if [ "$(grep -Fxc "PASS $refusal_leg" <<< "$res")" = 1 ] &&
+    [ "$(grep -Fxc "PASS $owner_ingest_leg" <<< "$res")" = 1 ] &&
+    [ "$(grep '^SQLITE_VERIFIED ' <<< "$res")" = "$(printf 'SQLITE_VERIFIED %s\n' "${sqlite_legs[@]}")" ]; then
+    sqlite_coverage=true
+else
+    bad "tenancy: missing or repeated SQLite coverage or scoped refusal"
+fi
+sqlite_ingest=false
+if [ "$(grep -Fxc "PASS $ingest_leg" <<< "$res")" = 1 ] && ! grep -Fq "FAIL $ingest_leg:" <<< "$res"; then
+    sqlite_ingest=true
+else
+    bad "tenancy: missing, repeated or failed SQLite scoped ingest decision"
+fi
 tenancy_summaries=0
 while IFS= read -r l; do
     case "$l" in
@@ -530,18 +548,6 @@ else
     fi
     trap '"$PGBIN/pg_ctl" -D "$T/pgdata" -m immediate stop >/dev/null 2>&1; _min_cleanup' EXIT
     PGU="postgres://loki@127.0.0.1:$PGPORT_"; mkdir -p "$T/pg"
-    # Exact labels for assertions about SQLite's files, migrations and catalogue.
-    pg_file_only() {
-        case "$1:$2" in
-            'tenancy:FAIL review 3 decision: no scoped token may ingest (refused at the scope check before the body is read), write a change event, read /v1/changes or import; ingest cannot be minted; the source commands are gone: '*) echo ingest ;;
-            'tenancy:FAIL #991 upgrade: a 12.0.0 store keeps every row, each one gets a tenant, the start says so once, and the local owner is let in: '*) echo migration-991 ;;
-            'tenancy:FAIL fail open (review 2, item 2): with the tenancy tables gone, the owner still ingests; a scoped token fails closed: '*) echo dropped-tenancy-tables ;;
-            'tenancy:FAIL migration order with lane A1: a store at 0008, at 0009 only, and a fresh one each end with 0009 and 0010 applied, old rows kept: '*) echo migration-order ;;
-            'tenancy:FAIL review 3: loki control status says tenancy is on and how many tokens exist; with tenancy off it says nothing new: '*) echo on-disk-tenancy-status ;;
-            'queue:FAIL R4 rule 2: with queue_items dropped the server still starts, runs and ingest answer, and the queue routes answer 503 with one stderr line: '*) echo dropped-queue-table ;;
-            *) return 1 ;;
-        esac
-    }
     # Re-run store coverage under the same offline environment. Enterprise
     # handoff writers ran on the primary path and own exclusive destinations.
     pg_fixture_env=(env -u LOKI_ENTERPRISE_PORTFOLIO_DIR -u LOKI_ENTERPRISE_WRITER_EVIDENCE -u LOKI_ENTERPRISE_PAIRED_EVIDENCE
@@ -555,38 +561,70 @@ else
     for p in "${pgpids[@]}"; do
         if wait "$p"; then pg_rc+=(0); else pg_rc+=("$?"); fi
     done
-    pg_index=0 pg_ok=true pg_omissions=()
+    pg_index=0 pg_ok=true pg_omissions=() pg_fail_count=0 pg_interrupted=false pg_children=0 pg_ingest=false pg_refusal=false pg_owner_ingest=false
     for fx in store tenancy people audit decisions runners queue; do
-        pg_exempt=0
         while IFS= read -r l; do
             case "$l" in
                 PASS\ *) ok "postgres, $fx: ${l#PASS }" ;;
                 FAIL\ *)
-                    if omission="$(pg_file_only "$fx" "$l")"; then
-                        pg_exempt=$((pg_exempt + 1))
-                        pg_omissions+=("\"$omission\"")
-                        printf 'NOTE  postgres, %s: SQLite-only assertion omitted (%s)\n' "$fx" "$omission"
-                    else
-                        bad "postgres, $fx: ${l#FAIL }"
-                        pg_ok=false
-                    fi ;;
+                    bad "postgres, $fx: ${l#FAIL }"
+                    pg_fail_count=$((pg_fail_count + 1))
+                    pg_ok=false ;;
             esac
         done < "$T/pg/$fx.log"
         got="${pg_rc[$pg_index]}"
         pg_index=$((pg_index + 1))
+        if [ "$got" -ge 128 ]; then pg_interrupted=true; fi
+        if [ "$fx" = tenancy ]; then
+            # Pair each declared omission with a completed primary-store check.
+            if [ "$(grep '^PG_SQLITE_ONLY ' "$T/pg/$fx.log")" = "$(printf 'PG_SQLITE_ONLY %s\n' "${sqlite_legs[@]}")" ]; then
+                for omission in "${sqlite_legs[@]}"; do
+                    pg_omissions+=("\"$omission\"")
+                    printf 'NOTE  postgres, tenancy: SQLite-only assertion omitted (%s)\n' "$omission"
+                done
+            else
+                bad "postgres, tenancy: unexpected SQLite-only coverage"
+                pg_ok=false
+            fi
+            if [ "$(grep -Fxc "PASS $refusal_leg" "$T/pg/$fx.log")" = 1 ] && [ "$sqlite_coverage" = true ]; then
+                pg_refusal=true
+            else
+                bad "tenancy: incomplete scoped refusal or SQLite coverage"
+                pg_ok=false
+            fi
+            if [ "$(grep -Fxc "PASS $owner_ingest_leg" "$T/pg/$fx.log")" = 1 ] && [ "$sqlite_coverage" = true ]; then
+                pg_owner_ingest=true
+            else
+                bad "tenancy: missing or repeated owner-only start proof"
+                pg_ok=false
+            fi
+            if [ "$(grep -Fxc "PASS $ingest_leg" "$T/pg/$fx.log")" = 1 ] && ! grep -Fq "FAIL $ingest_leg:" "$T/pg/$fx.log"; then
+                pg_ingest=true
+            else
+                bad "postgres, tenancy: missing, repeated or failed scoped ingest decision"
+                pg_ok=false
+            fi
+        fi
         if [ "$(grep -Fxc 'PG_FIXTURE_COMPLETE' "$T/pg/$fx.log")" != 1 ] ||
-            ! grep -q '^PASS ' "$T/pg/$fx.log" ||
-            { [ "$got" != 0 ] && { [ "$got" != 1 ] || [ "$pg_exempt" = 0 ]; }; }; then
+            ! grep -q '^PASS ' "$T/pg/$fx.log" || [ "$got" != 0 ]; then
             bad "postgres, $fx: incomplete driver or unexpected exit $got"
             pg_ok=false
+        else
+            pg_children=$((pg_children + 1))
         fi
     done
     # The stop fixture has its own ok/bad protocol and opens two handles to the same store.
     mkdir -p "$T/pg/stop/home"
-    if "${pg_fixture_env[@]}" HOME="$T/pg/stop/home" LOKI_CONTROL=0 bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/runtime-stop.ts" "$ROOT" >"$T/pg/stop.log" 2>&1 &&
+    "${pg_fixture_env[@]}" HOME="$T/pg/stop/home" LOKI_CONTROL=0 bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/runtime-stop.ts" "$ROOT" >"$T/pg/stop.log" 2>&1
+    got=$?
+    if [ "$got" -ge 128 ]; then pg_interrupted=true; fi
+    stop_fails="$(grep -c '^bad ' "$T/pg/stop.log")"
+    pg_fail_count=$((pg_fail_count + stop_fails))
+    if [ "$got" = 0 ] && [ "$stop_fails" = 0 ] &&
        grep -q '^ok a queue transfer during gate shutdown' "$T/pg/stop.log" &&
-       [ "$(grep -Fxc PG_FIXTURE_COMPLETE "$T/pg/stop.log")" = 1 ] && ! grep -q '^bad ' "$T/pg/stop.log"; then
+       [ "$(grep -Fxc PG_FIXTURE_COMPLETE "$T/pg/stop.log")" = 1 ]; then
         ok "postgres, runtime-stop"
+        pg_children=$((pg_children + 1))
     else
         bad "postgres, runtime-stop: $(tail -5 "$T/pg/stop.log" | tr '\n' ' ')"
         pg_ok=false
@@ -597,9 +635,12 @@ else
         bad "postgres: could not stop the suite-owned database"
         pg_ok=false
     fi
-    if [ "$pg_ok" = true ] && [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+    if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+        pg_status=1
+        if [ "$pg_ok" = true ] && [ "$sqlite_ingest" = true ] && [ "$tenancy_rc" = 0 ]; then pg_status=0; fi
         omissions="$(IFS=,; printf '%s' "${pg_omissions[*]-}")"
-        printf 'ENTERPRISE_HUB_POSTGRES {"rc":0,"fail_count":0,"interrupted":false,"complete":true,"children":8,"sqlite_only_omissions":[%s]}\n' "$omissions"
+        printf 'ENTERPRISE_HUB_POSTGRES {"rc":%s,"fail_count":%s,"interrupted":%s,"complete":%s,"children":%s,"scoped_ingest_sqlite":%s,"scoped_ingest_postgres":%s,"missing_tenancy_scoped_refusal":%s,"missing_tenancy_owner_start":%s,"sqlite_only_omissions":[%s]}\n' \
+            "$pg_status" "$pg_fail_count" "$pg_interrupted" "$pg_ok" "$pg_children" "$sqlite_ingest" "$pg_ingest" "$pg_refusal" "$pg_owner_ingest" "$omissions"
     fi
 fi
 

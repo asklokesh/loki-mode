@@ -11,9 +11,9 @@ import { diffStatFor, diffStatSoon, mergeFor, readRunJson, runDirFor, runJsonSta
 import { cacheReadShare } from "./routes/stats.ts";
 import { hubKeyKind, pubkeysFromEnv, readResult, sealedPrefix, SUCCESS_VERDICTS, verifyRunIntegrity, type KeyResolver } from "./integrity.ts";
 import { CHANGE_STREAM_PREFIX } from "../../../../loki-ts/src/engine10/types.ts";
-import { hubKeys, namedChangeIds, refoldSafely, runnerKeyRows } from "./changes.ts";
+import { hubKeys, namedChangeIds, rebuildChange, refoldSafely, runnerKeyRows } from "./changes.ts";
 import type { RunnerKey } from "./routes/runners.ts";
-import { tenantOf } from "../db/tenancy.ts";
+import { assignedTenant, tenantOf } from "../db/tenancy.ts";
 import { PUBLISH_ARGV } from "./spawn.ts";
 import { changeAt } from "../../../../loki-ts/src/integrations/host_names.ts";
 import { readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
@@ -150,22 +150,30 @@ export function statementOf(evs: readonly { type: string; data: Record<string, u
 }
 
 /** Upserts one run's projection row from its stored events; false when it has none. Returns the change ids its events touch (A1). */
-function upsertRun(db: Db, sourceId: string, runId: string, evs: EventEnvelope[] = loadEvents(db, sourceId, runId)): string[] | null {
+function upsertRun(db: Db, sourceId: string, runId: string, evs: EventEnvelope[] = loadEvents(db, sourceId, runId), tenancy?: "present" | "absent"): string[] | null {
   if (evs.length === 0) return null;
   const had = db.select({ c: runs.changeId, reread: runs.reread }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get(), prior = had?.c;
   let projected = projectRun(evs, sourceId, runId, () => receiptHere(db, sourceId, runId), hubKeys(db));
   if (projected.reread === null && had?.reread) projected = underReceipt(projected, had.reread); // the folder is gone since: what was read stays known
-  const row = { ...projected, orgId: tenantOf(db, projected.originRepo) };
+  if (tenancy === "absent") {
+    if (had || projected.changeId !== runId) throw new Error("Owner-only ingest requires a new standalone run.");
+    db.insert(runs).values({ ...projected, orgId: null }).run();
+    return [runId];
+  }
+  const row = { ...projected, orgId: (tenancy === "present" ? assignedTenant : tenantOf)(db, projected.originRepo) };
   // conflict is owned by ingest, so it is left out of the update set and survives a rebuild
   db.insert(runs).values(row).onConflictDoUpdate({ target: [runs.sourceId, runs.runId], set: row }).run();
   return [...new Set([row.changeId, ...(prior && prior !== row.changeId ? [prior] : []), ...namedChangeIds(evs)])];
 }
 /** Rebuilds the runs projection row from stored events with the real fold(), and re-folds every Change it touches in the same transaction (A1).
  *  The only writer of `runs`. A change stream (run id starting CHANGE_STREAM_PREFIX) is not a run: it gets no runs row, only its Changes re-folded. */
-export function rebuildRun(db: Db, sourceId: string, runId: string): void {
+export function rebuildRun(db: Db, sourceId: string, runId: string, tenancy?: "present" | "absent"): void {
   const evs = loadEvents(db, sourceId, runId);
   if (evs.length === 0) return;
-  const ids = runId.startsWith(CHANGE_STREAM_PREFIX) ? namedChangeIds(evs) : upsertRun(db, sourceId, runId, evs) ?? [];
+  const ids = runId.startsWith(CHANGE_STREAM_PREFIX) ? namedChangeIds(evs) : upsertRun(db, sourceId, runId, evs, tenancy) ?? [];
+  // With no tenancy mapping there must be exactly one new owner-only Change.
+  // Make its insertion atomic with the event and run, including on PostgreSQL.
+  if (tenancy === "absent") return rebuildChange(db, runId, "new-owner");
   for (const id of ids) refoldSafely(db, id); // a fold failure never fails ingest or rolls back the events (review M1)
 }
 /** syncChanges' fill step: the runs row again from its events, without re-folding Changes (the sync folds them all after). */

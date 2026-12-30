@@ -219,8 +219,15 @@ function sealingRunBinds(db: Db, evs: EvRow[]): (e: EvRow, d: Obj, changeId: str
 }
 
 /** Re-folds one Change (deletes its row when nothing belongs to it). Callers run it inside the transaction that wrote the runs rows. */
-export function rebuildChange(db: Db, changeId: string): void {
-  const folded = foldChange(changeId, memberAgg(db, changeId), changeFacts(db, changeId));
+export function rebuildChange(db: Db, changeId: string, mode?: "new-owner"): void {
+  const members = memberAgg(db, changeId), facts = changeFacts(db, changeId);
+  const folded = foldChange(changeId, members, facts);
+  if (mode === "new-owner") {
+    if (!folded || members.n !== 1 || members.latest?.runId !== changeId || members.latest.orgId !== null || facts.length)
+      throw new Error("Owner-only ingest cannot join an existing Change.");
+    db.insert(changes).values({ ...folded, orgId: null }).run();
+    return;
+  }
   if (!folded) { db.delete(changes).where(eq(changes.changeId, changeId)).run(); return; }
   const row = { ...folded, orgId: tenantOf(db, folded.repo) };
   db.insert(changes).values(row).onConflictDoUpdate({ target: changes.changeId, set: row }).run();
