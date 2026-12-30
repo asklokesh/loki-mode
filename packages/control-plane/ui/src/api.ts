@@ -1497,6 +1497,12 @@ export type GoalRehearsalReceipt = GoalRehearsalApproval & {
 export type GoalRegressionExample =
   { scope: "rehearsal"; state: "available"; evidence_sha256: string } |
   { scope: "rehearsal"; state: "retained"; evidence_sha256: string; example_sha256: string; recorded_at: string };
+export type GoalLocalCorrection = {
+  state: "available" | "reserved" | "unconfirmed" | "applied"; review_sha256: string; miss: string;
+  description: string; reference: string; action_sha256?: string;
+};
+export type GoalCorrectionEffect = { hold: string; action_sha256: string } &
+  ({ state: "awaiting_effect" } | { state: "applied"; record: string; observed_at: string });
 export interface GoalRehearsalPlan {
   program: string; target: string; targets: string[]; environment: GoalRehearsalStage;
   rehearsal: true; ready: boolean; held: string | null;
@@ -1513,6 +1519,7 @@ export interface GoalRehearsalPlan {
     release_sha256: string; installation_sha256: string; deployed_at: string; next_generation: number;
     promotion_hold?: "missing" | "stale" | "missed" | "simulation";
     observation: "pending" | "missed" | "met" | "stale"; measurement?: unknown; replacement?: unknown;
+    correction?: GoalLocalCorrection;
     request_history?: { state: "confirmed" | "unavailable" | "awaiting_window" } |
       { state: "pending"; kind: "window" | "repair"; review_sha256: string };
   };
@@ -1527,6 +1534,10 @@ export type GoalObservationInput = {
 } & ({ report: SignedGoalWindow } | { repair: { miss: string; reference: string; from_move?: string } } | { reconcile_sha256: string });
 export const recordGoalObservation = (program: string, input: GoalObservationInput): Promise<GoalRehearsalPlan> =>
   postJson(`/v1/programs/${encodeURIComponent(program)}/observation`, input);
+export const requestGoalCorrection = (program: string, input: {
+  receipt: GoalRehearsalReceipt; expectation_sha256: string; boundary_sha256: string;
+  miss: string; review_sha256: string; mode: "apply" | "resume" | "reconcile";
+}): Promise<GoalRehearsalPlan> => postJson(`/v1/programs/${encodeURIComponent(program)}/local-correction`, input);
 export const getGoalRehearsal = (program: string, environment: GoalRehearsalStage, target?: string, assignment?: string): Promise<GoalRehearsalPlan> =>
   get(`/v1/programs/${encodeURIComponent(program)}/plan-delivery${filterQs({}, { environment, target, assignment })}`, { fresh: true, timeoutMs: 32_000 });
 export const retainGoalRegressionExample = (program: string, consent: Pick<GoalRehearsalReceipt,

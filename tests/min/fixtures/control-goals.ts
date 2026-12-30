@@ -2485,6 +2485,77 @@ try {
         } finally { await operator.close(); }
       } finally { delete says[path]; programs = []; writerRole = undefined; rehearsalRead = undefined; }
     });
+    await leg("G18correction reviews once, reads back an ambiguous correction and still requires a fresh window", async () => {
+      const { assigned, missed, waiting, second } = writerObservation(Date.now());
+      const route = `goal/${assigned.program_id}?repo=acme%2Fpayments`, start = posts.length;
+      const path = `/v1/programs/${assigned.program_id}/local-correction`;
+      const miss = missed.observation.measurement.record, review_sha256 = "5".repeat(64), action_sha256 = "6".repeat(64);
+      const offer = { state: "available", miss, review_sha256, reference: "fix-42", description: "Restore the approved local amount." };
+      const held = { ...waiting, observation: { ...waiting.observation, measurement: { ...waiting.observation.measurement,
+        incident: { ...waiting.observation.measurement.incident, effect: { state: "awaiting_effect",
+          hold: "ship-20261219T100000Z-abcd12", action_sha256 } } } } };
+      const applied = { ...held, observation: { ...held.observation, correction: { ...offer, state: "applied", action_sha256 },
+        measurement: { ...held.observation.measurement, incident: { ...held.observation.measurement.incident,
+          effect: { ...held.observation.measurement.incident.effect, state: "applied", record: "ship-20261219T100001Z-abcd12", observed_at: second.started_at } } } } };
+      let stage: O = { ...missed, observation: { ...missed.observation, correction: offer } };
+      programs = [assigned]; writerRole = "owner";
+      rehearsalRead = query => query.get("environment") === "staging" ? stage : writerFixture.terminal;
+      const { page, close } = await open("phone", "light", route, 'button:text-is("Review local targets")');
+      try {
+        const button = (name: string) => page.getByRole("button", { name, exact: true });
+        const evidence = page.getByRole("region", { name: "Independent observation" });
+        await button("Review local targets").press("Enter");
+        await button("Review staging").press("Enter");
+        const review = button("Review local correction");
+        await review.press("Enter");
+        const confirmation = page.getByRole("dialog", { name: "Apply this local correction?" });
+        await confirmation.getByText(offer.description, { exact: false }).waitFor();
+        eq(posts.length, start, "review does not apply a correction");
+        says[path] = () => Response.json({ error: "Lost reply" }, { status: 503 });
+        await confirmation.getByRole("button", { name: "Apply local correction" }).press("Enter");
+        const check = button("Check correction status");
+        await check.waitFor();
+        eq([await review.count(), await button("Record repair reference").count(), await button("Import signed report").count()],
+          [0, 0, 0], "a stale available projection after submission offers only status");
+        const pins = { receipt: missed.receipt, expectation_sha256: missed.observation.expectation_sha256,
+          boundary_sha256: missed.observation.boundary_sha256, miss, review_sha256 };
+        eq(posts.slice(start), [{ path, body: { ...pins, mode: "apply" } }], "the approved correction sends only receipt pins");
+        stage = { ...missed, observation: { ...missed.observation, correction: { ...offer, state: "reserved" } } };
+        await button("Refresh evidence").press("Enter");
+        const unfinished = button("Review unfinished correction");
+        await unfinished.press("Enter");
+        const resume = page.getByRole("dialog", { name: "Finish this local correction?" });
+        await resume.getByText(offer.description, { exact: false }).waitFor();
+        eq(posts.length, start + 1, "a stopped reservation still needs fresh owner confirmation");
+        eq([await check.count(), await button("Record repair reference").count()], [0, 0], "the stopped reservation offers exact resume only");
+        says[path] = () => {
+          stage = { ...applied, observation: { ...applied.observation, correction: { ...applied.observation.correction, state: "unconfirmed" } } };
+          return Response.json({ error: "Lost reply" }, { status: 503 });
+        };
+        await resume.getByRole("button", { name: "Confirm and finish" }).press("Enter");
+        await check.waitFor();
+        eq(posts.slice(start + 1), [{ path, body: { ...pins, mode: "resume" } }], "resume sends only the original consent pins");
+        eq([await review.count(), await unfinished.count(), await button("Import signed report").count(),
+          await evidence.getByText("Local correction confirmed at", { exact: false }).count()], [0, 0, 0, 0],
+          "a signed effect without the Hub observation receipt still offers only reconciliation");
+        says[path] = () => { stage = applied; return Response.json({ error: "Lost reply" }, { status: 503 }); };
+        await check.press("Enter");
+        await evidence.getByText("Local correction confirmed at", { exact: false }).waitFor();
+        eq(posts.slice(start + 2), [{ path, body: { ...pins, mode: "reconcile" } }], "a lost reply only allows exact status reconciliation");
+        const box = evidence.getByRole("textbox", { name: "Signed observation JSON" });
+        await box.fill(JSON.stringify(second));
+        ok(await button("Import signed report").isDisabled(), "an independent window starting at the effect time cannot be imported");
+        eq(await evidence.getByText("Independent observation confirmed local recovery", { exact: true }).count(), 0,
+          "effect readback does not establish recovery");
+        stage = { ...applied, observation: { ...applied.observation, correction: undefined } };
+        await button("Refresh evidence").press("Enter");
+        await evidence.getByText("Refresh evidence for the original move to recover the exact status.").waitFor();
+        eq([await review.count(), await button("Record repair reference").count(), await button("Import signed report").count()],
+          [0, 0, 0], "an effect without its Hub proof holds actions even when correction metadata disappears");
+        eq(await evidence.getByText("Local correction confirmed at", { exact: false }).count(), 0,
+          "an effect does not earn confirmation when the applicable correction projection is missing");
+      } finally { delete says[path]; rehearsalRead = undefined; writerRole = undefined; programs = []; await close(); }
+    });
     await leg("G18 a goal opened from Home returns to the same Home panel in this tab", async () => {
       programs = [G.working];
       const home = "#home?flow=needs";

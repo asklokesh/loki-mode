@@ -4,7 +4,7 @@
 // GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
-import { actOnGoal, authToken, base, getGoalAssignments, isGoalItem, matchesGoalLookup, getGoalRehearsal, rehearseGoal, recordGoalObservation, saveBlob, type SignedGoalWindow, type GoalRehearsalApproval, type GoalRehearsalPlan, type GoalRehearsalStage, getPrState, getRunDetail, getWorkItem, giveGrant, HttpError, listGrantAsks, listGrants, readGoalSettlement, settleGoalAssignment, closeGoalPlanning, readGoalPlanningClosure, type GoalPlanningClosure, startGoalAssignment, startRun, STEER_MAX, steerLength, takeBackGrant, type GoalAssignmentInbox, type GoalAssignmentOffer, type GoalAssignmentRecovery, type GoalRecentDecision, type GoalAssignmentSettlement, type GoalAssignmentWork, type GoalPlan, type GoalReceiverOffer, type GoalSettlementReceipt, type Grant, type GrantAsk, type PrStates, type QuestionCard as Card } from "../api";
+import { actOnGoal, authToken, base, getGoalAssignments, isGoalItem, matchesGoalLookup, getGoalRehearsal, rehearseGoal, recordGoalObservation, requestGoalCorrection, saveBlob, type GoalCorrectionEffect, type SignedGoalWindow, type GoalRehearsalApproval, type GoalRehearsalPlan, type GoalRehearsalStage, getPrState, getRunDetail, getWorkItem, giveGrant, HttpError, listGrantAsks, listGrants, readGoalSettlement, settleGoalAssignment, closeGoalPlanning, readGoalPlanningClosure, type GoalPlanningClosure, startGoalAssignment, startRun, STEER_MAX, steerLength, takeBackGrant, type GoalAssignmentInbox, type GoalAssignmentOffer, type GoalAssignmentRecovery, type GoalRecentDecision, type GoalAssignmentSettlement, type GoalAssignmentWork, type GoalPlan, type GoalReceiverOffer, type GoalSettlementReceipt, type Grant, type GrantAsk, type PrStates, type QuestionCard as Card } from "../api";
 import { useAct, useStartWatch, useStops } from "../lib/data";
 import { useLive } from "../lib/touch";
 import { duration, finishedGoalOutcome, goalWait, safeHttpsHref, type GoalRow } from "../lib/model";
@@ -53,6 +53,7 @@ interface OutcomeIncident {
   origin?: OutcomeReceipt;
   restored?: OutcomeReceipt & { started_at: string };
   restored_by?: string;
+  effect?: GoalCorrectionEffect;
 }
 interface OutcomeReplacement extends OutcomePins {
   scope: "rehearsal"; goal_sha256: string; expectation_sha256: string;
@@ -1282,6 +1283,34 @@ type Agreement = NonNullable<GoalAssignmentWork["agreement"]>;
 function observerMatches(a: Agreement, p: GoalRehearsalPlan) {
   return a.observer?.target === p.target && a.observer.environment === p.environment;
 }
+function readCorrectionEffect(incident: OutcomeIncident | undefined, now: number) {
+  const effect = incident?.effect;
+  if (effect === undefined) return undefined;
+  if (!effect || !outcomeId(effect.hold) || !writerDigest(effect.action_sha256)) return null;
+  if (effect.state === "awaiting_effect" && Object.keys(effect).length === 3) return effect;
+  if (effect.state === "applied" && Object.keys(effect).length === 5 && outcomeId(effect.record) &&
+      effect.record !== effect.hold && incident?.repair && effect.record !== incident.repair.record &&
+      outcomeTime(incident.repair.reported_at) <= outcomeTime(effect.observed_at) && outcomeTime(effect.observed_at) <= now) return effect;
+  return null;
+}
+function readCorrection(p: GoalRehearsalPlan, outcome: ProgramOutcome, now: number) {
+  const correction = p.observation?.correction, incident = outcome.measurement?.incident;
+  if (!correction || !incident || outcome.replacement || !["missed", "met", "stale"].includes(outcome.observation) ||
+      !(p.scope_kind === "paired_receiver" || (p.scope_kind === undefined && p.environment === "staging")) ||
+      !writerDigest(correction.review_sha256) || correction.miss !== incident.miss ||
+      typeof correction.description !== "string" || !correction.description.trim() || correction.description.length > 240 ||
+      typeof correction.reference !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(correction.reference) ||
+      (incident.repair && (incident.repair.reference !== correction.reference || incident.repair.by !== "owner")) ||
+      (correction.action_sha256 !== undefined && !writerDigest(correction.action_sha256))) return;
+  const effect = readCorrectionEffect(incident, now);
+  if (effect === null || (effect && correction.action_sha256 !== undefined && correction.action_sha256 !== effect.action_sha256)) return;
+  if (correction.state === "available" && incident.state === "open" && !incident.repair && !effect) return correction;
+  if (correction.state === "reserved" && outcome.observation === "missed" && incident.state !== "target_restored" &&
+      effect?.state !== "applied") return correction;
+  if (correction.state === "unconfirmed" && incident.state !== "target_restored" &&
+      (effect?.state !== "applied" || correction.action_sha256 === effect.action_sha256)) return correction;
+  if (correction.state === "applied" && effect?.state === "applied" && correction.action_sha256 === effect.action_sha256) return correction;
+}
 export function currentObservation(p: GoalRehearsalPlan, a: Agreement, now: number) {
   const v = p.observation, pin = p.receipt;
   if (!v || !pin || p.scope_kind !== pin.scope_kind || p.single_sha256 !== pin.single_sha256 || p.receiver_sha256 !== pin.receiver_sha256 ||
@@ -1306,10 +1335,13 @@ export function currentObservation(p: GoalRehearsalPlan, a: Agreement, now: numb
   }
   if (v.observation === "pending") return v.next_generation === 1 && v.measurement === undefined ? outcome : undefined;
   const reading = measurementOf(outcome, now), m = reading?.m;
+  const effect = readCorrectionEffect(m?.incident, now);
   if (!reading || !m || m.scope !== "rehearsal" || m.move !== pin.move_id || m.generation + 1 !== v.next_generation ||
       m.boundary_sha256 !== v.boundary_sha256 || m.composite_sha256 !== pin.composite_sha256 ||
       m.release_sha256 !== v.release_sha256 || m.installation_sha256 !== v.installation_sha256 ||
       m.timing?.deployed_at !== v.deployed_at || !["met","missed","stale"].includes(v.observation) ||
+      effect === null || (reading.meets && (effect?.state === "awaiting_effect" ||
+        (effect?.state === "applied" && outcomeTime(m.started_at) <= outcomeTime(effect.observed_at)))) ||
       (v.observation === "met" && !reading.meets) || (v.observation === "missed" && reading.meets)) return;
   return now >= reading.expiry ? { ...outcome, observation: "stale" as const } : outcome;
 }
@@ -1361,6 +1393,11 @@ export function readSignedWindow(raw: string, v: ObservationView, a: Agreement, 
           now >= outcomeTime(previous.timing?.admitted_at)))) return null;
     const meets = (value: number) => a.direction === "increase" ? value >= a.target : value <= a.target;
     const repair = previous ? previous.incident?.repair : replacement?.repair;
+    const effect = readCorrectionEffect(previous?.incident, now);
+    if (effect === null || effect?.state === "awaiting_effect" ||
+        (effect?.state === "applied" && (!(start > outcomeTime(effect.observed_at)) ||
+          (previous?.incident?.state !== "target_restored" &&
+            (v.correction?.state !== "applied" || v.correction.action_sha256 !== effect.action_sha256))))) return null;
     if (repair && !(now >= outcomeTime(repair.reported_at))) return null;
     if (meets(r.value) && (previous ? !meets(previous.value) : !!replacement) &&
         (!repair || !(start >= outcomeTime(repair.reported_at)))) return null;
@@ -1391,6 +1428,9 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
   const [raw, setRaw] = useState(""), [reference, setReference] = useState(""), [busy, setBusy] = useState(false);
   const [message, say] = useState(""), [now, setNow] = useState(Date.now);
   const [fileNotice, setFileNotice] = useState(""), [readingFile, setReadingFile] = useState(false);
+  const [correctionReview, setCorrectionReview] = useState<GoalRehearsalPlan>();
+  const [resumeHold, setResumeHold] = useState<GoalRehearsalPlan>();
+  const [correctionAttempt, setCorrectionAttempt] = useState<{ scope: string; review: string }>();
   const [unconfirmed, setUnconfirmed] = useState<GoalRehearsalPlan>();
   const reload = unconfirmed === plan;
   const flight = useRef(false), turn = useRef(0), mounted = useRef(false);
@@ -1407,7 +1447,7 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
     clearFile();
     window.addEventListener("loki-hub-changed", clearFile);
     return () => { turn.current++; fileTurn.current++; window.removeEventListener("loki-hub-changed", clearFile); };
-  }, [enabled, plan, reload, scope.assignment_sha256, agreement.id]);
+  }, [enabled, plan, scope.assignment_sha256, agreement.id]);
   const v = plan.observation, receipt = plan.receipt;
   const outcome = currentObservation(plan, agreement, Math.max(now, Date.now())), m = outcome?.measurement;
   const expiration = outcomeTime(m?.expires_at);
@@ -1428,7 +1468,13 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
   const validReference = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(reference);
   const history = observationHistory(v);
   const shared = history.state === "confirmed" || history.state === "empty";
-  const canImport = shared || history.state === "awaiting_window";
+  const correction = readCorrection(plan, outcome, Date.now()), effect = readCorrectionEffect(incident, Date.now());
+  const correctionScope = JSON.stringify([receipt.assignment_sha256, receipt.move_id, v.boundary_sha256, incident?.miss]);
+  const correctionStarted = correctionAttempt?.scope === correctionScope;
+  const effectPending = effect?.state === "awaiting_effect" || v.correction?.state === "unconfirmed" || v.correction?.state === "reserved" ||
+    (effect?.state === "applied" && incident?.state !== "target_restored" && correction?.state !== "applied") ||
+    (correctionStarted && effect?.state !== "applied") || (!!v.correction && !correction);
+  const canImport = !effectPending && (shared || history.state === "awaiting_window");
   const loadFile = async (file: File) => {
     if (!enabled || reload || flight.current || !canImport) return;
     const id = ++fileTurn.current, from = location.hash, token = authToken(), hub = base();
@@ -1456,9 +1502,10 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
   };
   const downloadRequest = () => {
     const observer = agreement.observer;
-    if (!enabled || reload || flight.current || !shared || !observer) return;
+    if (!enabled || reload || flight.current || !shared || !canImport || !observer) return;
     const at = Date.now(), repair = incident?.repair ?? outcome.replacement?.repair;
-    const earliest = Math.max(at, outcomeTime(v.deployed_at), outcomeTime(m?.ended_at) || 0, outcomeTime(repair?.reported_at) || 0);
+    const observed = effect?.state === "applied" ? outcomeTime(effect.observed_at) + 1 : 0;
+    const earliest = Math.max(at, outcomeTime(v.deployed_at), outcomeTime(m?.ended_at) || 0, outcomeTime(repair?.reported_at) || 0, observed);
     const latest = expiration - agreement.window_seconds * 1000 - 1;
     const request = {
       schema: "loki.outcome-window-request/1", scope: "rehearsal", scope_kind: plan.scope_kind ?? "workspace",
@@ -1471,6 +1518,7 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
       requested_at: new Date(at).toISOString(), deployed_at: v.deployed_at, earliest_start_at: new Date(earliest).toISOString(),
       ...(m ? { previous_window_ended_at: m.ended_at, previous_window_expires_at: m.expires_at } : {}),
       ...(repair ? { repair_reported_at: repair.reported_at } : {}),
+      ...(effect?.state === "applied" ? { correction_observed_at: effect.observed_at } : {}),
       ...(latest >= earliest ? { suggested_latest_start_before_previous_expiry_at: new Date(latest).toISOString() } : {}),
     };
     try {
@@ -1478,11 +1526,18 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
       setFileNotice("Observer request prepared for download. Share it with the configured observer.");
     } catch { setFileNotice("The observer request could not be downloaded in this browser."); }
   };
-  const submit = async (action: "repair" | "import" | "reconcile") => {
+  const submit = async (action: "repair" | "import" | "reconcile" | "apply_correction" | "resume_correction" | "check_correction") => {
     const repair = action === "repair";
     const reconcile = action === "reconcile" && history.state === "pending" ? history : undefined;
+    const apply = action === "apply_correction";
+    const resume = action === "resume_correction";
+    const correct = apply || resume || action === "check_correction";
     if (!enabled || reload || flight.current || readingFile || (action === "reconcile" ? !reconcile :
-        (repair ? !shared || !miss || !validReference : !canImport || !incoming))) return;
+        correct ? !correction || (apply || resume ? !shared || outcome.observation !== "missed" || correctionReview !== plan ||
+          (apply ? effectPending || correction.state !== "available" : correction.state !== "reserved" || resumeHold === plan ||
+            (correctionStarted && correctionAttempt?.review !== correction.review_sha256))
+          : !effectPending || correction.state === "reserved" || (correctionStarted && correctionAttempt?.review !== correction.review_sha256))
+          : repair ? !shared || effectPending || !miss || !validReference : !canImport || !incoming)) return;
     const from = location.hash, epoch = turn.current, token = authToken(), hub = base();
     const active = () => turn.current === epoch && location.hash === from && token === authToken() && hub === base();
     const pins = { receipt, expectation_sha256: v.expectation_sha256, boundary_sha256: v.boundary_sha256 };
@@ -1508,6 +1563,34 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
       const before = await read();
       const latest = before.next.observation;
       const fresh = latest && observationHistory(latest);
+      if (correct && correction) {
+        const offered = readCorrection(before.next, before.state, Date.now());
+        if (!offered || offered.miss !== correction.miss || offered.review_sha256 !== correction.review_sha256 ||
+            offered.description !== correction.description || offered.reference !== correction.reference ||
+            (correction.action_sha256 && offered.action_sha256 !== correction.action_sha256) ||
+            ((apply || resume) && (offered.state !== (apply ? "available" : "reserved") ||
+              before.state.observation !== "missed" || fresh?.state !== "confirmed")) ||
+            (!apply && !resume && offered.state === "reserved")) throw new Error();
+        setCorrectionReview(undefined);
+        if (offered.state !== "applied") {
+          setCorrectionAttempt({ scope: correctionScope, review: correction.review_sha256 });
+          fileDraft.current = false; setRaw(""); setFileNotice("");
+          try {
+            await requestGoalCorrection(scope.program, { ...pins, miss: correction.miss, review_sha256: correction.review_sha256,
+              mode: apply ? "apply" : resume ? "resume" : "reconcile" });
+          } catch { /* Reopen the original evidence after any response. */ }
+        }
+        const next = offered.state === "applied" ? before : await read();
+        const checked = readCorrection(next.next, next.state, Date.now());
+        if (!active()) return;
+        if (checked?.review_sha256 !== correction.review_sha256 || checked.miss !== correction.miss ||
+            (offered.action_sha256 && checked.action_sha256 !== offered.action_sha256)) throw new Error();
+        if (resume && checked.state === "reserved") setResumeHold(next.next);
+        setRaw(""); setReference(""); put(next.next);
+        say(checked.state === "applied" ? "Local correction confirmed. Request a fresh signed observation."
+          : "The local correction is unconfirmed. Check its status before taking another action.");
+        return;
+      }
       if (!active() || !latest || latest.next_generation !== v.next_generation || fresh?.state !== history.state ||
           (reconcile && (fresh?.state !== "pending" || fresh.kind !== reconcile.kind || fresh.review_sha256 !== reconcile.review_sha256)) ||
           before.state.measurement?.sha256 !== m?.sha256 ||
@@ -1515,6 +1598,8 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
           (source && (before.state.replacement?.state !== "awaiting_reference" ||
             before.state.replacement.source.miss !== source.miss || before.state.replacement.source.move !== source.move)) ||
           (before.state.measurement?.incident?.repair?.record ?? null) !== (incident?.repair?.record ?? null) ||
+          JSON.stringify(before.state.measurement?.incident?.effect) !== JSON.stringify(effect) ||
+          ((latest.correction?.state === "unconfirmed" || latest.correction?.state === "reserved") && action !== "reconcile") ||
           (action === "import" && !readSignedWindow(raw, latest, agreement, Date.now()))) throw new Error();
       setUnconfirmed(plan);
       try {
@@ -1544,13 +1629,21 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
       } else {
         say("Evidence recorded locally. The original request has not confirmed this update.");
       }
-    } catch { if (active()) { setUnconfirmed(plan); say("The original receipt could not confirm this entry. Refresh evidence before trying again."); } }
+    } catch { if (active()) {
+      if (correct) {
+        setCorrectionReview(undefined);
+        if (resume) setResumeHold(plan);
+        say("The original receipt could not confirm the local correction. Check its status or refresh the original evidence.");
+      } else {
+        setUnconfirmed(plan); say("The original receipt could not confirm this entry. Refresh evidence before trying again.");
+      }
+    } }
     finally { flight.current = false; if (mounted.current) setBusy(false); }
   };
   return <section aria-label="Independent observation" className="lk-sect">
     <h3>Independent observation</h3>
     <p>These signed windows measure this local rehearsal.</p>
-    {enabled && !reload && shared ? <LocalLearningLink repo={writer.repo} plan={plan} /> : null}
+    {enabled && !reload && shared && !effectPending ? <LocalLearningLink repo={writer.repo} plan={plan} /> : null}
     <p role="status"><strong>{history.state === "awaiting_window" ? "A later report is incomplete. The values below are historical." :
       m && !shared ? "Local window recorded. Request evidence is unconfirmed." : outcome.observation === "stale" ? "Last observation expired." : outcome.observation === "pending" ? "Waiting for the first signed window."
       : outcome.observation === "missed" ? "The last window missed the target." : "The last window met the local target."}</strong>
@@ -1565,14 +1658,39 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
       ["Next report", v.next_generation.toString()],
       ["Observation boundary", <span className="lk-line lk-long"><code>{v.boundary_sha256}</code><CopyButton small text={v.boundary_sha256} what="observation boundary" /></span>],
     ]} />
-    {shared ? <RehearsalRecoverySummary outcome={outcome} canAct={enabled && !reload} /> : null}
+    {shared && !effectPending ? <RehearsalRecoverySummary outcome={outcome} canAct={enabled && !reload} /> : null}
     {history.state === "awaiting_window" ? <Note tone="warn">The next window was reserved but never recorded. Import the same signed report to finish. Prior results cannot authorize promotion.</Note>
       : history.state === "unavailable" ? <Note tone="warn">Request history is unavailable. Refresh evidence before continuing.</Note>
       : history.state === "pending" ? <>
         <Note tone="warn">The {history.kind === "repair" ? "repair reference" : "signed window"} is saved locally but missing from the original request. Link this record without repeating the work or importing another report.</Note>
         <Button busy={busy} disabled={!enabled || reload || readingFile} onClick={() => void submit("reconcile")}>Update request history</Button>
       </> : history.state === "confirmed" ? <p className="lk-f2">Latest evidence recorded on the original request.</p> : null}
-    {shared && miss ? <>
+    {effect?.state === "applied" && !effectPending ? <p role="status">Local correction confirmed at {timeOfOutcome(effect.observed_at)}.
+      {outcome.observation === "met" ? " A separate signed window confirmed the current target."
+        : " Recovery requires a separate fresh signed window."}</p> : null}
+    {shared && correction?.state === "reserved" && resumeHold !== plan &&
+      (!correctionStarted || correctionAttempt?.review === correction.review_sha256) ? <>
+      <Note tone="warn">The Hub found the original reservation. The correction stopped before it could start.</Note>
+      <Button small busy={busy} disabled={!enabled || reload || readingFile} onClick={() => setCorrectionReview(plan)}>Review unfinished correction</Button>
+      {correctionReview === plan && enabled && !reload ? <ConfirmDialog title="Finish this local correction?"
+        say={`${correction.description} Reference ${correction.reference}. Confirm this exact isolated correction again before it starts.`}
+        verb="Confirm and finish" busy={busy} onClose={() => { if (!flight.current) setCorrectionReview(undefined); }}
+        onConfirm={() => void submit("resume_correction")} /> : null}
+    </> : effectPending ? <>
+      <Note tone="warn">The local correction could not be confirmed. Check the original correction status before reporting a repair or sending another window.</Note>
+      {correction && correction.state !== "applied" && correction.state !== "reserved" &&
+        (!correctionStarted || correctionAttempt?.review === correction.review_sha256) ?
+        <Button small busy={busy} disabled={!enabled || reload || readingFile} onClick={() => void submit("check_correction")}>Check correction status</Button> :
+        <p>Refresh evidence for the original move to recover the exact status.</p>}
+    </> : shared && outcome.observation === "missed" && correction?.state === "available" ? <>
+      <p>The Hub can apply the enrolled correction to this isolated rehearsal. If you repair it yourself, use the manual reference below.</p>
+      <Button small busy={busy} disabled={!enabled || reload || readingFile} onClick={() => setCorrectionReview(plan)}>Review local correction</Button>
+      {correctionReview === plan && enabled && !reload ? <ConfirmDialog title="Apply this local correction?"
+        say={`${correction.description} Reference ${correction.reference}. This applies only to this ${plan.environment} rehearsal. A separate signed observation must confirm recovery.`}
+        verb="Apply local correction" busy={busy} onClose={() => { if (!flight.current) setCorrectionReview(undefined); }}
+        onConfirm={() => void submit("apply_correction")} /> : null}
+    </> : null}
+    {shared && miss && !effectPending ? <>
       {source ? <p>This incident began on the previous local move <code className="lk-long">{source.move}</code>.</p> : null}
       <p>Resolve the failure in the original environment. Recording a repair reference keeps the incident open until a fresh signed window confirms recovery.</p>
       <TextField label="Repair reference" value={reference} maxLength={128} onChange={e => setReference(e.target.value)}

@@ -862,7 +862,20 @@ As machine owner, choose the signed JSON report file (up to 4 KiB), or paste the
 
 A signed window or repair reference can be saved locally before the original request reflects it. Return to **Local delivery rehearsal**, refresh **Independent observation** and choose **Update request history** if offered. This links the exact existing record without importing a second window, repeating the repair or sending another deployment. Wait for the requester’s record to catch up before proceeding. If evidence is unavailable, return to the original assignment and confirm the current owner, move and observer.
 
-The ordinary Hub repair reference records a report only. It cannot issue a refund or change a service. In the [offline enterprise exercise](../deploy/helm/README.md#rehearse-a-company-installation-locally), the machine owner can separately authorize a local adjustment against the exact missed window. This applies to staging and to a paired preview with its original read-only peer. The `local_adjustment` evidence identifies the order, service samples and intended correction by digest. Only a local adapter can apply the authorized effect. It must check the original installation and authority, then reopen the recorded effect after any interruption. The peer remains unchanged. Recovery still requires a fresh independent observation.
+**Record repair reference** only records the owner's report. A Hub embedded by
+the deployment owner can optionally enroll a trusted nonproduction correction
+adapter for an isolated paired preview or staging rehearsal, or a joint staging
+rehearsal. The ordinary CLI service connects no such adapter to a real system.
+If Goals offers **Review local correction**, inspect the intended effect and
+reference before confirming **Apply local correction**. The Hub binds the
+operation to the original assignment, installation and missed window. The
+read-only peer remains unchanged. If the Hub can prove the original
+reservation stopped before it could start, use **Review unfinished correction**
+and **Confirm and finish** to confirm that exact action again. Once the
+operation might have started, **Check correction status** can retain
+matching readback evidence and never applies the correction again. A confirmed effect alone leaves recovery
+unmeasured. Ask for a fresh signed window that starts after the confirmed
+effect time.
 
 These are local rehearsal controls. A healthy preview, successful staging receipt or signed local observation is evidence for that fixture or local installation only. It establishes no production result. This workflow can advance isolated local refs. It cannot create a remote pull request, merge a protected branch on a host or deploy to production.
 
