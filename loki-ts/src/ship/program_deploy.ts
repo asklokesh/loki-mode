@@ -23,7 +23,9 @@ import { approvedSlugOnHost, ghHost } from "../util/code_host.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { healthUrl, probeHealth } from "./after_deploy.ts";
 import { paymentFinding, paymentWatchAdmission } from "./after_ship.ts";
-import { outcomePredecessor, type OutcomePredecessor } from "./business_outcome.ts";
+import { applyWriterAdjustment, outcomePredecessor, type AppliedOutcomeEffect, type LocalOutcomeAdapter,
+  type OutcomePredecessor, type ProgramAdjustmentRequest } from "./business_outcome.ts";
+export type { ProgramAdjustmentRequest } from "./business_outcome.ts";
 import { admitReport, paymentJournalLines, readJourneyReport, type JourneyMonitor, type CustomerCheck, type CustomerSample } from "./journeys.ts";
 import { commitOf } from "./change.ts";
 import { programMergeTurn, type ProgramPull } from "./deliver.ts";
@@ -1766,7 +1768,7 @@ async function recheckServing(home: string, a: Ask, walk: Walk, env: NodeJS.Proc
   return isDeepStrictEqual(phaseRun(home, a, walk, env)?.parent, parent) ? null : REHEARSAL_CHANGED;
 }
 
-interface MeasurementAsk {
+export interface MeasurementAsk {
   program: string; move: string; target: string; environment: Environment; composite_sha256: string;
 }
 
@@ -2130,6 +2132,20 @@ export async function historicalProgramMeasurement(home: string, ask: Measuremen
       throw unavailable;
     return result;
   } catch { throw unavailable; }
+}
+
+/** The Hub supplies its enrolled adapter and the original retained consent.
+ * Reopen the signed installation and recheck it synchronously at the effect.
+ * Never turn a reference, observer report or client-selected path into a write. */
+export async function applyProgramAdjustment(home: string, ask: MeasurementAsk, env: NodeJS.ProcessEnv,
+    writerAuthority: WriterTerminalAuthority, request: ProgramAdjustmentRequest, adapter: LocalOutcomeAdapter,
+    mode: "apply" | "reconcile"): Promise<AppliedOutcomeEffect> {
+  if (sessionProblem(env) || !writerAuthority || (ask.environment !== "preview" && ask.environment !== "staging") ||
+      (mode !== "apply" && mode !== "reconcile") || request.current() !== true) throw new Error(changedOutcome);
+  const { root, boundary, current, protectedCommit } = await measurementContext(home, ask, env, writerAuthority);
+  if (!protectedCommit || boundary.scope !== "rehearsal" || boundary.predecessor ||
+      !current() || request.current() !== true) throw new Error(changedOutcome);
+  return applyWriterAdjustment(root, boundary, protectedCommit, current, request, adapter, mode);
 }
 
 export async function programMeasurement(home: string, ask: MeasurementAsk, env: NodeJS.ProcessEnv, report?: unknown,

@@ -135,6 +135,26 @@ export interface WriterReceiverScope {
 export interface RehearsalAdjustment {
   subject_sha256: string; service_evidence_sha256: string; adjustment_sha256: string;
 }
+export type LocalOutcomeBinding = Readonly<{
+  action_sha256: string; hold: string; miss: string; repair: string; reference: string;
+  /** Recheck at the compare-and-set. Reading a past effect needs no fresh miss. */
+  current(): boolean;
+}>;
+export interface LocalOutcomeAdapter {
+  adjustment_sha256: string;
+  read(action: string, binding: LocalOutcomeBinding): "pending" | "applied" | "conflict";
+  applyOnce?(action: string, binding: LocalOutcomeBinding): void;
+}
+export interface ProgramAdjustmentRequest {
+  boundary_sha256: string; expectation_sha256: string; miss: string; repair: string; reference: string;
+  adjustment: RehearsalAdjustment;
+  current(): boolean;
+}
+export interface AppliedOutcomeEffect {
+  state: "applied"; hold: string; action_sha256: string; record: string; observed_at: string;
+}
+export type OutcomeRepairEffect = AppliedOutcomeEffect |
+  { state: "awaiting_effect"; hold: string; action_sha256: string };
 export interface RecoverySubject {
   activation: string; request_sha256: string; commit: string; subject_sha256: string;
   serving_sha256: string; service_evidence_sha256: string; adjustment_sha256: string;
@@ -147,6 +167,7 @@ export interface OutcomeIncident {
   miss: string; miss_sha256: string; opened_at: string;
   state: "open" | "awaiting_observation" | "target_restored";
   repair?: Pick<RepairNote, "record" | "reference" | "reported_at" | "by">;
+  effect?: OutcomeRepairEffect;
   origin?: { record: string; sha256: string; admitted_at: string; generation: number };
   restored?: { record: string; sha256: string; admitted_at: string; started_at: string; generation: number };
   restored_by?: string;
@@ -177,7 +198,7 @@ function follows(previous: OutcomeSample | undefined, current: OutcomeSample, bo
       (!repair || repair.from_move !== boundary.predecessor.move || instant(current.report.started_at) < instant(repair.reported_at)))
     throw new Error("Recovery on a replacement needs the preceding miss and a fresh window after the repair reference.");
   // A delayed older success must not clear an incident the observer could
-  // not yet have seen. Further negative reports always remain recordable.
+  // not yet have seen. A bound adjustment separately fences later windows.
   if (previous?.state === "missed" && current.state === "met" &&
       (!repair || instant(current.report.started_at) < instant(repair.reported_at)))
     throw new Error("Recovery needs a fresh window starting after the recorded miss and repair.");
@@ -226,6 +247,12 @@ function holdData(boundary: OutcomeBoundary, last: OutcomeSample, hold: string, 
 
 const writerRequest = (b: OutcomeBoundary) =>
   hash(JSON.stringify(["loki.writer.request/1", b.expectation.request_ref, b.goal_sha256, b.expectation_sha256]));
+
+function writerSubject(boundary: OutcomeBoundary, commit: string, adjustment: RehearsalAdjustment): RecoverySubject {
+  return { activation: boundary.move, request_sha256: writerRequest(boundary), commit,
+    subject_sha256: adjustment.subject_sha256, serving_sha256: boundary.installation_sha256,
+    service_evidence_sha256: adjustment.service_evidence_sha256, adjustment_sha256: adjustment.adjustment_sha256 };
+}
 
 function pairedRepairMatches(lines: ReadLine[], move: ReadLine, local: ReadLine, boundary: OutcomeBoundary): boolean {
   const d = move.data, scope = d.writer_receiver_scope;
@@ -345,9 +372,7 @@ export function authorizeWriterAdjustment(root: string, boundary: OutcomeBoundar
       boundary.predecessor || !validRepair(claim) || claim.from_move !== undefined ||
       claim.by !== "owner" || claim.by === boundary.expectation.owner || !current())
     throw new Error("Only the current owner may acknowledge this protected local rehearsal adjustment.");
-  const subject = { activation: boundary.move, request_sha256: writerRequest(boundary), commit,
-    subject_sha256: adjustment.subject_sha256, serving_sha256: boundary.installation_sha256,
-    service_evidence_sha256: adjustment.service_evidence_sha256, adjustment_sha256: adjustment.adjustment_sha256 };
+  const subject = writerSubject(boundary, commit, adjustment);
   const lines = historyLines(root);
   requireActivation(lines, boundary, subject);
   const snap = () => timeline(root, boundary);
@@ -388,7 +413,7 @@ export function outcomePredecessor(root: string, site: Pick<OutcomeSite, "scope"
   if (stop < 0 || (stop < all.length && (all[stop]!.data.end !== "started" || all[stop]!.data.reverse !== false ||
       all[stop]!.target !== site.target || all[stop]!.environment !== site.environment)))
     throw new Error("Cannot locate the original program dispatch.");
-  const groups = new Map<string, { boundary: OutcomeBoundary; lines: ReadLine[] }>();
+  const groups = new Map<string, OutcomeBoundary>();
   const moves = new Set<string>(), seen = new Set<string>();
   let active: string | undefined;
   for (let i = 0; i < stop; i++) {
@@ -407,15 +432,19 @@ export function outcomePredecessor(root: string, site: Pick<OutcomeSite, "scope"
       if (moves.has(prior.move)) throw new Error("An earlier installation was reopened after its replacement.");
       moves.add(prior.move);
       active = prior.boundary_sha256;
-      groups.set(active, { boundary: prior, lines: [] });
+      groups.set(active, prior);
     }
-    groups.get(active)!.lines.push(line);
   }
   let unresolved: OutcomePredecessor | undefined;
-  for (const { boundary, lines } of groups.values()) {
+  // Replay the original prefix, including activation, hold and effect records.
+  // Window and note rows alone cannot establish an authorized adjustment.
+  const prefix = all.slice(0, stop);
+  for (const boundary of groups.values()) {
     if (!isDeepStrictEqual(boundary.predecessor, unresolved))
       throw new Error("The replacement history lost a missed outcome.");
-    const latest = timeline(root, boundary, lines).rows.at(-1);
+    const { rows, hold, effect } = timeline(root, boundary, prefix);
+    if (hold && !effect) throw new Error("Reconcile the original adjustment before replacing the installation.");
+    const latest = rows.at(-1);
     if (!latest) continue; // An empty installation or a reference alone closes nothing.
     unresolved = latest.state === "missed" ? {
       move: boundary.move, boundary_sha256: boundary.boundary_sha256, installation_sha256: boundary.installation_sha256,
@@ -424,6 +453,18 @@ export function outcomePredecessor(root: string, site: Pick<OutcomeSite, "scope"
     } : undefined;
   }
   return unresolved;
+}
+
+// Do not let another miss erase an authorized but unresolved correction.
+// A manual reference has no effect to reconcile. Older offline simulations
+// allow the settlement and the first sample to share a clock tick.
+function requireEffectWindow(boundary: OutcomeBoundary, last: OutcomeSample | undefined, item: OutcomeSample,
+    hold?: ReadLine, effect?: ReadLine) {
+  if (last?.state !== "missed" || !hold) return;
+  const start = instant(item.report.started_at);
+  if (boundary.scope === "rehearsal" ? !effect || start <= instant(effect.at)
+      : item.state === "met" && (!effect || start < instant(effect.at)))
+    throw new Error("A fresh window must follow the confirmed repair effect.");
 }
 
 /** The signed miss itself opens the incident. Losing a required repair note
@@ -500,9 +541,8 @@ function timeline(root: string, boundary: OutcomeBoundary, lines = historyLines(
         l.data.previous !== (last?.record ?? null) || l.data.repair_record !== (needed ? repair?.record : undefined))
       throw new Error("The outcome history is inconsistent.");
     follows(last, item, boundary, repair);
-    if (l.data.effect_record !== (last?.state === "missed" ? effect?.id : undefined) ||
-        (last?.state === "missed" && hold && item.state === "met" &&
-          (!effect || instant(item.report.started_at) < instant(effect.at))))
+    requireEffectWindow(boundary, last, item, hold, effect);
+    if (l.data.effect_record !== (last?.state === "missed" ? effect?.id : undefined))
       throw new Error("The recovery window needs a confirmed correction first.");
     if (item.state === "missed") {
       if (last?.state !== "missed") origin = item;
@@ -580,54 +620,94 @@ export function reportOutcomeRepair(root: string, boundary: OutcomeBoundary, cla
   });
 }
 
+function appliedEffect(hold: string, action_sha256: string, line: { id: string; at: string }): AppliedOutcomeEffect {
+  return { state: "applied", hold, action_sha256, record: line.id, observed_at: line.at };
+}
+
+/** Existing local simulations supply their own independent authority. */
+export function applyLocalOutcomeRepair(root: string, boundary: OutcomeBoundary, authority: RecoveryAuthority,
+    current: () => boolean, adapter: LocalOutcomeAdapter) {
+  return localRepair(root, boundary, current, adapter, { authority }).record;
+}
+
+/** Reopen an existing owner decision only. Neither mode creates an approval
+ * or a repair note. Reconciliation can attest a prior commit, never issue it. */
+export function applyWriterAdjustment(root: string, boundary: OutcomeBoundary, commit: string, current: () => boolean,
+    request: ProgramAdjustmentRequest, adapter: LocalOutcomeAdapter, mode: "apply" | "reconcile") {
+  if (boundary.scope !== "rehearsal" || boundary.predecessor || boundary.boundary_sha256 !== request.boundary_sha256 ||
+      boundary.expectation_sha256 !== request.expectation_sha256 || (mode !== "apply" && mode !== "reconcile"))
+    throw new Error("The adjustment does not match the approved local rehearsal.");
+  return localRepair(root, boundary, current, adapter, { request, commit, mode });
+}
+
 /** A local adapter must atomically compare its expected state and store
  * this action ID with the effect. Read it before retrying a lost reply.
  * Neither a successful write nor its readback is an outcome observation. */
-export function applyLocalOutcomeRepair(root: string, boundary: OutcomeBoundary, authority: RecoveryAuthority,
-    current: () => boolean, adapter: {
-      adjustment_sha256: string;
-      read(action: string): "pending" | "applied" | "conflict";
-      applyOnce(action: string): void;
-    }) {
+function localRepair(root: string, boundary: OutcomeBoundary, current: () => boolean, adapter: LocalOutcomeAdapter,
+    source: { authority: RecoveryAuthority } |
+      { request: ProgramAdjustmentRequest; commit: string; mode: "apply" | "reconcile" }): AppliedOutcomeEffect {
   if (sessionProblem() || (boundary.scope !== "offline_simulation" && boundary.scope !== "rehearsal") ||
       (boundary.environment !== "staging" && !(boundary.scope === "rehearsal" && boundary.environment === "preview")))
     throw new Error("A protected local rehearsal or staging simulation is required.");
   return withGate(shipFile(root) + ".gate", () => {
     const lines = historyLines(root);
     const { rows, repair, hold, effect } = timeline(root, boundary, lines);
-    const last = rows.at(-1), action = authority.action_sha256;
-    const canAct = () => current() && authority.current();
-    if (!last || last.state !== "missed" || !repair || !hold || hold.id !== authority.hold ||
+    const last = rows.at(-1);
+    if (!last || last.state !== "missed" || !repair || !hold || typeof hold.data.action_sha256 !== "string")
+      throw new Error("The intervention does not have current authority.");
+    let authority: RecoveryAuthority;
+    if ("request" in source) {
+      const { request, commit } = source;
+      if (request.miss !== last.record || request.repair !== repair.record || request.reference !== repair.reference ||
+          !isDeepStrictEqual(hold.data.subject, writerSubject(boundary, commit, request.adjustment)))
+        throw new Error("The signed correction or original miss changed.");
+      authority = { hold: hold.id, id: request.reference, actor: "owner", at: hold.at,
+        action_sha256: hold.data.action_sha256, current: () => request.current() };
+    } else authority = source.authority;
+    const action = authority.action_sha256;
+    const canAct = () => current() === true && authority.current() === true;
+    if (hold.id !== authority.hold ||
         hold.data.action_sha256 !== action || (hold.data.subject as RecoverySubject).adjustment_sha256 !== adapter.adjustment_sha256 ||
         repair.reference !== authority.id || repair.by !== authority.actor ||
         lines.find(l => l.id === repair.record)?.data.authority_at !== authority.at || !canAct())
       throw new Error("The intervention does not have current authority.");
     requireActivation(lines, boundary, hold.data.subject as RecoverySubject);
-    const state = adapter.read(action);
-    if (effect) {
-      if (state !== "applied") throw new Error("The previous recovery effect no longer matches.");
-      return effect.id;
-    }
     const stillHeld = () => {
+      // Reopening all writer grants and installed bytes can take time. Check
+      // the window last, immediately before the adapter's conditional write.
+      if (!canAct()) return false;
       const decision = promotion(boundary, last);
-      return decision.state === "held" && decision.reason === "missed" && Date.now() >= instant(repair.reported_at) && canAct();
+      return decision.state === "held" && decision.reason === "missed" && Date.now() >= instant(repair.reported_at);
     };
-    if (state === "conflict") throw new Error("Recovery state or authority changed.");
+    let writing = false;
+    const binding: LocalOutcomeBinding = Object.freeze({ action_sha256: action, hold: hold.id, miss: last.record,
+      repair: repair.record, reference: repair.reference, current: () => writing && stillHeld() });
+    const state = adapter.read(action, binding);
+    if (effect) {
+      if (state !== "applied" || instant(effect.at) > Date.now() || !canAct())
+        throw new Error("The previous recovery effect no longer matches.");
+      return appliedEffect(hold.id, action, effect);
+    }
+    if (state !== "pending" && state !== "applied") throw new Error("Recovery state or authority changed.");
+    if ("mode" in source && (source.mode === "reconcile") !== (state === "applied"))
+      throw new Error("Reopen the original adjustment and check whether it was already applied.");
     if (state === "pending") {
-      if (!stillHeld()) throw new Error("Recovery state or authority changed.");
-      adapter.applyOnce(action);
+      if (!adapter.applyOnce || !stillHeld()) throw new Error("Recovery state or authority changed.");
+      writing = true;
+      try { adapter.applyOnce(action, binding); }
+      finally { writing = false; }
     }
     // A retry may observe the earlier commit after the negative window
     // expired. Reconcile only that exact effect, never start another write.
-    if (adapter.read(action) !== "applied" || Date.now() < instant(repair.reported_at) || !canAct())
+    if (adapter.read(action, binding) !== "applied" || Date.now() < instant(repair.reported_at) || !canAct())
       throw new Error("The recovery effect is unconfirmed. Reconcile the original action.");
     const at = new Date(), record = newShipId(at);
-    appendShip(root, { id: record, at: at.toISOString(), kind: "journey", commit: hold.commit,
+    const observed = appendShip(root, { id: record, at: at.toISOString(), kind: "journey", commit: hold.commit,
       target: boundary.target, environment: boundary.environment, by: repair.by, data: {
         act: "outcome_repair_effect", status: "observed", scope: boundary.scope, move: boundary.move,
         boundary_sha256: boundary.boundary_sha256, action_sha256: action, repair_record: repair.record,
       } });
-    return record;
+    return appliedEffect(hold.id, action, observed);
   });
 }
 
@@ -646,9 +726,7 @@ export function admitOutcome(root: string, boundary: OutcomeBoundary, report: un
     const now = new Date(), item = sample(boundary, report, newShipId(now), now.toISOString());
     if (previous?.sha256 === item.sha256) return previous;
     follows(previous, item, boundary, repair);
-    if (previous?.state === "missed" && hold && item.state === "met" &&
-        (!effect || instant(item.report.started_at) < instant(effect.at)))
-      throw new Error("A fresh window must follow the confirmed repair effect.");
+    requireEffectWindow(boundary, previous, item, hold, effect);
     if (!current()) throw new Error("The installation changed during observation.");
     // Persist uncertainty before the durable journal append, under the same
     // serialization as follows(). An interrupted write hides the older result.
@@ -688,10 +766,11 @@ export function measurementView(root: string, boundary: OutcomeBoundary, goalOpe
   observation: "pending" | "met" | "missed" | "stale"; measurement?: OutcomeMeasurement;
 } {
   if (boundary.scope === "offline_simulation") throw new Error("Simulation data cannot establish the outcome of a deployment.");
-  const { rows: history, origin, miss, repair, inheritedRepair } = timeline(root, boundary);
+  const { rows: history, origin, miss, repair, inheritedRepair, hold, effect } = timeline(root, boundary);
   const latest = history.at(-1), first = history[0];
   const now = Date.now();
-  if (repair && now < instant(repair.reported_at)) throw new Error("The repair report is in the future.");
+  if ((repair && now < instant(repair.reported_at)) || (effect && now < instant(effect.at)))
+    throw new Error("The repair report or effect is in the future.");
   const publicNote = ({ record, reported_at, reference, by }: RepairNote) => ({ record, reported_at, reference, by });
   const source = boundary.predecessor;
   const replacement: OutcomeReplacement | undefined = source && {
@@ -721,11 +800,16 @@ export function measurementView(root: string, boundary: OutcomeBoundary, goalOpe
     ...(firstMet ? { first_met_at: firstMet.admitted_at } : {}),
     ...(firstRestored ? { first_restored_at: firstRestored.admitted_at } : {}) };
   const point = (row: OutcomeSample) => ({ record: row.record, sha256: row.sha256, admitted_at: row.admitted_at, generation: row.report.generation });
+  const adjustment: OutcomeRepairEffect | undefined = hold && repair && typeof hold.data.action_sha256 === "string"
+    ? effect ? appliedEffect(hold.id, hold.data.action_sha256, effect) :
+      { state: "awaiting_effect", hold: hold.id, action_sha256: hold.data.action_sha256 }
+    : undefined;
   const incident: OutcomeIncident | undefined = miss && {
     miss: miss.record, miss_sha256: miss.sha256, opened_at: miss.admitted_at,
     state: latest.state === "met" ? "target_restored" : repair ? "awaiting_observation" : "open",
     ...(origin && origin !== miss ? { origin: point(origin) } : {}),
     ...(repair ? { repair: publicNote(repair) } : {}),
+    ...(adjustment ? { effect: adjustment } : {}),
     ...(firstRestored ? { restored_by: firstRestored.record, restored: { ...point(firstRestored), started_at: firstRestored.report.started_at } } : {}),
   };
   return {
