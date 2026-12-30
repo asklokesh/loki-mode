@@ -1075,6 +1075,75 @@ await leg("M1c a later live migration rechecks authority and reverses only the a
   has([held.note], "Review the live data", "the prefix requires review");
   eq(await real.facts(p, id), {}, "the example reversal removes the first table");
 });
+await leg("M1d one deployment approval covers both live migrations and dispatch once", async () => {
+  for (const scenario of ["unchanged", "missing row", "duplicate row", "changed rules"] as const) {
+    const dir = mkRepo(withData);
+    await makeDb(dir, "preview");
+    const before = await facts(dir, "preview"), commit = put(dir, { ...M1, ...M2 });
+    seal(dir);
+    // Provisioning is a separate decision. Require both grants for this exact deployment.
+    writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: withData,
+      actions: { deploy: "require_approval" }, rules: [{ name: "schema-review", action: "deploy", result: "require_approval" }] }));
+    const data = join(T, `policy-uses-${n}`), store = join(data, "policy", "approvals-used.jsonl");
+    const ask = { target: "web", environment: "preview", commit };
+    const attempt = () => envs.moveTo({ ...place(dir), env: { ...process.env, LOKI_DATA_DIR: data } }, ask);
+    const check = (status: number, ...args: string[]) => {
+      const r = spawnSync("node", [join(ROOT, "src/policies/check.js"), ...args], { cwd: dir, encoding: "utf8",
+        env: { PATH: process.env["PATH"], HOME, LOKI_PROJECT_DIR: dir, LOKI_DATA_DIR: data, LOKI_POLICY_RECORD: "1" } });
+      eq(r.status, status, "local policy check " + r.stderr);
+      return JSON.parse(r.stdout);
+    };
+    const decision = check(2, "pre_deployment", JSON.stringify({ action: "deploy", subject: commit, target: ask.target, environment: ask.environment }));
+    const requirements: { rule: string; id: string }[] = decision.record.requirements;
+    eq(requirements.map(q => q.rule), ["actions.deploy", "schema-review"], "both local requirements");
+    const grants = requirements.map((q, i) => check(0, "--approve", q.id, "--by", i ? "Lee" : "Dana"));
+    const run = prov.rehearsalDatabase.run, deploy = prov.rehearsalDeploy.deploy;
+    const live: string[] = [];
+    const first = M1["migrations/001_users.up.sql"], second = M2["migrations/002_email.up.sql"];
+    let original = "";
+    prov.rehearsalDatabase.run = async (p: Parameters<typeof run>[0], id: string, sql: string) => {
+      if (!live.length) yes(!existsSync(store), "the copy and preflight do not spend the grants");
+      const firstWrite = id === "web-preview" && sql === first;
+      await run(firstWrite ? { ...p, beforeForwardWrite() {
+        if (!p.beforeForwardWrite) throw new Error("missing live policy guard");
+        p.beforeForwardWrite();
+        original = readFileSync(store, "utf8");
+      } } : p, id, sql);
+      if (id !== "web-preview") return;
+      live.push(sql);
+      if (!firstWrite) return;
+      const uses = original.trim().split("\n").map(line => JSON.parse(line));
+      eq(uses.map(row => row.decision_id), requirements.map(q => q.id), "both requirements consumed once before the first live SQL");
+      yes(uses.every((row, i) => row.sig === grants[i].signature.sig), "each use matches the original signed grant");
+      // Retain the same signature so a signature-only replay check cannot pass.
+      if (scenario === "missing row") writeFileSync(store, JSON.stringify({ sig: uses[0].sig }) + "\n" + JSON.stringify(uses[1]) + "\n");
+      if (scenario === "duplicate row") writeFileSync(store, original + JSON.stringify(uses[0]) + "\n");
+      // The target remains the same. Even a more permissive policy is a different decision.
+      if (scenario === "changed rules") writeFileSync(join(dir, ".loki", "policies.json"),
+        JSON.stringify({ production: withData, actions: { deploy: "allow" } }));
+    };
+    prov.rehearsalDeploy.deploy = (...args: Parameters<typeof deploy>) => { live.push("dispatch"); return deploy(...args); };
+    try {
+      const result = await attempt();
+      const installed = prov.rehearsedCommit(place(dir).recordDir, "web", "preview");
+      if (scenario !== "unchanged") {
+        eq([result.end, result.ok, result.unsure, installed, live],
+          ["held", false, true, null, [first, M1["migrations/001_users.down.sql"]]], scenario + " reverses only the applied prefix");
+        eq(await facts(dir, "preview"), before, "no live table left after reversal");
+        has(result.say, "applied prefix reversal completed", "record the reversal and retain the hold");
+      } else {
+        eq([result.end, installed, live], ["accepted", commit, [first, second, "dispatch"]], "one authorized move");
+        const retry = await attempt();
+        has(retry.refused, "loki policy approve", "a fresh move must obtain fresh approvals");
+        eq([retry.ok, retry.id, live], [false, null, [first, second, "dispatch"]], "no repeated write or dispatch");
+        yes(original !== "" && readFileSync(store, "utf8") === original, "no second use by another step or move");
+      }
+    } finally {
+      prov.rehearsalDatabase.run = run;
+      prov.rehearsalDeploy.deploy = deploy;
+    }
+  }
+});
 await leg("M2 a reversal that loses a column's data, one that fails and one that is missing are refused, and the database is untouched", async () => {
   const drop = { "migrations/002_drop.up.sql": "alter table users drop column name;\n", "migrations/002_drop.down.sql": "alter table users add column name text;\n" };
   for (const [what, files, part] of [["loses data", drop, "it does not bring the data back: table users has"], ["fails", { ...M2, "migrations/002_email.down.sql": "drop table absent;\n" }, "no such table"]] as const) {

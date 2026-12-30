@@ -615,6 +615,7 @@ for f in ship ship-program ship-adapters ship-open-targets deliver-line; do
             _min_enterprise_gate SCHEMA_WRITE_AUTHORITY "$rc" "$res" \
                 "prewrite_holds|PASS M1b authority lost during migration proof preserves the original installation and data" \
                 "prefix_held|PASS M1c a later live migration rechecks authority and reverses only the applied prefix" \
+                "single_use_move|PASS M1d one deployment approval covers both live migrations and dispatch once" \
                 "uncertain_commit_held|PASS M6b a lost commit response holds without reversing any live SQL"
             _min_enterprise_gate MERGE_WITHDRAWAL "$rc" "$res" \
             "reviews|J20_WITHDRAWN reviews" "permission|J20_WITHDRAWN permission" "head|J20_WITHDRAWN head" \

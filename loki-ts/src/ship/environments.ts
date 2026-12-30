@@ -32,7 +32,7 @@ import { ROLLBACK_LIMITS } from "../cli/registry.ts";
 import { DRAIN_HOLD, NO_MIGRATION, applyMigrations, migrationsOf, migrationsSha, readAt, reverseData, type DataBack, type DataStep, type MigrationPlan, type MigrationProof } from "./migrations.ts";
 import { readInstalledWriterArchive, refusedBeforeWrite, rehearsalDigest, rehearsedCommit, writerArchiveMatches, writerArchivePin, type WriterArchive, type WriterArchivePin, type DatabasePlace, type DeployProvider, type DeployResult } from "./providers.ts";
 import { secretsFor, stepSecrets } from "./secrets.ts";
-import { deployPolicyInputs, inspectDeployPolicy, loopbackRehearsal, policyRefusal, preflightPolicy, windowOpen, productionPolicy, type ProductionPolicy, type TargetSpec } from "./targets.ts";
+import { inspectDeployPolicy, loopbackRehearsal, movePolicy, policyRefusal, preflightPolicy, windowOpen, productionPolicy, type ProductionPolicy, type TargetSpec } from "./targets.ts";
 
 const PROVIDERS: Record<string, DeployProvider> = DEPLOY_ADAPTERS; // a target whose provider is not here is refused before anything moves (adapterRefusal)
 export const UNPROVEN = "preview of an unproven build";
@@ -1067,6 +1067,11 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       stagingProofCurrent(asked.repoDir, asked.env, lines, a.target, a.commit, permit.staging, permit.observations);
   };
   if (!proofCurrent()) return refusedMove(["The staging observations do not confirm this rehearsal."]);
+  // Pin all policy files before the first asynchronous read. The approval
+  // belongs to this move only, regardless of how many writes it requires.
+  let policy: ReturnType<typeof movePolicy>;
+  try { policy = movePolicy(asked.repoDir, a, asked.env); }
+  catch { return refusedMove(["The deployment policy could not be read. Check the project and global policies."]); }
   const verifiedFiles: ReceiptFile[] = [];
   const got = await prepareBuild(asked, a, preflightPolicy, true, !!permit, verifiedFiles);
   if (got.refused.length || !got.target) return refusedMove(got.refused);
@@ -1195,8 +1200,6 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
         refresh: async () => {
           if (provider.owns && ((before && (!prior?.commit || !await providerMatches(p, target, before, prior.commit, prior.provider_id ?? prior.deploy, prior))) ||
               (was?.commit && !await providerMatches(p, target, a.environment, was.commit, was.provider_id ?? was.deploy, was)))) return OWNER_CHANGED;
-          const refusal = policyRefusal(p.repoDir, a, p.env);
-          if (refusal) return refusal;
           if (receipt) {
             const files: ReceiptFile[] = [];
             const current = await verifiedReceipt(p.repoDir, p.recordDir, a.commit, files,
@@ -1206,10 +1209,12 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
           }
           return a.queueApprovalCurrent && !await queueCurrent() ? queueChanged : null;
         },
+        authorize: policy.authorize,
         check: () => {
           if (!windowOpen(target)) return "The change window closed before the live schema write.";
           const lines = moveJournal(p.recordDir, a.target, true)?.filter(row => row.id !== id);
-          if (!lines || !owns() || !programCurrent(lines)) return "The deployment reservation, policy or approval changed before the live schema write.";
+          if (!lines || !owns() || !programCurrent(lines) || changedSince(asked, lines, target.name))
+            return "The deployment reservation, policy or approval changed before the live schema write.";
           const current = { ...p, lines: linesFor(lines, target) };
           const phase = phaseRefusal(current, target, a, a.commit);
           if (phase) return phase;
@@ -1247,19 +1252,17 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   } else if (!step || step.applied) {
     p.tell(`${provider.name}: putting ${a.commit.slice(0, 12)} in ${a.environment}`);
     let observationChanged = false, deliveryStopped = false, serviceStopped = false;
-    const dispatch = (decide?: typeof policyRefusal): string | null => {
+    const dispatch = (decide: typeof policyRefusal): string | null => {
       try {
         const unchanged = () => {
           const latest = moveJournal(p.recordDir, target.name, !!p.programExpectation || target.provider === "rehearsal" || target.provider === "kubernetes" || !!target.approvers || !!target.change_windows);
           const prior = latest?.filter(l => l.id !== id);
           return prior && programCurrent(prior) && !changedSince(asked, prior, target.name);
         };
-        if (decide) {
-          if (!unchanged()) return "The deployment policy or approval changed before dispatch.";
-          if (!imageCurrent()) return "The signed image changed before dispatch.";
-          const refusal = decide(p.repoDir, a, p.env);
-          if (refusal) return refusal;
-        }
+        if (!unchanged()) return "The deployment policy or approval changed before dispatch.";
+        if (!imageCurrent()) return "The signed image changed before dispatch.";
+        const refusal = decide(p.repoDir, a, p.env);
+        if (refusal) return refusal;
         // The policy subprocess can outlive another service's approval or
         // window. Recheck the entire program after it returns, before dispatch.
         serviceStopped = !!a.program_move && p.serviceGate?.() === false;
@@ -1280,10 +1283,11 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     // Reserve first, then reopen the qualifying remote merge for this attempt.
     // A refusal leaves existing data recovery and any prior pipeline intact.
     const queueRefused = !!a.queueApprovalCurrent && !await queueCurrent();
-    // Kubernetes still needs a read. Spend a one-use policy approval only at the patch boundary.
+    // Once the data step used the approval, even a preflight for a new decision
+    // would reject it. Only inspect the original use for this reservation.
+    const continueMove = policy.started() ? policy.current : null;
     let blocked = queueRefused ? queueChanged : target.provider === "rehearsal" ? null :
-      dispatch(target.provider === "kubernetes" ? preflightPolicy : policyRefusal);
-    let kubernetesPolicyCurrent: (() => boolean) | undefined;
+      dispatch(continueMove ?? (target.provider === "kubernetes" ? preflightPolicy : policy.authorize));
     const guard = target.provider === "rehearsal" ? { rehearsalGuard: () => {
       if (!owns() || !rehearsalReady(p, a) || phaseRefusal(p, target, a, a.commit)) {
         if (target.approvers || target.change_windows) blocked = REHEARSAL_CHANGED;
@@ -1295,12 +1299,11 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       if (deliveryStopped) return false;
       observationChanged = p.rehearsalAdmission?.() === false;
       if (observationChanged) return false;
-      blocked = dispatch(policyRefusal);
+      blocked = dispatch(policy.authorize);
       return !blocked;
     } } : target.provider === "kubernetes" ? { kubernetesForward: {
       authorize: () => {
-        kubernetesPolicyCurrent = deployPolicyInputs(p.repoDir, p.env);
-        blocked = dispatch(policyRefusal);
+        blocked = dispatch(policy.authorize);
         return !blocked;
       },
       ...(a.queueApprovalCurrent ? { refresh: async () => {
@@ -1309,8 +1312,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
         return false;
       } } : {}),
       current: () => {
-        blocked = dispatch();
-        if (!blocked && !kubernetesPolicyCurrent?.()) blocked = "The deployment policy changed before the Kubernetes write.";
+        blocked = dispatch(policy.current);
         if (!blocked && !windowOpen(target)) blocked = "The change window closed before dispatch.";
         return !blocked;
       },

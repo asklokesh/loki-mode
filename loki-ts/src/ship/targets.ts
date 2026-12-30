@@ -198,10 +198,61 @@ export function policyRefusal(repoDir: string, d: { target: string; environment:
   return askPolicy(repoDir, env, [CHECK, "pre_deployment", JSON.stringify(deployContext(d))]);
 }
 
-function askPolicy(repoDir: string, env: NodeJS.ProcessEnv, args: string[]): string | null {
+type DeployUse = { id: string; scope: string; approvals: string[]; entries: string[] };
+type ObservedPolicy = { id: string | null; use: DeployUse | null };
+
+/** One closure per reserved move. Never load its state from a request or from disk.
+ * The first live write consumes one decision. Later writes only inspect that same use. */
+export function movePolicy(repoDir: string, d: { target: string; environment: Environment; commit: string }, env: NodeJS.ProcessEnv) {
+  const context = JSON.stringify(deployContext(d));
+  const inputs = deployPolicyInputs(repoDir, env);
+  let observation: ObservedPolicy | undefined, attempted = false;
+  const changed = "The deployment policy or its original approval changed or expired. Review this move.";
+  const current = (): string | null => {
+    if (!observation || context !== JSON.stringify(deployContext(d)) || !inputs()) return changed;
+    const script = `
+      const { PolicyEngine } = require(process.argv[1]);
+      const engine = new PolicyEngine(process.env.LOKI_PROJECT_DIR);
+      const ctx = JSON.parse(process.argv[2]), initial = JSON.parse(process.argv[3]);
+      const same = () => {
+        if (engine.hasLoadErrors()) return false;
+        if (initial.use) return initial.use.id === initial.id && engine.stillRecordsDeployUse(ctx, initial.use);
+        const { result, record } = engine.decide("pre_deployment", ctx);
+        return result.allowed === true && !record?.approval && (record?.id ?? null) === initial.id;
+      };
+      if (same()) process.stdout.write("current");
+    `;
+    const r = spawnSync("node", ["-e", script, ENGINE, context, JSON.stringify(observation)],
+      { env: policyEnv(repoDir, env), encoding: "utf8", timeout: 30_000 });
+    return !r.error && r.status === 0 && r.stdout === "current" && inputs() ? null : changed;
+  };
+  const authorize = (): string | null => {
+    if (attempted) return current();
+    if (context !== JSON.stringify(deployContext(d)) || !inputs()) return changed;
+    attempted = true;
+    const refusal = askPolicy(repoDir, env, [CHECK, "pre_deployment", context, "--observe-deploy-use"], value => { observation = value; });
+    return refusal ?? current();
+  };
+  return { authorize, current, started: () => attempted };
+}
+
+function askPolicy(repoDir: string, env: NodeJS.ProcessEnv, args: string[], observe?: (value: ObservedPolicy) => void): string | null {
   const r = spawnSync("node", args, { env: policyEnv(repoDir, env), encoding: "utf8", timeout: 30_000 });
   if (r.error || r.status === null) return "the policy could not be asked (node did not answer), so nothing is deployed";
-  if (r.status === 0) return null;
+  if (r.status === 0) {
+    if (observe) {
+      try {
+        const { allowed, record, deployment_use: use } = JSON.parse(r.stdout);
+        const digest = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+        if (allowed !== true || (record && (!digest(record.id) || record.action !== "deploy" || record.decision !== "allow")) ||
+            !!record?.approval !== !!use || (use && (use.id !== record.id || !digest(use.scope) || !Array.isArray(use.approvals) ||
+              !use.approvals.length || !use.approvals.every(digest) || !Array.isArray(use.entries) ||
+              use.entries.length !== use.approvals.length || !use.entries.every(digest)))) throw new Error();
+        observe({ id: record?.id ?? null, use: use ?? null });
+      } catch { return "The deployment decision could not be confirmed."; }
+    }
+    return null;
+  }
   try {
     const j = JSON.parse(r.stdout) as { reason?: string; requiresApproval?: boolean; record?: { id?: string } };
     const how = j.requiresApproval && j.record?.id ? `; approve it with: loki policy approve ${j.record.id}` : "";

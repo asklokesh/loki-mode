@@ -131,17 +131,22 @@ if (engine.hasLoadErrors()) {
 
 var decided = engine.decide(enforcementPoint, context);
 var result = decided.result;
+var observeUse = process.argv[4] === '--observe-deploy-use' && context && context.action === 'deploy' && enforcementPoint === 'pre_deployment';
 if (decided.record && decided.record.approval_note) {
     process.stderr.write('policy: decision ' + decided.record.id.slice(0, 12) + ' accepts a local approval; ' + decided.record.approval_note + '\n');
 }
-if (decided.record && decided.record.approval_ignored) {
+if (!observeUse && decided.record && decided.record.approval_ignored) {
     decided.record.approval_ignored.forEach(function (w) { process.stderr.write('policy: decision ' + decided.record.id.slice(0, 12) + ': ' + w + '\n'); });
 }
 if (decided.record) {
     if (process.env.LOKI_POLICY_RECORD === '1' && decided.record.named) {
         // Mark the approval used before the decision is recorded or acted on: if the machine's use store cannot be
         // written, the approval must not lift the gate (fail closed), and the recorded decision says deny.
-        try { engine.consumeApproval(decided.record); } catch (e) {
+        try {
+            engine.consumeApproval(decided.record, observeUse ? function (use) {
+                result = Object.assign({}, result, { deployment_use: use });
+            } : undefined);
+        } catch (e) {
             result = { allowed: false, decision: 'DENY', reason: 'the approval for decision ' + decided.record.id.slice(0, 12) + ' could not be marked used (' + e.message + '), so it does not lift the gate (fail-closed)', requiresApproval: false, violations: [] };
             decided.record.decision = 'deny';
             decided.record.reason = result.reason;
@@ -151,9 +156,12 @@ if (decided.record) {
     }
     result = Object.assign({}, result, { record: decided.record });
 }
-process.stdout.write(JSON.stringify(result));
-
-if (!result.allowed) {
-    process.exit(result.requiresApproval ? 2 : 1);
+// A busy project can have a long list of older approvals. Keep the full
+// decision in its event log. The move needs only the exact consumed use.
+if (observeUse && result.allowed) {
+    var row = decided.record;
+    result = { allowed: true, record: row && { id: row.id, action: row.action, decision: row.decision, approval: !!row.approval },
+        deployment_use: result.deployment_use };
 }
-process.exit(0);
+process.stdout.write(JSON.stringify(result));
+process.exitCode = result.allowed ? 0 : result.requiresApproval ? 2 : 1;

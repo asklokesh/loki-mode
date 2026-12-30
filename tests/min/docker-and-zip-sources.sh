@@ -316,7 +316,7 @@ register_cases = {
     "PAIRED_GOAL_PATH": ["worker_reopened", "owner_settled", "planning_closed", "cli_replay_guards", "operator_review", "requester_scope"],
     "RECEIVER_CLI_PLAN": ["receiver_sealed"],
     "QUEUE_RECOVERY": ["lost_enqueue", "signed_entry", "two_restarts", "unconfirmed_final", "withdrawn_both", "late_success", "signed_removal"],
-    "SCHEMA_WRITE_AUTHORITY": ["prewrite_holds", "prefix_held", "uncertain_commit_held"],
+    "SCHEMA_WRITE_AUTHORITY": ["prewrite_holds", "prefix_held", "single_use_move", "uncertain_commit_held"],
     "SCHEMA_RETIREMENT": ["sealed_drain_reversal", "delayed_held", "missing_held", "retirement_applied", "old_reader_restored"],
     "ROLLOUT_OWNERSHIP": ["t6", "t8", "replica_scale", "sidecar_no_patch"],
     "HOSTED_PAYMENTS": ["p50", "p51", "swapped_two_failed", "expired_refused", "unsettled_held", "partial_unknown", "duplicate_outstanding"],

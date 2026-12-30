@@ -153,7 +153,7 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
     current: () => { forward.push("current:" + calls().length); return true; },
   } });
   yes(r.ok && r.ref === req.id, r.note);
-  eq(forward, ["consume:2", "queue:2", "current:2"], "consume once after get, then refresh queue and local authority before the patch");
+  eq(forward, ["queue:2", "consume:2", "current:2"], "refresh the queue after get, then confirm policy and local authority before the patch");
   const live = current(), template = live.spec.template;
   eq(template.spec.containers.map(c => c.image), ["other:1", image(req.commit)], "only the named container changes");
   eq(template.metadata.annotations, { keep: "existing", other: "private-annotation", [marker]: req.id, [uidTag]: live.metadata.uid }, "existing annotations stay");
@@ -170,7 +170,7 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
     yes(!refused.ok && refused.note.includes("before the Kubernetes write"), "a journalled deployment requires its forward guard");
     eq(calls().slice(start).map(a => a[2]), ["get"], "missing or unreadable authority refuses a guarded replacement");
   }
-  const stagesInOrder = ["consume", "queue", "current"];
+  const stagesInOrder = ["queue", "consume", "current"];
   for (const loss of stagesInOrder) {
     const start = calls().length, stages: string[] = [];
     const mark = (stage: string) => { stages.push(stage); return stage !== loss; };
@@ -193,12 +193,9 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
     () => writeFileSync(globalPolicy, "actions:\n  deploy: deny\n"),
   ]) {
     const start = calls().length;
-    let policyCurrent: () => boolean = () => false;
+    const policyCurrent = deployPolicyInputs(policyRepo, { ...env, LOKI_DATA_DIR: policyData });
     const stopped = await provider.deploy({ ...back, kubernetesForward: {
-      authorize: () => {
-        policyCurrent = deployPolicyInputs(policyRepo, { ...env, LOKI_DATA_DIR: policyData });
-        return true;
-      },
+      authorize: () => policyCurrent(),
       refresh: async () => { edit(); return true; },
       current: () => policyCurrent(),
     } });

@@ -109,6 +109,8 @@ const why = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 interface MigrationWriteGuard {
   refresh?: () => Promise<string | null>;
   check: () => string | null;
+  /** Consumes a move approval only when the adapter reaches its live write. */
+  authorize?: () => string | null;
 }
 
 async function runAll(db: DatabaseProvider, p: DatabasePlace, id: string, list: readonly { name: string; sql: string }[], guard?: MigrationWriteGuard):
@@ -119,7 +121,7 @@ async function runAll(db: DatabaseProvider, p: DatabasePlace, id: string, list: 
       const refusal = refreshed ?? guard?.check();
       if (refusal) return { note: refusal, ran: i, aborted: true };
       await db.run(guard ? { ...p, beforeForwardWrite() {
-        const changed = guard.check();
+        const changed = guard.authorize ? guard.authorize() : guard.check();
         if (changed) throw new DatabaseRunFailure("aborted", changed);
       } } : p, id, m.sql);
     } catch (e) {
@@ -218,12 +220,20 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
     try { return refusal = guard?.check() ?? null; }
     catch { return refusal = "Migration authority could not be verified before the live schema write."; }
   };
+  const authorize = guard?.authorize && (() => {
+    try { return refusal = check() ?? guard.authorize!() ?? check(); }
+    catch { return refusal = "The deployment decision could not be confirmed before the live schema write."; }
+  });
   if (drain) {
     if ((refresh && await refresh()) || check()) return { ...step, blocked: true, note: refusal! };
     if (!proof.after || !proof.catalog?.after || !localRetirement(db, p, id, m)) return { ...step, note: DRAIN_HOLD };
     let applied: boolean;
     try {
-      applied = await db.drain!.retire({ ...p, targetCurrent: () => p.targetCurrent?.() === true && !check() }, id, m[0]!.up,
+      applied = await db.drain!.retire({ ...p, targetCurrent: () => p.targetCurrent?.() === true && !check(),
+        ...(authorize ? { beforeForwardWrite() {
+          const why = authorize();
+          if (why) throw new DatabaseRunFailure("aborted", why);
+        } } : {}) }, id, m[0]!.up,
         fresh => digest(fresh) === digest(drain) && migrationsSha(m) === proof.sha256 &&
           proof.drain_fence_sha256 === digest(retirementFence(p)) && p.targetCurrent?.() === true,
         { data: proof.after, catalog: proof.catalog.after });
@@ -233,7 +243,7 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
     if (!applied && refusal) return { ...step, blocked: true, note: refusal };
     return { ...step, applied, note: applied ? "Retired the column after the local queue drained and the previous reader succeeded on reversal." : DRAIN_HOLD };
   }
-  const failed = await runAll(db, p, id, forward(m), guard ? { refresh, check } : undefined);
+  const failed = await runAll(db, p, id, forward(m), guard ? { refresh, check, authorize } : undefined);
   if (!failed) return { ...step, applied: true, note: `applied to ${p.environment}` };
   if (failed.aborted && refusal && failed.ran === 0) return { ...step, blocked: true, note: refusal };
   // A missing commit response leaves the failing migration's effect unknown. The

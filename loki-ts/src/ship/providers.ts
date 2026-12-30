@@ -75,7 +75,7 @@ export interface DeployRequest {
   /** Admitted template of the installation being checked by owns. */
   image_digest?: string;
   template_sha256?: string;
-  /** After kubectl get, consume the policy decision, refresh any queued merge, then recheck local authority without consuming again. */
+  /** After kubectl get, refresh any queued merge, confirm the policy decision, then recheck local authority without consuming again. */
   kubernetesForward?: { authorize: () => boolean; refresh?: () => Promise<boolean>; current: () => boolean };
   kubernetesRollbackCurrent?: () => boolean;
   /** Journal the API's admission response before waiting on rollout health. */
@@ -520,6 +520,8 @@ const rehearsalDrain: NonNullable<DatabaseProvider["drain"]> = {
     const fresh = drainEvidence(db, p);
     if (!fresh || !accept({ ...fresh, file: identity }) || drainFile(p, id).identity !== identity) return false;
     if (!after || !p.targetCurrent?.()) return false;
+    p.beforeForwardWrite?.();
+    if (drainFile(p, id).identity !== identity || !p.targetCurrent()) return false;
     db.run(sql);
     db.run(fence.install);
     // Mismatches abort this same SQLite transaction. Do not discover that

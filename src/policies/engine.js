@@ -1446,7 +1446,8 @@ class PolicyEngine {
     meta.inputScope = this._resolveScope(policies, context, rules);
 
     const gate = this._evaluateAutonomy(policies, action);
-    const ruled = this._evaluateRules(rules, context, meta.inputScope, this._globalPolicies ? this._resolveScope(policies, context, rules, true) : meta.inputScope);
+    meta.inheritedScope = this._globalPolicies ? this._resolveScope(policies, context, rules, true) : meta.inputScope;
+    const ruled = this._evaluateRules(rules, context, meta.inputScope, meta.inheritedScope);
     if (action === 'spend') {
       const bud = this._evaluateBudgets(policies, context, meta);
       if (bud && (!ruled.block || RANK[RESULT_OF[bud.decision]] > RANK[RESULT_OF[ruled.block.decision]])) { ruled.block = bud; ruled.rule = meta.budgetRule; ruled.scope = meta.budgetScope; ruled.allowRule = null; }
@@ -1740,6 +1741,10 @@ class PolicyEngine {
   decide(enforcementPoint, context) {
     const ctx = context && typeof context === 'object' && !Array.isArray(context) ? context : {};
     const ev = this._evaluate(enforcementPoint, ctx);
+    // Preserve existing decision IDs. A project scope may hide the repo that
+    // an inherited rule actually matched, so pin both for this move only.
+    this._lastDeployScope = ctx.action === 'deploy' && ev.meta.inheritedScope
+      ? sha256(canonicalJson([ev.meta.inputScope, ev.meta.inheritedScope])) : null;
     if (!this._policies) return { result: ev.result, record: null };
     const inputs = {};
     Object.keys(ctx).forEach(function (k) { if (k !== 'scope' && k !== 'content' && k !== 'github_review') inputs[k] = ctx[k]; }); // github_review is an answer to the decision, not part of it
@@ -1898,23 +1903,65 @@ class PolicyEngine {
    * the checkout's approvals.jsonl is only a convenience. Throws when the store cannot be written: check.js then
    * refuses the action (fail closed).
    */
-  consumeApproval(record) {
+  consumeApproval(record, observeDeploy) {
     if (!record || !record.approval || record.decision !== 'allow') return false;
     const list = (this._lastApprovals || []).slice(); // a GitHub review is read from GitHub each time; only local approvals are marked
     if (!list.length) { if (record.approval.source === 'github_review') return false; throw new Error('the approval to mark is unknown'); }
     const store = usedStorePath();
     fs.mkdirSync(path.dirname(store), { recursive: true, mode: 0o700 });
     const dir = this._projectDir;
+    const observing = record.action === 'deploy' && typeof observeDeploy === 'function';
+    const entries = [];
     list.forEach(function (a) {
       if (!a || !a.signature || typeof a.signature.sig !== 'string') throw new Error('the approval to mark is unknown');
       const line = JSON.stringify({ v: 1, sig: a.signature.sig, kid: a.signature.kid, decision_id: a.decision_id, approval_at: a.at, at: new Date().toISOString(), project_dir: dir }) + '\n';
       withLock(store + '.lock', function () {
         if (readUsedSignatures().has(a.signature.sig)) throw new Error('the approval was already used');
         fs.appendFileSync(store, line, { mode: 0o600 });
+        if (observing) entries.push(sha256(line));
       });
       try { fs.appendFileSync(approvalsPath(dir), JSON.stringify({ v: 1, used: a.decision_id, approval_at: a.at, at: new Date().toISOString() }) + '\n'); } catch (_) { /* the copy is a convenience */ }
     });
+    if (observing) {
+      observeDeploy({ id: record.id, scope: this._lastDeployScope, entries: entries, approvals: list.map(function (a) { return sha256(canonicalJson(a)); }) });
+    }
     return true;
+  }
+
+  // Read back a use already committed by check.js. This never issues a decision,
+  // changes findApproval, or marks a used approval available to a new request.
+  stillRecordsDeployUse(context, use) {
+    if (this.hasLoadErrors() || !context || context.action !== 'deploy' || !use || !Array.isArray(use.approvals)) return false;
+    const { record } = this.decide('pre_deployment', context);
+    if (!record || record.id !== use.id || !this._lastDeployScope || this._lastDeployScope !== use.scope ||
+        !['allow', 'require_approval'].includes(record.decision) ||
+        !record.requirements || !record.requirements.length || record.requirements.length !== use.approvals.length ||
+        !Array.isArray(use.entries) || use.entries.length !== record.requirements.length) return false;
+    const lines = readJsonl(approvalsPath(this._projectDir));
+    // Require the one exact use written by this move. A later use of the
+    // same signature, a truncated row, or a restored store cannot replace it.
+    const used = new Map();
+    const history = fs.readFileSync(usedStorePath(), 'utf8');
+    if (!history.endsWith('\n')) return false;
+    for (const line of history.split('\n')) {
+      if (!line) continue;
+      const row = JSON.parse(line);
+      if (!row || typeof row.sig !== 'string') return false;
+      used.set(row.sig, used.has(row.sig) ? null : line);
+    }
+    const key = loadReceiptKey(), ttl = this._approvalTtlHours();
+    let lastValid = Infinity;
+    const intact = record.requirements.every((q, i) => {
+      if (q.source !== 'local') return false;
+      const matches = lines.filter(a => a.decision_id === q.id && a.used === undefined && sha256(canonicalJson(a)) === use.approvals[i]);
+      if (matches.length !== 1) return false;
+      const a = matches[0], original = this._recordedDecision(q.id);
+      if (ttl !== null) lastValid = Math.min(lastValid, Date.parse(a.at) + ttl * 3600000);
+      return !!original && original.decision === 'require_approval' && !signatureProblem(a, key) &&
+        !!used.get(a.signature.sig) && sha256(used.get(a.signature.sig) + '\n') === use.entries[i] &&
+        a.policy_revision === this._revision && (a.global_policy_revision || null) === (this._globalRevision || null);
+    });
+    return intact && Date.now() <= lastValid;
   }
 
   /** The last require_approval policy.decided record with this id (else the last of any kind), from the repo change stream or a run log; null when none. */
