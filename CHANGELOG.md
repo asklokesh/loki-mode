@@ -5,6 +5,17 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.121.1 - Align the Hub package and release source
+
+### Installation
+
+- Use 13.121.1 for the assigned work and recovery features introduced in 13.121.0. The earlier GitHub tag predates the Hub packaging correction.
+- Keep server-only dependencies out of the browser build. Learning now requires a deployment receipt or a review record before displaying protected release evidence.
+
+### Release scope
+
+- This packaging correction retains the existing opt-in settings. The full regression run and independent enterprise qualification remain outstanding.
+
 ## v13.121.0 - Recover interrupted work and review the exact deployment
 
 ### Hub and assigned work
