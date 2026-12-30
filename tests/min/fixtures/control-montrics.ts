@@ -490,7 +490,7 @@ for (const [who, token] of askers) {
       csv.body.includes("deploys,Deploys,5,5 recorded,"), csv.body);
 
   // Read the same production record and its subsequent rollback through both projections.
-  const { newRecord, writeRecord } = await import(`${root}/loki-ts/src/ship/deliver.ts`);
+  const { newRecord, projectDeliveryFacts, writeRecord } = await import(`${root}/loki-ts/src/ship/deliver.ts`);
   const { shipRecords } = await import(`${cp}/server/routes/ship.ts`);
   const repo = "release/clock", clock = here(repo), run = "clock-run", commit = C[0]!;
   const events = eventsOf(run, repo, "merged_old", 5, { trace_id: tid });
@@ -530,6 +530,17 @@ for (const [who, token] of askers) {
   const prior = observe();
   say("M9 unrelated GitOps attempts preserve production acceptance time and rollback in the same run",
     prior.fact?.live_at === at(4, 20) && prior.fact.taken_back && prior.stage?.median_ms === 20 * 60_000, prior);
+  const legacy = { ...liveRecord, production_attempts: undefined };
+  const retained = (rows: typeof legacy[]) => projectDeliveryFacts(legacy.repo, rows, ledger.readShipJournal(clock.rec).lines)
+    .map((fact: { live_at: string | null; taken_back: boolean }) => [fact.live_at, fact.taken_back]);
+  const second = { ...legacy, change: "second" };
+  const ambiguous = retained([legacy, second]);
+  const partial = retained([legacy, { ...second, done: [...second.done, `deploy_production:api:${commit}`] }]);
+  const foreign = retained([legacy, { ...second, repo: "github.com/foreign/api" }]);
+  const heldPair = [[null, true], [null, true]];
+  say("M9 one legacy deployment cannot satisfy two overlapping delivery records even with an unproved sibling target",
+    JSON.stringify(ambiguous) === JSON.stringify(heldPair) && JSON.stringify(partial) === JSON.stringify(heldPair) &&
+      JSON.stringify(foreign) === JSON.stringify([[legacy.live_at, true], [null, true]]), [ambiguous, partial, foreign]);
   // A late journal entry describes an earlier uncertain attempt on this exact build and target.
   uncertain(5);
   const uncertainFirst = observe();
@@ -546,13 +557,13 @@ for (const [who, token] of askers) {
       environment: "production", commit, by: "operator", data: { ...pins, provider, rehearsal: false,
         target_sha256: "e".repeat(64), delivery_attempt: p.attempt, end, ...extra,
         now: { commit, state: end === "accepted" ? "live" : "unknown", healthy: end === "accepted", url: null } } });
-  const check = (name: string, attempts: Pin[], expectLive = false, both = false) => {
-    writeRecord(clock.rec, { ...liveRecord, production_attempts: attempts,
+  const check = (name: string, attempts: Pin[], expectLive: number | false = false, both = false, observedAt = liveRecord.live_at) => {
+    writeRecord(clock.rec, { ...liveRecord, live_at: observedAt, production_attempts: attempts,
       done: both ? [...liveRecord.done, `deploy_production:api:${commit}`] : liveRecord.done });
     const seen = observe();
     say("M9 production attempt " + name, seen.fact?.taken_back === true &&
-      seen.fact.live_at === (expectLive ? liveRecord.live_at : null) &&
-      seen.stage?.median_ms === (expectLive ? 20 * 60_000 : null), seen);
+      seen.fact.live_at === (expectLive === false ? null : at(4, expectLive)) &&
+      seen.stage?.median_ms === (expectLive === false ? null : expectLive * 60_000), seen);
   };
   const original = pin(1, 10), reported = pin(2, 12), newer = pin(3, 31), peer = pin(4, 13, "api");
   append(original, 10, "started");
@@ -562,7 +573,15 @@ for (const [who, token] of askers) {
   check("an accepted GitOps label alone is unconfirmed", [reported]);
   check("a later verified deployment cannot move first-live backwards", [newer]);
   append(original, 15, "started"); append(original, 18, "accepted");
-  check("exact signed placement survives independent attempts and rollback", [original], true);
+  check("exact signed placement survives independent attempts and rollback", [original], 18);
+  check("delayed worker discovery retains the original signed acceptance time", [original], 18, false, at(4, 45));
+  const pinned = { ...liveRecord, production_attempts: [original] };
+  const modernConflict = retained([pinned, { ...pinned, change: second.change }]);
+  const modernAndLegacy = retained([pinned, second]);
+  say("M9 modern placements require unique pins and cannot be borrowed by legacy delivery",
+    JSON.stringify(modernConflict) === JSON.stringify(heldPair) &&
+    JSON.stringify(modernAndLegacy) === JSON.stringify([[at(4, 18), true], [null, true]]),
+    [modernConflict, modernAndLegacy]);
   check("empty pins cannot fall back to ordinary history", []);
   check("a swapped deployment cannot inherit an accepted attempt", [{ ...original, deploy: newer.deploy }]);
   check("a changed merge cannot inherit the original proof", [{ ...original, commit: C[1]! }]);
@@ -572,7 +591,7 @@ for (const [who, token] of askers) {
   check("all production targets need proof", [original], false, true);
   append(peer, 13, "started"); append(peer, 19, "accepted");
   check("a different target cannot reuse the web placement", [{ ...original, target: "api" }, { ...peer, target: "web" }], false, true);
-  check("both original production placements corroborate first-live", [original, peer], true, true);
+  check("both original production placements corroborate first-live", [original, peer], 19, true);
   append(original, 19, "accepted");
   check("duplicate signed terminal leaves the outcome unknown", [original]);
 }

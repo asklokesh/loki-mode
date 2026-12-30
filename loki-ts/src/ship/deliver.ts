@@ -186,10 +186,16 @@ export function deliveredFact(r: DeliveryRecord): { id: string; repo: string; ch
  * Both readers supply the complete signed journal of this repository. */
 export function projectDeliveryFacts(repo: string, records: readonly DeliveryRecord[], lines: readonly ReadLine[]) {
   const byId = new Map<string, ReadLine[]>(), byAttempt = new Map<string, ReadLine[]>();
+  const production = new Map<string, ReadLine[]>();
   const claimed = new Map<string, number>();
   for (const l of lines) {
     const id = byId.get(l.id) ?? [];
     id.push(l); byId.set(l.id, id);
+    if (l.kind === "deploy" && l.environment === "production" && l.commit) {
+      const key = JSON.stringify([l.target, l.commit]);
+      const rows = production.get(key) ?? [];
+      rows.push(l); production.set(key, rows);
+    }
     const attempt = l.data.delivery_attempt;
     if (typeof attempt !== "string") continue;
     const rows = byAttempt.get(attempt) ?? [];
@@ -203,15 +209,15 @@ export function projectDeliveryFacts(repo: string, records: readonly DeliveryRec
     l.data.scope !== "rehearsal" && l.data.rehearsal !== true && l.data.provider !== "rehearsal" &&
     l.data.provider !== "gitops" && l.data.gitops_source_sha256 === undefined &&
     l.data.operator_reported_configuration === undefined;
-  const proved = (r: DeliveryRecord): boolean => {
-    if (!r.live_at || r.repo !== repo || !r.merge_commit || !/^[a-f0-9]{40}$/.test(r.merge_commit)) return false;
+  const placements = (r: DeliveryRecord): ({ id: string; at: string } | false)[] => {
+    if (!r.live_at || r.repo !== repo || !r.merge_commit || !/^[a-f0-9]{40}$/.test(r.merge_commit)) return [];
     // Ship stamps have whole-second precision. Delivery timestamps include milliseconds.
     const from = Math.floor(Date.parse(r.merged_at ?? r.opened_at) / 1000) * 1000, until = Date.parse(r.live_at);
-    if (!(from <= until)) return false;
+    if (!(from <= until)) return [];
     const targets = placedOn(r, "production").filter(t => !r.done.includes(`rehearsal:production:${t}:${r.merge_commit}`));
     const pins = r.production_attempts;
     if (!targets.length || new Set(targets).size !== targets.length ||
-        (pins !== undefined && (!Array.isArray(pins) || pins.length !== targets.length))) return false;
+        (pins !== undefined && (!Array.isArray(pins) || pins.length !== targets.length))) return [];
     const scoped = (l: ReadLine, target: string) => {
       const ids = l.data.ids as Partial<ActIds> | undefined;
       return l.kind === "deploy" && l.environment === "production" && l.target === target && l.commit === r.merge_commit &&
@@ -220,12 +226,12 @@ export function projectDeliveryFacts(repo: string, records: readonly DeliveryRec
         (!r.ids?.work || ids?.work === r.ids.work) &&
         (!r.trace_id || l.data.trace_id === r.trace_id);
     };
-    return targets.every(target => {
+    return targets.map(target => {
       let rows: ReadLine[];
       if (pins === undefined) {
         // Old records may use only one independently attributable direct
         // placement. Missing pins on a modern attempt never use this route.
-        const history = lines.filter(l => scoped(l, target));
+        const history = (production.get(JSON.stringify([target, r.merge_commit])) ?? []).filter(l => scoped(l, target));
         if (history.some(l => l.data.delivery_attempt !== undefined)) return false;
         const ends = history.filter(l => l.data.end !== "started");
         if (ends.length !== 1 || claimed.has(ends[0]!.id)) return false;
@@ -246,10 +252,25 @@ export function projectDeliveryFacts(repo: string, records: readonly DeliveryRec
         (pins === undefined || l.data.rehearsal === false) &&
         isDeepStrictEqual(l.data.ids, last.data.ids) && l.data.trace_id === last.data.trace_id &&
         l.data.target_sha256 === last.data.target_sha256 && (!i || Date.parse(l.at) >= Date.parse(rows[i - 1]!.at)) &&
-        l.data.end === (i === rows.length - 1 ? "accepted" : "started"));
+        l.data.end === (i === rows.length - 1 ? "accepted" : "started")) ? { id: last.id, at: last.at } : false;
     });
   };
-  return records.map(r => ({ ...deliveredFact(r), trace_id: r.trace_id, live_at: proved(r) ? r.live_at : null }));
+  // Count target-level contenders even when another target is unproved.
+  const matched = records.map(placements);
+  const use = new Map<string, number>();
+  for (const placements of matched) for (const match of placements) if (match)
+    use.set(match.id, (use.get(match.id) ?? 0) + 1);
+  return records.map((r, i) => {
+    const placements = matched[i]!;
+    let live_at: string | null = null;
+    if (placements.length && placements.every(p => p !== false && use.get(p.id) === 1)) {
+      // A restarted worker may discover an earlier accepted placement much
+      // later. For pinned targets the last original acceptance is first live.
+      live_at = r.production_attempts === undefined ? r.live_at : placements.reduce<string | null>(
+        (latest, p) => p && (latest === null || Date.parse(p.at) > Date.parse(latest)) ? p.at : latest, null);
+    }
+    return { ...deliveredFact(r), trace_id: r.trace_id, live_at };
+  });
 }
 
 export function newRecord(a: { repo: string; change: string; pr_url: string; branch: string; base: string; title: string; head: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; targets: string[]; now: Date }): DeliveryRecord {
