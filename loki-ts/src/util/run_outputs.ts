@@ -541,8 +541,8 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
     const dirty = safeGit(repoDir, ["status", "--porcelain", "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
     if (dirty.length) { out(`loki: --resume refused: ${dirty.length} uncommitted or untracked file(s) in your working tree would ride onto ${br}; commit or stash them first\n`); return 2; }
     try { safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${br}`]); } catch { // a BLOCKED run that changed nothing drops its empty run branch; the answer recreates it at the base the run recorded
-      if (answer === undefined || typeof baseSha !== "string") return cannotResume(out, it.runId, `run branch ${br} is gone`, keptWork(repoDir, it.runId, it.events));
-      try { safeGit(repoDir, ["branch", br, baseSha]); } catch { return cannotResume(out, it.runId, `run branch ${br} is gone and cannot be recreated`, keptWork(repoDir, it.runId, it.events)); }
+      if (answer === undefined || typeof baseSha !== "string") return cannotResume(out, it.runId, `run branch ${br} is gone`);
+      try { safeGit(repoDir, ["branch", br, baseSha]); } catch { return cannotResume(out, it.runId, `run branch ${br} is gone and cannot be recreated`); }
     }
     try { safeGit(repoDir, ["checkout", "-q", br]); } catch { out(`loki: --resume refused: cannot switch to run branch ${br}\n`); return 2; }
   }
