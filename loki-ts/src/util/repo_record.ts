@@ -11,7 +11,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmodSync, closeSync, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync,
+  chmodSync, closeSync, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync,
   renameSync, statSync, unlinkSync, writeFileSync, writeSync,
 } from "node:fs";
 import { homedir, hostname } from "node:os";
@@ -19,7 +19,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { RUN_SOURCE_FILE, runSource, sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { repoName } from "../e10ext/repomemory.ts";
 import { configDecides, configStamp } from "./engine_origin.ts";
-import { rawHostId } from "./outbox.ts";
+import { hostId, rawHostId } from "./outbox.ts";
 import { pidGone, processStartTime } from "./run_pid.ts";
 import { safeGit } from "./safe_git.ts";
 
@@ -521,10 +521,12 @@ export function appendRun(dir: string, line: RunStart | RunEnd): void {
   appendLine(join(dir, "runs.jsonl"), line);
 }
 export function appendLine(file: string, line: unknown): void {
-  const buf = Buffer.from(JSON.stringify(line) + "\n", "utf8");
-  const fd = openSync(file, "a", 0o600);
+  const fd = openSync(file, "a+", 0o600);
   try {
-    if ((fstatSync(fd).mode & 0o777) !== 0o600) fchmodSync(fd, 0o600);
+    const st = fstatSync(fd), last = Buffer.alloc(1);
+    if ((st.mode & 0o777) !== 0o600) fchmodSync(fd, 0o600);
+    const lead = st.size > 0 && readSync(fd, last, 0, 1, st.size - 1) === 1 && last[0] !== 10 ? "\n" : ""; // a torn earlier row must not take this one with it
+    const buf = Buffer.from(lead + JSON.stringify(line) + "\n", "utf8");
     let off = 0;
     while (off < buf.length) off += writeSync(fd, buf, off, buf.length - off);
   } finally { closeSync(fd); }
@@ -771,9 +773,20 @@ export function readIssue(dir: string, n: number): IssueRecord | null {
   return issueNum(n) ? asIssue(readJson(join(dir, "issues", `${n}.json`)), n) : null;
 }
 
-/** A gate FILE (exclusive create, removed by unlink): one process at a time in a read-modify-write. A gate older than GATE_STALE_MS is a crashed holder's. */
+/** A gate's holder that still runs here keeps it, however old; a process that started after the gate was written only reuses the holder's pid. A gate with no readable pid, or from another host (its pid says nothing here), is judged by
+ *  age alone; so is our own pid, which this synchronous function cannot be holding. */
+function gateHeld(text: string): boolean {
+  const [p, at, , host] = text.trim().split(/\s+/), pid = Number(p);
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  if (host !== undefined && host !== hostId() && !sameMac(host, hostId())) return false;
+  if (pidGone(pid)) return false;
+  const start = processStartTime(pid, "UTC"); // unreadable: NaN, so the gate stays held. The margin covers a clock correction
+  return !(Date.parse(`${start} UTC`) > Number(at) + GATE_STALE_MS);
+}
+
+/** A gate FILE (exclusive create, removed by unlink): one process at a time in a read-modify-write. A gate older than GATE_STALE_MS whose holder no longer runs is a crashed holder's. */
 export function withGate<T>(gate: string, f: () => T): T {
-  const me = `${process.pid} ${Date.now()} ${Math.random().toString(16).slice(2)}\n`;
+  const me = `${process.pid} ${Date.now()} ${Math.random().toString(16).slice(2)} ${hostId()}\n`;
   for (let i = 0; ; i++) {
     let got = false;
     try { writeFileSync(gate, me, { flag: "wx", mode: 0o600 }); got = true; } catch (e) {
@@ -781,7 +794,7 @@ export function withGate<T>(gate: string, f: () => T): T {
       // a crashed holder's gate: moved aside (only one waiter can move a given file), and put back if what moved was not the stale one
       try {
         const seen = readFileSync(gate, "utf8");
-        if (Date.now() - statSync(gate).mtimeMs > GATE_STALE_MS) {
+        if (Date.now() - statSync(gate).mtimeMs > GATE_STALE_MS && !gateHeld(seen)) {
           const aside = `${gate}.stale.${process.pid}.${++tmpSeq}`;
           renameSync(gate, aside);
           if (readFileSync(aside, "utf8") !== seen) { try { linkSync(aside, gate); } catch { /* a newer gate exists */ } }

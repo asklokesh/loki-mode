@@ -8,7 +8,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { verifyReceipt } from "../engine10/verify_cmd.ts";
-import { safeGit, tokenFreeEnv } from "../util/safe_git.ts";
+import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { outcomeOf } from "../features/receipt_dsse.ts";
 
@@ -140,6 +140,8 @@ export function formatAttemptsSummary(r: AttemptsReceipt): string[] {
   if (r.winner) {
     out.push(`Winner:     attempt ${r.winner.attempt_id} with ${r.winner.executed_passing} executed passing check(s)${r.winner.tie ? ", chosen on a tie (lowest attempt id)" : ""}${r.applied ? ", applied to the working tree" : ""}`);
   } else out.push(`Winner:     none (${r.no_winner_reason ?? "no attempt qualified"})`);
+  const kept = r.winner && !r.applied ? r.cleanup.find((c) => !c.removed && basename(c.path) === `attempt-${r.winner!.attempt_id}`) : undefined;
+  if (kept) out.push(`Kept:       the winner was not applied; its work is in ${kept.path} (a git worktree with its branch checked out)`);
   for (const l of r.losers) out.push(`Loser:      attempt ${l.attempt_id}: ${l.why_lost}`);
   out.push(r.pr.mode === "opened" ? `PR:         ${r.pr.url ?? "opened"}` : r.pr.mode === "failed" ? `PR:         FAILED: ${r.pr.error ?? "unknown"}` : r.pr.mode === "skipped_no_pr" ? "PR:         none (--no-pr)" : "PR:         none (no winner)");
   return out;
@@ -198,7 +200,13 @@ export async function runAttempts(n: number, deps: AttemptDeps): Promise<number>
   } catch (e) {
     failure = e;
   } finally {
+    // A winner that could not be applied exists only in its worktree and branch: both stay, and the summary says where.
+    const keep = selection.winner && !applied ? join(container, `attempt-${selection.winner.attempt_id}`) : null;
     for (const p of created) {
+      if (p === keep) {
+        cleanup.push({ path: p, removed: false, error: "kept: the winner was not applied" });
+        continue;
+      }
       try {
         deps.removeWorktree(p);
         cleanup.push({ path: p, removed: true });
@@ -232,7 +240,7 @@ export async function runAttempts(n: number, deps: AttemptDeps): Promise<number>
 // ---- production deps -------------------------------------------------------------------------
 
 /** Always token-free: credentials only ever reach the push-pr child (see openPr). */
-export function git(cwd: string, args: string[], input?: string): string {
+export function git(cwd: string, args: string[], input?: string | Buffer): string {
   return safeGit(cwd, args, { input, maxBuffer: 256 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"] });
 }
 
@@ -348,8 +356,10 @@ export function productionDeps(repoDir: string, runDirect: () => Promise<number>
       } catch {
         // nothing stageable
       }
-      const patch = git(wt, ["diff", "--cached", "--binary", base]);
-      if (patch.trim() !== "") git(repoDir, ["apply", "--whitespace=nowarn"], patch);
+      // Bytes, not a string: a file that is not UTF-8 must reach the primary tree unchanged.
+      const diff = safeGitSpawn(wt, ["diff", "--cached", "--binary", base]);
+      if (diff.status !== 0) throw new Error(`git diff of the winner failed: ${diff.error?.message ?? String(diff.stderr ?? "").trim()}`);
+      if (diff.stdout.length > 0) git(repoDir, ["apply", "--whitespace=nowarn"], diff.stdout);
     },
     ...(opts.noPr ? {} : {
       preflight: () => {

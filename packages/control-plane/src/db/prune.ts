@@ -435,7 +435,10 @@ export function applyRetention(sqlite: Database, now = new Date(), home: string 
       let removed: Record<string, number> = {};
       if ((kind === "runs" || kind === "events") && hasTeamRetention(sqlite, org)) return;
       if (kind === "runs") { // a run still going is left alone, however long it has run
-        const keys = doomed("select source_id, run_id from runs where org_id = ? and ended_at is not null and julianday(coalesce(last_event_at, ended_at)) < julianday(?)", org, before);
+        // A cap or a pool counts this UTC month's spend from these rows, so under one the month's runs stay until it ends.
+        const capped = !!sqlite.query("select 1 x from spend_caps where org_id = ? union all select 1 x from team_pools where org_id = ?").get(org, org);
+        const month = capped ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString() : "9999-01-01T00:00:00.000Z";
+        const keys = doomed("select source_id, run_id from runs where org_id = ? and ended_at is not null and julianday(coalesce(last_event_at, ended_at)) < julianday(?) and julianday(started_at) < julianday(?)", org, before, month);
         if (keys.length) { const c = countFor(sqlite, keys); removed = { runs: c.runs, events: c.events }; dropRuns(sqlite, keys); gone = keys; }
       } else if (kind === "events") {
         const keys = doomed(agedLogs, org, before);

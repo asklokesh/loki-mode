@@ -80,7 +80,7 @@ function lokiCommitsOnHead(repoDir: string, target: string): boolean {
  *  claim must not stand. startBranch is the branch the user started on (intake has since moved HEAD to the run branch); lokiOwn says those commits are really Loki's (a Loki-Run trailer or a receipt with commits). */
 export function unmergedEvidence(repoDir: string, evidencePaths: string[], startBranch: string | null, target: ResolvedBase | null = resolveBase(repoDir)): UnmergedEvidence | null {
   if (!target) return null;
-  const changed = new Set((git(repoDir, ["diff", "--name-only", target.ref, "HEAD"]) ?? "").split("\n").filter((l) => l !== ""));
+  const changed = new Set((git(repoDir, ["diff", "--name-only", "-z", target.ref, "HEAD"]) ?? "").split("\0").filter((l) => l !== ""));
   const paths = [...new Set(evidencePaths)].filter((p) => changed.has(p));
   if (paths.length === 0) return null;
   const branch = startBranch;
@@ -136,9 +136,9 @@ const short = (sha: string | null): string => (sha ?? "").slice(0, 7);
 const trackedDirt = (repoDir: string): string[] | null => { const o = git(repoDir, ["status", "--porcelain", "--untracked-files=no"]); return o === null ? null : o.split("\n").filter((l) => l !== "" && !/^.{0,2} "?\.loki\//.test(l)); };
 /** Paths the checkout of `target` would create that already exist in the working tree (untracked or ignored there): git would refuse or overwrite them. */
 function checkoutCollisions(repoDir: string, target: string): string[] | null {
-  const added = git(repoDir, ["diff", "--name-only", "--no-renames", "--diff-filter=A", "HEAD", target]);
+  const added = git(repoDir, ["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD", target]);
   if (added === null) return null;
-  return added.split("\n").filter((p) => p !== "" && ((): boolean => { try { lstatSync(join(repoDir, p)); return true; } catch { return false; } })());
+  return added.split("\0").filter((p) => p !== "" && ((): boolean => { try { lstatSync(join(repoDir, p)); return true; } catch { return false; } })());
 }
 /** The ref a pull request is really opened against: LOKI_PR_BASE when set (a stacked slice or --base-current; a loki/* parent is a valid one here,
  *  unlike in resolveBase), else the default branch. Fetches that one branch best effort. Null: nothing to compare with. */

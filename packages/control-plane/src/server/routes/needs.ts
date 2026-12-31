@@ -206,6 +206,10 @@ const askInstead = (kind: "work" | "repair" | "switch"): string | null => {
   if (kind === "switch") return a.kind !== "service" && a.scopes.includes("org:admin") ? null : "An admin of the organisation turns automatic repair on again.";
   return a.kind !== "service" && a.scopes.includes("work:start") ? null : "A person who may start work can ask for this again.";
 };
+/** The attempt and the items a card showed, as one word: a group yes is for these and no later ones. The UI builds the same (NeedsYou.tsx). */
+const attemptMark = (run: { source_id: string; run_id: string }, items: readonly NeedItem[]): string =>
+  JSON.stringify([run.source_id, run.run_id, items.map((i) => [i.id, i.receipt_sha256 ?? ""]).sort()]);
+
 /** The buttons for one need, by the case it is in. instead is set on every button this viewer cannot press: stop, retry and resume are the owner's on this machine (canAct),
  *  while any person who may write runs marks one as not trusted (canDistrust, routes/trust.ts). */
 export function actionsOf(a: { run: { source_id: string; run_id: string } | null; on: string | null; lines: ResultLines | null; odd: Odd | null; prUrl: string | null; canAct: boolean; canDistrust?: boolean; /** the page Open it leads to when it is not the run's own */ link?: string; /** the work and the attempt Mark as seen is for */ seen?: SeenWork; /** a person marked this run as not trusted */ distrusted?: boolean; /** its queue item, when the queue holds it or comes back to it */ queue?: QueueEnd | null; /** why this viewer cannot use the queue here, null when they can */ noQueue?: string | null; /** a new start would open a second pull request (noNewStart) */ noStart?: boolean; /** why nobody can start it again from this Hub (work.ts cannotStartAgain), null when it can */ gone?: string | null; /** a new host waits for a yes, which is then the main button */ asking?: boolean }): NeedAction[] {
@@ -1067,9 +1071,11 @@ export function mount(ctx: RouteCtx): void {
     const no = actRefusal(db, "approve", "needs");
     if (no) return c.json(no.body, no.status);
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
-    const b = (await c.req.json().catch(() => null)) as { ids?: unknown; yes?: unknown; shown?: unknown } | null;
+    const b = (await c.req.json().catch(() => null)) as { ids?: unknown; yes?: unknown; shown?: unknown; seen?: unknown } | null;
     const words = (x: unknown): x is string[] => Array.isArray(x) && x.length > 0 && x.every((v) => typeof v === "string" && v.length > 0 && v.length <= 4000);
     if (!b || b.yes !== true || !words(b.ids) || !words(b.shown) || b.ids.length !== b.shown.length) return c.json({ error: "Send ids, the titles that were shown, and yes.", code: "bad_group" }, 400);
+    // no length cap on seen: a mark grows with its items and is only ever compared
+    if (!Array.isArray(b.seen) || b.seen.length !== b.ids.length || !b.seen.every((v) => typeof v === "string")) return c.json({ error: "Reload the page: send the attempt that was shown for each id.", code: "bad_group" }, 400);
     const org = orgNow(ctx), view = ownView(), accepted: string[] = [], left: { id: string; title: string; why: string }[] = [];
     const headers = new Headers(c.req.raw.headers);
     headers.delete("content-length");
@@ -1081,7 +1087,7 @@ export function mount(ctx: RouteCtx): void {
       if (!row) { skip("No work with this id waits here."); continue; }
       const n = needOfPiece(ctx, listWork(db, { include_hidden: true, only: [row.id] }).work[0], row, { canAct: ownerHere(ctx, c), canRun: ownerHere(ctx, c) || actsFromAway(ctx), canDistrust: mayDistrust() });
       if (!n || n.kind !== "approval" || !n.items.length || !n.run) { skip("It no longer waits for this yes."); continue; }
-      if (n.title !== title) { skip("It changed since it was shown."); continue; }
+      if (n.title !== title || attemptMark(n.run, n.items) !== b.seen[i]) { skip("It changed since it was shown."); continue; }
       if (heldOf(ctx, org, n)) { skip("It is held now."); continue; }
       const alike = alikeOf(ctx, n.repo, n.run);
       if (!alike || (group !== null && alike.key !== group)) { skip("It is not one of this group."); continue; }

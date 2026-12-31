@@ -1740,7 +1740,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         if (t.provider === "gitops" && there?.state === "unknown" &&
             standings(linesFor(p.lines, t)).some(s => s.deploy === there.deploy && s.state === "live"))
           return no("The earlier GitOps operator report needs current controller evidence before another automatic delivery.");
-        const needsYes = environment === "production" && !yesLine(p.lines, t, "production", commit);
+        const needsYes = environment === "production" && !carries(repoDir, there, commit) && !yesLine(p.lines, t, "production", commit); // a build already there installs nothing
         const local = needsYes && delivery ? rehearsalGrant(p, delivery, target, commit) : null;
         if (needsYes && !local) return no(`production needs a yes for ${target} and build ${commit.slice(0, 12)} from a named person`);
         const proof = delivery?.receipt_pin && delivery.head && delivery.customer_base

@@ -31,7 +31,7 @@ import { readResult } from "../integrity.ts";
 import { answerStands } from "../answers.ts";
 import { appsDir, childEnv } from "../spawn.ts";
 import { notLocalSentence, runBaseOf, runFolderOf, wordsFolder } from "../repos.ts";
-import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
+import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter, utcText } from "../runs.ts";
 import { requestedOutcomeHistory, requestedRehearsalStages, goalCheckouts, goalInRepo, goalOfChange, goalOutcomeFinish, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
 import { goalAssignmentProgress, hasLeaseEpoch, hasStartReceipts, hubQueues, localCheckoutMatches, localGoalCheckoutReady, localDependencyOption, requestedDependency, localItemPin, localObserverOption, localReceiverOption, localWriterOption, queueEnds, requestedReceiver, retainedOwnerGoal, writerHome, type QueueEnd } from "./queue.ts";
@@ -591,7 +591,7 @@ export function derive(db: Db, q: WorkQuery, rows: Row[], knownIsRun?: IsRun) {
   // runner, person and model keep a piece that has an attempt by them; the period keeps a piece whose newest attempt started in it.
   const by = runFilterSql({ ...q, since: undefined });
   const byKeys = by ? new Set(db.select({ sourceId: runs.sourceId, runId: runs.runId }).from(runs).where(by).all().map(keyOf)) : null;
-  for (const [g, list] of groups) if ((byKeys && !list.some((r) => byKeys.has(keyOf(r)))) || (q.since && (list[0]!.startedAt ?? "") < q.since)) groups.delete(g);
+  for (const [g, list] of groups) if ((byKeys && !list.some((r) => byKeys.has(keyOf(r)))) || (q.since && (list[0]!.startedAt ?? "") < utcText(q.since))) groups.delete(g);
   const latests = [...groups.values()].map((l) => l[0]!);
 
   // A single run with no issue, no pull request and a text task may be a Loki command typed as a task: its title and seal decide (hiddenRun).

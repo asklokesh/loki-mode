@@ -1084,7 +1084,14 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         }
         // mergeOnePart advances the branch only when these asynchronous checks return green.
         const scopeHold = workspaceHeadHold() ?? (ownerWorkspace ? rg.bindExecutionOutcome(p!) : null);
-        return assignmentCurrent() && !scopeHold ? { ok: true } : { ok: false, why: scopeHold ?? assignmentHold };
+        if (!assignmentCurrent() || scopeHold) return { ok: false, why: scopeHold ?? assignmentHold };
+        // Written before the program branch moves, so a kill before finishPart is finished from this (recoverProgram), not built again on itself.
+        if (wt && !p!.rec.workspace && !x.repo && !x.seals?.length) {
+          const at = (rev: string): string => safeGit(iwt, ["rev-parse", rev]).trim();
+          x.landing = { run_id: runId, merge: at("HEAD"), tree: at("HEAD^{tree}"), head, receipt, commands: cmds, green };
+          rg.writeProgram(p!.path, p!.rec);
+        }
+        return { ok: true };
       };
       const source = workspaceBasePin(c) ?? incoming.get(runId);
       if (ownerWorkspace && !source) throw new Error("the reviewed workspace lacks this predecessor ref");
@@ -1223,9 +1230,13 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       }
       d.out(`loki: program ${progId}: part ${x.id}: ${labelWords(r.verdict ?? `exit ${r.rc}`)}, cost ${typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : "not measured"}\n`);
       if (r.verdict !== "VERIFIED" || !receipt || !/^[0-9a-f]{40,64}$/.test(head)) { rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: r.verdict ?? null, rc: r.rc, head_sha: head || null, receipt }, c.ref); if (wt) keep(wt, runId, c.mb); return null; } // held; its worktree stays for a look
-      x.touched = receiver
-        ? safeGit(wt ?? c.dir, ["diff", "--name-only", "-z", "--no-renames", `${tip}..${head}`, "--", "."]).split("\0").filter(Boolean)
-        : g(wt ?? c.dir, ["diff", "--name-only", `${tip}..${head}`, "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
+      // -z and --no-renames: no name is quoted, and a move lists both its ends. A diff git cannot give holds the part: the fence never passes unread.
+      try { x.touched = safeGit(wt ?? c.dir, ["diff", "--name-only", "-z", "--no-renames", `${tip}..${head}`, "--", ".", ...(receiver ? [] : [":(exclude).loki"])]).split("\0").filter(Boolean); }
+      catch {
+        Object.assign(x, { state: "held", result: { verdict: r.verdict, rc: r.rc, head_sha: head, receipt } });
+        history(x, "held: what it changed could not be read from git, so its write scope was not checked"); rg.writeProgram(p!.path, p!.rec); if (wt) keep(wt, runId, c.mb);
+        return Promise.resolve({ part: x.id, kind: "wait", held: true, line: "held: what the part changed could not be read from git" });
+      }
       const outside = receiver || x.write_scope?.length
         ? x.touched.filter(t => !inScope(t, x.write_scope ?? []) || (receiver && !primaryPath(t, wt ?? c.dir))) : [];
       if (outside.length) { // the scope is a fence, not a promise: never merged; it runs again alone, behind the parts it could overlap
@@ -1901,7 +1912,7 @@ async function sealedTestsRun(repoDir: string, p: R.Program, env: NodeJS.Process
   const wt = join(rg.programWorktreeRoot(p), "oracle-check");
   try {
     rmSync(wt, { recursive: true, force: true }); mkdirSync(rg.programWorktreeRoot(p), { recursive: true });
-    safeGit(repoDir, ["worktree", "add", "-q", "--detach", wt, at]);
+    safeGit(repoDir, ["worktree", "add", "-f", "-q", "--detach", wt, at]); // -f: a killed run leaves the removed path registered, which would refuse it for ever
     for (const f of removed) rmSync(join(wt, f), { force: true });
     safeGit(wt, ["checkout", or.commit, "--", ...or.files.map((f) => f.path)]);
     const code = (d.runTests ?? ((cwd, argv) => spawnSync(argv[0]!, argv.slice(1), { cwd, env: checkEnv(env), stdio: "ignore" }).status ?? 128))(wt, cmd);
