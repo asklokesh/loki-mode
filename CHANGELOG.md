@@ -83,7 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Older business systems
 
-- `loki modernize inventory` also reads COBOL programs, copybooks and JCL, and names what it could not read.
+- `loki modernize <repo> --assess` also reads COBOL programs, copybooks and JCL, and names what it could not read.
 - In a repository with a system the readers know, `loki start` tells the plan what depends on the units it touches, and waits for a person when something there was not read.
 - A deploy target with `"provider": "package"` writes a change package for your own change system and applies nothing.
 - `loki modernize region check` and `compare` compare recorded results of old and new code with a file-based stand-in. A case that did not run is never counted as equal.
@@ -135,7 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Older business systems
 
-- `loki modernize inventory` and `loki modernize assess` name SAP ABAP (abapGit layout), Salesforce and SQL code found in a repository, with what depends on what, and list what was not read. Loki reads these systems here. It changes nothing in them.
+- `loki modernize <repo> --assess` names SAP ABAP (abapGit layout), Salesforce and SQL code found in a repository, with what depends on what, and lists what was not read. Loki reads these systems here. It changes nothing in them.
 
 ### When a check turns out to be wrong
 

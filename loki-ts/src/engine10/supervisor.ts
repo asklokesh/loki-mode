@@ -42,6 +42,7 @@ import { modelDowngrades } from "../runner/model_downgrades.ts";
 import { runIdentity } from "../util/run_identity.ts";
 import { usedWithdrawn, withdrawnNote } from "../util/provenance.ts";
 import type { PrContext } from "./stages/pr.ts";
+import { reachSection, recordReach } from "../ship/change_reach.ts";
 import { LABEL_DEFINITION_VERSION, PR_STAGE_EVENTS, type EventEnvelope, type PushEnv, type PushRefusal, type StageName, type Verdict, type WorkStepData, backstopS, BACKSTOP_GRACE_S, budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, hangSilenceS, issueRunBrief, proveByRunningOn, STAGE_BUDGETS, WORK_ROAD_ENV } from "./types.ts";
 import { baseLine, finishRunBranch, prBasePlan, worktreeCommand } from "../util/base_guard.ts";
 import { identityLine, noticeOf, outcomeData, policyGate, prGate, ranUnder, resultFrom, resultOfRun, runBaseOverride, settleResult, summaryCache, summaryTokens, type PolicyGate } from "../util/run_outputs.ts";
@@ -251,7 +252,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   delete workerEnv["LOKI_LOCAL_HUB_RUN_ORIGIN"];
   const hubToken = env["LOKI_CONTROL_TOKEN"], handed = hubToken && sessionExecutor(env, typeof startedProvider === "string" ? startedProvider : "claude") !== "process" ? { LOKI_CONTROL_TOKEN: hubToken } : null;
   await closeProcView(); // this process holds the GitHub token and the Hub's: no session of the run may read them from its /proc entry
-  if (opts.resume) for (const f of [RESULT_FILE, "receipt-addendum-1.json", ADVICE_FILE]) rmSync(join(aliveDir, f), { force: true }); // what the earlier end said is over: the run goes on, and its new end says it again
+  if (opts.resume) for (const f of [RESULT_FILE, "receipt-addendum-1.json", ADVICE_FILE, "estate-reach.json"]) rmSync(join(aliveDir, f), { force: true }); // what the earlier end said is over: the run goes on, and its new end says it again
   // ONE VERSION PER RUN: each part names the version that does it; a resume by another one than the run began with says so.
   const began = opts.resume ? opts.started?.["loki_version"] : undefined, otherVersion = typeof began === "string" && began !== getVersion() ? began : null, unkept = env[COPY_FAILED_ENV] ?? process.env[COPY_FAILED_ENV];
   const { engine_note: _note, began_on_version: _began, origin_host: _host, ...carried } = opts.started ?? {}; // origin_host comes only from the original checkout
@@ -369,6 +370,9 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
     }
   }
   if (unchanged && prUrl === null && receiptVerdict && !notProven.some((n) => n.startsWith(PR_NOT_OPENED))) notProven.push(`${PR_NOT_OPENED}${NOTHING_CHANGED}`); // the record says why there is no pull request, so no reader has to guess
+  // No pull request carries the reach (--no-pr, no origin, none opened): it is worked out and kept here; sayEnd prints it.
+  const reachBase = validBase(runBaseOverride(readEvents(log.path)) ?? doneOf("intake")?.["base_sha"]);
+  if (prUrl === null && hasDiff && intact && reachBase && !currentAttempt(readEvents(log.path)).some((e) => e.type === "estate.reach")) recordReach(opts.repoDir, aliveDir, reachBase, "HEAD", (d) => { log.append("estate.reach", null, d); });
   const allEvents = readEvents(log.path), folded = fold(allEvents), lokiRoot = join(opts.repoDir, ".loki"), costUsd = endedCostUsd(allEvents, log.tampered, lokiRoot), wallS = (Date.now() - t0) / 1000; // one read, reused for cost and the Slack summary; unknown cost stays null
   const attemptEvents = currentAttempt(allEvents), stopRaw = attemptEvents.findLast((e) => e.type === "escalated")?.data.stop, stop = typeof stopRaw === "string" ? stopRaw : null;
   const completed: Record<string, unknown> = { verdict, ...(cancelled ? { cancelled: true, signal: cancelled, outcome: "CANCELLED", ...(stopped ? { stopped_by: stopped.by, stopped_from: stopped.from } : {}), ...(usage && cancelled === "usage limit" ? { paused: "usage_limit", usage_limit: usage } : {}) } : {}), pr_url: prUrl, not_proven: notProven, cost_usd: costUsd, wall_s: wallS, pre_model: preModelTiming(allEvents, t0) }; // D61-1
@@ -688,9 +692,11 @@ async function sayEnd(o: { repoDir: string; runId: string; json: boolean; sinceM
   const watch = await import("../commands/issues_watch.ts"); watch.noteOpenedPr(r.pr_url); // the start follows it once it has ended
   const more = writeHandoff({ following: watch.followsAfter(), result: r, requirements: map?.requirements ?? null, sinceMs: o.sinceMs, repoDir: o.repoDir, runId: o.runId, events, outcome, prUrl: r.pr_url, draft: r.pr_url ? draft : r.verdict !== "VERIFIED", usd, partialUsd: pc.usd, measuredSessions: pc.measured, totalSessions: pc.total, elapsedS: Number(done["wall_s"] ?? (Date.now() - o.sinceMs) / 1000), notProven: Array.isArray(done["not_proven"]) ? done["not_proven"].map(String) : [], baseSha, stats: diffStat(o.repoDir, baseSha, runHead(o.repoDir, o.runId)) }) ? ".loki/review/HANDOFF.md" : null;
   const receipt = readReceiptJson(join(runDir, "receipt.json"));
+  let reach = null;
+  try { if (!r.pr_url) reach = reachSection(JSON.parse(readFileSync(join(runDir, "estate-reach.json"), "utf8"))); } catch { /* no system was found, so no file */ }
   const head = await (await import("../util/sealed_head.ts")).mergeHeadOf(o.repoDir, o.runId, runHead(o.repoDir, o.runId));
   if (o.json) process.stdout.write(`${JSON.stringify({ ok: EXIT[outcome] === 0, outcome, stop: o.stop ?? null, run_id: o.runId, receipt_sha256: tampered ? null : sealed?.["receipt_sha256"] ?? null, isolation: started["isolation"] ?? null, result: r })}\n`);
-  else process.stdout.write(`${endOfRun(r, { draft, note: withdrawnNote(usedWithdrawn(o.repoDir, o.runId).length), cost: [cost, quotedLine(quoteOf(events))].filter(Boolean).join(", "), models: modelsLineOf(events), kept: keptLines(events), more: [more, longestPartLine(events)].filter(Boolean).join("; ") || null, unsigned: unsignedNote(receipt), numbers: tampered ? null : receiptNumbers(receipt), merge: mergeLine(r, head, draft), dashboard: await dashboardLink(o.repoDir, o.runId) }).join("\n")}\n`);
+  else process.stdout.write(`${endOfRun(r, { draft, note: withdrawnNote(usedWithdrawn(o.repoDir, o.runId).length), cost: [cost, quotedLine(quoteOf(events))].filter(Boolean).join(", "), models: modelsLineOf(events), kept: keptLines(events), more: [more, longestPartLine(events)].filter(Boolean).join("; ") || null, unsigned: unsignedNote(receipt), numbers: tampered ? null : receiptNumbers(receipt), merge: mergeLine(r, head, draft), reach, dashboard: await dashboardLink(o.repoDir, o.runId) }).join("\n")}\n`);
   const first = firstLabelLine(r.label); // #923: also kept under --json, where nothing is printed
   if (first && !o.json) process.stdout.write(`${first}\n`);
   return exitCodeOf(outcome);

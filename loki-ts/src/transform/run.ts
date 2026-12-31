@@ -15,7 +15,7 @@ import { prepareSlice, testsPath } from "./prepare.ts";
 import { SessionFailed, sessionPropose } from "./propose.ts";
 import type { CaseInput } from "./replay.ts";
 import { type Neighbour, notRunAsProgram, type Proof, proveSlice, writeStatement } from "./prove.ts";
-import { branchName, headCommit, makeTransformId, type Plan, readInventory, readPlan, readStatus, sha256, type SliceStatus, transformDir, TransformLog, transformEvents, type TransformStatus, treeDir } from "./record.ts";
+import { branchName, headCommit, makeTransformId, newestTransform, type Plan, readInventory, readPlan, readStatus, sha256, type SliceStatus, transformDir, TransformLog, transformEvents, type TransformStatus, treeDir } from "./record.ts";
 import { cutSlices, newPath, planText, type Slice } from "./slices.ts";
 import { commitOf, git, gitOk, openTree, repoProblem, withCheckout } from "./tree.ts";
 
@@ -339,6 +339,11 @@ export async function runTransform(o: RunOptions, deps: Deps = {}): Promise<numb
   }
   const id = o.resume ?? deps.id ?? makeTransformId();
   if (o.resume === null) {
+    const last = newestTransform(o.repoDir);
+    const before = last === null ? null : readStatus(o.repoDir, last);
+    if (before?.slices.some((s) => s.step !== "planned") && before.slices.some((s) => s.step !== "proven")) {
+      say(`${before.id} (to ${before.to}) is not finished. To go on with it instead: loki modernize ${o.repoDir} --resume ${before.id}. This starts a new one.`);
+    }
     mkdirSync(transformDir(o.repoDir, id), { recursive: true });
     begin(o, id);
   }
@@ -352,7 +357,9 @@ export async function runTransform(o: RunOptions, deps: Deps = {}): Promise<numb
   if (o.resume === null) say(assessmentText(assess(readInventory(o.repoDir, id))));
   say(planText(plan));
   if (o.until === "plan") {
-    say(`Nothing was run or changed. Go on with: loki modernize ${o.repoDir} --to ${JSON.stringify(status.to)} --resume ${id}`);
+    say(plan.slices.length === 0
+      ? `Nothing was run or changed. Nothing here can be moved, so there is nothing to go on with. Read it with: loki modernize ${o.repoDir} --assess. To change it: loki start "<change>"`
+      : `Nothing was run or changed. Go on with: loki modernize ${o.repoDir} --to ${JSON.stringify(status.to)} --resume ${id}`);
     return 0;
   }
   const slices = pick(plan, o.only);
@@ -379,7 +386,13 @@ export async function runTransform(o: RunOptions, deps: Deps = {}): Promise<numb
   const cost = w.purse.text();
   if (cost !== null) say(cost);
   const reached = (s: Slice): boolean => (o.until === "capture" ? statusOf(w, s).captured !== null : statusOf(w, s).proven !== null);
-  return slices.every(reached) ? 0 : 1;
+  if (slices.every(reached)) return 0;
+  say(`Go on with: loki modernize ${o.repoDir} --resume ${id}`);
+  for (const s of slices) {
+    const now = statusOf(w, s);
+    if (now.held && now.captured && !now.proven) say(`Check new code written by hand for ${s.id}, run in ${o.repoDir}: loki modernize prove ${s.id} --from <ref> --id ${id}`);
+  }
+  return 1;
 }
 
 /** Checks one slice's new code wherever it was written, without landing it. A person's own code can be proven equal; only code a verified run wrote gets a statement and a cut-over. */

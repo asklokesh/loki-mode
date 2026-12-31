@@ -41,7 +41,7 @@ import { goalAssignmentProgress, hasLeaseEpoch, hasStartReceipts, hubQueues, loc
 import { canStart } from "./start.ts";
 import { folderSources } from "./workspace.ts";
 import { dirHeld, folderCount, heldFor, resultLines, shownOf, storyOf, whoOf, type PrOfWork, type ResultLines } from "../result_lines.ts";
-import { actionsOf, deliveryNeeds, deliveryRepos, heldDeployNeeds, hostAsk, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
+import { actionsOf, deliveriesRead, deliveryNeeds, deliveryRepos, heldDeployNeeds, hostAsk, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
 import { wideNeeds } from "./wide.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { proofMissing, proofSaid, toldBy, sigOf, type SigState, everyRow, INDEX_PAGE_MAX, indexFacets, PROOFS, queryIndex, refreshRuns, repoCounts, runsOfPieces, untitled, SORTS, STATES, syncWork, waitingRows, fromQueue, type IndexQuery, type IndexRow } from "../work_index.ts";
@@ -1096,7 +1096,7 @@ export function mount(ctx: RouteCtx): void {
     const first = !q.cursor, checking = first && readPrs(c);
     return c.json({ checking, states: a.states, total: a.total, next_cursor: a.next_cursor, hidden: { count: a.hidden }, work, ...(first ? { facets: indexFacets(db, asked.view) } : {}), ...overlapsOf(c, asked.view, q.cursor), caps: capsOf(c, null) });
   };
-  app.get("/v1/work", (c) => {
+  app.get("/v1/work", async (c) => {
     const q = c.req.query();
     // a person asking for a repository outside what they may see is told what they are told for one that does not exist: a list of zeros would read as their own, empty
     const who = currentActor();
@@ -1113,6 +1113,7 @@ export function mount(ctx: RouteCtx): void {
     const view = asked.view, checking = !q.cursor && readPrs(c);
     const held = view || !ownerHere(ctx, c) ? [] : heldDeployNeeds(ctx).map((n) => n.repo ?? "");
     // a list asked for by organisation or company holds work only, as the company page counts it
+    if (!c.req.query("org") && !c.req.query("company")) await deliveriesRead(ctx);
     const jobs = c.req.query("org") || c.req.query("company") ? [] : [...jobRepos(ctx.jobs?.needs(c) ?? []), ...wideRepos(wideNeeds(ctx, currentActor())), ...deliveryRepos(deliveryNeeds(ctx))];
     const goals = view ? [] : goalsSeenBy(ctx, c), parts = new Set(goalPieces(goals));
     syncWork(db);

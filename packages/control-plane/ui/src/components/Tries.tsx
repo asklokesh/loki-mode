@@ -51,7 +51,7 @@ export function Tries({ workId }: { workId: string }) {
               {t.patch ? <p className="lk-f2">To use this try instead, run git apply on {t.patch} (in this run's folder on the machine that ran it) on a clean checkout{record.base ? ` of ${record.base.slice(0, 12)}` : ""}.</p> : null}
               {t.diff === null ? <p className="lk-f2">The diff of this try is not available.</p>
                 : t.diff === "" ? <p className="lk-f2">This try changed nothing.</p>
-                : <details><summary>Diff</summary><pre style={{ overflowX: "auto" }}>{t.diff}</pre></details>}
+                : <details><summary>Diff</summary><pre className="lk-code">{t.diff}</pre></details>}
             </section>
           ))}
         </>

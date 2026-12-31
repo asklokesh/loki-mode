@@ -17,7 +17,7 @@ import { specPrLine } from "../../util/spec_file.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
 import { noteLabelResult, type LabelResult } from "../../util/funnel.ts";
 import { mergeHoldNote, mergeLine, mergeState, type PrScope, prScope, prScopeLine, prTargetRef, writeMergeFact } from "../../util/base_guard.ts";
-import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { collapseNotProven, pushErrLine, taskTitle } from "../../util/term_width.ts"; import { readConcerns, readJudgedSize } from "../sizing.ts"; import { reachEvent, reachOfRun, reachSection, unknownReach } from "../../ship/change_reach.ts"; import { changeOf } from "../../ship/change.ts"; import { listRepoFiles } from "../repomap.ts";
+import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { collapseNotProven, pushErrLine, taskTitle } from "../../util/term_width.ts"; import { readConcerns, readJudgedSize } from "../sizing.ts"; import { recordReach } from "../../ship/change_reach.ts"; 
 import { branchHeadProblem, parseSliceHead, receiptNumbers, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts"; import { ghHost, GITHUB, pageRe, tokenVars } from "../../util/code_host.ts";
 import { buildProofFolder, postReceiptCommentLedgered, proofFilesNote, proofOnPrOn, publishProof, renderReceiptComment, unsignedReceiptNote } from "../../util/receipt_surface.ts";
 import { buildPassport } from "../../util/receipt_bundle.ts"; import { closeRunDraft, receiptCommentOn, recordRunDraft, repoIsPublic } from "../../util/receipt_record.ts";
@@ -564,19 +564,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const order = reading ? readingOrder(...reading, readConcerns(ctx.runDir)) : null;
   const orderRows = reading ? readingRows(...reading) : [];
   if (orderRows.length) { ctx.emit("reading.order", "pr", { rows: orderRows.slice(0, 12).map(({ path, added, deleted, why }) => ({ path, added, deleted, why })), more: Math.max(0, orderRows.length - 12) }); } // display only: the same 12 and the same count as the pull request text
-  let reach: PrBodySection | null = null; // what the change reaches in the systems Loki reads (ship/change_reach.ts): display only, and a failure never stops the pull request
-  if (baseOf) {
-    const why = (e: unknown): void => { process.stderr.write(`loki: what this change reaches could not be worked out (${e instanceof Error ? e.message.split("\n")[0] : String(e)})\n`); };
-    let r = unknownReach(); // stays unknown when anything below fails, so a failure never reads as "nothing reached"
-    try { r = reachOfRun(ctx.repoDir, listRepoFiles(ctx.repoDir, Number.MAX_SAFE_INTEGER), changeOf(ctx.repoDir, baseOf, ctx.headSha ?? "HEAD").files); } catch (e) { why(e); }
-    if (r.systems === null || r.systems.length) {
-      try {
-        reach = reachSection(r);
-        ctx.emit("estate.reach", "pr", reachEvent(r));
-        writeFileSync(join(ctx.runDir, "estate-reach.json"), `${JSON.stringify(r, null, 2)}\n`, "utf8");
-      } catch (e) { why(e); }
-    }
-  }
+  const reach = baseOf ? recordReach(ctx.repoDir, ctx.runDir, baseOf, ctx.headSha ?? "HEAD", (d) => ctx.emit("estate.reach", "pr", d)) : null; // what the change reaches in the systems Loki reads
   const sameChange = (ctx.outputs().implement as { checks_only?: unknown } | undefined)?.checks_only === true ? im?.continuedWork(ctx.runDir)?.dir : undefined; // only open checks ran: the earlier run's shape stands
   const explained = reading && baseOf && !capHit ? await explainChange( // past a cap a person set, nothing more is bought
     { runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: baseOf, head: ctx.headSha ?? "HEAD", emit: (t, st, d) => ctx.emit(t as "judge", st as "pr" | null, d) },
