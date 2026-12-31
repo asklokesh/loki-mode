@@ -11,7 +11,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { holdDeployCredentials, providerEnv } from "./credentials.ts";
 import { askTargetYes, gate, noYes, targetOf, targetYes } from "./gate.ts";
-import { DEPLOY_HELP } from "./help.ts";
+import { deployHelp } from "./help.ts";
 import { commandOnPath, detectCicd, detectType, provenanceRoot } from "./providers.ts";
 import { CURRENT_RELEASE, envFileVerb, firstInstalledCommand, installHint, isDestructive, NO_STAGED_ROLLOUT, NO_STAGING_COMMAND, optionsForType, rollbackFor, stagedRollout, stagingCommand, type EnvFileVerb, type StagedRollout } from "./adapters/index.ts";
 import type { DeployProvider, DeployRequest, DeployResult } from "./providers.ts";
@@ -43,7 +43,7 @@ export function parseDeployArgs(args: readonly string[], env: NodeJS.ProcessEnv 
     const next = args[i + 1] ?? "";
     switch (a) {
       case "--help": case "-h": case "help":
-        for (const l of DEPLOY_HELP) out(l);
+        for (const l of deployHelp()) out(l);
         return { done: 0 };
       case "--execute": o.execute = true; break;
       case "--allow-unanchored": return bad("loki deploy: --allow-unanchored is removed; a run receipt always records the commit it verified, so there is no unanchored receipt to allow.", 2);

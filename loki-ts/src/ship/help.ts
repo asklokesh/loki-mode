@@ -4,7 +4,8 @@ import { ROLLBACK_LIMITS } from "../cli/registry.ts";
 import { HOST_HELP } from "./adapters/index.ts";
 import { BOLD, NC } from "./record.ts";
 
-export const DEPLOY_HELP: readonly string[] = [
+/** Made when it is asked for: the host lines live in a file that leads back here while it loads. */
+export const deployHelp = (): readonly string[] => [
   BOLD + "Loki Mode -- deploy command advisory (print-only by default)" + NC,
   "",
   "Usage: loki deploy [--dir <path>] [--no-clip] [--execute [--canary] [--env-file FILE] [--domain HOST]] [--destination preview|staging|production] [--health-url URL [--health-match STR] [--auto-rollback]]",
