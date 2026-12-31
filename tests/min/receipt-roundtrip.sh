@@ -1879,6 +1879,38 @@ r="$(cd "$C1/b1" && bash "$ROOT/bin/loki" verify --pubkey pubkey.jwk attestation
 [ "$(ls "$C1/b1" | tr '\n' ' ')" = "VERIFY.md ai-bom.cdx.json attestation.dsse.json events.jsonl pubkey.jwk receipt.json " ] && [ "$r" = "VERIFIED (head drift not checked: no checkout beside this file)" ] && grep -q 'loki verify --pubkey pubkey.jwk attestation.dsse.json' "$C1/b1/VERIFY.md" \
     && ok "C1-8 proof bundle --attest: attestation and AI-BOM in the bundle, VERIFY.md says how, and it verifies offline with the bundled key" || bad "C1-8 attest bundle: $(ls "$C1/b1" 2>&1 | tr '\n' ' ') verify '$r' log $(head -3 "$C1/b1.log" | tr '\n' '|')"
 
+# receipt share: publishing needs a yes. A stub gh records a gist create; no real gh and no network. The --yes row shows the run does reach the gist,
+# so the refusals below are not earned by some earlier failure.
+# Plants: confirm() without its close handler (no answer hangs or exits 0); shareRun without the extra-files refusal; ghReady without its catch.
+SH="$T/share"; mkdir -p "$SH/bin" "$SH/nogh"; ln -s "$(command -v git)" "$SH/nogh/git" # nogh: a PATH with git and no gh
+cat > "$SH/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$1 ${2:-}" in
+    "--version "|"auth status") exit 0 ;;
+    "gist create") : > "$GH_MARK"; echo https://gist.github.invalid/x ;;
+    *) exit 1 ;;
+esac
+GH
+chmod +x "$SH/bin/gh"
+sh_bun="$(bun -e 'process.stdout.write(process.execPath)')"; sh_to="$(command -v timeout)" # absolute: the no-gh row has nothing on PATH
+shr() { # shr <run folder under $C1> <PATH> <share args...>: stdin is the caller's; sets sho and shc; $SH/mark says a gist was made
+    local at="$1" path="$2"; shift 2
+    rm -f -- "$SH/mark"
+    sho="$(cd "$C1/$at" && PATH="$path" GH_MARK="$SH/mark" LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" "$sh_to" 60 "$sh_bun" --no-env-file "$ROOT/loki-ts/src/cli.ts" receipt share c1-run "$@" 2>&1)"; shc=$?
+}
+c1copy share
+shr share "$SH/bin:$PATH" --yes </dev/null
+[ "$shc" = 0 ] && [ -e "$SH/mark" ] && ok "receipt share --yes publishes the bundle without a question" || bad "share --yes: rc=$shc $sho"
+shr share "$SH/bin:$PATH" </dev/null
+[ "$shc" = 1 ] && [ ! -e "$SH/mark" ] && grep -q 'pass --yes' <<< "$sho" && ok "receipt share with no answer on the input publishes nothing, exits 1 and names --yes" || bad "share with no input: rc=$shc $sho"
+shr share "$SH/bin:$PATH" < <(echo n)
+[ "$shc" = 0 ] && [ ! -e "$SH/mark" ] && grep -q 'Nothing was published' <<< "$sho" && ok "receipt share answered n publishes nothing and exits 0" || bad "share answered n: rc=$shc $sho"
+c1copy sharegroup; mkdir -p "$(RD sharegroup)/group/unit-1"; echo '{}' > "$(RD sharegroup)/group/unit-1/receipt.json"
+shr sharegroup "$SH/bin:$PATH" --yes </dev/null
+[ "$shc" = 1 ] && [ ! -e "$SH/mark" ] && grep -q 'needs group beside it' <<< "$sho" && ok "receipt share refuses a run whose bundle holds a folder a gist cannot carry" || bad "share of a run with group/: rc=$shc $sho"
+shr share "$SH/nogh" --yes </dev/null
+[ "$shc" = 1 ] && grep -q 'gh CLI not found' <<< "$sho" && ok "receipt share with no gh on PATH says gh is not found" || bad "share with no gh: rc=$shc $sho"
+
 # C1-9 (review M1): verify rebuilds the whole predicate from the files and its own mapping; nothing is taken on the signer's word, even re-signed with the run key.
 m1() { rm -rf "${C1:?}/m1-$1"; cp -R "$C1/on" "$C1/m1-$1"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD "m1-$1")/attestation.dsse.json" "$C1/k.pem" "$1"); c1v --pubkey "$C1/k.jwk" "$(RD "m1-$1")/attestation.dsse.json"; }
 r="$(m1 compliant)"; case "$r" in "1 TAMPERED|"*"controls.statement"*) ok "C1-9 a re-signed bundle that flips a framework to mapped, adds a compliance row and a compliance statement: TAMPERED, the field named" ;; *) bad "C1-9 compliance claim gave: $r" ;; esac

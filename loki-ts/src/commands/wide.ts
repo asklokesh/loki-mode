@@ -14,8 +14,8 @@ import { allRefs, listRecords, load, locked, readEvents, type WideRef } from "..
 import type { ActAnswer, AfterEnd, Sign, UndoLine, WideAct, WideDeps, WideEvent, WideItem, WideLeft, WidePlan, WideRecord, WideStage, WideSummary, Who } from "../wide/types.ts";
 
 const TEXT_MAX = 100_000; // the Hub's TASK_MAX: the whole brief of a run is the change's text and more
-export const WIDE_COMMANDS = ["list", "show", "scope", "go", "way", "again", "stop", "undo", "run", "events", "look", "ready", "diff"] as const;
-export const WIDE_USAGE = `One change, every repository:
+const WIDE_COMMANDS = ["list", "show", "scope", "go", "way", "again", "stop", "undo", "run", "events", "look", "ready", "diff"] as const;
+const WIDE_USAGE = `One change, every repository:
        loki wide "<what to change>" [--only a,b] [--sign <words>] [--pilot-count N] [--wave-size N|auto] [--at-once N] [--ask-each-wave] [--no-draft]
                 [--example commit:<repo>@<sha> | issue:<repo>#<n> | file:<repo>:<path>] [--stop-at <usd>] [--per-owner N]
                                 find every connected repository the change applies to, show why for each, and wait for you
@@ -647,7 +647,8 @@ async function undoFlow(b: Backend, id: string, p: Args, json: boolean, env: Nod
   const off = apply && !b.hub && env["LOKI_UNDO"] !== "1";
   const r = await b.undo(id, { apply: apply && !off, only });
   if ("refused" in r) { if (json) out(JSON.stringify({ refused: r.code, message: r.refused })); else process.stderr.write(`${r.refused}\n`); return r.code === "undo_off" ? 2 : 1; }
-  if (json) { out(JSON.stringify({ plan: r, applied: apply && !off }, null, 2)); return off ? 2 : 0; }
+  const failed = apply && !off && r.some((l) => !l.can && l.command !== null); // a row with a command left to run was not taken back
+  if (json) { out(JSON.stringify({ plan: r, applied: apply && !off }, null, 2)); return off ? 2 : failed ? 1 : 0; }
   if (r.length === 0) out("Nothing has been made yet, so there is nothing to take back.");
   for (const l of r) {
     out(`${l.repo}  (run ${l.run_id || "none"})`);
@@ -656,5 +657,5 @@ async function undoFlow(b: Backend, id: string, p: Args, json: boolean, env: Nod
   }
   if (off) { process.stderr.write("Taking a change back is off on this machine, so nothing was done. Turn it on with LOKI_UNDO=1 and run this again.\n"); return 2; }
   if (!apply && r.some((l) => l.can)) out(`This only lists. To do it: loki wide undo ${id} --apply`);
-  return 0;
+  return failed ? 1 : 0;
 }

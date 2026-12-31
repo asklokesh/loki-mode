@@ -713,11 +713,30 @@ const log = join(one, ".loki", "runs", A, "events.jsonl"), before = readFileSync
 const was = cl.readRun(join(one, ".loki", "runs", A)).ended_at;
 writeFileSync(log, `${before}${JSON.stringify({ v: 1, seq: 3, ts: "2026-12-01T00:02:00.000Z", run: A, type: "run.resumed", stage: null, data: {} })}\n`);
 leg("ER9 a run that ended and was continued is not over in the fleet", was !== null && cl.readRun(join(one, ".loki", "runs", A)).ended_at === null, was);
+const { writeRunPid } = await import(`${root}/loki-ts/src/util/run_pid.ts`), { readRunControl } = await import(`${root}/loki-ts/src/util/run_control.ts`);
+const { readEvents } = await import(`${root}/loki-ts/src/engine10/events.ts`);
+for (const phase of ["stage", "publish"]) { // the run's owner is this process, so it is alive
+  const repo = join(dir, `resumed-${phase}`), runs = join(repo, ".loki", "runs"), run = join(runs, A), path = join(run, "events.jsonl");
+  mkdirSync(run, { recursive: true });
+  writeFileSync(path, `${before}${JSON.stringify({ v: 1, seq: 3, ts: "2026-12-01T00:02:00.000Z", run: A, type: "run.resumed", stage: null, data: { phase } })}\n`);
+  writeFileSync(join(run, "receipt.json"), "{}\n");
+  writeRunPid(run, A);
+  const s = st.summarize(A, readEvents(path), runs, Date.parse("2026-12-01T00:02:01.000Z"));
+  const ac = new AbortController(), followed = st.followRun(path, true, ac.signal, () => {}, 20);
+  const early = await Promise.race([followed.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 500))]);
+  ac.abort(); await followed;
+  const rc = st.runControlVerb("cancel", {}, repo), asked = readRunControl(run, {});
+  if (phase === "stage") {
+    leg("RS1 a resumed run does not show the earlier end's verdict or receipt", s.outcome !== "NOT_PROVEN" && s.receipt_path === null, s);
+    leg("RS2 status --follow keeps following a resumed run past the earlier end", !early, early);
+    leg("RS3 a resumed run with a live owner can be cancelled", rc === 0 && asked === "cancel", [rc, asked]);
+  } else leg("RS4 a publish resume leaves the run finished: verdict, receipt, follow ends, nothing to cancel", s.outcome === "NOT_PROVEN" && s.receipt_path !== null && early && rc === 1 && asked === null, [s, early, rc, asked]);
+}
 TS
 mkdir -p "$ER/named/runs"
 res="$(env -u LOKI_DIR bun "$T/every-run.ts" "$ROOT" "$ER" "$A" "$B" "$C" "$ER/named" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$res"
-[ "$(grep -c '^PASS ' <<< "$res")" = 7 ] || bad "every run: expected 7 legs: $(tail -5 <<< "$res")"
+[ "$(grep -c '^PASS ' <<< "$res")" = 11 ] || bad "every run: expected 11 legs: $(tail -5 <<< "$res")"
 
 # A run nobody priced (only the CLI invoker's placeholder zero) reads "cost not recorded" wherever the command line prints it, and a total holds what is
 # known. Plants: events.ts runCostUsd without onlyUnmetered (CNR1); autonomy/loki cmd_cost without _receipt_usd (CNR2); proof.ts without receiptUsd (CNR3).
