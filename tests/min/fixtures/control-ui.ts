@@ -3402,7 +3402,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await box.fill("production");
           approver = "other";
           await refresh();
-          await panel.getByText("The yes to production comes from ana.", { exact: true }).waitFor();
+          await panel.getByText("The yes to production comes from ana. You are signed in as other.", { exact: true }).waitFor();
           eq(await box.count(), 0, "a changed sign-in cannot submit a previous approval");
           denied = true;
           await refresh();

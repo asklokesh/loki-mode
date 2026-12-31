@@ -9357,6 +9357,10 @@ await leg("Z3 a limited release that stopped part way keeps saying who may be on
   eq(JSON.parse((await cli(dir, "environments", "--json")).out).targets.find((t: any) => t.environment === "production").limited.take_back, command, "json");
   const stage = deploy.limitedStage({ ...place(dir).policy.targets[0], exposure: { limit_percent: 10 } }, { limited: async () => ({}) }, first, first, {});
   yes(stage.refused.includes("this build is already live in production"), stage.refused);
+  // a limited run cut off before its result: the share is unknown, never zero
+  const cut = envs.unrecordedShare({ commit: second, data: { limit_id: "limit-2", limit_percent: 10 } });
+  yes(!!cut && cut.includes("limit-2") && cut.includes("up to 10% of users may still be on " + second.slice(0, 12)), String(cut));
+  eq(envs.unrecordedShare({ commit: second, data: {} }), null, "no limited run, no share");
 });
 await leg("Z4 a held build accepted later can be linked to an incident, and loki rollback deploy names its take-back", async () => {
   const dir = mkRepo({ targets: [target({ provider: "pipeline", pipeline: { workflow: "deploy.yml", repo: "acme/shop" } })] }), commit = head(dir);

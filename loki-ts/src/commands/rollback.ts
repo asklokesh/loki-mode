@@ -211,11 +211,15 @@ function deployProgram(command: string): string {
 /** What `loki deploy to` put somewhere is in the ship record, not in .loki/deploys: the command that takes each of those builds back. */
 async function shipRollbacks(): Promise<string[]> {
   try {
-    const [{ goesBackTo, linesFor, placeOf }, { standings }] = await Promise.all([import("../ship/environments.ts"), import("../ship/ledger.ts")]);
+    const [{ goesBackTo, linesFor, openMove, placeOf, reconcileRunCommand }, { standings }] = await Promise.all([import("../ship/environments.ts"), import("../ship/ledger.ts")]);
     const p = placeOf(process.cwd());
     return p.policy.targets.flatMap((target) => standings(linesFor(p.lines, target)).flatMap((s) => {
       if (s.target !== target.name || !s.commit || !s.deploy) return [];
-      return [goesBackTo(p.lines, target, s.environment) ?
+      // a move with no recorded result cannot be taken back by its ID, so that command is not offered for it
+      const open = openMove(p.lines, target, s.environment), back = goesBackTo(p.lines, target, s.environment);
+      if (open?.reconcile) return [`${s.target} ${s.environment}: the last move recorded no result. First: ${reconcileRunCommand(target.name, s.environment, open.move.id)}`];
+      if (open && open.move.data["end"] === "started") return [`${s.target} ${s.environment}: the last move recorded no result, so it cannot be taken back by its ID.${back ? ` Put the earlier build back: loki deploy to ${s.environment} --target ${s.target} --commit ${back.slice(0, 12)}` : ""}`];
+      return [back ?
         `loki deploy rollback --target ${s.target} --environment ${s.environment} --expected-deploy ${s.deploy} --by "<name>" --reason "<why>"` :
         `${s.target} ${s.environment}: no earlier healthy build is recorded to go back to`];
     }));

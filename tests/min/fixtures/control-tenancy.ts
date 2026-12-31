@@ -3297,7 +3297,8 @@ await leg("a named approver who may not start work gets the one card of their ye
     eq(await cards(t.alice.token), [], "a member who is not named gets none");
     ten.setMembership(db, { orgId: "acme", userId: "alice", role: "operator" });
     holdTo(db, { org: "acme", userId: "alice", teams: [], repos: ["acme/api"], by: "ada" });
-    const held = (await cards(t.alice.token)).flatMap((c) => c.actions).filter((a) => a.method === "POST");
+    const operator = ten.createToken(db, { orgId: "acme", name: "alice-operator", userId: "alice" }).token; // a token's scopes are those of the role it was made under
+    const held = (await cards(operator)).flatMap((c) => c.actions).filter((a) => a.method === "POST");
     ok(held.length > 0 && held.every((a) => a.instead === "Someone who sees the whole organisation does this."), `held: ${JSON.stringify(held)}`);
     ok((await cards(t.ada.token)).flatMap((c) => c.actions).some((a) => a.id === "wrong_call" && a.instead === null), "a person who sees the whole organisation keeps the button");
   } finally { deliveryIo.deliveryAsks = real; u.close(); }

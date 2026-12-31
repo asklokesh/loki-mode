@@ -2700,7 +2700,8 @@ export function deliveryAsks(repoDir: string, env: NodeJS.ProcessEnv = process.e
       const changes = waiting.filter((r) => !automatic.has(r.change) && r.targets.includes(t.name) && r.merge_commit !== null && !r.done.includes(`deploy_production:${t.name}:${r.merge_commit}`) && carries(repoDir, there, r.merge_commit)).map((r) => r.change);
       // A pass acts on a yes for this build only when one of the changes is that build.
       const said = waiting.some((r) => changes.includes(r.change) && r.merge_commit === there.commit) ? yesLine(p.lines, t, "production", there.commit, false, t.approvers)?.by : null;
-      const counts = said ? { yes_by: said } : {};
+      // not while a change is held for another reason: the next pass would not put that one live
+      const counts = said && !waiting.some((r) => r.waits && changes.includes(r.change)) ? { yes_by: said } : {};
       return changes.length ? [{ target: t.name, commit: there.commit, target_sha256: yesTo(t).setup, rehearsal: there.rehearsal, changes, approvers: p.policy.approvers.map((x) => x.name).filter((n) => !t.approvers || t.approvers.includes(n)), /* never a name whose yes the deploy refuses */ ...counts, say: there.rehearsal ? `The staging rehearsal of ${t.name} passed. A named approval is required for the production rehearsal.` : changes.length === 1 ? `1 change is on staging of ${t.name} and waits for a yes.` : `${changes.length} changes are on staging of ${t.name} and wait for a yes.` }] : [];
     });
   }
