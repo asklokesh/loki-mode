@@ -2349,16 +2349,19 @@ function GiveForm({ goal, repo, start, onGiven, onClose }: { goal: string; repo:
 export function GrantsView({ grants, asked = [], error, goal, repo, onChanged }: { grants: Grant[] | null; asked?: GrantAsk[]; error: string | null; goal: string; repo: string; onChanged: () => void }) {
   const { busy, said, act } = useAct(onChanged), [answer, setAnswer] = useState<GrantAsk | null>(null);
   const back = (id: string): void => void act(async () => { await takeBackGrant(id); return "Taken back."; });
+  // the form opened by Answer goes away with its buttons when it closes: focus returns to the question's button
+  const questions = useRef<HTMLUListElement>(null), closed = useRef(false);
+  useEffect(() => { if (!answer && closed.current) { closed.current = false; questions.current?.querySelector("button")?.focus(); } }, [answer]);
   return (
     <Sect title="What it may do without asking" id="goal-grants">
       {asked.length === 0 ? null : (
-        <ul className="lk-left" aria-label="Loki asks">{(answer ? [answer] : asked).map((q) => <li key={`${q.action} ${q.repo} ${q.target}`}><span>{q.ask}</span>{answer ? <span /> : <Button small className="lk-tap" aria-label={`Answer: ${q.ask}`} onClick={() => setAnswer(q)}>Answer</Button>}</li>)}</ul>
+        <ul className="lk-left" aria-label="Loki asks" ref={questions}>{(answer ? [answer] : asked).map((q) => <li key={`${q.action} ${q.repo} ${q.target}`}><span>{q.ask}</span>{answer ? <span /> : <Button small className="lk-tap" aria-label={`Answer: ${q.ask}`} onClick={() => setAnswer(q)}>Answer</Button>}</li>)}</ul>
       )}
       {!grants ? (error ? <ErrorNote title="Its leave could not be read" what={error} /> : <Loading what="Reading its leave" rows={2} />) : grants.length === 0 ? asked.length ? null : <p className="lk-f2">No limits were set here, so it opens pull requests as your policy says. Once you give leave, it opens them alone only inside what you gave; any other is a draft.</p> : (
         <ul className="lk-left" aria-label="Leave given">{grants.map((gr) => { const l = grantLine(gr); return <li key={gr.id}><span>{l.say}</span>{l.live ? <Button small className="lk-tap" disabled={busy} aria-label={`Take back: ${l.say}`} onClick={() => back(gr.id)}>Take back</Button> : <span />}</li>; })}</ul>
       )}
       {said ? <Told t={said.t} bad={said.bad} /> : null}
-      {asked.length && !answer ? null : <GiveForm key={answer ? `${answer.action} ${answer.repo} ${answer.target}` : "new"} goal={goal} repo={repo} {...(answer ? { start: answer } : {})} onGiven={onChanged} onClose={() => setAnswer(null)} />}
+      {asked.length && !answer ? null : <GiveForm key={answer ? `${answer.action} ${answer.repo} ${answer.target}` : "new"} goal={goal} repo={repo} {...(answer ? { start: answer } : {})} onGiven={onChanged} onClose={() => { closed.current = !!answer; setAnswer(null); }} />}
     </Sect>
   );
 }
