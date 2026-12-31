@@ -1174,4 +1174,9 @@ while IFS= read -r l; do case "$l" in PASS\ *) ok "tool sign-in: ${l#PASS }" ;; 
 res="$(HOME="$T/tool-items/home" bun "$ROOT/tests/min/fixtures/tool-items.ts" 2>&1)" || bad "tool-items failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
 while IFS= read -r l; do case "$l" in ok\ *) ok "tool items: ${l#ok }" ;; bad\ *) bad "tool items: ${l#bad }" ;; esac; done <<< "$res"
 
+# ---- The system map screens: driver tests/min/fixtures/hub-system-map.ts, static markup and a throwaway store, nothing bound ----
+echo "TEST: the system map screens"
+mkdir -p "$T/system-map"
+res="$(env HOME="$T/system-map" TMPDIR="$T/system-map" bun "$ROOT/tests/min/fixtures/hub-system-map.ts" "$ROOT" 2>&1)" && ok "hub: the system map screens show each status and no hidden repository" || bad "hub: system map screens: $(head -3 <<< "$res" | tr '\n' ' ')"
+
 finish
