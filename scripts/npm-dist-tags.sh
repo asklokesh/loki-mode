@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Move npm dist-tags latest and next to the highest published version of
-# loki-mode, re-reading instead of writing when a tag is already higher
+# Move npm dist-tags latest and next to the highest version of loki-mode whose
+# tarball the registry really serves, never below where a tag already is
 # (FC-DIST-TAG-MOVED-BACKWARDS). npm has no compare-and-set, so a window of
 # milliseconds between the last read and a write remains.
 #
-# The target is max(published versions, current latest, current next, VERSION),
-# so a lagging tag read can never pick a lower version, and a run for an older
-# release converges to the highest version instead of its own. Tags are
-# re-read after every write; a tag the registry applied late (an overtaken
-# write) is re-asserted until both tags settle or the tries run out.
+# The candidates are the published versions, current latest, current next and
+# VERSION; the target is the highest of them that does not answer 404, so a
+# lagging tag read can never pick a lower version and npm accepting a version
+# before serving it never puts a tag on it. A tag already above the target (npm
+# sets next at publish) is left there. Tags are re-read after every write; a tag
+# the registry applied late (an overtaken write) is re-asserted until both tags
+# settle or the tries run out. A VERSION that is not served yet, or a registry
+# that does not say, is asked again until the tries run out, then exits non-zero.
 #
 # Usage: npm-dist-tags.sh <version>
 # Env: LOKI_DISTTAG_PKG (default loki-mode; loki-mode-sdk for the SDK), LOKI_DISTTAG_TRIES (default 8), LOKI_DISTTAG_SLEEP seconds (default 15)
@@ -41,6 +44,24 @@ tag_of() {
     printf '%s\n' "$out"
 }
 
+# 0 the tarball is served, 1 it answers 404, 2 the registry did not say.
+served() {
+    local code
+    code="$(curl -sS -I -o /dev/null -w '%{http_code}' --max-time 25 "https://registry.npmjs.org/$PKG/-/$PKG-$1.tgz" 2>/dev/null)" || return 2
+    case "$code" in 200) return 0 ;; 404) return 1 ;; *) return 2 ;; esac
+}
+
+# True when version $1 is above version $2.
+above() { [ "$1" != "$2" ] && [ "$(highest "$1" "$2")" = "$1" ]; }
+
+settled() {
+    local tag cur
+    for tag in latest next; do
+        cur="$(tag_of "$tag")" || return 1
+        [ "$cur" = "$TARGET" ] || above "$cur" "$TARGET" || return 1
+    done
+}
+
 refuse() {
     echo "::error::$1; refusing to move latest (fail closed). $VERSION stays published under next."
     exit 1
@@ -53,30 +74,46 @@ while [ "$i" -lt "$TRIES" ]; do
     LATEST_NOW="$(tag_of latest)" || refuse "cannot read dist-tags.latest"
     NEXT_NOW="$(tag_of next)" || refuse "cannot read dist-tags.next"
     ALL="$(published_versions)" || refuse "cannot read the published versions"
+    TARGET=""
     # shellcheck disable=SC2086 # versions are plain tokens
-    TARGET="$(highest "$VERSION" "$LATEST_NOW" "$NEXT_NOW" $ALL)"
-    [ -n "$TARGET" ] || { echo "::error::cannot determine the highest version"; exit 1; }
-    for tag in latest next; do
-        cur="$(tag_of "$tag")"
-        if [ "$cur" = "$TARGET" ]; then continue; fi
-        # A fresh read above the target means another run moved the tag since the
-        # first reads; never write below it, re-read everything instead.
-        if [ -z "$cur" ] || [ "$(highest "$TARGET" "$cur")" != "$TARGET" ]; then
-            echo "$tag is '${cur}', not at or below $TARGET; re-reading"
+    for v in $(printf '%s\n' "$VERSION" "$LATEST_NOW" "$NEXT_NOW" $ALL | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -Vru); do
+        rc=0; served "$v" || rc=$?
+        if [ "$rc" -eq 2 ]; then
+            [ "$i" -lt "$TRIES" ] || refuse "cannot tell whether $PKG@$v is served"
+            echo "cannot tell whether $PKG@$v is served; asking again"
             sleep "$NAP"
             continue 2
         fi
+        [ "$rc" -ne 0 ] || { TARGET="$v"; break; }
+        echo "$PKG@$v answers 404; no tag moves to it"
+    done
+    [ -n "$TARGET" ] || { echo "::error::cannot determine the highest served version"; exit 1; }
+    for tag in latest next; do
+        cur="$(tag_of "$tag")"
+        if [ "$cur" = "$TARGET" ]; then continue; fi
+        if [ -z "$cur" ]; then
+            echo "$tag cannot be read; re-reading"
+            sleep "$NAP"
+            continue 2
+        fi
+        # Already above the target: never write below it.
+        if above "$cur" "$TARGET"; then echo "$tag stays at $cur, above $TARGET"; continue; fi
         if [ "$TARGET" != "$VERSION" ]; then
             echo "SKIP: $VERSION is lower than $TARGET; re-asserting $tag=$TARGET (was '${cur}')"
         fi
         npm dist-tag add "$PKG@$TARGET" "$tag" || echo "dist-tag add $tag failed (try $i)"
     done
-    # Re-read after the writes; settled only when both tags read the target.
-    if [ "$(tag_of latest)" = "$TARGET" ] && [ "$(tag_of next)" = "$TARGET" ]; then
+    # Re-read after the writes; settled only when neither tag is below the target.
+    if settled; then
         # A late-applied lower write can land after this read, so confirm once more.
         sleep "$NAP"
-        if [ "$(tag_of latest)" = "$TARGET" ] && [ "$(tag_of next)" = "$TARGET" ]; then
-            echo "dist-tags settled: latest=$TARGET next=$TARGET (run version $VERSION)"
+        if settled; then
+            if above "$VERSION" "$TARGET"; then
+                echo "$PKG@$VERSION is not served yet; tags: latest=$(tag_of latest) next=$(tag_of next)"
+                [ "$i" -lt "$TRIES" ] && continue
+                exit 1
+            fi
+            echo "dist-tags settled: latest=$(tag_of latest) next=$(tag_of next) (run version $VERSION)"
             exit 0
         fi
         echo "dist-tags moved after the write; re-asserting"
