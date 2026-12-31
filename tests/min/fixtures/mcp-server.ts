@@ -1019,6 +1019,81 @@ await leg("an agent's protocol error keeps its reason", async () => {
   ok(errorSaid(new Error("closed")) === "closed", "an error with no data changed");
 });
 
+// ---- Wrong, refused, expired and offline: each is an error that says which ----
+await leg("a Hub that is not set, not answering or refusing is an error with its own code, and an answer is never blamed on who is signing in", async () => {
+  const cp = await src("mcp/tools_cp.ts"), work = await src("mcp/tools_work.ts"), { legacyErrorPayload } = await src("mcp/contract.ts");
+  const said = (r: Rec): Rec => JSON.parse(legacyErrorPayload(r) ?? "{}");
+  const unset = said(await cp.cpStats(new cp.CpClient({ env: {} })));
+  ok(unset.code === "not_configured" && unset.hint.includes("LOKI_CONTROL_URL"), `not set: ${JSON.stringify(unset)}`);
+  const down = new cp.CpClient({ baseUrl: "http://127.0.0.1:9", env: {} });
+  ok(said(await cp.cpStats(down)).code === "hub_unreachable", "offline has no code of its own");
+  const answer = said(await work.decisionAnswer(down, { source_id: "s", run_id: "r", answer: "x", decide: false }, undefined, { env: {} }));
+  ok(answer.code === "hub_unreachable" && answer.error.includes("nothing was sent"), `answer offline: ${JSON.stringify(answer)}`);
+  const refusing = (status: number, body: Rec) => new cp.CpClient({ transport: async () => ({ status, body: new TextEncoder().encode(JSON.stringify(body)) }) });
+  const out = said(await cp.cpStats(refusing(401, { error: "sign in", code: "token_required" })));
+  ok(out.code === "token_required" && out.hint.includes("LOKI_CONTROL_TOKEN"), `401: ${JSON.stringify(out)}`);
+  const held = said(await cp.cpStats(refusing(409, { error: "not now", code: "busy", state: "running" })));
+  ok(held.code === "busy" && held.hint.includes("running"), `a refusal with a state read as a success: ${JSON.stringify(held)}`);
+  const both = said(await cp.runsCompare(refusing(401, { error: "sign in", code: "token_required" }), "s", "a", "s", "b"));
+  ok(both.code === "token_required", `compare dropped the code: ${JSON.stringify(both)}`);
+});
+
+await leg("a run or answer that ends before it starts is an error, a run without its first event reads as starting, a seal keeps the repository's identity, and a failed command says why", async () => {
+  const run = await src("mcp/tools_run.ts"), magic = await src("mcp/tools_magic.ts"), { callTool } = await src("mcp/server.ts");
+  const d = proj(), stub = join(d, "stub.sh"), here = process.cwd(), seen = join(d, "identity.txt");
+  git(d, "init", "-q");
+  git(d, "commit", "-q", "--allow-empty", "-m", "init");
+  git(d, "config", "user.name", "Only Here");
+  git(d, "config", "user.email", "here@example.com");
+  const script = (body: string) => { writeFileSync(stub, `#!/bin/sh\n${body}\n`); chmodSync(stub, 0o755); };
+  process.chdir(d);
+  run.setLokiBin(stub);
+  try {
+    const tool = (name: string) => [...run.RUN_TOOLS, ...magic.MAGIC_TOOLS].find((t: Rec) => t.name === name);
+    script("echo no-remote-here; exit 2");
+    const failed = await callTool(tool("loki_v10_run"), { ref: "add a thing", repo_path: d });
+    ok(failed.isError && failed.text.includes("no-remote-here") && failed.text.includes("v10-mcp-"), `a run that did not start: ${failed.text}`);
+    script("echo /worktrees/e10-slow; sleep 1");
+    ok((await run.v10Run("add a slow thing", d)).run_id === "e10-slow", "no run id");
+    const early = run.v10Status("e10-slow", d);
+    ok(early.phase === "starting" && early.done === false, `status before the first event: ${JSON.stringify(early)}`);
+    ok((await run.v10Tell("e10-slow", d, "x")).error.includes("try again"), "tell before the first event");
+    await new Promise((r) => setTimeout(r, 1500));
+    ok(run.v10Status("e10-slow", d).error.includes("ended before it wrote an event"), "a run that died still reads as starting");
+    writeFileSync(join(d, "new.txt"), "x\n");
+    script(`echo "$(git config user.name) $(git config user.email)" > "${seen}"; exit 1`);
+    await run.sealDiff(d, "add a file");
+    ok(readFileSync(seen, "utf8") === "Only Here here@example.com\n", `identity in the clone: ${readFileSync(seen, "utf8")}`);
+    magic.setLokiRunner(() => ({ status: 1, stdout: "", stderr: "\u001b[0;31m[ERROR]\u001b[0m model said no" }));
+    const gen = await callTool(tool("loki_magic_generate"), { name: "Card" });
+    const said = JSON.parse(gen.text);
+    ok(gen.isError && said.untrusted === true && said.untrusted_content.error.endsWith("[ERROR] model said no"), `the reason was dropped or not marked untrusted: ${gen.text}`);
+    const project = await src("mcp/tools_project.ts");
+    const restore = await callTool(project.PROJECT_TOOLS.find((t: Rec) => t.name === "loki_checkpoint_restore"), { checkpoint_id: "nope" });
+    ok(restore.isError && JSON.parse(restore.text).code === "not_found", `restoring an unknown checkpoint: ${restore.text}`);
+  }
+  finally {
+    run.setLokiBin(null);
+    process.chdir(here);
+  }
+  const c = await open(d, ["--read-only"]);
+  try {
+    ok((await call(c, "loki_task_queue_add", { title: "a", description: "b" })).obj.code === "not_offered" && (await call(c, "nosuch")).obj.code === "invalid_argument", "a tool held back reads as unknown");
+  }
+  finally {
+    await c.close();
+  }
+  const { serveHttp } = await src("mcp/server.ts");
+  const s = await serveHttp(0, {}, {});
+  try {
+    const r = await fetch(`http://127.0.0.1:${s.port}/mcp`, { method: "POST", headers: { "content-type": "application/json" }, body: "{nope" });
+    ok(r.status === 400 && (await r.json() as Rec).error.code === -32700, `a body that is not JSON: ${r.status}`);
+  }
+  finally {
+    await s.close();
+  }
+});
+
 // ---- HTTP transport ----
 await leg("--transport http binds loopback, serves /mcp, and refuses a request without the bearer token when LOKI_MCP_AUTH_TOKEN is set", async () => {
   const { serveHttp } = await src("mcp/server.ts");

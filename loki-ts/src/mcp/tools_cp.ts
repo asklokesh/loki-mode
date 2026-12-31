@@ -20,7 +20,8 @@ export type Transport = (path: string, query: Record<string, string>) => Promise
   status: number;
   body: Uint8Array;
 }>;
-const err = (msg: string): Rec => ({ error: msg });
+// ok:false makes the result an error whatever else the refusal carries
+const err = (msg: string, code = "", hint = ""): Rec => ({ ok: false, error: msg, ...(code ? { code } : {}), ...(hint ? { hint } : {}) });
 
 /** Remove the Hub address, the token, bearer strings and path-like keys from any result. */
 export function scrub(value: unknown, baseUrl = "", token = ""): unknown {
@@ -83,14 +84,14 @@ export class CpClient {
   }
   async get(path: string, query: Record<string, string> = {}, raw = false): Promise<Rec> {
     if (!this.configured)
-      return err("control plane is not configured for this MCP server");
+      return err("control plane is not configured for this MCP server", "not_configured", "Set LOKI_CONTROL_URL to your Hub's address in this MCP server's environment, then restart the server.");
     let status: number;
     let body: Uint8Array;
     try {
       ({ status, body } = await (this.transport ?? ((p, q) => this.defaultTransport(p, q)))(path, { ...query }));
     }
     catch {
-      return err("control plane request failed");
+      return err("control plane request failed", "hub_unreachable", "The Hub did not answer. Start it (loki control serve) or check LOKI_CONTROL_URL, then retry.");
     } // exception text carries the URL; never forward it
     if (body.length > MAX_BODY_BYTES)
       return err("response too large");
@@ -108,7 +109,9 @@ export class CpClient {
       // the Hub's own refusal: its sentence, and the code and state that say what may be done about it
       const d = data && typeof data === "object" ? (data as Rec) : {};
       const m = d["error"];
-      return { ...err(typeof m === "string" ? m : `request failed (${status})`), ...Object.fromEntries(["code", "state"].filter((k) => typeof d[k] === "string").map((k) => [k, d[k]])) };
+      const hint = status === 401 ? "The Hub refused this sign-in. Set LOKI_CONTROL_TOKEN to a current token, or run loki dashboard connect again."
+        : typeof d["state"] === "string" ? `State on the Hub: ${d["state"]}` : "";
+      return { ...err(typeof m === "string" ? m : `request failed (${status})`, "", hint), ...Object.fromEntries(["code", "state"].filter((k) => typeof d[k] === "string").map((k) => [k, d[k]])) };
     }
     return data && typeof data === "object" && !Array.isArray(data) ? (data as Rec) : { data };
   }
@@ -192,7 +195,7 @@ export async function runsCompare(c: CpClient, sa: string, ra: string, sb: strin
   for (const [s, r] of [[sa, ra], [sb, rb]] as const) {
     const d = await runRead(c, s, r);
     if ("error" in d)
-      return out(c, err(`${s}/${r}: ${d["error"]}`));
+      return out(c, { ...d, error: `${s}/${r}: ${d["error"]}` });
     rows.push(Object.fromEntries(keep.map((k) => [k, d[k] ?? null])));
   }
   const num = (x: unknown): x is number => typeof x === "number";

@@ -5,6 +5,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { type ToolDef } from "./contract.ts";
 import { runLokiBin, type LokiExit } from "./tools_run.ts";
+import { maskForModel } from "../util/redact.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Rec = Record<string, any>;
@@ -41,7 +42,10 @@ async function runLoki(args: string[], timeoutMs = CLI_TIMEOUT_MS): Promise<Rec>
   const stdout = r.stdout.trim();
   const stderr = r.stderr.trim();
   if (r.status !== 0)
-    return fail(`loki CLI exited with code ${r.status}`, { command: cmd, stdout, stderr, returncode: r.status });
+    { // an error result carries the message only, so the command's own words go in it, marked untrusted by server.ts
+    const said = maskForModel((stderr || stdout).replace(/\u001b\[[0-9;]*m/g, "")).slice(-600);
+    return fail(`loki CLI exited with code ${r.status}${said ? `: ${said}` : ""}`, { command: cmd, stdout, stderr, returncode: r.status });
+  }
   if (stdout) {
     try {
       const parsed: unknown = JSON.parse(stdout);
@@ -339,9 +343,9 @@ export function extractTokens(root: string): Rec {
   return observed;
 }
 
-const magicTool = (name: string, description: string, params: ToolDef["params"], run: ToolDef["run"]): ToolDef => ({ name, description, params, run, untrusted: ["*"] }); // names, tags and tokens are words out of the project's files
+const magicTool = (name: string, description: string, params: ToolDef["params"], run: ToolDef["run"]): ToolDef => ({ name, description, params, run, untrusted: ["*", "error"] }); // names, tags and tokens are words out of the project's files
 export const MAGIC_TOOLS: readonly ToolDef[] = [
-  magicTool("loki_magic_generate", "Generate a new component from a description.\nUse it to create a Magic Modules component with a name, a description and a target. Returns ok, name, spec_path, react_path or webcomponent_path, version and debate_passed; on failure {ok: false, error}.", [
+  magicTool("loki_magic_generate", "Generate a new component from a description.\nUse it to create a Magic Modules component with a name, a description and a target. Returns ok with what `loki magic generate` printed in stdout and stderr (read the registered entry with loki_magic_get); a failure is an error result whose hint holds the command's last words.", [
     { name: "name", type: "string", required: true, description: "Component name (must match ^[a-zA-Z][a-zA-Z0-9_-]*$)" },
     { name: "description", type: "string", default: "", description: "Natural-language description of what the component does" },
     { name: "target", type: "string", default: "react", description: "react, webcomponent or both" },

@@ -1006,6 +1006,9 @@ labels=""; for p in proved there tested open cap asks stalled forged refused; do
 grep -q 'args: quick --brief=-h' <<< "$(edit "-h")" && ok "editor: a prompt that starts with a dash is the task, never an option" || bad "editor: a dash prompt: $(edit "-h" | head -3)"
 hung="$(edit hang cancel | tail -2 | tr '\n' ' ')"
 [ "$hung" = "label: none stop: cancelled " ] && ok "editor: cancel stops the run and the prompt ends as cancelled" || bad "editor cancel: $hung"
+none="$(edit "")"; folder="$(printf '%s\n' '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}' "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/new\",\"params\":{\"cwd\":\"$ED/fake\",\"mcpServers\":[]}}" '{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":".","mcpServers":[]}}' | bash "$ROOT/bin/loki" acp 2>/dev/null)"
+grep -qx 'label: NOT PROVEN' <<< "$none" && [ "$(grep -c '"code":-32602' <<< "$folder")" = 2 ] \
+    && ok "editor: a prompt with no text still ends with a label, and a session needs a folder's full path" || bad "editor: empty prompt [$none] folders [$folder]"
 # One run end to end: the stand-in editor, loki acp, loki quick, the engine on the stub claude.
 cp -R "$FIX/repo/." "$ED/repo/"; git -C "$ED/repo" init -q -b main; git -C "$ED/repo" config user.name e2e; git -C "$ED/repo" config user.email e2e@example.invalid
 git -C "$ED/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$ED/repo" commit -q -m base

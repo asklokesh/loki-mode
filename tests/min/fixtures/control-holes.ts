@@ -1089,6 +1089,9 @@ await leg("cancelling an agent's task does not stop the same work somebody else 
   }
   ok((await rpc(p2, "CancelTask", { id: ids[1] })).error, "the second task does not stop the first's work");
   eq((await rpc(p1, "GetTask", { id: ids[0] })).result.status.state, "TASK_STATE_SUBMITTED", "still queued");
+  // a protocol error is said in the protocol's own shape. Plants: app.ts without the /v1/a2a answer; a2a.ts reading auth.scheme without the ?.
+  eq((await api(q, "POST", "/v1/a2a", p1, [])).json.error?.code, -32600, "a list is not a request");
+  eq((await rpc(p1, "CreateTaskPushNotificationConfig", { taskId: ids[0], url: "https://example.com/h", authentication: null })).error?.code, -32602, "a null authentication is refused");
 });
 await leg("chat answers and starts only for a matched person with the right to, and leaves other people's yes alone", async () => {
   const env = process.env, { startStandInChat } = await import(join(ROOT, "loki-ts/src/integrations/chat_stand_in.ts"));

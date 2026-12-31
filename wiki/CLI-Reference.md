@@ -187,6 +187,7 @@ transport is unaffected by this variable.
 
 | Environment variable | Effect |
 |----------------------|--------|
+| `LOKI_CONTROL_URL=<address>` | The Hub the `cp_*` and work tools read, for example `http://127.0.0.1:47821`. Without it the `cp_*` tools answer `not_configured`. |
 | `LOKI_MCP_AUTH_TOKEN=<token>` | Optional; `--transport http` only. When set, every HTTP request must send `Authorization: Bearer <token>` or gets `401`. When unset, the HTTP server is loopback-only and unauthenticated (unchanged). No effect on stdio. |
 
 ---
