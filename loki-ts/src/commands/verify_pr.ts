@@ -3171,7 +3171,7 @@ export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pi
 }
 
 /** How a signed statement is checked, away from this machine or on it. */
-export const checkLine = (path: string): string => `Check it anywhere: loki verify --pubkey KEY ${path}, or python3 tools/statement-verify.py --pubkey KEY ${path}. loki receipt key prints the key.`;
+export const checkLine = (path: string): string => `Check it anywhere: loki verify --pubkey KEY ${path}. loki receipt key prints the key.`;
 export const PR_STATEMENT = "verify-pr-statement.dsse.json";
 
 /** The check's statement, signed with this machine's receipt key, beside the result and from its bytes. Null, with one line saying why, when there is none; the verdict stands either way. */
