@@ -178,10 +178,10 @@ worker:
   # HPA, Service, PDB, NetworkPolicy or /workspace claim is rendered.
   enabled: true
   # Seconds Kubernetes waits after SIGTERM before SIGKILL. On SIGTERM
-  # `loki queue work` stops the running item's run and the item is leased
-  # again by another worker; it does not finish the build first. The time
-  # only has to cover that stop. k8s defaults to 30; 1800 is kept for
-  # existing installs and may be lowered.
+  # `loki queue work` leases nothing more and finishes the item it holds,
+  # then exits. An item longer than this grace period is still stopped and
+  # leased again by another worker. k8s defaults to 30; lowering this gives
+  # a running item less time to finish.
   terminationGracePeriodSeconds: 1800
   # WORKER SIZING IS NOT MEASURED. The values below are plausible defaults, not
   # observations, and they are the single most likely cause of a mysterious
