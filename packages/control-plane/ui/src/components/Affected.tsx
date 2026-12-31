@@ -15,7 +15,7 @@ function RowLine({ r }: { r: Row }) {
   const unit = r.unit ? ` ${r.unit}` : "";
   return (
     <li className="lk-sm">
-      <strong>{r.value === null ? "Unknown" : `${r.value}${unit}`}</strong>: {r.what}, from {r.source}{r.stand_in ? " (stand-in)" : ""}.
+      <strong>{r.value === null ? "Unknown" : `${r.value}${unit}`}</strong>: {r.what}, from {r.source}{r.stand_in ? " (test copy)" : ""}.
       {r.read_at ? <> {r.from === "signals" ? "Last received" : "Read"} <Time at={r.read_at} />.</> : null}
       {r.period.from && r.period.to ? <> Signals from <Time at={r.period.from} /> to <Time at={r.period.to} />.</> : null}
       {r.period.window_s ? ` Declared period: ${r.period.window_s} seconds.` : ""}
