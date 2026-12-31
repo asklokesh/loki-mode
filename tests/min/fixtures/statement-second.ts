@@ -45,7 +45,7 @@ const odd = receipt({ assumptions: ["del \u007f high \u00e9 astral \ud83d\ude00 
 const oddRun = run("--pubkey", pub, file("odd.json", envelope(odd)));
 check("U+007F, 1e-7 and key order hash as computeReceiptHash", oddRun.rc === 0, oddRun.out);
 const bare = run("--pubkey", pub, file("bare.json", receipt()));
-check("a bare receipt holds and says its event log was not checked", bare.rc === 0 && bare.out.includes("event log was not checked"), bare.out);
+check("a bare receipt is not checked, and says what was left", bare.rc === 2 && bare.out.includes("Not checked: its event log"), bare.out);
 
 const good = envelope(receipt()), body = Buffer.from(good.payload, "base64");
 body[body.indexOf("run_id") + 10] ^= 1;
@@ -68,12 +68,12 @@ for (const [what, change] of [["key", { someday: true }], ["reading", { reading:
 const own = run("--pubkey", pub, file("own.json", envelope(receipt({ proof: { ...PROOF, candidates: [{ ...candidate, author: "change" }] } }))));
 check("a VERIFIED resting on the change's own test is not verified", own.rc === 4, own.out);
 
-const statement = (predicateType: string, digest: Rec, predicate: Rec): string => file(`${Object.values(digest)[0]}-${Math.random()}.json`, D.signStatement({ _type: D.STATEMENT_TYPE, subject: [{ name: "s", digest }], predicateType, predicate }, key, kid(key)));
-const head = "a".repeat(40), prKey = "https://autonomi.dev/loki/pr-check-key/v1", checked = { head, label: "VERIFIED", limit: null, label_definition_version: 1 };
+const statement = (predicateType: string, digest: Rec, predicate: Rec, name = "s"): string => file(`${Object.values(digest)[0]}-${Math.random()}.json`, D.signStatement({ _type: D.STATEMENT_TYPE, subject: [{ name, digest }], predicateType, predicate }, key, kid(key)));
+const head = "a".repeat(40), prKey = "https://autonomi.dev/loki/pr-check-key/v1", checked = { schema: "loki.pr-check-key/1", head, label: "VERIFIED", limit: null, label_definition_version: 1 };
 const pr = [checked, { ...checked, limit: "not the default branch" }, { ...checked, label_definition_version: 2 }, { ...checked, head: "b".repeat(40) }].map((p) => run("--pubkey", pub, statement(prKey, { gitCommit: head }, p)).rc);
 check("a key-signed pull request check: 0, limited 4, unknown version 4, other commit 1", pr.join(" ") === "0 4 4 1", pr.join(" "));
 const rows = [{ wrong: true, suite: "pass", check: "verified" }, { wrong: true, suite: "fail", check: null }, { wrong: false, suite: "pass", check: "verified" }];
-const planted = (r: unknown[], of: unknown[] = r) => run("--pubkey", pub, statement("https://autonomi.dev/loki/planted/v1", { sha256: createHash("sha256").update(K.canonicalJson(of)).digest("hex") }, { rows: r }));
+const planted = (r: unknown[], of: unknown[] = r) => run("--pubkey", pub, statement("https://autonomi.dev/loki/planted/v1", { sha256: createHash("sha256").update(K.canonicalJson(of)).digest("hex") }, { schema: "loki.planted/1", repository: "o/r", rows: r }, "planted:o/r"));
 const counted = planted(rows), unknown = planted([{ wrong: null, suite: "pass", check: null }]), edited = planted(rows.slice(1), rows);
 check("a planted-fault statement is 4 and prints its counts", counted.rc === 4 && counted.out.includes("wrong: 2\npassed by the tests: 1\npassed by the check: 1\nnot judged: 1\n"), counted.out);
 check("a row nobody judged wrong or not prints unknown, and dropped rows do not hold", unknown.rc === 4 && unknown.out.includes("wrong: unknown") && edited.rc === 1, `${unknown.out} ${edited.rc}`);

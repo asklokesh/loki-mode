@@ -6,6 +6,8 @@ Python 3 standard library only. No network, no subprocess.
   statement-verify.py --pubkey KEY.jwk FILE     FILE: a DSSE envelope, or a bare receipt.json
   statement-verify.py --conformance DIR         DIR holds manifest.json
 
+A bare receipt.json never gets 0: what sits beside it in the run's folder is not checked, so one that would pass gets 2.
+
 The first line is the answer. Exit codes (the specification's "Results"): 0 holds and the label passes, 1 does not hold,
 2 not checked, 4 holds and the label does not pass, 64 usage. Get the key from the signer by another road, never from the statement.
 """
@@ -24,6 +26,8 @@ STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 RECEIPT_TYPE = "https://autonomi.dev/loki/receipt/v10"
 PR_KEY_TYPE = "https://autonomi.dev/loki/pr-check-key/v1"
 PLANTED_TYPE = "https://autonomi.dev/loki/planted/v1"
+PR_KEY_SCHEMA = "loki.pr-check-key/1"
+PLANTED_SCHEMA = "loki.planted/1"
 SIGSTORE = "application/vnd.dev.sigstore.bundle"
 MAX_DEPTH = 256
 LABEL_DEFINITION_VERSION = 1
@@ -524,7 +528,6 @@ def subject_digest(statement):
 
 def planted_counts(rows):
     """Counts from the rows. A count that needs a value nobody recorded is unknown."""
-    rows = [r if isinstance(r, dict) else {} for r in rows]
     if any(not isinstance(r.get("wrong"), bool) for r in rows):
         wrong = None
     else:
@@ -554,17 +557,24 @@ def check_statement(statement, key):
             raise Answer(1, "the subject is not the receipt's commit and tree")
         check_receipt(predicate, key)
     elif kind == PR_KEY_TYPE:
+        if predicate.get("schema") != PR_KEY_SCHEMA:
+            raise Answer(1, "the statement's schema is not " + PR_KEY_SCHEMA)
         head = predicate.get("head")
-        if not isinstance(head, str) or digest.get("gitCommit") != head:
+        if not isinstance(head, str) or not re.fullmatch("[0-9a-f]{40,64}", head) or digest.get("gitCommit") != head:
             raise Answer(1, "the subject is not the checked commit")
         version = predicate.get("label_definition_version")
         if not (predicate.get("label") == "VERIFIED" and "limit" in predicate and predicate["limit"] is None
                 and type(version) is float and version == LABEL_DEFINITION_VERSION):
             raise Answer(4, "the label is %s" % clean(predicate.get("label")))
     else:
-        rows = predicate.get("rows")
-        if not isinstance(rows, list) or digest.get("sha256") != sha256_hex(canonical(rows)):
-            raise Answer(1, "the subject is not the hash of the rows")
+        if predicate.get("schema") != PLANTED_SCHEMA:
+            raise Answer(1, "the statement's schema is not " + PLANTED_SCHEMA)
+        rows, repository = predicate.get("rows"), predicate.get("repository")
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise Answer(1, "the statement holds no list of rows")
+        if (not isinstance(repository, str) or statement["subject"][0].get("name") != "planted:" + repository
+                or digest.get("sha256") != sha256_hex(canonical(rows))):
+            raise Answer(1, "the subject does not match the rows")
         raise Answer(4, "a planted-fault statement has no label", planted_counts(rows))
 
 
@@ -586,12 +596,14 @@ def verify(path, keyfile):
         if any(k in value for k in ("payloadType", "payload", "signatures")):
             check_statement(open_envelope(value, key), key)
         else:
-            note = ["A bare receipt: its event log was not checked."]
+            note = ["A bare receipt. Not checked: its event log and the log's seal, the Wall files, the screenshots, "
+                    "an attestation bundle beside it, and the receipts of a group's parts."]
             if value.get("schema") not in ("loki.v10.receipt/1", "loki.v10.group/1"):
                 raise Answer(1, "this is not a receipt schema this tool knows")
             if value["schema"] == "loki.v10.group/1" and not isinstance(value.get("group"), dict):
                 raise Answer(1, "a group receipt has no group section")
             check_receipt(value, key, bare=True)
+            raise Answer(2, "the receipt's own hash, signature and label hold, and what it rests on beside it was not read")
     except Answer as a:
         return a.code, ["%s: %s." % (WORDS[a.code], a.why)] + a.more + note
     except (RecursionError, MemoryError):
@@ -609,15 +621,18 @@ def conformance(folder):
         return 2
     lines, apart, agreed, compared = [], [], 0, 0
     for name, kind, listed, given in rows:
-        if kind != "receipt":
+        if kind == "pull-request":
             apart.append("  %s  listed %s  Sigstore: not checked by this tool" % (clean(name), listed))
             continue
-        code, _ = verify(os.path.join(folder, name), os.path.join(folder, given.get("public_key", "")))
         compared += 1
+        if kind not in ("receipt", "pr-check-key", "planted"):
+            lines.append("  %s  listed %s  unknown statement kind %s  DIFFERS" % (clean(name), listed, clean(kind)))
+            continue
+        code, _ = verify(os.path.join(folder, name), os.path.join(folder, given.get("public_key", "")))
         agreed += code == listed
         lines.append("  %s  listed %s  here %s%s" % (clean(name), listed, code, "" if code == listed else "  DIFFERS"))
     good = compared > 0 and agreed == compared
-    print("%d of %d receipt cases agree; %d Sigstore cases were not checked." % (agreed, compared, len(apart)))
+    print("%d of %d key-signed cases agree; %d Sigstore cases were not checked." % (agreed, compared, len(apart)))
     print("\n".join(lines + apart))
     return 0 if good else 1
 
