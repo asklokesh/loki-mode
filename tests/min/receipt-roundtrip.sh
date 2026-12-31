@@ -2325,7 +2325,7 @@ grep -qF "holds no record of a check that fails without the change" <(tr -s ' \n
 
 # statement-second.ts: tools/statement-verify.py, a verifier that shares no code with Loki, against statements Loki writes.
 second="$(cd "$ROOT" && bun tests/min/fixtures/statement-second.ts "$ROOT" "$T/second" 2>&1)"
-[ "$(grep -c '^PASS: ' <<< "$second")" = 15 ] && ! grep -q '^FAIL' <<< "$second" && ok "SPEC the second verifier (tools/statement-verify.py) gives the listed answers" || bad "SPEC second verifier: $(tr '\n' '|' <<< "$second" | cut -c1-600)"
+[ "$(grep -c '^PASS: ' <<< "$second")" = 17 ] && ! grep -q '^FAIL' <<< "$second" && ok "SPEC the second verifier (tools/statement-verify.py) gives the listed answers" || bad "SPEC second verifier: $(tr '\n' '|' <<< "$second" | cut -c1-600)"
 
 # F849: the proof as files (receipt_surface.ts buildProofFolder, proofFilesNote; loki receipt files).
 cat > "$T/proof-files.ts" <<'TS'

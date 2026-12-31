@@ -284,7 +284,7 @@ def _strings(value):
 
 def readable(c):
     """Is every key and word of this candidate one this rule knows, with the type it expects?"""
-    if not isinstance(c, dict) or not set(c) <= CANDIDATE_KEYS:
+    if not isinstance(c, dict) or not set(c) <= CANDIDATE_KEYS or "rests_on" not in c:
         return False
     words = (("reading", READINGS), ("author", AUTHORS), ("before", BEFORE), ("standin", STANDIN), ("after", AFTER))
     if not isinstance(c.get("id"), str) or not all(isinstance(c.get(k), str) and c[k] in table for k, table in words):
@@ -339,7 +339,7 @@ def _everywhere(lists):
 
 
 def _text(value):
-    return isinstance(value, str) and value.strip() != ""
+    return isinstance(value, str) and re.fullmatch(_SPACE + "*", value) is None
 
 
 def proof_stands(candidates):
@@ -372,7 +372,7 @@ def runs_place(c, place):
     ran, kept = c.get("kept_lines_ran") or [], (c.get("rests_on") or {}).get("kept", [])
     if place is None:
         return bool(ran or kept)
-    path, symbol = (place.get("path"), place.get("symbol")) if isinstance(place, dict) else (None, None)
+    path, symbol = place["path"], place.get("symbol")
     return any(line.startswith("%s:" % path) for line in ran) or (
         bool(symbol) and any(n == symbol or re.split(r"[.:#/]", n)[-1] == symbol for n in kept))
 
@@ -387,8 +387,10 @@ def defect_open(d, tree, candidates):
     if tree == "" or closed["tree"] != tree:
         return True
     place = d.get("place")
+    if place is not None and not (isinstance(place, dict) and isinstance(place.get("path"), str)):
+        return True  # a finding whose place cannot be read stays open
     if closed.get("how") == "fixed":
-        path = place.get("path") if isinstance(place, dict) else None
+        path = None if place is None else place["path"]
         return not (closed["edited"] and (place is None or path in closed["edited"]))
     if closed.get("how") == "disproved":
         return not any(isinstance(k, dict) and d["id"] in str(k.get("id")) and stands(k) and runs_place(k, place) for k in candidates)
@@ -424,7 +426,8 @@ def block_stands(block, receipt, top):
     if isinstance(children, list):
         if not children or not all(block_stands(c, receipt if top else {}, False) for c in children):
             return False
-        inner = [k for c in children for k in (c.get("candidates") or [])]
+        # As a part is judged: it has no supply block, so its scan checks do not count, and one built from parts hands none up.
+        inner = [k for c in children if not isinstance(c.get("children"), list) for k in (c.get("candidates") or []) if k["reading"] != "scan"]
         return ledger is None or not any(defect_open(d, tree, inner) for d in ledger)
     if candidates is None:
         return False
@@ -454,7 +457,7 @@ def judge_receipt(receipt):
 
 # ---- the three kinds of statement --------------------------------------------------------------------------------------------
 
-def check_receipt(receipt, key):
+def check_receipt(receipt, key, bare=False):
     """Steps 5 to 7."""
     public, kid = key
     computed = receipt_hash(receipt)
@@ -474,6 +477,8 @@ def check_receipt(receipt, key):
         raise Answer(1, "the receipt's signature does not verify")
     if not isinstance(payload, dict) or payload.get("receipt_sha256") != computed:
         raise Answer(1, "the receipt's signature names another hash")
+    if bare and "kid" in verification and verification["kid"] != header.get("kid"):
+        raise Answer(1, "verification.kid is not the key named in the signature")
     judge_receipt(receipt)
 
 
@@ -483,7 +488,7 @@ def open_envelope(envelope, key):
     signatures = envelope.get("signatures")
     if set(envelope) != {"payloadType", "payload", "signatures"} or not isinstance(signatures, list):
         raise Answer(1, "the envelope does not have exactly the fields DSSE defines")
-    if any(isinstance(s, dict) and not set(s) <= {"keyid", "sig"} for s in signatures):
+    if any((isinstance(s, dict) and not set(s) <= {"keyid", "sig"}) or (isinstance(s, list) and s) for s in signatures):
         raise Answer(1, "a signature holds a field DSSE does not define")
     if envelope["payloadType"] != PAYLOAD_TYPE or not isinstance(envelope["payload"], str):
         raise Answer(1, "the payload type is not the in-toto one")
@@ -545,7 +550,7 @@ def check_statement(statement, key):
     digest = subject_digest(statement)
     if kind == RECEIPT_TYPE:
         head = predicate.get("head_sha")
-        if not isinstance(head, str) or digest.get("gitCommit") != head or ("gitTree" in digest and digest["gitTree"] != predicate.get("tree")):
+        if not isinstance(head, str) or digest.get("gitCommit") != head or ("gitTree" in digest and ("tree" not in predicate or digest["gitTree"] != predicate["tree"])):
             raise Answer(1, "the subject is not the receipt's commit and tree")
         check_receipt(predicate, key)
     elif kind == PR_KEY_TYPE:
@@ -586,7 +591,7 @@ def verify(path, keyfile):
                 raise Answer(1, "this is not a receipt schema this tool knows")
             if value["schema"] == "loki.v10.group/1" and not isinstance(value.get("group"), dict):
                 raise Answer(1, "a group receipt has no group section")
-            check_receipt(value, key)
+            check_receipt(value, key, bare=True)
     except Answer as a:
         return a.code, ["%s: %s." % (WORDS[a.code], a.why)] + a.more + note
     except (RecursionError, MemoryError):
