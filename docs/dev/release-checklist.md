@@ -293,6 +293,8 @@ Treat `publish-npm` success as an upload receipt. Public reads can lag by more t
 
 For delayed visibility, confirm the run, commit, failed step and public package state. After the run ends, retry only the failed verifier with `gh run rerun <run-id> --job <verify-npm-registry-job-id>`. Its dependent MCP publication and channel checks can run again. Stop on a digest or revision mismatch and investigate the original inputs. Never force a new publication, move tags by hand or unpublish.
 
+Tags move only to a version whose tarball the registry serves. After a later release proves its own version, `recheck-npm-registry` reads once each version npm accepted in the last 90 days that no run has seen served, and lists it as served with the recorded sha256, still missing, or unknown. A wrong digest fails that job. Versions published before this record existed are not listed.
+
 ### Distribution Channel Checklist
 
 | Channel | Dashboard API | Control Plane | Skills/References |
