@@ -29,14 +29,14 @@ import { signReceipt } from "../util/receipt_signer.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { blindDirOf, repoRecord } from "../util/repo_record.ts";
-import { loadRunOutputs, policyRootDir } from "../util/run_outputs.ts";
+import { lastCheckOf, loadRunOutputs, policyRootDir, resultOfRun } from "../util/run_outputs.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { guessRunner, isTestFile, isTestSidePath } from "../util/test_file_text.ts";
 import { BLIND_REPORT, saveWorkRecord, type TestHistory, workRefOfRun } from "../util/work_record.ts";
 import { latestRunId } from "../commands/run_status.ts";
 import { readEvents } from "./events.ts";
 import { errorsById } from "./failures.ts";
-import { readReceiptJson, readRunResult } from "./hold_labels.ts";
+import { readReceiptJson } from "./hold_labels.ts";
 import { createSessionRunner, type EmitFn, resolveModel } from "./session.ts";
 import { type BlindFile, blindModel, type BlindWritten, changedSurface, keepBlind, requestOnly, writeBlind, type Writer } from "./stages/blind.ts";
 import { RealBaseTestRunner } from "./stages/wall.ts";
@@ -146,6 +146,13 @@ export function lineStates(lines: readonly string[], tests: readonly TestResult[
 /** Holds of version 1 that only say who wrote the proof. A blind test answers them; every other hold keeps version 2 where version 1 is. */
 export const WHO_PROVED: ReadonlySet<string> = new Set(["no agent-independent proof", "only agent-authored tests", "no fail-then-pass test"]);
 export type LabelWord = "VERIFIED" | "TESTED" | "NOT_PROVEN" | "FAILED";
+/** Holds found after the receipt was sealed (hold_labels.ts: the pull request, the merge, the last check, the scan before the push). They are only in result.json. */
+const LATE_HOLDS: ReadonlySet<string> = new Set(["pull request scope", "branch does not merge", "check fails", "check not compared", "secret match", "secret file name", "security scan"]);
+/** What holds version 1: the receipt's held_by and the late holds of the run's result. */
+export function v1Held(receipt: Record<string, unknown>, left: readonly { kind: string }[]): string[] {
+  const sealed = Array.isArray(receipt["held_by"]) ? (receipt["held_by"] as { kind?: unknown }[]).map((h) => String(h?.kind ?? "")) : [];
+  return [...sealed, ...left.map((i) => i.kind).filter((k) => LATE_HOLDS.has(k))];
+}
 /** Version 2's label. A line that is not shown gives TESTED at best and never FAILED: FAILED stays what version 1 measured. Pure. */
 export function labelV2(v1: { label: string; held: readonly string[] }, states: readonly LineState[]): LabelWord {
   const was = currentLabel(v1.label).replace("NOT PROVEN", "NOT_PROVEN");
@@ -535,8 +542,21 @@ export async function labelV2Cmd(args: readonly string[], inject: { sessions?: S
     else process.stdout.write(`run: ${runId}\n${statementLines(s, history()).join("\n")}\nstatement: ${file}\n`);
     return 0;
   };
+  // Version 1 as it stands now: the last check can fail after an earlier statement, and while it runs nothing has compared it yet.
+  const result = resultOfRun(runDir, runId), checking = lastCheckOf(runDir, runId) === "running" ? ["check not compared"] : [];
+  const v1 = { label: result?.label ?? currentLabel(String(receipt["verdict"] ?? "")), held: [...v1Held(receipt, result?.left ?? []), ...checking] };
   const earlier = asked.fresh ? null : (readReceiptJson(file) as unknown as LabelV2Statement | null);
-  if (earlier?.schema === LABEL_V2_SCHEMA && earlier.head_sha === headSha && earlier.writers >= asked.writers) return show(earlier);
+  if (earlier?.schema === LABEL_V2_SCHEMA && earlier.head_sha === headSha && earlier.writers >= asked.writers) {
+    // The measurement stands. Only what version 1 holds can have moved, so it is read again from the stored lines, with no session.
+    const label = labelV2(v1, earlier.lines), best = labelV2(v1, earlier.lines.map((l) => ({ ...l, state: "shown" as const })));
+    const was = earlier.combinations, kept = <T extends LabelWord | null>(c: T): T | LabelWord => (c === "VERIFIED" && best !== "VERIFIED" ? best : c);
+    const combinations: Combinations = { one_writer: kept(was.one_writer), one_writer_revert: kept(was.one_writer_revert), two_writers_revert: kept(was.two_writers_revert) };
+    if (label === earlier.label && v1.label === earlier.version_1_label && JSON.stringify(combinations) === JSON.stringify(was)) return show(earlier);
+    const { statement_sha256: _hash, verification: _signed, ...rest } = earlier as LabelV2Statement & Record<string, unknown>;
+    const again: LabelV2Statement = { ...rest, label, version_1_label: v1.label, combinations };
+    if (!checking.length) atomicWriteJson(file, sealStatement(again)); // a check still running is not written down as its answer
+    return show(again);
+  }
 
   const rp = resolveRunProvider(undefined, process.env, repoDir);
   if (rp.refusal) return no(rp.refusal.trim(), 2);
@@ -560,8 +580,6 @@ export async function labelV2Cmd(args: readonly string[], inject: { sessions?: S
   (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] = true; // cli.ts leaves the stop to this command, so its two checkouts are removed
   for (const sig of ["SIGINT", "SIGTERM"] as const) process.once(sig, () => stop.abort());
   process.stderr.write(`loki: measuring run ${runId} by label definition version 2: ${asked.writers} blind test writer${asked.writers === 1 ? "" : "s"}, ${lines.length} line${lines.length === 1 ? "" : "s"}. Its label does not change.\n`);
-  const held = Array.isArray(receipt["held_by"]) ? (receipt["held_by"] as { kind?: unknown }[]).map((h) => String(h?.kind ?? "")) : [];
-  const v1 = { label: readRunResult(runDir, runId)?.label ?? currentLabel(String(receipt["verdict"] ?? "")), held };
   let statement: LabelV2Statement;
   try {
     statement = await labelV2Statement({ runId, repoDir, baseSha, headSha, receiptSha256: typeof receipt["receipt_sha256"] === "string" ? receipt["receipt_sha256"] : null, v1, request: task, lines, writers: asked.writers, provider: rp.provider, sessions, signal: stop.signal, spent: () => (unpriced ? null : usd), dir, ...(inject.run ? { run: inject.run } : {}) });

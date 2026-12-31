@@ -10,6 +10,7 @@ import { BuiltChapters } from "./Book";
 import { CouldNotRead } from "./Holes";
 import { hasLocalRehearsalLearning, Learning, LocalRehearsalLearning, OfflineLearning } from "./Learning";
 import { KnowledgeFolder } from "./KnowledgeFolder";
+import { repoId, SystemMap } from "./SystemMap";
 import { firstSentence } from "./QuestionCard";
 import { Tile, Tiles } from "./Chart";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
@@ -17,6 +18,9 @@ import { DataTable, FilterBar, type Column } from "./Table";
 import { StateWord, type Weight } from "./LabelWord";
 
 const KIND: Record<KnownSource["kind"], string> = { code: "Repository on this computer", code_host: "Issues and reviews", tracker: "Tickets", documents: "Documents" };
+// The server sends this with a fact whose owner or dates it has something to say about.
+declare module "../api" { interface KnownFact { terms_words?: string } }
+
 const STATE: Record<FactState, { word: string; weight?: Weight; means: string }> = {
   current: { word: "Fresh", means: "Nothing it is about has changed since." },
   stale: { word: "Stale", weight: "look", means: "What it is about has changed since. It is marked whenever it is used." },
@@ -47,6 +51,7 @@ const factColumns: Column<KnownFact>[] = [
       <>
         {link ? <a className="lk-name" href={link} target="_blank" rel="noopener noreferrer">{title}</a> : <span className="lk-name">{title}</span>}
         {f.state !== "current" && f.why_stale ? <span className="lk-f3 lk-xs lk-line">{f.why_stale}</span> : null}
+        {f.terms_words ? <span className="lk-f3 lk-xs lk-line">{f.terms_words}</span> : null}
         {more || f.path ? <details><summary className="lk-tap">Details</summary><pre className="lk-code lk-long">{[f.path, more ? f.text.slice(0, 2000) : null].filter(Boolean).join("\n\n")}</pre></details> : null}
       </>
     );
@@ -101,7 +106,7 @@ export function KnowledgeView({ sources, map, scope, facts, err, loading, busy, 
   else if (err?.status === 409) body = <><Empty icon="clock" title="Checked too long ago" action={<Button kind="main" busy={busy !== null} onClick={() => onSync(null)}>Read them again</Button>}>Who may read these sources was checked too long ago, so nothing is shown until it is checked again.</Empty><details><summary className="lk-tap">Details</summary><pre className="lk-code lk-long">{err.message}</pre></details>{said}</>;
   else if (err && !facts) body = <ErrorNote what={err.message} who="The Hub may be down." action={<Button onClick={onRetry}>Try again</Button>} />;
   else if (!sources || !facts) body = <Loading what="Reading what is known" rows={5} />;
-  else if (sources.length === 0) body = <Empty icon="book" title="Nothing to learn from yet">Loki has not been connected to a folder or a place such as a code host to learn from. Connect one in Settings, Connections.</Empty>;
+  else if (sources.length === 0) body = <Empty icon="book" title="Nothing to learn from yet">Loki has not been connected to a folder or a place such as a code host to learn from. <a href={href.hub("repos")}>Add a repository</a>.</Empty>;
   else body = (
     <>
       <div className="lk-pad">
@@ -109,6 +114,7 @@ export function KnowledgeView({ sources, map, scope, facts, err, loading, busy, 
       {facts.measured ? <p className="lk-f3 lk-xs">Measured <Time at={facts.measured.at} /> on cases Loki plants to catch itself. They say nothing about the facts below.</p> : null}
       {said}
       {map ? <Dependencies map={map} scope={scope} /> : null}
+      {map ? <SystemMap scope={scope} /> : null}
       <Fold label="Where it comes from" open={fold} onToggle={() => setFold((o) => !o)} count={sources.length} />
       {fold ? <><DataTable label="Sources" flush columns={sourceColumns(onSync, busy)} rows={[...sources]} rowId={(x) => x.id} summary={(x) => ({ title: x.name, facts: `${KIND[x.kind] ?? x.kind} · ${x.items.current} fresh · ${x.items.stale} stale` })} />
         <div><Button small busy={busy === "all"} disabled={busy !== null} onClick={() => onSync(null)}>Read all again</Button></div></> : null}
@@ -129,8 +135,7 @@ export function KnowledgeView({ sources, map, scope, facts, err, loading, busy, 
 const errOf = (e: unknown): { status: number; message: string } => ({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message });
 /** The sources named for one repository. */
 export const mineOf = (repo: string, sources: readonly KnownSource[]): KnownSource[] => {
-  const id = (s: string): string => s.toLowerCase().replace(/^(?:github:|github\.com\/)/, "");
-  const exact = sources.filter((x) => (x.kind === "code" || x.kind === "code_host") && id(x.name) === id(repo));
+  const exact = sources.filter((x) => (x.kind === "code" || x.kind === "code_host") && repoId(x.name) === repoId(repo));
   return exact.sort((a, b) => Number(a.kind !== "code") - Number(b.kind !== "code"));
 };
 
@@ -145,7 +150,7 @@ export function KnowledgeLine({ noCopy = false, ...p }: AboutLineProps & { noCop
     getKnownSources().then((a) => { if (live) setN(mineOf(p.repo, a.sources).length); }, () => { if (live) setBroken(true); });
     return () => { live = false; };
   }, [p.repo, p.open, again, exactLearning]);
-  const quiet = n === null && broken ? <CouldNotRead onRetry={() => setAgain((k) => k + 1)} /> : noCopy && n === 0 ? <>Connect its folder to read this. <a href={href.settings("connections")}>Open Connections</a></> : null;
+  const quiet = n === null && broken ? <CouldNotRead onRetry={() => setAgain((k) => k + 1)} /> : noCopy && n === 0 ? <>Add its repository to read this. <a href={href.hub("repos")}>Open Repositories</a></> : null;
   return (
     <FoldLine label="What Loki knows" state={!exactLearning && n ? `${n} source${n === 1 ? "" : "s"} read` : null}
       quiet={exactLearning ? undefined : quiet} open={p.open} onToggle={p.onToggle}>
@@ -217,7 +222,7 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
     setMsg({ t: "Reading the sources again. A large repository can take some minutes.", bad: false });
     syncKnowledge(id).then(() => setMsg({ t: "Read again.", bad: false }), (e: Error) => setMsg({ t: e.message, bad: true })).finally(() => { setBusy(null); retry(); });
   };
-  if (repo && mine && mine.length === 0 && !loading) return <Empty small icon="book" title="No facts have been read from its sources yet" action={<Button href={href.settings("connections")}>Open Connections</Button>}>Connect its folder in Settings, Connections, and Loki reads its facts from there.</Empty>;
+  if (repo && mine && mine.length === 0 && !loading) return <Empty small icon="book" title="No facts have been read from its sources yet" action={<Button href={href.hub("repos")}>Open Repositories</Button>}>Add its repository, and Loki reads its facts from there.</Empty>;
   return <KnowledgeView sources={mine ?? sources} map={map} scope={scoped(sources ?? [])?.["source"]} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0}
     bar={<FilterBar filters={filtersOf(specs, route.query, setQuery)} search={{ value: values["q"] ?? "", onChange: (v) => setQuery({ q: v || null }), placeholder: "Search facts" }} />} />;
 }

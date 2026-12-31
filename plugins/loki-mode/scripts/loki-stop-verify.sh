@@ -37,7 +37,7 @@ command -v git >/dev/null 2>&1 || allow
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || allow
 
 # Nothing changed: nothing the agent could have broken.
-[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] || allow
+[ -n "$(git status --porcelain --untracked-files=normal 2>/dev/null)" ] || allow
 
 limit="${LOKI_STOP_VERIFY_TIMEOUT:-20}"
 out_file="$(mktemp "${TMPDIR:-/tmp}/loki-stop-verify.XXXXXX")" || allow

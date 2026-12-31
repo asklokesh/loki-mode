@@ -62,7 +62,7 @@ Line counts approximate; re-run `wc -l` for exact.
 |---|---|---|
 | `autonomy/loki` | `wc -l` | The commands that still run in bash (dispatch at `loki:main`) |
 | `autonomy/lib/project_registry.py` | `wc -l` | The project list the bash CLI writes (`~/.loki/dashboard/projects.json`) |
-| `loki-ts/src/mcp/server.ts` | `wc -l` | MCP server with up to 41 tools, 2 resources and 2 prompts. See [MCP capabilities](mcp-capabilities.md). |
+| `loki-ts/src/mcp/server.ts` | `wc -l` | MCP server with up to 46 tools, 2 resources and 2 prompts. See [MCP capabilities](mcp-capabilities.md). |
 | `providers/loader.sh` | ~185 | Provider loader |
 
 ### Key Function Lookup

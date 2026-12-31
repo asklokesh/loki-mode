@@ -39,17 +39,20 @@ need git
 need bun
 [ -f "$ROOT/loki-ts/dist/loki.js" ] || { echo "wide: loki-ts/dist is not built (scripts/local-ci.sh builds it), skipped"; exit 0; }
 
-# A wide change answering what owners ask on its open pull requests (fixtures/wide-answer.ts), over the stand-in forge.
-mkdir -p "$T/wide-answer/home"
-ans="$(HOME="$T/wide-answer/home" bun "$ROOT/tests/min/fixtures/wide-answer.ts" "$ROOT" "$T/wide-answer" 2>&1)"; arc=$?
-while IFS= read -r line; do
-    case "$line" in
-        PASS\ *) ok "wide answer: ${line#PASS }" ;;
-        FAIL\ *) bad "wide answer: ${line#FAIL }" ;;
-    esac
-done <<< "$ans"
-[ "$arc" = 0 ] || bad "wide-answer ended with exit $arc: $(printf '%s' "$ans" | grep -v '^PASS ' | tail -4 | tr '\n' ' ')"
-case "$ans" in *"PASS "*) ;; *) bad "wide-answer printed no leg" ;; esac
+# A wide change answering what owners ask on its open pull requests (fixtures/wide-answer.ts), and bringing up to date one that conflicts with its
+# base (fixtures/wide-conflict.ts), over the stand-in forge.
+for d in answer conflict; do
+    mkdir -p "$T/wide-$d/home"
+    ans="$(HOME="$T/wide-$d/home" bun "$ROOT/tests/min/fixtures/wide-$d.ts" "$ROOT" "$T/wide-$d" 2>&1)"; arc=$?
+    while IFS= read -r line; do
+        case "$line" in
+            PASS\ *) ok "wide $d: ${line#PASS }" ;;
+            FAIL\ *) bad "wide $d: ${line#FAIL }" ;;
+        esac
+    done <<< "$ans"
+    [ "$arc" = 0 ] || bad "wide-$d ended with exit $arc: $(printf '%s' "$ans" | grep -v '^PASS ' | tail -4 | tr '\n' ' ')"
+    case "$ans" in *"PASS "*) ;; *) bad "wide-$d printed no leg" ;; esac
+done
 
 CO="$T/company"
 made="$(bash "$ROOT/tests/fixtures/wide/make_company.sh" "$CO" 2>&1)"; mrc=$?

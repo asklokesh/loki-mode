@@ -13,6 +13,8 @@ import { realpathSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { eq } from "drizzle-orm";
 import type { Context } from "hono";
+import { makeAgreement } from "../../../../../loki-ts/src/plan/agreement.ts";
+import { actorLabel, HUB_SERVICE } from "../actor.ts";
 import { localRepos } from "../../db/schema.ts";
 import { audit } from "../audit.ts";
 import { commandFailed } from "../error_words.ts";
@@ -193,7 +195,11 @@ export function registerContract(ctx: RouteCtx, seams: ContractSeams = {}): void
       return refuse(422, no.error, "dry_run_failed", `exit ${r.exit ?? "none"}: ${reason}`, { reason, exit: r.exit, ...(no.command_said ? { command_said: no.command_said } : {}) });
     }
     const t = now(), id = `ctr_${randomBytes(12).toString("hex")}`;
-    const view = { ok: true, id, created_at: new Date(t).toISOString(), expires_at: new Date(t + CONTRACT_TTL_MS).toISOString(), input, repo: basename(plan.cwd), ...(planned.newApp ? { new_app: planned.newApp, folder: plan.cwd } : {}), options, command: plan.argv.slice(1).join(" "), acceptance: parsed.acceptance, merges: parsed.merges, estimate: parsed.estimate, estimate_line: parsed.estimate_line, cannot: parsed.cannot, raw: parsed.raw };
+    // What the start would be made under, read as routes/start.ts reads it for /v1/start/check: from the words (--brief). An issue is read by the run.
+    const words = plan.argv.indexOf("--brief"), who = actorLabel();
+    const agreed = words >= 0 ? { agreement: makeAgreement({ goal: plan.argv[words + 1]!, requester: who === HUB_SERVICE ? null : who }) }
+      : { agreement: null, agreement_say: "The agreement is read from the issue when the run starts." };
+    const view = { ...agreed, ok: true, id, created_at: new Date(t).toISOString(), expires_at: new Date(t + CONTRACT_TTL_MS).toISOString(), input, repo: basename(plan.cwd), ...(planned.newApp ? { new_app: planned.newApp, folder: plan.cwd } : {}), options, command: plan.argv.slice(1).join(" "), acceptance: parsed.acceptance, merges: parsed.merges, estimate: parsed.estimate, estimate_line: parsed.estimate_line, cannot: parsed.cannot, raw: parsed.raw };
     for (const [k, o] of store) if (o.owner === ownerKey() && o.newApp !== undefined && o.state === "ready") { store.delete(k); if (o.plan.cwd !== plan.cwd) release(o); } // a new preview of a new app replaces the one before it
     store.set(id, { id, owner: ownerKey(), created: t, expires: t + CONTRACT_TTL_MS, input, repoArg, newApp: appArg, options, plan, view, state: "ready" });
     audit(db, { kind: "contract.preview", target: id, result: "ok", detail: view.command });

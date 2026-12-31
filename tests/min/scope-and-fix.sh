@@ -551,6 +551,34 @@ console.log([
   off(() => x(S("pkg/x/x.go", "pkg/y/x_reach_test.go"))),
 ].join(" | "));' 2>&1)"
 [ "$TKR" = "- | - | packages/b/src/b.test.ts | - | pkg/y/y_test.go | - | - | packages/e2e/src/a.test.ts | pkg/y/x_reach_test.go" ] && ok "TK J3 keeps a test that imports the changed code (package name, relative path, Go import path), still drops one that does not; Python src-layout and Rust tests/ are never candidates; =0 restores the drop ($TKR)" || bad "TK J3 reach gave: $TKR"
+# J3 on a file the person had untracked before the run and the run edited: left out of the commit, kept on disk. Plant: seal.ts commitStage: drop `&& !theirs.has(f)`
+# (reads "gone").
+OU="$T/own-untracked"; rm -rf "$OU"; mkdir -p "$OU/repo/packages/a/src" "$OU/repo/packages/b/src" "$OU/run"
+printf '{"name":"root","private":true,"workspaces":["packages/*"]}\n' > "$OU/repo/package.json"; printf '{"name":"@acme/a"}\n' > "$OU/repo/packages/a/package.json"; printf '{"name":"@acme/b"}\n' > "$OU/repo/packages/b/package.json"
+printf 'export const a = 1;\n' > "$OU/repo/packages/a/src/a.ts"; printf 'x\n' > "$OU/repo/packages/b/src/b.ts"
+git -C "$OU/repo" init -q -b main; git -C "$OU/repo" config user.name t; git -C "$OU/repo" config user.email t@example.invalid; git -C "$OU/repo" add -A; git -C "$OU/repo" commit -q -m base
+OUR="$(cd "$ROOT/loki-ts" && OU="$OU" bun -e '
+import { existsSync, readFileSync, writeFileSync } from "node:fs"; import { execFileSync } from "node:child_process";
+const { commitStage } = await import("./src/engine10/stages/seal.ts"), p = await import("./src/e10ext/preexisting_dirty.ts");
+const R = `${process.env.OU}/repo`, git = (...a) => execFileSync("git", ["-C", R, ...a]).toString().trim(), mine = "packages/b/src/mine.test.ts";
+writeFileSync(`${R}/${mine}`, "mine\n");
+const intake = { title: "t", task: "fix a", preexisting_untracked: p.untrackedAtIntake(R), preexisting_untracked_blobs: p.snapshotUntracked(R) };
+writeFileSync(`${R}/${mine}`, "mine, edited by the run\n"); writeFileSync(`${R}/packages/a/src/a.ts`, "export const a = 2;\n"); writeFileSync(`${R}/packages/a/src/a.test.ts`, "test\n"); // the change keeps a test of its own, so J3 runs
+const r = await commitStage.run({ repoDir: R, runDir: `${process.env.OU}/run`, runId: "e10-own", branch: "main", baseSha: git("rev-parse", "HEAD"), provider: "claude", model: "sonnet", emit: () => {}, outputs: () => ({ intake }) });
+console.log(r.status, existsSync(`${R}/${mine}`) ? readFileSync(`${R}/${mine}`, "utf8").trim() : "gone", "|", git("show", "--name-only", "--format=", "HEAD"));' 2>&1)"
+[ "$OUR" = $'completed mine, edited by the run | packages/a/src/a.test.ts\npackages/a/src/a.ts' ] && ok "J3 scope: a file the person had untracked before the run is left out of the commit and stays on disk" || bad "J3 own untracked file gave: $OUR"
+# The same file when only a check run rewrote it (regenerated.json). Plant: seal.ts commitStage: pass regen0 whole to guardRegenDrops (reads "gone").
+git -C "$OU/repo" reset -q --hard HEAD~1; git -C "$OU/repo" clean -qfd; mkdir -p "$OU/run2"; printf '{"paths":["packages/a/src/cache.json"]}\n' > "$OU/run2/regenerated.json"
+OURG="$(cd "$ROOT/loki-ts" && OU="$OU" bun -e '
+import { existsSync, writeFileSync } from "node:fs"; import { execFileSync } from "node:child_process";
+const { commitStage } = await import("./src/engine10/stages/seal.ts"), p = await import("./src/e10ext/preexisting_dirty.ts");
+const R = `${process.env.OU}/repo`, git = (...a) => execFileSync("git", ["-C", R, ...a]).toString().trim(), mine = "packages/a/src/cache.json";
+writeFileSync(`${R}/${mine}`, "mine\n");
+const intake = { title: "t", task: "fix a", preexisting_untracked: p.untrackedAtIntake(R), preexisting_untracked_blobs: p.snapshotUntracked(R) };
+writeFileSync(`${R}/${mine}`, "rewritten by a check\n"); writeFileSync(`${R}/packages/a/src/a.ts`, "export const a = 3;\n");
+const r = await commitStage.run({ repoDir: R, runDir: `${process.env.OU}/run2`, runId: "e10-own2", branch: "main", baseSha: git("rev-parse", "HEAD"), provider: "claude", model: "sonnet", emit: () => {}, outputs: () => ({ intake }) });
+console.log(r.status, existsSync(`${R}/${mine}`) ? "kept" : "gone", "|", git("show", "--name-only", "--format=", "HEAD"));' 2>&1)"
+[ "$OURG" = "completed kept | packages/a/src/a.ts" ] && ok "J3 scope: a check-rewritten file the person had untracked is left out of the commit and stays on disk" || bad "J3 check-rewritten own file gave: $OURG"
 # ---- RW-02 TEST-REACH-HELPERS. J3 keeps a test that reaches the changed package through a helper file it imports by a relative path
 # (one hop), the shape of playwright 44124: tests/page/page-aria-snapshot.spec.ts imports only '@playwright/test', './pageTest' and '../config/utils', and
 # tests/config/utils.ts imports 'playwright-core', the package the change was in. A test whose helpers do not import the changed package is still dropped, a
@@ -3532,6 +3560,22 @@ console.log(out.join(" ; "));
 TS
 )" 2>&1 | tail -1)"
 [ "$J2" = 'same ; same ; same ; yes|a.test.ts ; yes|a.test.ts ; a.test.ts|serial' ] && ok "mutation-proof jobs J2 (#737): JOBS=2 lists every base-red file as the serial run does, a file that passes alone is not listed, a deadline after the first confirmation keeps it, one Wall file stays serial ($J2)" || bad "mutation-proof jobs J2 (#737): got '$J2'"
+# A Wall author that left no file is said in the result, and a last check after a resume that moved the base measures from the new base.
+WN="$T/wall-none"; mkdir -p "$WN/repo"
+WNO="$(cd "$ROOT/loki-ts" && WN="$WN/repo" bun --no-env-file --config=/dev/null -e '
+const w = await import("./src/engine10/stages/wall.ts"), d = process.env.WN;
+const r = w.installWall({ runId: "r", repoDir: d, runDir: d + "/.loki/runs/r", emit: () => {} }, { kind: "authored", generated: [], contents: new Map(), discarded: [], runners: [], targetDir: d, task: "t", sizeName: "normal", model: "m", iterationId: "i" }, d);
+console.log((r.data.not_proven ?? []).join(";"));' 2>&1 | tail -1)"
+[ "$WNO" = "the Wall author left no test file, so no independent test was written" ] && ok "wall: an author that left no test file is said in not_proven" || bad "empty wall gave: $WNO"
+DB="$T/deep-base"; mkdir -p "$DB"
+(cd "$DB" && git init -q -b main && git config user.name e2e && git config user.email e2e@example.invalid && printf 'x\n' > README && git add README && git commit -q -m base && printf 'key = "%s%s"\n' AKIA Q7ZP4XNMW2KD9RTB > from-target.txt && git add from-target.txt && git commit -q -m target) >/dev/null 2>&1
+DBO="$(cd "$ROOT/loki-ts" && DB="$DB" bun --no-env-file --config=/dev/null -e '
+const dp = await import("./src/engine10/stages/deep.ts"), { execFileSync } = await import("node:child_process"), fs = await import("node:fs"), d = process.env.DB;
+const sha = (r) => execFileSync("git", ["-C", d, "rev-parse", r], { encoding: "utf8" }).trim(), run = d + "/.loki/runs/r1", ev = (seq, type, stage, data) => JSON.stringify({ v: 1, seq, ts: "2026-12-01T00:00:00.000Z", run: "r1", type, stage, data });
+fs.mkdirSync(run, { recursive: true }); fs.writeFileSync(run + "/events.jsonl", [ev(0, "stage.completed", "intake", { base_sha: sha("HEAD~1") }), ev(1, "run.resumed", null, { base_sha: sha("HEAD") })].join("\n") + "\n");
+process.chdir(d); await dp.deepWorker(["r1"], { opts: { env: {}, appProbe: async () => ({ checks: [], pid: null, url: null }) } });
+console.log(JSON.parse(fs.readFileSync(run + "/receipt-addendum-1.json", "utf8")).checks.find((c) => c.name === "security scan")?.result);' 2>&1 | tail -1)"
+[ "$DBO" = "pass" ] && ok "last check: after a resume that merged a moved target, only lines past the new base are scanned" || bad "deep base after resume gave: $DBO"
 # REPORTED-KIND wiring (acc-150; pyjwt: reportedErrors gave only an observed type, IncompleteRead, and RealBaseTestRunner read the test source only when an exact
 # observed error existed, so assertsResult saw "" and the base run read assertFail 0). Through the real RealBaseTestRunner and real pytest: a base failure
 # raising the issue-reported type in a test that expects the wanted type is red by assertion; the same file under an issue that reports nothing is not.
@@ -3545,6 +3589,12 @@ const task = "fetch() raises a raw `http.client.IncompleteRead`:\n\n    http.cli
 const run = (t) => new w.RealBaseTestRunner(undefined, 60000, { PYTHONPATH: process.env.RW }, true, c.reportedErrors(t)).run(process.env.RW, [{ runner: "pytest", path: "tests/test_client.py" }]).assertFail;
 console.log(`${c.reportedNeedsSource(c.reportedErrors(task))},${run(task)},${run("fetch is slow")}`);' 2>&1 | tail -1)"
 [ "$RWO" = "true,1,0" ] && ok "reported-kind wiring: an issue-reported type alone makes the base runner read the test source, so a real pytest failure raising it in a test expecting the wanted type is red by assertion; with nothing reported it is not" || bad "reported-kind wiring gave: $RWO"
+mkdir -p "$RW/only"; printf 'X = 1\n' > "$RW/only/onlyhere.py"
+printf 'import onlyhere\n\ndef test_seen():\n    assert onlyhere.X == 1\n' > "$RW/tests/test_env.py"
+RWE="$(cd "$ROOT/loki-ts" && RW="$RW" bun -e '
+const w = await import("./src/engine10/stages/wall.ts"), run = new w.RealBaseTestRunner(undefined, 60000, { PYTHONPATH: process.env.RW + "/only" }, true);
+const [r] = await run.runEach(process.env.RW, [{ runner: "pytest", path: "tests/test_env.py" }], 2); console.log(`${r.pass},${r.fail},${r.not_run}`);' 2>&1 | tail -1)"
+[ "$RWE" = "1,0,0" ] && ok "base runner: a concurrent run is given the same extra environment as a serial one" || bad "concurrent base run env gave: $RWE"
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "reported-kind wiring: pytest is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: reported-kind wiring: pytest is not installed"; fi
 fi
@@ -6589,6 +6639,8 @@ const rv = (level: string, notes: string[], extra: Record<string, unknown> = {})
 res("L5 review merge: a part that did not run is never a pass; a block in any part blocks; every note is kept with its kind", xr.mergeReviews("claude", [rv("pass", []), rv("not_run", ["cross-review not run: claude exited 1 (part 2 of 2)"])], null).level === "not_run" && (() => { const m = xr.mergeReviews("claude", [rv("flag", ["cross-review flag (claude): DEFECT: a"], { kinds: ["DEFECT"] }), rv("block", ["cross-review block (claude): b"])], null); return m.level === "block" && m.notes.length === 2 && m.kinds?.[0] === "DEFECT" && m.kinds?.[1] === null && m.parts === 2; })());
 res("L5 review merge: STILL OPEN is the union of the parts, and unknown when one part gave none", JSON.stringify(xr.mergeReviews("claude", [rv("flag", [], { still_open: [1] }), rv("flag", [], { still_open: [3] })], 3).still_open) === "[1,3]" && xr.mergeReviews("claude", [rv("flag", [], { still_open: [1] }), rv("flag", [])], 3).still_open === null);
 res("L5 review: the parts' cost is summed into the one cost file seal reads", JSON.parse(xr.summedCostJson([JSON.stringify({ total_cost_usd: 0.5, usage: { input_tokens: 10 } }), JSON.stringify({ total_cost_usd: 0.25, usage: { input_tokens: 5 } })])).total_cost_usd === 0.75);
+res("L5 review: a part with no price leaves the review cost unknown", !("total_cost_usd" in JSON.parse(xr.summedCostJson([JSON.stringify({ total_cost_usd: 0.5 }), ""]))));
+res("L5 review: a file whose name git quotes is named in its part", xr.diffParts('diff --git "a/d\\303\\251.ts" "b/d\\303\\251.ts"\n@@ -0,0 +1 @@\n+x\n', 100_000)[0].files[0] === "d\u00e9.ts");
 res("L5 review: the receipt says the diff was reviewed in parts", (xr.reviewReceipt("claude", { provider: "claude", level: "pass", notes: [], parts: 3, reviewed_by: "model" } as never, {}).review?.observations ?? []).some((o: string) => o.includes("reviewed in 3 parts")));
 // 6. the config fence reads the whole task, a spec handed over as its file included.
 res("L5 fence: the task is not cut at 8000 characters; a name past it allows the edit", fe.fenceTask({ LOKI_E10_TASK_TEXT: "y".repeat(9000) + " now enable tsconfig strict" }).length === 9027 && fe.allowFor("y".repeat(9000) + " now enable tsconfig strict")("tsconfig.json") === true);
@@ -6816,5 +6868,11 @@ const one = m.selfSaidText(said, none, h), two = m.selfSaidText(said, none, h);
 console.log([builder(said) === "", builder(plain).includes("item 1: the line"), one.includes("- item 1: a"), one.includes("by the exit code"), two === "", m.selfSaidText(plain, none, new Set()) === ""].join("|"));
 ' 2>&1 | tail -1)"
 [ "$r" = 'true|true|true|true|true|true' ] && ok "misread check: the builder is not asked about it, the prover is told once, an ordinary failing check goes to the builder as before" || bad "misread check gave: $r"
+
+# Checks by kind of file, migration rules, and the pytest batch of the verify stage: their drivers.
+if kc="$(bun "$ROOT/tests/min/fixtures/kind-checks.ts" 2>&1)"; then ok "kind checks: which check runs for which changed file, and what is said to be unchecked"; else bad "kind checks: $(grep -v '^PASS' <<< "$kc" | head -5 | tr '\n' ' ' | cut -c1-600)"; fi
+if mr="$(bun "$ROOT/tests/min/fixtures/migration-rules.ts" 2>&1)"; then ok "migration rules at verify time"; else bad "migration rules: $(grep -v '^ok' <<< "$mr" | head -5 | tr '\n' ' ' | cut -c1-600)"; fi
+PB="$(mktemp -d "$T/pytest-batch.XXXXXX")"; mkdir -p "$PB/home"
+if pb="$(HOME="$PB/home" bun "$ROOT/tests/min/fixtures/verify-pytest-batch.ts" "$ROOT" "$PB" 2>&1)" && grep -q '^PASS ' <<< "$pb"; then ok "pytest batch of the verify stage"; else bad "pytest batch: $(grep -v '^PASS' <<< "$pb" | head -5 | tr '\n' ' ' | cut -c1-600)"; fi
 
 finish

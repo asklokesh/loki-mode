@@ -7,6 +7,9 @@ deployment does not answer for you. The pods are running, `/health` returns
 200, and nothing is happening. Three things can start a build, and you have to
 set up at least one of them deliberately.
 
+To choose between a laptop, a team server, Kubernetes and a disconnected site, see
+[deployment-modes.md](deployment-modes.md).
+
 - [The shape of a deployment](#the-shape-of-a-deployment)
 - [Path 1: a GitHub webhook](#path-1-a-github-webhook)
 - [Path 2: manual enqueue](#path-2-manual-enqueue)
