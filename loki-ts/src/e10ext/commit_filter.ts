@@ -2,7 +2,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { untouchedSinceIntake } from "./preexisting_dirty.ts"; import { untouchedUntracked } from "../features/untouched_untracked.ts";
-import { installOwned } from "../project_model/install.ts"; import { LOCKFILE_RE as LOCKFILE, MANIFEST, toolchainOutputs } from "../util/lock_ecosystems.ts"; export { LOCKFILE, MANIFEST };
+import { installOwned } from "../project_model/install.ts"; import { venvFiles } from "./treeswap.ts"; import { LOCKFILE_RE as LOCKFILE, MANIFEST, toolchainOutputs } from "../util/lock_ecosystems.ts"; export { LOCKFILE, MANIFEST };
 import { runFormattersRecord, type FormatRecord } from "../runner/repo_profile.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
 import { commitWallEnabled } from "../util/check_result.ts";
@@ -29,6 +29,7 @@ export function dropSet(repoDir: string, staged: Staged[], preexistingDirty: unk
   const owned = installOwned(repoDir, installCreated, env), made: object = (installCreated as { files?: object } | null | undefined)?.files ?? {}, tc = toolchainOutputs(repoDir, staged.filter(({ st }) => st === "A").map(({ f }) => f), baseSha); // FC-DEPS-NOT-INSTALLED: what the install made and the run left alone is dropped; an edited one is the run's change, lockfile rule included
   const art = buildArtifactDropEnabled(env) ? buildArtifacts(repoDir, staged.filter(({ st }) => st === "A").map(({ f }) => f), baseSha, task) : new Set<string>(); // GB
   if (runOutputDropEnabled(env)) for (const f of runOutputs(repoDir, staged.filter(({ st }) => st === "A").map(({ f }) => f), baseSha, task)) art.add(f); // RO
+  for (const f of venvOutputs(repoDir, staged.filter(({ st }) => st === "A").map(({ f }) => f), baseSha, task)) art.add(f);
   return staged.concat(untouchedSinceIntake(repoDir, preexistingDirty, env).map((f) => ({ st: "L", f })), untouchedUntracked(repoDir, untrackedBlobs, env).map((f) => ({ st: "L", f })), staged.filter(({ f }) => owned(f)).map(({ f }) => ({ st: "L", f }))).filter(({ st, f }) => f.startsWith(".loki/") || f.startsWith(".loki-knowledge/") || st === "L" || WALL_FILE.test(f) || (st === "A" && (tc.has(f) || art.has(f))) || ((st === "A" || st === "M") && !Object.hasOwn(made, f) && LOCKFILE.test(f) && !manifestChanged(staged, f) && !taskWantsLockChange(task, f)));
 }
 
@@ -83,6 +84,14 @@ export function runOutputs(repoDir: string, added: string[], baseSha?: string, t
     if (d !== undefined) { if (!dirTracked(d)) out.add(f); continue; }
     if (RUN_FILE.test(f)) out.add(f);
   }
+  return out;
+}
+/** An ADDED file of a virtualenv at any depth is never delivered: the snapshot reads none of it, so nothing in it was judged. Kept, as with the drops above: the task names
+ *  the file, or the virtualenv folder already holds a file tracked at base. */
+export function venvOutputs(repoDir: string, added: string[], baseSha?: string, task = ""): Set<string> {
+  const out = new Set<string>(), inVenv = venvFiles(repoDir), named = (f: string): boolean => task.includes(f) || new RegExp(`(?<![\\w./-])${escapeRegex(basename(f))}(?![\\w-])`).test(task);
+  const tracked = new Map<string, boolean>(), dirTracked = (d: string): boolean => { if (!tracked.has(d)) { try { tracked.set(d, !!baseSha && safeGit(repoDir, ["ls-tree", "-r", "--name-only", baseSha, "--", `${d}/`], { stdio: ["ignore", "pipe", "ignore"] }).trim() !== ""); } catch { tracked.set(d, false); } } return tracked.get(d)!; };
+  for (const f of added) if (inVenv(f) && !named(f) && !dirTracked(/^(?:.*?\/)??(?:\.venv|venv)(?=\/)/.exec(f)![0])) out.add(f);
   return out;
 }
 /** RD LOKI_E10_REGEN_DROP (default on, =0 opts out): a file only Loki's own checks rewrote is left out of the delivered diff. The machine snapshots the tree around
@@ -172,7 +181,7 @@ export function needDrops(staged: Staged[], task: string, read: (f: string) => {
 export const needDropNote = (d: { f: string; why: string }): string => `${d.why} left out of the delivered diff: ${d.f}`;
 /** One receipt line per build artifact or run output the commit left out. */
 export const buildArtifactNotes = (repoDir: string, droppedAdded: string[], baseSha?: string, task?: string): string[] => {
-  const s = new Set<string>([...(buildArtifactDropEnabled() ? buildArtifacts(repoDir, droppedAdded, baseSha, task) : []), ...(runOutputDropEnabled() ? runOutputs(repoDir, droppedAdded, baseSha, task) : [])]);
+  const s = new Set<string>([...(buildArtifactDropEnabled() ? buildArtifacts(repoDir, droppedAdded, baseSha, task) : []), ...(runOutputDropEnabled() ? runOutputs(repoDir, droppedAdded, baseSha, task) : []), ...venvOutputs(repoDir, droppedAdded, baseSha, task)]);
   return [...s].map((f) => `generated or build file left out of the commit: ${f}`);
 };
 
