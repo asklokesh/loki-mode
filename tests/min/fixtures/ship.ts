@@ -936,6 +936,54 @@ await leg("X4b a step settles when its child has exited, with all it wrote, alth
     eq([r!.code, r!.stdout.length, r!.stdout.endsWith("|"), r!.stderr], [3, 300_001, true, "first\nsecond\n"], "the exit code and every byte written before the exit");
   } finally { clearTimeout(waited); stop(); }
 });
+await leg("X4c output a child empties by name while it is read is read again from its start, never from inside a line", async () => {
+  const { spawnRead } = await import(src("util/child_output.ts"));
+  let text = "";
+  const script = 'printf "first %0200d\\n" 0; sleep 1; echo second > /dev/stdout; printf "third %0250d\\n" 0';
+  await spawnRead(["bash", "-c", script], { cwd: mkRepo(), live: true, onData: (b: Buffer) => { text += b.toString("utf8"); } }).done;
+  eq(text.split("\n"), [`first ${"0".repeat(200)}`, "second", `third ${"0".repeat(250)}`, ""], "every line whole");
+});
+await leg("X4d a step's child gets every variable as it was given, and no shell start-up file runs before it", async () => {
+  const dir = mkRepo(), start = join(dir, "start.sh");
+  writeFileSync(start, "export LAUNCHER_RAN=1\n");
+  const r = await secrets.runStep(["env"], { cwd: dir, secrets: {}, extra: { "a.b": "kept", BASH_ENV: start }, timeoutMs: 10_000 });
+  eq([r.code, r.stdout.includes("a.b=kept\n"), r.stdout.includes("LAUNCHER_RAN=")], [0, true, false], "as given, nothing run first");
+});
+await leg("X4e an executable script with no first line that names its program is not run", async () => {
+  const dir = mkRepo(), bare = join(dir, "bare.sh"), named = join(dir, "named.sh");
+  writeFileSync(bare, "touch ran\n"); writeFileSync(named, "#!/bin/sh\nexit 0\n");
+  chmodSync(bare, 0o755); chmodSync(named, 0o755);
+  const run = (p: string) => secrets.runStep([p], { cwd: dir, secrets: {}, timeoutMs: 10_000 });
+  const r = await run("./bare.sh");
+  eq([r.code, r.stderr.includes("ENOEXEC"), existsSync(join(dir, "ran")), (await run("./named.sh")).code], [127, true, false, 0], "refused, and the named one runs");
+});
+await leg("X4f no output folder is left when Loki exits or is signalled while a step runs", async () => {
+  const dir = mkRepo(), script = join(dir, "stop.ts");
+  writeFileSync(script, `const { spawnRead } = await import(${JSON.stringify(src("util/child_output.ts"))});
+spawnRead(["sleep", "3"], { onData: () => {} });
+setTimeout(() => (process.argv[2] === "exit" ? process.exit(7) : process.kill(process.pid, process.argv[2] as NodeJS.Signals)), 300);
+`);
+  for (const how of ["exit", "SIGTERM", "SIGINT", "SIGHUP"]) {
+    const temp = join(dir, `tmp-${how}`); mkdirSync(temp);
+    const r = spawnSync("bun", [script, how], { env: { ...process.env, TMPDIR: temp }, timeout: 20_000 });
+    eq([how === "exit" ? r.status : r.signal, readdirSync(temp).filter((f) => f.startsWith("loki-out-"))], [how === "exit" ? 7 : how, []], how);
+  }
+});
+await leg("X4g a process left behind that writes faster than it is read does not hold the step", async () => {
+  const { spawnRead } = await import(src("util/child_output.ts"));
+  const dir = mkRepo(), left = join(dir, "left.pid"), began = Date.now();
+  const script = '(until=$((SECONDS+12)); while [ $SECONDS -lt $until ]; do printf "%4096s" ""; sleep 0.01; done) & echo $! > left.pid; sleep 1';
+  try {
+    const r = await spawnRead(["bash", "-c", script], { cwd: dir, onData: () => Bun.sleepSync(200) }).done;
+    eq([r.code, Date.now() - began < 8_000], [0, true], `settled after ${Date.now() - began} ms, while the writer lasts 12 s`);
+  } finally { try { process.kill(Number(readFileSync(left, "utf8").trim()), "SIGKILL"); } catch { /* gone */ } }
+});
+await leg("X4h a program named on a relative PATH entry is found from the step's folder", async () => {
+  const dir = mkRepo(); mkdirSync(join(dir, "tools"));
+  writeFileSync(join(dir, "tools", "my-step"), "#!/bin/sh\necho ran\n"); chmodSync(join(dir, "tools", "my-step"), 0o755);
+  const r = await secrets.runStep(["my-step"], { cwd: dir, secrets: {}, timeoutMs: 10_000, env: { ...process.env, PATH: "tools:/usr/bin:/bin" } });
+  eq([r.code, r.stdout], [0, "ran\n"], r.stderr);
+});
 await leg("X5 canary: with values stored and a build moved, no session may read the store and no record, event, statement or output holds a value", async () => {
   const dir = mkRepo({ targets: [target({ database: { provider: "rehearsal" }, read_only_checks: ["check.sh"] })] });
   put(dir, { "check.sh": 'echo "token is $PROBE_TOKEN"; curl -fsS "$LOKI_LIVE_URL/" >/dev/null\n' });
