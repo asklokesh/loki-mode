@@ -7,6 +7,8 @@ import { spawnSync } from "node:child_process";
 import { ROLLBACK_ACTION, ROLLBACK_LIMITS } from "../cli/registry.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { sendShip } from "../trace/send.ts";
+import { incidentTraces } from "./after_ship.ts";
+import { traceText } from "./incident_traces.ts";
 import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { openBrowser } from "../commands/control.ts";
 import { judgeModel, judgeOff } from "../features/opus_consult.ts";
@@ -685,23 +687,27 @@ function historyCmd(place: Place, a: Args): number {
   return 0;
 }
 
-function incidentCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
+async function incidentCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
   byPerson(env);
   const link = need(a.get("--link"), "--link");
   if (!/^https?:\/\/[^\s@]{3,300}$/.test(link)) throw new Usage("--link is the address of the incident");
   const c = commit(p, a.get("--commit"));
   const id = a.get("--deploy"), target = a.get("--target");
-  let ids = {};
+  let ids = {}, liveAt: string | undefined;
   if (id) {
     const journal = readShipJournal(p.recordDir);
     const matches = journal.complete ? settled(journal.lines).filter(l => l.id === id && l.kind === "deploy" && l.trusted &&
       l.commit === c && l.target === target && l.environment === "production" && l.data.rehearsal !== true && l.data.end === "accepted") : [];
     if (!target || matches.length !== 1) throw new Usage("Name one recorded production deployment of this commit and target.");
     ids = { ids: matches[0]!.data.ids, trace_id: matches[0]!.data.trace_id };
+    liveAt = matches[0]!.at;
   }
-  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "incident", at: p.now().toISOString(), target, environment: "production", commit: c,
-    by: person(a, env), data: { link, ...(id ? { deploy: id, ...ids } : {}) } });
+  const by = person(a, env), at = p.now();
+  const traces = await incidentTraces(p.repoDir, p.policy.targets.find((t) => t.name === target), liveAt, at.toISOString());
+  appendShip(p.recordDir, { id: newShipId(at), kind: "incident", at: at.toISOString(), target, environment: "production", commit: c,
+    by, data: { link, ...(id ? { deploy: id, ...ids } : {}), ...(traces ? { traces } : {}) } });
   out(id ? `Recorded: ${link} is linked to deployment ${id}.` : "Incident recorded. Its exact deployment is unknown.");
+  out(traces ? traceText(traces) : "No traces read: no trace source is named for this incident's target.");
   return 0;
 }
 
@@ -1136,7 +1142,7 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
       case "holds": return await holdsCmd(p, a);
       case "approve": return await told(approveCmd(p, a, env));
       case "secrets": return await secretsCmd(p, a, env);
-      case "incident": return await told(incidentCmd(p, a, env));
+      case "incident": return await told(await incidentCmd(p, a, env));
       case "program": return await programCmd(p.repoDir, a, env);
       case "watch": return await watchCmd(p, a, env);
       case "to": {
