@@ -221,7 +221,7 @@ export function mount(ctx: RouteCtx): void {
       id: line.id, name: line.name, repo: line.repo, file, sha256, when: t?.describe() ?? (lost ? unknown : "Not a kind of start this Hub knows."), what: spec?.what ?? "", where: !spec ? unknown : spec.where === "." ? "this repository" : spec.where,
       leave: lost ? unknown : leaveSentence(spec?.leave), owner: spec?.owner || (lost ? unknown : "Nobody owns this job yet. Name an owner and a stand-in in its file."), stand_in: spec?.stand_in ?? "", off, off_by: off ? line.off_by : null, off_at: off ? line.off_at : null, waits, on_by: starting ? line.approved_by : null,
       next_due: starting && t?.next ? t.next(now.toISOString()) : null, lamp: lamp.lamp, lamp_word: LAMP_WORD[lamp.lamp], lamp_why: lamp.why, runs, runs_total: starts,
-      usd_total: total.n ? total.sum : null, usd_runs: total.n, pace_usd_week: pace, pace_say: pace !== null ? `about ${money(pace)} a week at this pace` : "not measured",
+      usd_total: total.n ? total.sum : null, usd_runs: total.n, pace_usd_week: pace, pace_say: pace !== null ? `about ${money(pace)} a week, estimated from the last ${costs.length === 1 ? "priced run" : `${costs.length} priced runs`}` : "not measured",
       call: spec?.when.kind === "webhook" || spec?.when.kind === "alertmanager" ? `${new URL(c.req.url).origin}/v1/jobs/${line.id}/fire` : null, moved_from: line.moved_from, trace_id: f[0]?.trace_id ?? null, actions, failed: lamp.failed === true,
     };
   };

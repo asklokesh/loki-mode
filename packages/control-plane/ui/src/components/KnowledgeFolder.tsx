@@ -43,6 +43,7 @@ function FolderForRepo({ repo, onCount }: { repo: string; onCount?: (n: number) 
   const [shown, setShown] = useState<{ act: Act; file: FolderFile } | null>(null);
   const [text, setText] = useState("");
   const [conflict, setConflict] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const count = useRef(onCount);
   count.current = onCount;
@@ -90,6 +91,7 @@ function FolderForRepo({ repo, onCount }: { repo: string; onCount?: (n: number) 
       if (file.path !== f.path) throw new Error("Hub returned a different file. Refresh the folder before making a change.");
       setText(file.text);
       setConflict(null);
+      setRefusal(null);
       setShown({ act: file.committed ? "open" : act, file });
     }).catch((e: unknown) => {
       if (my !== fileTurn.current) return;
@@ -106,6 +108,7 @@ function FolderForRepo({ repo, onCount }: { repo: string; onCount?: (n: number) 
     writing.current = true;
     const my = fileTurn.current;
     setBusy(true);
+    setRefusal(null);
     send().then(() => {
       if (my !== fileTurn.current) return;
       setShown(null);
@@ -115,6 +118,9 @@ function FolderForRepo({ repo, onCount }: { repo: string; onCount?: (n: number) 
       if (shown?.act === "correct" && e instanceof HttpError && [409, 428].includes(e.status)) {
         setConflict(typeof e.body?.["refused"] === "string" ? e.body["refused"] : "The current file could not be confirmed.");
         load();
+      // a refused correction keeps the draft on screen; 401, 403 and 404 still close it, as this person may not see the file any more
+      } else if (shown?.act === "correct" && !(e instanceof HttpError && [401, 403, 404].includes(e.status))) {
+        setRefusal(e instanceof HttpError && typeof e.body?.["refused"] === "string" ? e.body["refused"] : (e as Error).message);
       } else failed(e);
     }).finally(() => {
       writing.current = false;
@@ -151,6 +157,7 @@ function FolderForRepo({ repo, onCount }: { repo: string; onCount?: (n: number) 
         <Dialog title={file.subject} onClose={close} foot={<><Button onClick={close}>Close</Button>{pinned && !conflict ? <Button kind="main" busy={busy} disabled={text.trim() === ""} reason="Write some text first" onClick={() => change(() => correctFolderFile(repo, file.path, text, revision))}>Save correction</Button> : null}</>}>
           {file.word === "checked" ? <p>Loki did not check the new text. It is kept as From a review, with your name.</p> : null}
           {conflict ? <Note tone="bad">{conflict} Copy your draft before closing, then reopen the latest file to compare.</Note> : !pinned ? <Note>This Hub did not supply a file revision. Update the Hub before changing the file here.</Note> : null}
+          {refusal && !conflict ? <Note tone="bad">{refusal} Your draft is kept.</Note> : null}
           <TextArea label="Text of this file" rows={12} value={text} onChange={(e) => setText(e.target.value)} />
         </Dialog>
       ) : null}
