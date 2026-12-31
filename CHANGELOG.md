@@ -5,6 +5,13 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.146.0 - Queue rows: a refused repair on a slow machine, gh stand-in and SQLite error codes
+
+### What changes for you
+
+- Queue rows: a refused repair on a slow machine, gh stand-in and SQLite error codes.
+- Masking stays linear on Bun 1.4.2; a first run keeps its installed report.
+
 ## v13.145.0 - Name only a launcher from an absolute PATH folder in the Hub's service
 
 ### What changes for you
