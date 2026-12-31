@@ -1721,8 +1721,17 @@ function inputChecks(repo: string, base: string, task: string, files: Outside["m
   });
 }
 
-type Effect = { source: string; action: string; negative: boolean; bounded: boolean; files: { path: string; text: string; lines: number[] }[] };
+/** `files`: the changed files with the change's own calls suppressed; `at`: every such call in them, for the limits that guard one. */
+type Effect = { source: string; action: string; negative: boolean; bounded: boolean; files: { path: string; text: string; lines: number[] }[]; at: { path: string; lines: number[] }[] };
 export type BoundaryCheck = Pick<Neighbour, "path" | "line" | "name"> & { observation: string | null };
+/** Whether the change wrote or edited this call: one of its lines is changed, or the condition right above it is. A call the change left alone is not what the request asks the change to add. */
+function ownCall(code: string, open: number, first: number, changed: ReadonlySet<number>): boolean {
+  let depth = 0, end = open;
+  for (; end < code.length; end++) { if (code[end] === "(") depth++; else if (code[end] === ")" && --depth === 0) break; }
+  const last = code.slice(0, end).split("\n").length;
+  for (let l = first; l <= last; l++) if (changed.has(l)) return true;
+  return changed.has(first - 1) && /^\W*(?:(?:else\s+)?(?:el)?if|else)\b/.test(code.split("\n")[first - 2] ?? "");
+}
 /** Suppress an observable call while still evaluating its arguments. A missing or unsupported call
  * remains open. Merely finding a matching name in code or in a check description proves nothing. */
 function requestedEffects(out: Outside): Effect[] {
@@ -1738,20 +1747,25 @@ function requestedEffects(out: Outside): Effect[] {
       if (!ask.test(clause)) continue;
       const event = action === "event delivery" ? /\bevent\s+(?:named\s+)?["']([^"'\n]+)["']|["']([^"'\n]+)["']\s+event\b/i.exec(source) : null;
       const named = event?.[1] ?? event?.[2];
+      const at: Effect["at"] = [];
       const files = out.marked.files.flatMap((f) => {
         const noop = f.path.endsWith(".py") ? "(lambda *a, **k: None)" : /\.[cm]?tsx?$/.test(f.path) ? "((..._args: unknown[]) => undefined)" : /\.[cm]?jsx?$/.test(f.path) ? "(() => undefined)" : null;
         if (!noop) return [];
         let text = f.head;
-        const lines: number[] = [];
-        for (const m of [...codeText(f.head, f.path).matchAll(calls)].reverse()) {
+        const lines: number[] = [], every: number[] = [], code = codeText(f.head, f.path);
+        for (const m of [...code.matchAll(calls)].reverse()) {
           const after = m.index + m[0].length;
           if (named && /^\s*\(\s*["']([^"'\n]+)["']/.exec(f.head.slice(after))?.[1] !== named) continue;
-          lines.push(f.head.slice(0, m.index).split("\n").length);
+          const line = f.head.slice(0, m.index).split("\n").length;
+          every.push(line);
+          if (!ownCall(code, after, line, f.changed)) continue;
+          lines.push(line);
           text = text.slice(0, m.index) + noop + text.slice(after);
         }
+        if (every.length) at.push({ path: f.path, lines: every });
         return lines.length ? [{ path: f.path, text, lines }] : [];
       });
-      effects.push({ source, action, negative, bounded, files });
+      effects.push({ source, action, negative, bounded, files, at });
     }
   }
   return effects;
@@ -1767,7 +1781,7 @@ export async function effectObligations(out: Outside, observe: (files: Effect["f
     result.push({ source: check.source, owner: "outside check", counterexample: maskOutbound(check.counterexample),
       observation: seen ? maskOutbound(seen).slice(0, 240) : null, ...(!seen ? { unresolved: check.missing } : {}) });
   }
-  for (const [i, { source, action, negative, bounded, files }] of effects.entries()) {
+  for (const [i, { source, action, negative, bounded, files, at }] of effects.entries()) {
     const add = (counterexample: string, seen: string | null, why: string): void => {
       const observation = seen && maskOutbound(seen).slice(0, 240);
       result.push({ source: maskOutbound(source).slice(0, 240), owner: "outside check", observation, counterexample, ...(!observation ? { unresolved: why } : {}) });
@@ -1777,7 +1791,7 @@ export async function effectObligations(out: Outside, observe: (files: Effect["f
         "No outside check shows that the requested " + action + " occurs. Add an assertion that fails without it.");
     }
     if (!bounded && !negative) continue;
-    const nearby = boundaries.filter((b) => files.some((f) => f.path === b.path && f.lines.some((line) => line === b.line || line === b.line + 1)));
+    const nearby = boundaries.filter((b) => at.some((f) => f.path === b.path && f.lines.some((line) => line === b.line || line === b.line + 1)));
     const why = "No outside assertion establishes when " + action + " must be absent. Check both sides of the condition, including equality.";
     if (!nearby.length) add("allow forbidden " + action, null, why);
     for (const b of nearby) add(b.path + ":" + b.line + " " + b.name + " for " + action, b.observation, why);
@@ -1792,6 +1806,8 @@ function requestedAlternative(out: Outside, name: string): string | undefined {
   const operation = (s: string): string | undefined => {
     const words = s.toLowerCase().match(/\b(?:round(?:s|ing|ed)?(?: (?:up|down))?|truncat(?:e|es|ing|ed)|floor(?:s|ing|ed)?|ceil(?:s|ing|ed)?)\b/g) ?? [];
     const unique = new Set(words.map((w) => /down|floor/.test(w) ? "floor" : /up|ceil/.test(w) ? "ceil" : w.startsWith("trunc") ? "trunc" : "round"));
+    // "to the nearest cent" asks for rounding without the word; a direction beside it makes it something else, so nothing is read then
+    if (!unique.size && /\bto the nearest\b/i.test(s) && !/\b(?:up|down|below|above|under|over|lower|higher|next|previous|toward|towards|smaller|larger|greater|less|least|most)\b/i.test(s)) return "round";
     return unique.size === 1 ? [...unique][0] : undefined;
   };
   const next = operation(alternative);
