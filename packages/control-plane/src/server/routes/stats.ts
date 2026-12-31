@@ -3,7 +3,7 @@
 // GET /v1/stats/outcomes?since=<ISO>&repo=<origin>: L002 outcome metrics (sessions, fix rounds, escalations, cache-read share, cost per VERIFIED run,
 // first-pass rate, wall time percentiles), for the window and per repo. `loki stats --outcomes` computes the same numbers from local runs through computeOutcomes.
 import { runFilterQuery, runKeysMatching } from "../runs.ts";
-import { eq, isNotNull } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
 import { WHY_UNREADABLE } from "../../db/unreadable.ts";
 import { changes, events, prOutcomes, prState, runs } from "../../db/schema.ts";
@@ -434,7 +434,7 @@ export function ledgerRows(db: Db, since: string | null, repo: string | null, no
     // a pull request of another repository than the Change's (origin_repo) is not this Change's merge: its own outcome, in no rate
     if (c.repo && c.repo.toLowerCase() !== k.repo) return { ...base, ...none, outcome: "pr_other_repo" };
     const withdrawn = o?.withdrawnAt ? { at: o.withdrawnAt, rule: o.withdrawnRule, ref: o.withdrawnRef } : null;
-    const scan = o ? { merged_at: o.mergedAt, merge_sha: o.mergeSha, merged_into_default: o.baseDefault === null ? null : o.baseDefault === 1, revert_rule: o.revertRule, revert_ref: o.revertRef, revert_at: o.revertAt, observed_at: o.observedAt, checked_at: o.checkedAt, withdrawn } : null;
+    const scan = o ? { merged_at: o.mergedAt, merge_sha: o.mergeSha, merged_into_default: o.baseDefault === null ? null : o.baseDefault === 1, revert_rule: o.revertRule, revert_ref: o.revertRef, revert_at: o.revertAt, observed_at: o.observedAt, checked_at: o.state === null ? null : o.checkedAt, withdrawn } : null;
     // an owner override decides the revert outcome of a merged (or not yet answered) pull request, and the row says so
     if (o && (o.override === "reverted" || o.override === "not_reverted") && (o.state === "merged" || o.state === null)) {
       const outcome: LedgerOutcome = o.override === "reverted" ? "reverted" : unreverted(o.mergedAt, "none", o.overrideAt);
@@ -458,8 +458,8 @@ export function accuracyReport(db: Db, since: string | null, repo: string | null
   const repos = new Map<string, LedgerRow[]>();
   for (const r of rows) repos.set(r.repo, [...(repos.get(r.repo) ?? []), r]);
   const mine = view ? new Set(rows.map((r) => r.pr_key)) : null; // how fresh the caller's own pull requests are, not everybody's
-  const fresh = db.select({ n: prOutcomes.prUrl, t: prOutcomes.checkedAt }).from(prOutcomes).all().filter((x) => mine === null || mine.has(prKeyOf(x.n)?.key ?? null));
-  const ctx = { minAgeDays, lastChecked: fresh.map((x) => x.t).sort().pop() ?? null };
+  const fresh = db.select({ n: prOutcomes.prUrl, t: prOutcomes.checkedAt, s: prOutcomes.state }).from(prOutcomes).all().filter((x) => mine === null || mine.has(prKeyOf(x.n)?.key ?? null));
+  const ctx = { minAgeDays, lastChecked: fresh.filter((x) => x.s !== null).map((x) => x.t).sort().pop() ?? null }; // an owner override alone is no check of GitHub
   return {
     min_sample: LEDGER_MIN_SAMPLE, min_age_days: minAgeDays, changes: new Set(rows.map((r) => r.change_id)).size, rows: rows.length, by_label: byLabel(rows, ctx),
     by_repo: Object.fromEntries([...repos.keys()].sort().map((k) => [k, byLabel(repos.get(k)!, ctx)])),

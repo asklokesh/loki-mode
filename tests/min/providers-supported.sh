@@ -1194,8 +1194,10 @@ hub="$(cd "$ROOT/loki-ts" && D="$T/hub" bun -e '
 import { mkdirSync, writeFileSync } from "node:fs";
 const c = await import("../packages/control-plane/src/server/routes/cost_ledger.ts"), out = [];
 for (const model of ["claude-opus-5-6", "claude-opus-5-7"]) { const d = `${process.env.D}/${model}`; mkdirSync(`${d}/metrics/efficiency`, { recursive: true }); writeFileSync(`${d}/metrics/efficiency/iteration-1.json`, JSON.stringify({ iteration: 1, model, input_tokens: 1e6, output_tokens: 0 })); const s = c.costSnapshot(d); out.push(`${s.estimated_cost_usd}:${s.by_model[model].cost_usd}:${s.total_input_tokens}:${c.budgetSnapshot(d).used}:${c.costTimeline(d).current_run.total_usd}`); }
+const u = `${process.env.D}/unread`; mkdirSync(`${u}/metrics/efficiency`, { recursive: true }); [{ iteration: 1, model: "claude-opus-5-6", input_tokens: 1e6 }, { iteration: 2, tokens_measured: false }].forEach((r, i) => writeFileSync(`${u}/metrics/efficiency/iteration-${i + 1}.json`, JSON.stringify(r)));
+out.push(String(c.costSnapshot(u).estimated_cost_usd));
 console.log(out.join(" "));' 2>&1)"
-[ "$hub" = "4:4:1000000:4:4 null:null:1000000:null:null" ] && ok "models: the Hub's cost page prices from the same table, and a model with no row has its tokens and no dollars" || bad "models: hub gave [$hub]"
+[ "$hub" = "4:4:1000000:4:4 null:null:1000000:null:null null" ] && ok "models: the Hub's cost page prices from the same table, and a model with no row has its tokens and no dollars" || bad "models: hub gave [$hub]"
 thk="$(cd "$ROOT/loki-ts" && env -u ANTHROPIC_API_KEY -u LOKI_SDK_OAUTH_DEV -u LOKI_E10_MAX_COST_USD -u LOKI_DIR bun -e '
 const s = await import("./src/runner/sdk_invoker.ts"), out = []; let opts = null, body = null;
 s.__setToolLessQueryForTests(async function* ({ options }) { opts = options; yield { type: "result", subtype: "success", is_error: false, result: "x", total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } }; });

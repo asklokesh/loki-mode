@@ -91,7 +91,7 @@ export function readRun(dir: string): RunRead {
   const done = ended?.data.cost_usd;
   const lokiDir = dirname(dirname(dir));
   const summed = (ended ? endedCostUsd : runCostUsd)(events, f.run.tampered, lokiDir);
-  const usd = f.run.tampered ? null : isNum(done) ? done : summed; // the total sealed at its end counts helper calls whose records went with the worktree
+  const usd = f.run.tampered ? null : isNum(done) ? done : done === null ? null : summed; // the total sealed at its end counts helper calls whose records went with the worktree
   const read: RunRead = {
     phase: events.findLast((e) => !!e.stage)?.stage ?? "",
     started_at: f.run.started?.ts ?? null,
@@ -114,10 +114,11 @@ function newestElsewhere(repoDir: string): Rec[] | undefined {
 }
 
 const num0 = (v: unknown) => (isNum(v) ? v : 0);
-/** One record's dollars: its own figure, else its tokens at its model's price, else null (not measured). A record with no tokens cost nothing. */
+/** One record's dollars: its own figure, else its tokens at its model's price, else null (not measured). A record with no figure and no token count at all
+ *  is a session whose usage was never read, so it is not measured; one that counted zero tokens cost nothing. */
 const priced = (table: Record<string, Rec>, d: Rec): number | null =>
   d.cost_usd === null || d.cost_usd === undefined
-    ? !recordIsMeasured(d) ? 0 : modelCost(table, String(d.model ?? "unknown"), num0(d.input_tokens), num0(d.output_tokens), num0(d.cache_read_tokens), num0(d.cache_creation_tokens))
+    ? !recordIsMeasured(d) ? (MEASURED_FIELDS.some((k) => isNum(d[k])) ? 0 : null) : modelCost(table, String(d.model ?? "unknown"), num0(d.input_tokens), num0(d.output_tokens), num0(d.cache_read_tokens), num0(d.cache_creation_tokens))
     : num0(d.cost_usd);
 
 interface Bucket { input_tokens: number; output_tokens: number; cost_usd: number; measured: boolean; tokens_measured: boolean; unpriced?: boolean }
