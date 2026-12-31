@@ -195,7 +195,7 @@ export function mount(ctx: RouteCtx): void {
   /** The file as this Hub reads it. Two Hubs on one store may hold two versions, so the stored one is only for a job whose folder is on another machine. */
   const fileOf = (line: LineRow): { sha256: string; spec: LineSpec | null; file: string } => keeper.seen(line.id) ?? { sha256: line.spec_sha256, spec: specOf(line), file: line.file };
 
-  const view = (c: Context, line: LineRow, now = new Date()): LineView & { failed: boolean } => {
+  const view = (c: Context, line: LineRow, now = new Date()): LineView & { failed: boolean; ended: boolean } => {
     const org = orgOfCaller(), { spec, sha256, file } = fileOf(line), t = spec ? trigger(spec.when) : null;
     const f = firingsOf(sqlite, line.id, org, 10), found = f.map((x) => runOfFiring(sqlite, x, org));
     const readOf = (r: (typeof found)[number]) => (r?.verdict ? readResult({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sig_checked === 1, reread: r.reread }) : null);
@@ -223,13 +223,15 @@ export function mount(ctx: RouteCtx): void {
       next_due: starting && t?.next ? t.next(now.toISOString()) : null, lamp: lamp.lamp, lamp_word: LAMP_WORD[lamp.lamp], lamp_why: lamp.why, runs, runs_total: starts,
       usd_total: total.n ? total.sum : null, usd_runs: total.n, pace_usd_week: pace, pace_say: pace !== null ? `about ${money(pace)} a week, estimated from the last ${costs.length === 1 ? "priced run" : `${costs.length} priced runs`}` : "not measured",
       call: spec?.when.kind === "webhook" || spec?.when.kind === "alertmanager" ? `${new URL(c.req.url).origin}/v1/jobs/${line.id}/fire` : null, moved_from: line.moved_from, trace_id: f[0]?.trace_id ?? null, actions, failed: lamp.failed === true,
+      // its leave is what holds it: nobody turned it off and no yes is waited for
+      ended: !lost && !off && !waits && ended !== null,
     };
   };
-  const shown = (c: Context): (LineView & { failed: boolean })[] => listLines(sqlite, orgOfCaller()).filter((l) => !keeper.gone().has(l.id)).map((l) => view(c, l));
+  const shown = (c: Context): (LineView & { failed: boolean; ended: boolean })[] => listLines(sqlite, orgOfCaller()).filter((l) => !keeper.gone().has(l.id)).map((l) => view(c, l));
   const answer = (c: Context): LinesAnswer => {
     const org = orgOfCaller(), last = keeper.lastTickAt();
     return {
-      jobs: shown(c).map(({ failed: _, ...v }) => v),
+      jobs: shown(c).map(({ failed: _, ended: _e, ...v }) => v),
       offers: [...OFFERS, ...repositories(ctx.repoDir, null).filter((r) => org === null || orgOfKey(ctx, r.key) === org).flatMap((r) => unsteadyOffer(r.key, r.dir) ?? [])],
       bad: keeper.bad().filter((b) => org === null || b.org === org).map(({ repo, file, why }) => ({ repo, file, why })),
       read_at: last ?? new Date().toISOString(),
@@ -238,7 +240,7 @@ export function mount(ctx: RouteCtx): void {
   };
   const detail = (say: string): string => JSON.stringify({ trace_id: null, source: null, run: null, goal: null, work: null, session: null, say });
 
-  // ---- Needs you: one card for the old schedules that became jobs, one for new and changed files, and one for each job that needs a look ----
+  // ---- Needs you: one card for the old schedules that became jobs, one for new and changed files, one for each job that needs a look and one for each whose leave ended ----
   const needs = (c: Context): Need[] => {
     const who = currentActor();
     if (!mayAct() || (who && who.kind !== "owner" && who.repos !== null)) return []; // the cards name every repository of the organisation, and a person held to some may not act on them
@@ -269,6 +271,8 @@ export function mount(ctx: RouteCtx): void {
       jobs: idle.map(({ v, note }) => ({ id: v.id, name: v.name, repo: v.repo, when: v.when, what: v.what, note, actions: [act("off", "Turn off", v)] })), actions: [] });
     // a job whose last run did not pass has that run's own card: the same thing is not asked twice
     for (const v of all.filter((x) => x.lamp === "red" && !x.failed)) out.push({ ...base, id: `job:${v.id}`, title: `The job ${v.name} needs a look`, repo: v.repo, at: v.runs[0]?.fired_at ?? null, why: v.lamp_why, jobs: [{ id: v.id, name: v.name, repo: v.repo, when: v.when, what: v.what, note: null, actions: [] }], actions: v.actions });
+    // a leave that ran out stops the job without a word anywhere else, and an alert that calls it is dropped
+    for (const v of all.filter((x) => x.ended)) out.push({ ...base, id: `job:${v.id}`, title: `The job ${v.name} starts nothing`, repo: v.repo, at: v.runs[0]?.fired_at ?? null, why: v.lamp_why, jobs: [{ id: v.id, name: v.name, repo: v.repo, when: v.when, what: v.what, note: null, actions: [] }], actions: v.actions });
     return out;
   };
   ctx.jobs = { needs };

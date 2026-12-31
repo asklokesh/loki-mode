@@ -107,17 +107,25 @@ function repairSaid(db: Db, org: string, target: string): string {
   return "No repair was started.";
 }
 
+/** True when nothing is to be sent for this id now: a try was delivered, or the newest one is younger than FOLLOW_DELIVERING_MS, so a channel that is down is
+ *  not called on every pass. Every row under the id counts, because the question key changes when the words do. */
+async function toldOrTooSoon(db: Db, org: string, id: string): Promise<boolean> {
+  const { FOLLOW_DELIVERING_MS } = await import("./follow.ts"); // follow.ts imports this file, so the constant is read when it is needed
+  const start = `${id}:`;
+  const t = db.$client.query("select max(case when outcome = 'delivered' then 1 else 0 end) done, max(at) newest from notice_record where org_id = ? and substr(question_key, 1, ?) = ?")
+    .get(org, start.length, start) as { done: number | null; newest: string | null };
+  return Number(t.done) === 1 || (t.newest !== null && Date.now() - Date.parse(t.newest) < FOLLOW_DELIVERING_MS);
+}
+
 /** Tells the chosen channels, once per change, that it was taken back from production, whether Loki or a person took it back, or that Loki could not take all of it back. The step sentence can hold what a
  *  deploy part answered, so every line is cleaned of secrets and cut at 500 characters; the title of the change is outside text and is not sent.
  *  A stop does not hold it back: telling spends nothing and changes nothing live. */
 export async function tellDelivery(db: Db, org: string, step: TakenStep, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const part = notAllBack(step);
   if (step.state !== "taken_back" && !part) return;
-  const orgKey = org || (ownerOrg(db) ?? ""), name = step.name ?? step.repo, id = `delivery:${part ? "part" : "taken"}:${name}:${step.change}`, start = `${id}:`;
+  const orgKey = org || (ownerOrg(db) ?? ""), name = step.name ?? step.repo, id = `delivery:${part ? "part" : "taken"}:${name}:${step.change}`;
   await alone(`${orgKey}|${id}`, async () => {
-    // the repair sentence can change between two passes, and with it the question key: any kept try of this change ends it, however old
-    const told = db.$client.query("select 1 from notice_record where org_id = ? and substr(question_key, 1, ?) = ? limit 1").get(orgKey, start.length, start);
-    if (told) return;
+    if (await toldOrTooSoon(db, orgKey, id)) return;
     const clean = (t: string): string => redactSecrets(t).slice(0, 500);
     const lines: Notice["lines"] = [["Repository", name], ["Change", step.change], ["Who", step.by ?? "Loki"], ["What happened", step.say], ["Repair", name === step.repo ? repairSaid(db, org, `${step.repo}#${step.change}`) : "Not known here: repairs are recorded without the code host."]];
     const link = cleanLink(await needsYouLink(env).catch(() => null));
@@ -135,7 +143,7 @@ function causeLine(stored: string | null): string {
   } catch { return "Not known"; }
 }
 
-/** Tells the chosen channels of each incident that waits for a person, once, and once more each time it came back after its fix. The title, the reason and every
+/** Tells the chosen channels of each incident that waits for a person, until one channel takes it, and once more each time it came back after its fix. The title, the reason and every
  *  signal text of an incident come from outside and are not sent. A stop does not hold it back. */
 export async function tellIncidents(db: Db, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const sqlite = db.$client;
@@ -147,10 +155,9 @@ export async function tellIncidents(db: Db, env: NodeJS.ProcessEnv = process.env
       if (!switchOn(sqlite, p.org_id || null, "signals")) return;
       const orgKey = p.org_id || (ownerOrg(db) ?? "");
       const again = (sqlite.query("select count(*) n from actions where kind = 'proposal.again' and target = ? and org_id is ?").get(p.id, p.org_id || null) as { n: number }).n;
-      const id = `incident:${p.id}:${again}`, start = `${id}:`;
+      const id = `incident:${p.id}:${again}`;
       await alone(`${orgKey}|${id}`, async () => {
-        // the signal count can change between two passes, and with it the question key: any kept try ends it
-        if (sqlite.query("select 1 from notice_record where org_id = ? and substr(question_key, 1, ?) = ? limit 1").get(orgKey, start.length, start)) return;
+        if (await toldOrTooSoon(db, orgKey, id)) return;
         // a resolve is a row of its own and leaves the earlier one as it was (routes/signals.ts, wellOf)
         const rows = sqlite.query("select key, source, state, at, last_at from signals where proposal_id = ? and org_id = ? order by at").all(p.id, p.org_id) as { key: string | null; source: string; state: string | null; at: string; last_at: string | null }[];
         const firing = rows.filter((s) => s.state !== "resolved" && !rows.some((r) => r.state === "resolved" && r.key === s.key && r.source === s.source && r.at >= (s.last_at && s.last_at > s.at ? s.last_at : s.at)));
