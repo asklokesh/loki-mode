@@ -364,6 +364,7 @@ def cmd_check(a):
         r.missing(f"Kubernetes {version or 'of an unknown version'}: 1.26 or later is needed")
 
     namespace = run(kube + ["get", "namespace", a.namespace, "-o", "name"])
+    ns_absent = namespace.returncode != 0 and "NotFound" in namespace.stderr  # a refused read says nothing about whether it exists
     listed = json.loads(must(helm + ["list", "--deployed", "--failed", "--pending", "--filter", f"^{re.escape(a.release)}$", "-o", "json"]))
     current = listed[0] if listed else None
     print(f"This is {'an upgrade of release ' + a.release if current else 'a new install'} in namespace {a.namespace}.")
@@ -400,7 +401,9 @@ def cmd_check(a):
         if not unknown:
             r.ok(f"the cluster knows all {len(new)} objects the chart makes")
 
-        if namespace.returncode:
+        if namespace.returncode and not ns_absent:
+            r.unchecked(f"whether namespace {a.namespace} exists: {namespace.stderr.strip()}")
+        elif ns_absent:
             if not any(key_of(o) == ("Namespace", a.namespace) for o in new):
                 r.warn(f"namespace {a.namespace} does not exist: create it, and the Secrets in it, before helm install")
 
@@ -465,7 +468,7 @@ def cmd_check(a):
 
         old = check_upgrade(r, a, helm, current, release, new, objects_of) if current else None
 
-        if not namespace.returncode and not unknown:
+        if not ns_absent and not unknown:
             try_objects(r, a, kube, new, old, tmp)
         else:
             r.unchecked("whether the cluster accepts the objects: the namespace or a kind is not there yet")
@@ -559,6 +562,9 @@ def check_upgrade(r, a, helm, current, release, new, objects_of):
 
     hub, env, store = hub_of(old)
     new_hub, new_env, new_store = hub_of(new)
+    # Also when the new values render no Hub at all: the record ends with the pod either way.
+    if hub and store[:2] == ("file", None):
+        r.missing("the Hub's record is inside the running pod and ends with it: copy it out first (deploy/helm/README.md, Upgrade)")
     if hub and new_hub:
         image, new_image = hub.get("image", ""), new_hub.get("image", "")
         if image != new_image:
@@ -568,7 +574,7 @@ def check_upgrade(r, a, helm, current, release, new, objects_of):
             elif will < was:
                 r.missing(f"the Hub image {new_image} is older than the running {image}: an older Hub cannot use a newer store. Check image.tag and image.digest in your values")
         if store[:2] == ("file", None):
-            r.missing("the Hub's record is inside the running pod and ends with it: copy it out first (deploy/helm/README.md, Upgrade)")
+            pass  # said above
         elif store[0] == "file" and new_store[0] == "database":
             r.warn("the database starts empty: no run moves into it from the Hub's file")
         elif store[0] == "file" and store[1] != new_store[1]:

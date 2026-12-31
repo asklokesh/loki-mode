@@ -5,7 +5,8 @@ metadata:
   name: {{ include "lcp.fullname" . }}
   labels:
     {{- include "lcp.labels" . | nindent 4 }}
-  {{- if .Values.persistence.retainOnUninstall }}
+  {{- /* Unset keeps: helm upgrade --reuse-values from an older chart carries no such value. */}}
+  {{- if ne (toString .Values.persistence.retainOnUninstall) "false" }}
   annotations:
     # The Hub's record outlives an uninstall. Delete the claim by hand when you want it gone.
     helm.sh/resource-policy: keep

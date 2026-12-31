@@ -28,6 +28,10 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- /* A token set in values lives in its own Secret. A generated one is not hashed: it differs on every render. */}}
+        {{- if .Values.secrets.controlToken }}
+        checksum/token: {{ include (print $.Template.BasePath "/control-token-secret.yaml") . | sha256sum }}
+        {{- end }}
         {{- with .Values.worker.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
