@@ -150,7 +150,7 @@ out="$(PROBE_ROOT="$ROOT" bun "$T/probe.ts" 2>&1)" || bad "probe crashed: $out"
 while IFS= read -r l; do
     case "$l" in PASS*) ok "${l#PASS }" ;; FAIL*) bad "${l#FAIL }" ;; esac
 done <<<"$out"
-[ "$(grep -c '^PASS\|^FAIL' <<<"$out")" = 26 ] || bad "expected 26 legs: $out"
+[ "$(grep -c '^PASS\|^FAIL' <<<"$out")" = 27 ] || bad "expected 27 legs: $out"
 # F1 (engine10/failures.ts): pytest parameters that hold a space keep their own test id, so a new failure is not taken for one the base already had.
 cat > "$T/pyid.ts" <<'TS'
 const f = await import(`${process.env.PROBE_ROOT!}/loki-ts/src/engine10/failures.ts`);

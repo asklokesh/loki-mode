@@ -213,7 +213,7 @@ See [control-plane-migration.md](control-plane-migration.md) and [control-plane-
 | `claude` | Default (Tier 1). Full feature set. |
 | `opencode` | Sequential only. Supported in engine10 (`--provider opencode`); cost estimated from the tokens it reports. Install with `npm install -g opencode-ai`; model via `LOKI_OPENCODE_MODEL=provider/model` or `--model`; OpenRouter models are `openrouter/<vendor>/<model>` with `OPENROUTER_API_KEY` set. |
 
-When `LOKI_PROVIDER` is unset, a run uses the provider saved with `loki provider set`, else `claude`. An explicit `LOKI_PROVIDER` or `--provider NAME` always wins.
+When `LOKI_PROVIDER` is unset, a run uses the provider saved with `loki config set provider`, else `claude`. An explicit `LOKI_PROVIDER` or `--provider NAME` always wins.
 
 ### Model routes and local models
 

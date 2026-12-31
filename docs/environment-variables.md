@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 122 are the settings Loki supports. The code reads 1278 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 123 are the settings Loki supports. The code reads 1270 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -97,6 +97,7 @@ These 122 are the settings Loki supports. The code reads 1278 `LOKI_` names in a
 | `LOKI_TRACE_ENDPOINT` | - | no trace is sent | The address of a trace collector (OTLP over HTTP) as JSON, or protobuf when it refuses JSON or `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` is http/protobuf. Loki sends the run, its stages, sessions, model calls, tools, checks, outside acts and what became of its build (a deploy, a yes, a take-back) as spans: names, times, cost and labels only, never a task, a file path or a command's text. A span the collector could not take for now is kept and sent at the next loki start. LOKI_OTEL_ENDPOINT, its older name, still works, and one line says to set this one. No session is given this value. |
 | `LOKI_TRACE_FILE` | - | no copy is written to a folder | A folder. Loki writes the same spans there as OTLP JSON lines (traces.jsonl), with or without a collector. No session is given this value. |
 | `LOKI_TRACE_HEADERS` | - | none | Headers sent with each trace request, as name=value pairs separated by commas. When unset, `OTEL_EXPORTER_OTLP_TRACES_HEADERS` is read (only with `LOKI_TRACE_ENDPOINT` set), else `OTEL_EXPORTER_OTLP_HEADERS`. All are treated as secrets: kept out of every session. |
+| `LOKI_UNDO` | - | off: an undo is planned and listed, never applied | Set to 1 to let loki undo and loki wide undo take a change back on this machine. |
 | `LOKI_WATCH` | - | on: a session's counts are read after it ends | Session guard. Set to 0 to stop the watch that counts refused hosts, denied commands and credential reads for each session. |
 | `LOKI_WATCH_PAUSE_AT` | - | no hard rule | Session guard. Pause a run when a count reaches a value, as name=count pairs separated by commas, for example refused_requests=3,credential_reads=1. |
 | `LOKI_WATCH_STOP_AT` | - | no stop rule | Session guard. Stop a run on the Hub when a count reaches a value, as name=count pairs separated by commas, for example far_edits=5,credential_reads=1. With no Hub, or when the Hub refuses, the run pauses. |

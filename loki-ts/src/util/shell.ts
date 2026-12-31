@@ -1,7 +1,7 @@
 // Bun.$ wrapper with timeout, structured errors, exit-code propagation.
 // Foundation for every command port that needs to call out to system tools
 // (claude, opencode, jq, git, docker, curl, etc.).
-import { envWithPwd, hangGuard, killGroup, watchEnv, type HungInfo } from "../runner/worker_proc.ts";
+import { descendantsOf, envWithPwd, hangGuard, killGroup, watchEnv, type HungInfo } from "../runner/worker_proc.ts";
 import { armTimer, cmdSilenceS } from "../engine10/types.ts";
 
 export type ShellResult = {
@@ -115,22 +115,23 @@ export async function run(
 
   let timer: { clear: () => void } | undefined;
   let killTimer: Timer | undefined;
-  const stop = (): void => {
-    // SIGTERM first; if the process ignores it, SIGKILL after 2s.
+  // With no group of its own, a child of the command keeps the pipes open after the command is gone, so the read below would
+  // wait for it: what hangs from the command is read before the parent dies (after that it is no longer under it) and signalled too.
+  let under: number[] = [];
+  const signal = (sig: NodeJS.Signals): void => {
     try {
-      if (opts.group) killGroup(proc.pid, "SIGTERM");
-      else proc.kill("SIGTERM");
+      if (opts.group) return killGroup(proc.pid, sig);
+      if (proc.exitCode === null) under = [...new Set([...under, ...descendantsOf(proc.pid)])];
+      proc.kill(sig); // first, so it starts nothing new; what hung from it was read above
+      for (const pid of under) { try { process.kill(pid, sig); } catch { /* already exited */ } }
     } catch {
       /* already exited */
     }
-    killTimer ??= setTimeout(() => {
-      try {
-        if (opts.group) killGroup(proc.pid, "SIGKILL");
-        else proc.kill("SIGKILL");
-      } catch {
-        /* already exited */
-      }
-    }, 2000);
+  };
+  const stop = (): void => {
+    // SIGTERM first; if the process ignores it, SIGKILL after 2s.
+    signal("SIGTERM");
+    killTimer ??= setTimeout(() => signal("SIGKILL"), 2000);
   };
   let timedOut = false; // SUITE-TIMEOUT: the caller learns the kill was the timer, not the program's own exit
   if (opts.timeoutMs && opts.timeoutMs > 0) timer = armTimer(() => { timedOut = true; stop(); }, opts.timeoutMs); // NO-DEFAULT-BUDGET: Infinity arms nothing

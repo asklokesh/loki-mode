@@ -247,7 +247,7 @@ export function mount(ctx: RouteCtx): void {
     let ref: string | null = null;
     if (auth !== undefined) {
       const name = pushSecretName(r.org_id, r.caller);
-      if (String(auth.scheme).toLowerCase() !== "bearer" || auth.credentials !== name) return { no: `authentication is scheme Bearer with credentials ${name}, the name of the secret an administrator stores on this Hub for you` };
+      if (String(auth?.scheme).toLowerCase() !== "bearer" || auth?.credentials !== name) return { no: `authentication is scheme Bearer with credentials ${name}, the name of the secret an administrator stores on this Hub for you` };
       const got = keyRef(name);
       if ("no" in got) return { no: got.no };
       ref = got.ref;

@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
-import { envWithPwd } from "./worker_proc.ts";
+import { envWithPwd, killWithChildren } from "./worker_proc.ts";
 import { permissionPolicyMode } from "../providers/claude_flags.ts";
 import { allowFor, appendDenial, fenceDenied, fenceEnabled, harnessOutputs } from "../util/config_fence.ts";
 import { credentialStorePaths, ownedTempDir } from "../util/credential_env.ts";
@@ -295,7 +295,7 @@ export async function runHostGuardScript(input: unknown, cwd: string, compiled: 
       stderr: "ignore",
     });
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; proc.kill(9); }, hookTimeoutSeconds() * 1000);
+    const timer = setTimeout(() => { timedOut = true; killWithChildren(proc); }, hookTimeoutSeconds() * 1000);
     proc.stdin.write(JSON.stringify(input));
     proc.stdin.end();
     let stdout: string;
