@@ -345,7 +345,7 @@ export function extractTokens(root: string): Rec {
 
 const magicTool = (name: string, description: string, params: ToolDef["params"], run: ToolDef["run"]): ToolDef => ({ name, description, params, run, untrusted: ["*", "error"] }); // names, tags and tokens are words out of the project's files
 export const MAGIC_TOOLS: readonly ToolDef[] = [
-  magicTool("loki_magic_generate", "Generate a new component from a description.\nUse it to create a Magic Modules component with a name, a description and a target. Returns ok with what `loki magic generate` printed in stdout and stderr (read the registered entry with loki_magic_get); a failure is an error result whose hint holds the command's last words.", [
+  magicTool("loki_magic_generate", "Generate a new component from a description.\nUse it to create a Magic Modules component with a name, a description and a target. Returns ok with what `loki magic generate` printed in stdout and stderr (read the registered entry with loki_magic_get); a failure is an error result whose error holds the command's last words, marked untrusted.", [
     { name: "name", type: "string", required: true, description: "Component name (must match ^[a-zA-Z][a-zA-Z0-9_-]*$)" },
     { name: "description", type: "string", default: "", description: "Natural-language description of what the component does" },
     { name: "target", type: "string", default: "react", description: "react, webcomponent or both" },

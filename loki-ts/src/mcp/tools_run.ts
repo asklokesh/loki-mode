@@ -296,7 +296,7 @@ export async function v10Run(ref: string, repoPath: string): Promise<Rec> {
     if (spawnError)
       return { error: `could not start loki: ${spawnError}` };
     if (typeof proc.exitCode === "number")
-      return { ok: false, error: `loki exited ${proc.exitCode} before a run started. Log tail:\n${logTail(logPath)}`, hint: `The full log is ${logPath}` };
+      return { error: `loki exited ${proc.exitCode} before a run started. Log tail:\n${logTail(logPath)}`, run_id: null, pid: proc.pid, log_path: logPath };
     if (Date.now() >= deadline)
       return { run_id: null, pid: proc.pid, log_path: logPath };
     await sleep(100);
@@ -439,7 +439,7 @@ async function answerRun(repo: string, id: string, runDir: string, text: string,
     if (proc.exitCode === 0)
       break;
     if (proc.exitCode !== null || proc.signalCode !== null)
-      return { ok: false, error: `loki answer exited ${proc.exitCode ?? proc.signalCode} before the run went on. Log tail:\n${logTail(logPath)}`, hint: `The full log is ${logPath}` };
+      return { error: `loki answer exited ${proc.exitCode ?? proc.signalCode} before the run went on. Log tail:\n${logTail(logPath)}`, log_path: logPath };
     await sleep(100);
   }
   // exit 0 with no resume: the answer was recorded for a program, or there was nothing left to go on with; the log says which

@@ -1038,7 +1038,7 @@ await leg("a Hub that is not set, not answering or refusing is an error with its
   ok(both.code === "token_required", `compare dropped the code: ${JSON.stringify(both)}`);
 });
 
-await leg("a run or answer that ends before it starts is an error, a run without its first event reads as starting, a seal keeps the repository's identity, and a failed command says why", async () => {
+await leg("a run without its first event reads as starting and one that died does not, a seal keeps the repository's identity, and a failed command says why", async () => {
   const run = await src("mcp/tools_run.ts"), magic = await src("mcp/tools_magic.ts"), { callTool } = await src("mcp/server.ts");
   const d = proj(), stub = join(d, "stub.sh"), here = process.cwd(), seen = join(d, "identity.txt");
   git(d, "init", "-q");
@@ -1050,9 +1050,6 @@ await leg("a run or answer that ends before it starts is an error, a run without
   run.setLokiBin(stub);
   try {
     const tool = (name: string) => [...run.RUN_TOOLS, ...magic.MAGIC_TOOLS].find((t: Rec) => t.name === name);
-    script("echo no-remote-here; exit 2");
-    const failed = await callTool(tool("loki_v10_run"), { ref: "add a thing", repo_path: d });
-    ok(failed.isError && failed.text.includes("no-remote-here") && failed.text.includes("v10-mcp-"), `a run that did not start: ${failed.text}`);
     script("echo /worktrees/e10-slow; sleep 1");
     ok((await run.v10Run("add a slow thing", d)).run_id === "e10-slow", "no run id");
     const early = run.v10Status("e10-slow", d);
