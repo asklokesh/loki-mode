@@ -801,32 +801,36 @@ function ReviewerScore({ scores }: { scores: Scores | null }) {
 
 const ENTERED: Record<MissCheck["entered"], string> = { yes: "entered the fixed lines", no: "did not enter them", "not known": "not known" };
 
-/** Read only: each bug fix, the change that let the bug in and what its checks did. Counts, never a rate. */
+/** Read only: each bug fix, the change that let the bug in and what its checks did. Counts, never a rate.
+ *  A row with no case comes from a later commit that is not known to fix anything, so it is worded and counted apart. */
 function Misses({ misses }: { misses: Reviews["misses"] }) {
   if (!misses) return null;
   const rows = "rows" in misses ? misses.rows : [];
+  const fixes = rows.filter((r) => r.case_id !== null);
   return (
     <details data-testid="misses">
-      <summary className="lk-tap">Fixes and the change that let each bug in</summary>
+      <summary className="lk-tap">Fixes, later commits and the changes before them</summary>
       {"say" in misses ? <p className="lk-f2 lk-sm">{misses.say}</p> : <>
         {misses.complete ? null : <p className="lk-sm">This list may be short.</p>}
-        {rows.length ? <p className="lk-f2 lk-sm">Rows: {rows.length}. With a record: {rows.filter((r) => r.run_id !== null).length}. Unconfirmed: {rows.filter((r) => !r.confirmed).length}.</p>
+        {rows.length ? <p className="lk-f2 lk-sm">Bug fixes: {fixes.length}. Later commits not known to be fixes: {rows.length - fixes.length}. Rows with a record: {rows.filter((r) => r.run_id !== null).length}. Unconfirmed bug fixes: {fixes.filter((r) => !r.confirmed).length}.</p>
           : <p className="lk-f2 lk-sm">No row yet. In this repository, loki review eval build makes the cases.</p>}
         {rows.map((r) => {
           const h = safeHttpsHref(r.pr_url);
           return (
             <div key={`${r.fix} ${r.change}`} className="lk-sect lk-each" data-testid="miss">
-              {r.confirmed ? null : <>
+              {r.confirmed || r.case_id === null ? null : <>
                 <p className="lk-sm">Unconfirmed: no person has confirmed that this change let the bug in.</p>
-                {r.case_id ? <p className="lk-line lk-long"><code>loki review eval confirm {r.case_id}</code><CopyButton small text={`loki review eval confirm ${r.case_id}`} what="the confirm command" /></p>
-                  : <p className="lk-f2 lk-sm">It has no case yet. loki review eval build makes the cases.</p>}
+                <p className="lk-line lk-long"><code>loki review eval confirm {r.case_id}</code><CopyButton small text={`loki review eval confirm ${r.case_id}`} what="the confirm command" /></p>
               </>}
-              <p>Fix <code>{shortSha(r.fix)}</code></p>
-              <p className="lk-sm">Let in by <code>{shortSha(r.change)}</code>{h ? <> · <a className="lk-link lk-tap" href={h} target="_blank" rel="noopener noreferrer">Pull request</a></> : " · pull request not known"}</p>
-              {r.say ? <p className="lk-f2 lk-sm">{r.say}</p> : null}
+              {r.case_id === null ? <>
+                <p>A later commit <code>{shortSha(r.fix)}</code> was made on a file where lines of change <code>{shortSha(r.change)}</code> were changed; whether it fixed a bug is not known.</p>
+                <p className="lk-f2 lk-sm">There is no case for this pair.</p>
+              </> : <p>Fix <code>{shortSha(r.fix)}</code></p>}
+              <p className="lk-sm">{r.case_id === null ? "Change" : "Let in by"} <code>{shortSha(r.change)}</code>{h ? <> · <a className="lk-link lk-tap" href={h} target="_blank" rel="noopener noreferrer">Pull request</a></> : " · pull request not known"}</p>
+              {r.say && r.case_id !== null ? <p className="lk-f2 lk-sm">{r.say}</p> : null}
               {r.run_id === null ? <p className="lk-f2 lk-sm">The change has no record here.</p> : <>
                 <p className="lk-sm">Label: {r.verdict ? r.verdict.replace(/_/g, " ") : "not known"}</p>
-                {r.checks.length ? r.checks.map((c, i) => <p key={`${c.id} ${i}`} className="lk-f2 lk-sm">{c.id}: {c.result}, {ENTERED[c.entered] ?? "not known"}. {c.why}</p>)
+                {r.checks.length ? r.checks.map((c, i) => <p key={`${c.id} ${i}`} className="lk-f2 lk-sm">{c.id}: {c.result}{r.case_id === null ? "" : `, ${ENTERED[c.entered] ?? "not known"}. ${c.why}`}</p>)
                   : <p className="lk-f2 lk-sm">No check is listed for this change.</p>}
               </>}
             </div>
