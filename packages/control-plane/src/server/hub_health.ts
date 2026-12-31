@@ -7,6 +7,7 @@ import { diskCheckFromVolumes } from "../../../../loki-ts/src/commands/doctor.ts
 import { PgDatabase } from "../db/pg.ts";
 import { backgroundFailures } from "./error_words.ts";
 import { ttlCache, type RouteCtx } from "./routes/index.ts";
+import { queueSettings } from "./routes/queue.ts";
 import { listRunners } from "./routes/runners.ts";
 
 export interface HubFact { id: "store" | "disk" | "queue" | "workers" | "background" | "copy" | "version"; state: "ok" | "look" | "failing" | "unknown"; say: string; value: number | null; do: string | null }
@@ -31,13 +32,14 @@ export function hubReading(ctx: RouteCtx, now: Date = new Date()): HubReading {
     try { facts.push({ id, ...f() }); } catch { facts.push({ id, ...fact("unknown", `${what} could not be read.`) }); }
   };
   const gauge = (name: string, help: string, value: number | null): void => { gauges.push({ name: `loki_hub_${name}`, help, value }); };
-  const store = () => { if (!sqlite) throw new Error("no store"); return sqlite; };
+  // A store that did not answer is not asked again: a lost Postgres session would reconnect and hold the event loop.
+  const store = () => { if (!sqlite || up === 0) throw new Error("no store"); return sqlite; };
 
   let up: number | null = null;
   read("store", "The database", () => {
     if (!sqlite) return fact("unknown", "This Hub was not given its database here.");
     let ok = false;
-    try { ok = sqlite instanceof PgDatabase ? sqlite.ready(!!ctx.queue) === true : !!sqlite.query("select 1").get(); } catch { /* it does not answer; the error can hold a connection string */ }
+    try { ok = sqlite instanceof PgDatabase ? sqlite.ready(!!ctx.queue) === true : (sqlite.query("select 1 from sources limit 1").get(), true); } catch { /* it does not answer; the error can hold a connection string */ }
     up = ok ? 1 : 0;
     return ok ? fact("ok", "The database answers.", 1) : fact("failing", "The database does not answer.", 0, "Check that the database is there and its disk has room, then restart the Hub.");
   });
@@ -46,7 +48,8 @@ export function hubReading(ctx: RouteCtx, now: Date = new Date()): HubReading {
   let free: number | null = null;
   read("disk", "The free space", () => {
     if (pg) return fact("unknown", "The database is Postgres, so the free space of its disk is not read from here.");
-    const file = store().filename;
+    if (!sqlite) throw new Error("no store");
+    const file = sqlite.filename; // the name alone: the disk is read even when the database does not answer
     if (!file || file === ":memory:") return fact("unknown", "The database is not a file, so there is no disk to read.");
     const s = statfsSync(dirname(file)), bytes = Number(s.bavail) * Number(s.bsize), gb = Math.round((bytes / GB) * 10) / 10;
     const { status } = diskCheckFromVolumes([{ name: "cwd", path: dirname(file), available_gb: gb }]);
@@ -69,6 +72,8 @@ export function hubReading(ctx: RouteCtx, now: Date = new Date()): HubReading {
     const at = r.oldest === null || r.oldest === undefined ? Number.NaN : Date.parse(r.oldest);
     oldest = Number.isFinite(at) ? Math.max(0, Math.floor((now.getTime() - at) / 1000)) : null;
     const say = `${w} waiting, ${h} held, ${l} taken by a worker.${oldest === null ? "" : ` The oldest has waited ${age(oldest)}.`}${ctx.queue ? "" : " The queue of this Hub is off."}`;
+    const stop = queueSettings(store());
+    if (stop.halted) return fact("look", `The queue is stopped${stop.reason ? `: ${stop.reason.replace(/\.$/, "")}` : ""}. ${say}`, w, "Check why, then lift the stop to hand work out again.");
     return h ? fact("look", say, w, "Open the queue and decide the held items.") : fact("ok", say, w);
   });
   gauge("queue_waiting", "Queue items waiting for a worker", waiting);
@@ -81,8 +86,10 @@ export function hubReading(ctx: RouteCtx, now: Date = new Date()): HubReading {
     const { runners, counts: c } = listRunners(store(), ctx.db, { now });
     counts = c;
     const say = `${c.live} live, ${c.quiet} quiet, ${c.gone} gone.`;
-    if (runners.some((r) => r.kind === "queue" && r.state === "live")) return fact("ok", say, c.live);
+    const queue = runners.filter((r) => r.kind === "queue" && r.state === "live");
+    if (queue.some((r) => r.waits !== "sign_in")) return fact("ok", say, c.live);
     if (waiting === null) return fact("unknown", `${say} Whether work waits for a queue worker could not be read.`, c.live);
+    if (waiting > 0 && queue.length) return fact("look", `${say} Work waits and the live queue worker waits for a sign-in.`, c.live, "Sign in on the worker's machine.");
     return waiting > 0 ? fact("look", `${say} Work waits and no queue worker is live.`, c.live, "Start a worker with: loki queue work") : fact("ok", say, c.live);
   });
   const c = counts as { live: number; quiet: number; gone: number } | null;
