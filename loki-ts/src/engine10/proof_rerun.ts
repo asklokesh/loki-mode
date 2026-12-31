@@ -1046,7 +1046,7 @@ export function discardRepairMeasurements(runDir: string): void {
       rmSync(join(dir, file), { force: true });
 }
 /** Rerun older proof and base records. Version 5 keeps Python observations before their tracebacks in the combined output. */
-const KEPT_V = 7; // Recheck limits, fixed operands and owner inputs on resume.
+const KEPT_V = 8; // Recheck limits, fixed operands, owner inputs and the own-call rule on resume.
 /** The bytes of the script alone: a later attempt reuses the script only when they still hash to this (reusePriorProof, issues_run.ts priorProof). */
 const scriptSha = (runDir: string): string => createHash("sha256").update(readFileSync(withheldFile(runDir, PROOF_SCRIPT))).digest("hex");
 /** The hostile rows a reviewer asked for so far (#689), "" when there are none: a result measured without them does not stand, on the change or on the base. */
@@ -1731,17 +1731,22 @@ function ownCall(code: string, open: number, first: number, changed: ReadonlySet
   for (; end < code.length; end++) { if (code[end] === "(") depth++; else if (code[end] === ")" && --depth === 0) break; }
   const rows = code.split("\n"), last = code.slice(0, end).split("\n").length, indent = (t: string): number => t.length - t.trimStart().length, at = indent(rows[first - 1] ?? "");
   for (let l = first; l <= last; l++) if (changed.has(l)) return true;
-  for (let l = first - 1, touched = false; l > 0; l--) {
-    const t = rows[l - 1]!; touched ||= changed.has(l);
+  for (let l = first - 1; l > 0; l--) {
+    const t = rows[l - 1]!;
     if (!t.trim() || t.trim() === "{" || indent(t) >= at) continue;
-    if (touched && /^\W*(?:(?:else\s+)?(?:el)?if|else)\b/.test(t)) return true;
+    // the condition is its header down to the line that opens the block: a changed statement beside the call is not it
+    if (/^\W*(?:(?:else\s+)?(?:el)?if|else)\b/.test(t)) for (let k = l; k < first; k++) { if (changed.has(k)) return true; if (/[{:]\s*$/.test(rows[k - 1]!)) break; }
     break;
   }
   const set = new Set([...changed].flatMap((n) => [...(rows[n - 1] ?? "").matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?::\s*[\w$]+\s*)?(?:[-+*/]|\*\*|\/\/)?=(?![=>])/g)].map((m) => m[1]!)));
   if ((code.slice(open, end).match(/(?<![\w$.])[A-Za-z_$][\w$]*/g) ?? []).some((name) => set.has(name))) return true;
   const def = /\b(?:function|def|func|fn)\s+([A-Za-z_$][\w$]*)|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*=>/;
-  for (let l = first; l > 0; l--) {
-    const t = rows[l - 1]!, m = l === first || indent(t) < at ? def.exec(t) : null;
+  // only the blocks the call stands in: each step up is indented less than the one before, so a function that ended above is not one
+  for (let l = first, inside = at; l > 0; l--) {
+    const t = rows[l - 1]!;
+    if (l !== first && (!t.trim() || /^\s*[){]/.test(t) || indent(t) >= inside)) continue;
+    inside = indent(t);
+    const m = def.exec(t);
     if (!m) continue;
     const called = new RegExp(`(?<![\\w$.])${(m[1] ?? m[2]!).replace(/\$/g, "\\$")}\\s*\\(`);
     return [...changed].some((n) => !def.test(rows[n - 1] ?? "") && called.test(rows[n - 1] ?? ""));
