@@ -27,6 +27,7 @@ async function readJira(p: NonNullable<ReturnType<typeof parseTrackerProject>>, 
   const all = await browsers(`projectKey=${encodeURIComponent(p.project)}`);
   const items: ItemIn[] = [];
   const cut: string[] = [];
+  let cutRestricted = 0; // the note is read by everyone who can read the source, so a restricted ticket is only counted
   let page: string | undefined;
   for (let n = 0; n < MAX_PAGES; n++) {
     const jql = encodeURIComponent(`project = "${p.project}" ORDER BY key ASC`);
@@ -39,7 +40,10 @@ async function readJira(p: NonNullable<ReturnType<typeof parseTrackerProject>>, 
       const readers: Readers | undefined = guarded ? [(await browsers(`issueKey=${encodeURIComponent(key)}`)) ?? [me]] : undefined;
       const url = `${site.base}/browse/${key}`;
       items.push({ id: key, kind: "ticket", title: `${key} ${text(fields.summary)}`, body: `${text(obj(fields.status).name)}. ${adfToText(fields.description)}`, url, at: iso(fields.updated), ...(readers ? { readers } : {}) });
-      if (Number(obj(fields.comment).total) > list(obj(fields.comment).comments).length) cut.push(key);
+      if (Number(obj(fields.comment).total) > list(obj(fields.comment).comments).length) {
+        if (guarded) cutRestricted++;
+        else cut.push(key);
+      }
       for (const c of list(obj(fields.comment).comments)) {
         const only: Readers | undefined = c.visibility ? [[me]] : readers;
         items.push({ id: `${key}-comment-${text(c.id)}`, kind: "ticket_comment", title: `Comment on ${key} ${text(fields.summary)}`, body: adfToText(c.body), url, at: iso(c.updated ?? c.created), ...(only ? { readers: only } : {}) });
@@ -48,11 +52,15 @@ async function readJira(p: NonNullable<ReturnType<typeof parseTrackerProject>>, 
     page = j.isLast === true ? undefined : text(j.nextPageToken) || undefined;
     if (!page) break;
   }
-  return { readers: [...new Set([me, ...(all ?? [])])], items, mine: [me], commit: null, note: [all === null ? "Jira does not let this account list who else can browse the project, so only this account can read it here" : null, cutNote(cut)].filter(Boolean).join(". ") || null };
+  return { readers: [...new Set([me, ...(all ?? [])])], items, mine: [me], commit: null, note: [all === null ? "Jira does not let this account list who else can browse the project, so only this account can read it here" : null, cutNote(cut, cutRestricted)].filter(Boolean).join(". ") || null };
 }
 
 /** What was not read is said. */
-const cutNote = (cut: readonly string[]): string | null => (cut.length === 0 ? null : `not every comment was read on ${cut.slice(0, 10).join(", ")}${cut.length > 10 ? ` and ${cut.length - 10} more` : ""}`);
+function cutNote(cut: readonly string[], restricted = 0): string | null {
+  const on = [...cut.slice(0, 10), ...(cut.length > 10 ? [`${cut.length - 10} more`] : []), ...(restricted ? [`${restricted} restricted ticket${restricted === 1 ? "" : "s"}`] : [])];
+  if (on.length === 0) return null;
+  return `not every comment was read on ${on.length > 1 ? `${on.slice(0, -1).join(", ")} and ${on.at(-1)}` : on[0]}`;
+}
 
 async function readLinear(p: NonNullable<ReturnType<typeof parseTrackerProject>>, f: FetchFn, env: NodeJS.ProcessEnv): Promise<Reading> {
   const key = env["LINEAR_API_KEY"];
