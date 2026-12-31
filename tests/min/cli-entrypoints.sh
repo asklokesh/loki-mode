@@ -301,15 +301,22 @@ EOF
 mkdir -p "$T/help-all"
 help_bad="$(printf '%s\n' "$help_paths" | xargs -P 8 -I{} bash "$T/help-one.sh" "$ROOT" "$T/help-all" {} 2>&1 | tr '\n' ' ')"
 [ "$(printf '%s\n' "$help_paths" | wc -l)" -gt 100 ] && [ -z "$help_bad" ] && ok "every registry path answers --help and loki help without doing work" || bad "help that failed or did work: ${help_bad:0:600}"
-# A trailing "help" asks for a page only after a registered command, or one and its own subcommand. Planted: answer 0 for every first word.
-sed -n '/^_loki_asks_help() {/,/^}/p' "$ROOT/bin/loki" >"$T/asks.sh"
-missed="$( . "$T/asks.sh"; while read -r -a words; do _loki_asks_help "${words[@]}" || printf '%s; ' "${words[*]}"; done <<<"$help_paths" )"
-[ -s "$T/asks.sh" ] && [ -z "$missed" ] && ok "every registry path followed by help asks for help" || bad "registry paths that help does not reach: ${missed:0:600}"
-# Words autonomy/loki takes that the registry does not list: with "help" after them they must show a page, never run.
-missed="$( . "$T/asks.sh"; for words in "merge run" "merge clear" "policy approve" "modernize heal" "control unattended resume" "dashboard share off" "dashboard service uninstall" "enterprise token create" "docker merge run"; do _loki_asks_help $words || printf '%s; ' "$words"; done )"
-[ -z "$missed" ] && ok "a command's own shell and action words followed by help ask for help" || bad "help would run these: $missed"
-taken="$( . "$T/asks.sh"; for words in "fix the" "add online" "queue the" "start the" "memory the" "docker fix the" "improve loop the"; do if _loki_asks_help $words; then printf '%s; ' "$words"; fi; done )"
+# A trailing "help" asks for a page, except after a first word that is no command, or free words. Planted: drop one free-word entry; answer 0 for every first word.
+{ sed -n '/^_loki_bun_command() {/,/^}/p;/^_loki_asks_help() {/,/^}/p' "$ROOT/bin/loki"; printf 'REPO_ROOT=%q\n' "$ROOT"; } >"$T/asks.sh"
+missed="$( . "$T/asks.sh"; while read -r -a words; do _loki_asks_help "${words[0]}" || printf '%s; ' "${words[0]}"; done <<<"$help_paths" | tr ' ' '\n' | sort -u | tr '\n' ' ' )"
+[ -s "$T/asks.sh" ] && [ -z "${missed// /}" ] && ok "every registered command followed by help asks for help" || bad "commands that help does not reach: ${missed:0:600}"
+# The free-word list is held to the registry: every entry is a command, and every command or subcommand that takes a sentence is in it.
+free="$(sed -n '/^_loki_asks_help() {/,/^}/p' "$ROOT/bin/loki" | grep -E '\) return 1 ;;$' | grep -oE '"[a-z -]+(\*|")' | tr -d '"*' | sed 's/ *$//' | sort)"
+sentence="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; const walk = (c, p) => { const n = p ? p + " " + c.name : c.name; if ((c.positionals ?? []).some((a) => a.type === "string" && ["question", "message", "task", "spec"].includes(a.name))) console.log(n); for (const s of c.subcommands ?? []) walk(s, n); }; for (const c of REGISTRY) if (c.cls !== "REMOVED") walk(c, "");' | sort)"
+unlisted="$(comm -23 <(printf '%s\n' "$sentence") <(printf '%s\n' "$free") | tr '\n' ';')"
+unknown="$( . "$T/asks.sh"; while read -r cmd _; do _loki_asks_help "$cmd" || printf '%s; ' "$cmd"; done <<<"$free" )"
+[ -n "$free" ] && [ -n "$sentence" ] && [ -z "$unlisted$unknown" ] && ok "the free-word list names commands, and every command that takes a sentence" || bad "free-word list: unlisted: $unlisted unknown: $unknown"
+taken="$( . "$T/asks.sh"; for words in "fix the" "add online" "start add online" "ask how to get" "docker start add online" "memory search cache"; do ! _loki_asks_help $words || printf '%s; ' "$words"; done )"
 [ -z "$taken" ] && ok "a sentence that ends with help stays a request" || bad "read as a request for help: $taken"
+shown="$( . "$T/asks.sh"; for words in "start" "control env save" "merge run" "policy approve" "modernize heal" "control unattended resume" "deploy to preview"; do _loki_asks_help $words || printf '%s; ' "$words"; done )"
+[ -z "$shown" ] && ok "a command and its own words followed by help ask for help" || bad "help would run these: $shown"
+out="$(cd "$T" && mkdir -p envsave && cd envsave && bash "$ROOT/bin/loki" control env save help </dev/null 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"control env"* ]] && [ -z "$(ls -A "$T/envsave")" ] && ok "loki control env save help shows a page and writes nothing" || bad "control env save help: rc=$rc ${out:0:160}"
 # From source (a clone with a stale dist): two commands died on a circular import before reading their arguments.
 for c in deploy rollback; do
     LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" run bin/loki "$c" --help >/dev/null; rc=$?
