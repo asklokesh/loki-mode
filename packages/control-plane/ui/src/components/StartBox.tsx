@@ -785,7 +785,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         returnToDraft.current = true; clearContract(); setErr(null);
       }} onAdd={uncertain ? undefined : (term) => {
         if (newApp) setApp(appName); // the new line must not change the folder name read from the words
-        const empty = new RegExp(`^[ \\t]*${term.replace(/s$/, "s?")}:[ \\t]*(\\r?\\n|$)`, "gim"); // an empty line of this term, however it was written
+        const empty = new RegExp(`^[ \\t]*${term.replace(/s$/, "s?")}:[ \\t]*(?:\\r?\\n(?=[ \\t]*(?:owner|baseline|deadline|customers|constraints?|exceptions?|reversal|rollback):)|(?=\\s*(?![\\s\\S])))`, "gim"); // an empty line of this term, not a heading over text of its own
         setText(`${text.replace(empty, "").replace(/\s+$/, "")}\n${term}: `); // one empty line for a term, at the end, where the cursor goes
         returnToDraft.current = "end"; clearContract(); setErr(null);
       }} startOff={uncertain ? "Check Work for the earlier start." : !scope ? "Checking your sign-in." : can.ok ? null : can.why} queueLine={queueLine} />
