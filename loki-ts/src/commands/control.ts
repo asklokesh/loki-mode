@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import { discoveryRefusal, gitOrigin, HUB_URL_ENV, instancePath, isLoopbackHttp, isThrowawayPath, readService, servicePath, writeService, type ServiceState } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { ingestAndWatch } from "../../../packages/control-plane/src/shipper/watch.ts";
 import { backfill } from "../../../packages/control-plane/src/shipper/backfill.ts";
-import { isPgUrl, openDb, openReadOnly, postgresRefusal, storeLabel, storeRefusal } from "../../../packages/control-plane/src/db/migrate.ts";
+import { isPgUrl, openCurrentReadOnly, openDb, openReadOnly, postgresRefusal, storeLabel, storeRefusal } from "../../../packages/control-plane/src/db/migrate.ts";
 import { recordAction } from "../../../packages/control-plane/src/server/audit.ts";
 import { listSinks, putSink, removeSink } from "../../../packages/control-plane/src/server/audit_stream.ts";
 import { compareOutbound, exportLines, goalTrailLines, isFormat, isGoalId, outboundLines } from "../../../packages/control-plane/src/server/audit_export.ts";
@@ -1971,7 +1971,7 @@ function prune(args: string[], env: NodeJS.ProcessEnv): number {
   let sqlite: ReturnType<typeof openDb>["sqlite"] | undefined;
   try {
     // a dry run is strictly read-only: no migrations, no WAL change, no audit row
-    sqlite = dry ? openReadOnly(db) : openDb(db).sqlite;
+    sqlite = dry ? openCurrentReadOnly(db) : openDb(db).sqlite;
     const c = pruneRuns(sqlite, f, { dryRun: dry, actor: `cli:${hubOwner(env)}`, home: isPgUrl(db) ? join(env.HOME || homedir(), ".loki", "control") : dirname(resolve(db)) });
     process.stdout.write(`loki control: ${dry ? "would remove" : "removed"} ${c.runs} runs, ${c.events} events, ${c.sources} orphaned sources${dry ? " (dry run, nothing changed)" : ""}\n`);
     return 0;
@@ -2094,7 +2094,7 @@ export async function auditExport(args: string[], env: NodeJS.ProcessEnv, out: (
   let sqlite: ReturnType<typeof openReadOnly> | undefined;
   try {
     if (!outbound && !isPgUrl(store)) openDb(store).sqlite.close(); // an older file is brought up to this version first, as starting the Hub would
-    sqlite = openReadOnly(store);
+    sqlite = openCurrentReadOnly(store);
     if (compare) {
       try { return compareOutbound(sqlite, org!, since!, until!, networkFile(log!), networkFile(policy!), out); }
       catch { process.stderr.write("loki audit export: comparison unavailable. Check the local files, scope, time window and size. No match established.\n"); return 1; }
