@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { HttpError } from "../api";
 import { useRoute } from "../lib/router";
-import { chooseStatusTool, decideToolCall, forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, setToolUses, signInTool, testTool, type CatalogRow, type ToolCallsAnswer, type ToolRow, type ToolSave, type ToolsAnswer, type ToolServerRow, type ToolState, type ToolUses, type ToolVerdict } from "../lib/tools";
+import { chooseStatusTool, forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, setToolUses, signInTool, testTool, type CatalogRow, type ToolCallsAnswer, type ToolRow, type ToolSave, type ToolsAnswer, type ToolServerRow, type ToolState, type ToolUses } from "../lib/tools";
 import { Button, ConfirmDialog, Field, Segmented, Select, SidePanel, Switch, TextField, CopyButton, Tip } from "./Controls";
 import { StateWord, type Weight } from "./LabelWord";
 import { DataTable, FilterBar } from "./Table";
@@ -26,65 +26,9 @@ interface Ask { say: string; go: () => void }
 const UNSURE = "Sent, no answer came back. It may or may not have happened. It is not sent again until a person says.";
 /** A call with no answer time may still be on its way, so it is not said to have come back empty. */
 const NO_ANSWER_YET = "No answer is recorded yet. It may or may not have happened. It is not sent again until a person says.";
-type Call = ToolCallsAnswer["calls"][number];
-const VERDICT: Record<ToolVerdict, { verb: string; say: string }> = {
-  done: { verb: "It happened", say: "The call is recorded as done. It is never sent again." },
-  not_done: { verb: "It did not happen", say: "The call is recorded as not done. The same call may be sent again." },
-};
-/** A call with no answer time that a person frees may still arrive; one recorded as done with none was never answered. */
-export const verdictSay = (verdict: ToolVerdict, ms: number | null): string => verdict === "not_done" && ms === null ? `No end of this send is recorded, so it may still arrive. Check the service first. ${VERDICT.not_done.say}` : VERDICT[verdict].say;
 export const answeredWords = (ms: number | null): string => (ms === null ? "Recorded as done. No answer was recorded." : "Answered");
-/** The calls of one run, or of every run, and a person's word on an unsure one. After any answer the calls are read again. */
-function useCalls(runId: string | undefined) {
-  const [data, setData] = useState<ToolCallsAnswer | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [said, setSaid] = useState<string | null>(null);
-  const [ask, setAsk] = useState<{ call: Call; verdict: ToolVerdict } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const read = useCallback((live: () => boolean = () => true) => getToolCalls(runId).then((d) => { if (live()) { setData(d); setError(null); } }, (e) => { if (live()) setError(words(e)); }), [runId]);
-  useEffect(() => {
-    let live = true;
-    setData(null); setError(null); setSaid(null); setAsk(null);
-    void read(() => live);
-    return () => { live = false; };
-  }, [read]);
-  const decide = async (): Promise<void> => {
-    if (!ask) return;
-    setBusy(true);
-    try { setSaid((await decideToolCall(ask.call.id, ask.verdict, ask.verdict === "not_done" && ask.call.ms === null)).say); } catch (e) { setSaid(words(e)); }
-    await read();
-    setAsk(null); setBusy(false);
-  };
-  const buttons = (r: Call): ReactNode => r.outcome === "unsure" && data?.can?.decide === true ? (
-    <span className="lk-acts">{(["done", "not_done"] as const).map((v) => <Button key={v} small aria-label={`${VERDICT[v].verb}: ${r.server}: ${r.tool}`} disabled={busy} onClick={() => setAsk({ call: r, verdict: v })}>{VERDICT[v].verb}</Button>)}</span>
-  ) : null;
-  const dialog: ReactNode = <>
-    {said ? <p className="lk-f2" role="status">{said}</p> : null}
-    {ask ? <ConfirmDialog title={`${VERDICT[ask.verdict].verb}: ${ask.call.server}: ${ask.call.tool}`} say={verdictSay(ask.verdict, ask.call.ms)} verb={VERDICT[ask.verdict].verb} busy={busy} onClose={() => setAsk(null)} onConfirm={() => void decide()} /> : null}
-  </>;
-  return { data, error, buttons, dialog };
-}
-
-/** The unsure calls of every run. Nothing is drawn when none waits, or when the Hub does not say. */
-function WaitingCalls() {
-  return <WaitingList {...useCalls(undefined)} />;
-}
-
-export function WaitingList({ data, error, buttons, dialog }: ReturnType<typeof useCalls>) {
-  const rows = data?.calls.filter((r) => r.outcome === "unsure") ?? [], waiting = data?.waiting ?? 0;
-  // a read that failed is said: it is not the same as nothing waiting, and older rows are not offered for a word
-  if (error) return /turned off/.test(error) ? null : <><Unread what="The calls waiting for your word could not be read." details={error} />{dialog}</>;
-  if (!data?.can || waiting <= 0) return <>{dialog}</>;
-  return (
-    <div className="lk-blocks" data-testid="tool-waiting">
-      <h3>Calls that need your word</h3>
-      <p className="lk-f2">{rows.some((r) => r.ms === null) ? NO_ANSWER_YET : UNSURE}</p>
-      {rows.map((r) => <div key={r.id} className="lk-line"><span className="lk-long">{r.server}: {r.tool}</span> <Time at={r.at} />{buttons(r)}</div>)}
-      {waiting > rows.length ? <p className="lk-f3">{waiting - rows.length} more are waiting.</p> : null}
-      {dialog}
-    </div>
-  );
-}
+/** An unsure call is decided in one place, Needs you (server/tool_needs.ts draws a card for each operation id). */
+export const unsureCell = (id: string, ms: number | null): ReactNode => <>{ms === null ? NO_ANSWER_YET : UNSURE}{id.startsWith("op_") ? <> <a className="lk-link" href={`#needs?open=${encodeURIComponent(`tool:${id}`)}`}>An administrator says which in Needs you.</a></> : null}</>;
 
 export function ToolDoor() {
   const [data, setData] = useState<ToolsAnswer | null>(null);
@@ -152,7 +96,6 @@ export function ToolDoor() {
       <p className="lk-f2">{data.say}</p>
       {signed}
       {said}
-      <WaitingCalls />
       <DataTable label="Tool connections" rows={data.servers} rowId={(s) => s.id} openId={open} onPeek={(s) => setOpen(s.id)} wrap
         columns={[
           { key: "name", label: "Name", cell: (s) => <span><Button kind="plain" small className="lk-tap lk-name lk-long" onClick={() => setOpen(s.id)}>{s.name}</Button>{sentence(s) ? <><br /><span className="lk-f3 lk-sm">{sentence(s)}</span></> : null}</span> },
@@ -324,12 +267,17 @@ export function ToolCalls({ runId }: { runId: string }) {
 }
 
 function RunCalls({ runId }: { runId: string }) {
-  return <CallsTable {...useCalls(runId)} />;
-}
-
-export function CallsTable({ data, error, buttons, dialog }: ReturnType<typeof useCalls>) {
+  const [data, setData] = useState<ToolCallsAnswer | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    setData(null);
+    setError(null);
+    getToolCalls(runId).then((d) => { if (live) setData(d); }, (e) => { if (live) setError(words(e)); });
+    return () => { live = false; };
+  }, [runId]);
   // the switch is off or this viewer may not read: the run page stays as it was
-  if (error) return /turned off/.test(error) ? null : <><Unread what="The tool calls could not be read." details={error} />{dialog}</>;
+  if (error) return /turned off/.test(error) ? null : <Unread what="The tool calls could not be read." details={error} />;
   if (!data) return <Loading what="Loading tool calls" rows={1} />;
   if (!data.calls.length) return <section className="lk-sect"><h2>Tool calls</h2><p className="lk-f3 lk-sm">{data.say}</p></section>;
   return (
@@ -337,11 +285,11 @@ export function CallsTable({ data, error, buttons, dialog }: ReturnType<typeof u
       { key: "tool", label: "Tool", cell: (r) => `${r.server}: ${r.tool}` },
       { key: "outcome", label: "Outcome", w: 200, cell: (r) => r.outcome === "allowed" ? answeredWords(r.ms)
         : r.outcome === "refused" ? "Held by tool policy. Check its Allow or Refuse rule."
-          : r.outcome === "unsure" ? <>{r.ms === null ? NO_ANSWER_YET : UNSURE}{buttons(r)}</>
+          : r.outcome === "unsure" ? unsureCell(r.id, r.ms)
           : r.outcome === "failed" && r.ms === null ? "No reply recorded. Check the connection and the run."
             : r.outcome === "failed" ? "The tool call failed." : "Outcome unknown" },
       { key: "ms", label: "Time taken", w: 100, num: true, cell: (r) => (r.ms === null ? "" : `${r.ms} ms`) },
       { key: "at", label: "When", w: 100, cell: (r) => <Time at={r.at} /> },
-    ]} />{dialog}</section>
+    ]} /></section>
   );
 }

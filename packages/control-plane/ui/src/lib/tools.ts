@@ -11,15 +11,11 @@ export interface ToolServerRow {
 }
 export interface CatalogRow { id: string; title: string; fields: { name: string; label: string }[]; client: string[]; key: string | null; unattended: { say: string }; approve: string | null; notes: string[] }
 export interface ToolsAnswer { catalog?: CatalogRow[]; servers: ToolServerRow[]; say: string; can: { change: boolean } }
-export interface ToolCallsAnswer { calls: { id: string; server: string; tool: string; outcome: string; ms: number | null; at: string; run_id: string | null }[]; say: string; can?: { decide: boolean }; /** unsure calls of the organisation */ waiting?: number }
+export interface ToolCallsAnswer { calls: { id: string; server: string; tool: string; outcome: string; ms: number | null; at: string; run_id: string | null }[]; say: string }
 
 const one = (id: string): string => `/v1/tools/${encodeURIComponent(id)}`;
 export const getTools = (): Promise<ToolsAnswer> => hubGet("/v1/tools");
-/** With no run: the calls of every run, unsure ones first. */
-export const getToolCalls = (run?: string): Promise<ToolCallsAnswer> => hubGet(run === undefined ? "/v1/tools/calls" : `/v1/tools/calls?run=${encodeURIComponent(run)}`);
-export type ToolVerdict = "done" | "not_done";
-/** unfinished: no end of the send is recorded and the person was told so; the Hub frees such a call only on that second yes. */
-export const decideToolCall = (id: string, verdict: ToolVerdict, unfinished = false): Promise<{ outcome: string; say: string }> => sendJson("POST", `/v1/tools/calls/${encodeURIComponent(id)}/decide`, { verdict, ...(unfinished ? { confirm_unfinished: true } : {}) });
+export const getToolCalls = (run: string): Promise<ToolCallsAnswer> => hubGet(`/v1/tools/calls?run=${encodeURIComponent(run)}`);
 export type ToolSave = { name: string; address: string; key_ref: string | null; key?: string; yes?: boolean } | { catalog: string; fields: Record<string, string>; key?: string; client_id?: string; client_secret?: string; yes?: boolean };
 export const saveTool = (b: ToolSave): Promise<ToolsAnswer> => sendJson("PUT", "/v1/tools", b);
 export const signInTool = (id: string): Promise<{ open: string }> => sendJson("POST", `${one(id)}/sign-in`, {});

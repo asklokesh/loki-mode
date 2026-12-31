@@ -1,5 +1,6 @@
 import "./home-guard.ts";
-// A person settles an unsure company tool call in the Hub (routes/tools.ts, ui/src/lib/tools.ts). New file: no fixture owns the decide answers.
+// What a run page says of an unsure company tool call, and the status-tool choice (routes/tools.ts, ui/src/lib/tools.ts). Deciding is in Needs you (tool-needs.ts).
+// New file: no fixture owns these.
 // Prints ok/bad lines, exits 1 on any bad. Throwaway HOME, in-process Hub, no call leaves this machine.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,32 +27,12 @@ try {
     const r = await cp.app.request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", authorization: `Bearer ${tok}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, any> };
   };
-  const calls = () => call("GET", "/v1/tools/calls");
-
-  const none = await calls();
-  check("nothing waiting: waiting is 0", none.body.waiting === 0, none.body);
-
-  unsure("op_one", org, "s1"); unsure("op_two", org, "s1"); unsure("op_far", "other", "s2");
-  const mine = await calls();
-  check("the owner may decide and sees this organisation's two waiting calls only", mine.body.can?.decide === true && mine.body.waiting === 2 && !JSON.stringify(mine.body.calls).includes("op_far"), mine.body);
-  const svc = await call("GET", "/v1/tools/calls", admin);
-  check("a caller the decide route refuses is told it cannot", svc.body.can?.decide === false, svc.body);
-
-  // the client sends one request for each verdict
-  const { decideToolCall } = await import("../../../packages/control-plane/ui/src/lib/tools.ts");
-  const real = globalThis.fetch, sent: { url: string; body: string }[] = [];
-  globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => { sent.push({ url: String(url), body: String(init?.body) }); return new Response(JSON.stringify({ outcome: "allowed", say: "" }), { headers: { "content-type": "application/json" } }); }) as typeof fetch;
-  try { await decideToolCall("op_one", "done"); await decideToolCall("op_two", "not_done"); } finally { globalThis.fetch = real; }
-  check("each verdict sends one request", sent.length === 2 && sent[0]!.url.endsWith("/v1/tools/calls/op_one/decide") && sent[0]!.body === '{"verdict":"done"}' && sent[1]!.body === '{"verdict":"not_done"}', sent);
-
-  const far = await call("POST", "/v1/tools/calls/op_far/decide", "own", { verdict: "done" });
-  check("another organisation's call is 404", far.status === 404, far);
-  const early = await call("POST", "/v1/tools/calls/op_two/decide", "own", { verdict: "not_done" });
-  check("a send with no recorded end is not freed without the second word", early.status === 409 && early.body.code === "send_unfinished" && (await calls()).body.waiting === 2, early);
+  // a call a person says happened has no answer of its own, so no time is kept and it is never shown as answered
+  unsure("op_one", org, "s1");
+  sqlite.query("update tool_calls set ms = 5 where id = 'op_one'").run();
   const done = await call("POST", "/v1/tools/calls/op_one/decide", "own", { verdict: "done" });
-  const again = await call("POST", "/v1/tools/calls/op_one/decide", "own", { verdict: "not_done" });
-  const after = await calls();
-  check("a second word on a settled call is 409 and the row stays", done.status === 200 && again.status === 409 && again.body.code === "not_unsure" && (after.body.calls as { id: string }[]).some((c) => c.id === "op_one") && after.body.waiting === 1, [done, again, after.body]);
+  const kept = sqlite.query("select outcome, ms from tool_calls where id = 'op_one'").get() as { outcome: string; ms: number | null };
+  check("a call recorded as done on a person's word keeps no time taken", done.status === 200 && kept.outcome === "allowed" && kept.ms === null, [done.status, kept]);
 
   const self = await call("PUT", "/v1/tools/s1/rules", "own", { tool: "comment", rule: "refuse", status_tool: "comment" });
   check("a tool cannot be its own status tool", self.status === 400, self);
@@ -63,27 +44,15 @@ try {
   const rule = sqlite.query("select seen from tool_rules where server_id = 's1' and tool = 'comment'").get() as { seen: string };
   check("choosing a status tool does not approve a changed description", chose.status === 200 && rule.seen.includes("old words"), [chose.status, rule]);
 
-  // the views of one read, with no server
   const { renderToStaticMarkup } = await import("../../../packages/control-plane/ui/node_modules/react-dom/server.js");
   const { createElement } = await import("../../../packages/control-plane/ui/node_modules/react/index.js");
   const view = await import("../../../packages/control-plane/ui/src/components/ToolDoor.tsx");
   const { chooseStatusTool } = await import("../../../packages/control-plane/ui/src/lib/tools.ts");
-  const row = { id: "op_two", server: "tracker", tool: "comment", outcome: "unsure", ms: null, at: "2026-12-01T00:00:00Z", run_id: "r1" };
-  const read = { calls: [row], say: "", can: { decide: true }, waiting: 1 };
-  const draw = (part: unknown, data: unknown, error: string | null): string =>
-    renderToStaticMarkup(createElement(part as never, { data, error, buttons: () => null, dialog: createElement("p", null, "the answer said") } as never));
-  const failed = draw(view.WaitingList, read, "boom");
-  check("a failed read of the waiting calls is said, offers no row and keeps the answer said", failed.includes("could not be read") && !failed.includes("Calls that need your word") && failed.includes("the answer said"), failed);
-  check("a failed read of a run's calls keeps the answer said", draw(view.CallsTable, read, "boom").includes("the answer said"));
-  const open = draw(view.WaitingList, read, null);
-  check("a call with no answer time is not said to have had no answer", open.includes("No answer is recorded yet") && !open.includes("no answer came back"), open);
+  const draw = (id: string, ms: number | null): string => renderToStaticMarkup(createElement("p", null, view.unsureCell(id, ms) as never));
+  check("an unsure call points at its card in Needs you", draw("op_two", 7).includes("#needs?open=tool%3Aop_two") && draw("op_two", 7).includes("no answer came back"), draw("op_two", 7));
+  check("a call with no answer time is not said to have had no answer", draw("op_two", null).includes("No answer is recorded yet") && !draw("op_two", null).includes("no answer came back"));
+  check("a call Needs you has no card for gets no link", !draw("abc", 7).includes("#needs"));
   check("each run draws its own calls", view.ToolCalls({ runId: "a" }).key === "a" && view.ToolCalls({ runId: "b" }).key === "b");
-
-  const before = globalThis.fetch, bodies: string[] = [];
-  globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => { bodies.push(String(init?.body)); return new Response(JSON.stringify({ outcome: "failed", say: "" }), { headers: { "content-type": "application/json" } }); }) as typeof fetch;
-  try { const { decideToolCall } = await import("../../../packages/control-plane/ui/src/lib/tools.ts"); await decideToolCall("op_two", "not_done", true); } finally { globalThis.fetch = before; }
-  check("freeing a call with no recorded end says it was told", bodies[0] === '{"verdict":"not_done","confirm_unfinished":true}', bodies);
-  check("the person is told it may still arrive before freeing it, and only then", view.verdictSay("not_done", null).includes("may still arrive") && !view.verdictSay("not_done", 5).includes("may still arrive") && !view.verdictSay("done", null).includes("may still arrive"));
   check("a call a person recorded as done is not shown as answered", view.answeredWords(null).startsWith("Recorded as done") && view.answeredWords(5) === "Answered");
 
   const wrote: unknown[] = [];

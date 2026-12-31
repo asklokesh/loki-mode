@@ -28,7 +28,7 @@ import { readSecret, secretPlaceRefusal } from "../../db/people.ts";
 import { dropToken, readToken, writeToken } from "../../db/tool_tokens.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
-import { currentActor, requiredScope, viewOf } from "../auth.ts";
+import { currentActor, viewOf } from "../auth.ts";
 import { effectOf, forgetStatusTools, hasStatusReads, isOperation, keepResult, keepsResults, keptResult, operationId, release, setStatusTool, settle, statusSaid, statusTool, type Effect } from "../tool_effects.ts";
 import { hubAddress } from "./door.ts";
 import type { RouteCtx } from "./index.ts";
@@ -278,13 +278,6 @@ export function mount(ctx: RouteCtx): void {
   const no = (c: Context, error: string, code: string, status: 400 | 403 | 404 | 409 | 502) => c.json({ error, code, say: error }, status);
   const off = (c: Context): Response | null => (ctx.sqlite && switchOn(ctx.sqlite, orgNow(), "tools") ? null : no(c, "Company tools are turned off; an administrator can turn them on in Settings.", "off", 404));
   const mayChange = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (a.kind !== "service" && a.scopes.includes("org:admin")); };
-  // whether this caller may say what happened to an unsure call: what the guard lets through to POST /v1/tools/calls/:id/decide
-  const mayDecide = (): boolean => {
-    const a = currentActor();
-    if (!a || a.kind === "owner") return true;
-    const need = requiredScope("POST", "/v1/tools/calls/x/decide");
-    return a.kind === "user" && !!need && a.scopes.includes(need) && a.repos === null;
-  };
   const personOnly = (c: Context): Response | null => (currentActor()?.kind === "service" ? no(c, "Only a person can do this.", "person_only", 403) : null);
   const body = async (c: Context): Promise<Record<string, unknown> | null> => {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
@@ -347,9 +340,8 @@ export function mount(ctx: RouteCtx): void {
     const x = off(c);
     if (x) return x;
     const run = c.req.query("run");
-    const calls = sqlite().query(`select t.id, s.name server, t.tool, t.outcome, t.ms, t.at, t.run_id from tool_calls t join tool_servers s on s.id = t.server_id where t.org_id = ?${run ? " and t.run_id = ?" : ""} order by ${run ? "" : "case when t.outcome = 'unsure' then 0 else 1 end, "}t.at desc limit 200`).all(...(run ? [orgNow(), run] : [orgNow()]));
-    const waiting = Number((sqlite().query("select count(*) n from tool_calls where org_id = ? and outcome = 'unsure'").get(orgNow()) as { n: number | string }).n);
-    return c.json({ calls, can: { decide: mayDecide() }, waiting, say: calls.length ? `${calls.length} tool call${calls.length === 1 ? "" : "s"}.` : "No tool was called." });
+    const calls = sqlite().query(`select t.id, s.name server, t.tool, t.outcome, t.ms, t.at, t.run_id from tool_calls t join tool_servers s on s.id = t.server_id where t.org_id = ?${run ? " and t.run_id = ?" : ""} order by t.at desc limit 200`).all(...(run ? [orgNow(), run] : [orgNow()]));
+    return c.json({ calls, say: calls.length ? `${calls.length} tool call${calls.length === 1 ? "" : "s"}.` : "No tool was called." });
   });
 
   app.put("/v1/tools", async (c) => {
