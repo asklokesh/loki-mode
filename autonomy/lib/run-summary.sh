@@ -4,8 +4,7 @@
 # Sourced by autonomy/edit.sh; defines functions only.
 #
 #   loki_run_summary RESULT_CODE [START_SHA]
-# Honors NO_COLOR and LOKI_SUMMARY_JSON=1 (machine summary). LOKI_QUIET=1 is applied by the
-# caller's log threshold (banner noise off); the summary itself always prints.
+# Honors NO_COLOR and LOKI_SUMMARY_JSON=1 (machine summary). The summary always prints.
 
 loki_run_summary() {
     # Print once per process even if two exit paths both call it.

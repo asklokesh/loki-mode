@@ -514,7 +514,7 @@ export function createSessionScratch(runDir?: string, record: string = SCRATCH_R
   const dir = realpathSync(mkdtempSync(join(base, "lk-")));
   chmodSync(dir, 0o700);
   writeFileSync(join(dir, SCRATCH_MARKER), dir, { mode: 0o600 });
-  const s = { dir, since: Math.floor(Date.now() / 1000), nonce: `o${randomBytes(9).toString("hex")}` };
+  const s = { dir, since: Math.floor(Date.now() / 1000) - 1 /* Linux ps can date a start a second early (lstartEpoch) */, nonce: `o${randomBytes(9).toString("hex")}` };
   if (runDir) { try { mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, record), JSON.stringify({ ...s, worker_pid: process.pid }) + "\n", { mode: 0o600 }); } catch { /* the in-process hooks still clean up */ } }
   return s;
 }

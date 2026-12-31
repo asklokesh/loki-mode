@@ -4089,7 +4089,9 @@ SET_CONFIG
     # Also set env var for immediate effect in current session
     case "$key" in
         maxTier)          export LOKI_MAX_TIER="$value" ;;
-        provider)         export LOKI_PROVIDER="$value" ;;
+        provider)         export LOKI_PROVIDER="$value"
+            # A run reads the project's saved choice from .loki/state/provider, as `loki provider set` writes it.
+            $use_global || [ "${3:-}" = "--global" ] || { mkdir -p "$LOKI_DIR/state" && echo "$value" > "$LOKI_DIR/state/provider"; } ;;
         # blind_validation, adversarial_testing, spawn_timeout, spawn_retries:
         # deprecated, no runtime consumer; intentionally not exported.
         budget)           export LOKI_BUDGET_LIMIT="$value" ;;
@@ -4106,7 +4108,7 @@ cmd_config_example() {
     loki_config_generate_example
 }
 
-# #691: print the machine-readable key -> LOKI_ENV_VAR mapping table.
+# #691: print the machine-readable key -> environment variable mapping table.
 cmd_config_schema() {
     if ! declare -f loki_config_generate_schema >/dev/null 2>&1; then
         echo -e "${RED}config schema: config-map.sh helper not loaded${NC}" >&2

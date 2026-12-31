@@ -637,21 +637,26 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   const unchanged = !!follow && !d.stdout.trim(); if (unchanged && !answersFor?.size) return null; // nothing changed since the earlier review and the author wrote no reason: no call (REVIEW-CONVERGE: with written reasons the read judges them)
   const asked = !early && !follow ? reviewQuestionsOf((ctx.outputs?.() ?? {}).implement?.review_state) : []; // REVIEW-CONVERGE: the seal review hears what the run already asked the person
   const changedAll = d.stdout.split(/(?=^diff --git )/m).flatMap((x) => sectionFile(x) ?? []); // git quotes a name outside ASCII; sectionFile reads it
-  const budgets = defaultBudgetsOn(), rd = lineCheckDiff(d.stdout, budgets ? LINE_CHECK_DIFF_MAX : Infinity, (f) => leftOut(f, d.generated) !== null), changedList = changedAll.slice(0, 80).join(", ");
+  const budgets = defaultBudgetsOn(); let rd = lineCheckDiff(d.stdout, budgets ? LINE_CHECK_DIFF_MAX : Infinity, (f) => leftOut(f, d.generated) !== null);
+  const changedList = changedAll.slice(0, 80).join(", ");
   rules = readReviewRules(ctx.repoDir, ctx.baseSha, [...new Set(d.stdout.split(/(?=^diff --git )/m).flatMap((x) => namesOf(x.split("\n", 1)[0]!.replace(/^diff --git /, "")) ?? []))]); // both names of a moved file: the folder it left keeps its rules // RM10: read from the base commit only, never the working tree
   ruleParts = rules ? reviewRulesParts(rules) : [];
   const implied = impliedLines((ctx.outputs?.() ?? {}).intake);
   const look = await import("../../integrations/before_after.ts"), pics = p === "claude" && reviewKindsOn() && reviewerReadsPictures(process.env, agent?.model || pin) ? look.picturesForReview(ctx.repoDir, ctx.runDir, ctx.baseSha, head) : []; // with the kinds off every note holds, so no picture is given: its INFO would hold too
   given = pics.length;
   const leadOf = (rp: number): string[] => [...reviewLead(agent?.prompt), ...(rules ? reviewRulesBlock(rules, { text: ruleParts[rp]!, k: rp + 1, n: ruleParts.length }) : []), ...(follow ? followBlock(follow.earlier, answersFor, unchanged, byNumber) : [...acceptancePromptBlock(reviewAcceptance(ctx)), ...impliedBlock(implied), ...reviewChecksBlock(ctx), ...askedBlock(asked)]), ...look.reviewPicturesBlock(pics)];
-  const cutNote = rd.truncated || rd.cut.length ? [`The diff below is NOT the whole change: ${rd.truncated ? "it is cut at its end" : "it is complete except for the files named next"}${rd.cut.length ? `; lock files, snapshots and files the base commit marks as generated are left out (${rd.cut.slice(0, 8).join(", ")})` : ""}. Every changed file is listed here; read any you need with your tools before saying something is missing: ${changedList}`] : [];
+  const cutNoteNow = (truncated = rd.truncated): string[] => truncated || rd.cut.length ? [`The diff below is NOT the whole change: ${truncated ? "it is cut at its end" : "it is complete except for the files named next"}${rd.cut.length ? `; lock files, snapshots and files the base commit marks as generated are left out (${rd.cut.slice(0, 8).join(", ")})` : ""}. Every changed file is listed here; read any you need with your tools before saying something is missing: ${changedList}`] : [];
   const hostile = hostileFilesOf(d.stdout), hostileAsk = hostile.length ? [hostileReviewLine(hostile)] : []; // #689
   const promptOf = (text: string, notes: string[], rp = 0): string => [...leadOf(rp), ...hostileAsk, ...notes, "", "```diff", text, "```"].join("\n");
   // NO-LIMITS (#827): without LOKI_E10_DEFAULT_BUDGETS=1 nothing of the diff is cut. A prompt over REVIEW_ARG_BYTES (the reviewer CLI takes it as one argument)
   // is reviewed in parts by file, the same review per part; the worst part's level is the review's (a part that did not run is never a pass), and the record
   // says how many parts (parts, and an observation on the receipt). RM10: long review rules are read in parts too, every rules part against every diff part,
   // merged the same way, so a part's PASS never removes a finding another part made.
-  const rps = rules ? ruleParts.map((_, i) => i) : [0], widest = rps.reduce((a, i) => Math.max(a, Buffer.byteLength(promptOf("", [...cutNote, partNoteOf(1, 2, [], changedAll)], i))), 0);
+  const rps = rules ? ruleParts.map((_, i) => i) : [0];
+  // The CLI takes the whole prompt as one argument (REVIEW_ARG_BYTES): the one cut read of LOKI_E10_DEFAULT_BUDGETS=1 has to fit it too, or it never starts.
+  const fitsBytes = budgets && p === "claude" ? REVIEW_ARG_BYTES - Math.max(...rps.map((i) => Buffer.byteLength(promptOf("", cutNoteNow(true), i)))) : Infinity; // sized with the note that says it is cut
+  if (Buffer.byteLength(rd.text) > fitsBytes) rd = { ...rd, truncated: true, text: Buffer.from(rd.text).subarray(0, Math.max(0, fitsBytes)).toString("utf8").replace(/\uFFFD+$/, "") };
+  const cutNote = cutNoteNow(), widest = rps.reduce((a, i) => Math.max(a, Buffer.byteLength(promptOf("", [...cutNote, partNoteOf(1, 2, [], changedAll)], i))), 0);
   const room = REVIEW_ARG_BYTES - widest - 8200, fits = rps.every((i) => Buffer.byteLength(promptOf(rd.text, cutNote, i)) <= REVIEW_ARG_BYTES);
   const parts = budgets || fits ? [{ text: rd.text, files: [] as string[] }] : diffParts(rd.text, Math.max(20_000, room), (t) => Buffer.byteLength(t));
   const reads = rps.flatMap((rp) => parts.map((part, i) => ({ rp, part, i })));

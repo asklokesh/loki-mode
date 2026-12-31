@@ -1519,6 +1519,7 @@ ht_flag() { # FLAG PLACEHOLDER
         --split|--program) ht_probe "$1" "\"\$L\" start $1 $G --explain-route" "engine10" ;;
         --workspace) ht_probe "$1" "\"\$L\" start --workspace ws $G --explain-route" "engine10" ;;
         --repo) ht_probe "$1" "\"\$L\" start --program --repo . $G --explain-route" "engine10" ;;
+        --source) ht_probe "$1" "\"\$L\" start --program --source note.md $G --explain-route" "engine10" ;;
         --hub) ht_probe "$1" "\"\$L\" start --program --hub $G --explain-route" "engine10" ;;
         *) ht_n=$((ht_n + 1)); ht_bad="$ht_bad
     start flag with no probe in this test: $1" ;;
@@ -1674,12 +1675,17 @@ sg_bins=(); sg_on_path="$(command -v claude 2>/dev/null || true)"
 case "$sg_on_path" in '' | "$ROOT"/tests/*) ;; *) sg_bins+=("$sg_on_path") ;; esac
 for b in "$ROOT"/loki-ts/node_modules/@anthropic-ai/claude-agent-sdk-*/claude; do [ -x "$b" ] && sg_bins+=("$b"); done
 sg_bad=""; sg_to=(); command -v timeout >/dev/null 2>&1 && sg_to=(timeout 30)
+sg_ran=0
 for b in ${sg_bins[@]+"${sg_bins[@]}"}; do
-    sg_out="$(${sg_to[@]+"${sg_to[@]}"} "$b" auth status 2>&1 </dev/null)"
+    sg_out="$(${sg_to[@]+"${sg_to[@]}"} "$b" auth status 2>&1 </dev/null)"; sg_rc=$?
+    # 126 or 127: built for another C library (the musl package on a glibc machine), so no session can start from it either.
+    case "$sg_rc:$b" in 126:*/claude-agent-sdk-*/claude|127:*/claude-agent-sdk-*/claude) continue ;; esac
+    sg_ran=$((sg_ran + 1))
     printf '%s' "$sg_out" | tr -d ' \n' | grep -q '"loggedIn":false' || sg_bad="$sg_bad $b"
 done
+[ ${#sg_bins[@]} -eq 0 ] || [ "$sg_ran" -gt 0 ] || sg_bad=" no real binary could be started"
 [ "$sg_cfg" = throwaway ] && [ -z "$sg_keys" ] && [ -z "$sg_bad" ] \
-    && ok "sign-in guard: no caller key or token, a throwaway CLAUDE_CONFIG_DIR, and ${#sg_bins[@]} real Claude Code binary(ies) report loggedIn false under the suite environment" \
+    && ok "sign-in guard: no caller key or token, a throwaway CLAUDE_CONFIG_DIR, and $sg_ran real Claude Code binary(ies) report loggedIn false under the suite environment" \
     || bad "sign-in guard: config dir $sg_cfg, keys set:${sg_keys:- none}, signed in:${sg_bad:- none}"
 
 
@@ -2329,12 +2335,16 @@ ml="$(cd "$ML/work" && HOME="$ML/home" LOKI_CONTROL=0 "$ROOT/bin/loki" memory li
 [ "$mlrc" = 1 ] && [ "$(jq -c '[.patterns, .mistakes, .successes]' <<< "$ml" 2>/dev/null)" = "[null,0,null]" ] \
     && ok "memory list: a damaged or unreadable learnings file has no count, a missing one counts 0" || bad "memory list: rc $mlrc: $(head -c 300 <<< "$ml")"
 
+# The documented way to save a provider is the one a run reads. Plant: config set writing only .loki/config/settings.json.
+mkdir -p "$ML/cfg" "$ML/home"; (cd "$ML/cfg" && git init -q . && HOME="$ML/home" "$ROOT/bin/loki" config set provider opencode >/dev/null 2>&1)
+[ "$(cat "$ML/cfg/.loki/state/provider" 2>/dev/null)" = opencode ] && ok "loki config set provider saves the choice a run reads" || bad "config set provider did not reach .loki/state/provider: $(cat "$ML/cfg/.loki/state/provider" 2>/dev/null)"
 # One list of agents: the guide hands the two capability rows to loki doctor, opencode claims no subagents, and no setting names the removed sound key.
 # Plant: set subagents back to true in runner/provider_opencode.ts.
 [ "$(grep -cE '^\| \*\*(Task Tool \(Subagents\)|Parallel Agents)\*\* \| run `loki doctor` \| run `loki doctor` \|$' "$ROOT/skills/providers.md")" = 2 ] && ok "guide: agent capability rows point at loki doctor" || bad "guide: agent capability rows"
 al="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { agentRows } = await import("./src/commands/doctor.ts"); console.log((await agentRows(async () => null)).find((r) => r.name === "opencode").cannot.includes("start subagents"));' 2>&1)"
 [ "$al" = "true" ] && ok "doctor: opencode cannot start subagents" || bad "doctor opencode cannot: $al"
-if grep -rqE 'LOKI_NOTIFICATION_SOUND|notifications\.sound' "$ROOT/autonomy" "$ROOT/loki-ts/src" "$ROOT/skills" "$ROOT/providers"; then bad "the removed sound setting is still named"; else ok "no file names the removed sound setting"; fi
+# config-map.sh may say why an old sound key does nothing; any other line naming one fails.
+if grep -rnE 'LOKI_NOTIFICATION_SOUND|notifications\.sound' "$ROOT/autonomy" "$ROOT/loki-ts/src" "$ROOT/skills" "$ROOT/providers" | grep -qvE '/autonomy/lib/config-map\.sh:[0-9]+:.*; no sound setting is read"$'; then bad "the removed sound setting is still named"; else ok "no file names the removed sound setting"; fi
 
 # One answer per command: the bash second copies are gone and bin/loki and autonomy/loki say the same.
 bc_left="$(grep -nE '^(cmd_status|list_running_sessions|cmd_control|cmd_estimate|_wiki_show|cmd_completions|cmd_state|_loki_new_session_exec|loki_trim_banner|maybe_show_auto_plan|synthesize_brief_prd|synthesize_repo_prd|log_debug)\(\)' "$ROOT/autonomy/loki")"
