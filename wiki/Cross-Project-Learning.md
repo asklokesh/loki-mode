@@ -142,10 +142,10 @@ loki memory dedupe
 
 ## API Endpoints
 
-The Control Plane (port 47821) serves read-only memory routes under `/v1/memory` (episodes, patterns, skills, economics; owner token when `LOKI_CONTROL_TOKEN` is set). Summary, search and stats belonged to the removed classic server; use `loki memory` for those.
+The Control Plane (port 47821) serves read-only memory routes under `/v1/memory` (episodes, patterns, skills, economics; owner token only: `LOKI_CONTROL_TOKEN`, else `~/.loki/control/token`). Summary, search and stats belonged to the removed classic server; use `loki memory` for those.
 
 ```bash
-curl "http://localhost:47821/v1/memory/patterns?limit=10"
+curl -H "Authorization: Bearer $(cat ~/.loki/control/token)" "http://127.0.0.1:47821/v1/memory/patterns?limit=10"
 ```
 
 ---
@@ -186,82 +186,6 @@ Loki Mode extracts learnings from `CONTINUITY.md`:
 2. **Deduplicate regularly** - Run `loki memory dedupe`
 3. **Export backups** - Keep backups of valuable learnings
 4. **Share selectively** - Review before sharing with team
-
----
-
-## Knowledge Compounding (v5.30.0)
-
-In addition to raw JSONL learnings, Loki Mode can extract **structured solutions** -- curated, categorized knowledge with YAML frontmatter that feeds back into future planning.
-
-### How It Differs from Raw Learnings
-
-| Aspect | Raw Learnings (JSONL) | Structured Solutions (MD) |
-|--------|----------------------|--------------------------|
-| Format | JSON lines, append-only | Markdown with YAML frontmatter |
-| Structure | Flat description field | title, tags, symptoms, root_cause, prevention |
-| Storage | `~/.loki/learnings/*.jsonl` | `~/.loki/solutions/{category}/*.md` |
-| Retrieval | Keyword grep | Tag + symptom matching, relevance scoring |
-| Categories | patterns/mistakes/successes | security/performance/architecture/testing/debugging/deployment/general |
-
-### Solution File Format
-
-```yaml
----
-title: "Connection pool exhaustion under load"
-category: performance
-tags: [database, pool, timeout, postgres]
-symptoms:
-  - "ECONNREFUSED on database queries under load"
-root_cause: "Default pool size of 10 insufficient"
-prevention: "Set pool size to 2x concurrent connections"
-confidence: 0.85
-source_project: "auth-service"
-created: "2026-02-09T12:00:00Z"
-applied_count: 0
----
-
-## Solution
-[Detailed explanation of fix]
-
-## Context
-[How this was discovered]
-```
-
-### When Solutions Are Created
-
-- After VERIFY passes with novel insight (automatic via COMPOUND phase)
-- When fixing a non-obvious bug (root cause analysis)
-- When discovering a reusable pattern
-- When hitting a pitfall worth documenting
-- Manually via `loki compound run`
-
-### CLI Commands
-
-```bash
-# List solutions by category
-loki compound list
-
-# Show solutions in a category
-loki compound show security
-
-# Search across all solutions
-loki compound search "authentication"
-
-# Manually trigger compounding from session learnings
-loki compound run
-
-# View statistics
-loki compound stats
-```
-
-### Solution Loading
-
-At the start of each session, Loki Mode:
-
-1. Scans `~/.loki/solutions/` subdirectories
-2. Reads YAML frontmatter from each solution file
-3. Matches tags and symptoms against current task context
-4. Injects top 3 relevant solutions into the REASON phase context
 
 ---
 

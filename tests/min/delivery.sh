@@ -262,6 +262,8 @@ fi
 echo "TEST: delivery stage (deploy on its Change, pipeline watch)"
 [ -f "$ROOT/loki-ts/dist/loki.js" ] || { echo "delivery: build loki-ts/dist first (cd loki-ts && bun run build)" >&2; exit 2; }
 if delivery_tour; then ok "tour: three services through rollback with clean cancellation"; else bad "tour: local delivery rehearsal"; fi
+# Planted defect: cli.ts naming only runDeliveryTour, which lets the build drop the export the tour's worker calls.
+grep -qE 'export\{[^}]*runStore' "$ROOT"/loki-ts/dist/loki-*.js && ok "tour: the built chunk keeps the export its worker calls" || bad "tour: the build dropped the tour worker's export"
 # The tour's worker is replaced by one that exits while a process it left holds its stdout open: the command returns and keeps every event line.
 # Planted defect: tour.ts without the drain after the worker ends (it waits for the holder).
 tourheld="$(cd "$ROOT/loki-ts" && TMPDIR="$T" TOUR_HOLDER="$T/tour-holder.pid" bun --no-env-file --config=/dev/null -e '

@@ -3464,23 +3464,12 @@ print("true" if v is True else "false" if v is False else "")' 2>/dev/null || tr
             echo "  protect [--dry-run] [--off]  Require loki/receipt on the default branch (--off restores)"
             echo "  setup [--dry-run] [--repo o/r] [--label L]  Label an issue, get a pull request: write the workflow, create the label, set the key and the Actions setting"
             echo ""
-            echo "Environment Variables:"
-            echo "  LOKI_GITHUB_IMPORT=true    Import open issues as tasks on start"
-            echo "  LOKI_GITHUB_SYNC=true      Sync status back to issues during session"
-            echo "  LOKI_GITHUB_PR=true        Create PR when session completes successfully"
-            echo "  LOKI_GITHUB_LABELS=bug     Filter issues by label (comma-separated)"
-            echo "  LOKI_GITHUB_MILESTONE=v2   Filter by milestone"
-            echo "  LOKI_GITHUB_ASSIGNEE=me    Filter by assignee"
-            echo "  LOKI_GITHUB_LIMIT=50       Max issues to import (default: 100)"
-            echo "  LOKI_GITHUB_PR_LABEL=loki  Label to add to created PRs"
-            echo ""
             echo "Examples:"
             echo "  loki github status"
             echo "  loki github setup --dry-run"
             echo "  loki github sync"
             echo "  loki github export"
             echo "  loki github pr \"Add user authentication\""
-            echo "  LOKI_GITHUB_SYNC=true loki start --github ./prd.md"
             ;;
     esac
 }
@@ -10131,13 +10120,13 @@ cmd_projects() {
     local registry_dir="${HOME}/.loki/dashboard"
     local registry_file="${registry_dir}/projects.json"
 
-    # Ensure directory exists
-    mkdir -p "$registry_dir"
-
-    # Initialize empty registry if needed
-    if [ ! -f "$registry_file" ]; then
-        echo '{"version":"1.0","projects":{}}' > "$registry_file"
-    fi
+    # Ensure the directory and an empty registry, except when only help was asked for.
+    case "$subcommand" in
+        help|--help|-h) ;;
+        *)
+            mkdir -p "$registry_dir"
+            [ -f "$registry_file" ] || echo '{"version":"1.0","projects":{}}' > "$registry_file" ;;
+    esac
 
     case "$subcommand" in
         list|ls)

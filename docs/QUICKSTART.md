@@ -25,7 +25,6 @@ Before a first task, if you want to:
 
 - `loki onboard` reads this folder's stack markers, test commands and tools without running project code or contacting a provider (scans one folder; `--json` for detail, `--preflight` before [pinned CLI verification](verify-pr.md#verify-an-exact-pair-of-commits)).
 - `loki tour` checks a bundled sample receipt and shows what happens when it changes; `loki tour --live` makes a tiny real fix in a temporary repository and asks before using a model.
-- `loki tour --delivery` rehearses delivery of a local shop with a scripted worker and no model account ([offline example](DEPLOYMENT.md#try-the-whole-flow-locally)).
 - `loki doctor --fix` checks Bun, git, your provider and your login, creates the state folders and a default config, prints the command for anything missing and never runs sudo (run it in the project folder for local defaults; from your home directory it skips project settings; a blocked repair exits 1).
 
 Our target is your first label in 15 minutes. Allow for provider charges. A finished run or `loki tour --live` can produce a first label such as VERIFIED, TESTED, NOT PROVEN or FAILED. The local clock starts at the inferred install time when available, or at the first timed `loki doctor` or engine start. The first label prints the total, for example `First label: TESTED, 9 min 12 s after the install.` Exact times stay on your machine in `~/.loki/first-label.json`. The clock can include a failed result and does not cover Hub profile setup or a first useful result for an approved pilot.

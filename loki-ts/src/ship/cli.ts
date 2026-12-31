@@ -1124,6 +1124,8 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
   }
   const a = argsOf(argv, FLAGS);
   const verb = a.words[0];
+  // Help is answered before any flag rule or record: asking for it needs no --expected-deploy and writes nothing.
+  if (a.has("--help")) { out(verb === "secrets" ? SECRETS_HELP : HELP); return 0; }
   // A missing value or a delimiter may hide --plan from the parser. Never let that fall through to an action.
   const nested = argv[0] === "secrets" && argv[1] === "run" && argv.includes("--");
   const own = nested ? argv.slice(0, argv.indexOf("--")) : argv;
@@ -1157,7 +1159,7 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
       return usage("Review loki deploy environments --json first. Supply --expected-deploy with the exact deployment ID you reviewed.");
   } else if (a.has("--expected-deploy")) return usage("--expected-deploy is only valid for accept or rollback.");
   if (a.has("--classification") && verb !== "rollback") return usage("--classification is only valid for rollback");
-  if (!verb || (a.has("--help") && verb !== "secrets") || (a.has("--plan") && a.has("-h"))) {
+  if (!verb || (a.has("--plan") && a.has("-h"))) {
     out(HELP);
     return 0;
   }

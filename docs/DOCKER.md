@@ -19,7 +19,7 @@ loki docker start prd.md
 # Any loki command works
 loki docker status
 
-# Print the docker command it would run, without running it
+# Print the docker command it would run, without running it (docker must still be installed)
 loki docker --dry-run start prd.md
 ```
 

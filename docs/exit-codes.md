@@ -8,7 +8,7 @@ The engine, verification and pull request tables are generated from their exit m
 
 | Command | Success | Hold or failure | Usage |
 | --- | --- | --- | --- |
-| `loki tour --delivery` | 0 after the local store walkthrough, including rollback | 1 for an incomplete walkthrough, 130 on interrupt, 143 on termination | 64 |
+| `loki tour --delivery` (known fault: stops partway and exits 1 today) | 0 after the local store walkthrough, including rollback | 1 for an incomplete walkthrough, 130 on interrupt, 143 on termination | 64 |
 | `loki deploy program ID --plan` | 0 when local checks pass | 1 for a hold or incomplete evidence | 2 |
 
 The [store example and program review](DEPLOYMENT.md#try-the-whole-flow-locally) never authorize a live change.

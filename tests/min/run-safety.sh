@@ -614,6 +614,7 @@ ER="$T/repo-detach-refuse"; new_repo "$ER"
 EOUT="$(cd "$ER" && ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$TASK" --detach --spec "$T/missing-spec.md" </dev/null 2>"$T/refuse.err")"; ERC=$?
 [ "$ERC" -eq 2 ] && ok "detach: an early refusal exits with the engine's code (2)" || bad "detach: early refusal exit was $ERC, not 2"
 has "detach: the refusal names the engine's reason" "$(cat "$T/refuse.err")" "cannot read the spec file"
+has "detach: a missing spec file is named as missing, not as an encoding fault" "$(cat "$T/refuse.err")" "it is not there"
 has "detach: the refusal says it ended before it detached" "$(cat "$T/refuse.err")" "ended before it detached"
 case "$EOUT" in *Detached:*) bad "detach: an early refusal printed Detached" ;; *) ok "detach: an early refusal prints no Detached line" ;; esac
 

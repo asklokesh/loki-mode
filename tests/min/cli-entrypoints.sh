@@ -272,6 +272,24 @@ for c in quick plan proof resume steer review trigger merge workspace magic cost
     run bin/loki "$c" --help >/dev/null; rc=$?
     [ "$rc" -eq 0 ] && ok "hidden loki $c --help still runs" || bad "hidden loki $c --help exited $rc"
 done
+# Every registered command and subcommand answers `--help` and `loki help <path>`: exit 0, some text, nothing written in the folder or HOME.
+help_paths="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; const walk = (c, p) => { const n = p ? p + " " + c.name : c.name; console.log(n); for (const s of c.subcommands ?? []) walk(s, n); }; for (const c of REGISTRY) if (c.cls !== "REMOVED" && !["help", "internal", "__complete"].includes(c.name)) walk(c, "");')"
+cat >"$T/help-one.sh" <<'EOF'
+d="$(mktemp -d "$2/h.XXXXXX")" && mkdir "$d/home" "$d/cwd" && cd "$d/cwd" || exit 1
+for form in "$3 --help" "help $3"; do
+    out="$(env -u CI HOME="$d/home" LOKI_TELEMETRY_DISABLED=true BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bash "$1/bin/loki" $form </dev/null 2>&1)"; rc=$?
+    [ "$rc" -eq 0 ] && [ -n "$out" ] || echo "[$form: exit $rc]"
+done
+left="$(find "$d/home" "$d/cwd" -mindepth 1 | head -3)"; [ -z "$left" ] || echo "[$3: wrote ${left##*/}]"
+EOF
+mkdir -p "$T/help-all"
+help_bad="$(printf '%s\n' "$help_paths" | xargs -P 8 -I{} bash "$T/help-one.sh" "$ROOT" "$T/help-all" {} 2>&1 | tr '\n' ' ')"
+[ "$(printf '%s\n' "$help_paths" | wc -l)" -gt 100 ] && [ -z "$help_bad" ] && ok "every registry path answers --help and loki help without doing work" || bad "help that failed or did work: ${help_bad:0:600}"
+# From source (a clone with a stale dist): two commands died on a circular import before reading their arguments.
+for c in deploy rollback; do
+    LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" run bin/loki "$c" --help >/dev/null; rc=$?
+    [ "$rc" -eq 0 ] && ok "loki $c --help loads from source" || bad "loki $c --help from source exited $rc"
+done
 
 # ---- Removed commands (registry class REMOVED) exit 2 with their migration line ----
 rm_reg="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; for (const c of REGISTRY) if (c.cls === "REMOVED") for (const n of [c.name, ...(c.aliases ?? []).filter((a) => !a.startsWith("-"))]) console.log(n + "|" + c.migrate)')"
@@ -2548,5 +2566,25 @@ for f in loki-ts/data loki-ts/node_modules loki-ts/package.json loki-ts/tsconfig
 printf '#!/usr/bin/env bash\necho "STAND-IN $*"\nexit 7\n' > "$SP/autonomy/loki"
 sp_o="$(cd "$T" && LOKI_CONTROL=0 timeout 60 bun --no-env-file "$SP/loki-ts/src/cli.ts" receipt chain </dev/null 2>&1)"; sp_c=$?
 [ "$sp_c" = 7 ] && [[ "$sp_o" == *"STAND-IN proof chain"* ]] && ok "receipt chain reaches the bash CLI from an install path with a space" || bad "receipt chain from a path with a space: rc=$sp_c $sp_o"
+
+# A help page offers no setting the config map says nothing reads (config-map.sh is the record of removed settings).
+gh_help="$(run bin/loki github help)"
+dead="$(sed -n 's/.*|\(LOKI_GITHUB_[A-Z_]*\)|.*nothing reads it.*/\1/p' "$ROOT/autonomy/lib/config-map.sh")"
+named=""; for v in $dead; do [[ "$gh_help" =~ (^|[^A-Z_])$v([^A-Z_]|$) ]] && named="$named $v"; done
+[ -n "$dead" ] && [[ "$gh_help" == *"loki github"* ]] && [ -z "$named" ] && ok "github help offers no setting that nothing reads" || bad "github help offers removed settings:$named"
+# The worktree sandbox needs jq: without it the command says so (planted: drop need_jq from start_worktree_sandbox).
+jq_out="$(PATH=/nonexistent /bin/bash -c 'log_error() { echo "$*"; }; eval "$(/usr/bin/sed -n "/^need_jq() {/,/^}/p" "$1")"; need_jq' _ "$ROOT/autonomy/sandbox.sh" 2>&1)"; jq_rc=$?
+[ "$jq_rc" = 1 ] && [[ "$jq_out" == *"needs jq"* ]] && /usr/bin/sed -n '/^start_worktree_sandbox() {/,/^}/p' "$ROOT/autonomy/sandbox.sh" | /usr/bin/grep -q 'need_jq || return 1' && ok "the worktree sandbox says when jq is missing" || bad "sandbox without jq: rc=$jq_rc $jq_out"
+
+# "help" and "-h" that are a value or literal text reach the command; arguments before --help still get a help page.
+# Planted: drop the flag scan in bin/loki (stop prints help and stops nothing); renderCommandHelp without the prefix walk.
+for args in "stop --all --reason help" "steer -- help" "steer -- -h"; do
+    out="$(cd "$T" && LOKI_CONTROL=0 bash "$ROOT/bin/loki" $args </dev/null 2>&1)"
+    [[ "$out" != *"Usage: loki ${args%% *} "*"[options]"* && "$out" != "loki ${args%% *} - "* ]] && ok "loki $args is not read as a request for help" || bad "loki $args printed help: ${out:0:120}"
+done
+for args in "rollback to cp-1 --help" "lessons approve prl-1 --help"; do
+    out="$(cd "$T" && bash "$ROOT/bin/loki" $args </dev/null 2>&1)"; rc=$?
+    [ "$rc" = 0 ] && [[ "$out" == *"${args%% *}"* ]] && ok "loki $args prints help" || bad "loki $args: rc=$rc ${out:0:120}"
+done
 
 finish

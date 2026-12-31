@@ -53,7 +53,7 @@ Follow the [archive commands](DEPLOYMENT.md#check-an-extracted-archive) to compa
 
 The sample must return `VERIFIED` and exit 0. Keep `events.jsonl` beside the receipt. This checks a practice run with its bundled public key. For your own run, name the receipt and use a key you trust independently. Bare `loki verify` can check the current project instead. An intact signature can accompany a failed outcome. See [exit codes](exit-codes.md#loki-verify).
 
-The [store example](DEPLOYMENT.md#try-the-whole-flow-locally) uses disposable projects. Look for `"ok":true` and a final `complete` event with 45 health checks. Keep the output if you need it. Review [LICENSE](../LICENSE) and [COMMERCIAL-TERMS.md](../COMMERCIAL-TERMS.md) in the extracted package.
+The [store example](DEPLOYMENT.md#try-the-whole-flow-locally) uses disposable projects. It has a known fault today: it stops partway and exits 1 ([details](DEPLOYMENT.md#try-the-whole-flow-locally)), so do not count it as part of this review. Review [LICENSE](../LICENSE) and [COMMERCIAL-TERMS.md](../COMMERCIAL-TERMS.md) in the extracted package.
 
 ## Install
 
@@ -233,7 +233,7 @@ Loki runs with zero configuration. To set options in one place, use a config fil
 
 ```bash
 loki config example > loki.yaml   # annotated starter
-loki config validate loki.yaml    # rejects raw secrets and bad keys
+loki config validate loki.yaml    # rejects raw secrets and bad keys; needs PyYAML (pip install pyyaml) or yq
 loki start ./prd.md               # reads loki.yaml from the repository; --config was removed
 ```
 
