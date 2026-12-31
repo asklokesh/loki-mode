@@ -10,7 +10,7 @@ import { readShip } from "../ship/ledger.ts";
 import { readOutside } from "../util/outside_log.ts";
 import { recordDir, repoId, repoRuns } from "../util/repo_record.ts";
 import { getVersion } from "../version.ts";
-import { traceIdOfLog } from "./ids.ts";
+import { spanIdOf, traceIdOfLog } from "./ids.ts";
 import { callsOf, spansOf, spansOfShip, type Span, type ToolCall } from "./spans.ts";
 
 export type Verdict = "accepted" | "retry" | "drop";
@@ -207,7 +207,11 @@ function spansFor(events: readonly EventEnvelope[], runDir: string): { traceId: 
   const traceId = traceIdOfLog(events);
   if (!traceId) return { traceId: "", spans: [] }; // a log from before every run had a trace id: nothing to send
   const goal = startOf(events)["goal_id"];
-  return { traceId, spans: spansOf(events, traceId, typeof goal === "string" && goal ? goal : undefined, vouchedCalls(events, runDir)) };
+  const spans = spansOf(events, traceId, typeof goal === "string" && goal ? goal : undefined, vouchedCalls(events, runDir));
+  // A sent span id is never sent again, so how a resumed run ended goes out as a span of its own under the run's, once the run completed again.
+  const resumes = events.filter((e) => e.type === "run.resumed"), run = spans.find((s) => s.kind === "run");
+  if (run && resumes.length > 0 && events.findLast((e) => e.type === "run.resumed" || e.type === "run.completed")?.type === "run.completed") spans.push({ ...run, spanId: spanIdOf(traceId, "run", `${events[0]!.run}|resume${resumes.length}`), parentSpanId: run.spanId, startUnixNano: String(lastNano(resumes.slice(-1))) });
+  return { traceId, spans };
 }
 const lastNano = (events: readonly EventEnvelope[]): bigint => { const n = Date.parse(events[events.length - 1]?.ts ?? ""); return Number.isFinite(n) ? BigInt(n) * 1000000n : 0n; };
 
@@ -215,7 +219,9 @@ const lastNano = (events: readonly EventEnvelope[]): bigint => { const n = Date.
  *  reason) when all refused. A sink that took a span is never sent it again while another one still asks for it later. Returns how many spans are newly sent. */
 async function sendSpans(sinks: readonly TraceSink[], spans: readonly Span[], st: SendState, signal: AbortSignal): Promise<number> {
   const over = new Set([...st.sent, ...(st.gone ?? [])]);
-  const todo = spans.filter((s) => !over.has(s.spanId));
+  const open = spans.filter((s) => !over.has(s.spanId));
+  // While the run span itself is unsent, a resume's copy of it adds nothing: it is marked done with the run span, not sent.
+  const covered = open.filter((s) => s.kind === "run" && open.some((o) => o.kind === "run" && o.spanId === s.parentSpanId)), todo = open.filter((s) => !covered.includes(s));
   if (todo.length === 0) return 0;
   st.tries++; st.last_try = new Date().toISOString();
   let retry = false, why: string | null = null;
@@ -241,7 +247,7 @@ async function sendSpans(sinks: readonly TraceSink[], spans: readonly Span[], st
   if (retry) { st.fails = (st.fails ?? 0) + 1; st.not_before = new Date(Date.now() + waitMs(st.fails)).toISOString(); } else { st.fails = 0; st.not_before = null; }
   const done = todo.map((s) => s.spanId).filter((id) => sinks.every((k) => took.get(k.name)!.has(id) || refused.get(k.name)!.has(id)));
   const sent = done.filter((id) => sinks.some((k) => took.get(k.name)!.has(id))), isSent = new Set(sent), gone = done.filter((id) => !isSent.has(id)), isDone = new Set(done);
-  st.sent.push(...sent);
+  st.sent.push(...sent, ...covered.filter((c) => isDone.has(c.parentSpanId!)).map((c) => c.spanId));
   if (gone.length > 0) { st.dropped += gone.length; st.gone = [...(st.gone ?? []), ...gone]; }
   for (const [name, x] of Object.entries(by)) { x.took = x.took.filter((id) => !isDone.has(id)); x.refused = x.refused.filter((id) => !isDone.has(id)); if (x.took.length + x.refused.length === 0) delete by[name]; }
   return sent.length;

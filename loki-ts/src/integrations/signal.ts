@@ -40,7 +40,7 @@ export const obj = (v: unknown): v is Record<string, unknown> => v !== null && t
 export const str = (v: unknown): string => (typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : "");
 
 /** RFC 4180 rows: quoted fields may hold commas, quotes and line breaks. */
-function csvRows(body: string): string[][] {
+function csvRows(body: string): string[][] | null {
   const rows: string[][] = [];
   let row: string[] = [], cell = "", quoted = false;
   for (let i = 0; i < body.length; i++) {
@@ -56,6 +56,7 @@ function csvRows(body: string): string[][] {
       row.push(cell); rows.push(row); row = []; cell = "";
     } else cell += c;
   }
+  if (quoted) return null; // the rest of the file sits inside one cell: rows would be lost
   if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
   return rows.filter((r) => r.some((x) => x.trim() !== ""));
 }
@@ -91,7 +92,9 @@ function toSignal(o: Record<string, unknown>, now: string): Signal | null {
 export function readSignals(body: string, contentType: string): Signal[] | { error: string } {
   let raw: Record<string, unknown>[];
   if (contentType.toLowerCase().includes("csv")) {
-    const [head, ...rows] = csvRows(body);
+    const all = csvRows(body);
+    if (!all) return { error: "a quoted CSV field is not closed" };
+    const [head, ...rows] = all;
     const cols = (head ?? []).map((h) => h.trim().toLowerCase());
     if (new Set(cols).size !== cols.length) return { error: "CSV signal headers must be unique" };
     if (!["id", "source", "text"].every((c) => cols.includes(c))) return { error: "CSV needs a header with id, source and text; customer, count, at, kind, key, release, state, repo, service, measure_name, measure_value and measure_unit are optional" };

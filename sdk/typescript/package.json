@@ -13,8 +13,7 @@
   "scripts": {
     "build": "tsc",
     "prepack": "node scripts/normalize-package-permissions.mjs .",
-    "prepublishOnly": "npm run build",
-    "test": "node --test tests/client.test.js tests/not-available.test.js"
+    "prepublishOnly": "npm run build"
   },
   "keywords": [
     "loki-mode", "autonomous", "ai-agents", "multi-agent",

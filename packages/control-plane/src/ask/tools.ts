@@ -12,7 +12,6 @@ import { repoNames, runFileOf } from "../server/repos.ts";
 import { listRuns, runDetail } from "../server/runs.ts";
 
 export type ToolResult = Record<string, unknown>;
-export const TOOL_NAMES = ["runs_search", "run_get", "run_events", "run_artifact", "runs_compare", "stats", "cost", "repos_list"] as const;
 
 const err = (error: string): ToolResult => ({ error });
 const isoOk = (s: string | undefined) => s === undefined || (!Number.isNaN(Date.parse(s)) && /^\d{4}-\d{2}-\d{2}/.test(s));

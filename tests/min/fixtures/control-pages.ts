@@ -1130,6 +1130,12 @@ await leg("1016 changes: a change across repositories is one card with its order
   ok(!("phase_health" in reply.move), "the CLI log cannot supply trusted service responses");
 });
 
+await leg("Settings names a loki.yaml problem even when the other settings were read", async () => {
+  const st = await view("Settings.tsx");
+  const h = text(draw(st.WhereSettingsView, { a: { sources: [{ key: "base", from: "default" }], errors: ["unknown key bsae"] }, open: false, onToggle: () => undefined }));
+  ok(h.includes("loki.yaml has a problem: unknown key bsae"), "the problem is drawn");
+});
+
 await leg("974 plan: the plan of a waiting goal is lines to change or drop, a time left and one Go; each state has its own sentence; nothing is drawn when nothing waits", async () => {
   const ps = await view("PlanStep.tsx"), now = Date.parse("2026-12-21T12:00:00Z"), until = (sec: number) => new Date(now + sec * 1000).toISOString();
   eq([ps.leftOf(until(612), now), ps.leftOf(until(45), now), ps.leftOf(until(-5), now), ps.leftOf(null, now)], ["10\u00a0min 12\u00a0s", "45\u00a0s", "now", null], "the time left");

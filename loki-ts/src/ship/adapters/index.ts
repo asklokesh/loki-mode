@@ -4,7 +4,7 @@
 import { accessSync, constants, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { DEPLOY_STEP, pipelineDeploy } from "../pipeline.ts";
-import { rehearsalDatabase, rehearsalDeploy, type DatabaseProvider, type DeployProvider } from "../providers.ts";
+import { DatabaseRunFailure, rehearsalDatabase, rehearsalDeploy, type DatabaseProvider, type DeployProvider } from "../providers.ts";
 import { namedSecretValues, secretStore, secretStoreConformance } from "../secret_stores.ts";
 import { productionPolicy, type TargetSpec } from "../targets.ts";
 import { offSentence, partOff } from "../../util/parts_off.ts";
@@ -17,11 +17,30 @@ import { localDeploy } from "./local.ts";
 import { neonDatabase } from "./neon.ts";
 import { postgresDatabase } from "./postgres.ts";
 
+/** A removed database is not touched either. A rollback or a reconciliation reaches it through its provider, not through adapterRefusal, so each call
+ *  refuses by itself. A reversal reads first, so it ends held, with the sentence, before any write. One call still goes through: the drop of a copy this
+ *  process made, or a part removed during a proof would leave a copy of the data behind. */
+function whileOn(name: string, db: DatabaseProvider): DatabaseProvider {
+  const guarded = { ...db } as unknown as Record<string, unknown>;
+  const copies = new Set<unknown>();
+  for (const call of ["create", "snapshot", "copyOf", "drop", "run", "facts", "catalog", "restore", "readback"]) {
+    const real = guarded[call] as ((...a: unknown[]) => Promise<unknown>) | undefined;
+    if (real) guarded[call] = async (...a: unknown[]) => {
+      const off = adapterRefusal("database", name);
+      if (off && !(call === "drop" && copies.has(a[1]))) throw new DatabaseRunFailure("aborted", off);
+      const got = await real.apply(db, a); // readback reaches the other calls through this
+      if (call === "copyOf") copies.add(got);
+      return got;
+    };
+  }
+  return guarded as unknown as DatabaseProvider;
+}
+
 export const DEPLOY_ADAPTERS: Record<string, DeployProvider> = { local: localDeploy, gitops: gitopsDeploy, kubernetes: kubernetesDeploy, command: commandDeploy, pipeline: pipelineDeploy, package: packageDeploy, cli: hostTool, rehearsal: rehearsalDeploy };
-export const DATABASE_ADAPTERS: Record<string, DatabaseProvider> = { postgres: postgresDatabase(), neon: neonDatabase(), rehearsal: rehearsalDatabase };
+export const DATABASE_ADAPTERS: Record<string, DatabaseProvider> = { postgres: whileOn("postgres", postgresDatabase()), neon: whileOn("neon", neonDatabase()), rehearsal: rehearsalDatabase };
 
 /** One sentence for a name Loki has no adapter for, listing the names it has. */
-export const unknownSentence = (kind: "deploy" | "database", name: string): string => `Loki has no ${kind} provider ${name} (it has ${Object.keys(kind === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS).join(", ")})`;
+const unknownSentence = (kind: "deploy" | "database", name: string): string => `Loki has no ${kind} provider ${name} (it has ${Object.keys(kind === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS).join(", ")})`;
 /** Why this deploy or database provider cannot be used, or null: a name Loki has not got, or a part that was turned off. A default part is never off. */
 export function adapterRefusal(kind: "deploy" | "database", name: string, env: NodeJS.ProcessEnv = process.env): string | null {
   if (!Object.hasOwn(kind === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS, name)) return unknownSentence(kind, name);
@@ -29,8 +48,8 @@ export function adapterRefusal(kind: "deploy" | "database", name: string, env: N
   return name !== "rehearsal" && partOff(id, env) ? offSentence(id) : null;
 }
 
-/** The program an adapter starts, by name, when it needs one on this machine. An adapter that is not listed needs none. */
-const TOOL_OF: Record<string, string> = { "deploy/kubernetes": "kubectl", "deploy/pipeline": "gh", "deploy/gitops": "git", "deploy/package": "git" };
+/** The programs an adapter starts, by name, when it needs them on this machine. One that is not listed, and whose target names none, needs none. */
+const TOOL_OF: Record<string, string[]> = { "deploy/kubernetes": ["kubectl"], "deploy/pipeline": ["gh"], "deploy/gitops": ["git"], "deploy/package": ["git"], "deploy/local": ["git", "tar", "ps"] };
 const onPath = (tool: string, env: NodeJS.ProcessEnv): boolean =>
   (env["PATH"] ?? "").split(delimiter).filter(Boolean).some((d) => { try { accessSync(join(d, tool), constants.X_OK); return true; } catch { return false; } });
 const said = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);
@@ -72,7 +91,7 @@ export async function shipPartTest(id: string, cwd: string, env: NodeJS.ProcessE
   if (!name) return { ok: false, note: `${id} is not a part of this kind (deploy/NAME, database/NAME, secrets/NAME)` };
   if (contract === "deploy" || contract === "database") {
     if (!Object.hasOwn(contract === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS, name)) return { ok: false, note: unknownSentence(contract, name) };
-    const tool = TOOL_OF[id];
+    const tools = TOOL_OF[id] ?? [];
     let uses: string[] = [];
     let steps = "";
     try {
@@ -83,8 +102,12 @@ export async function shipPartTest(id: string, cwd: string, env: NodeJS.ProcessE
       return { ok: false, note: `this repository's targets could not be read: ${said(e)}` };
     }
     const used = uses.length ? `used by ${uses.length === 1 ? "target" : "targets"} ${uses.join(", ")} of this repository` : "no target of this repository uses it";
-    if (tool && !onPath(tool, env)) return { ok: false, note: `${tool} is not on this machine, and ${name} needs it; ${used}` };
-    return { ok: true, called: false, note: `${tool ? `${tool} is on this machine; ` : name === "rehearsal" ? "it needs nothing outside this machine; " : "it needs no program on this machine; "}${used}. It was not called, so this does not say that it works${steps}` };
+    const missing = tools.find((t) => !onPath(t, env));
+    if (missing) return { ok: false, note: `${missing} is not on this machine, and ${name} needs it; ${used}` };
+    const needs = tools.length ? `${tools.join(" and ")} ${tools.length > 1 ? "are" : "is"} on this machine; `
+      : name === "rehearsal" ? "it needs nothing outside this machine; "
+      : id === "deploy/cli" || id === "deploy/command" ? "the program it starts is the target's own and was not looked for; " : "it needs no program on this machine; ";
+    return { ok: true, called: false, note: `${needs}${used}. It was not called, so this does not say that it works${steps}` };
   }
   if (contract !== "secrets") return { ok: false, note: `${id} is not a part of this kind (deploy/NAME, database/NAME, secrets/NAME)` };
   if (name === "kubernetes-secret") {
@@ -119,4 +142,4 @@ export async function shipPartTest(id: string, cwd: string, env: NodeJS.ProcessE
 }
 
 export { deployConformance, databaseConformance } from "./conformance.ts";
-export { CURRENT_RELEASE, domainVerb, envFileVerb, firstInstalledCommand, HOST_HELP, installHint, isDestructive, NO_STAGED_ROLLOUT, NO_STAGING_COMMAND, optionsForType, PROJECT_LINKS, ROLLBACK_BY_PROGRAM, rollbackFor, stagedRollout, stagingCommand, type DeployOption, type EnvFileVerb, type StagedRollout } from "./host_cli.ts";
+export { CURRENT_RELEASE, envFileVerb, firstInstalledCommand, HOST_HELP, installHint, isDestructive, NO_STAGED_ROLLOUT, NO_STAGING_COMMAND, optionsForType, PROJECT_LINKS, ROLLBACK_BY_PROGRAM, rollbackFor, stagedRollout, stagingCommand, type EnvFileVerb, type StagedRollout } from "./host_cli.ts";

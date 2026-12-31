@@ -123,12 +123,12 @@ one `provider/model` for every tier (`LOKI_OPENCODE_MODEL`).
 
 ## Abstract Model Tiers
 
-**Default (v5.3.0):** Haiku disabled for quality. All tasks use Opus or Sonnet.
+**Default:** Haiku disabled for quality. All tiers use Sonnet.
 
-| Tier | Purpose | Claude (default) | Claude (--allow-haiku) | opencode |
+| Tier | Purpose | Claude (default) | Claude (LOKI_ALLOW_HAIKU=true) | opencode |
 |------|---------|------------------|------------------------|----------|
-| **planning** | PRD analysis, architecture, system design | opus | opus | `LOKI_OPENCODE_MODEL` |
-| **development** | Feature implementation, complex bugs, tests | opus | sonnet | `LOKI_OPENCODE_MODEL` |
+| **planning** | PRD analysis, architecture, system design | sonnet | sonnet | `LOKI_OPENCODE_MODEL` |
+| **development** | Feature implementation, complex bugs, tests | sonnet | sonnet | `LOKI_OPENCODE_MODEL` |
 | **fast** | Unit tests, docs, linting, simple tasks | sonnet | haiku | `LOKI_OPENCODE_MODEL` |
 
 ### Enabling Haiku
@@ -136,14 +136,12 @@ one `provider/model` for every tier (`LOKI_OPENCODE_MODEL`).
 To enable Haiku for fast-tier tasks (cost optimization at potential quality trade-off):
 
 ```bash
-# Via loki CLI wrapper
-loki start --allow-haiku ./prd.md
+LOKI_ALLOW_HAIKU=true loki start ./prd.md
 ```
 
 When Haiku is enabled:
-- Development tier uses Sonnet (instead of Opus)
 - Fast tier uses Haiku (instead of Sonnet)
-- Planning tier always uses Opus (unchanged)
+- Planning and development tiers stay on Sonnet (unchanged)
 
 ---
 
@@ -155,7 +153,7 @@ When Haiku is enabled:
 | **development** | Development, QA, Deployment | Feature implementation, complex bugs, integration/E2E tests, code review, deployment |
 | **fast** | All other operations (parallel for Claude) | Unit tests, docs, bash commands, linting, monitoring |
 
-**Claude-specific model names:** opus, sonnet, haiku (haiku requires --allow-haiku flag)
+**Claude-specific model names:** opus, sonnet, haiku (haiku for the fast tier requires LOKI_ALLOW_HAIKU=true)
 **opencode effort:** `LOKI_EFFORT` maps to opencode `--variant` (catalog-clamped)
 
 ## Task Tool Examples (Claude Only)

@@ -1038,6 +1038,28 @@ git -C "$VC" checkout -q -B feat main; printf '{"name":"a","lockfileVersion":3,"
 printf '{"mode":"fail","fail_kind":"network"}\n' > "$T/vc-bin/holes.json"
 LOKI_HOLE_SCANNER=standin LOKI_HOLE_STANDIN="$T/vc-bin/holes.json" vcv main --no-llm >/dev/null; vc_rc=$?
 [ "$vc_rc" = 1 ] && [ "$(vcf 'g["dependency_audit"]["status"]')" = inconclusive ] && ok "VC11 an audit that could not reach the registry is inconclusive: CONCERNS (1), never a pass" || bad "VC11 rc $vc_rc: $(vcf 'g["dependency_audit"]')"
+printf '{' > "$VC/package-lock.json"; vcc "cut lockfile"; printf '{"advisories":[]}\n' > "$T/vc-bin/holes.json"
+LOKI_HOLE_SCANNER=standin LOKI_HOLE_STANDIN="$T/vc-bin/holes.json" vcv main --no-llm >/dev/null
+[ "$(vcf 'g["dependency_audit"]["status"]')" = inconclusive ] && ok "VC11b a changed lockfile that cannot be parsed is never a passed audit" || bad "VC11b: $(vcf 'g["dependency_audit"]')"
+mkdir -p "$VC/.loki/state"; printf '{"version":1,"revision":"0000","requirements":[{"id":"R1","status":"covered"}]}\n' > "$VC/.loki/state/requirements-map.json"
+vcv main --no-llm >/dev/null
+[ "$(vcf 'd["verification"]["requirements"]["status"], d["verification"]["requirements"]["covered"]')" = "('other_revision', None)" ] && ok "VC11c a requirements map of another commit is not this change's coverage" || bad "VC11c: $(vcf 'd["verification"]["requirements"]')"
+vc_label="$(cd "$ROOT/loki-ts" && bun -e '
+const [repo, head] = process.argv.slice(1), r = await import(process.cwd() + "/src/verify/record.ts");
+console.log(r.verificationRecord("VERIFIED", { head_sha: head, merge_base_sha: head, worktree_clean_at_grade: true }, [{ gate: "tests", status: "pass" }], repo, repo + "/.loki").label);' "$VC" "$(git -C "$VC" rev-parse HEAD)" 2>&1 | tail -1)"
+case "$vc_label" in "VERIFIED (scoped: "*"requirement coverage unknown (map of another revision)"*) ok "VC11c the label says coverage is unknown for a map of another commit" ;; *) bad "VC11c label: $vc_label" ;; esac
+rm -f -- "$VC/.loki/state/requirements-map.json"
+# three readers: an apostrophe in page text, `.test("x")` in a test, and a tsc that refuses named files (TS5112)
+VC_R="$T/vc-readers"; mkdir -p "$VC_R/bin" "$VC_R/src"; printf '#!/bin/sh\necho "error TS5112: tsconfig.json is present"\nexit 1\n' > "$VC_R/bin/tsc"; chmod +x "$VC_R/bin/tsc"
+printf 'export const n: number = 1;\n' > "$VC_R/src/ok.ts"
+printf 'const orders = [{ id: 1, total: 5, customer: "a" }];\nexport const P = () => <div><p>Don\x27t wait</p><ul>{orders.map((o) => <li key={o.id}>{o.total}</li>)}</ul></div>;\n' > "$VC_R/src/p.tsx"
+printf 'it("matches", () => { expect(re.test("abc")).toBe(true); });\n' > "$VC_R/src/a.test.js"
+printf 'await t.test("doesn\x27t crash", () => { run(); });\n' > "$VC_R/src/b.test.js"
+vc_read="$(cd "$ROOT/loki-ts" && PATH="$VC_R/bin:$PATH" bun -e '
+const d = process.argv[1], root = process.cwd() + "/src/verify/", g = await import(root + "gates.ts"), m = await import(root + "mock_scan.ts"), q = await import(root + "fast.ts");
+const f = new g.Findings(); await g.staticGate({ tree: d, top: d, mergeBase: "", names: ["src/ok.ts"] }, f);
+console.log(f.rows[0].status, m.scanMockData(["src/p.tsx"], d).hit !== null, q.verifyFast(d, "", false).findings.filter((x) => x.rule === "assertionless_test").map((x) => x.path).join());' "$VC_R" 2>&1 | tail -1)"
+[ "$vc_read" = "pass true src/b.test.js" ] && ok "VC11d a tsc that checks nothing falls back to a real parse, an apostrophe hides no mock list, and a method named test is no test while a subtest with an apostrophe is one" || bad "VC11d gave: $vc_read"
 git -C "$VC" checkout -q -B feat main; printf '{"scripts":{"start":"node s.js","test":"node --test"}}\n' > "$VC/package.json"
 printf 'const http = require("http");\nhttp.createServer((q, r) => r.end("ok")).listen(process.env.PORT);\n' > "$VC/s.js"; vcc held
 python3 -I -c 'import http.server, sys; s = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler); open(sys.argv[1], "w").write(str(s.server_port)); s.serve_forever()' "$T/vc-held" >/dev/null 2>&1 & vc_pid=$!
@@ -1514,6 +1536,17 @@ const shadow = u.noticeOnRun("11.212.1", { ...base, fetcher, cacheFile: process.
 console.log(JSON.stringify({ first, second, third, nextDay, sameDay, off, shadow, calls, lines: out.length, line: out[0], shadowLine: out[2].startsWith("Loki Mode 99.0.0 is installed at ") }));' 2>&1 | tail -1)"
 nr_want='{"first":false,"second":true,"third":false,"nextDay":true,"sameDay":false,"off":false,"shadow":true,"calls":3,"lines":3,"line":"Loki Mode 11.220.0 is available; you are running 11.212.1. Update: npm i -g loki-mode  (or bun install -g loki-mode). LOKI_NO_UPDATE_CHECK=1 turns this off.\n","shadowLine":true}'
 [ "$nr" = "$nr_want" ] && ok "newer-release notice: never waits on the registry, one line at most once a day, off with LOKI_NO_UPDATE_CHECK=1, a shadowed copy named first" || bad "newer-release notice: $nr"
+# A failed fetch keeps the notice's shownAt record, and a cache stamped in the future is not taken as fresh.
+ucf="$(cd "$ROOT/loki-ts" && UC="$T/update-fail.json" bun -e '
+const u = await import("./src/util/update_check.ts");
+const { writeFileSync, readFileSync } = await import("node:fs");
+const f = process.env.UC, put = (o) => writeFileSync(f, JSON.stringify(o));
+put({ checkedAt: 1000, latest: "11.220.0", shownAt: 2000 });
+await u.resolveLatest(1000 + 2 * 86400000, async () => null, f);
+const kept = JSON.parse(readFileSync(f, "utf-8")).shownAt;
+put({ checkedAt: 9e12, latest: "11.220.0" });
+console.log(kept + " " + await u.resolveLatest(5000, async () => "11.230.0", f));' 2>&1 | tail -1)"
+[ "$ucf" = "2000 11.230.0" ] && ok "update check: a failed fetch keeps shownAt; a future checkedAt is fetched again" || bad "update check failure/clock leg gave: $ucf"
 nr_wired="$(grep -c 'await runNotice()' "$ROOT/loki-ts/src/cli.ts")"
 [ "$nr_wired" = "3" ] && ok "newer-release notice is wired into start, engine10 (loki start) and control serve" || bad "runNotice calls in cli.ts: $nr_wired (want 3)"
 
@@ -2310,5 +2343,16 @@ o="$(env -u LOKI_SUMMARY_COST LOKI_SUMMARY_JSON=1 LOKI_DIR="$LB/.loki" bash -c '
 case "$o" in *'"cost_usd":null'*) ok "run summary: a stale context tracker file is not this run's cost" ;; *) bad "run summary cost: $o" ;; esac
 o="$(cd "$LB/repo/sub" && bash -c '. "$1/autonomy/lib/chat.sh"; _chat_plan_snapshot; printf "two\n" > a.txt; printf "two\n" > ../é.py; printf "x\n" > ../né.txt; _chat_plan_guard' _ "$ROOT" 2>&1)"
 [ "$(cat "$LB/repo/sub/a.txt" "$LB/repo/é.py")" = "$(printf 'one\none')" ] && [ ! -e "$LB/repo/né.txt" ] && case "$o" in *"were reverted"*) true ;; *) false ;; esac && ok "chat plan mode: from a subdirectory every change is reverted, non-ASCII names included" || bad "chat plan guard: $o"
+
+
+# loki receipt chain and passport live in the bash CLI, found from the TypeScript source's own folder: a space in the path must not hide it.
+# Plant: in loki-ts/src/commands/proof.ts proofFallthroughToBash, read `new URL(".", import.meta.url).pathname` again; it says Unknown subcommand.
+# The source is a real copy (a link would resolve back to this tree); the bash CLI is a stand-in that says what it was asked.
+SP="$T/sp ace"; mkdir -p "$SP/loki-ts" "$SP/autonomy"
+cp -R "$ROOT/loki-ts/src" "$SP/loki-ts/src"
+for f in loki-ts/data loki-ts/node_modules loki-ts/package.json loki-ts/tsconfig.json autonomy/lib packages VERSION; do ln -s "$ROOT/$f" "$SP/$f"; done
+printf '#!/usr/bin/env bash\necho "STAND-IN $*"\nexit 7\n' > "$SP/autonomy/loki"
+sp_o="$(cd "$T" && LOKI_CONTROL=0 timeout 60 bun --no-env-file "$SP/loki-ts/src/cli.ts" receipt chain </dev/null 2>&1)"; sp_c=$?
+[ "$sp_c" = 7 ] && [[ "$sp_o" == *"STAND-IN proof chain"* ]] && ok "receipt chain reaches the bash CLI from an install path with a space" || bad "receipt chain from a path with a space: rc=$sp_c $sp_o"
 
 finish

@@ -22,5 +22,21 @@
   "loki_version": null,
   "failed": [],
   "removable": true,
-  "remove_instead": null
+  "remove_instead": null,
+  "permissions": [
+    "Leave to show a notice on this computer (osascript on macOS, notify-send on Linux)."
+  ],
+  "on_failure": [
+    {
+      "when": "The message is not taken or gets no answer: it is recorded and not sent again here; any other channel that is set still gets its turn.",
+      "then": "skipped"
+    }
+  ],
+  "resumes": [
+    "None. A second call sends the notice again."
+  ],
+  "stops": [
+    "Turned off with loki doctor --parts notices/desktop --off, after which nothing is sent.",
+    "Not shown in CI or without a terminal."
+  ]
 }

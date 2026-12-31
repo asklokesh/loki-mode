@@ -19,3 +19,14 @@ One task on a SQLite file instead: remove the `LOKI_CONTROL_DB` secret entry, ad
 EFS volume at `/data`, and keep the desired count at 1, as a SQLite file has one writer.
 
 Docs: `docs/control-plane-container.md`.
+
+## Watch task
+
+`loki-watch-task.json` runs `loki issues watch` on Fargate. Replace ACCOUNT_ID, REGION and OWNER/REPO, and create the secrets
+`loki/gh-token` and `loki/anthropic-api-key`. Its execution role (`loki-watch-execution`) needs:
+
+- the AWS managed policy `AmazonECSTaskExecutionRolePolicy`
+- `secretsmanager:GetSecretValue` on both secrets
+- `logs:CreateLogGroup`, because the task sets `awslogs-create-group`
+
+Without the last two the task fails at start.
