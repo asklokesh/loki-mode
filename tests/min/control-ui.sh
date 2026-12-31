@@ -384,6 +384,10 @@ case "$res" in *PASS*) ;; *) bad "hub health driver printed no legs: $(head -3 <
 mkdir -p "$T/incident-card"
 res="$(env HOME="$T/incident-card" bun "$ROOT/tests/min/fixtures/hub-incident-card.ts" "$ROOT" 2>&1)" && ok "hub: the incident card draws the server's steps as one list" || bad "hub: incident card steps: $(head -3 <<< "$res" | tr '\n' ' ')"
 
+# ---- Challenged readings and runbook proposals on the goal page: driver tests/min/fixtures/hub-goal-challenges.ts, static markup ----
+mkdir -p "$T/goal-challenges"
+res="$(env HOME="$T/goal-challenges" bun "$ROOT/tests/min/fixtures/hub-goal-challenges.ts" "$ROOT" 2>&1)" && ok "hub: the goal page draws challenges and runbook proposals, and a refused call offers no form" || bad "hub: goal challenges: $(head -3 <<< "$res" | tr '\n' ' ')"
+
 # ---- What was watched after a deploy, on the Deploys screen: driver tests/min/fixtures/hub-live-numbers.ts, in-process ----
 mkdir -p "$T/live-numbers/home" "$T/live-numbers/work"
 res="$(env HOME="$T/live-numbers/home" bun "$ROOT/tests/min/fixtures/hub-live-numbers.ts" "$ROOT" "$T/live-numbers/work" 2>&1)" || bad "hub live numbers driver exited $?"
@@ -431,6 +435,13 @@ done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "queue driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 fails="$(grep -c '^FAIL ' <<< "$res")"
 { [ "$fails" = 0 ] && [ "$qrc" = 0 ]; } || { [ "$fails" != 0 ] && [ "$qrc" != 0 ]; } && ok "queue driver exit code agrees with its legs (rc $qrc, $fails failed)" || bad "queue driver exited $qrc with $fails failed legs"
+# A worker asked to leave finishes its item: driver tests/min/fixtures/worker-leaving.ts, in-process, stub runner.
+mkdir -p "$T/leaving"
+lres="$(bun "$ROOT/tests/min/fixtures/worker-leaving.ts" "$ROOT" "$T/leaving" 2>&1)"; lrc=$?
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "queue leaving: ${l#PASS }" ;; FAIL\ *) bad "queue leaving: ${l#FAIL }" ;; esac
+done <<< "$lres"
+[ "$lrc" = 0 ] && grep -q '^PASS ' <<< "$lres" || bad "queue leaving driver exited $lrc: $(tail -3 <<< "$lres" | tr '\n' ' ')"
 if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
     goal_queue_fails="$fails"
     goal_restart=false
@@ -583,6 +594,18 @@ PY
 echo "  store race: $hv"
 case "$hv" in OK\ *) ok "four processes on one store, cap 1: 400 items leased once each, never two at once" ;; *) bad "store race: $hv" ;; esac
 
+# ---- A learned fact's owner and dates (knowledge-fact-terms.ts), on SQLite here and on Postgres below.
+_fact_terms() { # label, temp dir, command prefix
+    local label="$1" dir="$2" res rc l; shift 2
+    mkdir -p "$dir/home"
+    res="$("$@" HOME="$dir/home" LOKI_CONTROL=0 bun ${FT_PRELOAD:+--preload "$FT_PRELOAD"} "$ROOT/tests/min/fixtures/knowledge-fact-terms.ts" "$ROOT" "$dir" 2>&1)"; rc=$?
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "$label: ${l#PASS }" ;; FAIL\ *) bad "$label: ${l#FAIL }" ;; SKIP\ *) echo "  SKIP: $label: ${l#SKIP }" ;; esac
+    done <<< "$res"
+    { [ "$rc" = 0 ] && grep -q '^PASS ' <<< "$res"; } || bad "$label: incomplete driver (exit $rc): $(head -3 <<< "$res" | tr '\n' ' ')"
+}
+_fact_terms "fact terms" "$T/fact-terms" env -u LOKI_TEST_PG
+
 # ---- The store on Postgres (#1000): control-store.ts, then the drivers above again with every store a Postgres database (fixtures/on-postgres.ts). A server
 # of this suite's own under $T on a free port, stopped by its PID. Skipped by name when this machine has no initdb.
 echo "TEST: the Hub's store on Postgres (two servers on one database, and the route drivers again)"
@@ -628,6 +651,7 @@ else
     for p in "${pgpids[@]}"; do
         if wait "$p"; then pg_rc+=(0); else pg_rc+=("$?"); fi
     done
+    FT_PRELOAD="$ROOT/tests/min/fixtures/on-postgres.ts" _fact_terms "postgres, fact terms" "$T/pg/fact-terms" "${pg_fixture_env[@]}"
     pg_index=0 pg_ok=true pg_omissions=() pg_fail_count=0 pg_interrupted=false pg_children=0 pg_ingest=false pg_refusal=false pg_owner_ingest=false
     for fx in store tenancy people audit decisions runners queue; do
         while IFS= read -r l; do
@@ -811,6 +835,14 @@ while IFS= read -r l; do
     case "$l" in PASS\ *) ok "contract: ${l#PASS }" ;; FAIL\ *) bad "contract: ${l#FAIL }" ;; esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "contract driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
+echo "TEST: the agreement in the contract preview"
+mkdir -p "$T/contract-agreement"
+res="$(bun "$ROOT/tests/min/fixtures/contract-agreement.ts" "$ROOT" "$T/contract-agreement" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "agreement: ${l#PASS }" ;; FAIL\ *) bad "agreement: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "agreement driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
 # ---- Hub steering (lane STEER, routes/steer.ts registerSteer): driver tests/min/fixtures/control-steer.ts, in-process, nothing bound ----
 # The live stub-run leg (a direction reaches a real engine run and is acknowledged) is in tests/min/engine10-e2e-stub.sh, block HUB-STEER.

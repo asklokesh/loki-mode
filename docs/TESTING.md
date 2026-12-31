@@ -10,7 +10,7 @@ LOCAL_CI_JOBS=1 bash scripts/local-ci.sh                   # one at a time
 LOCAL_CI_ONLY=hygiene,pack-contents bash scripts/local-ci.sh   # a subset
 ```
 
-`npm test` runs the same command. GitHub Actions runs no test workflow; this script is the only test gate. It needs `bun`, `node`, `python3`, `git` and `npm` on `PATH`, and installs `loki-ts` dependencies when they are missing.
+`npm test` runs the same command. GitHub Actions runs no test workflow on a push or a pull request; the "Full test round" workflow runs this script, split over several machines, when a person starts it by hand. This script is the only test gate. It needs `bun`, `node`, `python3`, `git` and `npm` on `PATH`, and installs `loki-ts` dependencies when they are missing.
 
 ## What each test guards
 

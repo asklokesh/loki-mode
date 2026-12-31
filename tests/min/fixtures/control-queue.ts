@@ -1032,19 +1032,21 @@ await leg("Local goal claim binds one accepted operator brief to its worker, gra
     const bind = (change: Record<string, unknown> = {}) => Q.bindLocalGoalClaim(db, { ...spec, ...change });
     const twin = realpathSync(checkout("same-origin"));
     const asTwin = async (claimed: boolean) => {
-      const alternate = createApp({ ...opts, repoDir: twin, loopbackOnly: true });
       const snapshot = () => [
         db.query("select * from queue_items where id=?").get(item),
         db.query("select id,kind,detail from actions where target=? order by id").all(item),
       ];
       const before = snapshot();
+      const alternate = createApp({ ...opts, repoDir: twin, loopbackOnly: true });
       try {
+        eq(snapshot(), before, "starting a Hub on another checkout changes nothing of the lease");
         const base = { lease_token: spec.leaseToken, lease_epoch: 1 };
         for (const transition of ["heartbeat", "complete", "fail", "hold", "release", "goal"]) {
           const reply = await call(alternate, "POST", `/v1/queue/items/${item}/${transition}`, {
             tok: worker.token, body: transition === "heartbeat" ? { ...base, stage: "local goal claim" } : base,
           });
           eq(reply.status, transition === "goal" ? 409 : 403, `different same-origin checkout denied ${transition} ${claimed ? "after claim" : "before claim"}`);
+          if (transition === "complete") eq(snapshot(), before, "a refused completion from another checkout changes nothing");
         }
         const state = await statusRead({}, alternate);
         eq([state.body.state, state.body.output], ["reconcile", undefined], "another checkout cannot reopen the lease");
@@ -1634,7 +1636,12 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
   [false, false, false, false, true, true],
   [false, false, false, false, false, false, true],
   [false, false, false, false, false, false, false, true],
-] as const) await leg(twoRounds
+  [false, false, false, false, true, false, false, true], [false, true, false, false, false, false, false, true],
+] as const) await leg(twoRounds && receiverCase
+  ? "Local read-only receiver goal that reaches a second round stays at reconcile with no second dispatch"
+  : twoRounds && writerRoster
+  ? "Local workspace writer goal that reaches a second round stays at reconcile with no second dispatch"
+  : twoRounds
   ? "Local assigned goal built over two rounds waits for its own Go, survives a restart and reads its output from the last drive"
   : independent
   ? "Local single writer requires an independent signed dependency report through rehearsal and recovery"
@@ -1663,7 +1670,7 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
   const { computeReceiptHash, verifyReceipt } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
   const { signReceipt } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-  const invocation = twoRounds ? "cb3db205-878f-4a80-a797-cce1752b107a" : independent ? "cb3db205-878f-4a80-a797-cce1752b106a" : pairedObserver ? "cb3db205-878f-4a80-a797-cce1752b105a" : receiverCase ? (closePlanning ? "cb3db205-878f-4a80-a797-cce1752b104a" :
+  const invocation = twoRounds ? "cb3db205-878f-4a80-a797-cce1752b10" + (receiverCase ? "8a" : writerRoster ? "9a" : "7a") : independent ? "cb3db205-878f-4a80-a797-cce1752b106a" : pairedObserver ? "cb3db205-878f-4a80-a797-cce1752b105a" : receiverCase ? (closePlanning ? "cb3db205-878f-4a80-a797-cce1752b104a" :
       ownerSettlement ? "cb3db205-878f-4a80-a797-cce1752b102a" : "cb3db205-878f-4a80-a797-cce1752b103a")
     : rehearsal ? "cb3db205-878f-4a80-a797-cce1752b101a" : writerRoster ? "cb3db205-878f-4a80-a797-cce1752b100a"
     : ownerSettlement ? "945fa304-f971-4ef2-968e-b0ae635ed711" : "b24e4666-6cbc-44cb-b351-43031e9f8d84";
@@ -1685,7 +1692,7 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
     max_age_s: 120, min_samples: 2, target: "orders", environment: pairedObserver ? "preview" as const : "staging" as const,
   } : undefined;
   const key = programKey(goal), goalPath = "/v1/programs/" + key.slice(0, 16) + "/plan";
-  const fixture = twoRounds ? "goal-two-rounds" : independent ? "goal-independent-reader" : pairedObserver ? "goal-receiver-observed" : receiverCase ? (closePlanning ? "goal-receiver-close" : ownerSettlement ? "goal-receiver-settlement" : "goal-receiver-restart")
+  const fixture = twoRounds ? "goal-two-rounds" + (receiverCase ? "-receiver" : writerRoster ? "-writers" : "") : independent ? "goal-independent-reader" : pairedObserver ? "goal-receiver-observed" : receiverCase ? (closePlanning ? "goal-receiver-close" : ownerSettlement ? "goal-receiver-settlement" : "goal-receiver-restart")
     : closePlanning ? "goal-close-planning" : rehearsal ? "goal-writer-rehearsal" : writerRoster ? "goal-writer-roster" : ownerSettlement ? "goal-owner-settlement" : "goal-cli-restart";
   const goalHost = singleRehearsal ? "github.enterprise.test:8443" : "github.com";
   const goalOrigin = "https://" + goalHost + "/" + repo + ".git";
@@ -1792,7 +1799,7 @@ fi
           ...(writerRoster ? [{ id: "fulfillment", repo: "fulfillment", title: rehearsal ? "Apply the shipment rule" : "Record ready fulfillment", lines: ["L2"],
             acceptance: [peerAcceptance], files: [peerFile], depends_on: [], hands_over: [peerFile] }] : [])],
       };
-      const followUp = { orders: [{ id: "second", title: "Record ready follow-up", lines: ["L1"], acceptance: [secondAcceptance], files: [secondFile], depends_on: [], hands_over: [secondFile] }] };
+      const followUp = { orders: [{ id: "second", title: "Record ready follow-up", lines: writerRoster ? ["L1", "L2"] : ["L1"], acceptance: [secondAcceptance], files: [secondFile], depends_on: [], hands_over: [secondFile] }] };
       writeFileSync(q.outputs![0]!, JSON.stringify(o.program.first ? proposal : twoRounds && laterRounds++ === 0 ? followUp
         : { complete: true, orders: [], account: "Ready order recorded." }));
       return { exit: 0, markers: { done: true, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: "", summary: "" };
@@ -2350,6 +2357,13 @@ fi
           readOwnerReservation(key), !!db.query("select 1 from queue_operation_keys where digest=?").get(armKey), counts.attempts],
           ["reserved", offer.review_sha256, undefined, 409, 409, 409, reservation, false, 0],
           "restart preserves one unarmed decision and requires explicit confirmation of the same review");
+        const expires = (await plan()).body.observation?.measurement?.expires_at, clock = Date.now;
+        try {
+          const late = Date.parse(expires!) - clock() + 1000;
+          Date.now = () => clock() + late;
+          eq([(await plan()).body.observation?.correction?.state, (await send("resume")).status, counts.attempts, readOwnerReservation(key)],
+            ["unconfirmed", 409, 0, reservation], "a reserved correction past its miss reads unconfirmed and cannot be resumed");
+        } finally { Date.now = clock; }
       };
       const reopen = async (action: string, hold: string) => {
         const pending = (await plan()).body.observation;
@@ -2736,6 +2750,16 @@ fi
                   throw new Error("Stale order or repair authorization");
               },
             }, plan);
+          const clock = Date.now, filed = journal(primary);
+          try {
+            const late = Date.parse(missed!.measurement!.expires_at) - clock() + 1000;
+            Date.now = () => clock() + late;
+            const aged = (await plan()).body.observation;
+            eq([aged?.observation, aged?.promotion_hold, aged?.correction, (await requestDetail())?.outcome_history?.state],
+              ["missed", "missed", undefined, "missed"], "an expired miss stays missed for owner and requester and offers no correction");
+            eq([(await correction.send("apply")).status, state(), correction.counts.attempts, journal(primary)],
+              [409, original, 0, filed], "a direct apply request on an expired miss is refused");
+          } finally { Date.now = clock; }
           const noWrite = async (why: string, extra: object = {}) => {
             const previous = journal(primary);
             const refused = await correction.send("apply", extra);
@@ -3083,6 +3107,29 @@ fi
       },
     });
     const errors: string[] = [];
+    if (twoRounds && (writerRoster || receiverCase)) {
+      // Round two is planned and held. A receiver or writer goal takes a Go for its first start only, so nothing
+      // records a wait for it, in the drive that returned or after a Hub restart.
+      const orders = writerRoster ? 2 : 1;
+      eq([await run(), finishCalls, dispatches, laterRounds], [1, 0, orders, 1], "round two is planned and the worker stops: " + errors.join(" "));
+      ok(errors.join(" ").includes("The assignment needs reconciliation."), "the worker is told why: " + errors.join(" "));
+      const { programRecordPath } = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+      const held = JSON.parse(readFileSync(programRecordPath(d, goal), "utf8"));
+      eq([held.waves.length, held.asks.findLast((q: { kind: string }) => q.kind === "plan").answered], [2, null], "round two waits for a Go");
+      const kinds = () => (db.query(`select kind from actions where target=? and kind in
+        ('goal.start','goal.drive','goal.plan_wait','goal.resume','goal.output') order by id`).all(item) as { kind: string }[]).map(r => r.kind);
+      const expected = ["goal.start", "goal.drive", "goal.plan_wait", "goal.resume", "goal.drive"];
+      eq(kinds(), expected, "no wait is recorded for round two");
+      hub.close();
+      hub = openOwner();
+      db = hub.db.$client;
+      const after = await call(hub, "POST", status, { tok: worker, body: {
+        repo, lease_operation_id: digest(JSON.stringify(["loki.local-goal/1", "lease", repo, item])),
+        finish_operation_id: digest(JSON.stringify(["loki.local-goal/1", "finish", repo, item])),
+      } });
+      eq([after.body.state, kinds(), dispatches], ["reconcile", expected, orders], "a restarted Hub keeps it at reconcile and dispatches nothing");
+      return;
+    }
     for (const point of twoRounds ? ["round-two", "output"] : closePlanning ? ["planning"] : ownerSettlement ? ["output"] : ["issued", "claimed", "approved", "output"]) {
       pauseAfter = point;
       const rc = await run();
@@ -3138,9 +3185,10 @@ fi
         const before = (db.query("select max(id) id from actions").get() as { id: number }).id;
         const saved = (kind: string) => db.query("select actor,detail from actions where target=? and kind=? order by id desc limit 1")
           .get(item, kind) as { actor: string; detail: string };
-        const write = (actor: string, kind: string, target: string, result: string, detail: object) => Number(db.query(
-          "insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,?,?,?,?,?)")
-          .run(new Date().toISOString(), first.org_id, actor, kind, target, result, JSON.stringify(detail)).lastInsertRowid);
+        // The id comes back from the insert itself: the Postgres store reports no lastInsertRowid.
+        const write = (actor: string, kind: string, target: string, result: string, detail: object) => (db.query(
+          "insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,?,?,?,?,?) returning id")
+          .get(new Date().toISOString(), first.org_id, actor, kind, target, result, JSON.stringify(detail)) as { id: number }).id;
         const read = () => actorStore.run({ kind: "owner", label: "owner" }, () => Q.goalAssignmentProgress(db, item)) as
           { phase?: string; plan_revision?: string } | undefined;
         const identity = JSON.parse(saved("goal.start").detail), watch = "rq-00000000000000-aaaaaaaa", service = saved("goal.drive").actor;
@@ -3155,7 +3203,34 @@ fi
         eq([read()?.phase, read()?.plan_revision], ["approved", revision], "the new Go binds the new revision");
         write("owner", "goal.plan", first.target, "ok", prior);
         eq(read()?.phase, "reconcile", "an earlier revision cannot be approved a second time");
+        eq(retainedGoalDecision(db, request, prior.decision.revision, outcome), null, "two decisions for one revision answer for neither");
         db.query("delete from actions where id>?").run(before);
+      }
+      if (twoRounds && point === "output") {
+        // A third round, written as rows alone: the output is read from the last drive, however many rounds there were.
+        const Q3 = await import(join(CP, "server/routes/queue.ts")), { actorStore } = await import(join(CP, "server/actor.ts"));
+        const undo_third_round = queueProbe(db);
+        try {
+          const saved = (kind: string) => db.query("select id,org_id,actor,target,detail from actions where (target=? or target=?) and kind=? order by id desc limit 1")
+            .get(item, "program-" + key.slice(0, 16), kind) as { id: number; org_id: string; actor: string; target: string; detail: string };
+          const [start, drive, plan, resume, output] = ["goal.start", "goal.drive", "goal.plan", "goal.resume", "goal.output"].map(saved);
+          db.query("delete from actions where id=?").run(output!.id);
+          const write = (actor: string, kind: string, target: string, result: string, detail: object) => (db.query(
+            "insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,?,?,?,?,?) returning id")
+            .get(new Date().toISOString(), start!.org_id, actor, kind, target, result, JSON.stringify(detail)) as { id: number }).id;
+          const identity = JSON.parse(start!.detail), prior = JSON.parse(plan!.detail), watch = "rq-00000000000000-cccccccc";
+          const revision = digest("third round plan"), pin = digest("third round pin");
+          write(drive!.actor, "goal.plan_wait", item, "held", { assignment_sha256: identity.assignment_sha256, accepted_action: resume!.id,
+            watch_id: JSON.parse(resume!.detail).watch_id, round: 3, record_sha256: digest("third round record") });
+          const approval = write("owner", "goal.plan", plan!.target, "ok", { ...prior, decision: { ...prior.decision, revision } });
+          const third_resume = write("owner", "goal.resume", item, "ok", { ...identity, watch_id: watch, approval_action: approval, plan_revision: revision, hub_plan_sha256: pin });
+          write(drive!.actor, "goal.drive", item, "ok", { accepted_action: third_resume, watch_id: watch, assignment_sha256: identity.assignment_sha256 });
+          const third = { ...JSON.parse(output!.detail), watch_id: watch, plan_revision: revision, hub_plan_sha256: pin };
+          write(output!.actor, "goal.output", item, "recorded", third);
+          const read = actorStore.run(ten.resolveToken(hub.db, worker)!, () =>
+            Q3.reopenWorkerOutput(db, Q3.retainedOwnerGoal(db, invocation).goal_assignment)) as { phase?: string; output?: object } | null;
+          eq([read?.phase, read?.output], ["executing", third], "the output of a three round goal is that of its last drive");
+        } finally { undo_third_round(); }
       }
       if (receiverPin) eq(check.body.receiver_sha256, receiverPin, "restart reopens only the same receiver digest");
       if (receiverPin && point === "output") {
@@ -4535,10 +4610,14 @@ fi
     const pin = JSON.parse(kept.start_receipt);
     ok(/^[a-f0-9]{64}$/.test(pin.checkout_identity_sha256) && !kept.start_receipt.includes(d),
       "physical identity is retained only as a digest in the private lease lookup");
-    const alternate = createApp({ ...opts, repoDir: realpathSync(checkout(fixture + "-terminal-same-origin", goalOrigin)), loopbackOnly: true });
+    const otherCheckout = realpathSync(checkout(fixture + "-terminal-same-origin", goalOrigin));
+    eq(snapshot(), terminal, "the terminal receipt is unchanged before a Hub starts on another checkout");
+    const alternate = createApp({ ...opts, repoDir: otherCheckout, loopbackOnly: true });
     try {
+      eq(snapshot(), terminal, "starting a Hub on another checkout does not change the terminal receipt");
       const changed = await call(alternate, "POST", status, { tok: worker, body: operations });
       eq([changed.body.state, changed.body.output], ["reconcile", undefined], "another checkout cannot confirm committed output");
+      eq(snapshot(), terminal, "a status read on another checkout does not change the terminal receipt");
       eq((await call(alternate, "POST", path + "/complete", { tok: worker, body: finishBody })).status, 403,
         "the original completion request cannot be replayed on another checkout");
       eq(snapshot(), terminal, "alternate checkout readback and finish do not change terminal receipt");
@@ -5236,6 +5315,34 @@ await leg("C2 switch on: add qualifies #N with the checkout's origin and dedupes
   c.outs.length = 0; await c.run(["remove", "3"]); ok(c.outs.join("").includes("removed: acme/api#3\n1 removed, 1 left"), c.outs.join(""));
   c.outs.length = 0; await c.run(["clear"]); ok(c.outs.join("").includes("1 removed, 0 left"), c.outs.join(""));
   const st = await call(a, "GET", "/v1/queue/stats"); eq((st.body.states as Record<string, number>), { queued: 1, leased: 0, done: 0, failed: 0, cancelled: 2 }, "acme/web#9 untouched");
+  a.close();
+});
+await leg("C2 list prints the goal handed to this person; a Hub without that list adds no line; --json is unchanged", async () => {
+  const a = mk({ queue: true }), d = checkout("c2-handed"), sq = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client, at = new Date().toISOString();
+  ten.createOrg(a.db, { id: "acme", name: "Acme" }); ten.addProjectRepos(a.db, { orgId: "acme", repos: ["acme/api"] });
+  ten.createUser(a.db, { id: "alice" }); ten.setMembership(a.db, { orgId: "acme", userId: "alice", role: "operator" });
+  eq(await cli(a, d).run(["add", "#3"]), 0, "add");
+  sq.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, created_at, updated_at, org_id) values ('g-h', 'goal', 'acme/api', 'g-h', ?, 'g-h', 'queued', ?, ?, 'acme')")
+    .run(JSON.stringify({ by: "vic", local_goal: { agreement: { goal_sha256: "a".repeat(64) } } }), at, at);
+  eq(Q.handOver(sq, "g-h", { to: "alice", reason: "on leave" }).status, 200, "handed over");
+  let older = false, asked = 0; const outs: string[] = [];
+  const fetchImpl = (async (u: string, init: RequestInit) => {
+    const url = new URL(u);
+    if (url.searchParams.get("handed_to") === "me") {
+      asked++;
+      // the answer the Hub gives alice's own token; an older Hub ignores the question and answers with its item list
+      if (!older) return new Response(JSON.stringify(Q.handedTo(sq, { org: "acme" }, "alice").body));
+      url.searchParams.delete("handed_to");
+    }
+    return a.app.fetch(new Request(url, { ...init, headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP);
+  }) as unknown as typeof fetch;
+  const run = async (args: string[]) => { outs.length = 0; eq(await queueCmd.runQueue(args, { lokiDir: join(d, ".loki"), out: (x: string) => outs.push(x), err: () => {}, control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9" }, fetchImpl, cwd: d } }), 0, args.join(" ")); return outs.join(""); };
+  const now = await run(["list"]);
+  ok(now.startsWith("Handed to you: acme/api (g-h), from vic by ") && now.includes(": on leave. Start it from the Hub and approve it again.\n"), now);
+  older = true;
+  const then = await run(["list"]);
+  ok(asked === 2 && then.startsWith("ID") && !then.includes("Handed") && !then.includes("g-h"), then);
+  eq([await run(["list", "--json"]), asked], ['["acme/api#3"]\n', 2], "--json");
   a.close();
 });
 await leg("C3 switch on, no queue on the server (404) or nothing answering: one stderr line names it, the file queue takes the item, nothing is lost", async () => {
@@ -7055,6 +7162,84 @@ await leg("a queued issue batch reopens exact items without enqueuing a changed 
     eq([changed.status, changed.body.code, foreign.status, (await call(a, "GET", `${path}?issues=acme%2Fother`)).status],
       [409, "start_request_reserved", 409, 404], "changed issues and destinations cannot reuse the request");
     eq(db.query("select ref from queue_items where kind='start' order by rowid").values(), [["acme/api#24"], ["acme/api#25"]], "one enqueue per original issue");
+  } finally { a.close(); }
+});
+
+await leg("FS1 free_slots and worker_wait follow polls and live leases: one idle worker is 1, a holder 0, busy plus silent is unknown, an expired lease is not busy", async () => {
+  const a = mk({ queue: true, tenancy: true, token: "own" });
+  try {
+    const org = "slots", db = a.db.$client, repos = ["slots/orders", "slots/store"];
+    ten.createOrg(a.db, { id: org }); ten.addProjectRepos(a.db, { orgId: org, repos });
+    const one = ten.createToken(a.db, { orgId: org, name: "one", role: "worker" }), two = ten.createToken(a.db, { orgId: org, name: "two", role: "worker" });
+    const enrol = async (...ids: string[]) => eq((await call(a, "POST", "/v1/queue/settings", { tok: "own", body: { org, regions: [{ region: "east", workers: ids, repos }] } })).status, 200, "enrol");
+    const poll = async (tok: string, body: object = {}) => (await call(a, "POST", "/v1/queue/lease", { tok, body: { owner: "w", ...body } })).body;
+    const report = async (tok: string) => eq(await poll(tok, { kinds: ["start", "idle"] }), { item: null, reason: "idle" }, "idle report");
+    const free = () => Q.regionalCapacity(db, org, repos, new Date())?.[0]?.free_slots;
+    await enrol(one.id);
+    eq(free(), null, "no poll and no lease is unknown");
+    await report(one.token);
+    eq(free(), 1, "one idle reporting worker");
+    add(db, "slots/orders#1"); add(db, "slots/store#1");
+    const held = (await poll(one.token)).item as { id: string };
+    ok(held, "one leases");
+    eq(free(), 0, "the same worker holding a lease");
+    await enrol(one.id, two.id);
+    eq(free(), null, "one busy plus one silent is unknown");
+    ok((await poll(two.token)).item, "two leases");
+    const waiting = add(db, "slots/orders#2").body.item;
+    eq((await call(a, "GET", "/v1/queue/items/" + waiting.id, { tok: "own" })).body.view.worker_wait,
+      "Every authorized worker in east is working on something else. Free workers take waiting work in priority order, oldest first.", "every worker holds a lease");
+    eq(free(), 0, "both busy");
+    await report(one.token);
+    db.query("update queue_items set lease_expires_at = ? where id = ?").run("2020-01-01T00:00:00.000Z", held.id);
+    eq(free(), 1, "an expired lease does not count as busy");
+  } finally { a.close(); }
+});
+
+await leg("FS2 an idle report leases, sweeps and ticks nothing; a Hub that does not know the word answers 400, leases nothing, and the worker keeps its kinds", async () => {
+  const a = mk({ queue: true, tenancy: true, token: "own" });
+  try {
+    const db = a.db.$client;
+    ten.createOrg(a.db, { id: "quiet" }); ten.addProjectRepos(a.db, { orgId: "quiet", repos: ["quiet/api", "quiet/lib", "quiet/web"] });
+    const w = ten.createToken(a.db, { orgId: "quiet", name: "pool", role: "worker" });
+    const lease = (body: object) => call(a, "POST", "/v1/queue/lease", { tok: w.token, body: { owner: "w", ...body } });
+    add(db, "quiet/lib#1");
+    const stale = (await lease({ repo: "quiet/lib" })).body.item as { id: string };
+    db.query("update queue_items set lease_expires_at = ? where id = ?").run("2020-01-01T00:00:00.000Z", stale.id);
+    const camp1 = camp(db, "idle-report", ["quiet/web#1", "quiet/web#2"], { concurrency: 1 });
+    eq(K.transition(db, camp1, "start").status, 200, "campaign started");
+    eq(ci(db as unknown as DB, camp1).map((r) => r.state), ["queued", "pending"], "one campaign item queued, one waiting for a tick");
+    db.query("update queue_items set state = 'done', finished_at = ? where id = ?").run(new Date().toISOString(), ci(db as unknown as DB, camp1)[0]!.queue_item_id);
+    const arrived = add(db, "quiet/api#1").body.item as { id: string };
+    const state = () => (db.query("select state from queue_items where id = ?").get(arrived.id) as { state: string }).state;
+    const snap = () => [db.query("select ref, state from queue_items order by ref").all(), ci(db as unknown as DB, camp1).map((r) => [r.seq, r.state])];
+    const before = snap();
+    eq((await lease({ kinds: ["start", "idle"] })).body, { item: null, reason: "idle" }, "idle report");
+    eq(snap(), before, "nothing leased, swept or ticked");
+    // The worker loop. The first list is answered empty, as if read before api#1 arrived (a role worker token is itself refused the list).
+    // The idle call reaches the Hub with its word made unknown, which is what an older Hub sees.
+    const d = checkout("idle-report", "https://github.com/quiet/api.git"), stop = new AbortController(), errs: string[] = [];
+    const sent: { kinds: string[]; status: number; state: string }[] = [];
+    let lists = 0;
+    const fetchImpl = (async (u: string, init: RequestInit) => {
+      const path = new URL(u).pathname;
+      if (path === "/v1/queue/items" && !lists++) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
+      const body = path === "/v1/queue/lease" ? JSON.parse(String(init.body)) as { kinds: string[] } : null;
+      const res = await a.app.fetch(new Request(u, { ...init, ...(body ? { body: JSON.stringify({ ...body, kinds: body.kinds.map((k) => k === "idle" ? "word-of-a-newer-worker" : k) }) } : {}),
+        headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP);
+      if (body) sent.push({ kinds: body.kinds, status: res.status, state: state() });
+      return res;
+    }) as unknown as typeof fetch;
+    const give = setTimeout(() => stop.abort(), 5000);
+    await queueCmd.runQueue(["work", "--no-pr"], { lokiDir: join(d, ".loki"), governor: stubGovernor, out: () => {}, err: (s: string) => errs.push(s),
+      runner: async () => { stop.abort(); return { rc: 0, output: "" }; },
+      control: { env: { PATH: process.env.PATH, HOME: T, LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_CONTROL_TOKEN: w.token }, fetchImpl, cwd: d, stop: stop.signal,
+        sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, Math.min(ms, 20))) } });
+    clearTimeout(give);
+    ok(sent.length >= 2, `two lease calls: ${JSON.stringify(sent)} ${errs.join("")}`);
+    eq([sent[0]!.kinds.includes("idle"), sent[0]!.status, sent[0]!.state], [true, 400, "queued"], "the idle call is refused and leases nothing");
+    eq([sent[1]!.status, sent[1]!.kinds], [200, sent[0]!.kinds.filter((k) => k !== "idle")], "the next poll asks for every kind it asked for before");
+    ok(!errs.join("").includes("lease failed"), errs.join(""));
   } finally { a.close(); }
 });
 

@@ -878,10 +878,9 @@ PY
                 refuse_resume 2 bash "$ROOT/autonomy/loki" resume "${flag[@]}" e10-z
                 refuse_resume 2 bash "$ROOT/bin/loki" start --resume e10-z "${flag[@]}"
                 refuse_resume 2 bash "$ROOT/bin/loki" quick --resume e10-z "${flag[@]}"
-                refuse_resume 2 bash "$ROOT/bin/loki" run --resume e10-z "${flag[@]}"
                 refuse_resume 2 bun --no-env-file --config=/dev/null "$LOKI_TS_ENTRY" resume e10-z "${flag[@]}"
             done
-            for alias in start quick run; do
+            for alias in start quick; do
                 refuse_resume 2 bash "$ROOT/bin/loki" "$alias" --resume=e10-z
             done
             refuse_resume 3 bash "$ROOT/bin/loki" resume e10-missing
@@ -1488,6 +1487,10 @@ HAIKU_LABEL="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])
 scan="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(" ".join(c["result"] for c in json.load(open(sys.argv[1]))["checks"] if c["name"]=="security scan"))' "$RUNDIR/receipt.json" 2>/dev/null)"
 [ "$scan" = "pass" ] && ok "high tier through the bundle: the security scan ran and passed" || { bad "high tier through the bundle: security scan result '$scan'"; printf '%s\n' "$OUT" | grep -E '^(Outcome|NOT PROVEN)' | sed 's/^/    | /'; }
 grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && ok "high tier through the bundle: VERIFIED" || bad "high tier through the bundle: not VERIFIED"
+# A claude run's reviewer is the read-only claude CLI call (runner/providers.ts reviewArgv), and its receipt says same vendor, defaulted.
+rvb="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r = json.load(open(sys.argv[1])).get("review") or {}; print(r.get("provider"), r.get("vendor_differs"), r.get("same_vendor"), r.get("defaulted"))' "$RUNDIR/receipt.json" 2>/dev/null)"
+[ "$rvb" = "claude False True True" ] && grep '^review ' "$T/high-argv.log" | grep -F -- '--allowedTools Read,' | grep -F -- '--permission-mode dontAsk' | grep -qF -- '--output-format json' \
+    && ok "claude high tier: the reviewer gets the read-only argv and the receipt says same vendor, defaulted" || bad "claude review: receipt '$rvb', argv $(grep -c '^review ' "$T/high-argv.log" 2>/dev/null) line(s)"
 if python3 -m pytest --version >/dev/null 2>&1; then
     py_engine calc.py
     [ "$(outcome)" = "VERIFIED" ] && ok "python, no dependency manifest: impacted pytest passed, VERIFIED" || { bad "python, no dependency manifest: outcome '$(outcome)', not VERIFIED"; printf '%s\n' "$NOTES" | sed 's/^/    np | /'; }
@@ -3371,6 +3374,12 @@ const DK = join(T, "d765-docker"), dockerRun = async (already: boolean, ownProje
   try { await (await import(root + "/loki-ts/src/util/app_probe.ts")).appProbe(join(DK, "app"), join(DK, "app/.loki"), { timeoutMs: 60_000, env: { HOME: DK }, ownProject }); } finally { process.env.PATH = path0; }
   return readFileSync(join(DK, "log"), "utf8");
 };
+// An app left running for its caller does not keep the boot waiting. Plant: app-runner.sh app_runner_start launching without `exec` (the boot then lasts its whole limit).
+const AK = join(T, "d765-held"); rmSync(AK, { recursive: true, force: true }); mkdirSync(AK, { recursive: true }); writeFileSync(join(AK, "serve.sh"), "#!/bin/sh\nexec sleep 300\n");
+const ap = await import(root + "/loki-ts/src/util/app_probe.ts"), ak0 = Date.now();
+const ak = await ap.appProbe(AK, join(AK, ".loki"), { skipStop: true, timeoutMs: 90_000, env: { HOME: AK, LOKI_APP_COMMAND: "/bin/sh serve.sh", LOKI_APP_PORT: "39918", LOKI_APP_PORT_RECONCILE_SECS: "1" } }), akMs = Date.now() - ak0;
+ap.stopApp(AK);
+res("an app that stays up is reported when it has started, not when the boot limit ends", ak.checks.find((c) => c.name === "app boot")?.result === "pass" && akMs < 45_000, `${akMs} ${JSON.stringify(ak.checks)}`);
 const dk1 = await dockerRun(false), dk2 = await dockerRun(true), dk3 = await dockerRun(false, "loki-base-ab");
 res("DEEP-765 app: compose containers this start created are taken down, and ones that were already up are not", dk1.includes("compose up -d") && /^compose down *$/m.test(dk1) && !dk2.includes("compose down") && [dk1, dk2].every((l) => !/volume|rmi|-v\b/.test(l.replace(/--version/g, ""))), `${dk1} || ${dk2}`);
 res("DEEP-765 app: volumes go only for a start under a project name of our own, and only those with its label", dk3.includes("volume ls -q --filter label=com.docker.compose.project=loki-base-ab") && dk3.includes("volume rm loki-base-ab-vol") && !/compose down -v/.test(dk3), dk3);
@@ -8144,5 +8153,41 @@ fs.writeFileSync(d + "/r/over.rst", "\n=======\nTitle\n=======\nbody\n\n=======\
 fs.writeFileSync(d + "/r/new.txt", "a\nb\n"); out.push(cr.diffFiles(d + "/r", "HEAD").find((f) => f.path === "new.txt")?.added);
 console.log(out.join(","));' 2>&1)"
 [ "$UWO" = "true,false,0,1,0,1,2" ] && ok "util reads: line 3 of a two-line file is not cited, and a heading underline is not a marker while a new ======= line is, also one more under a blank line than an overline heading has; a two-line new file counts two added lines" || bad "util reads gave: $UWO"
+
+# App start port reconcile (autonomy/app-runner.sh): a quiet app that binds its chosen port late is found by asking again, well inside the 12 s window; a
+# listen line naming another port still wins; a port that accepts and never answers is asked once in the loop (3 requests in all: before, in and after it).
+# Planted defects: the loop never asks again (the late leg takes the whole window); ask_port stays true after a hung request (more than 3 requests).
+mkdir -p "$T/apprec/late" "$T/apprec/moved" "$T/apprec/mute"
+cat > "$T/apprec/app.py" <<'PY'
+import http.server, socket, sys, time
+mode, port = sys.argv[1], int(sys.argv[2])
+if mode == "mute":
+    s = socket.socket(); s.bind(("127.0.0.1", port)); s.listen(16); held = []
+    while True:
+        held.append(s.accept()[0]); open(sys.argv[3], "a").write("x\n")
+if mode == "late":
+    time.sleep(3)
+http.server.HTTPServer(("127.0.0.1", port), http.server.SimpleHTTPRequestHandler).serve_forever()
+PY
+apprec_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+apprec_up() { for _ in $(seq 50); do python3 -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 1)' "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+apprec() { # <leg> <chosen port> <app pid> -> "<port kept> <whole seconds>"
+    NO_PROXY=localhost no_proxy=localhost bash -c 'log_info() { :; }; log_warn() { :; }; log_error() { :; }; log_step() { :; }; register_pid() { :; }
+export TARGET_DIR="$2"; source "$1" >/dev/null 2>&1 || exit 90
+_app_runner_dir; _APP_RUNNER_PORT="$3"; _APP_RUNNER_PID="$4"; _APP_RUNNER_URL="http://localhost:$3"; SECONDS=0
+_app_runner_reconcile_port >/dev/null 2>&1
+echo "$_APP_RUNNER_PORT $SECONDS"' apprec "$ROOT/autonomy/app-runner.sh" "$T/apprec/$1" "$2" "$3"
+}
+ap="$(apprec_port)"; python3 "$T/apprec/app.py" late "$ap" >/dev/null 2>&1 & app=$!
+read -r got took <<< "$(apprec late "$ap" "$app")"; kill "$app" 2>/dev/null; wait "$app" 2>/dev/null
+[ "$got" = "$ap" ] && [ "${took:-99}" -le 9 ] && ok "app start: an app that binds after 3 s and logs nothing is found on its chosen port in ${took} s, not after the whole window" || bad "app start: quiet late app: port '$got' (chosen $ap) after '$took' s"
+ap="$(apprec_port)"; other="$(apprec_port)"; python3 "$T/apprec/app.py" now "$other" >/dev/null 2>&1 & app=$!
+mkdir -p "$T/apprec/moved/.loki/app-runner"; echo "Server listening on http://localhost:$other" > "$T/apprec/moved/.loki/app-runner/app.log"
+apprec_up "$other"; read -r got took <<< "$(apprec moved "$ap" "$app")"; kill "$app" 2>/dev/null; wait "$app" 2>/dev/null
+[ "$got" = "$other" ] && ok "app start: an app that logged it listens on another port is recorded on that port" || bad "app start: moved app: port '$got', expected $other"
+ap="$(apprec_port)"; : > "$T/apprec/asked"; python3 "$T/apprec/app.py" mute "$ap" "$T/apprec/asked" >/dev/null 2>&1 & app=$!
+apprec_up "$ap"; sleep 0.2; : > "$T/apprec/asked"; read -r got took <<< "$(LOKI_APP_PORT_RECONCILE_SECS=4 apprec mute "$ap" "$app")"; kill "$app" 2>/dev/null; wait "$app" 2>/dev/null
+asked="$(wc -l < "$T/apprec/asked" | tr -d ' ')"
+[ "$got" = "$ap" ] && [ "$asked" = 3 ] && ok "app start: a port that accepts and never answers is asked once in the loop" || bad "app start: mute port: $asked requests in all (expected 3), port '$got'"
 
 finish

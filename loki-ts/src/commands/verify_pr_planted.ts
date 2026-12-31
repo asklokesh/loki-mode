@@ -183,26 +183,6 @@ async function judgeCopies(dir: string, job: PlantedJob, number: number, deps: P
   });
 }
 
-export const PLANTED_STATEMENT = "planted-statement.dsse.json";
-
-/** Signs what the folder holds at the end of a run. `through` is false when the run did not go through its list. A failure is one line and changes nothing else. */
-function writeStatement(dir: string, job: PlantedJob, ended_at: string, through: boolean, out: (s: string) => void): void {
-  try {
-    const key = loadSigningKey();
-    if (!key) return out(`no signed record was written: ${signingKeyProblem() ?? "there is no signing key"}\n`);
-    const files = job.prs.flatMap((n) => { const f = readJson<PlantedPr>(join(dir, `pr-${n}.json`)); return f && Array.isArray(f.rows) ? [f] : []; });
-    const every = files.length === job.prs.length;
-    const statement = plantedStatement({
-      repository: job.repo, host: job.host ?? GITHUB, started_at: job.started_at, ended_at,
-      complete: through && !existsSync(join(dir, "stop")) && every && files.every((f) => f.done === true),
-      pull_requests: job.prs,
-      not_made: files.length && every && files.every((f) => typeof f.not_made === "number") ? files.reduce((a, f) => a + f.not_made!, 0) : null,
-      rows: files.flatMap((f) => f.rows).map(({ reason: _reason, seconds: _seconds, ...row }) => row),
-    });
-    writeWhole(join(dir, PLANTED_STATEMENT), signStatement(statement, key, kidOf(createPublicKey(key))));
-  } catch (e) { out(`no signed record was written: ${signingKeyProblem() ?? why(e)}\n`); }
-}
-
 export interface PlantedRecord { started_at: string | null; rows: PlantedRow[]; /** passed wrong versions of pull requests the newest job does not name */ earlier: PlantedRow[]; unreadable: string[] }
 /** What the planted runs of this repository hold: the rows of the pull requests job.json names, and every passed wrong version in any other
  *  pull request file, so a later run does not forget one; null when there is no job here. A file that is there and cannot be read is named in
@@ -236,6 +216,26 @@ async function takeBackAfter(dir: string, job: PlantedJob, env: NodeJS.ProcessEn
   } catch (e) {
     out(`what Loki may merge alone could not be checked against this run: ${why(e)}\n`);
   }
+}
+
+export const PLANTED_STATEMENT = "planted-statement.dsse.json";
+
+/** Signs what the folder holds at the end of a run. `through` is false when the run did not go through its list. A failure is one line and changes nothing else. */
+function writeStatement(dir: string, job: PlantedJob, ended_at: string, through: boolean, out: (s: string) => void): void {
+  try {
+    const key = loadSigningKey();
+    if (!key) return out(`no signed record was written: ${signingKeyProblem() ?? "there is no signing key"}\n`);
+    const files = job.prs.flatMap((n) => { const f = readJson<PlantedPr>(join(dir, `pr-${n}.json`)); return f && Array.isArray(f.rows) ? [f] : []; });
+    const every = files.length === job.prs.length;
+    const statement = plantedStatement({
+      repository: job.repo, host: job.host ?? GITHUB, started_at: job.started_at, ended_at,
+      complete: through && !existsSync(join(dir, "stop")) && every && files.every((f) => f.done === true),
+      pull_requests: job.prs,
+      not_made: files.length && every && files.every((f) => typeof f.not_made === "number") ? files.reduce((a, f) => a + f.not_made!, 0) : null,
+      rows: files.flatMap((f) => f.rows).map(({ reason: _reason, seconds: _seconds, ...row }) => row),
+    });
+    writeWhole(join(dir, PLANTED_STATEMENT), signStatement(statement, key, kidOf(createPublicKey(key))));
+  } catch (e) { out(`no signed record was written: ${signingKeyProblem() ?? why(e)}\n`); }
 }
 
 /** Exit 0: every pull request was gone through, or a stop file ended the job. 1: one could not be. 2: no job or no docker. */
