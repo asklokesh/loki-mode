@@ -648,10 +648,12 @@ const useChecks = (checks: () => unknown): void => {
 const read = (tok = OWNER) => api("GET", "/v1/learning?repo=acme/api", tok);
 await row("H30 the checks part is answered from the rows already read, and a viewer who may not act reads the same", async () => {
   useChecks(() => part([check("lint")]));
-  const owner = await read(), viewer = await read(person("acme", "vi", "viewer"));
+  const owner = await read(), viewer = await read(person("acme", "vic", "viewer"));
   eq([owner.status, owner.json.checks.rows[0].name, asked[0]], [200, "lint", ["r"]], "owner");
   eq([viewer.json.can_act, viewer.json.checks], [false, owner.json.checks], "viewer");
   eq(section(viewer.json), section(owner.json), "same section");
+  Object.assign(learningIo, { cardParts: async () => ({ repo: "acme/api", rows: [], people: [], unread: 4, open: 0, merge_without_review: [] }) });
+  eq((await read()).json.checks.outcomes_not_read, 4, "outcomes never read");
 });
 await row("H31 a throw answers checks null with its sentence; no run record answers no checks key", async () => {
   useChecks(() => { throw new Error("the record is unreadable"); });
@@ -667,8 +669,8 @@ await row("H32 a reader of another organisation is answered not found and no che
   eq([r.status, r.json?.code, r.json?.checks, asked.length], [404, "repo_not_found", undefined, 0], "read");
 });
 await row("H33 no rows says so, with the unread receipts, the incomplete record and no button", async () => {
-  const t = view(part([], { receipts_not_read: 3, complete: false }));
-  has(t, "No check has a record here.", "3 receipts were not read, so they are not counted.", "The run record is not complete, so checks may be missing.", "Loki retires no check.");
+  const t = view(part([], { receipts_not_read: 3, outcomes_not_read: 2, complete: false }));
+  has(t, "No check has a record here.", "3 receipts were not read, so they are not counted.", "2 pull requests have no outcome read, so what became of them is not counted.", "The run record is not complete, so checks may be missing.", "Loki retires no check.");
   eq(t.includes("<button"), false, "button");
 });
 await row("H34 500 rows are behind one line that says how many; only a row a person can act on is open", async () => {

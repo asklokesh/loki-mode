@@ -1,8 +1,5 @@
 // The checks part of GET /v1/learning, as loki-ts/src/metrics/scorecard.ts answers it (checksPart).
 
-/** The fewest merged changes that say something about a check, as KEPT_MIN in loki-ts/src/measures/kept.ts. */
-export const CHECK_MIN = 10;
-
 export interface CheckValue {
   /** text from a repository */
   name: string; runs: number; passed: number; failed: number; not_run: number;
@@ -16,7 +13,8 @@ export interface CheckValue {
   kinds: string[]; say: string;
 }
 
-export interface ChecksPart { rows: CheckValue[]; receipts_read: number; receipts_not_read: number; complete: boolean }
+/** outcomes_not_read: pull requests whose outcome was never read, so no row counts what became of them. */
+export interface ChecksPart { rows: CheckValue[]; receipts_read: number; receipts_not_read: number; outcomes_not_read: number; complete: boolean }
 
 /** checks absent: nothing to draw. null with checks_say: it could not be read. */
 export interface ChecksAnswer { checks?: ChecksPart | null; checks_say?: string }

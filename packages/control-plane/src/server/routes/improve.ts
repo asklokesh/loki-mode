@@ -639,7 +639,7 @@ function mountLearning(ctx: RouteCtx): void {
     try { loop = await learningIo.loopView(dir); } catch (e) { said.loop_say = `What Loki learned here could not be read: ${why(e)}`; }
     try { alone = await learningIo.aloneState(dir); } catch (e) { said.alone_say = `What Loki may do alone here could not be read: ${why(e)}`; }
     // checks absent from the answer: this repository has no run record here. null: it could not be read.
-    let parts: CardParts | null = null, checks: ChecksPart | null | undefined;
+    let parts: CardParts | null = null, checks: (ChecksPart & { outcomes_not_read: number }) | null | undefined;
     const checksUnread = (e: unknown): void => { checks = null; said.checks_say = `Which checks earned their time could not be read: ${why(e)}`; };
     try {
       parts = await learningIo.cardParts(dir);
@@ -650,7 +650,7 @@ function mountLearning(ctx: RouteCtx): void {
     }
     if (parts) try {
       const got = await learningIo.checks(dir, parts.rows);
-      checks = got ? { ...got, rows: got.rows.map((x) => ({ ...x, name: cleanQuoted(x.name, 600) })) } : undefined;
+      checks = got ? { ...got, outcomes_not_read: parts.unread, rows: got.rows.map((x) => ({ ...x, name: cleanQuoted(x.name, 600) })) } : undefined;
     } catch (e) { checksUnread(e); }
     // a viewer reads and nothing else, so no button is offered to them
     const a = currentActor(), can_act = !a || a.kind === "owner" || (a.kind === "user" && a.scopes.includes("work:start"));
