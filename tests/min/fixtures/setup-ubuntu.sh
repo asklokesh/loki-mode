@@ -11,7 +11,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
 
 CI_USER=ci # not "loki": bin/loki drops root to a user of that name
-BUN_VERSION=1.3.13
+BUN_VERSION=1.4.2 # the one package.json installs with Loki (tests/min/cli-entrypoints.sh compares them)
 NODE_LINE=22
 BASE_COMMIT=67eaf6a71ef479e5f0de9ddf7556cf9dcd76eb5a # policy.sh reads this commit; a shallow clone has no copy
 

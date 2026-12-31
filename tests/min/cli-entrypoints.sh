@@ -420,6 +420,16 @@ if PATH=/usr/bin:/bin command -v bun >/dev/null 2>&1; then echo "  skip: bun is 
     [ "$hb_got" = "BUN status|BUN version|BUN proof list" ] && ok "a bundled bun hoisted beside the package is found by bin/loki and by the bash CLI" || bad "hoisted bundled bun: $hb_got"
 fi
 
+# The bundled bun comes before one on PATH: an older one there closes a descriptor twice on Linux (oven-sh/bun#47561). One that does not start is passed over.
+mkdir -p "$T/old-bun"; printf '#!/bin/sh\n[ "$1" = --version ] && { echo 1.3.13; exit 0; }\nshift 3; echo "OLD $*"\n' > "$T/old-bun/bun"; chmod +x "$T/old-bun/bun"
+ob() { (cd "$T/hoisted" && env -i PATH="$T/old-bun:/usr/bin:/bin" HOME="$T/hoisted/home" DO_NOT_TRACK=1 LOKI_NO_COMPLETIONS=1 "$@" 2>&1); }
+ob_all() { printf '%s|' "$(ob bash "$HB/loki-mode/bin/loki" status | grep -E '^(BUN|OLD)')" "$(ob bash "$HB/loki-mode/autonomy/lib/bun-entry.sh" version)" "$(ob bash "$HB/loki-mode/autonomy/loki" receipt list | grep -E '^(BUN|OLD)')"; }
+ob_got="$(ob_all)"; cp "$HB/@oven/bun-x/bin/bun" "$T/old-bun/kept"; printf '#!/bin/sh\nexit 1\n' > "$HB/@oven/bun-x/bin/bun"; ob_got="$ob_got $(ob_all)"; cp "$T/old-bun/kept" "$HB/@oven/bun-x/bin/bun"
+[ "$ob_got" = "BUN status|BUN version|BUN proof list| OLD status|OLD version|OLD proof list|" ] && ok "the bundled bun is used before one on PATH, and the one on PATH when the bundled one does not start" || bad "which bun runs: $ob_got"
+bv="$(sed -nE 's/.*"@oven\/bun-[^"]*": "([^"]+)".*/\1/p' "$ROOT/package.json" | sort -u | words)"
+bv_all="$(printf '%s\n' "$(sed -nE 's/^BUN_VERSION=([0-9.]+).*/\1/p' "$ROOT/tests/min/fixtures/setup-ubuntu.sh")" "$(sed -nE 's/^export const BUN_VERSION = "([^"]+)".*/\1/p' "$ROOT/loki-ts/src/commands/verify_pr.ts")" "$(sed -nE 's/^ARG BUN_VERSION=(.*)/\1/p' "$ROOT/deploy/hub/Dockerfile")" "$(sed -nE 's/.*bun-version: *([0-9.]+).*/\1/p' "$ROOT"/.github/workflows/*.yml)" | sort -u | words)"
+[ -n "$bv" ] && [ "$bv" = "$bv_all" ] && ok "the tests, the workflows and the Hub image run the bun that is installed with Loki ($bv)" || bad "bun versions differ: installed '$bv', used '$bv_all'"
+
 # ---- Removed commands (registry class REMOVED) exit 2 with their migration line ----
 rm_reg="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; for (const c of REGISTRY) if (c.cls === "REMOVED") for (const n of [c.name, ...(c.aliases ?? []).filter((a) => !a.startsWith("-"))]) console.log(n + "|" + c.migrate)')"
 rm_tab="$(sed -n '/^_loki_removed_suffix() {/,/^}/p' "$ROOT/bin/loki" | sed -n "s/^        \([a-z0-9-]*\)) printf '%s' '.*/\1/p" | words)"
