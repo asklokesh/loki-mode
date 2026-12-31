@@ -1,6 +1,5 @@
 // D51-A4: notices for the v10 engine (PR opened, BLOCKED, finished). One entry point; the sending is util/notify.ts (webhook, email, slack, teams).
 // No address is ever logged.
-import { createHmac } from "node:crypto";
 import { anyChannelSet, askTimeoutMs, cleanLink, notifyTimeoutMs, sendNotice, type Notice, type NoticeIds } from "./notify.ts";
 import { fourLines, labelOf, leftLine, type RunResult } from "../engine10/hold_labels.ts";
 import { longestPartLine } from "../engine10/output.ts";
@@ -44,10 +43,6 @@ export function webhookPayload(event: SlackEvent, f: SlackFields, nowMs = Date.n
   const b: Record<string, unknown> = { schema_version: WEBHOOK_SCHEMA_VERSION, source: "loki-mode", event, timestamp: new Date(nowMs).toISOString() }, r = f.result;
   for (const [k, v] of [["repo", f.repo], ["issue", f.issue], ["pr_url", r?.pr_url], ["cost", r ? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`) : f.cost], ["stage", f.stage], ["last_event_at", f.lastEventAt]] as const) if (v) b[k] = v;
   return r ? { ...b, run_id: r.run_id, outcome: r.label, ended: r.ended, left: r.left.length, next_command: r.next.command } : b;
-}
-/** Value for the X-Loki-Signature header: sha256=<hex HMAC-SHA256 of the exact body bytes>. */
-export function signWebhookBody(secret: string, body: string): string {
-  return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 }
 /** The notice a result or an alarm becomes: the title from the label, the four lines from fourLines, and the Hub page link when a person has something to do. */
 export function noticeFor(event: SlackEvent, f: SlackFields, now = Date.now()): Notice {

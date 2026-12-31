@@ -143,13 +143,13 @@ export async function runDistrust(args: string[]): Promise<number> {
   return 0;
 }
 
-/** Which merged changes had a label resting on a check found wrong. */
+/** Which changes had a label resting on a check found wrong. The unknown rows are not all merged changes. */
 async function sayRecall(check: string, json: boolean): Promise<number> {
   const r = await (await import("./recall.ts")).recallCheck(process.cwd(), check);
   if ("error" in r) { process.stderr.write(`${r.error}\n`); return 1; }
   if (json) { process.stdout.write(`${JSON.stringify({ check, ...r })}\n`); return 0; }
   const list = (title: string, rows: typeof r.held): string => [`${title} (${rows.length})${rows.length ? ":" : ""}`, ...rows.map((x) => `  ${x.pr_url ?? "no pull request link"}  ${x.run_id}: ${x.held_by !== undefined ? `held by ${x.held_by}` : x.why}${x.signature === "checked" ? "" : ` (signature: ${x.signature})`}`)].join("\n");
-  const out = [`Merged changes with a label resting on ${clip(check, 200)}:`, list("Another check still holds", r.held), list("Nothing holds the label now", r.nothing), list("Unknown", r.unknown)];
+  const out = [`Labels resting on ${clip(check, 200)}:`, list("Merged, and another check still holds", r.held), list("Merged, and nothing holds the label now", r.nothing), list("Unknown (not all merged, and not all known to have rested on this check)", r.unknown)];
   if (!r.complete) out.push("The run record is not complete, so changes may be missing from these lists.");
   process.stdout.write(`${out.join("\n")}\n`);
   return 0;

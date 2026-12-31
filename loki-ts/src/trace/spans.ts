@@ -92,10 +92,13 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
   const sessionSpans = new Map<string, Span>();
   const acts = new Map<string, { id: string; startMs: number; stage: string | null; act: string | undefined }>();
   const parentOf = (stage: string | null | undefined): string => (stage && (openStage.get(stage)?.id ?? lastStageSpan.get(stage))) || runSpan;
-  let checkN = 0, callN = 0, actN = 0;
+  let checkN = 0, callN = 0, actN = 0, prevMs = 0;
+  const closeStages = (endMs: number): void => { for (const [stage, o] of openStage) spans.push({ traceId, spanId: o.id, parentSpanId: runSpan, kind: "stage", name: `loki.stage.${stage}`, startUnixNano: nano(o.startMs), endUnixNano: nano(endMs), ok: null, attributes: clean({ "loki.run": runId, "loki.stage": stage }) }); openStage.clear(); };
   for (const e of events) {
     const t = msOf(e.ts);
     const d = e.data;
+    if (e.type === "run.resumed") closeStages(prevMs); // a stage a killed process left open ended at its last line, before the resume starts it again
+    prevMs = t;
     if (e.type === "stage.started" && e.stage) {
       const n = (stageSeen.get(e.stage) ?? 0) + 1; stageSeen.set(e.stage, n);
       const id = spanIdOf(traceId, "stage", key(`${e.stage}#${n}`));
@@ -154,7 +157,7 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
       if (a) { spans.push({ traceId, spanId: a.id, parentSpanId: parentOf(a.stage), kind: "act", name: "loki.act", startUnixNano: nano(a.startMs), endUnixNano: nano(t), ok: actOk(outcome), attributes: clean({ "loki.run": runId, "loki.stage": a.stage ?? undefined, "loki.act": a.act, "loki.outcome": outcome }) }); acts.delete(k); }
     }
   }
-  for (const [stage, o] of openStage) spans.push({ traceId, spanId: o.id, parentSpanId: runSpan, kind: "stage", name: `loki.stage.${stage}`, startUnixNano: nano(o.startMs), endUnixNano: nano(lastMs), ok: null, attributes: clean({ "loki.run": runId, "loki.stage": stage }) }); // spans still open when the log ends close at its last line
+  closeStages(lastMs); // spans still open when the log ends close at its last line
   for (const [sid, s] of sessions) spans.push({ traceId, spanId: s.id, parentSpanId: runSpan, kind: "session", name: "loki.session", startUnixNano: nano(s.startMs), endUnixNano: nano(lastMs), ok: null, attributes: clean({ "loki.run": runId, "loki.session": sid, "loki.stage": s.stage ?? undefined }) });
   for (const [, a] of acts) spans.push({ traceId, spanId: a.id, parentSpanId: parentOf(a.stage), kind: "act", name: "loki.act", startUnixNano: nano(a.startMs), endUnixNano: nano(lastMs), ok: null, attributes: clean({ "loki.run": runId, "loki.stage": a.stage ?? undefined, "loki.act": a.act, "loki.outcome": "unknown" }) }); // an intent with no result: not known to have happened
   for (const s of spans) Object.assign(s.attributes, genAiOf(s.kind, s.attributes));

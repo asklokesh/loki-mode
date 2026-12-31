@@ -14,5 +14,25 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": true,
-  "remove_instead": null
+  "remove_instead": null,
+  "permissions": [
+    "Read and push access to your configuration repository with git's own sign-in, and a git name and email on this machine."
+  ],
+  "on_failure": [
+    {
+      "when": "The push is rejected because unrelated history arrived first: it is tried again a limited number of times.",
+      "then": "retried"
+    },
+    {
+      "when": "Loki cannot tell whether its commit arrived: it says so and does not send the change again.",
+      "then": "held"
+    }
+  ],
+  "resumes": [
+    "A deploy whose files the branch already holds makes no new commit."
+  ],
+  "stops": [
+    "It does not write over a file it did not write.",
+    "It stops when the branch or the approval cannot be confirmed."
+  ]
 }

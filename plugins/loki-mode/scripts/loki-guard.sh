@@ -9,7 +9,7 @@
 # When enabled, it inspects the proposed Bash command (read from the PreToolUse
 # event JSON on stdin) and blocks a small set of clearly destructive patterns
 # that have bitten Loki runs in the past:
-#   - rm -rf on /tmp/loki-* globs while a live run may be staging there
+#   - rm -rf on /tmp/loki-* globs, and on any /tmp/loki-* path while a live run may be staging there
 #   - rm -rf of / or $HOME roots
 #   - git add -A / git add . (Loki convention: stage files individually)
 #
@@ -80,8 +80,11 @@ print(json.dumps({
 
 # 4. Destructive-pattern checks (only reached when guard is ON).
 
-# 4a. rm -rf targeting /tmp/loki-* while a live run may be staging there.
+# 4a. rm -rf targeting /tmp/loki-*: a glob always, any path while a live run may be staging there.
 if printf '%s' "$cmd" | grep -Eq 'rm[[:space:]]+(-[A-Za-z]*r[A-Za-z]*f|-[A-Za-z]*f[A-Za-z]*r|-rf|-fr)[[:space:]].*/tmp/loki-'; then
+  if printf '%s' "$cmd" | grep -Eq '/tmp/loki-[^[:space:];&|]*[*?]'; then
+    deny "LOKI_GUARD: refusing rm -rf on a /tmp/loki- glob: it can remove another run's files. Name the exact directory."
+  fi
   if command -v pgrep >/dev/null 2>&1 && pgrep -f 'loki-run-' >/dev/null 2>&1; then
     deny "LOKI_GUARD: refusing rm -rf on /tmp/loki-* while a live loki run is staging there (pgrep -f loki-run- matched). Scope cleanup to known-dead paths, or stop the run first."
   fi
@@ -89,7 +92,7 @@ fi
 
 # 4b. rm -rf of filesystem root or HOME root.
 # shellcheck disable=SC2016  # the regex matches the literal text $HOME in the command, no expansion intended
-if printf '%s' "$cmd" | grep -Eq 'rm[[:space:]]+-[A-Za-z]*[rf][A-Za-z]*[[:space:]]+(-[A-Za-z]+[[:space:]]+)*(/|/\*|"\$HOME"|\$HOME|~)([[:space:]]|$)'; then
+if printf '%s' "$cmd" | grep -Eq 'rm[[:space:]]+-[A-Za-z]*[rf][A-Za-z]*[[:space:]]+(-[A-Za-z]+[[:space:]]+)*(["'\'']?(~|\$HOME|\$\{HOME\})["'\'']?(/+\*?)?["'\'']?|["'\'']?/+\*?["'\'']?)([[:space:];&|)]|$)'; then
   deny "LOKI_GUARD: refusing rm -rf of a filesystem or HOME root. This is almost certainly a mistake."
 fi
 

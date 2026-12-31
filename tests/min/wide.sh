@@ -39,6 +39,18 @@ need git
 need bun
 [ -f "$ROOT/loki-ts/dist/loki.js" ] || { echo "wide: loki-ts/dist is not built (scripts/local-ci.sh builds it), skipped"; exit 0; }
 
+# A wide change answering what owners ask on its open pull requests (fixtures/wide-answer.ts), over the stand-in forge.
+mkdir -p "$T/wide-answer/home"
+ans="$(HOME="$T/wide-answer/home" bun "$ROOT/tests/min/fixtures/wide-answer.ts" "$ROOT" "$T/wide-answer" 2>&1)"; arc=$?
+while IFS= read -r line; do
+    case "$line" in
+        PASS\ *) ok "wide answer: ${line#PASS }" ;;
+        FAIL\ *) bad "wide answer: ${line#FAIL }" ;;
+    esac
+done <<< "$ans"
+[ "$arc" = 0 ] || bad "wide-answer ended with exit $arc: $(printf '%s' "$ans" | grep -v '^PASS ' | tail -4 | tr '\n' ' ')"
+case "$ans" in *"PASS "*) ;; *) bad "wide-answer printed no leg" ;; esac
+
 CO="$T/company"
 made="$(bash "$ROOT/tests/fixtures/wide/make_company.sh" "$CO" 2>&1)"; mrc=$?
 [ "$mrc" = 0 ] && ok "company: 40 repositories written and connected" || { bad "company: make_company.sh exit $mrc: $(printf '%s' "$made" | tail -3)"; finish; exit $?; }

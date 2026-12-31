@@ -375,6 +375,16 @@ say("M9 apply goes through the run's own undo, for the one asked", undone.length
 const ufolks = events(rec).map((e) => e.kind);
 say("M9 undo wrote its plan and what it applied", ufolks.includes("wide.undo.planned") && ufolks.includes("wide.undo.applied"), ufolks.filter((x) => x.includes("undo")));
 
+// The command line says by its exit code that a row was not taken back. A stand-in `loki` plans a revert and then fails to do it.
+const failUndo = join(co, "loki-undo-fails");
+writeFileSync(failUndo, `#!/bin/sh\ncase "$*" in *--plan*) echo '{"commits":[{"state":"on-default"}],"actions":["revert the commit"]}' ;; *) echo 'the revert did not apply' >&2; exit 1 ;; esac\n`, { mode: 0o755 });
+Object.assign(process.env, { LOKI_WIDE_LAUNCHER: failUndo, LOKI_UNDO: "1" });
+const undoText = cli(["wide", "undo", rec.id, "--repo", "svc-01", "--apply"]);
+const undoJson = cli(["wide", "undo", rec.id, "--repo", "svc-01", "--apply", "--json"]);
+delete process.env.LOKI_WIDE_LAUNCHER; delete process.env.LOKI_UNDO;
+say("M9 loki wide undo --apply exits 1 when a repository was not taken back", undoText.rc === 1 && undoText.out.includes("the revert did not apply"), undoText);
+say("M9 and with --json too", undoJson.rc === 1 && undoJson.out.includes("the revert did not apply"), undoJson);
+
 // ===== R5: a second driver on a live lock =====
 const lockReady = join(co, "lock-ready");
 const holder = Bun.spawn(["bun", "-e", `const r = await import(${JSON.stringify(`${src}/wide/record.ts`)}); await r.locked({ id: ${JSON.stringify(rec.id)}, org: null }, "driver-of-another-process", async () => { await Bun.write(${JSON.stringify(lockReady)}, "1"); await Bun.sleep(30000); });`], { env: { ...process.env }, stdout: "ignore", stderr: "ignore" });
@@ -574,6 +584,86 @@ say("M7 the Hub keeps a start that left no trace as on its way, then ends it wit
   for (const w of r.waves) w.repos = w.repos.map((x) => (x === "oldlog" ? name : x));
   await settle(r, { ...d, start: async (_rec, it) => ({ refused: `Loki would not start in ${it.repo} (${it.folder}): the build failed. ${it.repo} is no longer a connected repository.` }) });
   say("W8 a refusal that only names the repository ends that try and holds nothing for the machine", item(r, name).tries[0]?.ended_at != null && r.held?.kind !== "machine", [r.stage, r.held, item(r, name).tries]);
+}
+
+// ===== G: a stopped change goes on =====
+failFirst.clear();
+async function atScope(): Promise<[Rec, Deps]> {
+  const r = create(), d = makeDeps(withModel);
+  await settle(r, d);
+  for (const n of ["note-01", "note-02", "note-03"]) await machine.act(r, { act: "scope", set: [{ repo: n, to: "out", reason: "prose only" }] }, ana, d, null);
+  return [r, d];
+}
+async function stopThenGo(at: string, r: Rec, d: Deps, back: string): Promise<void> {
+  const finished = r.items.filter((i) => i.tries.some((t) => t.ended_at !== null && t.label !== null)).map((i) => i.repo);
+  const cut = r.items.filter((i) => i.state === "running").map((i) => i.repo);
+  const from = r.stage;
+  const halted = await machine.act(r, { act: "stop", reason: "wait" }, ana, d, null);
+  const other = await machine.act(r, { act: "stop", reason: "again" }, ana, d, null);
+  const member = await machine.act(r, { act: "go" }, ana, d, ["svc-01"]);
+  const before = attempts.length;
+  const went = await machine.act(r, { act: "go" }, ana, d, null);
+  say(`G1 ${at}: stop keeps the stage and go returns to it, starting nothing`, halted.ok && went.ok && r.stopped === null && r.stage === back && attempts.length === before && events(r).some((e) => e.kind === "wide.resumed" && e.data["from"] === from), [from, r.stage, halted, went]);
+  say(`G2 ${at}: another act on a stopped change is refused`, !other.ok && other.status === 409 && other.code === "not_waiting", other);
+  say(`G3 ${at}: a member held to some repositories cannot let it go on`, !member.ok && member.status === 403 && member.code === "not_yours", member);
+  if (cut.length === 0) return;
+  await settle(r, makeDeps(withModel));
+  say(`G4 ${at}: what the stop ended gets a new try, a finished one no second`, cut.every((n) => item(r, n).tries.length === 2) && finished.every((n) => item(r, n).tries.length === 1), [cut.map((n) => item(r, n).tries.length), finished.map((n) => item(r, n).tries.length)]);
+}
+{
+  await stopThenGo("scoping", create(), makeDeps(withModel), "scoping");
+  const [a, ad] = await atScope();
+  await stopThenGo("scope_waiting", a, ad, "scope_waiting");
+  const [b] = await atScope(), bd = makeDeps(withModel, { keepRunning: true });
+  await machine.act(b, { act: "scope", go: true }, ana, bd, null);
+  await settle(b, bd);
+  await stopThenGo("pilot", b, bd, "pilot");
+  const [c, cd] = await atScope();
+  await machine.act(c, { act: "scope", go: true }, ana, cd, null);
+  await settle(c, cd);
+  await stopThenGo("way_waiting", c, cd, "way_waiting");
+  const e = await readyForWave(), ed = makeDeps(withModel, { keepRunning: true });
+  await settle(e, ed);
+  await stopThenGo("rolling", e, ed, "rolling");
+  const f = await readyForWave(), fd = makeDeps(withModel);
+  failFirst.add(f.items.find((i) => i.wave === 1)!.repo);
+  await settle(f, fd);
+  await stopThenGo("held", f, fd, "rolling");
+  failFirst.clear();
+}
+{ // the runs finished, each with a pull request, before the stop was read
+  const [r] = await atScope(), running = makeDeps(withModel, { keepRunning: true }), after = makeDeps(withModel);
+  await machine.act(r, { act: "scope", go: true }, ana, running, null);
+  await settle(r, running);
+  const cut = r.items.filter((i) => i.state === "running").map((i) => i.repo);
+  await machine.act(r, { act: "stop", reason: "wait" }, ana, running, null);
+  const went = await machine.act(r, { act: "go" }, ana, after, null);
+  await settle(r, after);
+  say("G5 a run that finished before the stop was read keeps its label and is not started again", went.ok && cut.length > 0 && cut.every((n) => item(r, n).tries.length === 1 && item(r, n).tries[0]!.label === "VERIFIED" && item(r, n).tries[0]!.pr_url !== null), [went, cut.map((n) => item(r, n).tries)]);
+}
+
+// ===== O: an owner's no is asked about once =====
+{
+  const r = await readyForWave(), d = makeDeps(withModel);
+  const five = r.items.filter((i) => i.place === "in" && i.tries.length === 0).slice(0, 5);
+  for (const i of r.items) i.owners = five.includes(i) ? ["team-a"] : [];
+  const closeOne = (i: Item): void => {
+    i.state = "ended";
+    i.tries.push({ n: 1, request_id: "x", source_id: "src", run_id: `closed-${i.repo}`, started_at: r.asked_at, ended_at: r.asked_at, label: "VERIFIED", pr_url: `https://example.invalid/${i.repo}/pull/1`, pr_state: "closed", cost_usd: null, way_sha256: null, note: null, said: null });
+  };
+  closeOne(five[0]!);
+  await settle(r, d);
+  say("O1 an owner who closed one of five is asked once about the other four", r.stage === "held" && r.held?.kind === "owner_no" && r.held.repos.length === 4 && r.held.why.startsWith(`team-a closed the pull request in ${five[0]!.repo}. 4 more`), r.held);
+  const names = five.slice(1).map((i) => i.repo);
+  const stand = await machine.act(r, { act: "go", all: "stand" }, ana, d, null);
+  say("O2 nothing that never ran can be let stand", !stand.ok && stand.status === 400 && stand.code === "undecided", stand);
+  const decided = await machine.act(r, { act: "go", items: names.map((repo, n) => ({ repo, do: n < 2 ? "leave_out" as const : "again" as const })) }, ana, d, null);
+  say("O3 two are left out and two are sent, and the owner is kept as asked", decided.ok && r.owner_no?.join() === "team-a" && names.slice(0, 2).every((n) => item(r, n).state === "left_out") && names.slice(2).every((n) => item(r, n).state !== "left_out"), [decided, r.owner_no]);
+  closeOne(item(r, names[2]!));
+  await settle(r, d);
+  say("O4 the same owner closing another holds nothing", r.held?.kind !== "owner_no" && item(r, names[3]!).tries.length === 1, [r.stage, r.held]);
+  const row = cnt.byOwner(r).find((x) => x.owner === "team-a");
+  say("O5 the owner's row counts merged, said no and not started", row?.said_no === 2 && row.not_started === 0 && row.merged === 0, row);
 }
 
 process.exit(0);

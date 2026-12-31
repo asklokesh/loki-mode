@@ -41,5 +41,11 @@ if [ "${1:-}" != --enterprise-supplement ]; then
         sed 's/^/    /' "$T/out-hub-recall.txt" | tail -20
         bad "hub-recall"
     fi
+    if HOME="$T/home-newer-store" bun "$ROOT/tests/min/fixtures/hub-newer-store.ts" >"$T/out-newer-store.txt" 2>&1; then
+        ok "hub-newer-store"
+    else
+        sed 's/^/    /' "$T/out-newer-store.txt" | tail -20
+        bad "hub-newer-store"
+    fi
 fi
 finish

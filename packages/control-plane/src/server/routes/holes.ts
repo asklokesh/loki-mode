@@ -9,6 +9,7 @@
 //   POST /v1/holes/fix           start the fix of one or more groups (startFixes)
 //   POST /v1/holes/:key/decide   one decision by a person; an agent's credential is refused
 //   GET, PUT /v1/holes/rule      the organisation's rule
+//   GET  /v1/holes/drift         versions behind a named fix, and packages held in more than one version; the release age of a version is not known
 //   GET  /v1/holes/report        one row per hole, as JSON or CSV, with its own sha256
 //   PUT  /v1/holes/imports       another scanner's SARIF log for one repository; kept in scan_findings, apart from the dependency holes
 //   GET  /v1/holes/imported      those findings, held to the viewer
@@ -32,6 +33,7 @@ import { changes, holeDecisions, holeFindings, holeRules, holeScans, prOutcomes,
 import { orgRepos, startRight, tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { audit, recordAction } from "../audit.ts";
+import { behindAFix, keepPackages, versionDrift } from "../drift_facts.ts";
 import { askedView, currentActor, personKey, viewOf } from "../auth.ts";
 import { listedRepos } from "../repos.ts";
 import { spawnStart } from "../spawn.ts";
@@ -462,10 +464,14 @@ export function holeNeeds(sqlite: Database, view: View | undefined, now: Date): 
 
 // ---- findings from other scanners: their own table, so a dependency scan never closes them ----
 interface SRow { key: string; org_id: string; repo: string; tool: string; rule: string; file: string; line: number | null; severity: string; text: string; state: string; first_seen: string; last_seen: string; import_id: string; item_id: string | null }
-const importedRows = (sqlite: Database, view: View | undefined): SRow[] =>
-  (sqlite.query("select * from scan_findings").all() as SRow[])
+const importedRows = (sqlite: Database, view: View | undefined): SRow[] => {
+  // a fix that failed or was cancelled is never queued again, so its finding is open and can be started again
+  const ended = new Set((sqlite.query("select id from queue_items where state in ('failed', 'cancelled') and id in (select item_id from scan_findings where state = 'fixing')").all() as { id: string }[]).map((q) => q.id));
+  return (sqlite.query("select * from scan_findings").all() as SRow[])
     .filter((r) => !view || covers(view, r.org_id, r.repo))
+    .map((r) => (r.state === "fixing" && r.item_id && ended.has(r.item_id) ? { ...r, state: "open" } : r))
     .sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || a.first_seen.localeCompare(b.first_seen) || a.key.localeCompare(b.key));
+};
 const sevRank = (s: string): number => SEVERITIES.indexOf(s);
 const trail = (goal: string, work: string | null, id: string): string => JSON.stringify({ goal, work, run: null, session: null, trace_id: traceOfAct(undefined, id) });
 
@@ -542,9 +548,12 @@ export function mount(ctx: RouteCtx): void {
       for (const f of result.next) {
         const had = before.get(f.key);
         const row = fromFinding(f, org, { groupKey: had?.groupKey ?? null, itemId: had?.itemId ?? null, changeId: had?.changeId ?? null, lastScanId: f.judged ? id : had?.lastScanId ?? null });
-        if (had) t.update(holeFindings).set(row).where(eq(holeFindings.key, f.key)).run(); else t.insert(holeFindings).values(row).run();
+        // the key carries no organisation: a repository that moved to another one takes its rows along
+        if (had) t.update(holeFindings).set(row).where(eq(holeFindings.key, f.key)).run(); else t.insert(holeFindings).values(row).onConflictDoUpdate({ target: holeFindings.key, set: row }).run();
       }
     });
+    // the list only feeds the drift answer: a scan that is stored stands when the list cannot be
+    try { keepPackages(sqlite(), org, repo, rec.packages, ans.head.reads, id, at); } catch (e) { audit(db, { kind: "holes.scan", target: repo, result: "failed", detail: `the package list was not kept: ${clean(e instanceof Error ? e.message : String(e), 200)}`, org: org || undefined }); }
     audit(db, { kind: "holes.scan", target: repo, result: "ok", detail: `${result.found.length} found, ${result.gone.length} gone, ${result.back.length} back, ${result.not_judged.length} not judged`, org: org || undefined });
     return c.json({ ok: true, scan_id: id, found: result.found, gone: result.gone, back: result.back, not_judged: result.not_judged });
   });
@@ -790,6 +799,22 @@ export function mount(ctx: RouteCtx): void {
     s.query('update scan_findings set state = ?, "by" = ? where key = ?').run(state, actorLabel(), row.key);
     audit(db, { kind: "finding.drop", target: row.repo, result: state === "dropped" ? "ok" : "undone", detail: trail(state === "dropped" ? "drop a finding" : "bring a finding back", row.item_id, row.key), org: row.org_id || undefined });
     return c.json({ ok: true, key: row.key, state, say: state === "dropped" ? "Dropped. You can bring it back." : "Brought back.", can: { fix: canStart(sqlite(), !!ctx.queue), drop: true } });
+  });
+
+  app.get("/v1/holes/drift", (c) => {
+    const l = listing(c);
+    if (l instanceof Response) return l;
+    const now = Date.parse(l.at);
+    const scanned = [...l.scans.answered.values()].filter((k) => !l.repo || k.scan.repo === l.repo).map((k) => ({ org: k.scan.orgId, repo: k.scan.repo, scanId: k.scan.id, at: k.scan.at, not_read: k.reads.filter((r) => r.state !== "read").length }));
+    const failed = [...l.scans.tried.values()].filter((t) => t.failureKind !== null && (!l.repo || t.repo === l.repo)).map((t) => t.repo);
+    return c.json({
+      at: l.at,
+      release_age: { known: false, why: "A scan records no release date, so how old a version is, and whether a newer one exists, is not known." },
+      behind_a_fix: behindAFix(l.shown, now),
+      versions: versionDrift(sqlite(), l.view, scanned, now),
+      repos: scanned.map((s) => ({ org: s.org, repo: s.repo, scanned_at: s.at, files_not_read: s.not_read })),
+      newest_scan_failed: failed.sort(),
+    });
   });
 
   // one row per hole

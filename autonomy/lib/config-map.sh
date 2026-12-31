@@ -262,12 +262,21 @@ loki_validate_value() {
     return 0
 }
 
+# Only mikefarah yq speaks the syntax used here. Another `yq` on PATH (the jq
+# wrapper) is treated as absent so the fallback parsers run.
+loki_config_yq_ok() {
+    local v
+    v="$(yq --version 2>/dev/null || true)"
+    case "$v" in *mikefarah*) return 0 ;; esac
+    return 1
+}
+
 # YAML scalar extractor for the no-yq fallback. Resolves a FULL nested dotted
 # path (e.g. completion.council.enabled) by descending indentation, so keys
 # that share a last segment (dashboard.enabled vs notifications.enabled) never
 # collide. Prints the scalar value (one line) or nothing if the path is absent.
 # Pure awk so it is portable across GNU and BSD (POSIX classes, no \s, no sed
-# quirks). Mirrors what `yq eval ".$path // \"\""` would return for scalars.
+# quirks). Mirrors what `yq eval ".$path | select(. != null)"` returns for scalars.
 loki_yaml_fallback_extract() {
     local file="$1" dotted_path="$2"
     [ -f "$file" ] || return 0
@@ -303,8 +312,10 @@ loki_yaml_fallback_extract() {
                         if (qi > 0) val = substr(rest2, 1, qi - 1)
                         else val = rest2
                     } else {
-                        # Unquoted: drop a trailing comment, then trailing space.
-                        sub(/[[:space:]]*#.*$/, "", val)
+                        # Unquoted: a comment starts at "#" only after a space
+                        # or as the whole value. Then drop trailing space.
+                        if (val ~ /^#/) val = ""
+                        sub(/[[:space:]]+#.*$/, "", val)
                         sub(/[[:space:]]+$/, "", val)
                     }
                     print val
@@ -512,6 +523,8 @@ loki_parse_env_file() {
         key="${key%"${key##*[![:space:]]}"}"
         # Trim leading whitespace on value (a quoted value preserves inner spaces).
         val="${val#"${val%%[![:space:]]*}"}"
+        # Trim trailing whitespace and the CR of a CRLF file.
+        val="${val%"${val##*[![:space:]]}"}"
         # Strip one layer of matching surrounding quotes.
         if [[ "$val" == \"*\" && ${#val} -ge 2 ]]; then
             val="${val:1:${#val}-2}"
@@ -549,12 +562,12 @@ loki_parse_yaml_file() {
     local override="${2:-1}"
     local mapping yaml_path env_var value
     local have_yq=0
-    command -v yq >/dev/null 2>&1 && have_yq=1
+    loki_config_yq_ok && have_yq=1
     for mapping in "${LOKI_CONFIG_MAP[@]}"; do
         yaml_path="${mapping%%:*}"
         env_var="${mapping##*:}"
         if [ "$have_yq" = "1" ]; then
-            value="$(yq eval ".$yaml_path // \"\"" "$file" 2>/dev/null || true)"
+            value="$(yq eval ".$yaml_path | select(. != null)" "$file" 2>/dev/null || true)"
         else
             # No-yq fallback: resolve the FULL nested dotted path by indentation
             # so same-last-segment keys (dashboard.enabled vs notifications.enabled)
@@ -584,12 +597,12 @@ loki_parse_json_file() {
     local file="$1"
     local override="${2:-1}"
 
-    if command -v yq >/dev/null 2>&1; then
+    if loki_config_yq_ok; then
         local mapping yaml_path env_var value
         for mapping in "${LOKI_CONFIG_MAP[@]}"; do
             yaml_path="${mapping%%:*}"
             env_var="${mapping##*:}"
-            value="$(yq eval -p=json ".$yaml_path // \"\"" "$file" 2>/dev/null || true)"
+            value="$(yq eval -p=json ".$yaml_path | select(. != null)" "$file" 2>/dev/null || true)"
             if [ "$value" = "null" ]; then value=""; fi
             if [ -z "$value" ]; then continue; fi
             if [[ "$value" != *'${'* ]] && loki_value_looks_secret "$value"; then
@@ -835,6 +848,7 @@ loki_config_generate_schema() {
 # Exit status is the SIGNAL, not just the stdout:
 #   0  checked; any unknown keys are on stdout (empty stdout = genuinely clean)
 #   2  COULD NOT CHECK (no usable parser). Callers must NOT read this as clean.
+#   3  the file does not parse, or its top level is not a mapping.
 #
 # The earlier version returned 0 on both, so `config validate` printed "OK" and
 # exit 0 for a YAML file full of bogus keys on a host with no parser. That is an
@@ -854,15 +868,15 @@ loki_config_unknown_keys() {
     # missing parser must not invent a verdict.
     local scratch_json=""
     if [ "$fmt" = "yaml" ] && ! python3 -c "import yaml" >/dev/null 2>&1; then
-        command -v yq >/dev/null 2>&1 || return 2
+        loki_config_yq_ok || return 2
         scratch_json="$(mktemp "${TMPDIR:-/tmp}/loki-cfg-uk.XXXXXX")" || return 2
         if ! yq eval -o=json '.' "$file" > "$scratch_json" 2>/dev/null; then
-            rm -f "$scratch_json"; return 2
+            rm -f "$scratch_json"; return 3
         fi
-        file="$scratch_json"; fmt="json"
+        file="$scratch_json"; fmt="yamljson"
     fi
 
-    local map_str="" mapping
+    local map_str="" mapping py_rc=0
     for mapping in "${LOKI_CONFIG_MAP[@]}"; do map_str+="${mapping%%:*}"$'\n'; done
 
     _LOKI_UK_FILE="$file" _LOKI_UK_FMT="$fmt" _LOKI_UK_MAP="$map_str" python3 -c '
@@ -890,20 +904,32 @@ ALLOW = {"version", "template", "created", "name", "description"}
 try:
     if fmt == "json":
         with open(path) as f:
-            data = json.load(f)
+            docs = [json.load(f)]
+    elif fmt == "yamljson":
+        # yq output: one JSON value per YAML document.
+        with open(path) as f:
+            text = f.read().strip()
+        docs, pos = [], 0
+        while pos < len(text):
+            doc, pos = json.JSONDecoder().raw_decode(text, pos)
+            docs.append(doc)
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
     else:
         try:
             import yaml
         except ImportError:
             sys.exit(0)
         with open(path) as f:
-            data = yaml.safe_load(f)
+            docs = list(yaml.safe_load_all(f))
 except Exception:
-    # A malformed file is out of scope here -- the parsers report it.
-    sys.exit(0)
+    sys.exit(3)
 
-if not isinstance(data, dict):
-    sys.exit(0)
+# An empty YAML document is fine; a JSON null is not a mapping.
+if fmt != "json":
+    docs = [d for d in docs if d is not None]
+if not all(isinstance(d, dict) for d in docs):
+    sys.exit(3)
 
 unknown = []
 
@@ -918,16 +944,18 @@ def walk(node, prefix):
             continue
         unknown.append(dotted)
 
-walk(data, "")
+for data in docs:
+    walk(data, "")
 for u in unknown:
     print(u)
-' 2>/dev/null
-    # Always succeed: this helper reports keys on stdout, and a parser that
+' 2>/dev/null || py_rc=$?
+    # Apart from 3, succeed: this helper reports keys on stdout, and a parser that
     # cannot run must degrade to "nothing to report" rather than failing the
     # caller. The `[ -n ... ] && rm` form would return non-zero on the common
     # empty-scratch path and discard the captured output, so clean up with an
     # unconditional rm on a possibly-empty path instead.
     rm -f "${scratch_json:-/dev/null}" 2>/dev/null
+    [ "$py_rc" != 3 ] || return 3
     return 0
 }
 
@@ -974,6 +1002,7 @@ loki_config_validate_file() {
                         key="${line%%=*}"; val="${line#*=}"
                         key="${key#"${key%%[![:space:]]*}"}"; key="${key%"${key##*[![:space:]]}"}"
                         val="${val#"${val%%[![:space:]]*}"}"
+                        val="${val%"${val##*[![:space:]]}"}"
                         if [[ "$val" == \"*\" && ${#val} -ge 2 ]]; then val="${val:1:${#val}-2}";
                         elif [[ "$val" == \'*\' && ${#val} -ge 2 ]]; then val="${val:1:${#val}-2}"; fi
                         printf '%s\t%s\n' "$key" "$val"
@@ -981,11 +1010,11 @@ loki_config_validate_file() {
                     ;;
                 (yaml)
                     local mapping yaml_path env_var value have_yq=0
-                    if command -v yq >/dev/null 2>&1; then have_yq=1; fi
+                    if loki_config_yq_ok; then have_yq=1; fi
                     for mapping in "${LOKI_CONFIG_MAP[@]}"; do
                         yaml_path="${mapping%%:*}"; env_var="${mapping##*:}"
                         if [ "$have_yq" = 1 ]; then
-                            value="$(yq eval ".$yaml_path // \"\"" "$f" 2>/dev/null || true)"
+                            value="$(yq eval ".$yaml_path | select(. != null)" "$f" 2>/dev/null || true)"
                         else
                             # Full nested-path resolution (no same-last-segment collision).
                             value="$(loki_yaml_fallback_extract "$f" "$yaml_path" || true)"
@@ -1028,6 +1057,10 @@ loki_config_validate_file() {
                 _uk_unmeasured=1
                 printf 'loki: config validate: UNKNOWN-KEY CHECK SKIPPED for %s -- no usable %s parser (need python3 with pyyaml, or yq). Unrecognized keys were NOT looked for.\n' \
                     "$path" "$fmt" >&2
+            fi
+            if [ "$_uk_rc" -eq 3 ]; then
+                printf 'loki: config validate: ERROR %s is not valid %s with a mapping at the top level\n' "$path" "$fmt" >&2
+                rc=1
             fi
             if [ -n "$unknown_keys" ]; then
                 local ukey _ign
@@ -1106,11 +1139,11 @@ UNKNOWN_KEYS
 # Print-only JSON emit (env_var<TAB>value) without export. Used by validate.
 _loki_cfg_json_emit() {
     local file="$1"
-    if command -v yq >/dev/null 2>&1; then
+    if loki_config_yq_ok; then
         local mapping yaml_path env_var value
         for mapping in "${LOKI_CONFIG_MAP[@]}"; do
             yaml_path="${mapping%%:*}"; env_var="${mapping##*:}"
-            value="$(yq eval -p=json ".$yaml_path // \"\"" "$file" 2>/dev/null || true)"
+            value="$(yq eval -p=json ".$yaml_path | select(. != null)" "$file" 2>/dev/null || true)"
             if [ "$value" = "null" ]; then value=""; fi
             if [ -z "$value" ]; then continue; fi
             printf '%s\t%s\n' "$env_var" "$value"

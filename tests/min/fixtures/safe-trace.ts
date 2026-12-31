@@ -61,6 +61,9 @@ const partial = sp.spansOf(events.slice(0, 5), tid);
 check(["session", "stage"].every((kind) => partial.some((s: any) => s.kind === kind && s.ok === null)), "open sessions and stages have no successful outcome");
 const resumed = [...events, ev("run.resumed", 42, null, {})];
 check(spanOf(resumed, "run").ok === null && !("loki.label" in spanOf(resumed, "run").attributes) && spanOf([...resumed, ev("run.completed", 44, null, { verdict: "FAILED" })], "run").ok === false, "a resumed run cannot inherit success from a previous completion");
+const killed = sp.spansOf([ev("run.started", 0, null, {}), ev("stage.started", 1, "implement", {}), ev("model.call", 2, "implement", { call_id: "k" }), ev("run.resumed", 9, null, {}), ev("stage.started", 10, "implement", {}), ev("stage.completed", 11, "implement", {})], tid);
+const stages = killed.filter((s: any) => s.kind === "stage");
+check(stages.length === 2 && stages[0].ok === null && BigInt(stages[0].endUnixNano) - BigInt(stages[0].startUnixNano) === 1000000000n && killed.find((s: any) => s.kind === "model_call").parentSpanId === stages[0].spanId, "a stage a killed run left open is still a span after the resume, and keeps its children");
 const resultOf = (result: string) => spanOf([ev("test.result", 1, null, { result })], "check").ok;
 const modelResult = (outcome: string) => spanOf([ev("model.call", 1, null, { outcome })], "model_call").ok;
 check(resultOf("pass") === true && resultOf("fail") === false && resultOf("not_run") === null && resultOf("flaky") === null && modelResult("unmeasured") === null && modelResult("failed") === false && modelResult("ok") === true, "only explicit outcomes count as successful tests or model calls");
@@ -201,6 +204,27 @@ try {
   delete process.env["LOKI_OTEL_ENDPOINT"]; await alias.stop();
   const mid = () => 0.5;
   check([1, 2, 3, 30].map((n) => send.waitMs(n, mid)).join() === "2000,4000,8000,600000" && send.waitMs(1, () => 0) === 1000, "the wait grows from two seconds to ten minutes at most, spread so runs do not come back together");
+
+  // A resume after the run span was sent: how the run ended is sent under it.
+  const dirR = newRun(join(base, "r"), "run-10"), sunk = join(base, "resume-out"), first = [...eventsOf("run-10").slice(0, -1), ev("run.completed", 32, null, { verdict: "CANCELLED" }, "run-10")];
+  const next = [ev("run.resumed", 40, null, {}, "run-10"), ev("run.completed", 44, null, { verdict: "VERIFIED" }, "run-10")];
+  process.env["LOKI_TRACE_FILE"] = sunk;
+  for (const [all, added] of [[first, first], [[...first, ...next], next]] as const) {
+    writeFileSync(join(dirR, "events.jsonl"), `${all.map((e) => JSON.stringify(e)).join("\n")}\n`);
+    for (const e of added) send.onAppended(e, dirR);
+    await send.flushTrace({ runDir: dirR, runId: "run-10" });
+  }
+  const runSpans = readFileSync(join(sunk, "traces.jsonl"), "utf8").split("\n").filter(Boolean).flatMap((l) => JSON.parse(l).resourceSpans[0].scopeSpans[0].spans).filter((s: any) => s.name === "loki.run");
+  check(runSpans.length === 2 && runSpans[1].parentSpanId === runSpans[0].spanId && runSpans[1].status.code === 1, "a resumed run that verified sends its new end under the run span already sent");
+
+  // Resumed before the run span was ever sent: one run span, not two.
+  const dirU = newRun(join(base, "u"), "run-11"), once = join(base, "once-out");
+  const last = ev("run.completed", 44, null, { verdict: "VERIFIED" }, "run-11");
+  writeFileSync(join(dirU, "events.jsonl"), `${[...eventsOf("run-11").slice(0, -1), ev("run.resumed", 40, null, {}, "run-11"), last].map((e) => JSON.stringify(e)).join("\n")}\n`);
+  process.env["LOKI_TRACE_FILE"] = once;
+  for (let n = 0; n < 2; n++) { send.onAppended(last, dirU); await send.flushTrace({ runDir: dirU, runId: "run-11" }); }
+  check(readFileSync(join(once, "traces.jsonl"), "utf8").split("\n").filter(Boolean).flatMap((l) => JSON.parse(l).resourceSpans[0].scopeSpans[0].spans).filter((s: any) => s.name === "loki.run").length === 1, "a run resumed before its run span was sent is sent once");
+  delete process.env["LOKI_TRACE_FILE"];
 
   // A dead address never throws.
   process.env["LOKI_TRACE_ENDPOINT"] = "http://127.0.0.1:1";

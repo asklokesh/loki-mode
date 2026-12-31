@@ -1,0 +1,22 @@
+{
+  "id": "linear",
+  "title": "Linear",
+  "address": "https://mcp.linear.app/mcp",
+  "fields": [],
+  "client": [
+    "register"
+  ],
+  "issuer": null,
+  "key": "Bearer",
+  "read_only": {
+    "suffix": "/readonly"
+  },
+  "unattended": {
+    "how": "service_key",
+    "say": "Runs on their own use an API key."
+  },
+  "approve": "A Linear workspace administrator allows the app or the API key.",
+  "notes": [
+    "Not checked against the vendor's own service."
+  ]
+}

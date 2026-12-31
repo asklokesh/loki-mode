@@ -136,6 +136,7 @@ It does not touch your queue, your workers, your runs, your settings or any code
   try {
     // Opened first and without migrating: a drill that could not be recorded is not run.
     hub = isPgUrl(o.store) ? (new PgDatabase(o.store.trim()) as unknown as Database) : new Database(o.store, { readwrite: true });
+    if (!isPgUrl(o.store)) hub.exec("PRAGMA busy_timeout = 5000;"); // the running Hub may hold the write lock
     hub.query("select id from actions limit 1").get();
   } catch (e) {
     hub?.close();

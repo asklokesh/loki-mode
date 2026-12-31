@@ -4,10 +4,11 @@
 // The list is asked for once, when a run starts (e10ext/budget_cap.ts companyStart), and handed down to every process of the run in one variable, so the
 // sessions, the judges and the checkers of that run are held to the same list. The last answer is kept on this machine: a Hub that is away does not open
 // what an admin closed. This holds people and agents who use Loki as it is; it is not a firewall. Close the network too where that is needed.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
+import { tmpPathFor, withFileLockSync, writeExclusiveTmp } from "./atomic.ts";
 import { cleanHost, linkLocal } from "./code_host.ts";
 
 /** Set by the start of a run for its own processes, never by a person: the start always writes or removes it. */
@@ -64,6 +65,18 @@ export function setPolicy(env: Env, p: CompanyPolicy | null): void {
   else env[COMPANY_ENV] = JSON.stringify(p);
 }
 
+/** Read, change and replace one of the files under the Loki home, locked and renamed into place: runs that start together must not drop each other's
+ *  change, and a torn file reads as no list at all. `next` returns null when there is nothing to write. */
+function rewrite(env: Env, f: string, next: () => object | null): void {
+  mkdirSync(join(env["HOME"] || homedir(), ".loki"), { recursive: true, mode: 0o700 });
+  withFileLockSync(f, () => {
+    const v = next(), tmp = tmpPathFor(f);
+    if (v === null) return;
+    writeExclusiveTmp(tmp, `${JSON.stringify(v, null, 2)}\n`);
+    renameSync(tmp, f);
+  });
+}
+
 // ---- the last answer, kept per repository ----
 const keptFile = (env: Env): string => join(env["HOME"] || homedir(), ".loki", "company-endpoints.json");
 function keptAll(env: Env): Record<string, unknown> {
@@ -76,10 +89,7 @@ function keptAll(env: Env): Record<string, unknown> {
 export const keptPolicy = (repo: string, env: Env = process.env): CompanyPolicy | null => readPolicy(keptAll(env)[repo.toLowerCase()]);
 /** Keeps what the Hub said for this repository, an empty answer too: with the Hub away it is still what that organisation said last. */
 export function keepPolicy(repo: string, p: CompanyPolicy, env: Env = process.env): void {
-  const all = keptAll(env);
-  all[repo.toLowerCase()] = p;
-  mkdirSync(join(env["HOME"] || homedir(), ".loki"), { recursive: true, mode: 0o700 });
-  writeFileSync(keptFile(env), `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });
+  rewrite(env, keptFile(env), () => ({ ...keptAll(env), [repo.toLowerCase()]: p }));
 }
 
 // ---- the refusal ----
@@ -133,8 +143,8 @@ export const noYesTo = (host: string): string | null => (cleanRule(host) === nul
 export function sayYes(host: string, env: Env = process.env, said = true): void {
   const why = said ? noYesTo(host) : null, h = cleanRule(host);
   if (why !== null || h === null) throw new Error(why ?? `${host.slice(0, 100)} is not a host name`);
-  const all = yesKept(env);
-  if (all.includes(h) === said) return;
-  mkdirSync(join(env["HOME"] || homedir(), ".loki"), { recursive: true, mode: 0o700 });
-  writeFileSync(yesFile(env), `${JSON.stringify({ hosts: said ? [...all, h] : all.filter((x) => x !== h) }, null, 2)}\n`, { mode: 0o600 });
+  rewrite(env, yesFile(env), () => {
+    const all = yesKept(env);
+    return all.includes(h) === said ? null : { hosts: said ? [...all, h] : all.filter((x) => x !== h) };
+  });
 }

@@ -23,5 +23,17 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": false,
-  "remove_instead": "Nothing to remove: it is always there so a change can be tried safely."
+  "remove_instead": "Nothing to remove: it is always there so a change can be tried safely.",
+  "permissions": [
+    "Write access to this repository's record on this machine."
+  ],
+  "on_failure": [
+    {
+      "when": "A migration is not proven forward and back on a copy: the environment's own database is not changed.",
+      "then": "held"
+    }
+  ],
+  "stops": [
+    "When a change to the live database has an unconfirmed outcome, no automatic reversal runs."
+  ]
 }
