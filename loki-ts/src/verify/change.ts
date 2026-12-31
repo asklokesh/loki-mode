@@ -8,10 +8,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import { judgeJsonOutcome } from "../runner/sdk_invoker.ts";
 import { resolveLabelModel } from "../util/claude_model.ts";
-import { stripAnsi } from "../util/check_result.ts";
 import { label, type ProofBlock, proofBlock, type Verified } from "../util/label_gate.ts";
 import { lokiDir, REPO_ROOT } from "../util/paths.ts";
-import { cleanQuoted, maskOutbound } from "../util/redact.ts";
+import { cleanQuoted } from "../util/redact.ts";
 import { getVersion } from "../version.ts";
 import { bootGate } from "./boot_gate.ts";
 import { onPath } from "./gate_run.ts";
@@ -346,10 +345,14 @@ function explain(e: Evidence): string[] {
 
 /** What keeps the change from VERIFIED, on the terminal: each finding, then each check that could not finish. The text comes from the repository. */
 function openLines(e: Evidence): string[] {
-  const plain = (s: string): string => cleanQuoted(maskOutbound(stripAnsi(s.split("\n")[0] ?? "")), 200);
+  const plain = (s: string): string => cleanQuoted(s.split("\n")[0] ?? "", 200);
+  // What a command or a source line printed stays in the report: pattern redaction cannot clean a cut piece of it for a terminal or a CI log.
+  const said = (f: Evidence["findings"][number]): string => ["build", "tests", "runtime"].includes(f.category)
+    ? `${e.deterministic_gates.find((g) => g.gate === f.category)?.summary ?? "did not pass"}; the output is in report.md`
+    : f.category === "functionality" ? (f.message.split(". (")[0] ?? "") : f.message;
   const found = e.findings.filter((f) => f.severity !== "Info").sort((a, b) => Number(b.blocking) - Number(a.blocking));
   return [
-    ...found.slice(0, 20).map((f) => `  ${f.blocking ? "blocks: " : ""}${f.severity} ${plain(f.file ?? f.category)}: ${plain(f.message)}`),
+    ...found.slice(0, 20).map((f) => `  ${f.blocking ? "blocks: " : ""}${f.severity} ${plain(f.file ?? f.category)}: ${plain(said(f))}`),
     ...(found.length > 20 ? [`  and ${found.length - 20} more findings, all in report.md`] : []),
     ...e.deterministic_gates.filter((g) => g.status === "inconclusive" && g.gate !== "checkout").map((g) => `  not checked: ${g.gate}: ${plain(g.summary ?? "")}`),
   ];

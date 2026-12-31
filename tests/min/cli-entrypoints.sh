@@ -1048,10 +1048,10 @@ await g.buildGate(c, f); await g.testsGate(c, f); g.secretGate(c, f);
 console.log(f.found.map((x) => x.severity + " " + x.message.split(". ")[0]).join(" | "));' "$ROOT" 2>&1 | tail -1)"
 case "$vc_how" in *"Critical Build did not finish: npm run build ran past 4s"*"could not be started (exit 127)"*"Critical gitleaks could not scan a.txt (exit 1)"*) ok "VC11g a build out of time, a test command that cannot start and a scan that broke are each held and called that" ;; *) bad "VC11g gave: $vc_how" ;; esac
 git -C "$VC" checkout -q -B feat main; printf '{"scripts":{"test":"node t.js"}}\n' > "$VC/package.json"
-printf 'process.stdout.write("used \\u001b[32msk-" + "A1b2C3d4E5f6" + "\\u001b[0m" + "G7h8I9j0K1l2 \\u202eend"); process.exit(1);\n' > "$VC/t.js"; vcc "a failing test that prints a key"
+printf 'process.stdout.write("used sk-" + "A1b2C3d4E5f6" + "\\u200b" + "G7h8I9j0K1l2\\nMIIEpAIBAAKCAQEA\\n-----END RSA " + "PRIVATE KEY-----"); process.exit(1);\n' > "$VC/t.js"; vcc "a failing test that prints a key"
 vcv main --no-llm >"$T/vc.tail"
-grep -q '^  blocks: High tests: .*REDACTED' "$T/vc.tail" && ! grep -q 'G7h8I9j0K1l2' "$T/vc.tail" && ! grep -q $'[\x1b]\|\xe2\x80\xae' "$T/vc.tail" \
-    && ok "VC3f the lines naming what blocks carry no key and no control character" || bad "VC3f: $(grep -c . "$T/vc.tail") lines, blocker line missing or not clean"
+grep -q '^  blocks: High tests: tests failed (rc=1); the output is in report.md$' "$T/vc.tail" && ! grep -q 'A1b2C3d4E5f6\|G7h8I9j0K1l2\|MIIEpAIBAAKCAQEA' "$T/vc.tail" \
+    && ok "VC3f the lines naming what blocks repeat nothing the test run printed" || bad "VC3f: $(grep -c . "$T/vc.tail") lines, blocker line missing or not clean"
 git -C "$VC" checkout -q -B feat main; printf '{"name":"a","lockfileVersion":3,"packages":{"":{"dependencies":{"left-pad":"1.0.0"}},"node_modules/left-pad":{"version":"1.0.0","resolved":"https://registry.npmjs.org/left-pad/-/left-pad-1.0.0.tgz"}}}\n' > "$VC/package-lock.json"; vcc lock
 printf '{"mode":"fail","fail_kind":"network"}\n' > "$T/vc-bin/holes.json"
 LOKI_HOLE_SCANNER=standin LOKI_HOLE_STANDIN="$T/vc-bin/holes.json" vcv main --no-llm >/dev/null; vc_rc=$?
