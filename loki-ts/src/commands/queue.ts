@@ -809,7 +809,7 @@ async function pinnedWorkerCommand(sub: "worker-identity" | "work-pinned", args:
 
 /** The Control Plane to use, or the reason there is none. LOKI_CONTROL_URL is the operator's choice, else the shared Hub this computer is connected to; else the running instance this install
  *  recorded (never started or replaced from here). The queue answers only on a server started with LOKI_QUEUE=control. */
-export async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch, pinned?: string): Promise<Cp | string> {
+export async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch, pinned?: string, /** what a caller the queue's depth is refused to may still read */ refused?: (cp: Cp) => Promise<void>): Promise<Cp | string> {
   let url: string | null = namedHub(env);
   if (pinned && url !== pinned) return "the configured Hub differs from the approved Hub";
   if (!url) {
@@ -832,6 +832,7 @@ export async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fet
     const r = await call("GET", "/v1/queue/stats");
     if (r.status === 200) return { url: base, call };
     if (r.status === 404) return `the Control Plane at ${base} has no work queue (start it with LOKI_QUEUE=control)`;
+    if (r.status === 403) await refused?.({ url: base, call });
     if (r.status === 401 || r.status === 403) return `the Control Plane at ${base} refused the request (HTTP ${r.status}; the work queue needs the owner token in LOKI_CONTROL_TOKEN)`;
     return `the Control Plane at ${base} answered HTTP ${r.status}${typeof r.body.error === "string" ? `: ${r.body.error}` : ""}`;
   } catch (e) {
@@ -2320,7 +2321,8 @@ async function workGoal(args: readonly string[], d: QueueDeps, ci: ControlInject
 async function controlQueue(sub: string | undefined, rest: readonly string[], d: QueueDeps, ci: ControlInject): Promise<number | null> {
   const env = ci.env ?? process.env;
   if (sub === "work" && rest.includes("--payment")) return workPayment(rest, d, ci, env);
-  const cp = await controlPlane(env, ci.fetchImpl ?? fetch);
+  // A person's own token may read the items and not the depth (queue:stats), so what was handed to them is listed before the file queue is.
+  const cp = await controlPlane(env, ci.fetchImpl ?? fetch, undefined, sub === "list" && rest.length === 0 ? (person) => handedLines(person, d) : undefined);
   if (typeof cp === "string") {
     if (sub === "work") { d.err(`loki queue work: LOKI_QUEUE=control but ${cp}; no worker started\n`); return 1; }
     if (sub === "unhold") { d.err(`loki queue unhold: ${cp}. No release requested.\n`); return 1; }
