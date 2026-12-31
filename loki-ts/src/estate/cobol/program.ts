@@ -396,8 +396,13 @@ export function readPrograms(file: string, words: readonly Word[], c: Context): 
     const start = words[at]!, language = words[at + 1]?.up ?? "";
     if (end >= words.length) miss(start.file, start.line, "EXEC has no END-EXEC: the rest of the file is not read");
     const body = words.slice(at + 2, end).filter((x) => x.kind !== "gap");
-    if (language === "SQL") readSql(body, sinkOf(w));
-    else if (language === "CICS") {
+    if (language === "SQL") {
+      readSql(body, sinkOf(w));
+      body.forEach((x, i) => { // INTO :A, :B changes the items the database writes into
+        if (x.up !== "INTO") return;
+        for (let j = i + 1; body[j] && (body[j]!.up === "," || body[j]!.up === "INDICATOR" || body[j]!.up.startsWith(":")); j++) for (const h of body[j]!.up.split(":")) if (h) written(w, h.slice(h.lastIndexOf(".") + 1));
+      });
+    } else if (language === "CICS") {
       readCics(body, sinkOf(w));
       body.forEach((x, i) => { // INTO(NAME) and SET(NAME) change the item
         if ((x.up === "INTO" || x.up === "SET") && body[i + 1]?.up === "(" && body[i + 2]?.kind === "word") written(w, body[i + 2]!.up);

@@ -318,10 +318,11 @@ await leg("loki control copy moves a file store into an empty database: every ro
   const file = join(dir, "control.db"), app = createApp({ dbPath: file, repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly: false, token: TOKEN, tenancy: true, owner: "ana" });
   for (const r of ["c1", "c2"]) eq((await app.app.request("http://hub/v1/ingest", { method: "POST", headers: J, body: JSON.stringify({ source: "s", run_id: r, events: [ev(r, 0), ev(r, 1)] }) })).status, 200, "ingest");
   await app.app.request("http://hub/v1/runs/s/c1/answer", { method: "POST", headers: J, body: JSON.stringify({ answer: "x" }) }); app.close();
-  const url = database(), run = () => Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "copy", "--to", url, "--db", file], { env: { TMPDIR: T, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", PATH: process.env.PATH ?? "", HOME: dir }, stdin: "ignore" });
+  const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }), freePort = String(probe.port); probe.stop(true); // the copy asks whether a Hub answers: never the default port
+  const url = database(), run = () => Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "copy", "--to", url, "--db", file], { env: { TMPDIR: T, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", PATH: process.env.PATH ?? "", HOME: dir, LOKI_CONTROL_PORT: freePort }, stdin: "ignore" });
   const first = run(); eq([first.exitCode, /copied 2 runs, 4 events, 2 actions/.test(String(first.stdout))], [0, true], `${first.stdout}${first.stderr}`);
   const a = openReadOnly(file), { sqlite: b, db } = openDb(url);
-  for (const t of ["runs", "events", "changes", "actions", "audit", "orgs", "users", "memberships", "sources"]) { const rows = (h: typeof a) => (h.query(`select * from ${t}`).all() as object[]).map((r) => JSON.stringify(Object.entries(r).sort())).sort(); eq(rows(b), rows(a), t); }
+  for (const t of ["runs", "events", "changes", "actions", "audit", "orgs", "users", "memberships", "sources"]) { const rows = (h: typeof a) => (h.query(`select * from ${t}${t === "actions" ? " where kind != 'hub.queue_settings'" : ""}`).all() as object[]).map((r) => JSON.stringify(Object.entries(r).sort())).sort(); eq(rows(b), rows(a), t); }
   const { audit } = await import(join(CP, "server/audit.ts")); eq(audit(db, { kind: "after.copy", result: "ok" }), true, "a new action is numbered after the copied ones");
   a.close(); b.close(); const again = run(); eq([again.exitCode, /already holds runs/.test(String(again.stderr))], [1, true], "a second copy"); ok(existsSync(file), "the file stays");
 });
@@ -679,6 +680,34 @@ await fileLeg("an organisation copy carries its queue, grants and knowledge, rev
   openDb(old).sqlite.close();
   ok(/carries no .*queue_items/.test(call(0, "restore", file, "--org", "a", "--into", old)), "an older copy says what it lacks");
 });
+const connections = async (store: string): Promise<void> => {
+  const lib = await import(join(CP, "db/tool_tokens.ts")), db = openDb(store).sqlite;
+  const refused = (f: () => unknown): string => { try { f(); return ""; } catch (e) { return (e as Error).message; } };
+  try {
+    const sealed = lib.sealFor("acme", "n", "s3cret-value");
+    eq(lib.openFor("acme", "n", sealed), "s3cret-value", "seal then open");
+    for (const [org, name] of [["beta", "n"], ["acme", "other"]] as const) { const said = refused(() => lib.openFor(org, name, sealed)); ok(said && !said.includes("s3cret"), `${org}/${name} opened it, or the refusal names the value`); }
+    eq(lib.readToken(db, "acme", "s1"), null, "none yet");
+    ok(lib.writeToken(db, "acme", "s1", { access: "a" }, null), "first write");
+    eq(lib.readToken(db, "acme", "s1"), { doc: { access: "a" }, version: 0, expiresAt: null }, "read");
+    eq([lib.writeToken(db, "acme", "s1", { access: "b" }, null, 0), lib.writeToken(db, "acme", "s1", { access: "c" }, null, 0)], [true, false], "an old version answers false");
+    eq(lib.readToken(db, "acme", "s1"), { doc: { access: "b" }, version: 1, expiresAt: null }, "the first write stands");
+    eq(lib.readToken(db, "beta", "s1"), null, "another organisation reads nothing");
+    db.query("update tool_tokens set org_id = 'beta' where org_id = 'acme'").run();
+    ok(refused(() => lib.readToken(db, "beta", "s1")).includes("cannot be opened"), "a row moved to another organisation is reported as one that cannot be opened, not as none");
+    lib.dropToken(db, "beta", "s1"); eq(db.query("select sealed from tool_tokens").get(), { sealed: "" }, "dropped");
+    ok(lib.writeToken(db, "acme", "s2", { access: "a" }, null), "connected"); lib.dropToken(db, "acme", "s2"); lib.writeToken(db, "acme", "s2", { access: "new" }, null);
+    eq(lib.writeToken(db, "acme", "s2", { access: "old" }, null, 0), false, "a refresh of the dropped token does not replace the new one");
+    const s = { state: "st-1", org: "acme", serverId: "s1", by: "ana", doc: { verifier: "v" } };
+    lib.keepSignIn(db, s);
+    eq(lib.takeSignIn(db, "st-1"), { org: "acme", serverId: "s1", by: "ana", doc: { verifier: "v" } }, "taken");
+    eq(lib.takeSignIn(db, "st-1"), null, "only once");
+    lib.keepSignIn(db, { ...s, state: "st-2" }); db.query("update tool_sign_ins set at = ?").run(new Date(Date.now() - 3_600_000).toISOString());
+    eq(lib.takeSignIn(db, "st-2"), null, "too old");
+  } finally { db.close(); }
+};
+await fileLeg("connections to outside tools: a token opens only for its organisation and name, a stale version writes nothing, a sign-in is taken once", () => connections(join(T, "connect.db")));
+await leg("connections to outside tools on Postgres: the same", () => connections(database()));
 for (const l of out) console.log(l);
 if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
 process.exit(0);

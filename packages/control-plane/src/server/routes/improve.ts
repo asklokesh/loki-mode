@@ -27,11 +27,11 @@ import { browserEnded } from "../auth.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { audit, recordAction } from "../audit.ts";
 import { decide, loopView, type LoopAct } from "../../../../../loki-ts/src/metrics/improve_loop.ts";
-import { cardParts, peopleRecord, type CardParts } from "../../../../../loki-ts/src/metrics/scorecard.ts";
+import { cardParts, checksPart, peopleRecord, type CardParts, type ChecksPart } from "../../../../../loki-ts/src/metrics/scorecard.ts";
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { allowAlone, aloneState, takeBackAlone } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
-import { caseOf, type EvalCase } from "../../../../../loki-ts/src/commands/review_eval.ts";
+import { caseOf, mayUse, type EvalCase } from "../../../../../loki-ts/src/commands/review_eval.ts";
 import { missRows } from "../../../../../loki-ts/src/commands/review_misses.ts";
 import { recordDir, repoId, writeAtomic } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { approvalOn, approvedOnBase, approveLesson, END_HELP, learnFromPr, lessonStanding, parseEnd, loadDropped, loadDroppedNotes, loadLessons, removeLesson, restoreLesson, takeBackApproval, textSha, type ApprovalSaid, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
@@ -59,6 +59,7 @@ export interface LearningIo {
   takeBackAlone: (repoDir: string, kind: string, a: { by: string | null; why: string }) => Promise<Said>;
   cardParts: (repoDir: string) => Promise<CardParts | null>;
   peopleRecord: (p: CardParts) => Promise<unknown>;
+  checks: (repoDir: string, rows: CardParts["rows"]) => Promise<ChecksPart | null>;
   learn: (repoDir: string, pr: string) => Promise<LearnResult>;
   missRows: typeof missRows;
 }
@@ -71,6 +72,7 @@ export const learningIo: LearningIo = {
   takeBackAlone: (d, kind, a) => takeBackAlone(d, kind, a),
   cardParts: (d) => cardParts(d),
   peopleRecord: async (p) => peopleRecord(p),
+  checks: (d, rows) => checksPart(d, rows),
   missRows: (d) => missRows(d),
   learn: (d, pr) => learnFromPr(d, pr),
 };
@@ -632,14 +634,24 @@ function mountLearning(ctx: RouteCtx): void {
     const dir = repoDirsOf(ctx.db, repo)[0];
     const reviews = reviewsOf(sqlite, tenantOf(ctx.db, repo) ?? "", repo, dir ?? null);
     if (!dir) return c.json({ repo, local: false, say: NO_CHECKOUT, ...reviews });
-    const said: { loop_say?: string; alone_say?: string; people_say?: string } = {};
+    const said: { loop_say?: string; alone_say?: string; people_say?: string; checks_say?: string } = {};
     let loop: LearningLoop | null = null, alone: LearningAlone | null = null, people: unknown = null;
     try { loop = await learningIo.loopView(dir); } catch (e) { said.loop_say = `What Loki learned here could not be read: ${why(e)}`; }
     try { alone = await learningIo.aloneState(dir); } catch (e) { said.alone_say = `What Loki may do alone here could not be read: ${why(e)}`; }
+    // checks absent from the answer: this repository has no run record here. null: it could not be read.
+    let parts: CardParts | null = null, checks: (ChecksPart & { outcomes_not_read: number }) | null | undefined;
+    const checksUnread = (e: unknown): void => { checks = null; said.checks_say = `Which checks earned their time could not be read: ${why(e)}`; };
     try {
-      const parts = await learningIo.cardParts(dir);
+      parts = await learningIo.cardParts(dir);
       people = parts ? await learningIo.peopleRecord(parts) : null;
-    } catch (e) { said.people_say = `What people's own changes show could not be read: ${why(e)}`; }
+    } catch (e) {
+      said.people_say = `What people's own changes show could not be read: ${why(e)}`;
+      if (!parts) checksUnread(e);
+    }
+    if (parts) try {
+      const got = await learningIo.checks(dir, parts.rows);
+      checks = got ? { ...got, outcomes_not_read: parts.unread, rows: got.rows.map((x) => ({ ...x, name: cleanQuoted(x.name, 600) })) } : undefined;
+    } catch (e) { checksUnread(e); }
     // a viewer reads and nothing else, so no button is offered to them
     const a = currentActor(), can_act = !a || a.kind === "owner" || (a.kind === "user" && a.scopes.includes("work:start"));
     if (!can_act) {
@@ -655,7 +667,7 @@ function mountLearning(ctx: RouteCtx): void {
       const got = await learningIo.missRows(dir);
       misses = "error" in got ? { say: missesUnread(got.error) } : { complete: got.complete, rows: got.rows.map((r) => ({ ...r, say: cleanQuoted(r.say, 600), checks: r.checks.map((x) => ({ ...x, why: cleanQuoted(x.why, 600) })) })) };
     } catch (e) { misses = { say: missesUnread(e) }; }
-    return c.json({ repo, local: true, loop, alone, people, can_act, misses, ...reviews, ...said });
+    return c.json({ repo, local: true, loop, alone, people, can_act, checks, misses, ...reviews, ...said });
   });
 
   /** One act: the guards in order, the function, and one audit row whatever the answer. */
@@ -693,7 +705,7 @@ function mountLearning(ctx: RouteCtx): void {
     return { ...got, say: got.say.replaceAll(id, "The note") };
   };
   ctx.app.post("/v1/learning/lessons/:id/try", (c) => act(c, "learning.lesson.try", () => c.req.param("id"), (dir, id, by) => byName(id, learningIo.decide(dir, id, "try", by))));
-  for (const what of ["accept", "refuse"] as const) ctx.app.post(`/v1/learning/lessons/:id/${what}`, (c) => act(c, `learning.lesson.${what}`, () => c.req.param("id") ?? "", (dir, id, by) => byName(id, learningIo.decide(dir, id, what, by))));
+  for (const what of ["accept", "refuse", "replay", "keep"] as const) ctx.app.post(`/v1/learning/lessons/:id/${what}`, (c) => act(c, `learning.lesson.${what}`, () => c.req.param("id") ?? "", (dir, id, by) => byName(id, learningIo.decide(dir, id, what, by))));
   ctx.app.post("/v1/learning/lessons/:id/take-back", (c) => act(c, "learning.lesson.take_back", () => c.req.param("id"), (dir, id, by) => byName(id, learningIo.decide(dir, id, "take_back", by))));
   // a review's note: a person's yes or no to the words shown, bound to them; an edited note is read again first
   const onNote = (c: Context, kind: string, done: (dir: string, id: string, body: Record<string, unknown>) => Said): Promise<Response> => {
@@ -749,7 +761,7 @@ function mountLearning(ctx: RouteCtx): void {
     return act(c, "learning.review.case", (body) => { shown = typeof body["shown"] === "string" ? body["shown"] : ""; return c.req.param("id") ?? ""; }, async (dir, id) => {
       const f = caseFile(dir, id);
       if (!f) return { ok: false, say: "This case is not here any more. Read the page again." };
-      const kept = { ok: true, say: "Kept as a test for the reviewer. It counts the next time the reviewer is scored." };
+      const kept = { ok: true, say: mayUse(f.c) ? "Kept as a test for the reviewer. It counts the next time the reviewer is scored." : `Kept as a test for the reviewer. It is not used until a person runs loki review eval permit ${id} in the repository.` };
       if (f.c.confirmed) return kept;
       if (shown !== caseShown(f.c)) return { ok: false, say: "This case changed since you read it. Read it again." };
       writeAtomic(f.path, `${JSON.stringify({ ...f.raw, confirmed: true, confirmed_at: new Date().toISOString() }, null, 2)}\n`);

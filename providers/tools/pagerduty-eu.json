@@ -1,0 +1,20 @@
+{
+  "id": "pagerduty-eu",
+  "title": "PagerDuty (EU)",
+  "address": "https://mcp.eu.pagerduty.com/mcp",
+  "fields": [],
+  "client": [
+    "pasted"
+  ],
+  "issuer": null,
+  "key": null,
+  "read_only": null,
+  "unattended": {
+    "how": "as_person",
+    "say": "Runs act as the person who signed in, while that sign-in lasts."
+  },
+  "approve": "A PagerDuty administrator registers an OAuth app and gives you its client ID and secret.",
+  "notes": [
+    "Not checked against the vendor's own service."
+  ]
+}

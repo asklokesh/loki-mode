@@ -1720,10 +1720,10 @@ console.log([n("line-check", true), n("review", false), n("follow", false), n("r
 # Plants: closure.ts reviewHolds returns [] always (cells 7 and 8 go red); implement.ts mayHandBack returns true always (cell 4 goes red); implement.ts needsClosingRead returns false always (cell 5 goes red).
 RH1="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/xreview.ts"), s = x.stillOpen;
-console.log([JSON.stringify(s("x\nSTILL OPEN: 2, 4", 5)), JSON.stringify(s("STILL OPEN: none", 5)), JSON.stringify(s("no such line", 5)), JSON.stringify(s("- **STILL OPEN:** 3, 9", 5)), JSON.stringify(s("STILL OPEN: 1\nthen more\nSTILL OPEN: 2, 2, 3", 5))].join(" | "));
+console.log([JSON.stringify(s("x\nSTILL OPEN: 2, 4", 5)), JSON.stringify(s("STILL OPEN: none", 5)), JSON.stringify(s("no such line", 5)), JSON.stringify(s("- **STILL OPEN:** 3, 9", 5)), JSON.stringify(s("STILL OPEN: 1\nthen more\nSTILL OPEN: 2, 2, 3", 5)), JSON.stringify(s("STILL OPEN: all of them", 5)), JSON.stringify(s("STILL OPEN: 1-3", 5)), JSON.stringify(s("STILL OPEN: all 3 are still open", 3)), JSON.stringify(s("STILL OPEN: 1..3", 5))].join(" | "));
 ' 2>&1)"
-[ "$RH1" = '[2,4] | [] | null | [3] | [2,3]' ] \
-    && ok "REVIEW-HOLDS unit 1: stillOpen reads the numbers up to the earlier count, none as [], a missing line as null, a marked line, and the last line wins" || bad "REVIEW-HOLDS unit 1 gave: $RH1"
+[ "$RH1" = '[2,4] | [] | null | [3] | [2,3] | null | null | null | null' ] \
+    && ok "REVIEW-HOLDS unit 1: stillOpen reads the numbers up to the earlier count, none as [], a missing line, a range or 'all' as null, a marked line, and the last line wins" || bad "REVIEW-HOLDS unit 1 gave: $RH1"
 RH2="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/xreview.ts");
 const b = x.followBlock(["a".repeat(500), "b"]), last = b[b.length - 1];
@@ -2527,6 +2527,8 @@ line = [n for n in np if n.startswith("checklist item no-multiply failed:")]
 print(r["verdict"], "entry=" + (e[0] if e else "none"), ("line-observe" if line[0].endswith("(observe mode: disclosed, does not cap)") else "line-enforce") if line else "no-line", "checkfail" if any(c["name"] == "checklist" and c["result"] == "fail" for c in r["checks"]) else "nocheck")' "$RUNDIR/receipt.json" 2>&1; }
 E2E_PREP=k_prep run_engine done; k="$(k_facts)"
 [ "$k" = "FAILED entry=none line-enforce checkfail" ] && ok "checklist K4: a failing item of the committed checklist is a failing check, with no setting" || bad "checklist K4 gave: $k"
+# Plant: verify.ts: drop the test.result emit for a failed checklist item.
+grep '"type":"test.result"' "$RUNDIR/events.jsonl" | grep -q '"name":"checklist"' && ok "checklist K4: the failing item is in the run's record of checks that ran" || bad "checklist K4: no test.result for the failing item"
 KG="$(mktemp -d "$T/k3.XXXXXX")"; git -C "$KG" init -q -b main; git -C "$KG" config user.name t; git -C "$KG" config user.email t@example.invalid
 printf '{"version": 1, "items": [{"id": "base-item", "trigger": {}, "check": {"forbid_added": "x"}, "why": "w", "taught_by": "t"}]}\n' > "$KG/.loki-checklist.json"; printf 'a\n' > "$KG/f.txt"
 git -C "$KG" add -A; git -C "$KG" commit -q -m base; KB="$(git -C "$KG" rev-parse HEAD)"
@@ -2573,6 +2575,14 @@ const go = async (line: string) => (await runChecklist([both], () => [line], { c
 const miss = await go("echo ok"), hit = await go("grep -q x");
 console.log("K8", miss.result, miss.detail.includes("fails on the change"), hit.result, hit.detail.startsWith("an added line matches"));' 2>&1)"
 has "V10 K8 an item with forbid_added and cmd: no forbidden line still runs the cmd, a forbidden line fails without it" "$KCM" "K8 fail true fail true"
+# K9 a cmd cut for stale dependencies keeps its forbid_added rule. Plant: verify.ts cutChecklist: `const go = fired.filter((it) => !isCut(it.id));` reads "K9 not_run ...".
+KCC="$(cd "$ROOT/loki-ts" && bun -e '
+import { runChecklist } from "./src/features/checklist.ts";
+import { cutChecklist } from "./src/engine10/stages/verify.ts";
+const both = { id: "both", trigger: {}, check: { forbid_added: "grep -q", cmd: "npm test" }, why: "w", taught_by: "t" } as never;
+const go = async (line: string) => { const c = cutChecklist([both], () => "deps stale"); let ran = 0; const r = c.settle(await runChecklist(c.go, () => [line], { changed: ["a.sh"], run: async () => { ran++; return { ok: true, cut: false, missing: false, out: "" }; }, runBase: async () => null })); return `${r.map((x) => x.result).join("+")} ${ran}`; };
+console.log("K9", await go("grep -q x"), await go("echo ok"));' 2>&1)"
+has "V10 K9 a cut cmd item: a forbidden line still fails it, no forbidden line reads not run, and the cmd never runs" "$KCC" "K9 fail 0 not_run 0"
 has "V10 K6 addedLines (real git): a modified tracked file fails at its diff line; an untracked file the change creates counts every line as added (fails at new.sh:3, a trigger.added item fires on it, lines numbered 1-3 with no phantom trailing line); an untracked symlink is never read" "$KU" 'K6 fail true {"lines":["grep -q x"],"nos":[4]} fail true trig-new [1,2,3] 0 end'
 # K7 one reader: the -U0 hunk numbering and the per-file added-lines read live only in features/self_review.ts (cold review of V10). Plant (reverted): a hunk
 # loop copied back into checklist.ts, or addedLineNumbers defined again in deep.ts, reads "K7 dup".
@@ -3556,7 +3566,7 @@ has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomple
 # server/work_index.ts (c0f6dd313: the Hub's list word and proof column for a piece of work; it sets no verdict, receipt, exit code or loki/receipt status).
 # mcp/tools_cp.ts and the Python SDK's types.py hand an agent the same list word the Hub shows; neither decides anything.
 F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_READY|receiptStatusOf|[!=]==? "TESTED"' -- . ':!tests' ':!docs' ':!CHANGELOG.md' 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')"
-F2_WANT="loki-ts/src/commands/acp.ts loki-ts/src/commands/issues_run.ts loki-ts/src/commands/verify_pr.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/label_v2.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/features/runner_entry.ts loki-ts/src/mcp/tools_cp.ts loki-ts/src/util/pr_lessons.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/result_lines.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/needs.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/proof_page.ts packages/control-plane/src/server/routes/verify.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/src/server/work_index.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/Checks.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/lib/model.ts sdk/python/loki_mode_sdk/types.py "
+F2_WANT="loki-ts/src/commands/acp.ts loki-ts/src/commands/issues_run.ts loki-ts/src/commands/verify_pr.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/label_v2.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/features/runner_entry.ts loki-ts/src/mcp/tools_cp.ts loki-ts/src/util/pr_lessons.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/result_lines.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/needs.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/proof_page.ts packages/control-plane/src/server/routes/verify.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/src/server/work_index.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/Checks.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/lib/model.ts sdk/python/loki_mode_sdk/types.py "
 # Once scripts/dev/split-hub-routes.ts has run, the needs card and the proof words are read from their own modules.
 if [ -f "$ROOT/packages/control-plane/src/server/routes/needs_page.ts" ]; then
     F2_UI=packages/control-plane/ui/src/components
@@ -5325,6 +5335,7 @@ printf '#!/bin/bash\nfor a in "$@"; do [ "$p" = 1 ] && { printf "%%s" "$a" > "$R
 rev() { (cd "$RE/repo" && env LOKI_CLAUDE_CLI="$RE/bin/claude" PATH="$RE/bin:$FIX/bin:$PATH" RE_LOG="$RE/log-$1" E2E_STUB_REVIEW=FLAG E2E_STUB_REVIEW_EXTRA="$2" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" review eval "${@:3}" 2>&1); }
 mkdir -p "$RE/log-b" "$RE/log-a" "$RE/log-a2" "$RE/log-B"
 RE_OUT="$(rev b x build --out "$RE/cases" --healthy 2)"; RE_BRC=$?
+rev b x permit --all --cases "$RE/cases" >/dev/null
 RE_A="$(rev a "DEFECT: calc.ts:7 sub adds instead of subtracting" run --cases "$RE/cases" --arm A --runs 3 --out "$RE/resA")"; RE_ARC=$?
 RE_A2="$(rev a2 "DEFECT: calc.ts:7 sub adds instead of subtracting" run --cases "$RE/cases" --arm A --runs 3 --out "$RE/resA2")"
 RE_B="$(rev B "[Important] calc.ts:9: sub adds instead of subtracting" run --cases "$RE/cases" --arm B --runs 2 --out "$RE/resB")"; RE_BBRC=$?
@@ -6762,6 +6773,14 @@ leg("JE11 every reply is at most three short sentences without a folder, a run i
 // JE12
 { const ev = await at("engine10/events.ts"), e = (seq: number, type: string, stage: string | null, data: object = {}) => ({ v: 1, seq, ts: "2026-12-20T00:00:00Z", run: "r", type, stage, data }), late = ev.fold([e(0, "stage.started", "intake"), e(1, "cost", "intake", { usd: 0.1 }), e(2, "stage.completed", "intake", { base_sha: "b" }), e(3, "cost", "intake", { usd: 0.1 })]).stages.intake, again = ev.fold([e(0, "stage.completed", "verify", { n: 1 }), e(1, "stage.started", "verify"), e(2, "heartbeat", "verify")]).stages.verify;
 leg("JE12 a cost that arrives after a stage ended does not hide its record (a run whose base was lost tried to publish nothing)", late.type === "stage.completed" && late.data.base_sha === "b" && again.type === "heartbeat", [late, again]); }
+// JE13
+{ const ev = await at("engine10/events.ts"), e = (seq: number, type: string, data: object = {}) => ({ v: 1, seq, ts: "2026-12-20T00:00:00Z", run: "r", type, stage: null, data }), f = ev.fold([e(0, "run.completed", { verdict: "NOT_PROVEN" }), e(1, "run.resumed")]);
+const p = ev.fold([e(0, "run.completed", { verdict: "NOT_PROVEN" }), e(1, "run.resumed", { phase: "publish" })]);
+leg("JE13 a run that goes on is not shown with the end it had before; a publish resume keeps it", f.run.completed === null && f.run.verdict === null && p.run.completed !== null && p.run.verdict === "NOT_PROVEN", [f.run, p.run]); }
+// JE14: the disk fills in the middle of a line (the file size limit stands for it, its signal ignored)
+{ const log = join(D, "full.jsonl"), child = join(D, "full.ts"); writeFileSync(child, `const { EventLog } = await import(${JSON.stringify(join(root, "loki-ts/src/engine10/events.ts"))}); const l = new EventLog(${JSON.stringify(log)}, "r"); l.append("run.started", null, {}); try { l.append("run.started", null, { pad: "x".repeat(40000) }); console.log("wrote"); } catch { console.log("threw"); }`);
+const r = Bun.spawnSync(["bash", "-c", `trap '' XFSZ; ulimit -f 8; exec "${process.execPath}" "${child}"`]), text = readFileSync(log, "utf8");
+leg("JE14 a line that does not fit is not left half written, and the writer is told", r.stdout.toString().trim() === "threw" && text.endsWith("\n") && text.split("\n").length === 2, [r.stdout.toString(), r.stderr.toString().slice(0, 200), text.length]); }
 // JE7
 const home = join(D, "hubhome"), seen: { path: string; host: string | null; auth: string | null }[] = [], token = "5".repeat(64); mkdirSync(join(home, ".loki", "control"), { recursive: true }); writeFileSync(join(home, ".loki", "control", "token"), token + "\n", { mode: 0o600 });
 const answer = (req: Request): Response => { const u = new URL(req.url); seen.push({ path: u.pathname, host: req.headers.get("host"), auth: req.headers.get("authorization") }); return Response.json({ measured_usd_micros: 1, tokens: 1, runs: 1, unpriced_runs: 0 }); };
@@ -6782,7 +6801,7 @@ TS
 JEO="$JEO
 $(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$JE/unit.ts" "$ROOT" "$JE" 2>&1)"
 while IFS= read -r line; do case "$line" in "OK "*) ok "joins ${line#OK }" ;; "NO "*) bad "joins ${line#NO }" ;; esac; done <<< "$JEO"
-[ "$(grep -c '^OK ' <<< "$JEO")" = 31 ] || { bad "joins: $(grep -c '^OK ' <<< "$JEO") of 31 legs of the ends passed"; grep -v '^OK \|^NO \|^REFUSED' <<< "$JEO" | tail -8 | cut -c1-300 | sed 's/^/    | /'; }
+[ "$(grep -c '^OK ' <<< "$JEO")" = 33 ] || { bad "joins: $(grep -c '^OK ' <<< "$JEO") of 33 legs of the ends passed"; grep -v '^OK \|^NO \|^REFUSED' <<< "$JEO" | tail -8 | cut -c1-300 | sed 's/^/    | /'; }
 # ---- LANE 1 legs (12.0.0) end ----
 
 # ---- LANE 2 legs (12.0.0) begin ----
@@ -7159,6 +7178,20 @@ console.log("CUT", n, JSON.stringify(seen));
 const blindTest = join(R, "loki_wall_x.test.ts"), D3 = join(D, "m3"); let back = ""; mkdirSync(D3, { recursive: true }); stages.verify = st("verify", async () => { try { back = readFileSync(blindTest, "utf8"); } catch { back = "missing"; } return { status: "completed", data: { checks: [], failures_grouped: [], not_proven: [] } }; });
 await m.runMachine({ ...ctx, repoDir: R, runDir: D3, deep: false, capS: 2000, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now() } } as never, { load: async (x: string) => (stages[x] ?? null) as never, flow: ["verify"] as never, startedAtMs: Date.now(), restored: { implement: { exit: "done" }, wall: { files: [{ path: "loki_wall_x.test.ts" }], readOnlyFiles: [{ path: blindTest, content: "blind" }] } } as never });
 console.log("BACK", back);
+// a skipped stage keeps what it left unproven when the run goes on
+const D4 = join(D, "m4"); let kept: unknown = null; mkdirSync(D4, { recursive: true }); const row = (seq: number, type: string, stage: string, data: object) => JSON.stringify({ v: 1, seq, ts: "2026-12-20T00:00:00Z", run: "e10-part", type, stage, data }) + "\n";
+writeFileSync(join(D4, "events.jsonl"), row(0, "stage.skipped", "wall", { not_proven: ["Wall not run"] }));
+stages.verify = { ...st("verify", async () => ({ status: "completed", data: {} })), run: async (c: { outputs: () => Record<string, { not_proven?: unknown }> }) => { kept = c.outputs().wall?.not_proven; return { status: "completed", data: { checks: [], failures_grouped: [], not_proven: [] } }; } };
+await m.runMachine({ ...ctx, repoDir: R, runDir: D4, deep: false, capS: 2000, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now() } } as never, { load: async (x: string) => (stages[x] ?? null) as never, flow: ["verify"] as never, startedAtMs: Date.now(), restored: { implement: { exit: "done" } } as never });
+console.log("SKIPKEPT", JSON.stringify(kept));
+// a run stopped in implement goes on: the wall's base reading is taken on a copy of the base, never on the half-built tree
+const { hooks } = await import(`${S}/engine10/hooks.ts`), D5 = join(D, "m5"); let read = "none"; mkdirSync(D5, { recursive: true }); writeFileSync(join(D5, "events.jsonl"), row(0, "stage.started", "implement", {}));
+hooks.wall = { snapshotTree: async () => join(D, "never"), changedSinceBase: () => [], manifests: /x^/ } as never;
+stages.wall = { ...st("wall", async () => { read = "tree"; return { status: "completed", data: {} }; }), split: { author: async () => ({ kind: "files", contents: new Map(), targetDir: join(R, "t") }), install: (_c: unknown, _a: unknown, base: string) => { read = base === R ? "tree" : "copy"; return { status: "completed", data: { base_run: {} } }; } } };
+process.env.LOKI_E10_WALL = "1";
+await m.runMachine({ ...ctx, repoDir: R, runDir: D5, baseSha: git(R, "rev-parse", "HEAD"), deep: false, capS: 2000, sessions: { run: async () => ({ exit: 0, markers: {}, durationS: 0 }) }, tests: {}, cost: { read: () => ({ usd: 0, inputTokens: 0, outputTokens: 0 }) }, clock: { now: () => Date.now() } } as never, { load: async (x: string) => (stages[x] ?? null) as never, flow: [["wall"], "implement", "verify"] as never, startedAtMs: Date.now(), restored: { intake: {}, plan: {} } as never });
+delete process.env.LOKI_E10_WALL;
+console.log("WALLBASE", read);
 // the fix loop, no cap: every round fails the same way; grow adds one more passing check a round, flat adds none. The stand-in gives up after 12 rounds.
 const { noProgressRounds } = await import(`${S}/engine10/types.ts`);
 for (const mode of ["grow", "flat"]) {
@@ -7192,6 +7225,8 @@ has "C9 the same with no added check" "$HU" "LOOP flat stalled true"
 # plant: drop the CANCELLED_STOP lines in machine.ts (the end reads fatal:quota_exhausted, which a runner takes for spent credit)
 has "C8 a cancel while waiting for provider credit ends the run as cancelled, after one session" "$HU" "QUOTACANCEL cancelled by request 1 1"
 has "blind tests: a run stopped inside a fix round has them back in the tree before its next check" "$HU" "BACK blind"
+has "resume: a skipped stage keeps its NOT PROVEN lines" "$HU" 'SKIPKEPT ["Wall not run"]'
+has "resume: the wall reads its base on a copy, never on the half-built tree" "$HU" "WALLBASE copy"
 # CUT 3 since 13.21.0: the cut verify after the rewrite, then the one full pass on the final commit, which is cut too
 has "commit hook H9: when the verify after the hook's rewrite does not end, the label says so" "$HU" 'CUT 3 ["the files changed around the commit (the repository'"'"'s commit hook) and Loki did not finish checking them again"]'
 # A TEST THAT NEEDS A DATABASE PROVES THE CHANGE TOO, and what the result says is left (FireLater#129: Loki started the database for the check, not for the same
@@ -7476,6 +7511,9 @@ TS
 L4U="$(cd "$ROOT/loki-ts" && HOME=/Users/ann L4_LOG="$T/l4/log" L4_LABELS="$T/l4/labels" L4_PR="$T/l4/pr.json" L4_BODY="$T/l4/body.md" PATH="$T/l4/bin:$PATH" bun "$T/l4/unit.ts" "$ROOT" "$T/l4" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$L4U" || { bad "one result: the unit script crashed"; tail -6 <<< "$L4U" | sed 's/^/    | /'; }
 while IFS= read -r line; do case "$line" in "OK "*) ok "one result, ${line#OK }" ;; "NO "*) bad "one result, ${line#NO }" ;; esac; done <<< "$L4U"
+# The Details line's dollars come from the run's own cost events only (reviewers and judges are not in them), so it says so.
+LPL="$(cd "$ROOT/loki-ts" && bun -e 'const o = await import("./src/engine10/output.ts"); console.log(o.longestPartLine([{ type: "stage.completed", stage: "implement", data: { duration_s: 60 } }, { type: "cost", stage: "implement", data: { usd: 0.4 } }]));' 2>&1)"
+grep -q "0.40 of 0.40 dollars in the run's own sessions" <<< "$LPL" && ok "the longest part's dollars are named as the run's own sessions, not its total" || bad "longest part line: $LPL"
 # Every res call above starts a line with its literal title. Require the exact roster, including order, instead of a second count to remember.
 L4_EXPECTED="$(sed -n 's/^res("\([^"]*\)",.*/OK \1/p' "$T/l4/unit.ts")"
 [ -n "$L4_EXPECTED" ] && [ "$(grep -c '^res(' "$T/l4/unit.ts")" = "$(sort -u <<< "$L4_EXPECTED" | wc -l | tr -d ' ')" ] && [ "$(grep '^OK ' <<< "$L4U")" = "$L4_EXPECTED" ] || bad "one result: missing, extra, repeated or out-of-order result (saw $(grep -c '^OK ' <<< "$L4U") passes)"

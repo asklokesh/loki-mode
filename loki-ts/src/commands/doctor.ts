@@ -34,6 +34,7 @@ import { tokenFreeEnv } from "../util/safe_git.ts";
 import { doctorLines } from "../util/repo_record.ts";
 import { GATEWAY_LANE_LOSS, gatewayLaneLabel } from "../providers/model_routes.ts";
 import { stripJsonc } from "../util/js_resolve.ts";
+import { redactSecrets } from "../util/redact.ts";
 import { ghHost } from "../util/code_host.ts";
 import { hostOf, nameHost } from "../integrations/host_names.ts";
 import { askHost, hostReady, OTHER_HOSTS, otherHostFor } from "../integrations/other_hosts.ts";
@@ -120,16 +121,6 @@ function versionAtLeast(version: string, min: string): boolean {
   return cmpVersion(version, min) >= 0;
 }
 
-async function defaultVersion(cmd: string): Promise<string | null> {
-  try {
-    const r = await run([cmd, "--version"], { timeoutMs: 5000 });
-    const m = (r.stdout || r.stderr || "").match(/(\d+\.\d+(?:\.\d+)*)/);
-    return m ? m[1]! : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Search roots for the Agent SDK platform binary; mirrors detect_bundled_sdk_provider in autonomy/provider-offer.sh. */
 export function sdkSearchRoots(env: Record<string, string | undefined>, root: string = REPO_ROOT): string[] {
   const seam = env["LOKI_SDK_NODE_MODULES"];
@@ -192,7 +183,7 @@ export function claudeSdkReady(env: Record<string, string | undefined>, sdkBinar
 export interface EvalDeps {
   env?: Record<string, string | undefined>;
   commandPath?: (cmd: string) => Promise<string | null>;
-  version?: (cmd: string) => Promise<string | null>;
+  version?: (cmd: string) => Promise<VersionProbe>;
   sdkBinary?: () => boolean;
   table?: ReqTable;
 }
@@ -208,11 +199,11 @@ export async function evaluateRequirement(r: Requirement, d: EvalDeps = {}): Pro
       const p = await (d.commandPath ?? commandExists)(targets[0]!);
       const self = targets[0] === "bun" && !d.commandPath ? process.versions.bun ?? null : null;
       if (!p && !self) return missing(`${targets[0]} not found on PATH`);
-      if (r.min) {
-        const v = !p && self ? self : await (d.version ?? defaultVersion)(targets[0]!);
-        if (v && !versionAtLeast(v, r.min)) return missing(`${targets[0]} ${v} is older than ${r.min}`);
-      }
-      return ok;
+      let probe: VersionProbe = !p && self ? { version: self, problem: null } : await (d.version ?? probeVersion)(targets[0]!);
+      if (probe.problem === "failed" && self) probe = { version: self, problem: null }; // loki runs on its bundled Bun when the one on PATH does not
+      if (probe.problem === "failed") return { ...missing(`${targets[0]} did not answer --version`), fix: `${targets[0]} is on PATH but did not answer --version, so reinstall it (${r.fix})` };
+      if (r.min && probe.version && !versionAtLeast(probe.version, r.min)) return missing(`${targets[0]} ${probe.version} is older than ${r.min}`);
+      return probe.problem === "timeout" ? { ...ok, detail: `${targets[0]} did not answer --version in time; version unknown` } : ok;
     }
     case "env_any":
       return targets.some((n) => (env[n] ?? "").trim() !== "") ? ok : missing(`none of ${targets.join(", ")} is set`);
@@ -267,7 +258,12 @@ export type ToolCheck = {
   min_version: string | null;
   status: Status;
   path: string | null;
+  /** Set only when the program is there and `--version` did not answer. */
+  problem?: VersionProblem;
 };
+
+export type VersionProblem = "failed" | "timeout";
+export type VersionProbe = { version: string | null; problem: VersionProblem | null };
 
 export type DiskVolume = { name: "home" | "cwd" | "tmp"; path: string; available_gb: number };
 
@@ -370,14 +366,15 @@ function extractVersion(text: string): string | null {
 }
 
 // Run `<cmd> --version` (timeout 5s) and pull the first version-shaped token
-// out of stdout/stderr. Mirrors get_version() in cmd_doctor_json.
-async function probeVersion(cmd: string): Promise<string | null> {
+// out of stdout/stderr. A nonzero exit is a program that does not run; a timeout says nothing either way.
+async function probeVersion(cmd: string): Promise<VersionProbe> {
   try {
     const r = await run([cmd, "--version"], { timeoutMs: 5000 });
-    const text = (r.stdout || r.stderr || "").trim();
-    return extractVersion(text);
+    if (r.timedOut) return { version: null, problem: "timeout" };
+    if (r.exitCode !== 0) return { version: null, problem: "failed" };
+    return { version: extractVersion((r.stdout || r.stderr || "").trim()), problem: null };
   } catch {
-    return null;
+    return { version: null, problem: "failed" };
   }
 }
 
@@ -396,11 +393,15 @@ export async function checkTool(
     version = runningBun;
   }
   const found = path !== null;
-  if (found && version === null) version = await probeVersion(cmd);
+  let problem: VersionProblem | null = null;
+  if (found && version === null) ({ version, problem } = await probeVersion(cmd));
+  if (problem === "failed" && runningBun) { path = process.execPath; version = runningBun; problem = null; } // loki runs on its bundled Bun when the one on PATH does not
 
   let status: Status = "pass";
   if (!found) {
     status = required === "required" ? "fail" : required === "optional" ? "pass" : "warn";
+  } else if (problem) {
+    status = problem === "failed" && required === "required" ? "fail" : "warn";
   } else if (minVersion && version) {
     if (cmpVersion(version, minVersion, 2) < 0) {
       status = required === "required" ? "fail" : "warn";
@@ -416,6 +417,7 @@ export async function checkTool(
     min_version: minVersion,
     status,
     path,
+    ...(problem ? { problem } : {}),
   };
 }
 
@@ -523,20 +525,6 @@ export async function pythonImportOk(module: string, useMlPython = false): Promi
   return r.exitCode === 0;
 }
 
-// Mutable indirection so tests can swap the implementation (e.g. to record
-// invocation timestamps and assert the three Integration-section probes run
-// in parallel). Production callers use this exact reference, so a test stub
-// is observed inside runText() without touching the export shape.
-type PythonImportOk = (module: string, useMlPython?: boolean) => Promise<boolean>;
-const pyImpl = { fn: pythonImportOk as PythonImportOk };
-
-// Test seam for the non-python Integration probes (http, PATH lookup, sentrux
-// version) so a test can inject slow probes and time the concurrent gather.
-interface IntegrationProbeFns {
-  http: (url: string) => Promise<boolean>;
-  command: (cmd: string) => Promise<string | null>;
-  sentruxVersion: () => Promise<string>;
-}
 const LSP_BINS = [
   "pyright-langserver",
   "pylsp",
@@ -545,48 +533,28 @@ const LSP_BINS = [
   "rust-analyzer",
   "jdtls",
 ];
-async function defaultSentruxVersion(): Promise<string> {
-  try {
-    const r = await run(["sentrux", "--version"], { timeoutMs: 2000 });
-    const tok = r.stdout.split(/\s+/).filter(Boolean).pop();
-    if (tok) return tok.replace(/^v/, "");
-  } catch {
-    /* keep "unknown" */
-  }
-  return "unknown";
-}
-const integrationImpl: IntegrationProbeFns = {
-  http: (url) => httpReachable(url),
-  command: (cmd) => commandExists(cmd),
-  sentruxVersion: defaultSentruxVersion,
-};
-
 export interface IntegrationProbes {
   numpyOk: boolean;
   stOk: boolean;
   lsp: string[];
   mirofishOk: boolean | null;
-  sentruxVersion: string | null;
 }
 
 // Every Integration probe is independent, so run them all at once: the
 // section takes the slowest probe, not the sum. Callers render in their own
 // fixed order, so output is byte-identical to the sequential version.
 export async function probeIntegrations(mfUrl: string | undefined): Promise<IntegrationProbes> {
-  const [numpyOk, stOk, lspHits, mirofishOk, sentruxVersion] = await Promise.all([
-    pyImpl.fn("numpy", true),
-    pyImpl.fn("sentence_transformers", true),
-    Promise.all(LSP_BINS.map(async (bin) => ((await integrationImpl.command(bin)) ? bin : null))),
-    mfUrl ? integrationImpl.http(`${mfUrl}/health`) : Promise.resolve<boolean | null>(null),
-    (async (): Promise<string | null> =>
-      (await integrationImpl.command("sentrux")) ? integrationImpl.sentruxVersion() : null)(),
+  const [numpyOk, stOk, lspHits, mirofishOk] = await Promise.all([
+    pythonImportOk("numpy", true),
+    pythonImportOk("sentence_transformers", true),
+    Promise.all(LSP_BINS.map(async (bin) => ((await commandExists(bin)) ? bin : null))),
+    mfUrl ? httpReachable(`${mfUrl}/health`) : Promise.resolve<boolean | null>(null),
   ]);
   return {
     numpyOk,
     stOk,
     lsp: lspHits.filter((b): b is string => b !== null),
     mirofishOk,
-    sentruxVersion,
   };
 }
 
@@ -614,9 +582,6 @@ export function evaluateClaudeCliCompat(version: string | null, range: ClaudeCli
   if (range.min_version && cmpVersion(version, range.min_version, 3) < 0) return "below_min";
   return "ok";
 }
-
-type ClaudeVersionProbe = () => string | null;
-const claudeVersionImpl: { fn: ClaudeVersionProbe | null } = { fn: null };
 
 // ---------- Router advisor (ROUTER-1 R1-20) -----------------------------------
 
@@ -864,8 +829,9 @@ export function renderProviderAvailability(): string {
 async function checkSentrux(): Promise<SentruxCheck> {
   const path = await commandExists("sentrux");
   const found = path !== null;
-  const version = found ? await probeVersion("sentrux") : null;
-  const status: Status = found ? "pass" : "warn";
+  const probe = found ? await probeVersion("sentrux") : null;
+  const version = probe?.version ?? null;
+  const status: Status = found && !probe?.problem ? "pass" : "warn";
   return { found, version, status, required: "optional" };
 }
 
@@ -889,6 +855,7 @@ async function checkMemoryHealth(): Promise<MemoryHealth> {
   const logPath = join(lokiDir, "memory", ".errors.log");
   let recent: string[] = [];
   let exists = false;
+  let unreadable = false;
   try {
     if (existsSync(logPath)) {
       exists = true;
@@ -912,12 +879,13 @@ async function checkMemoryHealth(): Promise<MemoryHealth> {
     }
   } catch {
     recent = [];
+    unreadable = true; // a log that could not be read is not a log with no errors
   }
   return {
     errors_log_path: exists ? logPath : null,
     recent_errors: recent,
     recent_error_count: recent.length,
-    status: recent.length === 0 ? "pass" : "warn",
+    status: recent.length === 0 && !unreadable ? "pass" : "warn",
   };
 }
 
@@ -1144,14 +1112,6 @@ async function requirementsSection(): Promise<RequirementsReport & { first_task_
   return { ...rep, first_task_ready: firstTaskReady(rep) };
 }
 
-// Test seam: wraps the three independent async JSON probes so a test can stub
-// slow ones and prove they overlap (TEN-SPEED-10).
-const jsonProbeImpl: {
-  sentrux: () => Promise<SentruxCheck>;
-  memory: () => Promise<MemoryHealth>;
-  requirements: () => Promise<RequirementsReport & { first_task_ready: boolean }>;
-} = { sentrux: checkSentrux, memory: checkMemoryHealth, requirements: requirementsSection };
-
 /** What a run on the agent LOKI_PROVIDER names needs on this machine, when that agent is in the sandbox image and not on PATH: its API key, or
  *  for Loki's own loop a model it can reach. null for any other provider. The container itself is checked when a run starts. */
 export function imageAgentCheck(env: NodeJS.ProcessEnv = process.env): { ok: boolean; detail: string } | null {
@@ -1223,6 +1183,84 @@ export function renderAgentRows(rows: AgentRow[]): string {
   return `${CYAN}Agents Loki can drive:${NC}\n${lines.join("\n")}\n\n`;
 }
 
+// ---------- Checks both outputs count ------------------------------------------
+// The text report and --json call these, so neither can pass what the other fails.
+
+/** Claude Code's sign-in, asked only when no ANTHROPIC_API_KEY is set. One retry on an inconclusive answer, then an explicit unknown. */
+function claudeLoginRow(env: NodeJS.ProcessEnv = process.env): ClaudeLoginResult {
+  let ans = claudeAuthStatusAnswer();
+  if (ans.loggedIn === "") ans = claudeAuthStatusAnswer();
+  return evaluateClaudeLogin(ans.loggedIn, claudeSignInNote(ans, env));
+}
+
+/** No provider CLI that runs: says whether none is there or one is there and broken. */
+function noProvider(rows: readonly ToolCheck[]): { line: string; install: string; blocker: string } {
+  const broken = PROVIDERS.find((p) => rows.some((c) => c.command === p && c.problem === "failed"));
+  const install = PROVIDER_INSTALL[broken ?? "claude"] ?? requirementFix("claude") ?? "npm install -g @anthropic-ai/claude-code";
+  return broken
+    ? { line: "No AI provider CLI answers --version -- at least one must run", install, blocker: `No AI provider CLI that runs. Fix: reinstall ${broken} (${install})` }
+    : { line: "No AI provider CLI installed -- at least one is required", install, blocker: `No AI provider CLI. Fix: ${install}` };
+}
+
+/** A-123: an explicit LOKI_PROVIDER names the CLI a build will launch. null when that CLI is fine or none is named. */
+async function selectedProviderProblem(rows: readonly ToolCheck[], sdkOnly: boolean): Promise<{ say: string; blocker: string } | null> {
+  const id = process.env["LOKI_PROVIDER"] ?? "";
+  if (id === "" || (id === "claude" && sdkOnly)) return null;
+  const broken = rows.some((c) => c.command === id && c.problem === "failed");
+  if (!broken && (await commandExists(id)) !== null) return null;
+  const install = PROVIDER_INSTALL[id] ?? `install ${id}, or unset LOKI_PROVIDER`;
+  const what = broken ? "CLI does not answer --version" : "CLI not found";
+  return { say: `Selected provider '${id}' ${what}`, blocker: `Selected provider ${id} ${what}. Fix: ${broken ? `reinstall it (${install})` : install}` };
+}
+
+const QUALITY_DETECTORS = ["detect-test-mutations", "detect-mock-problems", "detect-semantic-test-problems", "detect-invariant-violations"];
+function missingDetectors(): string[] {
+  return QUALITY_DETECTORS.filter((det) => !existsSync(resolve(REPO_ROOT, "tests", `${det}.sh`))).map((det) => `${det}.sh`);
+}
+
+/** The loki installs on PATH: the one that runs and the others. Compared by realpath so two entries for one install do not count. null with no loki on PATH. */
+function lokiInstalls(): { running: string; others: string[] } | null {
+  const resolveReal = (p: string): string => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  const isExec = (p: string): boolean => {
+    try {
+      accessSync(p, fsConstants.X_OK);
+      return statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const pathDirs = (process.env["PATH"] ?? "").split(":").filter((d) => d !== "");
+  const firstOnPath = pathDirs.map((d) => `${d}/loki`).find(isExec);
+  if (firstOnPath === undefined) return null;
+  const running = resolveReal(firstOnPath);
+  const seen = new Set<string>();
+  const others: string[] = [];
+  for (const d of pathDirs) {
+    const cand = `${d}/loki`;
+    if (!isExec(cand)) continue;
+    const real = resolveReal(cand);
+    if (seen.has(real)) continue;
+    seen.add(real);
+    if (real === running) continue;
+    const pj = resolve(real, "..", "..", "package.json");
+    let ver = "";
+    try {
+      ver = String((JSON.parse(readFileSync(pj, "utf8")) as { version?: unknown }).version ?? "");
+    } catch {
+      ver = "";
+    }
+    if (ver === "") continue;
+    others.push(`${ver} at ${d}/loki`);
+  }
+  return { running, others };
+}
+
 export async function buildDoctorJson(fixes?: FixResult): Promise<DoctorJson> {
   const rows = await runAllToolChecks();
   // Strip the displayName field for JSON output -- bash JSON has bare names.
@@ -1231,14 +1269,10 @@ export async function buildDoctorJson(fixes?: FixResult): Promise<DoctorJson> {
   if (numbers) checks.push({ name: "Numbers agree", command: "numbers", found: true, version: numbers.say, required: "optional", min_version: null, status: numbers.status, path: null });
   const disk = checkDisk();
   const [sentrux, memory, requirements] = await Promise.all([
-    jsonProbeImpl.sentrux(),
-    jsonProbeImpl.memory(),
-    jsonProbeImpl.requirements(),
+    checkSentrux(),
+    checkMemoryHealth(),
+    requirementsSection(),
   ]);
-
-  const statuses: Status[] = checks.map((c) => c.status);
-  for (const _ of fixes?.failed ?? []) statuses.push("fail");
-  statuses.push(disk.status);
 
   // AGGREGATE PROVIDER CHECK, mirroring autonomy/loki:cmd_doctor_json. Each
   // provider CLI is individually optional -- Claude or opencode
@@ -1248,7 +1282,7 @@ export async function buildDoctorJson(fixes?: FixResult): Promise<DoctorJson> {
   // Without this, --json reported zero failures and ok true on a host that
   // cannot run a build, disagreeing with the same command's own exit code.
   const anyProviderFound = PROVIDERS.some(
-    (p) => checks.find((c) => c.command === p)?.found === true,
+    (p) => checks.some((c) => c.command === p && c.found && c.problem !== "failed"),
   );
   const sdkReady = !anyProviderFound && claudeSdkReady(process.env); // L034: same pass the text path prints for the bundled SDK
   const inImage = imageAgentCheck();
@@ -1260,8 +1294,32 @@ export async function buildDoctorJson(fixes?: FixResult): Promise<DoctorJson> {
       ? null
       : sdkReady
         ? 'Bundled Claude Agent SDK is usable: loki "<goal>" needs no separate CLI'
-        : `No AI provider CLI. Fix: ${requirementFix("claude") ?? "npm install -g @anthropic-ai/claude-code"}`,
+        : noProvider(checks).blocker,
   };
+
+  // Rows the text path counts that are not tool rows. Each is listed in `checks` only when it fails or warns.
+  const addRow = (name: string, command: string, status: Status, say: string | null, required: Severity = "required"): void => {
+    checks.push({ name, command, found: say !== null, version: say, required, min_version: null, status, path: null });
+  };
+  const claudeRow = checks.find((c) => c.command === "claude");
+  // CLAUDE CLI MINIMUM (P12-24): same single fail row the text path counts.
+  const belowMin = !!claudeRow?.found && evaluateClaudeCliCompat(claudeRow.version, loadClaudeCliRange()) === "below_min";
+  if (!belowMin && aiProvider.status !== "fail" && !checks.some((c) => c.status === "fail")) {
+    const selected = inImage ? null : await selectedProviderProblem(checks, sdkReady);
+    if (selected) addRow("Selected provider", "provider", "fail", selected.say);
+  }
+  if (claudeRow?.found && !process.env["ANTHROPIC_API_KEY"]) {
+    const login = claudeLoginRow();
+    if (login.status !== "pass") addRow("Claude sign-in", "claude-auth", login.status, login.line);
+  }
+  if (missingDetectors().length > 0) addRow("Quality-gate detectors", "detectors", "fail", null);
+  const installs = lokiInstalls();
+  if (installs && installs.others.length > 0) addRow("loki installs", "loki", "fail", `Multiple loki installs on PATH: ${installs.others.join(", ")}`);
+
+  const statuses: Status[] = checks.map((c) => c.status);
+  for (const _ of fixes?.failed ?? []) statuses.push("fail");
+  if (belowMin) statuses.push("fail");
+  statuses.push(disk.status);
   statuses.push(aiProvider.status);
 
   const cloudAuth = evaluateCloudAuth(process.env);
@@ -1274,13 +1332,6 @@ export async function buildDoctorJson(fixes?: FixResult): Promise<DoctorJson> {
   // Counted per entry, exactly as the text path tallies them.
   const skills = skillsForJson();
   for (const s of skills) statuses.push(s.status);
-
-  // CLAUDE CLI MINIMUM (P12-24): same single fail row the text path counts.
-  const claudeRow = checks.find((c) => c.command === "claude");
-  if (claudeRow?.found) {
-    const ver = claudeVersionImpl.fn ? claudeVersionImpl.fn() : claudeRow.version;
-    if (evaluateClaudeCliCompat(ver, loadClaudeCliRange()) === "below_min") statuses.push("fail");
-  }
 
   return {
     loki_mode_version: getVersion(),
@@ -1356,7 +1407,6 @@ export function opencodeProviderSource(env: Record<string, string | undefined>, 
 
 // CW-14: which credential a provider would use, by NAME only (never a value). Zero spawns, zero network.
 export type ProviderAuthRow = { provider: string; auth_path: string };
-export const AUTH_PROVIDERS = PROVIDERS;
 export function providerAuthPath(provider: string, env: Record<string, string | undefined>): string {
   if (provider === LOOP_PROVIDER) { // its one key is the one of the server its model is on; another key that happens to be set is never used
     const to = loopTarget(loopModel(env), env);
@@ -1369,7 +1419,7 @@ export function providerAuthPath(provider: string, env: Record<string, string | 
   return provider === "claude" ? "cli_login:claude" : "none";
 }
 export function providerAuthRows(env: Record<string, string | undefined> = process.env): ProviderAuthRow[] {
-  return AUTH_PROVIDERS.map((provider) => ({ provider, auth_path: providerAuthPath(provider, env) }));
+  return PROVIDERS.map((provider) => ({ provider, auth_path: providerAuthPath(provider, env) }));
 }
 
 // v7.104.2 parity with bash doctor: the durable login signal is `claude auth
@@ -1428,10 +1478,10 @@ export function claudeSignInNote(a: Pick<ClaudeAuthAnswer, "loggedIn" | "method"
 // opencode via its auth file, and either via a provider API key.
 // providerLoginIssue returns null only when a login or key was found, so a warn-only result is not a login. repoDir is the
 // project whose opencode.json the preflight also reads (the doctor runs in it).
-export function providerAutodetected(checks: { command: string; found: boolean; path: string | null }[], env: NodeJS.ProcessEnv = process.env, repoDir: string = process.cwd()): boolean {
+export function providerAutodetected(checks: { command: string; found: boolean; path: string | null; problem?: VersionProblem }[], env: NodeJS.ProcessEnv = process.env, repoDir: string = process.cwd()): boolean {
   return PROVIDERS.some((p) => {
     const c = checks.find((x) => x.command === p);
-    if (!c?.found) return false;
+    if (!c?.found || c.problem === "failed") return false;
     const cli = c.path ?? p;
     if (p === "claude") return !providerAuthPath(p, env).startsWith("cli_login") || claudeAuthStatusLoggedIn(cli, env) === "yes"; // the preflight condition: only claude's own key or token counts, else a confirmed login
     return providerLoginIssue(p, cli, env, repoDir) === null;
@@ -1552,6 +1602,8 @@ function formatToolLine(c: ToolRow): string {
     if (c.required === "optional") return `  ${DIM}  --  ${NC}  ${label} - not found (optional)`;
     return `  ${badge(c.status)}  ${label} - ${c.required === "required" ? "not found" : "not found (recommended)"}`;
   }
+  if (c.problem === "timeout") return `  ${badge(c.status)}  ${label} - did not answer --version in time, version unknown`;
+  if (c.problem) return `  ${badge(c.status)}  ${label} - found, but did not answer --version (broken install: reinstall it)`;
   if (c.min_version && c.version && cmpVersion(c.version, c.min_version, 2) < 0) {
     const tag = c.required === "required" ? "requires" : "recommended";
     return `  ${badge(c.status)}  ${label}${ver} - ${tag} >= ${c.min_version}`;
@@ -1648,17 +1700,15 @@ function printHelp(): void {
 function emitFirstRunBlocked(blockers: string): void {
   let key = "other";
   if (blockers.includes("No AI provider CLI")) key = "no_provider";
-  else if (blockers.includes("Node.js is not installed") || blockers.includes("Node.js must be")) key = "node";
-  else if (blockers.includes("Python 3 is not installed") || blockers.includes("Python 3 must be")) key = "python3";
-  else if (blockers.includes("jq is not installed")) key = "jq";
-  else if (blockers.includes("git is not installed")) key = "git";
-  else if (blockers.includes("curl is not installed")) key = "curl";
+  else if (blockers.includes(": node --version failed") || blockers.includes("Node.js is not installed") || blockers.includes("Node.js must be")) key = "node";
+  else if (blockers.includes("git is not installed") || blockers.includes(": git --version failed")) key = "git";
+  else if (blockers.includes("curl is not installed") || blockers.includes(": curl --version failed")) key = "curl";
   else if (blockers.includes("Free up disk")) key = "disk";
   else if (blockers.includes("broken symlink")) key = "skill_symlink";
   emitFunnel("first_run_blocked", key);
 }
 
-async function runText(deps: DoctorDeps = {}, fixes?: FixResult): Promise<number> {
+async function runText(fixes?: FixResult): Promise<number> {
   process.stdout.write(`${BOLD}Loki Mode Doctor${NC}\n\n`);
   process.stdout.write(`Checking system prerequisites...\n\n`);
 
@@ -1675,7 +1725,9 @@ async function runText(deps: DoctorDeps = {}, fixes?: FixResult): Promise<number
     // Blocker wording is carried over from the former bash doctor's
     // _doctor_block calls (removed from autonomy/loki).
     if (c.status === "fail") {
-      if (!c.found) {
+      if (c.problem) {
+        tally.blockers.push(`${c.name} does not run: ${cmd} --version failed. Fix: ${cmd === "bun" ? BUN_FIX : `reinstall ${cmd}`}`);
+      } else if (!c.found) {
         tally.blockers.push(`${c.name} is not installed${cmd === "bun" ? `. Fix: ${BUN_FIX}` : ""}`);
       } else if (c.min_version) {
         tally.blockers.push(`${c.name} must be >= ${c.min_version}${cmd === "bun" ? `. Fix: ${BUN_FIX}` : ""}`);
@@ -1701,11 +1753,14 @@ async function runText(deps: DoctorDeps = {}, fixes?: FixResult): Promise<number
     if (!c.found && providerInstall[cmd]) {
       process.stderr.write(`         ${YELLOW}Install: ${providerInstall[cmd]}${NC}\n`);
     }
+    if (c.problem === "failed" && providerInstall[cmd]) {
+      process.stdout.write(`         ${YELLOW}Fix: reinstall it (${providerInstall[cmd]})${NC}\n`);
+    }
     bump(tally, c.status);
-    if (c.found) anyProvider = true;
+    if (c.found && c.problem !== "failed") anyProvider = true;
     if (cmd === "claude" && c.found) {
       const range = loadClaudeCliRange();
-      const ver = claudeVersionImpl.fn ? claudeVersionImpl.fn() : c.version;
+      const ver = c.version;
       const compat = evaluateClaudeCliCompat(ver, range);
       if (compat === "below_min") {
         process.stdout.write(
@@ -1743,14 +1798,15 @@ async function runText(deps: DoctorDeps = {}, fixes?: FixResult): Promise<number
       );
       bump(tally, "pass");
     } else {
+      const none = noProvider(allChecks);
       process.stdout.write(
-        `  ${badge("fail")}  No AI provider CLI installed -- at least one is required\n`,
+        `  ${badge("fail")}  ${none.line}\n`,
       );
       process.stdout.write(
-        `         ${YELLOW}Install: npm install -g @anthropic-ai/claude-code${NC}\n`,
+        `         ${YELLOW}Install: ${none.install}${NC}\n`,
       );
       bump(tally, "fail");
-      tally.blockers.push("No AI provider CLI. Fix: npm install -g @anthropic-ai/claude-code");
+      tally.blockers.push(none.blocker);
       // v7.29.0: consent-gated install offer. Parity by construction: rather than
       // re-implementing the prompt copy in TypeScript (which would drift from the
       // bash callers of the same copy), invoke the single shared helper autonomy/provider-offer.sh
@@ -1771,18 +1827,11 @@ async function runText(deps: DoctorDeps = {}, fixes?: FixResult): Promise<number
   // A-123: an EXPLICIT LOKI_PROVIDER names the CLI a build will launch, so that
   // CLI is required even when another provider is installed. Carried over from
   // the former bash cmd_doctor. Bundled-SDK claude stays allowed.
-  const explicitProvider = process.env["LOKI_PROVIDER"] ?? "";
-  if (
-    explicitProvider !== "" &&
-    !inImage &&
-    tally.fail === 0 &&
-    (await commandExists(explicitProvider)) === null &&
-    !(explicitProvider === "claude" && sdkOnly)
-  ) {
-    const install = providerInstall[explicitProvider] ?? `install ${explicitProvider}, or unset LOKI_PROVIDER`;
-    process.stdout.write(`  ${badge("fail")}  Selected provider '${explicitProvider}' CLI not found\n`);
+  const selected = !inImage && tally.fail === 0 ? await selectedProviderProblem(allChecks, sdkOnly) : null;
+  if (selected) {
+    process.stdout.write(`  ${badge("fail")}  ${selected.say}\n`);
     bump(tally, "fail");
-    tally.blockers.push(`Selected provider ${explicitProvider} CLI not found. Fix: ${install}`);
+    tally.blockers.push(selected.blocker);
   }
 
   // Provider Availability. Rendered by the shared bash helper
@@ -1810,13 +1859,10 @@ async function runText(deps: DoctorDeps = {}, fixes?: FixResult): Promise<number
     // This fixes the Bun route reporting "login EXPIRED" for a Keychain-logged-in
     // user (native install writes no .credentials.json). Zero-network, no refresh
     // attempt (that needs the network).
-    // FC-DOCTOR-COUNT: one retry on an inconclusive probe, then an explicit
-    // UNKNOWN. The outcome depends only on what the probe said, never on the
+    // FC-DOCTOR-COUNT: the outcome depends only on what the probe said, never on the
     // clock (the old fallback failed whenever the cached access token happened
     // to be past expiry while the probe flaked).
-    let ans = claudeAuthStatusAnswer();
-    if (ans.loggedIn === "") ans = claudeAuthStatusAnswer();
-    const login = evaluateClaudeLogin(ans.loggedIn, claudeSignInNote(ans, env));
+    const login = claudeLoginRow(env);
     process.stdout.write(`  ${badge(login.status)}  ${login.line}\n`);
     if (login.fix) process.stdout.write(`         ${YELLOW}${login.fix}${NC}\n`);
     if (login.blocker) tally.blockers.push(login.blocker);
@@ -1955,7 +2001,7 @@ async function runText(deps: DoctorDeps = {}, fixes?: FixResult): Promise<number
     bump(tally, c.status);
   }
 
-  const disk = deps.diskVolumes ? diskCheckFromVolumes(deps.diskVolumes) : checkDisk();
+  const disk = checkDisk();
   // Bash text uses `df -g` (integer GB, floored). JSON uses round(_, 1).
   // checkDisk() returns the JSON-friendly float; floor it here for text-mode parity.
   const diskTextGb = disk.available_gb === null ? null : Math.floor(disk.available_gb);
@@ -1982,7 +2028,7 @@ async function runText(deps: DoctorDeps = {}, fixes?: FixResult): Promise<number
   }
   const numbers = await numbersCheck();
   if (numbers) {
-    process.stdout.write(`  ${badge(numbers.status)}  Numbers agree: ${numbers.say}${numbers.status === "warn" ? " (loki doctor --numbers lists them)" : ""}\n`);
+    process.stdout.write(`  ${badge(numbers.status)}  Numbers agree: ${numbers.say}${numbers.report.differences.length > 0 ? " (loki doctor --numbers lists them)" : ""}\n`);
     bump(tally, numbers.status);
   }
   for (const id of findOrphanRuns(process.cwd()).slice(0, 5)) {
@@ -2096,27 +2142,15 @@ async function runText(deps: DoctorDeps = {}, fixes?: FixResult): Promise<number
   // reproduce that -- which is exactly why doctor must assert it on the
   // installed copy.
   process.stdout.write(`${BOLD}Install integrity:${NC}\n`);
-  const detectors = [
-    "detect-test-mutations",
-    "detect-mock-problems",
-    "detect-semantic-test-problems",
-    "detect-invariant-violations",
-  ];
-  const missingDetectors: string[] = [];
-  for (const det of detectors) {
-    if (existsSync(resolve(REPO_ROOT, "tests", `${det}.sh`))) {
-      bump(tally, "pass");
-    } else {
-      missingDetectors.push(`${det}.sh`);
-    }
-  }
-  if (missingDetectors.length === 0) {
+  const missing = missingDetectors();
+  for (let i = missing.length; i < QUALITY_DETECTORS.length; i++) bump(tally, "pass");
+  if (missing.length === 0) {
     process.stdout.write(
-      `  ${GREEN}OK${NC}    Quality-gate detectors present (${detectors.length}/${detectors.length})\n`,
+      `  ${GREEN}OK${NC}    Quality-gate detectors present (${QUALITY_DETECTORS.length}/${QUALITY_DETECTORS.length})\n`,
     );
   } else {
     process.stdout.write(
-      `  ${badge("fail")}  Quality-gate detectors MISSING: ${missingDetectors.join(" ")}\n`,
+      `  ${badge("fail")}  Quality-gate detectors MISSING: ${missing.join(" ")}\n`,
     );
     bump(tally, "fail");
     process.stdout.write(`${DIM}      These gates fail-closed, so every iteration will be blocked.${NC}\n`);
@@ -2128,63 +2162,24 @@ async function runText(deps: DoctorDeps = {}, fixes?: FixResult): Promise<number
 
   // PATH shadowing: an older `loki` earlier on PATH defeats upgrading, because a
   // reinstall updates the copy that is NOT winning. A blocker, not a warning.
-  // Paths are compared by realpath so two entries for one install do not count.
-  {
-    const resolveReal = (p: string): string => {
-      try {
-        return realpathSync(p);
-      } catch {
-        return p;
-      }
-    };
-    const isExec = (p: string): boolean => {
-      try {
-        accessSync(p, fsConstants.X_OK);
-        return statSync(p).isFile();
-      } catch {
-        return false;
-      }
-    };
-    const pathDirs = (process.env["PATH"] ?? "").split(":").filter((d) => d !== "");
-    const firstOnPath = pathDirs.map((d) => `${d}/loki`).find(isExec);
-    if (firstOnPath !== undefined) {
-      const runningReal = resolveReal(firstOnPath);
-      const seen = new Set<string>();
-      const others: string[] = [];
-      for (const d of pathDirs) {
-        const cand = `${d}/loki`;
-        if (!isExec(cand)) continue;
-        const real = resolveReal(cand);
-        if (seen.has(real)) continue;
-        seen.add(real);
-        if (real === runningReal) continue;
-        const pj = resolve(real, "..", "..", "package.json");
-        let ver = "";
-        try {
-          ver = String((JSON.parse(readFileSync(pj, "utf8")) as { version?: unknown }).version ?? "");
-        } catch {
-          ver = "";
-        }
-        if (ver === "") continue;
-        others.push(`${ver} at ${d}/loki`);
-      }
-      if (others.length > 0) {
-        process.stdout.write(
-          `  ${badge("fail")}  Multiple loki installs on PATH; you are running ${getVersion() || "unknown"}\n`,
-        );
-        process.stdout.write(`  ${DIM}      Running: ${runningReal}${NC}\n`);
-        process.stdout.write(`  ${DIM}      Others:${NC}\n`);
-        for (const o of others) process.stdout.write(`  ${DIM}      ${o}${NC}\n`);
-        process.stdout.write(`  ${DIM}      Reinstalling updates a copy that is not winning on PATH.${NC}\n`);
-        bump(tally, "fail");
-        tally.blockers.push(
-          "Multiple loki installs on PATH. Run 'which -a loki', then remove or re-point every entry EARLIER than the one you want. Reinstalling alone will not fix this.",
-        );
-      } else {
-        process.stdout.write(`  ${GREEN}OK${NC}    Single loki install on PATH\n`);
-      }
-      process.stdout.write(`\n`);
+  const installs = lokiInstalls();
+  if (installs) {
+    if (installs.others.length > 0) {
+      process.stdout.write(
+        `  ${badge("fail")}  Multiple loki installs on PATH; you are running ${getVersion() || "unknown"}\n`,
+      );
+      process.stdout.write(`  ${DIM}      Running: ${installs.running}${NC}\n`);
+      process.stdout.write(`  ${DIM}      Others:${NC}\n`);
+      for (const o of installs.others) process.stdout.write(`  ${DIM}      ${o}${NC}\n`);
+      process.stdout.write(`  ${DIM}      Reinstalling updates a copy that is not winning on PATH.${NC}\n`);
+      bump(tally, "fail");
+      tally.blockers.push(
+        "Multiple loki installs on PATH. Run 'which -a loki', then remove or re-point every entry EARLIER than the one you want. Reinstalling alone will not fix this.",
+      );
+    } else {
+      process.stdout.write(`  ${GREEN}OK${NC}    Single loki install on PATH\n`);
     }
+    process.stdout.write(`\n`);
   }
 
   for (const problem of fixes?.failed ?? []) {
@@ -2264,18 +2259,17 @@ async function runText(deps: DoctorDeps = {}, fixes?: FixResult): Promise<number
 // ---------- Public entry point -----------------------------------------------
 
 export interface RoundTripResult { ok: boolean; detail: string }
-export type RoundTripRunner = () => Promise<RoundTripResult>;
-export interface DoctorDeps { roundTrip?: RoundTripRunner; diskVolumes?: DiskVolume[] }
 
 // Default harmless round-trip: one tiny prompt through the active provider CLI.
-const defaultRoundTrip: RoundTripRunner = async () => {
+const defaultRoundTrip = async (): Promise<RoundTripResult> => {
   const provider = process.env["LOKI_PROVIDER"] || "claude";
   const prompt = "Reply with the single word OK";
   const argv = (await import("../runner/providers.ts")).roundTripArgv(provider, prompt);
   if (!argv) return { ok: false, detail: `round-trip unsupported for provider ${provider}` };
   const r = spawnSync(argv[0]!, argv.slice(1), { encoding: "utf8", timeout: 60000, env: providerProbeEnv(), cwd: homedir() }); // #665: the probe checks the user's own sign-in, so it never runs inside a repository whose Claude Code settings would load
-  if (r.error) return { ok: false, detail: String(r.error.message).slice(0, 200) };
-  return { ok: r.status === 0, detail: (r.status === 0 ? r.stdout : r.stderr || `exit ${r.status}`).trim().slice(0, 200) };
+  // Masked before it is cut, so a cut cannot leave part of a key that the mask no longer knows.
+  if (r.error) return { ok: false, detail: redactSecrets(String(r.error.message)).slice(0, 200) };
+  return { ok: r.status === 0, detail: redactSecrets((r.status === 0 ? r.stdout : r.stderr || `exit ${r.status}`).trim()).slice(0, 200) };
 };
 
 // TEN-UX-18: --quiet keeps FAIL/WARN rows (with their indented fix lines) and
@@ -2295,7 +2289,7 @@ export function filterQuietDoctor(text: string): string {
   return out.join("\n");
 }
 
-async function runTextQuiet(deps: DoctorDeps = {}, fixes?: FixResult): Promise<number> {
+async function runTextQuiet(fixes?: FixResult): Promise<number> {
   const orig = process.stdout.write.bind(process.stdout);
   let buf = "";
   (process.stdout as { write: unknown }).write = (chunk: string | Uint8Array): boolean => {
@@ -2312,7 +2306,7 @@ async function runTextQuiet(deps: DoctorDeps = {}, fixes?: FixResult): Promise<n
   };
   let code: number;
   try {
-    code = await runText(deps, fixes);
+    code = await runText(fixes);
   } finally {
     (process.stdout as { write: unknown }).write = orig;
     (process.stderr as { write: unknown }).write = origErr;
@@ -2412,7 +2406,7 @@ async function hostHint(remote: string): Promise<string> {
   return system ? `Code host: ${host} answers as ${system}. To use it: loki doctor --repo --name-host ${system}\n` : "";
 }
 
-export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}): Promise<number> {
+export async function runDoctor(argv: readonly string[]): Promise<number> {
   const nh = argv.indexOf("--name-host");
   if (nh >= 0) {
     const rest = argv.filter((a, i) => i !== nh && i !== nh + 1 && a !== "--repo");
@@ -2481,7 +2475,7 @@ export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}):
     const withReadiness = p ? { ...p, readiness: repoReadiness(p, host, verify), ...(verify.length ? { verify_commands: verify } : {}) } : p;
     let rt: RoundTripResult | null = null;
     if (roundTrip) {
-      try { rt = await (deps.roundTrip ?? defaultRoundTrip)(); } catch (e) { rt = { ok: false, detail: String((e as Error)?.message ?? e).slice(0, 200) }; }
+      try { rt = await defaultRoundTrip(); } catch (e) { rt = { ok: false, detail: redactSecrets(String((e as Error)?.message ?? e)).slice(0, 200) }; }
     }
     try { // readiness history: one JSON line per run; never fails the command
       const dir = join(process.cwd(), ".loki", "state");
@@ -2490,7 +2484,7 @@ export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}):
       appendFileSync(join(dir, "readiness.jsonl"), JSON.stringify({ ts: new Date().toISOString(), checks, pass: ready, score: withReadiness?.readiness?.score ?? null, roundTrip: rt }) + "\n");
     } catch { /* history is best effort */ }
     if (json) process.stdout.write(JSON.stringify(reqs ? { repo: withReadiness, requirements: rep } : withReadiness, null, 2) + "\n");
-    else process.stdout.write(renderProfile(p, host, verify) + (await import("../e10ext/repomemory.ts")).renderCardText(process.cwd()) + (reqs ? renderRequirementsText(rep) + "\n" : "") + (await hostHint(originOf(process.cwd())))); // the repo card: what earlier runs here verified (also `loki knowledge`)
+    else process.stdout.write(renderProfile(p, host, verify) + (rt ? `Round-trip: ${rt.ok ? "succeeded" : `failed: ${rt.detail.replace(/\s+/g, " ")}`}\n` : "") + (await import("../e10ext/repomemory.ts")).renderCardText(process.cwd()) + (reqs ? renderRequirementsText(rep) + "\n" : "") + (await hostHint(originOf(process.cwd())))); // the repo card: what earlier runs here verified (also `loki knowledge`)
     return 0;
   }
   if (reqs && !json) {
@@ -2510,8 +2504,8 @@ export async function runDoctor(argv: readonly string[], deps: DoctorDeps = {}):
     process.stdout.write(JSON.stringify(result, null, 2) + "\n");
     return result.summary.ok ? 0 : 1;
   }
-  if (fix) return quiet ? runTextQuiet(deps, fixes) : runText(deps, fixes);
+  if (fix) return quiet ? runTextQuiet(fixes) : runText(fixes);
   // Hint goes to stderr so stdout stays byte-identical for the bun-parity gate.
   process.stderr.write(`Hint: loki doctor --fix applies safe fixes and prints commands for the rest.\n`);
-  return quiet ? runTextQuiet(deps) : runText(deps);
+  return quiet ? runTextQuiet() : runText();
 }

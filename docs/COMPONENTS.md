@@ -51,7 +51,7 @@ TypeScript, such as healing; runs go to the Loki 10 engine.
 - CLI commands: `loki start`, `loki verify`, `loki spec`, `loki grill`,
   `loki heal` / `loki modernize heal`, `loki preview` / `loki dashboard open`,
   `loki deploy`, `loki docker`, `loki mcp`, `loki memory`, `loki plan`,
-  `loki quickstart`, `loki demo`, `loki status`, `loki stop`, `loki doctor`.
+  `loki tour`, `loki status`, `loki stop`, `loki doctor`.
 - `.loki/` filesystem state files (session, queue, memory, checkpoints,
   findings, healing artifacts) that all other components read and write.
 
@@ -155,7 +155,7 @@ clients. The full tool list is `docs/dev/mcp-capabilities.md`.
 tools are removed; their names remain and answer with one line naming `.loki-knowledge/`.
 
 **Key files:**
-- `server.ts` - the server (up to 41 tools, 2 resources, 2 prompts), stdio and loopback HTTP. Pull request verification requires writable stdio outside agent seats.
+- `server.ts` - the server (up to 46 tools, 2 resources, 2 prompts), stdio and loopback HTTP. Pull request verification requires writable stdio outside agent seats.
 - `contract.ts` - the result contract and path containment every tool runs under.
 - `registry.ts` - the one tool list; `server.json` carries the same names.
 - `tools_project.ts`, `tools_run.ts`, `tools_code.ts`, `tools_magic.ts` - project state, runs
@@ -263,7 +263,7 @@ PRD templates per project archetype. Used to bootstrap specs.
   `static-landing-page.md`, `simple-todo-app.md`, `full-stack-demo.md`.
 
 **Dependencies:**
-- Consumed by `loki quickstart` and `loki start`.
+- Consumed by `loki start`.
 
 ---
 

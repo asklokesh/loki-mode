@@ -16,6 +16,7 @@ import { finishedGoal } from "../workspace/index.ts";
 import { standInForge, STAND_IN_APP_ID } from "../integrations/git_plain.ts";
 import { withStandInForges } from "../integrations/other_hosts.ts";
 import { appendRun, appendOutcome, repoRecord, repoId } from "../util/repo_record.ts";
+import { historyDir } from "../commands/verify_pr_history.ts";
 import { confirmJourney } from "./journeys.ts";
 import { STATUS_NAME, allowAlone, trustedApp, deliverOn } from "./merge_policy.ts";
 import { rehearsedCommit } from "./providers.ts";
@@ -278,7 +279,7 @@ async function buildShop(root: string, services: Service[], tell: Tell, signal: 
 
 type Shop = Awaited<ReturnType<typeof buildShop>>;
 
-// Only the stand-in's review history is simulated. Its prior commits exist and have no verdict or signature.
+// Only the stand-in's review history and planted-fault record are simulated. Its prior commits exist and have no verdict or signature.
 // Use the ordinary policy check, including its refusal on a new repository. No allowance on any real host.
 async function priorReviews(root: string, dir: string, service: Service) {
   const repo = "standin.test/demo/" + service.id;
@@ -302,6 +303,13 @@ async function priorReviews(root: string, dir: string, service: Service) {
       edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 1, added: 1, deleted: 1, names: [] }, reverted: false, checks: null, later_fix: false,
       review: { others: 1, approvals: 1, asked: 0, rounds: 0, own: 0, open_minutes: null } });
   }
+  // The planted-fault record is simulated too: no wrong version was built or judged here, and every file says so.
+  const planted = historyDir(dir, "demo/" + service.id, "planted"), at = new Date().toISOString();
+  mkdirSync(planted, { recursive: true });
+  write(join(planted, "job.json"), JSON.stringify({ simulated: true, schema: "loki.verify-pr-planted/1", repo: "demo/" + service.id, host: "standin.test",
+    pid: 0, started_at: at, ended_at: at, prs: [101], versions: null }));
+  write(join(planted, "pr-101.json"), JSON.stringify({ simulated: true, pr: 101, done: true, not_made: 0,
+    rows: Array.from({ length: 10 }, (_, i) => ({ pr: 101, id: "example-" + i, kind: "removed", file: null, lines: null, wrong: true, suite: "fail", check: "failed", reason: "simulated", seconds: 0 })) }));
   const permission = await allow();
   assert(permission.ok, permission.say);
   const check = ".loki/journeys/stock.mjs";
@@ -365,7 +373,7 @@ async function mergeShop(root: string, services: Service[], built: Shop, tell: T
     signal.throwIfAborted(); // wait for withAppAt to stop even a detached server before returning
     return step;
   };
-  tell("rules", "A new store cannot merge unattended. The example now supplies ten simulated earlier reviews per service and a local owner policy.");
+  tell("rules", "A new store cannot merge unattended. The example now supplies ten simulated earlier reviews per service, a simulated planted-fault record and a local owner policy.");
   const commits: string[] = [];
   for (const [i, entry] of entries.entries()) {
     const { sourceDir, workerDir, forge, pin, head, base } = entry, { id, base: before } = services[i]!;

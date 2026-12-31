@@ -398,6 +398,7 @@ case "$(printf '%s' "$PROFILE" | python3 -I -c 'import json,sys; d=json.loads(sy
 pj_eq "untestable: null with mvnw committed, null with a committed verify.test_command" '[d["whyMvnw"], d["whyCfg"]]' '[null, null]'
 pj_eq "untestable: ruby has no runner Loki can use" '"no test runner Loki can use" in d["whyRuby"]' 'true'
 pj_eq "untestable: a JS repo with no tests is null (the Wall harness can still verify)" 'd["whyJs"]' 'null'
+if sk="$(bun tests/min/fixtures/start-kinds.ts 2>&1)"; then ok "untestable: the start line names the checks Loki runs by kind of file"; else bad "start line by kind of file"; printf '%s\n' "$sk" | grep -v '^PASS' | head -8 | sed 's/^/    | /'; fi
 
 # ================================================================ REPO-GUIDES (project_model/guides.ts) =========================================
 # Loki follows the repository's own instructions for running its tests (LOKI_E10_REPO_GUIDES), and a test command cannot write the user's XDG dirs
@@ -630,5 +631,9 @@ const write = (dir: string, s: number | null, suites: unknown[]) => fs.writeFile
 write(d, 40, [run("pytest -q", 190, false), run("go test ./...", 300, true)]); write(d + "/none", null, []);
 console.log([m.tookS(d, "aaa", "pytest -q"), m.tookS(d, "bbb", "pytest -q"), m.tookS(d, "aaa", "go test ./..."), m.profileBrief(d).includes("npm test (validated on the untouched tree) (took about 40 s in"), m.profileBrief(d + "/none") === "Repo commands (from the repo\x27s manifests, do not rediscover):\ntest: npm test"].map(String).join(" "));' 2>&1 | tail -1)"
 [ "$TKO" = "190 null null true true" ] && ok "commands timed: a suite measured on the revision is timed, another revision and a cut run are not, the brief says the time and is unchanged without one" || bad "commands timed: got '$TKO' want '190 null null true true'"
+
+# The closing reports of CTest, XCTest, Swift Testing and bazel test (util/check_result.ts toolSummary). Unit level, no tool needed.
+sc="$(bun "$ROOT/tests/min/fixtures/suite-counts.ts" "$ROOT" 2>&1)" && [[ "$sc" == *"PASS "* ]] || bad "suite counts: the driver did not finish"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "suite counts: ${l#PASS }" ;; *) [ -n "$l" ] && bad "suite counts: ${l#FAIL }" ;; esac; done <<< "$sc"
 
 finish

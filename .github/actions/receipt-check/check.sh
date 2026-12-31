@@ -29,6 +29,11 @@ elif [ -z "$RECEIPT" ] || [ ! -f "$RECEIPT" ]; then
 else
     output="$(timeout -k 5 300 "$LOKI_BIN" verify --pubkey "$PUBKEY" "$RECEIPT" 2>&1)"
     rc=$?
+    # A key-signed statement is not a run receipt, whatever it says of itself: this check passes a receipt only.
+    if [ "$rc" -eq 0 ] && grep -q '^statement: ' <<<"$output"; then
+        output="loki receipt check: this file is a key-signed statement, not a run receipt"$'\n'"$output"
+        rc=4
+    fi
 fi
 
 # Strip ANSI escape sequences from the summary.

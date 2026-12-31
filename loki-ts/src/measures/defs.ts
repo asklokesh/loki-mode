@@ -104,18 +104,41 @@ const pieceOf = (f: Facts, r: Row): Piece | undefined => pieceAt(f, r.id);
 /** The try that says how the work stands: the newest one, or null when a model or person scope left out the real newest. */
 const standsBy = (x: Piece): Try | null => (x.elsewhere ? null : newestTry(x));
 const endedIn = (x: Piece, p: Period): boolean => { const t = standsBy(x); return t !== null && inPeriod(t.ended_at, p); };
-const finishedNoPr = (x: Piece, p: Period): boolean => { const t = standsBy(x); return t !== null && !x.goes_on && x.pr === null && (verified(t) || (!!x.app && /^TESTED\b/i.test(t.label))) && inPeriod(t.ended_at, p) && !x.later && x.waiting?.on !== "held" && x.waiting?.on !== "unknown"; };
-const notDelivered = (x: Piece, p: Period): boolean => {
+const endsNoPr = (x: Piece): boolean => { const t = standsBy(x); return t !== null && t.ended_at !== null && !x.goes_on && x.pr === null && (verified(t) || (!!x.app && /^TESTED\b/i.test(t.label))) && !x.later && x.waiting?.on !== "held" && x.waiting?.on !== "unknown"; };
+const finishedNoPr = (x: Piece, p: Period): boolean => endsNoPr(x) && endedIn(x, p);
+const undelivered = (x: Piece): boolean => {
   const t = standsBy(x);
-  if (t === null || x.goes_on || !inPeriod(t.ended_at, p)) return false;
+  if (t === null || t.ended_at === null || x.goes_on) return false;
   if (x.pr !== null && (x.pr.state === "merged" || x.pr.state === "open" || x.pr.state === null)) return false;
-  return !finishedNoPr(x, p) && !waits(x) && !x.later;
+  return !endsNoPr(x) && !waits(x) && !x.later;
 };
+const notDelivered = (x: Piece, p: Period): boolean => undelivered(x) && endedIn(x, p);
 const waits = (x: Piece): boolean => x.waiting !== null && !x.elsewhere; // the same pieces Needs you lists, a merged one whose record needs a look included
 const liveTries = (f: Facts): { p: Piece; t: Try }[] => f.pieces.flatMap((p) => { const t = standsBy(p); return t ? [{ p, t }] : []; });
+const isRunning = (t: Try, now: string): boolean => t.state === "running" && t.ended_at === null && !isLost(t, now);
+const comesBack = (x: Piece): boolean => !!x.later && !x.elsewhere;
+const prUnread = (x: Piece): boolean => x.pr !== null && x.pr.state === null;
+/** A merged change that was later taken back, or repaired on the same lines. */
+const cameBack = (x: Piece): boolean => { const s = settledPiece(x), r = s && resultOf(s); return r === "taken_back" || r === "repaired"; };
+/** How a piece asked for can stand, in the order they are tried and listed. */
+export const STANDS = ["delivered, then came back", "delivered", "waiting on people", "running", "Loki comes back to it", "pull request open", "finished, no pull request", "pull request not read", "answered, or part of a goal still going on", "not delivered", "not known"] as const;
+export type Stand = (typeof STANDS)[number];
+/** How a piece stands now: the first that matches, so one per piece. */
+export function standOf(x: Piece, now: string): Stand {
+  if (x.pr?.state === "merged") return cameBack(x) ? "delivered, then came back" : "delivered";
+  if (waits(x)) return "waiting on people";
+  const t = standsBy(x);
+  if (t && isRunning(t, now)) return "running";
+  if (comesBack(x)) return "Loki comes back to it";
+  if (x.pr?.state === "open") return "pull request open";
+  if (endsNoPr(x)) return "finished, no pull request";
+  if (prUnread(x)) return "pull request not read";
+  if (x.goes_on && !x.elsewhere) return "answered, or part of a goal still going on";
+  return undelivered(x) ? "not delivered" : "not known";
+}
 const stayedKnown = (r: Row, f: Facts): boolean => { const x = pieceOf(f, r); return x?.pr != null && (x.pr.stayed !== null || x.pr.reverted === true); };
 const stayDays = (f: Facts, r: Row): boolean => r.at !== null && Date.parse(f.now) - Date.parse(r.at) >= STAY_DAYS * DAY_MS;
-const whenAsked = (x: Piece): string | null => x.asked_at ?? x.tries[0]?.started_at ?? null;
+export const whenAsked = (x: Piece): string | null => x.asked_at ?? x.tries[0]?.started_at ?? null;
 
 function def(m: Omit<Measure, "now" | "unit" | "kind"> & Partial<Pick<Measure, "now" | "unit" | "kind">>): Measure {
   return { now: false, unit: "count", kind: "work", ...m };
@@ -145,13 +168,13 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
   too_early: def({ id: "too_early", name: "Too early to say", say: `Delivered pieces merged less than ${D} days ago.`, event: "pull request merged", rule: `Delivered pieces merged less than ${D} days before the time of reading, with no outcome yet.`, unmeasured: "Nothing: these are named, not left out.",
     rows: (f, _s, p) => deliveredRows(f, p).filter((r) => { const x = pieceOf(f, r); return !stayDays(f, r) && !stayedKnown(r, f) && x?.pr?.reverted !== true; }) }),
   pr_not_read: def({ id: "pr_not_read", name: "Pull request not read", say: "Pieces with a pull request whose state could not be read, so what became of them is not known.", event: "pull request read", rule: "Pieces with a pull request whose state is not read and whose newest try ended in the period.",
-    unmeasured: "Whether these were delivered.", rows: (f, _s, p) => f.pieces.filter((x) => x.pr !== null && x.pr.state === null && endedIn(x, p)).map((x) => workRow(x, "pull request not read", newestTry(x)?.ended_at ?? null)) }),
+    unmeasured: "Whether these were delivered.", rows: (f, _s, p) => f.pieces.filter((x) => prUnread(x) && endedIn(x, p)).map((x) => workRow(x, "pull request not read", newestTry(x)?.ended_at ?? null)) }),
   finished_no_pr: def({ id: "finished_no_pr", name: "Finished, no pull request", say: "Pieces whose newest try ended in the period with a verified result and no pull request, so nothing was merged. A new app in a folder of its own is one of them, and there a tested result counts too.", event: "run ended", rule: "Newest try ended in the period with a verified label and no pull request, and the queue neither holds the work nor goes on with it. A new app the Hub made has no code host, so it counts here when it is verified or tested, never as not delivered; until a person has looked at it, it is also under waiting.", unmeasured: "Whether the work was used.",
     rows: (f, _s, p) => f.pieces.filter((x) => finishedNoPr(x, p)).map((x) => workRow(x, x.app ? "finished, a new app with no pull request" : "finished, no pull request", newestTry(x)!.ended_at)) }),
   waiting: def({ id: "waiting", name: "Waiting on people", say: "Pieces of work that cannot go on until a person answers, reviews or decides. Counted now, not over the period.", event: "run waiting or paused", now: true, rule: "What Needs you counts, by the same decision, oldest first, except one thing: deploys held on the machine the Hub runs on are no piece of work, so Needs you counts them and this number does not. A long goal counts once for each thing it asks (a question, a line to leave out, a hold), and never again for its parts. A finished new app waits until a person has looked at it. An edited record a person marked as not trusted no longer waits, and neither does a question whose answer is on its way. A paused run counts here, an older try included, so does work the queue holds for a person (held, or unknown when nobody can tell whether something Loki sent arrived), and so does merged work whose record a person must look at.", unmeasured: "How long a person will take.",
     rows: (f, s) => f.pieces.filter((x) => waits(x) && (!s.wait || x.waiting!.on === s.wait)).sort((a, b) => (a.waiting!.since ?? "~").localeCompare(b.waiting!.since ?? "~") || a.id.localeCompare(b.id)).map((x) => workRow(x, x.waiting!.why || x.waiting!.on, x.waiting!.since)) }),
   not_now: def({ id: "not_now", name: "Not now", say: "Pieces of work Loki comes back to by itself: a limit or a service that was away stopped the last try, and the work is in the queue again. Counted now, not over the period.", event: "queue item handed back", now: true, rule: "Pieces whose queue item is in the queue again and is not held, longest first. They wait on nobody and are not counted as not delivered.", unmeasured: "Work started outside the queue: a run that a limit stopped there is counted by its own result.",
-    rows: (f) => f.pieces.filter((x) => !!x.later && !x.elsewhere && !waits(x)).sort((a, b) => (a.later!.since ?? "").localeCompare(b.later!.since ?? "") || a.id.localeCompare(b.id)).map((x) => workRow(x, x.later!.why, x.later!.since)) }),
+    rows: (f) => f.pieces.filter((x) => comesBack(x) && !waits(x)).sort((a, b) => (a.later!.since ?? "").localeCompare(b.later!.since ?? "") || a.id.localeCompare(b.id)).map((x) => workRow(x, x.later!.why, x.later!.since)) }),
   not_delivered: def({ id: "not_delivered", name: "Not delivered", say: "Pieces of work whose newest try ended in the period without a merged or open pull request.", event: "run ended", rule: "Newest try ended in the period, no merged or open pull request, not a part of a long goal that still goes on, not a question that has its answer, not finished with no pull request, not waiting on a person and not to be picked up again by Loki itself. Each row carries a cause and whose it is; Not known is always a cause.",
     unmeasured: "Pull requests that could not be read.", rows: (f, s, p) => f.pieces.filter((x) => notDelivered(x, p) && (!s.cause || (newestTry(x)!.cause ?? "Not known") === s.cause))
       .map((x) => workRow(x, newestTry(x)!.cause ?? "Not known", newestTry(x)!.ended_at)).sort(byAtDesc) }),
@@ -166,7 +189,7 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
   sessions: def({ id: "sessions", name: "Sessions", say: "Each time Loki started work on a piece. A piece tried three times is one piece and three sessions.", event: "session started", kind: "session", rule: "Tries by the day they started. A Loki command that was typed as a task (doctor --json) is not work: it is counted neither here nor in any other number, as on Work.", unmeasured: "Sessions of machines that have not sent their lines yet.",
     rows: (f, _s, p) => sessionRows(f, p).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id)) }),
   running: def({ id: "running", name: "Running now", say: "Sessions that are working at this moment.", event: "session started", kind: "session", now: true, rule: "Pieces whose newest try is running and was heard from in the last 30 minutes.", unmeasured: "Machines that stopped sending lines show under lost.",
-    rows: (f) => liveTries(f).filter(({ t }) => t.state === "running" && t.ended_at === null && !isLost(t, f.now)).map(({ p, t }) => sessionRow(p, t, "running", t.started_at)) }),
+    rows: (f) => liveTries(f).filter(({ t }) => isRunning(t, f.now)).map(({ p, t }) => sessionRow(p, t, "running", t.started_at)) }),
   lost: def({ id: "lost", name: "Lost", say: "Sessions with no end that nothing has been heard from for 30 minutes.", event: "session started", kind: "session", now: true, rule: "Newest try has no end and the Hub last heard from it more than 30 minutes ago, by the Hub's receive time.", unmeasured: "Whether the work is still going on a machine that cannot reach the Hub.",
     rows: (f) => liveTries(f).filter(({ t }) => isLost(t, f.now)).map(({ p, t }) => sessionRow(p, t, "lost", t.last_heard_at ?? t.started_at)) }),
   deploys: def({ id: "deploys", name: "Deploys", say: "Deploys recorded in the period.", event: "deploy recorded", kind: "deploy", rule: "Deploys by the day they were made: those told to the Hub and those in the ship record of the machine it runs on, each once. A change across repositories is one deploy for each build it moved. A rehearsal is never counted.", unmeasured: "Deploys made outside Loki, and deploys of another machine that does not tell the Hub.",
@@ -181,7 +204,31 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
   opened_to_live: def({ id: "opened_to_live", name: "Opened to live", say: "From the moment the pull request was opened to the change being live, for the changes that went live in the period. The middle case.", event: "change live", unit: "ms",
     rule: "Delivered changes that went live in the period and were not taken back, live time minus opening time, slowest first; the value is the median.", unmeasured: "Changes that are not live yet, changes taken back, and repositories where delivery is off.",
     rows: (f, _s, p) => liveRows(f, p).filter((r) => r.ms !== null && r.ms >= 0).sort((a, b) => b.ms! - a.ms! || a.id.localeCompare(b.id)) }),
+  missed_dependencies: def({ id: "missed_dependencies", name: "Missed dependencies", say: "Times a journey broke through a service that nothing had linked it to beforehand.", event: "journey broken",
+    rule: "A failure of a journey read after a change or a recorded incident in the period, where the journey had never passed a check on that service before the change and no person had stated the link.", unmeasured: "Dependencies that have not broken anything, failures no record names a journey for, and repositories with no copy on this machine.",
+    rows: (f, _s, p) => journeyRows(f, "missed_dependency", p) }),
+  stale_links: def({ id: "stale_links", name: "Stale journey links", say: "Links from a journey that no longer hold as recorded. Counted now, not over the period.", event: "link read", now: true,
+    rule: "Standing links whose journey is no longer in the repository, or whose service has moved since the link was last seen to hold.", unmeasured: "Links to contracts, artifacts, effects, incidents and people are only stale when their journey is gone. Repositories with no copy on this machine.",
+    rows: (f) => journeyRows(f, "stale_link", null) }),
+  regressions_prevented: def({ id: "regressions_prevented", name: "Regressions prevented", say: "Builds that a journey check stopped before production.", event: "journey check failed",
+    rule: "A check that had passed before failed ahead of production in the period, the same build never passed it afterwards and never reached production. Each journey and build once; a link a person withdrew does not count.", unmeasured: "Changes held before they were built, checks run only on a checkout, and repositories with no copy on this machine.",
+    rows: (f, _s, p) => journeyRows(f, "prevented_regression", p) }),
+  asked: def({ id: "asked", name: "Asked", say: "Pieces of work asked for in the period, each with how it stands now.", event: "work asked for",
+    rule: "Pieces by the day they were asked for, else the start of their first try, oldest first. Each stands one way, the first that matches: delivered and then came back, delivered, waiting on people, running, Loki comes back to it, pull request open, finished with no pull request, pull request not read, answered, or part of a goal still going on, not delivered, not known.",
+    unmeasured: "Pieces with no recorded start, and work asked for outside Loki.",
+    rows: (f, s, p) => f.pieces.filter((x) => inPeriod(whenAsked(x), p)).map((x) => workRow(x, standOf(x, f.now), whenAsked(x))).filter((r) => !s.stand || r.result === s.stand)
+      .sort((a, b) => Date.parse(a.at!) - Date.parse(b.at!) || a.id.localeCompare(b.id)) }),
+  came_back: def({ id: "came_back", name: "Came back", say: "Pieces merged in the period that were later taken back, or repaired on the same lines.", event: "pull request outcome read",
+    rule: "Delivered pieces whose result is taken back, or repaired later on the same lines, by the day they were merged.",
+    unmeasured: "Merges whose outcome or later repair was not read. The day a change came back is not recorded, so it counts on the merge day.",
+    rows: (f, _s, p) => f.pieces.filter((x) => mergedIn(x, p) && cameBack(x)).map((x) => workRow(x, RESULT_SAY[resultOf(settledPiece(x)!)], x.pr!.merged_at)).sort(byAtDesc) }),
 };
+/** period null: as it stands now. Callers narrow f.journey to the scope first (compute.ts scoped). */
+function journeyRows(f: Facts, what: string, p: Period | null): Row[] {
+  return (f.journey ?? []).filter((x) => x.what === what && (p === null || inPeriod(x.at, p)))
+    .map((x): Row => ({ kind: "work", id: x.id, piece_id: null, title: x.title, org: x.org, repo: x.repo, result: x.detail, tries: 0, n: null, usd: null, priced: true, at: x.at, source_id: null, run_id: null, trace_id: null, pr_url: null, ms: null }))
+    .sort(byAtDesc);
+}
 function byAtDesc(a: Row, b: Row): number { return (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id); }
 function bySpend(a: Row, b: Row): number { return (b.usd ?? 0) - (a.usd ?? 0) || (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id); }
 

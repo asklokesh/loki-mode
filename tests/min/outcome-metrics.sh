@@ -800,7 +800,7 @@ mres="$(HOME="$MH" TMPDIR="$MH" bun --no-env-file "$ROOT/tests/min/fixtures/meas
 rm -rf "$MH"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$mres"
 # Check the expected cases, not just a total. A duplicate cannot make up for a skipped case.
-measures_plan="M43 M1 M2 M3 M4 M5 M6 M6b M7 M8b M8 M9 M9b M10 M11 M11a M12 M13 M14 M15 M16 M17 M17b M18 M19 M20 M20a-all M20a-repo M20a-model M20a-person M20b M21 M22 M23 M23b M24 M25 M25b M28 M29 M29b M31 M32 M30 M26 K1 K2 K3 K10 K11 K12 K13 K14 K4 K5 K6 K9 K7 M41 M42a M42 M27"
+measures_plan="M43 M1 M2 M3 M4 M5 M6 M6b M7 M8b M8 M9 M9b M10 M11 M11a M12 M13 M14 M15 M16 M17 M17b M18 M19 M20 M20a-all M20a-repo M20a-model M20a-person M20b M21 M22 M23 M23b M24 M25 M25b M28 M29 M29b M31 M32 M30 M26 K1 K2 K3 K10 K11 K12 K13 K14 K4 K5 K6 K9 K7 M41 M42a M42 M27 M44 M45 M46 M47 M48 M49"
 measures_ids="$(awk '/^PASS / { print $2 }' <<< "$mres" | sort)"
 [ "$measures_ids" = "$(tr ' ' '\n' <<< "$measures_plan" | sort)" ] || bad "measures: unexpected coverage. Expected $measures_plan, saw $(tr '\n' ' ' <<< "$measures_ids")"
 
@@ -883,7 +883,7 @@ put(join(repo, ".loki/practice/other__repo/1.json"), row(1, "m-other", "built"))
 
 // review eval: m-ten 10 reviews, m-nine 9, 2 with no model, and one reading of people's comments, which is no model's
 const sha = (c: string): string => c.repeat(40);
-const cases = [{ format: "loki-review-eval-case/1", id: "c1", repository: "acme/api", base: sha("a"), head: sha("b"), kind: "bug", bug: "x", fix: { commit: sha("c"), files: [{ path: "a.ts", lines: [[3, 3]] }] }, source: "s", held_back: false, date: "2026-01-01", confirmed: false, method: "git-blame" }];
+const cases = [{ format: "loki-review-eval-case/1", id: "c1", repository: "acme/api", base: sha("a"), head: sha("b"), kind: "bug", bug: "x", fix: { commit: sha("c"), files: [{ path: "a.ts", lines: [[3, 3]] }] }, source: "s", held_back: false, date: "2026-01-01", confirmed: false, method: "git-blame", permission: "granted" }];
 const rec = (model: string | null, run: number, arm = "A") => ({ case: "c1", kind: "bug", arm, run, ok: true, findings: [{ text: "f", severity: "important", files: ["a.ts"], lines: [3] }], usd: model === "m-nine" ? null : 0.5, seconds: 1, model });
 const recs = [...Array.from({ length: 10 }, (_, i) => rec("m-ten", i + 1)), ...Array.from({ length: 9 }, (_, i) => rec("m-nine", i + 1)), rec(null, 1), rec(null, 2), rec(null, 1, "H")];
 const res = join(evalHome(repo), "results/20260101T000000Z-armA");
@@ -910,6 +910,13 @@ me_res="$(HOME="$ME/home" TMPDIR="$ME" bun --no-env-file "$ME/leg.ts" "$ROOT" "$
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$me_res"
 [ "$(grep -c '^PASS ' <<< "$me_res")" = 8 ] || bad "model evidence: expected 8 legs: $(tail -6 <<< "$me_res")"
 # ---- model evidence legs end ----
+
+# ---- weekly report legs (fixtures/metrics-week.ts): Asked, its stands and Came back in the text of `loki metrics` ----
+MW="$T/metrics-week"; mkdir -p "$MW/home"
+mw_res="$(HOME="$MW/home" TMPDIR="$MW" bun --no-env-file "$ROOT/tests/min/fixtures/metrics-week.ts" "$ROOT" "$MW" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$mw_res"
+[ "$(grep -c '^PASS ' <<< "$mw_res")" = 7 ] || bad "weekly report: expected 7 legs: $(tail -6 <<< "$mw_res")"
+# ---- weekly report legs end ----
 
 # THE EARNED MERGE IS GONE (13.22.0). R-T1: `loki trust` says so and exits 2. R-T2 (13.23.0): the delivery gate of `loki merge pr` (a stub loki beside a copy
 # of the script) asks `loki merge policy check` only where delivery is on, and refuses on its exit 1 with the first reason. Planted: the gate passes on any exit.
@@ -965,7 +972,7 @@ grep -qx "sum-ok" <<<"$dv" && ok "DV1 acts per delivered change is the acts of i
 grep -qx "back-ok" <<<"$dv" && ok "DV2 a taken-back change is not counted as live" || bad "DV2: $dv"
 
 # LEARNING (13.22.0): one fixture per lane.
-for k in follow earn hub; do
+for k in follow earn; do # learning-hub runs in control-ui.sh
     f="$ROOT/tests/min/fixtures/learning-$k.ts"
     [ -f "$f" ] || { echo "skipped: learning-$k (no fixture)"; continue; }
     mkdir -p "$T/learning-$k/home" # the drivers refuse a HOME outside their own folder

@@ -484,7 +484,11 @@ const tw = (repo: string, task: string, files = ["pkg/mod.py"]) => wf(repo, file
     const ig = await import(join(SRC, "engine10/integrate.ts")), said = ig.concernOf({ units: [{ id: "u1", items: ["Fixes #12 for @octocat\nand more"] }] }, "u1");
     out.rp_commit = [/fixes #12/i.test(said), said.includes("@octocat"), said.includes("\n"), rf(join(SRC, "engine10/stages/seal.ts"), "utf8").includes("Signed-off-by")].join(",");
     const today = pb.readingOrder(files, facts)!.text;
-    out.rp_order = [pb.readingOrder(files, facts, two)!.text.startsWith("This change has 2 parts."), pb.readingOrder(files, facts, [two[0]!])!.text === today, pb.readingOrder(files, facts, [two[0]!, { name: "x", files: ["a/1.ts", "b/1.ts", "b/2.ts"] }])!.text === today].join(","); }
+    out.rp_order = [pb.readingOrder(files, facts, two)!.text.startsWith("This change has 2 parts."), pb.readingOrder(files, facts, [two[0]!])!.text === today, pb.readingOrder(files, facts, [two[0]!, { name: "x", files: ["a/1.ts", "b/1.ts", "b/2.ts"] }])!.text === today].join(",");
+    const open = pb.faultSection({ review: { findings: ["DEFECT: app/@modal/page.tsx:12 renders twice"], provider: "claude" } });
+    const many = pb.noteLines([...Array.from({ length: 14 }, (_, n) => `reviewer note: point ${n + 1}`), "outside stated scope: z.ts"]);
+    const cr = await import(join(SRC, "util/check_result.ts")), gone = pb.undoText(cr.diffFilesFromPatch('diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,0 +2 @@\n+db.run("delete from sessions");\n', []), () => null);
+    out.pb_text = [open.startsWith("A reviewer found a fault and it is still open: app/@\u200bmodal/page.tsx:12: renders twice"), many.length, many[10], many[11]?.startsWith("1 changed file"), gone.includes("SQL that deletes stored data is added")].join("|"); }
   // TG LOKI_E10_REVIEW_TURN_GUARD: the turn's edits are taken back only when a test that passes without them fails with them; the implement diff stays.
   { const ts = await import(join(SRC, "e10ext/treeswap.ts")), rd = (d: string, f: string) => { try { return rf(join(d, f), "utf8"); } catch { return "<gone>"; } };
     const runT = (d: string) => (t: { path: string }) => (rd(d, t.path).includes("bad") ? "fail" : "pass") as "pass" | "fail";
@@ -664,6 +668,10 @@ if (process.env.FW_REAL_TC) { const r = wf(process.env.FW_REAL_TC, ["pkg/mod.py"
   const again = listRepoFiles(bad), quiet = listRepoFiles(none); process.stderr.write = realW;
   out.lg_broken = [threw, again.failed === true, again.files.length, seen.length === 1 && /could not read the file list/.test(seen[0] ?? ""), readRepoMapCache(cdir, "tree1") === null, !exs(cdir) || rdd(cdir).length === 0].join(",");
   out.lg_outside = [quiet.failed === undefined, quiet.files.length, seen.length].join(",");
+  const kdir = join(T, "lg-key"), fresh = () => ({ files: [], entries: [] }) as never; cachedRepoMap(kdir, "tree1", fresh);
+  const was = process.env.LOKI_E10_REPOMAP_MAX_FILES, hit = readRepoMapCache(kdir, "tree1") !== null; process.env.LOKI_E10_REPOMAP_MAX_FILES = "1";
+  out.lg_settings = [hit, readRepoMapCache(kdir, "tree1") === null].join(",");
+  if (was === undefined) delete process.env.LOKI_E10_REPOMAP_MAX_FILES; else process.env.LOKI_E10_REPOMAP_MAX_FILES = was;
 }
 console.log(JSON.stringify(out));
 TS
@@ -726,6 +734,7 @@ eqv lg_overflow "ENOBUFS,,ENOBUFS,0,true,1,true" "large repo: a call past its li
 eqv lg_second_repo "threw,threw,1,true,true,false" "large repo: the same overflow in a second repository of one process is announced again (the note is once per repository and command), says the output was cut, and never calls it unused; the first repository stays silent the second time"
 eqv lg_broken "repository map not built,true,0,true,true,true" "large repo: a repository git cannot list fails the map build (not an empty map), says so once on stderr, and the cache keeps nothing"
 eqv lg_outside "true,0,1" "large repo: outside a git repository the list is quietly empty (no failure, no further note)"
+eqv lg_settings "true,true" "a map cached under one builder setting is not used under another"
 
 cov_o="$(get cov_opus)"; cov_h="$(get cov_haiku)"
 echo "    coverage of the ts-invoice solution (files, function bodies): opus brief $cov_o, haiku brief $cov_h"
@@ -913,6 +922,7 @@ eqv rp_line "1,true,true,0" "RP a broken rule gives one line of at most 25 words
 eqv rp_names "branch,docs,from,read_at,release_note,reviewed_merges,sign_off,test_helpers,title_form,v" "RP the profile holds only the contract's keys, no title or name"
 eqv rp_commit "false,false,false,false" "RP a part's name in a merge commit closes no issue and mentions nobody; Loki adds no sign-off line in a person's name"
 eqv rp_order "true,true,true" "RP two parts group the read order; one part, or a code file in two, gives the order by file"
+eqv pb_text "true|12|and 4 more in the signed record|true|true" "PR body: a finding on a path with @ keeps its place; past 12 note lines the counts are kept and the rest is said; a delete of every row is named in Undo"
 eqv tg_revert "true|tests/t_a.txt|other.txt,tests/t_a.txt,tests/t_new.txt|2|ok|<gone>|o" "TG a review turn that breaks a test passing without it is taken back on its own paths only (edit restored, added file removed, deleted file back); the implement edit stays"
 eqv tg_both "false|bad after" "TG a test that also fails without the turn keeps the turn"
 eqv tg_none null "TG a turn that changed nothing runs no test"

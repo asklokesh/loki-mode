@@ -6,11 +6,12 @@
 // tied diffs against the issue, the repo's CONTRIBUTING, PR template and style configs and the pre-fix text of the touched files (reviewTie). No hidden test or benchmark file is ever read.
 // Core Seals only the one tree left in the primary: this module writes no verdict and no Wall file; the receipt's `attempts` lines name every attempt and the selection reason.
 // E-141: treeswap's git children inherit process.env, so attempts refuse to start unless that env is already token-scrubbed (the worker's is).
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
 import { safeGit } from "../util/safe_git.ts";
+import { redactSecrets } from "../util/redact.ts";
 import { testFileWeakened } from "../util/test_guard.ts";
 import { readPlanScope } from "../util/run_cap.ts";
 import { installOwned } from "../project_model/install.ts";
@@ -333,6 +334,37 @@ export function attemptsReceiptBlock(implement: Record<string, unknown> | undefi
   return Array.isArray(a?.receipt) && a.receipt.length > 0 ? { attempts: a.receipt.map(String) } : {};
 }
 
+/** The tries of one run side by side, kept in the run's own folder (never in the receipt: it holds each try's diff). */
+export const TRIES_FILE = "tries.json";
+export interface TryRow {
+  index: number; model: string | null; selected: boolean;
+  /** null: this try has no verify result (not scored, or disqualified). */
+  verify: "green" | "red" | null; spec_conflict: boolean | null; not_proven: number | null;
+  diff_lines: number | null; outside_files: number | null;
+  reason: string; diff: string | null;
+}
+export interface TriesRecord { version: 1; winner: number; reason: string; requested: number; tries: TryRow[] }
+export function triesRecord(r: AttemptsResult, total: number, diffs: ReadonlyMap<number, string>, models: (string | undefined)[] = []): TriesRecord {
+  const lines = attemptsReceiptLines(r, total, models);
+  const tries = Array.from({ length: r.launched + 1 }, (_, i): TryRow => {
+    const at = r.scored.findIndex((s) => s.index === i), s = r.scored[at], diff = diffs.get(i);
+    return {
+      index: i, model: models[i] ?? null, selected: r.winner === i,
+      verify: !s || s.red === null ? null : s.red ? "red" : "green", spec_conflict: s?.conflict ?? null, not_proven: s?.not_proven ?? null,
+      diff_lines: s?.diff_lines ?? null, outside_files: s?.outside_files ?? null,
+      reason: at >= 0 ? lines[at]! : "stopped before it was scored", diff: diff === undefined ? null : redactSecrets(diff),
+    };
+  });
+  return { version: 1, winner: r.winner, reason: r.reason, requested: total, tries };
+}
+/** null: no record (a single try, a run made before the record was kept, or a file that cannot be read). */
+export function readTries(runDir: string): TriesRecord | null {
+  try {
+    const j = JSON.parse(readFileSync(join(runDir, TRIES_FILE), "utf8")) as TriesRecord;
+    return j?.version === 1 && Array.isArray(j.tries) && j.tries.every((t) => t !== null && typeof t === "object" && typeof t.index === "number") ? j : null;
+  } catch { return null; }
+}
+
 /** Runs the extra attempts after a first attempt that is not clean. `score` is Loki's verify on the entered tree (machine.ts binds it; this module may not import stages/ at runtime). */
 export async function runExtraAttempts(ctx: RunContext, signal: AbortSignal, deps: ExtraAttemptsDeps, score: (i: number) => Promise<AttemptSignal>, call?: ReviewCall): Promise<ExtraAttemptsOutcome> {
   assertScrubbedEnv(process.env); // before any worktree exists
@@ -347,9 +379,12 @@ export async function runExtraAttempts(ctx: RunContext, signal: AbortSignal, dep
   });
   const reviewCall = call ?? (attemptsReviewOn() ? consultCallFor(attemptsReviewModel(), process.env.LOKI_DIR ?? join(ctx.repoDir, ".loki"), process.env, 180_000, { maxTokens: 1500, thinking: "off", role: "review" }) : undefined);
   const review = reviewCall ? (tied: { index: number; diff: string }[]) => reviewTie(reviewCall, reviewContext(ctx.repoDir, ctx.baseSha, String(ctx.outputs().intake?.task ?? ""), tied.map((t) => t.diff)), tied) : undefined;
+  const diffs = new Map<number, string>();
+  const inspect = (i: number): AttemptInspect => { const x = ops.inspect(i); diffs.set(i, x.reviewDiff ?? x.diff); return x; };
   try {
-    const r = await runAttempts({ ...ops, ...(review ? { review } : {}) }, deps.k, signal);
+    const r = await runAttempts({ ...ops, inspect, ...(review ? { review } : {}) }, deps.k, signal);
     const total = deps.k + 1, models = attemptModels().length ? Array.from({ length: total }, (_, i) => attemptModel(i, deps.model) ?? "session model") : [];
+    if (r.launched > 0) { try { writeFileSync(join(ctx.runDir, TRIES_FILE), JSON.stringify(triesRecord(r, total, diffs, models)), { mode: 0o600 }); } catch { /* the record is for reading only; the run goes on */ } }
     return { winner: r.winner, launched: r.launched, ids: ids.slice(0, r.launched), tookExtra: r.winner > 0, summary: { total, launched: r.launched, winner: r.winner === 0 ? "incumbent" : `x${r.winner}`, reason: r.reason, early_accept: r.early, scored: r.scored, receipt: attemptsReceiptLines(r, total, models), ...(models.length ? { models, winner_model: models[r.winner] } : {}), ...(r.winner > 0 ? { winner_site_lines: (r.sessions[r.winner]?.summary ?? "").match(/^\W*SITE\s.*$/gim) ?? [] } : {}) } }; // R2: seal reads the winner's own SITE lines (util/conflict_resume.ts namedUnchangedOf; not imported here, it would close an import cycle)
   } finally { ops.dispose(); }
 }

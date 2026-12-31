@@ -17,7 +17,7 @@ import { issueAcceptance } from "../../util/intent_card.ts"; import { fullSpecTe
 import { GUIDE_FILES, snapshotGuides } from "../../project_model/guides.ts"; import { filesAtRef, instructionRef, KNOW_DIR } from "../../e10ext/knowledge_facts.ts"; import { verifyCommandRows } from "../../project_model/package_suite.ts"; import { untestableReason } from "../testmap.ts";
 import { triageOfTask } from "../../features/triage.ts";
 import { confirmPreflightStop, preflightOverturnLine, readPreflight, type PreflightReport } from "../../features/issue_preflight.ts";
-export interface IntakeOptions { taskText?: string; issueJsonPath?: string; }
+export interface IntakeOptions { issueJsonPath?: string; }
 function git(repoDir: string, args: string[]): string { return safeGit(repoDir, args).trim(); }
 /** Tracked-only dirty check: untracked files never block Intake. */
 function dirtyTrackedFiles(repoDir: string): string[] {
@@ -60,7 +60,7 @@ export async function runIntake(ctx: RunContext, signal: AbortSignal, opts: Inta
   // SEAL-ASSUME-02: ignore_snapshot is taken at each return below, after the baseline run (ensureProfile) and the dependency install (intakeDeps): the ignored files Loki itself produced are the start state, only the agent's changes are noted.
   const tree = git(ctx.repoDir, ["rev-parse", "HEAD^{tree}"]); excludeLokiDir(ctx.repoDir);
   const issueJsonPath = opts.issueJsonPath ?? process.env.LOKI_E10_ISSUE_JSON ?? join(ctx.runDir, "issue.json");
-  const taskText = opts.taskText ?? process.env.LOKI_E10_TASK_TEXT;
+  const taskText = process.env.LOKI_E10_TASK_TEXT;
   let source: "text" | "issue"; let taskSha256: string;
   let task = taskText ?? "", asked: { asked_sha256?: string; has_order_context?: true } = {};
   let alreadySatisfied = false;
@@ -123,7 +123,7 @@ export async function runIntake(ctx: RunContext, signal: AbortSignal, opts: Inta
   const icap = intakeCapS(), built = baselineOn ? ensureProfile(ctx.repoDir, { timeoutS: icap === null ? baselineCmdS(ctx.capS) : Math.min(baselineCmdS(ctx.capS), icap), ...(defer ? { defer: true } : {}) }) : null, baselineMs = baselineEnd(); if (icap !== null && built && !built.reused && built.profile.baseline.timed_out && icap < baselineCmdS(ctx.capS)) intakeBudgetNote(baselineMs / 1000, "root baseline cut off on base"); // R3 LOKI_E10_INTAKE_CAP_S: the root baseline and the suite baselines below share one budget // REPOMEM: commands + a baseline test run on the untouched tree, reused while the manifests are unchanged; never throws
   const readiness = built ? readinessNotice(ctx.repoDir, repoReadiness(built.profile, undefined, built.profile.commands.some((c) => c.kind === "test") ? [] : verifyCommandRows(ctx.repoDir, testmap as { runners: RunnerName[]; evidence?: Partial<Record<RunnerName, string>> }))) : null; // once per repo and score: it is about the repository's setup, never about the run
   if (readiness) process.stderr.write(`${readiness}\n`); // FV-readiness-env-3
-  const untestable = untestableReason(testmap.runners, repoMap.files, process.env, ctx.repoDir); // FR05: said before any session, on every run, never folded
+  const { kindsIn } = await import("../kind_checks.ts"), untestable = untestableReason(testmap.runners, repoMap.files, process.env, ctx.repoDir, kindsIn(repoMap.files, process.env, ctx.repoDir)); // FR05: said before any session, on every run, never folded
   if (untestable) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}loki: cannot run this repo's tests on this machine: ${untestable}. The run continues, but it cannot end VERIFIED.\n`);
   const adOn = !cont && alreadyDoneCheckOn(source); tm.already_done = { skipped: adOn ? "read beside the plan stage, which waits for it before anything is built" : cont ? "a continued draft has work left" : source === "issue" ? "no reader: the check, or the model that judges what it finds, is off" : "direct task: the implement session reports LOKI_ALREADY_DONE itself" };
   const base = { ...common, ...triaged, task_sha256: taskSha256, source, base_sha: baseSha, tree, branch: ctx.branch, ...(readiness ? { readiness } : {}), ...(untestable ? { untestable } : {}), ...(guides.tests.length || guides.setup.length || guides.bans.length || guides.ignored.length ? { repo_guides: guides } : {}) };

@@ -346,6 +346,8 @@ function runSuite(root, runner, timeout) {
     const child = spawn(runner.cmd[0], runner.cmd.slice(1), { cwd: root, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } }, timeout);
     const add = (d) => { if (out.length < 1 << 26) out += d; else truncated = true; };
+    child.stdout.setEncoding('utf8'); // a character split across two chunks must not be garbled
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', add);
     child.stderr.on('data', add);
     const finish = (status, error) => {
@@ -556,6 +558,12 @@ async function main() {
     else if (bad.length) contractNote = bad[0];
   }
 
+  if (contract.dropped) { // items over the limit were never checked, so the result cannot be TESTED
+    const over = `${contract.dropped} more request item(s) over the limit were not checked`;
+    contractLine += `; ${over}`;
+    contractNote = contractNote || over;
+  }
+
   const max = +process.env.LOKI_SEAL_MAX_BLOCKS || MAX_BLOCKS;
   const blocks = (st ? st.blocks : 0) + (problems.length ? 1 : 0);
   const released = problems.length > 0 && blocks > max;
@@ -586,7 +594,7 @@ async function main() {
   ].join('\n');
 
   if (blocked) {
-    emitDecision('block', findings.length ? 'tests_weakened' : problems.length ? 'tests_failed' : 'contract_unverified');
+    emitDecision('block', findings.length ? 'tests_weakened' : problems.length ? (runner ? 'tests_failed' : 'no_tests') : 'contract_unverified');
     // Exit 2: stderr is fed back to the model and the stop is blocked.
     process.stderr.write(`${receipt}\n\nDo not finish yet. Fix the code, not the tests:\n- ${[...problems, ...cproblems].join('\n- ')}` + (r && r.tail ? `\n\nLast test output:\n${r.tail}` : '') + '\n');
     process.exit(2);

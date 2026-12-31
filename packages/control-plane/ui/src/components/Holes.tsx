@@ -148,6 +148,65 @@ function RuleForm({ rule, revision, onSaved, onRefresh }: { rule: HoleRule; revi
 export const CouldNotRead = ({ onRetry }: { onRetry: () => void }) => <>Could not be read. <Button small className="lk-tap" onClick={onRetry}>Try again</Button></>;
 const wasRead = (a: HolesAnswer): boolean => (a.holes ?? []).length > 0 || a.repos.some((r) => !!r.scanned_at);
 
+/** GET /v1/holes/drift, with the server's field names (server/drift_facts.ts). */
+export interface DriftAnswer {
+  only_your_repositories?: boolean;
+  release_age: { known: boolean; why: string | null };
+  behind_a_fix: { org: string; repo: string; file: string; ecosystem: string; name: string; held: string[]; fixed_in: string[]; holed_since: string; judged_by_newest_scan: boolean }[];
+  versions: { known: boolean; why: string | null; rows: { org: string; ecosystem: string; name: string; versions: { version: string; repos: string[]; in_scans_since: string }[] }[]; repos_without_list: string[] };
+  newest_scan_failed: string[];
+  /** The repositories whose newest answered scan these lists come from. */
+  repos?: { repo: string; files_not_read: number }[];
+}
+
+/** What is drawn under "Versions". failed: "gone" for a read that is refused or not there, "broken" for any other failure. Pure. */
+export function VersionsView({ d, failed, onRetry }: { d: DriftAnswer | null; failed?: "gone" | "broken" | null; onRetry?: () => void }) {
+  if (failed === "gone") return <p className="lk-f3">Versions: not available on this Hub.</p>;
+  if (failed) return <p className="lk-quiet"><CouldNotRead onRetry={onRetry ?? (() => undefined)} /></p>;
+  if (!d) return <Loading what="Reading the versions held" />;
+  const v = d.versions;
+  // "None" is a claim about lists that were read: with no scan, or no package list in any, it is not known.
+  const unscanned = d.repos?.length === 0, noList = !!d.repos && v.repos_without_list.length >= d.repos.length;
+  const partly = (d.repos ?? []).filter((r) => r.files_not_read > 0).map((r) => r.repo);
+  return (
+    <>
+      {d.only_your_repositories ? <p className="lk-f3">Only the repositories you can open.</p> : null}
+      <h3>Packages held in more than one version</h3>
+      {!v.known ? <p>{v.why}</p> : v.rows.length ? <ul>{v.rows.map((r) => (
+        <li key={JSON.stringify([r.org, r.ecosystem, r.name])} className="lk-long">{r.name}
+          <ul>{r.versions.map((x) => <li key={x.version}>{x.version}: {x.repos.join(", ")}, in scans since {day(x.in_scans_since)}</li>)}</ul>
+        </li>))}</ul> : <p>{noList ? "Not known: no package list has been read." : "None in the package lists read."}</p>}
+      <h3>Versions behind a named fix</h3>
+      {d.behind_a_fix.length ? <ul>{d.behind_a_fix.map((b) => (
+        <li key={JSON.stringify([b.org, b.repo, b.file, b.ecosystem, b.name])} className="lk-long">{b.name} {b.held.join(", ")} in {b.repo}: fixed in {b.fixed_in.join(", ")}, hole listed by a scan since {day(b.holed_since)}{b.judged_by_newest_scan ? "" : ", not judged by the newest scan"}</li>))}</ul> : <p>{unscanned ? "Not known: no repository has been scanned." : "None recorded."}</p>}
+      {v.repos_without_list.length ? <><h3>Repositories without a package list</h3><p className="lk-long">{v.repos_without_list.join(", ")}</p></> : null}
+      {partly.length ? <><h3>Repositories with files that could not be read</h3><p className="lk-long">{partly.join(", ")}</p></> : null}
+      {d.newest_scan_failed.length ? <><h3>Repositories whose newest scan failed</h3><p className="lk-long">{d.newest_scan_failed.join(", ")}</p></> : null}
+      {d.release_age.why ? <p className="lk-f3">{d.release_age.why}</p> : null}
+    </>
+  );
+}
+
+/** The folded section: read when it is opened. */
+function VersionsFold({ q }: { q: string }) {
+  const [open, setOpen] = useState(false), [d, setD] = useState<DriftAnswer | null>(null), [failed, setFailed] = useState<"gone" | "broken" | null>(null), [again, setAgain] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    setD(null); setFailed(null);
+    get<DriftAnswer>(`/v1/holes/drift${q}`).then((x) => {
+      if (!live) return;
+      if (x.versions && x.behind_a_fix && x.release_age && x.newest_scan_failed) setD(x); else setFailed("gone");
+    }, (e: unknown) => { if (live) setFailed(e instanceof HttpError && [401, 403, 404, 503].includes(e.status) ? "gone" : "broken"); });
+    return () => { live = false; };
+  }, [open, q, again]);
+  return (
+    <FoldLine label="Versions" state={failed === "gone" ? "not available on this Hub" : "held across repositories"} open={open} onToggle={() => setOpen(!open)}>
+      <VersionsView d={d} failed={failed} onRetry={() => setAgain((n) => n + 1)} />
+    </FoldLine>
+  );
+}
+
 export function HolesLine(p: AboutLineProps) {
   const [result, setResult] = useState<{ repo: string; data: HolesAnswer | null } | null>(null), [again, setAgain] = useState(0);
   const a = result?.repo === p.repo ? result.data : null, broken = result?.repo === p.repo && !result.data;
@@ -261,6 +320,7 @@ function HolesForScope({ repo }: { repo?: string }) {
         summary={(r) => ({ right: sevMark(r.severity), title: `${r.name} ${(r.versions ?? []).join(", ")}`.trim(), facts: [repo ? null : r.repo, r.state, r.say, beforeSay(r)].filter(Boolean).join(" · ") })}
         empty={!read ? <Empty title="No scan results yet">{repo ? canScan ? "Scan this repository to read its package files." : "Ask someone with scan access to scan this repository." : "Open a repository to see its scan history or start its first scan."}</Empty> : <Empty title={all.length ? "No holes in this view" : "No known hole"}>{all.length ? "Select All to review the recorded findings." : "Nothing was found in the files read by the recorded scans."}</Empty>} />
       <FindingsImported repo={repo} />
+      <VersionsFold q={q} />
       {groupsError ? <ErrorNote what="Proposed fixes could not be read." action={<Button small onClick={load} disabled={!!busy}>Refresh results</Button>} /> : null}
       {groups.length ? <>
         <h2>What Loki proposes</h2>

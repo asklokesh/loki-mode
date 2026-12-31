@@ -1154,6 +1154,11 @@ export const toolServers = sqliteTable("tool_servers", {
   removedAt: text("removed_at"),
   lastTest: text("last_test"),
   realAt: text("real_at"),
+  catalog: text("catalog"),
+  fields: text("fields"),
+  writes: integer("writes").notNull().default(0),
+  state: text("state"),
+  uses: text("uses"),
 }, (t) => [uniqueIndex("tool_servers_name").on(t.orgId, t.name)]);
 export const toolRules = sqliteTable("tool_rules", {
   serverId: text("server_id").notNull(),
@@ -1161,7 +1166,35 @@ export const toolRules = sqliteTable("tool_rules", {
   rule: text("rule").notNull(),
   by: text("by").notNull(),
   at: text("at").notNull(),
+  seen: text("seen"),
 }, (t) => [primaryKey({ columns: [t.serverId, t.tool] })]);
+/** The sealed token of one connection (db/tool_tokens.ts). version: a write that names the one it read loses to a newer one. */
+export const toolTokens = sqliteTable("tool_tokens", {
+  orgId: text("org_id").notNull(),
+  serverId: text("server_id").notNull(),
+  sealed: text("sealed").notNull(),
+  expiresAt: text("expires_at"),
+  version: integer("version").notNull().default(0),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.serverId] })]);
+/** A sign-in to an outside tool that has not come back yet: the state is kept as its sha256, what it needs on return is sealed. */
+export const toolSignIns = sqliteTable("tool_sign_ins", {
+  stateHash: text("state_hash").primaryKey(),
+  orgId: text("org_id").notNull(),
+  serverId: text("server_id").notNull(),
+  by: text("by").notNull(),
+  sealed: text("sealed").notNull(),
+  at: text("at").notNull(),
+});
+export const toolItems = sqliteTable("tool_items", {
+  orgId: text("org_id").notNull(),
+  sourceId: text("source_id").notNull(),
+  runId: text("run_id").notNull(),
+  serverId: text("server_id").notNull(),
+  link: text("link").notNull(),
+  at: text("at").notNull(),
+  notedAt: text("noted_at"),
+}, (t) => [primaryKey({ columns: [t.orgId, t.sourceId, t.runId, t.serverId, t.link] })]);
 export const toolCalls = sqliteTable("tool_calls", {
   id: text("id").primaryKey(),
   orgId: text("org_id").notNull(),
@@ -1177,6 +1210,19 @@ export const toolCalls = sqliteTable("tool_calls", {
   traceId: text("trace_id").notNull(),
   at: text("at").notNull(),
 }, (t) => [index("tool_calls_run").on(t.runId)]);
+export const toolResults = sqliteTable("tool_results", {
+  callId: text("call_id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  text: text("text").notNull(),
+  at: text("at").notNull(),
+});
+export const toolStatusReads = sqliteTable("tool_status_reads", {
+  serverId: text("server_id").notNull(),
+  tool: text("tool").notNull(),
+  statusTool: text("status_tool").notNull(),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+}, (t) => [primaryKey({ columns: [t.serverId, t.tool] })]);
 export const signals = sqliteTable("signals", {
   id: text("id").primaryKey(),
   orgId: text("org_id").notNull(),

@@ -831,6 +831,7 @@ const BELONGS: Readonly<Record<string, string>> = {
   run_decisions: OF_RUN("run_decisions"), run_lines: OF_RUN("run_lines"), run_ready: OF_RUN("run_ready"), work_acks: OF_RUN("work_acks"), work_runs: OF_RUN("work_runs"),
   store_events: OF_STORE_RUN, store_inbox: OF_STORE_RUN, store_late: OF_STORE_RUN, store_timers: OF_STORE_RUN,
   tool_rules: "server_id in (select id from tool_servers where org_id = ?)",
+  tool_status_reads: "server_id in (select id from tool_servers where org_id = ?)",
   pr_state: `pr_url in (select pr_url from pr_outcomes where ${OF_REPOS})`,
   pr_outcomes: OF_REPOS,
   users: `id <> 'owner' and id in (select user_id from memberships where org_id = ? union select user_id from identities where org_id = ?)

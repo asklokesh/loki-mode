@@ -1317,6 +1317,7 @@ await leg("hub fix needs: items over all pages, the total, counts.needs and Wait
   const refused = { verdict: "FAILED", pr: null, hasPr: false, outcome: { command: "claude auth login", ended: "finished", next: "Sign in", label: "FAILED" } };
   ok(waitingOf(refused).waiting.why.startsWith("Your AI provider did not take the sign-in."), "a refused sign-in");
   eq(waitingOf({ ...refused, verdict: "TAMPERED" }).waiting.on, "check", "an edited record comes first");
+  for (const command of ["opencode auth login", null]) ok(waitingOf({ ...refused, outcome: { ...refused.outcome, command, next: "Sign in or add credit, then start it again" } }).waiting.why.startsWith("Your AI provider did not take the sign-in."), `a refused sign-in of another provider (${command})`);
   // a person of the organisation is told the app's name and never a path of this machine
   h.db.$client.query("update runs set org_id = ? where run_id = 'e10-app'").run(tenancy.ownerOrg(h.db));
   const theirs = await h.ask("GET", "/v1/work", undefined, h.person("bo", "member"));
@@ -1516,7 +1517,7 @@ await leg("hub open settings: the network switch reads and writes /v1/share and 
   ok(put.status === 200 && typeof put.json.restarting === "boolean", `PUT /v1/share: ${put.status}`);
 });
 await leg("hub open settings: Switch on stays disabled until a good test of this draft, and a person's sign-ins name sign out everywhere", async () => {
-  const { CompanyView, formOf, TestResult, SignInsPart } = await view("Org.tsx");
+  const { CompanyView, formOf, TestResult, SignInsPart, InviteDialog, typedDomains } = await view("Org.tsx");
   const read = (o: Record<string, unknown>) => ({ org: "acme", provider: { kind: "oidc", issuer: "https://login.example.com", client_id: "abc", client_secret: "env:S", base_url: "https://loki.example.com", default_role: "member", group_claim: "groups", group_roles: {}, redirect_uri: "https://loki.example.com/auth/callback" }, domains: [], required: false, draft: null, last_test: null, enabled: false, ...o });
   const props = (r: any, o: Record<string, unknown> = {}) => ({ read: r, form: formOf(r), dirty: false, busy: false, confirm: false, onForm: () => undefined, onSave: () => undefined, onTest: () => undefined, onOn: () => undefined, onDomains: () => undefined, onRequire: () => undefined, onConfirm: () => undefined, ...o });
   const none = draw(CompanyView, props(read({})));
@@ -1533,6 +1534,10 @@ await leg("hub open settings: Switch on stays disabled until a good test of this
   const part = text(draw(SignInsPart, { user: "sam", name: "Sam", company: false }));
   ok(part.includes("Sign out everywhere") && part.includes("Make a sign-in link"), "the sign-ins of a person");
   ok(!text(draw(SignInsPart, { user: "sam", name: "Sam", company: true })).includes("Make a sign-in link"), "no link with a company sign-in");
+  const unread = draw(InviteDialog, { org: undefined, company: null, onClose: () => undefined, onDone: () => undefined });
+  ok(text(unread).includes("How people sign in here is not read") && !text(unread).includes("This Hub has no company sign-in") && /aria-disabled="true"/.test(unread), "an unread sign-in is not shown as none");
+  const was = formOf(read({}));
+  ok(typedDomains({ ...was, domains: "acme.example" }, was) === "acme.example" && typedDomains(was, was) === null, "Save keeps the typed domains");
 });
 await leg("hub open settings: browsers signed in show how and when, mark this one, and sign out everywhere asks first", async () => {
   const { SessionsView } = await view("Settings.tsx");

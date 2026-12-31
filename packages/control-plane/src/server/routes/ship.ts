@@ -47,7 +47,8 @@ import { atSetup, completed, controllerObservation, databaseLine, dataWaits, goe
 import { addTarget, FIRST_PLACE, firstPlace, productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
 import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
-import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { redactDeep, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { keptAccessibility } from "../../../../../loki-ts/src/ship/accessibility.ts";
 import { approvedSlugOnHost, cleanHost, currentIncidentProvider } from "../../../../../loki-ts/src/util/code_host.ts";
 import { listRuns, recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { projectDeliveryFacts, readRecords, UNREADABLE_DELIVERIES } from "../../../../../loki-ts/src/ship/deliver.ts";
@@ -1816,6 +1817,9 @@ export function mount(ctx: RouteCtx): void {
           delete data["operator_reported_configuration"];
           if (l.kind === "accept") delete data.reason;
         }
+        const watched = data["checks"] as Record<string, unknown> | null | undefined;
+        if (watched && (watched["numbers"] || watched["availability"])) data["checks"] = { ...watched,
+          ...(watched["numbers"] ? { numbers: redactDeep(watched["numbers"]) } : {}), ...(watched["availability"] ? { availability: redactDeep(watched["availability"]) } : {}) };
         const scope = paymentIncidentScope(incident_scope);
         const incident_repo = at && (!reader || reader.kind === "owner") && l.trusted && l.kind === "deploy" &&
           data.end === "accepted" && data.rehearsal !== true && scope && paymentIncidentOrigin(dir, scope.host, scope.repo)
@@ -1832,7 +1836,7 @@ export function mount(ctx: RouteCtx): void {
       const { complete, wellFormed } = read.get(recordDir(key))!;
       // A torn or unsigned record is not an empty or a whole one: the page holds on it.
       return { repo: key, journal: { complete, well_formed: wellFormed }, ...(key.startsWith("local/") ? { name: basename(dir) } : {}),
-        environments: here.map(s => ({ ...s, ...(interruptions.has(placeKey(s.target, s.environment)) && !unresolved.has(placeKey(s.target, s.environment))
+        environments: here.map(s => ({ ...s, accessibility: redactDeep(keptAccessibility(root, s.target, s.environment)), ...(interruptions.has(placeKey(s.target, s.environment)) && !unresolved.has(placeKey(s.target, s.environment))
           ? { interrupted_reversal: interruptions.get(placeKey(s.target, s.environment)) }
           : reversals.has(placeKey(s.target, s.environment))
           ? { pending_reversal: reversals.get(placeKey(s.target, s.environment)) }

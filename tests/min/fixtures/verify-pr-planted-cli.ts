@@ -63,4 +63,7 @@ expect("unknown never 0", text.includes("tests let through an unknown number, th
 writeFileSync(join(dir, "job.json"), JSON.stringify({ ...job, ended_at: "2026-01-03T00:00:00Z" }));
 expect("done", status().state === "done", text);
 expect("start removes the stop file", run("2", "o/r") === 0 && starts === 2 && !existsSync(join(dir, "stop")) && text.includes("about 10 seconds"), text);
+// a job whose process number now belongs to another process is over, so a new one starts
+writeFileSync(join(dir, "job.json"), JSON.stringify({ ...job, pid: process.pid, pid_start: "Thu Jan 1 00:00:00 1970" }));
+expect("a reused process number is not the job", status().state !== "running" && run("2", "o/r") === 0 && starts === 3, text);
 console.log("PLANTED-CLI-DONE");

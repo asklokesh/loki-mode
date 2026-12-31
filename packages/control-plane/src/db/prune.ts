@@ -89,7 +89,7 @@ const dropOrphanSources = (sqlite: Database, ids: Iterable<string>): void => {
 
 /** Hub rows keyed by one run (decisions and the ready record of migration 0015, the runner claim of 0016) go with the run, so a run ingested
  *  again under the same ids starts with no decision. The audit log keeps who decided what. */
-const RUN_SIDE_TABLES = ["run_decisions", "run_ready", "runner_runs", "run_answers", "run_notes"] as const;
+const RUN_SIDE_TABLES = ["run_decisions", "run_ready", "runner_runs", "run_answers", "run_notes", "tool_items"] as const;
 const dropRunSide = (sqlite: Database, k: Key): void => {
   for (const t of RUN_SIDE_TABLES) sqlite.query(`delete from ${t} where source_id = ? and run_id = ?`).run(k.source_id, k.run_id);
 };
@@ -204,7 +204,7 @@ const OPEN_OWNER = `kind='goal.owner_attribution' and exists (
 const WAITING_REPAIR = `kind='delivery.repair' and result='waiting' and id in (select max(a.id) from actions a where a.kind='delivery.repair' group by a.org_id, lower(a.target))`;
 /** Rows that are settings or marks kept as audit rows, and the record of the retention itself: never pruned. */
 // Withdrawals (db/tenancy.ts withdrawConsent) outlive every retention rule: pruning one must never give an earlier consent back.
-const KEPT_ACTIONS = "kind not in ('hub.queue_settings', 'switch.repair_by', 'switch.after_restart_by', 'switch.estate_by', 'run.publish_operation', 'authority.boundary', 'tenancy.org.deleted', 'tenancy.history_unreadable', 'queue.goal_closed_unknown', 'tenancy.history_left', 'delivery.merge_asked', 'delivery.merge_withdrawn', 'tenancy.history_moved') and kind not like 'retention.%' and kind not like 'learning.production%' and kind not like 'recovery.%' and actor <> 'service:authority'", KEPT_AUDIT = "action not like 'fixture.cleanup%'";
+const KEPT_ACTIONS = "kind not in ('hub.queue_settings', 'switch.repair_by', 'switch.after_restart_by', 'switch.estate_by', 'run.publish_operation', 'authority.boundary', 'tenancy.org.deleted', 'tenancy.history_unreadable', 'queue.goal_closed_unknown', 'tenancy.history_left', 'delivery.merge_asked', 'delivery.merge_withdrawn', 'tenancy.history_moved', 'goal.challenge', 'goal.challenge_resolved', 'goal.runbook_proposed', 'goal.runbook_decided', 'proposal.expect', 'proposal.well', 'proposal.late') and kind not like 'retention.%' and kind not like 'learning.production%' and kind not like 'recovery.%' and actor <> 'service:authority'", KEPT_AUDIT = "action not like 'fixture.cleanup%'";
 
 export function getRetention(sqlite: Database, org: string): Retention {
   const rows = sqlite.query("select kind, days from retention where org_id = ?").all(org) as { kind: RetentionKind; days: number }[];

@@ -1498,6 +1498,9 @@ ht_o="$(ht "$HT/repo" '"$L" stop --graceful')"
 grep -q '"cancel"' "$HT/repo/.loki/runs/e10-20260101T000000Z-help/control-request.json" 2>/dev/null && [[ "$ht_o" == *$'\nrc=0' ]] && ok "stop --graceful writes the stage-boundary cancel request for the active Loki 10 run" || bad "stop --graceful: $ht_o / $(cat "$HT/repo/.loki/runs/e10-20260101T000000Z-help/control-request.json" 2>&1)"
 (cd "$ROOT/loki-ts" && bun -e 'const { generateKeyPairSync } = require("node:crypto"); process.stdout.write(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }))' > "$HT/key.pem")
 ht_k1="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/key.pem' \"\$L\" receipt key")"; ht_k2="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/key.pem' \"\$L\" keys export")"
+printf junk > "$HT/bad.pem"
+ht_k3="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/bad.pem' \"\$L\" keys export")"
+[[ "$ht_k3" != *"no signing key found"* && "$ht_k3" == *"rc=66" ]] && ok "keys export: a key that is set and refused is not reported as none found" || bad "keys export with a bad key file: $ht_k3"
 [[ "$ht_k1" == *'"kty":"OKP"'*$'\nrc=0' ]] && [ "$ht_k1" = "$ht_k2" ] && ok "receipt key prints the same public JWK as keys export" || bad "receipt key: $ht_k1 / keys export: $ht_k2"
 # route.sh sourced as bin/loki sources it, under /bin/bash (3.2 on macOS): --bg becomes engine10's --detach, and
 # the bare issue forms classify and rewrite as engine10 reads them.
@@ -1903,6 +1906,33 @@ ob_h="$(ob --help)" && [[ "$ob_h" == *"loki onboard org"* && "$ob_h" == *"loki o
     && ok "onboard help keeps host actions separate" || bad "onboard help"
 ob --run >"$T/onboard-refusal"; ob_rc=$?
 [ "$ob_rc" = 2 ] && ok "onboard refuses unknown actions" || bad "onboard accepted --run"
+# onboard pr --require: a reach the host does not state is said and the pull request is opened; a classic repo scope writes nothing.
+# Plant: in runner/github_token.ts codeHostAccess give not_listed a wider entry, or in commands/onboard.ts runOnboardPr drop the wider refusal.
+mkdir -p "$T/obpr" && git -C "$T/obpr" init -q && git -C "$T/obpr" remote add origin https://github.com/acme/app.git
+ob_pr="$(cd "$T/obpr" && ROOT="$ROOT" bun --no-env-file -e '
+const { runOnboardPr } = await import(`${process.env.ROOT}/loki-ts/src/commands/onboard.ts`);
+const go = (scopes) => {
+  const writes = []; let said = "";
+  const gh = (a) => {
+    const c = a.join(" "), ok = (out) => ({ ok: true, out, err: "" }), no = { ok: false, out: "", err: "no" };
+    if (c.startsWith("api -X") || c.startsWith("pr create")) { writes.push(c); return ok("https://github.com/acme/app/pull/1"); }
+    if (c === "api -i repos/acme/app") return ok(`HTTP/2.0 200 OK\r\n${scopes}\r\n{"permissions":{"push":true}}`);
+    if (c.startsWith("api user")) return ok("octo");
+    if (c.startsWith("api repos/acme/app --jq")) return ok("main\tacme");
+    if (c.startsWith("api repos/acme/app/git/ref/")) return ok("a".repeat(40));
+    if (c.startsWith("pr list")) return ok("");
+    return no;
+  };
+  const put = (s) => { said += s; };
+  const rc = runOnboardPr(["--require"], { repoDir: process.cwd(), env: { PATH: process.env.PATH, HOME: process.env.HOME }, gh, out: put, err: put });
+  return { rc, writes, said };
+};
+const u = go(""), c = go("X-OAuth-Scopes: repo, read:org\r\n");
+const good = u.rc === 0 && u.said.includes("cannot be read") && u.said.includes("Opened the onboarding pull request") && u.writes.some((w) => w.startsWith("pr create"))
+  && c.rc === 1 && c.writes.length === 0 && c.said.includes("the repo scope reaches every repository") && c.said.includes("nothing was changed");
+console.log(good ? "held" : JSON.stringify({ u, c }));
+' 2>&1)"
+[ "$ob_pr" = held ] && ok "onboard pr --require opens with an unstated reach and says it cannot be read; a classic repo scope writes nothing" || bad "onboard pr --require: $ob_pr"
 # ---- LANE 9 legs end ----
 
 # ---- LAUNCH lane legs (#856) ----
@@ -1937,6 +1967,12 @@ parts_j="$(ht "$T/parts" 'HOME="'"$T"'/parts/home" LOKI_PARTS_ROOT="'"$T"'/parts
 parts_d="$(ht "$T/parts" 'HOME="'"$T"'/parts/home" LOKI_PARTS_ROOT="'"$T"'/parts/work/install" "$L" doctor --parts deploy/basic --off')"
 [[ "$parts_d" == *"cannot be removed"*$'\nrc=1' ]] && ok "loki doctor --parts <default part> --off is refused" || bad "doctor --parts default --off: $parts_d"
 # ---- parts legs end ----
+
+# ---- tool catalog leg ----
+mkdir -p "$T/tools/home"
+if tc="$(env HOME="$T/tools/home" bun "$ROOT/tests/min/fixtures/tool-catalog.ts" "$ROOT" "$T/tools/work" 2>&1)" && [[ "$tc" == *"ok: every file loads"* ]]; then
+    ok "tool catalog: every file loads, a bad file is named, an address takes only a plain value"
+else bad "tool catalog fixture: $tc"; fi
 
 # ---- source checkout leaves the installed Hub alone ----
 # From a source checkout, while instance.json names another install that exists, Loki starts no Hub, stops none and rewrites no record; --from-source or
@@ -2292,6 +2328,46 @@ STALE
 grep -Fq 'Splunk <token>' "$ROOT/docs/siem-integration.md" || stale="$stale [docs/siem-integration.md: the Splunk secret form is not said]"
 [ -z "$stale" ] && ok "corrected doc statements stay corrected" || bad "a doc says again what the code does not support:$stale"
 
+
+# scripts/sync-to-vibe-kanban.sh on a temp database, sqlite3 stood in by python's sqlite3 module (stops at the first error, so an
+# open transaction is rolled back). Plants: drop the "tasks" unwrap; map_priority compares a string; drop the task title fallback; delete
+# outside the transaction.
+VK="$T/vk"; mkdir -p "$VK/bin" "$VK/work/.loki/queue"
+cat > "$VK/bin/sqlite3" <<'EOF'
+#!/usr/bin/env python3
+import sqlite3, sys
+a = [x for x in sys.argv[1:] if x != "-bail"]
+db = sqlite3.connect(a[0], isolation_level=None)
+try:
+    if len(a) > 1:
+        for row in db.execute(a[1]):
+            print("|".join(str(v) for v in row))
+    else:
+        db.executescript(sys.stdin.read())
+except sqlite3.Error as e:
+    sys.exit(str(e))
+EOF
+chmod +x "$VK/bin/sqlite3"
+python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); d.executescript("CREATE TABLE projects(id BLOB, name TEXT, default_agent_working_dir TEXT, created_at TEXT, updated_at TEXT); CREATE TABLE tasks(id BLOB, project_id BLOB, title TEXT, description TEXT, status TEXT, created_at TEXT, updated_at TEXT);"); d.commit()' "$VK/db.sqlite"
+printf '{"tasks":[{"id":"gh-1","title":"wrapped card"}]}\n' > "$VK/work/.loki/queue/pending.json"
+printf '[{"id":"todo-0","priority":"medium","payload":{"action":"string priority card"}}]\n' > "$VK/work/.loki/queue/in-progress.json"
+printf '[{"id":"t-2","title":"title only card"}]\n' > "$VK/work/.loki/queue/completed.json"
+vk_sync() { (cd "$VK/work" && PATH="$VK/bin:$PATH" VIBE_KANBAN_DB="$VK/db.sqlite" run bash "$ROOT/scripts/sync-to-vibe-kanban.sh"); }
+vk_cards() { python3 -c 'import sqlite3, sys; print(";".join(r[0] + "=" + r[1].replace("\n", " ") for r in sqlite3.connect(sys.argv[1]).execute("SELECT title, description FROM tasks ORDER BY title")))' "$VK/db.sqlite"; }
+vk_out="$(vk_sync)"; vk_all="$(vk_cards)"
+has "vibe sync reads a {\"tasks\":[...]} queue file" "$vk_all" "[Loki] wrapped card="
+has "vibe sync takes a string priority" "$vk_all" "Priority: MEDIUM Loki ID: todo-0"
+has "vibe sync names a card with no payload by its title" "$vk_all" "[Loki] title only card="
+printf '[{"id":"cut\n' > "$VK/work/.loki/queue/failed.json"
+vk_out="$(vk_sync)"; vk_rc=$?
+[ "$vk_rc" != 0 ] && [ "$(vk_cards)" = "$vk_all" ] && ! grep -q 'Synced' <<< "$vk_out" \
+    && ok "vibe sync on a cut queue file keeps the old cards and exits nonzero" || bad "vibe sync on a cut file: rc $vk_rc, cards $(vk_cards), $vk_out"
+rm -f "$VK/work/.loki/queue/failed.json"
+python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); d.execute("CREATE TRIGGER no_title_only BEFORE INSERT ON tasks WHEN NEW.title LIKE \x27%title only%\x27 BEGIN SELECT RAISE(ABORT, \x27refused\x27); END"); d.commit()' "$VK/db.sqlite"
+vk_out="$(vk_sync)"; vk_rc=$?
+[ "$vk_rc" != 0 ] && [ "$(vk_cards)" = "$vk_all" ] && ! grep -q 'Synced' <<< "$vk_out" \
+    && ok "vibe sync keeps the old cards when an insert fails" || bad "vibe sync on a refused insert: rc $vk_rc, cards $(vk_cards), $vk_out"
+
 # Config file parsing (autonomy/lib/config-map.sh, loki_yaml.py). Plant: revert either file; each leg fails.
 cm="$T/cm"; mkdir -p "$cm/other" "$cm/mike"
 cat > "$cm/other/yq" <<'SH'
@@ -2344,6 +2420,48 @@ case "$o" in *'"cost_usd":null'*) ok "run summary: a stale context tracker file 
 o="$(cd "$LB/repo/sub" && bash -c '. "$1/autonomy/lib/chat.sh"; _chat_plan_snapshot; printf "two\n" > a.txt; printf "two\n" > ../é.py; printf "x\n" > ../né.txt; _chat_plan_guard' _ "$ROOT" 2>&1)"
 [ "$(cat "$LB/repo/sub/a.txt" "$LB/repo/é.py")" = "$(printf 'one\none')" ] && [ ! -e "$LB/repo/né.txt" ] && case "$o" in *"were reverted"*) true ;; *) false ;; esac && ok "chat plan mode: from a subdirectory every change is reverted, non-ASCII names included" || bad "chat plan guard: $o"
 
+echo "TEST: chat --attach answers from the run's record"
+CR="$T/chat-record"; CRUN="$CR/elsewhere/.loki/runs/e10-1"; mkdir -p "$CRUN" "$CR/here" "$CR/none" "$CR/fake/bin" "$CR/fake/autonomy"
+cat > "$CR/fake/bin/loki" <<'EOS'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CHAT_CALLS"
+if [ "$1 $2" = "status --json" ] && [ -n "${CHAT_RECEIPT:-}" ]; then printf '{"run_id":"e10-1","receipt_path":"%s"}\n' "$CHAT_RECEIPT"; fi
+EOS
+chmod +x "$CR/fake/bin/loki"; : > "$CRUN/receipt.json"
+chat_fn() { (cd "$1" && env -u LOKI_DIR CHAT_CALLS="$CR/calls" CHAT_RECEIPT="${2:-}" bash -c '. "$1/autonomy/lib/chat.sh"; loki="$2"; "$3"' _ "$ROOT" "$CR/fake/bin/loki" "$3" 2>&1); }
+o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_run_dir)"
+[ "$o" = "$CRUN" ] && ok "chat: a run kept in another folder is found through loki status --json" || bad "chat run dir: $o"
+seq 1 10000 > "$CRUN/plan.json"; printf 'token=ghp_%s\n' aaaaaaaaaaaaaaaaaaaaaaaa > "$CRUN/receipt.md"
+o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_attach_context)"
+case "$o" in *"=== plan.json ==="*"[cut: first 80 of 10000 lines]"*"=== receipt.md ==="*) ok "chat: a file of 10000 lines is cut, under a heading naming it" ;; *) bad "chat record cut: $o" ;; esac
+case "$o" in *ghp_aaaa*) bad "chat record: a token reached the context" ;; *"token=[REDACTED"*) ok "chat: the record parts are redacted" ;; *) bad "chat record redaction: $o" ;; esac
+rm -f "$CRUN/plan.json" "$CRUN/receipt.md"
+o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_attach_context)"
+case "$o" in *"=== plan.json"*|*"=== receipt.md"*) bad "chat record: a missing file kept its heading: $o" ;; *"Run state:"*) ok "chat: a missing plan.json or receipt.md leaves its heading out" ;; *) bad "chat record context: $o" ;; esac
+mkdir -p "$CR/elsewhere/.loki/logs"
+printf '{"type":"x","data":{"task":"DB_PASSWORD=hunter2hunter2"}}\n' > "$CRUN/events.jsonl"
+printf '=== receipt.md ===\ntoken=ghp_%s\n' bbbbbbbbbbbbbbbbbbbbbbbb > "$CR/elsewhere/.loki/logs/a.log"
+o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_attach_context)"
+case "$o" in *hunter2*|*ghp_bbbb*) bad "chat tails: a secret reached the context" ;; *"=== Last events ==="*"| "*"[REDACTED"*"=== Log tail ("*"| === receipt.md ==="*"| token=[REDACTED"*) ok "chat: the events and log tails are redacted and prefixed" ;; *) bad "chat tails: $o" ;; esac
+rm -rf "$CRUN/events.jsonl" "$CR/elsewhere/.loki/logs"
+o="$(chat_fn "$CR/none" "" _chat_attach_banner)"
+[ "$o" = "No .loki state here. Start a run with: loki start <prd|brief>" ] && ok "chat: with no run at all the attach message is unchanged" || bad "chat attach, no run: $o"
+: > "$CR/calls"
+# cmd_chat reads only from a terminal, so it is driven through a pty.
+(cd "$CR/here" && env -u LOKI_DIR LOKI_PROVIDER=opencode CHAT_CALLS="$CR/calls" CHAT_RECEIPT="$CRUN/receipt.json" python3 -I -c '
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", "-c", ". \"$1/autonomy/lib/chat.sh\"; _LOKI_SCRIPT_DIR=\"$2\"; cmd_chat --attach", "_", sys.argv[1], sys.argv[2]])
+os.write(fd, b"/answer use postgres\n/exit\n")
+try:
+    while os.read(fd, 4096):
+        pass
+except OSError:
+    pass
+os.waitpid(pid, 0)
+' "$ROOT" "$CR/fake/autonomy" >/dev/null 2>&1)
+grep -qx 'answer --text use postgres' "$CR/calls" && ok "chat: /answer in attached mode calls loki answer" || bad "chat attached /answer: $(cat "$CR/calls")"
 
 # loki receipt chain and passport live in the bash CLI, found from the TypeScript source's own folder: a space in the path must not hide it.
 # Plant: in loki-ts/src/commands/proof.ts proofFallthroughToBash, read `new URL(".", import.meta.url).pathname` again; it says Unknown subcommand.
