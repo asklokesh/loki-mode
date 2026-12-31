@@ -871,13 +871,23 @@ paired_goals_fails=0
 paired_operator=false
 paired_requester=false
 paired_owner_ui=false
+# Three parts side by side; each driver has its own HOME and folder. Results are read back in the order below.
+hub_leg() { # hub_leg <fixture>
+    local tag="${1#control-}" dir=""
+    [ -f "$ROOT/tests/min/fixtures/$1.ts" ] || return 0
+    mkdir -p "$T/home-$tag"
+    case "$tag" in checks | setup | goals) ;; *) dir="$T/$tag"; mkdir -p "$dir" ;; esac
+    LOKI_CONTROL=0 HOME="$T/home-$tag" bun "$ROOT/tests/min/fixtures/$1.ts" "$ROOT" ${dir:+"$dir"}
+}
+_min_parts hub_leg "control-verify-routes control-checks control-setup" "control-programs-routes control-goals" \
+    "control-pages control-scale control-montrics"
 for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:control-checks:" "setup:control-setup:" "programs-routes:control-programs-routes:$T/programs-routes" "goals:control-goals:" "pages:control-pages:$T/pages" "scale:control-scale:$T/scale" "montrics:control-montrics:$T/montrics"; do
     tag="${spec%%:*}"; rest="${spec#*:}"; fx="${rest%%:*}"; dir="${rest#*:}"
     echo "TEST: Hub $tag fixture ($fx.ts)"
     if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi
-    mkdir -p "$T/home-$tag"; [ -n "$dir" ] && mkdir -p "$dir"
-    fixture_rc=0
-    res="$(LOKI_CONTROL=0 HOME="$T/home-$tag" bun "$ROOT/tests/min/fixtures/$fx.ts" "$ROOT" ${dir:+"$dir"} 2>&1)" || fixture_rc=$?
+    _min_part_out "$fx"
+    res="$part_out" fixture_rc="$part_rc"
+    [ "$fixture_rc" = 0 ] || bad "$tag driver exited $fixture_rc"
     while IFS= read -r l; do
         case "$l" in PASS\ *) ok "$tag: ${l#PASS }" ;; FAIL\ *) bad "$tag: ${l#FAIL }" ;; esac
     done <<< "$res"
@@ -948,15 +958,23 @@ fi
 # then the Hub parts for looking after an app, an update of a pull request, what a run costs and who steps in (control-after.ts), who may learn, allow, merge and put live (learning-hub.ts),
 # the read-only look before a yes (control-looks.ts), what people wrote on a waiting pull request (control-needs.ts), the cases made from taken back changes (review-eval.ts),
 # and the book of a repository: its plan, its write and its reading (control-book.ts), and how a chapter is written from excerpts (book-write.ts).
+tag_leg() { # tag_leg <tag>:<fixture>, written tag=fixture because the name is also a file name
+    local tag="${1%%=*}" fx="${1#*=}"
+    [ -f "$ROOT/tests/min/fixtures/$fx.ts" ] || return 0
+    mkdir -p "$T/$tag/home"
+    env HOME="$T/$tag/home" bun "$ROOT/tests/min/fixtures/$fx.ts" "$ROOT" "$T/$tag"
+}
+_min_parts tag_leg "look-and-app=look-and-app lines-hub=lines-hub lines=lines answer-once=answer-once" \
+    "control-after=control-after learning-hub=learning-hub looks=control-looks" \
+    "wrote=control-needs review-eval=review-eval book=control-book book-write=book-write"
 for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once" "control-after:control-after" "learning-hub:learning-hub" "looks:control-looks" "wrote:control-needs" "review-eval:review-eval" "book:control-book" "book-write:book-write"; do
     tag="${spec%%:*}"; fx="${spec#*:}"
     echo "TEST: Hub $tag fixture ($fx.ts)"
     if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi
-    mkdir -p "$T/$tag/home"
-    res="$(env HOME="$T/$tag/home" bun "$ROOT/tests/min/fixtures/$fx.ts" "$ROOT" "$T/$tag" 2>&1)"
-    fixture_rc=$?
+    _min_part_out "$tag=$fx"
+    res="$part_out" fixture_rc="$part_rc"
+    [ "$fixture_rc" = 0 ] || bad "$fx exited $fixture_rc"
     if [ "$fx" = control-needs ]; then
-        [ "$fixture_rc" = 0 ] || bad "control-needs exited $fixture_rc"
         _min_enterprise_gate QUEUE_ADVICE "$fixture_rc" "$res" \
             "retired_revision|PASS merge queue observations route to one owner and retire replaced group revisions without an override"
     fi

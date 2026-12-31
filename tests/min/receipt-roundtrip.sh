@@ -1907,7 +1907,7 @@ c1copy s2; S2F="$(RD s2)/attestation.dsse.json"
 echo 'not json' > "$S2F"; r="$(s1 "$S2F")"; case "$r" in "1 TAMPERED|evidence bundle: the file is not valid JSON|0") ok "C1-11 a non-JSON attestation file: TAMPERED" ;; *) bad "C1-11 non-JSON gave: $r" ;; esac
 rm -f "$S2F"; r="$(s1 "$S2F")"; case "$r" in "2 UNCHECKED|evidence bundle: not found: "*"attestation.dsse.json|0") ok "C1-11 a deleted attestation file: UNCHECKED, named as the attestation, not as a receipt" ;; *) bad "C1-11 deleted gave: $r" ;; esac
 echo '{}' > "$S2F"; chmod 000 "$S2F"; r="$(s1 "$S2F")"; chmod 600 "$S2F"
-if [ "$(id -u)" = 0 ]; then echo "  SKIP: C1-11 unreadable file (running as root reads it anyway)"; else case "$r" in "2 UNCHECKED|evidence bundle: "*"cannot be read (EACCES)|0") ok "C1-11 an unreadable attestation file: UNCHECKED, named" ;; *) bad "C1-11 unreadable gave: $r" ;; esac; fi
+if ! _min_modes_bind; then echo "  SKIP: C1-11 unreadable file (running as root reads it anyway)"; else case "$r" in "2 UNCHECKED|evidence bundle: "*"cannot be read (EACCES)|0") ok "C1-11 an unreadable attestation file: UNCHECKED, named" ;; *) bad "C1-11 unreadable gave: $r" ;; esac; fi
 
 # C1-12 (review S4, N2): the bundle names the shipped mapping file and how its digest is made, and `shasum -a 256` of that file reproduces it;
 # the mapping is read on first use, so no source file imports it and a missing file is a reason, not a crash.
@@ -2062,7 +2062,7 @@ r="$(c1arch arch-nobom s5)"; case "$r" in "1|FAIL c1-run: ai-bom.cdx.json missin
 # C1-26 (re-review S1; predates C1, LOKI_ATTEST unset): `loki verify <run-id>` with events.jsonl unreadable is UNCHECKED with the file named, never a stack trace.
 c1mk s1r; git -C "$C1/s1r" init -q; chmod 000 "$(RD s1r)/events.jsonl"
 out="$(cd "$C1/s1r" && env -u LOKI_ATTEST bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" c1-run 2>&1)"; rc=$?; chmod 600 "$(RD s1r)/events.jsonl"
-if [ "$(id -u)" = 0 ]; then echo "  SKIP: C1-26 unreadable log (running as root reads it anyway)"
+if ! _min_modes_bind; then echo "  SKIP: C1-26 unreadable log (running as root reads it anyway)"
 else [ "$rc" = 2 ] && grep -qx 'verdict: UNCHECKED' <<< "$out" && grep -qx '  events.jsonl cannot be read (EACCES)' <<< "$out" && [ "$(grep -c '    at ' <<< "$out")" = 0 ] && ok "C1-26 verify <run-id> with an unreadable events.jsonl: UNCHECKED rc 2, the file named, no stack trace" || bad "C1-26 unreadable log gave rc $rc: $(head -4 <<< "$out" | tr '\n' '|')"; fi
 
 # C1-27 (re-review N1): a DSSE envelope with a key DSSE does not define (an unsigned {"compliant": true} beside the payload) is refused, for the
@@ -2079,7 +2079,7 @@ case "$r0|$(cat "$C1/n1-keys.txt")|$r" in "0 VERIFIED|"*"|['payload', 'payloadTy
 # C1-28 (re-review N2): `loki verify <run-id>` with receipt.json unreadable says it cannot be read, not that it is not valid JSON.
 c1mk n2r; git -C "$C1/n2r" init -q; chmod 000 "$(RD n2r)/receipt.json"
 out="$(cd "$C1/n2r" && env -u LOKI_ATTEST bash "$ROOT/bin/loki" verify --pubkey "$C1/k.jwk" c1-run 2>&1)"; rc=$?; chmod 600 "$(RD n2r)/receipt.json"
-if [ "$(id -u)" = 0 ]; then echo "  SKIP: C1-28 unreadable receipt (running as root reads it anyway)"
+if ! _min_modes_bind; then echo "  SKIP: C1-28 unreadable receipt (running as root reads it anyway)"
 else [ "$rc" = 2 ] && grep -qx 'verdict: UNCHECKED' <<< "$out" && grep -qx '  receipt.json cannot be read (EACCES)' <<< "$out" && ok "C1-28 verify <run-id> with an unreadable receipt.json: UNCHECKED rc 2, 'cannot be read (EACCES)'" || bad "C1-28 unreadable receipt gave rc $rc: $(head -4 <<< "$out" | tr '\n' '|')"; fi
 
 # C1-29 (re-review cosmetic): a bundle whose control mapping carries no digest says so, never "sha256 undefined".
