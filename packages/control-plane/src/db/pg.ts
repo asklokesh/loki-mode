@@ -238,7 +238,10 @@ export class PgDatabase {
         // read again before the commit, so the mark covers the rows this transaction writes: losing exactly those is seen too
         if (!inner && this.mark !== null) {
           try { seen = Number(this.raw("select coalesce(max(id), 0) from actions", []).rows[0]?.[0] ?? 0); }
-          catch (e) { if ((e as { code?: string }).code !== "25P02") throw e; } // a statement failed earlier and was caught: the commit below undoes it all
+          catch (e) { // a statement failed earlier and was caught: the commit below undoes it all, a stop for going back included, so the mark stays
+            if ((e as { code?: string }).code !== "25P02") throw e;
+            seen = null;
+          }
         }
         if (inner) this.raw(`release savepoint ${point}`, []);
         else {
@@ -266,14 +269,17 @@ export class PgDatabase {
   private stopBehind(): void {
     const why = "The database this Hub uses went back to an earlier state, as after a failover to a copy that was behind. Recorded work may be missing. Check what is queued and what ran, then lift this stop.";
     const at = new Date().toISOString();
-    const row = this.send("select detail from actions where kind = 'hub.queue_settings' and target = '*' order by id desc limit 1", []).rows[0]?.[0];
-    let held: { halted?: unknown; max_open?: unknown } = {};
-    try { held = JSON.parse(String(row ?? "{}")) as typeof held; } catch { /* an unreadable setting already reads as halted */ }
-    const ours = held.halted !== true; // lifting this stop never lifts a halt a person set
+    const row = this.send("select detail from actions where kind = 'hub.queue_settings' and target = '*' order by id desc limit 1", []).rows[0];
+    type Held = { halted?: unknown; max_open?: unknown } | null;
+    let held: Held = null;
+    try { held = JSON.parse(String(row?.[0])) as Held; } catch { /* an unreadable setting already reads as halted */ }
+    const ours = !row || held?.halted === false; // lifting this stop never lifts a halt a person set, or one that only reads as set
+    // one stop: another Hub on this database may have written it already, and it stands while the halt does
+    if (!ours && this.send("select 1 from stops where lifted_at is null and kind = 'all' and stopped_by = 'service:hub' and reason = ?", [why]).rows.length) return;
     this.send("insert into stops (id, kind, target, org_id, reason, stopped_by, stopped_at, reached, lifted_at, lifted_by) values (?, 'all', '*', null, ?, 'service:hub', ?, ?, null, null)",
       [randomUUID(), why, at, JSON.stringify({ gates: 0, boxes: 0, items: 0, not_reached: [], still_alive: [], halt_set: ours })]);
     if (ours) this.send("insert into actions (ts, actor, kind, target, result, detail, org_id) values (?, 'service:hub', 'hub.queue_settings', '*', 'ok', ?, null)",
-      [at, JSON.stringify({ halted: true, reason: why, max_open: held.max_open ?? null })]);
+      [at, JSON.stringify({ halted: true, reason: why, max_open: held?.max_open ?? null })]);
   }
   /** Applies the migrations this database has not had, each in the order of the journal. Two servers starting at once take turns. */
   migrate(entries: { tag: string; when: number; sql: string }[], once: readonly string[] = PG_LOCAL_REPOS): void {

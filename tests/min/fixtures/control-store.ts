@@ -8,6 +8,7 @@ import "./home-guard.ts";
 // migrate.ts storeRefusal always null (refusal); pg_worker.ts without its error listener's reset (lost connection); pg.ts copyStore without setval (copy);
 // pg.ts PG_LOCAL_REPOS without the where clause (machines); work.ts refusedRuns with json_each in its SQL again, pg.ts PG_TIME as a plain sql cast,
 // unreadable.ts look without `age >= 0` (damaged records and dates).
+// pg.ts transaction keeping `seen` after a 25P02 read, or stopBehind without its open-stop return (went back); tenancy.ts deleteOrg without its row (removed rows).
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -404,6 +405,75 @@ await leg("an offline organisation restore checks references and audit links, pr
   call(1, ...restore);
   eq([rows(dst, "a"), rows(dst, "b")], [rows(src, "a"), before], "all rows and original audit ids");
 });
+/** A store with acme pinned to eu-west. The pin and one ordinary action beside it are years old. */
+const pinnedStore = async (path: string): Promise<string> => {
+  const ten = await import(join(CP, "db/tenancy.ts")), { db, sqlite } = openDb(path), at = new Date("2020-01-01T00:00:00.000Z");
+  ensureOwnerTenant(db, "owner");
+  ten.createOrg(db, { id: "acme" });
+  ten.addProjectRepos(db, { orgId: "acme", repos: ["acme/api"] });
+  ten.setRegionPin(db, "acme", "eu-west", "t", at, {});
+  sqlite.query("insert into actions (ts, actor, kind, target, result, org_id) values (?, 'me', 'run.answer', 's/r', 'ok', 'acme')").run(at.toISOString());
+  sqlite.close();
+  return path;
+};
+const pinOfStore = async (path: string): Promise<string | null> => {
+  const { regionPin } = await import(join(CP, "db/tenancy.ts")), db = openReadOnly(path);
+  try { return regionPin(db, "acme"); } finally { db.close(); }
+};
+const controlCli = (dir: string, store: string, region: string | undefined, ...args: string[]) => {
+  const p = Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", ...args], { env: { HOME: dir, PATH: process.env.PATH ?? "", LOKI_CONTROL_DB: store, LOKI_CONTROL_PORT: "1", LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", ...(region ? { LOKI_HUB_REGION: region } : {}) } });
+  return { code: p.exitCode, out: String(p.stdout), err: String(p.stderr) };
+};
+await fileLeg("a region pin outlives audit retention, goes with the organisation's copy, and is gone when the organisation is deleted", async () => {
+  const dir = join(T, "pin-keeps"); mkdirSync(dir, { recursive: true });
+  const src = await pinnedStore(join(dir, "src.db")), dst = join(dir, "dst.db"), file = join(dir, "acme.json");
+  const { setRetention, applyRetention } = await import(join(CP, "db/prune.ts")), ten = await import(join(CP, "db/tenancy.ts"));
+  const kept = openDb(src).sqlite;
+  try {
+    eq(setRetention(kept, "acme", { audit: 30 }, "t"), null, "retention is set");
+    applyRetention(kept);
+    eq(kept.query("select count(*) n from actions where org_id = 'acme' and kind = 'run.answer'").get(), { n: 0 }, "the old ordinary action was pruned");
+  } finally { kept.close(); }
+  eq(await pinOfStore(src), "eu-west", "the pin, as old, was not");
+  openDb(dst).sqlite.close();
+  eq(controlCli(dir, src, undefined, "backup", file, "--org", "acme").code, 0, "the organisation is copied");
+  const got = controlCli(dir, src, "eu-west", "restore", file, "--org", "acme", "--into", dst);
+  eq([got.code, await pinOfStore(dst)], [0, "eu-west"], `the pin travels with the copy: ${got.err}`);
+  const { db, sqlite } = openDb(src);
+  try {
+    eq(ten.deleteOrg(db, { org: "acme", confirm: "acme", by: "t", env: { HOME: dir } }).deleted, true, "deleted");
+    eq([sqlite.query("select count(*) n from actions where kind = ?").get(ten.REGION_KIND), ten.heldByRegion(sqlite, {}).size], [{ n: 0 }, 0], "no pin is left");
+  } finally { sqlite.close(); }
+});
+await fileLeg("a copy of a pinned organisation is restored only in its region: the whole copy, the organisation copy and its dry run", async () => {
+  const dir = join(T, "pin-restore"); mkdirSync(dir, { recursive: true });
+  const src = await pinnedStore(join(dir, "src.db")), whole = join(dir, "whole.db"), target = join(dir, "target.db"), file = join(dir, "acme.json"), into = join(dir, "into.db");
+  const s = openDb(src).sqlite;
+  try { s.query("vacuum into ?").run(whole); } finally { s.close(); }
+  writeFileSync(`${whole}.sha256`, createHash("sha256").update(readFileSync(whole)).digest("hex"));
+  openDb(into).sqlite.close();
+  eq(controlCli(dir, src, undefined, "backup", file, "--org", "acme").code, 0, "the organisation is copied");
+  const held = () => { const db = openReadOnly(into); try { return db.query("select count(*) n from orgs where id = 'acme'").get(); } finally { db.close(); } };
+  const org = ["restore", file, "--org", "acme", "--into", into];
+  for (const region of [undefined, "us-east"]) {
+    for (const args of [["restore", whole], org, [...org, "--dry-run"]]) {
+      const no = controlCli(dir, args.includes("--org") ? src : target, region, ...args);
+      eq([no.code, /acme is pinned to region eu-west/.test(no.err)], [1, true], `refused: ${args.join(" ")} with ${region ?? "no region"}: ${no.err}`);
+    }
+  }
+  eq([existsSync(target), held()], [false, { n: 0 }], "nothing was restored");
+  eq([controlCli(dir, src, "eu-west", ...org, "--dry-run").code, held()], [0, { n: 0 }], "the dry run passes in the region and writes nothing");
+  eq([controlCli(dir, src, "eu-west", ...org).code, held()], [0, { n: 1 }], "the organisation copy restores there");
+  eq([controlCli(dir, target, "eu-west", "restore", whole).code, existsSync(target)], [0, true], "and so does the whole copy");
+});
+await leg("restore --loaded on a Hub outside a pinned organisation's region says which organisation it may not hold", async () => {
+  const dir = join(T, "pin-loaded"); mkdirSync(dir, { recursive: true });
+  const store = await pinnedStore(database());
+  const away = controlCli(dir, store, "us-east", "restore", "--loaded");
+  eq([away.code, /acme is pinned to region eu-west, and this Hub keeps its records in us-east/.test(away.out)], [0, true], away.out + away.err);
+  const home = controlCli(dir, store, "eu-west", "restore", "--loaded");
+  eq([home.code, /is pinned to region/.test(home.out)], [0, false], home.out + home.err);
+});
 // Plants: migrate.ts migrateFile reading what is pending only outside the immediate transaction (start together); without the transaction (dies halfway); toWal without its
 // retry (restored copy); openDb without either second refuseNewer (newer version arrives).
 const { drizzle } = await import(Bun.resolveSync("drizzle-orm/bun-sqlite", CP));
@@ -707,6 +777,57 @@ const connections = async (store: string): Promise<void> => {
 };
 await fileLeg("connections to outside tools: a token opens only for its organisation and name, a stale version writes nothing, a sign-in is taken once", () => connections(join(T, "connect.db")));
 await leg("connections to outside tools on Postgres: the same", () => connections(database()));
+// What a failover to a copy that was behind leaves: the newest audit rows gone and their numbers given again.
+const goBack = (url: string, to: number): void => {
+  const admin = new PgDatabase(url);
+  try { admin.query("delete from actions where id > ?").run(to); admin.exec(`select setval(pg_get_serial_sequence('actions', 'id'), ${to + 1}, false)`); } finally { admin.close(); }
+};
+const newest = (h: { query: (q: string) => { get: () => unknown } }) => Number((h.query("select coalesce(max(id), 0) m from actions").get() as { m: number }).m);
+await leg("a database that goes back under a running Hub gives one stop and halt: lifting clears both, a person's halt stays, and a detection rolled back is made again", async () => {
+  const { openStops, liftStop } = await import(join(CP, "server/stopper.ts"));
+  const { queueSettings, setQueueSettings } = await import(join(CP, "server/routes/queue.ts"));
+  const { recordAction } = await import(join(CP, "server/audit.ts"));
+  for (const person of [false, true]) {
+    const url = database(), { sqlite } = openDb(url), other = openDb(url).sqlite;
+    try {
+      const write = (h = sqlite) => h.transaction(() => recordAction(h, { kind: "suite.write", target: null, result: "ok" }))();
+      const state = () => [openStops(sqlite).map((s: { by: string }) => s.by), queueSettings(sqlite).halted];
+      if (person) eq(setQueueSettings(sqlite, { halt: true, reason: "a person" }).status, 200, "halt");
+      write(); const to = newest(sqlite); write(); write(); for (let i = 0; i < 8; i++) write(other); // the other Hub has read further, so it sees the loss too
+      goBack(url, to);
+      try { sqlite.transaction(() => { throw new Error("no"); })(); } catch { /* the detection is undone with it */ }
+      eq(state(), [[], person], "nothing kept from a transaction that threw");
+      sqlite.transaction(() => { try { sqlite.query("select nope").get(); } catch { /* caught: the commit undoes everything */ } })();
+      eq(state(), [[], person], "nothing kept from a transaction with a failed statement");
+      write(); write(); write(other);
+      eq(state(), [["service:hub"], true], "one stop and halt, from either Hub");
+      liftStop(sqlite, openStops(sqlite)[0].id, "ana"); write();
+      eq(state(), [[], person], person ? "the person's halt stays" : "lifting clears it");
+    } finally { sqlite.close(); other.close(); }
+  }
+});
+await leg("removing audit rows is not a database that went back: an organisation deleted, old records pruned, a copy into an empty database, a second Hub writing", async () => {
+  const ten = await import(join(CP, "db/tenancy.ts"));
+  const { applyRetention, setRetention } = await import(join(CP, "db/prune.ts"));
+  const { openStops } = await import(join(CP, "server/stopper.ts"));
+  const { recordAction } = await import(join(CP, "server/audit.ts"));
+  const url = database(), a = openDb(url), b = openDb(url), file = join(T, "behind.db");
+  try {
+    const rows = (org: string) => a.sqlite.transaction(() => { for (let i = 0; i < 3; i++) recordAction(a.sqlite, { ts: "2020-01-01T00:00:00.000Z", actor: "ana", kind: "suite.write", target: null, result: "ok", org }); })();
+    const both = (w: string) => { b.sqlite.transaction(() => {})(); a.sqlite.transaction(() => {})(); eq(openStops(a.sqlite), [], w); };
+    ensureOwnerTenant(a.db, "ana"); ten.createOrg(a.db, { id: "gone" }); ten.createOrg(a.db, { id: "old" });
+    eq(setRetention(a.sqlite, "old", { audit: 1 }, "ana"), null, "retention");
+    rows("gone"); b.sqlite.transaction(() => {})();
+    eq(ten.deleteOrg(a.db, { org: "gone", confirm: "gone", by: "ana", env: { HOME: T } }).deleted, true, "deleted");
+    both("after an organisation is deleted");
+    rows("old"); b.sqlite.transaction(() => {})();
+    eq(applyRetention(a.sqlite).map((p: { removed: { actions?: number } }) => p.removed.actions), [3], "pruned");
+    both("after retention");
+    openDb(file).sqlite.close();
+    const from = openReadOnly(file), empty = openDb(database()).sqlite;
+    try { copyStore(from, empty); empty.transaction(() => {})(); eq(openStops(empty), [], "after a copy"); } finally { from.close(); empty.close(); }
+  } finally { a.sqlite.close(); b.sqlite.close(); }
+});
 for (const l of out) console.log(l);
 if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
 process.exit(0);
