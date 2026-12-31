@@ -127,7 +127,7 @@ async function judgeCopies(dir: string, job: PlantedJob, number: number, deps: P
     }
     const all = [...results.values()];
     const wrong = all.includes("fail") ? true : edited.length > 0 && edited.every((t) => results.get(t) === "pass") ? false : null;
-    tested.set(id, { wrong, reason, seconds: (Date.now() - began) / 1000 });
+    if (!tested.has(id)) tested.set(id, { wrong, reason, seconds: (Date.now() - began) / 1000 });
     return tests.filter((t) => results.get(t) === "pass");
   };
 

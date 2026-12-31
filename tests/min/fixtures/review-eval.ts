@@ -77,6 +77,12 @@ await cli(["build"]);
 const text = readFileSync(join(dir, mined), "utf8");
 say("E7 build keeps a confirmed case, and the token is in no file", JSON.parse(text).confirmed === true && JSON.parse(text).bug === "read by a person" && JSON.parse(text).repository === "https://example.invalid/o/r.git" && !readdirSync(dir).some((f) => readFileSync(join(dir, f), "utf8").includes("not-a-real-token")), text);
 
+// E9 to E11: what a finding and a diff are read as
+say("E9 a removed line that starts with two dashes drops no later hunk", JSON.stringify(ev.changedOldLines("diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1 +0,0 @@\n--- old comment\n@@ -9 +8 @@\n-x\n+y\n").get("q.sql")) === "[[1,1],[9,9]]", "q.sql lost its second hunk");
+say("E10 a file name two changed files share names neither", JSON.stringify(ev.placesIn("src/a/index.ts:12 is wrong", ["src/a/index.ts", "src/b/index.ts"]).files) === '["src/a/index.ts"]' && ev.placesIn("see reindex.ts", ["src/index.ts"]).files.length === 0 && JSON.stringify(ev.placesIn("a/index.ts:12", ["src/a/index.ts", "src/b/index.ts"]).files) === '["src/a/index.ts"]', ev.placesIn("src/a/index.ts:12", ["src/a/index.ts", "src/b/index.ts"]));
+const failed = ev.scoresOf([{ ...c, confirmed: true }], [{ ...recs[0], ok: false, findings: [] }], "o/r", "t");
+say("E11 an arm whose every review failed has no score row", failed.rows.length === 0, failed.rows);
+
 // E8: a healthy case needs a review by somebody else and 14 days
 const at = Date.parse(git("show", "-s", "--format=%cI", "HEAD")), day = 86_400_000;
 const mine = (days: number, reviewed: boolean) => ev.buildCases(REPO, { max: 50, healthy: 1, reviewed: () => reviewed, now: at + days * day });

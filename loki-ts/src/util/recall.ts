@@ -32,9 +32,11 @@ const checksOf = (receipt: Record<string, unknown>): { name: string; cmd: string
     return typeof x.name === "string" ? [{ name: x.name, cmd: typeof x.cmd === "string" ? x.cmd : "", result: String(x.result) }] : [];
   });
 
+const RUNNER_PATH = /^[A-Za-z0-9_-]+:([^\s:]*\/[^\s:]*|[^\s:]+\.[A-Za-z0-9]+)$/; // a check name of a test file, runner:path
 /** The candidates and checks of one receipt that the text names. */
 function matching(receipt: Record<string, unknown>, check: string): { proof: ProofBlock | null; match: (id: unknown) => boolean; candidates: Candidate[]; checks: ReturnType<typeof checksOf>; matched: string[] } {
-  const match = (id: unknown): boolean => typeof id === "string" && (id === check || id.startsWith(`${check} > `));
+  const path = RUNNER_PATH.exec(check)?.[1]; // proof candidates carry a test file's path without its runner
+  const match = (id: unknown): boolean => typeof id === "string" && [check, ...(path ? [path] : [])].some((n) => id === n || id.startsWith(`${n} > `));
   const proof = readProof(receipt), candidates = candidatesOf(proof).filter((c) => match(c.id));
   const checks = checksOf(receipt).filter((c) => c.name === check || c.name.endsWith(`:${check}`) || c.cmd === check);
   return { proof, match, candidates, checks, matched: [...new Set([...candidates.map((c) => c.id), ...checks.map((c) => c.name)])] };

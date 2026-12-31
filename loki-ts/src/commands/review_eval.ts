@@ -51,10 +51,13 @@ export const isFixSubject = (s: string): boolean => /\b(fix(e[sd])?|bug(fix)?|re
 /** The old-side line ranges a unified diff with no context (-U0) changes, per file the diff modifies (a new or deleted file has no old lines to blame). Pure. */
 export function changedOldLines(diff: string): Map<string, [number, number][]> {
   const out = new Map<string, [number, number][]>(); let file: string | null = null;
+  let head = true; // file headers come before the first hunk; after it a line that starts "--- " is a removed line
   for (const l of diff.split("\n")) {
-    if (l.startsWith("--- ")) { file = l.startsWith("--- a/") ? l.slice(6) : null; continue; }
-    if (l.startsWith("+++ ") && l === "+++ /dev/null") { file = null; continue; }
+    if (l.startsWith("diff --git ")) { head = true; file = null; continue; }
+    if (head && l.startsWith("--- ")) { file = l.startsWith("--- a/") ? l.slice(6).replace(/\t$/, "") : null; continue; }
+    if (head && l === "+++ /dev/null") { file = null; continue; }
     const m = /^@@ -(\d+)(?:,(\d+))? \+/.exec(l);
+    if (m) head = false;
     if (m && file) { const a = Number(m[1]), n = m[2] === undefined ? 1 : Number(m[2]); if (n > 0) out.set(file, [...(out.get(file) ?? []), [a, a + n - 1]]); }
   }
   return out;
@@ -81,7 +84,7 @@ const oneLine = (s: string, n = 200): string => s.replace(/[\x00-\x1f\x7f]+/g, "
 /** Mines cases from the last `max` commits of `repo`: one bug case per change a fix commit's changed lines blame to (base = its parent), and up to
  *  `healthy` healthy cases (absent: as many as bug cases) among the other changes (not a fix, not blamed by any fix in the window, one parent, STAY_DAYS old
  *  and reviewed by somebody else). Every case is unconfirmed: a person confirms it and rewrites its sentence. */
-export function buildCases(repo: string, o: { max: number; healthy?: number; repository?: string; reviewed?: (sha: string) => boolean | null; now?: number }): { cases: EvalCase[]; fixes: number; skipped: string[]; left_out: { young: number; unreviewed: number; not_read: number } } {
+export function buildCases(repo: string, o: { max: number; healthy?: number; repository?: string; reviewed?: (sha: string) => boolean | null; now?: number }): { cases: EvalCase[]; fixes: number; skipped: string[]; blamed: string[]; left_out: { young: number; unreviewed: number; not_read: number } } {
   const log = git(repo, ["log", "--no-color", `-n${o.max}`, "--format=%H%x00%P%x00%cI%x00%s"]);
   if (log === null) throw new Error(`${repo} is not a git repository with history`);
   const commits = log.split("\n").filter(Boolean).map((l) => { const [sha, parents, date, subject] = l.split("\0"); return { sha: sha!, parents: (parents ?? "").split(" ").filter(Boolean), date: date ?? "", subject: subject ?? "" }; });
@@ -90,17 +93,17 @@ export function buildCases(repo: string, o: { max: number; healthy?: number; rep
   for (const f of commits) {
     if (f.parents.length !== 1 || !isFixSubject(f.subject)) continue;
     fixes++;
-    const diff = git(repo, ["diff", "--no-color", "--no-ext-diff", "-U0", f.parents[0]!, f.sha]); if (diff === null) { skipped.push(`${f.sha.slice(0, 12)}: diff unreadable`); continue; }
+    const diff = git(repo, ["diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U0", f.parents[0]!, f.sha]); if (diff === null) { skipped.push(`${f.sha.slice(0, 12)}: diff unreadable`); continue; }
     const hits: { sha: string; path: string; line: number }[] = [];
     for (const [path, ranges] of changedOldLines(diff)) for (const [a, b] of ranges) {
       const p = git(repo, ["blame", "--porcelain", "-w", `-L${a},${b}`, f.parents[0]!, "--", path]); if (p !== null) hits.push(...blameLines(p));
     }
     const count = new Map<string, number>(); for (const h of hits) count.set(h.sha, (count.get(h.sha) ?? 0) + 1);
+    for (const sha of count.keys()) blamed.add(sha); // every change a fix touched is blamed, so none of them is a healthy case
     const top = [...count].sort((x, y) => y[1] - x[1])[0]?.[0];
     const intro = top ? byId.get(top) ?? { sha: top, parents: (git(repo, ["rev-list", "--parents", "-n1", top]) ?? "").trim().split(" ").slice(1), date: (git(repo, ["show", "-s", "--format=%cI", top]) ?? "").trim(), subject: "" } : null;
     if (!intro) { skipped.push(`${f.sha.slice(0, 12)}: no changed line to blame`); continue; }
     if (intro.parents.length !== 1) { skipped.push(`${f.sha.slice(0, 12)}: the blamed change ${intro.sha.slice(0, 12)} is a root or merge commit`); continue; }
-    blamed.add(intro.sha);
     if (cases.some((c) => c.head === intro.sha)) continue;
     const files = new Map<string, number[]>(); for (const h of hits) if (h.sha === intro.sha) files.set(h.path, [...(files.get(h.path) ?? []), h.line]);
     cases.push({ format: CASE_FORMAT, id: `bug-${intro.sha.slice(0, 12)}`, repository, base: intro.parents[0]!, head: intro.sha, kind: "bug", bug: `Unconfirmed: fixed later by "${oneLine(f.subject)}" (${f.sha.slice(0, 12)})`, fix: { commit: f.sha, files: [...files].map(([path, ns]) => ({ path, lines: toRanges(ns) })) }, source: `history: fix commit ${f.sha}`, held_back: false, date: intro.date, confirmed: false, method: "git-blame" });
@@ -116,7 +119,7 @@ export function buildCases(repo: string, o: { max: number; healthy?: number; rep
     if (reviewed !== true) { left_out[reviewed === false ? "unreviewed" : "not_read"]++; continue; }
     cases.push({ format: CASE_FORMAT, id: `healthy-${c.sha.slice(0, 12)}`, repository, base: c.parents[0]!, head: c.sha, kind: "healthy", bug: null, fix: null, source: "history: reviewed, 14 days old, no fix commit in the window blames it", held_back: false, date: c.date, confirmed: false, method: "git-blame" }); h++;
   }
-  return { cases, fixes, skipped, left_out };
+  return { cases, fixes, skipped, blamed: [...blamed], left_out };
 }
 export type GhRead = (args: string[]) => string;
 interface HostNote { user?: { login?: string; type?: string }; body?: string; submitted_at?: string; created_at?: string; path?: string; side?: string; line?: number | null; original_line?: number | null; original_start_line?: number | null; diff_hunk?: string }
@@ -184,17 +187,17 @@ export function caseFromTakenBack(repo: string, note: Lesson, repository?: strin
   if (!head || !base) return none("the commit that landed it was not found on the default branch");
   const revert = git(repo, ["log", "--no-color", "--format=%H", `--grep=This reverts commit ${head}`, ref])?.split("\n").filter(Boolean).pop();
   if (!revert) return none(how === "rolled back" ? "it was rolled back with no revert commit, so there are no lines to blame" : "no revert commit was found on the default branch, so there are no lines to blame");
-  const diff = git(repo, ["diff", "--no-color", "--no-ext-diff", "-U0", `${revert}^1`, revert]);
+  const diff = git(repo, ["diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U0", `${revert}^1`, revert]);
   if (diff === null) return none("the revert could not be read");
   const files: { path: string; lines: [number, number][] }[] = [];
   for (const [path, ranges] of changedOldLines(diff)) {
     if (git(repo, ["diff", "--quiet", head, `${revert}^1`, "--", path]) !== null) { files.push({ path, lines: ranges }); continue; } // unchanged since it landed: the numbers are head's
-    const ns: number[] = [];
+    const then = new Map<string, number[]>(); // by the name the file had when the change landed
     for (const [a, b] of ranges) {
       const p = git(repo, ["blame", "--porcelain", `-L${a},${b}`, `${revert}^1`, "--", path]);
-      if (p !== null) ns.push(...blameLines(p).filter((h) => h.sha === head).map((h) => h.line));
+      if (p !== null) for (const h of blameLines(p)) if (h.sha === head) then.set(h.path, [...(then.get(h.path) ?? []), h.line]);
     }
-    if (ns.length) files.push({ path, lines: toRanges(ns) });
+    for (const [was, ns] of then) files.push({ path: was, lines: toRanges(ns) });
   }
   if (!files.length) return none("its revert changed no line of the change, so there are no lines to blame");
   const title = /merged and then (?:reverted|rolled back): (.*?)\.? Look again/.exec(note.text)?.[1] ?? note.text;
@@ -224,7 +227,12 @@ export const PLAIN_REVIEW = "You are a code reviewer. Review the code change in 
 export const promptFor = (arm: "A" | "B", diff: string): string => [...(arm === "A" ? reviewLead() : [PLAIN_REVIEW]), "", "```diff", diff, "```"].join("\n");
 /** The paths of `changed` a text names (the path, or its file name when that has 5 or more characters) and the line numbers it gives after a path or the word line. Pure. */
 export function placesIn(text: string, changed: readonly string[]): { files: string[]; lines: number[] } {
-  const low = text.toLowerCase(), files = changed.filter((p) => low.includes(p.toLowerCase()) || (basename(p).length >= 5 && low.includes(basename(p).toLowerCase())));
+  const low = text.toLowerCase();
+  // or the end of its path (the file name alone when that has 5 or more characters) that no other changed file shares, and not as the end of a longer word
+  const named = (n: string): boolean => new RegExp(`(?<![a-z0-9_-])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(low);
+  const all = changed.map((p) => p.toLowerCase()), only = (n: string): boolean => all.filter((q) => q === n || q.endsWith(`/${n}`)).length === 1;
+  const ends = (p: string): string[] => p.split("/").map((_, i, parts) => parts.slice(i).join("/")).filter((n) => n.includes("/") || n.length >= 5);
+  const files = changed.filter((p) => low.includes(p.toLowerCase()) || ends(p.toLowerCase()).some((n) => only(n) && named(n)));
   const lines: number[] = [];
   for (const m of text.matchAll(/(?:[A-Za-z0-9_.\/-]+\.[A-Za-z0-9]+:(\d+)(?:-(\d+))?)|(?:\blines? (\d+)(?:\s*(?:-|to)\s*(\d+))?)/gi)) {
     const a = Number(m[1] ?? m[3]), b = Number(m[2] ?? m[4] ?? a); if (a > 0 && b >= a && b - a < 500) for (let n = a; n <= b; n++) lines.push(n);
@@ -255,17 +263,19 @@ export function matchOf(f: Finding, c: EvalCase): MatchLevel {
 
 /** Reviews one case once with one arm: the head tree extracted to a temporary folder (the reviewer reads it with its read-only tools), the diff in the
  *  prompt, the run's own reviewer command line and filtered environment. Never throws. */
-export async function reviewCase(repo: string, c: EvalCase, arm: "A" | "B", runNo: number, model: string | null, now: () => number = Date.now): Promise<ReviewRecord> {
+export async function reviewCase(repo: string, c: EvalCase, arm: "A" | "B", runNo: number, model: string | null, now: () => number = Date.now, signal?: AbortSignal): Promise<ReviewRecord> {
   const t0 = now(), rec = (r: Partial<ReviewRecord>): ReviewRecord => ({ case: c.id, kind: c.kind, arm, run: runNo, ok: false, findings: [], usd: null, seconds: Math.round((now() - t0) / 100) / 10, model, ...r });
   const diff = git(repo, ["diff", "--no-color", "--no-ext-diff", c.base, c.head]); if (diff === null) return rec({ reason: "the diff could not be read" });
-  const changed = [...diff.matchAll(/^diff --git a\/(.+?) b\//gm)].map((m) => m[1]!);
+  // the names after the change (a renamed file by its new one), whatever prefixes the person's git config prints
+  const names = git(repo, ["diff", "--no-color", "--no-ext-diff", "--name-only", "-z", c.base, c.head]); if (names === null) return rec({ reason: "the diff could not be read" });
+  const changed = names.split("\0").filter(Boolean);
   const dir = mkdtempSync(join(tmpdir(), "loki-review-eval-"));
   try {
     const arc = safeGitSpawn(repo, ["archive", "--format=tar", c.head], { maxBuffer: 512 * 1024 * 1024 });
     if (arc.status !== 0) return rec({ reason: "the head tree could not be read" });
     const tar = spawnSync("tar", ["-x", "-C", dir], { input: arc.stdout }); if (tar.status !== 0) return rec({ reason: "the head tree could not be extracted" });
     await ensureClaudeHelpCache();
-    const r = await run(reviewArgv(promptFor(arm, diff), process.env, model ?? undefined), { cwd: dir, group: true, timeoutMs: Infinity, env: await claudeCallOverlay() }); // no wall clock: the silence watchdog stops a reviewer that goes quiet
+    const r = await run(reviewArgv(promptFor(arm, diff), process.env, model ?? undefined), { cwd: dir, group: true, timeoutMs: Infinity, env: await claudeCallOverlay(), ...(signal ? { signal } : {}) }); // no wall clock: the silence watchdog stops a reviewer that goes quiet
     if (r.exitCode !== 0) return rec({ reason: `the reviewer exited ${r.exitCode}` });
     let usd: number | null = null; try { const j = JSON.parse(r.stdout) as { total_cost_usd?: unknown }; usd = typeof j.total_cost_usd === "number" && Number.isFinite(j.total_cost_usd) ? j.total_cost_usd : null; } catch { /* no cost */ }
     const fs = findingsOf(arm, r.stdout, changed); if (!fs) return rec({ reason: "the reply held no review", usd });
@@ -335,7 +345,7 @@ export function scoresOf(cases: readonly EvalCase[], recs: readonly ReviewRecord
   const sure = cases.filter((c) => c.confirmed), ids = new Set(sure.map((c) => c.id));
   return {
     format: SCORES_FORMAT, repository, at, cases: sure.filter((c) => c.kind === "bug").length,
-    rows: armReports(sure, recs.filter((r) => ids.has(r.case))).map((r) => ({ arm: r.arm, model: r.arm === "H" ? YOUR_REVIEWS : r.model /* the Hub shows this column: plain words */, runs: r.runs, found: r.caught.length, of: r.bug_cases, extra: r.noise_important, usd: r.usd_per_review })),
+    rows: armReports(sure, recs.filter((r) => ids.has(r.case))).filter((r) => r.not_run < r.reviews).map( /* every review failed: nothing was measured, so no "0 of N" */ (r) => ({ arm: r.arm, model: r.arm === "H" ? YOUR_REVIEWS : r.model /* the Hub shows this column: plain words */, runs: r.runs, found: r.caught.length, of: r.bug_cases, extra: r.noise_important, usd: r.usd_per_review })),
   };
 }
 /** Up to `n` matched findings (line or file level), one per case and run at most, for a person to mark right or wrong. Deterministic order. Pure. */
@@ -443,6 +453,7 @@ export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise
     const outDir = a.out === undefined ? join(evalHome(repo), "cases") : resolve(d.cwd, String(a.out)); mkdirSync(outDir, { recursive: true });
     const kept = new Set(readCases(outDir).cases.filter((c) => c.confirmed).map((c) => c.id)); // a person's yes is never written over
     for (const c of [...bugs, ...healthy]) if (!kept.has(c.id)) writeJson(join(outDir, `${c.id}.json`), c);
+    for (const sha of res.blamed) { const was = `healthy-${sha.slice(0, 12)}`; if (!kept.has(was)) rmSync(join(outDir, `${was}.json`), { force: true }); } // an earlier build's "no fix blames it" is no longer so
     d.out(`review eval build: ${bugs.length} bug case(s) from ${res.fixes} fix commit(s) and ${healthy.length} healthy case(s) in the last ${max} commits, written to ${outDir}\n`);
     d.out(`  left out as healthy cases: ${res.left_out.young} younger than ${STAY_DAYS} days, ${res.left_out.unreviewed} merged without review, ${res.left_out.not_read} whose reviews could not be read\n`);
     for (const s of res.skipped) d.out(`  skipped: ${s}\n`);
@@ -503,11 +514,20 @@ export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise
       d.out(`review eval run: ${YOUR_REVIEWS}, ${todo.length} case(s), ${recs.filter((r) => !r.ok).length} not measured; results in ${outDir}\n`);
       return recs.some((r) => r.ok) ? 0 : 1;
     }
-    for (let k = 1; k <= runs; k++) for (const c of todo) {
-      const r = await reviewCase(repo, c, arm, k, model, now); recs.push(r);
-      save();
-      d.out(`  ${c.id} run ${k}: ${r.ok ? `${r.findings.length} finding(s)` : `not run (${r.reason})`}\n`);
-    }
+    // The reviewer runs in a process group of its own, so a stop has to end it here, and the extracted tree with it.
+    const stop = new AbortController(), halt = (): void => stop.abort(), flags = globalThis as Record<symbol, unknown>, owns = Symbol.for("loki.ownsStopSignals"), owned = flags[owns];
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+    flags[owns] = true; for (const s of signals) process.on(s, halt);
+    try {
+      for (let k = 1; k <= runs && !stop.signal.aborted; k++) for (const c of todo) {
+        const r = await reviewCase(repo, c, arm, k, model, now, stop.signal);
+        if (stop.signal.aborted) break;
+        recs.push(r); save();
+        d.out(`  ${c.id} run ${k}: ${r.ok ? `${r.findings.length} finding(s)` : `not run (${r.reason})`}\n`);
+      }
+      await new Promise<void>((done) => setImmediate(done)); // a stop that arrived during the last case is heard before its handler goes
+    } finally { for (const s of signals) process.off(s, halt); flags[owns] = owned; }
+    if (stop.signal.aborted) { d.out(`review eval run: stopped after ${recs.length} review(s); what finished is in ${outDir}\n`); return 130; }
     d.out(`review eval run: arm ${arm}, ${todo.length} case(s) x ${runs} run(s), ${recs.filter((r) => !r.ok).length} not run; results in ${outDir}\n`);
     return recs.some((r) => r.ok) ? 0 : 1;
   }
