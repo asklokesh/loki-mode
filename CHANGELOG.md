@@ -5,6 +5,29 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.131.0 - Every command answers --help, and a yes to a deploy can be taken back
+
+### At the terminal
+
+- `loki <command> --help` and `loki help <command>` answer for every command and do no work. Before, many ended with an error and some ran the command.
+- `loki deploy yes --target T --environment E --by NAME --withdraw` takes back your own yes. Without `--commit` it takes back every yes of yours for that target and environment. A move that has not written yet stops. What is already deployed is not changed, and its checks and rollback go on. The Hub shows a yes that was taken back.
+- A spec file that is not there is reported as missing. Before, it was reported as an encoding fault.
+- `loki sandbox start` without `jq` says so before it makes anything.
+
+### Deploys to Kubernetes
+
+- When the cluster refuses an update because another controller changed the Deployment, and the change moves no data, the same command works again once that other change is undone. Nothing retries by itself.
+- Before an upgrade, `cluster.py check` stops a move to Recreate that Helm 4 would refuse, and says how to get there in two steps. It no longer stops Job installs that Helm carries out.
+
+### In the Hub
+
+- When some sessions have no full price, Metrics and its copied summary say "at least" that amount, and how many sessions have no price.
+- Home and Runners no longer ask for things an operator may not read.
+
+### Known fault
+
+- `loki tour --delivery` stops partway from the installed package and ends with exit 1. The docs say so until it is repaired.
+
 ## v13.130.0 - Home, loki and the pull request say what changed, what waits and what happens next
 
 ### In the Hub

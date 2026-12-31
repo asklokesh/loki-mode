@@ -606,6 +606,7 @@ export async function runDeploy(args: readonly string[], env: NodeJS.ProcessEnv 
   if (args[0] === "previews" || args[0] === "down") {
     const { printPreviews, removePreview } = await import("./adapters/hosted_preview.ts");
     const dir = resolve(env["TARGET_DIR"] || ".");
+    if (args.includes("--help")) { for (const l of deployHelp()) out(l); return 0; } // `down --help` is not a preview named --help
     if (args.length > (args[0] === "down" ? 2 : 1)) { err("Usage: loki deploy previews | loki deploy down <preview id or address>"); return 2; }
     return args[0] === "down" ? removePreview(dir, args[1] ?? "", env) : printPreviews(dir, env);
   }
