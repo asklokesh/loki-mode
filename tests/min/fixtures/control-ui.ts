@@ -5777,12 +5777,13 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
     const pr = { url: "https://github.com/acme/api/pull/7", state: "open", draft: false, checked_at: new Date(Date.now() - 180_000).toISOString() };
     const h = draw(PrCell, { pr });
     ok0(h.includes('href="https://github.com/acme/api/pull/7"') && h.includes("PR open") && h.includes("checked ") && h.includes("3m ago"), "state, link and check");
+    ok0(draw(PrCell, { pr, of: "Fix the total" }).includes('aria-label="PR open: Fix the total"'), "two open pull requests have links of their own names");
     const unread = draw(PrCell, { pr: { ...pr, url: "javascript:alert(1)", state: null, checked_at: null } });
     ok0(!unread.includes("href=") && unread.includes("PR not read yet") && unread.includes("check time unknown"), "an unread pull request, and an address that is no pull request");
   });
   // Plant: draw the pull request in the table column only, or keep the old numbers over a refusal.
   await leg("work list and metrics: the plain list draws the pull request cell, and a refusal drops the numbers held", async () => {
-    ok0(src("components/WorkList.tsx").includes("<PrCell pr={pr} />"), "the list rows");
+    ok0(src("components/WorkList.tsx").includes("<PrCell pr={pr} of={s.title} />"), "the list rows");
     // Plant: drop the class from the wrapper or its rule: the pull request reads as part of the next row.
     ok0(src("components/WorkList.tsx").includes('className="lk-prrow"') && src("styles/parts.css").includes(".lk-prrow{border-bottom:var(--edge)}"), "one separator below a row and its pull request");
     ok0(src("components/Montrics.tsx").includes("if (refused(failed)) setAnswer(null)"), "the numbers after a refusal");

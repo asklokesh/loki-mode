@@ -70,9 +70,9 @@ export const goalsOn = (programs: readonly GoalRow[], state: PieceState | "all",
 const goalAddress = (g: Pick<GoalRow, "program_id" | "repo">): string => withQuery(href.goal(g.program_id), { repo: g.repo });
 export const goalSummary = (g: GoalRow) => ({ state: GOAL_STATE[g.bucket], mark: <Mark state={g.bucket === "delivered" ? "ready" : GOAL_STATE[g.bucket]} say={goalLine(g)} />, title: goalTitle(g.goal), facts: `Long goal · ${shortRepo(g.origin ?? g.repo)} · ${goalLine(g)}`, href: goalAddress(g) });
 /** The pull request's state as last read, its link, and when GitHub was asked. */
-export function PrCell({ pr }: { pr: NonNullable<WorkItem["pr"]> }) {
+export function PrCell({ pr, of }: { pr: NonNullable<WorkItem["pr"]>; /** the row the link belongs to, so two rows' links are told apart */ of?: string }) {
   const url = safePrHref(pr.url), words = prWords(pr);
-  return <span className="lk-line">{url ? <a className="lk-link" href={url} target="_blank" rel="noopener noreferrer">{words}</a> : words}<span className="lk-f3 lk-sm">{pr.checked_at ? <>checked <Time at={pr.checked_at} /></> : "check time unknown"}</span></span>;
+  return <span className="lk-line">{url ? <a className="lk-link" href={url} target="_blank" rel="noopener noreferrer" aria-label={of ? `${words}: ${of}` : undefined}>{words}</a> : words}<span className="lk-f3 lk-sm">{pr.checked_at ? <>checked <Time at={pr.checked_at} /></> : "check time unknown"}</span></span>;
 }
 const sealOf = (i: WorkItem) => <Mark state={workState(i)} label={i.proof?.label} proven={i.proof?.proven} total={i.proof?.total} />;
 const labelOf = (i: WorkItem) => <LabelWord label={i.proof?.label} proven={i.proof?.proven} total={i.proof?.total} />;
@@ -372,7 +372,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
     } },
     ...(show("repo") ? [{ key: "repo", label: "Repository", w: 148, from: from(1280), cell: (r: Row) => <RepoName repo={r.goal ? r.goal.origin ?? r.goal.repo : r.item!.origin_repo ?? r.item!.folder ?? null} /> }] : []),
     ...(show("proof") ? [{ key: "proof", label: "Proof", w: 160, from: from(1280), cell: (r: Row) => (r.item ? <span title={proofSay(r.item.proof) || undefined}>{labelOf(r.item)}</span> : null) }] : []),
-    ...(show("pr") ? [{ key: "pr", label: "Pull request", w: 180, from: from(1400), cell: (r: Row) => (r.item?.pr ? <PrCell pr={r.item.pr} /> : null) }] : []),
+    ...(show("pr") ? [{ key: "pr", label: "Pull request", w: 180, from: from(1400), cell: (r: Row) => (r.item?.pr ? <PrCell pr={r.item.pr} of={titleOf(r.item)} /> : null) }] : []),
     ...(show("by") ? [{ key: "by", label: "Asked by", w: 100, from: from(1400), cell: (r: Row) => (r.item?.asked_by ? <Person name={r.item.asked_by} /> : null) }] : []),
     { key: "updated", label: "Updated", w: 104, num: true, sortable: true, cell: (r) => (r.item ? <Time at={r.item.updated_at ?? r.item.latest.started_at} /> : null) },
     ...(show("cost") ? [{ key: "cost", label: "Cost", w: 96, num: true, sortable: true, from: from(1400), cell: (r: Row) => (r.item ? <Money usd={r.item.cost_usd_total} /> : null) }] : []),
@@ -548,7 +548,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
                     const pr = beside ? null : r.item?.pr, s = rowOf(r, !!pr), stop = stopOf(r), line = <ListRow key={r.id} href={s.href} mark={s.mark} title={s.title} facts={s.facts} right={s.right} current={selected === r} />;
                     // a row is one link, so its Stop stands beside it and its pull request under it, never inside
                     const row = stop ? <div key={r.id} className="lk-line"><div className="lk-grow">{line}</div>{stop}</div> : line;
-                    return pr ? <div key={r.id} className="lk-prrow">{row}<div className="lk-pad lk-sm"><PrCell pr={pr} /></div></div> : row;
+                    return pr ? <div key={r.id} className="lk-prrow">{row}<div className="lk-pad lk-sm"><PrCell pr={pr} of={s.title} /></div></div> : row;
                   })}</ListRows>}
             {hasMore ? <div ref={sentinel} aria-hidden="true" data-testid="more-sentinel" /> : null}
             {!beside && !hasMore && total > 0 ? <p className="lk-pad lk-f3 lk-sm">{countText(total)} in all{tab === "needs" && !filtered && (needs?.count ?? 0) > total ? <> here. <a className="lk-link" href={href.home()}>Home lists everything that needs you</a></> : null}</p> : null}
