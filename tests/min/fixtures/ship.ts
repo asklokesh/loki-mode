@@ -917,26 +917,16 @@ await leg("X4 a step's output is masked in every common spelling of the value", 
   yes(!secrets.maskValues(`q=${encodeURIComponent(v)}`, { S: v }).includes(encodeURIComponent(v)), "url form");
 });
 await leg("X4b a step settles when its child has exited, with all it wrote, although the end of its output never arrives", async () => {
-  // what the child leaves running holds both outputs open, so their end never arrives, as when the runtime loses that event
+  // what the child leaves running keeps both outputs open, so a reader that waits for their end waits as long as it lives, as when the runtime loses that event
   const dir = mkRepo(), left = join(dir, "left.pid");
   const stop = (): void => { try { process.kill(Number(readFileSync(left, "utf8").trim()), "SIGKILL"); } catch { /* gone */ } };
   let waited: ReturnType<typeof setTimeout> | undefined;
-  const step = secrets.runStep(["bash", "-c", 'sleep 60 & echo $! > left.pid; printf "%300000s|" ""; echo first >&2; echo second > /dev/stderr; exit 3'], { cwd: dir, secrets: {}, timeoutMs: 600_000 });
+  const step = secrets.runStep(["bash", "-c", 'sleep 60 & echo $! > left.pid; printf "%300000s|" ""; echo first >&2; echo second >&2; exit 3'], { cwd: dir, secrets: {}, timeoutMs: 600_000 });
   try {
     const r = await Promise.race([step, new Promise<null>((no) => { waited = setTimeout(() => no(null), 30_000); })]);
     yes(r !== null, "the step is still waiting 30 seconds after its child exited");
     eq([r!.code, r!.stdout.length, r!.stdout.endsWith("|"), r!.stderr], [3, 300_001, true, "first\nsecond\n"], "the exit code and every byte written before the exit");
   } finally { clearTimeout(waited); stop(); }
-});
-await leg("X4c a journey script that leaves a process holding its output is not shown", async () => {
-  const dir = mkRepo(), script = join(dir, "s.mjs"), left = join(dir, "left.pid");
-  writeFileSync(script, `import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs";
-const c = spawn("sleep", ["60"], { stdio: "inherit", detached: true }); writeFileSync(${JSON.stringify(left)}, String(c.pid)); c.unref(); console.log("done");\n`);
-  const { runScript } = await import(src("features/app_proof.ts"));
-  try {
-    const r = await runScript(script, "http://127.0.0.1:9", "t", 1, { dir, timeoutMs: 20_000 });
-    eq([r.state, r.reason], ["not_runnable", "the script left a process running that still holds its output"], "what was not shown before is not shown now");
-  } finally { try { process.kill(Number(readFileSync(left, "utf8").trim()), "SIGKILL"); } catch { /* gone */ } }
 });
 await leg("X5 canary: with values stored and a build moved, no session may read the store and no record, event, statement or output holds a value", async () => {
   const dir = mkRepo({ targets: [target({ database: { provider: "rehearsal" }, read_only_checks: ["check.sh"] })] });

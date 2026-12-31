@@ -183,7 +183,7 @@ function providerIo(dir: string, secrets: Record<string, string>) {
           part[i] = all.slice(at);
         };
         const end = (rc: number): void => { for (const rest of part) if (rest) show(rest); part.fill(""); res({ rc, text }); };
-        void spawnRead(argv, { cwd: dir, env: env(), stdin: "inherit", onData: take }).done.then((e) => end(e.error ? 127 : e.code ?? 1));
+        void spawnRead(argv, { cwd: dir, env: env(), stdin: "inherit", live: true, onData: take }).done.then((e) => end(e.error ? 127 : e.code ?? 1));
       });
     },
     capture(argv: readonly string[]): { rc: number; text: string } {

@@ -114,7 +114,7 @@ async function runHost(dir: string, argv: readonly string[], hide: readonly stri
   const clean = (line: string): string => redactSecrets(hide.reduce((t, v) => (v ? t.split(v).join("***") : t), maskValues(line, given)));
   // whole lines only are shown, so a value cut in two by a chunk is still found
   const part = [{ text: new StringDecoder("utf8"), rest: "" }, { text: new StringDecoder("utf8"), rest: "" }];
-  const { done } = spawnRead(argv, { cwd: dir, env: { ...providerEnv(), ...given }, onData: (chunk, stream) => {
+  const { done } = spawnRead(argv, { cwd: dir, env: { ...providerEnv(), ...given }, live: true, onData: (chunk, stream) => {
     const p = part[stream - 1]!, text = p.text.write(chunk);
     if (stream === 1) stdout += text;
     const lines = (p.rest + text).split("\n");

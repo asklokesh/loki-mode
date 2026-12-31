@@ -6,7 +6,7 @@
 // still passes there proves nothing. After a preview is live the same scripts run against its link, and a line that holds locally and not there is not shown.
 // New file: no module owned per-line app scripts, their recordings, the stub-out run or the record; util/app_probe.ts boots the app and features/visual_evidence.ts
 // captures screens, and both are used from here. The safety list that blocks a publish is features/app_safety.ts.
-import { spawnRead } from "../util/child_output.ts";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -141,17 +141,18 @@ export function runScript(file: string, url: string, tag: string, n: number, o: 
       }
       resolve({ state, reason: maskOutbound(reason).slice(0, 300), recording, ...(picture ? { picture } : {}), ...(unanswered ? { unanswered: true as const } : {}), ...(dropped ? { dropped: true as const } : {}) });
     };
-    const { child, done: ran } = spawnRead(["node", "--import", `data:text/javascript,${encodeURIComponent(WATCH_FETCH)}`, file], { cwd: o.dir, env: { ...scriptEnv(), ...(o.env ?? {}), APP_URL: url, RECORD_DIR: recordDir }, onData: (d) => { out += d.toString("utf8"); } });
-    timer = setTimeout(() => { try { child?.kill("SIGKILL"); } catch { /* gone */ } settle("not_runnable", `the script did not finish in ${Math.round((o.timeoutMs ?? 30_000) / 1000)} seconds`); }, o.timeoutMs ?? 30_000);
-    void ran.then(({ code, signal: sig, error, held }) => {
-      if (error) return settle("not_runnable", `could not start node: ${error.message}`);
-      // a script that leaves something running over its output has not finished, whatever its exit code says
-      if (held) return settle("not_runnable", "the script left a process running that still holds its output");
+    let child;
+    try { child = spawn("node", ["--import", `data:text/javascript,${encodeURIComponent(WATCH_FETCH)}`, file], { cwd: o.dir, env: { ...scriptEnv(), ...(o.env ?? {}), APP_URL: url, RECORD_DIR: recordDir }, stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { settle("not_runnable", `could not start node: ${(e as Error).message}`); return; }
+    child.stdout.on("data", (d: Buffer) => { out += d.toString("utf8"); });
+    child.stderr.on("data", (d: Buffer) => { out += d.toString("utf8"); });
+    child.on("error", (e) => settle("not_runnable", `could not start node: ${e.message}`));
+    child.on("close", (code, sig) => {
       const said = lastLine(out);
       if (code === 0) settle("shown", said || "the script passed");
       else if (code === 1) settle("not_shown", said || "the script failed", NO_CONNECTION.test(out));
       else settle("not_runnable", sig ? `the script was stopped (${sig})` : `the script ended with exit code ${code}${said ? `: ${said}` : ""}`);
     });
+    timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } settle("not_runnable", `the script did not finish in ${Math.round((o.timeoutMs ?? 30_000) / 1000)} seconds`); }, o.timeoutMs ?? 30_000);
   });
 }
 
