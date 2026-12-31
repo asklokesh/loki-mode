@@ -77,6 +77,15 @@ class Run:
     display_reason: Optional[str] = None
     # What holds the run. list_runs and get_run both ask for it; None from a Hub too old to send it on a list says nothing.
     holds: Optional[List[Dict[str, Any]]] = None
+    # The rest of what /v1/runs promises (docs/api-runs-v1.md). None means the Hub does not know it: a cost nobody measured is never 0.
+    source_id: Optional[str] = None
+    run_id: Optional[str] = None
+    origin_repo: Optional[str] = None
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    title: Optional[str] = None
+    pr_url: Optional[str] = None
+    cost_usd: Optional[float] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> Run:
@@ -88,7 +97,7 @@ class Run:
             config=data.get("config", {}),
             started_at=data.get("started_at"),
             ended_at=data.get("ended_at"),
-            **{k: data.get(k) for k in ("verdict", "effective_verdict", "lowered", "display_label", "display_reason", "holds")},
+            **{k: data.get(k) for k in ("verdict", "effective_verdict", "lowered", "display_label", "display_reason", "holds", "source_id", "run_id", "origin_repo", "provider", "model", "title", "pr_url", "cost_usd")},
         )
 
 

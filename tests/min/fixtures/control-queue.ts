@@ -6399,6 +6399,17 @@ await leg("L2c loki queue run --parallel: the user's number is used as given (6 
   await run;
   eq(most, 6, "items in flight at once");
 });
+await leg("L2d loki queue run: a start that was refused is NOT STARTED with its reason and stays queued; a run that failed leaves", async () => {
+  const dir = join(T, "l2d", ".loki"); mkdirSync(dir, { recursive: true });
+  let said = "";
+  const base = { lokiDir: dir, governor: async () => ({ ok: true, hold: false, reason: "ok" }), now: () => new Date(), out: (s: string) => { said += s; }, err: () => {} };
+  const runner = async (ref: string) => ref.endsWith("#1") ? { rc: 2, output: "loki: the model opus is not allowed for build on claude by loki.yaml\n" } : { rc: 1, output: "loki: the tests did not run\n" };
+  eq(queueCmd.queueAdd(["acme/api#1", "acme/api#2"], { ...base, runner }), 0, "added");
+  await queueCmd.queueRun(["--no-pr"], { ...base, runner });
+  ok(/verdict: NOT STARTED/.test(said) && /note:\s+the model opus is not allowed.*\(still queued\)/.test(said), "the refusal is told");
+  ok(/verdict: FAILED \(exit 1\)/.test(said) && /note:\s+the tests did not run/.test(said), "the failure says why");
+  eq(queueCmd.readQueue(dir).map((q: { ref: string }) => q.ref), ["acme/api#1"], "only the one never started is still queued");
+});
 // #828 F4: the Hub halt switch and the stored open-item caps (POST /v1/queue/settings), kept as actions rows the retention sweep never removes.
 await leg("F4a halt: lease hands out nothing (reason halted, the worker keeps polling) while enqueue still works; clearing it leases again", () => {
   const db = store();

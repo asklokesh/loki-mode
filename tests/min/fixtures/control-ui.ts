@@ -2299,7 +2299,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
   });
   await leg("frame D2: an unknown repository reads in plain words with a next step and no error; the sentence the server sends for one is recognised, no other failure is", async () => {
     const h = draw(sh.RepoUnknown, { onHandIn: () => {} });
-    ok(h.includes("This Hub has no work under this repository name.") && !/has not worked/.test(h) && h.includes(">Hand in work</button>"), "sentence or next step missing");
+    ok(h.includes("This Hub has no work under this repository name.") && !/has not worked/.test(h) && h.includes(">New work</button>"), "sentence or next step missing");
     ok(!/class="[^"]*\b(err|bad)\b/.test(h), "drawn as an error");
     const t = createApp({ dbPath: ":memory:", repoDir: ROOT, loopbackOnly: true, ghImpl: async () => ({ code: 1, stdout: "", stderr: "stub" }) });
     const r = await t.app.request("http://127.0.0.1/v1/repos/issues?repo=no-such-repository", { headers: { host: "127.0.0.1" } }, peer);
@@ -4696,7 +4696,10 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             repo, open: `app:${repo}|${original}`, at: env, target: service, head,
           })}`;
           await p.goto(workLink(sha, target));
-          await panel.getByText("Verified recovery time is unknown.", { exact: false }).waitFor();
+          // no incident is named here, so the deployment's two unrecovered incidents are both listed, each with its own line
+          await panel.getByRole("link", { name: "Incident " + first, exact: true }).waitFor();
+          await panel.getByRole("link", { name: "Incident " + neighbor, exact: true }).waitFor();
+          eq(await panel.getByText("Verified recovery time is unknown.", { exact: false }).count(), 2, "both incidents of this deployment say their own recovery is unknown");
           for (const wrong of [workLink("e".repeat(40), target), workLink(sha, "other-target")]) {
             await p.goto(wrong);
             await p.getByRole("heading", { name: "Record unavailable", exact: true }).waitFor();
@@ -5217,7 +5220,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const p = await open(`${F}#needs`, 375, "light", "[data-testid=list-row]");
         const focus = (): Promise<string> => p.evaluate(() => { const e = document.activeElement as HTMLElement; return ["skip", "main", "gsearch"].find((c) => e.classList.contains(c)) ?? e.tagName; });
         await p.keyboard.press("Tab"); eq(await focus(), "skip", "first Tab"); await p.keyboard.press("Enter"); eq(await focus(), "main", "skipped");
-        await p.reload(); await p.waitForSelector("[data-testid=list-row]"); await p.keyboard.press("Tab");
+        await p.reload(); await p.waitForSelector("[data-testid=list-row]");
+        await p.waitForSelector('[data-testid="phone-bar"] button.lk-new'); // New is drawn once the Hub has said this viewer may start work
+        await p.keyboard.press("Tab");
         const name = (): Promise<string> => p.evaluate(() => { const e = document.activeElement as HTMLElement, r = e.getBoundingClientRect(); return `${e.getAttribute("aria-label") ?? e.querySelector("svg + span")?.textContent}${r.top >= 0 && r.bottom <= innerHeight + 1 && r.height >= 24 ? "" : " (off the screen)"}`; });
         const names: string[] = [];
         await p.keyboard.press("Tab"); names.push(await name());
@@ -5617,7 +5622,7 @@ await leg("montrics page: the old Results addresses open it at their figure, the
     check: { checked_at: null, differences: null, say: "Not checked yet" }, filters: { orgs: [], teams: [], repos: ["a/b"] }, people_names: false, definitions: [] };
   const draw = (p: unknown, cost?: unknown, needs?: unknown): string => renderToStaticMarkup(createElement(m.MontricsView, { page: p, cost, needs, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), onOpen() {}, onBy() {}, onFilter() {}, said: null, share() {}, csv() {} }));
   const h = draw(page);
-  for (const t of ["Loki delivered 4 pieces of work.", "2 more than the 30 days before", "Not enough yet: 2 of 3 settled (10 are needed)", "Too few to say", "Cost per accepted change", "What needs a person?", "Are we delivering, week by week?", "Why was work not delivered?", "Is cost under control?", "Where does it go well, and where not?", "A week starts on Monday, UTC"])
+  for (const t of ["Loki delivered 4 pieces of work.", "2 more than the 30 days before", "Not enough yet: 2 of 3 settled (10 are needed)", "Too few to say", "Cost per accepted change", "Are we delivering, week by week?", "Why was work not delivered?", "Is cost under control?", "Where does it go well, and where not?", "A week starts on Monday, UTC"])
     ok0(h.includes(t), `the page lacks: ${t}`);
   const cost = { accepted: 4, tries: 6, known_usd: 9, missing: 0, total_usd: 9, per_accepted_usd: 2.25, stages: [] };
   ok0(draw(page, cost).includes("$2.25"), "the cost of an accepted change is the one the Hub sends");
@@ -5843,6 +5848,16 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
     ok0(h.includes("The payments hold") && h.includes("Just finished") && !h.includes(">Running<") && !h.includes("Opening") && !h.includes("Start here"), "a part is missing, or an empty one is drawn");
     ok0(!part(h).includes("<button"), "a row from memory has a button");
     ok0(part(view(false)).includes("<button"), "a live row has no button");
+  });
+  // Plant: drop the `a.can.answer` checks in Home.tsx or NeedsYou.tsx, `after` from a running row, the queued part, or the kept address parts from NeedsView.
+  await leg("home: a viewer is not told other people's decisions are theirs; a running row says what comes next; queued work is listed", async () => {
+    const { HomeView } = await import(join(ui, "components/Home.tsx"));
+    const work = (id: string, stage: string | null) => ({ id, change_id: id, title: `Work ${id}`, issue_ref: null, origin_repo: "acme/api", attempts: 1, latest: { current_stage: stage } });
+    const view = (needs: object, queued: unknown[]): string => draw(HomeView, { needs: { a: { ...none, ...needs }, error: null, loading: false, onRetry: noop, onDone: noop }, queued: list(queued), running: list([work("r1", "implement")]), done: list(), total: 2, canStart: false, repos: [], onStarted: noop, onMore: noop });
+    const viewer = view({ total: 3, count: 3, others: 3, can: { answer: false, start: false } }, [work("q1", null)]);
+    ok0(viewer.includes("3 things wait on other people.") && !viewer.includes("Open decisions") && !/<h2>Needs you <span/.test(viewer), "a viewer's count");
+    ok0(viewer.includes("Build, then Verify") && viewer.includes(">Queued<") && viewer.includes("Work q1") && viewer.includes("waiting to run again"), "what happens next");
+    ok0(!view({ others: 0, can: { answer: true } }, []).includes(">Queued<"), "no queued work draws nothing");
   });
   await leg("home: an empty Hub has three lines to try and no empty list; a Hub with work says when nothing needs a person", async () => {
     const { HomeView } = await import(join(ui, "components/Home.tsx"));

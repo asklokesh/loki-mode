@@ -145,10 +145,15 @@ function readLine(v: View): string {
 const LEFT_WORDS: Record<WideLeft["repos"][number]["what"], string> = { open: "in an open pull request", merged: "merged, but still in the copy on this machine", no_pr: "with no pull request", left_out: "left out by a person", said_no: "the owner said no", new: "in a repository added since", out: "in one that was not in scope" };
 /** The newest try that made the change: a pass that answers an owner never stands for it. */
 const tryOf = changeTry;
-function boardWords(i: WideItem): string {
+function boardWords(i: WideItem, stage: View["stage"]): string {
   const t = tryOf(i);
   if (i.state === "left_out") return `left out${i.reason ? ` (${flat(i.reason, 100)})` : ""}`;
-  if (!t) return i.state === "waiting" ? "waiting for the ones it depends on or a free slot" : "not started";
+  if (!t) {
+    if (stage === "stopped") return "not started: the change was stopped";
+    if (stage === "held") return "not started: the change is held";
+    if (i.state === "waiting" && i.blocked) return `not started: ${flat(i.blocked, 160)}`;
+    return i.state === "waiting" ? "waiting for the ones it depends on or a free slot" : "not started";
+  }
   const pr = t.pr_url ? `, pull request ${t.pr_url}${t.pr_state ? ` (${t.pr_state})` : ""}` : "";
   if (i.state === "running" || t.ended_at === null) return `running, try ${t.n}${t.said ? `; ${flat(t.said, 120)}` : ""}`;
   return `${t.label ?? "ended with no label"}${pr}${t.said ? `; ${flat(t.said, 120)}` : ""}${t.n > 1 ? ` (try ${t.n})` : ""}${t.stood ? `; ${shortWho(t.stood)} let it stand` : ""}`;
@@ -230,7 +235,8 @@ function describe(v: View, items: readonly WideItem[], o: { hits: number; all: b
   if (worked.some((i) => i.state !== "none")) {
     const c = v.counts;
     L.push("", `Progress: ${c.good} good, ${c.not_good} not good, ${c.running} running, ${c.waiting} waiting, ${Math.max(0, c.in - c.good - c.not_good - c.running - c.waiting)} not started. Pull requests: ${c.pr_open} open, ${c.pr_merged} merged, ${c.pr_closed} closed. ${c.spent_usd === null ? (c.unpriced ? `Cost not measured for ${plural(c.unpriced, "run")}.` : "") : `Spent $${c.spent_usd.toFixed(2)}.`}`.trimEnd());
-    L.push(...worked.filter((i) => i.state !== "none").map((i) => `  ${i.repo}: ${boardWords(i)}${i.note ? `   note: ${flat(i.note, 100)}` : ""}`));
+    // once the change stands still, a repository it never reached is named with that, not only counted
+    L.push(...worked.filter((i) => i.state !== "none" || ["stopped", "held", "done"].includes(v.stage)).map((i) => `  ${i.repo}: ${boardWords(i, v.stage)}${i.note ? `   note: ${flat(i.note, 100)}` : ""}`));
   }
   if (v.way) {
     L.push("", `The way${v.way.approved_by ? ` (approved by ${shortWho(v.way.approved_by)})` : " (not approved yet)"}:`, ...v.way.text.split("\n").map((l) => `  ${l}`));

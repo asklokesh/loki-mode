@@ -154,7 +154,7 @@ export function goalStopEffects(ctx: RouteCtx, id: string, g: ReadGoal) {
     .map((r) => ({ of: r.repo!, ...consumersOf(ctx, rec, g.dir, r, readOnly, map) }));
 
   // money: a figure is given only when every charge behind it was measured
-  const cap = typeof rec.constraints?.cap_usd === "number" && rec.constraints.cap_usd > 0 ? rec.constraints.cap_usd : null;
+  const set = rec.constraints?.cap_usd ?? rec.cap_usd, cap = typeof set === "number" && set > 0 ? set : null;
   const unmeasured = partsOf(rec).some((p) => p.state === "started" || (p.state !== "planned" && !p.spent?.length)) || (rec.waves.length > 0 && !rec.plan_usd?.length);
   // reading the goal and judging the plan are charged outside the parts (plan/ledger.ts judgedCosts)
   let judged: (number | null)[] = [null];

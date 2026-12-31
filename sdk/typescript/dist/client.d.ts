@@ -36,6 +36,8 @@ export declare class AutonomiClient {
     private own?;
     constructor(options?: ClientOptions);
     _request<T>(method: string, path: string, body?: unknown, params?: Record<string, string>): Promise<T>;
+    /** GET an answer that must carry `field`. Another program's answer is an error, never an empty list or a zero. */
+    private read;
     /** The Control Plane's health and version, with status running or idle and how many runs are active. */
     getStatus(): Promise<Record<string, unknown>>;
     listProjects(): Promise<Project[]>;

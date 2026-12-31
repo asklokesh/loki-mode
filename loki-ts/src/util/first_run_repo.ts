@@ -5,7 +5,7 @@ import { safeGitRun } from "./safe_git.ts";
 
 export const NOT_A_REPO = (dir: string): string => `not a git repository: ${dir} is not inside a git work tree; run loki from inside a git checkout`;
 export const GIT_MISSING = "git is not installed or not on PATH, so nothing was run or changed. Install git (https://git-scm.com/downloads), then run this again.";
-const NON_EMPTY_FIX = (dir: string): string => `${NOT_A_REPO(dir)}. This folder is not empty, so loki will not initialise it; run git init, then git add the files you want in the first commit (check for .env files and keys first), then git commit -m init`;
+const NON_EMPTY_FIX = (dir: string, identity: string): string => `${NOT_A_REPO(dir)}. This folder is not empty, so loki will not initialise it; run git init,${identity} then git add the files you want in the first commit (check for .env files and keys first), then git commit -m init`;
 
 // OS metadata files Finder/Explorer drop into a folder the user considers empty.
 const OS_METADATA = new Set([".DS_Store", ".localized", "Thumbs.db", "desktop.ini"]);
@@ -23,9 +23,16 @@ export async function initEmptyRepo(dir: string, env: Record<string, string | un
   let empty = false, written: string[] = [];
   const isFile = (f: string): boolean => { try { return statSync(join(dir, f)).isFile(); } catch { return false; } }; // a directory never counts as a file Loki wrote
   try { const all = readdirSync(dir); written = all.filter((f) => ours.has(f) && isFile(f)); empty = all.every((f) => OS_METADATA.has(f) || written.includes(f)); } catch { /* unreadable: not ours to init */ }
-  if (!empty) return { fatal: NON_EMPTY_FIX(dir) };
   const git = (a: string[]) => safeGitRun(dir, a, { env, timeoutMs: 10000 });
-  if ((await git(["init", "-q"])).exitCode !== 0) return { fatal: NOT_A_REPO(dir) };
+  if (!empty) { // the commit needs an identity, so a missing half is named before it
+    const unset = (await Promise.all(["user.name", "user.email"].map(async (k) => ((await git(["config", k])).stdout.trim() ? "" : ` git config ${k} "${k === "user.name" ? "you" : "you@example.com"}",`)))).join("");
+    return { fatal: NON_EMPTY_FIX(dir, unset) };
+  }
+  const init = await git(["init", "-q"]);
+  if (init.exitCode !== 0) { // e.g. macOS without the Command Line Tools: /usr/bin/git is a stub that only says so
+    const why = init.stderr.trim().split("\n")[0] ?? "";
+    return { fatal: `${NOT_A_REPO(dir)}. git init failed${why ? `: ${why}` : ""}${process.platform === "darwin" ? " (if the Command Line Tools are missing, run: xcode-select --install)" : ""}` };
+  }
   await git(["symbolic-ref", "HEAD", "refs/heads/main"]);
   // L009: a machine with no git identity still gets its first run. The identity is set in this new repo only; the user's own config is never touched.
   const [name, email] = await Promise.all([git(["config", "user.name"]), git(["config", "user.email"])]);

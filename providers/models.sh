@@ -55,7 +55,7 @@ loki_latest_model() {
     local provider_upper
     # Uppercase AND normalize to a legal shell identifier. A provider named with
     # a hyphen (e.g. "some-new-vendor") would otherwise build
-    # LOKI_SOME-NEW-VENDOR_MODEL_DEVELOPMENT, which is not a valid variable name;
+    # a name with SOME-NEW-VENDOR in the middle, which is not a valid variable name;
     # the indirect expansion below then fails and takes the whole lookup with it,
     # so the provider silently resolves to nothing. Found when adding the generic
     # registry fallback: "notaprovider" worked and "some-new-vendor" did not.

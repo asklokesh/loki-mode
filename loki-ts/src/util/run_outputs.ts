@@ -549,7 +549,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   const capHit = it.events.findLast((e) => e.type === "cap.hit");
   if (capHit) {
     const hold = budgetHold(capHit.data["reason"]);
-    out(`loki: --resume refused: ${hold ? `${hold.what}. ${hold.next}` : `run ${it.runId} already hit its cost or time cap`}\n`);
+    out(`loki: --resume refused: ${hold ? `${hold.what}. ${hold.next}` : `run ${it.runId} already hit its cost or time cap. Start it again with a higher one: loki start <spec> --max-cost <usd> or --max-time <duration>`}\n`);
     return 2;
   }
   let activeS = 0; for (let i = 1; i < it.events.length; i++) { const g = (Date.parse(it.events[i]!.ts) - Date.parse(it.events[i - 1]!.ts)) / 1000; if (g <= 0) continue; const ev = it.events[i]!; if (g <= 120 || ev.type !== "run.resumed") activeS += g; else { const alive = Date.parse(String(ev.data["last_alive_ts"] ?? "")), since = (alive - Date.parse(it.events[i - 1]!.ts)) / 1000; if (since > 0) activeS += Math.min(since, g); } } // P12-07l: a long gap is downtime only when it ends in run.resumed; a long verify (or any quiet running stage) that ends in its own event counts in full; P12-07n: a gap ending in run.resumed counts up to the supervisor's last heartbeat (last_alive_ts) as active, only the rest as downtime
@@ -855,9 +855,9 @@ export const identityLine = (r: Pick<RanUnder, "adapter" | "adapter_version" | "
   `adapter: ${r.adapter} ${r.adapter_version}${r.adapter_pin === "unpinned agent" ? " (unpinned agent)" : ""}; model: ${r.model}; endpoint: ${r.endpoint}; label definition: version ${r.label_definition_version}`;
 export const STATUS_MARKER = "<!-- loki-status -->";
 /** P12-19 (D06): the Control Plane page for one run, `<base>/#/runs/<sourceId>/<runId>`. null unless base is an http(s) url. */
-export function controlRunLink(base: string | null | undefined, repoDir: string, runId: string): string | null {
+export function controlRunLink(base: string | null | undefined, repoDir: string, runId: string, source: string = sourceId(repoDir)): string | null {
   if (!base || !/^https?:\/\//.test(base) || !runId) return null;
-  return `${base.replace(/\/+$/, "")}/#/runs/${encodeURIComponent(sourceId(repoDir))}/${encodeURIComponent(runId)}`;
+  return `${base.replace(/\/+$/, "")}/#/runs/${encodeURIComponent(source)}/${encodeURIComponent(runId)}`;
 }
 /** The one comment Loki keeps on the issue (FV-gh-steer-3): that it is working, then the result, word for word as the pull request shows it. */
 export function issueStatusBody(r: RunResult | null): string {

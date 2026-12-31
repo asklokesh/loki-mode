@@ -4048,7 +4048,9 @@ PY
     has "Hub chart: the pod names a seccomp profile, which a restricted namespace asks for" "$(cat "$T/hub-chart.yaml")" 'type: RuntimeDefault'
     t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set persistence.retainOnUninstall=null 2>&1)"
     has "Hub chart: an unset retainOnUninstall keeps the claim" "$t" 'helm.sh/resource-policy: keep'
-    t="$(helm install rel "$HC" --dry-run=client --set controlToken.existingSecret=hub-token --set tls.existingSecret=cert 2>&1)"
+    # helm install asks a cluster even with --dry-run=client, and helm template prints no notes: a copy of the chart includes them in a template of its own.
+    cp -R "$HC" "$T/hub-notes" && printf 'notes: {{ include (print $.Template.BasePath "/NOTES.txt") . | quote }}\n' > "$T/hub-notes/templates/zz-notes.yaml"
+    t="$(helm template rel "$T/hub-notes" --show-only templates/zz-notes.yaml --set controlToken.existingSecret=hub-token --set tls.existingSecret=cert 2>&1)"
     has "Hub chart: with TLS the printed address is https" "$t" 'LOKI_CONTROL_URL=https://127.0.0.1:'
     for nm in ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY CLAUDE_CODE_OAUTH_TOKEN; do
         t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set existingSecret=keys --set "secretKeys={$nm}" 2>&1)"; rc=$?
@@ -4098,6 +4100,12 @@ for d in open(sys.argv[1]).read().split("\n---\n"):
     ns="$(helm template rel "$H" --set secrets.controlToken=E3PINNED --set createNamespace=true -n own 2>&1)"
     grep -q 'helm.sh/resource-policy: keep' <<< "$(doc <(printf '%s' "$ns") Namespace own)" && ok "createNamespace: an uninstall leaves the namespace, so the kept claim survives" || bad "createNamespace: an uninstall deletes the namespace and the Hub's record with it"
     helm template rel "$ROOT/deploy/helm/control-plane" --set controlToken.existingSecret=t > "$T/hub.yaml" 2>&1
+    hn="$(helm install rel "$ROOT/deploy/helm/control-plane" --dry-run=client --set controlToken.existingSecret=t --set replicas=2 --set database.existingSecret=d 2>&1)"; h1="$(helm install rel "$ROOT/deploy/helm/control-plane" --dry-run=client --set controlToken.existingSecret=t 2>&1)"
+    grep -q 'Each pod makes its own secrets key' <<< "$hn" && ! grep -q 'own secrets key' <<< "$h1" && grep -q 'Before an upgrade, copy what the Hub keeps' <<< "$h1" && grep -q 'helm uninstall keeps the claim rel-loki-control-plane' <<< "$h1" \
+        && ok "Hub chart: the install notes say to copy before an upgrade, what an uninstall keeps, and warn of one secrets key per pod" || bad "Hub chart: install notes: $(tail -8 <<< "$hn")"
+    hp="$(helm install rel "$ROOT/deploy/helm/control-plane" --dry-run=client --set controlToken.existingSecret=t --set persistence.enabled=false 2>&1)"; hr="$(helm install rel "$ROOT/deploy/helm/control-plane" --dry-run=client --set controlToken.existingSecret=t --set-string persistence.retainOnUninstall=false 2>&1)"
+    grep -q 'do not scale it to 0' <<< "$hp" && ! grep -q 'Scale the Deployment to 0' <<< "$hp" && ! grep -q 'do not scale it to 0' <<< "$h1" && ! grep -q 'keeps the claim' <<< "$hr" \
+        && ok "Hub chart: the notes never say to scale a Hub with no claim to 0, nor that a claim the uninstall deletes is kept" || bad "Hub chart: install notes without a claim: $(tail -8 <<< "$hp")"
     grep -q 'helm.sh/resource-policy: keep' <<< "$(doc "$T/hub.yaml" PersistentVolumeClaim rel-loki-control-plane)" && ok "Hub chart: an uninstall keeps the Hub's record" || bad "Hub chart: an uninstall deletes the Hub's record"
     t="$(helm template rel "$H" --set worker.spec=acme/shop#1 2>&1)"; rc=$?
     [ "$rc" != 0 ] && grep -q 'Set worker.mode=job' <<< "$t" && ok "worker.spec without job mode is refused, naming the setting (0.1.0 ran it by default)" || bad "worker.spec in deployment mode rendered: rc $rc"
@@ -4609,9 +4617,12 @@ def merged(live, patch, by_name):
             out[k] = merged(out.get(k), v, by_name)
     return out
 
-def trial(new, old, live, refuse=lambda was, now: ""):
+def trial(new, old, live, refuse=lambda was, now: "", method=None, helm_version="v4.0.0"):
     sent, created = [], []
     def server(args, **kw):
+        if args[0] == "helm":
+            said = json.dumps({"applyMethod": method} if method else {}) if "metadata" in args else helm_version
+            return subprocess.CompletedProcess(args, 0, said, "")
         if "patch" in args:
             name = args[args.index("patch") + 2]
             if name not in live:
@@ -4626,7 +4637,7 @@ def trial(new, old, live, refuse=lambda was, now: ""):
         return subprocess.CompletedProcess(args, 0, "", "")
     cluster.run, report, out = server, cluster.Report(), io.StringIO()
     with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
-        cluster.try_objects(report, types.SimpleNamespace(namespace="n"), ["kubectl"], new, old, tmp)
+        cluster.try_objects(report, types.SimpleNamespace(namespace="n", release="r"), ["kubectl"], new, old, tmp, ["helm"])
     return report.blocked, out.getvalue(), sent, created
 
 def obj(kind, name, api, **more):
@@ -4651,6 +4662,9 @@ new = [hub(n, [], strategy={"type": "Recreate"}) for n in ("unset", "set")]
 left = lambda was, now: "spec.strategy.rollingUpdate: Forbidden" if "rollingUpdate" in now["spec"]["strategy"] else ""
 blocked, out, sent, _ = trial(new, old, live, left)
 print("to-recreate", blocked == 0 and len(sent) == 2 and "unset moves to Recreate" in out and "Deployment set moves" not in out)
+blocked, out, _, _ = trial(new, old, live, left, method="ssa")
+print("to-recreate-server-side", blocked == 1 and "STOP        Deployment unset moves to Recreate, which helm refuses" in out and "Deployment set moves" not in out)
+print("to-recreate-helm3", trial(new, old, live, left, method="ssa", helm_version="v3.16.4+gabc")[0] == 0)
 
 pvc = lambda size: obj("PersistentVolumeClaim", "db", "v1", spec={"resources": {"requests": {"storage": size}}})
 size = lambda o: int(o["spec"]["resources"]["requests"]["storage"][:-2])
@@ -4677,7 +4691,25 @@ print("custom-resource", args[args.index("patch") + 1:args.index("patch") + 5] =
       and "--type=merge" in args and "--dry-run=server" in args and blocked == 1 and "STOP        the cluster would refuse: denied by the webhook" in out)
 PY
 )"
-[ "$r" = $'file-to-database True\nto-recreate True\nclaim-grown-by-hand True\nimmutable-and-deleted True\ndata-to-null True\ncustom-resource True' ] && ok "cluster check: the upgrade trial covers a move to a database, Recreate, a claim grown by hand, immutable and deleted objects, an emptied Secret and a ScaledJob" || bad "cluster check trial: $r"
+[ "$r" = $'file-to-database True\nto-recreate True\nto-recreate-server-side True\nto-recreate-helm3 True\nclaim-grown-by-hand True\nimmutable-and-deleted True\ndata-to-null True\ncustom-resource True' ] && ok "cluster check: the upgrade trial covers a move to a database, Recreate, a claim grown by hand, immutable and deleted objects, an emptied Secret and a ScaledJob" || bad "cluster check trial: $r"
+
+# A helm that applies on the server side can later drop only the fields it set, so a rolling Deployment states them at one replica too.
+if command -v helm >/dev/null 2>&1; then
+    r="$(for set in "control-plane --set controlToken.existingSecret=t --set database.existingSecret=d --set persistence.enabled=false" \
+        "autonomi --set controlplane.database.existingSecret=d --set worker.enabled=false --set persistence.hubFiles.existingClaim=h --set persistence.controlDb.enabled=false --set persistence.auditLogs.enabled=false"; do
+        read -r chart args <<<"$set"
+        # shellcheck disable=SC2086
+        helm template r "$ROOT/deploy/helm/$chart" $args 2>&1 | grep -A4 '^  strategy:' | tr -d ' ' | tr '\n' ' '; echo
+    done)"
+    want='strategy: type:RollingUpdate rollingUpdate: maxUnavailable:25% maxSurge:25% '
+    [ "$r" = "$want"$'\n'"$want" ] && ok "charts: a rolling control plane states its rolling settings at one replica" || bad "charts rolling settings: $r"
+    # kubectl checks a List against its own schema, where a condition's status is required: without it `check` stops a Job the cluster takes.
+    n="$(for m in job serverless; do helm template r "$ROOT/deploy/helm/autonomi" --set worker.mode="$m" --set worker.spec= --set keda.redis.address=r:6379 --set controlplane.queue.redisUrl=redis://r:6379 2>&1 \
+        | grep -A1 -- '- type: DisruptionTarget' | grep -c 'status: "True"'; done | tr '\n' ' ')"
+    [ "$n" = "1 1 " ] && ok "charts: the Job's disruption rule states its status" || bad "charts disruption rule status: $n"
+else
+    echo "  SKIP: helm-rolling-settings: helm is not installed"
+fi
 
 # The throwaway HOME hides a plugin installed under ~/.docker/cli-plugins; a standalone docker-compose still works.
 DC=()

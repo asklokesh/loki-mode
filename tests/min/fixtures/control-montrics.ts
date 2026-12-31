@@ -823,13 +823,44 @@ for (const [who, token] of askers) {
   const offers = (h: string): number => h.match(/>Remove<\/button>/g)?.length ?? 0;
   const mine = draw({ kind: "user", org: "mine" }), owner = draw({ kind: "owner" }), one = offers(mine), all = offers(owner);
   say("Remove is offered to an organisation's admin for its own numbers only", one > 0 && all === one * 2 && offers(draw({ kind: "user", org: "else" })) === 0, [one, all]);
-  say("the printed copy names the goal filter and the newest run data", m.printLine(page).includes(", goal g-1.") && mine.includes("Newest run data 2026-12-20 08:30 UTC."), m.printLine(page));
+  say("the printed copy names the goal filter and the newest run data", m.printLine(page).includes(", one goal or wide change") && mine.includes("Newest run data 2026-12-20 08:30 UTC."), m.printLine(page));
   const none = renderToStaticMarkup(createElement(m.MontricsView, { page: { ...page, read_at: { ...page.read_at, runs: page.read_at.now } }, needs: null, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), here: {}, onOpen() {}, onFilter() {}, said: null, share() {}, csv() {} }));
   say("with no run data the time of the read is not called the newest run data", !none.includes("Newest run data"));
   say("five causes of seven are called the top five", mine.includes("Top 5 of 7 causes."));
   const blocks = [{ open: false }, { open: false }], shut = m.openForPrint({ querySelectorAll: () => blocks });
   const during = blocks.map((b) => b.open); shut();
   say("printing opens the folded sections and closes them after", during.every(Boolean) && blocks.every((b) => !b.open), [during, blocks]);
+}
+
+// Metrics by the week: the bounds, the five answers and the order of people.
+{
+  const m = await import(`${root}/packages/control-plane/ui/src/components/Montrics.tsx`);
+  const week = (a: Record<string, string>, iso: string): string[] => Object.values(m.periodOf(m.askedOf(a), Date.parse(iso))).map((x: any) => x.slice(0, 10));
+  say("week bounds: a Sunday night is still the week of its Monday, and Monday starts the next", JSON.stringify([week({ period: "week" }, "2026-12-27T23:59:59Z"), week({ period: "week" }, "2026-12-28T00:00:00Z")]) === JSON.stringify([["2026-12-21", "2026-12-28"], ["2026-12-28", "2027-01-04"]]), week({ period: "week" }, "2026-12-27T23:59:59Z"));
+  const bad = ["2026-12-15", "2026-13-01", "last", "2027-02-01"].map((w) => week({ period: "week", week: w }, "2026-12-30T12:00:00Z")[0]);
+  say("a week that is no Monday, no date or later than now is this week, and an earlier Monday is kept", bad.every((d) => d === "2026-12-28") && week({ period: "week", week: "2026-12-14" }, "2026-12-30T12:00:00Z")[0] === "2026-12-14" && m.askedOf({ period: "week", week: "2026-12-15" }).week === undefined, bad);
+  say("an old period=7 link still reads 7 days", JSON.stringify(week({ period: "7" }, "2026-12-30T12:00:00Z")) === JSON.stringify(["2026-12-24", "2026-12-31"]), week({ period: "7" }, "2026-12-30T12:00:00Z"));
+  const fig = (id: string, value: number | null, text: string, change: string | null = null) => ({ id, name: id, value, n: value ?? 0, of: null, text, note: "", change, rows: `/v1/montrics/rows?measure=${id}`, unmeasured: null });
+  const page = { six: [fig("delivered", 4, "4", "2 more"), fig("kept", 1, "1"), fig("waiting", 0, "0"), fig("not_delivered", 0, "0"), fig("time_to_delivered", null, "Not measured"), fig("spent", null, "$0.00")], cost_per_kept: "Not measured", activity: { sessions: fig("sessions", 7, "7 sessions"), pieces: 6 }, causes: [], waits: [] };
+  const rows = m.weekRows(page, { needs: null, filtered: false, soFar: false }), text = m.weekText(rows);
+  say("with no account the first answer is Worked on, from the sessions", rows.length === 5 && rows[0].q === "Worked on" && text.startsWith("Worked on 7 sessions. Started on 6 pieces of work."), text);
+  say("a null spend reads Not measured, never a zero", text.includes("What did it cost? Not measured.") && !text.includes("$0.00"), text);
+  say("a week in progress prints no change", m.weekText(rows).includes("2 more") && !m.weekText(m.weekRows(page, { needs: null, filtered: false, soFar: true })).includes("2 more"));
+  const part = m.weekText(m.weekRows({ ...page, six: page.six.map((f: any) => (f.id === "spent" ? { ...f, value: 4, text: "$4.00", note: "failed work included; 2 without a full price", unmeasured: "What these sessions cost beyond their known part." } : f)) }, { needs: null, filtered: false, soFar: false }));
+  say("a spend with sessions left out reads as at least that much, with how many", part.includes("What did it cost? at least $4.00. Failed work included; 2 without a full price."), part);
+  const none = m.weekText(m.weekRows({ ...page, six: page.six.map((f: any) => (f.id === "spent" ? { ...f, unmeasured: "Sessions with no price are in it only for their known part." } : f)) }, { needs: null, filtered: false, soFar: false }));
+  say("a spend with no total at all keeps the server's sentence as it is", none.includes("What did it cost? Not measured. Sessions with no price are in it only for their known part."), none);
+  const failedRead = m.weekText(m.weekRows(page, { cost: null, needs: null, filtered: false, soFar: false }));
+  say("an accepted cost that could not be read is not said as not measured", failedRead.includes("Cost per accepted change could not be read"), failedRead);
+  const waits = m.weekText(m.weekRows({ ...page, waits: [{ on: "answer", n: 1, oldest: "2026-12-29T00:00:00Z", rows: "" }, { on: "decide", n: 1, oldest: null, rows: "" }] }, { needs: null, filtered: false, soFar: false, now: Date.parse("2026-12-30T00:00:00Z") }));
+  say("with a wait of unknown age the oldest is only the oldest with a known start", waits.includes("The oldest with a known start began waiting"), waits);
+  const soFarSay = m.sayOfWeekSoFar("Loki delivered 4 pieces of work in the last 7 days, 2 more than the 7 days before. Nothing waits on people.", "2 more than the 7 days before");
+  say("the Hub's sentence for a week in progress compares with nothing", soFarSay === "Loki delivered 4 pieces of work in this week so far. Nothing waits on people.", soFarSay);
+  const counted = m.weekText(m.weekRows({ ...page, account: { asked: { ...fig("asked", 3, "3"), unmeasured: "Some starts are not recorded" }, stands: [], came_back: { ...fig("came_back", 1, "1"), note: "2 pull requests not read" } } }, { needs: null, filtered: false, soFar: false }));
+  say("the counts the Hub sends keep what was not read beside them, and waiting says it is counted now", counted.includes("Some starts are not recorded") && counted.includes("Came back: 1 (2 pull requests not read).") && counted.includes("Counted now, not over the period."), counted);
+  say("a copy of one goal's numbers says so", m.printLine({ period: { from: "2026-12-21T00:00:00Z", to: "2026-12-28T00:00:00Z" }, scope: { goal: "g1" }, read_at: { runs: "2026-12-30T00:00:00Z" } }).includes("one goal or wide change"));
+  const people = m.splitRows([{ key: "b", name: "Zed" }, { key: "a", name: "Amy" }], "person").map((r: any) => r.name);
+  say("people are listed by name", JSON.stringify(people) === JSON.stringify(["Amy", "Zed"]), people);
 }
 
 // ---- ends one-story: the page, the list and Montrics tell a piece of work by the same run ----

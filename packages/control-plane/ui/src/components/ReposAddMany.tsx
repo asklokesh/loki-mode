@@ -380,7 +380,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
           {disk && phase !== "done" ? <Note tone={tight ? "warn" : "ok"}>{disk}</Note> : null}
           <p className="lk-f2 lk-sm">{rec.said ? rec.said : "Listed: what this sign-in may read."}</p>
           {phase === "stopped" ? <Note tone="warn" icon="alert">The add stopped before it finished. {fresh && left > 0 ? "Choose Continue adding to resume from this list." : "List the repositories again to see what still needs to be added."}</Note> : null}
-          {phase === "done" && todo && todo.added + todo.already > 0 && caps.start !== false ? <Note tone="ok" icon="check">Open an added or already connected repository, then choose New work.</Note> : null}
+          {phase === "done" && todo && todo.added + todo.already > 0 && caps.start !== false ? <Note tone="ok" icon="check">Open an added or already connected repository to give it work.</Note> : null}
           {phase === "done" && todo && todo.failed + todo.waiting > 0 ? <Note tone="warn" icon="alert">{todo.failed + todo.waiting} did not go in. Sign in again or free some space if a row says so, then review repositories again; what is added stays.</Note> : null}
         </div>
       ) : null}

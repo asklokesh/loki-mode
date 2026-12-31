@@ -152,6 +152,8 @@ export interface ProgramRecord extends MilestoneRecord {
   workspace_result?: import("../util/composite_seal.ts").WorkspaceEvidence;
   constraints?: { provider: string; no_pr: boolean; cap_usd: number; model_sha256: string; ledger_sha256?: string };
   cap_error?: string;
+  /** The cost limit a person set for the goal, kept so a bare start, a restart or Continue goes on under it. A workspace or delegated goal keeps its own in constraints. */
+  cap_usd?: number;
   /** A restart cannot spend the ledger's opening balance, or any later charge, a second time. */
   ledger_open_usd?: number;
   ledger_high_usd?: number;
@@ -797,8 +799,14 @@ const SHARED_FIELDS = ["wanted", "stop_reason", "resumes_without_progress"] as c
 const lastSeen = new Map<string, string>();
 const sharedOf = (r: Record<string, unknown>): string => JSON.stringify(SHARED_FIELDS.map((k) => r[k] ?? null));
 export function writeProgram(path: string, rec: ProgramRecord): void {
-  mkdirSync(dirname(path), { recursive: true });
-  withGate(path + ".gate", () => writeProgramLocked(path, rec));
+  // the folder and the gate beside the record can fail too (a file in the way, no access): that is a record that was not written, like any other
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    withGate(path + ".gate", () => writeProgramLocked(path, rec));
+  } catch (e) {
+    if (e instanceof ProgramWriteError) throw e;
+    throw new ProgramWriteError(`the program record ${path} could not be written (${(e as Error).message}); the previous record is unchanged`);
+  }
 }
 function writeProgramLocked(path: string, rec: ProgramRecord): void {
   // `loki answer` appends to the record on disk while a driver holds it in memory: keep every answer row on disk the memory copy lacks (matched on at and text)
