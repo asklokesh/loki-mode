@@ -217,7 +217,7 @@ export async function callFor(ctx: RouteCtx, org: string, serverId: string, tool
     const said = r?.ok ? statusSaid(r.value.text) : null;
     audit(ctx.db, { kind: "tool.status_read", target: `${s.name}/${tool}`, result: said ?? "unknown", org, detail: JSON.stringify({ goal, work, run: run?.run_id ?? null, session: null, trace_id: trace, operation: id, status_tool: status }) });
     // "not done" frees the call only once its send is over (ms is set): an unfinished send on another Hub could still arrive
-    if (said === "done") settle(sqlite, had, "allowed", had.ms);
+    if (said === "done") settle(sqlite, had, "allowed", null); // no answer of the call itself, so no time taken: never shown as answered
     else if (said === "not_done" && had.ms !== null) release(sqlite, had, had.ms);
     had = effectOf(sqlite, org, id);
   }
@@ -543,7 +543,7 @@ export function mount(ctx: RouteCtx): void {
     // no end of the send is recorded: it may still be on its way from another Hub, so freeing the call takes a second yes
     if (verdict === "not_done" && e.ms === null && b?.["confirm_unfinished"] !== true)
       return no(c, "No end of this send is recorded, so it may still arrive. Check the service, then send confirm_unfinished true with the verdict.", "send_unfinished", 409);
-    if (verdict === "done") settle(sqlite(), e, "allowed", e.ms);
+    if (verdict === "done") settle(sqlite(), e, "allowed", null); // recorded on a word, not answered
     else if (!release(sqlite(), e, e.ms)) return no(c, "This call changed while you decided. Read it again.", "not_unsure", 409);
     record("tool.decide", id, verdict, org);
     return c.json({ outcome: verdict === "done" ? "allowed" : "failed", say: verdict === "done" ? "Recorded as done. It is not sent again." : "Recorded as not done. The same call may be sent again.", can: {} });
