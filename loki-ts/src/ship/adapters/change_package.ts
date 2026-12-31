@@ -483,7 +483,10 @@ function readme(m: Manifest, r: DeployRequest, verb: "deploy" | "rollback"): str
     ...part("Lists to import from", m.lists.map((l) => l.path).filter((x) => /\.(xml|txt)$/.test(x) && x !== "README.txt"), "none was written"),
     ...part("Needs a person's yes", (m.needs_yes ?? []).map((n) => `${n.what}: ${n.why}, ${n.detail}`), m.needs_yes ? "nothing the readers found" : "unknown"),
     ...part("Not read", unread.map((u) => `${u.file}${u.line === null ? "" : `:${u.line}`}: ${u.why}`), m.unread ? "nothing the readers reported" : "unknown: the code could not be read"),
-    ...part("Checks", p ? [`behaviour compared in ${p.region}${p.stand_in ? " (stand-in)" : ""}: ${p.unchanged ? "unchanged" : "not shown unchanged"}`] : [], "none is recorded in this package"),
+    ...part("Checks", [
+      ...(p ? [`behaviour compared in ${p.region}${p.stand_in ? " (stand-in)" : ""}: ${p.unchanged ? "unchanged" : "not shown unchanged"}`] : []),
+      ...(m.run === "unknown" ? [] : [`run receipt of this commit: VERIFIED, run ${m.run.run_id}`]),
+    ], "none is recorded in this package"),
     ...part("Not checked or not done", m.not_done, "nothing further is recorded"),
     ...part("Way back", m.way_back, "unknown"),
     `Released by: ${m.release_by?.map(one).join(" or ")}. After the release, record it with loki deploy accept (the deploy printed the full command).`, "",
