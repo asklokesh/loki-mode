@@ -655,7 +655,10 @@ export function CompanySignIn({ org, mayChange = true }: { org: string | undefin
   const start = formOf(r.data), dirty = JSON.stringify(bodyOf(form)) !== JSON.stringify(bodyOf(start)) || form.client_secret !== start.client_secret || form.idp_cert !== start.idp_cert;
   // every save says what was read, so another admin's change since is refused and read again instead of overwritten
   const read = r.data;
-  const put = (body: Record<string, unknown>): Promise<unknown> => sendJson("PUT", `/v1/org/sign-in${qs}`, { ...body, expected: { provider: read.provider, draft: read.draft, domains: read.domains, required: read.required } }).catch((e: unknown) => { if (e instanceof HttpError && e.code === "changed") r.again(); throw e; });
+  const put = (body: Record<string, unknown>): Promise<unknown> => sendJson("PUT", `/v1/org/sign-in${qs}`, { ...body, expected: { provider: read.provider, draft: read.draft, domains: read.domains, required: read.required } }).catch((e: unknown) => { if (e instanceof HttpError && e.code === "changed") {
+      // what this person typed stays on the form; a field the other admin changed shows as the Hub has it
+      keep.current = (_was, fresh) => ({ ...fresh, ...stillUnsaved(unsaved(form, start), fresh) }); setSaved(false); r.again();
+    } throw e; });
   const edit = (f: SignInForm): void => { restored.current = true; setForm(f); setKept(unsaved(f, start)); };
   const save = async (): Promise<void> => { await put({ ...bodyOf(form), wait: true }); setSaved(true); typed.current = typedDomains(form, start); setKept(typed.current === null ? "" : unsaved({ ...start, domains: typed.current }, start)); r.again(); };
   return <CompanyView read={r.data} form={form} dirty={dirty} busy={busy} saved={saved} confirm={confirm} onForm={edit} onConfirm={setConfirm}
