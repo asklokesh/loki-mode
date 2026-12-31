@@ -33,7 +33,7 @@ import { openProgramRecords, setProgramFields } from "../../../../../loki-ts/src
 import { DECIDE_ANSWER } from "../../../../../loki-ts/src/engine10/events.ts";
 import { recordProgramAnswer } from "../../../../../loki-ts/src/features/blocked_answer.ts";
 import { goalLines, lineChanges } from "../../../../../loki-ts/src/plan/ledger.ts";
-import { captureWorkspaceApproval, delegatedWorkspaceMatches, hubGoalMatches, hubGoalRequest, hubPlanConsent, outcomeId, outcomeInput, planOutcomeState, programKey, programOutcomePresent, programRecordPath, programRunIds, readGoalResume, recordPlanAnswer, type PlanOutcomeState, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
+import { agreementTerms, captureWorkspaceApproval, delegatedWorkspaceMatches, hubGoalMatches, hubGoalRequest, hubPlanConsent, outcomeId, outcomeInput, planOutcomeState, programKey, programOutcomePresent, programRecordPath, programRunIds, readGoalResume, recordPlanAnswer, type PlanOutcomeState, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
 import type { HubGoalRequest } from "../../../../../loki-ts/src/plan/record.ts";
 import { acceptedGoalStart, assignedGoalOutcome, goalAssignmentProgress, goalPlanCandidate, liveGoalAssignment, localCheckoutMatches, localGoalClaimCurrent, pairedGoalPins, queueSettings, retainedOwnerGoal, reviewedDependency, savedReceiver, terminalWriterResult, type GoalAssignment } from "./queue.ts";
 import { inspectRetainedGoalOutput, receiverReviewCurrent, retainedGoalCheckouts, retainedDeliveryAuthority, writerReviewCurrent } from "./start.ts";
@@ -2715,7 +2715,11 @@ export function registerPrograms(ctx: RouteCtx): void {
       .filter((part) => part.run_id).map((part) => contractOf(part.repo ?? ".") ?? part.repo ?? "."));
     const workspace_repos = declared.map(([alias, repo]) => read_only_repos.includes(repo) ? { repo, access: "read_only" as const }
       : { repo, access: "change" as const, work: started.has(alias) ? "started" as const : "no_work_yet" as const });
-    return bucketedGoal({ ...g, changes_repos, ...(workspace_repos.length ? { workspace_repos } : {}), ...(read_only_repos.length ? { read_only_repos } : {}), ...(outcome_breach ? { outcome_breach } : {}), repo_folders, program_id: String(p.program_id), goal: String(p.goal), repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` });
+    // The agreement follows the measured target: unconfirmed requests and records of another goal show neither.
+    const { goal_sha256: agreedGoal, approval: _approval, ...terms } = record.agreement ?? { goal_sha256: undefined, approval: undefined };
+    const readable = currentGoal && (request === undefined || binding.hub_consent === "approved") && (record.agreement === undefined || (agreedGoal === goal_sha256 && agreementTerms(terms) !== null));
+    const start_agreement_state = !readable ? "unavailable" : record.agreement ? "recorded" : "none";
+    return bucketedGoal({ ...g, start_agreement_state, start_agreement: start_agreement_state === "recorded" ? record.agreement : null, changes_repos, ...(workspace_repos.length ? { workspace_repos } : {}), ...(read_only_repos.length ? { read_only_repos } : {}), ...(outcome_breach ? { outcome_breach } : {}), repo_folders, program_id: String(p.program_id), goal: String(p.goal), repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` });
   };
 
   act.get("/v1/programs", async (c) => {
