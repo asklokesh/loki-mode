@@ -1046,7 +1046,7 @@ vc_how="$(cd "$VC_H" && PATH="$VC_H/bin:$PATH" LOKI_GATE_TIMEOUT=1 bun -e '
 const g = await import(process.argv[1] + "/loki-ts/src/verify/gates.ts"), f = new g.Findings(), c = { tree: ".", top: ".", mergeBase: "", names: ["a.txt"] };
 await g.buildGate(c, f); await g.testsGate(c, f); g.secretGate(c, f);
 console.log(f.found.map((x) => x.severity + " " + x.message.split(". ")[0]).join(" | "));' "$ROOT" 2>&1 | tail -1)"
-case "$vc_how" in *"Critical Build failed: npm run build did not finish within 1s"*"could not be started (exit 127)"*"Critical gitleaks could not scan a.txt (exit 1)"*) ok "VC11g a build out of time, a test command that cannot start and a scan that broke are each held and called that" ;; *) bad "VC11g gave: $vc_how" ;; esac
+case "$vc_how" in *"Critical Build did not finish: npm run build ran past 1s"*"could not be started (exit 127)"*"Critical gitleaks could not scan a.txt (exit 1)"*) ok "VC11g a build out of time, a test command that cannot start and a scan that broke are each held and called that" ;; *) bad "VC11g gave: $vc_how" ;; esac
 git -C "$VC" checkout -q -B feat main; printf '{"name":"a","lockfileVersion":3,"packages":{"":{"dependencies":{"left-pad":"1.0.0"}},"node_modules/left-pad":{"version":"1.0.0","resolved":"https://registry.npmjs.org/left-pad/-/left-pad-1.0.0.tgz"}}}\n' > "$VC/package-lock.json"; vcc lock
 printf '{"mode":"fail","fail_kind":"network"}\n' > "$T/vc-bin/holes.json"
 LOKI_HOLE_SCANNER=standin LOKI_HOLE_STANDIN="$T/vc-bin/holes.json" vcv main --no-llm >/dev/null; vc_rc=$?

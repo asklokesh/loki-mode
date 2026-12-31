@@ -83,9 +83,9 @@ export async function buildGate(c: Change, f: Findings): Promise<void> {
   const r = await runGate(b.argv, c.tree, gateTimeoutS());
   if (r.code === 0) return f.gate("build", "pass", b.runner, `${b.said} succeeded`);
   // a build stopped by the time limit still holds the change, but it is not called a failed build
-  const how = r.timedOut || r.code === 124 ? `did not finish within ${gateTimeoutS()}s` : `exited ${r.code}`;
-  f.gate("build", "fail", b.runner, r.timedOut || r.code === 124 ? `${b.said} did not finish (timed out)` : `${b.said} failed (rc=${r.code})`);
-  f.finding("Critical", "build", `deterministic:${b.runner}-build`, b.file, `Build failed: ${b.short} ${how}. ${lastLines(r.out)}`);
+  const how = r.timedOut ? `Build did not finish: ${b.short} ran past ${gateTimeoutS()}s` : `Build failed: ${b.short} exited ${r.code}`;
+  f.gate("build", "fail", b.runner, r.timedOut ? `${b.said} did not finish (timed out)` : `${b.said} failed (rc=${r.code})`);
+  f.finding("Critical", "build", `deterministic:${b.runner}-build`, b.file, `${how}. ${lastLines(r.out)}`);
 }
 
 // ---- tests ----

@@ -236,7 +236,7 @@ export function verifyFast(folder = ".", diffBase = "", useCache = true): FastRe
     }
     catch (e) {
       // a deleted file is nothing to read; any other file that cannot be read was not checked
-      if (!["ENOENT", "EISDIR"].includes((e as { code?: string }).code ?? "")) unreadable++;
+      if (!["ENOENT", "EISDIR", "ENOTDIR"].includes((e as { code?: string }).code ?? "")) unreadable++;
       continue;
     }
     scanned++;
