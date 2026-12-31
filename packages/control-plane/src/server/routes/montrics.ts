@@ -694,7 +694,7 @@ export function mount(ctx: RouteCtx): void {
     const coverage = deploymentCoverage(db, a);
     const figures = (Object.keys(MEASURES) as MeasureId[]).map(id => {
       const fig = figure(id, a.f, a.scope, a.p, addr);
-      return ["deploys", "rollbacks", "deploys_held", "opened_to_live", "person_acts"].includes(id)
+      return ["deploys", "rollbacks", "deploys_held", "opened_to_live", "person_acts", "unattended", "recovery_in_policy"].includes(id)
         ? deploymentFigure(fig, coverage) : fig;
     });
     const held = coverage?.unclassified;

@@ -362,7 +362,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   return {
     now: iso(now), pieces, deploys, delivered, ship_holds, ship_records: shipRecords,
     read_at: { runs: lastRun || iso(now), now: iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
-    late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removedRuns(db, view), names,
+    late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removedRuns(db, view), history_cut: removedRuns(db, view) > 0 || agedOut(db, view), names,
   };
 }
 
@@ -483,6 +483,12 @@ export function deliveryBaseline(db: Db, view: View | undefined, scope: Scope, p
 export function removedRuns(db: Db, view: View | undefined, period?: { from: string; to: string }): number {
   const where = `action = 'run.remove'${view ? ` and org_id in (${view.orgs.map(() => "?").join(",") || "null"})` : ""}${period ? " and ts >= ? and ts < ?" : ""}`;
   return (db.$client.query(`select count(*) n from audit where ${where}`).get(...(view ? view.orgs : []), ...(period ? [period.from, period.to] : [])) as { n: number }).n;
+}
+
+/** True when retention has removed runs or their events from these organisations. */
+function agedOut(db: Db, view: View | undefined): boolean {
+  const orgs = view ? [...view.orgs] : [], where = view ? ` and org_id in (${orgs.map(() => "?").join(",") || "null"})` : "";
+  return !!db.$client.query(`select 1 from actions where kind = 'retention.prune' and target in ('runs', 'events')${where} limit 1`).get(...orgs);
 }
 
 /** The rule line of the page: the caller's runs that ended in the period, or all of them when none is given. */

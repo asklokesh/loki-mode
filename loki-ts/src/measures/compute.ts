@@ -132,7 +132,7 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
   const base = { id, name: m.name, n, of: null as number | null, rows: address(id), change: null as string | null };
   const onLinks = id === "missed_dependencies" || id === "stale_links" || id === "regressions_prevented";
   if (onLinks && sf.journey === undefined) return { ...base, value: null, text: "Not available", note: "", unmeasured: m.unmeasured };
-  if (!onLinks && f.pieces.length === 0 && f.deploys.length === 0 && id !== "person_acts" && id !== "opened_to_live") return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
+  if (!onLinks && f.pieces.length === 0 && f.deploys.length === 0 && id !== "person_acts" && id !== "opened_to_live" && !(id === "unattended" && f.delivered?.length)) return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
   const other = (x: MeasureId): Row[] => MEASURES[x].rows(sf, s, p);
   let value: number | null = n, text = String(n), note = "", unmeasured: string | null = null;
   switch (id) {
@@ -201,11 +201,14 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
       value = median(ms);
       text = value === null ? "Not known" : durText(value);
       note = [n ? `middle of ${n} ${plural(n, "repository", "repositories")}` : "no repository had its first delivery here in this period", left ? `${left} left out: an earlier pull request was not read` : ""].filter(Boolean).join("; ");
+      // "first" needs the whole history of each repository: removed runs or a narrower choice of work cannot show it
+      const why = f.history_cut || f.removed_runs ? "older runs were removed, so the first is not known" : s.team || s.model || s.person || s.goal ? "asked of a repository's whole history, not of this choice" : "";
+      if (why) { value = null; text = "Not known"; note = why; }
       if (value === null || left) unmeasured = m.unmeasured;
       break;
     }
     case "approved_waiting": {
-      const left = sf.pieces.filter((x) => x.pr?.state === null && approved(newestTry(x)?.label ?? "")).length;
+      const left = sf.pieces.filter((x) => x.pr?.state === null && !x.elsewhere && !x.distrusted && approved(newestTry(x)?.label ?? "")).length;
       note = left ? `${left} approved ${plural(left, "pull request")} not read` : "";
       if (left) { unmeasured = m.unmeasured; if (!n) { value = null; text = "Not known"; } else text = `at least ${n}`; }
       break;

@@ -227,7 +227,7 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
     rows: (f, _s, p) => firstUseful(f, p).rows }),
   approved_waiting: def({ id: "approved_waiting", name: "Approved, still waiting", say: "Changes Loki approved whose pull request is open now: nobody has merged them or said no.", event: "pull request open", now: true,
     rule: "Pieces whose newest try Loki labelled Verified or already satisfied and whose pull request is open, as it stands now.", unmeasured: "Approved pieces whose pull request was not read.",
-    rows: (f) => f.pieces.filter((x) => x.pr?.state === "open" && approved(newestTry(x)?.label ?? "")).map((x) => workRow(x, "approved, not merged", whenAsked(x))).sort(byAtDesc) }),
+    rows: (f) => f.pieces.filter((x) => x.pr?.state === "open" && !x.elsewhere && !x.distrusted && approved(newestTry(x)?.label ?? "")).map((x) => workRow(x, "approved, not merged", whenAsked(x))).sort(byAtDesc) }),
   unattended: def({ id: "unattended", name: "Finished without a person", say: "Of the changes that went live in the period and were not taken back, the ones with no act by a person on their delivery record.", event: "change live",
     rule: "Delivered changes that went live in the period and were not taken back, with no act by a person recorded; n of all such changes.", unmeasured: "Changes that are not live, and repositories where delivery is off.",
     rows: (f, _s, p) => liveRows(f, p).filter((r) => r.n === 0) }),
@@ -249,7 +249,8 @@ export function firstUseful(f: Facts, p: Period): { rows: Row[]; unread: number 
     const asked = pieces.flatMap((x) => { const t = whenAsked(x); return t === null ? [] : [Date.parse(t)]; });
     if (!first || !inPeriod(first.pr!.merged_at, p) || !asked.length) continue;
     const merged = Date.parse(first.pr!.merged_at!);
-    if (pieces.some((x) => x.pr?.state === null && Date.parse(whenAsked(x) ?? "") < merged)) { unread++; continue; }
+    // a pull request not read, or merged at a time nothing recorded, may have been first
+    if (pieces.some((x) => (x.pr?.state === null && Date.parse(whenAsked(x) ?? "") < merged) || (x.pr?.state === "merged" && !x.pr.merged_at))) { unread++; continue; }
     rows.push(workRow(first, "first delivered", first.pr!.merged_at, merged - Math.min(...asked)));
   }
   return { rows: rows.sort((a, b) => b.ms! - a.ms! || a.id.localeCompare(b.id)), unread };
