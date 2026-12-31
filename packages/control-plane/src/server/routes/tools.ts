@@ -5,9 +5,9 @@
 // on a server whose writes a person turned on.
 //
 //   GET    /v1/tools               the catalog, servers, their tools and rules, calls of the last 7 days
-//   GET    /v1/tools/allowed       a run token only: the tools a run is offered (?fresh=1 lists every server again first)
+//   GET    /v1/tools/allowed       a run token only: the tools a run is offered (?fresh=1 also lists every server again, without waiting)
 //   PUT    /v1/tools               add or change one server (a person; another host needs yes)
-//   PUT    /v1/tools/:id/rules     allow or refuse one tool, approve its changed description, or turn the server's writes on or off
+//   PUT    /v1/tools/:id/rules     allow or refuse one tool, approve its changed description (seen: its held_mark), or turn the server's writes on or off
 //   POST   /v1/tools/:id/test      list the server's tools and keep the result
 //   DELETE /v1/tools/:id           remove (with ?forget=1 only the kept key is forgotten); POST /v1/tools/:id/restore brings it back
 //   POST   /v1/tools/:id/call      a run token only (:id is the id or the name): the rule decides
@@ -23,7 +23,7 @@ import { mcpClient, toolMark, type ServerTool, type ToolRule } from "../../../..
 import { STAND_IN_NAME } from "../../../../../loki-ts/src/integrations/tool_stand_in.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { readSecret, secretPlaceRefusal } from "../../db/people.ts";
-import { writeToken } from "../../db/tool_tokens.ts";
+import { dropToken, writeToken } from "../../db/tool_tokens.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
@@ -41,7 +41,11 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const DAY = 86_400_000;
 const TODO: Record<string, string> = { not_signed_in: "Sign in again, or save its key.", not_reachable: "Check the address and that the server is running, then test it.", not_tested: "Test it." };
 const testOf = (s: string | null): Test | null => { try { return s ? (JSON.parse(s) as Test) : null; } catch { return null; } };
-const loopback = (host: string): boolean => host === "localhost" || host === "[::1]" || /^127\./.test(host);
+/** This machine, for a hostname as URL writes it: 127.0.0.0/8, 0.0.0.0/8, ::1, ::, their IPv4-mapped forms and localhost, with or without a last dot. */
+const loopback = (host: string): boolean => {
+  const h = host.replace(/\.$/, "");
+  return /^(.+\.)?localhost$/.test(h) || h === "[::1]" || h === "[::]" || /^(127|0)(\.\d+){3}$/.test(h) || /^\[::ffff:(7f[0-9a-f]{2}|[0-9a-f]{1,2}):/.test(h);
+};
 
 /** The name of a secret as readSecret takes it, or the sentence that refuses it. Only an environment name, and never one of Loki's own or a code host's. */
 export function keyRef(v: unknown): { ref: string | null } | { no: string } {
@@ -99,8 +103,6 @@ export function keyGate(ctx: RouteCtx, c: Context): Response | null {
 
 // The key_ref of a server whose key or client was pasted on a page: a mark, not an environment variable.
 const MADE = /^env:TOOL_[0-9A-F]{12}_KEY$/;
-/** Written over a sealed sign-in that must not be used again. */
-const WIPED = { kind: "key" as const, access: "", scheme: "Bearer" };
 const rowOf = (id: string | null) => (id ? catalog().find((r) => r.id === id) : undefined);
 const listedOf = (s: Server): Map<string, ServerTool> => new Map((testOf(s.last_test)?.tools ?? []).map((t) => [t.name, t]));
 const approvedOf = (t: ServerTool): string => JSON.stringify({ mark: toolMark(t), description: t.description, inputSchema: t.inputSchema } satisfies Approved);
@@ -126,12 +128,13 @@ async function connect(sqlite: Database, org: string, s: Server): Promise<{ addr
     // a key handed over before keys were sealed moves to the sealed store on first use
     const name = s.key_ref && MADE.test(s.key_ref) ? s.key_ref.slice(4) : "";
     if (name && keyKept(name)) {
-      await writeToken(sqlite, org, s.id, { kind: "key", access: doorKey(s.key_ref, name)!, scheme: rowOf(s.catalog)?.key || "Bearer" }, null);
+      await writeToken(sqlite, org, s.id, { kind: "key", access: doorKey(s.key_ref, name)!, scheme: rowOf(s.catalog)?.key || "Bearer", for_address: s.address }, null);
       keepKey(name, null);
     }
     const a = await headersFor(sqlite, s);
     if ("no" in a) return a;
-    const secrets = Object.values(a.headers).flatMap((v) => [v, v.slice(v.indexOf(" ") + 1)]).filter(Boolean);
+    // as mcpClient does: the read-only header's "true" is no secret, and hiding it would damage what the server says
+    const secrets = Object.entries(a.headers).flatMap(([n, v]) => (n.toLowerCase() === "authorization" ? [v, v.slice(v.indexOf(" ") + 1)] : v.length >= 8 ? [v] : [])).filter(Boolean);
     const hide = (v: string): string => secrets.reduce((t, k) => t.split(k).join("[hidden]"), v);
     return { address: a.address, headers: a.headers, hide, clean: (v) => maskForModel(hide(v)) };
   } catch {
@@ -160,10 +163,14 @@ async function relist(sqlite: Database, org: string, s: Server, real: boolean): 
   return { ok: r.ok, say };
 }
 
+// the latest background listing of each server: a call to that server is decided after it, on what it found
+const refreshing = new Map<string, Promise<unknown>>();
+
 /** One call of one tool: the rule decides, the call is recorded, and what comes back is masked. run: the run that asks, when there is one. */
 export async function callFor(ctx: RouteCtx, org: string, serverId: string, tool: string, args: unknown, run: { source_id: string; run_id: string } | null, traceId?: unknown): Promise<{ outcome: "allowed" | "refused" | "failed"; text: string; say: string }> {
   const sqlite = ctx.sqlite!;
   if (!switchOn(sqlite, org, "tools")) return { outcome: "refused", text: "", say: "Company tools are turned off; an administrator can turn them on in Settings." };
+  await refreshing.get(serverId);
   const s = sqlite.query("select * from tool_servers where org_id = ? and id = ? and removed_at is null").get(org, serverId) as Server | null;
   if (!s) return { outcome: "refused", text: "", say: "no such tool server" };
   const goal = run ? (sqlite.query("select goal_id from runs where source_id = ? and run_id = ? and coalesce(org_id, ?) = ?").get(run.source_id, run.run_id, org, org) as { goal_id: string | null } | null)?.goal_id ?? null : null;
@@ -230,7 +237,7 @@ export function mount(ctx: RouteCtx): void {
         catalog: s.catalog ?? null, state, do: state === "not_approved" ? rowOf(s.catalog)?.approve || "Ask the service's administrator to approve this connection." : (TODO[state] ?? null), writes: !!s.writes, uses: s.uses ?? null,
         tools: [...new Set([...listed.keys(), ...rules.keys()])].map((name) => {
           const x = listed.get(name), r = rules.get(name);
-          return { name, description: x?.description ?? "", rule: r?.rule ?? "refuse", read_only: x?.readOnly ?? null, held: held(r, x) ? x!.description : null };
+          return { name, description: x?.description ?? "", rule: r?.rule ?? "refuse", read_only: x?.readOnly ?? null, held: held(r, x) ? x!.description : null, held_mark: held(r, x) ? toolMark(x!) : null };
         }),
         calls_7d: sqlite().query("select id from tool_calls where server_id = ? and at >= ?").all(s.id, since).length,
       };
@@ -247,8 +254,8 @@ export function mount(ctx: RouteCtx): void {
     if (!runItem()) return no(c, "The allowed tools are listed for a run, with its run token.", "run_token_only", 403);
     const org = orgNow();
     const servers = () => sqlite().query("select * from tool_servers where org_id = ? and removed_at is null order by name").all(org) as Server[];
-    // a server that cannot be listed keeps its last list
-    if (c.req.query("fresh") === "1") await Promise.all(servers().map((s) => relist(sqlite(), org, s, false).catch(() => null)));
+    // the answer is from the kept lists, so a server that never answers holds back no other; one that cannot be listed keeps its last list
+    if (c.req.query("fresh") === "1") for (const s of servers()) refreshing.set(s.id, relist(sqlite(), org, s, false).catch(() => null));
     const tools = servers().flatMap((s) => {
       const listed = listedOf(s);
       return [...rulesOf(sqlite(), s)].filter(([name, r]) => r.rule === "allow" && !held(r, listed.get(name)) && (!!s.writes || listed.get(name)?.readOnly === true)).map(([name, r]) => {
@@ -303,12 +310,12 @@ export function mount(ctx: RouteCtx): void {
         if (row && !row.key) return no(c, "this service takes a sign-in, not a key", "bad_key", 400);
         const k = keyValue(b["key"]);
         if ("no" in k) return no(c, k.no, "bad_key", 400);
-        doc = { kind: "key", access: k.value, scheme: row?.key || "Bearer" };
+        doc = { kind: "key", access: k.value, scheme: row?.key || "Bearer", for_address: url.href };
       } else {
         const cid = keyValue(b["client_id"]), secret = given("client_secret") ? keyValue(b["client_secret"]) : { value: "" };
         if ("no" in cid) return no(c, "paste the client id with its secret", "bad_key", 400);
         if ("no" in secret) return no(c, secret.no, "bad_key", 400);
-        doc = { kind: "oauth", access: "", scheme: "Bearer", client: { id: cid.value, secret: secret.value } };
+        doc = { kind: "oauth", access: "", scheme: "Bearer", client: { id: cid.value, secret: secret.value }, for_address: url.href };
       }
     }
     const named = keyRef(doc ? null : b["key_ref"]);
@@ -328,7 +335,7 @@ export function mount(ctx: RouteCtx): void {
     const keep = async (d: Parameters<typeof writeToken>[3]): Promise<boolean> => { try { await writeToken(sqlite(), org, sid, d, null); return true; } catch { return false; } };
     const notKept = () => no(c, "The key could not be kept. Save the server again with its key.", "not_kept", 409);
     // the old sealed sign-in goes before the row names another address
-    if (have && replaced && !(await keep(WIPED))) return notKept();
+    if (have && replaced) { try { dropToken(sqlite(), org, sid); } catch { return notKept(); } }
     if (have) {
       if (moved) sqlite().query("delete from tool_rules where server_id = ?").run(sid);
       sqlite().query("update tool_servers set address = ?, key_ref = ?, removed_at = null, last_test = ?, real_at = ?, catalog = ?, fields = ?, writes = ?, state = ? where id = ?")
@@ -348,7 +355,7 @@ export function mount(ctx: RouteCtx): void {
       const g = keyGate(ctx, c), why = g ? null : keepKey((s.key_ref ?? "").slice(4), null);
       if (g) return g;
       if (why) return no(c, why, "not_kept", 409);
-      try { await writeToken(sqlite(), org, s.id, WIPED, null); }
+      try { dropToken(sqlite(), org, s.id); }
       catch { return no(c, "The key could not be forgotten.", "not_kept", 409); }
       sqlite().query("update tool_servers set key_ref = ?, state = null where id = ?").run(s.key_ref && MADE.test(s.key_ref) ? null : s.key_ref, s.id);
       record("tool.key.forget", s.name, "ok", org);
@@ -372,7 +379,7 @@ export function mount(ctx: RouteCtx): void {
   app.put("/v1/tools/:id/rules", async (c) => {
     const x = off(c) ?? personOnly(c);
     if (x) return x;
-    const b = await body(c), tool = b?.["tool"], rule = b?.["rule"], writes = b?.["writes"], reread = b?.["seen"] === true;
+    const b = await body(c), tool = b?.["tool"], rule = b?.["rule"], writes = b?.["writes"], mark = b?.["seen"], reread = typeof mark === "string";
     const named = typeof tool === "string" && !!tool && tool.length <= 200;
     if (!(tool === undefined ? typeof writes === "boolean" : named && writes === undefined && (reread ? rule === undefined : rule === "allow" || rule === "refuse"))) return no(c, "send tool and rule (allow or refuse), tool and seen, or writes", "bad_body", 400);
     const org = orgNow(), s = serverOf(org, c.req.param("id"));
@@ -385,13 +392,14 @@ export function mount(ctx: RouteCtx): void {
     const name = tool as string, listed = listedOf(s).get(name);
     if (reread) {
       if (!rulesOf(sqlite(), s).has(name) || !listed) return no(c, "there is no rule for a listed tool of that name", "not_found", 404);
+      if (mark !== toolMark(listed)) return no(c, `${name} on ${s.name} changed again. Read the new description, then approve it.`, "changed_again", 409);
       sqlite().query("update tool_rules set seen = ?, by = ?, at = ? where server_id = ? and tool = ?").run(approvedOf(listed), actorLabel(), new Date().toISOString(), s.id, name);
       record("tool.seen", `${s.name}/${name}`, "ok", org);
       return answer(c, `The new description of ${name} on ${s.name} is approved.`);
     }
     if (rule === "allow" && !s.writes && listed?.readOnly !== true) return no(c, `${name} is not known to be read-only. Turn writes on for ${s.name} first.`, "writes_off", 409);
     // allow keeps the description it was allowed with; refuse leaves the one there is
-    sqlite().query(`insert into tool_rules (server_id, tool, rule, by, at, seen) values (?, ?, ?, ?, ?, ?) on conflict (server_id, tool) do update set rule = excluded.rule, by = excluded.by, at = excluded.at${rule === "allow" ? ", seen = excluded.seen" : ""}`)
+    sqlite().query(`insert into tool_rules (server_id, tool, rule, by, at, seen) values (?, ?, ?, ?, ?, ?) on conflict (server_id, tool) do update set rule = excluded.rule, by = excluded.by, at = excluded.at${rule === "allow" ? ", seen = coalesce(excluded.seen, tool_rules.seen)" : ""}`)
       .run(s.id, name, rule as string, actorLabel(), new Date().toISOString(), rule === "allow" && listed ? approvedOf(listed) : null);
     record("tool.rule", `${s.name}/${name}`, rule as string, org);
     return answer(c, `${name} on ${s.name} is now ${rule === "allow" ? "allowed" : "refused"}.`);
