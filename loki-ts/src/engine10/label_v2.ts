@@ -546,7 +546,17 @@ export async function labelV2Cmd(args: readonly string[], inject: { sessions?: S
   const result = resultOfRun(runDir, runId), checking = lastCheckOf(runDir, runId) === "running" ? ["check not compared"] : [];
   const v1 = { label: result?.label ?? currentLabel(String(receipt["verdict"] ?? "")), held: [...v1Held(receipt, result?.left ?? []), ...checking] };
   const earlier = asked.fresh ? null : (readReceiptJson(file) as unknown as LabelV2Statement | null);
-  if (earlier?.schema === LABEL_V2_SCHEMA && earlier.head_sha === headSha && earlier.writers >= asked.writers && earlier.version_1_label === v1.label && labelV2(v1, earlier.lines) === earlier.label) return show(earlier);
+  if (earlier?.schema === LABEL_V2_SCHEMA && earlier.head_sha === headSha && earlier.writers >= asked.writers) {
+    // The measurement stands. Only what version 1 holds can have moved, so it is read again from the stored lines, with no session.
+    const label = labelV2(v1, earlier.lines), best = labelV2(v1, earlier.lines.map((l) => ({ ...l, state: "shown" as const })));
+    const was = earlier.combinations, kept = <T extends LabelWord | null>(c: T): T | LabelWord => (c === "VERIFIED" && best !== "VERIFIED" ? best : c);
+    const combinations: Combinations = { one_writer: kept(was.one_writer), one_writer_revert: kept(was.one_writer_revert), two_writers_revert: kept(was.two_writers_revert) };
+    if (label === earlier.label && v1.label === earlier.version_1_label && JSON.stringify(combinations) === JSON.stringify(was)) return show(earlier);
+    const { statement_sha256: _hash, verification: _signed, ...rest } = earlier as LabelV2Statement & Record<string, unknown>;
+    const again: LabelV2Statement = { ...rest, label, version_1_label: v1.label, combinations };
+    if (!checking.length) atomicWriteJson(file, sealStatement(again)); // a check still running is not written down as its answer
+    return show(again);
+  }
 
   const rp = resolveRunProvider(undefined, process.env, repoDir);
   if (rp.refusal) return no(rp.refusal.trim(), 2);
