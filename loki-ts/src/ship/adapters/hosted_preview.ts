@@ -416,11 +416,6 @@ export async function createPreview(dir: string, type: string, o: DeployOpts, en
   state.link_page = served ? shipped : local;
   let binding = "unchecked";
   if (bound && state.health.status === "answers") binding = ({ 0: "VERIFIED", 1: "FAILED", 2: "unchecked" } as const)[await probeLiveBinding(dir, url, head, env)];
-  // A preview for a target is read by that target's move. A report only; it changes neither the label nor the state.
-  if (!to && state.health.status === "answers" && binding !== "FAILED") { // an older build's pages are not filed under this commit
-    const { untargetedPages } = await import("../after_deploy.ts");
-    for (const l of await untargetedPages({ repoDir: dir, where: `${HOST.name} preview`, live: url, proof: appProof ? { runDir, head } : null, build: head, env })) out(l);
-  }
   state.binding = binding as NonNullable<PreviewState["binding"]>;
   writeState(dir, state, env);
   writeFileSync(local, linkPage(state, url));
@@ -431,6 +426,11 @@ export async function createPreview(dir: string, type: string, o: DeployOpts, en
   if (record) out(`Statement: ${record} (loki verify ${record})`);
   else err(`${RED}WARNING: the preview was made but its record could not be written.${NC}`);
   if (record) await recordOnChange(dir, record, env);
+  // A preview for a target is read by that target's move. A report only, read after the record is kept; it changes neither the label nor the state.
+  if (!to && state.health.status === "answers" && binding !== "FAILED") { // an older build's pages are not filed under this commit
+    const { untargetedPages } = await import("../after_deploy.ts");
+    for (const l of await untargetedPages({ repoDir: dir, where: `${HOST.name} preview`, live: url, proof: appProof ? { runDir, head } : null, build: binding === "VERIFIED" ? head : null, env })) out(l);
+  }
   const answers = state.state === "live" && binding !== "FAILED";
   return { rc: answers ? 0 : 4, url: answers ? url : "", proven: state.proven, state, record };
 }

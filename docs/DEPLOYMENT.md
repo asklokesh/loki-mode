@@ -2723,7 +2723,8 @@ say that a share of users may still be on the build and how to take it back. Whe
 
 After a deploy whose health check passed, Loki also opens the live pages in a browser on this machine and reports accessibility findings,
 compared with the build before. It reads the pages the journeys and the build's app proof name. It is a report only and holds nothing. Without a browser or
-a live address it says that accessibility was not checked.
+a live address it says that accessibility was not checked. A deploy or preview with no target gets the same report; where its address did not serve this commit's
+build record, the reading says that the build answering is not confirmed and is filed under no commit.
 
 #### Optional isolated preview writes
 
