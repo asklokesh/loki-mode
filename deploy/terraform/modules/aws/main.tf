@@ -17,15 +17,12 @@ provider "aws" {
 
 # -- Data sources -------------------------------------------------------------
 
-data "aws_caller_identity" "current" {}
-
 data "aws_availability_zones" "available" {
   state = "available"
 }
 
 locals {
   azs        = length(var.availability_zones) > 0 ? var.availability_zones : slice(data.aws_availability_zones.available.names, 0, 3)
-  account_id = data.aws_caller_identity.current.account_id
 
   cluster_endpoint = var.create_cluster ? aws_eks_cluster.this[0].endpoint : data.aws_eks_cluster.existing[0].endpoint
   cluster_ca       = var.create_cluster ? aws_eks_cluster.this[0].certificate_authority[0].data : data.aws_eks_cluster.existing[0].certificate_authority[0].data
@@ -686,10 +683,6 @@ resource "helm_release" "autonomi" {
             pathType = "Prefix"
           }]
         }] : []
-      }
-      config = {
-        checkpointDir = "s3://${aws_s3_bucket.autonomi.id}/checkpoints"
-        auditLogPath  = "s3://${aws_s3_bucket.autonomi.id}/audit"
       }
     })
   ]
