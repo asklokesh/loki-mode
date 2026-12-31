@@ -3598,4 +3598,27 @@ await scanOwner("o", { onListed: async () => { process.kill(process.pid, process
     [ "$rc" = "${leg#*:}" ] && ! compgen -G "$T/orgstop/${leg%:*}/loki-org-*" >/dev/null \
         && ok "onboard org: ${leg%:*} removes the clones folder and exits ${leg#*:}" || bad "onboard org: ${leg%:*} rc=$rc left: $(ls "$T/orgstop/${leg%:*}")"
 done
+
+# A queue run that outlives its code host token (runner/github_token.ts forRun, autonomy/lib/engine10-push.sh): the push asks the worker for
+# the token in force. A session is never given where to ask, and a company's own server pushes with its own variable.
+mkdir -p "$T/lease/bin" "$T/lease/repo"; git -C "$T/lease/repo" init -q
+printf '#!/bin/sh\ncase " $* " in *" ls-remote "*) printf "%%s %%s\\n" "${GH_TOKEN:-}" "${GH_ENTERPRISE_TOKEN:-}" >> "%s/seen"; exit 0 ;; esac\nexec "%s" "$@"\n' "$T/lease" "$(command -v git)" > "$T/lease/bin/git"; chmod +x "$T/lease/bin/git"
+lt="$(cd "$T/lease/repo" && PATH="$T/lease/bin:$PATH" bun -e 'const [root, dir] = [process.argv[1], process.argv[2]];
+const { leaseCredentialsFor, withholdGithubTokens } = await import(root + "/loki-ts/src/runner/github_token.ts");
+const { readFileSync, writeFileSync } = await import("node:fs");
+for (const host of ["github.com", "git.example.com"]) {
+  let n = 0;
+  const cred = await leaseCredentialsFor(async () => ({ status: 200, body: { code_host: { status: "issued", host, token: `tok${++n}`, repo: "o/r", expires_at: new Date(Date.now() + (n === 1 ? 60_000 : 3_600_000)).toISOString() } } }), "i1", { lease_token: "l" }, async () => new Response(""));
+  const env = cred.forRun({ ...process.env, ...(host === "github.com" ? {} : { GH_HOST: host }) });
+  const session = { ...env }; withholdGithubTokens(session, () => {});
+  const wrong = (await fetch(env.LOKI_LEASE_TOKEN_URL, { headers: { authorization: "Bearer no" } })).status;
+  writeFileSync(dir + "/seen", "");
+  const push = Bun.spawn(["bash", root + "/autonomy/lib/engine10-push.sh", "ref-tip", "main"], { env: { ...env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: `https://${host}/o/r` }, stdout: "ignore", stderr: "ignore" });
+  await push.exited;
+  console.log(`${host} ${wrong} ${session.LOKI_LEASE_TOKEN_URL ?? "withheld"} ${readFileSync(dir + "/seen", "utf8").trim().split("\n")[0]}`);
+  await cred.end();
+}
+process.exit(0);' "$ROOT" "$T/lease" 2>&1)"
+[[ "$lt" == *"github.com 401 withheld tok2 "* ]] && ok "lease: a push after the token ran out uses the new one, and a session is not told where to ask" || bad "lease token: $lt"
+[[ "$lt" =~ git\.example\.com\ 401\ withheld\ [^\ ]*\ tok2 ]] && ok "lease: a company's own server pushes with the token of its own variable" || bad "lease token on a company server: $lt"
 finish

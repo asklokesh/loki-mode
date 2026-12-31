@@ -107,6 +107,7 @@
 // explicitly to route around this. The boundary is
 // a CI job that holds no write token and no SSH agent while the agent runs.
 
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { safeGit } from "../util/safe_git.ts";
 import { GITHUB_TOKEN_VARS, hardenCredentialEnv } from "../util/credential_env.ts";
 import { cleanHost, envCredential, GITHUB, linkLocal, tokenVars } from "../util/code_host.ts";
@@ -274,6 +275,8 @@ export interface LeaseCredentialUse {
   unknown: boolean;
   /** The environment for the item's work. */
   apply(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
+  /** apply, for the run of the item: its pushes can ask this worker for the code host token in force, which a long run outlives. */
+  forRun(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
   /** Asks again, for work of this worker that starts late (the code host's token lasts an hour at most). */
   refresh(): Promise<void>;
   /** Revokes the code host token. Call when the item ends or its lease is lost; calling it again does nothing. */
@@ -281,7 +284,9 @@ export interface LeaseCredentialUse {
 }
 
 type HubCall = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: Record<string, unknown> }>;
-interface Got { hubToken: string | null; host: { host: string; token: string | null } | null; note: string; unreached?: boolean }
+interface Got { hubToken: string | null; host: { host: string; token: string | null; expires?: string } | null; note: string; unreached?: boolean }
+/** A token with less than this left is replaced before it is handed out. */
+const RENEW_UNDER_MS = 10 * 60_000;
 
 /** Asks the Hub for the credentials of the lease this worker holds. A Hub that offers none leaves the worker's own in place and the note says so; a Hub that
  *  should have and could not leaves the work with no code host credential, never with a wider one. */
@@ -300,13 +305,27 @@ export async function leaseCredentialsFor(call: HubCall, itemId: string, lease: 
     const c = (r.body["code_host"] ?? {}) as { status?: unknown; host?: unknown; token?: unknown; repo?: unknown; expires_at?: unknown; reason?: unknown };
     if (c.status === "not_configured") return { hubToken, host: null, note: `the Hub is not set up to issue code host tokens; ${own}` };
     const host = typeof c.host === "string" ? cleanHost(c.host) : null;
-    if (c.status === "issued" && host && !linkLocal(host) && typeof c.token === "string") return { hubToken, host: { host, token: c.token }, note: `code host token for ${String(c.repo)} only, until the lease ends and ${String(c.expires_at)} at the latest` };
+    if (c.status === "issued" && host && !linkLocal(host) && typeof c.token === "string") return { hubToken, host: { host, token: c.token, expires: String(c.expires_at) }, note: `code host token for ${String(c.repo)} only, until the lease ends and ${String(c.expires_at)} at the latest` };
     return { ...none(typeof c.reason === "string" ? c.reason : "the Hub issued none"), hubToken };
   };
   let now = await ask();
   const revoke = async (held: Got): Promise<void> => {
     if (!held.host?.token) return;
     try { await fetchImpl(`${codeHostApi(held.host.host)}/installation/token`, { method: "DELETE", redirect: "error", headers: { authorization: `Bearer ${held.host.token}`, accept: "application/vnd.github+json" } }); } catch { /* the Hub revokes it too, and it expires */ }
+  };
+  // the run's pushes ask here (autonomy/lib/engine10-push.sh): loopback only, with a key only the run's own process is given
+  let door: { env: Record<string, string>; stop(): void } | null = null, renewing: Promise<void> | null = null;
+  const openDoor = (): Record<string, string> => {
+    if (door) return door.env;
+    const key = randomBytes(32).toString("hex"), want = Buffer.from(`Bearer ${key}`);
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (req) => {
+      const got = Buffer.from(req.headers.get("authorization") ?? "");
+      if (got.length !== want.length || !timingSafeEqual(got, want)) return new Response("", { status: 401 });
+      if (Date.parse(now.host?.expires ?? "") - Date.now() < RENEW_UNDER_MS) await (renewing ??= use.refresh().finally(() => { renewing = null; }));
+      return now.host?.token ? new Response(now.host.token) : new Response("", { status: 404 });
+    } });
+    door = { env: { LOKI_LEASE_TOKEN_URL: `http://127.0.0.1:${server.port}/`, LOKI_LEASE_TOKEN_KEY: key }, stop: () => void server.stop(true) };
+    return door.env;
   };
   const use: LeaseCredentialUse = {
     note: now.note,
@@ -316,6 +335,7 @@ export async function leaseCredentialsFor(call: HubCall, itemId: string, lease: 
       if (now.hubToken) out["LOKI_CONTROL_TOKEN"] = now.hubToken;
       return out;
     },
+    forRun: (env) => (now.host?.token ? { ...use.apply(env), ...openDoor() } : use.apply(env)),
     refresh: async () => {
       const next = await ask(), before = now;
       if (next.unreached) return; // a Hub that did not answer ended nothing: the token in hand stays until the lease ends
@@ -324,6 +344,8 @@ export async function leaseCredentialsFor(call: HubCall, itemId: string, lease: 
       if (before.host?.token !== next.host?.token) await revoke(before);
     },
     end: async () => {
+      door?.stop();
+      door = null;
       const held = now;
       if (!held.host?.token) return;
       now = { ...held, host: { host: held.host.host, token: null } };
