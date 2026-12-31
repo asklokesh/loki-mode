@@ -1114,6 +1114,12 @@ printf 'x\n' > "$VC_R/src/locked.test.js"; chmod 000 "$VC_R/src/locked.test.js"
 vc_locked="$(cd "$ROOT/loki-ts" && bun -e 'const q = await import(process.cwd() + "/src/verify/fast.ts"), r = q.verifyFast(process.argv[1], "", false); console.log(r.verdict, r.files_unreadable);' "$VC_R" 2>&1 | tail -1)"
 chmod 644 "$VC_R/src/locked.test.js"; rm -f "$VC_R/src/locked.test.js"
 if [ "$(id -u)" != 0 ]; then case "$vc_locked" in *" 1") [ "${vc_locked%% *}" != PASS ] && ok "VC11f --fast never passes over a file it could not read" || bad "VC11f: $vc_locked" ;; *) bad "VC11f: $vc_locked" ;; esac; fi
+# a type or import error of a file read without its project is not called a syntax error. Plant: drop `untyped.add(rel)` in gates.ts: it says syntax error.
+mkdir -p "$VC_R/types"; printf '#!/bin/sh\necho "src/ok.ts(1,1): error TS2307: Cannot find module"\nexit 2\n' > "$VC_R/types/tsc"; chmod +x "$VC_R/types/tsc"
+vc_typed="$(cd "$ROOT/loki-ts" && PATH="$VC_R/types:$PATH" bun -e '
+const d = process.argv[1], g = await import(process.cwd() + "/src/verify/gates.ts"), f = new g.Findings();
+await g.staticGate({ tree: d, top: d, mergeBase: "", names: ["src/ok.ts"] }, f); console.log(JSON.stringify([f.rows, f.found]));' "$VC_R" 2>&1 | tail -1)"
+case "$vc_typed" in *"syntax error"*) bad "VC11e gave: $vc_typed" ;; *'"fail"'*"TypeScript type error in src/ok.ts, read without its project"*) ok "VC11e an import that does not resolve without the project's tsconfig still fails, as a type error" ;; *) bad "VC11e gave: $vc_typed" ;; esac
 git -C "$VC" checkout -q -B feat main; printf '{"scripts":{"start":"node s.js","test":"node --test"}}\n' > "$VC/package.json"
 printf 'const http = require("http");\nhttp.createServer((q, r) => r.end("ok")).listen(process.env.PORT);\n' > "$VC/s.js"; vcc held
 python3 -I -c 'import http.server, sys; s = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler); open(sys.argv[1], "w").write(str(s.server_port)); s.serve_forever()' "$T/vc-held" >/dev/null 2>&1 & vc_pid=$!
@@ -2310,6 +2316,10 @@ fd_o="$(cd "$ROOT/loki-ts" && HOME="$CF/home" bun --no-env-file -e 'const c = aw
 # Whatever bytes a provider ends its session with, "Left" holds printable characters only. Plant: engine10/hold_labels.ts runResultOf `clean` returns noLocalPaths alone.
 pb="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { runResultOf } = await import("./src/engine10/hold_labels.ts"); const ev = (type, stage, data) => ({ v: 1, seq: 0, ts: "2026-01-01T00:00:00.000Z", run: "e10-x", type, stage, data }); const r = runResultOf({ runId: "e10-x", receipt: null, events: [ev("run.started", null, {}), ev("session.ended", "implement", { exit: "error", error_line: "boom \u001b[2J\u0007\u009b\u202e\ufffd\ufffd end" }), ev("run.completed", null, { verdict: "FAILED", not_proven: [] })] }); const t = r.left.map((i) => i.what + i.raw).join(" "); console.log(t.includes("boom"), /[\u0000-\u001f\u007f-\u009f\u202e\ufffd]/.test(t));' 2>&1)"
 [ "$pb" = "true false" ] && ok "a provider's unsafe characters do not reach Left" || bad "provider bytes in Left: $pb"
+
+# Plants: engine10/hold_labels.ts signInNext answering "claude auth login" for every agent.
+sn="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { signInNext } = await import("./src/engine10/hold_labels.ts"); console.log(["claude", "opencode", "gemini"].map((p) => signInNext(p).command).join(","))' 2>&1)"
+[ "$sn" = "claude auth login,opencode auth login," ] && ok "a refused sign-in names the step of the agent the run used" || bad "sign-in step: $sn"
 
 # A learnings file that cannot be read is said, never counted as 0: a damaged one with no line left that parses, and one that is a folder. A file that is
 # not there still counts 0. Plant: commands/memory.ts learned() drops the damaged-file rule (Patterns reads 0).
