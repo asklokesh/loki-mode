@@ -20,7 +20,7 @@ import { parseBefore, pruneRuns, type PruneFilter } from "../../../packages/cont
 import { ensureOwnerTenant, pinnedElsewhere, runTenancyCommand, tenancyOn, TENANCY_USAGE, tokenExpired } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { installRoot } from "../util/paths.ts";
 import { parseOnce, signedRecordProblem } from "../util/receipt_signer.ts";
-import { createPublicKey, type KeyObject } from "node:crypto";
+import { createPublicKey, randomUUID, type KeyObject } from "node:crypto";
 import { suggestWord } from "../cli/registry.ts";
 import { registeredCheckouts, repoRecord, withGate } from "../util/repo_record.ts";
 import { folderLockPath, inContainer, processStartTime, runLockOn } from "../util/run_pid.ts";
@@ -32,6 +32,7 @@ import { hubHeaders, namedHub, hubRecord, hubRecordFile, hubShareFile, hubToken,
 import { hubOwner } from "../util/run_identity.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
+import { queueSettings, setQueueSettings } from "../../../packages/control-plane/src/server/routes/queue.ts";
 const REPO_ROOT = installRoot(); // the Hub belongs to the install, never to the kept copy a run works from (util/engine_copy.ts)
 
 const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "holes", "chat", "playbooks", "tools", "signals", "book", "a2a", "env", "train", "backlog", "preview", "estate", "teams", "numbers", "events", "share", "service", "link", "connect", "backup", "restore", "setup", "drill", "upgrade-preview", "leave", "help"] as const;
@@ -68,7 +69,8 @@ Commands:
   audit check FILE [--pubkey PEM]
                                  Check the signature of a saved access statement and print its counts (run as: loki control audit check)
   copy --to postgres://USER@HOST/DB [--db PATH]
-                                 Copy this Hub's file store into an empty Postgres database, for a team (every row, in one step; the file stays)
+                                 Copy this Hub's file store into an empty Postgres database, for a team, with the Hub stopped (every row, in one step,
+                                 counted afterwards); the file keeps every row and is left stopped, so its queue and jobs do not start twice
   stop                           Stop the running control plane (PID from ~/.loki/control/instance.json, verified via /health); it stays
                                  down until the next \`loki start\` or \`loki dashboard\` (also: loki dashboard stop)
   status [--json]                Show whether the control plane is reachable, how many runs it holds, a stop or a give-up, and recent
@@ -390,6 +392,23 @@ export async function liveControlPlane(env: NodeJS.ProcessEnv, o: StaleOpts & { 
   // A stale server with no record is not reused and not signalled here: the caller starts its own through claimHubPort, which retires it
   // only when it can prove the server is this person's Hub (hubIsOurs), and otherwise names it and binds nothing.
   return staleReason(h, null, current, o) ? null : url;
+}
+
+/** True when a Hub that uses this store, or one that does not say which it uses, answers on this computer. */
+export async function hubAnswers(env: NodeJS.ProcessEnv, store: string): Promise<boolean> {
+  if (!env.LOKI_CONTROL_URL && (await liveControlPlane(env, { replace: false }))) return true;
+  let port = env.LOKI_CONTROL_PORT || String(defaultPort(env));
+  if (env.LOKI_CONTROL_URL) {
+    try {
+      const u = new URL(env.LOKI_CONTROL_URL);
+      if (["127.0.0.1", "localhost", "[::1]"].includes(u.hostname) && u.port) port = u.port;
+    } catch { /* the configured port still needs checking */ }
+  }
+  if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) return true;
+  try {
+    const h = (await (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) })).json()) as { service?: string; db?: string | null };
+    return h.service === "loki-control" && (!h.db || h.db === storeLabel(store));
+  } catch { return false; }
 }
 
 /** The Hub's store: --db, else LOKI_CONTROL_DB, else ~/.loki/control/control.db. A file as an absolute path, a postgres:// URL as given. */
@@ -2085,26 +2104,67 @@ export async function auditExport(args: string[], env: NodeJS.ProcessEnv, out: (
   } catch (e) { process.stderr.write(`loki audit export: ${(e as Error).message.split("\n")[0]}\n`); return 1; } finally { sqlite?.close(); }
 }
 
-/** `loki control copy --to URL`: this machine's file store into an empty Postgres database. The file is only read. */
-function copy(args: string[], env: NodeJS.ProcessEnv): number {
+/** The file's rows now live in a database: stop everything in the file, so its queue and standing jobs do not start the same work a second time
+ *  (as commands/backup.ts stopCopy, without ending sign-ins; RESTORED_BY would end open sign-in links). */
+function stopMoved(file: string, why: string): string {
+  const { sqlite } = openDb(file), id = randomUUID();
+  try {
+    sqlite.transaction(() => {
+      // lifting this stop takes the halt off only when no one else had set it
+      const ours = !queueSettings(sqlite).halted || !!sqlite.query("select 1 from stops where kind = 'all' and lifted_at is null and json_extract(reached, '$.halt_set')").get();
+      sqlite.query("insert into stops (id, kind, target, org_id, reason, stopped_by, stopped_at, reached, lifted_at, lifted_by) values (?, 'all', '*', null, ?, 'loki control copy', ?, ?, null, null)")
+        .run(id, why, new Date().toISOString(), JSON.stringify({ gates: 0, boxes: 0, items: 0, not_reached: [], still_alive: [], halt_set: ours }));
+      const r = setQueueSettings(sqlite, { halt: true, reason: why });
+      if (r.status !== 200) throw new Error(String(r.body.error ?? r.status));
+    }).immediate();
+  } finally { sqlite.close(); }
+  return id;
+}
+
+/** `loki control copy --to URL`: this machine's file store into an empty Postgres database, with no Hub on the file. The file keeps every row and is left stopped. */
+async function copy(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const err = (m: string): number => { process.stderr.write(`loki control copy: ${m}\n`); return 2; };
+  const failed = (m: string): number => { err(m); return 1; };
+  const out = (m: string): void => void process.stdout.write(`${m}\n`);
   const to = flag(args, "--to"), from = storeAt(env, flag(args, "--db"));
   if (!to || !isPgUrl(to)) return err("--to needs a postgres:// URL (the password can stay in PGPASSWORD or ~/.pgpass)");
   if (isPgUrl(from) || !existsSync(from)) return err(isPgUrl(from) ? "the store to copy is a file: name it with --db PATH" : `no store at ${from}`);
-  let source: ReturnType<typeof openReadOnly> | undefined, target: ReturnType<typeof openDb> | undefined;
+  if (await hubAnswers(env, from)) return err("Stop the Hub first: loki control stop");
+  const label = storeLabel(to), unusable = "Empty that database before another try, and start no Hub on it.";
+  const count = (h: ReturnType<typeof openReadOnly>, t: string): number => Number((h.query(`select count(*) n from ${t}`).get() as { n: number }).n);
+  let source: ReturnType<typeof openReadOnly> | undefined, target: ReturnType<typeof openDb> | undefined, rows: Record<string, number> | undefined;
   try {
     openDb(from).sqlite.close(); // brings an older file up to this version first, as starting the Hub would
     source = openReadOnly(from);
+    source.exec("begin"); // one read transaction: every table is of one moment
     const outside = [...pinnedElsewhere(source, env).values()]; // region pin: the database copied into is where the records would be
     if (outside.length) return err(`${outside.join(". ")}. Nothing was copied. Set LOKI_HUB_REGION to the region of the database you copy into`);
     target = openDb(to);
-    const rows = copyStore(source, target.sqlite), n = (t: string): number => rows[t] ?? 0;
-    process.stdout.write(`loki control: copied ${n("runs")} runs, ${n("events")} events, ${n("actions")} actions and ${Object.values(rows).reduce((a, b) => a + b, 0)} rows in all to ${storeLabel(to)}. The file keeps every row.\nStart the Hub on it with: LOKI_CONTROL_DB=postgres://... loki control serve\n`);
-    return 0;
+    rows = copyStore(source, target.sqlite);
+    source.exec("rollback"); // the counts below read the file as it is now, so a row written during the copy shows
+    const differ: string[] = [];
+    for (const t of Object.keys(rows)) {
+      const here = count(source, t), there = count(target.sqlite, t);
+      if (here !== there) differ.push(`${t}: ${here} rows in the file, ${there} in the database`);
+    }
+    if (differ.length) return failed(`the file and ${label} differ. ${differ.join("; ")}. ${unusable}`);
   } catch (e) {
-    process.stderr.write(`loki control copy: nothing was copied: ${(e as Error).message.split("\n")[0]}\n`);
-    return 1;
+    const why = (e as Error).message.split("\n")[0];
+    return failed(rows ? `the rows were copied to ${label} but could not be counted, so whether they match the file is unknown: ${why}. ${unusable}` : `nothing was copied: ${why}`);
   } finally { source?.close(); target?.sqlite.close(); }
+  const n = (t: string): number => rows[t] ?? 0;
+  out(`loki control: copied ${n("runs")} runs, ${n("events")} events, ${n("actions")} actions and ${Object.values(rows).reduce((a, b) => a + b, 0)} rows in all to ${label}.\nStart the Hub on it with: LOKI_CONTROL_DB=postgres://... loki control serve`);
+  // a Hub on a database reads pictures, receipts and proof pages from HOME/.loki/control, not from beside a file (server/routes/artifacts.ts seenHome)
+  const beside = dirname(from), read = join(env.HOME || homedir(), ".loki", "control");
+  if (realOf(beside) !== realOf(read)) {
+    for (const name of ["seen", "proof-pages"]) if (existsSync(join(beside, name))) out(`Not copied: ${join(beside, name)}. A Hub on a database reads ${join(read, name)} on its own computer: move it there.`);
+  }
+  let stop: string;
+  try { stop = stopMoved(from, `This Hub's data was copied to ${label} on ${new Date().toISOString().slice(0, 10)}. Lift this stop only if this file stays in use.`); }
+  catch (e) { return failed(`the rows were copied to ${label}, but ${from} could not be stopped: ${(e as Error).message.split("\n")[0]}. Its queue and jobs can still start: run a Hub on the database or on the file, never both`); }
+  out(`If the file stays in use instead, start the Hub on it and lift the stop in the Hub, or with: loki control stop --fleet --lift ${stop}`);
+  out(`The file ${from} keeps every row and is stopped: nothing in it starts by itself.`);
+  return 0;
 }
 
 // `loki control tenancy ...` (lane A4): the store path is the one serve and prune use. Exit 0 ok, 1 refused (with the reason), 2 usage.
