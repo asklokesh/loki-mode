@@ -155,6 +155,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["PUT", "/v1/org/caps", "org:admin"],
   ["GET", "/v1/org/endpoints", "org:read"], // #997: a person's run asks which endpoints it may use
   ["PUT", "/v1/org/endpoints", "org:admin"],
+  ["GET", "/v1/org/places", "org:admin"], ["PUT", "/v1/org/region", "machine"], // where data goes (routes/sso.ts); the owner pins
   ["GET", "/v1/orgs", "org:admin"], // an admin's own; every one for the owner, who alone makes them
   ["POST", "/v1/orgs", "machine"],
   ["POST", "/v1/orgs/:id/repos", "machine"],
