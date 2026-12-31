@@ -324,6 +324,9 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   if (workerStopped && backstopSealOn(env)) restoreBranch(opts.repoDir, origBranch); // the restore the stop handler deferred for the seal pass; a rejected spawn also stops the beat
   const workerExit = worker.killed && !(sealPass && sealed) ? null : worker.code; saidByWorker(worker.code);
   const sealedData = sealed as Record<string, unknown> | null;
+  // No receipt and the worker did not say why (a signal, an exit it did not choose): what the operating system says ends the record, so the ending names it.
+  if (!sealedData && !worker.killed && !worker.cancelled && worker.code !== 0 && !currentAttempt(readEvents(log.path)).some((e) => e.type === "engine.ended"))
+    log.append("engine.ended", null, { why: worker.signal ? `the engine process was ended by ${worker.signal}` : `the engine process left with exit code ${worker.code ?? "unknown"}` });
   const v = sealedData?.verdict;
   const receiptVerdict = workerExit === 0 && typeof v === "string" && VERDICTS.has(v), verdict: Verdict = receiptVerdict ? (v as Verdict) : "FAILED"; // FC-21b (3): a sealed receipt is the one source of truth for the outcome
   const notProven = Array.isArray(sealedData?.not_proven) ? (sealedData.not_proven as unknown[]).map(String) : [];
