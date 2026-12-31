@@ -1389,7 +1389,7 @@ export interface RespondDeps {
 }
 export interface AddressEntry { kind: "thread" | "review" | "comment" | "check" | "conflict" | "behind"; read?: number; key?: string; title?: string; id: number; url: string; path: string; status: "addressed" | "held" | "answered"; reason: string; sha: string | null; run_id: string | null; receipt_sha256: string | null; reply: string; posted: boolean }
 export interface RespondResult { fixed: number; held: number; skipped: number; denied: number; unjudged: number; shas: string[]; dir: string; posted: boolean; entries: AddressEntry[]; update?: UpdateResult; /** set on a pull request Loki did not open */ own?: OwnPrResult }
-export interface OwnPrResult { /** without post: what would get a run */ open: OpenComment[]; /** without post: checks that still fail after CHECK_ATTEMPTS proposals */ stopped: OpenComment[]; waiting: number; questions: number; /** why it ended before every item */ halted: string | null }
+export interface OwnPrResult { /** without post: what would get a run */ open: OpenComment[]; /** without post: checks that still fail after CHECK_ATTEMPTS proposals */ stopped: OpenComment[]; waiting: number; questions: number; /** why it ended before every item */ halted: string | null; /** earlier replies that still could not be sent */ unsent: string[]; /** what could not be read, so items may be missing */ incomplete: string[] }
 export interface UpdateResult { state: "updated" | "not_updated" | "up_to_date"; base: string; base_sha: string | null; head: string | null; run_id: string | null; reason: string | null; /** the new receipt reads NOT PROVEN, and the new head is the merge of the two and nothing else (targetOnly) */ unproven?: true; /** the checks of that merge that do not read as passed, each with why it does not count against the merge */ but?: string[]; /** what failed after the push */ untold?: string }
 /** The one sentence an update ends with, for the pull request, the terminal and the Hub. */
 export function updateWords(u: UpdateResult): string {
@@ -1887,15 +1887,17 @@ async function postReply(gh: GhClient, repoDir: string, pr: { repo: string; num:
   e.posted = true;
 }
 
+/** The outcomes whose pull request is offered as a fix. A run that failed or was blocked may open a draft too, and that one answers nothing. */
+const PROPOSES: ReadonlySet<string> = new Set(["VERIFIED", "TESTED", "NOT_PROVEN"]);
 /** The reply on a pull request Loki did not open. A proposal answers its item; the held mark beside it keeps a check or a conflict from starting again at this head. */
-function proposalReply(c: OpenComment, run: FixRun | null, url: string | null, head: string): string {
+function proposalReply(c: OpenComment, run: FixRun, url: string | null, head: string): string {
   const held = c.key !== undefined ? heldItemMark(c.key, head) : heldMark(head, c.kind === "review" ? c.id : undefined);
   const answered = c.key !== undefined ? `${itemMark(c.key)}\n${held}` : `${RESPOND_MARK}${c.kind === "review" ? `\n${reviewMark(c.id)}` : ""}`;
-  const ended = run ? fence(run.outcome).replace(/[^A-Za-z_ ]/g, "").slice(0, 40) : "";
-  const said = url ? `Loki proposes a fix as its own pull request: ${url}. Nothing was pushed to this branch.${ended === "VERIFIED" ? "" : ` The run ended ${ended}.`}`
-    : run ? `Loki ran on this and the run ended ${ended} without opening a pull request. Nothing was pushed to this branch.`
-      : "Loki started a run for this and it ended with no result, so no pull request is known. Nothing was pushed to this branch.";
-  return `${replyLead(c)}${said}\n${url ? answered : held}${c.read ? readMark(c.read) : ""}\n`;
+  const ended = fence(run.outcome).replace(/[^A-Za-z_ ]/g, "").slice(0, 40), fix = url !== null && PROPOSES.has(run.outcome);
+  const said = fix ? `Loki proposes a fix as its own pull request: ${url}. Nothing was pushed to this branch.${ended === "VERIFIED" ? "" : ` The run ended ${ended}.`}`
+    : url ? `Loki ran on this and the run ended ${ended}. It opened ${url}, which is not offered as a fix. Nothing was pushed to this branch.`
+      : `Loki ran on this and the run ended ${ended} without opening a pull request. Nothing was pushed to this branch.`;
+  return `${replyLead(c)}${said}\n${fix ? answered : held}${c.read ? readMark(c.read) : ""}\n`;
 }
 
 interface OwnPr { pr: { repo: string; num: number }; ref: string; headRef: string; head: string; prJson: Record<string, any> }
@@ -1920,7 +1922,7 @@ async function proposeFixes(repoDir: string, o: OwnPr, deps: RespondDeps): Promi
   const dir = addressDir(repoDir, pr.repo, pr.num), post = deps.post === true;
   const issueComments = parsePages(await ghText(gh, ["api", "--paginate", `repos/${pr.repo}/issues/${pr.num}/comments`]));
   const { found, more } = await openItemsOf(gh, pr, prJson, issueComments, head, new Set<string>());
-  const own: OwnPrResult = { open: [], stopped: [], waiting: 0, questions: 0, halted: null }, entries: AddressEntry[] = [];
+  const own: OwnPrResult = { open: [], stopped: [], waiting: 0, questions: 0, halted: null, unsent: [], incomplete: [...new Set(more.incomplete)] }, entries: AddressEntry[] = [];
   let skipped = found.skipped + more.skipped, unjudged = 0;
   const done = (): RespondResult => ({ fixed: entries.filter((e) => e.status === "addressed").length, held: entries.filter((e) => e.status === "held").length, skipped, denied: found.denied + more.denied, unjudged, shas: [], dir, posted: post && entries.every((e) => e.posted), entries, own });
   const items = [...found.open, ...more.open];
@@ -1939,7 +1941,10 @@ async function proposeFixes(repoDir: string, o: OwnPr, deps: RespondDeps): Promi
   const save = (): void => writeAddressState(dir, { branch: headRef, base: head, head, posted: entries.every((e) => e.posted), entries });
   // A reply that did not go out last time goes out now; its item gets no second run.
   for (const e of readAddressState(dir)?.entries ?? []) if (!e.posted) entries.push({ ...e });
-  for (const e of entries) { await postReply(gh, repoDir, pr, e); save(); }
+  for (const e of entries) {
+    try { await postReply(gh, repoDir, pr, e); } catch (err) { own.unsent.push(err instanceof Error ? err.message : String(err)); }
+    save();
+  }
   // a keyed item is one item under any id: a check that ran again has a new id and the same key
   const itemOf = (x: { kind: string; id: number; key?: string }): string => x.key ?? `${x.kind}:${x.id}`;
   const answered = new Set(entries.map(itemOf));
@@ -1959,10 +1964,13 @@ async function proposeFixes(repoDir: string, o: OwnPr, deps: RespondDeps): Promi
     if (moved) { own.halted = `Loki stopped before the next comment: ${moved}`; break; }
     if (c.kind === "conflict") (deps.fetchBase ?? ((b: string) => void safeGit(repoDir, ["fetch", "--quiet", "origin", `+refs/heads/${b}:refs/remotes/origin/${b}`], { allowToken: true })))(String(prJson.base?.ref ?? ""));
     started++;
-    const run = await deps.propose(c, headRef, safeRef(prJson.base?.ref)), runId = run && /^e10-[A-Za-z0-9-]+$/.test(run.runId) ? run.runId : null;
+    const run = await deps.propose(c, headRef, safeRef(prJson.base?.ref));
+    // no result line: refused before it began, or died. Nothing is answered or marked, so the next call takes this item again.
+    if (!run) { own.halted = `a run ended with no result, so nothing was posted for its item and Loki stopped there; see the run's own output above`; break; }
+    const runId = /^e10-[A-Za-z0-9-]+$/.test(run.runId) ? run.runId : null;
     last = runId;
-    const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/.exec(run?.prUrl ?? ""), url = m && m[1]!.toLowerCase() === pr.repo.toLowerCase() && Number(m[2]) !== pr.num ? m[0] : null;
-    const e: AddressEntry = { ...base(c), status: url ? "addressed" : "held", reason: url ? "" : run ? `the run ended ${run.outcome} without a pull request` : "the run ended with no result", run_id: runId, reply: maskReply(proposalReply(c, run, url, head)) };
+    const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/.exec(run.prUrl ?? ""), url = m && m[1]!.toLowerCase() === pr.repo.toLowerCase() && Number(m[2]) !== pr.num ? m[0] : null;
+    const e: AddressEntry = { ...base(c), status: url && PROPOSES.has(run.outcome) ? "addressed" : "held", reason: url && PROPOSES.has(run.outcome) ? "" : `the run ended ${run.outcome}${url ? "" : " without a pull request"}`, run_id: runId, reply: maskReply(proposalReply(c, run, url, head)) };
     entries.push(e); save();
     await postReply(gh, repoDir, pr, e); save();
   }

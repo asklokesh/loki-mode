@@ -2859,21 +2859,25 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
       out(`loki: ${updateWords(r.update)}\n`);
       return r.update.state === "not_updated" ? 1 : 0;
     }
+    for (const w of r.own?.incomplete ?? []) out(`loki: ${w}, so there may be more than is listed here.\n`);
     if (r.own && !post) {
       for (const c of r.own.open) out(`loki: ${itemLine(c)}\n`);
       for (const c of r.own.stopped) out(`loki: ${itemLine(c)} (still failing after earlier proposals; it needs a person)\n`);
       if (r.own.waiting > 0) out(`loki: ${r.own.waiting} more wait for a later call.\n`);
       if (r.denied > 0) out(`loki: ${r.denied} comment${r.denied === 1 ? "" : "s"} by people who cannot write to this repository ${r.denied === 1 ? "was" : "were"} left alone.\n`);
-      out(r.own.open.length ? `loki: Nothing was started. To propose the fixes: loki address ${rest[0]} --post\n` : "loki: Nothing there asks Loki for a change.\n");
+      if (r.own.open.length) out(`loki: Nothing was started. To propose the fixes: loki address ${rest[0]} --post\n`);
+      else if (!r.own.incomplete.length) out("loki: Nothing there asks Loki for a change.\n");
       return 0;
     }
     for (const e of r.entries) out(`loki: ${r.entries.length > 1 ? `On ${e.title ?? (e.path || "the review")}: ` : ""}${replyWords(e.reply)}\n`); // the same sentences the pull request gets
-    if (!r.entries.length && !r.own?.halted) out("loki: Nothing there asks Loki for a change.\n");
+    if (!r.entries.length && !r.own?.halted && !r.own?.incomplete.length) out("loki: Nothing there asks Loki for a change.\n");
     if (r.own?.questions) out(`loki: ${r.own.questions} question${r.own.questions === 1 ? " is" : "s are"} left for a person to answer.\n`);
     if (r.own?.waiting) out(`loki: ${r.own.waiting} more wait for a later call.\n`);
     if (r.denied > 0) out(`loki: ${r.denied} comment${r.denied === 1 ? "" : "s"} by people who cannot write to this repository ${r.denied === 1 ? "was" : "were"} left alone.\n`);
     if (r.entries.length && !r.posted) out(`loki: Nothing was pushed or posted.${r.fixed > 0 || r.entries.some((e) => e.status === "answered") ? ` To publish it: loki address ${rest[0]} --post` : ""}\n`);
+    for (const w of r.own?.unsent ?? []) err(`loki: ${w}\n`);
     if (r.own?.halted) return (err(`loki: ${r.own.halted}\n`), 1);
+    if (r.own?.unsent.length) return 1;
     if (r.unjudged > 0) return (out(`loki: ${r.unjudged} comment${r.unjudged === 1 ? "" : "s"} could not be judged this time. Next: run it again\n`), 75);
     return 0;
   } catch (e) {

@@ -594,7 +594,7 @@ RF_WANT="held:rule,ok,held:rule,ok,ok,held:secret,ok,ok,ok,held:rule,held:secret
 mkdir -p "$T/address-own/home"
 AO="$(HOME="$T/address-own/home" bun "$ROOT/tests/min/fixtures/address-own-pr.ts" "$ROOT" "$T/address-own" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "R1 address own PR: ${l#PASS }" ;; FAIL\ *) bad "R1 address own PR: ${l#FAIL }" ;; esac; done <<< "$AO"
-[ "$(grep -c '^PASS ' <<< "$AO")" = 8 ] || bad "R1 address own PR: expected 8 legs: $(tail -5 <<< "$AO")"
+[ "$(grep -c '^PASS ' <<< "$AO")" = 10 ] || bad "R1 address own PR: expected 10 legs: $(tail -5 <<< "$AO")"
 
 echo "TEST: engine10 end to end on the stub provider"
 

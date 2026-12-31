@@ -11,9 +11,11 @@ import "./home-guard.ts";
 //   O6 a fork and a closed pull request refuse
 //   O7 --update and --watch refuse, with no run
 //   O8 a loki/<run> pull request takes the old path (it asks for its receipt)
+//   O9 a run that prints no result: exit 1 and no reply, so the next call takes the item again
+//   O10 a FAILED run that opened a pull request: the reply names it and does not offer it as a fix
 // Usage: HOME=<throwaway> bun address-own-pr.ts <repo root> <temp dir>
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [ROOT, TMP] = process.argv.slice(2) as [string, string];
@@ -52,7 +54,9 @@ writeFileSync(run, `S="${state}"
 n=$(( $(cat "$S/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$S/n"
 shift
 printf '%s\\n' "$LOKI_PR_BASE|$*" >> "$S/runs.log"
-printf '{"run_id":"e10-own%s","outcome":"VERIFIED","receipt_sha256":null,"result":{"pr_url":"https://github.com/acme/calc/pull/%s"}}\\n' "$n" "$((40 + n))"
+mode=$(cat "$S/mode" 2>/dev/null || echo VERIFIED)
+[ "$mode" = none ] && exit 1
+printf '{"run_id":"e10-own%s","outcome":"%s","receipt_sha256":null,"result":{"pr_url":"https://github.com/acme/calc/pull/%s"}}\\n' "$n" "$mode" "$((40 + n))"
 `);
 const pr = (o: Record<string, unknown> = {}) => writeFileSync(join(state, "pr.json"), JSON.stringify({ head: { ref: "feature-x", sha: head, repo: { full_name: "acme/calc" } }, base: { ref: "main" }, state: "open", user: { login: "me" }, created_at: "2020-01-01T00:00:00Z", mergeable: true, ...o }));
 const loki = (args: string[]) => {
@@ -65,7 +69,7 @@ const pushed = (): string => execFileSync("git", ["--git-dir", bare, "for-each-r
 
 pr();
 const dry = loki(["acme/calc#5"]);
-say("O1 without --post nothing starts", dry.code === 0 && runs() === 0 && posts().length === 0 && dry.text.includes("review comment on b.ts line 1 by alice") && dry.text.includes("review by alice") && dry.text.includes("Nothing was started. To propose the fixes: loki address acme/calc#5 --post"), dry);
+say("O1 without --post nothing starts", dry.code === 0 && runs() === 0 && posts().length === 0 && dry.text.includes("review comment on b.ts line 1 by alice") && dry.text.includes("review by alice") && dry.text.includes("could not be read, so there may be more") && dry.text.includes("Nothing was started. To propose the fixes: loki address acme/calc#5 --post"), dry);
 
 g(repo, ["checkout", "-q", "main"]);
 const off = loki(["acme/calc#5", "--post"]);
@@ -89,6 +93,13 @@ say("O3 one marked reply per item, and the head branch is never pushed", p.lengt
   && pushed() === "" && g(repo, ["rev-parse", "feature-x"]) === head && !/\/merge"|resolveReviewThread|"PATCH"|"PUT"/.test(calls), [p, pushed()]);
 const again = loki(["acme/calc#5", "--post"]);
 say("O4 a rerun starts no run for an answered item", again.code === 0 && runs() === 2 && posts().length === 2, again);
+const fresh = (mode: string) => { rmSync(join(state, "posts.log"), { force: true }); rmSync(join(state, "n"), { force: true }); writeFileSync(join(state, "mode"), mode); };
+fresh("none");
+const silent = loki(["acme/calc#5", "--post"]);
+say("O9 a run with no result answers nothing and exits 1", silent.code === 1 && runs() === 1 && posts().length === 0 && /ended with no result/.test(silent.text), silent);
+fresh("FAILED");
+const bad = loki(["acme/calc#5", "--post"]);
+say("O10 a failed run's pull request is not offered as a fix", bad.code === 0 && runs() === 2 && posts().length === 2 && posts().every(([, b]) => /the run ended FAILED\. It opened https:/.test(b) && !b.includes("proposes a fix") && b.includes("loki-respond-held")), [bad, posts()]);
 
 pr({ head: { ref: "loki/e10-orig", sha: head, repo: { full_name: "acme/calc" } } });
 const old = loki(["acme/calc#5"]);
