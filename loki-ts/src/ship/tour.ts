@@ -71,9 +71,10 @@ export async function runDeliveryTour(json: boolean): Promise<number> {
     try { child.kill("SIGTERM"); } catch { /* the worker exited */ }
     timer = setTimeout(() => killGroup(child.pid, "SIGKILL"), 210_000); // includes the 180s app startup timeout and stop
   };
-  const interrupt = () => stop(130), terminate = () => stop(143);
+  const interrupt = () => stop(130), terminate = () => stop(143), hangup = () => stop(129); // closing the terminal
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", terminate);
+  process.on("SIGHUP", hangup);
   const events: { step: string; words: string; sample: true }[] = [];
   try {
     const decoder = new TextDecoder();
@@ -91,7 +92,7 @@ export async function runDeliveryTour(json: boolean): Promise<number> {
         const event = JSON.parse(line.slice(ROW.length));
         if (typeof event?.step !== "string" || typeof event.words !== "string") continue;
         events.push({ ...event, sample: true });
-        if (!json) console.log("Sample: " + event.words);
+        if (!json && interrupted !== 129) console.log("Sample: " + event.words); // after a hangup nobody is there to read
       }
     }
     const rc = await child.exited, last = events.at(-1)?.step;
@@ -99,6 +100,7 @@ export async function runDeliveryTour(json: boolean): Promise<number> {
     const error = interrupted ? "The local example stopped at your request." :
       !last || last === "start" ? "The example could not start. Check local Git, Node, Python 3 and temporary folder access." :
       `The example stopped after '${last}'. Check local Git and loopback access. No live service was used.`;
+    if (interrupted === 129) return interrupted;
     if (json) console.log(JSON.stringify({ ok, events, simulated, ...(!ok ? { error } : {}) }));
     else if (!ok) process.stderr.write("loki: " + error + "\n");
     return interrupted || (ok ? 0 : 1);
@@ -108,6 +110,7 @@ export async function runDeliveryTour(json: boolean): Promise<number> {
     clearTimeout(drain); // after the worker has ended, so the timer it arms then is cleared too
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", terminate);
+    process.off("SIGHUP", hangup);
   }
 }
 

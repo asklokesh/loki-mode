@@ -1675,7 +1675,7 @@ async function markJs(f: { path: string; head: string; changed: ReadonlySet<numb
 function markFile(f: { path: string; head: string; changed: ReadonlySet<number>; base?: string | null }, at: string, n: number, declared: ReadonlySet<string>, near?: Near): Marked | null {
   const lang = stubLanguage(f.path) ?? (f.path.endsWith(".rs") ? "rs" : null); if (lang === null) return null; // no mark can be put in this language, so nobody knows which of its branches a check enters
   const pkg = /^package\s+\w+/m.exec(f.head)?.[0]; if (lang === "go" && !pkg) return null;
-  const src = f.head, read = codeText(src, f.path), code = paired(read), sheet = sheetOf(f, code, n), { found, puts, starts, lineAt, touches, times, block, mark, wrap, put } = sheet, size = code.length; let lost = false;
+  const src = f.head, read = codeText(src, f.path), code = paired(read), sheet = sheetOf(f, code, n), { found, puts, starts, lineAt, touches, block, mark, wrap, put } = sheet, size = code.length; let lost = false;
   const mate = new Int32Array(size).fill(-1), within = new Int32Array(size + 1).fill(-1); // the other end of each bracket, and the bracket each place stands in
   { const open: number[] = []; for (let i = 0; i < size; i++) { const c = code[i]!; if (")]}".includes(c)) { const o = open.pop(); if (o !== undefined) { mate[o] = i; mate[i] = o; } } within[i] = open.at(-1) ?? -1; if ("([{".includes(c)) open.push(i); } }
   const inner = (i: number): boolean => within[i]! >= 0 && lang !== "go" && (lang === "py" || code[within[i]!] !== "{");
@@ -1683,7 +1683,6 @@ function markFile(f: { path: string; head: string; changed: ReadonlySet<number>;
   const say = (k: number): string => lang === "rs" ? `{ static LOKI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); if !LOKI.swap(true, std::sync::atomic::Ordering::Relaxed) { use std::io::Write as _; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(${at}) { let _ = writeln!(f, "${k}"); } } true }` : `${lang === "py" ? "_loki_ran" : "lokiRan"}(${k})`;
   const swaps: [number, number][] = []; // a text a mark stands for
   const stmt = (k: number): string => ` ${lang === "rs" ? "let _ = " : lang === "go" ? "_ = " : ""}${say(k)}; `;
-  const cond = (a: number, b: number, k: number): void => wrap(a, b, "((", `) ${lang === "py" ? "and" : "&&"} ${say(k)})`);
   const before = (i: number): string => code.slice(Math.max(0, i - 200), i);
   if (lang === "py") {
     const rows = code.split("\n"), inside = (i: number): boolean => within[starts[i]!]! >= 0; // a row that begins inside a bracket holds no statement

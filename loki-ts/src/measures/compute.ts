@@ -3,7 +3,7 @@
 import { CATEGORIES, categoryOf } from "../ship/change.ts";
 import { resolveClaudeModel } from "../util/claude_model.ts";
 import { chooseBuilder, kindAgrees, type KindMatch } from "./choose.ts";
-import { CHANGE_PCT_MIN, DAY_MS, MEASURES, PCT_MIN, pieceAt, STAY_DAYS, sessionRows, unpricedSession } from "./defs.ts";
+import { CHANGE_PCT_MIN, DAY_MS, MEASURES, pieceAt, STAY_DAYS, sessionRows, unpricedSession } from "./defs.ts";
 import { ALL_CHANGES, costPerKept, KEPT_MIN, keptText, RESULT_SAY, type Result } from "./kept.ts";
 import type { Deploy, Facts, Figure, MeasureId, Period, Piece, Row, Scope, Whose } from "./types.ts";
 
@@ -284,7 +284,6 @@ export function split(f: Facts, s: Scope, p: Period, by: "repo" | "team" | "mode
 
 /** The level table: what each model's settled changes did, on the rows split makes, for all changes and per kind of change. */
 export interface LevelRow { model: string; kind: string; settled: number; kept: number; kept_text: string; cost_per_kept: string; cost_per_kept_usd: number | null; enough: boolean; /** settled changes whose build moved up from this model; absent: none */ moved_up?: number }
-export { ALL_CHANGES };
 export const KIND_NOT_KNOWN = "kind not known";
 /** A kind as a person reads it. */
 export const kindName = (kind: string): string => kind.replace("user-interface", "user interface");
@@ -369,4 +368,3 @@ export function csvOf(figs: readonly Figure[], p: Period, more: readonly (readon
   const head = ["measure,name,value,text,from,to,definition", ...more.map(([k]) => k)].join(",");
   return [head, ...figs.map((g) => [g.id, g.name, g.value, g.text, p.from, p.to, MEASURES[g.id].rule, ...more.map(([, v]) => v)].map(cell).join(","))].join("\n") + "\n";
 }
-export { PCT_MIN };

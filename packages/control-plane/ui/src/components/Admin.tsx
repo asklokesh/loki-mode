@@ -5,6 +5,8 @@ import { useRef, useState } from "react";
 import type { AllowedEndpoint, AuditFilter, AuditPage, AuditRecord, Retention, Tenant, TokenRow } from "../api";
 import { pulse } from "../lib/pulse";
 import { actionFailure, outcomeUnknown } from "../lib/data";
+import { useRoute } from "../lib/router";
+import { revokeKey } from "../client/org";
 import { ago, AT_HUB_STORE, day, ORG_CLI, tokenState } from "../lib/model";
 import { Button, ConfirmDialog, TextField, toast, CopyButton } from "./Controls";
 import { DataTable, FilterBar, type Column, usePhone } from "./Table";
@@ -178,13 +180,20 @@ export function Tenants({ tenants, onAdd, onRepo, onRemove = null }: { /** answe
 }
 
 // ---- keys for programs ----
-/** A person's browser or a connected computer holds a token too (server db/people.ts, routes/door.ts): it is a sign-in, not a key a program was given. */
-const isSignIn = (t: TokenRow): boolean => /^(signin|computer)-/.test(t.name);
 const TOKEN_WEIGHT = { active: undefined, expired: "look", revoked: "quiet" } as const;
 const TOKEN_WORD = { active: "Active", expired: "Expired", revoked: "Revoked" } as const;
+const keyKind = (name: string): string => (name.startsWith("signin-") ? "Sign-in" : name.startsWith("computer-") ? "Connected computer" : "Program key");
+const endVerb = (t: TokenRow): string => (keyKind(t.name) === "Sign-in" ? "End" : "Revoke");
 export function Tokens({ tokens }: { tokens: readonly TokenRow[] }) {
+  const org = useRoute().query?.["org"], { busy, run } = useDo();
+  const [ask, setAsk] = useState<TokenRow | null>(null);
+  const [done, setDone] = useState<{ of: readonly TokenRow[]; rows: TokenRow[] } | null>(null); // a revoke's answer, until the list is read again
+  const rows = done?.of === tokens ? done.rows : tokens;
+  const active = rows.filter((t) => tokenState(t) === "active");
+  const revoke = (t: TokenRow) => tokenState(t) === "active" ? <Button small kind="plain" disabled={busy} aria-label={`${endVerb(t)} ${t.name}`} onClick={() => setAsk(t)}>{endVerb(t)}</Button> : null;
   const cols: Column<TokenRow>[] = [
-    { key: "name", label: "Name", cell: (t) => <span className="lk-line"><code className="lk-long">{t.name}</code>{isSignIn(t) ? <Tag>Sign-in</Tag> : null}</span> },
+    { key: "name", label: "Name", cell: (t) => <code className="lk-long">{t.name}</code> },
+    { key: "kind", label: "Kind", w: 150, cell: (t) => keyKind(t.name) },
     { key: "scopes", label: "Scopes", cell: (t) => <span className="lk-long">{t.scopes.join(", ") || "None"}</span> },
     { key: "for", label: "For", cell: (t) => t.user_id ?? "A service" },
     { key: "role", label: "Role", from: 1280, w: 120, cell: (t) => t.role ?? "From membership" },
@@ -192,16 +201,19 @@ export function Tokens({ tokens }: { tokens: readonly TokenRow[] }) {
     { key: "ends", label: "Expires", w: 110, cell: (t) => (t.expires_at ? day(t.expires_at) : "Never") },
     { key: "used", label: "Last used", w: 110, cell: (t) => (t.last_used_at ? ago(t.last_used_at) : "Never") },
     { key: "state", label: "State", w: 110, cell: (t) => { const s = tokenState(t); return <StateWord word={TOKEN_WORD[s]} weight={TOKEN_WEIGHT[s]} />; } },
+    { key: "do", label: "", w: 96, num: true, cell: revoke },
   ];
   return (
-    <section className="lk-sect" aria-label="Keys for programs">
-      <h2>Keys for programs</h2>
+    <section className="lk-sect" aria-label="Keys and sign-ins">
+      <h2>Keys and sign-ins</h2>
       <details>
-        <summary>Replace or revoke a key</summary>
+        <summary>Replace a key</summary>
         <p className="lk-f2">If a program still needs access after its key expires or is revoked, create a replacement with <code>{ORG_CLI.tokens}</code> {AT_HUB_STORE}. Then update the program. Save the new key when it appears. The Hub shows it only once.</p>
-        <p className="lk-f2">To revoke a key, run <code>loki control tenancy token revoke &lt;id|name&gt;</code> {AT_HUB_STORE}.</p>
       </details>
-      <DataTable label="Keys for programs" columns={cols} rows={[...tokens]} rowId={(t) => t.id} flush summary={(t) => ({ title: t.name, facts: `${isSignIn(t) ? "Sign-in, " : ""}${TOKEN_WORD[tokenState(t)]}, for ${t.user_id ?? "a service"}, expires ${t.expires_at ? day(t.expires_at) : "never"}, last used ${t.last_used_at ? ago(t.last_used_at) : "never"}. Scopes: ${t.scopes.join(", ") || "none"}` })} empty={<Empty small icon="key" title="No key yet">No program has a key to this organisation.</Empty>} />
+      <p className="lk-f2">{`Active: ${active.length}. Of those, never expiring: ${active.filter((t) => !t.expires_at).length}, never used: ${active.filter((t) => !t.last_used_at).length}.`}</p>
+      <DataTable label="Keys and sign-ins" columns={cols} rows={[...rows]} rowId={(t) => t.id} flush summary={(t) => ({ title: t.name, facts: `${keyKind(t.name)}, ${TOKEN_WORD[tokenState(t)]}, for ${t.user_id ?? "a service"}, expires ${t.expires_at ? day(t.expires_at) : "never"}, last used ${t.last_used_at ? ago(t.last_used_at) : "never"}. Scopes: ${t.scopes.join(", ") || "none"}`, right: revoke(t) })} empty={<Empty small icon="key" title="No key yet">No program has a key to this organisation.</Empty>} />
+      {ask ? <ConfirmDialog title={`${endVerb(ask)} ${ask.name}?`} say={`It is for ${ask.user_id ?? "a service"}, last used ${ask.last_used_at ? ago(ask.last_used_at) : "never"}. It is refused at its next request. A revoked key cannot be turned back on.`} verb={endVerb(ask)} busy={busy} onClose={() => setAsk(null)}
+        onConfirm={() => void run(async () => { const r = await revokeKey(org, ask.id); setDone({ of: tokens, rows: r.tokens }); setAsk(null); return `${ask.name} is revoked.`; })} /> : null}
     </section>
   );
 }

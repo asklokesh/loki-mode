@@ -22,5 +22,25 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": false,
-  "remove_instead": "A job names what starts it in its file; change the file."
+  "remove_instead": "A job names what starts it in its file; change the file.",
+  "permissions": [
+    "No key or outside access."
+  ],
+  "on_failure": [
+    {
+      "when": "A start is refused: it is recorded and that due time is not tried again.",
+      "then": "skipped"
+    },
+    {
+      "when": "Loki is stopped when a time falls due: it starts once, late, after the stop is lifted.",
+      "then": "held"
+    }
+  ],
+  "resumes": [
+    "A due time starts work once, across a restart and across two Hubs on one store.",
+    "Times missed while the Hub was away become one late start."
+  ],
+  "stops": [
+    "Nothing starts while the job is off, its file waits for a new yes, its leave is used up, or Loki is stopped."
+  ]
 }

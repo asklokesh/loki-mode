@@ -14,8 +14,8 @@ import { allRefs, listRecords, load, locked, readEvents, type WideRef } from "..
 import type { ActAnswer, AfterEnd, Sign, UndoLine, WideAct, WideDeps, WideEvent, WideItem, WideLeft, WidePlan, WideRecord, WideStage, WideSummary, Who } from "../wide/types.ts";
 
 const TEXT_MAX = 100_000; // the Hub's TASK_MAX: the whole brief of a run is the change's text and more
-export const WIDE_COMMANDS = ["list", "show", "scope", "go", "way", "again", "stop", "undo", "run", "events", "look", "ready", "diff"] as const;
-export const WIDE_USAGE = `One change, every repository:
+const WIDE_COMMANDS = ["list", "show", "scope", "go", "way", "again", "stop", "undo", "run", "events", "look", "ready", "diff"] as const;
+const WIDE_USAGE = `One change, every repository:
        loki wide "<what to change>" [--only a,b] [--sign <words>] [--pilot-count N] [--wave-size N|auto] [--at-once N] [--ask-each-wave] [--no-draft]
                 [--example commit:<repo>@<sha> | issue:<repo>#<n> | file:<repo>:<path>] [--stop-at <usd>] [--per-owner N]
                                 find every connected repository the change applies to, show why for each, and wait for you
@@ -181,6 +181,7 @@ function nextStep(v: View, items: readonly WideItem[]): string[] {
       if (v.held?.kind === "waits_merge") return [`Next: wait for the pull requests above to be merged, or let the others go now with: loki wide go ${id} --others [--use-version "<version>"]`];
       return v.held && v.held.repos.length === 0 ? [`Next: let it go on with loki wide go ${id}, or stop it with loki wide stop ${id}`] : [`Next: decide what happens to each that did not make it: loki wide again ${id} <repo> --note "<what to try>", or loki wide go ${id} --leave-out <repo> --stand <repo> --again <repo>, or --rest again|leave-out|stand for all of them.`];
     case "pilot": case "rolling": return [`It goes on as long as the command that carries it, or a Hub on this machine, is running. If that was stopped: loki wide run ${id}`, `Look again with: loki wide show ${id}   Stop it with: loki wide stop ${id}`];
+    case "stopped": return [`Next: to let it go on where it was: loki wide go ${id}`];
     default: return v.stage === "done" ? [`To search again for what is left: loki wide look ${id}`, `To take it back: loki wide undo ${id}`] : [];
   }
 }
@@ -655,7 +656,8 @@ async function undoFlow(b: Backend, id: string, p: Args, json: boolean, env: Nod
   const off = apply && !b.hub && env["LOKI_UNDO"] !== "1";
   const r = await b.undo(id, { apply: apply && !off, only });
   if ("refused" in r) { if (json) out(JSON.stringify({ refused: r.code, message: r.refused })); else process.stderr.write(`${r.refused}\n`); return r.code === "undo_off" ? 2 : 1; }
-  if (json) { out(JSON.stringify({ plan: r, applied: apply && !off }, null, 2)); return off ? 2 : 0; }
+  const failed = apply && !off && r.some((l) => !l.can && l.command !== null); // a row with a command left to run was not taken back
+  if (json) { out(JSON.stringify({ plan: r, applied: apply && !off }, null, 2)); return off ? 2 : failed ? 1 : 0; }
   if (r.length === 0) out("Nothing has been made yet, so there is nothing to take back.");
   for (const l of r) {
     out(`${l.repo}  (run ${l.run_id || "none"})`);
@@ -664,5 +666,5 @@ async function undoFlow(b: Backend, id: string, p: Args, json: boolean, env: Nod
   }
   if (off) { process.stderr.write("Taking a change back is off on this machine, so nothing was done. Turn it on with LOKI_UNDO=1 and run this again.\n"); return 2; }
   if (!apply && r.some((l) => l.can)) out(`This only lists. To do it: loki wide undo ${id} --apply`);
-  return 0;
+  return failed ? 1 : 0;
 }

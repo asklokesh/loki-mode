@@ -226,7 +226,8 @@ export function parsePrRef(ref: string): { repo: string; num: number } | null {
 function parsePages(out: string): Array<Record<string, any>> {
   const t = out.trim();
   if (t === "") return [];
-  return JSON.parse(t.replace(/\]\s*\[/g, ",")) as Array<Record<string, any>>;
+  // strings are matched first and kept, so "][" inside a comment's text is not taken for a page break
+  return JSON.parse(t.replace(/("[^"\\]*(?:\\.[^"\\]*)*")|\]\s*\[/g, (_m, s?: string) => s ?? ",")) as Array<Record<string, any>>;
 }
 
 async function ghText(gh: GhClient, args: string[]): Promise<string> {
@@ -1568,7 +1569,9 @@ export async function openPrItems(gh: GhClient, repo: string, num: number, o: { 
   if (runsRaw === null) incomplete.push("the check runs could not be read");
   else {
     try {
-      for (const r of (JSON.parse(runsRaw)?.check_runs ?? []) as Array<Record<string, any>>) {
+      const page = JSON.parse(runsRaw);
+      if (Number(page?.total_count) > (page?.check_runs?.length ?? 0)) incomplete.push("not every check could be read");
+      for (const r of (page?.check_runs ?? []) as Array<Record<string, any>>) {
         const name = String(r?.name ?? "");
         if (r?.status !== "completed") incomplete.push("a check is still running");
         if (name === "" || r?.status !== "completed" || (r?.conclusion !== "failure" && r?.conclusion !== "timed_out") || failing.has(name)) continue;
@@ -1580,7 +1583,14 @@ export async function openPrItems(gh: GhClient, repo: string, num: number, o: { 
   if (statusRaw === null) incomplete.push("the commit statuses could not be read");
   else {
     try {
-      for (const r of (JSON.parse(statusRaw)?.statuses ?? []) as Array<Record<string, any>>) {
+      let page = JSON.parse(statusRaw);
+      const short = (): boolean => Number(page?.total_count) > (page?.statuses?.length ?? 0); // the first read holds 30
+      if (short()) {
+        const all = await soft(["api", `repos/${repo}/commits/${o.head}/status?per_page=100`]);
+        if (all !== null) page = JSON.parse(all);
+        if (short()) incomplete.push("not every check could be read");
+      }
+      for (const r of (page?.statuses ?? []) as Array<Record<string, any>>) {
         const name = String(r?.context ?? "");
         if (r?.state === "pending" && name !== "" && !name.startsWith("loki/")) incomplete.push("a check is still running");
         if (name === "" || name.startsWith("loki/") || (r?.state !== "failure" && r?.state !== "error") || failing.has(name)) continue;

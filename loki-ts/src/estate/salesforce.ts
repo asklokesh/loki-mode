@@ -389,7 +389,7 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
       // Owner may be a User or a Group, and no metadata says which.
       if (!stated && l === "owner") certain = false;
       const next = stated ?? (custom ? undefined
-        : STANDARD_OBJECTS.get(l) ?? (l === "owner" || l === "createdby" || l === "lastmodifiedby" ? "User" : l === "parent" ? obj : undefined));
+        : STANDARD_OBJECTS.get(l) ?? (l === "owner" || l === "createdby" || l === "lastmodifiedby" ? "User" : l === "parent" && /^(account|case|campaign|asset|folder)$/i.test(obj) ? obj : undefined));
       if (!next) { unread(file, line, `target object of relationship ${obj}.${seg} is not known`); return; }
       obj = next;
     }
@@ -995,7 +995,7 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
   // ---- Lightning components
   const blank = (s: string): string => s.replace(/[^\n]/g, "");
   const stripComments = (s: string): string =>
-    s.replace(/("(?:[^"\\\n]+|\\.)*"?|'(?:[^'\\\n]+|\\.)*'?|`(?:[^`\\]+|\\.)*`?)|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+    s.replace(/(\\[\s\S]|"(?:[^"\\\n]+|\\.)*"?|'(?:[^'\\\n]+|\\.)*'?|`(?:[^`\\]+|\\.)*`?)|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
       (all, str: string | undefined) => str ?? blank(all));
   const stripMarkupComments = (s: string): string => s.replace(/<!--[\s\S]*?(?:-->|$)/g, blank);
   const each = (text: string, re: RegExp, visit: (m: RegExpExecArray, line: number) => void): void => {
@@ -1062,7 +1062,13 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
         if (head === "c" && tail) link(me, component(tail), "includes", b.file, line);
         else if (tail && installed.has(head!.toLowerCase())) unread(b.file, line, `managed package ${head}: its code and metadata are not in the project`);
         const controller = attr("controller");
-        if (controller) apexRef(controller, line);
+        if (controller) {
+          // Apex in markup is namespace.Class, never Class.method; "c." is the default namespace.
+          const [ns, cls] = controller.split(".");
+          if (cls === undefined) apexRef(controller, line);
+          else if (ns === "c" || ns!.toLowerCase() === namespace.toLowerCase()) apexRef(cls, line);
+          else unread(b.file, line, `managed package ${ns}: its code and metadata are not in the project`);
+        }
         const parent = attr("extends") || attr("implements");
         if (parent.startsWith("c:")) link(me, component(parent.slice(2)), "includes", b.file, line);
       }
@@ -1083,6 +1089,6 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
 export const reader: EstateReader = {
   kind: "salesforce",
   detects: (files) => files.some((f) => /(^|[\\/])sfdx-project\.json$/.test(f)),
-  claims: (file) => /\.(cls|trigger)$|-meta\.xml$|(^|\/)sfdx-project\.json$|(^|\/)(lwc|aura)\/.*\.(js|ts|html|cmp|app|evt|intf)$/.test(file),
+  claims: (file) => /\.(cls|trigger)$|-meta\.xml$|\.(flow|object|permissionset|profile|workflow|page|component)$|(^|\/)sfdx-project\.json$|(^|\/)(lwc|aura)\/.*\.(js|ts|html|cmp|app|evt|intf)$/.test(file),
   read,
 };

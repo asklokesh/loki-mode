@@ -4075,7 +4075,7 @@ else
 fi
 
 # --- #793: what an install with the default values is, what an upgrade keeps, and the exercise script ---
-mounts="$(sed -n '/^RUN mkdir -p \/workspace/,/[^\\]$/p' "$ROOT/docker/Dockerfile")"
+mounts="$(sed -n '/^RUN mkdir -p \/work/,/[^\\]$/p' "$ROOT/docker/Dockerfile")"
 case "$mounts" in *" /home/loki/.loki/control /home/loki/.loki/dashboard/audit "*"chown -R loki:loki"*"/home/loki"*) ok "the image has the folders the chart mounts volumes on, owned by the user it runs as (the runtime would make them owned by root)" ;; *) bad "docker/Dockerfile does not make the chart's mount folders before the chown: $mounts" ;; esac
 rel="$ROOT/.github/workflows/release.yml"
 if grep -q 'helm package deploy/helm/autonomi --version "${V}" --app-version "${V}" --destination release$' "$rel" && grep -q '^            "release/loki-mode-chart-${V}.tgz" ' "$rel"; then ok "release.yml packages the chart under the release's version and attaches it"; else bad "release.yml does not package and attach the chart"; fi
@@ -4737,5 +4737,28 @@ then
 else
     bad "retained report disagrees with the final exit or accepts changed pending bytes"
 fi
+
+# --- the images hold what the engine loads by path, run as loki, and the deploy files hand it what they promise ---
+dep_out="$(cd "$ROOT" && python3 - <<'PY'
+import json, re, shlex
+def res(name, bad): print("OK " + name if not bad else "NO %s: %s" % (name, " ".join(bad)))
+def final(df): return re.split(r"(?m)^FROM\s", open(df).read())[-1]
+def copied(df): return [a for l in final(df).split("\n") if re.match(r"\s*COPY\s", l) and "--from" not in l for a in shlex.split(l)[1:-1] if not a.startswith("--")]
+need = ["src/policies/", "src/audit/", "schemas/*.json", "scripts/usage-governor.py", "scripts/vpr-pytest-boot/", "scripts/verify-pr-sandbox.sh", "tests/detect-*.sh"]
+for df in ("docker/Dockerfile", "docker/Dockerfile.sandbox"):
+    res("%s copies what is loaded by path" % df, [n for n in need if n not in copied(df)])
+d = final("docker/Dockerfile")
+made = " ".join(re.findall(r"mkdir -p (/work [^&\n]*)", d)).split()
+res("docker/Dockerfile makes the folders the compose files mount", [f for f in ("/work", "/workspace/.loki/control", "/workspace/.loki/state", "/workspace/.loki/audit") if f not in made])
+res("the claude CLI is installed where the loki user can run it", [] if "/root/.local" not in d and re.search(r"(?ms)^USER loki$.*^RUN HOME=/tmp claude --version", d) else ["/root"])
+env = open("deploy/docker-compose/docker-compose.yml").read()
+res("the compose stack passes the Jira email and the OpenRouter key", [k for k in ("LOKI_JIRA_EMAIL", "OPENROUTER_API_KEY") if "- %s=${%s:-}" % (k, k) not in env])
+bad = [f for f in ("deploy/ecs/loki-watch-task.json", "deploy/ecs/control-plane-task.json") for t in [json.load(open(f))] if any("secrets" in c for c in t["containerDefinitions"]) and "executionRoleArn" not in t]
+res("an ECS task with secrets names an execution role", bad)
+res("docker/.env.example names the .env the compose file loads", [] if "cp docker/.env.example .env" in open("docker/.env.example").read() else ["text"])
+PY
+)"
+[ "$(grep -c '^OK ' <<< "$dep_out")" = 7 ] || bad "image and deploy checks did not all pass: $dep_out"
+while IFS= read -r l; do case "$l" in "OK "*) ok "${l#OK }" ;; "NO "*) bad "${l#NO }" ;; esac; done <<< "$dep_out"
 
 finish

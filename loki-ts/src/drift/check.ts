@@ -67,7 +67,7 @@ const numOf = (x: unknown): number | null => (typeof x === "number" && Number.is
 
 const summary = (now: number, compared: number, notCompared: number, differences: Difference[]): DriftReport => ({
   checked_at: new Date(now).toISOString(), compared, not_compared: notCompared, differences,
-  say: differences.length === 0 ? "Everything agrees" : differences.length === 1 ? "1 difference" : `${differences.length} differences`,
+  say: differences.length === 0 ? (compared === 0 && notCompared > 0 ? "Not compared" : "Everything agrees") : differences.length === 1 ? "1 difference" : `${differences.length} differences`,
 });
 
 /** One CSV row into its cells (quoted cells may hold commas and doubled quotes). */
@@ -177,6 +177,8 @@ export function checkHub(db: Db, opts: { mend?: boolean | ((sourceId: string, ru
   const add = (r: { diffs: Difference[]; compared: number; notCompared: number }): void => { differences.push(...r.diffs); compared += r.compared; notCompared += r.notCompared; };
   try { add(checkMeasures(db, kit, now)); } catch { notCompared++; }
   const rows = newestRuns(db, opts.newest ?? NEWEST);
+  // a run older than the newest ones is not looked at: one not compared each, like a run whose events cannot be loaded
+  notCompared += Math.max(0, Number((db.$client.query("select count(*) as n from runs").get() as { n: number }).n) - rows.length);
   for (const row of rows) {
     let evs: EventEnvelope[];
     try { evs = loadEvents(db, row.sourceId, row.runId); } catch { notCompared++; continue; }
@@ -200,7 +202,9 @@ export async function checkLocal(repoDir: string, hub: { url: string; headers: R
   const here = new Set<string>();
   for (const { id, dir } of repoRuns(repoDir)) {
     here.add(id);
-    const evs = readEvents(join(dir, "events.jsonl"));
+    let evs: EventEnvelope[];
+    // a log that cannot be read says nothing about its run, so the local figures cannot be held against the Hub's either
+    try { evs = readEvents(join(dir, "events.jsonl")); } catch { notCompared++; elsewhere = true; continue; }
     if (evs.length === 0) { notCompared++; continue; }
     const mine = evs.map((e) => e.seq);
     repo ??= str(evs.find((e) => e.type === "run.started")?.data["origin_repo"])?.toLowerCase() ?? null;
@@ -247,9 +251,18 @@ export async function checkLocal(repoDir: string, hub: { url: string; headers: R
   }
   // runs the Hub holds for this repository that live on another machine: nothing here to compare them with, so they are counted as not compared
   if (base && repo) {
-    const list = await get(`/v1/runs?repo=${encodeURIComponent(repo)}&limit=500`);
-    const rows = (list?.body as { runs?: { run_id?: string; origin_repo?: string | null }[] } | null | undefined)?.runs;
-    if (Array.isArray(rows)) for (const r of rows) if (typeof r.run_id === "string" && !here.has(r.run_id) && (r.origin_repo ?? "").toLowerCase() === repo) { notCompared++; elsewhere = true; }
+    // the Hub answers in pages; a list not read to its end may hide such a run
+    let cursor = 0;
+    for (;;) {
+      const list = await get(`/v1/runs?repo=${encodeURIComponent(repo)}&limit=500${cursor ? `&cursor=${cursor}` : ""}`);
+      const b = list?.body as { runs?: { run_id?: string; origin_repo?: string | null }[]; next_cursor?: string | null } | null | undefined;
+      if (list?.status !== 200 || !b || !Array.isArray(b.runs)) { notCompared++; elsewhere = true; break; }
+      for (const r of b.runs) if (typeof r.run_id === "string" && !here.has(r.run_id) && (r.origin_repo ?? "").toLowerCase() === repo) { notCompared++; elsewhere = true; }
+      if (b.next_cursor === null || b.next_cursor === undefined) break;
+      const next = Number(b.next_cursor);
+      if (!Number.isSafeInteger(next) || next <= cursor) { notCompared++; elsewhere = true; break; }
+      cursor = next;
+    }
   }
   // local figures against the Hub's page for the same repository, only when the lines agree (a missing line explains any gap by itself) and no run of it
   // lives on another machine (the Hub then rightly counts more)

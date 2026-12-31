@@ -34,7 +34,7 @@ export function signInCommand(remote: string, env: NodeJS.ProcessEnv = process.e
   return codeHost(remote, env).system === "github" ? loginCommand(ghHost(env)) : "sign git in to that host, with a credential helper or an ssh key";
 }
 
-/** One host's own test, by name ("git", "github", "gitlab" or "forgejo"). Plain git runs its conformance list against a local bare repository. For GitHub it asks only whether the gh
+/** One host's own test, by name ("git", "github", "gitlab", "forgejo", "bitbucket" or "azure-devops"). Plain git runs its conformance list against a local bare repository. For GitHub it asks only whether the gh
  *  program on this machine is signed in (`gh auth token` reads the kept sign-in; its answer is not used or shown): GitHub itself is not called. */
 export async function codeHostTest(name: string, _cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; note: string }> {
   if (name === "github") {
@@ -45,7 +45,7 @@ export async function codeHostTest(name: string, _cwd: string, env: NodeJS.Proce
   const other = OTHER_HOSTS.find((h) => h.system === name);
   if (other) {
     const key = other.secretNames?.find((n) => (env[n] ?? "").trim() !== "");
-    return key ? { ok: true, note: `a key is set in ${key}. ${other.system} itself was not called here, so its calls are run only against a stand-in.${other.system === "forgejo" ? ` ${NO_THREADS}` : ""}` } : { ok: false, note: `no key is set. Set ${other.secretNames?.[0] ?? "its key"} in the environment.` };
+    return key ? { ok: true, note: `a key is set in ${key}. ${other.system} itself was not called here${other.system === "bitbucket" || other.system === "azure-devops" ? ", and its checks have not been run" : ", so its calls are run only against a stand-in"}.${other.system === "forgejo" ? ` ${NO_THREADS}` : ""}` } : { ok: false, note: `no key is set. Set ${other.secretNames?.[0] ?? "its key"} in the environment.` };
   }
   if (name !== "git") return { ok: false, note: `there is no code host named ${name}` };
   const rows = await runCodeHostConformance("git", env);

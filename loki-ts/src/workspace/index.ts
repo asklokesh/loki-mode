@@ -186,7 +186,8 @@ export function infer(name: string, workspaces: Workspaces, out: (s: string) => 
     out("\nSource imports to review. These do not change the order.");
     for (const line of review) out("  " + line);
   }
-  const { leads, events } = reviewSources(roots, proposed);
+  const { leads, events, unread } = reviewSources(roots, proposed);
+  for (const line of unread) out(`workspace: ${line}`);
   if (events.length) {
     out("\nEvent contracts to review. These do not change the order.");
     for (const event of events) out("  " + event);

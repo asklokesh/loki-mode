@@ -68,6 +68,9 @@ export interface ProgramPart { id: string; title: string; slice: string; depends
   repo?: string;
   /** Which step of a change across repositories the part is (knowledge/change_order.ts). */
   phase?: import("../knowledge/change_order.ts").Phase;
+  /** A step beyond the code change, and the flag a flag step is about. */
+  step?: import("../knowledge/change_order.ts").OrderStep;
+  flag?: string;
   /** #965: what the order needs from another order (named by order id, with the interface it goes through when that order is in another repository) and what it
    *  hands over to the orders after it. */
   inputs?: OrderInput[]; hands_over?: string[];
@@ -181,6 +184,8 @@ export interface ProgramRecord extends MilestoneRecord {
   /** Agreement pinned when the program first dispatches. Null pins the absence of an agreement. */
   outcome_boundary?: string | null;
   reading?: GoalReading | null; frozen?: FrozenLines | null; plan?: GoalPlan | null; asks?: GoalAsk[]; finished_at?: string | null;
+  /** The agreement this goal started under, its edge case rulings and the approaches offered. All absent on older records. */
+  agreement?: Agreement; edge_rulings?: EdgeRuling[]; alternatives?: PlanAlternative[]; alternative?: AlternativeChoice;
 }
 export interface Program { path: string; rec: ProgramRecord }
 export class ProgramWriteError extends Error {}
@@ -230,9 +235,9 @@ export function hubGoalMatches(request: HubGoalRequest, outcome: OutcomeExpectat
     return false;
   if (!request.assignment) return true;
   // A stored ProgramOutcome also contains observation fields. Only the original agreement was assigned.
-  const { goal_sha256, request_ref, owner, metric, baseline, direction, target, window_seconds, observer } = outcome;
+  const { goal_sha256, request_ref, owner, metric, baseline, direction, target, window_seconds, observer, terms } = outcome;
   const agreed = outcomeInput({ goal_sha256, request_ref, owner, metric, baseline, direction, target, window_seconds,
-    ...(observer !== undefined ? { observer } : {}) }, request.goal_sha256);
+    ...(observer !== undefined ? { observer } : {}), ...(terms !== undefined ? { terms } : {}) }, request.goal_sha256);
   return !!agreed && outcomeId(agreed) === request.assignment.expectation_sha256;
 }
 
@@ -521,6 +526,87 @@ export function matchesHubApproval(rec: Partial<ProgramRecord>, statement: Pick<
 }
 export const hubPlanApproved = (rec: ProgramRecord): boolean => hubDecision(rec)?.applied === true;
 export const programRecordPath = (repoDir: string, goal: string): string => join(repoDir, ".loki", "milestones", `${programKey(goal).slice(0, 16)}.json`);
+/** One checkable condition of an agreement. An absent field was not given. */
+export interface AgreementCondition {
+  id: string; text: string;
+  /** Seconds each case has to satisfy the condition. */
+  case_deadline_s?: number;
+  /** Seconds the condition is watched before it can be read. */
+  observe_s?: number;
+  /** The named place the reading comes from. */
+  source?: string;
+}
+/** A condition nobody can read is unknown, never met. */
+export type ConditionState = "met" | "missed" | "unknown";
+/** What was agreed beyond the one signed metric. Every field is optional, and absent means "not given". */
+export interface AgreementTerms {
+  conditions?: AgreementCondition[];
+  requester?: string;
+  /** Defaults to the requester (agreementOwner). */
+  owner?: string;
+  customers?: string[];
+  baseline?: string;
+  /** An ISO 8601 date or time. */
+  deadline?: string;
+  constraints?: string[];
+  exceptions?: string[];
+  /** How to undo it safely, from the delivery line, or the words "none known". */
+  reversal?: string;
+}
+export type StartRoute = "terminal" | "queue" | "webhook" | "hub";
+export interface AgreementApproval { state: "approved" | "not_approved_by_person"; via: StartRoute; at: string }
+/** The agreement one start is made under. */
+export interface Agreement extends AgreementTerms { goal_sha256: string; approval?: AgreementApproval; /** Deadline words a goal stated that are not a date. */ deadline_unread?: string }
+export const agreementOwner = (t: AgreementTerms): string | null => t.owner ?? t.requester ?? null;
+/** How to undo the change safely, as given. */
+export const reversalLine = (t: AgreementTerms): string => t.reversal ?? "none known";
+/** The terms as lines a person reads, one fact per line. Whitespace inside a value is flattened so it cannot pose as another line. */
+export function agreementLines(t: AgreementTerms & { deadline_unread?: string } = {}): string[] {
+  const one = (v: string | null | undefined): string => v?.replace(/\s+/g, " ").trim() || "not given";
+  const list = (v: string[] | undefined): string => v === undefined ? "not given" : v.length ? v.map(one).join("; ") : "none";
+  const time = (n: number | undefined): string => n === undefined ? "not given" : `${n}s`;
+  return [
+    `Requester: ${one(t.requester)}`, `Owner: ${one(agreementOwner(t))}`, `Affected customers: ${list(t.customers)}`,
+    `Baseline: ${one(t.baseline)}`, `Deadline: ${t.deadline === undefined && t.deadline_unread ? `not read: "${one(t.deadline_unread)}"` : one(t.deadline)}`, `Constraints: ${list(t.constraints)}`,
+    `Exceptions: ${list(t.exceptions)}`, `Safe reversal: ${one(reversalLine(t))}`,
+    ...(t.conditions?.length ? t.conditions.map(c => `Condition ${one(c.id)}: ${one(c.text)} (deadline per case: ${time(c.case_deadline_s)}; observation period: ${time(c.observe_s)}; data source: ${one(c.source)})`)
+      : [`Conditions: ${t.conditions ? "none" : "not given"}`]),
+  ];
+}
+/** A state is met or missed only when a reading from the condition's named source says so. */
+export const conditionState = (c: AgreementCondition, reading?: { source: string; met: boolean } | null): ConditionState =>
+  !c.source || !reading || reading.source !== c.source || typeof reading.met !== "boolean" ? "unknown" : reading.met ? "met" : "missed";
+
+const words = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
+const seconds = (v: unknown): boolean => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
+const onlyKeys = (v: Record<string, unknown>, keys: string[]): boolean => Object.keys(v).every(k => keys.includes(k));
+/** Strict shape check. The value is returned as given, so its signed bytes do not change. */
+export function agreementTerms(v: unknown): AgreementTerms | null {
+  if (!isRecord(v) || !onlyKeys(v, ["conditions", "requester", "owner", "customers", "baseline", "deadline", "constraints", "exceptions", "reversal"])) return null;
+  for (const k of ["requester", "owner", "baseline", "reversal"]) if (v[k] !== undefined && !words(v[k])) return null;
+  if (v.deadline !== undefined && (!words(v.deadline) || !/^\d{4}-\d{2}-\d{2}(T[0-9:.]+(Z|[+-]\d{2}:\d{2}))?$/.test(v.deadline) || Number.isNaN(Date.parse(v.deadline)) ||
+      // A day the month does not have is refused, not rolled into the next month.
+      new Date(`${v.deadline.slice(0, 10)}T00:00:00Z`).toISOString().slice(0, 10) !== v.deadline.slice(0, 10))) return null;
+  for (const k of ["customers", "constraints", "exceptions"]) if (v[k] !== undefined && !(Array.isArray(v[k]) && (v[k] as unknown[]).every(words))) return null;
+  if (v.conditions !== undefined) {
+    if (!Array.isArray(v.conditions)) return null;
+    const ids = new Set<string>();
+    for (const c of v.conditions) {
+      if (!isRecord(c) || !onlyKeys(c, ["id", "text", "case_deadline_s", "observe_s", "source"]) || !words(c.id) || !words(c.text) || ids.has(c.id) ||
+          (c.case_deadline_s !== undefined && !seconds(c.case_deadline_s)) || (c.observe_s !== undefined && !seconds(c.observe_s)) ||
+          (c.source !== undefined && !words(c.source))) return null;
+      ids.add(c.id);
+    }
+  }
+  return v as AgreementTerms;
+}
+/** A class of edge case in goal review: a rule, or the owner's "not applicable". With neither it is open. */
+export type EdgeClass = "duplicate_event" | "partial_effect" | "split_effect" | "missing_confirmation" | "late_case";
+export interface EdgeRuling { class: EdgeClass; rule?: string; not_applicable?: { by: string; reason: string } }
+/** One way to build a standard or deep goal. A null cost is unknown. */
+export interface PlanAlternative { id: string; approach: string; cost_usd: { low: number; high: number } | null; risk: string; preview: string }
+export interface AlternativeChoice { id: string; at: string; by: string }
+
 export interface OutcomeExpectation {
   goal_sha256: string;
   request_ref: string;
@@ -532,6 +618,8 @@ export interface OutcomeExpectation {
   window_seconds: number;
   /** Optional, operator-chosen observer pinned before the program is sealed. */
   observer?: { public_key: string; max_age_s: number; min_samples: number; target: string; environment: "preview" | "staging" | "production" };
+  /** Absent on agreements signed before terms existed; their bytes and id are unchanged. */
+  terms?: AgreementTerms;
 }
 export type ProgramOutcome = OutcomeExpectation & {
   id: string;
@@ -544,8 +632,11 @@ export function programOutcomePresent(p: Pick<Program, "path">): boolean {
   try { return lstatSync(outcomePath(p), { throwIfNoEntry: false }) !== undefined; }
   catch { return true; }
 }
+/** The most a success agreement file may hold. */
+const OUTCOME_BYTES = 4096;
+const outcomeText = (expected: OutcomeExpectation): string => JSON.stringify({ id: outcomeId(expected), expectation: expected }) + "\n";
 export function outcomeInput(input: unknown, goal: string): OutcomeExpectation | null {
-  if (!isRecord(input) || Object.keys(input).length !== (input.observer === undefined ? 8 : 9)) return null;
+  if (!isRecord(input) || Object.keys(input).length !== 8 + Number(input.observer !== undefined) + Number(input.terms !== undefined)) return null;
   const { goal_sha256, request_ref, owner, metric, baseline, direction, target, window_seconds } = input;
   if (goal_sha256 !== goal || !/^[a-f0-9]{64}$/.test(goal) || !opaqueId(request_ref) || !opaqueId(owner) || !opaqueId(metric) ||
       typeof baseline !== "number" || !Number.isFinite(baseline) || typeof target !== "number" || !Number.isFinite(target) ||
@@ -556,6 +647,13 @@ export function outcomeInput(input: unknown, goal: string): OutcomeExpectation |
     const observer = outcomeObserver(input.observer);
     if (!observer) return null;
     expected.observer = observer;
+  }
+  if (input.terms !== undefined) {
+    const terms = agreementTerms(input.terms);
+    if (!terms) return null;
+    expected.terms = terms;
+    // Terms that could be saved but never read back are refused here.
+    if (Buffer.byteLength(outcomeText(expected)) > OUTCOME_BYTES) return null;
   }
   return expected;
 }
@@ -588,7 +686,7 @@ function decodeOutcome(text: string, goal: string): ProgramOutcome | null {
   } catch { return null; }
 }
 export async function programOutcome(p: OutcomeProgram): Promise<ProgramOutcome | null> {
-  try { return storedOutcome(p, await snapshot(outcomePath(p), 4096)); }
+  try { return storedOutcome(p, await snapshot(outcomePath(p), OUTCOME_BYTES)); }
   catch { return null; }
 }
 export type PlanOutcomeState = { state: "absent" | "invalid" } | { state: "confirmed"; outcome: ProgramOutcome };
@@ -598,7 +696,7 @@ export function planOutcomeState(p: OutcomeProgram): PlanOutcomeState {
   try {
     fd = openSync(outcomePath(p), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const info = fstatSync(fd);
-    if (!info.isFile() || info.size > 4096) return { state: "invalid" };
+    if (!info.isFile() || info.size > OUTCOME_BYTES) return { state: "invalid" };
     const bytes = Buffer.alloc(info.size);
     if (readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length) return { state: "invalid" };
     const outcome = storedOutcome(p, new TextDecoder("utf-8", { fatal: true }).decode(bytes));
@@ -651,13 +749,13 @@ export function bindExecutionOutcome(p: Program): string | null {
 const hasLegacyGo = (rec: ProgramRecord): boolean => !rec.hub_request && rec.answers.some(a => !a.outcome_action &&
   a.text.split("\n").some(line => /^(?:go|go ahead|build it|yes)\W*$/i.test(line.trim().replace(/\s+/g, " "))));
 const writeOutcome = (p: OutcomeProgram, expected: OutcomeExpectation): boolean =>
-  createExclusive(outcomePath(p), JSON.stringify({ id: outcomeId(expected), expectation: expected }) + "\n");
+  createExclusive(outcomePath(p), outcomeText(expected));
 
 /** Store next to the record, so a simultaneous driver write cannot erase the operator's expectation. */
 export async function attachProgramOutcome(repoDir: string, file: string): Promise<string> {
   const p = openProgramFor(repoDir);
   if (!p) throw new Error("No open program in this checkout.");
-  const expected = outcomeInput(outcomeJson(await snapshot(file, 4096)), p.rec.spec_sha256);
+  const expected = outcomeInput(outcomeJson(await snapshot(file, OUTCOME_BYTES)), p.rec.spec_sha256);
   if (!expected || programKey(p.rec.goal) !== expected.goal_sha256 || programRecordPath(repoDir, p.rec.goal) !== p.path)
     throw new Error("Supply the current goal SHA-256, opaque request, owner and metric IDs, and a matching baseline, direction, target and window.");
   return withGate(p.path + ".gate", () => {
@@ -852,7 +950,7 @@ export function setAsideProgram(repoDir: string, goal: string, old: Program | nu
     plan(have, moved, key, () => safeGit(dir, ["branch", "-m", from, to]), () => safeGit(dir, ["branch", "-m", to, from]));
   }
   const extras = readdirSync(dirname(file)).filter((n) => n.startsWith(basename(base) + ".")).map((n) => n.slice(basename(base).length))
-    .filter((ext) => /^\.(?:parts|ledger|account\.txt|outcome\.json|composite|close-\d+\.json|pr-body(?:-[A-Za-z0-9_.-]+)?\.md)$/.test(ext));
+    .filter((ext) => /^\.(?:parts|ledger|account\.txt|outcome\.json|sources\.json|composite|close-\d+\.json|pr-body(?:-[A-Za-z0-9_.-]+)?\.md)$/.test(ext));
   for (const ext of [...extras, ".json"]) {
     const from = base + ext, to = archive + ext;
     if (sharedLedger && ext === ".ledger" && resolve(sharedLedger) === resolve(from)) continue;
@@ -896,7 +994,7 @@ export async function archivedProgramOutcome(repoDir: string, program: string, c
         rec.spec_sha256.slice(0, 16) !== program || rec.spec_sha256 !== body.goal_sha256) return null;
     const sidecar = outcomePath({ path }), stat = lstatSync(sidecar);
     if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || stat.mode & 0o077) return null;
-    const outcome = decodeOutcome(await snapshot(sidecar, 4096), rec.spec_sha256);
+    const outcome = decodeOutcome(await snapshot(sidecar, OUTCOME_BYTES), rec.spec_sha256);
     if (!outcome?.observer || outcome.id !== body.expectation_sha256 || outcome.id !== rec.outcome_boundary ||
         outcomeAgreementProblem({ path, rec }, { state: "confirmed", outcome })) return null;
     found = { file, text, rec, outcome };

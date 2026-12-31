@@ -25,6 +25,9 @@ async function ask(q: string): Promise<string> {
 /** A reply may be the letter or its word. */
 const WHOLE: Readonly<Record<string, string>> = { y: "yes", w: "work", q: "question", f: "folder", a: "all" };
 
+/** Whether a sentence can need the runs: how it begins, or a word for going on or answering anywhere in it ("would you resume"). */
+export const asksRuns = (args: readonly string[]): boolean => /^(?:answer|my|the|continue|resume|carry|go|keep|please|ok|okay|loki|can|could)\b/i.test(args[0] ?? "") || /\b(?:answer|continue|resume|carry\s+on|go\s+on|keep\s+going)\b/i.test(args.join(" "));
+
 /** At most five things. Everything else is one word away. */
 export const firstHelp = (version: string): string => `Loki Mode v${version}
 
@@ -47,7 +50,7 @@ export async function front(argv: readonly string[], env: NodeJS.ProcessEnv = pr
   const cwd = process.cwd(), origin = originOf(cwd, env);
   const kindOf = (p: string): "file" | "dir" | null => { try { const s = statSync(p); return s.isDirectory() ? "dir" : s.isFile() ? "file" : null; } catch { return null; } };
   // the runs are read only for a sentence that can need them
-  const asksRuns = /^(?:answer|my|the|continue|resume|carry|go|keep|please|ok|okay|loki|can|could)\b/i.test(args[0] ?? ""), now = asksRuns ? await (await import("./now.ts")).nowIn(cwd, env).catch(() => null) : null;
+  const now = asksRuns(args) ? await (await import("./now.ts")).nowIn(cwd, env).catch(() => null) : null;
   const { isReceiptForm } = await import("../verify/command.ts");
   const facts: Facts = { slug: origin.slug, host: origin.host, paused: now?.paused ?? false, blocked: now?.blocked ?? null, pathKind: kindOf, receipt: (p) => isReceiptForm([p]) };
 

@@ -44,12 +44,12 @@ function useRead<T>(load: () => Promise<T>, key: string, every: number | null): 
 const PAGE = 100;
 
 /** The items under one filter, a page at a time. A newer read of the same filter keeps as many pages as the person has opened. */
-function useItems(id: string, q: ItemQuery, tick: number): { items: WideItem[]; next: string | null; loading: boolean; error: string | null; more: () => void; busy: boolean } {
+function useItems(id: string, q: ItemQuery, tick: number, want = 1): { items: WideItem[]; next: string | null; loading: boolean; error: string | null; more: () => void; busy: boolean } {
   const key = `${id} ${JSON.stringify(q)}`;
   const [s, set] = useState<{ key: string; items: WideItem[]; next: string | null; error: string | null; done: boolean }>({ key, items: [], next: null, error: null, done: false });
-  const pages = useRef({ key, n: 1 });
+  const pages = useRef({ key, n: want });
   const [busy, setBusy] = useState(false);
-  if (pages.current.key !== key) pages.current = { key, n: 1 };
+  if (pages.current.key !== key) pages.current = { key, n: want };
   const read = async (want: number): Promise<{ items: WideItem[]; next: string | null }> => {
     const all: WideItem[] = [];
     let cursor: string | undefined, next: string | null = null;
@@ -272,26 +272,30 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
 /** Every setting while the scope waits; after the start only the two limits, which take effect at once. */
 function PlanSettings({ id, v, done, open }: { id: string; v: WideView; done: () => void; open?: boolean }): ReactElement | null {
   const p = v.plan;
-  const [pilot, setPilot] = useState(String(p.pilot)), [size, setSize] = useState(p.wave_size === null ? "" : String(p.wave_size)), [at, setAt] = useState(String(p.at_once));
-  const [ask, setAsk] = useState(p.ask_each_wave), [draft, setDraft] = useState(p.draft_pr);
-  const [stop, setStop] = useState(p.stop_at_usd ? String(p.stop_at_usd) : ""), [perOwner, setPerOwner] = useState(p.per_owner_open ? String(p.per_owner_open) : "");
+  // only what this person changed is sent: a box they left alone shows the record as it is now and writes nothing over it
+  const [typed, setTyped] = useState<{ pilot?: string; size?: string; at?: string; stop?: string; perOwner?: string; ask?: boolean; draft?: boolean }>({});
+  const type = (o: typeof typed): void => setTyped((t) => ({ ...t, ...o }));
+  const pilot = typed.pilot ?? String(p.pilot), size = typed.size ?? (p.wave_size === null ? "" : String(p.wave_size)), at = typed.at ?? String(p.at_once);
+  const ask = typed.ask ?? p.ask_each_wave, draft = typed.draft ?? p.draft_pr;
+  const stop = typed.stop ?? (p.stop_at_usd ? String(p.stop_at_usd) : ""), perOwner = typed.perOwner ?? (p.per_owner_open ? String(p.per_owner_open) : "");
   const { busy, said, act } = useAct(done);
   if (v.stage === "scoping" || isOver(v.stage) || !v.can.whole || !v.can.act) return null;
   const first = v.stage === "scope_waiting";
   const num = (t: string): number | null => (/^\d+$/.test(t.trim()) ? Number(t) : null);
   const amount = (t: string): number | null => (/^\d+(\.\d{1,2})?$/.test(t.trim()) ? Number(t) : null);
   const ok = num(pilot) !== null && num(at) !== null && (size.trim() === "" || num(size) !== null) && (stop.trim() === "" || (amount(stop) ?? 0) > 0) && (perOwner.trim() === "" || (num(perOwner) ?? 0) > 0);
-  const limits = { stop_at_usd: stop.trim() === "" ? null : amount(stop), per_owner_open: perOwner.trim() === "" ? null : num(perOwner) };
+  const limits = { ...(typed.stop === undefined ? {} : { stop_at_usd: stop.trim() === "" ? null : amount(stop) }), ...(typed.perOwner === undefined ? {} : { per_owner_open: perOwner.trim() === "" ? null : num(perOwner) }) };
+  const rest = { ...(typed.pilot === undefined ? {} : { pilot: num(pilot)! }), ...(typed.size === undefined ? {} : { wave_size: size.trim() === "" ? null : num(size) }), ...(typed.at === undefined ? {} : { at_once: num(at)! }), ...(typed.ask === undefined ? {} : { ask_each_wave: ask }), ...(typed.draft === undefined ? {} : { draft_pr: draft }) };
   return (
     <Disc label={first ? "Plan settings" : "Limits"} open={open}>
-      {first ? <><TextField label="Repositories in the pilot" inputMode="numeric" value={pilot} onChange={(e) => setPilot(e.target.value)} />
-      <TextField label="Repositories per wave" help="Empty: Loki proposes the sizes." inputMode="numeric" value={size} onChange={(e) => setSize(e.target.value)} />
-      <TextField label="Runs at once" inputMode="numeric" value={at} onChange={(e) => setAt(e.target.value)} /></> : null}
-      <TextField label="Stop starting runs at this amount in USD" help="Empty: no stop." inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} />
-      <TextField label="At most this many open pull requests per owner" help="Empty: no limit." inputMode="numeric" value={perOwner} onChange={(e) => setPerOwner(e.target.value)} />
-      {first ? <><Checkbox label="Ask me before each wave" checked={ask} onChange={setAsk} />
-      <Checkbox label="Open pull requests as drafts" checked={draft} onChange={setDraft} /></> : null}
-      <div className="lk-acts"><Button disabled={busy || !ok} onClick={() => void act(async () => { await changeScope(id, { plan: first ? { pilot: num(pilot)!, wave_size: size.trim() === "" ? null : num(size), at_once: num(at)!, ask_each_wave: ask, draft_pr: draft, ...limits } : limits }); return first ? "The plan is changed." : "The limits are changed."; })}>{first ? "Save the plan" : "Save the limits"}</Button></div>
+      {first ? <><TextField label="Repositories in the pilot" inputMode="numeric" value={pilot} onChange={(e) => type({ pilot: e.target.value })} />
+      <TextField label="Repositories per wave" help="Empty: Loki proposes the sizes." inputMode="numeric" value={size} onChange={(e) => type({ size: e.target.value })} />
+      <TextField label="Runs at once" inputMode="numeric" value={at} onChange={(e) => type({ at: e.target.value })} /></> : null}
+      <TextField label="Stop starting runs at this amount in USD" help="Empty: no stop." inputMode="decimal" value={stop} onChange={(e) => type({ stop: e.target.value })} />
+      <TextField label="At most this many open pull requests per owner" help="Empty: no limit." inputMode="numeric" value={perOwner} onChange={(e) => type({ perOwner: e.target.value })} />
+      {first ? <><Checkbox label="Ask me before each wave" checked={ask} onChange={(on) => type({ ask: on })} />
+      <Checkbox label="Open pull requests as drafts" checked={draft} onChange={(on) => type({ draft: on })} /></> : null}
+      <div className="lk-acts"><Button disabled={busy || !ok || (!first && Object.keys(limits).length === 0)} onClick={() => void act(async () => { await changeScope(id, { plan: first ? { ...rest, ...limits } : limits }); setTyped({}); return first ? "The plan is changed." : "The limits are changed."; })}>{first ? "Save the plan" : "Save the limits"}</Button></div>
       <Said said={said} />
     </Disc>
   );
@@ -338,7 +342,7 @@ function Way({ id, v, done }: { id: string; v: WideView; done: () => void }): Re
           {editable ? (
             <div className="lk-acts">
               <Button disabled={busy || !changed || !text.trim()} onClick={() => void act(async () => { await changeWay(id, { text }); return "Your edit is saved."; })}>Save my edit</Button>
-              {v.can.start ? <Button kind="main" disabled={busy || changed} onClick={() => void act(async () => { await changeWay(id, { approve: true }); return "The way is approved. The other repositories start now."; })}>Approve the way</Button> : null}
+              {v.can.start ? <Button kind="main" disabled={busy || changed} onClick={() => void act(async () => { const seenText = { approve: true as const, sha256: w.sha256 }; await changeWay(id, seenText); return "The way is approved. The other repositories start now."; })}>Approve the way</Button> : null}
             </div>
           ) : null}
           {editable && changed ? <p className="lk-f2 lk-sm">Save your edit before you approve.</p> : null}
@@ -357,10 +361,10 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
   const repos = v.held?.repos ?? [];
   const [pick, setPick] = useState<Record<string, Pick>>({});
   const { busy, said, act } = useAct(done);
-  const r = useItems(id, { place: "in", state: "ended" }, tick);
+  const r = useItems(id, { place: "in", state: "ended" }, tick, Infinity);
   // after an owner's no, the ones to decide about have not started
   const ownerNo = v.held?.kind === "owner_no";
-  const none = useItems(id, { place: "in", state: "none" }, tick), waiting = useItems(id, { place: "in", state: "waiting" }, tick);
+  const none = useItems(id, { place: "in", state: "none" }, tick, Infinity), waiting = useItems(id, { place: "in", state: "waiting" }, tick, Infinity);
   const by = new Map([...r.items, ...(ownerNo ? [...none.items, ...waiting.items] : [])].map((i) => [i.repo, i]));
   // a reader held to some repositories is not told which owner; the owners of the held ones stand in
   const theirs = new Set(v.held?.owner !== undefined ? [v.held.owner] : repos.flatMap((x) => by.get(x)?.owners ?? []));
@@ -526,7 +530,7 @@ function PlainHold({ id, v, done }: { id: string; v: WideView; done: () => void 
 
 /** Pull requests: who has them open and for how long, the ones an owner closed, and one act that marks the verified drafts ready. */
 function Board({ id, v, tick, done }: { id: string; v: WideView; tick: number; done: () => void }): ReactElement | null {
-  const r = useItems(id, { place: "in", state: "ended" }, tick);
+  const r = useItems(id, { place: "in", state: "ended" }, tick, Infinity); // every page: the button marks them all
   const { busy, said, act } = useAct(done);
   const started = v.stage === "rolling" || v.stage === "held" || v.stage === "done";
   if (!started) return null;
@@ -610,6 +614,9 @@ export function StopBlock({ id, v, done }: { id: string; v: WideView; done: () =
   );
 }
 
+/** A repository may hold several lines (one for each answered run, and its change): named once. */
+const repoNames = (lines: readonly UndoLine[]): string[] => [...new Set(lines.map((l) => l.repo))];
+
 // ---- taking it back: what undoing each repository would do, and doing it through the run's own undo ----
 function TakeBack({ id, v }: { id: string; v: WideView }): ReactElement | null {
   const [plan, setPlan] = useState<UndoLine[] | null>(null);
@@ -627,9 +634,18 @@ function TakeBack({ id, v }: { id: string; v: WideView }): ReactElement | null {
       <p className="lk-f2 lk-sm">Taking a repository back reverts its merged commits on a new branch, or deletes its local branch. It never pushes, leaves the remote branch alone and leaves the pull request open.</p>
       {plan === null ? (busy ? <Loading what="Reading what each repository holds" rows={2} /> : <Said said={said} />) : plan.length === 0 ? <p className="lk-f2 lk-sm">There is nothing to take back yet.</p> : (
         <>
-          <Grid label="What taking it back would do" columns={columns} rows={plan} rowId={(l) => l.repo} />
+          <Grid label="What taking it back would do" columns={columns} rows={plan} rowId={(l) => `${l.repo} ${l.run_id}`} />
           {!applied && plan.some((l) => l.can) ? (
-            <div className="lk-acts"><Button kind="harm" disabled={busy} onClick={() => void act(async () => { const r = await undoWide(id, { apply: true }); setPlan(r.plan); setApplied(true); const n = r.plan.filter((l) => l.can).length; return `Taken back in ${n} of ${plural(r.plan.length, "repository", "repositories")}. The pull requests are still open.`; })}>{`Take back ${plural(plan.filter((l) => l.can).length, "repository", "repositories")}`}</Button></div>
+            <div className="lk-acts"><Button kind="harm" disabled={busy} onClick={() => void act(async () => {
+              // only what the list showed as takeable: a repository that finished since it was read was not shown, so it stays
+              const shown = repoNames(plan.filter((l) => l.can)), r = await undoWide(id, { apply: true, repos: shown });
+              const all = [...r.plan, ...plan.filter((l) => !shown.includes(l.repo))];
+              setPlan(all); setApplied(true);
+              // a repository with one failed line (it still has a command to run) is not taken back, whatever its other lines say
+              const failed = repoNames(r.plan.filter((l) => !l.can && l.command !== null));
+              const back = repoNames(r.plan.filter((l) => l.can)).filter((x) => !failed.includes(x));
+              return `Taken back in ${back.length} of ${plural(repoNames(all).length, "repository", "repositories")}. The pull requests are still open.`;
+            })}>{`Take back ${plural(repoNames(plan.filter((l) => l.can)).length, "repository", "repositories")}`}</Button></div>
           ) : null}
           <Said said={said} />
         </>

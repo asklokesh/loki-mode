@@ -32,5 +32,20 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": true,
-  "remove_instead": null
+  "remove_instead": null,
+  "permissions": [
+    "A short-lived token that may start the named workflow and read its runs."
+  ],
+  "on_failure": [
+    {
+      "when": "The workflow's run cannot be identified or its end is not known: it is reported as unsure and no second run is started.",
+      "then": "held"
+    }
+  ],
+  "resumes": [
+    "A resumed deploy watches the run it already started and starts no other."
+  ],
+  "stops": [
+    "It stops when more than one run could be the one it started."
+  ]
 }
