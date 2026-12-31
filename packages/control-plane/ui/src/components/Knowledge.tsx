@@ -10,7 +10,7 @@ import { BuiltChapters } from "./Book";
 import { CouldNotRead } from "./Holes";
 import { hasLocalRehearsalLearning, Learning, LocalRehearsalLearning, OfflineLearning } from "./Learning";
 import { KnowledgeFolder } from "./KnowledgeFolder";
-import { SystemMap } from "./SystemMap";
+import { repoId, SystemMap } from "./SystemMap";
 import { firstSentence } from "./QuestionCard";
 import { Tile, Tiles } from "./Chart";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
@@ -135,8 +135,7 @@ export function KnowledgeView({ sources, map, scope, facts, err, loading, busy, 
 const errOf = (e: unknown): { status: number; message: string } => ({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message });
 /** The sources named for one repository. */
 export const mineOf = (repo: string, sources: readonly KnownSource[]): KnownSource[] => {
-  const id = (s: string): string => s.toLowerCase().replace(/^(?:github:|github\.com\/)/, "");
-  const exact = sources.filter((x) => (x.kind === "code" || x.kind === "code_host") && id(x.name) === id(repo));
+  const exact = sources.filter((x) => (x.kind === "code" || x.kind === "code_host") && repoId(x.name) === repoId(repo));
   return exact.sort((a, b) => Number(a.kind !== "code") - Number(b.kind !== "code"));
 };
 

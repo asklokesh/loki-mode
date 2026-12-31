@@ -26,17 +26,21 @@ function From({ at }: { at: Source }) {
   return <span className="lk-line lk-f3 lk-xs">{at.repo} · {at.path}{at.line ? `:${at.line}` : ""} · {at.date ? <Time at={at.date} /> : "age unknown"}</span>;
 }
 
+/** One repository under either of its source names, a checkout's or the code host's (github:owner/repo). */
+export const repoId = (s: string): string => s.toLowerCase().replace(/^(?:github:|github\.com\/)/, "");
+
 /** The map, pure in its props. scope: one repository's name. */
 export function SystemMapRows({ map, scope }: { map: SystemMapData; scope?: string }) {
   const [limit, setLimit] = useState(PAGE), [gaps, setGaps] = useState(PAGE);
   const byId = new Map(map.nodes.map((n) => [n.id, n]));
-  const links = map.links.filter((l) => !scope || l.source.repo === scope || byId.get(l.from)?.repo === scope || byId.get(l.to)?.repo === scope);
+  const mine = (r: string | undefined): boolean => !!r && !!scope && repoId(r) === repoId(scope);
+  const links = map.links.filter((l) => !scope || mine(l.source.repo) || mine(byId.get(l.from)?.repo) || mine(byId.get(l.to)?.repo));
   const ends = new Set(links.flatMap((l) => [l.from, l.to]));
   const order = Object.keys(KINDS);
-  const nodes = map.nodes.filter((n) => !scope || n.repo === scope || ends.has(n.id))
+  const nodes = map.nodes.filter((n) => !scope || mine(n.repo) || ends.has(n.id))
     .sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.name.localeCompare(b.name));
-  const unread = map.unread.filter((u) => !scope || u.repo === scope);
-  const read = !map.repos || (scope ? map.repos.includes(scope) : map.repos.length > 0);
+  const unread = map.unread.filter((u) => !scope || mine(u.repo));
+  const read = !map.repos || (scope ? map.repos.some(mine) : map.repos.length > 0);
   return (
     <div className="lk-rows">
       <p className="lk-f3 lk-xs">{!read ? "No connected repository that you can open was read for this map."

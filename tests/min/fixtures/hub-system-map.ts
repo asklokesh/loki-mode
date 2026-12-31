@@ -45,6 +45,11 @@ ok(!marked.includes("<img") && marked.includes("&lt;img"), "repository text in t
 const why = draw(IncidentRows, { read: { status: "partial", incidents: [{ ...row, id: bad, service: bad }], why: [bad] } });
 ok(!why.includes("<img"), "incident text is drawn as text");
 
+// One repository's page shows what its code host source found too. Planted: SystemMapRows compares the two source names as written.
+const at = { repo: "github:o/r", path: "teams", line: 0, date: null };
+const scoped = draw(SystemMapRows, { scope: "o/r", map: { nodes: [{ id: "t", kind: "team", name: "team-x", repo: at.repo, source: at }], links: [], unread: [{ repo: at.repo, path: null, why: "gh refused" }] } });
+ok(scoped.includes("team-x") && scoped.includes("gh refused"), "a repository page keeps the rows and refusals of its code host source");
+
 // A reader who may not open a repository sees none of its nodes.
 const scratch = mkdtempSync(join(tmpdir(), "loki-system-map-"));
 const repo = join(scratch, "hidden-repo");
