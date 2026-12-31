@@ -1488,6 +1488,10 @@ HAIKU_LABEL="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])
 scan="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(" ".join(c["result"] for c in json.load(open(sys.argv[1]))["checks"] if c["name"]=="security scan"))' "$RUNDIR/receipt.json" 2>/dev/null)"
 [ "$scan" = "pass" ] && ok "high tier through the bundle: the security scan ran and passed" || { bad "high tier through the bundle: security scan result '$scan'"; printf '%s\n' "$OUT" | grep -E '^(Outcome|NOT PROVEN)' | sed 's/^/    | /'; }
 grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && ok "high tier through the bundle: VERIFIED" || bad "high tier through the bundle: not VERIFIED"
+# A claude run's reviewer is the read-only claude CLI call (runner/providers.ts reviewArgv), and its receipt says same vendor, defaulted.
+rvb="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r = json.load(open(sys.argv[1])).get("review") or {}; print(r.get("provider"), r.get("vendor_differs"), r.get("same_vendor"), r.get("defaulted"))' "$RUNDIR/receipt.json" 2>/dev/null)"
+[ "$rvb" = "claude False True True" ] && grep '^review ' "$T/high-argv.log" | grep -F -- '--allowedTools Read,' | grep -F -- '--permission-mode dontAsk' | grep -qF -- '--output-format json' \
+    && ok "claude high tier: the reviewer gets the read-only argv and the receipt says same vendor, defaulted" || bad "claude review: receipt '$rvb', argv $(grep -c '^review ' "$T/high-argv.log" 2>/dev/null) line(s)"
 if python3 -m pytest --version >/dev/null 2>&1; then
     py_engine calc.py
     [ "$(outcome)" = "VERIFIED" ] && ok "python, no dependency manifest: impacted pytest passed, VERIFIED" || { bad "python, no dependency manifest: outcome '$(outcome)', not VERIFIED"; printf '%s\n' "$NOTES" | sed 's/^/    np | /'; }

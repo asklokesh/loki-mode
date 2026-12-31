@@ -3218,6 +3218,27 @@ await leg("a person held to one repository reads no card, note or shared view of
   own.close(); other.close();
 });
 
+await leg("handed_to=me lists a goal for the person who has it now and nobody else, until they start it in that repository", async () => {
+  const u = mk({ token: OWNER, tenancy: true, queue: true }), db = u.db, sq = db.$client, k = tenants(db);
+  const { handOver } = await import(join(CP, "server/routes/queue.ts"));
+  ten.createUser(db, { id: "cyd" }); ten.setMembership(db, { orgId: "acme", userId: "cyd", role: "operator" });
+  const cyd = ten.createToken(db, { orgId: "acme", name: "cyd-laptop", userId: "cyd" }).token;
+  const goal = (id: string, by: string, repo = "acme/api") => sq.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, created_at, updated_at, org_id) values (?, 'goal', ?, ?, ?, ?, 'queued', ?, ?, 'acme')")
+    .run(id, repo, id, JSON.stringify({ by, local_goal: { agreement: { goal_sha256: "b".repeat(64) } } }), id, new Date().toISOString(), new Date().toISOString());
+  const listed = async (tok: string) => ((await call(u, "GET", "/v1/queue/items?handed_to=me", { tok })).json.items as { id: string }[]).map((i) => i.id);
+  const everyone = async () => [await listed(k.alice.token), await listed(k.ada.token), await listed(cyd), await listed(k.vic.token), await listed(k.bob.token), await listed(OWNER)];
+  goal("g-goes", "alice");
+  eq(handOver(sq, "g-goes", { to: "ada" }).status, 200, "A to B");
+  eq(await everyone(), [[], ["g-goes"], [], [], [], []], "only the recipient sees it");
+  eq(handOver(sq, "g-goes", { to: "cyd" }).status, 200, "B to C");
+  eq(await everyone(), [[], [], ["g-goes"], [], [], []], "only the last recipient sees it");
+  goal("g-elsewhere", "cyd", "acme/web");
+  eq(await listed(cyd), ["g-goes"], "the same words in another repository are not its start");
+  goal("g-started", "cyd");
+  eq(await listed(cyd), [], "their own start of the same goal in that repository takes it off the list");
+  u.close();
+});
+
 await leg("a goal handed over and started again refuses a second handover of the old request and names the new one", async () => {
   const u = mk({ token: OWNER, tenancy: true }), db = u.db, sq = db.$client, at = new Date().toISOString();
   tenants(db);
