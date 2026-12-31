@@ -5,6 +5,57 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.127.0 - Check pull requests on more code hosts, take one over yourself, and see the Hub's health
+
+### What changes for you
+
+- These old names are gone. Each one exits 2 and names what to use: `loki run` (use `loki start`), `loki factory` (`loki start -v`), `loki serve` and `loki api` (`loki control serve`), `loki share` (`loki receipt share <run id>`). Change scripts that still call them.
+- A stopped run no longer starts over because you changed the agent. It stops with exit 2, names the agent it used and says how to go on, or how to start over with `--fresh`.
+- `loki control signals source-add` needs `--yes` to replace a source of the same name.
+- A run whose total cost is not known shows as unknown in `loki status --json` and `loki runs`, not as a figure worked out again.
+- A test suite that passes but leaves no report counts as not checked.
+
+### Pull requests
+
+- `loki verify-pr` takes pull requests on GitLab, Forgejo, Bitbucket Cloud and Azure DevOps as well as GitHub. Linked issues are read on GitHub only.
+- Put the label `loki-hands-off` on a pull request to work on it yourself. Loki starts nothing new there until you remove it.
+- Ask why on a pull request, and the answer comes from that run's record.
+- `loki verify-pr` and a planted run write a statement signed with your machine's key. `loki verify --pubkey KEY FILE` reads it, and `tools/statement-verify.py` checks it with only Python installed.
+- Changed database migrations are read by rules when a change is checked.
+
+### In the Hub
+
+- Settings shows the Hub's own health, problems first, each with its next step.
+- The start preview shows the agreement, and a term nobody gave reads "not given".
+- The plan review and the work page show who and what a change reaches.
+- On a goal, the owner can challenge a result and decide a proposed runbook change.
+- A missed production result stays open, says why and proposes a repair. Nothing starts until a person accepts it.
+- An incident whose recovery nobody measured comes back after 24 hours for a person to confirm.
+- A fact Loki learned has an owner, a review date and a last day you can change.
+- Metrics has a scorecard. A figure without enough data says so.
+- Repairs for keyboard and screen reader use on many screens.
+
+### Many repositories and older systems
+
+- `loki wide` can go on after a stop, and an owner's no gets a clear choice: send it anyway or leave it out.
+- A waiting pull request of a wide change is brought up to date when it conflicts with its base.
+- COBOL, copybook and JCL repositories get the list of what a change reaches, and the question before the build. The list follows calls, copybooks and tables further.
+- A change package for SAP, Salesforce or the mainframe says what was not checked, what was not read and the way back.
+
+### Running it for a team
+
+- `loki control copy` refuses while a Hub is running, counts every copied table on both sides, and leaves the old file stopped.
+- A worker asked to leave finishes the item it holds.
+- `loki control upgrade-preview` lists what an upgrade would change in the store. `loki control leave` helps you take your records out.
+- A copy of the Hub carries the public keys its receipts are checked with, so it can be checked on another computer.
+- After a Postgres failover that lost records, the Hub stops once, also when a second Hub shares the database.
+
+### Fixed
+
+- `loki modernize region`, `loki modernize retire` and `loki modernize <repo> --assess` reach their command.
+- `loki tour --delivery` no longer waits three minutes each time it starts an app.
+- The npm package is smaller.
+
 ## v13.126.0 - Connect your company's tools, revoke access from the Hub, and see what a change reaches
 
 ### What changes for you
