@@ -1882,6 +1882,8 @@ for (const command of ["cargo test --test jest", "go test ./... && npx vitest ru
   expect("CC3 a full commit id or an exact version gets a note and no hold", fixed.every(([, , r]) => !held(r) && r.notes.some((x: string) => x.includes("on a pinned version would fail if moved"))), JSON.stringify(fixed.filter(([, , r]) => held(r)).map(([n, ref]) => [n, ref])));
   const tag = await judge(changes[0]![1], calling("v3"), { target: "main" });
   expect("CC4 a tag the merge does not move is noted and does not hold", !held(tag) && tag.notes.some((x: string) => x.includes("another tag or branch")), JSON.stringify([tag.verdict, tag.notes]));
+  const unsure = await Promise.all(changes.flatMap(([name, after]) => [undefined, "v3"].map(async (target) => [name, target, await judge(after, calling("v3"), target ? { target } : {})] as const)));
+  expect("CC4b @v3 holds for each of the six changes when the merge target is not known, or is v3 itself", unsure.every(([, , r]) => held(r)), JSON.stringify(unsure.filter(([, , r]) => !held(r)).map(([n, t]) => [n, t ?? "no target"])));
   const inherit = await judge(changes[3]![1], calling("main", "secrets: inherit"));
   const already = await judge(changes[0]![1], calling("main"), { before: changes[0]![1]! + "# was so before\n" });
   expect("CC5 secrets: inherit raises no secret problem, and a mismatch already at the base does not hold", !held(inherit) && !held(already) && inherit.notes.some((x: string) => x.includes("callers of the changed workflows")), JSON.stringify([inherit.verdict, inherit.obstacle, already.verdict, already.obstacle]));
