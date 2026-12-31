@@ -1777,7 +1777,7 @@ function addressReply(c: Pick<OpenComment, "kind" | "id" | "url"> & { key?: stri
 }
 /** The reply to a question. The answer is a model's words from untrusted text: it keeps no mark of its own, names no path of this machine, mentions nobody and starts no line with a command. */
 export function answeredReply(c: Pick<OpenComment, "kind" | "url" | "key" | "read">, runId: string, answer: string, filesHere: boolean, repoDir: string): string {
-  const said = noLocalPaths(answer, repoDir).replace(/<!/g, "<\u200b!").replace(/-->/g, "--\u200b>").replace(/@(?=[A-Za-z0-9])/g, "@\u200b").replace(/^([ \t]*)\//gm, "$1\u200b/").trim();
+  const said = noLocalPaths(answer, repoDir).replace(/<!/g, "<\u200b!").replace(/--(!?)>/g, "--\u200b$1>").replace(/@(?=[A-Za-z0-9])/g, "@\u200b").replace(/^([ \t]*)\//gm, "$1\u200b/").trim();
   const link = c.key !== undefined && /^https:\/\/github\.com\//.test(c.url) ? `\n\nRe: ${c.url}` : "";
   return `From the record of run ${runId}. Nothing was checked again for this answer.${filesHere ? "" : " The run's own files were not here, so this rests on the receipt comment and the diff."}\n\n${said}${link}\n${c.key !== undefined ? itemMark(c.key) : ANSWERED_MARK}${c.read ? readMark(c.read) : ""}\n`;
 }
