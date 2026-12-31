@@ -28,8 +28,11 @@ function docOf(org: string, name: string, sealed: string): Doc | null {
 const tokenName = (serverId: string): string => `tool_tokens/${serverId}`;
 export function readToken(sqlite: Database, org: string, serverId: string): { doc: Doc; version: number; expiresAt: string | null } | null {
   const row = sqlite.query("select sealed, version, expires_at from tool_tokens where org_id = ? and server_id = ?").get(org, serverId) as { sealed: string; version: number; expires_at: string | null } | null;
-  const doc = row ? docOf(org, tokenName(serverId), row.sealed) : null;
-  return row && doc ? { doc, version: Number(row.version), expiresAt: row.expires_at } : null;
+  if (!row || !row.sealed) return null;
+  const doc = docOf(org, tokenName(serverId), row.sealed);
+  // A stored token this Hub cannot open is not an absent one: a caller that took it for none would replace it.
+  if (!doc) throw new Error("A stored token cannot be opened with this Hub's secrets key. Hubs that share a database must share the key.");
+  return { doc, version: Number(row.version), expiresAt: row.expires_at };
 }
 /** With ifVersion it writes only while the stored version equals it; false: another server wrote first, or the token was dropped. */
 export function writeToken(sqlite: Database, org: string, serverId: string, doc: Doc, expiresAt: string | null, ifVersion?: number): boolean {
