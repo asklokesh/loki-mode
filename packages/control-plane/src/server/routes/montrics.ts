@@ -698,7 +698,7 @@ export function mount(ctx: RouteCtx): void {
     });
     const held = coverage?.unclassified;
     const more = csvScope(a, ["org", "team", "repo", "goal", "model", "person", "stand"]);
-    const line = (values: (string | number | null)[]): string => [...values, ...more.map(([, v]) => v)].map(cell).join(",") + "\n";
+    const line = (values: (string | number | null)[]): string => [...values, ...more.map(([k, v]) => (k === "scope_stand" ? "" : v))].map(cell).join(",") + "\n";
     const unclassified = held ? line(["unclassified_change_activity", "Unclassified Change reports", held.count,
       "Excluded from deployment and recovery counts", held.first_at, held.last_at, unclassifiedReason]) : "";
     const got = acceptedFor(db, c, a);
