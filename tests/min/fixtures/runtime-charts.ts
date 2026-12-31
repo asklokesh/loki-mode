@@ -46,6 +46,11 @@ try {
   const wakeDoc = wake.out.split(/^---$/m).find((d) => /^kind: CronJob$/m.test(d)) ?? "";
   check("jobs wake on: one CronJob on the written schedule", wake.code === 0 && (wake.out.match(/^kind: CronJob$/gm) ?? []).length === 1 && /schedule: "\*\/5 \* \* \* \*"/.test(wakeDoc), wake.out);
   check("jobs wake on: it posts to the Hub service /v1/jobs/read with the token from the control token Secret", /\/v1\/jobs\/read/.test(wakeDoc) && /-controlplane:/.test(wakeDoc) && /name: r-autonomi-control-token/.test(wakeDoc) && /secretKeyRef/.test(wakeDoc), wakeDoc);
+  check("jobs wake on: the pod meets the restricted standard", /runAsNonRoot: true/.test(wakeDoc) && /allowPrivilegeEscalation: false/.test(wakeDoc) && /RuntimeDefault/.test(wakeDoc), wakeDoc);
+  const long = run(["template", "a-release-name-of-forty-five-characters-long", A, "--set", "jobs.wake.enabled=true", "--set", "jobs.wake.schedule=*/5 * * * *", "--set", "imagePullSecrets[0].name=regcred"]);
+  const longDoc = long.out.split(/^---$/m).find((d) => /^kind: CronJob$/m.test(d)) ?? "";
+  const longName = longDoc.match(/^  name: (\S+)$/m)?.[1] ?? "";
+  check("jobs wake on: a long release gives a CronJob name of 52 characters or less, and the pull secret is carried", longName.length > 0 && longName.length <= 52 && /- name: regcred/.test(longDoc), `${longName} ${long.out}`);
   const wakeBare = run(["template", "r", A, "--set", "jobs.wake.enabled=true"]);
   check("jobs wake on with no schedule fails with the sentence", wakeBare.code !== 0 && /jobs\.wake\.enabled needs jobs\.wake\.schedule/.test(wakeBare.out), wakeBare.out);
   const cp = run(["template", "r", C, ...HUB]).out;
