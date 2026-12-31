@@ -73,10 +73,11 @@ const cwd = process.cwd();
 process.chdir(TMP!);
 try {
   goodKey();
-  for (const [name, o, want] of [["VERIFIED", { issue: true }, 0], ["TESTED", { issue: false }, 4], ["a limit", { issue: true, sideBase: "release" }, 4]] as const) {
+  expect("a path with a space or a quote is printed as one argument", vp.checkLine("/a b/it's.json").includes(`--pubkey KEY '/a b/it'\\''s.json'.`) && vp.checkLine("/a/b.json").includes("--pubkey KEY /a/b.json."), vp.checkLine("/a b/it's.json"));
+  for (const [name, o, want, verdict] of [["VERIFIED", { issue: true }, 0, "VERIFIED"], ["TESTED", { issue: false }, 4, "TESTED"], ["a limit", { issue: true, sideBase: "release" }, 4, "VERIFIED"]] as const) {
     const r = await check(o);
     const got = existsSync(r.path) ? await verified(r.path) : null;
-    expect(`the statement of ${name} checks with exit ${want}`, got === want && r.text.includes(`Signed record: ${r.path} (key `) && r.text.includes(`loki verify --pubkey KEY ${r.path}`), `exit ${got}, ${r.result.verdict}, limit ${r.result.limit}: ${r.text}${r.said}`);
+    expect(`the statement of ${name} checks with exit ${want}`, got === want && r.result.verdict === verdict && (name !== "a limit" || !!r.result.limit) && r.text.includes(`Signed record: ${r.path} (key `) && r.text.includes(`loki verify --pubkey KEY ${r.path}`), `exit ${got}, ${r.result.verdict}, limit ${r.result.limit}: ${r.text}${r.said}`);
   }
   const json = await check({ issue: true }, undefined, ["--json"]);
   expect("--json prints the result alone and still writes the statement", JSON.stringify(JSON.parse(json.text)) === JSON.stringify(json.result) && existsSync(json.path), json.text);
