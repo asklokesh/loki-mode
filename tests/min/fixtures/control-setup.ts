@@ -113,6 +113,33 @@ await leg("U4 each state has its own sentence: reading, not signed in, not on th
   for (const l of ["12 files: vitest in web, pytest in api", "npm ci, install scripts off", FIT[0]!]) has(card(), l);
   for (const [t, want] of [["acme/api", "acme/api"], [" https://github.com/acme/.github/pull/3?x=1 ", "acme/.github"], ["github.com/a/b.git", "a/b"], ["control-plane", null], ["a/..", null], ["a/b c", null], ["https://evil.example/a/b", null]] as const) ok(vs.ownerName(t) === want, `ownerName(${t}) = ${vs.ownerName(t)}`);
 });
+const row = (id: string, o: Record<string, unknown>) => ({ id, pr: 7, kind: "without_hunk", file: `src/${id}.ts`, lines: "3-5", wrong: true, suite: "fail", check: "not_proven", reason: `reason ${id}`, ...o });
+const planted = (o: Record<string, unknown>, st: Record<string, unknown> = {}): string => html(createElement(vs.PlantedView, { onStart: noop, onStop: noop, st: { data: { repo: "acme/api", state: "done", sentence: "The server's own sentence.", prs: 3, prs_done: 3, not_made: 0, rows: [], per_version_s: 40, ...o }, err: null, loading: false, busy: null, said: null, ...st } }));
+const buttons = (h: string): string[] => [...h.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => words(m[1]!).trim());
+const ALWAYS = "Planted versions are easier to catch than real mistakes. Counts, not an accuracy rate. Read a change before you merge it.";
+await leg("P1 planted wrong versions: each state from fixed data, and no Start while busy or running", () => {
+  const none = planted({ state: "none", per_version_s: null, prs: null, prs_done: null, not_made: null });
+  has(none, "Planted wrong versions", "Not run", "It needs Docker", "It calls no AI model and posts nothing.", "Time per version: not measured here yet. The number of versions is known only once it runs.", ALWAYS);
+  ok(buttons(none).join() === "Start", `buttons: ${buttons(none)}`);
+  has(planted({ state: "done" }), "Done", "The server's own sentence.", "Time per version: 40 seconds.", "Pull requests done: 3 of 3", ALWAYS);
+  has(planted({ state: "stopped", prs_done: null }), "Stopped", "Pull requests done: unknown of 3");
+  const running = planted({ state: "running", prs_done: 1 }, { said: "Started." });
+  has(running, "Running", "Pull requests done: 1 of 3", "Started.", ALWAYS); ok(buttons(running).join() === "Stop", `while running: ${buttons(running)}`);
+  const stopping = planted({ state: "stopping" });
+  has(stopping, "Stopping after the version now running"); ok(!buttons(stopping).length, `while stopping: ${buttons(stopping)}`);
+  ok(!buttons(planted({ state: "none" }, { busy: "start" })).includes("Start"), "Start while busy");
+  const no = planted({ state: "no_checkout", say: "No copy of this repository is on this machine." });
+  has(no, "No copy of this repository is on this machine.", ALWAYS); ok(!buttons(no).length, "Start with no checkout");
+  ok(planted({}, { data: null }) === "", "draws without an answer or an error (a 404)");
+});
+await leg("P2 planted wrong versions: null reads unknown, and each row is in its group", () => {
+  const h = planted({ rows: [row("a", { check: "verified", suite: "pass" }), row("b", { suite: "pass" }), row("c", {}), row("d", { wrong: false }), row("e", { wrong: null, pr: null, lines: null, reason: null, suite: null, check: null })] });
+  const text = words(h), titles = ["Wrong, and the Loki check let it through (1)", "Wrong, and the tests let it through (1)", "Other wrong ones (1)", "Not shown wrong (1)", "Unknown (1)"];
+  const at = titles.flatMap((t, i) => [text.indexOf(t), text.indexOf(`src/${"abcde"[i]}.ts`)]);
+  ok(at.every((n, i) => n >= 0 && (!i || n > at[i - 1]!)), `rows are not under their groups: ${at} in ${text}`);
+  has(h, "#unknown, without_hunk, src/e.ts, lines unknown: unknown");
+  ok((h.match(/<details/g) ?? []).length === 1, "one details");
+});
 (globalThis as Record<string, unknown>).location ??= { hash: "", origin: "http://127.0.0.1", hostname: "127.0.0.1", reload: () => undefined }; // Home reads its address
 const homeView = (o: Record<string, unknown>): string => html(createElement(HomeView, { needs: { a: { items: [], total: 0, next_cursor: null, can: { answer: true }, others: 0 }, error: null, loading: false, onRetry: noop, onDone: noop }, running: { rows: [], asOf: null, error: null, onRetry: noop }, done: { rows: [], asOf: null, error: null, onRetry: noop }, total: 0, canStart: true, repos: ["acme/api"], onStarted: noop, onMore: noop, ...o }));
 await leg("U5c what is missing is one sentence, and a proposal is text that fills the box, or a link for a known hole", async () => {

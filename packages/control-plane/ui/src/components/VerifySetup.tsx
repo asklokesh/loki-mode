@@ -1,9 +1,9 @@
 // The "Loki verify on pull requests" card of a repository's page: is its file there (GET /v1/verify-pr/setup), and if not, the file that turns it
 // on and the three steps to a first result, with no terminal. New file beside Repo.tsx: the card has its own loading, error and copy state, and
-// Get started points at it. VerifySetupView is pure in its props so a test draws each state from fixed data; VerifySetup loads. It writes
-// nothing: the person adds the file on GitHub.
+// Get started points at it. VerifySetupView is pure in its props so a test draws each state from fixed data; VerifySetup loads. The setup part
+// writes nothing: the person adds the file on GitHub. The "Planted wrong versions" part (PlantedView) starts and stops a run on the Hub's machine.
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { authToken, base, HttpError, notServed } from "../api";
+import { authToken, base, HttpError, notServed, sendJson } from "../api";
 import { plainScope, releaseLine } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, useRoute, withQuery } from "../lib/router";
@@ -72,11 +72,70 @@ function Fit({ lines }: { lines: readonly string[] }) {
   );
 }
 
-export interface SetupViewProps { selectedPr?: string; repo: string; st: SetupState; noAction: boolean; onNoAction: (on: boolean) => void; onRefresh: () => void; onOpen?: () => void; /** draw it with the panel open */ startOpen?: boolean }
+/** One planted version of GET /v1/verify-pr/planted. null is not known. */
+export interface PlantedRow { id: string | number; pr: number | null; kind: string | null; file: string | null; lines: string | number | null; wrong: boolean | null; suite: "pass" | "fail" | null; check: string | null; reason: string | null }
+export type Planted =
+  | { state: "no_checkout"; say: string }
+  | { state: "none" | "running" | "stopping" | "stopped" | "done"; repo: string; sentence: string; prs: number | null; prs_done: number | null; not_made: number | null; rows: PlantedRow[]; per_version_s: number | null };
+/** said: what the last Start or Stop answered. busy: that request, or the read after it, is on its way. */
+export interface PlantedState { data: Planted | null; err: ReactNode; loading: boolean; busy: "start" | "stop" | null; said: string | null }
+
+const PLANTED_WORD = { no_checkout: "No checkout", none: "Not run", running: "Running", stopping: "Stopping", stopped: "Stopped", done: "Done" } as const;
+/** Each row is in the first group that takes it. */
+const PLANTED_GROUPS: [string, (r: PlantedRow) => boolean][] = [
+  ["Wrong, and the Loki check let it through", (r) => r.wrong === true && r.check === "verified"],
+  ["Wrong, and the tests let it through", (r) => r.wrong === true && r.check !== "verified" && r.suite === "pass"],
+  ["Other wrong ones", (r) => r.wrong === true && r.check !== "verified" && r.suite !== "pass"],
+  ["Not shown wrong", (r) => r.wrong === false],
+  ["Unknown", (r) => r.wrong !== true && r.wrong !== false],
+];
+const known = (v: string | number | null | undefined): string => (v === null || v === undefined || v === "" ? "unknown" : String(v));
+
+/** "Planted wrong versions", pure in its props. Draws nothing before the first answer, and nothing from a Hub without the route. */
+export function PlantedView({ st, onStart, onStop }: { st: PlantedState; onStart: () => void; onStop: () => void }) {
+  const d = st.data;
+  if (!d && !st.err) return null;
+  const run = d && d.state !== "no_checkout" ? d : null;
+  const state = d ? PLANTED_WORD[d.state] : "Not read";
+  const canStart = !!run && (run.state === "none" || run.state === "stopped" || run.state === "done");
+  return (
+    <section className="lk-field" aria-label="Planted wrong versions" data-testid="planted">
+      <h3 className="lk-label">Planted wrong versions</h3>
+      <p className="lk-line"><StateWord word={state} weight={state === "Running" || state === "Stopping" ? undefined : "quiet"} /></p>
+      {st.err ? <p className="lk-text" role="alert">{st.err}</p> : null}
+      {d?.state === "no_checkout" ? <p className="lk-text lk-long">{d.say}</p> : null}
+      {run?.sentence ? <p className="lk-text lk-long">{run.sentence}</p> : null}
+      {run && run.state !== "none" ? <p className="lk-f2">Pull requests done: {known(run.prs_done)} of {known(run.prs)}{run.not_made === 0 ? "" : `. Versions not made: ${known(run.not_made)}`}</p> : null}
+      {canStart ? <>
+        <p className="lk-text">Loki makes wrong versions of merged pull requests on purpose, then counts which ones the tests and the Loki check let through. It needs Docker on the machine that serves the Hub. It calls no AI model and posts nothing.</p>
+        <p className="lk-f2">Time per version: {run.per_version_s === null || run.per_version_s === undefined ? "not measured here yet" : `${run.per_version_s} seconds`}. The number of versions is known only once it runs.</p>
+        <div><Button small className="lk-tap" busy={!!st.busy || st.loading} onClick={onStart}>{st.busy === "start" ? "Starting" : "Start"}</Button></div>
+      </> : null}
+      {run?.state === "running" ? <div><Button small className="lk-tap" busy={!!st.busy || st.loading} onClick={onStop}>Stop</Button></div> : null}
+      {run?.state === "stopping" ? <p className="lk-text">Stopping after the version now running</p> : null}
+      <p className="lk-text lk-long" role="status">{st.said}</p>
+      {run && run.rows.length ? (
+        <details><summary className="lk-tap">Versions ({run.rows.length})</summary>
+          {PLANTED_GROUPS.map(([title, takes]) => {
+            const rows = run.rows.filter(takes);
+            return rows.length ? (
+              <section key={title}><h4 className="lk-label">{`${title} (${rows.length})`}</h4>
+                <ul>{rows.map((r) => <li key={r.id} className="lk-text lk-long">{`#${known(r.pr)}, ${known(r.kind)}, `}<span className="lk-mono">{known(r.file)}</span>{`, lines ${known(r.lines)}: ${known(r.reason)}`}</li>)}</ul>
+              </section>
+            ) : null;
+          })}
+        </details>
+      ) : null}
+      <p className="lk-f2">Planted versions are easier to catch than real mistakes. Counts, not an accuracy rate. Read a change before you merge it.</p>
+    </section>
+  );
+}
+
+export interface SetupViewProps { /** the "Planted wrong versions" part, drawn for a repository with a name */ planted?: ReactNode; selectedPr?: string; repo: string; st: SetupState; noAction: boolean; onNoAction: (on: boolean) => void; onRefresh: () => void; onOpen?: () => void; /** draw it with the panel open */ startOpen?: boolean }
 
 /** The row, pure in its props: one line with the state (On, Off) and the act that opens the panel with the file. repo is what the page calls the repository; a name with no owner is said plainly
  *  and nothing is asked of GitHub. onOpen: the person went to GitHub with one of the panel's links. */
-export function VerifySetupView({ selectedPr, repo, st, noAction, onNoAction, onRefresh, onOpen, startOpen = false }: SetupViewProps) {
+export function VerifySetupView({ planted, selectedPr, repo, st, noAction, onNoAction, onRefresh, onOpen, startOpen = false }: SetupViewProps) {
   const slug = ownerName(repo), otherHost = !slug && repo.trim().split("/").length > 2;
   const d = !slug || st.err || st.loading ? null : st.data, on = d?.installed ?? null;
   const [panel, setPanel] = useState(startOpen);
@@ -131,6 +190,7 @@ export function VerifySetupView({ selectedPr, repo, st, noAction, onNoAction, on
         <Preview key={slug + ":" + (selectedPr ?? "")} repo={slug} selectedPr={selectedPr} />
       </> : null}
       {d && on ? <div><Button small className="lk-tap" href={checks}>See its results on Pull request checks</Button></div> : null}
+      {slug ? planted : null}
       {panel && d ? (
         <SidePanel label="Loki verify on pull requests" title="Loki verify on pull requests" onClose={() => setPanel(false)} foot={on ? <Button href={checks}>See its results</Button> : undefined}>
           {!on ? (
@@ -254,7 +314,8 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
 }
 
 /** Loads the card on mount, on Refresh, and when the person comes back from GitHub after opening one of the card's links (refresh=1: past the answer the server
- *  keeps for a minute; each read asks GitHub twice, so never on a timer). An answer for another repository is dropped. */
+ *  keeps for a minute; each read asks GitHub twice, so never on a timer). The planted part is read on mount, on Refresh and after Start or Stop, never on a
+ *  timer. An answer for another repository is dropped. */
 export function VerifySetup({ repo }: { repo: string }) {
   return <SetupRead key={repo} repo={repo} />;
 }
@@ -264,6 +325,36 @@ function SetupRead({ repo }: { repo: string }) {
   const [st, setSt] = useState<SetupState>({ data: null, err: null, loading: true });
   const [pick, setPick] = useState<boolean | null>(null); // the switch as the person set it; until then it is the kind of file the repository has
   const seq = useRef(0), busy = useRef(false), away = useRef(false), slug = ownerName(repo);
+  const [planted, setPlanted] = useState<PlantedState>({ data: null, err: null, loading: true, busy: null, said: null });
+  const plantedSeq = useRef(0), acting = useRef(false);
+  const readPlanted = useCallback(async (): Promise<void> => {
+    if (!slug) return;
+    const my = ++plantedSeq.current;
+    setPlanted((o) => ({ ...o, loading: true }));
+    try {
+      const data = await hubGet<Planted>(`/v1/verify-pr/planted?repo=${encodeURIComponent(slug)}`, { fresh: true });
+      if (my === plantedSeq.current) setPlanted((o) => ({ ...o, data, err: null, loading: false }));
+    } catch (e) {
+      if (my === plantedSeq.current) setPlanted((o) => ({ ...o, data: null, err: notServed(e) ? null : setupError(e, location.hostname), loading: false }));
+    }
+  }, [slug]);
+  const actPlanted = async (what: "start" | "stop"): Promise<void> => {
+    if (!slug || acting.current) return;
+    acting.current = true;
+    setPlanted((o) => ({ ...o, busy: what, said: null, err: null }));
+    let failed: ReactNode = null;
+    try {
+      const { said } = await sendJson<{ ok: boolean; said: string }>("POST", `/v1/verify-pr/planted${what === "stop" ? "/stop" : ""}`, { repo: slug });
+      setPlanted((o) => ({ ...o, said }));
+    } catch (e) {
+      if (!notServed(e)) failed = setupError(e, location.hostname);
+    }
+    // Read again also after a failure: a request with no answer may still have been taken.
+    await readPlanted();
+    acting.current = false;
+    setPlanted((o) => ({ ...o, busy: null, err: failed ?? o.err }));
+  };
+  useEffect(() => { void readPlanted(); return () => { plantedSeq.current++; }; }, [readPlanted]);
   const load = useCallback((again = false): void => {
     const my = ++seq.current;
     if (!slug) return;
@@ -284,7 +375,7 @@ function SetupRead({ repo }: { repo: string }) {
   useLive(() => { if (away.current && !busy.current) load(true); }, 2_147_483_647);
   const pr = slug && route.hub === "repo" && route.repo && ownerName(route.repo)?.toLowerCase() === slug.toLowerCase()
     ? route.query?.["pr"] : undefined;
-  return <VerifySetupView selectedPr={pr && /^[1-9]\d{0,15}$/.test(pr) && Number.isSafeInteger(Number(pr)) ? pr : undefined} repo={repo} st={st} noAction={pick ?? st.data?.installed?.no_action ?? false} onNoAction={setPick} onRefresh={() => load(true)} onOpen={() => { away.current = true; }} />;
+  return <VerifySetupView selectedPr={pr && /^[1-9]\d{0,15}$/.test(pr) && Number.isSafeInteger(Number(pr)) ? pr : undefined} repo={repo} st={st} noAction={pick ?? st.data?.installed?.no_action ?? false} onNoAction={setPick} onRefresh={() => { load(true); setPlanted((o) => ({ ...o, said: null })); void readPlanted(); }} planted={<PlantedView st={planted} onStart={() => void actPlanted("start")} onStop={() => void actPlanted("stop")} />} onOpen={() => { away.current = true; }} />;
 }
 
 /** Names a repository on GitHub and opens its page, where the check is set up. For a first visit, when the Hub knows no repository yet, or another one. */
