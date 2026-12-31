@@ -11490,9 +11490,8 @@ for ev, props in s["events"].items():
 }
 
 # Transparent cost view (R3): per-run + per-project spend, model routing, and
-# budget status with the 80% warn line. Reuses efficiency_cost.collect_efficiency
-# for the current-run aggregate (single source of truth) and reads .loki/proofs/
-# for persistent per-run history. Honest: prints "not recorded" when cost was
+# budget status with the 80% warn line. Reads .loki/proofs/ for persistent per-run
+# history. Honest: prints "not recorded" when cost was
 # never collected, never a fabricated $0.00.
 cmd_cost() {
     local show_json=false
