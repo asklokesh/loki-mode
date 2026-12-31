@@ -142,4 +142,13 @@ while IFS= read -r l; do
     case "$l" in PASS*) ok "${l#PASS }" ;; FAIL*) bad "${l#FAIL }" ;; esac
 done <<<"$out"
 [ "$(grep -c '^PASS\|^FAIL' <<<"$out")" = 25 ] || bad "expected 25 legs: $out"
+# F1 (engine10/failures.ts): pytest parameters that hold a space keep their own test id, so a new failure is not taken for one the base already had.
+cat > "$T/pyid.ts" <<'TS'
+const f = await import(`${process.env.PROBE_ROOT!}/loki-ts/src/engine10/failures.ts`);
+const red = (p: string): string => `FAILED t.py::test_x[${p}] - assert 1`, ids = f.failIds(`${red("hello world")}\n${red("hello there")}\n2 failed in 1s`);
+const ok = ids.join("|") === "t.py::test_x[hello world]|t.py::test_x[hello there]" && f.sameFailures(red("hello there"), red("hello world"), ["t.py::test_x[hello there]"]).same === false;
+console.log(ok ? "PASS F1 pytest parameters with a space keep their own id" : `FAIL F1 pytest parameters with a space keep their own id ${JSON.stringify(ids)}`);
+TS
+out="$(PROBE_ROOT="$ROOT" bun "$T/pyid.ts" 2>&1)" || bad "pytest id probe crashed: $out"
+case "$out" in PASS*) ok "${out#PASS }" ;; *) bad "${out#FAIL }" ;; esac
 finish

@@ -6,7 +6,10 @@ export interface FailureGroup {
   sample: string; // one raw (unnormalized) reason from the group
   carried?: true; // L025: failed in the previous verify and was not rerun by this quick one; shown in the brief, never compared by the stall rule
 }
-const ID_LINE = /^(?:(?:FAILED|ERROR)\s+(\S+::\S*)(?:\s.*)?|\u25cf\s+(?!Console|Test suite failed)(.+)|not ok \d+ - (.+?)(?:\s+#.*)?|\u2716\s+(?!failing tests:)(.+?)(?:\s+\([\d.]+ms\))?|FAIL\s+(.+)|\u00d7\s+(.+?)(?:\s+\d+(?:\.\d+)?\s*m?s)?)$/;
+/** A pytest id. Its parameters in [] may hold spaces: they end at the "]" before " - <message>" or at the end of the line. */
+const PY_ID = String.raw`\S+?::[^\s\[]*(?:\[(?:.*?\](?=\s+-\s|$)|\S*))?`;
+const ID_LINE = new RegExp(String.raw`^(?:(?:FAILED|ERROR)\s+(${PY_ID})(?:\s.*)?|\u25cf\s+(?!Console|Test suite failed)(.+)|not ok \d+ - (.+?)(?:\s+#.*)?|\u2716\s+(?!failing tests:)(.+?)(?:\s+\([\d.]+ms\))?|FAIL\s+(.+)|\u00d7\s+(.+?)(?:\s+\d+(?:\.\d+)?\s*m?s)?)$`);
+const PY_FAILED = new RegExp(String.raw`^FAILED (${PY_ID}) - (.+)$`);
 /** The runner's own failed-plus-errored count: pytest "N failed, M error", jest/vitest "Tests: N failed", node "fail N". */
 export function failCount(out: string): number | null {
   const n = (s: string, re: RegExp): number => +(s.match(re)?.[1] ?? 0);
@@ -114,7 +117,7 @@ export function errorsById(out: string): Map<string, string[]> {
       else if (m) { if (err.length) add(`${file}::${m[1]!.trim()}`, norm(err.join(" | "))); err = []; } else if (/^\((?:pass|skip|todo)\)|^✓/.test(l)) err = [];
       continue;
     }
-    const py = /^FAILED (\S+::\S*) - (.+)$/.exec(l); if (py) { add(py[1]!, norm(py[2]!)); continue; }
+    const py = PY_FAILED.exec(l); if (py) { add(py[1]!, norm(py[2]!)); continue; }
     // jest "bullet Suite > name", node TAP "not ok N - name", node spec "cross name" (failIds' ids): node's own TAP block by its error (tapError), else the
     // next line that is not another result line, a TAP diagnostic's "message:" value; a TAP failure with no diagnostic at all is recorded as such, so base and head compare on the same footing.
     const g = /^(?:\u25cf\s+(?!Console|Test suite failed)(.+)|not ok \d+ - (.+?)(?:\s+#.*)?|\u2716\s+(?!failing tests:)(.+?)(?:\s+\([\d.]+ms\))?)$/.exec(l);
@@ -194,7 +197,7 @@ export function unstartedSignature(raw: string): string | null {
   const out = stripAnsi(raw), ids = failIds(out); if (ids.length === 0 || startFacts(out).passed) return null;
   const errs = errorsById(out);
   for (const l of out.split("\n").map((x) => x.trim())) { const m = /^(?:ERROR|FAILED) (\S+::.+?) - (.+)$/.exec(l); if (m && !errs.has(m[1]!)) errs.set(m[1]!, [normError(m[2]!)]); }
-  const sigs = new Set<string>(); // failIds stops an id at its first space ("test_x[30, 1]"): such an id matches the whole one it starts
+  const sigs = new Set<string>(); // an id cut at a space matches the whole one it starts
   for (const id of ids) { const e = errs.get(id) ?? [...errs.entries()].find(([k]) => k.endsWith(` > ${id}`) || (k.startsWith(id) && /^\s/.test(k.slice(id.length))))?.[1]; if (!e?.length) return null; sigs.add(e.join(" | ")); if (sigs.size > 1) return null; }
   const sig = [...sigs][0]!;
   return isStartFailure(sig) ? sig.slice(0, 300) : null;
