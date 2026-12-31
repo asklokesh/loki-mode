@@ -789,6 +789,19 @@ const connections = async (store: string): Promise<void> => {
     eq(lib.takeSignIn(db, "st-2"), null, "too old");
   } finally { db.close(); }
 };
+// Plants: app.ts /health reporting the address as given, or controlDb returning it: the same Postgres database spelled with a password reads as another.
+const recognised = async (store: string, spelled: string, other: string): Promise<void> => {
+  const { controlDb, hubIsOurs } = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
+  const app = createApp({ dbPath: store, loopbackOnly: false, token: TOKEN, repoDir: T });
+  try {
+    const h = await (await app.app.request("http://hub/health", { headers: J })).json() as { db?: string };
+    const ours = (at: string) => hubIsOurs({ h, rec: null, port: 1 }, controlDb({ HOME: T, LOKI_CONTROL_DB: at }), { logged: [], throwaway: false });
+    eq([ours(spelled), ours(other)], [true, false], `the store ${h.db}`);
+    ok(!String(h.db).includes("pgsecret"), "no password in the name");
+  } finally { app.close(); }
+};
+await fileLeg("a Hub is recognised by the store it is on, and one on another store is not", () => recognised(join(T, "seen.db"), `${T}/./seen.db`, join(T, "unseen.db")));
+await leg("a Hub on Postgres is recognised however its address is spelled, and one on another database is not", () => { const url = database(); return recognised(url, url.replace("postgres://loki@", "postgresql://loki:pgsecret@"), `${url}_other`); });
 await fileLeg("connections to outside tools: a token opens only for its organisation and name, a stale version writes nothing, a sign-in is taken once", () => connections(join(T, "connect.db")));
 await leg("connections to outside tools on Postgres: the same", () => connections(database()));
 // What a failover to a copy that was behind leaves: the newest audit rows gone and their numbers given again.
