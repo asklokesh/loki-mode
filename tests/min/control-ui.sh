@@ -1138,5 +1138,9 @@ res="$(HOME="$T/tool-connect/home" bun "$ROOT/tests/min/fixtures/tool-connect.ts
 while IFS= read -r l; do case "$l" in PASS\ *) ok "tool sign-in: ${l#PASS }" ;; FAIL\ *) bad "tool sign-in: ${l#FAIL }" ;; esac; done <<< "$res"
 res="$(HOME="$T/tool-items/home" bun "$ROOT/tests/min/fixtures/tool-items.ts" 2>&1)" || bad "tool-items failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
 while IFS= read -r l; do case "$l" in ok\ *) ok "tool items: ${l#ok }" ;; bad\ *) bad "tool items: ${l#bad }" ;; esac; done <<< "$res"
+# A person settles an unsure tool call in the Hub (hub-tool-decide.ts).
+mkdir -p "$T/tool-decide/home"
+res="$(HOME="$T/tool-decide/home" bun "$ROOT/tests/min/fixtures/hub-tool-decide.ts" 2>&1)" || bad "tool-decide failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in ok\ *) ok "tool decide: ${l#ok }" ;; bad\ *) bad "tool decide: ${l#bad }" ;; esac; done <<< "$res"
 
 finish

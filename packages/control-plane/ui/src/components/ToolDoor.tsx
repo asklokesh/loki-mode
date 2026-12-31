@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { HttpError } from "../api";
 import { useRoute } from "../lib/router";
-import { forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, setToolUses, signInTool, testTool, type CatalogRow, type ToolCallsAnswer, type ToolRow, type ToolSave, type ToolsAnswer, type ToolServerRow, type ToolState, type ToolUses } from "../lib/tools";
+import { decideToolCall, forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, setToolUses, signInTool, testTool, type CatalogRow, type ToolCallsAnswer, type ToolRow, type ToolSave, type ToolsAnswer, type ToolServerRow, type ToolState, type ToolUses, type ToolVerdict } from "../lib/tools";
 import { Button, ConfirmDialog, Field, Segmented, Select, SidePanel, Switch, TextField, CopyButton, Tip } from "./Controls";
 import { StateWord, type Weight } from "./LabelWord";
 import { DataTable, FilterBar } from "./Table";
@@ -22,6 +22,59 @@ const stateOf = (s: ToolServerRow): { word: string; weight?: Weight } => (s.remo
 const sentence = (s: ToolServerRow): string => (s.removed || s.state === "working" ? "" : s.do ?? "");
 
 interface Ask { say: string; go: () => void }
+
+const UNSURE = "Sent, no answer came back. It may or may not have happened. It is not sent again until a person says.";
+type Call = ToolCallsAnswer["calls"][number];
+const VERDICT: Record<ToolVerdict, { verb: string; say: string }> = {
+  done: { verb: "It happened", say: "The call is recorded as done. It is never sent again." },
+  not_done: { verb: "It did not happen", say: "The call is recorded as not done. The same call may be sent again." },
+};
+/** The calls of one run, or of every run, and a person's word on an unsure one. After any answer the calls are read again. */
+function useCalls(runId: string | undefined) {
+  const [data, setData] = useState<ToolCallsAnswer | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [said, setSaid] = useState<string | null>(null);
+  const [ask, setAsk] = useState<{ call: Call; verdict: ToolVerdict } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const read = useCallback((live: () => boolean = () => true) => getToolCalls(runId).then((d) => { if (live()) { setData(d); setError(null); } }, (e) => { if (live()) setError(words(e)); }), [runId]);
+  useEffect(() => {
+    let live = true;
+    setData(null); setError(null); setSaid(null); setAsk(null);
+    void read(() => live);
+    return () => { live = false; };
+  }, [read]);
+  const decide = async (): Promise<void> => {
+    if (!ask) return;
+    setBusy(true);
+    try { setSaid((await decideToolCall(ask.call.id, ask.verdict)).say); } catch (e) { setSaid(words(e)); }
+    await read();
+    setAsk(null); setBusy(false);
+  };
+  const buttons = (r: Call): ReactNode => r.outcome === "unsure" && data?.can?.decide === true ? (
+    <span className="lk-acts">{(["done", "not_done"] as const).map((v) => <Button key={v} small aria-label={`${VERDICT[v].verb}: ${r.server}: ${r.tool}`} disabled={busy} onClick={() => setAsk({ call: r, verdict: v })}>{VERDICT[v].verb}</Button>)}</span>
+  ) : null;
+  const dialog: ReactNode = <>
+    {said ? <p className="lk-f2" role="status">{said}</p> : null}
+    {ask ? <ConfirmDialog title={`${VERDICT[ask.verdict].verb}: ${ask.call.server}: ${ask.call.tool}`} say={VERDICT[ask.verdict].say} verb={VERDICT[ask.verdict].verb} busy={busy} onClose={() => setAsk(null)} onConfirm={() => void decide()} /> : null}
+  </>;
+  return { data, error, buttons, dialog };
+}
+
+/** The unsure calls of every run. Nothing is drawn when none waits, or when the Hub does not say. */
+function WaitingCalls() {
+  const { data, buttons, dialog } = useCalls(undefined);
+  const rows = data?.calls.filter((r) => r.outcome === "unsure") ?? [], waiting = data?.waiting ?? 0;
+  if (!data?.can || waiting <= 0) return <>{dialog}</>;
+  return (
+    <div className="lk-blocks" data-testid="tool-waiting">
+      <h3>Calls that need your word</h3>
+      <p className="lk-f2">{UNSURE}</p>
+      {rows.map((r) => <div key={r.id} className="lk-line"><span className="lk-long">{r.server}: {r.tool}</span> <Time at={r.at} />{buttons(r)}</div>)}
+      {waiting > rows.length ? <p className="lk-f3">{waiting - rows.length} more are waiting.</p> : null}
+      {dialog}
+    </div>
+  );
+}
 
 export function ToolDoor() {
   const [data, setData] = useState<ToolsAnswer | null>(null);
@@ -89,6 +142,7 @@ export function ToolDoor() {
       <p className="lk-f2">{data.say}</p>
       {signed}
       {said}
+      <WaitingCalls />
       <DataTable label="Tool connections" rows={data.servers} rowId={(s) => s.id} openId={open} onPeek={(s) => setOpen(s.id)} wrap
         columns={[
           { key: "name", label: "Name", cell: (s) => <span><Button kind="plain" small className="lk-tap lk-name lk-long" onClick={() => setOpen(s.id)}>{s.name}</Button>{sentence(s) ? <><br /><span className="lk-f3 lk-sm">{sentence(s)}</span></> : null}</span> },
@@ -174,6 +228,11 @@ function AddTool({ catalog, busy, save }: { catalog: CatalogRow[]; busy: boolean
 
 function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServerRow; change: boolean; busy: boolean; act: ReactNode; said: ReactNode; run: (f: () => Promise<ToolsAnswer>) => Promise<boolean>; onClose: () => void }) {
   const writes = s.writes === true, state = stateOf(s), edit = change && !s.removed;
+  const [noStatus, setNoStatus] = useState(false);
+  const askWith = (t: ToolRow, status: string | null): void => void run(() => setToolRule(s.id, { tool: t.name, rule: t.rule, status_tool: status }).catch((e: unknown) => {
+    if (e instanceof HttpError && e.code === "not_available") { setNoStatus(true); throw new Error("Not available on this Hub yet"); }
+    throw e;
+  }));
   const tool = (t: ToolRow): ReactNode => {
     const blocked = t.read_only !== true && !writes;
     return (
@@ -186,6 +245,10 @@ function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServer
             </fieldset>
           ) : <span className="lk-f3">{t.rule === "allow" && !blocked ? "Allowed" : "Refused"}</span>}
         </div>
+        {edit && t.read_only !== true && t.status_tool !== undefined ? (
+          <Field label="Ask this tool what happened" help={noStatus ? "Not available on this Hub yet" : undefined}>{(f) => <Select id={f.id} label={`Ask this tool what happened to ${t.name}`} value={t.status_tool ?? ""} disabled={noStatus || busy || blocked || (t.held !== null && t.held !== undefined)}
+            options={[{ value: "", label: "None" }, ...s.tools.filter((o) => o.name !== t.name).map((o) => ({ value: o.name, label: o.name }))]} onChange={(x) => askWith(t, x || null)} />}</Field>
+        ) : null}
         {t.held !== null && t.held !== undefined ? (
           <Note tone="warn" icon="alert">
             This tool's description changed. Before: {t.description || "none"}. Now: {t.held || "none"}.
@@ -247,15 +310,7 @@ function ToolUsesForm({ s, writes, busy, run }: { s: ToolServerRow; writes: bool
 }
 
 export function ToolCalls({ runId }: { runId: string }) {
-  const [data, setData] = useState<ToolCallsAnswer | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    setData(null);
-    setError(null);
-    getToolCalls(runId).then((d) => { if (live) setData(d); }, (e) => { if (live) setError(words(e)); });
-    return () => { live = false; };
-  }, [runId]);
+  const { data, error, buttons, dialog } = useCalls(runId);
   // the switch is off or this viewer may not read: the run page stays as it was
   if (error) return /turned off/.test(error) ? null : <Unread what="The tool calls could not be read." details={error} />;
   if (!data) return <Loading what="Loading tool calls" rows={1} />;
@@ -265,10 +320,11 @@ export function ToolCalls({ runId }: { runId: string }) {
       { key: "tool", label: "Tool", cell: (r) => `${r.server}: ${r.tool}` },
       { key: "outcome", label: "Outcome", w: 200, cell: (r) => r.outcome === "allowed" ? "Answered"
         : r.outcome === "refused" ? "Held by tool policy. Check its Allow or Refuse rule."
+          : r.outcome === "unsure" ? <>{UNSURE}{buttons(r)}</>
           : r.outcome === "failed" && r.ms === null ? "No reply recorded. Check the connection and the run."
             : r.outcome === "failed" ? "The tool call failed." : "Outcome unknown" },
       { key: "ms", label: "Time taken", w: 100, num: true, cell: (r) => (r.ms === null ? "" : `${r.ms} ms`) },
       { key: "at", label: "When", w: 100, cell: (r) => <Time at={r.at} /> },
-    ]} /></section>
+    ]} />{dialog}</section>
   );
 }
