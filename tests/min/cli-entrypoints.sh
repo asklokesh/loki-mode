@@ -94,15 +94,14 @@ has "loki --help prints the versioned title" "$help_out" "$want"
 has "loki --help lists start" "$help_out" "start"
 # #744: the help states the engine's real defaults (budget_cap.ts resolveCap: no cap; claude_model.ts DEFAULT_SESSION_MODEL: sonnet).
 has "loki --help says there is no default spend cap" "$help_out" "Default spend cap per run: none"
-start_help="$(run bash autonomy/loki start --help)$(run bash autonomy/loki help all)$(run bash autonomy/loki run --help)$(run bash autonomy/loki factory --help)"
+start_help="$(run bash autonomy/loki start --help)$(run bash autonomy/loki help all)"
 case "$help_out$start_help" in
     *"cap per run: 1"[0-9]*|*"(default 100"*|*"Cost cap in USD (default 100"*) bad "a help screen still states a 100 USD default cap for the default engine" ;;
-    *) ok "start, help all and run help name no default cap" ;;
+    *) ok "start and help all name no default cap" ;;
 esac
 case "$start_help" in
     *"Default is the provider model"*|*"keeps the provider model"*) bad "a help screen still says the default is the provider model" ;;
-    *"runs Claude on Sonnet by default"*) ok "factory help says a Claude run defaults to Sonnet" ;;
-    *) bad "factory help does not name the Sonnet default" ;;
+    *) ok "start and help all do not say the default is the provider model" ;;
 esac
 
 doc_out="$(run bin/loki doctor --json)"
@@ -294,6 +293,30 @@ done <<EOF_RM
 $rm_reg
 EOF_RM
 [ -z "$rm_bad" ] && ok "each removed command exits 2 with one stderr line naming its replacement, with no bun and a bogus provider" || bad "removed commands with a wrong exit, stdout or message:$rm_bad"
+# Old names that only forwarded or refused: exit 2 with their line, --help and arguments included, and nothing is written in the folder or HOME.
+# Planted defect (not yet seen red): drop the `serve` row of _loki_removed_suffix.
+old_bad=""; mkdir -p "$T/old-dir" "$T/old-home"
+old_case() { # <want stderr line> <args...>
+    local want_line="$1" out rc; shift
+    out="$(cd "$T/old-dir" && env HOME="$T/old-home" LOKI_PROVIDER=bogus bash "$ROOT/bin/loki" "$@" 2>"$T/old-err" </dev/null)"; rc=$?
+    [ "$rc" -eq 2 ] && [ -z "$out" ] && [ "$(cat "$T/old-err")" = "$want_line" ] || old_bad="$old_bad [$* rc $rc]"
+}
+for a in "owner/repo#12 --no-pr" "--help"; do old_case "loki: 'loki run' was removed. Use: loki start with the same arguments." run $a; done
+for a in "goal" "--help"; do old_case "loki: 'loki factory' was removed. Use: loki start -v." factory $a; done
+for a in "--port 8080" "--help"; do old_case "loki: 'loki serve' was removed. Use: loki control serve." serve $a; done
+for a in "start" "--help"; do old_case "loki: 'loki api' was removed. Use: loki control serve, loki control stop or loki control status." api $a; done
+for a in "" "--help"; do old_case "loki: 'loki share' was removed. Use: loki receipt share <run id>." share $a; done
+for a in "" "--help"; do
+    old_case "loki report share was removed in this version. Use: loki receipt share <run id>." report share $a
+    old_case "loki report metrics was removed in this version. Use: loki metrics." report metrics $a
+done
+[ -z "$(ls -A "$T/old-dir" "$T/old-home" | grep -vE ':$|^$')" ] || old_bad="$old_bad [files written]"
+[ -z "$old_bad" ] && ok "run, factory, serve, api, share, report share and report metrics exit 2 with their line and write nothing" || bad "old names:$old_bad"
+for a in "control serve" "start"; do
+    # shellcheck disable=SC2086
+    run bin/loki $a --help >/dev/null; rc=$?
+    [ "$rc" -eq 0 ] && ok "loki $a --help exits 0" || bad "loki $a --help exited $rc"
+done
 # A shorter start (bin/loki; written, not run): a stub bun logs its arguments. Planted defects (not yet seen red): drop the version block of bin/loki;
 # drop the journeys|deliver case; move the version block above the removed-provider check; make _loki_reports_on return 0.
 mkdir -p "$T/launch-bin" "$T/launch-home" "$T/launch-dir"
