@@ -801,7 +801,10 @@ await leg("a database that goes back under a running Hub gives one stop and halt
       eq(state(), [[], person], "nothing kept from a transaction with a failed statement");
       write(); write(); write(other);
       eq(state(), [["service:hub"], true], "one stop and halt, from either Hub");
-      liftStop(sqlite, openStops(sqlite)[0].id, "ana"); write();
+      const again = newest(sqlite); write(); goBack(url, again); write();
+      eq(openStops(sqlite).length, 2, "going back again while the stop is open is recorded too");
+      for (const s of openStops(sqlite).reverse()) liftStop(sqlite, s.id, "ana"); // the older first
+      write();
       eq(state(), [[], person], person ? "the person's halt stays" : "lifting clears it");
     } finally { sqlite.close(); other.close(); }
   }
