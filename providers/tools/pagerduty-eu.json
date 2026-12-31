@@ -1,0 +1,21 @@
+{
+  "id": "pagerduty-eu",
+  "title": "PagerDuty (EU)",
+  "address": "https://mcp.eu.pagerduty.com/mcp",
+  "fields": [],
+  "client": [
+    "document",
+    "pasted"
+  ],
+  "issuer": null,
+  "key": null,
+  "read_only": null,
+  "unattended": {
+    "how": "as_person",
+    "say": "Runs act as the person who signed in, while that sign-in lasts."
+  },
+  "approve": "A PagerDuty administrator allows people to sign in, and registers a client if the account does not accept a client ID metadata document.",
+  "notes": [
+    "Not checked against the vendor's own service."
+  ]
+}
