@@ -822,6 +822,28 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const { partLink } = await import(join(ROOT, "loki-ts/src/engine10/stages/pr.ts")), refs = `\nRefs ${slug}#12\n`;
     eq([partLink(`Slice s2 of 5 for ${slug}#12: t`, refs), partLink("Add paging", refs)], [`\nRefs ${slug}#12 (part 2 of 5)\n`, refs], "a part says which part it is");
   });
+  // Planted defects (each turns this leg red): whyStay naming the steward label only; readOpenPr without asideLine; followed without its aside line;
+  // asideNow reading an unreadable answer as no label.
+  await leg("CA11 loki-hands-off: a mass start leaves the pull request, a start and a resume say the line and run nothing, and delivery's read sees it", async () => {
+    const slug = "acme/ca11", line = "#7 carries the label loki-hands-off: a person is working on it, Loki starts nothing there. Remove the label to give it back.";
+    const d = mkRepo("ca11", true, `https://github.com/${slug}.git`), labels = [{ name: "loki-hands-off" }];
+    const pr = { number: 7, title: "x", headRefName: "loki/e10-20261201T000001Z-aaaa", body: `Closes ${slug}#10`, url: `https://github.com/${slug}/pull/7`, headRepositoryOwner: { login: "acme" }, isDraft: true, headRefOid: SHA, baseRefName: "main", updatedAt: "2026-12-01T00:00:00Z", labels };
+    const gh = (a: readonly string[]) => ({ rc: 0, stderr: "", stdout: a[0] === "pr" && a[1] === "list" ? JSON.stringify([pr]) : a[0] === "issue" && a[1] === "list" ? JSON.stringify([{ number: 10, title: "t", body: "b", labels: [] }]) : "[]" });
+    const said: string[] = [], rc = await ir.takeStep({ record: null, repoDir: d, task: `${slug}#10`, isIssue: true, noPr: false, fresh: false, asked: () => null, sh: () => ({ status: 0, stdout: "", stderr: "" }), gh, out: (x: string) => { said.push(x); } });
+    eq([rc, said.join("").includes(line)], [2, true], `a start: ${said.join("")}`);
+    let out = "";
+    await ir.issuesRun({ slug, label: null, milestone: null, limit: 5, parallel: 1, draft: false, dryRun: true, yes: true, comment: false, split: true, triage: false, json: false }, { repoDir: d, lokiDir: join(T, "ca11-mass"), gh, triage: async () => ({ decision: "actionable", reason: "r" }), decompose: async () => "", runner: async () => ({ rc: 1 }), estimate: () => ({ ok: false, reason: "none" }), confirm: async () => true, isTTY: false, worktree: { create: () => "", remove: () => undefined }, sleep: async () => undefined, now: () => new Date(), out: (s: string) => { out += s; }, err: () => undefined });
+    yes(out.includes("#10: stays in #7, it carries the label loki-hands-off"), `a mass start: ${out}`);
+    const bin = join(T, "ca11-bin"), was = process.env["PATH"]; mkdirSync(bin); writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash\ncat "${join(T, "ca11-gh")}"\n`); chmodSync(join(bin, "gh"), 0o755);
+    const { asideNow } = await import(join(ROOT, "loki-ts/src/commands/issues_watch.ts"));
+    try {
+      process.env["PATH"] = `${bin}:${was}`;
+      const answer = (text: string) => { writeFileSync(join(T, "ca11-gh"), text); return asideNow(slug, 7, process.env); };
+      eq([answer(JSON.stringify({ labels })), answer(JSON.stringify({ labels: [] })), "why" in answer("HTTP 502")], [{ line }, { line: null }, true], "delivery's read");
+      writeFileSync(join(T, "ca11-gh"), JSON.stringify([pr]));
+      eq(await ir.followed(d, `${slug}#10`, "e10-20261201T000009Z-ffff"), { code: 2, say: line }, "a resume");
+    } finally { process.env["PATH"] = was; }
+  });
   await leg("CA7 a receipt comment counts only from the pull request's author or the signed-in user, or with a trusted signature: a stranger's is ignored and said so", async () => {
     const { kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
     const d = mkRepo("ca7", true, "https://github.com/acme/ca7.git"), body = bodyNow(["BODY_HOLD seven"]);

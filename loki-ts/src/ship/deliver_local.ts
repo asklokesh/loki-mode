@@ -4,7 +4,7 @@ import { createHash, randomBytes, createPublicKey, verify } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { basename, isAbsolute, join } from "node:path";
-import { endLeftClones, followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
+import { asideNow, endLeftClones, followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
 import { applyUndo } from "../commands/undo_apply.ts";
 import { readEvents } from "../engine10/events.ts";
 import { STATUS_NAME, RECEIPT_CHANGED, answeredFor, customerHold, deliverLine, deliverOff, deliverSay, deliverState, lastSwitch, historyHold, mergeAnswer, originalQueueGrant, queueAuthority, queueGrant, queueHeadProof, queuePolicyIdentity, takeBackAlone, trustedApp, type DeliverState, type HeadChecks } from "./merge_policy.ts";
@@ -1533,6 +1533,9 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       if (!r.head) return no("the head of the pull request is not known", true);
       const now = await look(r);
       if (!now.ok) return now;
+      const held = asideNow(slug, Number(r.change), env); // read before every run: a person may put the label on at any time
+      if ("why" in held) return no(`the labels of the pull request could not be read (${held.why}), so no run starts`);
+      if (held.line) return no(held.line); // not done and no failed try: asked again on the next pass
       const root = join(ensureSub(record, "deliver"), "address");
       const before = new Set(existsSync(join(root, "kept")) ? readdirSync(join(root, "kept")) : []);
       const number = Number(r.change);

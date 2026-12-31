@@ -138,9 +138,20 @@ export const STEWARD_LABEL = "claude-pr-steward-watching";
 /** The label a person puts on a pull request to work on it themselves. Loki only reads this one: it never adds, removes or creates it. */
 export const HANDS_OFF_LABEL = "loki-hands-off";
 /** Every label Loki steps aside for. With more than one on a pull request, the first here is the one named. */
-const STEP_ASIDE = [STEWARD_LABEL, HANDS_OFF_LABEL] as const;
+export const STEP_ASIDE = [STEWARD_LABEL, HANDS_OFF_LABEL] as const;
 interface Aside { number: number; label: (typeof STEP_ASIDE)[number] }
 const handsOffLine = (n: number): string => `#${n} carries the label ${HANDS_OFF_LABEL}: a person is working on it, Loki starts nothing there. Remove the label to give it back.`;
+/** The line for a pull request a step-aside label is on, for what starts work there outside the watches; null when none is. */
+export function asideLine(number: number, labels: readonly { name?: unknown }[] | null | undefined): string | null {
+  const label = STEP_ASIDE.find((x) => labels?.some((l) => l?.name === x));
+  return !label ? null : label === HANDS_OFF_LABEL ? handsOffLine(number) : `#${number} carries the label ${label}; PR Steward owns the fixes there, Loki steps aside`;
+}
+/** asideLine of the labels GitHub has on the pull request now, or why they could not be read. */
+export function asideNow(slug: string, number: number, env: NodeJS.ProcessEnv): { line: string | null } | { why: string } {
+  const r = answered(spawnSync("gh", ["pr", "view", String(number), "--repo", slug, "--json", "labels"], { env, encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] }));
+  if (r.code !== 0) return { why: r.out.slice(-200) || `gh exit ${r.code}` };
+  try { return { line: asideLine(number, (JSON.parse(r.out) as { labels?: { name?: unknown }[] }).labels) }; } catch { return { why: "gh printed no JSON" }; }
+}
 interface FollowPr { number: number; head: string; oid: string; print: string; base?: string /* the branch it goes into, as gh gave it */ }
 /** The open Loki pull requests of the repository (head branch loki/<run id>, not from a fork), split into the ones to answer and the ones a
  *  step-aside label sets aside. `print` changes when the head, the conversation, the mergeable state or any check changes. Null when gh could not list them. */
