@@ -2858,7 +2858,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           };
           const a = await composer(first), b = await composer(other);
           await a.locator("textarea").fill("Restore the original order.");
-          await a.getByRole("button", { name: "Start", exact: true }).click();
+          await a.locator('button[type="submit"]', { hasText: /^Start$/ }) /* the dialog's Start tab has the same word */.click();
           const check = b.getByRole("button", { name: "Check request status", exact: true });
           await check.waitFor();
           await check.click();
@@ -4026,9 +4026,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.waitForFunction(() => location.hash.includes("flow=needs"));
           await p.goto(`${F}#home`);
           eq(await focus.first().innerText(), first, "the summary is the same on the way back");
-          await p.getByLabel("Overview layout").getByText("Metrics", { exact: true }).click(); // the nav has a Metrics link too
+          await p.getByRole("button", { name: "More on Home" }).click();
+          await p.getByRole("menuitemradio", { name: "Metrics", exact: true }).click(); // the layout is chosen in the page's own menu; the nav has a Metrics link too
           await p.waitForSelector("[data-focus]", { state: "detached" });
-          await p.getByLabel("Overview layout").getByText("Focus", { exact: true }).click();
+          await p.getByRole("button", { name: "More on Home" }).click();
+          await p.getByRole("menuitemradio", { name: "Focus", exact: true }).click();
           await p.waitForSelector("[data-focus] h2");
           await p.goto(`${F}#goal/${gid}`);
           await p.waitForSelector("[data-workstream]");
