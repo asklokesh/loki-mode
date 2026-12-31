@@ -777,7 +777,7 @@ function WorkspaceRecord({ checks }: { checks: WorkspaceChecks }) {
         return <li key={i}><span className="lk-f3">{i + 1}</span><details className="lk-long">
           <summary className="lk-tap">{workspaceLabel(o, i)}</summary>
           <p className="lk-sm lk-f2">Exit code {o.exit}</p>
-          {checks.members.map((m) => <p key={m.id}>{m.id} <code>{o.commits[m.id] ?? "Not recorded"}</code></p>)}
+          {checks.members.map((m) => <p key={m.id} className="lk-long">{m.id} <code>{o.commits[m.id] ?? "Not recorded"}</code></p>)}
         </details><span className="lk-sm">{outcome === "Passed" || outcome === "Failed as expected" ? outcome : <b>{outcome}</b>}</span></li>;
       })}</ol> : null}
       {missing ? <p className="lk-f2">{missing} {missing === 1 ? "step was" : "steps were"} not checked.</p> : null}
@@ -976,6 +976,8 @@ function Waiting({ g, lead, onActed, onAnswered }: { g: Goal; lead: Lead } & Pic
   // the question on screen stays while it is open, whatever a newer read puts before it: nobody answers a question that was swapped under their hand
   const q = qs.find((x) => x.run_id === at) ?? openQuestions(g).find((x) => qs.includes(x)) ?? null, on = q?.run_id ?? null;
   useEffect(() => { setAt(on); }, [on]);
+  const asked = useRef<HTMLParagraphElement>(null), picked = useRef(false); // "Answer this one" leaves the list: focus goes to the question it opened
+  useEffect(() => { if (picked.current) { picked.current = false; asked.current?.focus(); } }, [on]);
   const source = (q && g.parts.find((p) => p.run_id === q.run_id)?.run?.source_id) || null, id = q?.run_id ?? null;
   const [card, setCard] = useState<{ id: string; card: Card | null } | null>(null); // the run's own card: the offered answers and the whole question
   useEffect(() => {
@@ -1026,7 +1028,7 @@ function Waiting({ g, lead, onActed, onAnswered }: { g: Goal; lead: Lead } & Pic
   return (
     <Sect title="Waiting on you" id="goal-waiting">
       {part ? <p className="lk-f2 lk-sm">About the part: {part.title}</p> : null}
-      <p><b>{c?.summary ?? q.question}</b></p>
+      <p ref={asked} tabIndex={-1}><b>{c?.summary ?? q.question}</b></p>
       {q.answered !== undefined ? <p>You answered: <b>{q.answered}</b></p> : <>
         {choices.length || c?.decidable ? (
           <div className="lk-line" role="group" aria-label="Answers to choose from">
@@ -1047,7 +1049,7 @@ function Waiting({ g, lead, onActed, onAnswered }: { g: Goal; lead: Lead } & Pic
       {onRunners}
       {rest.length ? (
         <div><h3 className="lk-label">Also waiting</h3>
-          <ul className="lk-left" aria-label="Also waiting">{rest.map((x) => <li key={x.run_id}><span>{x.question}</span><Button kind="plain" small className="lk-tap" disabled={busy} onClick={() => setAt(x.run_id)} aria-label={`Answer this one: ${x.question}`}>Answer this one</Button></li>)}</ul>
+          <ul className="lk-left" aria-label="Also waiting">{rest.map((x) => <li key={x.run_id}><span>{x.question}</span><Button kind="plain" small className="lk-tap" disabled={busy} onClick={() => { picked.current = true; setAt(x.run_id); }} aria-label={`Answer this one: ${x.question}`}>Answer this one</Button></li>)}</ul>
         </div>
       ) : null}
     </Sect>
@@ -2312,7 +2314,12 @@ const inDays = (n: number): string => new Date(Date.now() + n * 86_400_000).toIS
 function GiveForm({ goal, repo, start, onGiven, onClose }: { goal: string; repo: string; start?: GrantAsk; onGiven: () => void; onClose?: () => void }) {
   const [open, setOpen] = useState(!!start), [actions, setActions] = useState<string[]>([start?.action ?? "pr.open"]), [repos, setRepos] = useState(start?.repo ?? repo), [far, setFar] = useState<(typeof FAR)[number][0]>(start ? "this_act" : "this_goal"), [target, setTarget] = useState(start?.target ?? ""), [until, setUntil] = useState(start ? inDays(7) : ""), [limit, setLimit] = useState("5"), [usd, setUsd] = useState("");
   const { busy, said, act } = useAct(onGiven);
-  if (!open) return <div><Button onClick={() => setOpen(true)}>Give leave</Button></div>;
+  const box = useRef<HTMLDivElement>(null), was = useRef(false);
+  useEffect(() => { // the button and the form replace each other: focus goes with the one that stays
+    if (open !== was.current) box.current?.querySelector<HTMLElement>(open ? "input" : "button")?.focus();
+    was.current = open;
+  }, [open]);
+  if (!open) return <div ref={box}><Button onClick={() => setOpen(true)}>Give leave</Button></div>;
   const once = far === "this_act", close = (): void => { setOpen(false); onClose?.(); };
   const give = (): void => void act(async () => {
     const day = until.length === 10 ? `${until}T23:59:59Z` : until;
@@ -2321,7 +2328,7 @@ function GiveForm({ goal, repo, start, onGiven, onClose }: { goal: string; repo:
     return "Given.";
   });
   return (
-    <div className="lk-sect lk-read">
+    <div className="lk-sect lk-read" ref={box}>
       {start ? null : <fieldset className="lk-sect"><legend className="lk-label">What it may do</legend>
         {ACTIONS.map((a) => <Checkbox key={a} label={actionWord(a)} checked={actions.includes(a)} onChange={(on) => setActions(on ? [...actions, a] : actions.filter((x) => x !== a))} />)}
       </fieldset>}
@@ -2345,10 +2352,10 @@ export function GrantsView({ grants, asked = [], error, goal, repo, onChanged }:
   return (
     <Sect title="What it may do without asking" id="goal-grants">
       {asked.length === 0 ? null : (
-        <ul className="lk-left" aria-label="Loki asks">{(answer ? [answer] : asked).map((q) => <li key={`${q.action} ${q.repo} ${q.target}`}><span>{q.ask}</span>{answer ? <span /> : <Button small className="lk-tap" onClick={() => setAnswer(q)}>Answer</Button>}</li>)}</ul>
+        <ul className="lk-left" aria-label="Loki asks">{(answer ? [answer] : asked).map((q) => <li key={`${q.action} ${q.repo} ${q.target}`}><span>{q.ask}</span>{answer ? <span /> : <Button small className="lk-tap" aria-label={`Answer: ${q.ask}`} onClick={() => setAnswer(q)}>Answer</Button>}</li>)}</ul>
       )}
       {!grants ? (error ? <ErrorNote title="Its leave could not be read" what={error} /> : <Loading what="Reading its leave" rows={2} />) : grants.length === 0 ? asked.length ? null : <p className="lk-f2">No limits were set here, so it opens pull requests as your policy says. Once you give leave, it opens them alone only inside what you gave; any other is a draft.</p> : (
-        <ul className="lk-left" aria-label="Leave given">{grants.map((gr) => { const l = grantLine(gr); return <li key={gr.id}><span>{l.say}</span>{l.live ? <Button small className="lk-tap" disabled={busy} onClick={() => back(gr.id)}>Take back</Button> : <span />}</li>; })}</ul>
+        <ul className="lk-left" aria-label="Leave given">{grants.map((gr) => { const l = grantLine(gr); return <li key={gr.id}><span>{l.say}</span>{l.live ? <Button small className="lk-tap" disabled={busy} aria-label={`Take back: ${l.say}`} onClick={() => back(gr.id)}>Take back</Button> : <span />}</li>; })}</ul>
       )}
       {said ? <Told t={said.t} bad={said.bad} /> : null}
       {asked.length && !answer ? null : <GiveForm key={answer ? `${answer.action} ${answer.repo} ${answer.target}` : "new"} goal={goal} repo={repo} {...(answer ? { start: answer } : {})} onGiven={onChanged} onClose={() => setAnswer(null)} />}
