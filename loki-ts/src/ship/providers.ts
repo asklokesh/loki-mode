@@ -11,7 +11,7 @@ import { ensureSub, writeAtomic } from "../util/repo_record.ts";
 import type { DeployOpts } from "./deploy.ts";
 import { privateReport } from "../util/atomic.ts";
 import type { Environment } from "./ledger.ts";
-import type { TargetSpec } from "./targets.ts";
+import type { TargetSpec, DrainSpec } from "./targets.ts";
 
 export type ProjectType = "nextjs" | "static" | "docker" | "node" | "python";
 
@@ -170,6 +170,10 @@ export interface DatabaseProvider {
     retire(p: DatabasePlace, id: string, sql: string, accept: (fresh: DrainEvidence) => boolean, after?: { data: string; catalog: string }): Promise<boolean>;
     reverse(p: DatabasePlace, id: string, sql: string, before: DrainEvidence,
       after: { data: string; catalog: string; legacyFence?: boolean }): Promise<boolean>;
+    /** The SQL that keeps the drained schema closed, for a database that needs other SQL than retirementFence below. */
+    fence?(p: DatabasePlace, legacy?: boolean): { install: string; remove: string } | null;
+    /** False for a reversal this database would refuse later: asked before the column goes. */
+    reversible?(sql: string): boolean;
   };
   name: string;
   rehearsal: boolean;
@@ -498,10 +502,8 @@ const rehearsalDatabaseCalls: DatabaseProvider = {
 // Only this co-located rehearsal can fence queue writes in the same SQLite transaction.
 function drainEvidence(db: Sqlite, p: DatabasePlace): DrainEvidence | null {
   const d = p.target.database?.drain;
-  if (!d || !Array.isArray(d.partitions) || !d.partitions.length ||
-      [d.schema, ...d.partitions].some(v => typeof v !== "string" || !v || v !== v.trim()) ||
-      ![d.table, d.column].every(v => /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(v)) ||
-      /^(sqlite_|loki_queue_)/i.test(d.table)) return null;
+  const compatible = d && drainCompatible(d);
+  if (!d || !compatible) return null;
   for (const name of ["loki_queue_partitions", "loki_queue_jobs", d.table]) {
     if (!db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name)) return null;
   }
@@ -509,15 +511,7 @@ function drainEvidence(db: Sqlite, p: DatabasePlace): DrainEvidence | null {
       OR typeof(generation) <> 'integer' OR typeof(sealed) <> 'integer' LIMIT 1`).get()) return null;
   const rows = db.query("SELECT partition, generation, schema_version, sealed FROM loki_queue_partitions ORDER BY partition").all() as
     { partition: string; generation: number; schema_version: string; sealed: number }[];
-  const missing = new Set(d.partitions);
-  if (missing.size !== d.partitions.length || rows.length !== missing.size ||
-      rows.some(r => !missing.delete(r.partition) || r.schema_version !== d.schema || r.sealed !== 1 ||
-        !Number.isSafeInteger(r.generation) || r.generation < 0)) return null;
-  // Only an explicitly approved compatible schema can remain. A new label
-  // alone does not establish compatibility. Delayed and leased jobs count.
-  const compatible = d.compatible_schemas ?? [];
-  if (!Array.isArray(compatible) || compatible.length > 32 || new Set(compatible).size !== compatible.length ||
-      compatible.some(x => typeof x !== "string" || !x || x !== x.trim() || x.toLowerCase() === d.schema.trim().toLowerCase())) return null;
+  if (!sealedInventory(d, rows)) return null;
   const allowed = compatible.length ? `j.schema_version COLLATE BINARY IN (${compatible.map(() => "?").join(",")})` : "0";
   if (db.query(`SELECT 1 FROM loki_queue_jobs j WHERE typeof(j.schema_version) <> 'text' OR NOT (${allowed})
       OR typeof(j.partition) <> 'text' OR NOT EXISTS (SELECT 1 FROM loki_queue_partitions p
@@ -532,6 +526,26 @@ function drainEvidence(db: Sqlite, p: DatabasePlace): DrainEvidence | null {
   const reader = values.map(([value, exact]) => digest({ [d.column]: exact === null ? value : { integer: exact } })).sort();
   return { generation: digest([p.target, p.environment, rows]), reader: digest(reader),
     data: digest(sqliteFacts(db)), catalog: sqliteCatalog(db) };
+}
+
+/** The approved drain block read again at use: the compatible schemas, or null when anything in it cannot be trusted. Only an explicitly
+ *  approved compatible schema can remain. A new label alone does not establish compatibility. Delayed and leased jobs count. */
+export function drainCompatible(d: DrainSpec): string[] | null {
+  if (!Array.isArray(d.partitions) || !d.partitions.length || new Set(d.partitions).size !== d.partitions.length ||
+      [d.schema, ...d.partitions].some(v => typeof v !== "string" || !v || v !== v.trim()) ||
+      ![d.table, d.column].every(v => /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(v)) ||
+      /^(sqlite_|loki_queue_)/i.test(d.table)) return null;
+  const compatible = d.compatible_schemas ?? [];
+  if (!Array.isArray(compatible) || compatible.length > 32 || new Set(compatible).size !== compatible.length ||
+      compatible.some(x => typeof x !== "string" || !x || x !== x.trim() || x.toLowerCase() === d.schema.trim().toLowerCase())) return null;
+  return compatible;
+}
+
+/** Exactly one sealed row of the retiring schema for each approved partition, and no other row. */
+export function sealedInventory(d: DrainSpec, rows: readonly { partition: unknown; generation: number; schema_version: unknown; sealed: number }[]): boolean {
+  const missing = new Set<unknown>(d.partitions);
+  return rows.length === missing.size && rows.every(r => missing.delete(r.partition) && r.schema_version === d.schema && r.sealed === 1 &&
+    Number.isSafeInteger(r.generation) && r.generation >= 0);
 }
 
 /** One statement only. Migration text cannot end the transaction or edit queue evidence. */

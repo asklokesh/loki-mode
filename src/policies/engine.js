@@ -962,6 +962,11 @@ function targetErrors(t, at) {
           new Set(d.compatible_schemas).size !== d.compatible_schemas.length))
         errors.push(key + '.compatible_schemas must list up to 32 distinct compatible schemas excluding the retiring schema');
     }
+    if (isMap(db) && db.engine !== undefined) {
+      if (db.engine !== 'postgres' || t.provider !== 'rehearsal' || t.database.drain === undefined)
+        errors.push(at + '.database.engine takes postgres, and only beside drain on a rehearsal target');
+      delete db.engine;
+    }
     textMapErrors(db, ['provider', 'project', 'database', 'role'], [], at + '.database').forEach(function (e) { errors.push(e); });
   }
   if (isMap(t.database) && t.database.provider !== undefined && !(typeof t.database.provider === 'string' && PROVIDER_NAME.test(t.database.provider))) errors.push(at + '.database.provider must be the name of a database provider: lowercase letters, digits and -');
