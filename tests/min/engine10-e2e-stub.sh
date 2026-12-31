@@ -8292,6 +8292,7 @@ apprec_second front "Frontend listening on http://localhost:PORT" 1; a="$([ "$go
 apprec_second dead "Frontend listening on http://localhost:PORT" 0; b="$([ "$got" = "$ap" ] && echo kept || echo "$got")"
 apprec_second quiet "" 0; c="$([ "$got" = "$ap" ] && [ "${took:-99}" -le 3 ] && echo kept || echo "$got/$took")"
 apprec_second metrics "Metrics server listening on http://localhost:PORT" 1; d="$([ "$got" = "$ap" ] && echo kept || echo "$got")"
-[ "$a $b $c $d" = "moved kept kept kept" ] && ok "app start: asked again, a listen line that answers moves the preview; a dead port, no line or a metrics line keeps the chosen port" || bad "app start: asked-again legs: $a $b $c $d (want moved kept kept kept)"
+apprec_second mixed "Server listening on http://localhost:PORT (metrics at /metrics)" 1; d="$d $([ "$got" = "$other" ] && echo moved || echo "$got")"
+[ "$a $b $c $d" = "moved kept kept kept moved" ] && ok "app start: asked again, a listen line that answers moves the preview; a dead port, no line or a metrics line keeps the chosen port" || bad "app start: asked-again legs: $a $b $c $d (want moved kept kept kept)"
 
 finish
