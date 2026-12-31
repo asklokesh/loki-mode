@@ -100,7 +100,8 @@ _loki_removed_suffix() {
     esac
 }
 # A trailing "help" asks for a help page, unless the first word is no command (`loki fix the help`), or the command takes free words and
-# more than one word stands before "help" (`loki start add online help`). tests/min/cli-entrypoints.sh holds the free-word list to the registry.
+# they are a sentence: two or more of them (`loki start add online help`; `loki start prd.md help` asks for help), or one after answer,
+# steer or a two-word command (`loki memory search cache help`). tests/min/cli-entrypoints.sh holds the free-word list to the registry.
 _loki_bun_command() {
     case "$1" in
         version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|compare-fixes|practice|improve|completion|completions|__complete|onboard|deploy|workspace|wide|mcp|acp) return 0 ;;
@@ -112,9 +113,12 @@ _loki_asks_help() { # the words before "help"
     # a command: one the Bun list names, engine10, or a label of the dispatch in autonomy/loki
     _loki_bun_command "${1:-}" || [ "${1:-}" = engine10 ] || sed -n '/^main() {/,/^}/p' "$REPO_ROOT/autonomy/loki" | grep -E "^ {8}([a-z0-9_.\"-]+\|)*${1:-}(\|[^)]*)?\)" >/dev/null || return 1
     [ "$#" -gt 1 ] || return 0
+    case "$*" in
+        "start "*\ *|"quick "*\ *|"plan "*\ *|"ask "*\ *|"chat "*\ *|"edit "*\ *|"grill "*\ *|"wide "*\ *) return 1 ;;
+        "steer "*|"answer "*|"wiki ask "*|"agent run "*|"magic generate "*) return 1 ;;
+    esac
     case "$1 $2" in
-        "start "*|"quick "*|"plan "*|"ask "*|"chat "*|"edit "*|"steer "*|"answer "*|"grill "*|"wide "*) return 1 ;;
-        "wiki ask"|"agent run"|"magic generate"|"memory search"|"knowledge find"|"knowledge fact"|"config set") return 1 ;;
+        "memory search"|"knowledge find"|"knowledge fact"|"config set") return 1 ;;
     esac
     return 0
 }

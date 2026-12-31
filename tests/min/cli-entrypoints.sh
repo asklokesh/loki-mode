@@ -314,7 +314,7 @@ unknown="$( . "$T/asks.sh"; while read -r cmd _; do _loki_asks_help "$cmd" || pr
 [ -n "$free" ] && [ -n "$sentence" ] && [ -z "$unlisted$unknown" ] && ok "the free-word list names commands, and every command that takes a sentence" || bad "free-word list: unlisted: $unlisted unknown: $unknown"
 taken="$( . "$T/asks.sh"; for words in "fix the" "add online" "start add online" "ask how to get" "docker start add online" "memory search cache"; do ! _loki_asks_help $words || printf '%s; ' "$words"; done )"
 [ -z "$taken" ] && ok "a sentence that ends with help stays a request" || bad "read as a request for help: $taken"
-shown="$( . "$T/asks.sh"; for words in "start" "control env save" "merge run" "policy approve" "modernize heal" "control unattended resume" "deploy to preview"; do _loki_asks_help $words || printf '%s; ' "$words"; done )"
+shown="$( . "$T/asks.sh"; for words in "start" "start ./prd.md" "wiki ask" "agent run" "magic generate" "control env save" "merge run" "policy approve" "modernize heal" "control unattended resume" "deploy to preview"; do _loki_asks_help $words || printf '%s; ' "$words"; done )"
 [ -z "$shown" ] && ok "a command and its own words followed by help ask for help" || bad "help would run these: $shown"
 out="$(cd "$T" && mkdir -p envsave && cd envsave && bash "$ROOT/bin/loki" control env save help </dev/null 2>&1)"; rc=$?
 [ "$rc" = 0 ] && [[ "$out" == *"control env"* ]] && [ -z "$(ls -A "$T/envsave")" ] && ok "loki control env save help shows a page and writes nothing" || bad "control env save help: rc=$rc ${out:0:160}"
