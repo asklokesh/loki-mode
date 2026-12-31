@@ -29,14 +29,14 @@ import { signReceipt } from "../util/receipt_signer.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { blindDirOf, repoRecord } from "../util/repo_record.ts";
-import { loadRunOutputs, policyRootDir } from "../util/run_outputs.ts";
+import { lastCheckOf, loadRunOutputs, policyRootDir, resultOfRun } from "../util/run_outputs.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { guessRunner, isTestFile, isTestSidePath } from "../util/test_file_text.ts";
 import { BLIND_REPORT, saveWorkRecord, type TestHistory, workRefOfRun } from "../util/work_record.ts";
 import { latestRunId } from "../commands/run_status.ts";
 import { readEvents } from "./events.ts";
 import { errorsById } from "./failures.ts";
-import { readReceiptJson, readRunResult } from "./hold_labels.ts";
+import { readReceiptJson } from "./hold_labels.ts";
 import { createSessionRunner, type EmitFn, resolveModel } from "./session.ts";
 import { type BlindFile, blindModel, type BlindWritten, changedSurface, keepBlind, requestOnly, writeBlind, type Writer } from "./stages/blind.ts";
 import { RealBaseTestRunner } from "./stages/wall.ts";
@@ -542,8 +542,11 @@ export async function labelV2Cmd(args: readonly string[], inject: { sessions?: S
     else process.stdout.write(`run: ${runId}\n${statementLines(s, history()).join("\n")}\nstatement: ${file}\n`);
     return 0;
   };
+  // Version 1 as it stands now: the last check can fail after an earlier statement, and while it runs nothing has compared it yet.
+  const result = resultOfRun(runDir, runId), checking = lastCheckOf(runDir, runId) === "running" ? ["check not compared"] : [];
+  const v1 = { label: result?.label ?? currentLabel(String(receipt["verdict"] ?? "")), held: [...v1Held(receipt, result?.left ?? []), ...checking] };
   const earlier = asked.fresh ? null : (readReceiptJson(file) as unknown as LabelV2Statement | null);
-  if (earlier?.schema === LABEL_V2_SCHEMA && earlier.head_sha === headSha && earlier.writers >= asked.writers) return show(earlier);
+  if (earlier?.schema === LABEL_V2_SCHEMA && earlier.head_sha === headSha && earlier.writers >= asked.writers && earlier.version_1_label === v1.label && labelV2(v1, earlier.lines) === earlier.label) return show(earlier);
 
   const rp = resolveRunProvider(undefined, process.env, repoDir);
   if (rp.refusal) return no(rp.refusal.trim(), 2);
@@ -567,8 +570,6 @@ export async function labelV2Cmd(args: readonly string[], inject: { sessions?: S
   (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] = true; // cli.ts leaves the stop to this command, so its two checkouts are removed
   for (const sig of ["SIGINT", "SIGTERM"] as const) process.once(sig, () => stop.abort());
   process.stderr.write(`loki: measuring run ${runId} by label definition version 2: ${asked.writers} blind test writer${asked.writers === 1 ? "" : "s"}, ${lines.length} line${lines.length === 1 ? "" : "s"}. Its label does not change.\n`);
-  const result = readRunResult(runDir, runId);
-  const v1 = { label: result?.label ?? currentLabel(String(receipt["verdict"] ?? "")), held: v1Held(receipt, result?.left ?? []) };
   let statement: LabelV2Statement;
   try {
     statement = await labelV2Statement({ runId, repoDir, baseSha, headSha, receiptSha256: typeof receipt["receipt_sha256"] === "string" ? receipt["receipt_sha256"] : null, v1, request: task, lines, writers: asked.writers, provider: rp.provider, sessions, signal: stop.signal, spent: () => (unpriced ? null : usd), dir, ...(inject.run ? { run: inject.run } : {}) });
