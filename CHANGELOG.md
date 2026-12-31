@@ -5,6 +5,18 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.142.0 - Keep a sentence that ends with help a request, and run the delivery tour from the packed product
+
+### In the Hub
+
+- Make the Montrics page faster and ask again after a failed policy read.
+
+### What changes for you
+
+- Keep a sentence that ends with help a request, and run the delivery tour from the packed product.
+- A nested virtualenv no longer ends a run without a receipt.
+- Fix two false VERIFIED paths on Linux and guard two places that copy a verdict.
+
 ## v13.141.0 - Repair three control-ui rows and speed up the Montrics page
 
 ### What changes for you
