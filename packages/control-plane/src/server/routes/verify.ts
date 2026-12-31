@@ -3,10 +3,10 @@
 // nothing else. This machine's signer key (/v1/keys) stays on `act`; receipt/key gives the public half of the key that sealed one run's receipt.
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { createPublicKey } from "node:crypto";
+import { createPublicKey, type KeyObject } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { events, runs } from "../../db/schema.ts";
-import { verifyReceipt } from "../../../../../loki-ts/src/engine10/verify_cmd.ts";
+import { checkAttestation, computeReceiptHash, verifyReceipt } from "../../../../../loki-ts/src/engine10/verify_cmd.ts";
 import { kidOf, loadSigningKey } from "../../../../../loki-ts/src/engine10/stages/seal.ts";
 import { outcomeOf, runIdGuard } from "../../../../../loki-ts/src/features/receipt_dsse.ts";
 import { cardOf, cardPlain, cardSvg, cardText, type CardShow } from "../../../../../loki-ts/src/util/receipt_card.ts";
@@ -78,8 +78,9 @@ export function mount(ctx: RouteCtx): void {
     return new Response(new Uint8Array(readFileSync(at.file)), { headers: { "content-type": "application/json; charset=utf-8", "content-disposition": 'attachment; filename="receipt.json"', "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox", "cache-control": "no-store" } });
   });
 
-  // The public key that sealed this run's receipt, to check the file with no Hub. Looked up by the file's own kid and never another. This Hub's own key
-  // first (as signerSay does), to a loopback peer only; then a runner's stored key, a revoked row before any other.
+  // The public key that sealed this run's receipt, to check the file with no Hub. Looked up by the file's own kid and never another, and given only when the
+  // receipt's signature holds under it (the kid sits outside receipt_sha256). This Hub's own key first (as signerSay does), to a loopback peer only; then a
+  // runner's stored key, a revoked row before any other.
   app.get("/v1/runs/:source/:run/receipt/key", (c) => {
     const source = c.req.param("source"), run = c.req.param("run");
     const reply = (status: 200 | 403 | 404, result: string, body: Record<string, unknown>, detail?: unknown) => {
@@ -88,25 +89,34 @@ export function mount(ctx: RouteCtx): void {
     };
     const at = receiptAt(source, run);
     if ("error" in at) return reply(404, "not_found", at, at.error);
-    let kid: unknown = null;
-    try { kid = (JSON.parse(readFileSync(at.file, "utf8")) as { verification?: { kid?: unknown } }).verification?.kid; } catch { /* no kid to read: the key is not here */ }
-    if (typeof kid === "string" && kid) {
-      const give = (key: ReturnType<ReturnType<typeof pubkeysFromEnv>>, state: "trusted" | "claimed" | "revoked", say: string) => {
-        if (!key) return null;
-        const { kty, crv, x } = key.export({ format: "jwk" });
-        return reply(200, "ok", { kty, crv, x, kid, alg: "EdDSA", use: "sig", state, say }, state);
-      };
-      if (hubKeyKind(kid) === "own") {
-        if (!ctx.peerIsLoopback(c)) return reply(403, "refused", { error: "Ask the owner of this Hub for its key: loki receipt key" }, "loopback only");
-        const own = give(pubkeysFromEnv()(kid), "trusted", "Sealed with this Hub's own key.");
-        if (own) return own;
-      } else {
-        const held = runnerKeyRows(db).filter((k) => k.kid === kid);
-        const row = held.find((k) => k.state === "revoked") ?? held.find((k) => k.state === "trusted") ?? held[0];
-        const say = { trusted: "The owner of this Hub trusts this key.", claimed: "The owner of this Hub has not confirmed this key.", revoked: "The owner of this Hub revoked this key." };
-        const found = row ? give(pubkeysFromEnv([row])(kid), row.state, say[row.state]) : null; // a stored key whose own kid is another is not given
-        if (found) return found;
-      }
+    let receipt: Record<string, unknown> | null = null;
+    try { receipt = JSON.parse(readFileSync(at.file, "utf8")) as Record<string, unknown> | null; } catch { /* not a receipt: it does not check */ }
+    const unchecked = () => reply(404, "refused", { error: "This receipt does not check, so no key is given for it.", code: "receipt_does_not_check" }, "receipt_does_not_check");
+    if (!receipt) return unchecked();
+    const { jwt, kid } = (receipt["verification"] ?? {}) as { jwt?: unknown; kid?: unknown };
+    if (jwt === undefined || jwt === null) return reply(404, "not_found", { error: "This receipt is not signed, so no key sealed it.", code: "receipt_unsigned" }, "receipt_unsigned");
+    if (typeof jwt !== "string" || typeof kid !== "string" || !kid) return unchecked();
+    /** The signature over the hash recomputed from the file holds under this key, and the token names it. */
+    const holds = (key: KeyObject): boolean => {
+      try { const hash = computeReceiptHash(receipt); return receipt["receipt_sha256"] === hash && checkAttestation(jwt, hash, key).status === "verified"; } catch { return false; }
+    };
+    const own = hubKeyKind(kid) === "own";
+    const give = (key: ReturnType<ReturnType<typeof pubkeysFromEnv>>, state: "trusted" | "claimed" | "revoked", say: string) => {
+      if (!key) return null;
+      if (!holds(key)) return unchecked();
+      if (own && !ctx.peerIsLoopback(c)) return reply(403, "refused", { error: "Ask the owner of this Hub for its key: loki receipt key" }, "loopback only");
+      const { kty, crv, x } = key.export({ format: "jwk" });
+      return reply(200, "ok", { kty, crv, x, kid, alg: "EdDSA", use: "sig", state, say }, state);
+    };
+    if (own) {
+      const mine = give(pubkeysFromEnv()(kid), "trusted", "Sealed with this Hub's own key.");
+      if (mine) return mine;
+    } else {
+      const held = runnerKeyRows(db).filter((k) => k.kid === kid);
+      const row = held.find((k) => k.state === "revoked") ?? held.find((k) => k.state === "trusted") ?? held[0];
+      const say = { trusted: "The owner of this Hub trusts this key.", claimed: "The owner of this Hub has not confirmed this key.", revoked: "The owner of this Hub revoked this key." };
+      const found = row ? give(pubkeysFromEnv([row])(kid), row.state, say[row.state]) : null; // a stored key whose own kid is another is not given
+      if (found) return found;
     }
     return reply(404, "not_found", { error: "This Hub does not hold the key that sealed this receipt.", code: "key_not_here" }, "key_not_here");
   });

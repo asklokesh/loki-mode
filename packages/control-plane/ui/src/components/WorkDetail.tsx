@@ -1289,7 +1289,6 @@ function ReceiptSection({ r, d }: { r: RunRow; d: RunDetail | null }) {
               <Button disabled={busy} onClick={() => void run(() => signerKey(r.source_id, r.run_id))}>Download the signer's key</Button>
             </div>
             <Say said={msg} />
-            <p className="lk-f2">To check with no Loki: <span className="lk-mono lk-long">python3 statement-verify.py --pubkey signer-key-{r.run_id}.jwk receipt-{r.run_id}.json</span> (tools/statement-verify.py of the loki-mode package). This key is the Hub's copy; compare its name with the one the signer gives you.</p>
           </>
         ) : <p className="lk-f2">{isRunning(r) ? "The receipt is written when the run finishes." : "This run ended without a receipt."}</p>}
       </Section>
