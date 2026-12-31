@@ -4328,7 +4328,7 @@ def case(label, rules, want, values=None, **kind):
     with contextlib.redirect_stdout(out):
         cluster.check_dns(report, types.SimpleNamespace(namespace="n"), [], [policy], values or {})
     said = out.getvalue()
-    print(label, said.startswith(want) and bool(report.blocked) == (want == "STOP") and (want != "STOP" or "security.networkPolicy.dns" in said))
+    print(label, said.startswith(want) and bool(report.blocked) == (want == "STOP") and (want != "STOP" or "security.networkPolicy.dns" in said) and (want != "NOT CHECKED" or "\nOK" not in said))
 
 case("kube-dns", [KUBE], "OK")
 case("openshift-default", [KUBE], "STOP", openshift=True)

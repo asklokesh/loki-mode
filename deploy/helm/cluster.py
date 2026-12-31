@@ -410,7 +410,7 @@ def reaches(rule, place, own):
 
 
 def dns_places(r, kube):
-    """Where this cluster's pods ask names: the pods behind its DNS service, and a node-local cache's addresses."""
+    """Where this cluster's pods ask names (the pods behind its DNS service, and a node-local cache's addresses), and whether all of it was read."""
     def read(*what):
         got = run(kube + ["get", *what, "-o", "json"])
         if got.returncode:
@@ -422,7 +422,7 @@ def dns_places(r, kube):
         service, why = read("service", name, "-n", namespace)
         if why:
             r.unchecked(f"that the NetworkPolicy reaches the cluster's DNS: service {namespace}/{name}: {why}")
-            return []
+            return [], False
         selector = ((service or {}).get("spec") or {}).get("selector")
         if not selector:
             continue
@@ -430,7 +430,7 @@ def dns_places(r, kube):
         pods, why = read("pods", "-n", namespace, "-l", ",".join(f"{k}={v}" for k, v in sorted(selector.items())))
         if port is None or not (pods or {}).get("items"):
             r.unchecked(f"that the NetworkPolicy reaches the cluster's DNS: no pod or port 53 found behind {namespace}/{name}" + (f": {why}" if why else ""))
-            return []
+            return [], False
         service_ips.add(service["spec"].get("clusterIP"))
         space, _ = read("namespace", namespace)
         space_labels = {**(((space or {}).get("metadata") or {}).get("labels") or {}), "kubernetes.io/metadata.name": namespace}
@@ -442,22 +442,25 @@ def dns_places(r, kube):
                 number = next((p["containerPort"] for c in pod["spec"]["containers"] for p in c.get("ports") or [] if p.get("name") == target), None)
             if number is None:
                 r.unchecked(f"that the NetworkPolicy reaches the cluster's DNS: port {target} is not named on pod {pod['metadata']['name']}")
-                return []
+                return [], False
             places.append({"what": f"the DNS pods of {namespace}/{name} on port {number}", "namespace": namespace, "namespace_labels": space_labels,
                            "labels": pod["metadata"].get("labels") or {}, "ip": (pod.get("status") or {}).get("podIP"), "port": number, "port_name": port_name})
         break
+    complete = True
     cache, why = read("daemonset", "node-local-dns", "-n", "kube-system")
     if why:
         r.unchecked(f"whether a node-local DNS cache answers the pods: {why}")
+        complete = False
     elif cache:
         args = [x for c in cache["spec"]["template"]["spec"]["containers"] for x in c.get("args") or []]
         local = [ip.strip() for flag, value in zip(args, args[1:]) if flag == "-localip" for ip in value.split(",") if ip.strip()]
         if not local:
             r.unchecked("the address of the node-local DNS cache: its daemonset names no -localip")
+            complete = False
         places += [{"what": f"the node-local DNS cache at {ip} port 53", "ip": ip, "port": 53} for ip in local]
     if not places:
         r.unchecked("that the NetworkPolicy reaches the cluster's DNS: no DNS service found (" + ", ".join("/".join(s) for s in DNS_SERVICES) + ")")
-        return []
+        return [], False
     # What each node writes into its pods: a cloud or node DNS service answers at an address no Service or daemonset shows.
     known = service_ips | {p["ip"] for p in places if p.get("labels") is None}
     nodes, why = read("nodes")
@@ -471,8 +474,9 @@ def dns_places(r, kube):
         other |= set((json.loads(got.stdout).get("kubeletconfig") or {}).get("clusterDNS") or []) - known
     if why or not names:
         r.unchecked(f"which DNS address the nodes give their pods (needs get on nodes and nodes/proxy): {why or 'no node listed'}")
+        complete = False
     places += [{"what": f"{ip} port 53, which the nodes give pods to ask", "ip": ip, "port": 53} for ip in sorted(other)]
-    return places
+    return places, complete
 
 
 def check_dns(r, a, kube, new, values):
@@ -482,7 +486,7 @@ def check_dns(r, a, kube, new, values):
         p.get("port") in (53, asked) for rule in (o.get("spec") or {}).get("egress") or [] for p in rule.get("ports") or [])]
     if not policies:
         return
-    places = dns_places(r, kube)
+    places, complete = dns_places(r, kube)
     if not places:
         return
     missed = {}
@@ -495,8 +499,8 @@ def check_dns(r, a, kube, new, values):
         r.missing(f"the cluster's DNS is at {what}, which NetworkPolicy {', '.join(sorted(set(names)))} does not reach: name that place in "
                   "security.networkPolicy.dns.to and dns.port, and write `- clusterDNS: true` in egress lists of your own "
                   "(deploy/helm/README.md, Cluster DNS)")
-    if not missed:
-        r.ok("the NetworkPolicy reaches the cluster's DNS: " + "; ".join(sorted({p["what"] for p in places})))
+    if not missed and complete:  # a part that was not read is already NOT CHECKED, and no OK stands beside it
+        r.ok(f"NetworkPolicy {', '.join(sorted(o['metadata']['name'] for o in policies))} reaches the cluster's DNS: " + "; ".join(sorted({p["what"] for p in places})))
 
 
 def cmd_check(a):

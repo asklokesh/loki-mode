@@ -181,7 +181,7 @@ It changes nothing: it reads the cluster, renders with `helm --dry-run=server`, 
 - for an upgrade: a move to an older chart or Hub image version, a claim or Secret the upgrade would delete, a Hub record that would be left behind (another
   claim or another file on it; another database Secret is a `WARN`, because the addresses are not read), keys kept inside the
   running pod, a changed token, values of the running release that this upgrade would not set, and, with `--copy`, that your copy matches its checksum;
-- the cluster's DNS: `STOP` when a NetworkPolicy the chart makes does not reach the pods behind `kube-system/kube-dns` (or, without that service,
+- the cluster's DNS: `STOP` when a NetworkPolicy the chart makes that opens a DNS port does not reach the pods behind `kube-system/kube-dns` (or, without that service,
   `openshift-dns/dns-default`; RKE2's CoreDNS is found too), the address of a `node-local-dns` cache, or another address the nodes give pods to ask (read from each
   kubelet, which needs `get` on `nodes/proxy`; without it that is `NOT CHECKED`). See [Cluster DNS](#cluster-dns).
 
@@ -1450,13 +1450,7 @@ security:
   networkPolicy:
     enabled: true
     egress:
-      - to:
-          - namespaceSelector:
-              matchLabels:
-                kubernetes.io/metadata.name: kube-system
-        ports:
-          - port: 53
-            protocol: UDP          # DNS, or nothing resolves
+      - clusterDNS: true           # DNS, or nothing resolves
       - to:
           - ipBlock:
               cidr: 10.0.0.0/8     # your in-network model gateway
