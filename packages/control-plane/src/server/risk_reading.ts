@@ -7,6 +7,8 @@ import type { Actor } from "./actor.ts";
 import { isAgentActor } from "./agent_actor.ts";
 import { audit } from "./audit.ts";
 import type { NeedAction } from "./routes/needs.ts";
+import { loadEvents } from "./runs.ts";
+import { CHECKS_MAX_ITEMS, checkFolder, checksFor } from "./routes/work.ts";
 
 export interface RiskView {
   tier: "high" | "medium" | "low"; reading: "look" | "routine"; reasons: string[];
@@ -58,12 +60,45 @@ function protectOf(path: string, repo: string): RiskView["protect"] {
   return { glob, text: `To always look at changes under ${glob} in ${repo}, add "${glob}" to the critical_paths list in .loki/config.json and commit that file yourself (git add -f .loki/config.json, because git leaves .loki out). It counts once it is on the branch Loki starts from.` };
 }
 
+/** True when the caller belongs to an organisation and the run is not one of its runs. */
+function notTheirs(db: Db, source: string, run: string, org: string | null): boolean {
+  if (org === null) return false;
+  const own = db.$client.query("select org_id o from runs where source_id = ? and run_id = ?").get(source, run) as { o: string | null } | null | undefined;
+  return !own || own.o !== org;
+}
+
+export type RanResult = "passed" | "failed" | "flaky" | "not_run";
+export interface RanRow { name: string; cmd: string | null; cwd: string | null; result: RanResult; seconds: number | null; why: string | null }
+export interface RanView {
+  /** false: the run recorded no check result, so which checks ran is not known */ known: boolean;
+  counts: Record<RanResult, number>; rows: RanRow[]; /** rows counted and not listed */ cut: number;
+  /** what the code host's checks of the pull request read; null when not read */ host: { red: string[]; running: string[] } | null;
+}
+// a word this list does not know is not a pass
+const RESULT: Readonly<Record<string, RanResult>> = { pass: "passed", fail: "failed", flaky: "flaky", not_run: "not_run" };
+const RAN_ORDER: readonly RanResult[] = ["failed", "not_run", "flaky", "passed"];
+const textOf = (v: unknown, max: number): string | null => (typeof v === "string" ? v.slice(0, max) : null);
+
+/** The checks a run recorded, the newest result of each. Names, commands and reasons are a run's text: shown as text only. */
+export function ranOf(db: Db, source: string, run: string, prUrl: string | null, actor: Actor | null): RanView | null {
+  if (notTheirs(db, source, run, orgOf(actor))) return null;
+  const newest = new Map<string, Rec>();
+  for (const e of loadEvents(db, source, run)) if (e.type === "test.result" && typeof e.data?.["name"] === "string") newest.set(e.data["name"] as string, e.data as Rec);
+  const all: RanRow[] = [...newest].map(([name, d]) => {
+    const cmd = textOf(d["cmd"], 2000);
+    return { name, cmd, cwd: textOf(d["cwd"], 400) ?? (cmd ? checkFolder(name, cmd) : null), result: (Object.hasOwn(RESULT, String(d["result"])) ? RESULT[String(d["result"])]! : "not_run"),
+      seconds: typeof d["duration_s"] === "number" ? d["duration_s"] : null, why: textOf(d["reason"], 600) };
+  }).sort((a, b) => RAN_ORDER.indexOf(a.result) - RAN_ORDER.indexOf(b.result));
+  const counts: Record<RanResult, number> = { passed: 0, failed: 0, flaky: 0, not_run: 0 };
+  for (const r of all) counts[r.result]++;
+  const own = db.$client.query("select org_id o from runs where source_id = ? and run_id = ?").get(source, run) as { o: string | null } | null | undefined;
+  const host = own ? checksFor(db, own.o, prUrl) : null;
+  return { known: all.length > 0, counts, rows: all.slice(0, CHECKS_MAX_ITEMS), cut: Math.max(0, all.length - CHECKS_MAX_ITEMS), host: host ? { red: host.red, running: host.running } : null };
+}
+
 export function riskOf(db: Db, source: string, run: string, prUrl: string | null, actor: Actor | null): RiskView | null {
   const org = orgOf(actor);
-  if (org !== null) {
-    const own = db.$client.query("select org_id o from runs where source_id = ? and run_id = ?").get(source, run) as { o: string | null } | null | undefined;
-    if (!own || own.o !== org) return null;
-  }
+  if (notTheirs(db, source, run, org)) return null;
   const r = stored(db, source, run);
   if (!r) return null;
   const kind = kindOf(r);

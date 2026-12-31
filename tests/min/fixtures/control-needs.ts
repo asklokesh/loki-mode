@@ -463,3 +463,44 @@ for (const tenancy of [true, false]) try {
     t.close();
   });
 }
+
+// What the card says was run (risk_reading.ts ranOf): no events, no command, another organisation's run, more checks than are listed, and a red host check
+// beside checks that all passed.
+try {
+  const [root, dir] = [process.argv[2]!, process.argv[3]!], server = join(root, "packages/control-plane/src/server");
+  const { createApp } = await import(join(server, "app.ts"));
+  const { ranOf } = await import(join(server, "risk_reading.ts"));
+  const { checkReads } = await import(join(server, "routes/work.ts"));
+  const token = "owner-token-for-the-ran-leg";
+  const { app, db, close } = createApp({ dbPath: join(dir, "ran.db"), token, owner: "owner", repoDir: dir });
+  const headers = { host: "localhost", authorization: "Bearer " + token, "content-type": "application/json" };
+  const post = async (run: string, checks: Record<string, unknown>[]) => {
+    const events = [{ type: "run.started", data: { origin_repo: "o/ran" } }, ...checks.map((data) => ({ type: "test.result", data }))]
+      .map((e, seq) => ({ v: 1, run, seq, ts: new Date().toISOString(), stage: null, ...e }));
+    for (let i = 0; i < events.length; i += 200) {
+      const r = await app.request("/v1/ingest", { method: "POST", headers, body: JSON.stringify({ source: "s", run_id: run, events: events.slice(i, i + 200) }) });
+      if (!r.ok) throw new Error(await r.text());
+    }
+  };
+  const same = (got: unknown, want: unknown, say: string) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${say}: ${JSON.stringify(got)}`); };
+  await post("none", []);
+  await post("bare", [{ name: "lint", result: "not_run", reason: "no tool" }, { name: "unit", result: "odd-word" }]);
+  await post("many", Array.from({ length: 300 }, (_, i) => ({ name: `t${i}`, cmd: "npm test", result: i === 299 ? "fail" : "pass" })));
+  await post("green", [{ name: "unit", cmd: "npm test", result: "fail" }, { name: "unit", cmd: "npm test", result: "pass", duration_s: 2 }]);
+  const none = ranOf(db, "s", "none", null, null);
+  same([none.known, none.rows, none.host], [false, [], null], "no events");
+  const bare = ranOf(db, "s", "bare", null, null);
+  same([bare.counts.not_run, bare.counts.passed, bare.rows[0].cmd, bare.rows[0].why], [2, 0, null, "no tool"], "no command, and a word it does not know");
+  same(ranOf(db, "s", "green", null, { kind: "user", label: "bo", userId: "bo", orgId: "beta", role: "admin", scopes: ["runs:read"], repos: null } as never), null, "another organisation");
+  const many = ranOf(db, "s", "many", null, null);
+  same([many.rows.length, many.cut, many.counts.passed, many.counts.failed, many.rows[0].name], [200, 100, 299, 1, "t299"], "300 checks");
+  const url = "https://github.com/o/ran/pull/1";
+  checkReads.set(url, { red: ["build"], running: [], at: Date.now() });
+  const green = ranOf(db, "s", "green", url, null);
+  checkReads.delete(url);
+  same([green.counts, green.rows[0].seconds, green.host], [{ passed: 1, failed: 0, flaky: 0, not_run: 0 }, 2, { red: ["build"], running: [] }], "a red host check beside all passed");
+  close();
+  console.log("PASS the Needs you card says what ran: unknown without results, never a pass for a word it does not know, nothing of another organisation, 200 of 300 listed, and a red host check beside passes");
+} catch (e) {
+  console.log(`FAIL what was run: ${e instanceof Error ? e.message.slice(0, 600) : String(e)}`);
+}
