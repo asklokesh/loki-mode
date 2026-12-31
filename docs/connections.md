@@ -4,6 +4,8 @@ An outside tool is a service a run can read from, such as ServiceNow, Microsoft 
 
 None of the rows has been checked against the vendor's own service.
 
+The Hub does not read these rows yet. The sections on connecting, signing in and writes describe how connecting a tool works once it does.
+
 ## Connect a tool
 
 1. Open Settings, Connections in the Hub.
