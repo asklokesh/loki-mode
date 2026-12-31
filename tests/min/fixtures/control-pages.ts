@@ -525,6 +525,7 @@ await leg("987 states: the page draws a fresh, a stale and a retired fact with w
   ok(say({ map, scope: "stock/api" }).includes("1 to review Ambiguous trace service name") && !say({ map, scope: "price/api" }).includes(review.name), "unresolved evidence is distinct and scoped");
   ok(!say({ map: { sources } }).includes("Service dependencies"), "a server with no map is not an empty graph");
   ok(say({ facts: { ...facts, measured: null } }).startsWith("Stale facts given as true not measured The check has not run on this computer."), `never measured: ${say({ facts: { ...facts, measured: null } }).slice(0, 300)}`);
+  ok(say({ sources: [], facts: { ...facts, facts: [], total: 0 } }).includes("Add a repository"), "an empty Knowledge page leads to where a repository is added");
   eq([say({ sources: null, facts: null }), say({ err: { status: 403, message: "x" } }), say({ sources: [], facts: { ...facts, facts: [], total: 0 } }), say({ err: { status: 409, message: "x" } })].map((x) => x.split(". ")[0]!.slice(0, 60)),
     ["Reading what is known", "Not shown from here What Loki knows is read from the compute", "Nothing to learn from yet Loki has not been connected to a f", "Checked too long ago Who may read these sources was checked "], "loading, not allowed, empty, too old");
 });
