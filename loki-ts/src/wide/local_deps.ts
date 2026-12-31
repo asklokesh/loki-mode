@@ -21,7 +21,7 @@ import { STATUS_NAME } from "../ship/merge_policy.ts";
 import { processStartTime } from "../util/run_pid.ts";
 import { appendEvent, changeIdOf, listRecords, save as saveRecord, wideDir } from "./record.ts";
 import { lookAgain, readScope, widen } from "./scope.ts";
-import { ownerText } from "./way.ts";
+import { ownerText, TAKE_BASE } from "./way.ts";
 import { isGoodLabel } from "./counts.ts";
 import { mayTell } from "./machine.ts";
 import { emitSpan } from "./trace.ts";
@@ -299,8 +299,8 @@ export async function tellOwners(item: { repo: string; folder: string | null }, 
 
 /** The statuses Loki posts itself (ship/deliver_local.ts OWN_STATUSES): they are its answers, not checks of the change. */
 const OWN_STATUSES = [STATUS_NAME, "loki/receipt"];
-/** What stands on an open pull request at its head: the reviews by writers that ask for changes, in order, then the red checks. mark: how a try note names the part. */
-type Asked = { head: string; parts: { mark: string; text: string }[] } | null;
+/** What stands on an open pull request at its head: the reviews by writers that ask for changes, in order, then that it must take in its base, then the red checks. mark: how a try note names the part. */
+type Asked = { head: string; takeIn: boolean; parts: { mark: string; text: string }[] } | null;
 const askedCache = new Map<string, { read: Asked; at: number }>();
 async function readAsked(at: { folder: string; origin: string; n: string }, env: NodeJS.ProcessEnv): Promise<Asked> {
   const host = codeHost(at.origin, env), ask = { repoDir: at.folder, pinnedOrigin: at.origin, env, change: at.n };
@@ -315,12 +315,21 @@ async function readAsked(at: { folder: string; origin: string; n: string }, env:
     const mark = `[review ${(r.id || `${r.by}#${i}`).replace(/[\]\n]/g, "")}]\n`;
     return [{ mark, text: `${mark}${redactSecrets(r.body.trim())}${r.body.length >= 20_000 ? "\n(cut at 20,000 characters)" : ""}` }];
   });
+  const { base, conflicts, behind, head } = m.value;
+  const takeIn = !!base && (conflicts === true || behind === true);
+  if (takeIn) {
+    // named by the base and the head: asked once for one head, and again when a new head still needs it
+    const mark = `${redactSecrets(`[base ${base.replace(/[\]\n]/g, "")} at ${head}]`)}\n`;
+    const said = conflicts === true ? `This pull request conflicts with ${base}. Merge ${base} into this branch and resolve the conflicts so that the change still does what it did. Do not rebase or force-push.`
+      : `This pull request is behind ${base}, which must be merged in before it can merge. Merge ${base} into this branch.`;
+    parts.push({ mark, text: `${mark}${redactSecrets(said)}` });
+  }
   const c = await host.checks({ ...ask, ignore: OWN_STATUSES });
   if (c.ok && c.value.state === "red") {
     const text = redactSecrets(`These checks are red: ${[...(c.value.red ?? [])].sort().join(", ") || "the host gives no names"}`);
     parts.push({ mark: `${text}\n\n`, text });
   }
-  return { head: m.value.head, parts };
+  return { head, takeIn, parts };
 }
 /** What an owner asks on the open pull request of a repository and has not been asked of a run yet, at which head; null when nothing new can be told of.
  *  The words are data: they reach a run only inside asData (way.ts). The host is read once a minute for each pull request. */
@@ -336,7 +345,7 @@ export async function askedOf(item: { repo: string; folder: string | null; tries
     const note = item.tries.findLast((x) => x.kind === "answer")?.note;
     const asked = note === undefined || note === null ? null : `\n\n${note.slice(note.indexOf("\n") + 1)}\n\n`;
     if (asked !== null && hit.read.parts.every((p) => asked.includes(`\n\n${p.mark}`))) return null;
-    return { head: hit.read.head, what: hit.read.parts.map((p) => p.text).join("\n\n") };
+    return { head: hit.read.head, what: `${hit.read.takeIn ? `${TAKE_BASE}\n` : ""}${hit.read.parts.map((p) => p.text).join("\n\n")}` };
   } catch {
     return null;
   }
