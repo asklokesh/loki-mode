@@ -144,7 +144,7 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
     { key: "time", label: "Time to delivered", num: true, cell: (r) => r.time },
     { key: "waiting", label: "Waiting now", num: true, cell: (r) => link(r.waiting) },
     { key: "not", label: "Not delivered", num: true, cell: (r) => link(r.not_delivered) },
-    { key: "spent", label: "Spent", num: true, cell: (r) => link(r.spent) },
+    { key: "spent", label: "Spent", num: true, cell: (r) => link(floorSpend(r.spent)) },
   ];
   const sorted = splitRows(got?.rows ?? [], by), rows = all ? sorted : sorted.slice(0, TOP);
   const owner = oneOwner((got?.rows ?? []).map((r) => r.name ?? r.key));
@@ -423,7 +423,7 @@ function ByGoal({ company, who, onOpen, changed }: { company: CompanyNumbers; wh
     { key: "source", label: "Source", cell: (n) => n.source },
     { key: "age", label: "Measured", cell: (n) => <span title={n.measured_at}>{n.measured_at.slice(0, 10)}, {ago(n.measured_at) || "just now"}</span> },
     { key: "delivered", label: "Delivered", num: true, cell: (n) => counted(n.loki?.delivered) },
-    { key: "spent", label: "Spent", num: true, cell: (n) => counted(n.loki?.spent) },
+    { key: "spent", label: "Spent", num: true, cell: (n) => counted(n.loki?.spent && floorSpend(n.loki.spent)) },
     ...(company.can.remove && company.rows.some(removable) ? [{ key: "remove", label: "Remove", cell: (n: CompanyNumber) => !removable(n) ? null : asked === numberKey(n)
       ? <><Button small busy={busy} onClick={() => remove(n)}>Confirm removal</Button> <Button small onClick={() => setAsked(null)}>Keep</Button></>
       : <Button small onClick={() => setAsked(numberKey(n))}>Remove</Button> }] : []),
@@ -543,6 +543,9 @@ function DatePair({ from, to, onFilter }: { from: string; to: string; onFilter: 
   return <>{field("from", "Start date (UTC)")}{field("to", "End date (UTC, inclusive)")}</>;
 }
 
+/** In the cost answer and the tables, a spend with sessions or records left out of it is a floor. With no total at all it stays as it is. */
+const floorSpend = (f: Figure): Figure => (f.unmeasured && f.value !== null ? { ...f, text: f.text.startsWith("under ") ? `not known in full, the known part is ${f.text}` : `at least ${f.text}` } : f);
+
 /** What the Hub says of the work that was asked for. Absent on a server that does not count it. */
 export interface AccountNumbers { asked: Figure; stands: { stand: string; n: number; rows: string }[]; came_back: Figure }
 /** Plain words, or words that open rows (a "#" address is a page of the Hub). */
@@ -599,7 +602,7 @@ export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
   return [
     asked,
     { q: "What shipped?", lead: lead(delivered), more: shipped, changes: changes(delivered, kept) },
-    { q: "What did it cost?", lead: floor ? { text: spent!.text.startsWith("under ") ? `not known in full, the known part is ${spent!.text}` : `at least ${spent!.text}`, rows: spent!.rows } : lead(spent), more: cost, changes: changes(spent) },
+    { q: "What did it cost?", lead: lead(spent && floorSpend(spent)), more: cost, changes: changes(spent) },
     { q: "What failed or came back?", lead: lead(notDelivered), more: failed, changes: changes(notDelivered, account?.came_back) },
     { q: "What needs a decision?", lead: lead(waiting), more: decide, changes: changes(waiting) },
   ];
