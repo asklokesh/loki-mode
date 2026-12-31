@@ -1575,7 +1575,7 @@ await leg("incident card: the server's choices, no path built in the page", asyn
   const incident = { kind: "error", first_at: "2026-12-23T00:00:00Z", story: "S<script>", cause: { build: null, live_at: null, target: null, named_by: null, changes: [{ change: "c", title: "T", pr_url: "", run_id: null, state: "live", live_at: null, undo_step: null }], evidence: [], say: "C" }, choices: [choice("take_back", "Take the change back", "I"), choice("repair", "Repair it", null)], well: { state: "not measured", say: "W" }, again: true };
   const p = { id: "p-1", title: "t", why: "w", repo: "a/b", signals: 1, customers: 1, sources: [], state: "proposed", end: null, work: null, at: "2026-12-23T00:00:00Z", incident };
   const html: string = renderToStaticMarkup(createElement(IncidentCard, { p, can: true, onChoice: () => {}, onReject: () => {} }));
-  for (const s of ["Came back", "Not measured", "W", "I", "S&lt;script&gt;"]) ok(html.includes(s), s);
+  for (const s of ["Came back", "This Hub does not send the steps of an incident. Update it.", "I", "S&lt;script&gt;"]) ok(html.includes(s), s);
   const buttons = [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) => m[1]!.replace(/<[^>]*>/g, ""));
   eq(buttons.filter((b) => b === "Repair it").length, 1, "one Repair it button");
   ok(!buttons.includes("Take the change back") && !buttons.includes("Accept") && !buttons.includes("Reject"), `buttons: ${buttons}`);
@@ -2586,6 +2586,28 @@ await leg("work index: the six states add up to all, sort and cursor pages visit
   t.close();
 });
 
+await leg("work index: a run the Hub ended without an event, a run removed as another arrives, a name outside ASCII, a repository spelt two ways and a distrusted done piece are all read as they are now", async () => {
+  const t = mk(), idx = await import(join(CP, "server/work_index.ts"));
+  await put(t, "s1", "y-run", { repo: "acme/api", title: "Long one", running: true, started: { actor: "\u00c9mile" } });
+  await put(t, "s1", "y-done", { repo: "Acme/Api", title: "Finished", verdict: "VERIFIED", sealed: true });
+  attest(t, "y-done");
+  await put(t, "s1", "y-gone", { repo: "acme/web", title: "Removed", verdict: "FAILED" });
+  eq((await indexed(t, "state=all")).json.states.running, 1, "it runs");
+  eq((await indexed(t, `state=all&person=${encodeURIComponent("\u00c9mile")}`)).json.work.map((w: any) => w.title), ["Long one"], "a name outside ASCII finds its work");
+  eq((await indexed(t, "state=closed")).json.work.map((w: any) => w.closed_because), ["done"], "the finished one is done");
+  t.db.$client.query("update runs set ended_at = ? where run_id = ?").run("2026-12-20T00:00:00Z", "y-run"); // as reconcile.ts ends a dead run
+  eq((await indexed(t, "state=all")).json.states.running, 0, "an ended run is not running");
+  t.db.$client.query("insert into run_trust (source_id, run_id, org_id, state, why, marked_by, marked_at) values ('s1', 'y-done', null, 'not_trusted', 'wrong', 'ann', ?)").run("2026-12-20T00:00:01Z");
+  eq((await indexed(t, "state=closed")).json.work.some((w: any) => w.closed_because === "done"), false, "a distrusted piece is not done");
+  t.db.$client.query("delete from events where run_id = 'y-gone'").run();
+  t.db.$client.query("delete from runs where run_id = 'y-gone'").run();
+  await put(t, "s1", "y-new", { repo: "acme/api", title: "Arrived", verdict: "FAILED" });
+  const after = (await indexed(t, "state=all")).json;
+  eq([after.total, after.work.some((w: any) => w.title === "Removed")], [3, false], "the removed run's piece is gone");
+  eq([idx.repoCounts(t.db, {}).length, idx.indexFacets(t.db, undefined).repos.length], [1, 1], "one repository");
+  t.close();
+});
+
 await leg("needs: the queue is in six groups in one order over the whole queue, repeats are one row with a count, the groups add up to the count, and many are marked as seen and put back", async () => {
   const t = mk();
   const needs = await import(join(CP, "server/routes/needs.ts"));
@@ -3230,6 +3252,32 @@ await leg("ask on a database server: another Hub's running answer is left alone,
   sweepAsk(shared);
   eq([store.getMessage(t.db, assistantId).status, store.activeCount(t.db)], ["interrupted", 0], "its place is free");
   t.close();
+});
+// Plants: worker.ts decoding each chunk by itself; parse.ts without the "system" case; askLoki saying done.text as it is.
+await leg("an answer keeps a character cut between two chunks, one with no tools is not a fact, and one that is cut says so", async () => {
+  const store = await import(join(CP, "ask/store.ts")), { runAskJob } = await import(join(CP, "ask/worker.ts"));
+  const dir = join(T, "ask-bin"); mkdirSync(dir, { recursive: true });
+  const bin = (name: string, body: string): string => { const p = join(dir, name); writeFileSync(p, `#!/bin/sh\ncat >/dev/null\n${body}\n`, { mode: 0o755 }); return p; };
+  const line = (o: unknown): string => `printf '%s\\n' '${JSON.stringify(o)}'`, result = (text: string): string => line({ type: "result", subtype: "success", result: text });
+  const t = mk({ token: OWNER, tenancy: true });
+  const answer = async (path: string): Promise<{ status: string; text: string }> => {
+    const { assistantId } = store.addTurn(t.db, store.createThread(t.db, { provider: "claude", model: null, repo: null }), "how many runs?");
+    await runAskJob(t.db, assistantId, { bin: path, toolsServer: join(dir, "tools.ts"), dbPath: join(dir, "none.db") });
+    return store.getMessage(t.db, assistantId);
+  };
+  eq((await answer(bin("split", `printf '{"type":"result","subtype":"success","result":"caf\\303'; sleep 0.3; printf '\\251"}\\n'`))).text, "caf\u00e9", "the split character");
+  eq((await answer(bin("no-tools", `${line({ type: "system", subtype: "init", mcp_servers: [{ name: "loki-ask", status: "failed" }] })}\n${result("You have 3 runs.")}`))).status, "failed", "no tools");
+  const before = process.env.LOKI_ASK_BIN;
+  process.env.LOKI_ASK_BIN = bin("long", result("word ".repeat(1200)));
+  try {
+    const asked = (await send(t, "POST", "/v1/talk", { text: "how many runs?" }, OWNER)).json;
+    let got = "";
+    for (let i = 0; i < 300 && !got; i++) { await Bun.sleep(20); got = (await call(t, `/v1/talk?thread=${asked.thread}`, OWNER)).json.lines.map((x: { text: string }) => x.text).find((x: string) => x.startsWith("word word")) ?? ""; }
+    eq([got.length <= 4000, got.endsWith("(cut here: the answer is longer than can be shown)")], [true, true], got.slice(-80));
+  } finally {
+    if (before === undefined) delete process.env.LOKI_ASK_BIN; else process.env.LOKI_ASK_BIN = before;
+    t.close();
+  }
 });
 // set the state of after_restart to on for a fresh store, or drop it from the group "starts" in switches.ts: red
 await leg("going on after a restart is listed by its name under How work starts, says what it spends and is off", async () => {

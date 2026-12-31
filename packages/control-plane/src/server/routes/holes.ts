@@ -464,10 +464,14 @@ export function holeNeeds(sqlite: Database, view: View | undefined, now: Date): 
 
 // ---- findings from other scanners: their own table, so a dependency scan never closes them ----
 interface SRow { key: string; org_id: string; repo: string; tool: string; rule: string; file: string; line: number | null; severity: string; text: string; state: string; first_seen: string; last_seen: string; import_id: string; item_id: string | null }
-const importedRows = (sqlite: Database, view: View | undefined): SRow[] =>
-  (sqlite.query("select * from scan_findings").all() as SRow[])
+const importedRows = (sqlite: Database, view: View | undefined): SRow[] => {
+  // a fix that failed or was cancelled is never queued again, so its finding is open and can be started again
+  const ended = new Set((sqlite.query("select id from queue_items where state in ('failed', 'cancelled') and id in (select item_id from scan_findings where state = 'fixing')").all() as { id: string }[]).map((q) => q.id));
+  return (sqlite.query("select * from scan_findings").all() as SRow[])
     .filter((r) => !view || covers(view, r.org_id, r.repo))
+    .map((r) => (r.state === "fixing" && r.item_id && ended.has(r.item_id) ? { ...r, state: "open" } : r))
     .sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || a.first_seen.localeCompare(b.first_seen) || a.key.localeCompare(b.key));
+};
 const sevRank = (s: string): number => SEVERITIES.indexOf(s);
 const trail = (goal: string, work: string | null, id: string): string => JSON.stringify({ goal, work, run: null, session: null, trace_id: traceOfAct(undefined, id) });
 
@@ -544,7 +548,8 @@ export function mount(ctx: RouteCtx): void {
       for (const f of result.next) {
         const had = before.get(f.key);
         const row = fromFinding(f, org, { groupKey: had?.groupKey ?? null, itemId: had?.itemId ?? null, changeId: had?.changeId ?? null, lastScanId: f.judged ? id : had?.lastScanId ?? null });
-        if (had) t.update(holeFindings).set(row).where(eq(holeFindings.key, f.key)).run(); else t.insert(holeFindings).values(row).run();
+        // the key carries no organisation: a repository that moved to another one takes its rows along
+        if (had) t.update(holeFindings).set(row).where(eq(holeFindings.key, f.key)).run(); else t.insert(holeFindings).values(row).onConflictDoUpdate({ target: holeFindings.key, set: row }).run();
       }
     });
     // the list only feeds the drift answer: a scan that is stored stands when the list cannot be

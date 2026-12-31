@@ -77,6 +77,12 @@ await row("H1 a repository with no checkout answers local false with the sentenc
   eq([r.status, rest], [200, { repo: "acme/web", local: false, say: NO_CHECKOUT }], "answer");
   eq([read.changes, read.notes_waiting, review_notes, reviewer_scores, dropped], [0, 0, [], null, []], "and nothing is made up about its reviews");
 });
+await row("H1b with reviews read and no checkout, the waiting notes are said to be unread, never none", async () => {
+  sqlite.query("insert into learn_looks (org_id, repo, pr, state, added, note, at) values ('acme', 'acme/web', 1, 'read', 0, null, ?)").run(new Date().toISOString());
+  const r = await api("GET", "/v1/learning?repo=acme/web", OWNER);
+  eq([r.json.read.changes, /0 notes wait/.test(r.json.read.say), /cannot be read without the checkout/.test(r.json.read.say)], [1, false, true], r.json.read.say);
+  sqlite.query("delete from learn_looks where repo = 'acme/web'").run();
+});
 await row("H2 a service token and an agent credential get 403 on each of the four writes, and nothing is done", async () => {
   const service = ten.createToken(hub.db, { orgId: "acme", name: "a-admin", role: "admin" }).token as string;
   const agent = mintAgentToken(SHA, { v: 1, run: "r1", session: "it1", for: "ada", exp: Math.floor(Date.now() / 1000) + 600, role: "builder" });

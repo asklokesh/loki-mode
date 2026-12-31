@@ -1034,6 +1034,7 @@ done <<< "$hs"
 hf="$(cd "$ROOT/loki-ts" && bun "$ROOT/tests/min/fixtures/holes-findings.ts" "$ROOT" "$T" 2>&1)"; m=0
 while IFS= read -r line; do case "$line" in "  PASS: "*) ok "${line#  PASS: }"; m=$((m + 1)) ;; "  FAIL: "*) bad "${line#  FAIL: }" ;; esac; done <<< "$hf"
 grep -qx "FINDINGS-DONE $m 0" <<< "$hf" || bad "holes findings fixture did not finish: $(tail -3 <<< "$hf" | tr '\n' ' ')"
+hr="$(mkdir -p "$T/holes-reach" && cd "$ROOT/loki-ts" && env HOME="$T/holes-reach" bun "$ROOT/tests/min/fixtures/holes-reach.ts" 2>&1)" && ok "reach: alias, output folder, gopkg.in and tests-only parent" || bad "holes reach: $(grep -v '^ok' <<< "$hr" | head -3 | tr '\n' ' ')"
 # ---- HOLES SCAN end ----
 # ---- CODE HOST begin (the contract any host sits behind; plain git and a stand-in forge, GitHub through a stand-in gh) ----
 mkdir -p "$T/code-host/home" "$T/code-host/repo"

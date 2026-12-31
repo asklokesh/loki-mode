@@ -1439,3 +1439,29 @@ for (const cut of ["take_back", null]) {
   r = await line.step(w.saved, w.deps);
   row("off after a take-back that happened records it and says it did not finish", ["stopped", true, true, ["take_back"]], [r.state, r.done.includes("take_back:production:web:ccc"), String(r.waits).includes("did not finish"), w.acts]);
 }
+{
+  // loki deploy status (integrations/delivery.ts, github.ts): a skipped run, a re-run, another repository's URL, another server's expired gh sign-in.
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { githubAdapter } = await import(join(ROOT, "loki-ts/src/integrations/github.ts"));
+  const { observePr, changeIdForPr, readStream } = await import(join(ROOT, "loki-ts/src/integrations/delivery.ts"));
+  const repo = join(process.argv[3]!, "deploy-status"), run = join(repo, ".loki/runs/e10-20260101T000000Z-aaaa"), oid = "c".repeat(40);
+  mkdirSync(run, { recursive: true });
+  writeFileSync(join(run, "events.jsonl"), [{ type: "run.started", data: { change_id: "chg-1" } }, { type: "pr.opened", data: { url: "https://github.com/acme/web/pull/7" } }].map((e) => JSON.stringify(e)).join("\n") + "\n");
+  const ran = (id: number, status: string, conclusion: string) => ({ databaseId: id, status, conclusion, headSha: oid });
+  let runs = [ran(991, "completed", "success")];
+  const gh = async (args: string[]) => ({ code: 0, stderr: "", stdout: JSON.stringify(args[0] === "pr" ? { state: "MERGED", mergeCommit: { oid } } : runs) });
+  const read = () => observePr(repo, "acme/web", 7, "chg-1", { provider: "github_actions", workflow: "deploy.yml", environment: "production" }, gh);
+  const statuses = () => readStream(repo).map((e: any) => e.data.status);
+  await read();
+  runs = [ran(993, "completed", "skipped"), ...runs];
+  await read();
+  row("a skipped workflow run is not recorded as a failed deploy", ["succeeded"], statuses());
+  runs = [ran(991, "in_progress", "")];
+  await read();
+  runs = [ran(991, "completed", "success")];
+  await read();
+  row("a re-run that succeeds again is recorded again", ["succeeded", "started", "succeeded"], statuses());
+  row("a URL of another repository is not answered with this one's Change", ["chg-1", null], [changeIdForPr(repo, 7, "acme/web"), changeIdForPr(repo, 7, "other/repo")]);
+  const host = githubAdapter({ gh: async (args: string[]) => ({ code: args.join(" ") === "auth status --hostname github.com" ? 0 : 1, stdout: "", stderr: "" }) });
+  row("another server's expired gh sign-in does not refuse github.com", true, (await host.can("https://github.com/o/r.git", {})).armMerge);
+}

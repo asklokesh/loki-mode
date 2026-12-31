@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { readEvents } from "../../../../loki-ts/src/engine10/events.ts";
+import { parseEvents } from "../../../../loki-ts/src/engine10/events.ts";
 import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import { background } from "../server/error_words.ts";
 import { redactEnvelope } from "../../../../loki-ts/src/util/redact.ts";
@@ -30,13 +30,13 @@ export function runSource(runDir: string, repoDir: string): string {
   return sourceId(repoDir);
 }
 
-export const redactEvent = (e: EventEnvelope): EventEnvelope => redactEnvelope(e); // Q17-05b: the same redaction the engine wrote with, so it is a no-op on an engine-written line
+const redactEvent = (e: EventEnvelope): EventEnvelope => redactEnvelope(e); // Q17-05b: the same redaction the engine wrote with, so it is a no-op on an engine-written line
 
 /** Backoff 1, 2, 4 ... 60 s with up to 25% jitter. */
 export const backoffMs = (failures: number, rnd: () => number = Math.random): number =>
   Math.min(60_000, 1000 * 2 ** Math.max(0, failures - 1)) * (1 + 0.25 * rnd());
 
-export interface ShipState { acked_seq: number; url: string; skipped?: number }
+export interface ShipState { acked_seq: number; url: string }
 export function readShip(runDir: string, url: string): ShipState {
   try {
     const s = JSON.parse(readFileSync(join(runDir, "ship.json"), "utf8")) as Partial<ShipState>;
@@ -63,10 +63,11 @@ export interface ShipResult { ok: boolean; sent: number; acked_seq: number; pend
 /** One pass: ship every event above acked_seq. ship.json is written only after a 2xx (or a 409, which a retry cannot fix). */
 export async function shipRun(o: ShipOpts): Promise<ShipResult> {
   const st = readShip(o.runDir, o.url);
-  const all = readEvents(join(o.runDir, "events.jsonl"));
-  let lines = 0;
-  try { lines = readFileSync(join(o.runDir, "events.jsonl"), "utf8").split("\n").filter((l) => l.trim() !== "").length; } catch { /* none */ }
-  const skipped = lines - all.length; // invalid lines (for example a tamper forgery) are never sent: the service 400s a whole batch on one
+  let raw = "";
+  try {
+    if (hasSpool(o.runDir)) raw = readFileSync(join(o.runDir, "events.jsonl"), "utf8");
+  } catch { return { ok: false, sent: 0, acked_seq: st.acked_seq, pending: 0 }; }
+  const all = parseEvents(raw); // invalid lines (for example a tamper forgery) are never sent: the service 400s a whole batch on one
   const todo = all.filter((e) => e.seq > st.acked_seq).sort((a, b) => a.seq - b.seq);
   if (todo.length === 0) return { ok: true, sent: 0, acked_seq: st.acked_seq, pending: 0 };
   const run_id = todo[0]!.run;
@@ -88,9 +89,10 @@ export async function shipRun(o: ShipOpts): Promise<ShipResult> {
         signal: AbortSignal.timeout(o.timeoutMs ?? 10_000),
       });
       if (!r.ok && r.status !== 409) return fail();
+      // a redirect can turn the POST into a GET of a sign-in page that says 200: only the service's own answer counts then
+      if (r.ok && r.redirected && typeof ((await r.json()) as { last_seq?: unknown }).last_seq !== "number") return fail();
     } catch { return fail(); }
     st.acked_seq = batch[batch.length - 1]!.seq;
-    st.skipped = skipped;
     sent += batch.length;
     try { writeShip(o.runDir, st); } catch { return fail(); }
   }

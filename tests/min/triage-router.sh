@@ -298,6 +298,58 @@ chmod +x "$T/race-launcher"; mkdir -p "$T/race"
     && grep -Eq '^Total: 1 done, 1 not done; 1 PR\(s\); cost \$0\.25' "$T/race.out" \
     && ok "many: a child that finished before the interrupt keeps its real result; only the running one is STOPPED" || bad "many: race: exit $rc: $(sed -n '/^Summary:/,$p' "$T/race.out" | tr '\n' ';')"
 rpid="$(cat "$T/race.pid" 2>/dev/null)"; [ -n "$rpid" ] && kill "$rpid" 2>/dev/null
+# two backlog runs on one issue: the second one must not remove the first one's live worktree
+mkdir -p "$T/hold"
+cat > "$T/hold-launcher" <<'EOF'
+#!/usr/bin/env bash
+[ -e "$HOLD/started" ] && exit 0
+echo keep > marker; touch "$HOLD/started"
+for _ in $(seq 1 1200); do [ -e "$HOLD/go" ] && break; sleep 0.05; done
+[ -f marker ] || exit 1
+printf 'Outcome:    VERIFIED\n'
+EOF
+chmod +x "$T/hold-launcher"
+(cd "$REPO" && LOKI_BACKLOG_LAUNCHER="$T/hold-launcher" HOLD="$T/hold" python3 -I "$ROOT/autonomy/lib/backlog.py" example/calc --issues 6 > "$T/hold.out" 2>&1) & BPID=$!
+for _ in $(seq 1 600); do [ -e "$T/hold/started" ] && break; sleep 0.1; done
+second="$(cd "$REPO" && LOKI_BACKLOG_LAUNCHER="$T/hold-launcher" HOLD="$T/hold" python3 -I "$ROOT/autonomy/lib/backlog.py" example/calc --issues 6 2>&1)"; rc2=$?
+touch "$T/hold/go"; wait "$BPID"; rc=$?
+[ "$rc2" -eq 1 ] && grep -q '^backlog: #6 FAILED: already running' <<< "$second" && [ "$rc" -eq 0 ] \
+    && ok "many: a second run of a running issue says already running and leaves the first run's worktree" || bad "many: second run exit $rc2, first exit $rc: $(printf '%s\n' "$second" | tail -4 | tr '\n' ';')"
+# a receipt copy that fails keeps the worktree
+base_repo="$REPO"; mkrepo copyfail
+mkdir -p "$REPO-backlog"; : > "$REPO-backlog/receipts"
+cf="$(cd "$REPO" && LOKI_BACKLOG_LAUNCHER="$T/many-launcher" LAUNCH_LOG="$T/copyfail.log" python3 -I "$ROOT/autonomy/lib/backlog.py" example/calc --issues 1 2>&1)"
+[ -f "$REPO-backlog/issue-1/.loki/runs/r1/receipt.json" ] && grep -q '^backlog: #1 receipts could not be copied; worktree kept at ' <<< "$cf" \
+    && ok "many: when the receipts cannot be copied the worktree is kept and the run says so" || bad "many: failed receipt copy: $(printf '%s\n' "$cf" | tail -6 | tr '\n' ';')"
+REPO="$base_repo"
+# the issue list is cut at 200 out loud, and --concurrency 0 is refused
+mkdir -p "$T/bigbin"
+cat > "$T/bigbin/gh" <<'EOF'
+#!/usr/bin/env python3
+import json, sys
+n = int(sys.argv[sys.argv.index("--limit") + 1])
+print(json.dumps([{"number": i, "title": "t", "labels": [], "body": ""} for i in range(1, min(n, 250) + 1)]))
+EOF
+chmod +x "$T/bigbin/gh"
+big="$(cd "$REPO" && PATH="$T/bigbin:$PATH" LOKI_TRIAGE=0 python3 -I "$ROOT/autonomy/lib/backlog.py" example/calc --all --dry-run 2>&1)"
+grep -q 'the issue list was cut: only 200' <<< "$big" && grep -q ', 200 issue(s)' <<< "$big" \
+    && ok "many: more than 200 open issues: 200 are taken and the run says the list was cut" || bad "many: cut list not reported: $(printf '%s\n' "$big" | head -3 | tr '\n' ';')"
+zc="$(cd "$REPO" && python3 -I "$ROOT/autonomy/lib/backlog.py" example/calc --issues 1 --concurrency 0 --dry-run 2>&1)"; rc=$?
+[ "$rc" -eq 2 ] && has "many: --concurrency 0 is refused, not replaced by the default" "$zc" "--concurrency must be >= 1" || bad "many: --concurrency 0: exit $rc"
+# two runs adding spend at once: neither amount is lost
+mkdir -p "$T/ledger-home/.loki"
+python3 -I -c 'import datetime,json,sys; json.dump({datetime.date.today().isoformat(): 0}, open(sys.argv[1], "w"))' "$T/ledger-home/.loki/backlog-spend.json"
+slow_add='import sys,time,json; sys.path.insert(0, sys.argv[1]); import backlog
+real = json.load
+def slow(f):
+    d = real(f); time.sleep(1); return d
+json.load = slow
+backlog.add_spend(1.0)'
+HOME="$T/ledger-home" python3 -I -c "$slow_add" "$ROOT/autonomy/lib" & a1=$!
+HOME="$T/ledger-home" python3 -I -c "$slow_add" "$ROOT/autonomy/lib" & a2=$!
+wait "$a1"; wait "$a2"
+total="$(HOME="$T/ledger-home" python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import backlog; print(backlog.spent_today())' "$ROOT/autonomy/lib")"
+[ "$total" = "2.0" ] && ok "many: two runs adding spend at the same time both count" || bad "many: day ledger holds $total after two adds of 1.0"
 # local bare origin: refused by default, accepted with LOKI_BACKLOG_LOCAL_ORIGIN=1, and only when origin really is a bare repo
 git init -q --bare "$T/many-origin.git"
 git -C "$REPO" remote set-url origin "$T/many-origin.git"

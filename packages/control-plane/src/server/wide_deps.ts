@@ -13,6 +13,8 @@ import { readEvents } from "../../../../loki-ts/src/engine10/events.ts";
 import { codeHost } from "../../../../loki-ts/src/integrations/code_hosts.ts";
 import { readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
+import { lastCheckOf, resultOfRun } from "../../../../loki-ts/src/util/run_outputs.ts";
+import { leftLine } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { safeGit } from "../../../../loki-ts/src/util/safe_git.ts";
 import { liveRun, stopOrderOf, stopRunNow } from "../../../../loki-ts/src/util/run_control.ts";
 import { runOwnerAlive } from "../../../../loki-ts/src/util/run_pid.ts";
@@ -322,10 +324,16 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
         if (quiet > LOST_AFTER_MS) return { ...none, ...base, waits: LOST };
         return { ...none, ...base };
       }
+      // the run's last check ends after the run does, and the row's verdict never hears of it: the run's folder does
+      const at = runFolderOf(ctx.db, row.sourceId, row.runId), dir = at ? join(at, ".loki", "runs", row.runId) : null;
+      if (dir && lastCheckOf(dir, row.runId) === "running") return { ...none, ...base, waits: "Loki is still checking this run." };
+      const own = dir && isGoodLabel(word) ? resultOfRun(dir, row.runId) : null, held = own && !isGoodLabel(own.label) ? own : null;
+      const label = held?.label ?? word;
       const seen = row.prUrl ? prNow()[row.prUrl] : undefined;
       const state = seen && (seen.state === "open" || seen.state === "merged" || seen.state === "closed") ? seen.state : null;
-      const left = isGoodLabel(word) ? null : resultLines(ctx.db, row.sourceId, row.runId), why = left ? cut(left.left_items[0]?.what ?? left.left) : null;
-      return { ended: true, ...base, label: word, lowered: read?.lowered ?? null, pr_url: row.prUrl, pr_state: state, cost_usd: row.costUsd, waits: null, why: why || null,
+      const left = isGoodLabel(label) || held ? null : resultLines(ctx.db, row.sourceId, row.runId);
+      const why = held?.left[0] ? cut(redactSecrets(leftLine(held.left[0]))) : left ? cut(left.left_items[0]?.what ?? left.left) : null;
+      return { ended: true, ...base, label, lowered: read?.lowered ?? null, pr_url: row.prUrl, pr_state: state, cost_usd: row.costUsd, waits: null, why: why || null,
         ...(state === "open" && typeof seen?.draft === "boolean" ? { pr_draft: seen.draft } : {}), ...(state === "closed" && t.pr_state !== "closed" && row.prUrl ? { owner_said: await closedWords(row.prUrl, process.env, item.folder) } : {}) };
     },
     async stop(rec, item, t) {
