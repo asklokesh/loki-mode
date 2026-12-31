@@ -54,6 +54,7 @@ import { policyFor } from "../../db/endpoints.ts";
 import { stoppedFor } from "../stopper.ts";
 import { agreementOwner, standingOf, type Agreement, type Readings } from "../../../../../loki-ts/src/plan/agreement_standing.ts";
 import { closedNothing } from "./backlog.ts";
+import { incidentsNow } from "./signals.ts";
 import { wideNeeds } from "./wide.ts";
 import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, SIGN_IN_COMMAND, checkReads, checksFor, checkSay, uniqueAckRun, type AppRef, type Odd, type PrChecks } from "./work.ts";
 import { and, desc, eq, sql } from "drizzle-orm";
@@ -509,6 +510,7 @@ function shortOfNeed(n: Need, now: number, due: string | null): string {
   if (n.id.startsWith("delivery:")) return n.kind === "hold" ? "a change was taken back" : "changes wait to go live";
   if (n.id.startsWith("watch:")) return "paused by the watch";
   if (n.id.startsWith("job:")) return "a recurring job needs a look";
+  if (n.id.startsWith("recovery:")) return "recovery was not measured";
   if (n.id.startsWith("alone:")) return "may merge alone if you allow it";
   if (n.id.startsWith("note:")) return "a note waits for your yes";
   if (n.id.startsWith("hole:")) return n.kind === "approval" ? "a fix waits for your go" : "a known hole needs a look";
@@ -570,20 +572,34 @@ function queueReviews(ctx: RouteCtx, view: ReturnType<typeof ownView>) {
 /** What waits on this person, in the one order, over the whole queue: the server decides it, never a page. The badge, the six groups and the count that Montrics reads all come from here.
  *  Groups in order: harm, questions, waiting for a yes, ready to review, stopped, and what waited more than 14 days (folded shut). Inside a group: oldest first for the first two; for a yes, what
  *  goes on by itself soonest, then oldest; for a change, riskiest then oldest; newest first for the last two. Pieces of work with the same cause in one repository stand in one row with a count. */
-/** One card for each incident that waits for a person, scoped as GET /v1/proposals is: the caller's organisation, the signals switch, and a person held to
+/** One card for each incident that waits for a person, and one for each whose recovery nobody measured a day after the fix went live or the change was taken back, scoped as GET /v1/proposals is: the caller's organisation, the signals switch, and a person held to
  *  some repositories sees only those. An incident that came back gets a new id, so it is told of again. The choices stay on its own card below the list. */
-function proposalNeeds(ctx: RouteCtx, actor: ReturnType<typeof currentActor>): Need[] {
+function proposalNeeds(ctx: RouteCtx, actor: ReturnType<typeof currentActor>, now: number): Need[] {
   const sqlite = ctx.sqlite;
   if (!sqlite) return [];
   const org = orgNow(ctx), only = actor && actor.kind !== "owner" ? actor.repos : null;
   if (!switchOn(sqlite, org || null, "signals")) return [];
   const rows = sqlite.query("select id, repo, title, why, updated_at from proposals where org_id = ? and state = 'proposed' and kind = 'incident'")
     .all(org) as { id: string; repo: string | null; title: string; why: string; updated_at: string }[];
-  return rows.filter((p) => !only || (!!p.repo && only.includes(p.repo.toLowerCase()))).map((p) => {
+  const read = incidentsNow(sqlite);
+  const card = (prefix: string, p: { id: string; repo: string | null; title: string }, why: string, at: string): Need => {
     const again = (sqlite.query("select count(*) n from actions where kind = 'proposal.again' and target = ? and org_id is ?").get(p.id, org || null) as { n: number }).n;
-    return { id: `proposal:${p.id}${again ? `:${again}` : ""}`, kind: "approval" as const, title: p.title, repo: p.repo, why: p.why, at: p.updated_at,
+    return { id: `${prefix}:${p.id}${again ? `:${again}` : ""}`, kind: "approval", title: p.title, repo: p.repo, why, at,
       link: `#needs?proposal=${encodeURIComponent(p.id)}`, run: null, question: null, items: [], pr_url: null, goal: null, lines: null, actions: [], odd: null, steps: [], app: null, risk: null };
+  };
+  const proposed = rows.filter((p) => !only || (!!p.repo && only.includes(p.repo.toLowerCase()))).map((p) => {
+    const step = read.find((i) => i.id === p.id)?.step;
+    return { ...card("proposal", p, p.why, p.updated_at), steps: step ? [step] : [] };
   });
+  // a day, the window the watch on a fix uses (closingCheck in loki-ts ship/after_deploy.ts)
+  const unmeasured = read.flatMap((i): Need[] => {
+    const due = i.since ? Date.parse(i.since) + 24 * 3_600_000 : NaN;
+    if (!(now >= due)) return [];
+    const n = card("recovery", i, i.well, new Date(due).toISOString());
+    return [{ ...n, kind: "hold", title: `Recovery was not measured: ${i.title}`,
+      actions: [{ id: "open", label: "Open the incident", primary: true, method: "LINK", path: n.link!, body: null, ask: [], confirm: null, instead: null }] }];
+  });
+  return [...proposed, ...unmeasured];
 }
 
 /** A payment incident past its acknowledgment deadline, for the members of its team. The buttons call the incident routes, which check the person again. */
@@ -691,7 +707,7 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
       ...goalsSeenBy(ctx, c).filter((g) => !f.repo || goalInRepo(g, f.repo)).flatMap((g) => { const n = agreementNeed(g as unknown as AgreementGoal, now); return n ? [{ n, due: null }] : []; }),
       ...deploys.map((n) => ({ n, due: null })), ...deliveryNeeds(ctx).map((n) => ({ n, due: null })), ...jobs.map((n) => ({ n, due: null })), ...wideNeeds(ctx, actor).map((n) => ({ n, due: null })), ...needsOfWatch(ctx, actor, canAct || actsFromAway(ctx)).map((n) => ({ n, due: null })),
       ...(ctx.sqlite ? holeCards(ctx.sqlite, view, now) : []).map((n) => ({ n, due: null })),
-      ...proposalNeeds(ctx, actor).map((n) => ({ n, due: null })),
+      ...proposalNeeds(ctx, actor, now).map((n) => ({ n, due: null })),
       ...goalConflictNeeds(ctx, c).filter((n) => !f.repo || sameRepo(n.repo, f.repo)).map((n) => ({ n, due: null })),
       ...incidentNeeds(ctx, actor, ctx.peerIsLoopback(c), now).map((n) => ({ n, due: null })),
     ];
