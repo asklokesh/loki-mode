@@ -161,6 +161,7 @@ await leg("cli: loki knowledge show prints what a run is given and why a fact wa
   const cli = (...a: string[]): { rc: number | null; out: string } => { const r = spawnSync("bun", [join(ROOT, "loki-ts/src/cli.ts"), "knowledge", ...a], { cwd: d, encoding: "utf8", env: { ...process.env, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true" } }); return { rc: r.status, out: r.stdout + r.stderr }; };
   const sh = cli("show"); ok(sh.rc === 0 && /1 fact a run would be given, 1 dropped/.test(sh.out) && /export const sub.*not in calc\.ts/.test(sh.out), `show: ${sh.out}`);
   const c = cli("compact"); ok(c.rc === 0 && c.out.includes("Folded 1 run file into .loki-knowledge/INDEX.md") && existsSync(join(d, ".loki-knowledge/INDEX.md")), `compact: ${c.out}`);
+  ok(c.out.includes("git add -f :/.loki-knowledge/INDEX.md"), `the add hint works from a subdirectory: ${c.out}`);
   eq(cli("bogus").rc, 2, "unknown subcommand exits 2");
 });
 
@@ -231,6 +232,8 @@ await leg("cli run from a subdirectory: compact, off and export act on the repos
   mkdirSync(RM.cardDir(d), { recursive: true }); writeFileSync(join(RM.cardDir(d), "card.json"), JSON.stringify({ v: 1, repo: RM.repoName(d), facts: [fact] }));
   eq(RM.exportRepoCard(sub)?.facts, 1, "exported"); eq([existsSync(join(d, RM.CARD_FILE)), existsSync(join(sub, ".github"))], [true, false], "the card at the root");
   ok(/1 in \.github\/loki-repo-card\.md/.test(RM.renderCardText(sub)), "show reads the root card");
+  const j = spawnSync("bun", [join(ROOT, "loki-ts/src/cli.ts"), "knowledge", "show", "--json"], { cwd: sub, encoding: "utf8", env: { ...process.env, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true" } });
+  eq(JSON.parse(j.stdout).sources.repo_file, 1, "show --json reads the root card");
 });
 
 // ---- READ PATH, trust and the capability ladder (ADR-0007 section 5, "Trust and injection defence", "Capability ladder and fallbacks per host") ----

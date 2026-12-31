@@ -13,7 +13,7 @@ import { isExecutedProof, printable, sealedWallCopy, sealedWallDir, withExplain,
 import { kidOf, loadSigningKey, priorCase, receiptSha256, signReceipt } from "./stages/seal.ts";
 import { ATTEST_FILE, exportDsseReceipt, isAttestationFile, isEnvelope, outcomeOf, runIdGuard, verifyAttestation, verifyDsseReceipt } from "../features/receipt_dsse.ts";
 import { DEFECT_OPEN_LEAD, readVerdict } from "../util/label_gate.ts";
-import { verifyGroup } from "../features/speed/seal_group.ts"; import { composeComposite, compositeHash, compositeLines, isComposite, PROGRAM_COMPOSITE_SCHEMA, verifyComposite } from "../util/composite_seal.ts"; import { takePubkey } from "./keys_cmd.ts"; import { receiptScreensProblem } from "../features/visual_evidence.ts";
+import { verifyGroup } from "../features/speed/seal_group.ts"; import { composeComposite, compositeHash, compositeLines, isComposite, PROGRAM_COMPOSITE_SCHEMA, verifyComposite } from "../util/composite_seal.ts"; import { takePubkey } from "./keys_cmd.ts"; import { checkScreens, receiptScreensProblem } from "../features/visual_evidence.ts";
 export type Verdict = "VERIFIED" | "UNSIGNED" | "TAMPERED" | "UNCHECKED";
 /** Keep receipt consumers on the same outcome rules as the CLI. ALREADY_SATISFIED is distinct from a verified change. */
 const acceptsOutcome = (word: string): boolean => word === "VERIFIED" || word === "ALREADY_SATISFIED";
@@ -206,6 +206,47 @@ export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}):
     ...(intake ? { intake: [intake["title"], intake["task"]].filter((x) => typeof x === "string").join("\n") } : {}),
     ...(deps.readPriorTest && !seal ? { priorTest: qualifyingPriorTest(receipt) } : {}) };
 }
+/** An excused finding ends the check early: the signature and the pictures that are here are still held to the receipt. */
+function stillChecked(receiptPath: string, keys: Map<string, KeyObject>, here: (name: string) => boolean): string | null {
+  const doc = JSON.parse(readFileSync(receiptPath, "utf8")) as { receipt_sha256?: unknown; verification?: { jwt?: unknown } | null; evidence_screens?: unknown };
+  const jwt = doc.verification?.jwt;
+  const signed = typeof jwt === "string" ? checkAttestation(jwt, String(doc.receipt_sha256), undefined, keys) : null;
+  if (signed?.status === "tampered") return signed.reason ?? "attestation invalid";
+  const screens = Array.isArray(doc.evidence_screens) ? (doc.evidence_screens as { path?: unknown }[]) : [];
+  return checkScreens(dirname(receiptPath), screens.filter((x) => typeof x?.path === "string" && here(x.path)));
+}
+/** Every receipt of the folder against the public keys that travel with it and no other, as they read on any computer. No Hub is asked. */
+export async function checkReceipts(folder: string, keysFolder: string, paths: readonly string[], leftOut: readonly string[]): Promise<{ said: string; tampered: string[]; unchecked: boolean }> {
+  const keys = new Map<string, KeyObject>();
+  for (const p of paths.filter((x) => x.startsWith(`${keysFolder}/`))) {
+    try { const k = createPublicKey(readFileSync(join(folder, p))); keys.set(kidOf(k), k); } catch { /* its receipts read as not checked */ }
+  }
+  let good = 0;
+  const tampered: string[] = [], other: string[] = [];
+  for (const p of paths.filter((x) => x === "receipt.json" || x.endsWith("/receipt.json"))) {
+    const r = await verifyReceipt(join(folder, p), { trustedKids: keys });
+    // a log this copy left out is missing from the folder without anybody having changed the record
+    const dir = p.slice(0, -"receipt.json".length), log = `${dir}events.jsonl`, reason = r.reasons[0] ?? "";
+    // a screenshot or recording the receipt names may never have been copied or sent here
+    const named = /^evidence [a-z]+ is missing: (.+)$/.exec(reason)?.[1];
+    const absent = named && !paths.includes(`${dir}${named}`) ? named : null;
+    // a copy takes no group/ folder, so the parts of a combined receipt are not here to check
+    const parts = reason.startsWith("group: unit directories do not match") && !paths.some((x) => x.startsWith(`${dir}group/`));
+    const noLog = leftOut.includes(log);
+    // only the finding that the missing part itself causes is excused: any other one still says the record was changed
+    const excused = (noLog && reason === "events.jsonl is missing") || !!absent || parts;
+    const also = r.verdict === "TAMPERED" && excused ? stillChecked(join(folder, p), keys, (name) => paths.includes(`${dir}${name}`)) : null;
+    if (r.verdict === "VERIFIED") good++;
+    else if (r.verdict === "TAMPERED" && (!excused || also)) tampered.push(`${p}: ${also ?? (reason || "TAMPERED")}`);
+    else other.push(`  ${p}: ${noLog ? "its events.jsonl was left out of this copy" : parts ? "the receipts of its parts are not in this copy" : absent ? `${absent} is not in this copy` : `${r.verdict}: ${reason}`}`);
+  }
+  // a receipt that could not be copied is not one that verified
+  other.push(...leftOut.filter((x) => x.endsWith("/receipt.json") && !paths.includes(x)).map((x) => `  ${x}: left out of this copy`));
+  const all = good + tampered.length + other.length;
+  const said = !all ? "This copy holds no receipt." : `Receipts: ${good} of ${all} verify. The keys in the copy are not signed, so this does not show who signed them.${other.length ? `\nNot verified:\n${other.join("\n")}` : ""}`;
+  return { said, tampered, unchecked: other.length > 0 };
+}
+
 /** composite.json: recompute composite_sha256, check every child against disk (TAMPERED first), then the composite signature. Unsigned or unchecked children under a signed composite make it UNCHECKED. */
 async function verifyCompositeFile(receiptPath: string, receipt: Record<string, unknown>, deps: VerifyDeps): Promise<VerifyResult> {
   const computed = compositeHash(receipt);

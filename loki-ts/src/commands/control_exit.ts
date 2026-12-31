@@ -9,6 +9,7 @@ import { instancePath, isLoopbackHttp } from "../../../packages/control-plane/sr
 import { lokiHome } from "../ship/secret_stores.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { defaultPort, storeAt, unattendedFiles } from "./control.ts";
+import { seenHome } from "../../../packages/control-plane/src/server/routes/artifacts.ts";
 
 const PREVIEW_USAGE = "Usage: loki control upgrade-preview [--db STORE] [--json]\n";
 const LEAVE_USAGE = `Usage: loki control leave [export | verify | delete | uninstall] [--export FILE] [--db STORE] [--json]
@@ -161,6 +162,12 @@ function deleteChecks(store: string, env: NodeJS.ProcessEnv): Check[] {
     const at = join(lokiHome(env), "secrets"), there = existsSync(at);
     out.push(one(secrets, there ? "not done" : "done", there ? `${at} is still there` : `nothing at ${at}`));
   }
+  // a Hub keeps these beside its store, and on a database server under this computer's home
+  const home = seenHome(isPgUrl(store) ? null : join(dirname(store), "requests")), sent = "receipts, pictures and proof pages the Hub kept are gone";
+  try {
+    const left = ["seen", "proof-pages", "requests"].map((d) => join(home, d)).filter((d) => existsSync(d) && readdirSync(d).length > 0);
+    out.push(one(sent, left.length ? "not done" : "done", left.length ? `still there: ${left.join(", ")}` : `nothing kept under ${home}`));
+  } catch (e) { out.push(one(sent, "unknown", why(e))); }
   out.push(one("access given to the Hub elsewhere is ended", "unknown", "apps, webhooks and keys registered at your code host, model provider, chat and trackers cannot be read from here: revoke them there"));
   return out;
 }
