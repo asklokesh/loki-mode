@@ -4744,7 +4744,7 @@ import json, re, shlex
 def res(name, bad): print("OK " + name if not bad else "NO %s: %s" % (name, " ".join(bad)))
 def final(df): return re.split(r"(?m)^FROM\s", open(df).read())[-1]
 def copied(df): return [a for l in final(df).split("\n") if re.match(r"\s*COPY\s", l) and "--from" not in l for a in shlex.split(l)[1:-1] if not a.startswith("--")]
-need = ["src/policies/", "src/audit/", "schemas/*.json", "scripts/usage-governor.py", "scripts/vpr-pytest-boot/", "scripts/verify-pr-sandbox.sh", "scripts/sync-to-vibe-kanban.sh", "tests/detect-*.sh"]
+need = ["src/policies/", "src/audit/", "schemas/*.json", "scripts/usage-governor.py", "scripts/vpr-pytest-boot/", "scripts/verify-pr-sandbox.sh", "tests/detect-*.sh"]
 for df in ("docker/Dockerfile", "docker/Dockerfile.sandbox"):
     res("%s copies what is loaded by path" % df, [n for n in need if n not in copied(df)])
 d = final("docker/Dockerfile")

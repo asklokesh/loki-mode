@@ -80,7 +80,7 @@ required = [
     "skills/fixtures/demo-receipt/receipt.json", "skills/fixtures/demo-receipt/events.jsonl",
     "skills/fixtures/demo-receipt/pubkey.jwk",
     "benchmarks/seeded-defects/manifest.json",
-    "scripts/verify-pr-sandbox.sh", "scripts/sync-to-vibe-kanban.sh",
+    "scripts/verify-pr-sandbox.sh",
     "tests/detect-mock-problems.sh", "tests/detect-test-mutations.sh",
     "tests/detect-semantic-test-problems.sh", "tests/detect-invariant-violations.sh",
     "tests/detect-hallucinated-deps.sh",
@@ -144,6 +144,7 @@ for e in entries:
     if e.startswith(("docs/v11/", "docs/certification/", "eval/", "demo/", "examples/", "vscode-extension/", "node_modules/")):
         forbidden.append(e)
 res("no test code, bytecode, cache or stale doc tree is packed", not forbidden, " ".join(forbidden[:8]))
+res("the vibe-kanban export script stays out of the package", "scripts/sync-to-vibe-kanban.sh" not in entries)
 
 py_mcp = [e for e in entries if e.startswith("mcp/")]
 res("no Python MCP server is packed: the MCP server is TypeScript, in loki-ts/dist", not py_mcp, " ".join(py_mcp[:8]))
