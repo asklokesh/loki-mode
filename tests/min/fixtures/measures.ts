@@ -286,7 +286,8 @@ leg("M41 rounds inside runs and later runs are one count, a run with no record i
   leg("M46 a piece with no asked_at and no try is not counted as asked, and that is said", fig("asked", {}, P, never).n === 0 && fig("asked", {}, P, never).unmeasured !== null, fig("asked", {}, P, never));
   const withPr = (p: any, extra: Record<string, unknown>) => ({ ...p, pr: { ...p.pr, ...extra } });
   const back = only(withPr(pieces[0], { fixed: null }), withPr(pieces[1], { fixed: true }), pieces[3]);
-  leg("M47 a revert and a later repair came back, a later repair that was not read does not", rows("came_back", {}, P, back).map((r: any) => r.id).join() === "p4,p2" && fig("came_back", {}, P, back).text === "2" && fig("came_back", {}, P, back).unmeasured !== null, rows("came_back", {}, P, back));
+  const part = fig("came_back", {}, P, only(withPr(pieces[0], { fixed: null }), withPr(pieces[2], { fixed: false })));
+  leg("M47 a revert and a later repair came back, a later repair that was not read does not, and with none counted that is not 0", part.n === 0 && part.value === null && part.text === "Not measured" && rows("came_back", {}, P, back).map((r: any) => r.id).join() === "p4,p2" && fig("came_back", {}, P, back).text === "2" && fig("came_back", {}, P, back).unmeasured !== null, rows("came_back", {}, P, back));
   // ben has the work that was not delivered: by the old order he would come first
   const by = (p: any, person: string) => ({ ...p, tries: p.tries.map((t: any) => ({ ...t, person })) });
   const two = C.split(only(by(pieces[15], "ben"), by(pieces[0], "ana")), {}, P, "person", addr).map((r: any) => r.name);

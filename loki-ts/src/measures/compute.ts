@@ -162,7 +162,7 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
       const unread = merges.filter((r) => { const pr = pieceAt(sf, r.piece_id)?.pr; return !counted.has(r.id) && !!pr && (pr.fixed == null || (pr.stayed === null && pr.reverted === null)); }).length;
       note = [unread ? `${unread} ${plural(unread, "merge")} not read in full` : "", prs ? `${prs} ${plural(prs, "pull request")} not read` : ""].filter(Boolean).join("; ");
       if (unread || prs) unmeasured = m.unmeasured;
-      if (n === 0 && (unread || prs) && unread === merges.length) { value = null; text = "Not measured"; }
+      if (n === 0 && (unread || prs)) { value = null; text = "Not measured"; }
       break;
     }
     case "merged_unreviewed":
