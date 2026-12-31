@@ -143,8 +143,10 @@ export function runScript(file: string, url: string, tag: string, n: number, o: 
     };
     const { child, done: ran } = spawnRead(["node", "--import", `data:text/javascript,${encodeURIComponent(WATCH_FETCH)}`, file], { cwd: o.dir, env: { ...scriptEnv(), ...(o.env ?? {}), APP_URL: url, RECORD_DIR: recordDir }, onData: (d) => { out += d.toString("utf8"); } });
     timer = setTimeout(() => { try { child?.kill("SIGKILL"); } catch { /* gone */ } settle("not_runnable", `the script did not finish in ${Math.round((o.timeoutMs ?? 30_000) / 1000)} seconds`); }, o.timeoutMs ?? 30_000);
-    void ran.then(({ code, signal: sig, error }) => {
+    void ran.then(({ code, signal: sig, error, held }) => {
       if (error) return settle("not_runnable", `could not start node: ${error.message}`);
+      // a script that leaves something running over its output has not finished, whatever its exit code says
+      if (held) return settle("not_runnable", "the script left a process running that still holds its output");
       const said = lastLine(out);
       if (code === 0) settle("shown", said || "the script passed");
       else if (code === 1) settle("not_shown", said || "the script failed", NO_CONNECTION.test(out));

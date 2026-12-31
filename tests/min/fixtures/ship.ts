@@ -928,6 +928,16 @@ await leg("X4b a step settles when its child has exited, with all it wrote, alth
     eq([r!.code, r!.stdout.length, r!.stdout.endsWith("|"), r!.stderr], [3, 300_001, true, "first\nsecond\n"], "the exit code and every byte written before the exit");
   } finally { clearTimeout(waited); stop(); }
 });
+await leg("X4c a journey script that leaves a process holding its output is not shown", async () => {
+  const dir = mkRepo(), script = join(dir, "s.mjs"), left = join(dir, "left.pid");
+  writeFileSync(script, `import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs";
+const c = spawn("sleep", ["60"], { stdio: "inherit", detached: true }); writeFileSync(${JSON.stringify(left)}, String(c.pid)); c.unref(); console.log("done");\n`);
+  const { runScript } = await import(src("features/app_proof.ts"));
+  try {
+    const r = await runScript(script, "http://127.0.0.1:9", "t", 1, { dir, timeoutMs: 20_000 });
+    eq([r.state, r.reason], ["not_runnable", "the script left a process running that still holds its output"], "what was not shown before is not shown now");
+  } finally { try { process.kill(Number(readFileSync(left, "utf8").trim()), "SIGKILL"); } catch { /* gone */ } }
+});
 await leg("X5 canary: with values stored and a build moved, no session may read the store and no record, event, statement or output holds a value", async () => {
   const dir = mkRepo({ targets: [target({ database: { provider: "rehearsal" }, read_only_checks: ["check.sh"] })] });
   put(dir, { "check.sh": 'echo "token is $PROBE_TOKEN"; curl -fsS "$LOKI_LIVE_URL/" >/dev/null\n' });

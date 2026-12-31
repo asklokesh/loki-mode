@@ -172,15 +172,17 @@ function providerIo(dir: string, secrets: Record<string, string>) {
     },
     async stream(argv: readonly string[]): Promise<{ rc: number; text: string }> {
       return await new Promise((res) => {
-        let text = "", part = "";
+        let text = "";
+        const part = ["", ""]; // one unfinished line for each stream, so that neither cuts into the other
         const show = (t: string): void => { const m = mask(t); text += m; process.stdout.write(m); };
-        const take = (b: Buffer): void => {
+        const take = (b: Buffer, stream: 1 | 2): void => {
           if (!masks) { text += b.toString("utf8"); process.stdout.write(b); return; }
-          part += b.toString("utf8"); // whole lines only: a value cut in two by a chunk would not be found
-          const at = part.lastIndexOf("\n") + 1;
-          if (at > 0) { show(part.slice(0, at)); part = part.slice(at); }
+          const i = stream - 1, all = part[i] + b.toString("utf8"); // whole lines only: a value cut in two by a chunk would not be found
+          const at = all.lastIndexOf("\n") + 1;
+          if (at > 0) show(all.slice(0, at));
+          part[i] = all.slice(at);
         };
-        const end = (rc: number): void => { if (part) show(part); part = ""; res({ rc, text }); };
+        const end = (rc: number): void => { for (const rest of part) if (rest) show(rest); part.fill(""); res({ rc, text }); };
         void spawnRead(argv, { cwd: dir, env: env(), stdin: "inherit", onData: take }).done.then((e) => end(e.error ? 127 : e.code ?? 1));
       });
     },

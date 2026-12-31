@@ -11,8 +11,15 @@ import { join } from "node:path";
  *  that goes on writing cannot keep the caller here. */
 const AFTER_EXIT_MAX = 4 * 1024 * 1024;
 const IDLE_MS = 20;
+const LEFT_MS = 200;
 
-export interface Ended { code: number | null; signal: NodeJS.Signals | null; error?: Error }
+export interface Ended {
+  code: number | null; signal: NodeJS.Signals | null;
+  /** the child could not be started, or what it wrote could not be read */
+  error?: Error;
+  /** something the child left running still has one of its outputs open; this is known by reading, so a lost event does not make it true */
+  held?: true;
+}
 export interface ReadOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
@@ -25,8 +32,9 @@ function fifos(): { read: number[]; write: number[] } {
   const dir = mkdtempSync(join(tmpdir(), "loki-out-")), paths = [join(dir, "out"), join(dir, "err")], read: number[] = [], write: number[] = [];
   try {
     const mkfifo = existsSync("/usr/bin/mkfifo") ? "/usr/bin/mkfifo" : "mkfifo"; // a caller's PATH may hold only its own tools
-    const made = spawnSync(mkfifo, ["-m", "600", ...paths], { encoding: "utf8" });
-    if (made.status !== 0) throw new Error(`could not make a pipe for the output: ${made.error?.message ?? (made.stderr || "no answer").trim()}`);
+    // no pipe of its own: this must not depend on the event it is here to do without
+    const made = spawnSync(mkfifo, ["-m", "600", ...paths], { stdio: "ignore" });
+    if (made.status !== 0) throw new Error(`could not make a pipe for the output: ${made.error?.message ?? `${mkfifo} ended with ${made.status}`}`);
     for (const p of paths) {
       read.push(openSync(p, constants.O_RDONLY | constants.O_NONBLOCK)); // first, so that opening the writing end does not wait
       write.push(openSync(p, constants.O_WRONLY));
@@ -52,32 +60,51 @@ export function spawnRead(argv: readonly string[], o: ReadOptions): { child: Chi
   }
   for (const fd of write) closeSync(fd); // the child holds its own copies
   const buf = Buffer.allocUnsafe(65_536);
-  /** Reads what is there now, up to `max` bytes; returns how much that was. */
-  const drain = (i: number, max: number): number => {
+  const ended = [false, false];
+  let broken: Error | undefined;
+  /** Reads what is there now, up to `max` bytes, handing it to `take`; returns how much that was. */
+  const drain = (i: number, max: number, take: ReadOptions["onData"] | null): number => {
     let got = 0;
-    while (got < max) {
+    while (!ended[i] && got < max) {
       let n = 0;
-      try { n = readSync(read[i]!, buf, 0, buf.length, null); } catch { break; } // EAGAIN: nothing more just now
-      if (n === 0) break;
+      try { n = readSync(read[i]!, buf, 0, buf.length, null); } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === "EINTR") continue;
+        if (code !== "EAGAIN") { broken = e as Error; ended[i] = true; }
+        break; // nothing more just now
+      }
+      if (n === 0) { ended[i] = true; break; } // every writing end is closed
       got += n;
-      o.onData(Buffer.from(buf.subarray(0, n)), i === 0 ? 1 : 2);
+      take?.(Buffer.from(buf.subarray(0, n)), i === 0 ? 1 : 2);
     }
     return got;
   };
+  const shut = (): void => { for (const fd of read) closeSync(fd); };
+  /** What the child left running may go on writing: it is read and dropped, so that it is neither stopped by a closed pipe nor held by a full one. This
+   *  never keeps this process alive. */
+  const dropRest = (): void => {
+    drain(0, buf.length * 4, null);
+    drain(1, buf.length * 4, null);
+    if (ended[0] && ended[1]) return shut();
+    setTimeout(dropRest, LEFT_MS).unref();
+  };
   const done = new Promise<Ended>((resolve) => {
     let over = false, wait = 1, timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (ended: Ended): void => {
+    const finish = (how: Ended): void => {
       if (over) return;
       over = true;
       clearTimeout(timer);
-      drain(0, AFTER_EXIT_MAX);
-      drain(1, AFTER_EXIT_MAX);
-      for (const fd of read) closeSync(fd);
-      resolve(ended);
+      try {
+        drain(0, AFTER_EXIT_MAX, o.onData);
+        drain(1, AFTER_EXIT_MAX, o.onData);
+      } catch (e) { broken = e as Error; }
+      const held = !how.error && !(ended[0] && ended[1]);
+      if (held) dropRest(); else shut();
+      resolve({ ...how, ...(broken && !how.error ? { error: broken } : {}), ...(held ? { held: true as const } : {}) });
     };
     // read while the child runs, so that it is never held by a full pipe
     const poll = (): void => {
-      const got = drain(0, buf.length * 4) + drain(1, buf.length * 4);
+      const got = drain(0, buf.length * 4, o.onData) + drain(1, buf.length * 4, o.onData);
       wait = got > 0 ? 1 : Math.min(wait * 2, IDLE_MS);
       timer = setTimeout(poll, wait);
     };
