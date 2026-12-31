@@ -970,4 +970,70 @@ const plain = f.runIsolation(base), held = f.runIsolation({ ...base, GH_TOKEN: "
 console.log([plain.isolation === "process, no sandbox", plain.network.startsWith("open"), /SSH/.test(plain.push), held.push.includes("GH_TOKEN"), plain.given.includes("MY_SETTING") && plain.given.includes("PATH"), /unknown/.test(said), /value-not-to-record|ghp_/.test(said), i.policyWords(null), i.policyWords("ab12")].join("|"));' 2>&1 | tail -1)"
 [ "$iso" = "true|true|true|true|true|false|false|no policies file was set for this run|policies file, sha256 ab12" ] && ok "the run record names the isolation, the network, the push rights, the variables given and the policy, with no unknown and no value" || bad "run record gave: $iso"
 
+# Settings nothing reads (autonomy/lib/config-map.sh LOKI_CONFIG_IGNORED): a file still holding one validates with one line
+# for it and exports nothing. Plant: drop one row (its key reads unknown) or give an env name a prefix match (the typo cell).
+echo "TEST: removed config settings are named and ignored, kept ones export, typos are unknown"
+CF="$T/cfg-dead"; mkdir -p "$CF/noyq"
+printf '#!/bin/sh\necho "yq 3.4.3"\n' > "$CF/noyq/yq"; chmod +x "$CF/noyq/yq"  # not mikefarah: the fallback parsers run
+dead="core.skip_prereqs:SKIP_PREREQS resources.check_interval:RESOURCE_CHECK_INTERVAL resources.cpu_threshold:RESOURCE_CPU_THRESHOLD
+resources.mem_threshold:RESOURCE_MEM_THRESHOLD security.staged_autonomy:STAGED_AUTONOMY security.max_parallel_agents:MAX_PARALLEL_AGENTS
+security.sandbox_mode:SANDBOX_MODE phases.unit_tests:PHASE_UNIT_TESTS phases.api_tests:PHASE_API_TESTS phases.e2e_tests:PHASE_E2E_TESTS
+phases.security:PHASE_SECURITY phases.integration:PHASE_INTEGRATION phases.code_review:PHASE_CODE_REVIEW phases.web_research:PHASE_WEB_RESEARCH
+phases.performance:PHASE_PERFORMANCE phases.accessibility:PHASE_ACCESSIBILITY phases.regression:PHASE_REGRESSION phases.uat:PHASE_UAT
+parallel.enabled:PARALLEL_MODE parallel.max_worktrees:MAX_WORKTREES parallel.max_sessions:MAX_PARALLEL_SESSIONS parallel.testing:PARALLEL_TESTING
+parallel.docs:PARALLEL_DOCS parallel.blog:PARALLEL_BLOG parallel.auto_merge:AUTO_MERGE github.import:GITHUB_IMPORT github.pr:GITHUB_PR
+github.sync:GITHUB_SYNC github.repo:GITHUB_REPO github.labels:GITHUB_LABELS github.milestone:GITHUB_MILESTONE github.assignee:GITHUB_ASSIGNEE
+github.limit:GITHUB_LIMIT github.pr_label:GITHUB_PR_LABEL"
+envonly="SPAWN_TIMEOUT SPAWN_RETRIES BLIND_VALIDATION ADVERSARIAL_TESTING"
+python3 -I - "$CF" "$dead" "$envonly" <<'PY'
+import json, sys
+out, dead, envonly = sys.argv[1], [p.split(":") for p in sys.argv[2].split()], sys.argv[3].split()
+tree = {"dashboard": {"port": "1234"}}
+for path, _ in dead:
+    top, leaf = path.split(".")
+    tree.setdefault(top, {})[leaf] = "7"
+open(out + "/a.json", "w").write(json.dumps(tree))
+open(out + "/a.yaml", "w").write("".join(f"{t}:\n" + "".join(f'  {k}: "{v}"\n' for k, v in s.items()) for t, s in tree.items()))
+open(out + "/a.env", "w").write("LOKI_DASHBOARD_PORT=1234\n" + "".join(f"LOKI_{e}=7\n" for e in [e for _, e in dead] + envonly))
+PY
+cf() { env -i HOME="$HOME" PATH="$1" bash -c '. "$1/autonomy/lib/config-map.sh"; '"$2" _ "$ROOT" "${3:-}" 2>&1; }
+cf_exports='loki_apply_config_file "$2" >/dev/null 2>&1; env | grep "^LOKI_" | sort'
+cf_miss=""
+for p in "$PATH" "$CF/noyq:$PATH"; do
+    for f in env json yaml; do
+        # without yq, YAML keys are only walked when python has a YAML parser; validate says INCOMPLETE otherwise
+        if [ "$f" = yaml ] && ! python3 -c 'import yaml' 2>/dev/null; then
+            [ "$p" = "$PATH" ] && [[ "$(yq --version 2>/dev/null)" == *mikefarah* ]] || continue
+        fi
+        o="$(cf "$p" 'loki_config_validate_file "$2"' "$CF/a.$f")"; r=$?
+        [ "$r" = 0 ] || cf_miss="$cf_miss $f:rc=$r"
+        for k in $dead; do
+            n="${k%%:*}"; [ "$f" = env ] && n="LOKI_${k#*:}"
+            [ "$(grep -cF "config validate: $n is ignored: " <<<"$o")" = 1 ] || cf_miss="$cf_miss $f:$n"
+        done
+        if [ "$f" = env ]; then
+            for k in $envonly; do [ "$(grep -cF "config validate: LOKI_$k is ignored: " <<<"$o")" = 1 ] || cf_miss="$cf_miss $f:LOKI_$k"; done
+        fi
+        e="$(cf "$p" "$cf_exports" "$CF/a.$f")"
+        [ "$e" = "LOKI_DASHBOARD_PORT=1234" ] || cf_miss="$cf_miss $f:exports=[$e]"
+    done
+done
+[ -z "$cf_miss" ] && ok "config: each removed key in .env, JSON and YAML validates with its line and exports nothing; a kept key exports" || bad "removed config keys:$cf_miss"
+printf 'LOKI_GITHUB_REPOS=a\n' > "$CF/t1.env"; printf 'LOKI_SPAWN_TIMEOUTS=1\n' > "$CF/t2.env"
+printf '{"phases":{"unit_test":true}}' > "$CF/t3.json"; printf '{"github":{"repos":"o/r"}}' > "$CF/t4.json"
+cf_miss=""
+for f in t1.env t2.env t3.json t4.json; do
+    o="$(cf "$PATH" 'loki_config_validate_file "$2"' "$CF/$f")"; r=$?
+    case "$r $o" in "1 "*"ERROR unknown key"*) ;; *) cf_miss="$cf_miss $f:rc=$r" ;; esac
+done
+[ -z "$cf_miss" ] && ok "config: a misspelled removed key is still unknown" || bad "misspelled config keys passed:$cf_miss"
+printf '{"phases":{},"resources":null,"dashboard":{"port":1}}' > "$CF/empty.json"
+o="$(cf "$PATH" 'loki_config_validate_file "$2"' "$CF/empty.json")"; r=$?
+[ "$r" = 0 ] && ok "config: a section left empty after its settings were removed still validates" || bad "empty removed section: rc=$r $o"
+o="$(cf "$PATH" 'loki_config_generate_example; loki_config_generate_schema')"
+cf_miss=""
+for k in $dead; do grep -qw "LOKI_${k#*:}" <<<"$o" && cf_miss="$cf_miss ${k%%:*}"; done
+grep -qE '^(phases|parallel|github|resources):' <<<"$o" && cf_miss="$cf_miss section"
+[ -z "$cf_miss" ] && ok "config example and schema: no removed setting is printed" || bad "generators still print:$cf_miss"
+
 finish

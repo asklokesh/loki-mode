@@ -24,70 +24,32 @@ fi
 _LOKI_CONFIG_MAP_SOURCED=1
 
 #===============================================================================
-# 2a. Canonical mapping array (47 keys)
+# 2a. Canonical mapping array (12 keys)
 #
-# Copied verbatim from parse_simple_yaml's set_from_yaml calls in the removed
-# autonomy/run.sh, so env-var names matched the legacy loop. model.compaction_interval is EXCLUDED
-# (no runtime consumer). This is the YAML/config-file surface ONLY; the
-# settings.json schema (_load_json_settings) stays separate by design.
+# Taken from parse_simple_yaml's set_from_yaml calls in the removed
+# autonomy/run.sh, so env-var names matched the legacy loop. A key with no reader moves to
+# LOKI_CONFIG_IGNORED. model.compaction_interval is EXCLUDED (no runtime consumer). This is the
+# YAML/config-file surface ONLY; the settings.json schema (_load_json_settings) stays separate by design.
 #===============================================================================
 LOKI_CONFIG_MAP=(
     # core
     "core.max_retries:LOKI_MAX_RETRIES"
     "core.base_wait:LOKI_BASE_WAIT"
     "core.max_wait:LOKI_MAX_WAIT"
-    "core.skip_prereqs:LOKI_SKIP_PREREQS"
     # dashboard
     "dashboard.enabled:LOKI_DASHBOARD"
     "dashboard.port:LOKI_DASHBOARD_PORT"
-    # resources
-    "resources.check_interval:LOKI_RESOURCE_CHECK_INTERVAL"
-    "resources.cpu_threshold:LOKI_RESOURCE_CPU_THRESHOLD"
-    "resources.mem_threshold:LOKI_RESOURCE_MEM_THRESHOLD"
     # security
-    "security.staged_autonomy:LOKI_STAGED_AUTONOMY"
-    "security.max_parallel_agents:LOKI_MAX_PARALLEL_AGENTS"
-    "security.sandbox_mode:LOKI_SANDBOX_MODE"
     "security.allowed_paths:LOKI_ALLOWED_PATHS"
     "security.blocked_commands:LOKI_BLOCKED_COMMANDS"
-    # phases
-    "phases.unit_tests:LOKI_PHASE_UNIT_TESTS"
-    "phases.api_tests:LOKI_PHASE_API_TESTS"
-    "phases.e2e_tests:LOKI_PHASE_E2E_TESTS"
-    "phases.security:LOKI_PHASE_SECURITY"
-    "phases.integration:LOKI_PHASE_INTEGRATION"
-    "phases.code_review:LOKI_PHASE_CODE_REVIEW"
-    "phases.web_research:LOKI_PHASE_WEB_RESEARCH"
-    "phases.performance:LOKI_PHASE_PERFORMANCE"
-    "phases.accessibility:LOKI_PHASE_ACCESSIBILITY"
-    "phases.regression:LOKI_PHASE_REGRESSION"
-    "phases.uat:LOKI_PHASE_UAT"
     # completion
     # completion.uncertainty
     # model (model.planning/development/fast are T1-only; verified env vars)
     "model.planning:LOKI_MODEL_PLANNING"
     "model.development:LOKI_MODEL_DEVELOPMENT"
     "model.fast:LOKI_MODEL_FAST"
-    # parallel
-    "parallel.enabled:LOKI_PARALLEL_MODE"
-    "parallel.max_worktrees:LOKI_MAX_WORKTREES"
-    "parallel.max_sessions:LOKI_MAX_PARALLEL_SESSIONS"
-    "parallel.testing:LOKI_PARALLEL_TESTING"
-    "parallel.docs:LOKI_PARALLEL_DOCS"
-    "parallel.blog:LOKI_PARALLEL_BLOG"
-    "parallel.auto_merge:LOKI_AUTO_MERGE"
     # complexity
     "complexity.tier:LOKI_COMPLEXITY"
-    # github
-    "github.import:LOKI_GITHUB_IMPORT"
-    "github.pr:LOKI_GITHUB_PR"
-    "github.sync:LOKI_GITHUB_SYNC"
-    "github.repo:LOKI_GITHUB_REPO"
-    "github.labels:LOKI_GITHUB_LABELS"
-    "github.milestone:LOKI_GITHUB_MILESTONE"
-    "github.assignee:LOKI_GITHUB_ASSIGNEE"
-    "github.limit:LOKI_GITHUB_LIMIT"
-    "github.pr_label:LOKI_GITHUB_PR_LABEL"
     # notifications
     "notifications.enabled:LOKI_NOTIFY_DESKTOP"
 )
@@ -98,48 +60,14 @@ LOKI_CONFIG_COMMENTS=(
     "core.max_retries:Max retry attempts for rate limits and transient failures"
     "core.base_wait:Base wait time in seconds for exponential backoff"
     "core.max_wait:Maximum wait time in seconds"
-    "core.skip_prereqs:Skip prerequisite checks (not recommended)"
     "dashboard.enabled:Enable web dashboard"
     "dashboard.port:Dashboard port"
-    "resources.check_interval:Check resources every N seconds"
-    "resources.cpu_threshold:CPU percentage threshold to warn"
-    "resources.mem_threshold:Memory percentage threshold to warn"
-    "security.staged_autonomy:Require approval before execution (staged autonomy)"
-    "security.max_parallel_agents:Limit concurrent agent spawning"
-    "security.sandbox_mode:Run in sandboxed container (requires Docker)"
     "security.allowed_paths:Comma-separated paths agents can modify (empty = all)"
     "security.blocked_commands:Comma-separated blocked shell commands"
-    "phases.unit_tests:Enable unit test phase"
-    "phases.api_tests:Enable API test phase"
-    "phases.e2e_tests:Enable end-to-end test phase"
-    "phases.security:Enable security phase"
-    "phases.integration:Enable integration phase"
-    "phases.code_review:Enable code review phase"
-    "phases.web_research:Enable web research phase"
-    "phases.performance:Enable performance phase"
-    "phases.accessibility:Enable accessibility phase"
-    "phases.regression:Enable regression phase"
-    "phases.uat:Enable UAT phase"
     "model.planning:Model for the planning tier"
     "model.development:Model for the development tier"
     "model.fast:Model for the fast tier"
-    "parallel.enabled:Enable git worktree-based parallelism"
-    "parallel.max_worktrees:Maximum parallel worktrees"
-    "parallel.max_sessions:Maximum concurrent sessions"
-    "parallel.testing:Run testing stream in parallel"
-    "parallel.docs:Run documentation stream in parallel"
-    "parallel.blog:Run blog stream if site has blog"
-    "parallel.auto_merge:Auto-merge completed features"
     "complexity.tier:Force complexity tier: auto, simple, moderate, complex, enterprise"
-    "github.import:Import open issues as tasks"
-    "github.pr:Create PR when feature complete"
-    "github.sync:Sync status back to issues"
-    "github.repo:Override repo detection (owner/repo)"
-    "github.labels:Filter by labels (comma-separated)"
-    "github.milestone:Filter by milestone"
-    "github.assignee:Filter by assignee"
-    "github.limit:Max issues to import"
-    "github.pr_label:Label for PRs (empty = no label)"
     "notifications.enabled:Enable desktop notifications"
 )
 
@@ -160,17 +88,57 @@ LOKI_CONFIG_COMMENTS=(
 # deployments. Each entry below cites its consumer; do NOT add a var here without
 # one.
 # Removed settings that an existing config file may still hold: accepted and ignored with one line, so the file
-# still validates. Each entry is <yaml key prefix>|<env var prefix>|<why it does nothing>.
+# still validates. Each entry is <yaml key>|<env var>|<why it does nothing>. A yaml key also covers what is nested
+# under it; an env var is a glob, so only one ending in * covers longer names (one row per key otherwise, so a
+# misspelling stays unknown). A yaml key of - is a setting that never had one.
 LOKI_CONFIG_IGNORED=(
-    "completion.council|LOKI_COUNCIL_|the completion council was removed with the legacy loop; nothing reads it"
-    "completion|LOKI_COMPLETION_PROMISE|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
-    "completion|LOKI_MAX_ITERATIONS|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
-    "completion|LOKI_UNCERTAINTY_|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
-    "completion.perpetual_mode|LOKI_PERPETUAL_MODE|perpetual mode belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
-    "model.prompt_repetition|LOKI_PROMPT_REPETITION|prompt repetition was read only by the removed legacy loop; nothing reads it"
-    "model.confidence_routing|LOKI_CONFIDENCE_ROUTING|confidence routing was read only by the removed legacy loop, which never acted on it; nothing reads it"
-    "model.autonomy_mode|LOKI_AUTONOMY_MODE|autonomy modes belonged to the removed legacy loop; nothing reads this"
-    "security.audit_log|LOKI_AUDIT_LOG|the dashboard audit log was removed; a run's record is .loki/runs/<id>/events.jsonl and its receipt"
+    "completion.council|LOKI_COUNCIL_*|the completion council was removed with the legacy loop; nothing reads it"
+    "completion|LOKI_COMPLETION_PROMISE*|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
+    "completion|LOKI_MAX_ITERATIONS*|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
+    "completion|LOKI_UNCERTAINTY_*|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
+    "completion.perpetual_mode|LOKI_PERPETUAL_MODE*|perpetual mode belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
+    "model.prompt_repetition|LOKI_PROMPT_REPETITION*|prompt repetition was read only by the removed legacy loop; nothing reads it"
+    "model.confidence_routing|LOKI_CONFIDENCE_ROUTING*|confidence routing was read only by the removed legacy loop, which never acted on it; nothing reads it"
+    "model.autonomy_mode|LOKI_AUTONOMY_MODE*|autonomy modes belonged to the removed legacy loop; nothing reads this"
+    "security.audit_log|LOKI_AUDIT_LOG*|the dashboard audit log was removed; a run's record is .loki/runs/<id>/events.jsonl and its receipt"
+    "core.skip_prereqs|LOKI_SKIP_PREREQS|the prerequisite check it skipped belonged to the removed legacy loop; nothing reads it"
+    "resources.check_interval|LOKI_RESOURCE_CHECK_INTERVAL|resource monitoring belonged to the removed legacy loop; nothing reads it"
+    "resources.cpu_threshold|LOKI_RESOURCE_CPU_THRESHOLD|resource monitoring belonged to the removed legacy loop; nothing reads it"
+    "resources.mem_threshold|LOKI_RESOURCE_MEM_THRESHOLD|resource monitoring belonged to the removed legacy loop; nothing reads it"
+    "security.staged_autonomy|LOKI_STAGED_AUTONOMY|staged autonomy belonged to the removed legacy loop; nothing reads it"
+    "security.max_parallel_agents|LOKI_MAX_PARALLEL_AGENTS|the limit on concurrent agents belonged to the removed legacy loop; nothing reads it"
+    "security.sandbox_mode|LOKI_SANDBOX_MODE|the sandbox switch belonged to the removed legacy loop; nothing reads it (to isolate a run use loki start --isolation container)"
+    "phases.unit_tests|LOKI_PHASE_UNIT_TESTS|phase switches belonged to the removed legacy loop; nothing reads it"
+    "phases.api_tests|LOKI_PHASE_API_TESTS|phase switches belonged to the removed legacy loop; nothing reads it"
+    "phases.e2e_tests|LOKI_PHASE_E2E_TESTS|phase switches belonged to the removed legacy loop; nothing reads it"
+    "phases.security|LOKI_PHASE_SECURITY|phase switches belonged to the removed legacy loop; nothing reads it"
+    "phases.integration|LOKI_PHASE_INTEGRATION|phase switches belonged to the removed legacy loop; nothing reads it"
+    "phases.code_review|LOKI_PHASE_CODE_REVIEW|phase switches belonged to the removed legacy loop; nothing reads it"
+    "phases.web_research|LOKI_PHASE_WEB_RESEARCH|phase switches belonged to the removed legacy loop; nothing reads it"
+    "phases.performance|LOKI_PHASE_PERFORMANCE|phase switches belonged to the removed legacy loop; nothing reads it"
+    "phases.accessibility|LOKI_PHASE_ACCESSIBILITY|phase switches belonged to the removed legacy loop; nothing reads it"
+    "phases.regression|LOKI_PHASE_REGRESSION|phase switches belonged to the removed legacy loop; nothing reads it"
+    "phases.uat|LOKI_PHASE_UAT|phase switches belonged to the removed legacy loop; nothing reads it"
+    "parallel.enabled|LOKI_PARALLEL_MODE|worktree parallelism belonged to the removed legacy loop; nothing reads it"
+    "parallel.max_worktrees|LOKI_MAX_WORKTREES|worktree parallelism belonged to the removed legacy loop; nothing reads it"
+    "parallel.max_sessions|LOKI_MAX_PARALLEL_SESSIONS|worktree parallelism belonged to the removed legacy loop; nothing reads it"
+    "parallel.testing|LOKI_PARALLEL_TESTING|worktree parallelism belonged to the removed legacy loop; nothing reads it"
+    "parallel.docs|LOKI_PARALLEL_DOCS|worktree parallelism belonged to the removed legacy loop; nothing reads it"
+    "parallel.blog|LOKI_PARALLEL_BLOG|worktree parallelism belonged to the removed legacy loop; nothing reads it"
+    "parallel.auto_merge|LOKI_AUTO_MERGE|worktree parallelism belonged to the removed legacy loop; nothing reads it"
+    "github.import|LOKI_GITHUB_IMPORT|the GitHub issue settings belonged to the removed legacy loop; nothing reads it"
+    "github.pr|LOKI_GITHUB_PR|the GitHub issue settings belonged to the removed legacy loop; nothing reads it"
+    "github.sync|LOKI_GITHUB_SYNC|the GitHub issue settings belonged to the removed legacy loop; nothing reads it"
+    "github.repo|LOKI_GITHUB_REPO|the GitHub issue settings belonged to the removed legacy loop; nothing reads it"
+    "github.labels|LOKI_GITHUB_LABELS|the GitHub issue settings belonged to the removed legacy loop; nothing reads it"
+    "github.milestone|LOKI_GITHUB_MILESTONE|the GitHub issue settings belonged to the removed legacy loop; nothing reads it"
+    "github.assignee|LOKI_GITHUB_ASSIGNEE|the GitHub issue settings belonged to the removed legacy loop; nothing reads it"
+    "github.limit|LOKI_GITHUB_LIMIT|the GitHub issue settings belonged to the removed legacy loop; nothing reads it"
+    "github.pr_label|LOKI_GITHUB_PR_LABEL|the GitHub issue settings belonged to the removed legacy loop; nothing reads it"
+    "-|LOKI_SPAWN_TIMEOUT|agent spawning belonged to the removed legacy loop; nothing reads it"
+    "-|LOKI_SPAWN_RETRIES|agent spawning belonged to the removed legacy loop; nothing reads it"
+    "-|LOKI_BLIND_VALIDATION|blind validation belonged to the removed legacy loop; nothing reads it"
+    "-|LOKI_ADVERSARIAL_TESTING|adversarial testing belonged to the removed legacy loop; nothing reads it"
 )
 
 # The ignored entry for a dotted YAML key or a LOKI_ env name, or nothing.
@@ -178,7 +146,16 @@ loki_config_ignored_reason() {
     local key="$1" entry yk ek
     for entry in "${LOKI_CONFIG_IGNORED[@]}"; do
         yk="${entry%%|*}"; ek="${entry#*|}"; ek="${ek%%|*}"
-        case "$key" in "$yk"|"$yk".*|"$ek"*) printf '%s\n' "${entry##*|}"; return 0 ;; esac
+        case "$key" in "$yk"|"$yk".*|$ek) printf '%s\n' "${entry##*|}"; return 0 ;; esac
+    done
+    return 1
+}
+
+# Return 0 if a removed setting was nested under this section name, so the section left empty is not a typo.
+loki_config_ignored_section() {
+    local section="$1" entry
+    for entry in "${LOKI_CONFIG_IGNORED[@]}"; do
+        case "${entry%%|*}" in "$section".*) return 0 ;; esac
     done
     return 1
 }
@@ -191,10 +168,6 @@ LOKI_ENV_EXTRA_ALLOWLIST=(
     LOKI_BUDGET_LIMIT        # e10ext/budget_cap.ts (cost cap)
     LOKI_PROVIDER            # engine10/supervisor.ts (provider select)
     LOKI_MAX_TIER            # util/claude_model.ts, providers/claude.sh (tier cap)
-    LOKI_BLIND_VALIDATION    # autonomy/loki config show (consumer was run.sh)
-    LOKI_ADVERSARIAL_TESTING # autonomy/loki config show (consumer was run.sh)
-    LOKI_SPAWN_TIMEOUT       # no consumer since run.sh was removed
-    LOKI_SPAWN_RETRIES       # no consumer since run.sh was removed
 )
 
 # Return 0 if an .env LOKI_ key is a recognized var (config-map member OR an
@@ -1070,6 +1043,7 @@ loki_config_validate_file() {
                         printf 'loki: config validate: %s is ignored: %s\n' "$ukey" "$_ign" >&2
                         continue
                     fi
+                    loki_config_ignored_section "$ukey" && continue
                     printf 'loki: config validate: ERROR unknown key %s (not a recognized config key -- typo?)\n' "$ukey" >&2
                     rc=1
                 done <<UNKNOWN_KEYS

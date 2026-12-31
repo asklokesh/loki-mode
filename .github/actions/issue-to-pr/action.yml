@@ -48,6 +48,7 @@ inputs:
     description: 'Hard ceiling on RARV iterations.'
     required: false
     default: '20'
+    deprecationMessage: 'max_iterations does nothing: a run does not read it. Remove it from your workflow; budget_limit caps the spend.'
   version:
     description: 'loki-mode version to install. Pin this for reproducible runs.'
     required: false
@@ -203,7 +204,6 @@ runs:
       env:
         LOKI_PROVIDER: ${{ inputs.provider }}
         LOKI_BUDGET_LIMIT: ${{ inputs.budget_limit }}
-        LOKI_MAX_ITERATIONS: ${{ inputs.max_iterations }}  # not read by engine10
         LOKI_E10_CAP_S: '2400'
         # The agent step never pushes or opens a PR (Rule of Two).
         LOKI_DELEGATE_PR: '0'
