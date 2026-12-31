@@ -491,4 +491,10 @@ n="$(grep -cE '^  const window = compactWindowSettings\(out\.model \?\? args\.mo
 [ "$n" = 2 ] && ok "RM8 the SDK route builds Options.settings from compactWindowSettings" || bad "RM8 the SDK route no longer folds compactWindowSettings into Options.settings ($n of 2 lines)"
 # RM8 end
 
+# The CI machine runs the bun the package ships: on an older one the delivery suite waited for ever on a child that had ended.
+# Planted defect: BUN_VERSION=1.3.13 in tests/min/fixtures/setup-ubuntu.sh.
+ci_bun="$(sed -n 's/^BUN_VERSION=//p' tests/min/fixtures/setup-ubuntu.sh)"
+shipped_bun="$(python3 -I -c 'import json; print(" ".join(sorted({v for k, v in json.load(open("package.json"))["optionalDependencies"].items() if k.startswith("@oven/bun-")})))')"
+[ -n "$ci_bun" ] && [ "$ci_bun" = "$shipped_bun" ] && ok "the CI machine installs bun $ci_bun, the version the package ships" || bad "the CI machine installs bun '$ci_bun' and the package ships '$shipped_bun'"
+
 finish

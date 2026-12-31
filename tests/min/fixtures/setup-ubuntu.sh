@@ -11,7 +11,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
 
 CI_USER=ci # not "loki": bin/loki drops root to a user of that name
-BUN_VERSION=1.3.13
+# The version the package ships (package.json optionalDependencies): 1.3.13 lost the exit of a child and left the delivery suite waiting.
+BUN_VERSION=1.4.2
 NODE_LINE=22
 BASE_COMMIT=67eaf6a71ef479e5f0de9ddf7556cf9dcd76eb5a # policy.sh reads this commit; a shallow clone has no copy
 
