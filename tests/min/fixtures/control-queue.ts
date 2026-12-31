@@ -3188,6 +3188,8 @@ fi
           .get(item) as { id: number; org_id: string; target: string; detail: string };
         const prior = JSON.parse(first.detail), revision = digest("second round plan");
         const request = Q.retainedOwnerGoal(db, invocation).goal_request, outcome = prior.decision.outcome_id;
+        // Rolled back, never deleted: on Postgres a Hub that has read a row and then finds it gone takes the database to have gone back, and stops.
+        const undo_second_decision = queueProbe(db);
         db.query("insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,'owner','goal.plan',?,'ok',?)")
           .run(new Date().toISOString(), first.org_id, first.target, JSON.stringify({ ...prior, decision: { ...prior.decision, revision } }));
         const second = (db.query("select max(id) id from actions").get() as { id: number }).id;
@@ -3197,9 +3199,9 @@ fi
         const progress = actorStore.run({ kind: "owner", label: "owner" }, () => Q.goalAssignmentProgress(db, item)) as
           { phase?: string; plan_revision?: string } | undefined;
         eq([progress?.phase, progress?.plan_revision], ["approved", revision], "the latest decision is the one in force");
-        db.query("delete from actions where id=?").run(second);
+        undo_second_decision();
         // Round one runs, the resumed drive records a wait for round two, and only a new Go moves it on. Read from rows alone, as after a restart.
-        const before = (db.query("select max(id) id from actions").get() as { id: number }).id;
+        const undo_second_round = queueProbe(db);
         const saved = (kind: string) => db.query("select actor,detail from actions where target=? and kind=? order by id desc limit 1")
           .get(item, kind) as { actor: string; detail: string };
         // The id comes back from the insert itself: the Postgres store reports no lastInsertRowid.
@@ -3221,7 +3223,7 @@ fi
         write("owner", "goal.plan", first.target, "ok", prior);
         eq(read()?.phase, "reconcile", "an earlier revision cannot be approved a second time");
         eq(retainedGoalDecision(db, request, prior.decision.revision, outcome), null, "two decisions for one revision answer for neither");
-        db.query("delete from actions where id>?").run(before);
+        undo_second_round();
       }
       if (twoRounds && point === "output") {
         // A third round, written as rows alone: the output is read from the last drive, however many rounds there were.
@@ -4120,7 +4122,7 @@ fi
             };
             const runOrderChild = (mode: "cancel" | "replay", exit: number) => {
               const child = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", join(ROOT, "tests/min/fixtures/writer-order.ts"), mode, orderDir], {
-                timeout: 10_000, env: { PATH: process.env.PATH ?? "", LOKI_WRITER_FIXTURE_CHILD: "1" },
+                timeout: 10_000, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LOKI_WRITER_FIXTURE_CHILD: "1" },
                 stdin: Buffer.from(JSON.stringify(identity)), stdout: "pipe", stderr: "pipe",
               });
               eq(child.exitCode, exit, "the isolated order process records its expected exit");

@@ -296,11 +296,19 @@ _loki_bun_probe() {
     kill "$w" 2>/dev/null
     return $rc
 }
+# Where npm puts the bun it installs with this package: under it (a global install), or beside it (a project folder and npx hoist it).
+_loki_bun_bundled() {
+    _LOKI_BUNDLED=("$REPO_ROOT"/node_modules/@oven/bun-*/bin/bun "$REPO_ROOT"/node_modules/@oven/bun-*/bin/bun.exe "$REPO_ROOT/node_modules/bun/bin/bun.exe")
+    case "$REPO_ROOT" in
+        */node_modules/loki-mode) _LOKI_BUNDLED+=("${REPO_ROOT%/*}"/@oven/bun-*/bin/bun "${REPO_ROOT%/*}"/@oven/bun-*/bin/bun.exe "${REPO_ROOT%/*}/bun/bin/bun.exe") ;;
+    esac
+}
 _loki_bun() {
     local c
     c=$(command -v bun 2>/dev/null || true)
     if [ -n "$c" ] && _loki_bun_probe "$c"; then printf '%s\n' "$c"; return 0; fi
-    for c in "$REPO_ROOT"/node_modules/@oven/bun-*/bin/bun "$REPO_ROOT"/node_modules/@oven/bun-*/bin/bun.exe "$REPO_ROOT/node_modules/bun/bin/bun.exe"; do
+    _loki_bun_bundled
+    for c in "${_LOKI_BUNDLED[@]}"; do
         [ -x "$c" ] && _loki_bun_probe "$c" && { printf '%s\n' "$c"; return 0; }
     done
     return 0
@@ -729,7 +737,8 @@ _loki_no_bun_exit() {
 # Reason text for the fallback notice: missing, or failed to start, exit N.
 _loki_bun_why() {
     local c rc
-    for c in "$REPO_ROOT"/node_modules/@oven/bun-*/bin/bun "$REPO_ROOT"/node_modules/@oven/bun-*/bin/bun.exe "$REPO_ROOT/node_modules/bun/bin/bun.exe"; do
+    _loki_bun_bundled
+    for c in "${_LOKI_BUNDLED[@]}"; do
         [ -x "$c" ] || continue
         _loki_bun_probe "$c"; rc=$?
         echo "failed to start, exit $rc"; return 0

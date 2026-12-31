@@ -50,7 +50,7 @@ const layer = async (tenant: string) => {
   const store = new KnowledgeStore(sqlite, knowledgeDir(), tenant);
   const k = new Knowledge(store, new CodeIndex(store.dir), { env: {} });
   const source = k.connect(repo);
-  await k.sync(source, { drift: false }); // as `loki knowledge connect` does: a source never read has no snapshot of who may read it, and is refused
+  await k.sync(source); // a source is read only once a permission snapshot of it was taken
   return { k, store, source, fact: addCodeFact(store, source, { text: "rate doubles its input", path: "src/rate.ts", symbol: "function rate" }) };
 };
 const mine = await layer(ten.ownerOrg(db) ?? ""), acme = await layer("acme");
@@ -129,9 +129,9 @@ await withColumns("on a Hub people sign in to, another organisation's fact is no
 });
 await leg("a store with no columns for them refuses, and the list says nothing about them", async () => {
   if (columns) for (const c of ["owner", "review_by", "expires_on"]) sqlite.query(`alter table knowledge_items drop column ${c}`).run();
-  // on Postgres a statement planned before the columns went is refused once, then answered on a new session (control-store.ts pins that)
-  let r = await set(mine.fact, { owner: "@ann" });
-  if (r.status === 500 && /cached plan/.test(r.text)) r = await set(mine.fact, { owner: "@ann" });
+  // the drop was this fixture's own, under a running Hub: on Postgres a kept plan of the old columns answers once, and that session is discarded (db/pg_worker.ts)
+  if (columns && process.env.LOKI_TEST_PG) await call(here, "GET", "/v1/knowledge/facts", OWNER);
+  const r = await set(mine.fact, { owner: "@ann" });
   eq([r.status, r.json.error], [409, "owner and dates are not available: knowledge_items has no columns for them yet"], r.text);
   const f = await listed(mine.fact);
   eq(["owner" in f, "expires" in f, f.can], [false, false, { terms: false }], "listed");

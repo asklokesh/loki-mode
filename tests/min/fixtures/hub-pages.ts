@@ -2,7 +2,6 @@ import "./home-guard.ts";
 // The Hub's newer pages (#925 to #1024) and its text fields (#814), as data for the browser legs of control-ui.ts: one fixed answer for each route, the
 // pages to look at, and what a person types into each field with what must be sent. New file: control-ui.ts runs the browser and holds the older pages'
 // answers inside its own block; nothing could be read from there. No test here, and no number that a real Hub showed.
-import { createHash } from "node:crypto";
 const ago = (h: number): string => new Date(Date.now() - h * 3_600_000).toISOString();
 
 /** What a person writes: long, with quotes, an apostrophe, a colon, parentheses, an ellipsis, a slash, a path with "..", an address and several lines. */
@@ -321,7 +320,7 @@ const TARGET = { "/v1/montrics/target": { set: false, speed: "time_to_delivered"
 const amend = (path: string, more: Record<string, unknown>) => (p: any): Promise<void> => p.route(`**${path}`, async (r: any) => (r.request().method() === "GET" ? r.fulfill({ json: { ...(await (await r.fetch()).json().catch(() => ({}))), ...more } }) : r.fallback()));
 const ATTEMPT = { source_id: "s", run_id: "rounds", status: "completed", started_at: ago(5), ended_at: ago(4), cost_usd: 2.05, elapsed_s: 1260, pr_url: null, label: "VERIFIED", model: "small-model" };
 // the run page asks for its work by the run's own id, written as it goes on the wire (run:<source>/<run>); a work page by the piece's
-const PIECE = (o: Record<string, unknown> = {}) => { const piece = { work: { id: "rounds", change_id: "rounds", issue_ref: null, title: "Round the invoice totals", origin_repo: "acme/shop", label: "VERIFIED", reason: null, bucket: "delivered", waiting: null, ack: null, pr: null, attempts: 1, cost_usd_total: 2.05, latest: ATTEMPT, shown: ATTEMPT, runs: [ATTEMPT], app: null, trust: null, queue: null, odd: null, lines: null, ...o }, caps: { act: true, queue: true, repo_local: true, start: true }, checking: false }; return { "/v1/work/rounds": piece, "/v1/work/run%3As%2Frounds": piece }; };
+export const PIECE = (o: Record<string, unknown> = {}) => { const piece = { work: { id: "rounds", change_id: "rounds", issue_ref: null, title: "Round the invoice totals", origin_repo: "acme/shop", label: "VERIFIED", reason: null, bucket: "delivered", waiting: null, ack: null, pr: null, attempts: 1, cost_usd_total: 2.05, latest: ATTEMPT, shown: ATTEMPT, runs: [ATTEMPT], app: null, trust: null, queue: null, odd: null, lines: null, ...o }, caps: { act: true, queue: true, repo_local: true, start: true }, checking: false }; return { "/v1/work/rounds": piece, "/v1/work/run%3As%2Frounds": piece }; };
 const CHANGED = "src/money/round.ts";
 const ROAD = { ...PIECE(),
   "/v1/work/rounds/diff": { work_id: "rounds", here: true, base: "a".repeat(40), head: "b".repeat(40), files: [{ path: CHANGED, from: null, added: 1, removed: 0, kind: "code", why: "The change", promise: null, read: "unread", read_at: null }], folds: [], added: 1, removed: 0, say: null, code: null, since: null, read: { n: 0, of: 1 }, can_mark: true },
@@ -362,73 +361,49 @@ const sender = (label: string, typed: string, key: string, kind: string): Field 
   if (kind === "github") await choose(1, "acme/shop");
   for (const [l, v] of [["Name", "Errors"], ["Environment variable", "SIGNAL_KEY"], ["Label", "bug"], ["Words a line must hold", "failed"]] as const) if (l !== label && (key !== "secret" || l !== "Environment variable") && await p.locator(`#part-signals >> role=textbox[name="${l}"s]`).count()) await p.fill(`#part-signals >> role=textbox[name="${l}"s]`, v);
 }) });
-// ---- the fields of 13.x pages that were not in the list: their answers, served by address, the query included ----
-/** As serve(), but by the path alone, so a query does not matter and one answer may depend on it. */
-const served = async (p: any, answers: Record<string, unknown>): Promise<void> => {
-  await p.route((u: URL) => decodeURIComponent(u.pathname) in answers, (r: any) => {
-    const u = new URL(r.request().url()), a = answers[decodeURIComponent(u.pathname)];
-    return r.request().method() === "GET" ? r.fulfill({ json: typeof a === "function" ? a(u.searchParams) : a }) : r.fallback();
-  });
-  await p.reload();
+const POLICY = { ...POOLS, "/v1/teams/pools?preview=1&team=web&usd=1250.5&days=400": { preview: { org: "main", team: "web", repos: ["acme/shop"], usd: 1250.5, days: 400, spent: 12, reached: false, aged: null, hold_status: "matched", hold_as_of: ago(2), hold_expires_at: ago(-48), expiring: 0, expiring_logs: 0, protected: 0, protected_logs: 0, preview_sha256: "a".repeat(64) } } };
+/** Settings, People: the team preview, opened and filled. leave: the one box the field itself types into. */
+const policy = (leave: string, owner = false) => async (p: any): Promise<void> => {
+  await serve(p, POLICY);
+  await p.click('summary:has-text("Preview team spending and retention")');
+  await p.selectOption('select[name="team"]', "web");
+  if (leave !== "usd") await p.fill('role=spinbutton[name="Monthly USD"i]', "1250.5");
+  if (leave !== "days") await p.fill('role=spinbutton[name="Retention days"i]', "400");
+  if (owner) await p.click('button:text-is("Preview")');
 };
-const PLACES = { "/v1/org/places": { org: "main", store: { says: "The records are kept by this Hub.", hub_region: "eu-west", pin: null, refusal: null }, models: [] }, "/v1/audit/streams": { streams: [] } };
-const region: Field = { name: "The region the records are pinned to", file: "DataPlaces.tsx", at: "#settings/access", reach: (p) => served(p, PLACES), box: 'role=textbox[name="Region"s]', typed: "eu-central-1", press: 'button:text-is("Pin")', then: 'dialog button:text-is("Pin")', sends: { path: "/v1/org/region", pick: (b) => b.region, want: "eu-central-1" } };
-const STREAM = { Name: "siem-2", Address: "syslog+tls://logs.example.com:6514", "Where the secret is (optional, never the secret itself)": "env:SIEM_KEY_2", "Header for the secret (optional)": "X-Api-Key" };
+/** The success agreement of a plan, every box filled but the one the field types into. */
+const agreed = (label: string, role: "textbox" | "spinbutton", typed: string, key: string, want: unknown): Field => ({
+  name: `A success agreement: ${label}`, file: "PlanStep.tsx", at: `#goal/${GOAL}`, reach: async (p: any) => {
+    await p.click('button:text-is("Define success")');
+    for (const [r, l, v] of [["textbox", "Outcome owner ID", "ops"], ["textbox", "Request reference", "charge-1"], ["textbox", "Metric ID", "order_errors"], ["spinbutton", "Baseline", "20"], ["spinbutton", "Target", "0"], ["spinbutton", "Observation window (seconds)", "60"]] as const) if (l !== label) await p.fill(`role=${r}[name="${l}"s]`, v);
+    await p.click('button[aria-label="Direction"]');
+    await p.click('[role=menuitemradio]:text-is("Decrease")');
+  }, box: `role=${role}[name="${label}"s]`, typed, press: 'button:text-is("Review agreement")', then: 'button:text-is("Go")', sends: { path: `/v1/programs/${GOAL}/plan`, pick: (b) => b.outcome[key], want } });
+const PERSON_GOALS = { "/v1/queue/items?*": { items: [{ id: "q-1", repo: "github.com/acme/shop", state: "queued", held_cause: null, lease_expires_at: null, updated_at: ago(3), request: { by: "mia", brief: "Round the totals" }, priority: 0 }], next_cursor: null } };
+const openPerson = then((p) => serve(p, PERSON_GOALS), (p) => p.click('tr:has-text("Mia Lindqvist")'));
+const PLACES = { "/v1/org/places": { org: "main", store: { says: "Records are kept on this Hub.", hub_region: "eu-1", pin: null, refusal: null }, models: [] }, "/v1/audit/streams": { streams: [] } };
 const SENT_TO = 'section[aria-label="Audit records are sent to"]';
-const streamField = (label: keyof typeof STREAM, key: "name" | "url" | "secret" | "auth_header"): Field => {
-  const body = { url: STREAM.Address, secret: STREAM["Where the secret is (optional, never the secret itself)"], auth_header: STREAM["Header for the secret (optional)"] };
-  return { name: `An audit stream: ${label}`, file: "DataPlaces.tsx", at: "#settings/access", reach: then((p) => served(p, PLACES), async (p) => { for (const [l, v] of Object.entries(STREAM)) if (l !== label) await p.fill(`${SENT_TO} >> role=textbox[name="${l}"s]`, v); }),
-    box: `${SENT_TO} >> role=textbox[name="${label}"s]`, typed: STREAM[label], press: 'button:text-is("Add stream")', sends: { path: `/v1/audit/streams/${STREAM.Name}`, pick: (b) => (key === "name" ? b : b[key]), want: key === "name" ? body : STREAM[label] } };
-};
-/** The success criteria a person writes before Go: each of the five boxes in turn, the others already filled. */
-const AGREED = [["Outcome owner ID", "textbox", "owner", "ops-team.2"], ["Request reference", "textbox", "request_ref", "charge:2026-12"], ["Baseline", "spinbutton", "baseline", "12.5"], ["Target", "spinbutton", "target", "0.25"], ["Observation window (seconds)", "spinbutton", "window_seconds", "86400"]] as const;
-const agreedField = ([label, role, key, typed]: (typeof AGREED)[number]): Field => ({ name: `A success agreement: ${label}`, file: "PlanStep.tsx", at: `#goal/${GOAL}`, reach: async (p: any) => {
-  await p.click('button:text-is("Define success")');
-  await p.fill('role=textbox[name="Metric ID"s]', "order_errors");
-  await p.click('button[aria-label="Direction"]');
-  await p.click('[role=menuitemradio]:has-text("Decrease")');
-  for (const [l, r, , v] of AGREED) if (l !== label) await p.fill(`role=${r}[name="${l}"s]`, v);
-}, box: `role=${role}[name="${label}"s]`, typed, press: 'button:text-is("Review agreement")', then: 'button:text-is("Go")',
-  sends: { path: `/v1/programs/${GOAL}/plan`, pick: (b) => b.outcome?.[key], want: role === "spinbutton" ? Number(typed) : typed } });
-const PROPOSAL_LINE = { "/v1/proposals": (q: URLSearchParams) => (q.get("timeline") ? { request: "pr1", proposals: [{ id: "pr1", title: "Card payments fail", state: "proposed", expected: null, reading: null, suggested_measure: null }], rows: [], notes: [] } : PROPOSED["/v1/proposals"]) };
-const EXPECT = { "Expected benefit": ["benefit", `Fewer "card declined" replies: it's the top complaint`], Measure: ["measure", "failed payments/day"], "Unit, if it has one": ["unit", "per 1,000 orders"] } as const;
-const expectField = (label: keyof typeof EXPECT): Field => ({ name: `What is expected of a request: ${label}`, file: "Timeline.tsx", at: "#needs", reach: then((p) => served(p, PROPOSAL_LINE), (p) => p.click('button:text-is("Show the timeline")'), async (p) => { for (const [l, [, v]] of Object.entries(EXPECT)) if (l !== label) await p.fill(`role=textbox[name="${l}"s]`, v); }),
-  box: `role=textbox[name="${label}"s]`, typed: EXPECT[label][1], press: 'button:text-is("Record what is expected")', sends: { path: "/v1/proposals/pr1/decide", pick: (b) => b[EXPECT[label][0]], want: EXPECT[label][1] } });
-const MINE = "q-c69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf";
-const OPEN_GOAL = { "/v1/queue/items": { items: [{ id: MINE, repo: "acme/shop", state: "queued", held_cause: null, lease_expires_at: null, updated_at: ago(2), request: { by: "mia", brief: "Add invites by email" }, priority: 0 }], next_cursor: null } };
-const openMia = then((p) => served(p, OPEN_GOAL), (p) => p.click('tr:has-text("Mia Lindqvist")'));
-const TEAM_PREVIEW = { ...POOLS, "/v1/teams/pools": (q: URLSearchParams) => (q.get("preview") ? { preview: { org: "main", team: q.get("team"), repos: ["acme/shop"], usd: Number(q.get("usd")), days: Number(q.get("days")), spent: 12, reached: false, aged: { runs: 0, logs: 0 }, hold_status: "matched", hold_as_of: ago(1), hold_expires_at: ago(-24), expiring: 0, protected: 0, expiring_logs: 0, protected_logs: 0, preview_sha256: "e".repeat(64) } } : POOLS["/v1/teams/pools"]) };
-const teamOpen = then((p) => served(p, TEAM_PREVIEW), (p) => p.click('summary:text-is("Preview team spending and retention")'), (p) => p.selectOption('label:has-text("Team") select', "web"));
-const teamNumber = (label: "Monthly USD" | "Retention days", typed: string, other: "usd" | "days", shows: string): Field => ({ name: `A team policy preview: ${label}`, file: "Settings.tsx", at: "#org/members", reach: then(teamOpen, (p) => p.fill(`input[name="${other}"]`, "30")),
-  box: `role=spinbutton[name="${label}"s]`, typed, press: 'button:text-is("Preview")', shows });
-const RECOVERY = "q-d69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf";
-const CLOSABLE = { "/v1/programs/assignments": { enabled: true, offers: [], recovery: [{ item_id: RECOVERY, repo: "acme/shop", operator: "ada", phase: "unknown", updated_at: ago(2),
-  close_without_replay: { item_id: RECOVERY, lease_epoch: 2, assignment_sha256: "a".repeat(64), review_sha256: "b".repeat(64), warning: "What the worker did is unknown.", released_repositories: ["acme/shop"], released_repositories_complete: true } }] } };
-/** The goal of a finished assignment with its staging rehearsal. stage: "pending" waits for a first signed window, "missed" missed its target. The reports are dated when the field is reached. */
-let rehearsed: ReturnType<typeof writerObservationOf>;
-const rehearsal = (stage: "pending" | "missed") => async (p: any): Promise<void> => {
-  const fixture = writerFixtureOf({ ...goal, state: "finished", parts: [], questions: [] }, (min) => ago(min / 60));
-  rehearsed = writerObservationOf(fixture, Date.now());
-  const id = fixture.scope.program, opened = { ...rehearsed.assigned, read_at: ago(0) };
-  await p.route((u: URL) => u.pathname === "/v1/programs" || u.pathname.startsWith(`/v1/programs/${id}`), (r: any) => {
-    const u = new URL(r.request().url());
-    if (r.request().method() !== "GET") return r.fallback();
-    if (u.pathname === "/v1/programs") return r.fulfill({ json: { read_at: ago(0), skipped: [], programs: [opened] } });
-    if (u.pathname.endsWith("/plan-delivery")) return r.fulfill({ json: u.searchParams.get("environment") === "staging" ? rehearsed[stage] : fixture.terminal });
-    return u.pathname === `/v1/programs/${id}` ? r.fulfill({ json: opened }) : r.fallback();
+const streamField = (label: string, typed: string, key: string): Field => ({
+  name: `An audit stream: ${label}`, file: "DataPlaces.tsx", at: "#settings/access", reach: then((p) => serve(p, PLACES), async (p) => {
+    for (const [l, v] of [["Name", "siem-1"], ["Address", "https://siem.example.com/in"]] as const) if (l !== label) await p.fill(`${SENT_TO} >> role=textbox[name="${l}"s]`, v);
+  }), box: `${SENT_TO} >> role=textbox[name="${label}"s]`, typed, press: `${SENT_TO} button:text-is("Add stream")`, sends: { path: `/v1/audit/streams/${key === "name" ? typed : "siem-1"}`, pick: (b) => b[key === "name" ? "url" : key], want: key === "name" ? "https://siem.example.com/in" : typed } });
+/** A goal measured in production, with what its owner may do about the lesson of a miss. */
+const lesson = (more: Record<string, unknown>) => {
+  const repair = { target: "orders", move: "move-a", miss: "receipt-original-miss", missed_at: ago(5), repair: { record: "receipt-repair", reference: "fix-42", by: "ana", reported_at: ago(4) } };
+  return (p: any): Promise<void> => serve(p, {
+    [`/v1/programs/${GOAL}`]: { ...goal, read_at: ago(0), goal_sha256: GOAL_DIGEST, ledger: { ...goal.ledger, outcome: { id: "1".repeat(64), goal_sha256: GOAL_DIGEST, request_ref: "order-8", owner: "orders", metric: "order_errors", baseline: 1, target: 0, direction: "decrease", window_seconds: 60, observation: "pending", observer: { target: "orders", environment: "production", min_samples: 1, max_age_s: 600 } } } },
+    [`/v1/programs/${GOAL}/plan-delivery?*`]: { saved_examples: [], ...Object.fromEntries(Object.entries(more).map(([k, v]) => [k, { ...repair, ...(v as object) }])) },
   });
-  await p.evaluate((h: string) => { location.hash = h; }, `#goal/${id}?repo=acme%2Fpayments`);
-  await p.click('button:text-is("Review local targets")');
-  await p.click('button:text-is("Review staging")');
 };
-const OBSERVED = `/v1/programs/${"a".repeat(16)}/observation`;
-const PRODUCTION = { [`/v1/programs/${GOAL}`]: { ...goal, read_at: ago(0), ledger: { ...goal.ledger, outcome: { id: "1".repeat(64), goal_sha256: GOAL_DIGEST, request_ref: "order-8", owner: "orders", metric: "order_errors", baseline: 1, target: 0, direction: "decrease", window_seconds: 60, observation: "pending", observer: { target: "orders", environment: "production", min_samples: 1, max_age_s: 600 } } } } };
-const REPAIRED = { target: "orders", move: "ship-20261219T100000Z-a2b3c4", miss: "ship-20261219T100100Z-b2c3d4", missed_at: ago(3), repair: { record: "ship-20261219T100200Z-c3d4e5", reference: "fix-42", by: "owner", reported_at: ago(2) } };
-const learned = (more: Record<string, unknown>) => (p: any): Promise<void> => served(p, { ...PRODUCTION, [`/v1/programs/${GOAL}/plan-delivery`]: { saved_examples: [], ...more } });
-const TERMS = { "/v1/knowledge/facts": { total: 1, next_cursor: null, measured: null, facts: [fact("7", "current", "Refunds over 200 need a manager", { owner: null, review_by: null, expires: null, can: { terms: true } })] } };
-const PULL = { "/v1/verify-pr/preview": (q: URLSearchParams) => ({ repo: q.get("repo"), number: Number(q.get("pr")), head: "a".repeat(40), base: "b".repeat(40), branch: "main", files: 2 }) };
-const LINKS = { "/v1/journey-links": { journeys: [{ id: "j1", words: "A guest can pay" }], links: [], can: ["state"], stale: [], complete: true, say: "No link yet." } };
-const INCIDENTS = { "/v1/knowledge": (q: URLSearchParams) => (q.get("view") === "incidents" ? { status: "complete", incidents: [], why: [`Read for ${q.get("days")} days.`] } : q.get("view") ? {} : { sources: [{ id: "a", name: "acme/shop", kind: "code", synced_at: ago(30), commit: null, items: { current: 2, stale: 0, retired: 0 }, behind: false, note: null }] }) };
+const LINKS = { "/v1/journey-links?*": { journeys: [{ id: "j1", words: "A guest can pay" }], links: [], stale: [], complete: true, say: "No link yet.", can: ["state"] } };
+const PULL = { "/v1/verify-pr/setup?*": { repo: "acme/shop", default_branch: "main", installed: null, file: "name: loki-verify\n", file_no_action: "name: loki-verify\n", link: "https://github.com/acme/shop/new/main?filename=x&value=y", fit: null }, "/v1/verify-pr/preview?*pr=12": { repo: "acme/shop", number: 12, head: "b".repeat(40), base: "a".repeat(40), branch: "main", files: 3 } };
+const TIMELINE = { "/v1/proposals?timeline=pr1": { request: "pr1", proposals: [{ id: "pr1", title: "Card payments fail", state: "proposed", expected: null, reading: null, suggested_measure: null }], rows: [], notes: [] } };
+const expecting = (label: string, typed: string, key: string): Field => ({
+  name: `What a proposal is expected to change: ${label}`, file: "Timeline.tsx", at: "#needs", reach: then((p) => serve(p, { ...PROPOSED, ...TIMELINE }), (p) => p.click('button:text-is("Show the timeline")'), async (p) => {
+    for (const [l, v] of [["Expected benefit", "fewer failed payments"], ["Measure", "failed payments"]] as const) if (l !== label) await p.fill(`role=textbox[name="${l}"s]`, v);
+  }), box: `role=textbox[name="${label}"s]`, typed, press: 'button:text-is("Record what is expected")', sends: { path: "/v1/proposals/pr1/decide", pick: (b) => [b.act, b[key]], want: ["expect", typed] } });
+const INCIDENTS = { "/v1/knowledge?view=incidents&days=30": { status: "complete", incidents: [{ id: "INC-7", service: "pay", opened_at: ago(5), open: true, resolved_at: null, url: null }], why: [], read_at: ago(0) } };
+const ITEM = "q-12345678-1234-4234-8234-123456789abc";
 export const FIELDS: readonly Field[] = [
   { name: "What to build, started", file: "StartBox.tsx", at: "#all", reach: startBox, box: 'dialog[open] textarea', typed: WORDS, press: START, sends: { path: "/v1/start", pick: (b) => b.target, want: sent } },
   { name: "What to build, its promise first", file: "StartBox.tsx", at: "#all", reach: startBox, box: 'dialog[open] textarea', typed: WORDS, press: 'dialog button:has-text("See what it promises")', sends: { path: "/v1/contract", pick: (b) => b.input, want: sent } },
@@ -568,11 +543,11 @@ export const FIELDS: readonly Field[] = [
   { name: "What a playbook is run for", file: "Playbooks.tsx", at: "#org/members", reach: then((p) => serve(p, PLAYBOOKS), (p) => p.click('button:text-is("Run")'), (p) => p.fill('dialog >> role=textbox[name="Repository (owner/name)"i]', "acme/shop")), box: 'dialog >> role=textbox[name="Goal"i]', typed: WORDS, press: 'dialog button:text-is("See the expected cost")', then: 'dialog button:text-is("Start work")', sends: { path: "/v1/playbooks/pb1/run", pick: (b) => b.goal, want: WORDS } },
   { name: "The name of a playbook made from a run", file: "Playbooks.tsx", at: "#run/s/rounds/record", reach: (p) => serve(p, PLAYBOOKS), box: 'role=textbox[name="Playbook name"i]', typed: NAME, press: 'button:text-is("Save as playbook")', sends: { path: "/v1/playbooks", pick: (b) => b.name, want: NAME } },
   { name: "Whose repositories are scanned", file: "OrgReady.tsx", at: "#org/members", reach: (p) => serve(p, READY), box: 'role=textbox[name="Organisation or owner"i]', typed: "Acme-Web", press: 'button:text-is("Review owner scan")', then: 'dialog button:text-is("Start scan")', review: ["Acme-Web", READY_SCOPE.host, "download dependencies"], sends: { path: "/v1/org/ready/scan", pick: (b) => b, want: { owner: "Acme-Web", host: READY_SCOPE.host } } },
-  { name: "One repository scan requires scoped owner consent", file: "Table.tsx", at: "#org/members", again: true, reach: then((p) => serve(p, READY), async (p: any) => {
+  { name: "One repository scan requires scoped owner consent", file: "OrgReady.tsx", at: "#org/members", again: true, reach: then((p) => serve(p, READY), async (p: any) => {
     await p.getByText("Manifest inspected", { exact: true }).waitFor();
     await p.getByText("Build and tests unchecked.", { exact: false }).waitFor();
   }), box: 'role=searchbox[name="Search readiness repositories"i]', typed: READY_SCOPE.repo, press: 'button[aria-label="Review scan for acme/shop"]', then: 'dialog button:text-is("Start scan")', review: [READY_SCOPE.host, READY_SCOPE.repo, "Hub organisation", "orders", "download dependencies"], sends: { path: "/v1/org/ready/scan", pick: (b) => b, want: { only: READY_SCOPE } } },
-  { name: "Changed repository scan scope cannot dispatch", file: "Table.tsx", at: "#org/members", again: true, reach: then((p) => serve(p, READY), (p: any) => p.route("**/v1/org/ready?*", (r: any) => {
+  { name: "Changed repository scan scope cannot dispatch", file: "OrgReady.tsx", at: "#org/members", again: true, reach: then((p) => serve(p, READY), (p: any) => p.route("**/v1/org/ready?*", (r: any) => {
     const next = { ...READY_SCOPE, host: "replacement.example.invalid" };
     return r.fulfill({ json: { ...READY_ANSWER, scan_host: next.host, scan_scope: next, rows: [{ ...READY_ANSWER.rows[0], scan_scope: next }] } });
   })), box: 'role=searchbox[name="Search readiness repositories"i]', typed: READY_SCOPE.repo, press: 'button[aria-label="Review scan for acme/shop"]', then: 'dialog button:text-is("Start scan")', review: [READY_SCOPE.host], blocks: "/v1/org/ready/scan", shows: "The readiness update could not be confirmed." },
@@ -635,36 +610,48 @@ export const FIELDS: readonly Field[] = [
   search("Search everything", "Palette.tsx", "#all", 'dialog[open] input[role="combobox"][aria-label="Search or do anything"]', (p) => p.click('button[aria-label="Search or do anything"]')),
   { ...search("The text of a filter bar", "Table.tsx", "#knowledge", 'input[aria-label="Search facts"]'), keys: true },
   search("Filter the lines of a run", "WorkDetail.tsx", "#run/s/many/open", 'input[aria-label^="Filter "]', async (p) => { await p.click('button:has-text("Other notes")'); await p.click('button:has-text("Files changed outside")'); }),
-  region,
-  ...([["Name", "name"], ["Address", "url"], ["Where the secret is (optional, never the secret itself)", "secret"], ["Header for the secret (optional)", "auth_header"]] as const).map(([l, k]) => streamField(l, k)),
-  ...AGREED.map(agreedField),
-  ...(Object.keys(EXPECT) as (keyof typeof EXPECT)[]).map(expectField),
-  { name: "The priority of a person's goal", file: "Org.tsx", at: "#org/members", reach: openMia, box: 'aside >> role=spinbutton[name="Priority, -100 to 100, higher first"s]', typed: "-25", press: 'aside button:text-is("Save priority")', sends: { path: `/v1/queue/items/${MINE}/priority`, pick: (b) => b.priority, want: -25 } },
-  { name: "Why a goal is handed over", file: "Org.tsx", at: "#org/members", reach: then(openMia, (p) => p.click('aside button[aria-label^="Hand "]'), (p) => p.click('[role=menuitemradio]:has-text("Ana")')), box: 'aside >> role=textbox[name="Reason (optional)"s]', typed: LINE, press: 'aside button:text-is("Hand over")', then: 'dialog button:text-is("Hand over")', sends: { path: `/v1/queue/items/${MINE}/handover`, pick: (b) => [b.to, b.reason], want: ["ana", LINE] } },
-  teamNumber("Monthly USD", "1250.5", "days", "Proposed monthly cap $1250.5 and retention 30 days."),
-  teamNumber("Retention days", "365", "usd", "Proposed monthly cap $30 and retention 365 days."),
-  { name: "The owner of a team budget", file: "Settings.tsx", at: "#org/members", reach: then(teamOpen, (p) => p.fill('input[name="usd"]', "50"), (p) => p.fill('input[name="days"]', "30"), (p) => p.click('button:text-is("Preview")')), box: 'role=textbox[name="Budget owner"i]', typed: NAME, press: 'button:text-is("Review application")', shows: `assign ${NAME} as budget owner` },
-  { name: "A goal assignment to find", file: "Goals.tsx", at: "#goal/assignments", box: 'role=textbox[name="Queue item ID"s]', typed: RECOVERY, refuses: "Enter the complete item ID, starting with q-.", press: 'button:text-is("Find assignment")', goes: `#goal/assignments?item=${RECOVERY}` },
-  { name: "Why a request is closed without running it again", file: "Home.tsx", at: "#goal/assignments", reach: then((p) => served(p, CLOSABLE), (p) => p.click('button:text-is("Close without replay")')), box: 'dialog >> role=textbox[name="Why are you closing it?"s]', typed: LINE, press: 'dialog button:text-is("Close, effects unknown")', sends: { path: `/v1/queue/items/${RECOVERY}/cancel`, pick: (b) => [b.reason, b.lease_epoch], want: [LINE, 2] } },
-  { name: "The reference of a repair", file: "Goals.tsx", at: "#needs", reach: rehearsal("missed"), box: 'role=textbox[name="Repair reference"s]', typed: "INC-2041:db_1.x", press: 'button:text-is("Record repair reference")', sends: { path: OBSERVED, pick: (b) => b.repair?.reference, want: "INC-2041:db_1.x" } },
-  { name: "A signed observation, pasted", file: "Goals.tsx", at: "#needs", reach: rehearsal("pending"), box: 'role=textbox[name="Signed observation JSON"s]', get typed() { return rehearsed ? JSON.stringify(rehearsed.first, null, 2) : ""; }, press: 'button:text-is("Import signed report")', sends: { path: OBSERVED, pick: (b) => b.report, get want() { return rehearsed.first; } } },
-  { name: "Who allowed a repair", file: "Learning.tsx", at: `#goal/${GOAL}`, reach: learned({ authorize: REPAIRED }), box: 'role=textbox[name="Person who allowed the repair (optional)"s]', typed: "Mia Lindqvist @ ops+on-call", press: 'button:text-is("Authorize this repair")', then: 'dialog button:text-is("Authorize repair")', sends: { path: `/v1/programs/${GOAL}/regression-example`, pick: (b) => b.allowed_by, want: "Mia Lindqvist @ ops+on-call" } },
-  { name: "When a saved example is reviewed", file: "Learning.tsx", at: `#goal/${GOAL}`, reach: learned({ save: { ...REPAIRED, authorized_at: ago(1), authorized_by: "owner", restored: { sha256: "f".repeat(64), started_at: ago(1), ended_at: ago(0.5) } } }), box: 'internal:label="Review this example by"i', typed: "2031-05-04", press: 'button:text-is("Save example")', sends: { path: `/v1/programs/${GOAL}/regression-example`, pick: (b) => b.review_by, want: "2031-05-04T00:00:00.000Z" } },
-  { name: "Who owns a fact", file: "Knowledge.tsx", at: "#knowledge", reach: then((p) => served(p, TERMS), (p) => p.click('button:text-is("Edit")')), box: 'role=textbox[name="Owner"s]', typed: NAME, press: 'button:text-is("Save")', sends: { path: "/v1/knowledge/facts/7/terms", pick: (b) => b.owner, want: NAME } },
-  { name: "The pull request to check here", file: "VerifySetup.tsx", at: "#repo/acme%2Fshop/checks", reach: then((p) => p.route("**/v1/verify-pr/setup*", (r: any) => r.fulfill({ status: 502, json: { error: "GitHub could not read the workflow file." } })), (p) => served(p, PULL)), box: 'role=textbox[name="Open pull request number"s]', typed: "4127", press: 'button:text-is("Preview pull request")', shows: "acme/shop #4127 changes 2 files." },
-  { name: "What a journey is linked to", file: "JourneyLinks.tsx", at: "#repo/acme%2Fshop/checks", reach: (p) => served(p, LINKS), box: 'role=textbox[name="Name or id"s]', typed: "payments/card-api:v2", press: 'button:text-is("Add a link")', sends: { path: "/v1/journey-links", pick: (b) => [b.journey, b.id], want: ["j1", "payments/card-api:v2"] } },
-  { name: "How far back incidents are read", file: "SystemMap.tsx", at: "#knowledge", reach: then((p) => served(p, INCIDENTS), (p) => p.click('button:has-text("System map")'), (p) => p.click('button:has-text("Incidents in the ticketing system")')), box: 'role=textbox[name="Recent days"s]', typed: "45", press: 'button:text-is("Read")', shows: "Read for 45 days." },
+  { name: "Why a request is closed without running it again", file: "Home.tsx", at: "#home", reach: async (p: any) => {
+    await p.route("**/v1/queue/items/q-1/cancel", (r: any) => (r.request().postDataJSON()?.reason ? r.fallback() : r.fulfill({ json: { close_without_replay: { item_id: "q-1", lease_epoch: 1, assignment_sha256: "a".repeat(64), review_sha256: "b".repeat(64), worker: null, released_repositories: ["acme/shop"], released_repositories_complete: true, warning: "What the worker did is unknown." } } })));
+    await serve(p, { "/v1/whoami": { kind: "user", user: "mia", org: "main", role: "operator", scopes: ["work:start"] }, "/v1/queue/items?*": { items: [{ id: "q-1", repo: "github.com/acme/shop", state: "held", held_cause: "unknown_act", lease_expires_at: null, updated_at: ago(3), request: { by: "mia" } }], next_cursor: null } });
+    await p.click('button:text-is("Close without replay")');
+  }, box: 'role=textbox[name="Why are you closing it?"i]', typed: LINE, press: 'button:text-is("Close, effects unknown")', sends: { path: "/v1/queue/items/q-1/cancel", pick: (b) => [b.reason, b.review_sha256], want: [LINE, "b".repeat(64)] } },
+  { name: "The priority of a person's goal", file: "Org.tsx", at: "#org/members", reach: openPerson, box: 'aside >> role=spinbutton[name="Priority, -100 to 100, higher first"i]', typed: "-25", press: 'aside button:text-is("Save priority")', sends: { path: "/v1/queue/items/q-1/priority", pick: (b) => b.priority, want: -25 } },
+  { name: "Why a goal is handed over", file: "Org.tsx", at: "#org/members", reach: then(openPerson, (p) => p.click('aside button[aria-label^="Hand acme/shop"]'), (p) => p.click('[role=menuitemradio] >> nth=0')), box: 'aside >> role=textbox[name="Reason (optional)"i]', typed: LINE, press: 'aside button:text-is("Hand over")', then: 'dialog button:text-is("Hand over")', sends: { path: "/v1/queue/items/q-1/handover", pick: (b) => b.reason, want: LINE } },
+  agreed("Outcome owner ID", "textbox", "ops-team_2", "owner", "ops-team_2"),
+  agreed("Request reference", "textbox", "charge-2", "request_ref", "charge-2"),
+  agreed("Baseline", "spinbutton", "12.5", "baseline", 12.5),
+  agreed("Target", "spinbutton", "1.5", "target", 1.5),
+  agreed("Observation window (seconds)", "spinbutton", "3600", "window_seconds", 3600),
+  { name: "Who allowed a repair", file: "Learning.tsx", at: `#goal/${GOAL}`, reach: lesson({ authorize: {} }), box: 'role=textbox[name="Person who allowed the repair (optional)"i]', typed: "Mia Lindqvist", press: 'button:text-is("Authorize this repair")', then: 'dialog button:text-is("Authorize repair")', sends: { path: `/v1/programs/${GOAL}/regression-example`, pick: (b) => [b.act, b.allowed_by], want: ["authorize", "Mia Lindqvist"] } },
+  { name: "When a saved example is reviewed", file: "Learning.tsx", at: `#goal/${GOAL}`, reach: lesson({ save: { authorized_at: ago(3), authorized_by: "ana", restored: { sha256: "c".repeat(64), started_at: ago(2), ended_at: ago(1) } } }), box: 'internal:label="Review this example by"i', typed: DAY, press: 'button:text-is("Save example")', sends: { path: `/v1/programs/${GOAL}/regression-example`, pick: (b) => [b.act, b.review_by], want: ["save", `${DAY}T00:00:00.000Z`] } },
+  { name: "The terms of a learned fact", file: "Knowledge.tsx", at: "#knowledge", reach: then((p) => serve(p, { "/v1/knowledge/facts": { total: 1, next_cursor: null, measured: null, facts: [fact("1", "current", "Refunds over 200 need a manager", { owner: "", review_by: "", expires: "", can: { terms: true } })] } }), (p) => p.click('table[aria-label="What is known"] button:text-is("Edit")')), box: 'table[aria-label="What is known"] >> role=textbox[name="Owner"s]', typed: NAME, press: 'table[aria-label="What is known"] button:text-is("Save")', sends: { path: "/v1/knowledge/facts/1/terms", pick: (b) => b.owner, want: NAME } },
+  { name: "The region records are pinned to", file: "DataPlaces.tsx", at: "#settings/access", reach: (p) => serve(p, PLACES), box: 'section[aria-label="Records"] >> role=textbox[name="Region"s]', typed: "eu-central-2", press: 'section[aria-label="Records"] button:text-is("Pin")', then: 'dialog button:text-is("Pin")', sends: { path: "/v1/org/region", pick: (b) => b.region, want: "eu-central-2" } },
+  streamField("Name", "siem-2", "name"),
+  streamField("Address", "syslog+tls://logs.example.com:6514", "url"),
+  streamField("Where the secret is (optional, never the secret itself)", "env:SIEM_KEY-2", "secret"),
+  streamField("Header for the secret (optional)", "X-Api-Key", "auth_header"),
+  { name: "What a journey is linked to", file: "JourneyLinks.tsx", at: "#repo/acme%2Fshop/checks", reach: (p) => serve(p, LINKS), box: 'role=textbox[name="Name or id"i]', typed: "payments-api", press: 'button:text-is("Add a link")', sends: { path: "/v1/journey-links", pick: (b) => b.id, want: "payments-api" } },
+  { name: "The pull request to preview", file: "VerifySetup.tsx", at: "#repo/acme%2Fshop/checks", reach: (p) => serve(p, PULL), box: 'role=textbox[name="Open pull request number"i]', typed: "12", press: 'button:text-is("Preview pull request")', shows: "#12 changes 3 files" },
+  expecting("Expected benefit", LINE, "benefit"),
+  expecting("Measure", "failed payments (p95) & 5xx", "measure"),
+  expecting("Unit, if it has one", "errors/min (p95)", "unit"),
+  { name: "How far back incidents are read", file: "SystemMap.tsx", at: "#knowledge", reach: then((p) => serve(p, INCIDENTS), (p) => p.click('button:has-text("System map")'), (p) => p.click('button:has-text("Incidents in the ticketing system")')), box: 'role=textbox[name="Recent days"i]', typed: "30", press: 'form:has-text("Recent days") button:text-is("Read")', shows: "INC-7" },
+  { name: "The dollars of a team preview", file: "Settings.tsx", at: "#org/members", reach: policy("usd"), box: 'role=spinbutton[name="Monthly USD"i]', typed: "1250.5", press: 'button:text-is("Preview")', shows: "Proposed monthly cap $1250.5 and retention 400 days." },
+  { name: "The retention days of a team preview", file: "Settings.tsx", at: "#org/members", reach: policy("days"), box: 'role=spinbutton[name="Retention days"i]', typed: "400", press: 'button:text-is("Preview")', shows: "Proposed monthly cap $1250.5 and retention 400 days." },
+  { name: "The budget owner of a team", file: "Settings.tsx", at: "#org/members", reach: policy("", true), box: 'role=textbox[name="Budget owner"i]', typed: NAME, press: 'button:text-is("Review application")', shows: `assign ${NAME} as budget owner` },
+  { name: "The team's name, typed to apply its policy", file: "Controls.tsx", at: "#org/members", reach: then(policy("", true), (p) => p.fill('role=textbox[name="Budget owner"i]', "Ana"), (p) => p.click('button:text-is("Review application")')), box: 'dialog >> role=textbox[name="Type web to confirm"i]', typed: "web", keys: true, press: 'dialog button:text-is("Apply budget and retention")', sends: { path: "/v1/teams/pools", pick: (b) => [b.team, b.owner, b.usd, b.days, b.apply_retention, b.preview_sha256], want: ["web", "Ana", 1250.5, 400, true, "a".repeat(64)] } },
+  { name: "A goal assignment to find", file: "Goals.tsx", at: "#goal/assignments", reach: (p) => serve(p, { "/v1/programs/assignments": { enabled: true, offers: [] } }), box: 'role=textbox[name="Queue item ID"i]', typed: ITEM, press: 'button:text-is("Find assignment")', goes: `#goal/assignments?item=${ITEM}` },
 ];
 /** Fields that are the same words in another state of the page, so the fields above stand for them: a goal's new limit is read as the start box reads its cost. */
 export const SAME: Readonly<Record<string, number>> = { "Goals.tsx": 1 };
 
-/** Text boxes of the source that nobody types into, with the reason: the count of the 814 row leaves out this many of a file. */
+/** Boxes of the source that this list does not type into, with the reason: the count of the 814 row leaves out this many of a file. */
 export const NOT_TYPED: readonly { file: string; n: number; why: string }[] = [
   { file: "Admin.tsx", n: 1, why: "read only: a link or a command to copy" },
   { file: "Org.tsx", n: 1, why: "read only: the invite link to copy" },
-  { file: "Goals.tsx", n: 1, why: "a file picker: a signed report is chosen, not typed" },
   { file: "Controls.tsx", n: 2, why: "the two parts every other field is drawn with (TextField and TextArea); each use is counted where it is" },
-  { file: "Controls.tsx", n: 1, why: "the typed word of a confirm dialog: only the parts page of development draws it, no page of the Hub" },
+  { file: "Goals.tsx", n: 1, why: "a file chooser for a signed report: nobody types into it" },
+  { file: "Goals.tsx", n: 2, why: "the repair reference and the signed observation of a local rehearsal: control-goals.ts (G18windows) types into both in a browser and checks what is sent, with the signed plan they need" },
 ];
 export interface HubStandIn { url: string; sent: { path: string; body: any }[]; stop: () => void }
 /** API misses are explicit 404s. Only files that Vite actually built are static responses. */
@@ -787,91 +774,4 @@ export function serveDoor(dist: string, door: Record<string, unknown> = DOOR_OF(
     return hubAsset(dist, path);
   } });
   return Object.assign(state, { url: `http://127.0.0.1:${server.port}/`, sent, stop: () => void server.stop(true) });
-}
-
-/** A finished two-repository assignment and its local rehearsal, for control-goals.ts and the goal page's two evidence fields. finished: a finished goal of the caller's; at: minutes ago, as the caller counts. */
-export function writerFixtureOf(finished: Record<string, unknown>, at: (min: number) => string) {
-  const program = "a".repeat(16), repo = "acme/payments", request = "a69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf", operator = "ada";
-  const item_id = "q-b69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf", request_ref = "req-" + request;
-  const members = [
-    { alias: ".", host: "github.com", repo, base_ref: "refs/heads/main", base_sha: "b".repeat(40), start_sha: "b".repeat(40) },
-    { alias: "orders", host: "github.com", repo: "acme/orders", base_ref: "refs/heads/main", base_sha: "c".repeat(40), start_sha: "c".repeat(40) },
-  ];
-  const workspace_sha256 = createHash("sha256").update(JSON.stringify(["loki.goal.writers/1",
-    members.map(m => [m.alias, m.host, m.repo, m.base_ref, m.base_sha, m.start_sha])])).digest("hex");
-  const heads = ["d".repeat(40), "e".repeat(40)];
-  const heads_sha256 = createHash("sha256").update(JSON.stringify(["loki.goal.writer-heads/1",
-    members.map((m, i) => [m.alias, m.repo, heads[i]])])).digest("hex");
-  const assignment_sha256 = "2".repeat(64), composite_sha256 = "3".repeat(64), expectation_sha256 = "4".repeat(64);
-  const result_sha256 = "5".repeat(64), review_sha256 = "6".repeat(64);
-  const commits = members.map((m, i) => ({ id: m.repo, base: m.base_sha, head: heads[i]! }));
-  const assignment = { owner: operator, request_ref, expectation_sha256, assignment_sha256, workspace_sha256 };
-  const progress = { phase: "settled", lease_epoch: 1, worker_claim_sha256: "7".repeat(64), result_sha256, review_sha256,
-    heads_sha256, updated_at: at(1) };
-  const work = { state: "done", repo, item_id, operator, request_ref, assignment_sha256, workspace_sha256, program_id: program, progress };
-  const workspaceChecks = { checked: true, name: "orders", held: null, composite_sha256, expectation_sha256, members: commits, observations: [] };
-  const goal = { ...finished, goal: "Restore the order writers.", goal_sha256: program + "a".repeat(48), program_id: program, repo, fresh: true,
-    assignment_work: work, hub_request: { owner: "owner", request_ref: request, assignment }, workspace_checks: workspaceChecks };
-  const scope = { program, repo, item_id, result_sha256, assignment_sha256, workspace_sha256, heads_sha256, composite_sha256, members: commits };
-  const target = "orders", environment = "preview" as const;
-  const protected_members = members.map((m, i) => ({ ...m, head: heads[i]!, tree: String(1 + i).repeat(40),
-    archive_sha256: String(3 + i).repeat(64) }));
-  const approval = { target, environment, review_sha256, assignment_sha256, workspace_sha256, heads_sha256, composite_sha256,
-    protected_sha256: "a".repeat(64) };
-  const ready = { program, target, targets: [target], environment, rehearsal: true as const, ready: true, held: null, protected_members,
-    steps: commits.map(({ id, head }) => ({ service: id, commit: head })), approval };
-  const receipt = { ...approval, rehearsed: true as const, program, move_id: "ship-20261219T100000Z-a2b3c4" };
-  const terminal = { ...ready, ready: false, approval: undefined, receipt, writer_evidence: { item_id, result_sha256, repo } };
-  const recovery = { item_id, repo, request_ref, operator, updated_at: at(1), assignment_sha256, program_id: program, phase: "reconcile" as const,
-    settlement: { review_sha256, integrated_head: heads[0]!, composite_sha256, plan_revision: "8".repeat(64),
-      worker: "first", lease_epoch: 1 as const, workspace: { workspace_sha256, members }, heads_sha256, result_sha256 } };
-  const reconcile = { ...terminal, receipt: undefined, review_only: { ...approval, confirm_move: receipt.move_id } };
-  return { goal, scope, work, progress, workspaceChecks, ready, terminal, reconcile, recovery };
-}
-
-// These are public Hub projections. The UI checks shape and readback. The
-// live writer fixture in control-queue exercises the observer signature.
-export function writerObservationOf(fixture: ReturnType<typeof writerFixtureOf>, now: number, catalog = false) {
-  const { goal, terminal, work } = fixture;
-  const when = (seconds: number) => new Date(now + seconds * 1000).toISOString();
-  const record = (seconds: number, suffix: string) => "ship-" + when(seconds).replace(/[-:]/g, "").slice(0, 15) + "Z-" + suffix;
-  const environment = "staging" as const, target = terminal.target;
-  const receipt = { ...terminal.receipt, environment, move_id: record(-240, "111111"), review_sha256: "1".repeat(64) };
-  const observer = { observer_sha256: "9".repeat(64), target, environment, min_samples: 2, max_age_s: 600 };
-  const agreement = { id: goal.hub_request.assignment.expectation_sha256, goal_sha256: goal.goal_sha256, owner: work.operator,
-    request_ref: work.request_ref, metric: catalog ? "rehearsal_manifest_available" : "order_errors",
-    baseline: catalog ? 0 : 1, direction: catalog ? "increase" as const : "decrease" as const, target: catalog ? 1 : 0, window_seconds: 60,
-    observer, observation: "pending" as const };
-  const assigned = { ...goal, hub_consent: "approved", assignment_work: { ...work, agreement } };
-  const boundary = { boundary_sha256: "b".repeat(64), installation_sha256: "c".repeat(64), release_sha256: receipt.protected_sha256,
-    expectation_sha256: agreement.id, goal_sha256: agreement.goal_sha256 };
-  const deployed_at = when(-240);
-  const observation = { ...boundary, deployed_at, observer_sha256: observer.observer_sha256, next_generation: 1, observation: "pending" as const };
-  const pending = { ...terminal, environment, receipt, observation };
-  const window = (generation: number, value: number, end: number) => {
-    const report = { schema: "loki.outcome-window/1" as const, boundary_sha256: boundary.boundary_sha256, generation,
-      started_at: when(end - 60), ended_at: when(end), observed_at: when(end + 1), samples: 3, value, complete: true as const,
-      signature: "ab".repeat(64) };
-    const { signature: _signature, complete: _complete, schema: _schema, ...fields } = report;
-    const sha256 = createHash("sha256").update(JSON.stringify([report.schema, report.boundary_sha256, generation,
-      report.started_at, report.ended_at, report.observed_at, report.samples, value, true])).digest("hex");
-    const measurement = { ...fields, ...boundary, target, environment, move: receipt.move_id, scope: "rehearsal" as const,
-      composite_sha256: receipt.composite_sha256, sha256, record: record(end + 2, generation === 1 ? "222222" : "444444"),
-      timing: { deployed_at, admitted_at: when(end + 2) }, expires_at: when(end + observer.max_age_s), prior_misses: generation - 1 };
-    return { report, measurement };
-  };
-  const first = window(1, catalog ? 0 : 1, -120), second = window(2, catalog ? 1 : 0, -10);
-  const point = (m: typeof first.measurement) => ({ record: m.record, sha256: m.sha256, admitted_at: m.timing.admitted_at, generation: m.generation });
-  const incident = { state: "open", miss: first.measurement.record, miss_sha256: first.measurement.sha256,
-    opened_at: first.measurement.timing.admitted_at, origin: point(first.measurement) };
-  const repair = { reference: "fix-42", by: "owner", reported_at: when(-100), record: record(-100, "333333") };
-  const request_history = { state: "confirmed" as const };
-  const missed = { ...pending, observation: { ...observation, request_history, observation: "missed", next_generation: 2, measurement: { ...first.measurement, incident } } };
-  const waiting = { ...missed, observation: { ...missed.observation, measurement: { ...first.measurement,
-    incident: { ...incident, state: "awaiting_observation", repair } } } };
-  const restored = { ...point(second.measurement), started_at: second.measurement.started_at };
-  const recovered = { ...pending, observation: { ...observation, request_history, next_generation: 3, observation: "met",
-    measurement: { ...second.measurement, incident: { ...incident, state: "target_restored", repair, restored_by: restored.record, restored },
-      timing: { ...second.measurement.timing, first_met_at: restored.admitted_at, first_restored_at: restored.admitted_at } } } };
-  return { assigned, agreement, pending, missed, waiting, recovered, first: first.report, second: second.report };
 }

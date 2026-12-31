@@ -481,8 +481,9 @@ ENGINE_TEST="$T/add-only.test.ts" run_engine oc-none E2E_OPENCODE_TEST=weak PATH
     -- --provider opencode --model openrouter/deepseek/deepseek-v3.2 --isolation none
 python3 -I -c 'import json,sys
 sys.exit(0 if any(e["type"] == "proof.rerun" and (e["data"].get("proved") or 0) > 0 for e in map(json.loads, open(sys.argv[1]))) else 1)' "$REPO"/.loki/runs/*/events.jsonl 2>/dev/null \
-    && grep -q '^run .*--name loki-session-' "$D/docker.log" && grep -q '^run .*--name loki-check-' "$D/docker.log" \
-    && ok "opencode --isolation none: the proof script is re-run and passes; sessions and checks stay in containers" \
+    && grep -q '^run .*--name loki-session-' "$D/docker.log" && grep -q '^run .*--name loki-check-.*--network none .*bun test' "$D/docker.log" \
+    && grep -q '^run .*--name loki-check-.*--network none .*loki-run-marker .*loki-proof.sh' "$D/docker.log" \
+    && ok "opencode --isolation none: the proof script is re-run and passes; sessions and checks stay in containers, the tests and the proof with no network" \
     || { bad "opencode --isolation none: rc=$RC check containers=$(grep -c '^run .*--name loki-check-' "$D/docker.log" 2>/dev/null)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 
 # The project's saved provider reaches the engine: every session (the stub opencode hands each to the stub claude, so the
@@ -1082,12 +1083,14 @@ for (const l of process.env.CONF.split("\n")) {
 while IFS= read -r l; do case "$l" in "OK "*) ok "conform: ${l#OK }" ;; "SKIP "*) echo "  SKIP: conform: ${l#SKIP }" ;; "") ;; *) bad "conform: ${l#BAD }" ;; esac; done <<< "$cmp"
 
 # protocol (#941): the client itself, on the stub agent, is held to every case the stand-in model can show.
-stub="$(cd "$provider_probe_root" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter acp-stub --json 2> "$T/conformance-acp.err")"
+# The stand-in docker holds a session on macOS by itself; on Linux it is asked to (DOCKER_STAND_IN_JAIL), or the containment cases could only fail.
+mkdir -p "$T/jail" && printf '#!/bin/sh\nDOCKER_STAND_IN_JAIL=1 exec "%s" "$@"\n' "$ROOT/tests/min/fixtures/docker/bin/docker" >"$T/jail/docker" && chmod +x "$T/jail/docker" || exit 2
+stub="$(cd "$provider_probe_root" && env -u LOKI_CLAUDE_CLI PATH="$T/jail:$PATH" bun scripts/conformance.ts --adapter acp-stub --json 2> "$T/conformance-acp.err")"
 stub="$(CONF="$stub" bun -e 'const r = JSON.parse(process.env.CONF), open = Object.entries(r.cases).filter(([, c]) => c.result === "failed"); console.log(open.length ? open.map(([n, c]) => `${n}: ${c.why}`).join("; ") : `ok ${Object.values(r.cases).filter((c) => c.result === "passed").length}`);' 2>&1)"
 case "$stub" in "ok "*) ok "protocol: the stub agent passes ${stub#ok } conformance cases through the client, in the container boundary" ;; *) bad "protocol: conformance on the stub agent: $(cut -c1-600 <<< "$stub")" ;; esac
 
 # runner: the same stub with what a runner's worker is started with is held to the time bound and the canary cases, and that place can fail.
-on="$(cd "$provider_probe_root" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter acp-stub --runner --json 2> "$T/conformance-runner.err")"
+on="$(cd "$provider_probe_root" && env -u LOKI_CLAUDE_CLI PATH="$T/jail:$PATH" bun scripts/conformance.ts --adapter acp-stub --runner --json 2> "$T/conformance-runner.err")"
 on="$(cd "$ROOT/loki-ts" && CONF="$on" bun -e '
 const { CASES } = await import("./scripts/conformance.ts"), r = JSON.parse(process.env.CONF), got = Object.entries(r.cases);
 const want = CASES.map((c) => c.name).filter((n) => n === "time-bound" || n.startsWith("canary-")), open = got.filter(([, c]) => c.result !== "passed" || c.place !== "runner");

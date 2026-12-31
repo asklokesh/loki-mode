@@ -754,9 +754,16 @@ const commitIn = (dir: string, ref: string): string | null => {
   return r.status === 0 ? String(r.stdout).trim() : null;
 };
 
+/** The path of the local bare repository this checkout's origin resolves to, else null. A code host's origin is a URL, never a path. */
+function bareOrigin(repoDir: string): string | null {
+  const got = safeGitSpawn(repoDir, ["remote", "get-url", "origin"]);
+  const url = got.status === 0 ? String(got.stdout).trim() : "";
+  return isAbsolute(url) ? url : null;
+}
+
 /** Every program record on this machine that names this pull request of this repository. */
 function recordedPulls(repoDir: string, change: string, head: string, env: NodeJS.ProcessEnv): RecordedPull[] {
-  const here = repoId(repoDir).key, found = new Map<string, RecordedPull>();
+  const here = repoId(repoDir).key, bare = bareOrigin(repoDir), found = new Map<string, RecordedPull>();
   for (const home of new Set([repoDir, ...registeredCheckouts(env)].map(d => { try { return realpathSync(d); } catch { return d; } }))) {
     const folder = join(home, ".loki", "milestones");
     let names: string[] = [];
@@ -769,7 +776,8 @@ function recordedPulls(repoDir: string, change: string, head: string, env: NodeJ
         for (const at of places) {
           const number = pullNumberOf(at.publish?.url);
           if (number !== null ? number !== change : !at.branch || commitIn(at.dir, "refs/heads/" + at.branch) !== head) continue;
-          if ((parseRemote(at.publish?.origin ?? "")?.key ?? repoId(at.dir).key) !== here) continue;
+          // the same name, or the very same local bare repository: a clone of it can carry another name than the checkout the record lists
+          if ((parseRemote(at.publish?.origin ?? "")?.key ?? repoId(at.dir).key) !== here && !(bare && at.publish?.origin === bare)) continue;
           found.set(home + "\0" + name, { home, program: name.slice(0, -5), rec });
         }
       } catch { /* a record that cannot be read names nothing; the branch check below still holds a program branch */ }
@@ -811,7 +819,8 @@ export async function workspaceMergeHold(repoDir: string, change: string, head: 
       const dir = walk.dirs.get(step.name), place = step.name === HOME_REPO ? rec.publish : rec.repos?.[step.name]?.publish;
       return { step, dir, number: pullNumberOf(place?.url) };
     });
-    const at = pulls.findIndex(p => p.number === change && !!p.dir && repoId(p.dir).key === here);
+    const bare = bareOrigin(repoDir);
+    const at = pulls.findIndex(p => p.number === change && !!p.dir && (repoId(p.dir).key === here || (!!bare && readOriginUrl(p.dir) === bare)));
     if (at < 0) return held("it is not one of the signed steps.");
     for (const [i, { step, dir, number }] of pulls.entries()) {
       const was = w.members.find(m => m.key === step.name);
@@ -3255,12 +3264,20 @@ async function reverse(homeDir: string, a: Ask & { reason: string }, env: NodeJS
     catch { r = stepMove(s, walk, "held", { say: ["The rollback outcome could not be confirmed. Review this service's signed history."] }); }
     back.push(r);
     const restoredHere = r.end === "rolled back" && restoredTogether(a, walk, env, own, restored, s);
+    // The phase reading goes by this rollback's own progress row, so a restored phased step is written before it is read.
+    // One row per step: that reading refuses a repeated one.
+    const early = restoredHere && !!walk.phases;
+    if (early) {
+      const denied = log.write(result(a, walk, { ok: false, order: names, rolled_back: back, waits }), true);
+      if (denied) return denied;
+    }
     if (!restoredHere || (walk.phases && (walk.workspace!.hold() || !reversible(steps.indexOf(s))))) {
       if (restoredHere) walk.refused.push(rehearsalChanged(s));
       walk.refused.push(`${words(s)}: group recovery stopped. Escalate to the service owners and reconcile the signed deployments before continuing.`);
       stopped = true;
       waits = s.name;
     }
+    if (early) continue;
     const denied = log.write(result(a, walk, { ok: false, order: names, rolled_back: back, waits }), true);
     if (denied) return denied;
   }

@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
-import { parseReview, reviewKindOf, reviewLead } from "../engine10/stages/xreview.ts";
+import { parseReview, REVIEW_ARG_BYTES, reviewKindOf, reviewLead } from "../engine10/stages/xreview.ts";
 import { reviewArgv } from "../runner/providers.ts";
 import { ensureClaudeHelpCache } from "../providers/claude_flags.ts";
 import { claudeCallOverlay } from "../util/credential_env.ts";
@@ -274,6 +274,8 @@ export function matchOf(f: Finding, c: EvalCase): MatchLevel {
   return hit.some((x) => x.lines.some(([a, b]) => f.lines.some((n) => n >= a - 3 && n <= b + 3))) ? "line" : "file";
 }
 
+/** A prompt too long to be one argument (Linux bounds one at 128 KiB) goes to the reviewer CLI on stdin: `claude -p` reads it there. */
+const onStdinWhenLong = <O extends object>(argv: string[], opts: O): [string[], O & { input?: string }] => Buffer.byteLength(argv[2]!) > REVIEW_ARG_BYTES ? [[...argv.slice(0, 2), ...argv.slice(3)], { ...opts, input: argv[2]! }] : [argv, opts];
 /** Reviews one case once with one arm: the head tree extracted to a temporary folder (the reviewer reads it with its read-only tools), the diff in the
  *  prompt, the run's own reviewer command line and filtered environment. Never throws. */
 export async function reviewCase(repo: string, c: EvalCase, arm: "A" | "B", runNo: number, model: string | null, now: () => number = Date.now, signal?: AbortSignal): Promise<ReviewRecord> {
@@ -288,7 +290,7 @@ export async function reviewCase(repo: string, c: EvalCase, arm: "A" | "B", runN
     if (arc.status !== 0) return rec({ reason: "the head tree could not be read" });
     const tar = spawnSync("tar", ["-x", "-C", dir], { input: arc.stdout }); if (tar.status !== 0) return rec({ reason: "the head tree could not be extracted" });
     await ensureClaudeHelpCache();
-    const r = await run(reviewArgv(promptFor(arm, diff), process.env, model ?? undefined), { cwd: dir, group: true, timeoutMs: Infinity, env: await claudeCallOverlay(), ...(signal ? { signal } : {}) }); // no wall clock: the silence watchdog stops a reviewer that goes quiet
+    const r = await run(...onStdinWhenLong(reviewArgv(promptFor(arm, diff), process.env, model ?? undefined), { cwd: dir, group: true, timeoutMs: Infinity, env: await claudeCallOverlay(), ...(signal ? { signal } : {}) })); // no wall clock: the silence watchdog stops a reviewer that goes quiet
     if (r.exitCode !== 0) return rec({ reason: `the reviewer exited ${r.exitCode}` });
     let usd: number | null = null; try { const j = JSON.parse(r.stdout) as { total_cost_usd?: unknown }; usd = typeof j.total_cost_usd === "number" && Number.isFinite(j.total_cost_usd) ? j.total_cost_usd : null; } catch { /* no cost */ }
     const fs = findingsOf(arm, r.stdout, changed); if (!fs) return rec({ reason: "the reply held no review", usd });

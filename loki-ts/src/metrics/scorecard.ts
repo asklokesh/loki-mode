@@ -701,6 +701,7 @@ export async function runScorecard(argv: readonly string[], o: { env?: NodeJS.Pr
   if (sample) {
     const rows = cards.flatMap((c) => c.rows.map((r) => ({ ...r, repo: c.repo }))).sort((a, b) => (a.run_id < b.run_id ? 1 : -1)).slice(0, sample);
     if (has("--json")) out(`${JSON.stringify(rows)}\n`);
+    else if (!rows.length) out("No Loki pull request has been recorded here yet, so there is nothing to sample.\n");
     else for (const r of rows) {
       const w = outcomeWords(r.outcome);
       out(clean(`${r.pr_url}  ${labelWords(r.label)}  ${r.category}  ${w.state}; edits: ${w.edit}; reverted: ${w.reverted}; checks: ${w.checks}; after deploy: ${w.after}`) + "\n");

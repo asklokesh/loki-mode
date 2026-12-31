@@ -320,7 +320,7 @@ await leg("P6 stop marks the goal stopped and changes nothing else: every other 
     eq({ ...after, wanted: 0, stop_reason: 0 }, { ...before, wanted: 0, stop_reason: 0 }, "nothing else in the record"); ok(driver.alive(), "no process was signalled");
     const now = tables(t); eq([Object.keys(now), Object.keys(now).filter((k) => now[k] !== tab[k])], [Object.keys(tab), ["actions"]], "no table was added, and only the audit was written"); ok(!Object.keys(tab).some((k) => /goal|program/i.test(k)), "no table for goals");
     writeFileSync(join(d, "answer.txt"), '{"engine":"loki10","run_id":null}\n'); const gone = await call(t, "GET", `/v1/programs/${p.id}`);
-    eq([gone.status, gone.json.error], [409, "This goal is stopped (stopped by you in the Loki Hub). Start it again from New work with the same words, as a long goal, and it goes on from where it was."], "a stopped goal `loki status` does not name is told as stopped, with the way back");
+    eq([gone.status, gone.json.error], [409, "This goal is stopped (stopped by you in the Loki Hub). Reopen the current goal from its original checkout before continuing."], "a stopped goal `loki status` does not name is told as stopped, with the way back");
     edit(p, { stop_reason: "kept" }); eq((await call(t, "POST", `/v1/programs/${p.id}/stop`)).json.deduped, true, "stopping twice"); eq(onDisk(p).stop_reason, "kept", "the first reason stays");
     edit(p, { complete: true }); eq((await call(t, "POST", `/v1/programs/${p.id}/stop`)).json.code, "goal_finished", "a finished goal");
     eq((sq(t).query("select kind, result from actions order by id").all() as any[]).map((x) => `${x.kind} ${x.result}`), ["goal.stop ok", "goal.stop ok", "goal.stop deduped", "goal.stop refused"], "each is audited");
@@ -334,9 +334,12 @@ await leg("P7 only this machine's owner: every goal route refuses another machin
   const mounted = (app: App) => (app.app.routes as { method: string; path: string }[]).filter(x => x.path.startsWith("/v1/programs"))
     .map(x => `${x.method} ${x.path}`).sort();
   const writers = declared.filter(([, path]) => /\/(plan-delivery|rehearse|observation|local-correction|regression-example)$/.test(path));
-  const regular = declared.filter(x => !writers.includes(x)), routes = regular.filter(([, path]) => !path.startsWith("/v1/programs/assignments"));
+  // production recovery is mounted with the writer routes; people with a sign-in decide it, so it is scoped and not the owner's alone
+  const recovery = declared.filter(([, path]) => path.endsWith("/recovery"));
+  eq(recovery.map(([m, , x]) => `${m} ${x}`), ["GET runs:read", "POST work:start"], "the recovery scopes");
+  const regular = declared.filter(x => !writers.includes(x) && !recovery.includes(x)), routes = regular.filter(([, path]) => !path.startsWith("/v1/programs/assignments"));
   eq(mounted(t), regular.map(([m, x]) => `${m} ${x}`).sort(), "writer delivery is absent on an ordinary Hub");
-  ok(routes.length === 9 && regular.length === 13 && writers.length === 5 && declared.every(x => x[2] === "machine"), "every current goal route is the owner's");
+  ok(routes.length === 9 && regular.length === 15 && writers.length === 5 && declared.every(x => recovery.includes(x) || x[2] === "machine"), "every current goal route is the owner's");
   const before = onDisk(p), far = asked().length;
   for (const [m, x] of routes) {
     const at = x.replace(":id", p.id), body = { text: "hello", run_id: "e10-a3" };
@@ -348,7 +351,7 @@ await leg("P7 only this machine's owner: every goal route refuses another machin
   const open = mk({ loopback: false, token: "owner-secret" }); for (const [m, x] of declared) eq((await call(open, m, x.replace(":id", p.id), { tok: "owner-secret", peer: "10.0.0.7" })).status, 404, `${m} ${x} on an open Hub`);
   const tn = mk({ tenancy: true, queue: true, token: "owner-secret" }); ten.createOrg(tn.db, { id: "acme", name: "Acme" }); ten.createUser(tn.db, { id: "ada" }); ten.setMembership(tn.db, { orgId: "acme", userId: "ada", role: "admin" });
   eq(mounted(tn), declared.map(([m, x]) => `${m} ${x}`).sort(), "every owner, assignment and writer route is declared");
-  const tok = ten.createToken(tn.db, { orgId: "acme", name: "ada", userId: "ada" }).token; for (const [m, x] of declared) eq((await call(tn, m, x.replace(":id", p.id), { tok })).json.code, "scope_missing", `${m} ${x} with an API token`);
+  const tok = ten.createToken(tn.db, { orgId: "acme", name: "ada", userId: "ada" }).token; for (const [m, x] of declared) eq((await call(tn, m, x.replace(":id", p.id), { tok })).json.code, x.endsWith("/recovery") ? "production_recovery_unavailable" : "scope_missing", `${m} ${x} with an API token`);
   for (const [method, route] of declared.filter(x => !routes.includes(x))) {
     const path = route.replace(":id", p.id), owner = { tok: "owner-secret" };
     const denied = async (opts: Parameters<typeof call>[3]) => {
@@ -524,17 +527,18 @@ await leg("P6f the outcome collector runs only on the Hub of this machine, says 
 });
 
 await leg("P7m a production replacement needs a one-use permit digest in its boundary", async () => {
-  const { outcomeBoundary, outcomeId } = await import("../../../loki-ts/src/ship/business_outcome.ts");
-  const h = (c: string) => c.repeat(64), observer = { public_key: h("e"), target: "web", environment: "production", max_age_s: 3600 };
-  const agreement = { metric: "errors", target: 0, direction: "decrease", window_seconds: 60, owner: "ann", goal_sha256: h("1"), observer } as any;
+  const { outcomeBoundary } = await import("../../../loki-ts/src/ship/business_outcome.ts"), { outcomeId } = rg;
+  const h = (c: string) => c.repeat(64), observer = { public_key: h("e"), max_age_s: 3600, min_samples: 1, target: "web", environment: "production" };
+  // the key order outcomeInput returns: the id is taken over the agreement as written
+  const agreement = { goal_sha256: h("1"), request_ref: "req-1", owner: "ann", metric: "errors", baseline: 5, direction: "decrease", target: 0, window_seconds: 60, observer } as any;
   const prior = { move: "ship-old", boundary_sha256: h("2"), installation_sha256: h("3"), composite_sha256: h("4"), release_sha256: h("5"), miss: "ship-miss",
     miss_sha256: h("6"), opened_at: "2026-01-01T00:00:00.000Z" };
   const site = (predecessor: unknown) => ({ scope: "deployment", repository: "github.com/o/r", goal_sha256: h("1"), expectation_sha256: outcomeId(agreement),
     composite_sha256: h("7"), release_sha256: h("8"), installation_sha256: h("9"), move: "ship-new", target: "web", environment: "production",
     deployed_at: "2026-01-02T00:00:00.000Z", observer: h("e"), max_age_s: 3600, predecessor }) as any;
-  let refused = false;
-  try { outcomeBoundary(site(prior), agreement); } catch { refused = true; }
-  eq(refused, true, "no permit, no production predecessor");
+  let refused = "";
+  try { outcomeBoundary(site(prior), agreement); } catch (e) { refused = (e as Error).message; }
+  eq(refused, "The preceding incident does not match this installation.", "no permit, no production predecessor");
   eq(outcomeBoundary(site({ ...prior, recovery_sha256: h("a") }), agreement).predecessor?.recovery_sha256, h("a"), "the permit is bound into the boundary");
 });
 
@@ -1034,7 +1038,7 @@ await leg("P10c machine owner reviews the exact workspace commits and cannot app
         launches.push({ cwd, exit, env });
         return { pid: 4_300_000 + launches.length };
       }) as never });
-    const initial = await call(t, "POST", "/v1/start", { tok: token, body: { target, request_id: requestId, program: true } });
+    const initial = await call(t, "POST", "/v1/start", { tok: token, body: { target, repo: home, request_id: requestId, program: true } });
     eq([initial.status, initial.json.client_request_id, launches[0]?.cwd], [200, requestId, home], "local machine owner reserves the home checkout");
     const launch = launches[0]!, link = rg.hubGoalInvocation(launch.env.LOKI_HUB_GOAL_REQUEST, home, target);
     launch.exit(3, null);
@@ -1070,7 +1074,7 @@ await leg("P10c machine owner reviews the exact workspace commits and cannot app
     eq([visible.status, visible.json.waiting, visible.json.workspace_approval], [200, true, roster], "the owner sees the actual signed-in workspace scope");
     ok(/^[a-f0-9]{64}$/.test(revision) && !visible.text.includes(home) && !visible.text.includes(peer),
       "the plan binds real checkouts without exposing local paths");
-    const outcome = { goal_sha256: link.goal_sha256, owner: "owner", request_ref: requestId, metric: "order_errors",
+    const outcome = { goal_sha256: link.goal_sha256, request_ref: requestId, owner: "owner", metric: "order_errors",
       baseline: 2, direction: "decrease", target: 0, window_seconds: 60 };
     const go = () => call(t, "POST", path, { tok: token, body: { go: true, revision, outcome } });
     const stale = async (why: string) => {

@@ -4205,6 +4205,7 @@ grep -qxF 'MPR3 0 true true true' <<< "$MP" \
 # repoAccount; status.ts programStatus repos). Source level as above: stub planner, parts and proof re-run; real git, real managed worktrees, real local
 # bare origins and the real push script. MPR0 is the single-repository program's record and output, normalised (paths, shas, times, run ids) and hashed:
 # the hash pins that record and output (re-pinned in 12.0.0, when a part's own checks got the id of their part); re-pinned in 13.1.0: a97ce24e24 records the words each part was given ("given", a map of goal line ids to their words, on each part), the only difference measured against the 6ca12a7d08 tree).
+# Re-pinned again for meant additions to the record and the account: outcome_boundary (6c4c0e3754), each landed part's "landing" (f848c11562), the agreement, edge cases and edge_rulings (228d053a49) and the agreed limits (9240565f96).
 mkdir -p "$T/mp2" "$T/mpb"
 cat > "$T/mp2.js" <<'MP2JS'
 const ROOT = process.env.ROOT, D = process.env.MP_DIR, f = [];
@@ -4463,11 +4464,11 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const r1 = await go(A, goal, plan, mkRunner(), { repos: [L] }), q1 = rec(A, goal), r2 = await go(A, goal, plan, mkRunner(), { explicit: false }), q2 = rec(A, goal);
   f.push("MPR4c " + [r1.rc, JSON.stringify(q1.repo_folders) === JSON.stringify([fs.realpathSync(L)]), r2.rc, part(q2, "a").state, gok(L, "cat-file", "-e", q2.branch + ":a.txt")].join(" ")); }
 
-// MPR9 the planner side: the brief of a single-repository program is the one pinned here (both rounds; re-pinned with the two plans and the work orders, #964 and #965, and with the label NOT PROVEN, #892); with another repository it names it and
+// MPR9 the planner side: the brief of a single-repository program is the one pinned here (both rounds; re-pinned with the two plans and the work orders, #964 and #965, and with the label NOT PROVEN, #892; with the wording on earlier rounds' orders, 6c4c0e3754; and with the smallest-change, past-record and edge_rulings words, 228d053a49); with another repository it names it and
 // the repo and needs fields; the parser keeps repo and needs in program mode and refuses a repo that is not a name
 { const pn = await import(ROOT + "/loki-ts/src/plan/planner.ts"), h = (x) => require("node:crypto").createHash("sha256").update(x).digest("hex");
   const b = (k, more = {}) => pn.roundBrief({ number: 0, title: "g", body: "goal body", labels: [] }, "/out.json", { wave: k, first: k === 1, recordPath: "/r.json", mustKeepGreen: ["t.test"], ...more });
-  const ok1 = h(b(1)) === "14ef5ad3b0749d1a0a37c3bdb1eb8fd27081351f046cfbce267ef32339d91e05" && h(b(2)) === "9a9e586e19515ef26dc4959f9077bf7d6afb418c0c2cb5714686382c92d0e7b2";
+  const ok1 = h(b(1)) === "d38553a75e26070c791d7a2a4522da789b8829c32f4685717a68811488dc2c0a" && h(b(2)) === "125d3bbabf6cd740f3268dcac10501b54d880f57490522221c73701d6441bc50";
   const withRepo = b(2, { repos: [{ name: "lib", path: "/x/lib" }] }), od = await import(ROOT + "/loki-ts/src/plan/orders.ts"), tech = { structure: "s", interfaces: [{ name: "api", between: [".", "lib"], contract: "c" }], data: "none", risks: [] }, pd = od.parseRound(JSON.stringify({ orders: [{ id: "a", title: "a", acceptance: ["x"], repo: "lib", needs: [".", "lib"] }] }), { technical: tech });
   const bad = od.parseRound(JSON.stringify({ orders: [{ id: "a", title: "a", acceptance: ["x"], repo: "../lib" }] }));
   f.push("MPR9 " + [ok1, /the others are "lib" \(\/x\/lib\)/.test(withRepo) && /"needs"/.test(withRepo), pd.ok && pd.orders[0].repo, pd.ok && JSON.stringify(pd.orders[0].needs), bad.ok === false && /repo must be the name of one repository/.test(bad.reason)].join(" ")); }
@@ -4564,7 +4565,7 @@ process.exit(0);
 MPBJS
 MP2="$(cd "$T/mp2" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE -u LOKI_PR_BOT_TOKEN -u LOKI_BUDGET_LEDGER GIT_CONFIG_GLOBAL=/dev/null ROOT="$ROOT" MP_DIR="$T/mp2" bun --no-env-file --config=/dev/null "$T/mp2.js" 2>&1)"
 MPB="$(cd "$T/mpb" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE GIT_CONFIG_GLOBAL=/dev/null LOKI_JUDGE=off ROOT="$ROOT" MP_DIR="$T/mpb" bun --no-env-file --config=/dev/null "$T/mpb.js" 2>&1)"
-grep -qxF 'MPR0 f36b53ee1585ba9034996bcc3bfb07efe9f79624dde0f64de703a6eaf063abbd' <<< "$MPB" \
+grep -qxF 'MPR0 993283cdfb8bed97d69ea826e61df83769aa89167638cab2835c1256b049a764' <<< "$MPB" \
     && ok "program MPR0: a single-repository program's record and output are byte for byte the pinned ones (normalised for paths, shas, times and run ids)" || bad "MPR0: $(grep '^MPR0 ' <<< "$MPB" || printf '%s' "$MPB" | tail -5)"
 grep -qxF 'MPR4 0 a+b true lib true true true true true true true true true true true urls ["lib"]' <<< "$MP2" \
     && ok "program MPR4: part b in a second repository waits for part a in the first, each runs in a worktree of its own repository, lands on that repository's own program branch, and each repository gets its own pull request; neither checkout moves; the account gives each repository's label and the merge order" || bad "MPR4: $(grep '^MPR4 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
@@ -4618,7 +4619,7 @@ mp2is 'CHO7 6 NOT_PROVEN true true true 4' "change order CHO7: what holds the st
 mp2is 'CHO8 c:true true 2 composite: body malformed' "change order CHO8: a plan that makes a caller wait for the removal holds the removal; a damaged traces file hides no manifest call; a receipt path outside the folder is refused"
 mp2is 'CHO9 composite: the receipt of part w does not say VERIFIED' "change order CHO9: a statement cannot give a receipt a better label than its own"
 grep -q 'else if (a === "--repo" || a.startsWith("--repo="))' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q 'give it with --program' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
-    && grep -qF -- '--repo) passthru+=(--repo "$val")' "$ROOT/autonomy/route.sh" && grep -q ' --limit --repo "' "$ROOT/autonomy/route.sh" && grep -q 'str("--repo", "<dir>", "Experimental. With --program' "$ROOT/loki-ts/src/cli/registry.ts" \
+    && grep -qF -- '--repo) passthru+=(--repo "$val")' "$ROOT/autonomy/route.sh" && grep -q ' --limit --repo --source "' "$ROOT/autonomy/route.sh" && grep -q 'str("--repo", "<dir>", "Experimental. With --program' "$ROOT/loki-ts/src/cli/registry.ts" \
     && ok "program MPR8: --repo crosses the shell router (with its value), the registry (experimental) and the supervisor, which refuses it without --program" || bad "program MPR8: --repo wiring missing"
 
 # What loki status says about a program (tests/min/fixtures/program-status.ts): S1 its pull request, S2 a part's label is the verdict of a receipt that
@@ -4635,7 +4636,7 @@ echo "TEST: the pull request stage on another code host (pr-host.ts)"
 mkdir -p "$T/ph/home"
 PHO="$(ROOT="$ROOT" PH_T="$T/ph" HOME="$T/ph/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/pr-host.ts" 2>&1)"
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$PHO"
-[ "$(grep -c '^  PASS: ' <<< "$PHO")" -eq 14 ] || bad "pull request on another host: expected 14 legs: $(tail -5 <<< "$PHO")"
+[ "$(grep -c '^  PASS: ' <<< "$PHO")" -eq 20 ] || bad "pull request on another host: expected 20 legs: $(tail -5 <<< "$PHO")"
 
 # How a change fits together, in the pull request (tests/min/fixtures/explain.ts), and what the review of a run that goes on reads (tests/min/fixtures/review-since.ts).
 echo "TEST: the change explained (explain.ts)"
@@ -4708,7 +4709,7 @@ if grep -qF 'places.get(c.name) ?? await remotePlace(c.dir)' "$D"; then ok "part
 # red when: writing the links marks a pull request ready, or rewrites one this call did not push
 if grep -qF 'pinnedOrigin: pub.origin, keepDraft: true });' "$D" && [ "$(grep -cF 'if (pub.ok) linked.push(' "$D")" = 2 ]; then ok "parts-there: writing the links changes no draft state and only pull requests just pushed"; else bad "parts-there: writing the links can change more than the text"; fi
 # red when: settle measures a remote part in the home checkout (o.repoDir returns)
-if grep -qF 'g(wt ?? c.dir, ["diff"' "$D"; then ok "parts-there: a remote part is measured in its own checkout"; else bad "parts-there: a remote part is measured elsewhere"; fi
+if grep -qF 'safeGit(wt ?? c.dir, ["diff"' "$D"; then ok "parts-there: a remote part is measured in its own checkout"; else bad "parts-there: a remote part is measured elsewhere"; fi
 # red when: the item is sent with the home repository's name (rm.repo returns)
 if grep -qF 'repo: place.repo' "$D"; then ok "parts-there: the item names the part's repository"; else bad "parts-there: the item names another repository"; fi
 # red when: repoAccount writes an address without the https test
