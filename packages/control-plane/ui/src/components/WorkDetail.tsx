@@ -45,6 +45,7 @@ import { ToolCalls } from "./ToolDoor";
 import { Tries } from "./Tries";
 import { RequestTimeline } from "./Proposals";
 import { CustomerEffect } from "./CustomerEffect";
+import { GoalAgreement, runAgreement } from "./Agreement";
 
 /** RELEASE B2: the sentence for a promise list before its lines are checked (Loki's own run proves them in the Check step and the label is computed from them) and the words for what can check each line. */
 const PROMISE_NOT_PROVED = "Loki's own run checks each line in the Check step, and the label is computed from them; a line marked not checkable holds the run.";
@@ -888,11 +889,13 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     : promise ? `${promise.lines.length} line${promise.lines.length === 1 ? "" : "s"}, ${promise.source === "plan" ? "from the plan Loki wrote" : "written by a model reading the task and the repository"}. ${PROMISE_NOT_PROVED}` : null;
   // An edited record starts nothing, a new start would not go on with this pull request, or this viewer cannot start one.
   const noRemark = noRemarkWhy({ refused: edited && odd ? odd.say : decisions?.no_send_back ?? (fc.ok ? null : fc.why), prState: prRead?.state, rerun });
+  const agreed = runAgreement(events ?? []);
   const askedTab = (
     <div ref={request} tabIndex={-1} role="group" aria-label="What was asked">
       {promiseRows.length > 0 ? <PromiseRows rows={promiseRows} note={promiseNote} />
         : <Empty title={running ? "Nothing is checked yet" : "No promise list was recorded"}>{promiseNone ? `No promise list was written: ${promiseNone}.` : running ? "Checking happens in the Check step, near the end." : "This run recorded no lines to prove."}</Empty>}
       {d?.split_note ? <p className="lk-f2 lk-sm">{d.split_note}</p> : null}
+      {agreed ? <GoalAgreement agreement={agreed} status="recorded" now={Date.now()} /> : null}
       <TaskReading source={r.source_id} run={r.run_id} reading={d?.reading} running={running} />
       <Explained of={JSON.stringify([r.source_id, r.run_id])} events={events ?? []} instead={noRemark} send={(note) => sw.run(() => remarkRun(r.source_id, r.run_id, note))} />
     </div>

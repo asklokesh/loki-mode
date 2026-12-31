@@ -1137,7 +1137,8 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
           { boundary_sha256: pin, ...intakeScope, differing_orders: orders });
       }
       const ok = result.state === "observed_clear";
-      const message = !ok ? "Reconcile the outstanding payments." : expected
+      const open = "outstanding_orders" in result ? result.outstanding_orders as string[] : [];
+      const message = !ok ? "Reconcile the outstanding payments." + (open.length ? ` Orders not settled as approved: ${open.slice(0, 16).join(", ")}${open.length > 16 ? ` and ${open.length - 16} more` : ""}.` : "") : expected
         ? "Each payment in the supplied intake digest matched."
         : "Each payment in the selected file matched. Coverage beyond this file is unknown.";
       const kept = e === "production" ? " Nothing was recorded: production is compared only." : "";

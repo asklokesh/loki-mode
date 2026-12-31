@@ -247,8 +247,17 @@ check_docker() {
         exit 1
     fi
 
-    if ! docker info &> /dev/null; then
+    local said
+    if ! said="$(docker info 2>&1 >/dev/null)"; then
         log_error "Docker daemon not running. Start Docker Desktop or dockerd."
+        # docker's own last line, with any login in an address left out.
+        [ -n "$said" ] && log_error "  docker said: $(printf '%s\n' "$said" | tail -n 1 | sed -E 's#://[^/@ ]*@#://[REDACTED]@#g')"
+        case "$said" in
+            *"permission denied"*) log_error "  Permission denied on the Docker socket: sudo usermod -aG docker \$USER, then log in again." ;;
+            *) if grep -qi microsoft /proc/version 2>/dev/null; then
+                log_error "  WSL: turn on integration for this distro in Docker Desktop, Settings > Resources > WSL integration."
+            fi ;;
+        esac
         exit 1
     fi
 }

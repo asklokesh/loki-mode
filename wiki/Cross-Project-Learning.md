@@ -142,10 +142,10 @@ loki memory dedupe
 
 ## API Endpoints
 
-The Control Plane (port 47821) serves read-only memory routes under `/v1/memory` (episodes, patterns, skills, economics; owner token only: `LOKI_CONTROL_TOKEN`, else `~/.loki/control/token`). Summary, search and stats belonged to the removed classic server; use `loki memory` for those.
+The Control Plane (port 47821) serves read-only memory routes under `/v1/memory` (episodes, patterns, skills, economics; owner token when `LOKI_CONTROL_TOKEN` is set). Summary, search and stats belonged to the removed classic server; use `loki memory` for those.
 
 ```bash
-curl -H "Authorization: Bearer $(cat ~/.loki/control/token)" "http://127.0.0.1:47821/v1/memory/patterns?limit=10"
+curl "http://localhost:47821/v1/memory/patterns?limit=10"
 ```
 
 ---
@@ -186,6 +186,12 @@ Loki Mode extracts learnings from `CONTINUITY.md`:
 2. **Deduplicate regularly** - Run `loki memory dedupe`
 3. **Export backups** - Keep backups of valuable learnings
 4. **Share selectively** - Review before sharing with team
+
+---
+
+## What a team keeps
+
+`loki knowledge` shows what Loki has verified about one repository, and `loki knowledge export` writes it for a team to commit.
 
 ---
 

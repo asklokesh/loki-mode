@@ -1,57 +1,164 @@
 # GitHub Integration
 
-Give Loki a GitHub issue and it opens a pull request. The classic engine's `loki issue`, `loki import` and `LOKI_GITHUB_*` import and sync settings were removed; the commands below are the current ones.
+> Removed engine: this page documents the legacy engine (`run.sh`), which was removed after 11.231.0. It is kept as history only; nothing here runs now. For the current Loki 10 commands (`loki "<task>"`, `loki owner/repo#N`, `loki backlog`, `loki verify`) see [[Home]] and [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
+
+Use GitHub issues as specs and automate PR creation.
+
+---
+
+## Overview
+
+Loki Mode integrates with GitHub to:
+
+- Use issues as specs (converted to PRD markdown internally)
+- Create pull requests automatically
+- Sync task status with issues
+- Notify on completion
+
+---
 
 ## Prerequisites
 
-Install the [GitHub CLI](https://cli.github.com/) and sign in:
+Install and authenticate GitHub CLI:
 
 ```bash
-brew install gh     # or your system's package manager
+# Install gh
+brew install gh
+
+# Authenticate
 gh auth login
 ```
 
-## One issue
+---
 
-Run from a checkout of the repository:
+## Run an Issue
 
 ```bash
 loki start owner/repo#123
 loki start https://github.com/owner/repo/issues/123
-loki start 123                        # an issue of this checkout's repository
-loki start owner/repo#123 --dry-run   # check the flags and preflight, start nothing
-loki start owner/repo#123 --no-pr     # keep the result on a local branch
+loki start 123                       # an issue of this checkout's GitHub repository
+loki start owner/repo#123 --dry-run  # preview; nothing runs
+loki start owner/repo --label bug    # every open issue with the label
 ```
 
-A run opens a pull request by default.
+The pull request that comes out of the run links the issue.
 
-## Several issues
+---
+
+## Automatic PR Creation
+
+When a session completes, Loki Mode can create a PR:
 
 ```bash
-loki start owner/repo --label bug --parallel 2
-loki backlog owner/repo --label bug --dry-run   # list each issue's triage, launch nothing
-loki backlog owner/repo --issues 1,2,3
+# Create a PR on completion
+export LOKI_GITHUB_PR=true
+
+# Start session
+loki start ./prd.md
 ```
 
-## Pull requests and the repository
+### PR Format
+
+Generated PRs include:
+
+- Summary of changes
+- Link to original issue
+- Test results
+- Closes issue reference
+
+```markdown
+## Summary
+Implements feature requested in #123.
+
+## Changes
+- Added authentication module
+- Updated API endpoints
+- Added tests
+
+## Test Results
+- Unit tests: 45 passing
+- Integration tests: 12 passing
+
+Closes #123
+```
+
+---
+
+## Notifications
+
+Sync status back to the source issue as comments:
 
 ```bash
-loki verify-pr owner/repo#45      # check any pull request in a container (needs Docker), no model call
-loki github status
-loki github setup --dry-run       # label an issue, get a pull request: show what would be written
-loki github publish               # push to GitHub and set a loki/receipt commit status
+export LOKI_GITHUB_SYNC=true
+
+# Webhook for status updates
+export LOKI_WEBHOOK_URL="https://your-webhook.com/github"
 ```
+
+---
+
+## Configuration
+
+### Environment Variables
+
+| Variable | Description |
+|----------|-------------|
+| `LOKI_GITHUB_IMPORT` | Import open issues as tasks on start |
+| `LOKI_GITHUB_SYNC` | Post status updates as issue comments |
+| `LOKI_GITHUB_PR` | Create a PR on completion |
+| `GITHUB_TOKEN` | GitHub API token (uses gh auth if not set) |
+
+### Config File
+
+```yaml
+# .loki/config.yaml
+github:
+  import: true
+  sync: true
+  pr: true
+  pr_label: loki-mode
+```
+
+---
 
 ## Troubleshooting
 
+### Authentication Failed
+
 ```bash
-gh auth status                    # signed in?
-git remote get-url origin         # is this the repository you meant?
-gh api rate_limit                 # GitHub rate limits
-export GITHUB_TOKEN=ghp_xxx       # a token in place of gh's sign-in
+# Re-authenticate
+gh auth login
+
+# Verify
+gh auth status
 ```
+
+### Repository Not Found
+
+```bash
+# Name the repository explicitly
+loki start owner/repo#123
+
+# Or set remote
+git remote set-url origin https://github.com/owner/repo.git
+```
+
+### Rate Limiting
+
+GitHub API has rate limits. If you hit them:
+
+```bash
+# Check rate limit
+gh api rate_limit
+
+# Use token for higher limits
+export GITHUB_TOKEN=ghp_xxx
+```
+
+---
 
 ## See Also
 
-- [[CLI Reference]] - Command reference
+- [[CLI Reference]] - GitHub commands
 - [[Notifications]] - Notification setup
+- [[Use Cases]] - GitHub workflow examples

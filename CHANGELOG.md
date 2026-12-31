@@ -5,6 +5,54 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.129.0 - Your cost limit holds through a restart, Metrics answers five questions, and Bitbucket Cloud works
+
+### Correction
+
+- 13.127.0 said that `loki verify-pr` reads pull requests on Bitbucket Cloud. It refused them as coming from another host. It reads them from this version on.
+
+### Before you upgrade
+
+- `budgets.per_run_usd` in `loki.yaml` now caps a run, like `budgets.per_run`. The old example file set it to 5, and that now caps `loki start` too.
+- Runs whose process ended early, from before this version too, appear in Needs you with the reason. You can start them again or set them aside.
+- The first start adds indexes to the Hub's store. Copy the Hub first, as before every upgrade.
+
+### Cost limits
+
+- A long goal keeps the limit you set with `--max-cost` through a restart and through Continue in the Hub. A new `--max-cost` replaces it. "Go on with no limit" lifts it, while a limit in `loki.yaml` still applies.
+- A rerun in a fresh worktree counts what an earlier run spent before the budget stopped it. A lower limit given on `--resume` holds.
+
+### What changes for you
+
+- `loki start --attempts` keeps each attempt's change as a patch and prints where. The winner's pull request says why the others lost. A patch that looks like it holds a secret is not written.
+- A start refused before it began reads NOT STARTED with its reason, and `loki queue run` keeps it queued.
+- When Docker, GitHub or git is the problem on a first run, Loki says which part is wrong and what to do.
+
+- The agreement before a run shows its spend and time limits, and any fact given two ways, such as two owners or two deadlines. A disputed fact asks for your approval at the terminal. A run with nobody at the terminal does not stop for it.
+- `loki status` shows a single run's agreement after a restart. The pull request shows it too, and says whether a person approved it.
+- `loki compare-fixes` compares two or more fixes for one base commit with the same checks, in containers with no network. It is new and not yet in the main help.
+- A .NET repository split into projects is checked again: each test file runs against its own project, and a library counts as tested when the test projects that use it pass.
+- A Maven or Gradle module that the root build includes is checked from the root, for that module only.
+
+### In the Hub
+
+- Metrics opens with five answers for a week: what was worked on, what shipped, what it cost, what failed and what needs a decision. Step to an earlier week, or copy the summary. They replace the number tiles.
+- Lists, counts and live updates do less work on a large store. No time was measured.
+- A company tool whose key you forget stops at once. `loki control tools` shows each tool's state, and turns writing on or off.
+- On a Hub without organisations, error reports and chat find the repositories on your computer. Before, the Hub took them as not its own.
+- A question answered elsewhere is closed in its chat thread, and a channel told about a production problem hears when it is well again.
+- A run that was held or is not proven says so on its Jira, Linear or ServiceNow ticket, and no longer moves the ticket to done.
+- A goal preview comes back after a reload. A preview that was lost or changed gives your words back with a next step.
+- A single run's page shows its agreement, with limits and disputes.
+- Montrics shows decision figures with their sample size, and says "not known" where there is no sample.
+- The stop a Hub puts on itself after `loki control restore`, or after its database went back to an earlier state, can be lifted. Before, it answered "no such stop".
+
+### Settings that now do what they say
+
+- `loki config set provider NAME` takes effect. For the budget, the top model tier, the models and the issue provider, `loki config set` saves nothing, prints the line that works and ends with exit 2. Before, it reported success for a value no run read.
+- `loki config example` prints a file that `loki config validate` accepts. `loki report export --sarif` works.
+- In the Hub, search and filters on the Live history, connections and about pages survive a reload and a shared link.
+
 ## v13.128.0 - loki rollback and loki deploy start again, and labels say what was checked
 
 ### Upgrade if you have 13.126.0 or 13.127.0

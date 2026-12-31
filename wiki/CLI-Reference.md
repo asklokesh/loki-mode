@@ -179,6 +179,7 @@ transport is unaffected by this variable.
 
 | Environment variable | Effect |
 |----------------------|--------|
+| `LOKI_CONTROL_URL=<address>` | The Hub the `cp_*` and work tools read, for example `http://127.0.0.1:47821`. Without it the `cp_*` tools answer `not_configured`. |
 | `LOKI_MCP_AUTH_TOKEN=<token>` | Optional; `--transport http` only. When set, every HTTP request must send `Authorization: Bearer <token>` or gets `401`. When unset, the HTTP server is loopback-only and unauthenticated (unchanged). No effect on stdio. |
 
 ---
@@ -1308,7 +1309,7 @@ Commands and flags not covered above. Older names listed here still run but are 
 | `tenancy org delete ORG` | Dry run; `--confirm ORG` deletes |
 | `runners keys\|trust\|revoke` | Experimental: receipt keys of Hub runners |
 | `grants list\|give\|take-back` | What a goal may do without asking again (a person only) |
-| `chat people\|test\|status\|door\|manifest` | Who in chat is which person, and the chat door |
+| `chat people\|match\|unmatch\|test\|status\|door\|manifest` | Who in chat is which person, and the chat door |
 | `playbooks list\|save\|write\|run\|remove\|restore` | Saved ways of doing a piece of work |
 | `tools list\|add\|rule\|test\|call\|calls\|remove` | Company tools runs may call |
 | `book make\|show\|save\|edit\|start\|drop` | The book of a repository |

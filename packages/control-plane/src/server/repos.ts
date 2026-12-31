@@ -54,10 +54,11 @@ export function ownCheckout(dir: string): boolean {
 /** The one rule for which rows of local_repos are repositories of this computer to list: the folder is the top of a checkout of its own, is not the home folder and is
  *  not a throwaway path (LOKI_CONTROL_ALLOW_TMP=1 lifts that, as for discovery); or it has runs that name no origin_repo, whose folder name is the only name that work has
  *  (runs with an origin are listed by that origin, reposWithRuns). A throwaway path is never listed. */
-export function listedRepos(db: Db, env: NodeJS.ProcessEnv = process.env): RepoRow[] {
-  const unnamed = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
+export function listedRepos(db: Db, env: NodeJS.ProcessEnv = process.env, unnamed: ReadonlySet<string> = unnamedSources(db)): RepoRow[] {
   return db.select({ sourceId: localRepos.sourceId, realpath: localRepos.realpath, name: localRepos.name }).from(localRepos).all().filter((r) => isListed(r, unnamed, env));
 }
+/** The sources with a run that names no repository. */
+const unnamedSources = (db: Db): Set<string> => new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
 const isListed = (r: RepoRow, unnamed: ReadonlySet<string>, env: NodeJS.ProcessEnv): boolean => {
   if (env["LOKI_CONTROL_ALLOW_TMP"] !== "1" && isThrowawayPath(r.realpath)) return false;
   if (unnamed.has(r.sourceId)) return true;
@@ -157,7 +158,8 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
     try {
       if (onlyDisconnected && !layer.k.disconnected(real)) return null;
       layer.k.allowAgain(real);
-      return (await knownToKnowledge(db, layer.k, { only: [real] })).unread.length === 0;
+      const got = await knownToKnowledge(db, layer.k, { only: [real] });
+      return got.known > 0 && got.unread.length === 0; // nothing read (a clone with no commit) is not searchable
     } catch { return false; } finally { layer.close(); }
   };
   const busy = cloning.get(dest);
@@ -291,8 +293,8 @@ export function repoNames(db: Db, env: NodeJS.ProcessEnv = process.env): string[
   const store = sqlite && !off ? new KnowledgeStore(sqlite, knowledgeDir(env), ownerOrg(db) ?? "") : null;
   // what cannot be read is not taken as a disconnect: the folder stays listed
   const gone = (dir: string): boolean => { try { return !!store && disconnectedCheckout(store, dir); } catch { return false; } };
-  const unnamed = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
-  return [...new Set(listedRepos(db, env).filter((r) => unnamed.has(r.sourceId) || !gone(r.realpath)).map((r) => r.name))].sort();
+  const unnamed = unnamedSources(db);
+  return [...new Set(listedRepos(db, env, unnamed).filter((r) => unnamed.has(r.sourceId) || !gone(r.realpath)).map((r) => r.name))].sort();
 }
 
 /** GET /v1/repos. `act` is the loopback-only router; `peerIsLoopback` checks the real socket address. */
@@ -318,6 +320,18 @@ export const defaultGh: GhRunner = ghRunner();
 /** gh for a clone: it may take longer than the 15 seconds a listing is given. */
 export const cloneGh: GhRunner = ghRunner("gh", 180_000);
 const OWNER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
+
+/** owner/name of the repositories Add a repository copied into Loki's apps folder, so Pull request checks can offer one before its first run. */
+export function addedRepos(db: Db, env: NodeJS.ProcessEnv = process.env): string[] {
+  const apps = realDir(appsDir(env)), host = `${env["GH_HOST"]?.trim() || "github.com"}/`.toLowerCase(), out = new Set<string>();
+  if (!apps) return [];
+  const listed = new Set(repoNames(db, env));
+  for (const r of db.select().from(localRepos).all()) {
+    if (!listed.has(r.name) || !r.realpath.startsWith(apps + sep) || !existsSync(r.realpath)) continue;
+    try { const k = repoId(r.realpath).key; if (k.toLowerCase().startsWith(host) && OWNER_NAME.test(k.slice(host.length))) out.add(k.slice(host.length)); } catch { /* no origin: nothing to name it by */ }
+  }
+  return [...out].sort();
+}
 
 /** owner/name of a registered repo (by display name), from the origin_repo its runs recorded. Null when the name is not registered or has no known origin. */
 export function registeredOwnerName(db: Db, name: string): string | null {
@@ -1288,7 +1302,7 @@ export function mountRepos(act: Hono, db: Db, peerIsLoopback: (c: Context) => bo
   });
   // default_repo is the folder name of the directory the service was launched from (what a run with no repo chip uses); the path itself is never sent.
   const defaultRepo = repoDir ? basename(resolve(repoDir)) || null : null;
-  act.get("/v1/repos", (c) => peerIsLoopback(c) ? c.json({ repos: repoNames(db), default_repo: defaultRepo }) : c.json({ error: "loopback only" }, 403));
+  act.get("/v1/repos", (c) => { if (!peerIsLoopback(c)) return c.json({ error: "loopback only" }, 403); const added = addedRepos(db); return c.json({ repos: repoNames(db), default_repo: defaultRepo, ...(added.length ? { added } : {}) }); });
 }
 
 // ---- D3 accuracy ledger: what later happened to each pull request a Change opened (pr_outcomes, migration 0013) ----

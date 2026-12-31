@@ -17,9 +17,9 @@ import { standingLinks, withCorrections, type LinkEnd, type LinkKind, type LinkR
 import { JOURNEYS_EVERY, readRecords } from "./deliver.ts";
 import { actIds, appendShip, effectBytes, isMove, paymentDeployScope, paymentIncidentOrigin, shipFile, newShipId, personOf, readShip, readShipJournal, sessionProblem, shipRecordDir, type Environment, type PaymentIncidentScope, type ReadLine } from "./ledger.ts";
 import { productionPolicy } from "./targets.ts";
+import { JOURNEYS_DIR, JOURNEYS_FILE } from "./change.ts";
 
-export const JOURNEYS_FILE = ".loki/journeys.json";
-export const JOURNEYS_DIR = ".loki/journeys";
+export { JOURNEYS_DIR, JOURNEYS_FILE };
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const NOT_PROPOSING = "Not built yet: proposing journeys. Write the journey and its check by hand, then confirm it.";

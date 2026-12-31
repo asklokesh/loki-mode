@@ -441,18 +441,18 @@ for leg in right wrong noscript; do
     ENGINE_TEST="$T/add-only.test.ts" run_engine "ow-$leg" E2E_OPENCODE_TEST=weak PATH="$OCBIN:$FIX/bin:$PATH" OPENROUTER_API_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/ow-$leg/oc.log" "${ow[@]}" \
         E2E_STUB_PROMPT_LOG="$T/ow-$leg/prompt" -- --provider opencode --model openrouter/deepseek/deepseek-v3.2
     v="$(grep -E '^Outcome:' <<< "$OUT" | tr -s ' ')"; s="$(tr '\n' ' ' < "$D/stub.log")"; case "$leg:$v:$s" in
-        right:"Outcome: VERIFIED":"plan implement prover other other ")
+        right:"Outcome: VERIFIED":"plan implement review prover other other ")
             # The opencode stub sees each reader's combined prompt as "other". Require the two
             # independent wall readers in the session events, never two arbitrary extra calls.
             python3 -I -c 'import json,sys
 events = [e for e in map(json.loads, open(sys.argv[1])) if e["type"] == "session.started"]
 stages = [e["stage"] for e in events]
 readers = sorted(e["data"]["session_id"].rsplit("-", 1)[-1] for e in events if e["stage"] == "wall")
-sys.exit(0 if stages == ["plan", "implement", "prove", "wall", "wall"] and readers == ["reader1", "reader2"] else 1)' "$REPO"/.loki/runs/*/events.jsonl \
+sys.exit(0 if stages == ["plan", "implement", "seal", "prove", "wall", "wall"] and readers == ["reader1", "reader2"] else 1)' "$REPO"/.loki/runs/*/events.jsonl \
                 && ok "OUTSIDE opencode: the independent proof and two value readers verify a right change" \
-                || bad "OUTSIDE opencode: expected plan, implement, prove and both wall reader sessions" ;;
-        wrong:"Outcome: NOT PROVEN":"plan implement prover implement prover ") ok "OUTSIDE opencode: a wrong change its author's own test passes goes back once and is NOT PROVEN ($s)" ;;
-        noscript:"Outcome: NOT PROVEN":"plan implement prover prover ") grep -q 'no proof script: the independent proof session' "$REPO"/.loki/runs/*/receipt.json && ok "OUTSIDE opencode: an outside session that leaves no script holds the run and says so" || bad "OUTSIDE opencode noscript: no hold in plain words" ;;
+                || bad "OUTSIDE opencode: expected plan, implement, the early review, prove and both wall reader sessions" ;;
+        wrong:"Outcome: NOT PROVEN":"plan implement implement implement prover implement prover ") ok "OUTSIDE opencode: a wrong change its author's own test passes goes back to its author and is NOT PROVEN ($s)" ;;
+        noscript:"Outcome: NOT PROVEN":"plan implement review prover prover ") grep -q 'no proof script: the independent proof session' "$REPO"/.loki/runs/*/receipt.json && ok "OUTSIDE opencode: an outside session that leaves no script holds the run and says so" || bad "OUTSIDE opencode noscript: no hold in plain words" ;;
         *) bad "OUTSIDE opencode $leg gave: $v (sessions $s)" ;; esac
 done
 
@@ -476,13 +476,13 @@ for knob in LOKI_E10_ONE_ROAD LOKI_E10_PROVE_BY_RUNNING; do
         && ok "opencode prose task with $knob=0: the plain road, no lines, no proof script asked" \
         || bad "opencode with $knob=0 gave: $ocr (rc=$RC)"
 done
-# --isolation none on opencode: its sessions stay in containers (no other boundary exists), and the re-run of the proof script is on this machine, as its tests are.
+# --isolation none on opencode: its sessions stay in containers (no other boundary exists), and the checks of an agent that runs only in one go in a container too (engine10/supervisor.ts), "none" or not.
 ENGINE_TEST="$T/add-only.test.ts" run_engine oc-none E2E_OPENCODE_TEST=weak PATH="$OCBIN:$FIX/bin:$PATH" OPENROUTER_API_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/oc-none/oc.log" \
     -- --provider opencode --model openrouter/deepseek/deepseek-v3.2 --isolation none
 python3 -I -c 'import json,sys
 sys.exit(0 if any(e["type"] == "proof.rerun" and (e["data"].get("proved") or 0) > 0 for e in map(json.loads, open(sys.argv[1]))) else 1)' "$REPO"/.loki/runs/*/events.jsonl 2>/dev/null \
-    && grep -q '^run .*--name loki-session-' "$D/docker.log" && ! grep -q '^run .*--name loki-check-' "$D/docker.log" \
-    && ok "opencode --isolation none: the proof script is re-run and passes on this machine; only sessions use containers" \
+    && grep -q '^run .*--name loki-session-' "$D/docker.log" && grep -q '^run .*--name loki-check-' "$D/docker.log" \
+    && ok "opencode --isolation none: the proof script is re-run and passes; sessions and checks stay in containers" \
     || { bad "opencode --isolation none: rc=$RC check containers=$(grep -c '^run .*--name loki-check-' "$D/docker.log" 2>/dev/null)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 
 # The project's saved provider reaches the engine: every session (the stub opencode hands each to the stub claude, so the
@@ -1013,6 +1013,9 @@ labels=""; for p in proved there tested open cap asks stalled forged refused; do
 grep -q 'args: quick --brief=-h' <<< "$(edit "-h")" && ok "editor: a prompt that starts with a dash is the task, never an option" || bad "editor: a dash prompt: $(edit "-h" | head -3)"
 hung="$(edit hang cancel | tail -2 | tr '\n' ' ')"
 [ "$hung" = "label: none stop: cancelled " ] && ok "editor: cancel stops the run and the prompt ends as cancelled" || bad "editor cancel: $hung"
+none="$(edit "")"; folder="$(printf '%s\n' '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}' "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/new\",\"params\":{\"cwd\":\"$ED/fake\",\"mcpServers\":[]}}" '{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":".","mcpServers":[]}}' | bash "$ROOT/bin/loki" acp 2>/dev/null)"
+grep -qx 'label: NOT PROVEN' <<< "$none" && [ "$(grep -c '"code":-32602' <<< "$folder")" = 2 ] \
+    && ok "editor: a prompt with no text still ends with a label, and a session needs a folder's full path" || bad "editor: empty prompt [$none] folders [$folder]"
 # One run end to end: the stand-in editor, loki acp, loki quick, the engine on the stub claude.
 cp -R "$FIX/repo/." "$ED/repo/"; git -C "$ED/repo" init -q -b main; git -C "$ED/repo" config user.name e2e; git -C "$ED/repo" config user.email e2e@example.invalid
 git -C "$ED/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$ED/repo" commit -q -m base
