@@ -126,7 +126,7 @@ export function localEvidence(p: GoalRehearsalPlan, repo: string, program: strin
       hold === "stale" ? !m || (o.observation !== "stale" && !expired) : true)) return;
   if (incident && ((o.observation === "met" && incident.state !== "target_restored") ||
       (o.observation === "missed" && incident.state === "target_restored"))) return;
-  const state = o.observation === "stale" || expired ? "stale" : o.observation;
+  const state = o.observation === "stale" || (expired && o.observation !== "missed") ? "stale" : o.observation;
   const sameMoveRestored = incident?.state === "target_restored" && !!restored;
   const replacedRestored = !incident && replacement?.state === "restored" && !!repair && first?.state === "met" &&
     evidenceTime(first.started_at) >= evidenceTime(repair.reported_at) && evidenceTime(first.admitted_at) <= now;
@@ -713,7 +713,7 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff,
   const now = data.changes.filter((c) => !over(c)), past = data.changes.filter(over);
   const work = (
     <>
-      {!hold && data.batches.map((b) => <Note key={`${b.target} ${b.commit}`}>{b.say}{data.can.includes("off") ? <>{" "}<a className="lk-link" href={`#home?open=${encodeURIComponent(`delivery:${data.repo.replace(/^github\.com\//, "")}:${b.target}:${b.commit}`)}`}>{b.rehearsal ? "Review this rehearsal" : "Say yes or look first"}</a></> : null}</Note>)}
+      {!hold && data.batches.map((b) => <Note key={`${b.target} ${b.commit}`}>{b.say}{" "}{b.approvers.length ? `The yes to production comes from ${b.approvers.join(" or ")}.` : "Nobody is named to say yes to production yet. Add a person under production.approvers in .loki/policies.json."}{data.can.includes("off") ? <>{" "}<a className="lk-link" href={`#home?open=${encodeURIComponent(`delivery:${data.repo.replace(/^github\.com\//, "")}:${b.target}:${b.commit}`)}`}>{b.rehearsal ? "Review this rehearsal" : "Say yes or look first"}</a></> : null}</Note>)}
       {now.length ? <><h3 className="lk-h2">Changes</h3><ChangeLines held={!!hold} rows={now} reverts={reverts} repairs={repairs} can={can} busy={busy} onRepair={onRepair} /></> : on && !hold ? <Empty small title="No change is being delivered now" action={<Button onClick={onRetry}>Read again</Button>}>The next pull request Loki opens here shows up in this place.</Empty> : null}
       {past.length ? <details><summary className="lk-tap">Finished ({past.length})</summary><ChangeLines rows={past} reverts={reverts} repairs={repairs} can={can} busy={busy} onRepair={onRepair} /></details> : null}
     </>

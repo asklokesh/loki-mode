@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { validateEnvelope } from "../../../../loki-ts/src/engine10/events.ts";
 import { CHANGE_STREAM_PREFIX, type EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import { redactEnvelope } from "../../../../loki-ts/src/util/redact.ts";
 import type { Db } from "../db/migrate.ts";
 import { changes, events, localRepos, runs, sources } from "../db/schema.ts";
 import { pastRetention, retiredStream } from "../db/prune.ts";
-import { assignedTenant, ingestTenancy, outsideItem } from "../db/tenancy.ts";
+import { assignedTenant, ingestTenancy, outsideItem, pinnedElsewhere } from "../db/tenancy.ts";
 import { currentActor } from "./actor.ts";
 import { TEST_RUN_ID, tempRoots, underTemp } from "../db/fixture-cleanup.ts";
 import { rebuildRun } from "./runs.ts";
@@ -67,6 +67,15 @@ export function ingest(db: Db, body: unknown, localOwnerStart = false): IngestRe
   // #992: a runner that still holds an old log must not bring back what retention removed; the run's own end says how old it is
   const known = db.select({ org: runs.orgId, ended: runs.endedAt }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get();
   const repo = rows.find((r) => r.e.type === "run.started")?.e.data.origin_repo, over = known ? known.ended !== null : rows.some((r) => r.e.type === "run.completed");
+  // Region pin (db/tenancy.ts): records of an organisation pinned elsewhere are not stored here. The sender keeps them and sends them again.
+  const pinned = pinnedElsewhere(db.$client);
+  if (pinned.size > 0) {
+    const parent = queue ? db.select({ org: runs.orgId }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId.slice("merge-queue-".length)))).get()?.org : null;
+    const named = rows.map((r) => r.e.data.change_id).filter((x): x is string => typeof x === "string"); // a change stream names no repository
+    const held = named.length ? db.select({ org: changes.orgId }).from(changes).where(and(inArray(changes.changeId, named), inArray(changes.orgId, [...pinned.keys()]))).limit(1).get()?.org : null;
+    const no = pinned.get(held ?? known?.org ?? parent ?? assignedTenant(db, typeof repo === "string" ? repo : null) ?? "");
+    if (no) return { status: 403, body: { error: `${no}.` } };
+  }
   if (over && rows.length > 0 && pastRetention(db.$client, known ? known.org : assignedTenant(db, typeof repo === "string" ? repo : null), rows.map((r) => r.e.ts).reduce((a, b) => (a > b ? a : b)))) return { status: 200, body: { accepted: 0, duplicate: 0, conflict: 0, last_seq: Math.max(...rows.map((r) => r.e.seq)), expired: rows.length } };
 
   const now = new Date().toISOString();

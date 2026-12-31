@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { canShareImage, getCard, pngOf, saveCardPdf, saveImage, shareImage, svgSrc, type CardAnswer, type CardShape, type CardShow } from "../lib/card";
 import { todoOf } from "../lib/detail";
 import { canCopyImage, copyImage, copyText } from "../lib/touch";
-import { Button, Segmented, Switch, toast } from "./Controls";
+import { Button, MenuButton, Segmented, Switch, toast, type MenuItem } from "./Controls";
 import { FactList, Loading, Note } from "./Status";
 
 const PARTS: [key: keyof CardShow, label: string][] = [["repo", "Repository name"], ["ask", "What was asked"], ["cost", "Cost"]];
@@ -46,6 +46,15 @@ export function ReceiptCard({ source, run, merged, signerSay }: { source: string
     }
   };
   const picture = png instanceof Blob ? png : null, card = answer?.card ?? null;
+  // One button: the best way this browser has to pass the card on. The other ways are in the menu beside it.
+  const ways: { label: string; go: () => void }[] = !answer ? [] : [
+    ...(picture && canShareImage(picture, run) ? [{ label: "Share", go: () => void act(() => shareImage(picture, run), null, "Could not share the picture. Download it instead.") }] : []),
+    ...(picture && canCopyImage() ? [{ label: "Copy image", go: () => void act(() => copyImage(picture), "Picture copied.", "Could not copy the picture. Download it instead.") }] : []),
+    ...(picture ? [{ label: "Download image", go: () => saveImage(picture, run) }] : []),
+    { label: "Download PDF", go: () => void act(() => saveCardPdf(source, run, show), null, "Could not download the PDF.") },
+    { label: "Copy text for a pull request", go: () => void copyText(answer.text) },
+  ];
+  const [best, ...others] = ways;
   return (
     <>
       {error ? <div className="lk-field"><Note tone="bad">{error}</Note><Button onClick={() => setAttempt(n => n + 1)}>Try again</Button></div> : null}
@@ -56,11 +65,8 @@ export function ReceiptCard({ source, run, merged, signerSay }: { source: string
       {answer && card ? (
         <>
           <div className="lk-line">
-            {png !== "none" && canCopyImage() ? <Button busy={!picture} onClick={() => { if (picture) void act(() => copyImage(picture), "Picture copied.", "Could not copy the picture. Download it instead."); }}>Copy image</Button> : null}
-            {png !== "none" ? <Button busy={!picture} onClick={() => { if (picture) saveImage(picture, run); }}>Download image</Button> : null}
-            <Button onClick={() => void act(() => saveCardPdf(source, run, show), null, "Could not download the PDF.")}>Download PDF</Button>
-            <Button onClick={() => void copyText(answer.text)}>Copy text for a pull request</Button>
-            {picture && canShareImage(picture, run) ? <Button onClick={() => void act(() => shareImage(picture, run), null, "Could not share the picture. Download it instead.")}>Share</Button> : null}
+            {png === null ? <Button busy>Making the picture</Button> : best ? <Button onClick={best.go}>{best.label}</Button> : null}
+            <MenuButton align="end" ariaLabel="More ways to share the receipt card" items={(png === null ? ways : others).map((w): MenuItem => ({ label: w.label, onSelect: w.go }))} />
           </div>
           {png === "none" ? <Note>This browser cannot make the picture. Download the PDF instead.</Note> : canCopyImage() ? null : <p className="lk-f2">This browser cannot copy a picture from this page. Download it instead.</p>}
           <p><b>{card.label}</b>. {answer.lowered ? answer.lowered.sentence : card.under}{card.shown_as ? ` Shown on the Hub as ${card.shown_as}.` : ""}</p>

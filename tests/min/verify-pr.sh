@@ -122,6 +122,11 @@ res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/practice.t
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
 grep -qx 'PRACTICE-DONE' <<< "$res" || { bad "the practice fixture did not finish"; tail -15 <<< "$res" | sed 's/^/    | /'; }
 
+# ---- altered copies of a change (loki-ts/src/commands/verify_pr_plant.ts) ----
+res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr-plant.ts" "$ROOT" "$T/fx-plant" 2>&1)"; rc=$?
+while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
+grep -qx 'PLANT-DONE' <<< "$res" || { bad "the planted-copies fixture did not finish (exit $rc)"; tail -15 <<< "$res" | sed 's/^/    | /'; }
+
 # ---- sandbox ----
 SB="$ROOT/scripts/verify-pr-sandbox.sh"
 mkdir -p "$T/repo" "$T/deps" "$T/out"; echo hi > "$T/repo/a.txt"

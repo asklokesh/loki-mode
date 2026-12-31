@@ -459,7 +459,8 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
           if (fresh === true) strict.add(c.context);
         }
       }
-      return { ok: true, value: { branch: a.branch, required_statuses: [...statuses], strict_statuses: [...strict], status_sources: sources, pull_request: pull, required_reviews: reviews, auto_merge: allow, merge_queue: queue, review_gate: gate, unexamined_rules: other } };
+      return { ok: true, value: { branch: a.branch, required_statuses: [...statuses], strict_statuses: [...strict], status_sources: sources, pull_request: pull, required_reviews: reviews, auto_merge: allow, merge_queue: queue, review_gate: gate, unexamined_rules: other,
+        ...(typeof (repo.json as { node_id?: unknown }).node_id === "string" ? { host_repo_id: (repo.json as { node_id: string }).node_id } : {}) } };
     },
     queueState,
     async queuePolicyStatus(a) {
@@ -572,14 +573,21 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       const t = target(a); if ("err" in t) return fail(t.err);
       if (!CHANGE.test(a.change)) return fail("the change number is not in a form Loki will send");
       const r = await act(["pr", "merge", a.change, "--repo", t.slug, "--disable-auto"], t.env, "disarming the merge with gh");
-      const q = await queued(t, a.change);
-      if (!q.ok) return q;
-      if (q.value) return { ok: false, reason: "this change is in the merge queue, which Loki cannot take it out of. Remove it from the queue on GitHub", retryable: true };
-      if (r.ok) return { ok: true, value: { armed: false } };
-      // An open change with no auto-merge request is already what was asked for.
+      // gh's exit code does not decide: the pull request is read back, after a command that failed too (it may have had no auto-merge request).
+      // The queue is read before the pull request, so a queue that merges between the reads shows as merged.
+      const before = await queued(t, a.change);
       const seen = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "state,autoMergeRequest"], t.env, "gh pr view");
-      const j = seen.ok ? (seen.json as { state?: unknown; autoMergeRequest?: unknown }) : null;
-      return j && j.state === "OPEN" && j.autoMergeRequest === null ? { ok: true, value: { armed: false } } : r;
+      const j = seen.ok ? (seen.json as { state?: unknown; autoMergeRequest?: unknown } | null) : null;
+      const off = j?.state === "OPEN" && j.autoMergeRequest === null;
+      // and again after it, for a change that entered the queue meanwhile
+      const q = before.ok && !before.value ? await queued(t, a.change) : before;
+      if (!q.ok) return off ? { ...q, reason: "auto-merge is already off for this change, but GitHub did not say whether it is in a merge queue. Check the queue on GitHub" } : q;
+      if (q.value) return { ok: false, reason: "this change is in the merge queue, which Loki cannot take it out of. Remove it from the queue on GitHub", retryable: true };
+      if (off) return { ok: true, value: { armed: false } };
+      if (!r.ok) return r;
+      if (!seen.ok) return { ok: false, reason: `gh took the command to disarm, but the pull request could not be read back: ${seen.reason}`, retryable: true, unsure: true };
+      if (j?.state === "MERGED" || j?.state === "CLOSED") return { ok: false, reason: `this change is ${j.state.toLowerCase()} already, so there was no merge to disarm`, retryable: false };
+      return { ok: false, reason: "gh took the command to disarm, but GitHub does not show auto-merge as off", retryable: true, unsure: true };
     },
     async listChanges(a) {
       const t = target(a); if ("err" in t) return fail(t.err);

@@ -259,14 +259,14 @@ export interface DecisionsProps {
   onDecide: (id: string, d: Decision) => void; onReady: () => void; onSendBack: (id: string) => void;
   /** decide every item not yet decided, fair, in one press (drawn when two or more wait) */ onAll?: () => void;
   /** the one fix button under "Loki can fix" (optional: without it the groups draw no fix button) and its start's state */
-  fix?: FixAction | null; primaryFix?: boolean; start?: { phase: StartPhase; text: string } | null;
+  fix?: FixAction | null; primaryFix?: boolean; /** false: another button of the page is the main one */ primaryReady?: boolean; start?: { phase: StartPhase; text: string } | null;
 }
 
 /** The To check list with a decision per item, pure in its props, in the same three groups as every other run (lib/model.ts itemGroups): "Loki can
  *  fix" (with the one fix button when given), "Needs your decision", and "Notes" (collapsed, opened while any note is undecided). Every item keeps its
  *  decision buttons whichever group it is in, because marking the pull request ready needs every item decided fair. Buttons render only while the
  *  server says the run is decidable. */
-export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSendBack, onAll, fix = null, primaryFix = false, start = null }: DecisionsProps) {
+export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSendBack, onAll, fix = null, primaryFix = false, primaryReady = true, start = null }: DecisionsProps) {
   const diffOf = (it: DecisionItem): CheckItem | null => checks.find((c) => c.id === it.id) ?? checks.find((c) => !c.id && c.file === it.file && c.raw === it.raw) ?? null;
   const fair = dec.items.filter((i) => i.decision === "fair").length;
   const canReady = dec.decidable && dec.all_fair && dec.ready === null;
@@ -330,7 +330,7 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
         {dec.ready ? <p className="lk-text"><b>Marked ready</b> by {whoWord(dec.ready.by)}, {when(dec.ready.at)}.{dec.ready.comment_posted ? " A comment on the pull request names who accepted which items." : " The comment on the pull request was not posted."}{dec.ready.status_set ? " The loki/receipt status says the items were accepted and it is ready to merge on your review." : ""}</p>
           : !dec.decidable ? <p className="lk-text">Only a finished run labelled TESTED with a sealed receipt takes decisions. This one reads {dec.display_label?.replace(/_/g, " ") ?? "no label"}.</p>
           : <p className="lk-text">{fair} of {dec.items.length} decided fair.{canReady ? " Every item is fair, so the pull request can be marked ready." : " Mark the pull request ready once every item is fair."} The signed receipt and its verdict do not change.</p>}
-        {canReady ? <div className="lk-line"><Button kind="main" busy={busy} onClick={onReady}>Mark the pull request ready</Button></div> : null}
+        {canReady ? <div className="lk-line"><Button kind={primaryReady ? "main" : "quiet"} busy={busy} onClick={onReady}>Mark the pull request ready</Button></div> : null}
       </div>
       <div role="status">{msg ? <Note tone={msg.bad ? "bad" : "ok"}>{msg.t}</Note> : null}</div>
     </div>
@@ -340,14 +340,14 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
 /** The stateful To check decisions: reads GET decisions, posts each call, then reads the decisions again. null until the route answers; a route an
  *  older server does not serve (or any read failure) leaves the plain item list in place (onAbsent). */
 interface DecisionsPanelProps {
-  source: string; run: string; checks: readonly CheckItem[]; initial?: RunDecisions | null; onAbsent?: () => void; fix?: FixAction | null; primaryFix?: boolean; start?: { phase: StartPhase; text: string } | null;
+  source: string; run: string; checks: readonly CheckItem[]; initial?: RunDecisions | null; onAbsent?: () => void; fix?: FixAction | null; primaryFix?: boolean; primaryReady?: boolean; start?: { phase: StartPhase; text: string } | null;
 }
 
 export function Decisions(props: DecisionsPanelProps) {
   return <DecisionRead key={JSON.stringify([props.source, props.run, props.initial?.receipt_sha256])} {...props} />;
 }
 
-function DecisionRead({ source, run, checks, initial, onAbsent, fix = null, primaryFix = false, start = null }: DecisionsPanelProps) {
+function DecisionRead({ source, run, checks, initial, onAbsent, fix = null, primaryFix = false, primaryReady = true, start = null }: DecisionsPanelProps) {
   const [dec, setDec] = useState<RunDecisions | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
@@ -370,7 +370,7 @@ function DecisionRead({ source, run, checks, initial, onAbsent, fix = null, prim
     });
     return () => { live = false; };
   }, [source, run, again]); // eslint-disable-line react-hooks/exhaustive-deps -- the keyed reader owns one run and receipt
-  if (!dec) return failed ? <><Note tone="warn">{failed}</Note><Button onClick={() => { setFailed(null); setAgain(n => n + 1); }}>Refresh decisions</Button><HoldList items={checks} full /></> : <Loading what="Reading the receipt decisions" rows={2} />;
+  if (!dec) return failed ? <><Note tone="warn">{failed}</Note><Button onClick={() => { setFailed(null); setAgain(n => n + 1); }}>Try again</Button><HoldList items={checks} full /></> : <Loading what="Reading the receipt decisions" rows={2} />;
   const pin = dec.receipt_sha256;
   const act = async (f: () => Promise<string>): Promise<void> => {
     if (!pin || !dec.decidable || lock.current) return;
@@ -382,7 +382,7 @@ function DecisionRead({ source, run, checks, initial, onAbsent, fix = null, prim
       setFailed(`The current decisions could not be confirmed. ${(e as Error).message}`);
     } finally { lock.current = false; setBusy(false); }
   };
-  return <DecisionsView dec={pin ? dec : { ...dec, decidable: false }} checks={checks} busy={busy} msg={msg} fix={fix} primaryFix={primaryFix} start={start}
+  return <DecisionsView dec={pin ? dec : { ...dec, decidable: false }} checks={checks} busy={busy} msg={msg} fix={fix} primaryFix={primaryFix} primaryReady={primaryReady} start={start}
     onDecide={(id, d) => void act(async () => {
       const r = await postDecision(source, run, id, d, undefined, dec.receipt_sha256);
       if (r.decision.decision !== d) return "The existing decision stands. Review the latest item.";

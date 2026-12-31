@@ -312,8 +312,10 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
   const heldWhy = l && n.why && actions.some((a) => a.id === "put_back") && bare(n.why) !== bare(result) ? n.why : null;
   const rec = n.odd?.record ? (n.odd.record === "edited" ? "Edited record" : "Not signed") : null;
   const batch = actions.find((a) => a.id === "put_batch_live");
+  // a button below that opens the same page has words; the icon in the head is then left out
+  const opens = actions.some((a) => a.method === "LINK" && !a.instead && a.path === n.link);
   return (
-    <SidePanel held title={GROUP_WORDS[g]} full={n.link} onClose={onClose}>
+    <SidePanel held title={GROUP_WORDS[g]} full={opens ? undefined : n.link} onClose={onClose}>
       <div>
         <h3 className="lk-say lk-long">{titleOf(n)}</h3>
         {n.by_itself ? <p className="lk-sm lk-long">{n.by_itself}</p> : null}

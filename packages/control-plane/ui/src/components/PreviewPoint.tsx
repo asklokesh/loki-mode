@@ -192,14 +192,14 @@ export function PreviewPoint({ workId, onLines }: { workId: string; onLines?: (r
       ) : null}
       {words.lines.filter((line) => line !== data.open_say).map((line) => <p key={line} className="lk-long">{line}</p>)}
       {words.starting ? <Button small busy={busy} onClick={() => act(stopRunning(words.starting!))}>Stop it</Button> : null}
-      {words.open ? <div className="lk-block"><Button small kind="main" busy={busy} onClick={() => act(openRunning(workId))}>Open it running</Button></div> : null}
+      {words.open ? <div className="lk-block"><Button small busy={busy} onClick={() => act(openRunning(workId))}>Open it running</Button></div> : null}
       {data.points.map((p) => (
         <div key={p.id} className="lk-block">
           <p>{STATE[p.state] ?? p.state}. Said by {byName(p.by)}, <Time at={p.at} />{p.repo ? `, for ${p.repo}` : ""}</p>
           <pre className="lk-code lk-pad lk-mono">{p.shown}</pre>
           {p.expected ? <p className="lk-f3 lk-sm">{p.expected.text}</p> : null}
           {p.state === "said" && data.can.decide
-            ? <div className="lk-facts"><Button small kind="main" busy={busy} onClick={() => act(makeChange(p.id, p.seen))}>Make this change</Button><Button small disabled={busy} onClick={() => act(dropChange(p.id))}>Drop</Button></div>
+            ? <div className="lk-facts"><Button small busy={busy} onClick={() => act(makeChange(p.id, p.seen))}>Make this change</Button><Button small disabled={busy} onClick={() => act(dropChange(p.id))}>Drop</Button></div>
             : null}
         </div>
       ))}

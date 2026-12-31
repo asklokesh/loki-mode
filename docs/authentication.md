@@ -238,6 +238,10 @@ carries the main records, not every table. The command prints what it cannot rem
 index files, kept keys, earlier copies and database dumps, and whatever was already sent to an audit sink, a code host or a model provider. It says when
 some saved request values could not be tied to one organisation and therefore stay.
 
+If a record of what a repository assignment moved there cannot be read, the delete is refused. `loki control tenancy org history <org>` shows each
+such record with its stored text, including the ones already left. After checking it, `--leave RECORD` leaves what it names where it is: nothing is moved, the record is kept, and
+whatever it names that is still in the organisation is deleted with it.
+
 ## What does not work
 
 - `LOKI_OIDC_*` and `LOKI_ENTERPRISE_AUTH` do nothing; sign-in is set with `loki enterprise sign-in`.

@@ -26,10 +26,18 @@ export function missingStackTool(files: readonly string[], env: NodeJS.ProcessEn
   const want = stackRunner(files), t = want ? STACK_TOOLS[want] : undefined;
   return want && t && !toolOk(want, env, root) ? { tool: t.tool, install: t.install } : null;
 }
-/** How to install the linters and type checkers verify runs. */
-const LINT_INSTALL: Record<string, string> = { tsc: "npm install --save-dev typescript", eslint: "npm install --save-dev eslint", ruff: "uv tool install ruff", shellcheck: "https://github.com/koalaman/shellcheck#installing" };
-/** " (<how to install>)" for a command that is not on PATH, else "" (a tool Loki has no install note for). */
-export function installHint(cmd: string): string {
+/** How to install the linters, type checkers and cargo, which verify runs. */
+const LINT_INSTALL: Record<string, string> = { tsc: "npm install --save-dev typescript", eslint: "npm install --save-dev eslint", ruff: "uv tool install ruff", shellcheck: "https://github.com/koalaman/shellcheck#installing", cargo: "Rust with rustup from https://rustup.rs, then run: rustup default stable" };
+/** The command that fixes what rustup itself printed when its cargo had no toolchain to start, else null. The name comes from the repo's toolchain file, so only a plain one is repeated. */
+export function rustupFix(out: string): string | null {
+  const tc = /toolchain '([A-Za-z0-9][\w.+-]*)' is not installed/.exec(out); if (tc) return `rustup toolchain install ${tc[1]}`;
+  const part = /'cargo' is not installed for the toolchain(?: '([A-Za-z0-9][\w.+-]*)')?/.exec(out); if (part) return `rustup component add cargo${part[1] ? ` --toolchain ${part[1]}` : ""}`;
+  return /rustup could not choose a version of cargo|no override and no default toolchain/.test(out) ? "rustup default stable" : null;
+}
+/** " (<how to install>)" for a command that did not start, else "" (a tool Loki has no install note for). `out` is what the failed start printed. */
+export function installHint(cmd: string, out = ""): string {
+  const fix = cmd === "cargo" ? rustupFix(out) : null;
+  if (fix) return ` (run: ${fix})`;
   const e = Object.values(STACK_TOOLS).find((t) => t && (t.tool === cmd || (t.wrapper && cmd === `./${t.wrapper}`)));
   return e ? ` (${e.install})` : LINT_INSTALL[cmd] ? ` (install it: ${LINT_INSTALL[cmd]})` : "";
 }

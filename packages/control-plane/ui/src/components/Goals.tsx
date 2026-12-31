@@ -57,7 +57,7 @@ interface OutcomeIncident {
   effect?: GoalCorrectionEffect;
 }
 interface OutcomeReplacement extends OutcomePins {
-  scope: "rehearsal"; goal_sha256: string; expectation_sha256: string;
+  scope: "rehearsal" | "deployment"; goal_sha256: string; expectation_sha256: string;
   source: OutcomePins & Pick<OutcomeIncident, "miss" | "miss_sha256" | "opened_at">;
   target: string; environment: OutcomeEnvironment; deployed_at: string;
   state: "awaiting_reference" | "awaiting_observation" | "missed_again" | "restored";
@@ -140,7 +140,7 @@ const repairValid = (repair: OutcomeRepair): boolean => outcomeId(repair.record)
 
 function replacementOf(outcome: ProgramOutcome, now: number) {
   const r = outcome.replacement, o = outcome.observer;
-  if (!r || !o || !r.source || r.scope !== "rehearsal" || r.environment === "production" ||
+  if (!r || !o || !r.source || r.scope !== (r.environment === "production" ? "deployment" : "rehearsal") ||
       r.goal_sha256 !== outcome.goal_sha256 || r.expectation_sha256 !== outcome.id ||
       r.target !== o.target || r.environment !== o.environment || !pinsValid(r) || !pinsValid(r.source) ||
       pinFields.some((field) => r[field] === r.source[field]) ||
@@ -269,7 +269,7 @@ function CustomerOutcome({ goal, current, now, refresh, assignmentOwner, canRevi
   const command = (move: Pick<OutcomeReplacement, "move" | "target" | "environment" | "composite_sha256">) =>
     `loki deploy outcome ${goal.program_id} --move ${move.move} --target ${move.target} --environment ${move.environment} --sha256 ${move.composite_sha256}`;
   const label = active ? `${reading?.m.scope === "rehearsal" ? "Rehearsal target" : "Target"} ${state === "met" ? "met" : "missed"} in this window`
-    : old ? "Observation expired or stale" : state === "unavailable" ? "Current installation evidence unavailable" : !current || !observerValid || mixed || (!!(outcome.measurement || replacement) && !workspaceCurrent) ||
+    : old ? agrees && state === "missed" ? "Target missed in the last window. The observation has expired." : "Observation expired or stale" : state === "unavailable" ? "Current installation evidence unavailable" : !current || !observerValid || mixed || (!!(outcome.measurement || replacement) && !workspaceCurrent) ||
       (state !== "pending" && !agrees) || (state === "pending" && !!outcome.measurement)
       ? "Current measurement unavailable" : "Awaiting measurement";
   const incident = reading?.m.incident;
@@ -282,7 +282,7 @@ function CustomerOutcome({ goal, current, now, refresh, assignmentOwner, canRevi
     : replacement
     ? !replacementCurrent ? "Refresh goal evidence before using the replacement instructions. Then review the original miss and the exact replacement move with the owner."
         : !replacement.repair ? "Record the repair against the original miss for this replacement, then ask the independent observer for a new window."
-        : active && reading?.meets ? "Review the first recovery receipt and the latest window. This rehearsal does not establish a production outcome."
+        : active && reading?.meets ? `Review the first recovery receipt and the latest window.${replacement.scope === "rehearsal" ? " This rehearsal does not establish a production outcome." : ""}`
           : "Ask the independent observer for a complete new window on this replacement, then submit the signed report and refresh."
     : incident && incidentCurrent && !restored
     ? incident.repair
@@ -311,10 +311,10 @@ function CustomerOutcome({ goal, current, now, refresh, assignmentOwner, canRevi
       ...(history ? [["Evidence scope", history.scope === "rehearsal" ? "Local rehearsal" : "Configured deployment"]] as [string, string][] : []),
     ]} />
     {replacement ? <div aria-label="Outcome replacement">
-      <p className="lk-name">Replacement rehearsal</p>
+      <p className="lk-name">{replacement.scope === "rehearsal" ? "Replacement rehearsal" : "Production replacement"}</p>
       <p>{!replacementCurrent ? "Replacement history. Current evidence is unconfirmed."
-        : active && reading?.meets ? "The latest replacement window met the rehearsal target."
-        : replacement.first_window?.state === "missed" ? "The first replacement window missed the rehearsal target."
+        : active && reading?.meets ? "The latest replacement window met the target."
+        : replacement.first_window?.state === "missed" ? "The first replacement window missed the target."
         : replacement.repair ? "Repair reference recorded. Awaiting independent observation."
         : "Awaiting a repair reference tied to the original miss."}</p>
       <FactList items={[
@@ -1338,7 +1338,7 @@ function readCorrection(p: GoalRehearsalPlan, outcome: ProgramOutcome, now: numb
   const effect = readCorrectionEffect(incident, now);
   if (effect === null || (effect && correction.action_sha256 !== undefined && correction.action_sha256 !== effect.action_sha256)) return;
   if (correction.state === "available" && incident.state === "open" && !incident.repair && !effect) return correction;
-  if (correction.state === "reserved" && outcome.observation === "missed" && incident.state !== "target_restored" &&
+  if (correction.state === "reserved" && outcome.observation === "missed" && outcomeTime(outcome.measurement?.expires_at) > now && incident.state !== "target_restored" &&
       effect?.state !== "applied") return correction;
   if (correction.state === "unconfirmed" && incident.state !== "target_restored" &&
       (effect?.state !== "applied" || correction.action_sha256 === effect.action_sha256)) return correction;
@@ -1376,7 +1376,7 @@ export function currentObservation(p: GoalRehearsalPlan, a: Agreement, now: numb
       effect === null || (reading.meets && (effect?.state === "awaiting_effect" ||
         (effect?.state === "applied" && outcomeTime(m.started_at) <= outcomeTime(effect.observed_at)))) ||
       (v.observation === "met" && !reading.meets) || (v.observation === "missed" && reading.meets)) return;
-  return now >= reading.expiry ? { ...outcome, observation: "stale" as const } : outcome;
+  return now >= reading.expiry && v.observation !== "missed" ? { ...outcome, observation: "stale" as const } : outcome;
 }
 export function RehearsalRecoverySummary({ outcome, canAct = true }: { outcome: ProgramOutcome; canAct?: boolean }) {
   const m = outcome.measurement, incident = m?.incident, replacement = outcome.replacement;
@@ -1501,6 +1501,8 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
   const validReference = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(reference);
   const history = observationHistory(v);
   const shared = history.state === "confirmed" || history.state === "empty";
+  // A miss stays on screen after it expires; a correction needs one still in force.
+  const aged = !!outcome.measurement && outcomeTime(outcome.measurement.expires_at) <= Date.now();
   const correction = readCorrection(plan, outcome, Date.now()), effect = readCorrectionEffect(incident, Date.now());
   const correctionScope = JSON.stringify([receipt.assignment_sha256, receipt.move_id, v.boundary_sha256, incident?.miss]);
   const correctionStarted = correctionAttempt?.scope === correctionScope;
@@ -1510,7 +1512,7 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
   const canImport = !effectPending && (shared || history.state === "awaiting_window");
   const catalogOrg = v.catalog_enrollment_org;
   const catalogEnrollment = typeof catalogOrg === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(catalogOrg) &&
-    enabled && !reload && shared && !effectPending && outcome.observation === "missed" && !outcome.replacement &&
+    enabled && !reload && shared && !effectPending && outcome.observation === "missed" && !aged && !outcome.replacement &&
     (plan.scope_kind === "paired_receiver" || (plan.scope_kind === undefined && plan.environment === "staging")) &&
     agreement.metric === "rehearsal_manifest_available" && agreement.baseline === 0 && agreement.direction === "increase" && agreement.target === 1 &&
     m?.value === 0 && incident?.state === "open" && !incident.repair && !effect && m.record === incident.miss && m.sha256 === incident.miss_sha256 &&
@@ -1587,7 +1589,7 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
     const resume = action === "resume_correction";
     const correct = apply || resume || action === "check_correction";
     if (!enabled || reload || flight.current || readingFile || (action === "reconcile" ? !reconcile :
-        correct ? !correction || (apply || resume ? !shared || outcome.observation !== "missed" || correctionReview !== plan ||
+        correct ? !correction || (apply || resume ? !shared || outcome.observation !== "missed" || aged || correctionReview !== plan ||
           (apply ? effectPending || correction.state !== "available" : correction.state !== "reserved" || resumeHold === plan ||
             (correctionStarted && correctionAttempt?.review !== correction.review_sha256))
           : !effectPending || correction.state === "reserved" || (correctionStarted && correctionAttempt?.review !== correction.review_sha256))
@@ -1736,7 +1738,7 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
         (!correctionStarted || correctionAttempt?.review === correction.review_sha256) ?
         <Button small busy={busy} disabled={!enabled || reload || readingFile} onClick={() => void submit("check_correction")}>Check correction status</Button> :
         <p>Refresh evidence for the original move to recover the exact status.</p>}
-    </> : shared && outcome.observation === "missed" && correction?.state === "available" ? <>
+    </> : shared && outcome.observation === "missed" && !aged && correction?.state === "available" ? <>
       <p>The Hub can apply the enrolled correction to this isolated rehearsal. If you repair it yourself, use the manual reference below.</p>
       <Button small busy={busy} disabled={!enabled || reload || readingFile} onClick={() => setCorrectionReview(plan)}>Review local correction</Button>
       {correctionReview === plan && enabled && !reload ? <ConfirmDialog title="Apply this local correction?"

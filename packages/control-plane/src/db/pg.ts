@@ -9,7 +9,7 @@
 // is there) sees every earlier commit and is never interleaved with another server's. A single statement needs no lock.
 import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from "node:worker_threads";
@@ -155,6 +155,8 @@ export class PgDatabase {
   private depth = 0;
   private closed = false;
   private asked = 0;
+  /** The newest audit row this Hub has seen in the database; null until its tables are there. Every writer only adds newer ones. */
+  private mark: number | null = null;
 
   /** Connects, or throws one sentence that names the host and database and never the password. */
   constructor(url: string, o: { readonly?: boolean } = {}) {
@@ -224,8 +226,20 @@ export class PgDatabase {
       catch (e) { this.disconnect(); throw e; }
       this.depth++;
       try {
-        if (!inner) this.raw(`select pg_advisory_xact_lock(${WRITER_LOCK})`, []);
+        let seen: number | null = null;
+        if (!inner) {
+          if (this.mark === null) this.raw(`select pg_advisory_xact_lock(${WRITER_LOCK})`, []);
+          else {
+            seen = Number(this.raw(`select pg_advisory_xact_lock(${WRITER_LOCK}), coalesce(max(id), 0) from actions`, []).rows[0]?.[1] ?? 0);
+            if (seen < this.mark) this.stopBehind();
+          }
+        }
         const out = f(...a);
+        // read again before the commit, so the mark covers the rows this transaction writes: losing exactly those is seen too
+        if (!inner && this.mark !== null) {
+          try { seen = Number(this.raw("select coalesce(max(id), 0) from actions", []).rows[0]?.[0] ?? 0); }
+          catch (e) { if ((e as { code?: string }).code !== "25P02") throw e; } // a statement failed earlier and was caught: the commit below undoes it all
+        }
         if (inner) this.raw(`release savepoint ${point}`, []);
         else {
           try { this.raw("commit", []); }
@@ -233,6 +247,7 @@ export class PgDatabase {
             this.disconnect();
             throw Object.assign(new Error("Commit outcome unknown. Reconcile before retrying.", { cause }), { code: "commit_unknown" });
           }
+          if (seen !== null) this.mark = seen; // only what a committed transaction saw or wrote
         }
         return out;
       } catch (e) {
@@ -244,6 +259,21 @@ export class PgDatabase {
       } finally { this.depth--; }
     };
     return Object.assign(run, { deferred: run, immediate: run, exclusive: run });
+  }
+  /** The database holds less than this Hub has already read from it: a failover to a copy that was behind, or an older copy loaded under it. Leases,
+   *  results and holds recorded since may be gone, so everything stops, as after a restore, until a person looks and lifts the stop. Written inside the
+   *  caller's transaction, under the writer's lock. A Hub that restarted after the failover has no earlier reading and cannot tell. */
+  private stopBehind(): void {
+    const why = "The database this Hub uses went back to an earlier state, as after a failover to a copy that was behind. Recorded work may be missing. Check what is queued and what ran, then lift this stop.";
+    const at = new Date().toISOString();
+    const row = this.send("select detail from actions where kind = 'hub.queue_settings' and target = '*' order by id desc limit 1", []).rows[0]?.[0];
+    let held: { halted?: unknown; max_open?: unknown } = {};
+    try { held = JSON.parse(String(row ?? "{}")) as typeof held; } catch { /* an unreadable setting already reads as halted */ }
+    const ours = held.halted !== true; // lifting this stop never lifts a halt a person set
+    this.send("insert into stops (id, kind, target, org_id, reason, stopped_by, stopped_at, reached, lifted_at, lifted_by) values (?, 'all', '*', null, ?, 'service:hub', ?, ?, null, null)",
+      [randomUUID(), why, at, JSON.stringify({ gates: 0, boxes: 0, items: 0, not_reached: [], still_alive: [], halt_set: ours })]);
+    if (ours) this.send("insert into actions (ts, actor, kind, target, result, detail, org_id) values (?, 'service:hub', 'hub.queue_settings', '*', 'ok', ?, null)",
+      [at, JSON.stringify({ halted: true, reason: why, max_open: held.max_open ?? null })]);
   }
   /** Applies the migrations this database has not had, each in the order of the journal. Two servers starting at once take turns. */
   migrate(entries: { tag: string; when: number; sql: string }[], once: readonly string[] = PG_LOCAL_REPOS): void {
@@ -258,6 +288,7 @@ export class PgDatabase {
       }
       if (last === 0) for (const s of once) this.raw(s, []);
     })();
+    if (once === PG_LOCAL_REPOS) this.mark = 0; // the Hub's own tables are there from here on
   }
   /** Probe the actual session, including a table read. A demoted primary may still answer select 1.
    * Drop a stalled or read-only session so the next request resolves the writer endpoint again. */

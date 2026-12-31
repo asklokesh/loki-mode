@@ -181,3 +181,58 @@ export function withholdGithubTokens(
   env["GIT_SSH_COMMAND"] = "false";
   return present;
 }
+
+// ---- How far the code host sign-in reaches ----
+// The host alone can narrow a sign-in to one repository (a fine-grained token, or a GitHub App installation limited to it). Loki cannot narrow
+// one after it was made, so it says what can be read of it and, when a person asks, refuses one that reaches further. No token value is read.
+export type HostGh = (args: string[]) => { ok: boolean; out: string; err: string };
+export interface CodeHostAccess {
+  repo: string;
+  kind: "classic" | "app_installation" | "not_listed";
+  /** the scopes the host states for a classic or sign-in token; null when it states none */
+  scopes: string[] | null;
+  /** how many repositories an app installation holds; null when the host does not say */
+  repository_count: number | null;
+  /** the signed-in account's role on the repository, as the host reports it */
+  role: string[];
+  /** each way the sign-in is known to reach further than this repository */
+  wider: string[];
+  say: string;
+}
+/** LOKI_GITHUB_ACCESS=repo: a person asks for a sign-in no wider than the repository being worked on. Unset, nothing is refused. */
+export const repoAccessRequired = (env: Record<string, string | undefined> = process.env): boolean => env["LOKI_GITHUB_ACCESS"] === "repo";
+export const NARROW_HOW = "To narrow it, make a fine-grained token at the code host limited to that one repository (Contents and Pull requests: read and write; Issues: read), then sign gh in with it: gh auth login --with-token.";
+
+/** Null when the repository cannot be read with this sign-in. */
+export function codeHostAccess(repo: string, gh: HostGh): CodeHostAccess | null {
+  const r = gh(["api", "-i", `repos/${repo}`]);
+  if (!r.ok) return null;
+  const cut = /\r?\n\r?\n/.exec(r.out);
+  if (!cut) return null;
+  const head = r.out.slice(0, cut.index);
+  let role: string[] = [];
+  try {
+    const p = (JSON.parse(r.out.slice(cut.index)) as { permissions?: Record<string, unknown> }).permissions ?? {};
+    role = ["admin", "maintain", "push", "triage", "pull"].filter((k) => p[k] === true);
+  } catch { return null; }
+  const account = role.length ? ` The account's role on it: ${role.join(", ")}.` : "";
+  const stated = /^x-oauth-scopes:[ \t]*(.*?)\r?$/im.exec(head);
+  if (stated) {
+    const scopes = stated[1]!.split(",").map((x) => x.trim()).filter(Boolean);
+    const wider = scopes.filter((x) => !x.startsWith("read:")).map((x) => x === "repo" ? "the repo scope reaches every repository this account can reach, public and private"
+      : x === "public_repo" ? "the public_repo scope reaches every public repository this account can write"
+      : `the ${x} scope is not limited to one repository`);
+    return { repo, kind: "classic", scopes, repository_count: null, role, wider,
+      say: `The code host sign-in for ${repo} has the scopes: ${scopes.join(", ") || "none"}. A token with scopes is not limited to one repository.${account}` };
+  }
+  const app = gh(["api", "installation/repositories", "--jq", "[.total_count, .repositories[0].full_name] | @tsv"]);
+  const [total, first] = app.ok ? app.out.split("\t") : [];
+  if (app.ok && /^\d+$/.test(total ?? "")) {
+    const n = Number(total), only = n === 1 && (first ?? "").toLowerCase() === repo.toLowerCase();
+    return { repo, kind: "app_installation", scopes: null, repository_count: n, role,
+      wider: only ? [] : [`the app installation holds ${n} repositories`],
+      say: `The code host sign-in is an app installation token holding ${n} ${n === 1 ? "repository" : "repositories"}${only ? `, which is ${repo} alone` : ""}. The host does not list its permissions here.` };
+  }
+  return { repo, kind: "not_listed", scopes: null, repository_count: null, role, wider: [],
+    say: `The code host states no scopes for this sign-in and does not list which repositories it reaches, so whether it is limited to ${repo} cannot be read. Check the token's settings at the code host.${account}` };
+}

@@ -12,8 +12,8 @@ import { SAML, ValidateInResponseTo } from "@node-saml/node-saml";
 import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
 import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, inviterStill, isProvisioned, isRequired, lastTest, mayTakeIn, newToHub, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, SETTINGS_UNREADABLE, turnOn, unreadableSettings, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
-import { apiTokens, hubBrowsers, memberships, orgInvites, orgs, ssoRequests, teams, users } from "../../db/schema.ts";
-import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, tokenScopesNow, USER_ID, leftByPerson } from "../../db/tenancy.ts";
+import { apiTokens, hubBrowsers, memberships, orgInvites, orgs, ssoRequests, teamRepos, teams, users } from "../../db/schema.ts";
+import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, tokenScopesNow, USER_ID, leftByPerson, leftByRepos, orgRepos, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit, recordAction } from "../audit.ts";
 import { cameTo, hubAddress, mayMakeSignIn } from "./door.ts";
@@ -22,6 +22,7 @@ import { heldTo, holdTo } from "../../db/company.ts";
 import { listEndpoints, policyFor, setCheckerCount, setEndpoint } from "../../db/endpoints.ts";
 import { actorLabel, currentActor, signedInPage } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
+import { stopRepoScan } from "./org_ready.ts";
 
 const COOKIE = "loki_sign_in", REQUEST_MS = 600_000, MAX_ANSWER = 512_000;
 const hash = (v: string): string => createHash("sha256").update(v).digest("base64url");
@@ -314,6 +315,31 @@ export function mount(ctx: RouteCtx): void {
     const org = c.req.param("id");
     const repo = typeof b?.repo === "string" ? b.repo.trim() : "";
     return change(c, "tenancy.org.repos", org, `${org} ${repo}`.slice(0, 300), () => { addProjectRepos(db, { orgId: org, repos: [repo] }); return { orgs: orgsSeen() }; });
+  });
+  // Disconnects a repository from one organisation. Its queued and running items are held and lose their lease, so a runner stops its run at its
+  // next check-in; a scan reading it is ended. The answer lists what stays. The Hub's owner only, as for adding one.
+  app.delete("/v1/orgs/:id/repos", (c) => {
+    const a = currentActor();
+    if (a && a.kind !== "owner") return c.json({ error: "only the Hub's owner disconnects a repository", code: "role_cannot" }, 403);
+    const org = c.req.param("id"), repo = (c.req.query("repo") ?? "").trim().toLowerCase();
+    return change(c, "tenancy.org.repos.remove", org, `${org} ${repo}`.slice(0, 300), () => {
+      let running = 0;
+      db.$client.transaction(() => {
+        if (ownerOrg(db) === org) throw new TenancyError(`${org} holds every repository no other organisation has, so taking one out of its list stops none of its work. Cancel its items instead.`);
+        const held = storeWorkspaceOrgs(db)?.find((o) => o.id === org);
+        if (!held || !orgRepos(db, org).includes(repo)) throw new TenancyError(`${repo || "that"} is not a repository of ${org}`);
+        running = Number((ctx.sqlite!.query("select count(*) n from queue_items where org_id = ? and lower(repo) = ? and state = 'leased'").get(org, repo) as { n: number }).n);
+        saveWorkspaceOrgs(db, [{ ...held, projects: held.projects.map((p) => ({ ...p, repos: p.repos.filter((r) => r.toLowerCase() !== repo) })) }]);
+        // a repository that left the organisation leaves its teams too
+        db.delete(teamRepos).where(and(eq(teamRepos.orgId, org), eq(teamRepos.repo, repo))).run();
+      }).immediate();
+      const scans = stopRepoScan(ctx.sqlite!, org, repo);
+      const stopped = [
+        ...(running ? [`${running} running item(s) lost their lease: a runner that can reach this Hub stops its run at its next check-in.`] : []),
+        ...(scans.stopped ? ["The scan reading it was stopped."] : []),
+      ];
+      return { orgs: orgsSeen(), repo, stopped, not_reached: scans.missed, remains: leftByRepos(db, org, [repo]) };
+    });
   });
   // ---- who is here, last seen and spent this month, for everyone (S14) ----
   app.get("/v1/org/people", (c) => {

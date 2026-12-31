@@ -166,6 +166,9 @@ The profile runs one Control Plane on a SQLite file, persistence on. Sign-in thr
 identity provider inside your network works there; a Postgres store and several
 Control Planes are set up with the Hub chart (docs/control-plane-container.md).
 
+To carry the images and the chart in, and to check the cluster before installing, use
+`deploy/helm/cluster.py` ([how](../deploy/helm/README.md#install-with-no-network)).
+
 `deploy/helm/autonomi/values-airgap.yaml`, layered on `values-enterprise.yaml`,
 installs the Control Plane only (no worker). Every outbound reach we found at
 install or start, and what the profile does about each:

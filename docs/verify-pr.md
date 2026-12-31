@@ -305,6 +305,13 @@ What lands is the pull request merged with its target, so a label never holds fo
   says which one moved. A later commit or a moved target voids a result too: run it again.
 - A single PR check does not cover the combined revision. Use the separate queue job below.
 
+### Callers of a changed workflow or action
+
+When a pull request changes a reusable workflow or an action, Loki looks for its callers in the repositories connected with `loki knowledge add`. A caller
+that the change would break holds the result at NOT PROVEN. A caller on a pinned version, or on another tag or branch, does not follow the merge, so it is
+only noted. The published result gives counts and names no other repository; run the check on your own machine to see which ones. With no connected
+repository, callers are not checked, and the result says so when the change removes or requires something.
+
 ### A finding Loki's own review left open
 
 When Loki opened or worked on the pull request, its newest receipt comment there is read (one written by the pull request's
@@ -435,7 +442,7 @@ jobs:
   loki:
     if: github.event_name == 'pull_request'
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.122.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.123.0
   queue:
     name: ${{ github.event_name == 'merge_group' && 'Loki verify' || 'Queue only' }}
     if: github.event_name == 'merge_group'
@@ -446,7 +453,7 @@ jobs:
       - name: Install Loki Mode
         run: |
           cd "$RUNNER_TEMP"
-          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.122.0 bun@1.3.13
+          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.123.0 bun@1.3.13
           echo "$RUNNER_TEMP/loki/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Check the combined revision
         env:

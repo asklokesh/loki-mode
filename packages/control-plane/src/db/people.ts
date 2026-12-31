@@ -10,7 +10,7 @@ import { secretShapedName } from "../../../../loki-ts/src/util/credential_env.ts
 import { hasColumn, hasTable, type Db } from "./migrate.ts";
 import { actions, apiTokens, identities, memberships, orgs, ssoProviders, teamMembers, teams, users, orgInvites } from "./schema.ts";
 import { teamJoined } from "./company.ts";
-import { createToken, removeMembership, setMembership, TenancyError, withdrawConsent, USER_ID, type CreatedToken } from "./tenancy.ts";
+import { createToken, OLD_LEASE, removeMembership, setMembership, TenancyError, withdrawConsent, USER_ID, type CreatedToken } from "./tenancy.ts";
 
 export const SESSION_MS = 12 * 3_600_000;
 /** The roles a provider can give, strongest first. Owner is never one: only the Hub's owner makes an owner. */
@@ -400,9 +400,9 @@ function endWork(db: Db, orgId: string, userId: string, at: Date, sqlite: Db["$c
       sqlite.query("update queue_items set state = 'failed', lease_token_sha256 = null, lease_expires_at = null, finished_at = ?, updated_at = ?, last_error = ? where id = ?").run(stamp, stamp, ACCESS_ENDED, id);
       continue;
     }
-    sqlite.query("update queue_items set state = 'queued', lease_owner = null, lease_token_sha256 = null, lease_expires_at = null, updated_at = ?, held_reason = ?, held_cause = 'unknown_act', held_at = ? where id = ?")
-      .run(stamp, ACCESS_ENDED, stamp, id);
-    db.insert(actions).values({ ts: stamp, actor: "service:tenancy", orgId, kind: "queue.hold", target: id, result: "held", detail: JSON.stringify({ cause: "unknown_act", reason: ACCESS_ENDED }) }).run();
+    const held = sqlite.query("update queue_items set state = 'queued', lease_owner = null, lease_token_sha256 = null, lease_expires_at = null, updated_at = ?, held_reason = ? || " + OLD_LEASE + ", held_cause = 'unknown_act', held_at = ? where id = ? returning held_reason")
+      .get(stamp, ACCESS_ENDED, stamp, id) as { held_reason: string };
+    db.insert(actions).values({ ts: stamp, actor: "service:tenancy", orgId, kind: "queue.hold", target: id, result: "held", detail: JSON.stringify({ cause: "unknown_act", reason: held.held_reason }) }).run();
   }
   return kept;
 }

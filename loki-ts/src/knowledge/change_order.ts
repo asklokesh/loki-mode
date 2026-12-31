@@ -44,7 +44,8 @@ export function unavailableCalls(others: readonly { name: string }[]): Edge[] {
 }
 
 /** The calls between a program's repositories, by its own names for them. Read all traces connected to their main checkouts. */
-export async function programCalls(home: string, others: readonly { name: string; path: string }[], env: NodeJS.ProcessEnv = process.env): Promise<Edge[]> {
+export async function programCalls(home: string, others: readonly { name: string; path: string }[], env: NodeJS.ProcessEnv = process.env,
+    at: Readonly<Record<string, Pick<RepoRef, "base" | "moves">>> = {}): Promise<Edge[]> {
   if (others.length === 0) return [];
   const { openLayer, mainCheckout } = await import("./knowledge.ts");
   const refs: RepoRef[] = [], locations = new Map<string, string>();
@@ -53,7 +54,7 @@ export async function programCalls(home: string, others: readonly { name: string
     try { dir = realpathSync(path); } catch { /* declaredBy reports the missing checkout */ }
     const main = mainCheckout(dir) ?? dir;
     const identity = parseRemote(readOriginUrl(dir) ?? "")?.segments.join("/") ?? (name.includes("/") ? name : basename(main));
-    refs.push({ name, dir, identity });
+    refs.push({ name, dir, identity, ...at[name] });
     locations.set(dir, name);
     locations.set(main, name);
   }
@@ -73,7 +74,10 @@ export async function programCalls(home: string, others: readonly { name: string
 export function joinCalls(before: readonly Edge[], after: readonly Edge[]): Edge[] {
   const key = (e: Edge): string => `${e.from}\0${e.to}\0${e.kind}\0${e.name}\0${e.path}\0${JSON.stringify(e.incompleteFor)}`;
   const known = new Set(before.map(key));
-  return [...before, ...after.filter((e) => !known.has(key(e)))];
+  // Whether a call would fail is true of the latest trees only, unless they could not be read.
+  const read = !after.some((e) => e.path === "knowledge");
+  const kept = read ? before.filter((e) => e.kind !== "workflow_break") : before;
+  return [...kept, ...after.filter((e) => !known.has(key(e)))];
 }
 
 export interface OrderedPart {

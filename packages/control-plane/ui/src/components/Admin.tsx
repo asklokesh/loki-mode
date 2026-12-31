@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 import type { AllowedEndpoint, AuditFilter, AuditPage, AuditRecord, Retention, Tenant, TokenRow } from "../api";
 import { pulse } from "../lib/pulse";
 import { actionFailure, outcomeUnknown } from "../lib/data";
-import { ago, day, ORG_CLI, tokenState } from "../lib/model";
+import { ago, AT_HUB_STORE, day, ORG_CLI, tokenState } from "../lib/model";
 import { Button, ConfirmDialog, TextField, toast, CopyButton } from "./Controls";
 import { DataTable, FilterBar, type Column, usePhone } from "./Table";
 import { Empty, Tag, Time } from "./Status";
@@ -137,16 +137,17 @@ export function RetentionForm({ retention, onSet }: { retention: Retention; onSe
 
 // ---- organisations ----
 /** onAdd and onRepo are null for an admin, who sees their own organisation; only the Hub's owner makes one. */
-export function Tenants({ tenants, onAdd, onRepo }: { tenants: readonly Tenant[]; onAdd: ((id: string, name: string) => Promise<void>) | null; onRepo: ((id: string, repo: string) => Promise<void>) | null }) {
+export function Tenants({ tenants, onAdd, onRepo, onRemove = null }: { /** answers with what was stopped and what stays */ onRemove?: ((id: string, repo: string) => Promise<string[]>) | null; tenants: readonly Tenant[]; onAdd: ((id: string, name: string) => Promise<void>) | null; onRepo: ((id: string, repo: string) => Promise<void>) | null }) {
   const [name, setName] = useState("");
   const [repos, setRepos] = useState<Record<string, string>>({});
+  const [ask, setAsk] = useState<{ id: string; repo: string } | null>(null), [left, setLeft] = useState<{ repo: string; lines: string[] } | null>(null);
   const phone = usePhone();
   const { busy, run } = useDo();
   const id = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
   const cols: Column<Tenant>[] = [
     { key: "name", label: "Organisation", w: 180, cell: (t) => <span className="lk-line"><b className="lk-name">{t.name}</b>{t.owner ? <Tag>Yours</Tag> : null}</span> },
     { key: "people", label: "People", w: 90, num: true, cell: (t) => t.people },
-    { key: "repos", label: "Repositories", cell: (t) => <span className="lk-cut">{t.repos.length ? `${t.repos.slice(0, 6).join(", ")}${t.repos.length > 6 ? ` and ${t.repos.length - 6} more` : ""}` : t.owner ? "Every repository no other one has" : "None yet"}</span> },
+    { key: "repos", label: "Repositories", cell: (t) => onRemove && !t.owner && t.repos.length ? <>{t.repos.map((r) => <p key={r} className="lk-line"><span className="lk-long">{r}</span><Button small kind="plain" disabled={busy} aria-label={`Disconnect ${r} from ${t.name}`} onClick={() => setAsk({ id: t.id, repo: r })}>Disconnect</Button></p>)}</> : <span className="lk-cut">{t.repos.length ? `${t.repos.slice(0, 6).join(", ")}${t.repos.length > 6 ? ` and ${t.repos.length - 6} more` : ""}` : t.owner ? "Every repository no other one has" : "None yet"}</span> },
     { key: "add", label: "", w: 220, cell: (t) => (onRepo && !t.owner ? (
       <form className="lk-line" onSubmit={(e) => { e.preventDefault(); const v = repos[t.id] ?? ""; if (v.trim() && !busy) void run(async () => { await onRepo(t.id, ownerName(v) ?? v.trim()); setRepos({ ...repos, [t.id]: "" }); return "Added. Its work belongs to this organisation now."; }); }}>
         <input className="lk-in" aria-label={`Add a repository to ${t.name}`} placeholder="owner/name" autoCapitalize="none" spellCheck={false} value={repos[t.id] ?? ""} onChange={(e) => setRepos({ ...repos, [t.id]: e.target.value })} />
@@ -168,6 +169,10 @@ export function Tenants({ tenants, onAdd, onRepo }: { tenants: readonly Tenant[]
           <Button type="submit" disabled={busy || !id}>Add it</Button>
         </form>
       ) : <p className="lk-f2 lk-sm">Only the owner of this Hub adds an organisation or moves a repository into one.</p>}
+      {ask && onRemove ? <ConfirmDialog title={`Disconnect ${ask.repo}?`} say="It leaves this organisation. A runner working on it stops at its next check-in with this Hub. What stays is listed afterwards." verb="Disconnect" busy={busy} onClose={() => setAsk(null)}
+        onConfirm={() => void run(async () => { const lines = await onRemove(ask.id, ask.repo); setLeft({ repo: ask.repo, lines }); setAsk(null); return `${ask.repo} is disconnected.`; })} /> : null}
+      {left?.lines.length ? <div role="status"><p>After disconnecting {left.repo}:</p><ul className="lk-long">{left.lines.map((x) => <li key={x}>{x}</li>)}</ul></div> : null}
+      <p className="lk-f2 lk-sm">{onRemove ? "From a terminal, run" : "To take a repository out of an organisation, run"} <code>loki control tenancy org repos &lt;org&gt; --remove owner/name</code> {AT_HUB_STORE}. The command says what stays.</p>
     </section>
   );
 }
@@ -190,8 +195,8 @@ export function Tokens({ tokens }: { tokens: readonly TokenRow[] }) {
       <h2>Keys for programs</h2>
       <details>
         <summary>Replace or revoke a key</summary>
-        <p className="lk-f2">If a program still needs access after its key expires or is revoked, create a replacement on the Hub's machine with <code>{ORG_CLI.tokens}</code> and update the program. Save the new key when it appears. The Hub shows it only once.</p>
-        <p className="lk-f2">To revoke a key, run <code>loki control tenancy token revoke &lt;id|name&gt;</code> on the Hub's machine.</p>
+        <p className="lk-f2">If a program still needs access after its key expires or is revoked, create a replacement with <code>{ORG_CLI.tokens}</code> {AT_HUB_STORE}. Then update the program. Save the new key when it appears. The Hub shows it only once.</p>
+        <p className="lk-f2">To revoke a key, run <code>loki control tenancy token revoke &lt;id|name&gt;</code> {AT_HUB_STORE}.</p>
       </details>
       <DataTable label="Keys for programs" columns={cols} rows={[...tokens]} rowId={(t) => t.id} flush summary={(t) => ({ title: t.name, facts: `${TOKEN_WORD[tokenState(t)]}, last used ${t.last_used_at ? ago(t.last_used_at) : "never"}` })} empty={<Empty small icon="key" title="No key yet">No program has a key to this organisation.</Empty>} />
     </section>

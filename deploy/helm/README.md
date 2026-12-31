@@ -136,6 +136,55 @@ runs without a bearer token:
   only once the file is copied, since Helm then deletes the claim and the file in
   it (unless `persistence.controlDb.retainOnUninstall` keeps the claim).
 
+## Install with no network
+
+`deploy/helm/cluster.py` (Python 3, run as `python3 -I`) carries an install across. It is written from the chart and the commands; it has not been run
+against a cluster or a registry.
+
+On a computer with a route out (helm and docker), list the images your values render, then make a bundle. Leave `values-airgap.yaml` out here: it
+refuses to render until your registry is named, and `load` writes those values for you. Name the platform your nodes run.
+
+```bash
+python3 -I deploy/helm/cluster.py images --chart deploy/helm/autonomi -f deploy/helm/autonomi/values-enterprise.yaml --set secrets.existingSecret=loki-control
+python3 -I deploy/helm/cluster.py bundle loki-bundle --platform linux/amd64 --chart deploy/helm/autonomi \
+  -f deploy/helm/autonomi/values-enterprise.yaml --set secrets.existingSecret=loki-control
+```
+
+`--chart` also takes the packaged chart of a release (`loki-mode-chart-X.Y.Z.tgz`). The folder holds the images (`images.tar`), the packaged chart,
+the tool itself, `bundle.json` and `SHA256SUMS`. It holds no values file and no secret. Copy your values files (and, for an air-gapped install,
+`values-enterprise.yaml` and `values-airgap.yaml`) across with it.
+
+Inside, with docker signed in to your registry:
+
+```bash
+python3 -I loki-bundle/cluster.py load loki-bundle --registry registry.example.internal/loki     # checks, loads, pushes, writes mirror-values.yaml
+python3 -I loki-bundle/cluster.py check --context NAME --namespace loki --release loki --chart loki-bundle/autonomi-X.Y.Z.tgz \
+  -f values-enterprise.yaml -f values-airgap.yaml -f mirror-values.yaml --set secrets.existingSecret=loki-control
+```
+
+When `check` sees nothing in the way and was given no `--set`, it ends with the `helm` command to run. With `--set`, as above, it prints no command,
+because a value may be a key: run `helm install` with the same arguments you gave `check`.
+
+## Check before an install or an upgrade
+
+```bash
+python3 -I deploy/helm/cluster.py check --context NAME --namespace autonomi --release autonomi --chart deploy/helm/autonomi \
+  -f my-values.yaml --copy copy-20260101
+```
+
+It changes nothing: it reads the cluster, renders with `helm --dry-run=server`, and asks the cluster to try the objects without saving them. It prints
+`STOP` for what is in the way (and exits 1), `WARN` for what you should know, and `NOT CHECKED` for what it cannot see. It looks at:
+
+- the Kubernetes version, unknown kinds, your account's permissions, the Secrets and keys the pods name, claims and storage classes;
+- what the cluster itself refuses (immutable fields, admission rules). On an upgrade each object the release already has is tried as a merge patch
+  from the running manifest to the new one. That is close to what `helm upgrade` sends, not identical;
+- for an upgrade: a move to an older chart or Hub image version, a claim or Secret the upgrade would delete, a Hub record that would be left behind (another
+  claim or another file on it; another database Secret is a `WARN`, because the addresses are not read), keys kept inside the
+  running pod, a changed token, values of the running release that this upgrade would not set, and, with `--copy`, that your copy matches its checksum.
+
+It cannot read a version from a digest or from a tag that is not one, so it says `NOT CHECKED` when such a Hub image changes. It cannot see whether every node can pull the images, whether NetworkPolicy is enforced, or whether an outside database answers. Your account needs to
+read Secrets in the namespace (Helm keeps releases there); `check` prints key names only.
+
 ## Upgrade
 
 Chart 0.3.0 uses `/live` for Hub liveness and `/ready` for readiness. Keep
@@ -160,7 +209,7 @@ Chart 0.2.0 changes two defaults. Read this before upgrading from 0.1.0:
 In job mode an upgrade that changes a value or the image starts a new Job, because
 Kubernetes does not let a Job's pod be changed.
 
-Copy the Hub first ([Back up and restore](#back-up-and-restore)). A new version changes the database when it starts, and `helm rollback` puts back the
+Run [the check](#check-before-an-install-or-an-upgrade) first. Copy the Hub first ([Back up and restore](#back-up-and-restore)). A new version changes the database when it starts, and `helm rollback` puts back the
 manifests only, not the database. A Hub from this version on refuses to start on a store a newer version changed; **13.121.1 and earlier do not check**, and
 will start and write to it. Restore the copy before you roll back to one of those.
 

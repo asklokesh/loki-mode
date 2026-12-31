@@ -152,7 +152,8 @@ function SaveFromRun({ sourceId, runId }: { sourceId: string; runId: string }) {
   }, []);
   if (!can) return null;
   return (
-    <div>
+    <details className="lk-sect">
+      <summary className="lk-tap">Save as playbook</summary>
       <TextField label="Playbook name" value={name} onChange={(e) => setName(e.target.value)} />
       <Button busy={busy} disabled={!name.trim() || said?.ok} onClick={() => {
         if (pending.current) return;
@@ -161,6 +162,6 @@ function SaveFromRun({ sourceId, runId }: { sourceId: string; runId: string }) {
           .finally(() => { pending.current = false; setBusy(false); });
       }}>Save as playbook</Button>
       {said ? <Note tone={said.ok ? "ok" : "bad"}>{said.text}</Note> : null}
-    </div>
+    </details>
   );
 }

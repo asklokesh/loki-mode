@@ -776,6 +776,8 @@ export interface Tenant { id: string; name: string; owner: boolean; people: numb
 export const getTenants = (): Promise<{ orgs: Tenant[] }> => get("/v1/orgs");
 export const addTenant = (id: string, name: string): Promise<{ orgs: Tenant[] }> => sendJson("POST", "/v1/orgs", { id, name });
 export const addTenantRepo = (id: string, repo: string): Promise<{ orgs: Tenant[] }> => sendJson("POST", `/v1/orgs/${encodeURIComponent(id)}/repos`, { repo });
+export const removeTenantRepo = (id: string, repo: string): Promise<{ orgs: Tenant[]; stopped: string[]; not_reached: string[]; remains: string[] }> =>
+  sendJson("DELETE", `/v1/orgs/${encodeURIComponent(id)}/repos?repo=${encodeURIComponent(repo)}`, {});
 /** Never a token value or its hash: the server stores only the hash and returns neither. */
 export interface TokenRow { id: string; name: string; org_id: string; user_id: string | null; role: string | null; scopes: string[]; created_at: string; expires_at: string | null; revoked_at: string | null; last_used_at: string | null }
 export const getTokens = (org?: InOrg): Promise<{ org: string; tokens: TokenRow[] }> => get(`/v1/org/tokens${filterQs({}, { org })}`);
@@ -1296,7 +1298,7 @@ export interface ShipLine {
   incident_repo?: string;
   gitops?: { state: "unconfirmed" } | { state: "attempted"; commit: string } |
     { state: "confirmed"; commit: string; build?: string; reported?: { by: string; at: string } };
-  id: string; kind: "deploy" | "rollback" | "accept" | "migration_review" | "yes" | "approval" | "database" | "incident" | "program"; at: string; target: string | null; environment: ShipEnvironment | null; commit: string | null; by: string | null; /** its signature holds on this machine */ trusted: boolean;
+  id: string; kind: "deploy" | "rollback" | "accept" | "migration_review" | "yes" | "approval" | "database" | "incident" | "program" | "recovery"; at: string; target: string | null; environment: ShipEnvironment | null; commit: string | null; by: string | null; /** its signature holds on this machine */ trusted: boolean;
   data: { automatic?: true; observation?: "matches_before"; acceptance?: string | null; expected_deploy?: string; migration_deploy?: string; end?: string; verified?: boolean; rehearsal?: boolean; provider?: string; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { automatic_previous_deploy?: string; ok?: boolean; to?: string | null; /** Loki put the earlier files back and cannot see when they run */ unseen?: boolean; data?: { blocked_before_write?: true; waits?: string[]; failed_migration_deploy?: string; note?: string } } | null; /** what accepting did to the data that waited for it */ data_back?: { note?: string } | null; reason?: string; class?: string; note?: string; link?: string; deploy?: string; accepts?: string; rolled_back_deploy?: string; operator_reported_configuration?: string; held_for?: string; finding?: { plain?: string }; withdrawn?: boolean; /** a yes: where it was said (for example slack:U123); present only when the person is a named approver */ via?: string };
 }
 /** One move or take-back of a change across repositories, as the signed record keeps it (loki-ts/src/ship/program_deploy.ts). A step names the folder it changes; ship is the id of that step's own line. */
@@ -1412,6 +1414,8 @@ export const closeGoalWithoutReplay = ({ item_id, lease_epoch, assignment_sha256
 export const previewGoalClose = (item: string): Promise<{ close_without_replay?: GoalCloseReview }> => postJson(`/v1/queue/items/${encodeURIComponent(item)}/cancel`, { close_without_replay: true });
 export interface OwnGoalItem { id: string; repo: string | null; state: string; held_cause: string | null; lease_expires_at: string | null; updated_at: string; request: { by?: string } | null; /** -100..100, higher first */ priority?: number }
 export const getOpenGoalItems = (): Promise<{ items: OwnGoalItem[]; next_cursor: string | null }> => get("/v1/queue/items?kind=goal&state=queued,leased&limit=200", { fresh: true });
+/** Goals handed to the signed-in person that they have not started. A Hub that does not know the question answers with its whole list, without handed_to. */
+export const getHandedGoals = (): Promise<{ handed_to?: string; items: (OwnGoalItem & { handover?: { from: string; by: string; at: string; reason?: string } })[] }> => get("/v1/queue/items?handed_to=me", { fresh: true });
 export const setItemPriority = (item: string, priority: number): Promise<unknown> => postJson(`/v1/queue/items/${encodeURIComponent(item)}/priority`, { priority });
 export const handOverGoal = (item: string, to: string, reason: string): Promise<unknown> => postJson(`/v1/queue/items/${encodeURIComponent(item)}/handover`, { to, ...(reason ? { reason } : {}) });
 export interface GoalOutputEvidence {

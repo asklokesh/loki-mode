@@ -7,7 +7,7 @@ import { sameOrigin } from "./session_control.ts";
 import { and, asc, desc, eq, inArray, like, sql, type SQL } from "drizzle-orm";
 import type { Context } from "hono";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { readdirSync, realpathSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { hubApproval, hubGoalRequest, outcomeId, programKey, readJson, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
@@ -29,7 +29,7 @@ import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts
 import { displayLabel, holdClassOf, WORDS_PR_NEXT } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { readResult } from "../integrity.ts";
 import { answerStands } from "../answers.ts";
-import { appsDir } from "../spawn.ts";
+import { appsDir, childEnv } from "../spawn.ts";
 import { notLocalSentence, runBaseOf, runFolderOf, wordsFolder } from "../repos.ts";
 import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { requestedOutcomeHistory, requestedRehearsalStages, goalCheckouts, goalInRepo, goalOfChange, goalOutcomeFinish, type GoalView } from "./programs.ts";
@@ -44,6 +44,7 @@ import { probeAllowed, type RouteCtx } from "./index.ts";
 import { proofMissing, proofSaid, toldBy, sigOf, type SigState, everyRow, INDEX_PAGE_MAX, indexFacets, PROOFS, queryIndex, refreshRuns, repoCounts, runsOfPieces, untitled, SORTS, STATES, syncWork, waitingRows, fromQueue, type IndexQuery, type IndexRow } from "../work_index.ts";
 import { actRefusal } from "./decisions.ts";
 import { workDeploymentHistory } from "./ship.ts";
+import { collectProgramOutcome } from "../../../../../loki-ts/src/ship/program_deploy.ts";
 import { damagedRuns } from "../../db/unreadable.ts";
 
 export const WORK_MAX_ATTEMPTS = 50, HIDDEN_EXAMPLES = 5;
@@ -167,6 +168,14 @@ export const SIGN_IN_COMMAND = "claude auth login";
 export interface GoalWait { id: string; kind: "question" | "approval" | "hold" | "plan" | "outcome"; why: string; asked: string | null; run_id: string | null; lines: string[]; /** when it asked; null when only the run it belongs to can say, or nothing does */ since: string | null }
 const goalText = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);
 const goalSentence = (s: string): string => { const said = s.trim().replace(/[.\s]+$/, ""); return `${said.charAt(0).toUpperCase()}${said.slice(1)}${/[?!]$/.test(said) ? "" : "."}`; };
+/** The observer's file the collector last refused, by repository and goal, until a later one is recorded. */
+const refusedReadings = new Map<string, string>();
+/** An overdue reading says nothing about the time since the last one, so it never claims the target was not missed. */
+const readingDueSay = (g: GoalView, lastMissed: boolean): string => {
+  const refused = refusedReadings.get(`${g.repo}/${g.program_id}`);
+  return `A new outcome reading is due. ${lastMissed ? "The last one missed the target and no longer counts." : "The last one no longer counts."}` +
+    (refused ? ` The observer's last file was refused: ${goalSentence(refused)}` : "");
+};
 /** The one decision of what a goal waits for: each open question of its parts, each ask of its ledger nobody answered, and what holds it when nothing else does.
  *  The badge, the sentence and the cards of Needs you all count these, so they are one number. Never empty. */
 export function goalWaits(g: GoalView): GoalWait[] {
@@ -175,7 +184,10 @@ export function goalWaits(g: GoalView): GoalWait[] {
     const where = outcome?.environment ?? g.outcome_breach?.environment;
     return outcome?.state === "missed" || g.outcome_breach ? [{ id: `goal:${g.program_id}:outcome`, kind: "outcome",
       why: `The build ended and the measured target was missed${where ? ` in ${where}` : ""}. Review the evidence and recovery guidance.`,
-      asked: null, run_id: null, lines: [], since: null }] : [];
+      asked: null, run_id: null, lines: [], since: null }]
+      : outcome && "reading_due_at" in outcome && outcome.reading_due_at ? [{ id: `goal:${g.program_id}:reading`, kind: "outcome",
+        why: readingDueSay(g, outcome.state === "stale_missed"),
+        asked: null, run_id: null, lines: [], since: outcome.reading_due_at }] : [];
   }
   const out: GoalWait[] = [], at = (id: unknown): string | null => g.asked_at?.[String(id)] ?? null;
   for (const q of (Array.isArray(g.questions) ? g.questions : []) as Record<string, unknown>[]) {
@@ -947,7 +959,39 @@ const indexed = (r: IndexRow, sig: SigState, missing: string | null | undefined)
   risk: r.risk, harm: r.harm, due_at: r.dueAt, goal_id: r.goalId, hidden: r.hidden === 1,
 });
 
+/** Once a minute, take the signed window the configured observer left for any goal on this machine, so no person has to submit each one.
+ * It reads the observer's file and writes only Loki's own signed record; a report the engine refuses is said once in the server log. */
+function mountOutcomeCollection(ctx: RouteCtx): void {
+  if (ctx.far || !ctx.loopback) return; // the files are on this machine, and one app of the process runs the timers
+  const taken = new Set<string>(), said = new Set<string>();
+  let busy = false;
+  const pass = async (): Promise<void> => {
+    for (const { dir, name: repo } of goalCheckouts(ctx.db, ctx.repoDir)) {
+      let names: string[];
+      try { names = readdirSync(join(dir, ".loki", "milestones")); } catch { continue; }
+      for (const name of names) {
+        const program = /^([a-f0-9]{16})\.json$/.exec(name)?.[1];
+        if (!program) continue;
+        const got = await collectProgramOutcome(dir, program, childEnv(), (digest) => taken.has(`${dir}/${program}/${digest}`));
+        if (!got) continue;
+        if (got.state === "admitted") { taken.add(`${dir}/${program}/${got.digest}`); refusedReadings.delete(`${repo}/${program}`); }
+        else refusedReadings.set(`${repo}/${program}`, got.say);
+        const line = `loki-control: outcome of goal ${program}: ${got.say}`;
+        if (!said.has(line)) { said.add(line); process.stdout.write(`${new Date().toISOString()} ${line}\n`); }
+      }
+    }
+  };
+  const timer = setInterval(() => {
+    if (busy) return;
+    busy = true;
+    void pass().catch((e: unknown) => { process.stderr.write(`loki-control: collecting outcomes failed: ${e instanceof Error ? e.message : String(e)}\n`); }).finally(() => { busy = false; });
+  }, 60_000);
+  timer.unref();
+  ctx.onClose?.(() => clearInterval(timer));
+}
+
 export function mount(ctx: RouteCtx): void {
+  mountOutcomeCollection(ctx);
   const { app, db } = ctx;
   // This Hub can act on a run: its folder, the base its worktree was cut from, or a queue a runner of its repository takes from.
   const canReach = (at: { source_id: string; run_id: string }): boolean => runFolderOf(db, at.source_id, at.run_id) !== null || runBaseOf(db, at.source_id, at.run_id) !== null

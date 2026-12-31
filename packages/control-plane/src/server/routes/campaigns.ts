@@ -236,6 +236,7 @@ function tick(sqlite: Database, id: string, now: string, lim: QueueLimits): void
       ? enqueue(sqlite, { kind: "task", ref: `task:${c.id}:${it.seq}`, repo: it.repo, request: { ...pr, campaign: c.id, path: it.path }, dedupe_key: key }, { now: new Date(now), limits: lim, internal: { changeId: it.change_id ?? itemChangeId(c.id, it.seq) } })
       : enqueue(sqlite, { kind: "start", ref: it.ref, repo: it.repo, request: { ...pr, campaign: c.id }, dedupe_key: key }, { now: new Date(now), limits: lim });
     if (r.status === 429) return;
+    if (r.body.code === "region_pinned") continue; // the item stays pending: it is not a failed one
     const q = r.body.item as { id: string; change_id: string | null; dedupe_key: string | null; state: string } | undefined;
     if ((r.status === 201 || r.status === 200) && q && q.dedupe_key === key) {
       sqlite.query("update campaign_items set state = 'queued', queue_item_id = ?, change_id = ?, runs = runs + 1, updated_at = ? where campaign_id = ? and seq = ?").run(q.id, q.change_id, now, c.id, it.seq);

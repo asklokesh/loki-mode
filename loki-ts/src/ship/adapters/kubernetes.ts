@@ -176,6 +176,8 @@ export const kubernetesDeploy: DeployProvider = {
   rehearsal: false,
   guardedRollback: () => true,
   owns,
+  serving: async (r) => await owns(r) ? { commit: r.commit, confirmed: true, note: "the Deployment runs this installation with every replica available" }
+    : { confirmed: false, note: "the Deployment does not show this installation with every replica available" },
   deploy: deployImage,
   rollback: (r) => setImage(r, true),
   plan: planImage,

@@ -391,6 +391,8 @@ export const isOrgTab = (s: string | undefined): s is OrgTab => ORG_TABS.some(([
 /** Whether these pages are for the person signed in: the Hub's owner, or somebody whose role holds org:admin. The server refuses the rest as well; this keeps a
  *  person who may not use them from being shown a way in. */
 export const mayAdminister = (who: WhoAmI | null): boolean => who?.kind === "owner" || (who?.scopes ?? []).includes("org:admin");
+/** Where those commands must run. Without the Hub's own store setting they read the default file, which may not be what the Hub uses. */
+export const AT_HUB_STORE = "on the Hub's machine, with the same LOKI_CONTROL_DB (or --db) the Hub runs with";
 /** The terminal command that does what a page does not. */
 export const ORG_CLI: Record<"members" | "tokens", string> = {
   members: "loki control tenancy member add <org> <user> --role <owner|admin|operator|member|viewer>",

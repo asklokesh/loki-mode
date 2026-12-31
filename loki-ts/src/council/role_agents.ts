@@ -43,7 +43,8 @@ export function loadReviewStageAgent(repoDir: string, env: NodeJS.ProcessEnv = p
 }
 
 // Review provider selection (moved from engine10/stages/xreview.ts to keep the engine core inside its line budget).
-export type ReviewProvider = "claude";
+// A named reviewer is claude. With none named, the run's own provider reviews (engine10/stages/xreview.ts), so the type holds every provider.
+export type ReviewProvider = "claude" | "opencode" | "codex" | "gemini" | "loki";
 export const asProvider = (v: string | undefined): ReviewProvider | null => { const s = v?.trim().toLowerCase(); return s === "claude" ? s : null; }; export const isOff = (v: string | undefined): boolean => /^(off|none|false|0)$/i.test(v?.trim() ?? "");
 /** Explicit setting: env wins over loki.yaml top-level `review:`. A provider, "off", or undefined (nothing set). */
 export function explicitReview(repoDir: string, env: NodeJS.ProcessEnv): ReviewProvider | "off" | undefined {

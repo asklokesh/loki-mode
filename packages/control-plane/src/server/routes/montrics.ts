@@ -17,9 +17,10 @@ import { parseOnce, signedRecordProblem } from "../../../../../loki-ts/src/util/
 import { lastDays, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import { within, type View } from "../../db/company.ts";
 import type { Db } from "../../db/migrate.ts";
-import { events, looks, montricsSettings, orgs, runs, scorecards, teamRepos } from "../../db/schema.ts";
+import { actions, events, looks, montricsSettings, orgs, runs, scorecards, teamRepos } from "../../db/schema.ts";
+import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { actorLabel } from "../actor.ts";
-import { audit } from "../audit.ts";
+import { audit, recordAction } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
 import { address, deliveryBaseline, factsOf, ruleFor, removedRuns, type MontricsFacts } from "../montrics_facts.ts";
 import { lastCheck } from "./drift.ts";
@@ -103,7 +104,7 @@ const namesOn = (db: Db, orgIds: readonly string[]): boolean => {
   return orgIds.every((o) => on.has(o));
 };
 
-interface Asked { view: View | undefined; scope: Scope; p: Period; f: MontricsFacts; names: boolean; /** the deploys held on this machine that Needs you counts and Waiting on people does not */ heldDeploys: number; /** the same for its cards about recurring jobs */ jobCards: number; /** and for its cards about one change in every repository */ wideCards: number }
+interface Asked { view: View | undefined; scope: Scope; p: Period; f: MontricsFacts; names: boolean; /** the deploys held on this machine that Needs you counts and Waiting on people does not */ heldDeploys: number; /** the long goals the caller sees */ goals: ReturnType<typeof goalsSeenBy>; /** the same for its cards about recurring jobs */ jobCards: number; /** and for its cards about one change in every repository */ wideCards: number }
 /** The view, filters, period and facts of one request, or the answer that refuses it. */
 function ask(ctx: RouteCtx, c: Context): Asked | Response {
   const { db } = ctx;
@@ -111,7 +112,8 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
   if (p instanceof Response) return p;
   const view = viewFor(), org = c.req.query("org") || undefined;
   if (org !== undefined && view !== undefined && !view.orgs.includes(org)) return err(c, 404, "no such organisation in your company", "org_not_found");
-  const f = factsOf(db, view, c.req.query("team") ? Date.now() : undefined, goalsSeenBy(ctx, c), shipRecords);
+  const goals = goalsSeenBy(ctx, c);
+  const f = factsOf(db, view, c.req.query("team") ? Date.now() : undefined, goals, shipRecords);
   const inScope = org ? [org] : view ? [...view.orgs] : [...new Set(f.pieces.map((x) => x.org).filter((o): o is string => !!o))];
   const names = namesOn(db, inScope);
   const scope: Scope = {};
@@ -126,7 +128,7 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
   const only = scope.repo, heldDeploys = !ownerHere(ctx, c) || scope.org || scope.team || scope.model || scope.person || scope.goal ? 0 : heldDeployNeeds(ctx).filter((n) => !only || n.repo?.toLowerCase() === only || n.repo?.toLowerCase().endsWith(`/${only}`)).length;
   const jobCards = scope.org || scope.team || scope.model || scope.person || scope.goal ? 0 : jobRepos(ctx.jobs?.needs(c) ?? []).filter((rs) => !only || rs.some((r) => r === only || r.endsWith(`/${only}`))).length;
   const wideCards = scope.org || scope.team || scope.model || scope.person || scope.goal ? 0 : [...wideRepos(wideNeeds(ctx, currentActor())), ...deliveryRepos(deliveryNeeds(ctx))].filter((rs) => !only || rs.some((r) => r === only || r.endsWith(`/${only}`))).length;
-  return { view, scope, p, f, names, heldDeploys, jobCards, wideCards };
+  return { view, scope, p, f, names, goals, heldDeploys, jobCards, wideCards };
 }
 
 const piecesOf = (a: Asked, ids: readonly string[]): Map<string, Asked["f"]["pieces"][number]> => { const want = new Set(ids); return new Map(a.f.pieces.filter((x) => want.has(x.id)).map((x) => [x.id, x])); };
@@ -440,6 +442,116 @@ function looksOf(db: Db, a: Asked): { looks?: Looks } {
   return { looks: { n: found.length, usd: priced.length ? priced.reduce((n, v) => n + v, 0) : null, unpriced: found.length - priced.length } };
 }
 
+// ---- The company's own numbers, by goal. A company's system sends them; the Hub keeps each one with its source and the time it was measured, computes nothing from it
+// and never mixes it into a figure Loki counts. They are rows of the actions table, so who sent or removed each one is on the record.
+const BUSINESS = "montrics.business", BUSINESS_GONE = "montrics.business_removed";
+const AHEAD_MS = 5 * 60_000; // a sender's clock a few minutes ahead of this one is not a number from the future
+interface BusinessKey { goal: string; metric: string; source: string }
+interface BusinessNumber extends BusinessKey { value: number; unit: string; measured_at: string }
+const keyOfNumber = (org: string | null, k: BusinessKey): string => JSON.stringify([org, k.goal, k.metric, k.source]);
+const wordsOf = (v: unknown, max: number): string | null => (typeof v === "string" && v.trim() !== "" && v.trim().length <= max && !/[\x00-\x1f\x7f]/.test(v) ? redactSecrets(v.trim()) : null);
+const goalIdOf = (v: unknown): string | null => (typeof v === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(v) ? v : null);
+
+/** One sent number as it is kept, or the sentence saying what is wrong with it. */
+function numberOf(x: unknown, source: unknown, now: number): BusinessNumber | string {
+  const n = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
+  const goal = goalIdOf(n.goal), metric = wordsOf(n.metric, 100), from = wordsOf(source, 100), unit = n.unit === undefined || n.unit === "" ? "" : wordsOf(n.unit, 40);
+  if (!from) return "source must name where the numbers come from, in at most 100 characters";
+  if (!goal) return "goal must be a goal id: letters, digits, dot, dash or underscore, at most 128 characters";
+  if (!metric) return "metric must be a name of at most 100 characters";
+  if (unit === null) return "unit must be at most 40 characters";
+  if (typeof n.value !== "number" || !Number.isFinite(n.value)) return "value must be a number";
+  const at = typeof n.measured_at === "string" && /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/.test(n.measured_at) ? Date.parse(n.measured_at) : NaN;
+  if (!Number.isFinite(at)) return "measured_at must be a date, or a time with its zone, such as 2026-01-31 or 2026-01-31T12:00:00Z";
+  if (at > now + AHEAD_MS) return "measured_at is in the future";
+  return { goal, metric, source: from, value: n.value, unit, measured_at: new Date(at).toISOString() };
+}
+
+/** The newest number of each goal, name and source in the caller's view; a removal takes away everything sent before it. */
+function standingNumbers(db: Db, view: View | undefined): Map<string, BusinessNumber & { org: string | null; received_at: string }> {
+  const out = new Map<string, BusinessNumber & { org: string | null; received_at: string }>();
+  const rows = db.select().from(actions).where(and(inArray(actions.kind, [BUSINESS, BUSINESS_GONE]), view ? inArray(actions.orgId, [...view.orgs]) : undefined)).orderBy(actions.id).all();
+  for (const r of rows) {
+    let n: BusinessNumber;
+    try { n = JSON.parse(r.detail ?? "") as BusinessNumber; } catch { continue; } // a damaged row says nothing
+    const key = keyOfNumber(r.orgId, n);
+    if (r.kind === BUSINESS_GONE) { out.delete(key); continue; }
+    const have = out.get(key);
+    if (!have || n.measured_at >= have.measured_at) out.set(key, { goal: n.goal, metric: n.metric, source: n.source, value: n.value, unit: n.unit, measured_at: n.measured_at, org: r.orgId, received_at: r.ts });
+  }
+  return out;
+}
+
+const maySendNumbers = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (a.scopes.includes("org:admin") && a.repos === null); };
+
+/** The numbers beside what Loki counted for the same goal in the same period. Only for a reader of the whole organisation: a number names no repository to hold it to. */
+function companyNumbers(db: Db, a: Asked) {
+  if (a.view && a.view.repos !== null) return undefined;
+  const s = a.scope;
+  const goalName = new Map(a.goals.map((g) => [g.program_id, g.goal])), worked = new Set(a.f.pieces.map((x) => x.goal_id));
+  const counted = new Map<string, { delivered: Figure; spent: Figure } | null>();
+  const countsOf = (org: string | null, goal: string) => {
+    const key = JSON.stringify([org, goal]);
+    let have = counted.get(key);
+    if (have === undefined) {
+      const scope: Scope = { ...s, goal, ...(org ? { org } : {}) }, addr = address(scope, a.p);
+      have = goalName.has(goal) || worked.has(goal) ? { delivered: figure("delivered", a.f, scope, a.p, addr), spent: figure("spent", a.f, scope, a.p, addr) } : null;
+      counted.set(key, have);
+    }
+    return have;
+  };
+  const rows = [...standingNumbers(db, a.view).values()]
+    .filter((n) => (!s.org || n.org === s.org) && (!s.goal || n.goal === s.goal))
+    .sort((x, y) => x.goal.localeCompare(y.goal) || x.metric.localeCompare(y.metric) || x.source.localeCompare(y.source))
+    .map((n) => ({ ...n, goal_name: goalName.get(n.goal) ?? null, loki: countsOf(n.org, n.goal) }));
+  return { rows, can: { remove: maySendNumbers() } };
+}
+
+/** The organisation a number is kept for: a signed-in caller's own; the Hub's owner names one or means their own. Null on a Hub with no organisations. */
+function numbersOrg(db: Db, asked: unknown): string | null | undefined {
+  const who = currentActor();
+  if (who && who.kind !== "owner") return asked === undefined || asked === who.orgId ? who.orgId : undefined;
+  if (asked === undefined) return db.select({ id: orgs.id }).from(orgs).where(eq(orgs.owner, 1)).get()?.id ?? null;
+  return typeof asked === "string" && db.select({ id: orgs.id }).from(orgs).where(eq(orgs.id, asked)).get() ? asked : undefined;
+}
+
+function mountNumbers(ctx: RouteCtx): void {
+  const { app, db } = ctx;
+  const bodyOf = async (c: Context): Promise<Record<string, unknown> | null> => {
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
+    const b = (await c.req.json().catch(() => null)) as unknown;
+    return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : null;
+  };
+  const whole = "Only a person or a token that administers the whole organisation sends or removes its numbers.";
+  app.put("/v1/montrics/business", async (c) => {
+    if (!maySendNumbers()) return err(c, 403, whole, "not_allowed");
+    const b = await bodyOf(c);
+    if (!b || !Array.isArray(b.numbers) || b.numbers.length === 0) return err(c, 400, "a JSON object with source and a list of numbers is required", "bad_body");
+    const org = numbersOrg(db, b.org);
+    if (org === undefined) return err(c, 404, "no such organisation", "org_not_found");
+    const now = Date.now(), kept: BusinessNumber[] = [];
+    for (const [i, x] of b.numbers.entries()) {
+      const n = numberOf(x, b.source, now);
+      if (typeof n === "string") return err(c, 400, `number ${i + 1}: ${n}. Nothing was recorded.`, "bad_number");
+      kept.push(n);
+    }
+    db.$client.transaction(() => { for (const n of kept) recordAction(db.$client, { kind: BUSINESS, target: n.goal, result: "ok", detail: JSON.stringify(n), org }); })();
+    return c.json({ ok: true, recorded: kept.length });
+  });
+  app.delete("/v1/montrics/business", async (c) => {
+    if (!maySendNumbers()) return err(c, 403, whole, "not_allowed");
+    const b = await bodyOf(c);
+    const goal = goalIdOf(b?.goal), metric = wordsOf(b?.metric, 100), source = wordsOf(b?.source, 100);
+    if (!b || !goal || !metric || !source) return err(c, 400, "name the goal, the metric and the source", "bad_body");
+    const org = numbersOrg(db, b.org);
+    if (org === undefined) return err(c, 404, "no such organisation", "org_not_found");
+    const key: BusinessKey = { goal, metric, source };
+    if (!standingNumbers(db, org ? { orgs: [org], repos: null } : undefined).has(keyOfNumber(org, key))) return err(c, 404, "there is no such number", "not_found");
+    recordAction(db.$client, { kind: BUSINESS_GONE, target: goal, result: "ok", detail: JSON.stringify(key), org });
+    return c.json({ ok: true });
+  });
+}
+
 /** One CSV cell: quoted when it needs it, and a leading = + - or @ defused so a spreadsheet never runs it as a formula. */
 const cell = (v: string | number | boolean | null): string => {
   let t = v === null ? "" : String(v);
@@ -452,6 +564,7 @@ const recordResult = (r: Row): Row => r.kind === "deploy" && r.result === "live"
 
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
+  mountNumbers(ctx);
   const csv = (c: Context, body: string): Response => c.body(body, 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="montrics.csv"' });
   const measureOf = (c: Context): MeasureId | Response => {
     const m = c.req.query("measure") ?? "";
@@ -460,7 +573,9 @@ export function mount(ctx: RouteCtx): void {
 
   app.get("/v1/montrics", (c) => {
     const a = ask(ctx, c);
-    return a instanceof Response ? a : c.json(page(db, a, { a: c.req.query("va"), b: c.req.query("vb") }));
+    if (a instanceof Response) return a;
+    const company = companyNumbers(db, a);
+    return c.json({ ...page(db, a, { a: c.req.query("va"), b: c.req.query("vb") }), ...(company ? { company } : {}) });
   });
   app.get("/v1/montrics/installation", async (c) => {
     const query = c.req.queries(), repo = c.req.query("repo"), name = repo && enterpriseIncidentName(repo);

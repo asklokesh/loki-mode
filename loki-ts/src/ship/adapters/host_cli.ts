@@ -3,7 +3,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { commandOnPath, detectType, provenanceRoot } from "../providers.ts";
-import type { DeployProvider, DeployRequest, DeployResult } from "../providers.ts";
+import type { DeployProvider, DeployRequest, DeployResult, Served } from "../providers.ts";
 import type { DeployOpts } from "../deploy.ts";
 import { NEON_CREDENTIAL_NAMES } from "./neon.ts";
 import { POSTGRES_ADMIN_KEY } from "./postgres.ts";
@@ -197,6 +197,14 @@ export async function servedBuild(r: DeployRequest, type: string): Promise<{ not
 export const hostTool: DeployProvider = {
   name: "cli",
   rehearsal: false,
+  // The one readback a host's tool leaves: the signed build record at the address the target names.
+  async serving(r): Promise<Served | null> {
+    const type = detectType(r.repoDir), at = r.target.url?.[r.environment];
+    if (!type || !at) return null;
+    const got = await servedBuild(r, type);
+    const confirmed = got.note.startsWith(`${at} serves the signed build record`);
+    return { ...(confirmed ? { commit: r.commit } : {}), confirmed, ...(got.other ? { other: true as const } : {}), note: got.note };
+  },
   async deploy(r): Promise<DeployResult> {
     const no = (note: string, exit?: number): DeployResult => ({ ok: false, ref: null, url: null, note, ...(exit === undefined ? {} : { exit }) });
     // The tool ran and nothing reads the host back, so it may have written part of its change.
