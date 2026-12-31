@@ -3094,14 +3094,14 @@ const one = async (name: string, script: string, env: Record<string, string | un
 };
 const base = { LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_E10_HANG_WATCH_S: "1", LOKI_E10_HANG_SAMPLE_S: "0.25" };
 const hb = (r: Awaited<ReturnType<typeof one>>) => r.ev.filter((e) => e.type === "heartbeat").map((e) => e.data);
-// One stall flag, never under 1 s of silence, and soon in the watch's own looks: looks are 0.2 s apart or more, so the 6th reaches 1 s however busy the machine is,
+// One stall flag, never under 1 s of silence, and soon in looks of the watch itself: looks are 0.2 s apart or more, so the 6th reaches 1 s however busy the machine is,
 // while one late look may first read well past 1.
 const stall = (r: Awaited<ReturnType<typeof one>>) => r.ev.flatMap((e, i) => {
   if (e.type !== "session.stalled") return [];
   const n = r.ev.slice(0, i).filter((x) => x.type === "heartbeat").length, idle = Number(e.data["idle_s"]);
   return [idle >= 1 && n <= 7 ? "1" : `look ${n} at ${idle.toFixed(2)}`];
 });
-// How soon the stop came, in the watch's own looks and not in wall seconds (a loaded machine stretches both alike): heartbeats after the stall flag. About 5 reach the 2 s stop.
+// How soon the stop came, in looks of the watch itself and not in wall seconds (a loaded machine stretches both alike): heartbeats after the stall flag. About 5 reach the 2 s stop.
 const looks = (r: Awaited<ReturnType<typeof one>>) => { const at = r.ev.findIndex((e) => e.type === "session.stalled"); return at < 0 ? -1 : r.ev.slice(at + 1).filter((e) => e.type === "heartbeat").length; };
 const soon = (r: Awaited<ReturnType<typeof one>>) => looks(r) >= 0 && looks(r) <= 12;
 const out: string[] = [];
