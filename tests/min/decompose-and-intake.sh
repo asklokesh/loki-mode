@@ -2049,6 +2049,8 @@ git config --global user.useConfigOnly true
 cat > "$T/one.mjs" <<'JS'
 const ir = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts");
 const { receiptSha256 } = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/seal.ts");
+const { sealedWallCopy, sealedWallDir } = await import(process.env.ROOT + "/loki-ts/src/util/check_result.ts");
+const { createHash } = await import("node:crypto");
 const { mkdirSync, writeFileSync, readFileSync, appendFileSync, unlinkSync } = await import("node:fs");
 const { spawnSync } = await import("node:child_process");
 const g = (dir, ...a) => { const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgSign=false", ...a], { cwd: dir, encoding: "utf8" }); return r.stdout.trim(); };
@@ -2074,6 +2076,15 @@ const scen = async (tag, slices, edit, opt = {}) => {
     g(wt, "add", "-A", "--", "."); g(wt, "commit", "-q", "-m", "slice " + id); // .loki/ is ignored by the fixture's .gitignore
     const rd = wt + "/.loki/runs/" + runId; mkdirSync(rd, { recursive: true });
     const body = { schema: "loki.v10.receipt/1", run_id: runId, verdict: "VERIFIED", not_proven: [], proof: JSON.parse(process.env.SHOWN_PROOF) };
+    if (!opt.noWall) { // each slice seals one Wall, which the combine reruns
+      const rel = "wall_" + id + ".test.ts", text = "// wall " + id + "\n";
+      mkdirSync(sealedWallDir(rd), { recursive: true }); writeFileSync(sealedWallCopy(rd, rel), text);
+      body.wall = { files: [{ path: wt + "/" + rel, sha256: createHash("sha256").update(text).digest("hex"), runner: "bun" }] };
+    }
+    if (opt.move && n === 1) { // the pull request target moves on while the slices run
+      const other = base + "/other";
+      g(base, "clone", "-q", origin, other); appendFileSync(other + "/" + opt.move, "export const theirs = 1;\n"); g(other, "add", "-A"); g(other, "commit", "-q", "-m", "target moved"); g(other, "push", "-q", "origin", "main");
+    }
     writeFileSync(rd + "/receipt.json", JSON.stringify({ ...body, receipt_sha256: receiptSha256(body) }, null, 2));
     const pr = o.pr ? "PR: https://github.com/acme/search/pull/" + (40 + n) : opt.earlyPr === id ? "PR: https://github.com/acme/search/pull/39" : "";
     return { rc: 0, output: pr, verdict: "VERIFIED", costUsd: 0.1, runId };
@@ -2086,7 +2097,7 @@ const scen = async (tag, slices, edit, opt = {}) => {
       resolve: async ({ cwd, files }) => { if (opt.fix) for (const f of files) writeFileSync(cwd + "/" + f, readFileSync(cwd + "/" + f, "utf8").split("\n").filter((l) => !/^(<{7}|={7}|>{7})/.test(l)).join("\n")); return { usd: 0.05 }; },
       gh: (a) => { gh.push(a.join(" ")); return { rc: 0, stdout: opt.ghOut?.(a) ?? "", stderr: "" }; },
       ...(opt.push ? { push: opt.push } : {}),
-      runTests: async (d, refs) => refs.map(() => ({ pass: 1, fail: opt.red && !d.endsWith("/base") ? 1 : 0, not_run: 0 })), // G: red on the combined tree only
+      runTests: async (d, refs) => refs.map((x) => ({ pass: 1, fail: (opt.red && !d.endsWith("/base") && !x.path.startsWith("wall_")) || (opt.mergeRed && d.endsWith("/merge")) ? 1 : 0, not_run: 0 })), // G: red on the combined tree only; V: red on the merge only
       impacted: () => (opt.red ? [{ runner: "bun", path: "calc.test.ts" }] : []),
     },
   } });
@@ -2099,6 +2110,7 @@ const scen = async (tag, slices, edit, opt = {}) => {
   try { const r = JSON.parse(readFileSync(runDir + "/combined/seal/receipt.json", "utf8")); rec = r.verdict + " " + r.group.units.map((u) => u.unit_id + "=" + u.verdict).join(","); } catch {}
   try { const b = readFileSync(runDir + "/combined/pr-body.md", "utf8"); bodyS = [...b.matchAll(/^### (s\d+):/gm)].map((m) => m[1]).join(",") + (/^## Combined proof$/m.test(b) ? " proof" : "") + (/^Cost: /m.test(b) ? " cost" : "") + (/^Not proven: nothing\.$/m.test(b) ? " np" : "") + (/^Closes acme\/search#24$/m.test(b) ? " closes" : "") + (/^## Earlier pull requests$/m.test(b) ? " earlier[" + [...b.slice(b.indexOf("## Earlier pull requests")).matchAll(/\/pull\/(\d+)/g)].map((m) => m[1]).join(",") + (/please close them yourself\.$/m.test(b) ? "] ask" : "]") : ""); } catch {}
   console.log(tag + "  receipt " + rec + " | body " + bodyS);
+  try { const m = JSON.parse(readFileSync(runDir + "/combined/seal/receipt.json", "utf8")).merge_check; console.log(tag + "  merge " + m.state + " " + m.result + " " + (m.target_sha === g(origin, "rev-parse", "main")) + " " + m.head.length); } catch {}
   for (const l of block) console.log(tag + "  " + l);
   for (const l of L.filter((l) => /resolve session|opens its own PR|already exists on the origin/.test(l))) console.log(tag + "  say " + l);
   if (opt.refs) console.log(tag + "  refs origin[" + g(origin, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").join(",") + "] local[" + g(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/loki/24-combined*").split("\n").join(",") + "] head=" + g(repo, "rev-parse", "--abbrev-ref", "HEAD") + " subj[" + g(repo, "log", "--reverse", "--format=%s", "main..loki/24-combined").split("\n").join("|") + "]");
@@ -2153,6 +2165,11 @@ await scen("Q", two, ab, {
 });
 console.log("Q  pushes " + pushesQ.join(","));
 await scen("N", two, ab, { noPr: true, refs: true });
+// S: no slice sealed a Wall and no test is impacted, so nothing ran on the combined tree. T, U, V: the target moved: a conflict, a sound merge, a Wall red on it.
+await scen("S", two, ab, { noWall: true });
+await scen("T", two, ab, { move: "a.ts" });
+await scen("U", two, ab, { move: "calc.ts" });
+await scen("V", two, ab, { move: "calc.ts", mergeRed: true });
 const ep = await import(process.env.ROOT + "/loki-ts/src/commands/issues_epic.ts");
 const nine = JSON.stringify({ slices: Array.from({ length: 9 }, (_, i) => sl("s" + (i + 1), [], [])) });
 console.log("M " + [ep.maxSlices({}), ep.maxSlices({ LOKI_SPLIT_MAX_SLICES: "12" }), ep.maxSlices({ LOKI_SPLIT_MAX_SLICES: "1" }), ep.maxSlices({ LOKI_SPLIT_MAX_SLICES: "x" }), ep.maxSlices({ LOKI_SPLIT_MAX_SLICES: "99" })].join(" ")
@@ -2191,6 +2208,12 @@ oneh H | grep -q '^H rc0 prs1 lines[1-8] commits\[s1: part s1|s2: part s2|s3: pa
     && ok "one pr: an 8-slice split (LOKI_SPLIT_MAX_SLICES default 8: two 3-deep chains and two roots) runs and ends in 1 PR with 8 commits" || bad "one pr: case H wrong: $(oneh H)"
 oneh I | grep -q '^I rc0 prs5 lines8 ' && oneb I | grep -Eq '^I  PR: +\(\+4 more, one per slice; listed in the epic tree above\)$' \
     && ok "one pr: 8 slices all falling back print 4 PR URLs and a count line, so the block stays at 8 lines" || bad "one pr: case I wrong: $(oneh I)"
+oneb S | grep -q '^S  receipt NOT_PROVEN ' && grep -q 'combined: slice s1 has no sealed Wall rerun on the combined tree' "$T/one/S/repo/.loki/runs/e10-epic/combined/pr-body.md" && grep -q '^- combined: no test ran on the combined tree$' "$T/one/S/repo/.loki/runs/e10-epic/combined/pr-body.md" \
+    && ok "one pr: a combined tree on which nothing ran reads NOT PROVEN and says which slice had no Wall" || bad "one pr: case S wrong: $(oneb S)"
+oneb T | grep -q '^T  receipt NOT_PROVEN ' && oneb T | grep -q '^T  merge conflict not_run true 40$' && grep -q '^- combined: does not merge into main: conflicts in a.ts$' "$T/one/T/repo/.loki/runs/e10-epic/combined/pr-body.md" \
+    && oneb U | grep -q '^U  receipt VERIFIED ' && oneb U | grep -q '^U  merge clean pass true 40$' \
+    && oneb V | grep -q '^V  receipt NOT_PROVEN ' && oneb V | grep -q '^V  merge clean fail true 40$' \
+    && ok "one pr: a moved target is merged before the label: a conflict or a red merge holds it, a sound merge is recorded with both commits" || bad "one pr: cases T U V wrong: $(oneb T); $(oneb U); $(oneb V)"
 grep -q '^M 8 12 8 8 99 p9=false/true brief=true note=true$' <<< "$ONE" \
     && ok "split cap: LOKI_SPLIT_MAX_SLICES defaults to 8 (12 and 99 honored as given, 1 and x ignored; no 32 clamp, #827); 9 slices are refused by default and accepted at 9; the brief and re-ask name 8" || bad "split cap wrong: $(printf '%s\n' "$ONE" | grep '^M ')"
 oneh J | grep -q '^J rc0 prs1 lines[1-8] commits\[earlier run\] ' && oneb J | grep -Eq '^J  PR: +local:///.+#loki/24-combined-epic$' && oneb J | grep -Eq '^J  Combined: +2 slices in one PR on loki/24-combined-epic$' \

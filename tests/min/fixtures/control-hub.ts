@@ -2452,6 +2452,7 @@ await leg("LANE 7 pull request truth: draft and merged come from GitHub when rea
   ok(calls.some((a) => a.includes("number,state,mergedAt,isDraft")), "isDraft is asked for");
   const w = (await call(t, "/v1/work")).json.work[0];
   eq([w.pr.state, w.pr.draft], ["open", false], "the work row shows GitHub's draft, not the run's copy");
+  eq(w.pr.merged_at, null, "the work row sends when it was merged, and null for one that was not"); // Plant: merged_at left off the row in routes/work.ts
   eq((await call(t, "/v1/runs?limit=5")).json.runs[0].pr_draft, false, "the run list and page agree");
   t.close();
 });
@@ -2703,6 +2704,18 @@ await leg("roles: a viewer does none of the acts, a member answers and decides, 
   const row = t.db.$client.query("select actor, result, detail from actions where kind = 'act.stop' order by id desc limit 1").get() as { actor: string; result: string; detail: string };
   eq([row.result, row.actor, row.detail.includes("viewer")], ["refused", "user:x@acme", true], "the refusal is kept with the person and the role");
   eq((t.db.$client.query("select count(*) n from actions where kind = 'act.stop'").get() as { n: number }).n, before + 1, "only the refusal is written");
+  t.close();
+});
+
+await leg("S4 receipt: the run page gets what was run before the label, the review among it, only from the sealed receipt, and no proof for a result that does not read proven", async () => {
+  const t = mk(), rv = await import(join(CP, "server/runs.ts")), { computeReceiptHash: hashOf } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
+  const body = { verdict: "VERIFIED", verified_by: { ran: ["vitest:a.test.ts", "review by claude"], proved_by: "a check that fails without the change" } }, sha = hashOf(body);
+  const { runDir } = repoFor(t, "sv", "w-by");
+  writeFileSync(join(runDir, "receipt.json"), JSON.stringify({ ...body, receipt_sha256: sha }));
+  await putPlus(t, "sv", "w-by", { repo: "acme/api", title: "By", verdict: "VERIFIED" }, [{ type: "receipt.sealed", data: { receipt_sha256: sha, verdict: "VERIFIED", signed: false, path: join(runDir, "receipt.json") } }]);
+  eq(rv.runDetail(t.db, "sv", "w-by").receipt.verified_by, { ran: body.verified_by.ran, proved_by: null }, "unsigned: what ran, no proof claimed");
+  writeFileSync(join(runDir, "receipt.json"), JSON.stringify({ ...body, verified_by: { ran: ["made up"], proved_by: "x" }, receipt_sha256: sha }));
+  eq(rv.runDetail(t.db, "sv", "w-by").receipt.verified_by, null, "a receipt that is not the sealed one is not quoted");
   t.close();
 });
 

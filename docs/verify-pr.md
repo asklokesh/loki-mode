@@ -701,7 +701,7 @@ writes a file the tests load, nothing from those runs counts: every check runs a
 | `loki verify-pr explain <pr>` | Print the result as at most 60 lines. |
 | `loki verify-pr reseal <pr>` | Run again and write `loki-receipt-status.json` (the `loki/receipt` commit status). |
 | `loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified] [--preview-policy]` | Turn a saved result into the check without running anything; `--post` posts it. |
-| `loki verify-pr respond <pr>` | Same as `loki address`: answer review comments on a pull request Loki opened. |
+| `loki verify-pr respond <pr>` | Same as `loki address`: answer review comments on a pull request. On one Loki opened it fixes the branch; on any other it proposes each fix as its own pull request into that branch. |
 
 ### Send a queue exception to a reviewer
 

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { proxyAuthority } from "../../../../loki-ts/src/util/safe_types.ts";
 import { getRetention } from "../db/prune.ts";
 import { readCell } from "../db/unreadable.ts";
-import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
+import { readResult, type RowWords } from "./integrity.ts";
 import type { Database } from "bun:sqlite";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
 import { programKey } from "../../../../loki-ts/src/plan/record.ts";
@@ -22,7 +22,7 @@ const clean = (v: string | number | null | undefined): string | number | null =>
 const record = (r: Partial<AuditRecord>): AuditRecord => Object.fromEntries(FIELDS.map((f) => [f, clean(r[f])])) as AuditRecord;
 
 // A run is one record when it starts and one when it ends, so a stream never has to send a record twice to say how a run went.
-const RUN = "source_id || '/' || run_id id, org_id org, origin_repo repo, issue_ref issue, actor, started_by, session, \"trigger\", login_kind, runner_id runner, provider, model, loki_version, started_at, ended_at, verdict, tampered, pr_url, cost_usd";
+const RUN = "source_id || '/' || run_id id, org_id org, origin_repo repo, issue_ref issue, actor, started_by, session, \"trigger\", login_kind, runner_id runner, provider, model, loki_version, started_at, ended_at, verdict, tampered, attested, sig_checked, reread, pr_url, cost_usd";
 const runFacts = (r: Raw): Partial<AuditRecord> => ({ org: r.org, id: r.id, actor: r.actor, repo: r.repo, issue: r.issue, started_by: r.started_by, session: r.session, trigger: r.trigger, login_kind: r.login_kind, runner: r.runner, provider: r.provider, model: r.model, loki_version: r.loki_version });
 
 /** The place in a source: the time of a row and its own id, so two rows of one moment are both sent, once. */
@@ -45,7 +45,7 @@ const numbered = (column: string): string => `('' || (1000000000000000 + ${colum
 /** The runs with the time this Hub took one of their events. */
 const runsWith = (type: string): string => `(select r.*, e.received_at from runs r join events e on e.source_id = r.source_id and e.run_id = r.run_id and e.type = '${type}') taken where 1 = 1`;
 const runStart = (r: Raw): Partial<AuditRecord> => ({ ...runFacts(r), type: "run", action: "run.start", ts: r.started_at, target: r.id });
-const runEnd = (r: Raw): Partial<AuditRecord> => ({ ...runFacts(r), type: "run", action: "run.end", ts: r.ended_at, target: r.id, result: r.tampered ? "TAMPERED" : (r.verdict === null ? null : currentLabel(String(r.verdict))), ended_at: r.ended_at, pr_url: r.pr_url, cost_usd: r.cost_usd });
+const runEnd = (r: Raw): Partial<AuditRecord> => ({ ...runFacts(r), type: "run", action: "run.end", ts: r.ended_at, target: r.id, result: readResult(r as unknown as RowWords).word, ended_at: r.ended_at, pr_url: r.pr_url, cost_usd: r.cost_usd });
 const same = (r: Reader): Pick<Source, "happened" | "arrived"> => ({ happened: r, arrived: r }); // rows this Hub writes itself carry the time it wrote them
 const decided = (at: string): Reader => reader(`${RUN_ID} || '/' || seq id, ts, org_id org, actor, origin_repo repo, data`,
   "(select e.source_id, e.run_id, e.seq, e.ts, e.received_at, e.data, r.org_id, r.actor, r.origin_repo from events e join runs r on r.source_id = e.source_id and r.run_id = e.run_id where e.type = 'policy.decided') decided where 1 = 1",
@@ -373,7 +373,7 @@ function goalRecords(sqlite: Database, org: string | undefined, goal: string): T
     if (pinned?.slice(0, 16) === goal || (brief !== null && programKey(brief).slice(0, 16) === goal)) items.set(String(r.id), r);
   }
 
-  const RUNS = `select source_id, run_id, org_id org, origin_repo repo, issue_ref, actor, started_by, started_at, ended_at, wall_s, verdict, tampered, conflict,
+  const RUNS = `select source_id, run_id, org_id org, origin_repo repo, issue_ref, actor, started_by, started_at, ended_at, wall_s, verdict, tampered, conflict, attested, sig_checked, reread,
     pr_url, cost_usd, partial_usd, provider, model from runs where`;
   const runs = new Map<string, Raw>();
   const keep = (rows: Raw[]): void => { for (const r of rows) runs.set(`${r.source_id}/${r.run_id}`, r); };
@@ -415,7 +415,7 @@ function goalRecords(sqlite: Database, org: string | undefined, goal: string): T
     if (Number.isFinite(took)) { seconds += took; timed++; }
     if (known) { usd += Number(r.cost_usd); priced++; } else if (!unproven(r) && typeof r.partial_usd === "number") partial += r.partial_usd;
     add("run", { ts: r.started_at, org: r.org, id, actor: r.actor, action: "run", target: r.issue_ref, repo: r.repo, source: seen(r, "runs"),
-      result: r.tampered ? "TAMPERED" : r.verdict === null ? "unknown" : currentLabel(String(r.verdict)), cost_usd: known ? r.cost_usd : null,
+      result: readResult(r as unknown as RowWords).word ?? "unknown", cost_usd: known ? r.cost_usd : null,
       detail: `provider ${r.provider ?? "unknown"}, model ${r.model ?? "unknown"}, ended ${r.ended_at ?? "unknown"}, cost ${known ? "recorded" : "unknown"}` });
     if (str(r.pr_url)) pulls.set(String(r.pr_url), r);
     const key = [String(r.source_id), String(r.run_id)] as const;
