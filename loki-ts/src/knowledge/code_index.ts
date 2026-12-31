@@ -253,6 +253,7 @@ export class CodeIndex {
       this.zoekt.index(sourceId, dir, changed);
       return { part: "Text search", state: "indexed", note: `${this.builtIn.name}, ${this.zoekt.name}` };
     } catch (e) {
+      this.zoekt.remove(sourceId); // and so is what it held before this read failed
       return { part: "Text search", state: "indexed", note: `${this.builtIn.name}; ${this.zoekt.name} failed: ${(e as Error).message}` };
     }
   }

@@ -42,10 +42,12 @@ const env = { ...process.env, PATH: "/usr/bin:/bin" };
   mkdirSync(bin, { recursive: true }); mkdirSync(join(home, "zoekt", "all"), { recursive: true });
   for (const name of ["zoekt", "zoekt-git-index"]) { writeFileSync(join(bin, name), "#!/bin/sh\nexit 0\n"); chmodSync(join(bin, name), 0o755); }
   writeFileSync(join(home, "zoekt", "all", "read_v16.00000.zoekt"), "");
+  writeFileSync(join(home, "zoekt", "all", "unread_v16.00000.zoekt.123.tmp"), "");
   const z = zoektSearch(home, { PATH: bin });
   cell("zoekt_answers_only_for_repositories_it_has_read", z.available() && z.search(["read"], "x", 5)?.length === 0 && z.search(["read", "unread"], "x", 5) === null);
 }
 
+// a push reads only the changed files into the text index
 {
   const d = repo("push", { "keep.ts": "export const keepword = 1;\n", "move.ts": "export const oldword = 1;\n", "gone.ts": "export const goneword = 1;\n" });
   const index = new CodeIndex(":memory:", env);

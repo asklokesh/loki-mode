@@ -128,7 +128,7 @@ export function zoektSearch(dir: string, env: NodeJS.ProcessEnv): TextSearch {
       if (ids.length === 0) return [];
       if (!existsSync(shards)) return null;
       // a repository with no shard was read where zoekt was not: zoekt would answer as if it held nothing, so it does not answer
-      const held = new Set(readdirSync(shards).map((f) => f.slice(0, f.lastIndexOf("_v"))));
+      const held = new Set(readdirSync(shards).filter((f) => f.endsWith(".zoekt")).map((f) => f.slice(0, f.lastIndexOf("_v"))));
       if (ids.some((id) => !held.has(id))) return null;
       const quoted = `"${query.replace(/[\\"]/g, "\\$&")}"`;
       const out: Hit[] = [];
