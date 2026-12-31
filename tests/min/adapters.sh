@@ -1046,7 +1046,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$ch"
-[ "$n" -eq 238 ] || bad "expected 238 code host assertions, saw $n: $(tail -4 <<< "$ch" | tr '\n' ' ')"
+[ "$n" -eq 243 ] || bad "expected 243 code host assertions, saw $n: $(tail -4 <<< "$ch" | tr '\n' ' ')"
 
 # The list of files that start the gh program, by themselves or with ghSync (util/repo_record.ts). A new file that starts gh, a listed file that no longer does, or a list longer than its first line says, is red.
 GH_FIND='(spawn|spawnSync|execFile|execFileSync|exec|execer|sh|run|runStep|ghRunner|cmd:)[[:space:]]*\(?[[:space:]]*\[?[[:space:]]*["'"'"']gh["'"'"']'

@@ -19,7 +19,7 @@ import { Button, Fold, MenuButton, Segmented, Tabs, TextField, vars } from "./Co
 import { DriftLine } from "./DriftLine";
 import { MontricsRows } from "./MontricsRows";
 import { DataTable, FilterBar, type Column, type Summary } from "./Table";
-import { Empty, ErrorNote, Loading, NotAllowed, Note, Time } from "./Status";
+import { Empty, ErrorNote, FactList, Loading, NotAllowed, Note, Time } from "./Status";
 
 const DAY = 86_400_000;
 const day = (t: number): string => new Date(t).toISOString().slice(0, 10);
@@ -564,6 +564,11 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
               state={cost?.per_accepted_usd == null ? "missing" : "value"}
               href={rowsHref(cost?.rows ?? delivered.rows)} sample={cost?.accepted ? `${cost.accepted} merged changes, all retained tries` : "Counted by merge date"} /> : null}
           </Tiles>
+          {page.scorecard ? <section className="lk-sect" aria-label="Scorecard" data-testid="montrics-scorecard">
+            <h2>Scorecard</h2>
+            <FactList items={[...page.scorecard.map((g): [string, React.ReactNode] => [g.name, <><a className="lk-tap" href={rowsHref(g.rows)}>{g.text}</a>{g.note ? <span className="lk-f3 lk-sm"> {g.note}</span> : null}</>]),
+              ["Cost per lasting outcome", page.cost_per_kept]]} />
+          </section> : null}
           {byGoal}
           <section className="lk-sect">
             <h2>Are we delivering, week by week?</h2>
