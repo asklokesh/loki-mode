@@ -10,6 +10,7 @@ import { join } from "node:path";
 
 const src = join(import.meta.dirname, "../../../packages/control-plane/src"), drizzle = join(src, "../drizzle");
 const { openDb } = await import(join(src, "db/migrate.ts"));
+const { controlExitCmd } = await import(join(src, "../../../loki-ts/src/commands/control_exit.ts"));
 const journal = (JSON.parse(readFileSync(join(drizzle, "meta/_journal.json"), "utf8")) as { entries: { tag: string; when: number }[] }).entries;
 const root = realpathSync(mkdtempSync(join(tmpdir(), "hub-upgrade-copy-")));
 let bad = 0;
@@ -79,10 +80,21 @@ try {
 
   const d = older("earlier"), was = `${d.file}.before-upgrade-${journal[0]!.tag}`;
   const others = [`${d.file}.before-upgrade-notes`, `${was}.keys`, join(d.dir, `other.db.before-upgrade-${journal[0]!.tag}`)];
-  for (const f of [was, `${was}.sha256`, ...others]) writeFileSync(f, "x");
+  const left = join(d.dir, ".control.db.upgrade-temp-killed");
+  for (const f of [was, `${was}.sha256`, left, ...others]) writeFileSync(f, "x");
   open(d.file);
   check("earlier copies and their sha256 are removed", !existsSync(was) && !existsSync(`${was}.sha256`) && whole(d.copy));
   check("unrelated files are kept", others.every((f) => existsSync(f)));
+  check("what a killed copy left is removed", !existsSync(left));
+
+  // `loki control leave delete`: a store whose upgrade copies are still beside it is not gone
+  const g = older("leaving");
+  writeFileSync(g.copy, "a copy");
+  rmSync(g.file);
+  let gone = "";
+  await controlExitCmd("leave", ["delete", "--db", g.file, "--json"], { HOME: join(root, "leaving-home") }, { out: (t: string) => void (gone += t) });
+  const step = (JSON.parse(gone) as { checks: { state: string; what: string; say: string }[] }).checks.find((c) => c.what === "the Hub's store is gone");
+  check("leaving: a copy left beside a removed store is not done, and is named", step?.state === "not done" && step.say.includes(g.copy));
 
   const newer = new Database(a.file);
   newer.query("insert into __drizzle_migrations (hash, created_at) values ('newer', ?)").run(journal[journal.length - 1]!.when + 1);
