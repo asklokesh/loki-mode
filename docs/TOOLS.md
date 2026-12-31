@@ -40,10 +40,14 @@ python3 tools/statement-verify.py --pubkey KEY.jwk FILE
 python3 tools/statement-verify.py --conformance DIR
 ```
 
-The first line it prints is the answer. It exits 0 when the statement holds and
-the label passes, 1 when it does not hold, 2 when it was not checked, 4 when it
-holds and the label does not pass, and 64 on wrong usage. Get the key from the
-signer by another road, never from the statement.
+The first line it prints is the answer. With `--pubkey` it exits 0 when the
+statement holds and the label passes, 1 when it does not hold, 2 when it was not
+checked, 4 when it holds and the label does not pass, and 64 on wrong usage. A
+bare `receipt.json` never exits 0: what sits beside it in the run folder is not
+checked, so one that would pass exits 2. With `--conformance`, 0 means every
+key-signed case in the folder came out as its manifest says, 1 that some did not
+(or that there was none), and 2 that the manifest could not be read. Get the key
+from the signer by another road, never from the statement.
 
 ## Exit codes
 
