@@ -1,6 +1,6 @@
 // The receipt of a run: the file, its check, and the public key (CPE-16). Calls the engine's own verifyReceipt in process (loki-ts verify_cmd.ts), never reimplements the crypto.
 // It reads receipt.json (and events.jsonl beside it) from the run's folder or the record's copy (repos.ts runFileOf). A check may lower the run's row (work_index.ts lowerNow) and changes
-// nothing else. The public key stays on `act`.
+// nothing else. This machine's signer key (/v1/keys) stays on `act`; receipt/key gives the public half of the key that sealed one run's receipt.
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { createPublicKey } from "node:crypto";
@@ -15,7 +15,8 @@ import { cardFacts } from "../../../../../loki-ts/src/util/receipt_surface.ts";
 import { readRecord } from "../../../../../loki-ts/src/util/atomic.ts";
 import { currentActor } from "../actor.ts";
 import { readVerdict } from "../../../../../loki-ts/src/util/label_gate.ts";
-import { readResult, type ReadResult } from "../integrity.ts";
+import { hubKeyKind, pubkeysFromEnv, readResult, type ReadResult } from "../integrity.ts";
+import { runnerKeyRows } from "../changes.ts";
 import { lowerNow } from "../work_index.ts";
 import { audit } from "../audit.ts";
 import { runFileOf } from "../repos.ts";
@@ -75,6 +76,39 @@ export function mount(ctx: RouteCtx): void {
     const at = receiptAt(c.req.param("source"), c.req.param("run"));
     if ("error" in at) return c.json(at, 404);
     return new Response(new Uint8Array(readFileSync(at.file)), { headers: { "content-type": "application/json; charset=utf-8", "content-disposition": 'attachment; filename="receipt.json"', "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox", "cache-control": "no-store" } });
+  });
+
+  // The public key that sealed this run's receipt, to check the file with no Hub. Looked up by the file's own kid and never another. This Hub's own key
+  // first (as signerSay does), to a loopback peer only; then a runner's stored key, a revoked row before any other.
+  app.get("/v1/runs/:source/:run/receipt/key", (c) => {
+    const source = c.req.param("source"), run = c.req.param("run");
+    const reply = (status: 200 | 403 | 404, result: string, body: Record<string, unknown>, detail?: unknown) => {
+      audit(db, { kind: "receipt.key", target: `${source}/${run}`.slice(0, 300), result, detail: typeof detail === "string" ? detail : undefined });
+      return c.json(body, status, { "cache-control": "no-store" });
+    };
+    const at = receiptAt(source, run);
+    if ("error" in at) return reply(404, "not_found", at, at.error);
+    let kid: unknown = null;
+    try { kid = (JSON.parse(readFileSync(at.file, "utf8")) as { verification?: { kid?: unknown } }).verification?.kid; } catch { /* no kid to read: the key is not here */ }
+    if (typeof kid === "string" && kid) {
+      const give = (key: ReturnType<ReturnType<typeof pubkeysFromEnv>>, state: "trusted" | "claimed" | "revoked", say: string) => {
+        if (!key) return null;
+        const { kty, crv, x } = key.export({ format: "jwk" });
+        return reply(200, "ok", { kty, crv, x, kid, alg: "EdDSA", use: "sig", state, say }, state);
+      };
+      if (hubKeyKind(kid) === "own") {
+        if (!ctx.peerIsLoopback(c)) return reply(403, "refused", { error: "Ask the owner of this Hub for its key: loki receipt key" }, "loopback only");
+        const own = give(pubkeysFromEnv()(kid), "trusted", "Sealed with this Hub's own key.");
+        if (own) return own;
+      } else {
+        const held = runnerKeyRows(db).filter((k) => k.kid === kid);
+        const row = held.find((k) => k.state === "revoked") ?? held.find((k) => k.state === "trusted") ?? held[0];
+        const say = { trusted: "The owner of this Hub trusts this key.", claimed: "The owner of this Hub has not confirmed this key.", revoked: "The owner of this Hub revoked this key." };
+        const found = row ? give(pubkeysFromEnv([row])(kid), row.state, say[row.state]) : null; // a stored key whose own kid is another is not given
+        if (found) return found;
+      }
+    }
+    return reply(404, "not_found", { error: "This Hub does not hold the key that sealed this receipt.", code: "key_not_here" }, "key_not_here");
   });
 
   // The receipt as a card a person can share: the pictures, the text, or the PDF. Given only where the receipt itself is; its check may lower the run's row and changes nothing else.

@@ -59,7 +59,7 @@ export function ReceiptCard({ source, run, merged, signerSay }: { source: string
     <>
       {error ? <div className="lk-field"><Note tone="bad">{error}</Note><Button onClick={() => setAttempt(n => n + 1)}>Try again</Button></div> : null}
       {svg && card ? <img src={svgSrc(svg)} alt={`Receipt card: ${card.label}. ${card.under}`} style={{ display: "block", width: "100%", maxWidth: shape === "wide" ? 600 : 360, height: "auto" }} /> : error ? null : <Loading what="Drawing the card" />}
-      <p className="lk-f2">The preview shows what will be shared. Use the receipt to verify the signature and inspect the evidence for this run.</p>
+      <p className="lk-f2">The preview shows what will be shared.</p>
       <Segmented label="Shape of the picture" value={shape} options={SHAPES} onChange={(v) => setShape(v === "tall" ? "tall" : "wide")} />
       {PARTS.map(([part, label]) => <p key={part} className="lk-line"><Switch label={label} checked={show[part]} onChange={(v) => setShow({ ...show, [part]: v })} /><span>{label}</span></p>)}
       {answer && card ? (
@@ -78,7 +78,6 @@ export function ReceiptCard({ source, run, merged, signerSay }: { source: string
             </>
           ) : null}
           <FactList items={[["What was asked", card.ask], ["Repository", card.repo], ...card.rows, ["Date", card.date], ["Receipt", card.id], ["Source", source], ["Run", run]]} />
-          <p className="lk-f2">{card.check}</p>
         </>
       ) : null}
     </>
