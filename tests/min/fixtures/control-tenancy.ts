@@ -3961,6 +3961,20 @@ await leg("org history --leave with a wrong id, another organisation's record, a
   u.close();
 });
 
+// Plant: db/tenancy.ts `else if (!left.length)` to `else`, and `left.map(` to `[].map(`: a left record then reads as gone.
+await leg("org history shows a record left by a person with its text and the delete line, beside one still unreadable", async () => {
+  const { u, record, said } = await histories();
+  const first = record("beta", "recorded", "{first");
+  eq(said("org", "history", "beta", "--leave", String(first)).code, 0, "left");
+  const only = said("org", "history", "beta").out;
+  ok(only.includes(`record ${first}, written`) && only.includes("left in place by a person") && only.includes(JSON.stringify("{first")), `the left record and its text: ${only}`);
+  ok(only.includes(`Record(s) ${first} of what moved to beta`) && !only.includes("every record of what moved there can be read"), `the delete line, and no all-clear: ${only}`);
+  const second = record("beta", "unreadable", "{second");
+  const both = said("org", "history", "beta").out;
+  ok(both.includes(`record ${first}, written`) && both.includes(`record ${second}, written`) && both.includes("org history beta --leave RECORD"), `both and the hint: ${both}`);
+  u.close();
+});
+
 await leg("after --leave the dry run names the record, the delete succeeds, and both rows outlive the delete and retention", async () => {
   const { u, sq, own, cli, said } = await histories();
   const { applyRetention, setRetention } = await import(join(CP, "db/prune.ts"));
