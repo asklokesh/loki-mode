@@ -1038,6 +1038,23 @@ git -C "$VC" checkout -q -B feat main; printf '{"name":"a","lockfileVersion":3,"
 printf '{"mode":"fail","fail_kind":"network"}\n' > "$T/vc-bin/holes.json"
 LOKI_HOLE_SCANNER=standin LOKI_HOLE_STANDIN="$T/vc-bin/holes.json" vcv main --no-llm >/dev/null; vc_rc=$?
 [ "$vc_rc" = 1 ] && [ "$(vcf 'g["dependency_audit"]["status"]')" = inconclusive ] && ok "VC11 an audit that could not reach the registry is inconclusive: CONCERNS (1), never a pass" || bad "VC11 rc $vc_rc: $(vcf 'g["dependency_audit"]')"
+printf '{' > "$VC/package-lock.json"; vcc "cut lockfile"; printf '{"advisories":[]}\n' > "$T/vc-bin/holes.json"
+LOKI_HOLE_SCANNER=standin LOKI_HOLE_STANDIN="$T/vc-bin/holes.json" vcv main --no-llm >/dev/null
+[ "$(vcf 'g["dependency_audit"]["status"]')" = inconclusive ] && ok "VC11b a changed lockfile that cannot be parsed is never a passed audit" || bad "VC11b: $(vcf 'g["dependency_audit"]')"
+mkdir -p "$VC/.loki/state"; printf '{"version":1,"revision":"0000","requirements":[{"id":"R1","status":"covered"}]}\n' > "$VC/.loki/state/requirements-map.json"
+vcv main --no-llm >/dev/null
+[ "$(vcf 'd["verification"]["requirements"]["status"], d["verification"]["requirements"]["covered"]')" = "('other_revision', None)" ] && ok "VC11c a requirements map of another commit is not this change's coverage" || bad "VC11c: $(vcf 'd["verification"]["requirements"]')"
+rm -f -- "$VC/.loki/state/requirements-map.json"
+# three readers: an apostrophe in page text, `.test("x")` in a test, and a tsc that refuses named files (TS5112)
+VC_R="$T/vc-readers"; mkdir -p "$VC_R/bin" "$VC_R/src"; printf '#!/bin/sh\necho "error TS5112: tsconfig.json is present"\nexit 1\n' > "$VC_R/bin/tsc"; chmod +x "$VC_R/bin/tsc"
+printf 'export const n: number = 1;\n' > "$VC_R/src/ok.ts"
+printf 'const orders = [{ id: 1, total: 5, customer: "a" }];\nexport const P = () => <div><p>Don\x27t wait</p><ul>{orders.map((o) => <li key={o.id}>{o.total}</li>)}</ul></div>;\n' > "$VC_R/src/p.tsx"
+printf 'it("matches", () => { expect(re.test("abc")).toBe(true); });\n' > "$VC_R/src/a.test.js"
+vc_read="$(cd "$ROOT/loki-ts" && PATH="$VC_R/bin:$PATH" bun -e '
+const d = process.argv[1], root = process.cwd() + "/src/verify/", g = await import(root + "gates.ts"), m = await import(root + "mock_scan.ts"), q = await import(root + "fast.ts");
+const f = new g.Findings(); await g.staticGate({ tree: d, top: d, mergeBase: "", names: ["src/ok.ts"] }, f);
+console.log(f.rows[0].status, m.scanMockData(["src/p.tsx"], d).hit !== null, q.verifyFast(d, "", false).findings.some((x) => x.rule === "assertionless_test"));' "$VC_R" 2>&1 | tail -1)"
+[ "$vc_read" = "pass true false" ] && ok "VC11d a tsc that checks nothing falls back to a real parse, an apostrophe hides no mock list, and a method named test is no test" || bad "VC11d gave: $vc_read"
 git -C "$VC" checkout -q -B feat main; printf '{"scripts":{"start":"node s.js","test":"node --test"}}\n' > "$VC/package.json"
 printf 'const http = require("http");\nhttp.createServer((q, r) => r.end("ok")).listen(process.env.PORT);\n' > "$VC/s.js"; vcc held
 python3 -I -c 'import http.server, sys; s = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler); open(sys.argv[1], "w").write(str(s.server_port)); s.serve_forever()' "$T/vc-held" >/dev/null 2>&1 & vc_pid=$!

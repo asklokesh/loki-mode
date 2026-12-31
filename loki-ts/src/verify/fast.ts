@@ -64,7 +64,8 @@ function toothlessTest(path: string, text: string): FastFinding[] {
   const out: FastFinding[] = [];
   for (const m of text.matchAll(SKIPPED))
     out.push({ rule: "skipped_test", path, line: lineAt(text, m.index), message: "test is skipped; it cannot fail and cannot verify anything", severity: "medium" });
-  const blocks = [...text.matchAll(TEST_BLOCK)];
+  // `re.test("abc")` is a method call, not a test; `t.test("name", fn)` is a subtest
+  const blocks = [...text.matchAll(TEST_BLOCK)].filter((m) => text[m.index - 1] !== "." || /^\s*,/.test(text.slice(m.index + m[0].length)));
   blocks.forEach((m, i) => {
     const body = text.slice(m.index + m[0].length, blocks[i + 1]?.index ?? text.length);
     if (ASSERTS.test(body)) return;
