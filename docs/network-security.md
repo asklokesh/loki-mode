@@ -91,9 +91,7 @@ services:
 
 networks:
   loki-isolated:
-    driver: bridge
-    driver_opts:
-      com.docker.network.bridge.enable_icc: "false"
+    external: true # the network created above; its subnet is what the iptables rules match
 ```
 
 Note: Docker DNS-based iptables rules resolve at rule creation time. If provider IPs change, rules must be refreshed. For production use, consider a forward proxy (e.g., Squid, Envoy) with domain-based allowlisting instead of raw iptables.
@@ -102,7 +100,7 @@ Note: Docker DNS-based iptables rules resolve at rule creation time. If provider
 
 ### Egress-Restricted NetworkPolicy
 
-The following `NetworkPolicy` restricts pod egress to only the AI API endpoints and DNS:
+The following `NetworkPolicy` limits pod egress to TCP 443 and DNS, on any host. It does not limit which hosts are reached:
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -124,7 +122,7 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    # Allow HTTPS to AI API endpoints
+    # Allow HTTPS (any host)
     - to: []
       ports:
         - protocol: TCP
@@ -218,7 +216,7 @@ For production deployments, use certificates from a trusted CA:
 2. Configure network policies or iptables rules
 3. Use a reverse proxy (nginx, Envoy) for additional security headers
 4. Review the Hub's actions (`GET /v1/audit`) and each run's event log (`.loki/runs/<id>/events.jsonl`)
-5. Monitor the `/v1/metrics` endpoint for unexpected traffic patterns
+5. Monitor `/v1/metrics` for run counts, verdicts and cost (it does not report network traffic)
 
 ## Troubleshooting
 

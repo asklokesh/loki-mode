@@ -200,7 +200,7 @@ loki control open   # reuse a running Control Plane, or start one, and open it
 
 **Home** opens the Overview. If you can start work, enter a task in the empty Hub or select **Create** to open the task box. With work recorded, use **Focus** to review the next decision and **Metrics** to open the lists behind the counts. In **Workstream**, choose **Recent**, **In progress**, **Needs you** or **Merged**. **Pipeline** shows the distribution by state.
 
-On a wide screen, **Work**, **Repositories**, **Montrics**, **Live** and **Settings** are in the top bar. **More** offers recent work and compact navigation. On a phone, use **More** for repositories, metrics, deployments, settings and theme. Opening the Hub locally does not grant network access.
+On a wide screen, **Work**, **Repositories**, **Metrics**, **Live** and **Settings** are in the top bar. **More** offers recent work and compact navigation. On a phone, use **More** for repositories, metrics, deployments, settings and theme. Opening the Hub locally does not grant network access.
 
 See [control-plane-migration.md](control-plane-migration.md) and [control-plane-container.md](control-plane-container.md).
 
