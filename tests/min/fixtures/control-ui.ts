@@ -2905,7 +2905,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             if (route.request().method() === "POST") { sent.push(route.request().postDataJSON()?.add_anyway); return route.fulfill({ status: 400, json: {} }); }
             if (new URL(route.request().url()).pathname.endsWith("/connect")) return route.fulfill({ json: { open: [{ id, place, listed: 2, counts: {}, done_at: null, running: false }], new: [], looked_at: at } });
             return route.fulfill({ json: { schema: 1, id, place, kind: "owner", org: "fixture-org", by: "owner", at, listed: 2,
-              rows: [row("fixture-org/a", done ? "failed" : "to_add", null), row("fixture-org/b", "skipped", "a fork")], need_kb: 20, free_kb: 100, said: null, done_at: done ? at : null, running: false } });
+              rows: [row("fixture-org/a", done ? "failed" : "to_add", null), row("fixture-org/b", "skipped", "a fork"), ...(done ? [row("fixture-org/c", "failed", "connected, but not read: no reason given")] : [])], need_kb: 20, free_kb: 100, said: null, done_at: done ? at : null, running: false } });
           });
           const imports = page.getByRole("dialog", { name: "Add many repositories" });
           const open = async () => {
@@ -2927,7 +2927,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           const again = next();
           await imports.getByRole("button", { name: "Review repositories", exact: true }).click();
           await again;
-          eq(sent[1], ["fixture-org/a"], "a finished list is listed again with the choice it holds");
+          eq(sent[1], ["fixture-org/a"], "a finished list is listed again with the choice it holds, and not with a row that was already connected");
         } finally { await page.close(); }
       });
       await leg("pending repository import reopens its original ID even after falling out of the pending list", async () => {

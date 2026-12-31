@@ -19,10 +19,10 @@ const importUnavailable = (e: unknown): boolean => e instanceof HttpError && [40
 const IMPORT_ID = /^km-[a-f0-9]{12}$/;
 const selectionLifetime = 30 * 60_000;
 
-/** Every "Add anyway" choice to send with a new listing: what was pressed here, and what the shown list already holds from before (a reopened list). */
+/** Every "Add anyway" choice to send with a new listing: what was pressed here, and what the shown list already holds from before (a reopened list). A row already connected is left out, so a later disconnect holds. */
 function chosenAnyway(rec: ManyRecord, pressed: readonly string[], name?: string): string[] {
   const kept = rec.rows.filter((r) => (r.state === "to_add" || r.state === "waiting" || r.state === "failed") &&
-    (r.archived || r.fork || r.empty || (r as { again?: boolean }).again)).map((r) => r.name);
+    (r.archived || r.fork || r.empty || (r as { again?: boolean }).again) && !r.why?.startsWith("connected, but not read")).map((r) => r.name);
   return [...new Set([...pressed, ...kept, ...(name ? [name] : [])])];
 }
 
