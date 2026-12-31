@@ -10,6 +10,7 @@
 // The runner and the governor are injectable so tests never call claude.
 import { recordJobIsolation } from "../runner/box/open.ts";
 import { inOwnFolder } from "../runner/providers.ts";
+import { killWithChildren } from "../runner/worker_proc.ts";
 import { leaseCredentialsFor, type LeaseCredentialUse } from "../runner/github_token.ts";
 import { resolveRunProvider } from "../runner/state.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
@@ -451,7 +452,7 @@ async function governorReport(timeoutMs: number): Promise<unknown> {
     stdin: "ignore",
     env: { ...process.env },
   });
-  const timer = setTimeout(() => proc.kill(), timeoutMs);
+  const timer = setTimeout(() => killWithChildren(proc), timeoutMs);
   const text = await new Response(proc.stdout).text();
   await proc.exited;
   clearTimeout(timer);
