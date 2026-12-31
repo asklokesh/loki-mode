@@ -3354,9 +3354,8 @@ for line in step.split("\n"):
     m = re.match(r"\s*cp\s+(.*)$", line)
     if not m:
         continue
-    toks = [t for t in shlex.split(m.group(1), comments=True) if not t.startswith("-") and t != "||" and t != "true"]
-    toks = [t for t in toks if not t.startswith(("release/", "$", ">", "2>"))]
-    srcs += toks[:-1] if len(toks) > 1 else []
+    toks = [t for t in shlex.split(m.group(1), comments=True) if not t.startswith(("-", ">", "2>")) and t != "||" and t != "true"]
+    srcs += toks[:-1]  # the last word is the destination; every word before it is a source
 srcs = [s for s in srcs if not s.startswith(("release", "$"))]
 missing = [s for s in dict.fromkeys(srcs) if not exists(s) and s != "LICENSE"]
 res("release.yml zip step: %d copied sources exist in git" % len(set(srcs)), missing)
