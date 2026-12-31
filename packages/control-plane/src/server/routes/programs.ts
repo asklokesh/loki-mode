@@ -399,7 +399,8 @@ export function goalOutcomeView(raw: unknown, goal: string, now = Date.now()): R
   const observer = object(value.observer);
   const expectation = outcomeInput({ goal_sha256, request_ref, owner, metric, baseline, direction, target, window_seconds,
     ...(observer ? { observer: { public_key: observer.public_key, target: observer.target, environment: observer.environment,
-      min_samples: observer.min_samples, max_age_s: observer.max_age_s } } : {}) }, goal);
+      min_samples: observer.min_samples, max_age_s: observer.max_age_s } } : {}),
+    ...(value.terms !== undefined ? { terms: value.terms } : {}) }, goal);
   if (!expectation || (value.observer !== undefined && !observer) || id !== outcomeId(expectation)) return null;
   const { observer: configured, ...agreement } = expectation;
   const view: Rec = { ...agreement, id, observation: observation === "pending" ? "pending" : "unavailable" };
