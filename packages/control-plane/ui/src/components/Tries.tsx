@@ -50,7 +50,7 @@ export function Tries({ workId }: { workId: string }) {
               <p className="lk-f2">{t.reason}</p>
               {t.diff === null ? <p className="lk-f2">The diff of this try is not available.</p>
                 : t.diff === "" ? <p className="lk-f2">This try changed nothing.</p>
-                : <details><summary>Diff</summary><pre style={{ overflowX: "auto" }}>{t.diff}</pre></details>}
+                : <details><summary>Diff</summary><pre className="lk-code">{t.diff}</pre></details>}
             </section>
           ))}
         </>

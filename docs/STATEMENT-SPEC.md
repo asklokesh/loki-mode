@@ -1,24 +1,27 @@
 # Loki statement specification
 
-Specification version 1. This document says what a Loki statement is, what every field means and how to check one, so that a
+Specification version 2. This document says what a Loki statement is, what every field means and how to check one, so that a
 tool that shares no code with Loki can do it, and another tool can write statements Loki accepts. The files under
-`schemas/statement-conformance/` are the test: a correct verifier accepts every statement marked valid there and none of the
+`schemas/statement-conformance/` in the Loki source repository (the npm package does not carry them) are the test: a correct verifier accepts every statement marked valid there and none of the
 others.
 
 Licence: this document and the conformance set are part of Loki Mode and are under the repository's licence (`LICENSE`). There
 is no separate licence for the format.
 
-## Two statements
+## Four statements
 
 | Statement | Says | Signed by | Predicate type |
 | --- | --- | --- | --- |
-| Receipt | What one Loki run did and what was proven | the Ed25519 key of the machine that ran it | `https://autonomi.dev/loki/receipt/v10` |
+| Receipt | What one Loki run did and what was proven | the Ed25519 receipt key of the machine that ran it | `https://autonomi.dev/loki/receipt/v10` |
 | Pull request check | What one check of one pull request showed | the workflow on the default branch, through Sigstore | `https://autonomi.dev/loki/pr-check/v1` |
+| Key-signed pull request check | The same, for a check run outside a GitHub workflow | the Ed25519 receipt key of the machine that ran it | `https://autonomi.dev/loki/pr-check-key/v1` |
+| Planted run | How the tests and the check judged altered copies of merged pull requests | the Ed25519 receipt key of the machine that ran it | `https://autonomi.dev/loki/planted/v1` |
 
-Both are an [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md) in a
-[DSSE envelope](https://github.com/secure-systems-lab/dsse). They differ in who vouches for them. A receipt shows that the
-holder of a key wrote it and that nothing changed since: the person who ran Loki could have written anything. A pull request
-check shows that a workflow the pull request could not change produced it.
+All four are an [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md) in a
+[DSSE envelope](https://github.com/secure-systems-lab/dsse). They differ in who vouches for them. A statement signed with a
+receipt key (a receipt, a key-signed pull request check, a planted run) shows that the holder of the key wrote it and that
+nothing changed since. Only that holder vouches for it: the person who ran Loki could have written anything. A pull request
+check signed through Sigstore shows that a workflow the pull request could not change produced it.
 
 The words MUST and MUST NOT below are requirements on a verifier or a writer. Everything a statement says about itself is
 unproven until the signature step has passed.
@@ -29,14 +32,14 @@ unproven until the signature step has passed.
 | --- | --- |
 | `payloadType` | MUST be `application/vnd.in-toto+json`. |
 | `payload` | The statement's JSON bytes, base64. |
-| `signatures[].keyid` | Receipt: the key's name, the RFC 7638 thumbprint of the Ed25519 public key in base64url. Pull request check: empty. |
+| `signatures[].keyid` | Signed with a receipt key: the key's name, the RFC 7638 thumbprint of the Ed25519 public key in base64url. Pull request check signed through Sigstore: empty. |
 | `signatures[].sig` | The signature over the DSSE pre-authentication encoding, base64. |
 
 The signed bytes are `DSSEv1 <length of payloadType> <payloadType> <length of payload> <payload>`, lengths in bytes as decimal
-numbers, one space between parts, the payload decoded. A receipt envelope MUST hold no other key, in the envelope or in a
-signature: such a key would sit outside the signature.
+numbers, one space between parts, the payload decoded. An envelope signed with a receipt key MUST hold no other key, in the
+envelope or in a signature: such a key would sit outside the signature.
 
-A pull request check's envelope is the `dsseEnvelope` of a [Sigstore bundle](https://docs.sigstore.dev/about/bundle/)
+The envelope of a pull request check signed through Sigstore is the `dsseEnvelope` of a [Sigstore bundle](https://docs.sigstore.dev/about/bundle/)
 (`mediaType` starts with `application/vnd.dev.sigstore.bundle`), which adds the certificate, the log entry and the time stamp.
 
 ## The statement
@@ -44,8 +47,8 @@ A pull request check's envelope is the `dsseEnvelope` of a [Sigstore bundle](htt
 | Field | Meaning |
 | --- | --- |
 | `_type` | MUST be `https://in-toto.io/Statement/v1`. |
-| `subject` | One entry. `digest.gitCommit` is the full id of the commit the statement is about; `digest.gitTree`, on a receipt, is that commit's tree. `name` is for people. |
-| `predicateType` | One of the two in the table above. |
+| `subject` | One entry. On a receipt and both pull request checks, `digest.gitCommit` is the full id of the commit the statement is about, `digest.gitTree`, on a receipt, is that commit's tree, and `name` is for people. On a planted run, `digest.sha256` is the hash of its rows and `name` is `planted:` and the repository; both are checked. |
+| `predicateType` | One of the four in the table above. |
 | `predicate` | The fields below. |
 
 A field a verifier does not know is not an error. It is covered by the signature, and a verifier SHOULD say nothing about it.
@@ -53,7 +56,8 @@ A field a verifier does not know is not an error. It is covered by the signature
 ## Label definitions
 
 A label is only as good as its definition, so a statement names the version of the definition it used, in
-`label_definition_version`. Version 1 is the one in [PROOF-PASSPORT.md](PROOF-PASSPORT.md), "What the labels mean":
+`label_definition_version`. A planted run carries no label. The words on a pull request check hold for both kinds of it.
+Version 1 is the one in [PROOF-PASSPORT.md](PROOF-PASSPORT.md), "What the labels mean":
 
 | Word | On | Means |
 | --- | --- | --- |
@@ -66,7 +70,7 @@ A label is only as good as its definition, so a statement names the version of t
 | `TESTED` | pull request check | No such check, and the pull request's own tests fail on the base commit and pass on the pull request. The same author wrote both, so it is not independent proof. |
 | `NOT PROVEN` | pull request check | Neither. |
 
-On a pull request check `label_definition_version` is 1. A verifier MUST refuse a version it does not know: the same word
+On a pull request check of either kind `label_definition_version` is 1. A verifier MUST refuse a version it does not know: the same word
 could mean something else. A receipt sealed before Loki 12.1.0 has no `label_definition_version` and can hold an earlier
 word for `NOT_PROVEN`. An outcome that is not in the table never passes. A change to what a word means needs a new version
 of the definition, and this table then has a part for each version.
@@ -225,10 +229,102 @@ The verifier starts with a public key it got from the signer by another road, ne
 4. The subject's `gitCommit` is `head_sha`, and its `gitTree`, when present, is `tree`.
 5. The receipt hash, computed again, is `receipt_sha256`.
 6. `verification.jwt` verifies under the same key and names this `receipt_sha256`, which covers `run_id`.
-7. `verdict` is `VERIFIED` or `ALREADY_SATISFIED`. Any other outcome: genuine, and not verified. A `VERIFIED` is not verified
-   either when its receipt holds no record of a check that fails without the change.
+7. `verdict` is `VERIFIED` or `ALREADY_SATISFIED`. Any other outcome: genuine, and not verified. A `VERIFIED` is judged
+   again by the rule below, and is not verified when that rule does not give it: for one, when its receipt
+   holds no record of a check that fails without the change.
 
 `loki verify --pubkey KEY FILE` does this. With a run id, or the `receipt.json` in the run's folder, instead of an envelope it also checks the event log.
+
+### Judging a VERIFIED again
+
+The receipt's own word, `proof.stands`, `proof.by` and `proof.why` are never taken. A `VERIFIED` stays one only when (a)
+no reviewer finding is open and (b) the receipt has a proof record and that record stands. Otherwise it reads `NOT_PROVEN`.
+Below, "present" means the object has the key, whatever its value, and a list is a JSON array.
+
+**The record.** `proof` must be an object, else there is no record.
+
+- When `proof.children` is a list, it is a record of parts. Each entry `c` is read by these same rules as if it were a
+  receipt whose only field is `proof: c`. So a part takes nothing from the receipt around it: not its lines, its `tree`
+  or its `supply`. An entry with no record is a part that does not stand.
+- Else when `proof.candidates` is a list, it is a record of checks. Entries that are not objects are dropped. So is an entry
+  with `reading` `scan`, unless `supply.holes.only_dependency_files` and `supply.holes.stands` of the receipt are both `true`.
+- Else there is no record.
+
+The record's tree is `proof.tree` when it is text, else the receipt's `tree` when that is text, else empty.
+
+**The findings of a record.** When `proof.defects` is present, they are its entries; a value that is not a list counts as
+one entry. When it is absent, a record of parts has none of its own, and a record of checks (or a receipt with no record)
+has one for each of these lines:
+
+- an entry of `not_proven` that matches `^(?:a reviewer's finding is open \((D-[0-9a-f]{12}), ([^)]*)\)|a reviewer found a fault and it is still open):\s*(.*)$`, without regard to case, `.` matching line breaks;
+- an entry of `not_proven` that does not match that, does not contain `(disclosed, does not cap`, and matches `^cross-review (?:flag|block) \(([^)]*)\):\s*(\**DEFECT\b.*)$`, `.` matching line breaks;
+- an entry of `review.findings` that matches `^\s*\**DEFECT\b`.
+
+A finding from a line is open. A stored finding is open unless all of this holds:
+
+1. Its `id`, `text` and `tree` are all text.
+2. `closed` is an object, `closed.edited` is a list and `closed.tree` is text.
+3. The record's tree is not empty and `closed.tree` equals it.
+4. `closed.how` is `fixed`, `closed.edited` is not empty and, when `place` is not null, holds `place.path`; or
+   `closed.how` is `disproved` and a check of that record has the finding's `id` inside its own `id`, stands (below) and
+   runs the place. The checks of a record of parts are the `candidates` of its direct parts.
+
+A check runs the place when: `place` is null and `kept_lines_ran` or `rests_on.kept` is not empty; or an entry of
+`kept_lines_ran` starts with `place.path` and `:`; or `place.symbol` is not empty and a name in `rests_on.kept`, or the last
+piece of one split at `.`, `:`, `#` or `/`, equals it.
+
+For (a), no finding may be open in the record or in any part, at any depth. A receipt with no record has its own findings,
+with no check to disprove one.
+
+**A record stands.** A record of parts: it has at least one part and every part stands. A record of checks: the list meets
+the rules below. In both, none of the record's own findings may be open.
+
+**The fields of a check** (an entry of `candidates`):
+
+| Field | Values and meaning |
+| --- | --- |
+| `id` | The check's name. |
+| `reading` | How it was found: `old-test`, `own-test`, `own-step`, `separate-step`, `wall`, `task-check`, `app-script` or `scan`. |
+| `author` | Who wrote it: `old` (there before the change and untouched), `separate` (a session that did not write the change), `task`, or `change`. |
+| `before` | Without the change: `assertion`, `missing name`, `crash`, `timeout`, `pass` or `not run`. |
+| `standin` | With stand-ins for the names the change adds: `assertion`, `passes`, `looks`, `did not run`, `not supported` or `not needed`. |
+| `after` | On the change: `pass`, `fail`, `not there`, `not run`, `case unconfirmed`, `inputs unconfirmed` or `unsupported case`. |
+| `statement` | `{text, line}` of the statement that failed, or null. Not read for this rule. |
+| `rests_on` | `{kept, invented, beside?}`: lists of the names the failure rests on, or null. `kept` were declared before or named by the task, `invented` neither, `beside` are kept names that say nothing of what was asked. |
+| `kept_lines_ran` | Changed lines the failing case ran, each starting `path:`, or null when not measured. |
+| `beyond` | Optional. Whether it asks more than the request's example: `no example`, `fails`, `asks no example`, `passes` or `not known`. |
+| `loose` | Optional. `true`: it passes only with loose comparison. `null`: not measured. |
+| `near` | Optional. What the changed functions could give without it failing, or null when not measured. |
+| `unentered` | Optional. List of the added conditions no outside check enters, or null when not measured. |
+| `left` | Optional. List of `{fn, why}`: changed functions this check does not ask. |
+| `unasked` | Optional. List of functions the request names that are unchanged and uncalled. |
+| `alike` | Optional. List of near neighbours of the change that also pass. |
+| `undecided` | Optional. Those of `alike` the request does not decide. Words the reason only. |
+| `unread` | Optional. Changed files whose branches could not be read. Words the reason only. |
+| `obligations` | Optional. List of `{source, owner, counterexample, observation, unresolved?}`. |
+
+**One check stands** when all of these hold. A value not listed above never helps it.
+
+1. `reading` is one of the eight and `after` is `pass`.
+2. `author` is `old`, `separate` or `task`. A check by `change` never stands.
+3. Either A or B:
+   - A: `before` is `missing name`, `standin` is neither `passes` nor `looks`, `rests_on` is not null, its `kept` is not empty and its `invented` is empty.
+   - B: `before` is `assertion` and `standin` is `assertion` or `not needed`; when `author` is `separate`, `rests_on.invented` is empty or absent; when `author` is not `task`, `rests_on.kept` is not empty or `rests_on.beside` is empty or absent.
+4. `loose` is absent.
+5. Either `near` is the empty string, or `near` is absent and `beyond` is absent, `no example`, `fails` or `asks no example`.
+
+**The list of checks meets the rule** when at least one check stands and all of these hold over the checks that stand. An
+"agreed" item is one that appears in every list counted, and nothing is agreed when no list is counted.
+
+1. No agreed item among these lists: for each check whose `unentered` is a list, that list together with each `left[].fn`.
+2. No agreed name among the `unasked` lists.
+3. No agreed entry among the `alike` lists.
+4. Where `obligations` is present, it is a list, and in each entry `source`, `owner`, `counterexample` and the first of
+   `unresolved` and `observation` that is not null or absent are text that is not blank.
+5. Across all those obligations: an entry with `unresolved` present has `observation` present and null.
+6. Across all those obligations: each entry with `unresolved` has another with the same `source` and `counterexample`, no
+   `unresolved` and an `observation`.
+7. When no standing check has a list in `unentered`, none has `unentered` null.
 
 ## Checking a pull request check
 
@@ -263,6 +359,99 @@ commit it is about to trust. It also has a Sigstore trusted root: the public one
 
 `loki verify FILE --repo owner/name --branch B --commit SHA [--trusted-root ROOT]` does this.
 
+## Fields of a key-signed pull request check
+
+The fields of a pull request check, from the same result, without `log` and `provenance`, which only a workflow can state.
+A writer writes none when the base or the head commit is not known. The subject is as on a pull request check.
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | `loki.pr-check-key/1`. |
+| `label`, `label_definition_version`, `limit` | As on a pull request check. |
+| `pull_request.repository`, `pull_request.number` | The pull request. |
+| `pull_request.host` | The host of the repository. Left out when the check's result names none. |
+| `base`, `head` | The commits the checks ran on. `head` MUST equal the subject. |
+| `source`, `checks` | As on a pull request check. |
+| `issues[].ref`, `issues[].trusted` | As on a pull request check. |
+| `isolation.tier`, `isolation.network`, `isolation.credentials`, `isolation.image` | As on a pull request check. |
+| `result_sha256` | The sha256 of the check's result file, `verify-pr-result.json`. |
+| `loki_version` | The Loki that checked. |
+
+## Fields of a planted run
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | `loki.planted/1`. |
+| `loki_version` | The Loki that built the statement. |
+| `repository` | `owner/name` of the repository. |
+| `host` | Its host, or null. |
+| `started_at`, `ended_at` | When the run started and ended. `ended_at` can be null. |
+| `complete` | Whether the run finished all of its work, true or false. |
+| `pull_requests` | The numbers of the pull requests of the run. |
+| `not_made` | How many altered copies were left unmade, or null when unknown. |
+| `rows` | One object per copy judged, below. |
+
+Each row holds these and no reason text or timing. Null is unknown, never a pass and never zero.
+
+| Row field | Meaning |
+| --- | --- |
+| `pr` | The pull request's number. |
+| `id` | The copy. |
+| `kind` | `without_change` or `without_hunk`. |
+| `file` | The one path the copy leaves something out of, or null when there are several. |
+| `lines` | The lines left out (`12`, `12-14`, or `after 12` when lines were only put back), or null. |
+| `wrong` | Whether the copy is shown to be wrong: true, false or null. |
+| `suite` | How the package's tests ended on it: `pass`, `fail` or null. |
+| `check` | What the check said of it: `verified`, `failed`, `unproven`, `blocked`, `stalled`, `stale` or null. |
+
+The subject's `digest.sha256` is the sha256, in lower case hex, of the canonical JSON of `rows` as the statement holds them,
+every field of every row included.
+
+**Canonical JSON.** Parse the JSON, then write it with no spaces or line breaks:
+
+- A list is `[`, its entries joined by `,`, `]`. Order is kept.
+- An object is `{`, its `"key":value` pairs joined by `,`, `}`, keys sorted by their UTF-16 code units (this differs from
+  code point order only above U+FFFF).
+- Strings, numbers, `true`, `false` and `null` are written as ECMAScript's `JSON.stringify` writes them: `\"`, `\\`, `\b`,
+  `\t`, `\n`, `\f`, `\r`, other characters below U+0020 and unpaired surrogates as `\uXXXX`; a number as the shortest form
+  of its double (`1.0` is `1`, `-0` is `0`, one too large for a double is `null`).
+- Then every UTF-16 code unit from U+0080 up is written `\uxxxx`, four lower case hex digits, so a character above U+FFFF
+  is two of them. U+007F is written as itself. The result is ASCII, and its bytes are what is hashed.
+
+## Checking a key-signed statement
+
+For the key-signed pull request check and the planted run. The verifier starts with a public key it got from the signer by
+another road. Without one the statement is not checked (exit 2).
+
+1. No object, in the file or in the decoded payload, holds a name twice (names compared after unescaping): else refused (1).
+2. The envelope holds no key but those above and its `payloadType` is the in-toto one: else refused.
+3. A signature whose `keyid` is the key's name verifies over the signed bytes. When every signature names another key: not
+   checked (2). A known name whose signature does not verify, or no signature at all: refused.
+4. The payload is an in-toto Statement v1: else refused. The `predicateType` says which of the two it is.
+5. The statement is nested no more than 256 deep, the statement itself being the first level: else not checked.
+
+A key-signed pull request check then:
+
+6. `predicate.schema` is `loki.pr-check-key/1`: else refused.
+7. `head` is 40 to 64 lower case hex digits, the subject has one entry and its `gitCommit` is `head`: else refused.
+8. `label_definition_version` is one the verifier knows: else 4. The label is `VERIFIED` and `limit` is present and null:
+   0. Otherwise 4.
+
+The verifier is not told a repository or a commit here, and does not check them. Whoever relies on the answer compares the
+ones it names with what they are about to trust.
+
+A planted run then:
+
+6. `predicate.schema` is `loki.planted/1`: else refused.
+7. `rows` is a list of objects: else refused.
+8. The subject has one entry, its `name` is `planted:` and `repository`, and its `digest.sha256` is the hash of `rows`:
+   else refused.
+9. The answer is 4: the statement is genuine, and a planted run carries no label. A count made from the rows never takes
+   null as no.
+
+`loki verify --pubkey KEY FILE` does this for both. It never reads a file named `receipt.json` or `attestation.dsse.json` as either, and
+given another option (other than `--allow-unsigned`) it says the statement was not checked (exit 2).
+
 ## Results
 
 A verifier has four answers, and MUST NOT fold one into another. `loki verify` gives them as exit codes.
@@ -281,13 +470,13 @@ A verifier has four answers, and MUST NOT fold one into another. `loki verify` g
 | Key | Meaning |
 | --- | --- |
 | `file` | The statement, next to the manifest. |
-| `statement` | `receipt` or `pull-request`. |
+| `statement` | `receipt`, `pull-request`, `pr-check-key` or `planted`. |
 | `valid` | Whether a verifier accepts it. |
 | `exit` | The answer from the table above. |
 | `shows` | What the case is about. |
-| `verify` | What the verifier is given: `public_key` for a receipt; `repo`, `branch`, `commit` and `trusted_root` for a pull request check. |
+| `verify` | What the verifier is given: `public_key` for a receipt, `pr-check-key` and `planted`; `repo`, `branch`, `commit` and `trusted_root` for a pull request check. |
 
-A verifier conforms to version 1 when it accepts every case with `valid: true` and no other. It SHOULD also give the listed
+A verifier conforms to version 2 when it accepts every case with `valid: true` and no other. It SHOULD also give the listed
 answer. The keys and the certificate authority in the set were made for it and thrown away. The names in it are made up.
 
 A writer conforms when a conforming verifier accepts what it writes.
@@ -298,4 +487,5 @@ public Sigstore.
 ## Versions
 
 A change that makes a valid statement invalid, an invalid one valid, or a field mean something else raises the specification
-version and the version in the predicate type or `schema`. A new optional field does not.
+version and the version in the predicate type or `schema`. A new optional field does not. Version 2 adds the key-signed pull
+request check and the planted run; the version in the receipt's and the pull request check's predicate type is unchanged.

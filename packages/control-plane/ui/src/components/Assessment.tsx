@@ -36,6 +36,7 @@ function RepositoryAssessment({ repo }: { repo: string }) {
     <section>
       <p className="lk-f2 lk-long">{repo} · Recorded <Time at={s.at} /> · Commit <code>{s.commit.slice(0, 7)}</code></p>
       <p>{leadOf(s)}</p>
+      {s.systems?.map((x) => <p key={x} className="lk-long">{x}</p>)}
       {first ? <p>To start, open New work and ask Loki to move {first}.</p> : null}
       {err ? <Note tone="bad">{err}</Note> : null}
       <div className="lk-acts">

@@ -112,7 +112,7 @@ function SavedEnvRows({ org, orgName }: { org?: string; orgName?: string }) {
       {data.rows.length ? <><p><strong>Deployment runtime revision unknown.</strong> Check the deployment target's runtime diagnostics. Worker box revisions are point-in-time reports from the run token's worker after checkout. For an unknown box, read the revision inside the running box. The last restore is a separate report tied to the saved snapshot.</p>
         <p className="lk-f2" role="status">{failed ? "Showing previously read saved inventory." : "Saved inventory from this Hub."} {data.read_at ? <Time at={data.read_at} ago={false} /> : null}</p></> : null}
       <Button small disabled={busy} onClick={() => { void load(); }}>Refresh saved inventory</Button>
-      <p className="lk-line">{data.can.keep ? <><Switch label="Environments" checked={data.on} disabled={busy || !!failed} onChange={keep} /><span>Keep one environment for each repository</span></>
+      <p className="lk-line">{data.can.keep ? <><Switch label="Keep one environment for each repository" checked={data.on} disabled={busy || !!failed} onChange={keep} /><span>Keep one environment for each repository</span></>
         : <span>The Hub owner manages environment retention for the hosting organisation.</span>}<span className="lk-f2 lk-sm">{sizeText(Math.round((data.total_bytes ?? 0) / 1024))} in all</span></p>
       {failed ? <Unread what="Saved environment state could not be refreshed." details={failed} retry={() => { void load(); }} /> : null}
       <DataTable label="Saved environments" columns={columns} rows={data.rows} rowId={(r) => r.repo} wrap summary={(r) => {

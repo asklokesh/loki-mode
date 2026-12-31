@@ -1,7 +1,7 @@
 // Overview uses the same needs queue and work indexes as the detail pages. Counts never come from a page of rows.
 // HomeView is pure in its props; Home asks for each list itself and shows the rows this browser saw last, marked with their age, until the answer is in.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { authToken, base, closeGoalWithoutReplay, getHandedGoals, getMe, getOpenGoalItems, previewGoalClose, type GoalCloseReview, type OwnGoalItem, getQuestionState, HttpError, type Need, type PieceState, type QuestionState, type Viewer, type WorkIndexResponse, type WorkItem } from "../api";
+import { authToken, base, closeGoalWithoutReplay, get, getHandedGoals, getMe, getOpenGoalItems, previewGoalClose, type GoalCloseReview, type OwnGoalItem, getQuestionState, HttpError, type Need, type PieceState, type QuestionState, type Viewer, type WorkIndexResponse, type WorkItem } from "../api";
 import { getBacklog } from "../lib/backlog";
 import { actionFailure, inFolder, outcomeUnknown, useGoals, useKept, useNeeds, useWorkIndex } from "../lib/data";
 import { hubGet, missingFrom, type DoctorCheck, type FirstWork, type Missing } from "../lib/pages";
@@ -12,6 +12,7 @@ import { goalTitle, outcomeReading, STAGES, stageIndex, type GoalRow } from "../
 import { Button, CopyButton, Dialog, MenuButton, Tabs, TextField, type MenuItem } from "./Controls";
 import { NeedsView, type NeedsViewProps } from "./NeedsYou";
 import { Proposals } from "./Proposals";
+import { CustomerEffect } from "./CustomerEffect";
 import { firstSentence } from "./QuestionCard";
 import { NEW_WORK } from "./Shell";
 import { StartBox } from "./StartBox";
@@ -224,13 +225,35 @@ function StuckRequests({ user, tick }: { user: string; tick: string }) {
   );
 }
 
+type Handed = Awaited<ReturnType<typeof getHandedGoals>>["items"][number];
+type Passed = { from: string; to: string; at: string };
+/** One goal handed to this person: its words, so the new start is linked to the same goal, and who had it before. */
+export function HandedGoalRow({ goal, passed }: { goal: Handed; passed: Passed[] | "unread" | null }) {
+  const words = (goal.request as { brief?: unknown } | null)?.brief, brief = typeof words === "string" ? words : "", h = goal.handover;
+  // the history also holds handovers of other requests with the same words, so "before" is decided by time, not by place
+  const before = Array.isArray(passed) && h ? passed.filter((b) => b.at < h.at) : [];
+  return (
+    <div className="lk-long">
+      <p>{(goal.repo ?? goal.id).replace(/^github\.com\//, "")}{h ? <>, from {h.from}, handed over by {h.by} <Time at={h.at} />{h.reason ? `: ${h.reason}` : ""}</> : null}</p>
+      {before.map((b) => <p key={b.at} className="lk-f2 lk-sm">Before that: from {b.from} to {b.to} <Time at={b.at} /></p>)}
+      {passed === "unread" ? <p className="lk-f2 lk-sm">Earlier handovers could not be read.</p> : null}
+      {brief ? <><pre className="lk-code">{brief}</pre><CopyButton small text={brief} label="Copy the goal" /></> : null}
+    </div>
+  );
+}
 /** Goals an admin handed to this person that they have not started. The earlier approval ended, so they start and approve it themselves. */
 function HandedGoals({ tick }: { tick: string }) {
-  const [rows, setRows] = useState<Awaited<ReturnType<typeof getHandedGoals>>["items"]>([]), [failed, setFailed] = useState(false), [turn, setTurn] = useState(0);
+  const [rows, setRows] = useState<Handed[]>([]), [failed, setFailed] = useState(false), [turn, setTurn] = useState(0);
+  const [passed, setPassed] = useState<Record<string, Passed[] | "unread">>({});
   useEffect(() => {
     let live = true;
-    getHandedGoals().then((r) => { if (live) { setRows(r.handed_to === "me" ? r.items : []); setFailed(false); } },
-      (e: unknown) => { if (live) { const denied = e instanceof HttpError && (e.status === 403 || e.status === 404); if (denied) setRows([]); setFailed(!denied); } });
+    getHandedGoals().then((r) => {
+      if (!live) return;
+      const mine = r.handed_to === "me" ? r.items : [];
+      setRows(mine); setFailed(false);
+      for (const i of mine) get<{ handovers?: Passed[] }>(`/v1/queue/items/${encodeURIComponent(i.id)}`, { fresh: true }).then(
+        (x) => { if (live) setPassed((p) => ({ ...p, [i.id]: x.handovers ?? [] })); }, () => { if (live) setPassed((p) => ({ ...p, [i.id]: "unread" })); });
+    }, (e: unknown) => { if (live) { const denied = e instanceof HttpError && (e.status === 403 || e.status === 404); if (denied) setRows([]); setFailed(!denied); } });
     return () => { live = false; };
   }, [tick, turn]);
   if (!rows.length && !failed) return null;
@@ -238,13 +261,14 @@ function HandedGoals({ tick }: { tick: string }) {
     <section className="lk-block" aria-label="Handed to you">
       <h2>Handed to you</h2>
       {failed ? <Quiet action={<Button small kind="plain" onClick={() => setTurn((n) => n + 1)}>Try again</Button>}>Goals handed to you could not be read.</Quiet> : null}
-      {rows.map((i) => <p key={i.id} className="lk-long">{(i.repo ?? i.id).replace(/^github\.com\//, "")}{i.handover ? <>, from {i.handover.from}, handed over by {i.handover.by} <Time at={i.handover.at} />{i.handover.reason ? `: ${i.handover.reason}` : ""}</> : null}</p>)}
-      {rows.length ? <p className="lk-f2 lk-sm">The earlier approval ended. Start the goal from the Hub and approve it again.</p> : null}
+      {rows.map((i) => <HandedGoalRow key={i.id} goal={i} passed={passed[i.id] ?? null} />)}
+      {rows.length ? <p className="lk-f2 lk-sm">The earlier approval ended. Start the goal from the Hub with the same words, so its history stays linked, and approve it again.</p> : null}
     </section>
   );
 }
 
 export interface HomeViewProps {
+  /** the statements of who a delivered change affects */ customers?: ReactNode;
   stuck?: ReactNode;
   goals?: { rows: GoalRow[]; error: string | null; /** this person or machine is not given the goals */ elsewhere?: boolean };
   index?: WorkIndexResponse | null;
@@ -265,7 +289,7 @@ function matchesFirst(work: FirstWork, slug: string | undefined): boolean {
     /^[1-9]\d{0,15}$/.test(issue ?? "");
 }
 
-export function HomeView({ stuck, goals, index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first, started = null }: HomeViewProps) {
+export function HomeView({ stuck, customers, goals, index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first, started = null }: HomeViewProps) {
   const [fill, setFill] = useState<{ text: string; repo?: string } | null>(null);
   const token = authToken(), hub = base();
   const [choice, setChoice] = useState<{ repo: string; token: string | null; hub: string }>();
@@ -443,6 +467,7 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
               {!metrics || !counts?.all ? <Focus needs={needs} running={running} done={done} query={query} said={recent || flow === "needs"} quiet={composing || !!missing || guideLeads || taskLeads} onNew={canStart ? onMore : undefined} /> : null}
               {stuck}
               {goals ? <Measured goals={goals} /> : null}
+              {customers}
               <section className="lk-block" aria-label="Workstream">
                 <div>
                   <h2>Workstream</h2>
@@ -494,6 +519,7 @@ export function Home({ tick, repos, folders, canStart, me, user = null, onStarte
   const named = (rows: WorkItem[] | null): WorkItem[] | null => rows && rows.map((w) => inFolder(w, w.latest.source_id, folders));
   return <HomeView index={run.data}
     stuck={user ? <><HandedGoals key={`handed ${user}`} tick={tick} /><StuckRequests key={user} user={user} tick={tick} /></> : null}
+    customers={<CustomerEffect tick={tick} />}
     goals={{ rows: goals.data?.programs ?? [], error: goals.error, elsewhere: !goals.here }}
     needs={{ readAt: needs.asOf ?? n.readAt, a: needs.shown, denied: n.denied, error: n.error, loading: n.loading, onRetry: n.retry, onDone: n.retry, onMore: n.more, told, me: me ?? name, stale: needs.asOf !== null, top: <AsOf at={needs.asOf} /> }}
     running={{ rows: run.denied ? null : named(keptRun.shown), asOf: run.denied ? null : keptRun.asOf, readAt: run.readAt, error: run.error, onRetry: run.retry }}

@@ -1,12 +1,14 @@
 // The checks `loki verify` runs over a change: build, tests, syntax, made-up data, secrets, dependencies, the running app (boot_gate.ts) and the spec
 // lock. Each one adds a row that says what it ran and how it ended, and a finding for what it found. New file: it replaces the gates of
 // the shell verifier. The engine's own check stage (engine10/stages/verify.ts) works on a run's plan and sandbox; this works on any checkout.
+import { estateUnchecked } from "../engine10/testmap.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DEFAULT_SECRET_SCAN_SH } from "../engine10/stages/deep.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { classifyCheck, packageTestEntry } from "../util/check_result.ts";
+import { installHint } from "../util/stack_tools.ts";
 import { findIsolatedPython3 } from "../util/python.ts";
 import { gateTimeoutS, lastLines, onPath, runGate, type GateRun } from "./gate_run.ts";
 import { holeProof } from "../supply/hole_proof.ts";
@@ -82,8 +84,10 @@ export async function buildGate(c: Change, f: Findings): Promise<void> {
   if (!b) return f.gate("build", "skipped", "", "no detectable build command");
   const r = await runGate(b.argv, c.tree, gateTimeoutS());
   if (r.code === 0) return f.gate("build", "pass", b.runner, `${b.said} succeeded`);
-  f.gate("build", "fail", b.runner, `${b.said} failed (rc=${r.code})`);
-  f.finding("Critical", "build", `deterministic:${b.runner}-build`, b.file, `Build failed: ${b.short} exited ${r.code}. ${lastLines(r.out)}`);
+  // a build stopped by the time limit still holds the change, but it is not called a failed build
+  const how = r.timedOut ? `Build did not finish: ${b.short} ran past ${gateTimeoutS()}s` : `Build failed: ${b.short} exited ${r.code}`;
+  f.gate("build", "fail", b.runner, r.timedOut ? `${b.said} did not finish (timed out)` : `${b.said} failed (rc=${r.code})`);
+  f.finding("Critical", "build", `deterministic:${b.runner}-build`, b.file, `${how}. ${lastLines(r.out)}`);
 }
 
 // ---- tests ----
@@ -173,7 +177,7 @@ function suiteOf(tree: string): Suite | null {
     return { runner: "pytest", missing: "python project detected but no pytest/python3 on PATH" };
   }
   if (existsSync(join(tree, "go.mod"))) return onPath("go") ? { runner: "go-test", argv: ["go", "test", "./..."] } : { runner: "go-test", missing: "go project detected but go not on PATH" };
-  if (existsSync(join(tree, "Cargo.toml"))) return onPath("cargo") ? { runner: "cargo-test", argv: ["cargo", "test"] } : { runner: "cargo-test", missing: "rust project detected but cargo not on PATH" };
+  if (existsSync(join(tree, "Cargo.toml"))) return onPath("cargo") ? { runner: "cargo-test", argv: ["cargo", "test"] } : { runner: "cargo-test", missing: `rust project detected but cargo not on PATH${installHint("cargo")}` };
   const files = [...filesNamed(tree, 1, NODE_TEST), ...["test", "tests"].flatMap((d) => filesNamed(join(tree, d), 3, NODE_TEST, NOT_SOURCE))];
   return files.length > 0 && onPath("node") ? { runner: "node-test", argv: ["node", "--test", "--test-reporter=tap", ...files] } : null;
 }
@@ -196,20 +200,29 @@ export async function testsGate(c: Change, f: Findings): Promise<void> {
     if (measured.result !== "pass") return f.gate("tests", "inconclusive", s.runner, measured.reason ?? "No passing test result could be confirmed");
   }
   if (r.code === 0) return f.gate("tests", "pass", s.runner, "tests passed");
-  f.gate("tests", "fail", s.runner, `tests failed (rc=${r.code})`);
-  f.finding("High", "tests", `deterministic:${s.runner}`, "", `Tests failed under ${s.runner} (exit ${r.code}). ${lastLines(r.out)}`);
+  // 126 and 127 are the shell's words for a command it could not start: no test ran, and the change stays held
+  const unstarted = r.code === 126 || r.code === 127;
+  f.gate("tests", "fail", s.runner, unstarted ? `a command of the test run could not be started (rc=${r.code})` : `tests failed (rc=${r.code})`);
+  f.finding("High", "tests", `deterministic:${s.runner}`, "", `${unstarted ? `A command of the test run under ${s.runner} could not be started` : `Tests failed under ${s.runner}`} (exit ${r.code}). ${lastLines(r.out)}`);
 }
 
 // ---- syntax of the changed files ----
 export async function staticGate(c: Change, f: Findings): Promise<void> {
   if (c.names.length === 0) return f.gate("static_analysis", "skipped", "", "no changed files in diff");
+  const estate = estateUnchecked(c.names, c.top); // a SAP, Salesforce or mainframe file is never covered by another file's passing test
+  if (estate.length) f.gate("estate", "inconclusive", "", estate.map((l) => l.replace(/^not checked: /, "")).join("; "));
   const typescript = onPath("tsc") ? "tsc" : "bun";
   // `bun build` reads the module and never runs it (nor its macros); the options keep the project's own bunfig and .env out.
   const parses = (rel: string): boolean => quiet(process.execPath, ["--no-env-file", "--config=/dev/null", "--no-macros", "build", at(".", rel), "--target=bun", "--external=*", "--outfile", "/dev/null"], c.top);
   // tsc 6 refuses named files beside a tsconfig.json (TS5112) and checks nothing, so bun reads the syntax then
+  // a file that parses, and whose errors hold no TS1xxx (tsc's syntax codes), failed on types or imports without its project's tsconfig
+  const untyped = new Set<string>();
   const tsc = (rel: string): boolean => {
     const r = spawnSync("tsc", ["--noEmit", "--allowJs", "--jsx", "preserve", "--target", "esnext", at(".", rel)], { cwd: c.top, encoding: "utf8" });
-    return r.status === 0 || (/\bTS5112\b/.test(r.stdout ?? "") && parses(rel));
+    const out = r.stdout ?? "";
+    if (r.status === 0 || (/\bTS5112\b/.test(out) && parses(rel))) return true;
+    if (/\berror TS\d+/.test(out) && !/\berror TS1\d{3}\b/.test(out) && parses(rel)) untyped.add(rel);
+    return false;
   };
   const python = await findIsolatedPython3();
   const kinds: { files: RegExp; ready: boolean; language: string; source: string; said: string; ok: (rel: string) => boolean }[] = [
@@ -225,8 +238,9 @@ export async function staticGate(c: Change, f: Findings): Promise<void> {
     for (const rel of c.names.filter((n) => k.files.test(n) && isFile(join(c.top, n)))) {
       checked++;
       if (k.ok(rel)) continue;
-      bad.push(`${k.language} syntax error: ${rel}.`);
-      f.finding("Medium", "lint", `deterministic:${k.source}`, rel, `${k.language} syntax error in ${rel} ${k.said}.`);
+      const what = untyped.has(rel) ? "type error" : "syntax error";
+      bad.push(`${k.language} ${what}: ${rel}.`);
+      f.finding("Medium", "lint", `deterministic:${k.source}`, rel, `${k.language} ${what} in ${rel}${untyped.has(rel) ? ", read without its project's tsconfig" : ""} ${k.said}.`);
     }
   if (checked === 0) f.gate("static_analysis", "skipped", "", "no lint-capable changed files");
   else if (bad.length === 0) f.gate("static_analysis", "pass", "syntax", `${checked} file(s) checked, no syntax errors`);
@@ -274,10 +288,12 @@ function secretFiles(top: string, names: readonly string[]): string[] | null {
 export function secretGate(c: Change, f: Findings): void {
   const files = c.names.filter((n) => isFile(join(c.top, n)));
   if (onPath("gitleaks")) {
-    const hits = files.filter((n) => !quiet("gitleaks", ["detect", "--no-banner", "--redact", "--no-git", "--source", at(c.top, n)]));
-    for (const n of hits) f.finding("Critical", "security", "deterministic:gitleaks", n, `gitleaks detected a secret in ${n}.`);
+    // --exit-code tells a found secret from a scan that broke; both hold the change, and each is called what it is
+    const ran = files.map((n) => ({ n, status: spawnSync("gitleaks", ["detect", "--no-banner", "--redact", "--no-git", "--exit-code", "42", "--source", at(c.top, n)], { stdio: "ignore" }).status })).filter((x) => x.status !== 0);
+    const hits = ran.map((x) => x.n);
+    for (const x of ran) f.finding("Critical", "security", "deterministic:gitleaks", x.n, x.status === 42 ? `gitleaks detected a secret in ${x.n}.` : `gitleaks could not scan ${x.n} (exit ${x.status ?? "none"}), so it is held as if it held a secret.`);
     if (hits.length === 0) f.gate("secret_scan", "pass", "gitleaks", "no secrets in changed files");
-    else f.gate("secret_scan", "fail", "gitleaks", `${hits.length} changed file(s) with secrets: ${hits.join(" ")}`);
+    else f.gate("secret_scan", "fail", "gitleaks", `${hits.length} changed file(s) with secrets or not scanned: ${hits.join(" ")}`);
     return;
   }
   const hits = secretFiles(c.top, files.filter((n) => !MADE_UP_KEYS.test(n)));

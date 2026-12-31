@@ -10,7 +10,7 @@ const { createApp } = await import(cp("server/app.ts"));
 const { tellIncidents } = await import(cp("server/notices.ts"));
 const { deliveryPass, repairBrief } = await import(cp("server/follow.ts"));
 const { recordAction } = await import(cp("server/audit.ts"));
-const { ownerOrg } = await import(cp("db/tenancy.ts"));
+const { ensureOwnerTenant } = await import(cp("db/tenancy.ts"));
 const schema = await import(cp("db/schema.ts"));
 
 let bad = 0;
@@ -21,7 +21,7 @@ const say = (name: string, pass: boolean, got?: unknown): void => {
 
 const { db } = createApp({ dbPath: ":memory:", repoDir: join(ROOT, "no-such-folder") });
 db.delete(schema.localRepos).run();
-const sql = db.$client, own = ownerOrg(db)!;
+const sql = db.$client, own = ensureOwnerTenant(db, "owner").org;
 const got: string[] = [];
 const hook = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => { got.push(await req.text()); return new Response("ok"); } });
 const env = { LOKI_CONTROL: "", LOKI_NOTIFY_ORDER: "webhook", LOKI_WEBHOOK_URL: `http://127.0.0.1:${hook.port}/x`, LOKI_WEBHOOK_SECRET: "stand-in-secret", LOKI_CONTROL_PUBLIC_URL: "http://127.0.0.1:1" };
@@ -69,6 +69,15 @@ incident("p4", "red", "proposed", { named_by: "deployment", changes: [one] });
 flip("red", "on");
 await tellIncidents(db, env);
 say("I8 another organisation's incident is never told here", got.length === 3 && sql.query("select 1 from notice_record where question_key like 'incident:p4:%'").all().length === 0, got);
+
+incident("p5", own, "proposed", { named_by: "deployment", changes: [one] });
+await tellIncidents(db, { ...env, LOKI_WEBHOOK_URL: "http://127.0.0.1:1/x" }); // the channel is down
+await tellIncidents(db, env);
+say("I10 a notice that was not delivered is not tried again at once", got.length === 3 && sql.query("select 1 from notice_record where question_key like 'incident:p5:%' and outcome <> 'delivered'").all().length === 1, got);
+sql.query("update notice_record set at = '2000-01-01T00:00:00.000Z' where question_key like 'incident:p5:%'").run();
+await tellIncidents(db, env);
+await tellIncidents(db, env);
+say("I11 it is sent once the channel is back and the wait is over, and then no more", got.length === 4, got);
 
 const sentence = (fails: string): string => `First add a test, where this repository keeps its tests, that fails ${fails} and passes with your fix.`;
 for (const live of [true, false]) {

@@ -6,7 +6,7 @@ import { accessStatement } from "../access_statement.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { listOrgs, ownerOrg, TenancyError } from "../../db/tenancy.ts";
-import { exportLines, isFormat, recordFacets, recordPage, type RecordFilter } from "../audit_export.ts";
+import { exportLines, goalTrailLines, isFormat, isGoalId, recordFacets, recordPage, type RecordFilter } from "../audit_export.ts";
 import { listSinks, putSink, removeSink, type SinkIn } from "../audit_stream.ts";
 import type { RouteCtx } from "./index.ts";
 import { utcText } from "../runs.ts";
@@ -32,9 +32,13 @@ export function mount(ctx: RouteCtx): void {
     const who = currentActor(), scoped = who && who.kind !== "owner" ? who.orgId : null, since = c.req.query("since"), format = c.req.query("format") ?? "jsonl";
     if (since !== undefined && Number.isNaN(Date.parse(since))) return c.json({ error: "since must be an ISO date" }, 400);
     if (!isFormat(format)) return c.json({ error: "format must be jsonl or csv" }, 400);
-    const lines = exportLines(ctx.sqlite!, { org: scoped ?? c.req.query("org"), since: since && utcText(since), ...filterOf(c) }, format);
-    audit(ctx.db, { kind: "audit.export", target: scoped ?? c.req.query("org") ?? "every organisation", result: "ok", detail: `${format}${since ? `, since ${since}` : ""}${Object.entries(filterOf(c)).map(([k, v]) => (v ? `, ${k} ${v}` : "")).join("")}` });
-    return c.body(new ReadableStream({ pull(ctrl) { const n = lines.next(); if (n.done) ctrl.close(); else ctrl.enqueue(new TextEncoder().encode(n.value)); } }), 200, { "content-type": format === "csv" ? "text/csv; charset=utf-8" : "application/x-ndjson; charset=utf-8", "content-disposition": `attachment; filename="loki-audit.${format}"`, "cache-control": "no-store" });
+    // ?goal= is the trail of that one goal, whole: the other filters would leave parts of it out without saying so
+    const goal = c.req.query("goal");
+    if (goal !== undefined && !isGoalId(goal)) return c.json({ error: "goal must be a goal id of 16 hex characters" }, 400);
+    if (goal !== undefined && (since !== undefined || Object.values(filterOf(c)).some(Boolean))) return c.json({ error: "goal cannot be combined with since, person, run or action" }, 400);
+    const lines = goal !== undefined ? goalTrailLines(ctx.sqlite!, { org: scoped ?? c.req.query("org"), goal }, format) : exportLines(ctx.sqlite!, { org: scoped ?? c.req.query("org"), since: since && utcText(since), ...filterOf(c) }, format);
+    audit(ctx.db, { kind: "audit.export", target: scoped ?? c.req.query("org") ?? "every organisation", result: "ok", detail: `${format}${goal ? `, goal ${goal}` : ""}${since ? `, since ${since}` : ""}${Object.entries(filterOf(c)).map(([k, v]) => (v ? `, ${k} ${v}` : "")).join("")}` });
+    return c.body(new ReadableStream({ pull(ctrl) { const n = lines.next(); if (n.done) ctrl.close(); else ctrl.enqueue(new TextEncoder().encode(n.value)); } }), 200, { "content-type": format === "csv" ? "text/csv; charset=utf-8" : "application/x-ndjson; charset=utf-8", "content-disposition": `attachment; filename="loki-audit${goal ? `-goal-${goal}` : ""}.${format}"`, "cache-control": "no-store" });
   });
   // who may do what in one organisation today, signed, for an auditor (server/access_statement.ts)
   ctx.app.get("/v1/audit/statement", (c) => {

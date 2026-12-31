@@ -1956,6 +1956,12 @@ export function mirrorBase(slug: string, env: NodeJS.ProcessEnv = process.env): 
 /** The commit a new worktree starts from: origin's default branch after a fetch (under mirror.lock). A checkout with no origin remote starts from
  *  its HEAD commit, said in `note`; so does a run that opens no pull request (fromHead). Never the checkout's working tree. */
 export function freshStart(b: ManagedBase, fromHead = false): { ok: true; sha: string; ref: string; note: string | null } | { ok: false; error: string } {
+  const st = latestStart(b, fromHead), want = process.env.LOKI_START_SHA ?? "";
+  if (!st.ok || fromHead || !/^[0-9a-f]{40,64}$/.test(want) || want === st.sha) return st;
+  // A queued item begins at the commit recorded for it, and only when the fetched target holds that commit.
+  return run1(b.git, ["merge-base", "--is-ancestor", want, st.sha]).code === 0 ? { ...st, sha: want } : { ok: false, error: `the recorded start commit ${want.slice(0, 12)} is not part of ${st.ref}` };
+}
+function latestStart(b: ManagedBase, fromHead: boolean): { ok: true; sha: string; ref: string; note: string | null } | { ok: false; error: string } {
   if (b.kind === "mirror") { const m = ensureMirror(b.record, run1(b.git, ["config", "--get", "remote.origin.url"]).out); return m.ok ? { ok: true, sha: m.sha, ref: `origin/${m.branch}`, note: null } : m; }
   return withMirrorLock(b.record, () => {
     if (fromHead) {
