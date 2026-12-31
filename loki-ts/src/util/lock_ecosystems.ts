@@ -72,6 +72,8 @@ export const LOCK_RULES: LockRule[] = [
 
 /** Every lockfile name: the rules' own plus go.sum. The one definition; commit_filter.ts, project_model/linguist.ts and the config write fence import it. */
 export const LOCKFILE_NAMES: ReadonlySet<string> = new Set([...LOCK_RULES.flatMap((r) => r.locks), "go.sum"]);
+/** The one manifest list; the lockfile list is LOCKFILE_RE. Here and not in e10ext/commit_filter.ts, which loads the whole engine: ship/change.ts reads it and must stay outside that import cycle. */
+export const MANIFEST = /(^|\/)(package\.json|pyproject\.toml|requirements\.txt|Cargo\.toml|go\.mod|Pipfile|Gemfile|composer\.json)$/;
 export const LOCKFILE_RE = { test: (path: string): boolean => LOCKFILE_NAMES.has(path.slice(path.lastIndexOf("/") + 1)) };
 
 /** Yarn Berry (2+): .yarnrc.yml beside the lockfile or package.json packageManager yarn@>=2; anything else is Classic. */
