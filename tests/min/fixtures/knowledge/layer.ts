@@ -2,6 +2,7 @@ import "../home-guard.ts";
 // KNOWLEDGE LAYER probe (tests/min/context-pack.sh): prints one "name=true" or "name=false <what was seen>" line per cell. argv: loki-ts src dir, scratch dir.
 // No model and no network: gh and fetch are stubs, and the symbol indexes are api.scip and web.scip, which scip-typescript 0.6.2 wrote for the two
 // repositories below; a stub scip-typescript on the PATH hands them over, as the real one would.
+import { createPublicKey } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -523,6 +524,16 @@ chmodSync(join(bin, "scip-typescript"), 0o755);
   const because = (to: string) => unsure.find((e: any) => e.to === to)?.name ?? "";
   cell("a_repeated_or_ownerless_repository_name_gives_only_an_unresolved_edge", unsure.length === 3 && unsure.every((e: any) => e.from === "." && e.kind === "unresolved") &&
     ["one", "two"].every((to) => because(to).startsWith("Several repositories answer to this name")) && because("bare").startsWith("The owner of this repository could not be confirmed"), unsure);
+}
+
+// ---- A program statement signed before workflow calls were followed (sealed by the code of 9b9eab27e^). It must verify as it did. ----
+{
+  const { verifyReceipt } = await at("engine10/verify_cmd.ts");
+  const file = join(tmp, "kl", "older-composite.json");
+  writeFileSync(file, JSON.stringify({"schema":"loki.v10.program-composite/1","run_id":"prog-0123456789abcdef","goal_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"name":"lib","title":"lib","label":"VERIFIED","owners":[],"proofs":[]},{"name":".","title":".","label":"VERIFIED","owners":[],"proofs":[]}],"rollback_order":[".","lib"],"calls":[{"from":".","to":"lib","kind":"unresolved","name":"x","path":".github/workflows/ci.yml","line":3},{"from":".","to":"lib","kind":"import","name":"y","path":"a.ts","line":1}],"interface_tests":[{"line":"L1","needs":[".","lib"],"passed":true}],"verdict":"NOT_PROVEN","label_definition_version":1,"composite_sha256":"09496f0b7e021e9089b77f774b56a9b997bc97cbc0fafa55e55c387efd1e9a54","verification":{"jwt":"eyJhbGciOiJFZERTQSIsImtpZCI6ImJrbzdSLUROSGd4cldSWldIampuX2FEZmhVX3B0cXl2T3pEbVMxeXpLTzQiLCJ0eXAiOiJKV1QifQ.eyJpYXQiOjE3OTg3MTEyMTgsImpvYl9pZCI6InByb2ctMDEyMzQ1Njc4OWFiY2RlZiIsInJlY2VpcHRfc2hhMjU2IjoiMDk0OTZmMGI3ZTAyMWU5MDg5Yjc3Zjc3NGI1NmE5Yjk5N2JjOTdjYmMwZmFmYTU1ZTU1YzM4N2VmZDFlOWE1NCIsInJ1bl9pZCI6InByb2ctMDEyMzQ1Njc4OWFiY2RlZiJ9.XSF57DkxIV5bMZDDeGJPkhS3LzmKDKnq_hpHWuheAmJhequ-_4iPl7IXgXrRhWWBrLLDITmIPxZdobHzd8jvBA","kid":"bko7R-DNHgxrWRZWHjjn_aDfhU_ptqyvOzDmS1yzKO4"}}));
+  const pubkey = createPublicKey({ key: Buffer.from("MCowBQYDK2VwAyEAwZr2636jZhw/bE90OvZoVFC836WECftFRUkKj05JsSU=", "base64"), format: "der", type: "spki" });
+  const got = await verifyReceipt(file, { pubkey });
+  cell("an_older_signed_program_statement_still_verifies", got.verdict === "VERIFIED" && got.programOutcome === "NOT_PROVEN", got);
 }
 
 // ---- A literal HTTP request is evidence to check, never authority to edit a repository. ----
