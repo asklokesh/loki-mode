@@ -5783,6 +5783,8 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
   // Plant: draw the pull request in the table column only, or keep the old numbers over a refusal.
   await leg("work list and metrics: the plain list draws the pull request cell, and a refusal drops the numbers held", async () => {
     ok0(src("components/WorkList.tsx").includes("<PrCell pr={pr} />"), "the list rows");
+    // Plant: drop the class from the wrapper or its rule: the pull request reads as part of the next row.
+    ok0(src("components/WorkList.tsx").includes('className="lk-prrow"') && src("styles/parts.css").includes(".lk-prrow{border-bottom:var(--edge)}"), "one separator below a row and its pull request");
     ok0(src("components/Montrics.tsx").includes("if (refused(failed)) setAnswer(null)"), "the numbers after a refusal");
   });
   // Plant: stale false in the first drawing, or the rows.length check gone from Short in Home.tsx.
