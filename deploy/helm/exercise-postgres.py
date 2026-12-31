@@ -568,7 +568,7 @@ for (let n = 0; ; n++) {
   let lost = false;
   for (let i = 0; i < 4 && !lost; i++) {
     await nap(1000);
-    const beat = await call("/v1/queue/items/" + item + "/heartbeat", held);
+    const beat = await call("/v1/queue/items/" + item + "/heartbeat", { ...held, lease_seconds: 30 });  // without it a beat renews for 300 s
     if (beat && beat.status === 200) log("heartbeat", { item, epoch: held.lease_epoch });
     lost = !!beat && beat.status === 409;
   }
