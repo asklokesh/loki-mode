@@ -853,3 +853,69 @@ export function ownersOf(dir: string, path: string | null = null, catalogueOwner
   }
   return catalogueOwner ? [{ owner: catalogueOwner, source: "catalog-info.yaml", scope: "*" }] : [];
 }
+
+// The system map beyond calls between repositories. These are their own types, so a reader of Edge never sees them, and a reader of the map keeps only the
+// kinds it knows (knownMapPart): a kind added later is ignored, not an error.
+export const MAP_NODE_KINDS = ["capability", "artifact", "journey", "table", "infrastructure", "pipeline", "repository", "environment", "person", "team", "setting"] as const;
+export type MapNodeKind = (typeof MAP_NODE_KINDS)[number];
+export const MAP_LINK_KINDS = ["contains", "provides", "uses", "owned_by", "built_from", "deployed_to", "deploys", "declares", "covers"] as const;
+export type MapLinkKind = (typeof MAP_LINK_KINDS)[number];
+/** Where it was read. line 0 means the source has no line. date is when the source says so (commit or record time), null when unknown. */
+export interface MapSource { repo: string; path: string; line: number; date: string | null }
+export interface MapNode { id: string; kind: MapNodeKind; name: string; repo: string; source: MapSource; detail?: Record<string, string | null> }
+/** `from` and `to` are node ids. */
+export interface MapLink { from: string; to: string; kind: MapLinkKind; source: MapSource }
+/** Something that could not be read or understood. It is never counted as nothing there. */
+export interface MapUnread { repo: string; path: string | null; why: string }
+export interface MapPart { nodes: MapNode[]; links: MapLink[]; unread: MapUnread[] }
+export const mapId = (kind: MapNodeKind, repo: string, name: string): string => JSON.stringify([kind, repo, name]);
+export const repoNode = (repo: string, date: string | null = null): MapNode => ({ id: mapId("repository", repo, repo), kind: "repository", name: repo, repo, source: { repo, path: ".", line: 0, date } });
+export function knownMapPart(part: MapPart): MapPart {
+  const nodes = part.nodes.filter((n) => (MAP_NODE_KINDS as readonly string[]).includes(n.kind)), ids = new Set(nodes.map((n) => n.id));
+  return { nodes, links: part.links.filter((l) => (MAP_LINK_KINDS as readonly string[]).includes(l.kind) && ids.has(l.from) && ids.has(l.to)), unread: part.unread };
+}
+
+/** The committed files of a checkout at HEAD, read by object id: no links followed, nothing run. Null when there is no readable commit. */
+export interface Committed { paths: string[]; date: string | null; read(path: string): string | null; /** Read many at once, so a large checkout is not one process per file. */ load(paths: readonly string[]): void }
+export function committedFiles(dir: string): Committed | null {
+  const files = trackedFiles(dir);
+  if (!files) return null;
+  const byPath = new Map(files.map((f) => [f.path, f]));
+  let date: string | null = null;
+  try { date = safeGit(dir, ["log", "-1", "--format=%cI"], { timeout: 10000 }).trim() || null; } catch { /* unknown */ }
+  const held = new Map<string, string>();
+  /** One `cat-file --batch` for these blobs: "<id> blob <size>\n<bytes>\n" each. What it does not return is read one at a time. */
+  const batch = (ids: string[]): void => {
+    const r = safeGitSpawn(dir, ["--no-replace-objects", "cat-file", "--batch"], { input: ids.join("\n") + "\n", timeout: 60000 });
+    if (r.status !== 0 || !r.stdout) return;
+    const out = r.stdout;
+    for (let at = 0; at < out.length;) {
+      const end = out.indexOf(10, at);
+      const m = end < 0 ? null : /^([a-f0-9]+) blob (\d+)$/.exec(out.toString("utf8", at, end));
+      if (!m) return;
+      const size = Number(m[2]);
+      held.set(m[1]!, out.toString("utf8", end + 1, end + 1 + size));
+      at = end + size + 2;
+    }
+  };
+  return {
+    paths: files.map((f) => f.path), date,
+    load(paths) {
+      let ids: string[] = [], bytes = 0;
+      for (const path of paths) {
+        const f = byPath.get(path);
+        if (!f || f.bytes > MAX_BYTES || held.has(f.id)) continue;
+        ids.push(f.id); bytes += f.bytes;
+        if (bytes > 8 * MAX_BYTES) { batch(ids); ids = []; bytes = 0; }
+      }
+      if (ids.length) batch(ids);
+    },
+    read(path) {
+      const f = byPath.get(path);
+      if (!f || f.bytes > MAX_BYTES) return null;
+      const known = held.get(f.id);
+      if (known !== undefined) return known;
+      try { return safeGit(dir, ["--no-replace-objects", "cat-file", "blob", f.id], { timeout: 10000 }); } catch { return null; }
+    },
+  };
+}
