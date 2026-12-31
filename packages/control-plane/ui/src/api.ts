@@ -65,7 +65,7 @@ export interface TimelineStage { stage: string; started_at: string | null; ended
 export interface RunDetailResponse extends RunRow, Omit<RunStatement, "model"> {
   stages: TimelineStage[];
   stages_completed: string[];
-  receipt: { sha256: string | null; signed: boolean; verdict: string | null; path: string | null; /** whose key sealed it, in one sentence; absent when no sentence is true of it */ signer_say?: string } | null;
+  receipt: { sha256: string | null; signed: boolean; verdict: string | null; path: string | null; /** whose key sealed it, in one sentence; absent when no sentence is true of it */ signer_say?: string; /** what ran before the label (the review among it) and what proved the change; null when this Hub does not hold the receipt, proved_by null when the result does not read proven */ verified_by?: { ran: string[]; proved_by: string | null } | null } | null;
   not_proven: string[];
   blocked_question?: string | null; // set when the run is BLOCKED on a question
 }
@@ -457,8 +457,9 @@ export async function listAllRuns(f: RunFilters = {}, maxPages = 10): Promise<Ru
   return { runs: all, total, next_cursor: cursor };
 }
 
-/** GET /v1/repos (loopback): the discovered checkouts' folder names and the folder name of the directory the service runs in. */
-export interface ReposResponse { repos: string[]; default_repo: string | null }
+/** GET /v1/repos (loopback): the discovered checkouts' folder names and the folder name of the directory the service runs in. added:
+ *  owner/name of the ones copied in by Add a repository; absent when there are none. */
+export interface ReposResponse { repos: string[]; default_repo: string | null; added?: string[] }
 export const getRepos = (): Promise<ReposResponse> => get<ReposResponse>("/v1/repos");
 /** folders: source id to folder name, for runs that name no repository. recorded: owner/name of every repository this machine has a Loki record of. Both
  *  absent on an older server. */
@@ -648,7 +649,7 @@ export async function tokenWorks(token: string): Promise<boolean | "restarting">
   return status === 0 || isRestarting(status) ? "restarting" : status >= 200 && status < 300;
 }
 /** Who is signed in and their own choices: GET /v1/me. name is the person's name, or "Local owner" for the Hub's own token. */
-export interface Viewer { name: string; kind: "owner" | "user" | "service"; role: string; org: string | null; /** what the organisation is called */ org_name?: string | null; density: "comfortable" | "compact"; theme: "system" | "light" | "dark" }
+export interface Viewer { name: string; kind: "owner" | "user" | "service"; role: string; org: string | null; /** what the organisation is called */ org_name?: string | null; density: "comfortable" | "compact"; theme: "system" | "light" | "dark"; /** false only when this person has not asked for work yet; null: it cannot be told */ started?: boolean | null }
 export const getMe = (): Promise<Viewer> => get<Viewer>("/v1/me");
 export const putMe = (c: Partial<Pick<Viewer, "density" | "theme">>): Promise<Pick<Viewer, "density" | "theme">> => sendJson("PUT", "/v1/me", c);
 /** Ends this sign-in on the server and in this browser (every tab of it), then draws the sign-in page. A Hub that cannot be reached does not keep a person signed in. */
@@ -771,7 +772,8 @@ export const setEndpoint = (org: InOrg, host: string, allowed: boolean): Promise
 /** Days each kind of record is kept; null: until somebody sets it. */
 export type Retention = Record<"runs" | "events" | "audit" | "facts", number | null>;
 export const getRetention = (org?: InOrg): Promise<{ org: string; retention: Retention }> => get(`/v1/org/retention${filterQs({}, { org })}`);
-export const setRetention = (org: InOrg, r: Partial<Retention>): Promise<{ retention: Retention }> => sendJson("PUT", `/v1/org/retention${filterQs({}, { org })}`, r);
+/** expected: the retention that was read; the Hub refuses (409) when it has changed since. */
+export const setRetention = (org: InOrg, r: Partial<Retention>, expected: Retention): Promise<{ retention: Retention }> => sendJson("PUT", `/v1/org/retention${filterQs({}, { org })}`, { ...r, expected });
 export interface Tenant { id: string; name: string; owner: boolean; people: number; repos: string[] }
 export const getTenants = (): Promise<{ orgs: Tenant[] }> => get("/v1/orgs");
 export const addTenant = (id: string, name: string): Promise<{ orgs: Tenant[] }> => sendJson("POST", "/v1/orgs", { id, name });
@@ -826,7 +828,7 @@ export interface RunStatement { adapter?: string | null; adapter_version?: strin
 export interface WorkAttempt extends RunStatement { source_id: string; run_id: string; change_id?: string; started_at: string | null; label: string; cost_usd: number | null; elapsed_s: number | null }
 export interface WorkLatest extends RunStatement { source_id: string; run_id: string; status: string; current_stage: string | null; started_at: string | null; ended_at: string | null; cost_usd: number | null; elapsed_s: number | null; pr_url: string | null; /** the recurring job that started it */ job?: string; /** why Loki or the Hub started it; self: nobody pressed */ started?: { self: boolean; say: string } | null }
 /** The pull request of a piece of work: the newest attempt's that has one. state null: GitHub has not been read yet. */
-export interface WorkPr { url: string; state: "merged" | "open" | "closed" | null; draft: boolean | null; checked_at: string | null }
+export interface WorkPr { url: string; state: "merged" | "open" | "closed" | null; draft: boolean | null; checked_at: string | null; /** when GitHub says it was merged; null or absent: unknown */ merged_at?: string | null }
 /** One piece of work: every run that shares an issue_ref, or one run with none. label is the latest attempt's display label, or RUNNING. runs are newest first: at most 50 from GET /v1/work/:id,
  *  3 in a list row, which carries no lines and no holds either. */
 export interface WorkItem {
@@ -1161,7 +1163,7 @@ export interface AppRef { name: string; folder: string }
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string; record?: "edited" | "unsigned"; places?: string[] }
 export interface HostAsk { host: string; name: string; said: boolean; say: string; actions: NeedAction[] }
 export interface NeedAction {
-  id: "narrow" | "first_a" | "first_b" | "keep_both" | "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "put_batch_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair" | "yes_host" | "no_host" | "back_host"; label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string;
+  id: "narrow" | "first_a" | "first_b" | "keep_both" | "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "put_batch_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "tool_done" | "tool_not_done" | "repair" | "yes_host" | "no_host" | "back_host"; label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string;
   body: Record<string, unknown> | null; ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
 /** The four lines, the odd thing and the actions the server sent for one run; lines is null for a run that has not ended. */
@@ -1341,7 +1343,7 @@ export interface AppDoor { target: string; open: { environment: string; url: str
 export interface SchemaWrite { target: string; environment: ShipEnvironment; intent: string; move: string; direction: string; migrations: string[]; snapshot: string; started_at: string; /** prints the close command and changes nothing */ command: string }
 export interface ShipRepo { repo: string; /** the folder of a repository that has no code host */ name?: string; environments: Standing[]; history: ShipLine[]; /** absent on a Hub from before the delivery release */ programs?: ShipProgram[]; /** absent on a Hub from before 13.13 */ door?: AppDoor[]; /** schema writes that started and recorded no result; each holds its place */ schema_writes?: SchemaWrite[] }
 /** The plan of a move and how its provider was tried (GET /v1/ship/plan). */
-export interface PlanView { target: string; environment: string; provider: string; commit: string; keys_from: string; ok: boolean; changes: string[]; note: string; unsupported?: true; /** what is missing before this build can go there */ blocked?: string[]; /** the step a person can take now */ next?: "preview" | "staging" | "yes" | null; /** this build runs there now */ there?: true; tried: { adapter: string; mark: PartMark; words: string; against: string | null; checked_at: string | null } }
+export interface PlanView { target: string; environment: string; provider: string; commit: string; keys_from: string; /** the declared exposure limit, and whether it can be enforced */ exposure?: string; ok: boolean; changes: string[]; note: string; unsupported?: true; /** what is missing before this build can go there */ blocked?: string[]; /** the step a person can take now */ next?: "preview" | "staging" | "yes" | null; /** this build runs there now */ there?: true; tried: { adapter: string; mark: PartMark; words: string; against: string | null; checked_at: string | null } }
 export interface ShipPlanAnswer { plans: PlanView[]; digest: string; can_decide: boolean }
 export type CustomerReview = { move: string; environment: ShipEnvironment; checked_at: string; plan_passed: boolean;
   /** The plan compares sender and receiver operation IDs. Only observed_clear confirms a match. */ matched_operations?: true;
@@ -1425,7 +1427,7 @@ export const closeGoalWithoutReplay = ({ item_id, lease_epoch, assignment_sha256
   postJson(`/v1/queue/items/${encodeURIComponent(item_id)}/cancel`, { close_without_replay: true, lease_epoch, assignment_sha256, review_sha256, reason });
 /** The same route without a review only previews: nothing is changed. */
 export const previewGoalClose = (item: string): Promise<{ close_without_replay?: GoalCloseReview }> => postJson(`/v1/queue/items/${encodeURIComponent(item)}/cancel`, { close_without_replay: true });
-export interface OwnGoalItem { id: string; repo: string | null; state: string; held_cause: string | null; lease_expires_at: string | null; updated_at: string; request: { by?: string } | null; /** -100..100, higher first */ priority?: number }
+export interface OwnGoalItem { id: string; repo: string | null; state: string; held_cause: string | null; lease_expires_at: string | null; updated_at: string; request: { by?: string; /** what was asked, in the person's words */ brief?: string } | null; /** -100..100, higher first */ priority?: number }
 export const getOpenGoalItems = (): Promise<{ items: OwnGoalItem[]; next_cursor: string | null }> => get("/v1/queue/items?kind=goal&state=queued,leased&limit=200", { fresh: true });
 /** Goals handed to the signed-in person that they have not started. A Hub that does not know the question answers with its whole list, without handed_to. */
 export const getHandedGoals = (): Promise<{ handed_to?: string; items: (OwnGoalItem & { handover?: { from: string; by: string; at: string; reason?: string } })[] }> => get("/v1/queue/items?handed_to=me", { fresh: true });
@@ -1470,7 +1472,7 @@ export function matchesGoalLookup(inbox: GoalAssignmentInbox, item?: string): bo
     const completed = inbox.completed_assignment;
     if (!completed || matches.length || inbox.recovery_unavailable || inbox.recent_unavailable ||
         completed.item_id !== item || typeof completed.repo !== "string" ||
-        !/^[a-z0-9_][a-z0-9_.-]{0,99}\/[a-z0-9_][a-z0-9_.-]{0,99}$/.test(completed.repo) ||
+        !/^[a-z0-9_][a-z0-9_.-]{0,99}\/(?!\.\.?$)[a-z0-9_.-]{1,100}$/.test(completed.repo) ||
         typeof completed.program_id !== "string" || !/^[a-f0-9]{16}$/.test(completed.program_id) ||
         ![completed.assignment_sha256, completed.result_sha256].every(v => typeof v === "string" && /^(?!0+$)[a-f0-9]{64}$/.test(v)) ||
         typeof completed.finished_at !== "string") return false;
@@ -1636,9 +1638,9 @@ export const liftStopById = (id: string): Promise<{ stop: StopView }> => postJso
 
 // ---- Montrics: the one page of numbers (server routes/montrics.ts, drift.ts, safety.ts). Time is UTC. The browser prints these as sent and counts nothing. ----
 export type Whose = "the task" | "the setup" | "the change" | "a person" | "Loki" | "not known";
-export type MeasureId = "delivered" | "settled" | "kept" | "standing_known" | "standing" | "taken_back" | "too_early" | "pr_not_read" | "finished_no_pr" | "waiting" | "not_now" | "not_delivered" | "time_to_delivered" | "spent" | "unpriced" | "sessions" | "running" | "lost" | "deploys" | "rollbacks" | "deploys_held" | "person_acts" | "opened_to_live";
+export type MeasureId = "delivered" | "settled" | "kept" | "merged_unreviewed" | "standing_known" | "standing" | "taken_back" | "too_early" | "pr_not_read" | "finished_no_pr" | "waiting" | "not_now" | "not_delivered" | "time_to_delivered" | "spent" | "unpriced" | "sessions" | "running" | "lost" | "deploys" | "rollbacks" | "deploys_held" | "person_acts" | "opened_to_live" | "missed_dependencies" | "stale_links" | "regressions_prevented" | "asked" | "came_back";
 export interface Period { from: string; to: string }
-export interface Scope { org?: string; team?: string; repo?: string; model?: string; person?: string; cause?: string; wait?: string }
+export interface Scope { org?: string; goal?: string; team?: string; repo?: string; model?: string; person?: string; cause?: string; wait?: string }
 /** One count: the words to print, the note and the change under it, and the address of the rows it counted (n is the length of that list). */
 export interface Figure { id: MeasureId; name: string; value: number | null; n: number; of: number | null; text: string; note: string; change: string | null; rows: string; unmeasured: string | null }
 export interface Row { kind: "work" | "session" | "deploy"; id: string; piece_id: string | null; title: string; org: string | null; repo: string | null; result: string; tries: number; n: number | null; usd: number | null; priced: boolean; at: string | null; source_id: string | null; run_id: string | null; trace_id: string | null; pr_url: string | null; ms: number | null }
@@ -1667,6 +1669,7 @@ export interface TeamBaseline {
 }
 export interface MontricsPage {
   delivery_baseline?: TeamBaseline | null;
+  /** what was asked and how each piece stands; absent on an older server */ account?: { asked: Figure; stands: { stand: string; n: number; rows: string }[]; came_back: Figure };
   /** absent on an older server */ rule?: LabelRule;
   /** absent on an older server */ scorecard?: Figure[];
   period: Period; before: Period; days: number; scope: Scope; tz: "UTC"; read_at: ReadAt; late: Late[]; say: string; six: Figure[]; cost_per_delivered: string; /** the server's text, printed as sent */ cost_per_kept: string;

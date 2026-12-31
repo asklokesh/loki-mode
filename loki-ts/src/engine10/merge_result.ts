@@ -29,10 +29,15 @@ export interface MergeCheck {
 /** The target's own new and changed test files run one by one; past this many only a full suite covers them. */
 const THEIRS_MAX = 50;
 const short = (sha: string | null): string => (sha ?? "unknown").slice(0, 12);
+/** A test file check by name, "runner:path"; the runners are engine10/types.ts RunnerName, without the whole-suite "npm". */
+const NAMED_TEST = /^(pytest|unittest|vitest|jest|bun|node|go|cargo|maven|gradle|javac|dotnet|mocha|ava):(.+)$/;
 const nameOf = (ref: string): string => ref.replace(/^origin\//, "");
 const tipOf = (repoDir: string, ref: string): string | null => {
   try { return safeGit(repoDir, ["rev-parse", "--verify", "-q", `${ref}^{commit}`], { stdio: ["ignore", "pipe", "ignore"] }).trim() || null; } catch { return null; }
 };
+/** True when every commit of `ref` is in `other`. */
+const isBehind = (repoDir: string, ref: string, other: string): boolean => { try { safeGit(repoDir, ["merge-base", "--is-ancestor", ref, other], { stdio: ["ignore", "ignore", "ignore"] }); return true; } catch { return false; } };
+const hasOrigin = (repoDir: string): boolean => { try { safeGit(repoDir, ["remote", "get-url", "origin"], { stdio: ["ignore", "pipe", "ignore"] }); return true; } catch { return false; } };
 /** The branch the run's change goes into: the recorded pull request target, else the branch the run started from. Null on a detached start. */
 export function mergeTargetOf(intake: Record<string, unknown> | undefined): string | null {
   const pr = (intake?.["pr_base"] as { target?: unknown } | undefined)?.target;
@@ -40,19 +45,39 @@ export function mergeTargetOf(intake: Record<string, unknown> | undefined): stri
   const from = intake?.["start_branch"];
   return typeof from === "string" && from !== "" ? `refs/heads/${from}` : null;
 }
+/** The ref the merge is measured against. With no pull request base it is the start branch as origin holds it when there is no local one (a run handed
+ *  to another machine) or the local one is behind it; a local branch with commits of its own stays the target, or they would go unchecked. */
+function targetRefOf(repoDir: string, intake: Record<string, unknown> | undefined): string | null {
+  const target = mergeTargetOf(intake);
+  if (!target?.startsWith("refs/heads/")) return target;
+  const remote = `origin/${target.slice("refs/heads/".length)}`;
+  if (tipOf(repoDir, `refs/remotes/${remote}`) === null) return target;
+  return tipOf(repoDir, target) === null || isBehind(repoDir, target, `refs/remotes/${remote}`) ? remote : target;
+}
+/** The pull request step's look: has the target moved off the commit the sealed, passed merge check names? null: it has not, or nothing was checked. `held`
+ *  says why the label does not hold on a moved target. Nothing from the repository runs here: this step's process holds the run's credentials. */
+export function movedSinceSeal(ctx: RunContext, receipt: Record<string, unknown> | null): { target: string; from: string; to: string | null; held: string | null } | null {
+  const sealed = receipt?.["merge_check"] as Partial<MergeCheck> | undefined;
+  if (sealed?.result !== "pass" || typeof sealed.target_sha !== "string" || typeof sealed.head !== "string") return null;
+  const ref = targetRefOf(ctx.repoDir, ctx.outputs().intake as Record<string, unknown> | undefined);
+  if (ref === null) return null;
+  const unread = ref.startsWith("origin/") && !fetchTarget(ctx.repoDir, ref), to = tipOf(ctx.repoDir, ref);
+  const at = { target: nameOf(ref).replace(/^refs\/heads\//, ""), from: sealed.target_sha };
+  if (to === sealed.target_sha && !unread) return null;
+  if (to === null || to === sealed.target_sha) return { ...at, to: null, held: null }; // not read again: said, and the label stays what it was for the named commit
+  return { ...at, to, held: "Loki did not run the checks again on the new commit" };
+}
 /** Runs the passing checks of the last verify on the merge of `head` with the target as it is now. `notes` hold the label (they are empty when the merge
  *  result holds too). `run` false: only the merge itself is looked at, because the label is held already. Null when the run has no target. */
 export async function mergeResultCheck(ctx: RunContext, head: string, passed: readonly { name: string; provenance?: string }[], run: boolean, signal: AbortSignal): Promise<{ check: MergeCheck; notes: string[] } | null> {
   const intake = ctx.outputs().intake as Record<string, unknown> | undefined;
-  let target = mergeTargetOf(intake);
+  const target = targetRefOf(ctx.repoDir, intake);
   if (target === null) return null;
-  // A run handed to another machine started on a branch this checkout holds only as origin/<branch>: the target is that one, which is also refreshed below.
-  if (target.startsWith("refs/heads/") && tipOf(ctx.repoDir, target) === null && tipOf(ctx.repoDir, `origin/${target.slice("refs/heads/".length)}`) !== null) target = `origin/${target.slice("refs/heads/".length)}`;
   const shown = nameOf(target).replace(/^refs\/heads\//, "");
   const refreshed = run && target.startsWith("origin/") ? fetchTarget(ctx.repoDir, target) : null;
   const ms = mergeState(ctx.repoDir, head, target);
   const valid_for = `head ${short(head)} merged with ${shown} at ${short(ms.target_sha)}: a later commit on the head, or a moved ${shown}, voids it`;
-  const check: MergeCheck = { head, target: shown, target_sha: ms.target_sha, state: ms.state === false ? "conflict" : ms.state === "unknown" ? "unknown" : ms.behind === 0 ? "same" : "clean", result: "not_run", checks: [], valid_for, ...(refreshed === false ? { not_refreshed: true as const } : {}) };
+  const check: MergeCheck = { head, target: shown, target_sha: ms.target_sha, state: ms.state === false ? "conflict" : ms.state === "unknown" ? "unknown" : ms.behind === 0 ? "same" : "clean", result: "not_run", checks: [], valid_for, ...(refreshed === false || (refreshed === null && (target.startsWith("origin/") || hasOrigin(ctx.repoDir))) ? { not_refreshed: true as const } : {}) };
   if (refreshed === false) return { check: { ...check, state: "unknown" }, notes: [`merge result: ${shown} could not be refreshed, so the last known target cannot qualify this merge`] };
   if (check.state === "conflict") {
     check.conflicts = ms.conflicts;
@@ -70,7 +95,11 @@ export async function mergeResultCheck(ctx: RunContext, head: string, passed: re
   const there = (f: string): boolean => {
     try { safeGit(ctx.repoDir, ["cat-file", "-e", `${commit}:${f}`], { stdio: "ignore" }); return true; } catch { return false; }
   };
-  const tests = map.tests.filter((t) => own.includes(`${t.runner}:${t.path}`) && there(t.path));
+  // Read from each passed name, not only from this checkout's test list: a publish or a resume can stand on a branch without the files the change added.
+  const tests = own.flatMap((n): TestRef[] => {
+    const [, runner, path = ""] = NAMED_TEST.exec(n) ?? [];
+    return runner && (isTestFile(path) || map.tests.some((t) => t.path === path)) && there(path) ? [{ runner: runner as TestRef["runner"], path }] : [];
+  });
   // The tests the target gained or changed since the run started: what they check is what this change has to live with.
   const theirs = moved.filter((f) => isTestFile(f) && !tests.some((t) => t.path === f) && there(f)).flatMap((path): TestRef[] => {
     const runner = guessRunner(path.slice(path.lastIndexOf("/") + 1), map.runners, path);
@@ -89,6 +118,9 @@ export async function mergeResultCheck(ctx: RunContext, head: string, passed: re
   const now = tipOf(ctx.repoDir, target);
   if (now !== ms.target_sha) return { check: { ...check, result: "void" }, notes: [`merge result: ${shown} moved from ${short(ms.target_sha)} to ${short(now)} while Loki checked the merge, so this label is void: run it again`] };
   if (red.length > 0) return { check: { ...check, result: "fail" }, notes: red.map((r) => `merge result: ${r.name}${r.ids.length ? ` (${r.ids.slice(0, 3).join(", ")}${r.ids.length > 3 ? ` and ${r.ids.length - 3} more` : ""})` : ""} fails on ${at}, and the change passes by itself`) };
+  // Fewer results than were asked for is its own line: the combine step (commands/issues_combine.ts) drops "no check ran" when its Walls passed.
+  const asked = tests.length + Math.min(theirs.length, THEIRS_MAX) + suites.length;
+  if (got === null ? asked > 0 : got.length < asked) return { check, notes: [`merge result: the checks could not all be run on ${at}, so nothing shows that it holds there`] };
   if (got === null || got.length === 0 || silent.length > 0) return { check, notes: [`merge result: ${silent.length ? `${silent.slice(0, 5).map((r) => r.name).join(", ")} did not run` : "no check ran"} on ${at}, so nothing shows that it holds there`] };
   if (left > 0) return { check, notes: [`merge result: ${left} test file(s) that ${shown} gained or changed since the run started were not run on ${at}, so nothing shows that it holds there`] };
   return { check: { ...check, result: "pass" }, notes: [] };

@@ -749,7 +749,7 @@ export function listWork(db: Db, q: WorkQuery) {
       ...(issue?.repositoryIssue ? { issue_host: issue.host } : {}),
       label: l.label, reason: l.reason, lowered: parseRun(shown).lowered, holds: l.holds, bucket: w.bucket, waiting: w.waiting?.why === LOKIS_TURN && lines && !lines.can_rerun ? { on: w.waiting.on, why: goalSentence(lines.next) } : w.waiting, queue, ack: w.ack, odd: w.odd, app: w.app, trust: w.trust, lines, attempts: w.list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? r6((costs as number[]).reduce((a, b) => a + b, 0)) : null,
-      pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
+      pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null, merged_at: pr?.merged_at ?? null } : null,
       shown: { source_id: shown.sourceId, run_id: shown.runId },
       latest: {
         source_id: latest.sourceId, run_id: latest.runId, status: lp.status, current_stage: latest.endedAt ? null : liveInfo(stageEvs.get(keyOf(latest)) ?? []).current_stage,

@@ -212,6 +212,13 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
   const bin = ctx.startBin ?? "loki";
   const prNow = memo(PAGE_MS, () => ctx.prs?.read().states ?? {});
   const pausedNow = memo(PAGE_MS, () => new Map(pausedRuns(ctx.db, null).map((p) => [`${p.source_id}/${p.run_id}`, p.why])));
+  /** A run's pull request as the Hub last read it: unread is null. */
+  const prRead = async (url: string | null, before: string | null | undefined, folder: string | null | undefined): Promise<Pick<Followed, "pr_state" | "pr_draft" | "owner_said">> => {
+    const seen = url ? prNow()[url] : undefined;
+    const state = seen && (seen.state === "open" || seen.state === "merged" || seen.state === "closed") ? seen.state : null;
+    return { pr_state: state, ...(state === "open" && typeof seen?.draft === "boolean" ? { pr_draft: seen.draft } : {}),
+      ...(state === "closed" && before !== "closed" && url ? { owner_said: await closedWords(url, process.env, folder ?? null) } : {}) };
+  };
   const heardOf = (source: string, run: string): string | null => (sqlite.query("select max(received_at) m from events where source_id = ? and run_id = ?").get(source, run) as { m: string | null } | null)?.m ?? null;
 
   const rowOf = (rec: WideRecord, item: WideItem, t: { started_at: string; n: number }) => {
@@ -320,7 +327,9 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
         const quiet = heard === null ? 0 : Date.now() - Date.parse(heard);
         if (quiet > QUIET_MS) {
           const folder = runFolderOf(ctx.db, row.sourceId, row.runId);
-          if (folder && !runOwnerAlive(join(folder, ".loki", "runs", row.runId))) return { ...none, ...base, ended: true, pr_url: row.prUrl, waits: GONE };
+          // its pull request outlives it: a merged or closed one stays as it was read
+          if (folder && !runOwnerAlive(join(folder, ".loki", "runs", row.runId))) return { ...none, ...base, ended: true, pr_url: row.prUrl, waits: GONE,
+            ...(t.pr_state === "merged" || t.pr_state === "closed" ? { pr_state: t.pr_state } : await prRead(row.prUrl, t.pr_state, item.folder)) };
         }
         if (quiet > LOST_AFTER_MS) return { ...none, ...base, waits: LOST };
         return { ...none, ...base };
@@ -330,12 +339,10 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       if (dir && lastCheckOf(dir, row.runId) === "running") return { ...none, ...base, waits: "Loki is still checking this run." };
       const own = dir && isGoodLabel(word) ? resultOfRun(dir, row.runId) : null, held = own && !isGoodLabel(own.label) ? own : null;
       const label = held?.label ?? word;
-      const seen = row.prUrl ? prNow()[row.prUrl] : undefined;
-      const state = seen && (seen.state === "open" || seen.state === "merged" || seen.state === "closed") ? seen.state : null;
+      const pr = await prRead(row.prUrl, t.pr_state, item.folder);
       const left = isGoodLabel(label) || held ? null : resultLines(ctx.db, row.sourceId, row.runId);
       const why = held?.left[0] ? cut(redactSecrets(leftLine(held.left[0]))) : left ? cut(left.left_items[0]?.what ?? left.left) : null;
-      return { ended: true, ...base, label, lowered: read?.lowered ?? null, pr_url: row.prUrl, pr_state: state, cost_usd: row.costUsd, waits: null, why: why || null,
-        ...(state === "open" && typeof seen?.draft === "boolean" ? { pr_draft: seen.draft } : {}), ...(state === "closed" && t.pr_state !== "closed" && row.prUrl ? { owner_said: await closedWords(row.prUrl, process.env, item.folder) } : {}) };
+      return { ended: true, ...base, label, lowered: read?.lowered ?? null, pr_url: row.prUrl, cost_usd: row.costUsd, waits: null, why: why || null, ...pr };
     },
     async stop(rec, item, t) {
       if (!t.source_id || !t.run_id) { // it was started a moment ago: the run may have begun since the last look

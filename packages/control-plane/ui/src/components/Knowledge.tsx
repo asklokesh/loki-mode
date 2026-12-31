@@ -25,6 +25,8 @@ const STATE: Record<FactState, { word: string; weight?: Weight; means: string }>
   retired: { word: "Retired", weight: "quiet", means: "Its check failed, or it was taken back. It is not used any more." },
 };
 const s = (n: number): string => (n === 1 ? "" : "s");
+/** The page of GET /v1/knowledge/facts. A search by words counts no further than the page it sends. */
+const SEARCH_PAGE = 50;
 
 const measure = (label: string, m: { cases: number; served: number } | null): ReactNode => (
   <Tile label={label} state={m ? "value" : "missing"} value={m ? m.served : undefined} sample={m ? `of ${m.cases} planted case${s(m.cases)}` : "The check has not run on this computer."} />
@@ -126,10 +128,10 @@ function Dependencies({ map, scope }: { map: KnownSources; scope?: string }) {
 export interface KnowledgeViewProps {
   map?: KnownSources; scope?: string;
   sources: readonly KnownSource[] | null; facts: FactsAnswer | null; /** status 409: who may read a source was checked too long ago */ err: { status: number; message: string } | null; loading: boolean;
-  busy: string | null; msg: { t: string; bad: boolean } | null; onSync: (id: string | null) => void; onRetry: () => void; onMore: () => void; filtered: boolean; bar?: ReactNode;
+  busy: string | null; msg: { t: string; bad: boolean } | null; onSync: (id: string | null) => void; onRetry: () => void; onMore: () => void; filtered: boolean; onClear?: () => void; /** the facts were searched by words: a full page is then not the total */ words?: boolean; bar?: ReactNode;
 }
 /** The page, pure in its props. */
-export function KnowledgeView({ sources, map, scope, facts, err, loading, busy, msg, onSync, onRetry, onMore, filtered, bar = null }: KnowledgeViewProps) {
+export function KnowledgeView({ sources, map, scope, facts, err, loading, busy, msg, onSync, onRetry, onMore, filtered, onClear, words = false, bar = null }: KnowledgeViewProps) {
   const [fold, setFold] = useState(false);
   const said = msg ? <Note tone={msg.bad ? "bad" : "ok"}>{msg.t}</Note> : null;
   let body: ReactNode;
@@ -153,9 +155,9 @@ export function KnowledgeView({ sources, map, scope, facts, err, loading, busy, 
       {bar}
       <div className="lk-scroll lk-pad" tabIndex={0} role="group" aria-label="What is known">
         <DataTable label="What is known" flush columns={factColumns(onRetry)} rows={facts.facts} rowId={(f) => f.id} wrap onNeedMore={facts.next_cursor && !loading ? onMore : undefined}
-          empty={<Empty icon="book" title={filtered ? "No fact matches" : "Nothing was learned yet"} action={filtered ? <Button href="#knowledge">Clear the filters</Button> : <Button busy={busy !== null} onClick={() => onSync(null)}>Read the sources again</Button>}>{filtered ? "Clear a filter to see more." : "Nothing was learned from these sources yet."}</Empty>}
+          empty={<Empty icon="book" title={filtered ? "No fact matches" : "Nothing was learned yet"} action={filtered ? <Button onClick={onClear}>Clear the filters</Button> : <Button busy={busy !== null} onClick={() => onSync(null)}>Read the sources again</Button>}>{filtered ? "Clear a filter to see more." : "Nothing was learned from these sources yet."}</Empty>}
           summary={(f) => ({ title: firstSentence(f.title, 160), facts: f.source, right: <StateWord word={STATE[f.state].word} weight={STATE[f.state].weight} /> })} />
-        {facts.next_cursor ? <p className="lk-f3 lk-xs" role="status">{loading ? "Loading more" : `Showing ${facts.facts.length} of ${facts.total}. Scroll for more.`}</p> : <p className="lk-f3 lk-xs">{facts.total} fact{s(facts.total)}. Fresh: nothing it is about has changed. Stale: it has. Retired: its check failed, so it is not used.</p>}
+        {facts.next_cursor ? <p className="lk-f3 lk-xs" role="status">{loading ? "Loading more" : `Showing ${facts.facts.length} of ${facts.total}. Scroll for more.`}</p> : <p className="lk-f3 lk-xs">{words && facts.facts.length >= SEARCH_PAGE ? `${SEARCH_PAGE} or more facts match. The first ${SEARCH_PAGE} are shown: add words to narrow them.` : `${facts.total} fact${s(facts.total)}.`} Fresh: nothing it is about has changed. Stale: it has. Retired: its check failed, so it is not used.</p>}
       </div>
       {err ? <ErrorNote title="Could not refresh" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} /> : null}
     </>
@@ -215,6 +217,8 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
   ];
   const keys = new Set(["source", "state", "q"]), values: Record<string, string> = Object.fromEntries(Object.entries(route.query ?? {}).filter(([k, v]) => keys.has(k) && v));
   const key = JSON.stringify([repo, values]);
+  // setQuery writes the whole query, so what is not being changed is carried
+  const set = (q: Record<string, string | null>): void => setQuery({ ...route.query, ...q });
   const scoped = (rows: KnownSource[]) => {
     if (!repo) return values;
     const allowed = mineOf(repo, rows);
@@ -254,6 +258,6 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
     syncKnowledge(id).then(() => setMsg({ t: "Read again.", bad: false }), (e: Error) => setMsg({ t: e.message, bad: true })).finally(() => { setBusy(null); retry(); });
   };
   if (repo && mine && mine.length === 0 && !loading) return <Empty small icon="book" title="No facts have been read from its sources yet" action={<Button href={href.hub("repos")}>Open Repositories</Button>}>Add its repository, and Loki reads its facts from there.</Empty>;
-  return <KnowledgeView sources={mine ?? sources} map={map} scope={scoped(sources ?? [])?.["source"]} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0}
-    bar={<FilterBar filters={filtersOf(specs, route.query, setQuery)} search={{ value: values["q"] ?? "", onChange: (v) => setQuery({ q: v || null }), placeholder: "Search facts" }} />} />;
+  return <KnowledgeView sources={mine ?? sources} map={map} scope={scoped(sources ?? [])?.["source"]} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0} words={!!values["q"]?.trim()} onClear={() => setQuery(Object.fromEntries([...keys].map((k) => [k, null])))}
+    bar={<FilterBar filters={filtersOf(specs, route.query, set)} search={{ value: values["q"] ?? "", onChange: (v) => set({ q: v || null }), placeholder: "Search facts" }} />} />;
 }

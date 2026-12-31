@@ -50,7 +50,7 @@ interface Named {
 }
 export interface Declared {
   /** Invalidate cached JS-only scans even if the checkout has not changed. */
-  importVersion?: 2;
+  importVersion?: 3;
   /** Older catalogue entries lost the namespace and must be read again. */
   qualified?: true;
   unavailable?: boolean;
@@ -419,7 +419,7 @@ function workflowsAt(dir: string, rev: string): Declared["workflows"] | null {
 
 /** What one checkout declares: what it publishes, what it uses, and what a catalogue file says of it. Tracked files only. */
 export function declaredBy(dir: string): Declared {
-  const out: Declared = { provides: [], uses: [], catalogueOwner: null, services: [], qualified: true, importVersion: 2, imports: [], http: { operations: [], requests: [] }, workflows: { calls: [], callees: {} } };
+  const out: Declared = { provides: [], uses: [], catalogueOwner: null, services: [], qualified: true, importVersion: 3, imports: [], http: { operations: [], requests: [] }, workflows: { calls: [], callees: {} } };
   const files = trackedFiles(dir);
   if (!files) return { ...out, unavailable: true };
   const specs = new Map<string, string>();

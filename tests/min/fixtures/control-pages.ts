@@ -511,12 +511,17 @@ await leg("987 states: the page draws a fresh, a stale and a retired fact with w
   const on = { sources, facts, err: null, loading: false, busy: null, msg: null, filtered: false, onSync: () => undefined, onRetry: () => undefined, onMore: () => undefined };
   const html = draw(KnowledgeView, on);
   const t = text(html);
+  const none = draw(KnowledgeView, { ...on, facts: { ...facts, facts: [], total: 0 }, filtered: true });
+  ok(none.includes("Clear the filters") && !none.includes('href="#knowledge"'), "clearing the filters leaves the page the list is drawn on");
   for (const w of ["Stale facts given as true 0 of 9 planted cases", "Facts shown to someone who may not read them 2 of 12 planted cases", "Where it comes from 1", "Fact one acme/shop 2026-12-01 abcdef1 Fresh", "Fact two src/a.ts changed acme/shop 2026-12-01 abcdef1 Stale", "Fact three its check failed acme/shop 2026-12-01 abcdef1 Retired"]) ok(t.includes(w), `missing: ${w} in ${t}`);
   // the sources are folded away until asked for: their rows are drawn here as the unfolded table draws them
   const rows = text(draw(DataTable, { label: "Sources", columns: sourceColumns(() => undefined, null), rows: sources, rowId: (x: any) => x.id }));
   ok(rows.includes("acme/shop It has changed since it was read. Repository on this computer never 1 1 1"), `the source row: ${rows}`);
   ok(!html.includes("javascript:"), "a link that is not https");
   const say = (o: Record<string, unknown>): string => text(draw(KnowledgeView, { ...on, ...o }));
+  // Plant: draw facts.total for a search, which the server counts no further than one page.
+  const full = say({ facts: { ...facts, facts: Array.from({ length: 50 }, (_, i) => fact(`m${i}`, "current")), total: 50 }, words: true, filtered: true });
+  ok(full.includes("50 or more facts match.") && !full.includes("50 facts.") && say({ words: true, filtered: true }).includes("3 facts."), "a full page of a search is told as the total");
   const named = [{ kind: "code", name: "price/api" }, { kind: "code_host", name: "github:stock/api" }, { kind: "code", name: "stock/api" }];
   eq(mineOf("github.com/stock/api", named).map((x: any) => x.name), ["stock/api", "github:stock/api"], "the owner and complete repository name decide which facts appear");
   eq(mineOf("other/api", named), [], "a shared last name is insufficient");
@@ -548,6 +553,8 @@ await leg("an unknown move reads as unknown and a withdrawn one as not started",
     ok(h.includes('data-mark="Unknown"') && !h.includes('data-mark="Failed"') && !/>(Failed|Taken back|Take-back failed|Take-back on hold)</.test(h) && text(h).includes("Check what is serving before another move."), `an unknown move reads as settled: ${text(h)}`);
   }
   const withdrawn = draw(DeploysView, { ...on, tab: "history", open: "app:r|ship-w", at: "production", repos: [{ repo: "r", environments: [], history: [line("ship-w", "deploy", { end: "withdrawn", reason: "the data step was blocked" })] }] });
+  const past = { ...on, tab: "history", repos: [{ repo: "r", environments: [], history: [line("ship-w", "deploy", { end: "withdrawn" })] }] };
+  ok(text(draw(DeploysView, { ...past, query: { q: "no-such-app" } })).includes("Nothing in the record matches") && !text(draw(DeploysView, past)).includes("Nothing in the record matches"), "History does not read its search from the address");
   ok(text(withdrawn).includes("Not started") && text(withdrawn).includes("The new build was not put there.") && !withdrawn.includes('data-mark="Failed"'), "a withdrawn move reads as failed");
 });
 await leg("1016 history: a deploy and a rollback are listed under their environment with their checks, statement and what is there now; an unsigned line says nothing relies on it", async () => {
@@ -614,6 +621,13 @@ await leg("1016 history: a deploy and a rollback are listed under their environm
 await leg("first place: Deploys offers the set-up to who decides, and a local address is a link only on this computer", async () => {
   const { DeploysView, PlacePanel, placeLinesFor } = await view("Deploys.tsx"), { appHref } = await view("AppDoor.tsx");
   const on = { repos: [], err: null, onRetry: () => undefined, noPlace: [{ repo: "github.com/acme/notes", kind: "node" }] };
+  // Plant: leave Hold enabled, or drop the line about a failed read.
+  const again = { ...on, canDecide: true, noPlace: [{ repo: "r", name: "r" }] };
+  const reading = draw(DeploysView, { ...again, earlier: { turn: 1, off: true, failed: null } }), missed = draw(DeploysView, { ...again, earlier: { turn: 1, off: true, failed: "The Hub did not answer." } });
+  ok(/<fieldset disabled=""[^>]*><section[^>]*data-testid="no-place"/.test(reading) && !/<fieldset disabled/.test(draw(DeploysView, again)), "a decision stays on while the page is read again");
+  ok(text(missed).includes("Could not read again: The Hub did not answer. What is shown was read earlier and may be old") && !text(reading).includes("may be old"), "a failed read is not said to leave old figures");
+  // Plant: draw the warning above the tabs while a panel is open too.
+  eq(text(draw(DeploysView, { ...again, open: "app:none", earlier: { turn: 1, off: true, failed: "The Hub did not answer." } })).split("Could not read again").length - 1, 1, "one warning with a panel open");
   const mine = text(draw(DeploysView, { ...on, canDecide: true })), theirs = text(draw(DeploysView, on));
   for (const t of [mine, theirs]) ok(t.includes("Apps with no place yet") && t.includes("acme/notes needs a place to run."), `the part: ${t}`);
   ok(mine.includes("Set up a place on this computer") && !theirs.includes("Set up a place on this computer"), "the press is for who decides");
@@ -1664,6 +1678,33 @@ await leg("hands check card: no button when nothing can be started, and no word 
   eq(card([]), "", "a check nobody here can start and that never ran draws nothing"); // plant: AppProof.tsx draws the line of a check with an empty `can`
   ok(text(card(["start"])).includes("Check it in the running app"), "the button");
   ok(!readFileSync(join(CP, "server/routes/proof_page.ts"), "utf8").includes("in its folder"), "no road to a terminal");
+});
+await leg("left hub screens: the added person, the handed goal, the plan's limit, a Hub without the links route, and the endpoints heading", async () => {
+  const { InviteDialog, PersonGoal } = await view("Org.tsx"), { PlanText } = await view("AppDoor.tsx"), { notServed } = await view("JourneyLinks.tsx") as { notServed: (s: number, c?: string) => boolean }, { Endpoints } = await view("Admin.tsx");
+  const none = (): undefined => undefined;
+  // plant: InviteDialog promises the company sign-in with no condition
+  ok(text(draw(InviteDialog, { org: undefined, company: true, onClose: none, onDone: none })).includes("Where your identity provider adds people here, they are refused until it gives them access too."), "a provisioned sign-in is promised");
+  // plant: PersonGoal names a goal by its repository alone
+  const goal = draw(PersonGoal, { item: { id: "i1", repo: "github.com/acme/shop", state: "queued", updated_at: "2026-12-22T10:00:00Z", request: { by: "user:mia@acme", brief: "Add a Save button\nand more" } }, name: "Mia", others: [], busy: false, onPriority: none, onHandOver: none });
+  ok(goal.includes("Add a Save button") && goal.includes("Hand acme/shop: Add a Save button to") && !goal.includes("and more"), "two goals of one repository look alike");
+  // plant: PlanText drops the exposure sentence
+  const plan = { target: "web", environment: "production", provider: "x", commit: "4f1c2ab9d0e8", keys_from: "", ok: true, changes: [], note: "", tried: { adapter: "x", mark: "not run", words: "", against: null, checked_at: null }, exposure: "A limited stage of 5 percent, which this provider cannot enforce." };
+  ok(text(draw(PlanText, { plans: [plan] })).includes(plan.exposure), "the exposure limit is not shown");
+  // plant: JourneyLinks says "not allowed" for every 404
+  eq([notServed(404), notServed(404, "route_not_served"), notServed(404, "repo_not_found"), notServed(403)], [true, true, false, false], "which answers draw nothing");
+  // plant: Endpoints heads its part with h2
+  ok(draw(Endpoints, { endpoints: [], onSet: none }).includes("<h3>Places Loki may reach</h3>"), "the heading level");
+});
+await leg("left hub screens: one press for the signer's key reads the route once and saves that reply", async () => {
+  const { signerKey } = await view("WorkDetail.tsx") as { signerKey: (s: string, r: string) => Promise<{ t: string; bad: boolean }> };
+  const g = globalThis as unknown as Record<string, unknown>, was = { fetch: g.fetch, document: g.document };
+  let reads = 0;
+  const saved: string[] = [];
+  g.fetch = async () => { reads++; return new Response(JSON.stringify({ state: "trusted", say: `reply ${reads}`, kid: "k" }), { headers: { "content-type": "application/json" } }); };
+  g.document = { createElement: () => ({ set download(n: string) { saved.push(n); }, click: () => undefined, remove: () => undefined }), body: { appendChild: () => undefined } };
+  try {
+    eq([await signerKey("s", "r1"), reads, saved], [{ t: "reply 1", bad: false }, 1, ["signer-key-r1.jwk"]], "one read, one save"); // plant: signerKey downloads the path a second time
+  } finally { g.fetch = was.fetch; g.document = was.document; }
 });
 
 await leg("a handed goal shows its words and who had it before, and a team's spend links to its runs", async () => {

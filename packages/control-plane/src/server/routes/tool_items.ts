@@ -67,6 +67,12 @@ export async function noteItems(ctx: RouteCtx, o: { org: string; source_id: stri
   if (!sql) return;
   try {
     if (!switchOn(sql, o.org, "tools")) return;
+    // an item read before the run record reached the Hub was kept under its work item: it moves to this run of that item, in this organisation only
+    const by = (sql.query("select started_by from runs where source_id = ? and run_id = ? and coalesce(org_id, ?) = ?").get(o.source_id, o.run_id, o.org, o.org) as { started_by: string | null } | null)?.started_by;
+    if (by?.startsWith("queue:")) {
+      sql.query("delete from tool_items where org_id = ? and source_id = '' and run_id = ? and exists (select 1 from tool_items t where t.org_id = tool_items.org_id and t.source_id = ? and t.run_id = ? and t.server_id = tool_items.server_id and t.link = tool_items.link)").run(o.org, by, o.source_id, o.run_id);
+      sql.query("update tool_items set source_id = ?, run_id = ? where org_id = ? and source_id = '' and run_id = ?").run(o.source_id, o.run_id, o.org, by);
+    }
     const rows = sql.query("select server_id, link from tool_items where org_id = ? and source_id = ? and run_id = ? and noted_at is null").all(o.org, o.source_id, o.run_id) as { server_id: string; link: string }[];
     for (const row of rows) {
       const s = sql.query("select * from tool_servers where org_id = ? and id = ? and removed_at is null").get(o.org, row.server_id) as Server | null;
@@ -137,9 +143,11 @@ export function mount(ctx: RouteCtx): void {
       .sort((p, q) => q.u.url.pathname.length - p.u.url.pathname.length || p.s.name.localeCompare(q.s.name))[0];
     if (!hit) return no(c, "no connected tool reads this link", "not_found", 404);
     const run = sql().query("select source_id, run_id from runs where started_by = ? and coalesce(org_id, ?) = ? order by started_at desc limit 1").get(`queue:${item}`, org, org) as { source_id: string; run_id: string } | null;
-    const r = await callFor(ctx, org, hit.s.id, hit.u.read.tool, { [hit.u.read.arg]: link.href }, run, undefined, undefined, true);
-    if (r.outcome === "allowed" && run && !sql().query("select link from tool_items where org_id = ? and source_id = ? and run_id = ? and server_id = ? and link = ?").get(org, run.source_id, run.run_id, hit.s.id, link.href)) {
-      sql().query("insert into tool_items (org_id, source_id, run_id, server_id, link, at, noted_at) values (?, ?, ?, ?, ?, ?, null)").run(org, run.source_id, run.run_id, hit.s.id, link.href, new Date().toISOString());
+    const r = await callFor(ctx, org, hit.s.id, hit.u.read.tool, { [hit.u.read.arg]: link.href }, run, undefined, item, true);
+    // with no run record yet the item waits under the work item itself (no source), until noteItems finds its run
+    const at = run ?? { source_id: "", run_id: `queue:${item}` };
+    if (r.outcome === "allowed" && !sql().query("select link from tool_items where org_id = ? and source_id = ? and run_id = ? and server_id = ? and link = ?").get(org, at.source_id, at.run_id, hit.s.id, link.href)) {
+      sql().query("insert into tool_items (org_id, source_id, run_id, server_id, link, at, noted_at) values (?, ?, ?, ?, ?, ?, null)").run(org, at.source_id, at.run_id, hit.s.id, link.href, new Date().toISOString());
     }
     return c.json({ outcome: r.outcome, text: r.text, say: r.say });
   });

@@ -13,10 +13,6 @@ inputs:
     description: 'Output in JSON format'
     required: false
     default: 'false'
-  verbose:
-    description: 'Accepted for compatibility; has no effect'
-    required: false
-    default: 'false'
 
 runs:
   using: 'composite'

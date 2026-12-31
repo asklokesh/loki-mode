@@ -14,7 +14,7 @@ There are two, and neither is set by default:
 
 | Cap | Bounds | Set with |
 |---|---|---|
-| Cost | Total spend, in USD | `--max-cost USD` (or `--budget`), `LOKI_BUDGET_LIMIT`, `budgets.per_run` in loki.yaml |
+| Cost | Total spend, in USD | `--max-cost USD` (`--budget` and `--budget-limit` are accepted), `LOKI_BUDGET_LIMIT`, `budgets.per_run` in loki.yaml |
 | Time | Wall-clock time | `--max-time 90m` (an outer limit the run finishes inside), `--max-duration`, `LOKI_E10_CAP_S`, `budgets.run_cap_s` |
 
 ```sh
@@ -271,8 +271,8 @@ A decomposed run (`loki backlog --dag`, or a spec that splits into a unit group)
 total. The resolved cap is exported to every unit as `LOKI_BUDGET_LIMIT`, and the backlog
 runner stops launching pending units with `BUDGET_STOP` once the summed measured cost of
 finished units reaches that cap. Units already running when the cap is crossed finish, so
-the total can overshoot by at most the in-flight units. `budgets.per_run` is accepted as an
-alias of `budgets.per_run_usd` in `loki.yaml`.
+the total can overshoot by at most the in-flight units. The `loki.yaml` key is
+`budgets.per_run`; the older `budgets.per_run_usd` is still read.
 
 ## A budget stop survives a rerun
 

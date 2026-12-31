@@ -565,7 +565,7 @@ esac
 # The Bun list: names TypeScript answers. memory, rollback and crash have no bash twin.
 _loki_bun_command() {
     case "$1" in
-        version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|practice|improve|completion|completions|__complete|onboard|deploy|workspace|wide|mcp|acp) return 0 ;;
+        version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|compare-fixes|practice|improve|completion|completions|__complete|onboard|deploy|workspace|wide|mcp|acp) return 0 ;;
     esac
     return 1
 }
@@ -896,6 +896,8 @@ fi
 case "v10" in
     v10)
         _e10=0
+        # `export` answers with `report export`, so the new name takes --sarif too.
+        [ "${1:-} ${2:-}" != "report export" ] || case " $* " in *" --sarif "*) set -- export "${@:3}" ;; esac
         _e10_args=("$@")
         case "${1:-}" in
             keys) _e10=1 ;;

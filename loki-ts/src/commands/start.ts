@@ -78,6 +78,7 @@ const VALUE_FLAGS = new Set([
   ...ROLE_FLAGS.keys(),
   "--budget-limit",
   "--budget", // alias of --budget-limit (bash uses --budget); closes the divergence
+  "--max-cost", // the shown name; --budget and --budget-limit still answer
   "--provider",
   "--session-model",
   "--session", // only `--session full` still passes (removedSettingLines refuses any other value)
@@ -113,6 +114,7 @@ const ATTEMPTS_VALUE_FLAGS = new Set([
   ...ROLE_FLAGS.keys(), // ROLE-MODELS: engine10 honors them, so attempts and --spec runs accept them
   "--budget-limit",
   "--budget",
+  "--max-cost",
   "--provider",
   "--session-model",
   "--session",
@@ -175,7 +177,7 @@ export interface ParsedStartOpts {
 }
 
 export const START_USAGE =
-  "usage: loki start <spec> [--budget-limit USD] [--max-time DUR] [--verify-max-time DUR]\n" +
+  "usage: loki start <spec> [--max-cost USD] [--max-time DUR] [--verify-max-time DUR]\n" +
   "                        [--provider claude|opencode|codex|gemini|loki] [--session-model small|medium|high|opus|sonnet|haiku]\n" +
   "                        [--prd FILE | --brief TEXT] [--host HOST]\n" +
   "                        [--spec FILE | --spec-first] [--dry-run]\n" +
@@ -204,11 +206,11 @@ export const START_USAGE =
   "  --dry-run     validate every flag, run the preflight and print the provider, model and cost cap this run would use, then exit 0 without spending a token\n" +
   "  --spec-first  write the acceptance criteria to .loki/specs/<slug>.md and stop, so you can edit them\n" +
   "  --spec FILE   run Loki 10 against an edited spec as the authoritative intent (a spec that does not parse exits 2 with the line)\n" +
-  "  --budget-limit USD  per-run spend cap (default: none, with an API key or on a subscription; see docs/cost-controls.md)\n" +
+  "  --max-cost USD      per-run spend cap, also --budget or --budget-limit (default: none, with an API key or on a subscription; see docs/cost-controls.md)\n" +
   "  --max-time DUR      outer time limit the run finishes inside, sealing what is done (LOKI_RUN_DEADLINE_S): seconds, or 90m / 2h.\n" +
   "  --verify-max-time DUR  time limit for one verify stage (LOKI_E10_VERIFY_MAX_S): seconds, or 90m / 2h. Default: none.\n" +
   "                      Default: none. With no limit the run stops when it is done or makes no progress, with a draft PR of what is done.\n" +
-  "       loki start <spec> --attempts N [--no-pr] [--provider P] [--budget USD] [--session-model T]\n" +
+  "       loki start <spec> --attempts N [--no-pr] [--provider P] [--max-cost USD] [--session-model T]\n" +
   "  --attempts N  run N (1-5) independent Loki 10 engine attempts in separate git worktrees; the one with\n" +
   "                the most executed passing checks is applied and every loser is recorded on the attempts\n" +
   "                receipt. The winner is applied to your working tree; each attempt's change is kept as a patch under .loki/attempts/.\n" +
@@ -374,7 +376,8 @@ export function parseStartArgs(
   for (const [k, v] of Object.entries(roleEnv)) applyEnv(k, v);
 
   // TEN-COST-36: a present numeric flag with a missing, non-numeric, zero or negative value is an error, not a silent default.
-  for (const f of ["--budget-limit", "--budget"]) {
+  const BUDGET_FLAGS = ["--max-cost", "--budget", "--budget-limit"];
+  for (const f of BUDGET_FLAGS) {
     if (!accepted.has(f) || !args.some((a) => a === f || a.startsWith(`${f}=`))) continue;
     const v = argVal(args, f);
     if (posNum(v) === undefined) {
@@ -383,15 +386,14 @@ export function parseStartArgs(
     }
   }
 
-  // --budget is an alias of --budget-limit (bash divergence closed).
-  // TEN-COST-43: both spellings with different values is an error, never first-wins.
-  const bl = argVal(args, "--budget-limit");
-  const bb = argVal(args, "--budget");
-  if (bl !== undefined && bb !== undefined && posNum(bl) !== posNum(bb)) {
-    err(`start: conflicting budget flags, pick one: --budget-limit ${bl}, --budget ${bb}\n`);
+  // --budget and --budget-limit are other spellings of --max-cost.
+  // TEN-COST-43: two spellings with different values is an error, never first-wins.
+  const caps = BUDGET_FLAGS.map((f) => [f, argVal(args, f)] as const).filter((c): c is readonly [string, string] => c[1] !== undefined);
+  if (new Set(caps.map(([, v]) => posNum(v))).size > 1) {
+    err(`start: conflicting budget flags, pick one: ${caps.map(([f, v]) => `${f} ${v}`).join(", ")}\n`);
     return 2;
   }
-  const budget = posNum(bl ?? bb);
+  const budget = posNum(caps[0]?.[1]);
 
   let attempts: number | undefined;
   if (attemptsMode) {
@@ -657,7 +659,7 @@ export async function dryRunStart(o: ParsedStartOpts, repoDir: string, env: Node
   } else {
     out("preflight: this folder is not a git repository; loki start would set one up if the folder is empty\n");
   }
-  out(`dry-run: provider ${provider}, model ${o.sessionModel ?? "default tier routing"}, ${capNote(cap.usd, cap.source).replace("(--max-cost)", "(--budget-limit)")}, spec ${JSON.stringify(o.prdPath || o.specPath || "")}\n`);
+  out(`dry-run: provider ${provider}, model ${o.sessionModel ?? "default tier routing"}, ${capNote(cap.usd, cap.source)}, spec ${JSON.stringify(o.prdPath || o.specPath || "")}\n`);
   // ROLE-MODELS: refused as the real start refuses (the provider is resolved here, the saved choice included), then the real start's models line and
   // one line per role; rolePreview is also what `loki internal role-preview` prints for an issue reference (autonomy/route.sh), so both forms agree.
   const rp2 = rolePreview(env as NodeJS.ProcessEnv, provider);

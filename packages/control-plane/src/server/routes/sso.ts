@@ -4,6 +4,7 @@
 //
 // A sign-in is one row of sso_requests, used once and gone after ten minutes. The browser holds its name in a cookie; the provider carries only the
 // hash of it, so an answer that arrives in another browser, twice, or late is refused.
+import { isDeepStrictEqual } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, gt, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type { Context, Hono } from "hono";
@@ -55,7 +56,7 @@ const listOf = (v: unknown): string[] => (Array.isArray(v) ? v : v === undefined
 
 /** Every failure a browser meets goes to the sign-in page of the app, which says it in its own words: /#signin?why=<code>&detail=<reason>&to=<page>. */
 function back(c: Context, why: "ended" | "invite_used" | "sso_failed" | "sso_old" | "not_allowed" | "setup", detail = "", to = ""): Response {
-  const q = new URLSearchParams({ why }); if (detail) q.set("detail", detail.slice(0, 300)); if (to) q.set("to", to.slice(0, 500));
+  const q = new URLSearchParams({ why }); if (detail) q.set("detail", detail.slice(0, 300)); if (to) q.set("to", to.slice(0, 1500));
   return c.redirect(`/#signin?${q.toString()}`, 302);
 }
 /** What went wrong with a provider's answer, in a plain sentence; the raw text stays with it as detail. */
@@ -184,10 +185,11 @@ export function mount(ctx: RouteCtx): void {
   app.put("/v1/org/sign-in", async (c) => {
     const b = await json(c), org = orgAsked(c);
     if (!b) return c.json({ error: "a JSON object is required" }, 400);
-    const { required, domains, wait, ...settings } = b, hasSettings = Object.keys(settings).length > 0, only = !hasSettings && domains === undefined;
+    const { required, domains, wait, expected, ...settings } = b, hasSettings = Object.keys(settings).length > 0, only = !hasSettings && domains === undefined;
     if (settings.kind === "saml" && !settings.idp_cert) settings.idp_cert = draftOf(db, org)?.idp_cert ?? getProvider(db, org)?.idpCert ?? undefined; // left empty: the one that is saved
     if (required !== undefined && typeof required !== "boolean") return c.json({ error: "required is true or false", code: "refused" }, 400);
-    return change(c, only ? "sign_in.required" : "sign_in.set", org, org, () => {
+    const kind = only ? "sign_in.required" : "sign_in.set";
+    const save = (): Response => change(c, kind, org, org, () => {
       if (required === true && required !== isRequired(db, org)) { const no = requireRefusal(db, org); if (no) throw new TenancyError(no); }
       // live settings that cannot be read let nobody new in, so there is nothing to keep live while the new ones wait: saving mends them at once
       const live = getProvider(db, org);
@@ -199,6 +201,16 @@ export function mount(ctx: RouteCtx): void {
       }
       return shown(c, org);
     });
+    if (expected === undefined) return save();
+    // optional `expected`: the settings the caller read. Checked under the write lock, so another admin's change since is not overwritten.
+    return db.$client.transaction((): Response => {
+      const read = (v: unknown) => { const s = (v ?? {}) as Partial<ReturnType<typeof shown>>; return JSON.parse(JSON.stringify([s.provider ?? null, s.draft ?? null, s.domains ?? [], s.required ?? false])) as unknown; };
+      const current = shown(c, org);
+      if (isDeepStrictEqual(read(current), read(expected))) return save();
+      const why = "These sign-in settings changed since you read them, so nothing was saved.";
+      audit(db, { kind, target: org, result: "refused", detail: why, org });
+      return c.json({ error: why, code: "changed", current }, 409);
+    }).immediate();
   });
   // A test sign-in of the settings waiting (or the live ones): the same flow, no session made, the result kept for the page and for turning them on.
   app.post("/v1/org/sign-in/test", (c) => {
@@ -417,7 +429,18 @@ export function mount(ctx: RouteCtx): void {
   app.get("/v1/org/retention", (c) => { const org = orgAsked(c); return c.json({ org, retention: getRetention(ctx.sqlite!, org) }); });
   app.put("/v1/org/retention", async (c) => {
     const b = await json(c), org = orgAsked(c);
-    return b ? change(c, "retention.set", org, JSON.stringify(b).slice(0, 300), () => { const no = setRetention(ctx.sqlite!, org, b, actorLabel()); if (no) throw new TenancyError(no); return { retention: getRetention(ctx.sqlite!, org) }; }) : c.json({ error: "a JSON object is required" }, 400);
+    if (!b) return c.json({ error: "a JSON object is required" }, 400);
+    const { expected, ...days } = b;
+    const save = (): Response => change(c, "retention.set", org, JSON.stringify(days).slice(0, 300), () => { const no = setRetention(ctx.sqlite!, org, days, actorLabel()); if (no) throw new TenancyError(no); return { retention: getRetention(ctx.sqlite!, org) }; });
+    if (expected === undefined) return save();
+    // optional `expected`: the retention the caller read. Checked under the write lock, so another admin's change since is not overwritten.
+    return db.$client.transaction((): Response => {
+      const current = getRetention(ctx.sqlite!, org), e = (expected ?? {}) as Record<string, unknown>;
+      if (Object.entries(current).every(([k, v]) => e[k] === v)) return save();
+      const why = "These retention settings changed since you read them, so nothing was saved.";
+      audit(db, { kind: "retention.set", target: org, result: "refused", detail: why, org });
+      return c.json({ error: why, code: "changed", current }, 409);
+    }).immediate();
   });
   // ---- the way back, and every sign-in of one person ----
   const rankOf = (): number => { const a = currentActor(); return RANK[a && a.kind !== "owner" ? a.role : "owner"] ?? 0; };
@@ -524,7 +547,7 @@ export function mount(ctx: RouteCtx): void {
 function mountPages(app: Hono, db: Db): void {
   /** Starts a sign-in at the provider p. A test (test) is the same flow; it makes no session and keeps what the provider said. */
   const begin = async (c: Context, p: Provider, test?: Started["test"]): Promise<Response> => {
-    const cookie = randomBytes(32).toString("base64url"), state = hash(cookie), to = (c.req.query("to") ?? "").slice(0, 500), started: Started = { to, ...(test ? { test } : {}) };
+    const cookie = randomBytes(32).toString("base64url"), state = hash(cookie), to = (c.req.query("to") ?? "").slice(0, 1500), started: Started = { to, ...(test ? { test } : {}) };
     let url: string;
     try {
       if (p.kind === "oidc") {

@@ -522,6 +522,22 @@ for (const h of [hub, unconnected, reached]) h.close(); // a Hub moves every ope
   const deadTry = { n: 1, request_id: null, started_at: new Date(Date.now() - 600000).toISOString(), pr_state: null, label: null } as any;
   const dead = await local.localDeps(awayEnv).follow(lost, { repo: "svc", folder: away } as any, deadTry);
   say("W1 a run gone after it opened its pull request reads that pull request and keeps no label", dead.ended && dead.waits === local.GONE && dead.label === null && dead.pr_url === mr(7) && dead.pr_state === "open", dead);
+  // the Hub reads the same dead run: its pull request state and the closing words stay with it
+  const { rememberRepo } = await import(`${cp}/server/repos.ts`);
+  const deadHub = createApp({ dbPath: join(scratch, "dead.db"), token: "owner-token", loopbackOnly: true, owner: "me", repoDir: away, answerDir: join(scratch, "answers") }) as any;
+  rememberRepo(deadHub.db, away);
+  const hubDead = (seen: Record<string, unknown>, t: Record<string, unknown> = {}) => hubDeps({ db: deadHub.db, prs: { read: () => ({ states: { [mr(7)]: seen } }) } } as any)
+    .follow(lost, { repo: "svc", folder: away, tries: [] } as any, { ...deadTry, ...t });
+  await hubDead({ state: "open" });                          // the first look takes the run's lines in
+  deadHub.db.$client.query("update events set received_at = ?").run(new Date(Date.now() - 300000).toISOString());
+  const hubOpen = await hubDead({ state: "open", draft: true }), hubUnread = await hubDead({}), hubFinal = await hubDead({ state: "open" }, { pr_state: "merged" });
+  say("W2 the Hub keeps the pull request state of a run whose owner died, and unread is null", hubOpen.ended && hubOpen.waits === local.GONE && hubOpen.pr_url === mr(7) && hubOpen.pr_state === "open" && hubOpen.pr_draft === true && hubUnread.pr_state === null && hubFinal.pr_state === "merged", [hubOpen, hubUnread, hubFinal]);
+  notes.push({ system: false, body: "Not this way.", author: { username: "owner" } });
+  process.env["LOKI_GITLAB_TOKEN"] = "stub";
+  const hubClosed = await hubDead({ state: "closed" });
+  delete process.env["LOKI_GITLAB_TOKEN"];
+  say("W2 a closed one keeps the owner's words", hubClosed.ended && hubClosed.pr_state === "closed" && hubClosed.owner_said === "Not this way.", hubClosed);
+  deadHub.close();
   const wayMod = await import(`${src}/wide/way.ts`);
   const noProof = wayMod.ownerText(rec, item(rec, "svc-01"), deadTry), proved = wayMod.ownerText(rec, item(rec, "svc-01"), { ...deadTry, label: "VERIFIED" });
   say("W1 with no label the owners are not pointed to a receipt comment", !noProof.includes("receipt comment") && proved.includes("receipt comment"), noProof);
