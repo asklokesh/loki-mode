@@ -5,7 +5,15 @@ import { writeFileSync } from "node:fs";
 import { LOKI_COMMENT_MARKER, withIssueContext, type IssueComment, type NormalizedIssue } from "../engine10/fetch_issue.ts";
 
 export type TrackerRef = { source: "jira"; key: string; site?: string } | { source: "linear"; key: string };
-export type TrackerIssue = NormalizedIssue & { source: "jira" | "linear" };
+/** A ticket the tracker links to this one, with its title only: evidence for the brief (brief/sources.ts), never part of the request's text. */
+export interface LinkedTicket { key: string; relation: string; title: string }
+export type TrackerIssue = NormalizedIssue & { source: "jira" | "linear"; linked_tickets?: LinkedTicket[] };
+const MAX_LINKED = 10;
+/** The field for an issue.json, absent when nothing is linked. */
+const linkedField = (rows: { key?: string; relation?: string; title?: string }[]): { linked_tickets?: LinkedTicket[] } => {
+  const out = rows.flatMap((r) => (r.key && r.title ? [{ key: r.key, relation: r.relation ?? "", title: r.title }] : [])).slice(0, MAX_LINKED);
+  return out.length ? { linked_tickets: out } : {};
+};
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 const JIRA_KEY = "[A-Z][A-Z0-9_]*-\\d+";
 const JIRA_REF = new RegExp(`^jira:(${JIRA_KEY})$`);
@@ -93,7 +101,7 @@ async function fetchJira(ref: Extract<TrackerRef, { source: "jira" }>, f: FetchF
   const auth = Buffer.from(`${email}:${token}`).toString("base64");
   const res = await f(`${base}/rest/api/3/issue/${encodeURIComponent(ref.key)}`, { headers: { Authorization: `Basic ${auth}`, Accept: "application/json" } });
   if (!res.ok) throw new Error(`Jira returned HTTP ${res.status} for ${ref.key}`);
-  const j = (await res.json()) as { key?: string; fields?: { summary?: string; description?: unknown; labels?: string[]; creator?: { displayName?: string }; reporter?: { displayName?: string }; created?: string; comment?: { comments?: JiraComment[] } } };
+  const j = (await res.json()) as { key?: string; fields?: { summary?: string; description?: unknown; labels?: string[]; creator?: { displayName?: string }; reporter?: { displayName?: string }; created?: string; comment?: { comments?: JiraComment[] }; parent?: JiraLinked; subtasks?: JiraLinked[]; issuelinks?: JiraLink[] } };
   const fl = j.fields ?? {};
   const { trusted, excluded } = pickTrusted(fl.comment?.comments, (c) => c.author?.accountId,
     (c) => ({ author: c.author?.displayName || c.author?.accountId || "", association: "LOKI_JIRA_STEER_ACTORS", created_at: c.created ?? "", body: adfToText(c.body) }), steerActors(env, "jira"));
@@ -104,20 +112,28 @@ async function fetchJira(ref: Extract<TrackerRef, { source: "jira" }>, f: FetchF
     author: fl.reporter?.displayName ?? fl.creator?.displayName ?? "",
     url: `${base}/browse/${j.key ?? ref.key}`, created_at: fl.created ?? "",
     repo: j.key ?? ref.key, state: null,
+    ...linkedField([
+      { key: fl.parent?.key, relation: "parent", title: fl.parent?.fields?.summary },
+      ...(fl.issuelinks ?? []).flatMap((l) => [{ key: l.inwardIssue?.key, relation: l.type?.inward, title: l.inwardIssue?.fields?.summary }, { key: l.outwardIssue?.key, relation: l.type?.outward, title: l.outwardIssue?.fields?.summary }]),
+      ...(fl.subtasks ?? []).map((s) => ({ key: s.key, relation: "subtask", title: s.fields?.summary })),
+    ]),
   }, trusted, excluded);
 }
+interface JiraLinked { key?: string; fields?: { summary?: string } }
+interface JiraLink { type?: { inward?: string; outward?: string }; inwardIssue?: JiraLinked; outwardIssue?: JiraLinked }
 interface JiraComment { author?: { accountId?: string; displayName?: string }; body?: unknown; created?: string }
+interface LinearLinked { identifier?: string; title?: string }
 interface LinearComment { body?: string; createdAt?: string; user?: { id?: string; name?: string } | null }
 async function fetchLinear(ref: Extract<TrackerRef, { source: "linear" }>, f: FetchFn, env: NodeJS.ProcessEnv): Promise<TrackerIssue> {
   const key = need(env, "LINEAR_API_KEY", "; Linear intake needs LINEAR_API_KEY");
   const res = await f(env.LOKI_LINEAR_URL || "https://api.linear.app/graphql", {
     method: "POST",
     headers: { Authorization: key, "Content-Type": "application/json" },
-    body: JSON.stringify({ query: "query($id: String!) { issue(id: $id) { identifier title description url labels { nodes { name } } comments(first: 100) { nodes { body createdAt user { id name } } } } }", variables: { id: ref.key } }),
+    body: JSON.stringify({ query: "query($id: String!) { issue(id: $id) { identifier title description url labels { nodes { name } } parent { identifier title } relations(first: 10) { nodes { type relatedIssue { identifier title } } } comments(first: 100) { nodes { body createdAt user { id name } } } } }", variables: { id: ref.key } }),
   });
   if (res.status === 401) throw new Error(`Linear rejected the credentials (HTTP 401); check LINEAR_API_KEY`);
   if (!res.ok) throw new Error(`Linear returned HTTP ${res.status} for ${ref.key}`);
-  const j = (await res.json()) as { data?: { issue?: { identifier?: string; title?: string; description?: string | null; url?: string; labels?: { nodes?: { name?: string }[] }; comments?: { nodes?: LinearComment[] } } | null }; errors?: { message?: string }[] };
+  const j = (await res.json()) as { data?: { issue?: { identifier?: string; title?: string; description?: string | null; url?: string; labels?: { nodes?: { name?: string }[] }; comments?: { nodes?: LinearComment[] }; parent?: LinearLinked | null; relations?: { nodes?: { type?: string; relatedIssue?: LinearLinked | null }[] } } | null }; errors?: { message?: string }[] };
   const is = j.data?.issue;
   if (!j.data && j.errors?.length) throw new Error(`Linear returned errors for ${ref.key}; check LINEAR_API_KEY: ${j.errors[0]?.message ?? "unknown"}`);
   if (!is) throw new Error(`Linear issue ${ref.key} not found${j.errors?.[0]?.message ? `: ${j.errors[0].message}` : ""}`);
@@ -128,6 +144,10 @@ async function fetchLinear(ref: Extract<TrackerRef, { source: "linear" }>, f: Fe
     source: "linear", provider: "linear", number: 0,
     title: is.title ?? ref.key, body: is.description ?? "", labels, author: "",
     url: is.url ?? "", created_at: "", repo: is.identifier ?? ref.key, state: null,
+    ...linkedField([
+      { key: is.parent?.identifier, relation: "parent", title: is.parent?.title },
+      ...(is.relations?.nodes ?? []).map((r) => ({ key: r.relatedIssue?.identifier, relation: r.type, title: r.relatedIssue?.title })),
+    ]),
   }, trusted, excluded);
 }
 /** Fetches and normalizes a Jira or Linear issue. Throws on missing env vars (naming the variable) or HTTP errors. */
