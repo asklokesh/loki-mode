@@ -365,6 +365,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
     created = true; // the box may exist even though the answer was lost; the end below stops and deletes it by id
     return await finish(result("refused", null, plain(e), null));
   }
+  if (io.signal.aborted) return await finish(result("stopped", null, null, null)); // a stop during the setup starts nothing more in the box
   // c. the wall probes: recorded and printed, never a reason to refuse yet
   try {
     const probes = await wallProbes(d, id, {});
@@ -413,7 +414,8 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
       }
     } catch { /* Missing post-checkout evidence leaves the Hub without a worker observation. */ }
   }
-  // e. the session
+  // e. the session: never started after a stop, which arrives as a flag nothing else reads before the watch below
+  if (io.signal.aborted) return await finish(result("stopped", null, null, null));
   let job: Job;
   try {
     job = await d.run(id, ["sh", "-c", WRAP, "loki-session", ...p.command], true);

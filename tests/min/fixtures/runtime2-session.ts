@@ -199,6 +199,17 @@ try {
     check("abort: the box is deleted", s.calls.deleted.length === 1);
     check("abort: what the session printed before the stop still comes out", out === "said\n", JSON.stringify(out));
   }
+  { // a stop while the work goes in: the session command is never started
+    const dir = repo(join(work, "repo-d2")), ac = new AbortController(), s = standIn("container", []), clk = clockFor(), ran: string[] = [];
+    let gone: Promise<void> | null = null;
+    const run = s.d.run, put = s.d.put;
+    s.d.run = async (id: string, command: string[]) => { ran.push(command[3] ?? ""); return run(id, command); };
+    s.d.put = async (id: string, t: Uint8Array, to: string) => { await put(id, t, to); ac.abort(); };
+    const r = await runInBox(s.d, plan(dir), { out: () => undefined, err: () => undefined, signal: ac.signal, store: null, now: clk.now, sleep: clk.sleep, ending: (g: Promise<void>) => { gone = g; } });
+    await gone;
+    check("abort in setup: the result is stopped and the session never ran", r.state === "stopped" && !ran.includes("loki-session"), `${JSON.stringify(r)} ${ran.join(",")}`);
+    check("abort in setup: the box is deleted", s.calls.deleted.length === 1);
+  }
   { // the command itself: a stop is answered here, not by cli.ts's exit. A folder with no checkout is refused before any box is asked for.
     const dir = join(work, "no-git"), file = join(work, "plan-main.json"), owns = globalThis as Record<symbol, unknown>, key = Symbol.for("loki.ownsStopSignals");
     mkdirSync(dir);

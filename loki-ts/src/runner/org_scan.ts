@@ -260,9 +260,9 @@ export async function scanOwner(owner: string, o: ScanOwnerOpts = {}): Promise<O
     rmSync(work, { recursive: true, force: true });
     process.exit(code);
   };
-  // A hang-up is taken only from a terminal: a handler would undo the ignore that nohup set.
+  // A hang-up is taken only when output goes to a terminal: a handler would undo the ignore that nohup set, and BSD nohup leaves stdin on the terminal.
   const stops: [NodeJS.Signals, () => void][] = [["SIGINT", stopped(130)], ["SIGTERM", stopped(143)]];
-  if (process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY) stops.push(["SIGHUP", stopped(129)]);
+  if (process.stdout.isTTY || process.stderr.isTTY) stops.push(["SIGHUP", stopped(129)]);
   const flags = globalThis as Record<symbol, unknown>, owns = Symbol.for("loki.ownsStopSignals"), owned = flags[owns];
   flags[owns] = true; // cli.ts's blanket exit(130/143) stands down, or nothing here would be cleaned up
   for (const [sig, stop] of stops) process.once(sig, stop);
