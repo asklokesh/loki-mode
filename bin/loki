@@ -99,6 +99,115 @@ _loki_removed_suffix() {
         *) return 1 ;;
     esac
 }
+# Whether these words name a registered command, or one and its own subcommand: only then does a trailing "help" ask for a help page.
+# Anything else is a sentence that ends with that word (`loki fix the help`). tests/min/cli-entrypoints.sh holds these lists to the registry.
+_loki_asks_help() {
+    local w=""
+    case "${1:-}" in
+        version|status|stats|doctor|provider|memory|lessons|knowledge|ask|wide|rollback|receipt|proof|wiki|control|runs|intent|improve|report|crash|contract|start|slack\
+        |queue|runner|outbox|issues|claim|undo|compare-fixes|verify-pr|practice|address|app-proof|answer|engine10|completion|completions|help|chat|edit|diff|models|quick\
+        |verify|keys|review|dashboard|config|mcp|acp|stop|pause|resume|cancel|logs|deploy|github|ci|modernize|export|tour|onboard|setup-skill|self-update|self_update\
+        |update|secrets|sandbox|docker|preview|telemetry|otel|own|handoff|compliance|enterprise|projects|audit|cost|metrics|magic|estimate|plan|grill|spec|backlog\
+        |workspace|agent|agents|trigger|merge|journeys|deliver|policy|heal|steer|outcomes) ;;
+        *) return 1 ;;
+    esac
+    case "$#" in
+        1) return 0 ;;
+        2) ;;
+        3) case "$*" in
+        "control notify test"|"control jobs list"|"control jobs add"|"control jobs on"|"control jobs off"|"control jobs run"|"control jobs move"|"control runners keys"\
+        |"control runners trust"|"control runners revoke"|"control grants list"|"control grants give"|"control grants take-back"|"control holes scan"|"control holes list"\
+        |"control holes fix"|"control holes decide"|"control holes rule"|"control holes report"|"control holes import"|"control holes imported"\
+        |"control holes fix-imported"|"control holes help"|"control chat people"|"control chat match"|"control chat unmatch"|"control chat test"|"control chat status"\
+        |"control chat door"|"control chat manifest"|"control playbooks list"|"control playbooks save"|"control playbooks write"|"control playbooks run"\
+        |"control playbooks remove"|"control playbooks restore"|"control tools list"|"control tools add"|"control tools rule"|"control tools test"|"control tools call"\
+        |"control tools calls"|"control tools remove"|"control signals send"|"control signals list"|"control signals accept"|"control signals reject"\
+        |"control signals withdraw"|"control signals sources"|"control signals source-add"|"control signals source-test"|"control signals source-remove"\
+        |"control book make"|"control book show"|"control book save"|"control book edit"|"control book start"|"control book drop"|"control a2a card"|"control a2a tasks"\
+        |"control a2a cancel"|"control a2a callers"|"control a2a caller-add"|"control a2a caller-remove"|"control env save"|"control env list"|"control env open"\
+        |"control env forget"|"control env keep"|"control train list"|"control backlog sort"|"control backlog show"|"control backlog take"|"control preview up"\
+        |"control preview list"|"control preview down"|"control estate scan"|"control estate show"|"control estate rule"|"control estate start"|"control teams pools"\
+        |"control teams pool"|"control numbers source"|"control numbers watch"|"control numbers read"|"control numbers list"|"control events out"\
+        |"control events stations"|"control leave export"|"control leave verify"|"control leave delete"|"control leave uninstall"|"control setup me"|"control setup team"\
+        |"control setup company"|"control share off"|"control share status"|"control service install"|"control service uninstall"|"control service status"\
+        |"control unattended install"|"control unattended uninstall"|"control unattended status"|"control unattended resume"|"control unattended reconcile"\
+        |"control unattended help"|"improve loop promote"|"improve loop rollback"|"improve loop off"|"improve loop observe"|"improve loop enforce"|"improve mark right"\
+        |"improve mark wrong"|"improve export allow"|"improve export deny"|"report export json"|"report export markdown"|"report export csv"|"report export timeline"\
+        |"report export vibe-kanban"|"review eval build"|"review eval run"|"review eval report"|"review eval propose"|"review eval confirm"|"review eval permit"\
+        |"dashboard share off"|"dashboard share status"|"dashboard service install"|"dashboard service uninstall"|"dashboard service status"|"deploy image sign"\
+        |"deploy image import"|"deploy controller request"|"deploy controller import"|"deploy to preview"|"deploy to staging"|"deploy to production"\
+        |"deploy approve production-data"|"deploy approve sign-in"|"deploy approve payments"|"deploy approve personal-data"|"deploy approve infrastructure"\
+        |"deploy approve permissions"|"deploy secrets form"|"deploy secrets set"|"deploy secrets list"|"deploy secrets remove"|"deploy secrets run"|"deploy plan preview"\
+        |"deploy plan staging"|"deploy plan production"|"deploy database create"|"modernize edge record"|"modernize edge replay"|"modernize edge show"\
+        |"merge policy allow"|"merge policy none"|"merge policy take-back"|"merge policy check"|"merge policy rule"|"merge policy log"|"enterprise org create"\
+        |"enterprise org repos"|"enterprise team create"|"enterprise team add"|"enterprise team repos"|"enterprise user create"|"enterprise member add"\
+        |"enterprise member remove"|"enterprise token create"|"enterprise token generate"|"enterprise token new"|"enterprise token revoke"|"enterprise token list"\
+        |"enterprise sign-in set"|"enterprise sign-in remove"|"enterprise company create"|"enterprise company org"|"enterprise company member"|"policy check pr"\
+        |"policy check push"|"policy check deploy"|"policy check merge"|"policy check run"|"policy check spend"|"policy check incident") return 0 ;;
+           esac
+           [ "$1" = docker ] && { shift; _loki_asks_help "$@"; return; }
+           return 1 ;;
+        *) return 1 ;;
+    esac
+    [ "$1" != docker ] || { _loki_asks_help "$2"; return; }
+    case "$1" in
+        stats) w="stages" ;;
+        provider) w="show list set info matrix models" ;;
+        memory) w="list learn lessons brief show search stats promote forget bring-back dropped clear export dedupe" ;;
+        lessons) w="approve take-back apply" ;;
+        knowledge) w="show on off export compact standards add remove sync sources find fact confirm drift report check index share link mcp" ;;
+        wide) w="list show scope go way again stop undo run events look ready diff" ;;
+        rollback) w="list show to latest deploy" ;;
+        receipt) w="key list show open share card md line files bundle" ;;
+        proof) w="key list show open share card md line files bundle releases verify badge passport chain" ;;
+        wiki) w="generate show ask" ;;
+        control) w="notify open serve backfill prune stop status jobs runners grants holes chat playbooks tools signals book a2a env train backlog preview estate teams numbers events backup restore drill upgrade-preview leave setup share service link connect unattended" ;;
+        intent) w="show" ;;
+        improve) w="causes why loop mark agreement export" ;;
+        report) w="scorecard cost export release-notes" ;;
+        crash) w="list show submit help" ;;
+        slack) w="serve" ;;
+        queue) w="add list remove clear run unhold worker-identity work-pinned" ;;
+        runner) w="start give listen" ;;
+        outbox) w="list drain clear" ;;
+        issues) w="run" ;;
+        claim) w="list" ;;
+        verify-pr) w="init attest respond explain reseal" ;;
+        practice) w="status stop" ;;
+        app-proof) w="run safety accept rerun show" ;;
+        engine10) w="run status verify keys dashboard modernize" ;;
+        completion|completions) w="bash zsh fish install" ;;
+        keys) w="export" ;;
+        review) w="queue eval" ;;
+        dashboard) w="start stop status url open share service link connect" ;;
+        config) w="show list init edit path set get example schema validate" ;;
+        mcp) w="lsp install" ;;
+        deploy) w="environments image controller payments expectations to yes program holds approve accept secrets plan database rollback incident reconcile-data serving recovery history watch previews down" ;;
+        github) w="sync export pr status publish protect setup" ;;
+        modernize) w="capture edge status prove cutover rollback unit heal migrate" ;;
+        export) w="json markdown md csv timeline vibe-kanban" ;;
+        onboard) w="org pr access" ;;
+        secrets) w="status" ;;
+        sandbox) w="start stop status logs shell build prompt run cleanup serve test phase expose" ;;
+        telemetry) w="status enable disable stop off start on analytics show" ;;
+        compliance) w="snapshot" ;;
+        enterprise) w="org user member team token sign-in retention cap endpoint company scope status audit" ;;
+        projects) w="list ls add remove rm discover sync health" ;;
+        audit) w="export stream check lint test" ;;
+        metrics) w="prometheus" ;;
+        magic) w="generate gen update up list ls remove rm registry reg debate" ;;
+        spec) w="lock status sync" ;;
+        agent) w="list info run start review install installed" ;;
+        trigger) w="start stop status resume list add remove daemon test logs" ;;
+        merge) w="policy add list ls clear run watch pr" ;;
+        journeys) w="list propose confirm remove check" ;;
+        deliver) w="on off status step undo wrong-call arm disarm" ;;
+        policy) w="check approve approvals decisions" ;;
+    esac
+    case "$2" in ''|*" "*) return 1 ;; esac
+    case " $w " in *" $2 "*) return 0 ;; esac
+    return 1
+}
 # Asking for help never runs the command. `loki help <command>` and `loki <command> [<sub>] help` mean `... --help`;
 # the names left alone are help topics, or have a help page of their own in autonomy/loki. `loki help <command> <more>`
 # keeps its words and takes a registry page below: a --help after an argument is not read by every command.
@@ -119,7 +228,7 @@ case "${1:-}" in
         if [ "$_loki_ask" = 1 ] && [ "$#" -ge 2 ] && [ "$#" -le 4 ]; then
             case "${!#}" in
                 -h) set -- "${@:1:$#-1}" --help ;;
-                help) case "$1 ${2:-}" in "memory search"|"knowledge find"|"knowledge fact"|"config set") ;; *) set -- "${@:1:$#-1}" --help ;; esac ;;
+                help) case "$1 ${2:-}" in "memory search"|"knowledge find"|"knowledge fact"|"config set") ;; *) ! _loki_asks_help "${@:1:$#-1}" || set -- "${@:1:$#-1}" --help ;; esac ;;
             esac
         fi ;;
 esac

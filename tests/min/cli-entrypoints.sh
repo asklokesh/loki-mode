@@ -301,6 +301,15 @@ EOF
 mkdir -p "$T/help-all"
 help_bad="$(printf '%s\n' "$help_paths" | xargs -P 8 -I{} bash "$T/help-one.sh" "$ROOT" "$T/help-all" {} 2>&1 | tr '\n' ' ')"
 [ "$(printf '%s\n' "$help_paths" | wc -l)" -gt 100 ] && [ -z "$help_bad" ] && ok "every registry path answers --help and loki help without doing work" || bad "help that failed or did work: ${help_bad:0:600}"
+# A trailing "help" asks for a page only after a registered command, or one and its own subcommand. Planted: answer 0 for every first word.
+sed -n '/^_loki_asks_help() {/,/^}/p' "$ROOT/bin/loki" >"$T/asks.sh"
+missed="$( . "$T/asks.sh"; while read -r -a words; do _loki_asks_help "${words[@]}" || printf '%s; ' "${words[*]}"; done <<<"$help_paths" )"
+[ -s "$T/asks.sh" ] && [ -z "$missed" ] && ok "every registry path followed by help asks for help" || bad "registry paths that help does not reach: ${missed:0:600}"
+# Words autonomy/loki takes that the registry does not list: with "help" after them they must show a page, never run.
+missed="$( . "$T/asks.sh"; for words in "merge run" "merge clear" "policy approve" "modernize heal" "control unattended resume" "dashboard share off" "dashboard service uninstall" "enterprise token create" "docker merge run"; do _loki_asks_help $words || printf '%s; ' "$words"; done )"
+[ -z "$missed" ] && ok "a command's own shell and action words followed by help ask for help" || bad "help would run these: $missed"
+taken="$( . "$T/asks.sh"; for words in "fix the" "add online" "queue the" "start the" "memory the" "docker fix the" "improve loop the"; do if _loki_asks_help $words; then printf '%s; ' "$words"; fi; done )"
+[ -z "$taken" ] && ok "a sentence that ends with help stays a request" || bad "read as a request for help: $taken"
 # From source (a clone with a stale dist): two commands died on a circular import before reading their arguments.
 for c in deploy rollback; do
     LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" run bin/loki "$c" --help >/dev/null; rc=$?

@@ -44,6 +44,10 @@ loki tour
 
 A sample receipt that passes, and an altered copy that gets caught. No account, no key, no cost.
 
+Want to see a change reach a test store? Run `loki tour --delivery`. Watch three local pull requests merge in order,
+check the stock shown to shoppers, then watch both test environments roll back. The coding replies and host are
+simulated. [Requirements and what the tour proves](docs/DEPLOYMENT.md#try-the-whole-flow-locally).
+
 **3. Go to your project and say what you want**
 
 ```bash

@@ -3255,13 +3255,17 @@ async function reverse(homeDir: string, a: Ask & { reason: string }, env: NodeJS
     catch { r = stepMove(s, walk, "held", { say: ["The rollback outcome could not be confirmed. Review this service's signed history."] }); }
     back.push(r);
     const restoredHere = r.end === "rolled back" && restoredTogether(a, walk, env, own, restored, s);
+    const progress = () => log.write(result(a, walk, { ok: false, order: names, rolled_back: back, waits }), true);
+    // The phased check reads this reversal from the signed program record, so a restored step is recorded before it is checked.
+    const recorded = restoredHere ? progress() : null;
+    if (recorded) return recorded;
     if (!restoredHere || (walk.phases && (walk.workspace!.hold() || !reversible(steps.indexOf(s))))) {
       if (restoredHere) walk.refused.push(rehearsalChanged(s));
       walk.refused.push(`${words(s)}: group recovery stopped. Escalate to the service owners and reconcile the signed deployments before continuing.`);
       stopped = true;
       waits = s.name;
     }
-    const denied = log.write(result(a, walk, { ok: false, order: names, rolled_back: back, waits }), true);
+    const denied = restoredHere ? null : progress();
     if (denied) return denied;
   }
   if (!stopped && walk.phases) {

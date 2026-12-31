@@ -642,15 +642,39 @@ has "D7 an intact performed deploy reads performed by Loki, signed" "$(st)" "per
 # Each driver must finish successfully as well as report its individual results.
 # Postgres conformance uses a private loopback cluster and is mandatory for the enterprise rehearsal.
 # Four parts side by side; the walkthrough makes its own HOMEs and folders, and each driver has its own HOME and folder. Results are read back in the order below.
+# The tour as a person who installed from npm gets it: the packed files alone, run once to the end with a throwaway HOME.
+# Planted defects (each stops the tour short): the local rehearsal not allowing for the owners pin; program_deploy.ts checking a reversal before recording it.
+packed_tour() {
+    local at="$T/packed"
+    mkdir -p "$at/pack" "$at/home" "$at/tmp" "$at/work"
+    (cd "$ROOT" && HOME="$at/home" npm pack --offline --ignore-scripts --silent --pack-destination "$at/pack" >/dev/null) || return 1
+    tar -xzf "$at"/pack/*.tgz -C "$at" || return 1
+    rm -rf "$at/home" && mkdir "$at/home" || return 1
+    (cd "$at/work" && env -i PATH="$TOUR_PATH" HOME="$at/home" TMPDIR="$at/tmp" bash "$at/package/bin/loki" tour --delivery --json >"$at/out.json") || { tail -c 600 "$at/out.json"; return 1; }
+    [ -z "$(ls -A "$at/tmp" "$at/work" "$at/home" | grep -vE '^$|:$')" ] || { echo "the packed tour left files behind"; return 1; }
+    python3 -I - "$at/out.json" <<'PACKED'
+import json, sys
+data = json.load(open(sys.argv[1]))
+rows = data["events"]
+expected = "start building building building verified rules waiting merged merged merged rebuilt held tested tested production-held restored restored complete"
+ok = data["ok"] is True and [r["step"] for r in rows] == expected.split() and rows[-1]["healthChecks"] == 45 and rows[16]["automatic"] is True
+print("The packed tour ran to its end." if ok else "The packed tour: " + " ".join(r["step"] for r in rows))
+sys.exit(0 if ok else 1)
+PACKED
+}
 delivery_leg() {
     if [ "$1" = tour ]; then PATH="$TOUR_PATH" delivery_tour; return; fi
+    if [ "$1" = packed ]; then packed_tour; return; fi
     mkdir -p "$T/$1/home"
     HOME="$T/$1/home" bun --no-install --no-env-file "$ROOT/tests/min/fixtures/$1.ts" "$ROOT" "$T/$1"
 }
-_min_parts delivery_leg "tour" "ship" "ship-program" "ship-adapters ship-open-targets deliver-line"
+_min_parts delivery_leg "tour" "packed" "ship" "ship-program" "ship-adapters ship-open-targets deliver-line"
 _min_part_out tour
 printf '%s\n' "$part_out"
 if [ "$part_rc" = 0 ]; then ok "tour: three services through rollback with clean cancellation"; else bad "tour: local delivery rehearsal"; fi
+_min_part_out packed
+printf '%s\n' "$part_out"
+if [ "$part_rc" = 0 ]; then ok "tour: the packed product runs it to its end and leaves nothing"; else bad "tour: the packed product"; fi
 # Planted defect: cli.ts naming only runDeliveryTour, which lets the build drop the export the tour's worker calls.
 grep -qE 'export\{[^}]*runStore' "$ROOT"/loki-ts/dist/loki-*.js && ok "tour: the built chunk keeps the export its worker calls" || bad "tour: the build dropped the tour worker's export"
 for f in ship ship-program ship-adapters ship-open-targets deliver-line; do
