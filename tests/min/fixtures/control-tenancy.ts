@@ -3339,6 +3339,35 @@ await leg("a goal handed over and started again refuses a second handover of the
   u.close();
 });
 
+await leg("a handed goal shows only inside the person's repositories, the new request names the old one, and a long repository list still reads", async () => {
+  const u = mk({ token: OWNER, tenancy: true, queue: true }), db = u.db, sq = db.$client, at = new Date().toISOString();
+  tenants(db);
+  const { handOver } = await import(join(CP, "server/routes/queue.ts"));
+  const { workspaceWriterDigest } = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+  // 30 repositories of long names: more than the audit row keeps
+  const many = Array.from({ length: 30 }, (_, i) => `acme/${"service-".repeat(8)}${String(i).padStart(2, "0")}`);
+  ten.addProjectRepos(db, { orgId: "acme", repos: ["acme/web", ...many] });
+  ten.setMembership(db, { orgId: "acme", userId: "alice", role: "operator" });
+  const goal = (id: string, repo: string, by: string, words: string) => sq.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, created_at, updated_at, org_id) values (?, 'goal', ?, ?, ?, ?, 'queued', ?, ?, 'acme')")
+    .run(id, repo, id, JSON.stringify({ by, local_goal: { agreement: { goal_sha256: words.repeat(64) } } }), id, at, at);
+  goal("g-api", "acme/api", "vic", "a"); goal("g-web", "acme/web", "vic", "b"); goal("g-many", many[0]!, "vic", "c"); goal("g-none", "acme/api", "vic", "d");
+  const members = many.map((repo, i) => ({ alias: i ? `r${String(i).padStart(2, "0")}` : ".", host: "github.com", repo, base_ref: "refs/heads/main", base_sha: "1".repeat(40), start_sha: "1".repeat(40) }));
+  sq.query("insert into queue_operation_keys (digest, start_receipt) values (?, ?)").run(sha256(JSON.stringify(["loki.goal.writer-grant/1", "g-many"])),
+    JSON.stringify({ members, workspace_sha256: workspaceWriterDigest(members), workspace_checkout_sha256: "2".repeat(64), access_sha256: "3".repeat(64) }));
+  for (const id of ["g-api", "g-web", "g-many"]) eq(handOver(sq, id, { to: "alice" }).status, 200, `handed over ${id}`);
+  const tok = ten.createToken(db, { orgId: "acme", name: "alice-handed", userId: "alice" }).token;
+  const get = async (path: string) => (await call(u, "GET", path, { tok })).json;
+  const mine = async () => ((await get("/v1/queue/items?handed_to=me")).items as { id: string }[]).map((i) => i.id).sort();
+  eq(await mine(), ["g-api", "g-many", "g-web"], "all three before the hold, the long list among them");
+  holdTo(db, { org: "acme", userId: "alice", teams: [], repos: ["acme/api"], by: "ada" });
+  eq(await mine(), ["g-api"], "held to one repository: no handed goal outside it");
+  goal("g-new", "acme/api", "alice", "a");
+  eq(((await get("/v1/queue/items/g-new")).handovers as { item: string }[] | undefined)?.map((h) => h.item), ["g-api"], "the new request names the old item");
+  const none = await get("/v1/queue/items/g-none");
+  eq([(none.item as { id: string }).id, "handovers" in none], ["g-none", false], "never handed over: no handovers field");
+  u.close();
+});
+
 await leg("the team table counts a team's own organisation, as its page does, for a repository two organisations list", async () => {
   const u = mk({ token: OWNER, tenancy: true }), db = u.db, at = "2026-12-10T00:00:00Z";
   tenants(db);

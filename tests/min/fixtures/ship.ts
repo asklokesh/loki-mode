@@ -1513,6 +1513,106 @@ await leg("M8c a named approver closes an unrecorded write only when the facts a
   yes(!next.refused.some((x: string) => x.includes("recorded no result")), JSON.stringify(next));
   eq(await facts(dir, "preview"), applied, "the migration did not run again");
 });
+// A database Loki reaches by address, as Postgres and Neon are: the SQLite stand-in under their name, behind a command target. One live statement can lose its reply, after it landed or before.
+const hosted = async (f: (h: { adapter: { rehearsal: boolean }; ran: (sql: string) => number; lose: (sql: string, lands: boolean) => void; dir: () => Promise<string>; step: (dir: string, files: Record<string, string>, env?: NodeJS.ProcessEnv) => Promise<{ id: string; end: string; say: string[] }>; close: (dir: string, id: string, observed: string, more?: Record<string, unknown>) => Promise<{ id?: string; refused?: string }>; look: (dir: string, id: string) => Promise<{ current_matches: string; preview_sha256: string }> }) => Promise<void>): Promise<void> => {
+  const { DATABASE_ADAPTERS } = await import(src("ship/adapters/index.ts"));
+  const was = DATABASE_ADAPTERS["postgres"], real = prov.rehearsalDatabase, sent: string[] = [];
+  let lost: { sql: string; lands: boolean } | null = null;
+  const adapter = { ...real, name: "postgres", rehearsal: false, drain: undefined, run: async (q: unknown, on: string, sql: string) => {
+    if (on !== "web-preview") return real.run(q, on, sql);
+    sent.push(sql);
+    const miss = lost?.sql === sql ? lost : null;
+    if (miss) lost = null;
+    if (!miss || miss.lands) await real.run(q, on, sql);
+    if (miss) throw new prov.DatabaseRunFailure("unknown", "the reply was lost");
+  } };
+  DATABASE_ADAPTERS["postgres"] = adapter;
+  const ask = (dir: string, intent: string, more: Record<string, unknown> = {}) => envs.reconcileWrite(place(dir), { target: "web", environment: "preview", intent, ...more });
+  const look = async (dir: string, id: string) => { const r = await ask(dir, id); if (!r.preview) throw new Error(JSON.stringify(r)); return r.preview; };
+  try {
+    await f({ adapter, ran: (sql) => sent.filter((x) => x === sql).length, lose: (sql, lands) => { lost = { sql, lands }; }, look,
+      close: async (dir, id, observed, more = {}) => ask(dir, id, { observed, by: "Dana", reason: "compared the tables", ...more, previewSha256: more["previewSha256"] ?? (await look(dir, id)).preview_sha256 }),
+      dir: async () => { const dir = mkRepo({ targets: [target({ provider: "command", command: { deploy: ["true"], rollback: ["true"] }, database: { provider: "postgres" }, approvers: ["Dana"] })], approvers }); await makeDb(dir, "preview"); return dir; },
+      step: async (dir, files, env = process.env) => { put(dir, files); sayYes(dir, head(dir), "preview"); return envs.moveTo(envs.placeOf(dir, env, at), { target: "web", environment: "preview", commit: head(dir) }); } });
+  } finally { DATABASE_ADAPTERS["postgres"] = was; }
+};
+await leg("M8i a half-stopped forward write closed by its move ID runs again only when closed as never applied, and data repaired by hand is never reversed", () => hosted(async (h) => {
+  const up = M2["migrations/002_email.up.sql"], down = M2["migrations/002_email.down.sql"];
+  for (const [observed, lands, byHand] of [["complete", true, false], ["unchanged", false, false], ["repaired-applied", true, true], ["repaired-removed", false, true]] as const) {
+    const dir = await h.dir(), before = h.ran(up), downs = h.ran(down);
+    eq([(await h.step(dir, M1)).end, (await h.step(dir, { "next.txt": "next\n" })).end], ["accepted", "accepted"], "two builds");
+    h.lose(up, lands);
+    const held = await h.step(dir, M2);
+    eq(held.end, "held", JSON.stringify(held.say));
+    if (byHand) await prov.rehearsalDatabase.run(dbOf(dir, "preview"), "web-preview", "insert into users (id, name) values (3, 'by hand')");
+    eq((await h.look(dir, held.id)).current_matches, byHand ? "neither" : lands ? "after" : "before", observed);
+    const refused = async (what: string, part: string, more: Record<string, unknown> = {}) => {
+      const r = await h.close(dir, held.id, what, more);
+      yes(!!r.refused?.includes(part), `${observed}, ${part}: ${JSON.stringify(r)}`);
+    };
+    if (!byHand) for (const what of ["repaired-applied", "repaired-removed"]) await refused(what, "already show");
+    else await refused(lands ? "repaired-removed" : "repaired-applied", "schema does not agree");
+    await refused(observed, "Preview again", { previewSha256: "0".repeat(64) });
+    await refused(observed, "may not close", { by: "Sam" });
+    h.adapter.rehearsal = true;
+    const asRehearsal = await envs.reconcileWrite(place(dir), { target: "web", environment: "preview", intent: held.id });
+    h.adapter.rehearsal = false;
+    yes(!!asRehearsal.refused?.includes("intent ID"), `a rehearsal database has no close by move ID: ${JSON.stringify(asRehearsal)}`);
+    const stated = { previewSha256: (await h.look(dir, held.id)).preview_sha256 };
+    const closed = await h.close(dir, held.id, observed, stated);
+    eq([!!closed.id, (await h.close(dir, held.id, observed, stated)).id], [true, closed.id], `closed once: ${JSON.stringify(closed)}`);
+    await refused(observed === "complete" ? "unchanged" : "complete", "already closed", stated);
+    const next = await h.step(dir, { "later.txt": "later\n" });
+    eq([next.end, h.ran(up) - before], ["accepted", observed === "complete" || observed === "repaired-applied" ? 1 : 2], `${observed}: ${JSON.stringify(next)}`);
+    if (observed !== "repaired-applied") continue;
+    const kept = await facts(dir, "preview");
+    const back = await envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" });
+    eq([back.end, h.ran(down) - downs, await facts(dir, "preview")], ["held", 0, kept], JSON.stringify(back.say));
+  }
+}));
+await leg("M8j an unknown reversal in a rollback of several steps is closed, accepted and rolled back again without repeating SQL", () => hosted(async (h) => {
+  const row = { "migrations/003_row.up.sql": "insert into users (id, name, email) values (9, 'z', 'z@x');\n", "migrations/003_row.down.sql": "delete from users where id = 9;\n" };
+  const [one, two, three] = [M1["migrations/001_users.down.sql"], M2["migrations/002_email.down.sql"], row["migrations/003_row.down.sql"]];
+  for (const [observed, lands] of [["complete", true], ["unchanged", false]] as const) {
+    const dir = await h.dir(), ran = [h.ran(one), h.ran(two), h.ran(three)], since = () => [h.ran(one) - ran[0]!, h.ran(two) - ran[1]!, h.ran(three) - ran[2]!];
+    eq([(await h.step(dir, { "next.txt": "next\n" })).end, (await h.step(dir, M1)).end], ["accepted", "accepted"], "two builds");
+    __setJudgeCallForTests(async () => ({ text: '{"action":"hold","reason":"a person must look"}', usd: 0, outcome: "ok" }));
+    const paused = await h.step(dir, M2, { ...process.env, LOKI_JUDGE: "on" });
+    __setJudgeCallForTests(null);
+    eq([paused.end, (await h.step(dir, row)).end], ["held", "accepted"], "a held build, then one on top");
+    h.lose(two, lands);
+    const roll = () => envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" });
+    const accept = () => envs.acceptHeld(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "checked" });
+    const first = await roll();
+    eq([first.end, since()], ["held", [0, 1, 1]], JSON.stringify(first.say));
+    const closed = await h.close(dir, first.id, observed);
+    yes(closed.id, JSON.stringify(closed));
+    const taken = await accept();
+    eq([taken.end, since()], ["accepted", [0, 1, 1]], `an acceptance runs none of it: ${JSON.stringify(taken)}`);
+    const second = await roll();
+    eq([second.end, since()], ["rolled back", [1, observed === "complete" ? 1 : 2, 1]], `${observed}: ${JSON.stringify(second.say)}`);
+  }
+}));
+await leg("M8k an unknown reversal from an acceptance is closed, and the next acceptance runs it again only when it was closed as unchanged", () => hosted(async (h) => {
+  const { DEPLOY_ADAPTERS } = await import(src("ship/adapters/index.ts"));
+  const down = M1["migrations/001_users.down.sql"];
+  for (const [observed, lands] of [["complete", true], ["unchanged", false]] as const) {
+    const dir = await h.dir(), ran = h.ran(down);
+    eq([(await h.step(dir, { "next.txt": "next\n" })).end, (await h.step(dir, M1)).end], ["accepted", "accepted"], "two builds");
+    const real = DEPLOY_ADAPTERS["command"];
+    DEPLOY_ADAPTERS["command"] = { ...real, rollback: async (x: unknown) => ({ ...await real.rollback(x), unseen: true }) };
+    try { eq((await envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" })).end, "held", "the data waits"); }
+    finally { DEPLOY_ADAPTERS["command"] = real; }
+    const accept = () => envs.acceptHeld(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "it runs" });
+    h.lose(down, lands);
+    const first = await accept();
+    eq([first.end, h.ran(down) - ran], ["held", 1], JSON.stringify(first));
+    const closed = await h.close(dir, first.id, observed);
+    yes(closed.id, JSON.stringify(closed));
+    const second = await accept();
+    eq([second.end, h.ran(down) - ran], ["accepted", observed === "complete" ? 1 : 2], `${observed}: ${JSON.stringify(second)}`);
+  }
+}));
 await leg("M8d the doctor names what each configured provider cannot do", async () => {
   const { providerLimits } = await import(src("ship/adapters/index.ts"));
   const [line] = providerLimits(mkRepo(withData));
@@ -1817,6 +1917,78 @@ await leg("R7b a command rollback its serving command does not confirm reverses 
     eq([got.ok, got.unsure, now(dir, "preview").state, await facts(dir, "preview")], [false, true, "unknown", applied], got.say.join(" "));
   } finally {
     DEPLOY_ADAPTERS.rehearsal = real;
+  }
+});
+await leg("R11 accept is refused while another build serves, and stays held when the reversals had already run", async () => {
+  // a command target, whose serving command is read at acceptance
+  const dir = mkRepo({ targets: [target({ provider: "command", command: { deploy: ["true"], rollback: ["true"], serving: ["cat", ".loki/serving"] } })] });
+  const serving = join(dir, ".loki", "serving"), accept = () => envs.acceptHeld(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" });
+  writeFileSync(serving, `${head(dir)}\n`);
+  app.status = 500;
+  try { eq((await move(dir, "preview")).end, "held", "an unhealthy first build is held"); } finally { app.status = 200; }
+  writeFileSync(serving, `${"b".repeat(40)}\n`);
+  has((await accept()).refused, "what serves preview is not build", "another build serves");
+  eq(now(dir, "preview").state, "held", "still held");
+  writeFileSync(serving, `${head(dir)}\n`);
+  eq((await accept()).end, "accepted", "the held build serves");
+
+  const { DEPLOY_ADAPTERS } = await import(src("ship/adapters/index.ts"));
+  const data = mkRepo(withData);
+  await makeDb(data, "preview");
+  eq((await move(data, "preview")).end, "accepted", "the earlier build");
+  const earlier = await facts(data, "preview");
+  put(data, M1);
+  eq((await move(data, "preview")).end, "accepted", "the build with a schema change");
+  const applied = await facts(data, "preview"), real = DEPLOY_ADAPTERS.rehearsal;
+  // the rollback is unseen, so its data waits for acceptance, and by then another build answers
+  DEPLOY_ADAPTERS.rehearsal = { ...real, rollback: async (r: any) => ({ ...await real.rollback(r), unseen: true }),
+    serving: async () => ({ commit: "b".repeat(40), confirmed: false, note: "another build answers" }) };
+  try {
+    await envs.rollBack(place(data), { target: "web", environment: "preview", by: "Dana", reason: "x" });
+    eq([now(data, "preview").state, await facts(data, "preview")], ["held", applied], "the data waits");
+    const got = await envs.acceptHeld(place(data), { target: "web", environment: "preview", by: "Dana", reason: "x" });
+    eq([got.ok, got.end, now(data, "preview").state, await facts(data, "preview")], [false, "held", "held", earlier], got.say.join(" "));
+    has(got.say, "another build is what serves", "why it stays held");
+  } finally {
+    DEPLOY_ADAPTERS.rehearsal = real;
+  }
+});
+await leg("R12 automatic recovery is off until a named person turns it on, takes a failed release back while on, and goes stale with the target block", async () => {
+  const move1 = ["sh", "-c", "echo {commit} > .loki/serving"];
+  const block = { deploy: move1, rollback: move1, serving: ["cat", ".loki/serving"] };
+  const web = (command: object) => ({ targets: [target({ provider: "command", command, health_path: "/r12" })], approvers: [{ name: "Dana" }] });
+  const dir = mkRepo(web(block)), serving = join(dir, ".loki", "serving"), good = head(dir);
+  let bad = "";
+  // healthy unless the bad build is what serves
+  rehearsalRoutes.set("/r12", () => new Response("x", { status: readFileSync(serving, "utf8").trim() === bad ? 500 : 200 }));
+  const ask = { target: "web", environment: "preview" } as const, on = () => envs.recoveryOn(place(dir), place(dir).policy.targets[0], "preview");
+  const set = (by: string, value: boolean, env = process.env) => envs.setRecovery(envs.placeOf(dir, env, at), { ...ask, on: value, by });
+  const cli = (flag: string) => said(() => runDeployCli(["recovery", "--target", "web", "--environment", "preview", flag, "--by", "Dana", "--dir", dir]));
+  try {
+    eq((await move(dir, "preview")).end, "accepted", "the earlier build");
+    bad = put(dir, { "app.js": "// bad\n" });
+    const off = await move(dir, "preview");
+    eq([on(), off.end, readFileSync(serving, "utf8").trim()], [false, "held", bad], "off by default, so it holds");
+    has(off.say, "loki deploy recovery --target web --environment preview --on --by", "the command that turns it on");
+    for (const [refusal, why] of [[set("", true), "Name the person"], [set("Sam", true), "may not decide"],
+      [set("Dana", true, { ...process.env, LOKI_E10_STAGE: "implement" }), "agent session"]] as const)
+      yes("refused" in refusal && refusal.refused.includes(why), `refused, ${why}: ${JSON.stringify(refusal)}`);
+    for (const [repo, why] of [[mkRepo({ targets: [target({ provider: "cli" })], approvers: [{ name: "Dana" }] }), "cannot check what it replaces"],
+      [mkRepo(web({ deploy: ["true"], rollback: ["true"] })), "Name a serving command"]] as const) {
+      const got = envs.setRecovery(place(repo), { ...ask, on: true, by: "Dana" });
+      yes("refused" in got && got.refused.includes(why), `refused, ${why}: ${JSON.stringify(got)}`);
+    }
+    eq([on(), (await cli("--on")).code, on()], [false, 0, true], "turned on");
+    bad = put(dir, { "app.js": "// bad again\n" });
+    const back = await move(dir, "preview");
+    eq([back.end, readFileSync(serving, "utf8").trim()], ["rolled back", good], back.say.join(" "));
+    const policy = join(dir, ".loki", "policies.json"), intact = readFileSync(policy, "utf8");
+    writeFileSync(policy, JSON.stringify({ production: web({ ...block, plan: ["true"] }) }));
+    eq(on(), false, "a changed target block makes it stale");
+    writeFileSync(policy, intact);
+    eq([on(), (await cli("--off")).code, on()], [true, 0, false], "off again");
+  } finally {
+    rehearsalRoutes.delete("/r12");
   }
 });
 await leg("R7 a reversal that drops what was written into a new table says so, and a copy of the data from before it is kept", async () => {
@@ -2394,6 +2566,11 @@ await leg("P4 a target with the cli provider and loki deploy --execute --target 
   eq([prod.status, log().length, log()[3]!.startsWith("--prod")], [0, 4, true], `production: ${prod.stdout}${prod.stderr}`);
   yes(`${prod.stdout}${prod.stderr}`.includes("what serves production is not confirmed"), `the tool's exit code confirms nothing: ${prod.stdout}${prod.stderr}`);
   eq(ledger.standings(place(dir).lines).map((x: { environment: string; state: string }) => [x.environment, x.state]), [["preview", "live"], ["staging", "live"], ["production", "live"]], "one record of what is where");
+  const served = readFileSync(join(dir, "server.js"), "utf8"), calls = log().length;
+  writeFileSync(join(dir, "server.js"), served + "// not committed\n");
+  const dirty = await deploy("--execute", "--target", "web");
+  writeFileSync(join(dir, "server.js"), served);
+  yes(dirty.status !== 0 && log().length === calls && `${dirty.stdout}${dirty.stderr}`.includes("working tree is dirty"), `a modified tracked file is refused and the tool does not run: ${dirty.status} ${dirty.stdout}${dirty.stderr}`);
   app.status = 500;
   const bad = await deploy("--execute", "--target", "web");
   app.status = 200;
@@ -7371,6 +7548,10 @@ await leg("J13k signed BuildKit evidence pins the same Kubernetes image across e
     yes(signed.out.includes(pin), "the signed document identifies the image");
     writeFileSync(docPath, signed.out.replaceAll(pin, other));
     yes((await importImage()).code !== 0, "a changed digest invalidates the signature");
+    const { signDeployRecord } = await import(src("util/receipt_signer.ts"));
+    const { signature: _, ...unsigned } = JSON.parse(signed.out);
+    writeFileSync(docPath, JSON.stringify(signDeployRecord(unsigned, generateKeyPairSync("ed25519").privateKey)));
+    yes((await importImage()).code !== 0, "a statement signed by another key is refused");
     writeFileSync(docPath, signed.out);
     const replay = join(T, "image-replay");
     git(T, "clone", "-q", "--local", dir, replay);
@@ -7414,6 +7595,12 @@ await leg("J13k signed BuildKit evidence pins the same Kubernetes image across e
     eq(updated.end, "accepted", JSON.stringify(updated.refused));
     eq(now(dir, "preview").image_digest, other, "the new build has its own pin");
     seal(dir, { asked: "unrelated verification before rollback" });
+    const statement = join(place(dir).recordDir, "images", envs.yesTo(place(dir).policy.targets[0]).setup + "-" + commit + ".json");
+    renameSync(statement, statement + ".saved");
+    try {
+      const held = await takesBack(dir); // the stand-in rollback expects the running digest, so only the record can stop it first
+      eq([held.ok, held.end, active.get("preview")!.image_digest, now(dir, "preview").healthy], [false, null, other, true], "a take-back to a build whose image statement is missing is refused, and the build that serves stays as recorded");
+    } finally { renameSync(statement + ".saved", statement); }
     const restored = await takesBack(dir);
     yes(restored.ok, "rollback confirms the original image");
     eq(JSON.parse(readFileSync(restored.statement, "utf8")).receipt_sha256, secondHash, "rollback cites the receipt for the withdrawn image");
