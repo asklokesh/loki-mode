@@ -153,7 +153,10 @@ async function makeCopies(input: PlantInput, tmp: string, env: NodeJS.ProcessEnv
       continue;
     }
     const hunks = hunksOf(before, pristine, path, tmp, env);
-    if (hunks.length === 0) whole.leftOut.push({ path }); // only the mode changed
+    if (hunks.length === 0) { // only the mode changed
+      whole.leftOut.push({ path });
+      notHandled.push({ path, why: "only the mode changed: restored only in the copy without the change" });
+    }
     for (const h of hunks) {
       whole.leftOut.push(h.leftOut);
       const state = `file:${Number(b.mode) & 0o111 ? "x" : "-"}:${sha(h.bytes)}`;
