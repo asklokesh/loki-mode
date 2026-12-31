@@ -1912,6 +1912,10 @@ loki deploy history
 A build that was taken back needs a new yes to go to production again, and a yes said to a rehearsal does not count once the target has a real
 provider. A database needs a yes to the target itself, said without `--commit`.
 
+To take back a yes before the build moves, the same person runs `loki deploy yes --target web --environment production --commit SHA --by Dana --withdraw`.
+Without `--commit` it takes back every yes of theirs for that target and environment. A move already being prepared stops at its next check before
+it writes. A withdrawal changes nothing that is already running; use `loki deploy rollback` for that.
+
 Set `TARGET_SHA256` to the digest of the target you reviewed. The CLI checks this optional argument against the current target before recording the
 approval. `loki deploy plan production --target web --json` includes `plans[].target_sha256`. The approval and any answers to holds are signed by this
 machine's key. They show who said it on this machine; they do not show that a second
@@ -2642,9 +2646,26 @@ or catalog changed after retirement. Older signed retirements can still reverse
 against their original catalog and fence. After reversal Loki reads the old
 column again.
 
+To rehearse on PostgreSQL instead of a SQLite file, add `"engine": "postgres"`
+beside `drain` and store `POSTGRES_ADMIN_URL` for the `migrations` step. The
+address must name `127.0.0.1`, `::1` or `localhost`; Loki cannot tell a forwarded
+port from a local server, so do not point it at a tunnel. The database is named
+`<target>-<environment>`, and Loki refuses a server that already has that database
+or login. The two queue tables and the target table are ordinary tables in
+`public` without row security or inheritance, the names in `drain` are lower case,
+and `partition` and `schema_version` are text with whole numbers for `generation`
+and `sealed`. The writer lock is an exclusive lock on every table of that database,
+asked for without waiting: a producer or worker still inside a transaction holds
+the retirement. PostgreSQL copies a database only while nobody is connected to it,
+so stop the app first. `loki deploy database rebind` does not cover this engine.
+
 This exercises the previous SQL projection only. It does not run the earlier
 application or check external workers. Keep old producers stopped. Loki cannot
-attest to an external queue, Postgres or Neon, and refuses this option in production.
+attest to an external queue, a hosted PostgreSQL or Neon, and refuses this option in production.
+
+`bash tests/min/delivery.sh schema` runs this rehearsal on synthetic data, SQLite
+and a private PostgreSQL, and prints what it measured. PostgreSQL does not start
+as root; without `initdb`, `pg_ctl` and `postgres` that part is reported as skipped.
 Targets without `database.drain` keep the ordinary migration checks.
 
 #### Recover an existing database

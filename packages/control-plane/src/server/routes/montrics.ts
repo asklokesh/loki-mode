@@ -518,6 +518,8 @@ function numberOf(x: unknown, source: unknown, now: number): BusinessNumber | st
   const goal = goalIdOf(n.goal), metric = wordsOf(n.metric, 100), from = wordsOf(source, 100), unit = n.unit === undefined || n.unit === "" ? "" : wordsOf(n.unit, 40);
   if (!from) return "source must name where the numbers come from, in at most 100 characters";
   if (!goal) return "goal must be a goal id: letters, digits, dot, dash or underscore, at most 128 characters";
+  const unglued = goal.replace(/(?<=[A-Za-z0-9])sk-/g, "sk."); // "risk-..." and "task-..." are words, not a key prefix
+  if (redactSecrets(unglued) !== unglued) return "goal looks like a secret, not a goal id";
   if (!metric) return "metric must be a name of at most 100 characters";
   if (unit === null) return "unit must be at most 40 characters";
   if (typeof n.value !== "number" || !Number.isFinite(n.value)) return "value must be a number";

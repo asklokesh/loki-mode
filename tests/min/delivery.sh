@@ -54,6 +54,49 @@ if [ "${1:-}" = --payments ]; then
     finish; exit
 fi
 
+# `bash tests/min/delivery.sh schema`: only the column retirement rehearsal (SQLite, and a private Postgres when initdb, pg_ctl and postgres are here),
+# ending with a table of what was measured. As root Postgres does not start, so run it as an ordinary user.
+if [ "${1:-}" = schema ]; then
+    pg_bin="$(_min_postgres_bin)" && PATH="$PATH:$pg_bin"
+    mkdir -p "$T/schema/home"
+    HOME="$T/schema/home" bun --no-install --no-env-file "$ROOT/tests/min/fixtures/ship-program.ts" "$ROOT" "$T/schema" --drain-only
+    exit $?
+fi
+
+# The interrupted-payment rehearsal: the story on a SQLite Hub and, where there is a server, a Postgres one (LOKI_TEST_PG names a running one;
+# otherwise a private one is started here, which initdb refuses to root). Prints one table of what each run measured. All under $T, removed on exit.
+incident_rehearsal() {
+    local store res rc pgbin port
+    local -a run
+    if [ -z "${LOKI_TEST_PG:-}" ] && pgbin="$(_min_postgres_bin)" && port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')" &&
+        "$pgbin/initdb" -D "$T/pgdata" -A trust -U loki --locale=C -E UTF8 >"$T/pg-init.log" 2>&1 &&
+        "$pgbin/pg_ctl" -D "$T/pgdata" -l "$T/pg.log" -o "-p $port -c listen_addresses=127.0.0.1 -c unix_socket_directories=''" -w start >/dev/null 2>&1 </dev/null; then
+        rehearsal_pgbin="$pgbin" # not local: the trap runs after this function returns
+        trap '"$rehearsal_pgbin/pg_ctl" -D "$T/pgdata" -m immediate stop >/dev/null 2>&1; _min_cleanup' EXIT
+        LOKI_TEST_PG="postgres://loki@127.0.0.1:$port"
+    fi
+    : >"$T/measured"
+    for store in sqlite postgres; do
+        run=(env -u LOKI_TEST_PG bun --no-install --no-env-file)
+        if [ "$store" = postgres ]; then
+            if [ -z "${LOKI_TEST_PG:-}" ]; then echo "  SKIP: incident rehearsal on Postgres NOT RUN (no server: set LOKI_TEST_PG, or run as a user initdb accepts)"; continue; fi
+            run=(env "LOKI_TEST_PG=$LOKI_TEST_PG" bun --no-install --no-env-file --preload "$ROOT/tests/min/fixtures/on-postgres.ts")
+        fi
+        mkdir -p "$T/incident-$store/home"
+        res="$(HOME="$T/incident-$store/home" "${run[@]}" "$ROOT/tests/min/fixtures/ship-program.ts" "$ROOT" "$T/incident-$store" --incident-rehearsal 2>&1)"; rc=$?
+        if [ "$rc" = 0 ] && grep -q '^PASS P51 ' <<< "$res" && ! grep -q '^FAIL ' <<< "$res" && grep -q '^MEASURE ' <<< "$res"; then
+            ok "incident rehearsal ($store)"
+            sed -n "s/^MEASURE /$store	/p" <<< "$res" >>"$T/measured"
+        else
+            bad "incident rehearsal ($store) exit $rc: $(grep -v '^ ' <<< "$res" | head -5 | tr '\n' ' ')"
+        fi
+    done
+    echo "Our own rehearsal on this machine (stand-in provider and on-call, synthetic data), not a customer's. Each value: one run, n=1."
+    echo "The times follow the driver's own pace (it files each report and asks for the notice itself), so they are not production detection or paging latency."
+    awk -F'\t' 'BEGIN { printf "| %-8s | %-62s | %-14s |\n", "store", "measured", "value" } { printf "| %-8s | %-62s | %-14s |\n", $1, $2, $3 }' "$T/measured"
+}
+if [ "${1:-}" = --incident-rehearsal ]; then incident_rehearsal; finish; exit; fi
+
 # The walkthrough and the full suite use the same ordered evidence.
 journey_summary() {
     python3 -I -u -c '
@@ -251,9 +294,99 @@ if [ "$#" -eq 1 ] && [ "$1" = --tour ]; then
     exit $?
 fi
 
+# --lab: the lab rollout on a real local cluster (the LAB legs of fixtures/ship.ts). Not part of the suite: it needs Docker, kind, kubectl and openssl.
+# It makes one kind cluster, one image registry and one PostgreSQL, all named for this process, and removes them and the images it built when it ends.
+if [ "$#" -eq 1 ] && [ "$1" = --lab ]; then
+    for tool in docker kind kubectl openssl bun git; do command -v "$tool" >/dev/null || { echo "FAIL: --lab needs $tool on PATH" >&2; exit 2; }; done
+    docker info >/dev/null 2>&1 || { echo "FAIL: --lab needs a running Docker" >&2; exit 2; }
+    lab="loki-lab-$$"
+    export HOME="$T/lab-home" GIT_CONFIG_NOSYSTEM=1
+    # an exported KUBECONFIG would otherwise have kind and the legs write their users and contexts into the person's own file
+    export KUBECONFIG="$HOME/.kube/config"
+    mkdir -p "$HOME/.kube"
+    lab_down() {
+        kind delete cluster --name "$lab" >/dev/null 2>&1
+        docker rm -f -v "$lab-registry" "$lab-pg" >/dev/null 2>&1
+        [ -f "$T/lab-images" ] && while IFS= read -r image || [ -n "$image" ]; do docker image rm "$image" >/dev/null 2>&1; done < "$T/lab-images"
+        _min_cleanup
+    }
+    trap lab_down EXIT
+    trap 'exit 130' INT TERM
+    docker run -d --name "$lab-registry" -p 127.0.0.1::5000 registry:2 >/dev/null || exit 1
+    registry="$(docker port "$lab-registry" 5000/tcp | head -1)"; registry="${registry##*:}"
+    pg_password="$(openssl rand -hex 16)"
+    docker run -d --name "$lab-pg" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD="$pg_password" postgres:16-alpine >/dev/null || exit 1
+    pg="$(docker port "$lab-pg" 5432/tcp | head -1)"; pg="${pg##*:}"
+    read -r p1 p2 p3 p4 <<< "$(python3 -I -c 'import socket
+s=[socket.socket() for _ in range(4)]
+[x.bind(("127.0.0.1",0)) for x in s]
+print(*[x.getsockname()[1] for x in s])')"
+    cat > "$T/audit.yaml" <<'YAML'
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: ["RequestReceived"]
+rules:
+  - level: Metadata
+    verbs: ["create", "update", "patch", "delete"]
+    resources: [{group: "apps", resources: ["deployments", "deployments/scale"]}]
+  - level: None
+YAML
+    # restrict_oom_score_adj: a host that withholds CAP_SYS_RESOURCE (some VMs) cannot start the control plane without it; elsewhere it changes nothing here.
+    cat > "$T/kind.yaml" <<YAML
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+containerdConfigPatches:
+- |-
+  [plugins."io.containerd.cri.v1.runtime"]
+    restrict_oom_score_adj = true
+  [plugins."io.containerd.cri.v1.images".registry]
+    config_path = "/etc/containerd/certs.d"
+nodes:
+- role: control-plane
+  extraMounts:
+  - {hostPath: $T/audit.yaml, containerPath: /etc/kubernetes/audit.yaml, readOnly: true}
+  extraPortMappings:
+  - {containerPort: 30081, hostPort: $p1, listenAddress: "127.0.0.1"}
+  - {containerPort: 30082, hostPort: $p2, listenAddress: "127.0.0.1"}
+  - {containerPort: 30083, hostPort: $p3, listenAddress: "127.0.0.1"}
+  - {containerPort: 30090, hostPort: $p4, listenAddress: "127.0.0.1"}
+  kubeadmConfigPatches:
+  - |
+    kind: ClusterConfiguration
+    apiServer:
+      extraArgs:
+        audit-policy-file: /etc/kubernetes/audit.yaml
+        audit-log-path: /var/log/kubernetes/audit.log
+      extraVolumes:
+      - {name: audit-policy, hostPath: /etc/kubernetes/audit.yaml, mountPath: /etc/kubernetes/audit.yaml, readOnly: true, pathType: File}
+      - {name: audit-log, hostPath: /var/log/kubernetes, mountPath: /var/log/kubernetes, pathType: DirectoryOrCreate}
+YAML
+    echo "lab: creating the cluster $lab"
+    kind create cluster --name "$lab" --config "$T/kind.yaml" --wait 180s > "$T/kind.log" 2>&1 || { tail -30 "$T/kind.log"; exit 1; }
+    hosts="/etc/containerd/certs.d/localhost:$registry"
+    docker exec "$lab-control-plane" mkdir -p "$hosts"
+    printf '[host."http://%s:5000"]\n' "$lab-registry" | docker exec -i "$lab-control-plane" tee "$hosts/hosts.toml" >/dev/null
+    docker network connect kind "$lab-registry" || exit 1
+    for image in busybox:1.36 busybox:1.36.1; do
+        docker pull -q "$image" >/dev/null && docker tag "$image" "localhost:$registry/$image" && docker push -q "localhost:$registry/$image" >/dev/null || { echo "FAIL: cannot put $image in the lab registry" >&2; exit 1; }
+        echo "localhost:$registry/$image" >> "$T/lab-images"
+    done
+    for _ in $(seq 60); do docker exec "$lab-pg" pg_isready -U postgres -q && break; sleep 1; done
+    printf '{"cluster":"%s","registry":%s,"pg":%s,"pgPassword":"%s","kubectl":"%s","ports":{"preview":%s,"staging":%s,"production":%s,"edge":%s}}\n' \
+        "$lab" "$registry" "$pg" "$pg_password" "$(command -v kubectl)" "$p1" "$p2" "$p3" "$p4" > "$T/lab.json"
+    LOKI_LAB="$T/lab.json" SHIP_LEGS=LAB bun --no-install --no-env-file "$ROOT/tests/min/fixtures/ship.ts" "$ROOT" "$T"
+    rc=$?
+    lab_down
+    trap - EXIT
+    left="$(docker ps -aq --filter "name=$lab" | wc -l | tr -d ' ')"
+    echo "lab: $left containers of $lab left after cleanup"
+    [ "$rc" = 0 ] && [ "$left" = 0 ]
+    exit
+fi
+
 if [ "$#" -ne 0 ]; then
     if [ "$#" -ne 1 ] || [ "$1" != --journey ]; then
-        echo "Usage: bash tests/min/delivery.sh [--journey|--tour]" >&2
+        echo "Usage: bash tests/min/delivery.sh [--journey|--tour|--lab]" >&2
         exit 2
     fi
     if [ ! -f "$ROOT/loki-ts/dist/loki.js" ] || [ ! -d "$ROOT/loki-ts/node_modules" ] ||
@@ -1069,5 +1202,7 @@ if [ -d "$ROOT/packages/control-plane/node_modules" ]; then
 else echo "SKIP: service numbers (packages/control-plane is not installed)"; fi
 
 mkdir -p "$T/cr"; cr="$(HOME="$T/cr" bun "$ROOT/tests/min/fixtures/condition-readings.ts" 2>&1)" && ok "each agreement condition gets its own reading" || bad "condition-readings: $cr"
+
+incident_rehearsal
 
 finish

@@ -2,7 +2,7 @@
 // fail-then-pass is "flaky". An empty diff with the already_done marker seals ALREADY_SATISFIED; without it, FAILED (ENGINE.md 2). Reaches testmap.ts/ machine.ts only through RunContext's `tests: TestMapProvider`, injected as a fake in tests, never imported here.
 import { checkCommand, checksInContainer } from "../../runner/container_check.ts";
 import { escapeRegex } from "../../util/regex_escape.ts"; import { markBranches } from "../../util/base_stubs.ts"; import { onlyCases } from "../../util/test_coverage.ts"; import { outsideFunctions } from "../../util/context_pack.ts"; import { holdsCode } from "../../util/check_result.ts";
-import { installHint, rustupFix } from "../../util/stack_tools.ts";
+import { installHint, rustupFix, missingDependency } from "../../util/stack_tools.ts";
 import { atomicWriteText } from "../../util/atomic.ts"; import { maskOutbound, redactSecrets } from "../../util/redact.ts";
 import { type DepsBlock, depsBlockLine, depsBlockOf, declinedInstallLine, depsCheckReason, depsFresh, DEPS_NOT_INSTALLED, installOwned, projectDeclaresRuff, unusedInstallNotes, withGuideNotes } from "../../project_model/install.ts";
 import { scopedOutOf } from "../../project_model/scope.ts";
@@ -78,6 +78,8 @@ interface WallOutput {
 }
 type Interpreter = "project" | "system";
 export interface VerifyCheck {
+  /** A dependency this check's own output says it could not find (util/stack_tools.ts missingDependency). */
+  needs?: string;
   name: string;
   cmd: string;
   cwd?: string; // Repository-relative working folder. Missing on older records.
@@ -400,7 +402,7 @@ export async function runCheck(
   }
   const reason = c.reason;
   const anchor = result === "fail" ? firstFileLineAnchor(attempt.out.slice(-65536)) : null;
-  const check: VerifyCheck = { name, cmd: cmdStr, ...(!opts.opaque && kind === "test" ? invocation(ctx.repoDir, cwd, [cmd, ...args]) : {}), result, duration_s: (Date.now() - started) / 1000, ...(result === "fail" ? { first_error: firstError(attempt.out), ids: failIds(attempt.out), ...(anchor ? { anchor } : {}) } : result === "pass" && kind === "test" ? { n: c.n ?? 0, sk: skipped(attempt.out) } : {}), ...(reason ? { reason } : {}), ...(attempt.missing ? { skip_code: "tool_not_on_path" as const } : {}), ...(c.owner ? { owner: "harness" as const } : {}), ...(opts.interpreter ? { interpreter: opts.interpreter } : {}), ...(c.count === LINE_FALLBACK_COUNT ? { count: c.count } : {}),
+  const check: VerifyCheck = { name, cmd: cmdStr, ...(!opts.opaque && kind === "test" ? invocation(ctx.repoDir, cwd, [cmd, ...args]) : {}), result, duration_s: (Date.now() - started) / 1000, ...(result === "fail" ? { first_error: firstError(attempt.out), ids: failIds(attempt.out), ...(anchor ? { anchor } : {}) } : result === "pass" && kind === "test" ? { n: c.n ?? 0, sk: skipped(attempt.out) } : {}), ...(reason ? { reason } : {}), ...(attempt.missing ? { skip_code: "tool_not_on_path" as const } : {}), ...(result !== "pass" && kind === "test" && missingDependency(attempt.out) ? { needs: missingDependency(attempt.out)! } : {}), ...(c.owner ? { owner: "harness" as const } : {}), ...(opts.interpreter ? { interpreter: opts.interpreter } : {}), ...(c.count === LINE_FALLBACK_COUNT ? { count: c.count } : {}),
     ...(result === "not_run" && c.owner === "harness" && c.load_external?.length ? { load_external: c.load_external, load_note: harnessNote(reason, name) } : {}), // UNRUNNABLE-EXTERNAL: the line verify lists for this check below
   };
   if (repFile && !st) { const tr = readReport(repFile, rep!); if (tr) st = { source: tr.source, run: tr.run, failed: tr.failed, skipped: tr.skipped, text_run: check.n ?? c.n ?? ran(attempt.out) ?? null, text_failed: check.ids?.length ?? null, agrees: (check.n ?? c.n ?? ran(attempt.out) ?? -1) === tr.run && (check.result !== "fail" || (check.ids?.length ?? -1) === tr.failed) }; }
@@ -483,7 +485,7 @@ async function runVitestBatches(ctx: RunContext, tests: TestRef[], api: ProjectA
       if (!result) continue; // not vouched for: runCheck runs it alone
       const outText = b?.out ?? a.out, anchor = result === "fail" ? firstFileLineAnchor(outText) : null;
       const check: VerifyCheck = { name: testCheckName(x.t), cmd: x.tc.argv.join(" "), ...invocation(ctx.repoDir, cwd, x.tc.argv), result, ...(result === "fail" ? { first_error: firstError(outText), ids: failIds(outText), ...(anchor ? { anchor } : {}) } : result === "pass" ? { n: ca.n ?? 0, sk: skipped(a.out) } : {}) };
-      if (result === "fail") { { const cs = crashSignature(outText); if (cs) crashSigs.set(check, cs); const us = unstartedSignature(outText); if (us) unstartedSigs.set(check, us); } excerpts.set(check, failureExcerpt(outText, ctx.repoDir)); failOuts.set(check, outText); failTails.set(check, wallTailOf(outText, ctx.repoDir)); headErrors.set(check, errorsById(outText)); }
+      if (result === "fail") { { const cs = crashSignature(outText); if (cs) crashSigs.set(check, cs); const us = unstartedSignature(outText); if (us) unstartedSigs.set(check, us); } const gone = missingDependency(outText); if (gone) check.needs = gone; excerpts.set(check, failureExcerpt(outText, ctx.repoDir)); failOuts.set(check, outText); failTails.set(check, wallTailOf(outText, ctx.repoDir)); headErrors.set(check, errorsById(outText)); }
       got.set(check.name, check); ctx.emit("test.result", "verify", { ...check }); onCheck(check);
     }
   }

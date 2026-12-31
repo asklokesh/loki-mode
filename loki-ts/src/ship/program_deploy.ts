@@ -1271,7 +1271,7 @@ export function hostedPayments(repoDir: string, sender: JourneyMonitor, receiver
       sender: a.target, sender_deploy: a.deploy, sender_boundary: a.boundary_sha256,
       receiver: b.target, receiver_deploy: b.deploy, receiver_boundary: b.boundary_sha256 };
     const observation = { boundary_sha256, generation, observed_at, payment_observed_through, sha256: hash,
-      ...(!feedbackBinding ? { payment_expectation } : {}) };
+      ...(!feedbackBinding ? { payment_expectation, ...(state === "observed_clear" ? { payment_clear: true } : {}) } : {}) };
     const admitted = admitReport(root, { request: { ...a, boundary_sha256, max_age_s }, current: stillCurrent }, observation,
       record, { state, totals, ...(feedbackBinding ? { boundary_sha256, generation, observed_at, payment_observed_through, sha256: hash } : {}),
         // Only the receiver may differ, so counts alone would leave the reader no order to reconcile. Never recorded.

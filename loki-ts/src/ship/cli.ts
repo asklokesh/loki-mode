@@ -47,6 +47,7 @@ const HELP = `loki deploy: moving a proven build to production
                                                           says where it was said (for example slack:U123) and needs --by to be a named approver
   loki deploy yes --target T --environment preview --preview-writes --sha256 DIGEST --by NAME
                                                           Trust the exact local fixture and checks reviewed in the target configuration
+  loki deploy yes --target T --environment E [--commit C] --by NAME --withdraw     Take back your own yes; without --commit, every yes of yours there
   loki deploy image sign METADATA --target T --commit FULL_SHA --sha256 RECEIPT_HASH    Sign Git-backed BuildKit metadata on the trusted builder
   loki deploy image import FILE --target T --commit FULL_SHA    Verify and pin a builder statement before preview
   loki deploy controller request --target T --environment E --expected-deploy ID
@@ -142,7 +143,7 @@ The host enforces the sender. Use check --post only for a manual report with del
 `;
 
 interface Args { words: string[]; get(name: string): string | null; all(name: string): string[]; has(name: string): boolean; rest: string[]; bad: string | null }
-const SWITCHES = new Set(["--json", "--post", "--no-open", "--rollback", "--on", "--off", "--help", "-h"]);
+const SWITCHES = new Set(["--json", "--post", "--no-open", "--rollback", "--on", "--off", "--withdraw", "--help", "-h"]);
 function argsOf(argv: readonly string[], known: readonly string[]): Args {
   const words: string[] = [];
   const flags = new Map<string, string[]>();
@@ -359,6 +360,19 @@ function yesCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
   const via = a.get("--via");
   const setup = yesTo(listed);
   const writes = a.has("--preview-writes");
+  if (a.has("--withdraw")) {
+    if (writes || a.get("--sha256") !== null) throw new Usage("--withdraw takes back a yes; it is not sent with --preview-writes or --sha256.");
+    // Recorded even when no yes of theirs is found: a withdrawal can only hold a move, never open one. But only one that matches a yes says it took one back.
+    const found = p.lines.some((l) => l.trusted && l.kind === "yes" && l.data["withdrawn"] !== true && l.by === by && l.target === target && l.environment === where && (c === null || l.commit === c));
+    appendShip(p.recordDir, { id: newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target, environment: where, commit: c, by, data: { withdrawn: true, ...(via !== null ? { via: redactSecrets(via).slice(0, 120) } : {}) } });
+    const what = `${target} in ${where}${c ? ` for build ${short(c)}` : ", for every build"}`;
+    if (!found) {
+      out(`No yes from ${by} to ${what} was found, so none was taken back. A yes from someone else still counts. Check the name and --commit with loki deploy history.`);
+      return 1;
+    }
+    out(`Recorded: ${by} withdrew their yes to ${what}. What is already there is not changed.`);
+    return 0;
+  }
   if (where === "production" && listed.exposure) out(exposureWords(listed, DEPLOY_ADAPTERS[listed.provider])!);
   if (writes && (where !== "preview" || !listed.preview_writes || c || via || !a.get("--sha256"))) throw new Usage("--preview-writes needs a preview target with approved check hashes and the --sha256 from its plan. It cannot approve a build or be sent via another service.");
   if (a.get("--sha256") !== null && a.get("--sha256") !== setup.setup) throw new Error("The target differs from the reviewed configuration. Read the plan again before approving.");
@@ -713,7 +727,7 @@ function historyCmd(place: Place, a: Args): number {
     }
     const d = l.data as { end?: string; decision?: { reason?: string } | null; checks?: AfterDeploy | null; data?: { note?: string } | null; rolled_back?: { to?: string | null; unseen?: boolean; data?: { note?: string } } | null; data_back?: { note?: string }; reason?: string; class?: string; link?: string; id?: string; finding?: { plain?: string }; withdrawn?: boolean };
     const gitops = read && gitopsHistorySay(l, read);
-    const said = gitops ? "" : [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, l.kind !== "program" && d.rolled_back && `${d.rolled_back.unseen ? `the files went back to ${short(d.rolled_back.to ?? null)}` : d.end === "rolled back" && d.rolled_back.to ? `went back to ${short(d.rolled_back.to)}` : "rollback incomplete. Check the running build"}. ${d.rolled_back.data?.note ?? ""}`, d.data_back?.note && `data: ${d.data_back.note}`, d.finding && `${d.withdrawn ? "no longer accepts" : "accepts"} the safety finding: ${d.finding.plain}`, d.reason, l.kind === "rollback" ? `classification: ${l.data["classification"] ?? "unknown"}` : null, d.class, d.link, l.kind === "database" ? d.id : null, l.kind === "program" ? programSays(l.data) : null].filter(Boolean).join("; ");
+    const said = gitops ? "" : [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, l.kind !== "program" && d.rolled_back && `${d.rolled_back.unseen ? `the files went back to ${short(d.rolled_back.to ?? null)}` : d.end === "rolled back" && d.rolled_back.to ? `went back to ${short(d.rolled_back.to)}` : "rollback incomplete. Check the running build"}. ${d.rolled_back.data?.note ?? ""}`, d.data_back?.note && `data: ${d.data_back.note}`, d.finding && `${d.withdrawn ? "no longer accepts" : "accepts"} the safety finding: ${d.finding.plain}`, d.reason, l.kind === "yes" && d.withdrawn && "withdrew their yes", l.kind === "rollback" ? `classification: ${l.data["classification"] ?? "unknown"}` : null, d.class, d.link, l.kind === "database" ? d.id : null, l.kind === "program" ? programSays(l.data) : null].filter(Boolean).join("; ");
     const target = p.policy.targets.find(t => t.name === l.target);
     const partial = l.kind === "deploy" ? l.data.limited as LimitedRecord | undefined : undefined;
     const still = partial?.partial && target && l.environment ? limitedShare(p.lines, target, standings(p.lines).find(s => s.target === l.target && s.environment === l.environment)) : null;
@@ -1180,6 +1194,7 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
   }
   if (a.bad) return usage(a.bad);
   if (a.has("--preview-writes") && verb !== "yes") return usage("--preview-writes is only valid for a preview fixture approval");
+  if (a.has("--withdraw") && verb !== "yes") return usage("--withdraw is only valid for yes");
   if (a.has("--require-workspace-digest") && verb !== "program") return usage("--require-workspace-digest is only valid for a program");
   const rebind = verb === "database" && a.words[1] === "rebind";
   if (!rebind && a.has("--id")) return usage("--id is only valid for database rebind");

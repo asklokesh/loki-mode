@@ -46,13 +46,14 @@ for (const [u, org] of [["ada", "acme"], ["bob", "beta"]] as const) {
 }
 const ada = ten.createToken(db, { orgId: "acme", name: "ada", userId: "ada" }).token, bob = ten.createToken(db, { orgId: "beta", name: "bob", userId: "bob" }).token;
 
-const layer = (tenant: string) => {
+const layer = async (tenant: string) => {
   const store = new KnowledgeStore(sqlite, knowledgeDir(), tenant);
   const k = new Knowledge(store, new CodeIndex(store.dir), { env: {} });
   const source = k.connect(repo);
+  await k.sync(source); // a source is read only once a permission snapshot of it was taken
   return { k, store, source, fact: addCodeFact(store, source, { text: "rate doubles its input", path: "src/rate.ts", symbol: "function rate" }) };
 };
-const mine = layer(ten.ownerOrg(db) ?? ""), acme = layer("acme");
+const mine = await layer(ten.ownerOrg(db) ?? ""), acme = await layer("acme");
 // the columns come with the store migration; without them only the refusals can be driven, and the rest is said to be skipped
 const columns: boolean = hasTerms(mine.store);
 const withColumns = async (name: string, f: () => Promise<void>): Promise<void> => (columns ? leg(name, f) : console.log(`SKIP no columns on knowledge_items: ${name}`));
@@ -128,6 +129,8 @@ await withColumns("on a Hub people sign in to, another organisation's fact is no
 });
 await leg("a store with no columns for them refuses, and the list says nothing about them", async () => {
   if (columns) for (const c of ["owner", "review_by", "expires_on"]) sqlite.query(`alter table knowledge_items drop column ${c}`).run();
+  // the drop was this fixture's own, under a running Hub: on Postgres a kept plan of the old columns answers once, and that session is discarded (db/pg_worker.ts)
+  if (columns && process.env.LOKI_TEST_PG) await call(here, "GET", "/v1/knowledge/facts", OWNER);
   const r = await set(mine.fact, { owner: "@ann" });
   eq([r.status, r.json.error], [409, "owner and dates are not available: knowledge_items has no columns for them yet"], r.text);
   const f = await listed(mine.fact);
