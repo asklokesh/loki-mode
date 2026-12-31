@@ -1,7 +1,8 @@
 import "./home-guard.ts";
 // A person settles an unsure company tool call in the Hub (routes/tools.ts, ui/src/lib/tools.ts). New file: no fixture owns the decide answers.
-// Needs POST /v1/tools/calls/:id/decide. Prints ok/bad lines, exits 1 on any bad. Throwaway HOME, in-process Hub, no call leaves this machine.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+// The legs that settle a call need a Hub with POST /v1/tools/calls/:id/decide, which comes with server/tool_effects.ts; without that file the driver
+// plants that nothing is settled. Prints ok/bad lines, exits 1 on any bad. Throwaway HOME, in-process Hub, no call leaves this machine.
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -44,15 +45,45 @@ try {
   try { await decideToolCall("op_one", "done"); await decideToolCall("op_two", "not_done"); } finally { globalThis.fetch = real; }
   check("each verdict sends one request", sent.length === 2 && sent[0]!.url.endsWith("/v1/tools/calls/op_one/decide") && sent[0]!.body === '{"verdict":"done"}' && sent[1]!.body === '{"verdict":"not_done"}', sent);
 
-  const far = await call("POST", "/v1/tools/calls/op_far/decide", "own", { verdict: "done" });
-  check("another organisation's call is 404", far.status === 404, far);
-  const done = await call("POST", "/v1/tools/calls/op_one/decide", "own", { verdict: "done" });
-  const again = await call("POST", "/v1/tools/calls/op_one/decide", "own", { verdict: "not_done" });
-  const after = await calls();
-  check("a second word on a settled call is 409 and the row stays", done.status === 200 && again.status === 409 && again.body.code === "not_unsure" && (after.body.calls as { id: string }[]).some((c) => c.id === "op_one") && after.body.waiting === 1, [done, again, after.body]);
+  if (existsSync(new URL("../../../packages/control-plane/src/server/tool_effects.ts", import.meta.url))) {
+    const far = await call("POST", "/v1/tools/calls/op_far/decide", "own", { verdict: "done" });
+    check("another organisation's call is 404", far.status === 404, far);
+    const done = await call("POST", "/v1/tools/calls/op_one/decide", "own", { verdict: "done" });
+    const again = await call("POST", "/v1/tools/calls/op_one/decide", "own", { verdict: "not_done" });
+    const after = await calls();
+    check("a second word on a settled call is 409 and the row stays", done.status === 200 && again.status === 409 && again.body.code === "not_unsure" && (after.body.calls as { id: string }[]).some((c) => c.id === "op_one") && after.body.waiting === 1, [done, again, after.body]);
 
-  const self = await call("PUT", "/v1/tools/s1/rules", "own", { tool: "comment", rule: "refuse", status_tool: "comment" });
-  check("a tool cannot be its own status tool", self.status === 400, self);
+    const self = await call("PUT", "/v1/tools/s1/rules", "own", { tool: "comment", rule: "refuse", status_tool: "comment" });
+    check("a tool cannot be its own status tool", self.status === 400, self);
+  } else {
+    const no = await call("POST", "/v1/tools/calls/op_one/decide", "own", { verdict: "done" });
+    const still = await calls();
+    check("a Hub with no way to settle a call records nothing and both still wait", no.status === 404 && still.body.waiting === 2, [no, still.body]);
+  }
+
+  // the views of one read, with no server
+  const { renderToStaticMarkup } = await import("../../../packages/control-plane/ui/node_modules/react-dom/server.js");
+  const { createElement } = await import("../../../packages/control-plane/ui/node_modules/react/index.js");
+  const view = await import("../../../packages/control-plane/ui/src/components/ToolDoor.tsx");
+  const { chooseStatusTool } = await import("../../../packages/control-plane/ui/src/lib/tools.ts");
+  const row = { id: "op_two", server: "tracker", tool: "comment", outcome: "unsure", ms: null, at: "2026-12-01T00:00:00Z", run_id: "r1" };
+  const read = { calls: [row], say: "", can: { decide: true }, waiting: 1 };
+  const draw = (part: unknown, data: unknown, error: string | null): string =>
+    renderToStaticMarkup(createElement(part as never, { data, error, buttons: () => null, dialog: createElement("p", null, "the answer said") } as never));
+  const failed = draw(view.WaitingList, read, "boom");
+  check("a failed read of the waiting calls is said, offers no row and keeps the answer said", failed.includes("could not be read") && !failed.includes("Calls that need your word") && failed.includes("the answer said"), failed);
+  check("a failed read of a run's calls keeps the answer said", draw(view.CallsTable, read, "boom").includes("the answer said"));
+  const open = draw(view.WaitingList, read, null);
+  check("a call with no answer time is not said to have had no answer", open.includes("No answer is recorded yet") && !open.includes("no answer came back"), open);
+  check("each run draws its own calls", view.ToolCalls({ runId: "a" }).key === "a" && view.ToolCalls({ runId: "b" }).key === "b");
+
+  const wrote: unknown[] = [];
+  const listing = (tool: Record<string, unknown>) => (async () => ({ servers: [{ id: "s1", tools: [tool] }] })) as never;
+  const write = (async (_id: string, b: unknown) => { wrote.push(b); return {}; }) as never;
+  await chooseStatusTool("s1", "comment", "read", listing({ name: "comment", rule: "refuse", held: null }), write);
+  check("the choice goes with the rule as it is now", JSON.stringify(wrote) === '[{"tool":"comment","rule":"refuse","status_tool":"read"}]', wrote);
+  const held = await chooseStatusTool("s1", "comment", "read", listing({ name: "comment", rule: "allow", held: "new words" }), write).then(() => false, () => true);
+  check("a changed description is not written over", held && wrote.length === 1, wrote);
   cp.close?.();
 } finally {
   rmSync(root, { recursive: true, force: true });

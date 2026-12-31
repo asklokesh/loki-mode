@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { HttpError } from "../api";
 import { useRoute } from "../lib/router";
-import { decideToolCall, forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, setToolUses, signInTool, testTool, type CatalogRow, type ToolCallsAnswer, type ToolRow, type ToolSave, type ToolsAnswer, type ToolServerRow, type ToolState, type ToolUses, type ToolVerdict } from "../lib/tools";
+import { chooseStatusTool, decideToolCall, forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, setToolUses, signInTool, testTool, type CatalogRow, type ToolCallsAnswer, type ToolRow, type ToolSave, type ToolsAnswer, type ToolServerRow, type ToolState, type ToolUses, type ToolVerdict } from "../lib/tools";
 import { Button, ConfirmDialog, Field, Segmented, Select, SidePanel, Switch, TextField, CopyButton, Tip } from "./Controls";
 import { StateWord, type Weight } from "./LabelWord";
 import { DataTable, FilterBar } from "./Table";
@@ -64,7 +64,10 @@ function useCalls(runId: string | undefined) {
 
 /** The unsure calls of every run. Nothing is drawn when none waits, or when the Hub does not say. */
 function WaitingCalls() {
-  const { data, error, buttons, dialog } = useCalls(undefined);
+  return <WaitingList {...useCalls(undefined)} />;
+}
+
+export function WaitingList({ data, error, buttons, dialog }: ReturnType<typeof useCalls>) {
   const rows = data?.calls.filter((r) => r.outcome === "unsure") ?? [], waiting = data?.waiting ?? 0;
   // a read that failed is said: it is not the same as nothing waiting, and older rows are not offered for a word
   if (error) return /turned off/.test(error) ? null : <><Unread what="The calls waiting for your word could not be read." details={error} />{dialog}</>;
@@ -233,12 +236,7 @@ function AddTool({ catalog, busy, save }: { catalog: CatalogRow[]; busy: boolean
 function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServerRow; change: boolean; busy: boolean; act: ReactNode; said: ReactNode; run: (f: () => Promise<ToolsAnswer>) => Promise<boolean>; onClose: () => void }) {
   const writes = s.writes === true, state = stateOf(s), edit = change && !s.removed;
   const [noStatus, setNoStatus] = useState(false);
-  // the rule goes with the choice, so it is read now: a rule or description changed since this panel was drawn is not written over
-  const askWith = (t: ToolRow, status: string | null): void => void run(() => getTools().then((now) => {
-    const fresh = now.servers.find((x) => x.id === s.id)?.tools.find((x) => x.name === t.name);
-    if (!fresh || fresh.held) throw new Error("This tool changed. Reload the page and read it before choosing.");
-    return setToolRule(s.id, { tool: t.name, rule: fresh.rule, status_tool: status });
-  }).catch((e: unknown) => {
+  const askWith = (t: ToolRow, status: string | null): void => void run(() => chooseStatusTool(s.id, t.name, status).catch((e: unknown) => {
     if (e instanceof HttpError && e.code === "not_available") { setNoStatus(true); throw new Error("Not available on this Hub yet"); }
     throw e;
   }));
@@ -323,7 +321,10 @@ export function ToolCalls({ runId }: { runId: string }) {
 }
 
 function RunCalls({ runId }: { runId: string }) {
-  const { data, error, buttons, dialog } = useCalls(runId);
+  return <CallsTable {...useCalls(runId)} />;
+}
+
+export function CallsTable({ data, error, buttons, dialog }: ReturnType<typeof useCalls>) {
   // the switch is off or this viewer may not read: the run page stays as it was
   if (error) return /turned off/.test(error) ? null : <><Unread what="The tool calls could not be read." details={error} />{dialog}</>;
   if (!data) return <Loading what="Loading tool calls" rows={1} />;

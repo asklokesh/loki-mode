@@ -29,3 +29,10 @@ export const testTool = (id: string): Promise<ToolsAnswer> => sendJson("POST", `
 export const removeTool = (id: string): Promise<ToolsAnswer> => sendJson("DELETE", one(id), {});
 export const restoreTool = (id: string): Promise<ToolsAnswer> => sendJson("POST", `${one(id)}/restore`, {});
 export const forgetToolKey = (id: string): Promise<ToolsAnswer> => sendJson("DELETE", `/v1/tools/${encodeURIComponent(id)}?forget=1`, {});
+
+/** The rule goes with the choice, so it is read now: a rule or description changed since the panel was drawn is not written over. */
+export async function chooseStatusTool(id: string, tool: string, status: string | null, read: typeof getTools = getTools, write: typeof setToolRule = setToolRule): Promise<ToolsAnswer> {
+  const fresh = (await read()).servers.find((x) => x.id === id)?.tools.find((x) => x.name === tool);
+  if (!fresh || fresh.held) throw new Error("This tool changed. Reload the page and read it before choosing.");
+  return write(id, { tool, rule: fresh.rule, status_tool: status });
+}
