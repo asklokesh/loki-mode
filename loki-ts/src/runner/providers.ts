@@ -72,7 +72,7 @@ import { AGENT_SEEN_ENV, type AgentSeen, type PinState } from "../supply/supply_
 import { LOGIN_OUTSIDE, standInLogin, type ModelAccess } from "./container_network.ts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import { cacheTtlFor } from "../util/cost_breakdown.ts";
-import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; import { maskForModel, maskOutbound, stripInvisible } from "../util/redact.ts";
+import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; import { maskForModel, stripInvisible } from "../util/redact.ts";
 
 // Q18-04: the stage deny list (LOKI_E10_DISALLOWED_TOOLS) is added to the policy deny list, never replaces it.
 /** ULTRACODE: a session asks Claude Code for ultracode (xhigh effort, and the session may plan its own dynamic workflows of nested agents). An engine10
@@ -517,17 +517,17 @@ export const HOST_REASON_ENV = "LOKI_ISOLATION_REASON";
 export const IN_SESSION_CONTAINER_ENV = "LOKI_IN_SESSION_CONTAINER";
 export type ContainerProbe = (image: string) => { ok: true; runtime: string; imageVersion: string } | { ok: false; why: string; fix?: string; imageMissing?: boolean };
 type DockerRun = (argv: string[]) => { status: number | null; out: string; err?: string; code?: string };
-/** Why `docker info` gave no daemon, and what to do about it. docker's own last line is quoted, masked, when it says more than that it cannot connect. */
+/** Why `docker info` gave no daemon, and what to do about it. docker's own words are only read, never repeated: this sentence goes into the run's
+ *  statement, and they can name a home folder or a host. */
 function dockerDown(info: ReturnType<DockerRun>): { ok: false; why: string; fix?: string } {
   if (info.status === null) {
     if (info.code === "ENOENT") return { ok: false, why: "no container runtime answered (the docker command was not found)", fix: "install Docker" };
     return { ok: false, why: `no container runtime answered (${info.code === "ETIMEDOUT" ? "docker info timed out" : "the docker command was not found or timed out"})`, fix: "check that `docker info` answers" };
   }
-  const said = `${info.err ?? ""}\n${info.status === 0 ? "" : info.out}`, line = maskOutbound(said.trim().split("\n").pop()?.trim() ?? "").slice(0, 200);
+  const said = `${info.err ?? ""}\n${info.status === 0 ? "" : info.out}`;
   if (/WSL 2 distro|WSL integration/i.test(said)) return { ok: false, why: "Docker Desktop's WSL integration is off for this distro", fix: "turn it on in Docker Desktop, Settings > Resources > WSL integration" };
   if (/permission denied/i.test(said)) return { ok: false, why: "Docker is installed but this user may not use it (permission denied on the Docker socket)", fix: "add your user to the docker group (sudo usermod -aG docker $USER), log in again" };
-  const quoted = line === "" || /^cannot connect to the docker daemon\.?$/i.test(line) ? "" : `; docker said: ${line}`;
-  return { ok: false, why: `Docker is installed but its daemon is not running (docker info failed${quoted})` };
+  return { ok: false, why: "Docker is installed but its daemon is not running (docker info failed)" };
 }
 /** Whether a container runtime answers here and the image is on this machine: `docker info` (the daemon, not only the client) and `docker image
  *  inspect` (the Loki version the image was built from, its org.opencontainers.image.version label). run: the docker call (tests replace it). */
