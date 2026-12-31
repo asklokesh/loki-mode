@@ -19,7 +19,7 @@ What does exist: the skill package in this directory (the agent calls the ordina
 For real multi-agent coordination today, use implemented surfaces:
 
 - The MCP server (`loki mcp`) exposes Loki's tools to any MCP client.
-- `.loki/events.jsonl` is the durable event stream the bridge reads; anything that can tail a JSONL file can consume it.
+- `.loki/runs/<run-id>/events.jsonl` is a run's event log; anything that can tail a JSONL file can consume it. The bridge does not read it: it polls `.loki/events/pending/` and `.loki/dashboard-state.json`.
 - `loki status --json` is the supported programmatic status surface.
 
 ## Installation
@@ -54,7 +54,7 @@ Channel (Slack/Discord/Web)
 OpenClaw Gateway --> Agent routes to loki-mode-openclaw skill
     |
     v
-loki start --bg --yes <prd>  (background process)
+loki start --detach <prd>  (background process)
     |
     v
 Poll loop: loki status --json (every 30s)
@@ -67,7 +67,7 @@ Progress messages back to channel
 
 Two helper scripts are provided in `scripts/` for structured status polling and formatting:
 
-- `poll-status.sh [workdir]` -- Calls `loki status --json` and enriches the output with budget and council data from `.loki/` flat files. Returns a single JSON object.
+- `poll-status.sh [workdir]` -- Calls `loki status --json` and prints its JSON object, or an error object if the command fails.
 - `format-progress.sh` -- Reads the JSON output from `poll-status.sh` via stdin and produces a human-readable multi-line progress message suitable for channel posting.
 
 Example pipeline:
@@ -81,9 +81,8 @@ Example pipeline:
 |---------|-------------|---------|
 | LOKI_PROVIDER | AI provider (claude/opencode) | claude |
 | LOKI_BUDGET_LIMIT | Cost limit in USD | unlimited |
-| LOKI_MAX_PARALLEL_AGENTS | Max concurrent agents | 10 |
 | LOKI_COMPLEXITY | Force complexity tier (simple/standard/complex) | auto |
-| LOKI_DASHBOARD_PORT | Dashboard HTTP port | 57374 |
+| LOKI_DASHBOARD_PORT | Dashboard HTTP port (Docker) | 47822 |
 
 ## Phase 2: Bridge Daemon (Foundation)
 
@@ -138,22 +137,18 @@ Currently mapped event types: `session.start`, `session.stop`, `session.end`, `p
 
 ## Status JSON Schema
 
-The enriched JSON from `poll-status.sh` contains:
+`poll-status.sh` returns the `loki status --json` object unchanged. The fields `format-progress.sh` reads:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| status | string | inactive, running, paused, stopped, completed, unknown |
-| phase | string/null | BOOTSTRAP, DISCOVERY, ARCHITECTURE, DEVELOPMENT, QA, DEPLOYMENT |
-| iteration | number | Current iteration count |
-| tasks_completed | number | Tasks finished successfully |
-| tasks_total | number | Total tasks discovered |
-| tasks_failed | number | Tasks that errored |
-| tasks_pending | number | Tasks not yet started |
-| elapsed_minutes | number | Minutes since session start |
-| provider | string | Active AI provider |
-| version | string | Loki Mode version |
-| pid | number/null | Session process ID |
-| dashboard_url | string/null | Dashboard URL if running |
-| budget_used | number/null | USD spent so far |
-| budget_limit | number/null | USD budget cap |
-| council_verdict | string/null | Completion council decision |
+| run_id | string/null | Run id; null means no run is recorded |
+| state | string/null | received, prepared, planned, executing, validating, ready_to_ship, delivering, observing, completed, waiting_for_input, budget_stopped, failed, cancelled, stalled |
+| stage | string/null | Stage now running |
+| blockers | array | Blocker strings |
+| elapsed_s | number/null | Seconds since the run started |
+| usd_so_far | number/null | Measured USD; null means not measured |
+| outcome | string/null | The run's verdict or what it is doing |
+| result | object | Present once the run has ended: `label`, `next.say` |
+| pr_url | string/null | Pull request URL |
+
+A completed run is not necessarily verified; read `result.label` or `outcome`.
