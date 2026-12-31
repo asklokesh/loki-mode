@@ -94,6 +94,8 @@ const FILL_MS = 5000; // what a question waits at most before the next repositor
 const checkoutName = (dir: string): string => parseRemote(readOriginUrl(dir) ?? "")?.segments.join("/") ?? basename(dir);
 /** What a disconnect is remembered by: the folder, and the owner/name, so another checkout of the same repository stays disconnected too. */
 const removalKeys = (location: string, name: string): string[] => [location, ...(name.includes("/") ? [`name:${name.toLowerCase()}`] : [])];
+/** True when a person disconnected this checkout, or its repository, and has not added it again. */
+export const disconnectedCheckout = (store: KnowledgeStore, dir: string): boolean => store.wasRemoved(removalKeys(dir, checkoutName(dir)));
 
 export class Knowledge {
   private readonly env: NodeJS.ProcessEnv;
@@ -134,7 +136,7 @@ export class Knowledge {
   }
   /** True when a person disconnected this checkout, or its repository, and has not added it again: nothing connects it on its own. */
   disconnected(dir: string): boolean {
-    return this.store.wasRemoved(removalKeys(dir, checkoutName(dir)));
+    return disconnectedCheckout(this.store, dir);
   }
   /** The same for an address that would be cloned: its repository, or the clone Loki kept of it, was disconnected. */
   disconnectedAddress(address: string): boolean {
@@ -423,8 +425,7 @@ export class Knowledge {
 
   /** One question over every repository the asker may read, in one query. */
   private textHits(code: readonly Allowed[], q: string, limit: number): Hit[] {
-    const ids = code.map((a) => a.source.id);
-    return this.index.search.search(ids, q, limit) ?? this.index.builtIn.search(ids, q, limit) ?? [];
+    return this.index.find(code.map((a) => a.source.id), q, limit);
   }
 
   private symbolHits(what: "symbol" | "references", code: readonly Allowed[], name: string, limit: number): Hit[] {

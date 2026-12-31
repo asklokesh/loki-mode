@@ -398,6 +398,7 @@ case "$(printf '%s' "$PROFILE" | python3 -I -c 'import json,sys; d=json.loads(sy
 pj_eq "untestable: null with mvnw committed, null with a committed verify.test_command" '[d["whyMvnw"], d["whyCfg"]]' '[null, null]'
 pj_eq "untestable: ruby has no runner Loki can use" '"no test runner Loki can use" in d["whyRuby"]' 'true'
 pj_eq "untestable: a JS repo with no tests is null (the Wall harness can still verify)" 'd["whyJs"]' 'null'
+if sk="$(bun tests/min/fixtures/start-kinds.ts 2>&1)"; then ok "untestable: the start line names the checks Loki runs by kind of file"; else bad "start line by kind of file"; printf '%s\n' "$sk" | grep -v '^PASS' | head -8 | sed 's/^/    | /'; fi
 
 # ================================================================ REPO-GUIDES (project_model/guides.ts) =========================================
 # Loki follows the repository's own instructions for running its tests (LOKI_E10_REPO_GUIDES), and a test command cannot write the user's XDG dirs
@@ -634,5 +635,38 @@ console.log([m.tookS(d, "aaa", "pytest -q"), m.tookS(d, "bbb", "pytest -q"), m.t
 # The closing reports of CTest, XCTest, Swift Testing and bazel test (util/check_result.ts toolSummary). Unit level, no tool needed.
 sc="$(bun "$ROOT/tests/min/fixtures/suite-counts.ts" "$ROOT" 2>&1)" && [[ "$sc" == *"PASS "* ]] || bad "suite counts: the driver did not finish"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "suite counts: ${l#PASS }" ;; *) [ -n "$l" ] && bad "suite counts: ${l#FAIL }" ;; esac; done <<< "$sc"
+
+# RUSTUP-WORDS: a cargo that rustup cannot start, in rustup's own words, through the calls verify makes: runCheck (the check's reason), notRunReason on the stripped
+# output (the base run, as wall.ts calls it) and classifyCheck (the full suite). The stand-in cargo prints the message and exits as rustup or the shell would.
+RW="$T/rustup-words"; mkdir -p "$RW/bin" "$RW/repo" "$RW/empty"
+printf '#!/bin/sh\nd="$(dirname "$0")"\ncat "$d/msg" >&2\nexit "$(cat "$d/code")"\n' > "$RW/bin/cargo"; chmod +x "$RW/bin/cargo"
+RWO="$(cd "$ROOT" && RW="$RW" PATH="$RW/bin:$PATH" bun --no-env-file --config=/dev/null -e '
+const fs = await import("node:fs"), d = process.env.RW!;
+const v = await import("./loki-ts/src/engine10/stages/verify.ts"), cr = await import("./loki-ts/src/util/check_result.ts");
+const ctx = { repoDir: d + "/repo", baseSha: "", emit: () => {}, outputs: () => ({}) } as never;
+const check = async (path?: string) => v.runCheck(ctx, "cargo:t", "cargo", ["test"], new AbortController().signal, [] as never, { kind: "test", ...(path ? { path } : {}) });
+const see = async (msg: string, code = 1) => { fs.writeFileSync(d + "/bin/msg", msg); fs.writeFileSync(d + "/bin/code", String(code)); const c = await check(), out = cr.stripAnsi(msg), s = cr.classifyCheck({ kind: "test", ok: false, out }); return [c.result + " " + c.reason, cr.notRunReason(code, undefined, { cmd: "cargo", out }), s.result + " " + (s.reason ?? "")]; };
+const res = (n: string, ok: boolean, got: unknown) => console.log(ok ? "OK " + n : "NO " + n + ": " + JSON.stringify(got));
+const all = (fix: string) => ["not_run cargo could not be started (run: " + fix + ")", "cargo could not start, so no test ran (run: " + fix + ")", "not_run cargo could not be started (run: " + fix + ")"];
+const is = async (n: string, msg: string, fix: string) => { const got = await see(msg); res(n, JSON.stringify(got) === JSON.stringify(all(fix)), got); };
+const tc = "1.99.0-x86_64-unknown-linux-gnu", q = String.fromCharCode(39), esc = String.fromCharCode(27), absent = "toolchain " + q + tc + q + " is not installed\nhelp: run `rustup toolchain install` to install it\n";
+await is("a pinned toolchain that is not installed", "error: " + absent, "rustup toolchain install " + tc);
+await is("a toolchain without the cargo component", "error: " + q + "cargo" + q + " is not installed for the toolchain " + q + tc + q + ".\n", "rustup component add cargo --toolchain " + tc);
+await is("a missing cargo component with no toolchain name", "error: " + q + "cargo" + q + " is not installed for the toolchain\n", "rustup component add cargo");
+await is("no default toolchain", "error: rustup could not choose a version of cargo to run, because one wasn" + q + "t specified explicitly, and no default is configured.\n", "rustup default stable");
+await is("no override and no default", "error: no override and no default toolchain set\n", "rustup default stable");
+await is("colour, current rustup", esc + "[1m" + esc + "[91merror" + esc + "[0m: " + absent, "rustup toolchain install " + tc);
+await is("colour, older rustup with a terminfo reset", esc + "[1m" + esc + "[31merror: " + esc + "(B" + esc + "[m" + absent, "rustup toolchain install " + tc);
+for (const name of ["-v", "a;reboot", "$(id)"]) { const got = await see("error: toolchain " + q + name + q + " is not installed\n"); res("a toolchain named " + name + " is not repeated", got.every((x) => x.startsWith("not_run cargo could not") || x.startsWith("cargo could not")) && got.every((x) => !x.includes(name) && !x.includes("toolchain install")), got); }
+const ran = ["error: " + absent + "error: test failed, to rerun pass `--test cli`\n", "running 1 test\nerror: " + absent, "checking the hint\nerror: " + absent].map((out) => cr.classifyCheck({ kind: "test", ok: false, out }).result);
+res("a failing test that prints the words of rustup still fails", ran.every((x) => x === "fail"), ran);
+const note = "(install it: Rust with rustup from https://rustup.rs, then run: rustup default stable)";
+const gone = await see("bash: line 1: cargo: command not found\n", 127);
+res("a shell that finds no cargo keeps the install note and (not installed)", gone[0] === "not_run cargo could not be started (not installed) " + note && gone[1] === "cargo could not start, so no test ran " + note, gone);
+const none = await check(d + "/empty");
+res("no cargo on PATH keeps the install note", none.result === "not_run" && none.reason === "cargo not found on PATH " + note, none);
+' 2>&1)"
+[ "$(printf '%s\n' "$RWO" | grep -c '^OK ')" = 13 ] || bad "rustup words: the driver did not pass 13 cases: $(printf '%s\n' "$RWO" | grep -v '^OK ' | tail -8)"
+while IFS= read -r l; do case "$l" in "OK "*) ok "rustup words: ${l#OK }" ;; "NO "*) bad "rustup words: ${l#NO }" ;; esac; done <<< "$RWO"
 
 finish

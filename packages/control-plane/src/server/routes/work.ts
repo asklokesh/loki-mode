@@ -26,19 +26,19 @@ import { covers, heldTo, within, type View } from "../../db/company.ts";
 import { AUTHORITY_ACTOR, orgRepos, ownerOrg, startRight, tenantOf, type ScopedActor } from "../../db/tenancy.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
-import { displayLabel, holdClassOf, WORDS_PR_NEXT } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
+import { displayLabel, holdClassOf, isSignInStep, WORDS_PR_NEXT } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { readResult } from "../integrity.ts";
 import { answerStands } from "../answers.ts";
 import { appsDir, childEnv } from "../spawn.ts";
 import { notLocalSentence, runBaseOf, runFolderOf, wordsFolder } from "../repos.ts";
 import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter, utcText } from "../runs.ts";
-import { requestedOutcomeHistory, requestedRehearsalStages, goalCheckouts, goalInRepo, goalOfChange, goalOutcomeFinish, type GoalView } from "./programs.ts";
+import { requestedOutcomeHistory, requestedRehearsalStages, goalCheckouts, goalInRepo, goalOfChange, goalOutcomeFinish, closeRepairOf, proposeRepairOf, rehearsalStillMissed, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
 import { goalAssignmentProgress, hasLeaseEpoch, hasStartReceipts, hubQueues, localCheckoutMatches, localGoalCheckoutReady, localDependencyOption, requestedDependency, localItemPin, localObserverOption, localReceiverOption, localWriterOption, queueEnds, requestedReceiver, retainedOwnerGoal, writerHome, type QueueEnd } from "./queue.ts";
 import { canStart } from "./start.ts";
 import { folderSources } from "./workspace.ts";
 import { dirHeld, folderCount, heldFor, resultLines, shownOf, storyOf, whoOf, type PrOfWork, type ResultLines } from "../result_lines.ts";
-import { actionsOf, deliveryNeeds, deliveryRepos, heldDeployNeeds, hostAsk, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
+import { actionsOf, deliveriesRead, deliveryNeeds, deliveryRepos, heldDeployNeeds, hostAsk, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
 import { wideNeeds } from "./wide.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { proofMissing, proofSaid, toldBy, sigOf, type SigState, everyRow, INDEX_PAGE_MAX, indexFacets, PROOFS, queryIndex, refreshRuns, repoCounts, runsOfPieces, untitled, SORTS, STATES, syncWork, waitingRows, fromQueue, type IndexQuery, type IndexRow } from "../work_index.ts";
@@ -144,11 +144,11 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
   if (v.startsWith("SPEC_CONFLICT")) return { bucket: "needs", waiting: { on: "answer", why: "Loki has one question for you." } };
   if (a.hasPr && a.pr === "merged") return { bucket: "delivered", waiting: null };
   if (a.hasPr && a.pr === "closed") return { bucket: "history", waiting: null };
-  if (a.distrusted && who === "you" && a.outcome?.command !== SIGN_IN_COMMAND) return { bucket: "needs", waiting: { on: "check", why: DISTRUSTED_SAY } };
+  if (a.distrusted && who === "you" && !isSignInStep(a.outcome)) return { bucket: "needs", waiting: { on: "check", why: DISTRUSTED_SAY } };
   if (who === "you" && a.hasPr) return { bucket: "needs", waiting: { on: "review", why: a.pr ? (a.checks && (a.checks.red.length || a.checks.running.length) ? checkSay(a.checks) : "Review and merge the pull request.") : "The Hub has not read its pull request from GitHub yet. Look at it there to see whether it still needs you." } };
   const asks = a.outcome?.asks_host as { name?: unknown; host?: unknown } | undefined;
   if (typeof asks?.host === "string") return { bucket: "needs", waiting: { on: "start_again", why: `${String(asks.name)} can go on with it once a person says yes to sending the code to ${asks.host}.` } };
-  if (a.outcome?.command === SIGN_IN_COMMAND) return { bucket: "needs", waiting: { on: "start_again", why: "Your AI provider did not take the sign-in. Sign in again or add credit, then start it again." } };
+  if (isSignInStep(a.outcome)) return { bucket: "needs", waiting: { on: "start_again", why: "Your AI provider did not take the sign-in. Sign in again or add credit, then start it again." } };
   if (who === "you") return { bucket: "needs", waiting: { on: "decide", why: "The run left items that need a decision." } };
   if (who === "loki" && a.words && a.hasPr && !String(a.outcome?.command ?? "").startsWith("loki start --resume")) return { bucket: "needs", waiting: a.distrusted ? { on: "check", why: DISTRUSTED_SAY } : { on: "start_again", why: `${WORDS_PR_NEXT}.` } };
   if (who === "loki") return { bucket: "needs", waiting: { on: "start_again", why: LOKIS_TURN } };
@@ -162,28 +162,30 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
 
 /** Said of work Loki can go on with. A run whose own next step says another run would not help is told by that step instead (listWork). */
 const LOKIS_TURN = "Loki's turn. Start it again; it works on what is left.";
-/** The command the engine names when the AI provider refused the sign-in (hold_labels.ts nextOfRun): only a person can take it. */
-export const SIGN_IN_COMMAND = "claude auth login";
 /** One thing a goal waits for. kind question: asked in words (a part's question carries its run); approval: lines Loki proposes to drop; hold: a stop that needs a person elsewhere. */
 export interface GoalWait { id: string; kind: "question" | "approval" | "hold" | "plan" | "outcome"; why: string; asked: string | null; run_id: string | null; lines: string[]; /** when it asked; null when only the run it belongs to can say, or nothing does */ since: string | null }
 const goalText = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);
 const goalSentence = (s: string): string => { const said = s.trim().replace(/[.\s]+$/, ""); return `${said.charAt(0).toUpperCase()}${said.slice(1)}${/[?!]$/.test(said) ? "" : "."}`; };
 /** The observer's file the collector last refused, by repository and goal, until a later one is recorded. */
-const refusedReadings = new Map<string, string>();
-/** An overdue reading says nothing about the time since the last one, so it never claims the target was not missed. */
-const readingDueSay = (g: GoalView, lastMissed: boolean): string => {
+export const refusedReadings = new Map<string, string>();
+const refusedReadingWords = (g: GoalView): string => {
   const refused = refusedReadings.get(`${g.repo}/${g.program_id}`);
-  return `A new outcome reading is due. ${lastMissed ? "The last one missed the target and no longer counts." : "The last one no longer counts."}` +
-    (refused ? ` The observer's last file was refused: ${goalSentence(refused)}` : "");
+  return refused ? ` The observer's last file was refused: ${goalSentence(refused)}` : "";
 };
+/** An overdue reading says nothing about the time since the last one, so it never claims the target was not missed. */
+const readingDueSay = (g: GoalView, lastMissed: boolean): string =>
+  `A new outcome reading is due. ${lastMissed ? "The last one missed the target and no longer counts." : "The last one no longer counts."}${refusedReadingWords(g)}`;
 /** The one decision of what a goal waits for: each open question of its parts, each ask of its ledger nobody answered, and what holds it when nothing else does.
  *  The badge, the sentence and the cards of Needs you all count these, so they are one number. Never empty. */
 export function goalWaits(g: GoalView): GoalWait[] {
   if (g.state === "finished") {
     const outcome = goalOutcomeFinish({ state: g.state, outcome_required: g.outcome_required, ledger: g.ledger });
     const where = outcome?.environment ?? g.outcome_breach?.environment;
-    return outcome?.state === "missed" || g.outcome_breach ? [{ id: `goal:${g.program_id}:outcome`, kind: "outcome",
-      why: `The build ended and the measured target was missed${where ? ` in ${where}` : ""}. Review the evidence and recovery guidance.`,
+    const unread = g.outcome_breach?.unread && outcome?.state !== "missed";
+    return outcome?.state === "missed" || rehearsalStillMissed(outcome) || g.outcome_breach ? [{ id: `goal:${g.program_id}:outcome`, kind: "outcome",
+      why: unread ? `Whether a signed miss is still open in ${g.outcome_breach!.environment} could not be read. Review the goal's evidence.`
+        : `The build ended and the measured target was missed${where ? ` in ${where}` : ""}. ${g.outcome_breach?.proposed
+          ? "Loki proposed a repair: accept it in Proposals to start the work." : "Review the evidence and recovery guidance."}${refusedReadingWords(g)}`,
       asked: null, run_id: null, lines: [], since: null }]
       : outcome && "reading_due_at" in outcome && outcome.reading_due_at ? [{ id: `goal:${g.program_id}:reading`, kind: "outcome",
         why: readingDueSay(g, outcome.state === "stale_missed"),
@@ -226,7 +228,7 @@ export function afterQueue(lines: ResultLines | null, q: QueueEnd | null): Resul
 
 /** The run's own lines once a person marked it as not trusted: written before that, they may still say to merge it. The turn of a run Loki starts again stays Loki's. Pure. */
 export const afterMark = (lines: ResultLines | null, distrusted: boolean): ResultLines | null =>
-  !lines || !distrusted || lines.who !== "you" || lines.command === SIGN_IN_COMMAND ? lines : { ...lines, next: DISTRUSTED_SAY.replace(/\.$/, ""), command: null, nothing: false };
+  !lines || !distrusted || lines.who !== "you" || isSignInStep(lines) ? lines : { ...lines, next: DISTRUSTED_SAY.replace(/\.$/, ""), command: null, nothing: false };
 
 /** What can work when nobody can start the run again from this Hub (gone: cannotStartAgain), with no final full stop. Pure. */
 export const goneNext = (gone: string): string =>
@@ -737,7 +739,7 @@ export function listWork(db: Db, q: WorkQuery) {
       ...(issue?.repositoryIssue ? { issue_host: issue.host } : {}),
       label: l.label, reason: l.reason, lowered: parseRun(shown).lowered, holds: l.holds, bucket: w.bucket, waiting: w.waiting?.why === LOKIS_TURN && lines && !lines.can_rerun ? { on: w.waiting.on, why: goalSentence(lines.next) } : w.waiting, queue, ack: w.ack, odd: w.odd, app: w.app, trust: w.trust, lines, attempts: w.list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? r6((costs as number[]).reduce((a, b) => a + b, 0)) : null,
-      pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
+      pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null, merged_at: pr?.merged_at ?? null } : null,
       shown: { source_id: shown.sourceId, run_id: shown.runId },
       latest: {
         source_id: latest.sourceId, run_id: latest.runId, status: lp.status, current_stage: latest.endedAt ? null : liveInfo(stageEvs.get(keyOf(latest)) ?? []).current_stage,
@@ -977,8 +979,12 @@ function mountOutcomeCollection(ctx: RouteCtx): void {
         const program = /^([a-f0-9]{16})\.json$/.exec(name)?.[1];
         if (!program) continue;
         const got = await collectProgramOutcome(dir, program, childEnv(), (digest) => taken.has(`${dir}/${program}/${digest}`));
+        if (ctx.sqlite) closeRepairOf(ctx.sqlite, ctx.db, dir, program);
         if (!got) continue;
-        if (got.state === "admitted") { taken.add(`${dir}/${program}/${got.digest}`); refusedReadings.delete(`${repo}/${program}`); }
+        if (got.state === "admitted") {
+          taken.add(`${dir}/${program}/${got.digest}`); refusedReadings.delete(`${repo}/${program}`);
+          if (ctx.sqlite) proposeRepairOf(ctx.sqlite, ctx.db, dir, program);
+        }
         else refusedReadings.set(`${repo}/${program}`, got.say);
         const line = `loki-control: outcome of goal ${program}: ${got.say}`;
         if (!said.has(line)) { said.add(line); process.stdout.write(`${new Date().toISOString()} ${line}\n`); }
@@ -1080,7 +1086,7 @@ export function mount(ctx: RouteCtx): void {
     const first = !q.cursor, checking = first && readPrs(c);
     return c.json({ checking, states: a.states, total: a.total, next_cursor: a.next_cursor, hidden: { count: a.hidden }, work, ...(first ? { facets: indexFacets(db, asked.view) } : {}), ...overlapsOf(c, asked.view, q.cursor), caps: capsOf(c, null) });
   };
-  app.get("/v1/work", (c) => {
+  app.get("/v1/work", async (c) => {
     const q = c.req.query();
     // a person asking for a repository outside what they may see is told what they are told for one that does not exist: a list of zeros would read as their own, empty
     const who = currentActor();
@@ -1097,6 +1103,7 @@ export function mount(ctx: RouteCtx): void {
     const view = asked.view, checking = !q.cursor && readPrs(c);
     const held = view || !ownerHere(ctx, c) ? [] : heldDeployNeeds(ctx).map((n) => n.repo ?? "");
     // a list asked for by organisation or company holds work only, as the company page counts it
+    if (!c.req.query("org") && !c.req.query("company")) await deliveriesRead(ctx);
     const jobs = c.req.query("org") || c.req.query("company") ? [] : [...jobRepos(ctx.jobs?.needs(c) ?? []), ...wideRepos(wideNeeds(ctx, currentActor())), ...deliveryRepos(deliveryNeeds(ctx))];
     const goals = view ? [] : goalsSeenBy(ctx, c), parts = new Set(goalPieces(goals));
     syncWork(db);

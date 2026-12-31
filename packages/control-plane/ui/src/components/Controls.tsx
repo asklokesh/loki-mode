@@ -17,7 +17,7 @@
 // Dialog {title, onClose, slim?, foot?, children}   native modal dialog: focus is trapped, Escape closes, focus goes back to the button that opened it. Foot is the actions, main last.
 // ConfirmDialog {title, say, verb, onConfirm, onClose, typeName?, busy?}   the harm confirm: names the thing, one sentence, a filled red verb; typeName makes the person type it.
 // SidePanel {title, onClose, full?, foot?, children, label?}   480 px (640 from 2560) beside a list from 1280 px; Escape closes and focus returns to where it was; a sheet with a back arrow on a phone. A page draws it anywhere: the frame puts it beside the view.
-// toast({text, undo?, error?}) and <ToastHost />: bottom left, 6 s (an error stays), three at most, role=status.
+// toast({text, undo?, error?}) and <ToastHost />: bottom left, 6 s (an error stays, and so does one with Undo), three at most, role=status.
 // Frame {folded, open?, side, top, phone, children}, SideBar, TopBar {crumbs, onSearch, unfold}, PhoneBar {entries, current, onNew, more}: the frame of every page; components/Shell.tsx fills them and is the only user.
 // Chip {label, on?, onClick, icon?}: a quiet pill, a switch when on is given. FoldLine {label, state?, quiet?, open, onToggle, children}: one line that opens; nothing without a state or a quiet sentence.
 // PageHead {title, state?, facts?, actions?}: the head of a page about one thing. vars({"--w": n}) is the one allowed inline style: a custom property that carries a number.
@@ -97,7 +97,7 @@ export type MenuItem = { label: string; icon?: IconId; hint?: string; checked?: 
 const isItem = (i: MenuItem): i is Extract<MenuItem, { label: string }> => typeof i === "object" && "label" in i;
 function Menu({ anchor, items, onClose, align = "start", search, matchWidth, label, sheet }: { sheet?: string; anchor: HTMLElement; items: MenuItem[]; onClose: (back: boolean) => void; align?: "start" | "end"; search?: boolean; matchWidth?: boolean; label?: string }) {
   const box = useRef<HTMLDivElement>(null), typed = useRef({ s: "", t: 0 });
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(""), mid = useId();
   const withSearch = search ?? items.filter(isItem).length > 12;
   const shown = q ? items.filter((i) => isItem(i) && i.label.toLowerCase().includes(q.toLowerCase())) : items;
   useLayoutEffect(() => {
@@ -137,21 +137,23 @@ function Menu({ anchor, items, onClose, align = "start", search, matchWidth, lab
       if (hit) { e.preventDefault(); hit.focus(); }
     }
   };
+  // the words over a group describe each of its choices: a menu's own children are only its items
+  let head: string | undefined;
   const node = (
     <div ref={box} className={cx("lk-menu lk-sheet lk-base", sheet)} onKeyDown={key} data-testid="menu">
       {withSearch ? <input className="lk-in" type="search" placeholder="Search" aria-label="Search the list" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "ArrowDown") { e.preventDefault(); focusables()[0]?.focus(); } }} /> : null}
       <div role="menu" aria-label={label}>
       {shown.map((it, i) => {
-        if (it === "line") return <hr key={i} />;
-        if (!isItem(it)) return <p key={i} className="lk-group">{it.group}</p>;
+        if (it === "line") { head = undefined; return <hr key={i} />; }
+        if (!isItem(it)) { head = `${mid}g${i}`; return <p key={i} id={head} role="presentation" className="lk-group">{it.group}</p>; }
         const body = <>{it.icon ? <Icon id={it.icon} /> : null}<span className="lk-cut lk-grow">{it.label}</span>{it.hint ? <span className="lk-hint">{it.hint}</span> : null}{it.checked ? <Icon id="check" className="lk-tick" tone="ac" /> : null}</>;
         const radio = it.checked !== undefined, role = radio ? "menuitemradio" : "menuitem", done = (): void => { it.onSelect?.(); onClose(true); };
         return it.href && !it.disabled
-          ? <a key={i} role={role} aria-checked={radio ? !!it.checked : undefined} tabIndex={-1} href={it.href} className={it.harm ? "lk-harm" : undefined} onClick={done}>{body}</a>
-          : <button key={i} type="button" role={role} aria-checked={radio ? !!it.checked : undefined} aria-disabled={it.disabled || undefined} tabIndex={-1} className={it.harm ? "lk-harm" : undefined} onClick={() => { if (!it.disabled) done(); }}>{body}</button>;
+          ? <a key={i} role={role} aria-describedby={head} aria-checked={radio ? !!it.checked : undefined} tabIndex={-1} href={it.href} className={it.harm ? "lk-harm" : undefined} onClick={done}>{body}</a>
+          : <button key={i} type="button" role={role} aria-describedby={head} aria-checked={radio ? !!it.checked : undefined} aria-disabled={it.disabled || undefined} tabIndex={-1} className={it.harm ? "lk-harm" : undefined} onClick={() => { if (!it.disabled) done(); }}>{body}</button>;
       })}
-      {shown.length === 0 ? <p className="lk-f3 lk-sm">Nothing matches.</p> : null}
       </div>
+      {withSearch ? <p className="lk-f3 lk-sm" role="status">{shown.length === 0 ? "Nothing matches." : ""}</p> : null}
     </div>
   );
   return createPortal(node, (anchor.closest("dialog, main, nav, header, aside") as HTMLElement | null) ?? document.body);
@@ -198,7 +200,7 @@ export function Field({ label, help, error, width, children }: { label: string; 
       <label className="lk-label" htmlFor={id}>{label}</label>
       {children({ id, "aria-describedby": d, "aria-invalid": error ? true : undefined })}
       {help ? <span className="lk-help" id={hid}>{help}</span> : null}
-      {error ? <span className="lk-error" id={eid}>{error}</span> : null}
+      {error ? <span className="lk-error" id={eid} role="alert">{error}</span> : null}
     </div>
   );
 }
@@ -317,12 +319,13 @@ export function Dialog({ title, onClose, held = false, slim, full, foot, childre
     </dialog>
   );
 }
-export function ConfirmDialog({ title, say, verb, onConfirm, onClose, typeName, busy }: { title: string; say: string; verb: string; onConfirm: () => void; onClose: () => void; typeName?: string; busy?: boolean }) {
+export function ConfirmDialog({ title, say, verb, onConfirm, onClose, typeName, busy, children }: { title: string; say: string; verb: string; onConfirm: () => void; onClose: () => void; typeName?: string; busy?: boolean; children?: ReactNode }) {
   const [typed, setTyped] = useState("");
   const locked = !!typeName && typed !== typeName;
   return (
     <Dialog title={title} slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" full busy={busy} disabled={locked} reason={locked ? `Type ${typeName} to go on` : undefined} onClick={onConfirm}>{verb}</Button></>}>
       <p>{say}</p>
+      {children}
       {typeName ? <TextField autoFocus kind="code" label={`Type ${typeName} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
     </Dialog>
   );
@@ -370,7 +373,7 @@ export function toast(t: Omit<ToastItem, "id">): void {
   const id = ++seq;
   list = [...list, { ...t, id }].slice(-3);
   emit();
-  if (!t.error) setTimeout(() => dismissToast(id), 6000);
+  if (!t.error && !t.undo) setTimeout(() => dismissToast(id), 6000);
 }
 export function ToastHost({ children }: { children?: ReactNode }) {
   const items = useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, () => list, () => list);
@@ -453,8 +456,8 @@ export function PhoneBar({ entries, current, onNew, more }: { entries: readonly 
   );
 }
 /** A quiet pill with its words; a switch when `on` is given. */
-export function Chip({ label, on, onClick, icon }: { label: string; on?: boolean; onClick?: () => void; icon?: IconId }) {
-  return <button type="button" className="lk-chip" aria-pressed={on} onClick={onClick}>{icon ? <Icon id={icon} /> : null}{label}</button>;
+export function Chip({ label, on, expanded, onClick, icon }: { label: string; on?: boolean; expanded?: boolean; onClick?: () => void; icon?: IconId }) {
+  return <button type="button" className="lk-chip" aria-pressed={on} aria-expanded={expanded} onClick={onClick}>{icon ? <Icon id={icon} /> : null}{label}</button>;
 }
 /** What each line of a repository's About is given. */
 export interface AboutLineProps { repo: string; folder: boolean; open: boolean; onToggle: () => void }

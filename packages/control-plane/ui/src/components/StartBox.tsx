@@ -9,7 +9,7 @@ import { useLive, useTouch } from "../lib/touch";
 import { usePhone } from "./Table";
 import { Icon } from "./Icon";
 import { Empty, Note } from "./Status";
-import { authToken, base, get, getRepos, getStartReceipt, HttpError, newRequestId, previewContract, probeWhoami, readStartContract, sendJson, startContract, type ContractView, type DurableStartReceipt, type GoalWorkspaceOffer, type StartAck, type WhoAmI, type WorkCaps } from "../api";
+import { authToken, base, get, getRepos, getStartReceipt, HttpError, newRequestId, previewContract, probeWhoami, readStartContract, sendJson, startContract, type DurableStartReceipt, type GoalWorkspaceOffer, type StartAck, type WhoAmI, type WorkCaps } from "../api";
 import { canDo, startQueueLine } from "../lib/model";
 import { choiceFor, readGoals, startChoices, useAfterContent, type RepoChoice } from "../lib/data";
 import { keepDraft, noteStarted, requestedGoalHref, startedFrom, takeDraft, useDraft, type Started } from "../lib/started";
@@ -19,6 +19,9 @@ import { createWide } from "../lib/wide";
 import { href } from "../lib/router";
 import { choiceOptions, ModelField, NO_CHOICE, RunChoices, ROLES, pickRoles, type RunChoice } from "./RunChoices";
 import { PriceQuote } from "./RunCost";
+import { GoalAgreement } from "./Agreement";
+import type { ContractView } from "../lib/contract";
+import { agreementOwner, type Agreement } from "../../../../../loki-ts/src/plan/agreement_standing";
 import { blankSuccess, goalAgreement, GoalMetricFields, goalMetric, matchReceiverWorkspace, matchWriterWorkspace,
   receiverWorkspace, ReceiverRepositories, writerWorkspace, WriterRepositories, type GoalReceiverOffer } from "./PlanStep";
 
@@ -34,10 +37,14 @@ export function initialRepo(choices: readonly RepoChoice[], want: string | null)
 export { pickRoles, ROLES };
 export { normalizeTarget } from "../lib/issues";
 
+/** The terms a person can state in one "Name: value" line of the words, and whether the agreement has each. */
+const TERMS: [name: string, given: (a: Agreement) => unknown][] = [["Owner", agreementOwner], ["Deadline", (a) => a.deadline ?? a.deadline_unread], ["Baseline", (a) => a.baseline],
+  ["Customers", (a) => a.customers?.length], ["Constraints", (a) => a.constraints?.length], ["Exceptions", (a) => a.exceptions?.length]];
+
 const MERGE_WORD = { yes: "The branch merges into", no: "The branch does not merge cleanly into", unknown: "Whether the branch merges is not known yet" } as const;
 
 /** What Loki promises, from a dry run: what the run will hold itself to, before anything is spent. Pure in its props. */
-export function ContractCard({ c, busy, onStart, onChange, startOff = null, queueLine = null }: { c: ContractView; busy: boolean; onStart: () => void; onChange: () => void; startOff?: string | null; queueLine?: string | null }) {
+export function ContractCard({ c, busy, onStart, onChange, onAdd, startOff = null, queueLine = null }: { c: ContractView; busy: boolean; onStart: () => void; onChange: () => void; onAdd?: (term: string) => void; startOff?: string | null; queueLine?: string | null }) {
   const m = c.merges, st = (m?.state ?? "unknown") as keyof typeof MERGE_WORD;
   const [more, setMore] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -53,10 +60,17 @@ export function ContractCard({ c, busy, onStart, onChange, startOff = null, queu
         {c.acceptance.length ? <ul>{c.acceptance.map((a, i) => <li key={i}>{a.line} <span className="lk-f3">from the {a.source}</span></li>)}</ul>
           : <p>No acceptance line yet. Loki writes them from the task when the run starts.</p>}
       </div>
+      {c.agreement ? <>
+        <GoalAgreement agreement={c.agreement} status="recorded" preview now={Date.now()} />
+        {onAdd && TERMS.some(([, given]) => !given(c.agreement!)) ? <div className="lk-sect"><ul aria-label="Terms not given">
+          {TERMS.filter(([, given]) => !given(c.agreement!)).map(([name]) => <li key={name}>{name}: not given <Button small kind="plain" disabled={busy} aria-label={`Add ${name.toLowerCase()}`} onClick={() => onAdd(name)}>Add</Button></li>)}
+        </ul></div> : null}
+      </> : c.agreement === null && c.agreement_say ? <div className="lk-sect"><h2>Agreement</h2><p>{c.agreement_say}</p></div> : null}
       <div className="lk-sect">
         <h2>Merge and cost</h2>
         <p>{m ? (st === "unknown" ? MERGE_WORD.unknown : `${MERGE_WORD[st]} ${m.target ?? "its target"}`) : MERGE_WORD.unknown}.{m?.line ? ` ${m.line}` : ""}</p>
         <PriceQuote c={c} />
+        <p>Cost limit: {c.options?.budget ? `$${c.options.budget} for this start.` : "none set on this start. A limit in the repository's loki.yaml still applies."}</p>
       </div>
       {c.cannot.length ? <div className="lk-sect"><h2>What it cannot do</h2><ul>{c.cannot.map((x, i) => <li key={i}>{x}</li>)}</ul></div> : null}
       <div className="lk-sect">
@@ -129,6 +143,18 @@ async function requestDigest(text: string) {
 }
 
 type PendingStart = { id: string; kind: "work" | "wide" | "contract" | "assignment"; contract?: string };
+/** The preview shown for one draft, kept for this tab so a reload shows it again: its id and a digest of the draft, never the words. */
+const PREVIEW_STORAGE = "loki.preview.";
+const keptPreview = (key: string): { id: string; hub: string; draft: string } | null => {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(key) ?? "null") as { id?: unknown; hub?: unknown; draft?: unknown } | null;
+    return v && typeof v.id === "string" && typeof v.hub === "string" && typeof v.draft === "string" ? { id: v.id, hub: v.hub, draft: v.draft } : null;
+  } catch { return null; }
+};
+const keepPreview = (key: string, value: { id: string; hub: string; draft: string } | null): void => {
+  try { if (value) sessionStorage.setItem(key, JSON.stringify(value)); else sessionStorage.setItem(key, "null"); }
+  catch { /* storage blocked: the preview stays on screen only */ }
+};
 const START_STORAGE = "loki.start.v1.";
 const START_CHANGED = "loki-start-changed";
 const START_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -253,6 +279,7 @@ export const startConfirmed = (r: StartAck, expected?: string): boolean => {
 };
 export const exactStartConfirmed = (r: StartAck, id: string): boolean =>
   (r.client_request_id === id || r.request_id === id) && startConfirmed(r, id);
+const PREVIEW_GONE = ["contract_not_found", "contract_expired", "contract_changed"];
 const definitiveStartError = (e: unknown): boolean => e instanceof HttpError && e.status >= 400 && e.status < 500 &&
   e.status !== 408 && e.code !== "start_request_reserved" && e.code !== "contract_starting";
 
@@ -301,8 +328,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [adding, setAdding] = useState(false);
   const [more, setMore] = useState(false);
   const [preview, setPreview] = useState<{ contract: ContractView; token: string | null; hub: string; draft: string } | null>(null);
-  const composer = useRef<HTMLFormElement>(null), returnToDraft = useRef(false);
-  const clearContract = (): void => setPreview(null);
+  const composer = useRef<HTMLFormElement>(null), returnToDraft = useRef<boolean | "end">(false);
+  const clearContract = (): void => { keepPreview(PREVIEW_STORAGE + ids, null); setPreview(null); };
   const [err, setErr] = useState<string | null>(null);
   const [scope, setScope] = useState<string | null>(null), [pending, setPending] = useState<PendingStart | null>(null);
   const [recovery, setRecovery] = useState<string | null>(null);
@@ -504,13 +531,27 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const contract = draft !== "" && preview?.draft === draft && preview.token === authToken() && preview.hub === base() ? preview.contract : null;
   useLayoutEffect(() => {
     if (!contract && returnToDraft.current) {
+      const box = composer.current?.querySelector("textarea");
+      box?.focus();
+      if (returnToDraft.current === "end") box?.setSelectionRange(box.value.length, box.value.length); // after the line a term was added on
       returnToDraft.current = false;
-      composer.current?.querySelector("textarea")?.focus();
     }
   }, [contract]);
   useEffect(() => {
-    if (preview && preview.draft !== draft) setPreview(null);
-  }, [preview, draft]);
+    if (preview && preview.draft !== draft) clearContract(); // an edit drops the preview that rested on the old words or choices
+  }, [preview, draft]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const kept = draft && !hidden && !preview ? keptPreview(PREVIEW_STORAGE + ids) : null;
+    if (!kept || kept.hub !== base()) return;
+    let live = true;
+    const token = authToken(), hub = base();
+    void requestDigest(draft).then(async (digest) => {
+      if (digest !== kept.draft) return;
+      const found = await readStartContract(kept.id) as ContractView;
+      if (live && found.state === "ready" && currentDraft.current === draft && token === authToken() && hub === base()) setPreview({ contract: found, token, hub, draft });
+    }).catch(() => { /* the Hub no longer holds it: the words stay, and nothing is shown */ });
+    return () => { live = false; };
+  }, [draft, hidden]); // eslint-disable-line react-hooks/exhaustive-deps
   const noted = (r: StartAck, kind: Started["kind"]): void => { setWaits(r.waits ?? r.repo_say ?? null); noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo })); };
   const kindOf = (): Started["kind"] => (goal ? "goal" : asIssue ? "issue" : newApp ? "app" : "idea");
   const fail = (e: unknown): void => setErr(plainRefusal((e as Error).message));
@@ -735,8 +776,10 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     try {
       const { target, repo, new_app, ...o } = body() as { target: string; repo?: string; new_app?: string };
       const promise = await previewContract(target, repo, o, new_app);
-      if (inScope() && currentDraft.current === draft) setPreview({ contract: promise, token, hub, draft });
-      else if (inScope()) setErr("The draft changed while the preview was loading. Preview the current draft again to review it.");
+      if (inScope() && currentDraft.current === draft) {
+        setPreview({ contract: promise, token, hub, draft });
+        void requestDigest(draft).then((digest) => { if (currentDraft.current === draft) keepPreview(PREVIEW_STORAGE + ids, { id: promise.id, hub, draft: digest }); }, () => {});
+      } else if (inScope()) setErr("The draft changed while the preview was loading. Preview the current draft again to review it.");
     } catch (e) { if (inScope() && currentDraft.current === draft) fail(e); }
     finally { if (mounted.current) setChecking(false); }
   };
@@ -744,7 +787,13 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     if (!contract || !can.ok) return;
     const token = authToken(), hub = base();
     await sendStart("contract", async (id) => {
-      const r = await startContract(contract.id, AbortSignal.timeout(60_000), id) as StartAck;
+      const r = await startContract(contract.id, AbortSignal.timeout(60_000), id).catch((e: unknown) => {
+        // the Hub was restarted, the preview is old or the run it planned changed: this card can start nothing, so the words come back
+        if (e instanceof HttpError && PREVIEW_GONE.includes(e.code ?? "") && token === authToken() && hub === base() && mounted.current) {
+          returnToDraft.current = true; clearContract();
+        }
+        throw e;
+      }) as StartAck;
       if (!startConfirmed(r, id)) throw new Error("The Hub did not confirm this contract start.");
       if (token !== authToken() || hub !== base()) return;
       setText("");
@@ -768,6 +817,11 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     <div className="lk-startbox" data-testid="startbox">
       <ContractCard c={contract} busy={busy} onStart={() => void startFromPromise()} onChange={() => {
         returnToDraft.current = true; clearContract(); setErr(null);
+      }} onAdd={uncertain ? undefined : (term) => {
+        if (newApp) setApp(appName); // the new line must not change the folder name read from the words
+        const empty = new RegExp(`^[ \\t]*${term.replace(/s$/, "s?")}:[ \\t]*(?:\\r?\\n(?=[ \\t]*(?:owner|baseline|deadline|customers|constraints?|exceptions?|reversal|rollback):)|(?=\\s*(?![\\s\\S])))`, "gim"); // an empty line of this term, not a heading over text of its own
+        setText(`${text.replace(empty, "").replace(/\s+$/, "")}\n${term}: `); // one empty line for a term, at the end, where the cursor goes
+        returnToDraft.current = "end"; clearContract(); setErr(null);
       }} startOff={uncertain ? "Check Work for the earlier start." : !scope ? "Checking your sign-in." : can.ok ? null : can.why} queueLine={queueLine} />
       {uncertainNote}
       {recoveryNotice}
@@ -810,7 +864,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       {chips ? (
         <>
           <div className="lk-chips">
-            <Chip label={(asIssue && read.own ? read.choice?.label : chosen?.label) ?? (pick || "A new app")} onClick={() => setWhere(!where)} />
+            <Chip label={(asIssue && read.own ? read.choice?.label : chosen?.label) ?? (pick || "A new app")} expanded={!!where} onClick={() => setWhere(!where)} />
             {onMore ? <Button kind="plain" disabled={busy || uncertain} onClick={() => { keepDraft({ text, pick }); setText(""); onMore(); }}>More options</Button> : null}
             <Button kind="main" type="submit" busy={busy} disabled={!idle || !can.ok} reason={can.ok ? undefined : can.why ?? undefined}>{busy ? "Starting" : "Start"}</Button>
           </div>

@@ -97,10 +97,10 @@ It blocks completion only when `loki verify --fast --diff-base HEAD` exits 1
 
 It allows the stop (fail-open) when: not opted in; the event has
 `stop_hook_active: true` (never loops after one block); `loki`, `git` or a git
-work tree is absent; no tracked file has uncommitted changes; the verifier
+work tree is absent; there is no uncommitted change and no new file; the verifier
 times out (`LOKI_STOP_VERIFY_TIMEOUT`, default 20 s); or it exits with anything
-other than 1 (INCONCLUSIVE is not a block). Untracked new files are outside the
-diff scope, and the fast verifier covers its detector set, not your test suite.
+other than 1 (INCONCLUSIVE is not a block). The fast verifier covers its detector
+set, not your test suite.
 
 ## Configure Claude Code from the CLI
 

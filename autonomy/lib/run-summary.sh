@@ -48,7 +48,7 @@ loki_run_summary() {
         *) if [ -n "$files" ] && [ "$files" != "0" ]; then next="loki undo"; else next="loki doctor"; fi ;;
     esac
 
-    # REQTRACE: requirements with no passing check, from .loki/state/requirements-map.json (written by the Bun runner and engine10).
+    # REQTRACE: requirements with no passing check, from .loki/state/requirements-map.json (written by engine10).
     local unc=""
     if [ -s "$loki_dir/state/requirements-map.json" ]; then
         unc="$(LOKI_RM="$loki_dir/state/requirements-map.json" python3 -I -c "

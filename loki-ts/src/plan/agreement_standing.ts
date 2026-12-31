@@ -10,6 +10,8 @@ export interface AgreementTerms {
 export interface Agreement extends AgreementTerms {
   goal_sha256: string;
   deadline_unread?: string;
+  disputed?: string[];
+  limits?: string[];
   approval?: { state: "approved" | "not_approved_by_person"; via: "terminal" | "queue" | "webhook" | "hub"; at: string };
 }
 /** Readings by condition id. A condition without one is unknown. */

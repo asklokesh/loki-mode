@@ -3,7 +3,8 @@
 // rule when no model answers. New file: record.ts has the health probe only.
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { accessibilityFile, checkAccessibility, type AccessibilityResult } from "./accessibility.ts";
+import { recordDir, repoId } from "../util/repo_record.ts";
+import { accessibilityFile, accessibilityLines, checkAccessibility, type AccessibilityResult } from "./accessibility.ts";
 import { APP_PROOF_DIR, proofOfRun, rerunLine, type LineState } from "../features/app_proof.ts";
 import { judge, type JudgeCtx } from "../features/opus_consult.ts";
 import { NO_BROWSER } from "../util/own_browser.ts";
@@ -13,7 +14,7 @@ import { probeHealth as probe } from "./record.ts";
 import { maskValues, runStep, secretsFor } from "./secrets.ts";
 import type { ErrorsSpec, TargetSpec } from "./targets.ts";
 import type { WriteLine } from "./preview_host.ts";
-import { readField, watchAvailability, watchNumbers, type AvailabilityResult, type NumberResult } from "./watched_numbers.ts";
+import { readField, watchAvailability, seriesOf, watchNumbers, type AvailabilityResult, type NumberResult } from "./watched_numbers.ts";
 
 export interface HealthResult { status: "healthy" | "FAILED_HEALTH" | "unchecked"; url: string | null; http: number | null; attempts: number; note: string }
 export interface ScriptResult { script: string; ok: boolean; exit: number; writes_refused: number; note: string }
@@ -297,18 +298,31 @@ export async function watchErrors(spec: ErrorsSpec | undefined, secrets: Record<
 }
 
 export const liveUrl = (t: TargetSpec, environment: Environment, deployed: string | null): string | null => t.url?.[environment] ?? deployed;
+/** A rollback records the health address it asked as the installation's url, so health_path comes off again before that url is used as the live one. */
+export const installedUrl = (t: TargetSpec, url: string | null): string | null => (url && t.health_path && t.health_path !== "/" && url.endsWith(t.health_path) ? url.slice(0, -t.health_path.length) || url : url);
 export const healthUrl = (t: TargetSpec, live: string | null): string | null => (live ? live.replace(/\/$/, "") + (t.health_path ?? "") || live : null);
 
 /** The accessibility of the live pages, against the prior build. A report only. */
-export function checkLivePages(a: { repoDir: string; target: TargetSpec; environment: Environment; live: string | null; proof: ProofAt | null; logs: string; build: string; env: NodeJS.ProcessEnv }): Promise<AccessibilityResult> {
+export function checkLivePages(a: { repoDir: string; target: Pick<TargetSpec, "name">; environment: Environment; live: string | null; proof: ProofAt | null; logs: string; build: string | null; env: NodeJS.ProcessEnv }): Promise<AccessibilityResult> {
   return checkAccessibility({ repoDir: a.repoDir, live: a.live, proof: a.proof, build: a.build, keep: accessibilityFile(dirname(dirname(a.logs)), JSON.stringify([a.target.name, a.environment])), pageMs: SCRIPT_MS, env: a.env });
+}
+
+/** The same report for a deploy with no target, as lines for a person. Readings are compared by `where`: the command or preview host that put it there. */
+export async function untargetedPages(a: { repoDir: string; where: string; live: string; proof: ProofAt | null; build: string | null; env: NodeJS.ProcessEnv }): Promise<string[]> {
+  try {
+    const logs = linesDir(recordDir(repoId(a.repoDir), a.env), "no-target");
+    const said = accessibilityLines(await checkLivePages({ ...a, target: { name: `no target: ${a.where}` }, environment: "production", logs }));
+    return a.build === null ? ["accessibility: which build answered is not confirmed, so this reading is filed under no commit.", ...said] : said;
+  } catch (e) {
+    return [`accessibility not checked: ${(e as Error).message}`];
+  }
 }
 
 /** Every check, in order. The lines, the scripts and the window run only when the app answers. logs: where what the lines print is kept. */
 export async function checkAfter(a: { repoDir: string; target: TargetSpec; live: string | null; proof: ProofAt | null; logs: string; secrets: Record<string, string>; errors: () => Promise<ErrorsResult>; env?: NodeJS.ProcessEnv }): Promise<AfterDeploy> {
   const env = a.env ?? process.env;
   const health = await probeHealth(healthUrl(a.target, a.live), env);
-  const series = { file: join(dirname(a.logs), "numbers.jsonl"), site: JSON.stringify([a.target.name, a.live]) };
+  const series = seriesOf(dirname(dirname(a.logs)), a.target.name, a.live);
   const watched = async (after: Promise<unknown>, skip?: string): Promise<Pick<AfterDeploy, "numbers" | "availability">> => {
     const spec = a.target.availability;
     const window_s = spec?.window_s ?? (a.target.errors ? a.target.errors.window_s ?? 300 : 0);

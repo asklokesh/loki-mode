@@ -222,6 +222,15 @@ enough to act on, and a version string or an install path would be a leak. It
 NEVER sends paths, versions, hostnames, spec text, or command lines: anything
 but `other` is dropped before it reaches the payload.
 
+### First use attempts on this device
+
+Each attempt to connect this computer to a Hub and to ask a first question is
+noted in `~/.loki/first-use.jsonl`: the step, the start and end times and the
+exit code. No address, question, path or name is included. The file stays on this
+machine and is not sent. A step that has completed once records nothing more, and
+CI records nothing. `loki onboard pilot-summary --this-machine` summarizes it,
+failed and abandoned attempts included. Delete the file to remove the records.
+
 ### First pull request timing on this device
 
 When analytics are enabled, a local start can save a first observation to
@@ -349,7 +358,6 @@ that choice plainly so you can decide whether to opt out.
 
 - The default applies to new events. Loki does not upload past local history.
 - Reports exclude free text and request that PostHog skip IP geolocation.
-- The optional profile form requires a separate submission.
 - Delete local crash reports by removing the files under `.loki/crash/`.
   Removing local data does not delete reports already sent to a service.
 - Payment intake files you supply stay where you put them. `~/.loki/intake-orders/` holds only

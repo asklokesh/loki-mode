@@ -5,9 +5,10 @@ import { createHash } from "node:crypto";
 import { proxyAuthority } from "../../../../loki-ts/src/util/safe_types.ts";
 import { getRetention } from "../db/prune.ts";
 import { readCell } from "../db/unreadable.ts";
-import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
+import { readResult, type RowWords } from "./integrity.ts";
 import type { Database } from "bun:sqlite";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
+import { programKey } from "../../../../loki-ts/src/plan/record.ts";
 
 /** One record. Every field is there for every type, null where it does not apply, so a table has one header. */
 export const FIELDS = ["type", "ts", "org", "id", "actor", "action", "target", "result", "detail", "repo", "issue", "started_by", "session", "trigger", "login_kind", "runner", "provider", "model", "loki_version", "ended_at", "pr_url", "cost_usd"] as const;
@@ -21,7 +22,7 @@ const clean = (v: string | number | null | undefined): string | number | null =>
 const record = (r: Partial<AuditRecord>): AuditRecord => Object.fromEntries(FIELDS.map((f) => [f, clean(r[f])])) as AuditRecord;
 
 // A run is one record when it starts and one when it ends, so a stream never has to send a record twice to say how a run went.
-const RUN = "source_id || '/' || run_id id, org_id org, origin_repo repo, issue_ref issue, actor, started_by, session, \"trigger\", login_kind, runner_id runner, provider, model, loki_version, started_at, ended_at, verdict, tampered, pr_url, cost_usd";
+const RUN = "source_id || '/' || run_id id, org_id org, origin_repo repo, issue_ref issue, actor, started_by, session, \"trigger\", login_kind, runner_id runner, provider, model, loki_version, started_at, ended_at, verdict, tampered, attested, sig_checked, reread, pr_url, cost_usd";
 const runFacts = (r: Raw): Partial<AuditRecord> => ({ org: r.org, id: r.id, actor: r.actor, repo: r.repo, issue: r.issue, started_by: r.started_by, session: r.session, trigger: r.trigger, login_kind: r.login_kind, runner: r.runner, provider: r.provider, model: r.model, loki_version: r.loki_version });
 
 /** The place in a source: the time of a row and its own id, so two rows of one moment are both sent, once. */
@@ -44,7 +45,7 @@ const numbered = (column: string): string => `('' || (1000000000000000 + ${colum
 /** The runs with the time this Hub took one of their events. */
 const runsWith = (type: string): string => `(select r.*, e.received_at from runs r join events e on e.source_id = r.source_id and e.run_id = r.run_id and e.type = '${type}') taken where 1 = 1`;
 const runStart = (r: Raw): Partial<AuditRecord> => ({ ...runFacts(r), type: "run", action: "run.start", ts: r.started_at, target: r.id });
-const runEnd = (r: Raw): Partial<AuditRecord> => ({ ...runFacts(r), type: "run", action: "run.end", ts: r.ended_at, target: r.id, result: r.tampered ? "TAMPERED" : (r.verdict === null ? null : currentLabel(String(r.verdict))), ended_at: r.ended_at, pr_url: r.pr_url, cost_usd: r.cost_usd });
+const runEnd = (r: Raw): Partial<AuditRecord> => ({ ...runFacts(r), type: "run", action: "run.end", ts: r.ended_at, target: r.id, result: readResult(r as unknown as RowWords).word, ended_at: r.ended_at, pr_url: r.pr_url, cost_usd: r.cost_usd });
 const same = (r: Reader): Pick<Source, "happened" | "arrived"> => ({ happened: r, arrived: r }); // rows this Hub writes itself carry the time it wrote them
 const decided = (at: string): Reader => reader(`${RUN_ID} || '/' || seq id, ts, org_id org, actor, origin_repo repo, data`,
   "(select e.source_id, e.run_id, e.seq, e.ts, e.received_at, e.data, r.org_id, r.actor, r.origin_repo from events e join runs r on r.source_id = e.source_id and r.run_id = e.run_id where e.type = 'policy.decided') decided where 1 = 1",
@@ -325,4 +326,165 @@ export function recordFacets(sqlite: Database, org: string | undefined): { peopl
   const newest = SOURCES.filter((s) => s.name === "removal" || s.name === "policy").flatMap((s) => s.happened(sqlite, { org, after: LAST, limit: PAGE, newest: true }).map((x) => x.record));
   const said = (k: "actor" | "action"): string[] => newest.map((r) => r[k]).filter((v): v is string => typeof v === "string" && v !== "");
   return { people: sorted([...names("actor", "actions"), ...names("actor", "runs"), ...said("actor")]), actions: sorted(["run.start", "run.end", ...names("kind", "actions"), ...said("action")]) };
+}
+
+// The trail of one goal: what this Hub holds about one long goal, grouped by what it is. Every record names the table it was read from, and a part with
+// nothing to show is named as a gap. It reads the Hub's own tables only, so what a goal keeps in files on the machine that drives it is a gap too.
+const TRAIL_FIELDS = ["section", "ts", "org", "id", "actor", "action", "target", "result", "detail", "repo", "cost_usd", "source"] as const;
+type TrailRecord = Record<(typeof TRAIL_FIELDS)[number], string | number | null>;
+/** The sections of a trail, in the order they are written; each one with no record is named as a gap. */
+const SECTIONS = ["request", "approval", "run", "pull_request", "deploy", "window", "repair", "lesson", "time", "cost"] as const;
+type Section = (typeof SECTIONS)[number];
+export const isGoalId = (v: string): boolean => /^[0-9a-f]{16}$/.test(v);
+
+const actionSection = (kind: string): Section => {
+  if (kind === "goal.observation_repair" || kind === "goal.correction_reserved" || kind === "goal.correction_armed" || kind === "goal.correction_observed" || kind === "learning.production_repair_authorized") return "repair";
+  if (kind.startsWith("learning.")) return "lesson";
+  if (kind.startsWith("goal.observation")) return "window";
+  if (kind.startsWith("goal.rehearsal")) return "deploy";
+  return kind === "goal.start" || kind === "goal.resume" ? "approval" : "request";
+};
+const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
+const chunks = <T>(xs: readonly T[]): T[][] => Array.from({ length: Math.ceil(xs.length / PAGE) }, (_, i) => xs.slice(i * PAGE, (i + 1) * PAGE));
+const marks = (xs: readonly unknown[]): string => xs.map(() => "?").join(",");
+
+/** `org` undefined is the owner reading every organisation. Every query below is held to it, directly or through a run or a queue item already held to it. */
+function goalRecords(sqlite: Database, org: string | undefined, goal: string): TrailRecord[] {
+  const and = org === undefined ? "" : " and org_id = ?";
+  const own = org === undefined ? [] : [org];
+  const all = (sql: string, ...args: (string | number)[]): Raw[] => sqlite.query(sql).all(...args) as Raw[];
+  const out: TrailRecord[] = [];
+  const gaps: [Section, string][] = [];
+  const add = (section: Section | "goal" | "gap", r: Partial<TrailRecord>): void => {
+    out.push(Object.fromEntries(TRAIL_FIELDS.map((f) => [f, clean(f === "section" ? section : r[f])])) as TrailRecord);
+  };
+
+  // The requests: parts and changes named for the goal, and goal or start items whose words hash to it.
+  const COLUMNS = "id, org_id org, kind, repo, ref, request, change_id, state, result, last_error, held_reason, created_at, finished_at";
+  const items = new Map<string, Raw>();
+  for (const r of all(`select ${COLUMNS} from queue_items where (change_id = ? or ref like ?)${and}`, `program-${goal}`, `part:${goal}:%`, ...own)) items.set(String(r.id), r);
+  const words = (r: Raw): string | null => {
+    const q = readCell(r.request, true) as { brief?: unknown };
+    return str(q.brief);
+  };
+  for (const r of all(`select ${COLUMNS} from queue_items where kind in ('goal', 'start')${and}`, ...own)) {
+    const q = readCell(r.request, true) as { local_goal?: { agreement?: { goal_sha256?: unknown } } };
+    const brief = words(r), pinned = str(q.local_goal?.agreement?.goal_sha256);
+    if (pinned?.slice(0, 16) === goal || (brief !== null && programKey(brief).slice(0, 16) === goal)) items.set(String(r.id), r);
+  }
+
+  const RUNS = `select source_id, run_id, org_id org, origin_repo repo, issue_ref, actor, started_by, started_at, ended_at, wall_s, verdict, tampered, conflict, attested, sig_checked, reread,
+    pr_url, cost_usd, partial_usd, provider, model from runs where`;
+  const runs = new Map<string, Raw>();
+  const keep = (rows: Raw[]): void => { for (const r of rows) runs.set(`${r.source_id}/${r.run_id}`, r); };
+  keep(all(`${RUNS} (goal_id = ? or change_id = ?)${and}`, goal, `program-${goal}`, ...own));
+  for (const ids of chunks([...items.keys()])) keep(all(`${RUNS} started_by in (${marks(ids)})${and}`, ...ids.map((i) => `queue:${i}`), ...own));
+  // a run of the goal can name a queue item nothing above matched: the request it was started by
+  const named = [...new Set([...runs.values()].map((r) => /^queue:(.+)$/.exec(String(r.started_by ?? ""))?.[1]).filter((i): i is string => !!i && !items.has(i)))];
+  for (const ids of chunks(named)) for (const r of all(`select ${COLUMNS} from queue_items where id in (${marks(ids)})${and}`, ...ids, ...own)) items.set(String(r.id), r);
+
+  for (const i of [...items.values()].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))) {
+    const brief = words(i);
+    add("request", { ts: i.created_at, org: i.org, id: i.id, action: `queue.${i.kind}`, target: i.ref, result: i.state, repo: i.repo, source: "queue_items",
+      detail: [brief ?? "The words of the request are not stored on this row.", i.held_reason && `held: ${i.held_reason}`, i.result && `result: ${i.result}`, i.last_error && `last error: ${i.last_error}`].filter(Boolean).join("; ") });
+  }
+
+  // What people and the Hub recorded against those requests and against the goal itself.
+  for (const ids of chunks([`program-${goal}`, ...items.keys()])) {
+    for (const a of all(`select id, ts, org_id org, actor, kind, target, result, detail from actions where target in (${marks(ids)})${and} order by id`, ...ids, ...own)) {
+      add(actionSection(String(a.kind)), { ts: a.ts, org: a.org, id: a.id, actor: a.actor, action: a.kind, target: a.target, result: a.result, detail: a.detail, source: "actions" });
+    }
+  }
+
+  // A saved lesson can propose a regression check; the proposal's id is made from the lesson's.
+  for (const lesson of out.filter((r) => r.action === "learning.production_example")) {
+    const id = `p-${String(lesson.result).slice(0, 16)}`;
+    for (const p of all("select id, org_id org, repo, title, state, decided_by, at from proposals where id = ? and org_id = ?", id, String(lesson.org))) {
+      add("lesson", { ts: p.at, org: p.org, id: p.id, actor: p.decided_by, action: "proposal", target: p.title, result: p.state, repo: p.repo, source: "proposals" });
+    }
+  }
+
+  const unproven = (r: Raw): boolean => !!r.tampered || !!r.conflict;
+  const seen = (r: Raw, table: string): string => (unproven(r) ? `${table} (the run is marked ${r.tampered ? "TAMPERED" : "in conflict"}; its claims are not trusted)` : table);
+  const ordered = [...runs.entries()].sort(([, a], [, b]) => String(a.started_at ?? "").localeCompare(String(b.started_at ?? "")));
+  let unreadable = 0, seconds = 0, timed = 0, usd = 0, priced = 0, partial = 0;
+  const pulls = new Map<string, Raw>();
+  for (const [id, r] of ordered) {
+    const took = typeof r.wall_s === "number" ? r.wall_s : (Date.parse(String(r.ended_at)) - Date.parse(String(r.started_at))) / 1000;
+    const known = !unproven(r) && typeof r.cost_usd === "number";
+    if (Number.isFinite(took)) { seconds += took; timed++; }
+    if (known) { usd += Number(r.cost_usd); priced++; } else if (!unproven(r) && typeof r.partial_usd === "number") partial += r.partial_usd;
+    add("run", { ts: r.started_at, org: r.org, id, actor: r.actor, action: "run", target: r.issue_ref, repo: r.repo, source: seen(r, "runs"),
+      result: readResult(r as unknown as RowWords).word ?? "unknown", cost_usd: known ? r.cost_usd : null,
+      detail: `provider ${r.provider ?? "unknown"}, model ${r.model ?? "unknown"}, ended ${r.ended_at ?? "unknown"}, cost ${known ? "recorded" : "unknown"}` });
+    if (str(r.pr_url)) pulls.set(String(r.pr_url), r);
+    const key = [String(r.source_id), String(r.run_id)] as const;
+    for (const e of all("select seq, ts, type, data from events where source_id = ? and run_id = ? and type in ('policy.decided', 'approval.recorded', 'deploy.recorded') order by seq", ...key)) {
+      const d = readCell(e.data, true) as Record<string, unknown>;
+      if (!str(d.action) && !str(d.environment)) unreadable++;
+      const base = { ts: e.ts, org: r.org, id: `${id}/${e.seq}`, action: String(e.type), repo: r.repo, source: seen(r, "events") };
+      if (e.type === "deploy.recorded") add("deploy", { ...base, target: str(d.environment) ?? "unknown", result: str(d.status) ?? "unknown", detail: [str(d.commit) && `commit ${d.commit}`, str(d.url), str(d.health) && `health ${d.health}`].filter(Boolean).join("; ") || null });
+      else add("approval", { ...base, actor: str(d.approver), target: str(d.action) ?? "unknown", result: str(d.decision) ?? "unknown", detail: str(d.reason) });
+    }
+    for (const a of all("select id, question_sha256, answer, decide, actor, created_at, state, decided_by, decided_at from run_answers where source_id = ? and run_id = ? order by id", ...key)) {
+      add("approval", { ts: a.created_at, org: r.org, id: `answer/${a.id}`, actor: a.actor, action: "run.answer", target: id, result: a.state, repo: r.repo, source: "run_answers",
+        detail: [a.decide ? "left to Loki to decide" : a.answer, a.decided_by && `decided by ${a.decided_by} at ${a.decided_at}`].filter(Boolean).join("; ") });
+    }
+    for (const d of all("select id, item_id, decision, note, actor, created_at from run_decisions where source_id = ? and run_id = ? order by id", ...key)) {
+      add("approval", { ts: d.created_at, org: r.org, id: `decision/${d.id}`, actor: d.actor, action: "run.decision", target: d.item_id, result: d.decision, detail: d.note, repo: r.repo, source: "run_decisions" });
+    }
+    for (const y of all("select receipt_sha256, pr_url, head_sha, actor, created_at from run_ready where source_id = ? and run_id = ?", ...key)) {
+      add("approval", { ts: y.created_at, org: r.org, id: `ready/${id}/${y.receipt_sha256}`, actor: y.actor, action: "run.ready", target: y.pr_url, result: "marked ready", detail: `head ${y.head_sha}`, repo: r.repo, source: "run_ready" });
+    }
+  }
+
+  for (const [url, r] of pulls) {
+    // the state of a pull request is read only when its address is in the run's own repository, so a run cannot name another's and learn about it
+    const repo = String(r.repo ?? "").toLowerCase();
+    const mine = repo !== "" && url.toLowerCase().includes(`/${repo}/`);
+    const cached = mine ? all("select state, merged_at, merge_sha, revert, override, checked_at from pr_outcomes where pr_url = ?", url)[0] : undefined;
+    const was = cached?.state ? cached : mine ? all("select state, merged_at, checked_at from pr_state where pr_url = ?", url)[0] : undefined;
+    add("pull_request", { ts: was?.merged_at ?? null, org: r.org, id: url, action: "pull_request", target: url, result: was?.state ?? "unknown", repo: r.repo,
+      source: seen(r, was ? (was === cached ? "pr_outcomes" : "pr_state") : "runs"),
+      detail: !mine ? "The address is not in the run's repository, so its state is not read." : !was ? "The state was never read from the code host."
+        : [`read ${was.checked_at}`, was.merge_sha && `merge ${was.merge_sha}`, (was.override ?? was.revert) && `revert: ${was.override ?? was.revert}`].filter(Boolean).join("; ") });
+  }
+
+  if (runs.size > 0) {
+    const times = [...runs.values()];
+    const first = (xs: unknown[]): string | null => xs.filter((x): x is string => typeof x === "string").sort()[0] ?? null;
+    const last = (xs: unknown[]): string | null => xs.filter((x): x is string => typeof x === "string").sort().at(-1) ?? null;
+    add("time", { ts: first(times.map((r) => r.started_at)), org, action: "time.runs", target: goal, result: timed === runs.size ? "complete" : "partial", source: "runs, queue_items",
+      detail: `asked ${first([...items.values()].map((i) => i.created_at)) ?? "unknown"}; first run started ${first(times.map((r) => r.started_at)) ?? "unknown"}; last run ended ${last(times.map((r) => r.ended_at)) ?? "unknown"}; `
+        + `run time ${timed > 0 ? `${Math.round(seconds)} s over ${timed} of ${runs.size} runs` : "unknown"}; ${runs.size - timed} runs with no known time` });
+    add("cost", { org, action: "cost.runs", target: goal, result: priced === runs.size ? "complete" : "unknown", cost_usd: priced === runs.size ? usd : null, source: "runs",
+      detail: priced === runs.size ? `${priced} runs, each with a recorded cost` : `${runs.size - priced} of ${runs.size} runs have no known cost, so the total is unknown; `
+        + (priced > 0 || partial > 0 ? `the known part is at least ${usd + partial} USD` : "no part of it is known") });
+  }
+
+  for (const s of SECTIONS) if (!out.some((r) => r.section === s)) gaps.push([s, "No record of this is held on this Hub for the goal. That does not show that none happened."]);
+  gaps.push(["request", "The goal's own record (plan, acceptance lines, questions) is a file on the machine that drives it and is not in this export."]);
+  gaps.push(["window", "The start, end and readings of an observation window are not in this export; only the entry that records it is."]);
+  gaps.push(["lesson", "The text of a saved lesson is not in this export; only the entries that record it are."]);
+  gaps.push(["cost", "Spend outside the listed runs, such as planning on the driving machine, is not in this total."]);
+  if (unreadable > 0) gaps.push(["approval", `${unreadable} stored policy, approval or deploy events could not be read in full.`]);
+  for (const o of org === undefined ? [...new Set(out.map((r) => r.org).filter((o): o is string => typeof o === "string"))] : [org]) {
+    const kept = getRetention(sqlite, o);
+    if (kept.runs !== null || kept.events !== null) gaps.push(["run", `Organisation ${o} removes runs after ${kept.runs ?? "no set number of"} days and events after ${kept.events ?? "no set number of"} days; removed records are not here.`]);
+  }
+
+  const order = (r: TrailRecord): number => SECTIONS.indexOf(r.section as Section);
+  out.sort((a, b) => order(a) - order(b) || String(a.ts ?? "").localeCompare(String(b.ts ?? "")));
+  const body = out.splice(0);
+  add("goal", { org, id: goal, action: "trail", target: goal, source: "request", detail: `${items.size} requests, ${runs.size} runs` });
+  out.push(...body);
+  for (const [section, why] of gaps) add("gap", { org, action: "gap", target: section, result: "not shown", detail: why, source: "export" });
+  return out;
+}
+
+/** One goal's trail as text ready to write. A goal this organisation holds nothing about reads the same as one that never was: every part a gap. */
+export function* goalTrailLines(sqlite: Database, o: { org?: string; goal: string }, format: Format): Generator<string> {
+  const records = goalRecords(sqlite, o.org, o.goal);
+  if (format === "csv") yield `${TRAIL_FIELDS.join(",")}\n`;
+  for (const r of records) yield format === "csv" ? `${TRAIL_FIELDS.map((f) => csvCell(r[f])).join(",")}\n` : `${JSON.stringify(r)}\n`;
 }

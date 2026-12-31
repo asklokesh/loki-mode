@@ -43,6 +43,7 @@ export function PlanText({ plans, environment }: { plans: readonly PlanView[]; e
           <p className="lk-f2">Build <span className="lk-mono">{p.commit.slice(0, 12)}</span></p>
           {p.there ? <p>This build is already there, so there is nothing to do.</p> : p.changes.length > 0 ? <div role="list">{p.changes.map((c, i) => <div role="listitem" key={i}>{c}</div>)}</div> : <p>This move changes nothing the plan can name.</p>}
           {p.note ? <p>{p.note}</p> : null}
+          {p.exposure ? <p>{p.exposure}</p> : null}
           <p className="lk-f3 lk-sm">{triedLine(p.tried)}</p>
           {p.unsupported ? <Note tone="bad">This move is not made from the Hub for this app. A person with a terminal on the Hub's computer makes it.<details><summary>The command</summary><Say text={`\`loki deploy to ${p.environment} --target ${p.target}\``} /></details></Note> : !p.ok ? <Note tone="bad">The plan is not ready, so nothing can be put there yet.</Note> : (p.blocked ?? []).length > 0 ? <div role="list">{p.blocked!.map((b, i) => <Note key={i} tone="bad">{b[0]!.toUpperCase() + b.slice(1)}.</Note>)}</div> : null}
         </div>

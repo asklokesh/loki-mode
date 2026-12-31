@@ -180,7 +180,7 @@ function perFileRunnerCount(out: string): number | null {
   return m ? +m[1]! + +m[2]! + +(m[3] ?? 0) : null;
 }
 /** FC-69: the ONE ANSI stripper every tool-output parser reads through (CSI, 8-bit CSI, OSC; CRLF folded to LF). */
-export const stripAnsi = (s: string): string => s.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/(?:\u001b\[|\u009b)[0-9;?]*[ -\/]*[@-~]/g, "").replace(/\r\n?/g, "\n");
+export const stripAnsi = (s: string): string => s.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/(?:\u001b\[|\u009b)[0-9;?]*[ -\/]*[@-~]/g, "").replace(/\u001b[()][0-9A-Za-z]/g, "" /* the character set half of a terminfo reset, which older rustup prints between "error:" and its words */).replace(/\r\n?/g, "\n");
 /** The runner's own trailer: the last 12 non-empty lines. Earlier lines are test output and never a summary (forged-summary guard, M1). */
 const tailLines = (out: string): string[] => out.split("\n").filter((x) => x.trim()).slice(-12);
 /** A line shaped like a summary that testCount reads, wherever it stands. A stream holding one is never ignored beside the other stream's count. */
@@ -1110,12 +1110,15 @@ export function lineVerdict(out: string, ok: boolean, file: string, runner: stri
   if (fails) return { result: "fail", count: LINE_FALLBACK_COUNT };
   return ok && passes > 0 ? { result: "pass", n: passes, count: LINE_FALLBACK_COUNT } : null;
 }
+/** True when rustup's error is all that ran: nothing on stdout, its "error:" line comes first, and no line is cargo's own report of a target that ran. A failing test can print rustup's words. */
+const rustupSpokeAlone = (text: string, stdout = ""): boolean => { const l = text.split("\n").filter((x) => x.trim() && !/^(?:info|warning): /.test(x)); return !stdout.trim() && /^error: /.test(l[0] ?? "") && !l.some((x) => /^error: (?:(?:test|doctest|bench) failed|\d+ targets? failed)|^running \d+ tests?\b/.test(x)); };
 /** One attempt of one check. static = lint/typecheck/scan (exit code decides, no count). test = a test runner: pass needs n>0. */
 export function classifyCheck(i: ClassifyInput): Classified {
   if (i.missing) return { result: "not_run", reason: "tool not found on PATH" };
   if (i.cut) return { result: "not_run", reason: "timed out or aborted" };
   if (i.kind === "static") return { result: i.ok ? "pass" : "fail" };
   const text = stripAnsi(i.out);
+  if (!i.ok && spawnFailedTool(text, 1) === "cargo" && rustupSpokeAlone(text, i.streams?.stdout)) return { result: "not_run", reason: `cargo could not be started${installHint("cargo", text)}` }; // rustup had no toolchain to start: the full suite names the command that fixes it and never reads as a failed test
   // Go: the count comes from text a test can forge, so it is never trusted. Exit 0 is never a pass from parsing; a failed run is a
   // fail only when the output shows real failure evidence, else unconfirmed. A parse problem never fails the code and never passes.
   if (i.runner === "go") { // chosen from the command, never from output text a test can print
@@ -2627,9 +2630,10 @@ export function spawnFailedTool(out: string, exitCode: number | null): string | 
   if (sandboxRefused(out, exitCode)) return SANDBOX_HOLD; // the command never began: never a code failure
   const t = stripAnsi(out), lines = t.split("\n").filter((l) => l.trim() !== "" && !UV_PROGRESS.test(l)); // uv's own setup lines are not the tool's output
   if (lines.length > 6) return null;
-  if (/^error: (?:rustup could not choose a version of cargo|no override and no default toolchain|toolchain '[^'\n]+' is not installed|'cargo' is not installed for the toolchain)/m.test(t)) return "cargo"; // rustup's cargo is on PATH and has no toolchain to start
+  if (/^error: (?:rustup could not choose a version of cargo|no override and no default toolchain|toolchain '[^'\n]+' is not installed|custom toolchain '[^\n]+' specified in override file '[^\n]+' is not installed|'cargo' is not installed for the toolchain)/m.test(t)) return "cargo"; // rustup's cargo is on PATH and has no toolchain to start
+  if (/^info: syncing channel updates for /.test(lines.find((l) => !l.startsWith("warning: ")) ?? "") && lines.every((l) => /^(?:info|warning|error|help|note): /.test(l)) && /^error: (?:could not download |no release found for )/m.test(t)) return "cargo"; // rustup tried to fetch the named toolchain first and could not: cargo never ran
   const uv = /^\s*error: Failed to spawn: `([^`]+)`/m.exec(t); if (uv) return uv[1]!;
-  const sh = exitCode === 127 ? /^(?:\S*sh: (?:line \d+: )?)?([\w.+-]+): (?:command )?not found\s*$/m.exec(t) : null; if (sh) return sh[1]!;
+  const sh = exitCode === 127 ? /^(?:(?:\S*sh|loki-check): (?:line \d+: )?)?([\w.+-]+): (?:command )?not found\s*$/m.exec(t) ?? /^timeout: failed to run command ['\u2018]([\w.+-]+)['\u2019]: No such file or directory\s*$/m.exec(t) : null; if (sh) return sh[1]!; // loki-check and timeout: a container check whose tool is not in the image
   const en = /\bspawn ([\w./+-]+) ENOENT\b/.exec(t); return en ? en[1]! : null;
 }
 /** NOT-STARTED: true when `out`, printed by a tool that ran in `cwd`, names a file of the repository (`files`: its paths, relative to `repoDir`) or gives a line and column in a
@@ -2902,8 +2906,8 @@ export function declaredNodeLauncher(dir: string, env: NodeJS.ProcessEnv = proce
 const nodeArgv = (l: { launcher: string[] }, args: string[]): [string, string[]] => l.launcher[0] === "node" ? ["node", [...l.launcher.slice(1), ...args]] : ["npx", ["--no-install", ...l.launcher, ...args]];
 // Command shapes exactly as ENGINE.md section 8's table names them per runner (npm/cargo are
 // "coarse": no per-file selection; go runs per package dir, also coarse below that grain).
-export function runnerCmd(t: TestRef, repoDir: string): [string, string[], Interpreter?] {
-  const own = BUILD_TOOL_RUNNERS.has(t.runner) ? repoTestCommand(repoDir) : null; if (own) return ["bash", ["-c", own]]; // R02: the repo's committed verify.test_command
+export function runnerCmd(t: TestRef, repoDir: string, declaredIn = repoDir): [string, string[], Interpreter?] {
+  const own = BUILD_TOOL_RUNNERS.has(t.runner) ? repoTestCommand(declaredIn) : null; if (own) return ["bash", ["-c", own]]; // R02: the repo's committed verify.test_command
   switch (t.runner) {
     case "pytest": {
       const [cmd, interpreter, pre] = resolveTool(repoDir, "python", "python3", "python", "pytest");
@@ -3077,10 +3081,26 @@ export function diffTestConfig(root: string, baseSha: string, changed: string[],
     return { vitestConfig: file, globals };
   } catch { return unavailable(); }
 }
+const ROOT_BUILD_FILES: Partial<Record<RunnerName, readonly string[]>> = { maven: ["pom.xml"], gradle: ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"], dotnet: [] };
+/** True when the root's Maven or Gradle build runs this package: its own command names it in the root reactor or build. A module the root does not list runs
+ *  in its own folder, or a same-named class elsewhere could pass in its place. */
+function rootRuns(runner: RunnerName, site: ReturnType<typeof siteFor>): boolean {
+  if (!site) return true;
+  const cmd = site.pkg.commands.test?.cmd ?? "";
+  if (runner !== "maven") return cmd.includes(`:${site.root.replaceAll("/", ":")}:`);
+  const pom = / -f (\S+) -pl /.exec(cmd)?.[1];
+  return !!pom && join(site.root, pom) === "pom.xml";
+}
 export function commandFor(t: TestRef, repoDir: string, api?: ProjectApi | null, vitestConfig?: string): { cwd: string; cmd: string; args: string[]; argv: string[]; interpreter?: Interpreter; pkgRoot: string } {
-  const found = siteFor(api, repoDir, t.path) ?? (t.runner === "vitest" ? ownVitestSite(repoDir, t.path) : null), site = found && t.runner === "vitest" && rootProjectsBreakSite(repoDir, found) ? null : found;
+  const rootBuild = !!ROOT_BUILD_FILES[t.runner] && (t.runner === "dotnet" || // `dotnet test` takes the project's path, so it runs from the root
+    (ROOT_BUILD_FILES[t.runner]!.some((f) => existsSync(join(repoDir, f))) && rootRuns(t.runner, siteFor(api, repoDir, t.path)))); // else the root build resolves sibling modules and the committed wrapper
+  const found = rootBuild ? null : siteFor(api, repoDir, t.path) ?? (t.runner === "vitest" ? ownVitestSite(repoDir, t.path) : null), site = found && t.runner === "vitest" && rootProjectsBreakSite(repoDir, found) ? null : found;
   const base = site?.cwd ?? repoDir, rel = site?.file ?? t.path, mod = t.runner === "go" ? goModDir(base, rel) : base; // go resolves the module from the cwd: a go.mod below the base needs the run to start there
-  const [cmd, args, interpreter] = runnerCmd(mod === base ? (site ? { runner: t.runner, path: site.file } : t) : { runner: t.runner, path: relative(mod, join(base, rel)) }, mod === base ? repoDir : mod);
+  const [cmd, args, interpreter] = runnerCmd(mod === base ? (site ? { runner: t.runner, path: site.file } : t) : { runner: t.runner, path: relative(mod, join(base, rel)) }, BUILD_TOOL_RUNNERS.has(t.runner) || t.runner === "go" ? mod : repoDir, repoDir); // a build tool and go read the files of the folder they run in; the root still says what was committed or declared
+  // A module run from the root stays scoped to that module: a same-named test class elsewhere must not stand in for it, nor a sibling with no match fail it.
+  const listed = rootBuild && t.runner !== "dotnet" && cmd !== "bash" ? siteFor(api, repoDir, t.path) : null;
+  if (listed && t.runner === "maven") args.push("-pl", listed.root, "-am");
+  if (listed && t.runner === "gradle") args.splice(0, 2, `:${listed.root.replaceAll("/", ":")}:cleanTest`, `:${listed.root.replaceAll("/", ":")}:test`);
   // REPO-GUIDES: the way this package's own guide says to run one test file (project_model/guides.ts); a build-tool stack keeps its committed verify.test_command.
   const generic = [cmd, ...args].join(" "), guided = mod === base && !BUILD_TOOL_RUNNERS.has(t.runner);
   const doc = guided ? guideFile(base, t.runner, rel, generic, repoDir) : null;
@@ -3162,7 +3182,9 @@ export function briefGroups<C extends { name: string; cmd: string; first_error?:
     return failureGroup(c, x, isSuite(c));
   });
   const prevNames = (quick?.prev?.blocking_checks as string[] | undefined) ?? [], prevGroups = (quick?.prev?.failures_grouped as FailureGroup[] | undefined) ?? [];
-  prevNames.forEach((n, i) => { const g = prevGroups[i]; if (g && quick && !quick.ran.has(n)) { names.push(n); groups.push({ ...g, carried: true, sample: `${g.sample.split("\n")[0]}\n(not rerun since the fix; it runs again once the checks above pass)` }); } });
+  // by name, never by position: a filtered list of groups no longer lines up with the names (failureSignature puts the name first; the longest name wins); a signature that names no check (a withheld group's first word) keeps its place
+  const owner = (sig: string): string | undefined => prevNames.filter((n) => sig === n || sig.startsWith(`${n} `)).sort((a, b) => b.length - a.length)[0];
+  prevNames.forEach((n, i) => { const at = prevGroups[i], g = prevGroups.find((x) => owner(x.signature) === n) ?? (at && owner(at.signature) === undefined ? at : undefined); if (g && quick && !quick.ran.has(n)) { names.push(n); groups.push({ ...g, carried: true, sample: `${g.sample.split("\n")[0]}\n(not rerun since the fix; it runs again once the checks above pass)` }); } });
   return { groups, names };
 }
 /** WALL-FAILOUT: the run-dir file holding the last Wall run's failing output (verify.ts writeWallFailureTail; a failed Wall-only delivery puts it back). */

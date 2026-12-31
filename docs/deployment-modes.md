@@ -1,0 +1,31 @@
+# Which way to run Loki
+
+Four ways, side by side. You host every one of them: a managed service is not offered.
+
+- **Laptop**: one person, one computer.
+- **Team**: one Hub on a server you own, with a runner or queue workers.
+- **Kubernetes**: the Helm charts.
+- **Disconnected**: no route to the internet. This is a condition you put on a machine or a cluster, not a separate product.
+
+Each filled cell names the file it comes from, as a path from the repository root. "not shown" means no file here backs a claim for that cell.
+
+| | Laptop | Team | Kubernetes | Disconnected |
+|---|---|---|---|---|
+| **How you start it** | `loki dashboard` opens the Hub. `docs/DEPLOYMENT.md`. `loki start` builds. `README.md` | A Hub and a runner with Docker Compose. `deploy/hub/compose.yaml` | `deploy/helm/control-plane` is the Hub alone. `docs/control-plane-container.md`. `deploy/helm/autonomi` is the Hub with workers. `deploy/helm/autonomi/values.yaml` | Set `LOKI_AIRGAP=true`. `docs/air-gapped.md`. On Kubernetes, layer the air-gapped values on the enterprise values. `deploy/helm/autonomi/values-airgap.yaml` |
+| **Who reaches the Hub** | This computer: it listens on loopback unless told otherwise. `packages/control-plane/src/server/serve.ts` | Other machines, once you publish the port or share the Hub. They sign in. `docs/DEPLOYMENT.md` | A Service, with an Ingress when you turn it on. `docs/control-plane-container.md`. The enterprise values allow no Ingress. `deploy/helm/README.md` | With the air-gapped values: no Ingress, on top of the enterprise values. `deploy/helm/autonomi/values-enterprise.yaml`. Other setups: not shown |
+| **Where records are kept** | A SQLite file, `~/.loki/control/control.db`. `loki-ts/src/commands/control.ts` | SQLite on a volume, or Postgres. `deploy/hub/compose.yaml` | SQLite on a claim with one Hub, or an external Postgres for several. `deploy/helm/README.md` | With the air-gapped values: SQLite on a claim, inherited from the enterprise values. `deploy/helm/autonomi/values-enterprise.yaml`. Other setups: not shown |
+| **People and sign-in** | The browser on this computer stays signed in. `docs/DEPLOYMENT.md` | An owner token, then invites or company sign-in. `deploy/hub/compose.yaml` | The token comes from a Secret you name. People use invites or company sign-in. `deploy/helm/README.md` | Company sign-in with no internet route: not shown |
+| **Where builds run** | On your computer. `docs/DEPLOYMENT.md` | On a runner or on queue workers, not in the Hub. `docs/runner.md`, `docs/control-plane-container.md` | In worker pods, when you install workers. `deploy/helm/autonomi/values.yaml` | On a machine or cluster that can reach your own model. The air-gapped values install no worker unless you turn one on. `deploy/helm/autonomi/values-airgap.yaml` |
+| **What walls each job** | With Claude Code, nothing by default: sessions are processes on your computer. `--isolation container` asks for a container. Other providers run only in a container. `loki-ts/src/runner/providers.ts` | A runner or queue worker walls nothing by default either: `LOKI_ISOLATION=container` asks for a container. It records where each session ran. `loki-ts/src/runner/box/open.ts`. With the compose runner as shipped, sessions run in the runner itself. `docs/runner.md` | Sessions run in the worker pod, and enabling boxes does not move them. `docs/runtime.md`. `serverless` runs one Job per queue item; `deployment` pods take items one after another. `deploy/helm/autonomi/values.yaml`, `deploy/helm/autonomi/templates/keda-scaledjob.yaml`, `deploy/helm/autonomi/templates/deployment-worker.yaml`. A stronger runtime class is optional. `deploy/helm/autonomi/values.yaml` | As for the machine or cluster it runs on. A wall specific to disconnected use: not shown |
+| **What has to be reachable** | A model provider; the code host for issues and pull requests. `docs/air-gapped.md` | The workers need a git credential and a model credential; the Hub holds no model key. `docs/DEPLOYMENT.md`, `docs/control-plane-container.md` | With the NetworkPolicy on and no egress list of your own, workers reach DNS, the Hub and port 443 on public addresses. `deploy/helm/README.md` | A model you host is the one required connection. `docs/air-gapped.md`. `LOKI_AIRGAP=true` does not block code host, package or other feature traffic, so use a firewall. `docs/air-gapped.md` |
+| **Stopping work** | `loki stop <run id>`. `docs/runner.md` | Stop from the Hub, the command line, chat or the tracker. `docs/runner.md` | Stop on the Hub cancels the queue item. `docs/DEPLOYMENT.md`. Stopping boxes needs the rights described in `docs/runtime.md` | not shown |
+| **When the machine or pod is lost** | not shown | A restarted runner goes on with the work it held; a lost one's work returns to the queue when its lease ends. `docs/runner.md` | Job mode starts a new pod on the same volume; queue workers' items are leased again and the run starts again. `deploy/helm/README.md` | not shown |
+| **Backup and restore** | `loki control backup` and `loki control restore`; the copy carries the Hub's receipts, logs, pictures and proof pages beside it. `loki-ts/src/commands/backup.ts` | The same for a file store; a database server uses its own dump tool, then `loki control restore --loaded`. `docs/control-plane-container.md` | Written steps for the chart's SQLite claim; they list what the copy does not hold. `deploy/helm/README.md` | not shown |
+| **Proven on real infrastructure** | not shown | not shown. The runner page says what has not been run. `docs/runner.md` | not shown. The charts have not been installed on a real cluster. `docs/DEPLOYMENT.md` | not shown. No build has been run disconnected. `deploy/helm/autonomi/values-airgap.yaml` |
+
+## Choosing
+
+- Working alone: start with the laptop. Nothing else has to be set up.
+- Several people, or work that goes on while laptops are closed: the team setup. See [runner.md](runner.md).
+- You already run a cluster and want the Hub or workers on it: Kubernetes. Read [Runs in pods](DEPLOYMENT.md#runs-in-pods) and [runtime.md](runtime.md) first.
+- Code that cannot leave your network: read [air-gapped.md](air-gapped.md) and run `loki doctor --airgap` before anything else.

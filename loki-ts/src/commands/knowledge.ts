@@ -26,7 +26,7 @@ export const LAYER_USAGE = `Across repositories, trackers and documents:
        loki knowledge sources                  what is connected, how fresh it is, who owns it, which repository calls which
        loki knowledge find <${FIND.join("|")}> <words> [--source <name>] [--limit <n>] [--all] [--as <account>] [--run-as <account>]
        loki knowledge fact <text> --at <path>#<symbol> [--source <name>] [--check <command>]   write down a fact, or a rule with a command that shows it holds
-                   [--owner <name>] [--review-by <YYYY-MM-DD>] [--expires <YYYY-MM-DD>]   who answers for it, and the last day a run is given it (refused until the store has these columns)
+                   [--owner <name>] [--review-by <YYYY-MM-DD>] [--expires <YYYY-MM-DD>]   who answers for it, and the last day a run is given it
        loki knowledge confirm <id>             say that a stale fact is still true of the code as it is now
        loki knowledge drift                    documents that no longer match the code
        loki knowledge report [<name>]          what the last sync found different in who can read what
@@ -240,7 +240,11 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     const source = k.connect(word, { scip: p.flags.get("--scip") ?? [], ...(hours ? { ttl_s: Math.round(Number(hours) * 3600) } : {}), ...(traces ? { traces } : {}) });
     const r = await k.sync(source);
     if (json) out(JSON.stringify(r));
-    else syncLines(r).forEach(out);
+    else {
+      syncLines(r).forEach(out);
+      // a folder name may hold a space or another character a shell reads
+      if (r.ok) out(`Next: loki knowledge find text <words> --source ${/^[\w./@-]+$/.test(source.name) ? source.name : `'${source.name.replaceAll("'", `'\\''`)}'`}`);
+    }
     return r.ok ? 0 : 1;
   }
   if (sub === "sync") {
@@ -278,7 +282,7 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     const s = pick(k, word);
     if (!s) return fail(`no source named ${word ?? "(none given)"}; see: loki knowledge sources`);
     k.remove(s);
-    out(`Removed ${s.name}: its items, its index and its record of who can read it. Nothing outside Loki was changed.${s.kind === "code" ? " It stays disconnected until you add it again with loki knowledge add." : ""}`);
+    out(`Removed ${s.name}: its items, its index and its record of who can read it. Nothing outside Loki was changed.${s.kind === "code" ? " It stays disconnected until you add it again with loki knowledge add, and the Hub drops it from its repository list unless runs name it." : ""}${s.kind === "code" && !s.config.kept ? ` The folder ${s.location} was not touched.` : ""}`);
     return 0;
   }
   if (sub === "find") {

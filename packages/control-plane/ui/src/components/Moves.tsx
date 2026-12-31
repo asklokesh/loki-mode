@@ -110,7 +110,7 @@ export function useHasMove(repo: string): boolean | null {
 /** The Move tab of one repository: the assessment is step 1, then the moves. */
 export function MoveTab({ repo }: { repo: string; folder: boolean }) {
   return (
-    <div className="lk-scroll" tabIndex={0} aria-label="Moving this repository"><div className="lk-pad">
+    <div className="lk-scroll" tabIndex={0} role="group" aria-label="Moving this repository"><div className="lk-pad">
       <Assessment key={repo} repo={repo} />
       <EdgeMoves key={`edge:${repo}`} repo={repo} />
       <Moves quiet repo={repo} />

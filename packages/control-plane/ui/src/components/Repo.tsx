@@ -14,6 +14,7 @@ import { HolesLine } from "./Holes";
 import { Icon } from "./Icon";
 import { KnowledgeLine } from "./Knowledge";
 import { OrgReady } from "./OrgReady";
+import { RepoLevel } from "./RepoLevel";
 import { VerifySetupView } from "./VerifySetup";
 import { LabelWord, StateWord } from "./LabelWord";
 import { Delivery, hasLocalRehearsalLearning } from "./Learning";
@@ -266,6 +267,6 @@ export function Repo({ name, tab = "work", part = null, folder = false, onShowWo
   const scanRepo = !folder && tab === "about" ? readinessRepo.exec(name) : null;
   return <RepoView name={name} d={{ ...d, work: seen?.rows ?? null, totals: seen?.totals, workErr: list.error, unread: [...(lost.extra ? ["how many pieces are proven and merged lately"] : []), ...(lost.imported ? ["runs imported from another machine"] : [])] }} tab={tab} part={part} folder={folder} onShowWork={onShowWork} onHandIn={onHandIn} hasMove={hasMove} asOf={live ? null : asOf} onMore={list.hasMore && !list.loading ? list.more : undefined} onRetry={() => { setAgain((n) => n + 1); list.retry(); }}
     wide={tab === "work" && !folder ? <WideForRepo repo={name} /> : null}
-    readiness={scanRepo ? <OrgReady repo={scanRepo[2]} host={scanRepo[1]?.toLowerCase()} /> : null}
+    readiness={scanRepo ? <><RepoLevel repo={scanRepo[2]!} /><OrgReady repo={scanRepo[2]} host={scanRepo[1]?.toLowerCase()} /></> : null}
     issues={folder ? <Empty icon="list" title="No issues to list">Loki recorded no GitHub repository for this folder, so it has no issues to list.</Empty> : issuesCard(name)} />;
 }

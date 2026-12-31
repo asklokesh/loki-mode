@@ -4,12 +4,16 @@
 import type { ChangeSearch } from "../engine10/stages/seal.ts";
 import { plainOf } from "../runner/crash.ts";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { looseCommit } from "../engine10/stages/verify.ts";
+import { baseDepsLinker, baseDepsView, mergeState } from "../util/base_guard.ts";
 import { judgeJsonOutcome } from "../runner/sdk_invoker.ts";
 import { resolveLabelModel } from "../util/claude_model.ts";
 import { label, type ProofBlock, proofBlock, type Verified } from "../util/label_gate.ts";
 import { lokiDir, REPO_ROOT } from "../util/paths.ts";
+import { cleanQuoted } from "../util/redact.ts";
 import { getVersion } from "../version.ts";
 import { bootGate } from "./boot_gate.ts";
 import { onPath } from "./gate_run.ts";
@@ -59,7 +63,11 @@ function parse(args: readonly string[]): Options | number {
       if (!v || v.startsWith("--")) return usage(`${a} needs a value`);
       if (a === "--base") o.base = v;
       else if (a === "--out") o.out = v;
-      else o.blockOn = v.toLowerCase().split(",").map((s) => s.trim()).filter(Boolean);
+      else {
+        o.blockOn = v.toLowerCase().split(",").map((s) => s.trim()).filter(Boolean);
+        const unknown = o.blockOn.filter((s) => !["critical", "high", "medium", "low", "none"].includes(s));
+        if (unknown.length || !o.blockOn.length) return usage(`--block-on takes critical, high, medium, low or none, not '${unknown.join(",") || v}'`);
+      }
     }
     else if (a === "--no-llm") o.noLlm = true;
     else if (a === "--json") o.json = true;
@@ -88,6 +96,8 @@ interface Diff {
   names: string[];
   insertions: number;
   deletions: number;
+  /** git could not list what changed: that is no empty change */
+  unlisted?: boolean;
 }
 
 const tip = (ref: string): string | null => git(["rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"]);
@@ -120,7 +130,13 @@ function diffAgainst(base: string): Diff {
     return d;
   }
   const diff = ["-c", "diff.relative=false", "diff"];
-  d.names = (git([...diff, "--name-only", "-z", d.mergeBase, d.head]) ?? "").split("\0").filter(Boolean); // -z: no name is put in quotes, so every file is found
+  const listed = git([...diff, "--name-only", "-z", d.mergeBase, d.head]);
+  if (listed === null) {
+    d.unlisted = true;
+    log(`git could not list what changed since ${d.mergeBase}; nothing was checked (inconclusive)`);
+    return d;
+  }
+  d.names = listed.split("\0").filter(Boolean); // -z: no name is put in quotes, so every file is found
   for (const l of (git([...diff, "--numstat", d.mergeBase, d.head]) ?? "").split("\n")) {
     const [ins, del] = l.split("\t").map(Number);
     d.insertions += ins || 0;
@@ -159,7 +175,7 @@ function verdictOf(d: Diff, f: Findings, blockOn: readonly string[]): { verdict:
   if (f.found.some((x) => x.severity !== "Info" && blockOn.includes(x.severity.toLowerCase()))) return { verdict: "BLOCKED", exit: EXIT.BLOCKED };
   if (f.found.some((x) => x.severity !== "Info")) return { verdict: "CONCERNS", exit: EXIT.CONCERNS };
   if (!d.inGit) return { verdict: "CONCERNS", exit: EXIT.BLOCKED };
-  if (d.resolved && d.names.length === 0) return { verdict: "CONCERNS", exit: EXIT.ERROR };
+  if (d.unlisted || (d.resolved && d.names.length === 0)) return { verdict: "CONCERNS", exit: EXIT.ERROR };
   if (!d.resolved || f.rows.some((g) => g.status === "inconclusive")) return { verdict: "CONCERNS", exit: EXIT.CONCERNS };
   return { verdict: "VERIFIED", exit: EXIT.VERIFIED };
 }
@@ -168,7 +184,8 @@ function verdictOf(d: Diff, f: Findings, blockOn: readonly string[]): { verdict:
 async function checksOf(d: Diff, report: (scope: ChangeSearch) => void, passedRunner?: string): Promise<ProofBlock> {
   const top = git(["rev-parse", "--show-toplevel"]);
   // A suite selected from a subdirectory cannot attest to tests discovered from the repository root.
-  if (!top || !passedRunner || git(["rev-parse", "--show-cdup"]) !== "") return proofBlock([]);
+  if (top && git(["rev-parse", "--show-cdup"]) !== "") return { ...proofBlock([]), why: "no test was run on the code before the change: run loki verify from the repository's top folder" };
+  if (!top || !passedRunner) return proofBlock([]);
   const { changeChecks, maskProof } = await import("../engine10/stages/seal.ts");
   try {
     return maskProof(proofBlock(await changeChecks(top, d.mergeBase, d.head, join(top, ".loki"), report, passedRunner)));
@@ -176,6 +193,42 @@ async function checksOf(d: Diff, report: (scope: ChangeSearch) => void, passedRu
   catch (e) {
     log(`the tests could not be run on ${d.mergeBase.slice(0, 12)}: ${(e as Error).message}`);
     return proofBlock([]);
+  }
+}
+
+// ---- the merge with a base that has moved on ----
+/** What lands is HEAD merged with the base tip. When the base holds commits HEAD lacks, the build and the tests run again on that merge, in a worktree of
+ *  its own; a merge that cannot be made or checked holds the label. */
+async function mergeGate(d: Diff, f: Findings): Promise<void> {
+  const top = git(["rev-parse", "--show-toplevel"]);
+  const at = `HEAD ${d.head.slice(0, 12)} merged with ${d.base} at ${d.baseTip.slice(0, 12)}`;
+  const held = (why: string): void => f.gate("merge_result", "inconclusive", "git", `${d.base} has moved on since this branch left it and ${why}, so nothing shows that the change holds there.`);
+  if (!top) return held("the repository could not be read");
+  const ms = mergeState(top, d.head, d.baseTip);
+  if (ms.state === false) return held(`the two do not merge (${ms.conflicts.length} conflicting file${ms.conflicts.length === 1 ? "" : "s"})`);
+  const commit = ms.state === true && ms.tree ? looseCommit(top, ms.tree, [d.baseTip, d.head], "loki: the merge result, for its checks") : null;
+  if (!commit) return held("the merge could not be built");
+  const root = mkdtempSync(join(tmpdir(), "loki-verify-merge-")), wt = join(root, "wt");
+  try {
+    if (git(["-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", wt, commit]) === null) return held("the merge could not be checked out");
+    const tree = join(wt, git(["rev-parse", "--show-prefix"]) ?? "");
+    const link = baseDepsLinker(wt, top), view = baseDepsView(wt, top);
+    for (const dir of new Set([wt, tree])) if (!link(dir)) view(dir);
+    const got = new Findings();
+    const c = { tree, top: wt, mergeBase: d.baseTip, names: d.names };
+    await buildGate(c, got);
+    await testsGate(c, got);
+    const red = got.rows.filter((r) => r.status === "fail").map((r) => r.gate);
+    if (red.length > 0) {
+      f.gate("merge_result", "fail", "git", `${red.join(" and ")} failed on ${at}`);
+      f.finding("High", "merge_result", "deterministic:merge", "", `The ${red.join(" and ")} check fails on ${at}. Update the branch from ${d.base} and run loki verify again.`);
+    }
+    else if (got.rows.some((r) => r.status === "inconclusive") || !got.rows.some((r) => r.gate === "tests" && r.status === "pass")) held("no test result could be confirmed on the merge of the two");
+    else f.gate("merge_result", "pass", "git", `build and tests checked on ${at}`);
+  }
+  finally {
+    git(["worktree", "remove", "--force", wt]);
+    rmSync(root, { recursive: true, force: true });
   }
 }
 
@@ -329,6 +382,21 @@ function explain(e: Evidence): string[] {
   ];
 }
 
+/** What keeps the change from VERIFIED, on the terminal: each finding, then each check that could not finish. The text comes from the repository. */
+function openLines(e: Evidence): string[] {
+  const plain = (s: string): string => cleanQuoted(s.split("\n")[0] ?? "", 200);
+  // What a command or a source line printed stays in the report: pattern redaction cannot clean a cut piece of it for a terminal or a CI log.
+  const said = (f: Evidence["findings"][number]): string => ["build", "tests", "runtime"].includes(f.category)
+    ? `${e.deterministic_gates.find((g) => g.gate === f.category)?.summary ?? "did not pass"}; the output is in report.md`
+    : f.category === "functionality" ? (f.message.split(". (")[0] ?? "") : f.message;
+  const found = e.findings.filter((f) => f.severity !== "Info").sort((a, b) => Number(b.blocking) - Number(a.blocking));
+  return [
+    ...found.slice(0, 20).map((f) => `  ${f.blocking ? "blocks: " : ""}${f.severity} ${plain(f.file ?? f.category)}: ${plain(said(f))}`),
+    ...(found.length > 20 ? [`  and ${found.length - 20} more findings, all in report.md`] : []),
+    ...e.deterministic_gates.filter((g) => g.status === "inconclusive" && g.gate !== "checkout").map((g) => `  not checked: ${g.gate}: ${plain(g.summary ?? "")}`),
+  ];
+}
+
 // ---- --hosted ----
 /** Adds the embedded engine's own reading under "hosted". The verdict stays as it is, and an engine that does not answer changes nothing. */
 function hosted(e: Evidence, path: string, base: string): string | null {
@@ -380,9 +448,12 @@ function checkFresh(out: string): number {
   if (!existsSync(path)) return no(`no evidence at ${path}; run 'loki verify' first`, "no evidence");
   const head = git(["rev-parse", "HEAD"]);
   if (!head) return no("not inside a git repository; cannot check freshness", "no git HEAD");
-  let subject: Partial<Evidence["subject"]> | undefined;
+  let subject: Partial<Evidence["subject"]> | undefined, recorded = "", onMerge = false;
   try {
-    subject = (JSON.parse(readFileSync(path, "utf8")) as Partial<Evidence>).subject;
+    const kept = JSON.parse(readFileSync(path, "utf8")) as Partial<Evidence>;
+    subject = kept.subject;
+    onMerge = Array.isArray(kept.deterministic_gates) && kept.deterministic_gates.some((g) => g?.gate === "merge_result" && g.status === "pass");
+    if (typeof kept.verdict === "string" && /^[A-Z_]{1,20}$/.test(kept.verdict)) recorded = kept.verdict;
   }
   catch {
     return no("evidence.json is unreadable", "unparseable evidence");
@@ -410,7 +481,12 @@ function checkFresh(out: string): number {
     process.stdout.write(`VERDICT: STALE (worktree modified since ${was}) -- re-run loki verify\n`);
     return EXIT.BLOCKED;
   }
-  process.stdout.write(`VERDICT: FRESH (same base, HEAD ${is} and clean worktree)\n`);
+  if (recorded === "VERIFIED" && subject.merge_base_sha !== subject.base_sha && !onMerge) {
+    process.stdout.write("VERDICT: STALE (the base had moved past this branch and the record holds no check of the merge) -- re-run loki verify\n");
+    return EXIT.BLOCKED;
+  }
+  // fresh says the record still applies, never that the change passed
+  process.stdout.write(`VERDICT: FRESH (same base, HEAD ${is} and clean worktree); the record reads ${recorded || "no verdict"}\n`);
   return EXIT.VERIFIED;
 }
 
@@ -428,7 +504,7 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
   const scope = scopeOf(d);
   const f = new Findings();
   if (!d.resolved || d.names.length === 0) {
-    const why = d.resolved ? "empty diff vs base (nothing to verify)" : "no resolvable change set vs base";
+    const why = d.resolved ? "empty diff vs base (nothing to verify)" : d.unlisted ? "git could not list what changed" : "no resolvable change set vs base";
     log(`${why}; skipping gates (verdict -> CONCERNS)`);
     for (const g of ["build", "tests", "static_analysis", "secret_scan", "dependency_audit"]) f.gate(g, "skipped", "", why);
   }
@@ -453,6 +529,10 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
   const stale = () => f.gate("checkout", "inconclusive", "git", "Keep the checkout clean and its base, HEAD and locked requirements fixed. Review git status and any spec lock before retrying.");
   if (d.resolved && !stable) stale();
   let gates = verdictOf(d, f, o.blockOn);
+  if (gates.verdict === "VERIFIED" && d.baseTip !== d.mergeBase) {
+    await mergeGate(d, f);
+    gates = verdictOf(d, f, o.blockOn);
+  }
   if (gates.verdict === "VERIFIED") log("every gate holds; running the tests on the code before the change");
   let search: ChangeSearch | undefined;
   const proof = gates.verdict === "VERIFIED" ? await checksOf(d, (s) => { search = s; }, f.rows.find((g) => g.gate === "tests" && g.status === "pass")?.runner) : null;
@@ -534,6 +614,7 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
     ...f.rows.filter((r) => r.gate === "checkout").map((r) => r.summary ?? ""),
     `VERDICT: ${verification.label}`,
     ...(proof ? [`Shown by: ${proof.why}`, ...searchLines(evidence)] : []),
+    ...(verdict === "VERIFIED" ? [] : openLines(evidence)),
     `Evidence: ${o.out}/evidence.json`,
     `Report:   ${o.out}/report.md`,
     ...(extra ? [extra] : []),

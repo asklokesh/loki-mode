@@ -1,6 +1,7 @@
 // The failure catalogue: each named scenario puts one failure into the Hub's work queue and records safe recovery, duplicate effects and human acts
 // (loki-ts/src/measures/recovery.ts). Also the stand-in Hub that enterprise.ts drives.
-// New file: tests/min holds the hermetic legs of the gate, one behaviour each; these are longer rehearsals that no gate, glob or script starts.
+// New file: tests/min holds the hermetic legs of the gate, one behaviour each; these are longer rehearsals. Of them the gate starts only
+// enterprise.ts, small (tests/min/safe-at-scale.sh).
 //
 // Run by hand only:  HOME=$(mktemp -d) bun tests/night/scenarios.ts <scratch dir> [--postgres <url on this machine, database name starting with night>]
 // The Hub is the real app, called in-process: no port is opened. The code host and the workers are stand-ins in this file, the environment's
@@ -151,9 +152,10 @@ export async function standInHub(args: { scratch: string; postgres: string | nul
       await worker.report(org, l, ["pr.opened"]);
       return worker.act(org, l, "complete", { result: { rc: 0 } });
     },
-    async drain(org: Org, repo?: string): Promise<number> {
+    async drain(org: Org, repo?: string, leased?: (repo: string) => void): Promise<number> {
       let done = 0;
       for (let l = await worker.lease(org, { repo }); l; l = await worker.lease(org, { repo })) {
+        leased?.(l.item.repo);
         const r = await worker.deliver(org, l);
         if (r.status !== 200) throw new Error(`completion answered ${r.status}: ${r.text.slice(0, 200)}`);
         done++;
@@ -163,7 +165,7 @@ export async function standInHub(args: { scratch: string; postgres: string | nul
   };
 
   return {
-    dir, orgs, host, worker, call, must, outbound, owner: OWNER,
+    dir, orgs, host, worker, call, must, outbound, owner: OWNER, ten, get db() { return hub.db; },
     /** the same store behind a new app, as after a restart of the Hub */
     restart() { hub.close(); hub = start(); },
     close() { hub.close(); },

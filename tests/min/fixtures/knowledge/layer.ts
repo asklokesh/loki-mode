@@ -480,6 +480,51 @@ chmodSync(join(bin, "scip-typescript"), 0o755);
     waits(".").some((w: any) => w.why.includes("large")) && !waits("purepy").length && !partial.some((e: any) => e.kind === "package"), partial);
 }
 
+// ---- A program's reusable workflow calls: a dropped input holds until the caller migrates; a name that is not certain is left for review. ----
+{
+  const { programCalls, joinCalls, replanCalls, unavailableCalls } = await at("knowledge/change_order.ts");
+  const { programHolds } = await at("util/composite_seal.ts");
+  const env = { HOME: join(tmp, "kl", "wf-home"), PATH: "/usr/bin:/bin" };
+  const named = (folder: string, files: Record<string, string>, origin?: string): string => {
+    const d = repo(`wf/${folder}`, files);
+    if (origin) git(d, "config", "remote.origin.url", `https://github.com/${origin}.git`);
+    return d;
+  };
+  const callee = (inputs: string): string => `on:\n  workflow_call:\n${inputs}jobs:\n  b:\n    runs-on: x\n    steps: []\n`;
+  const caller = (...calls: [string, string][]): string => "on: push\njobs:\n" + calls.map(([to, passes], i) => `  j${i}:\n    uses: ${to}/.github/workflows/build.yml@main\n${passes}`).join("");
+  const takes = callee("    inputs:\n      target: { type: string }\n"), build = ".github/workflows/build.yml", ci = ".github/workflows/ci.yml";
+  const lib = named("lib", { [build]: takes }, "wf/lib");
+  const app = named("app", { [ci]: caller(["wf/lib", "    with:\n      target: a\n"]) }, "wf/app");
+  const members = [{ name: "lib", path: lib }], calls = () => programCalls(app, members, env);
+  const breakage = (rows: any[]) => rows.filter((e) => e.kind === "workflow_break");
+  const step = (name: string) => ({ name, title: name, label: "VERIFIED", proofs: [{ part: "p", verdict: "VERIFIED" }] });
+  const holds = (rows: any[]) => programHolds({ steps: [step("lib"), step(".")], calls: rows, interface_tests: [{ line: "L1", needs: [".", "lib"], passed: true }] });
+  const first = await calls();
+  commit(lib, { [build]: callee("") });
+  const held = joinCalls(first, await calls()), said = holds(held);
+  const again = joinCalls(held, await calls()); // the caller is not migrated yet: the read finds the break again
+  commit(app, { [ci]: caller(["wf/lib", ""]) });
+  const migrated = joinCalls(held, await calls());
+  cell("a_dropped_input_holds_the_statement_until_the_caller_migrates", !breakage(first).length && breakage(again).length === 1 && said.length === 1 && said[0].includes('input "target" is passed and no longer accepted') &&
+    !breakage(migrated).length && !holds(migrated).length, { said, migrated });
+  const planned = (await calls()).filter((e: any) => e.kind !== "workflow_break");
+  const gone = await programCalls(app, [{ name: "lib", path: join(tmp, "kl", "wf", "gone") }], env);
+  const failedReads = [
+    joinCalls(held, unavailableCalls(members)), joinCalls(held, gone),
+    joinCalls(replanCalls(held, planned, false), unavailableCalls(members)),
+    joinCalls(replanCalls(replanCalls(held, unavailableCalls(members), true), planned, true), unavailableCalls(members)),
+  ];
+  cell("a_failed_final_read_keeps_the_break_found_earlier", failedReads.every((rows) => breakage(rows).length === 1) &&
+    !breakage(joinCalls(replanCalls(held, planned, false), planned)).length, failedReads.map(breakage));
+  const passes = "    with:\n      target: a\n";
+  const desk = named("desk", { [ci]: caller(["wf/tool", passes], ["wf/bare", passes]) }, "wf/desk");
+  const unsure = await programCalls(desk, [{ name: "one", path: named("one", { [build]: callee("") }, "wf/tool") },
+    { name: "two", path: named("two", { [build]: callee("") }, "wf/tool") }, { name: "bare", path: named("bare", { [build]: callee("") }) }], env);
+  const because = (to: string) => unsure.find((e: any) => e.to === to)?.name ?? "";
+  cell("a_repeated_or_ownerless_repository_name_gives_only_an_unresolved_edge", unsure.length === 3 && unsure.every((e: any) => e.from === "." && e.kind === "unresolved") &&
+    ["one", "two"].every((to) => because(to).startsWith("Several repositories answer to this name")) && because("bare").startsWith("The owner of this repository could not be confirmed"), unsure);
+}
+
 // ---- A literal HTTP request is evidence to check, never authority to edit a repository. ----
 {
   const { inferEdges } = await at("workspace/select.ts");
@@ -825,6 +870,68 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   put(api, { "src/remove.ts": "export function removeCustomer(): void {}\n" });
   commit(api, {});
   cell("a_document_older_than_its_code_is_reported", k.drift()[0]?.reasons[0].includes("src/remove.ts changed after the document was last edited"), k.drift());
+}
+
+// ---- reusable workflows and actions across repositories ----
+{
+  const { promisedBy } = await at("knowledge/workflows.ts");
+  const { callerCheck } = await at("commands/verify_pr.ts");
+  const { recordMove } = await at("knowledge/pushes.ts");
+  const CALLED = ".github/workflows/x.yml";
+  const takes = "on:\n  workflow_call:\n    inputs:\n      env:\n        type: string\njobs: {}\n";
+  const caller = `on: push\njobs:\n  call:\n    uses: o/r/${CALLED}@main\n    with:\n      env: prod\n`;
+  const base = join(tmp, "kl", "wf-base"), head = join(tmp, "kl", "wf-head");
+  put(base, { [CALLED]: takes });
+  put(head, { [CALLED]: "on:\n  workflow_call:\njobs: {}\n" });
+
+  const unconnected = callerCheck(base, head, [CALLED], "o/r", null, "main");
+  cell("with_no_repository_to_read_a_removed_input_is_a_note_only", unconnected.holds.length === 0 && unconnected.notes.some((x: string) => x.includes('input "env" is removed') && x.includes("loki knowledge add")), unconnected);
+
+  const old = layer();
+  await old.sync(old.connect(repo("caller-old", { ".github/workflows/ci.yml": caller })));
+  // a checkout's rights are read again at each question, so the snapshot that runs out here is a host's
+  old.store.replace(old.connect("github:acme/secret").id, { readers: [LOCAL], items: [], ttl_s: 60 });
+  const fresh = refusal(() => old.workflowView("o/r"));
+  clock += 61_000;
+  const late = refusal(() => old.workflowView("o/r"));
+  cell("callers_past_the_time_to_live_are_refused", fresh === "answered" && late === "stale_snapshot", [fresh, late]);
+
+  const k = layer();
+  const sources: any[] = [];
+  for (const name of ["caller-a", "caller-b"]) {
+    const s = k.connect(repo(name, { ".github/workflows/ci.yml": caller }));
+    await k.sync(s);
+    sources.push(k.store.source(s.id));
+  }
+  const listed = (v: any): string => v.callers.map((c: any) => c.repo).sort().join();
+  const all = k.workflowView("o/r"), mine = k.workflowView("o/r", { asker: LOCAL, repos: ["caller-a"] });
+  cell("a_caller_the_person_may_not_read_is_not_listed", listed(all) === "caller-a,caller-b" && listed(mine) === "caller-a" && mine.repositories === 1 && !JSON.stringify(mine).includes("caller-b"), [all, mine]);
+
+  k.index.db.query("update indexed set declared = json_remove(declared, '$.workflows') where source_id in (?, ?)").run(sources[0].id, sources[1].id);
+  k.index.read.clear();
+  const live = k.workflowView("o/r");
+  cell("an_index_from_before_workflows_is_read_live", listed(live) === "caller-a,caller-b" && live.unread.length === 0, live);
+
+  // An index whose calls were parsed before bracket reads were seen is not believed, at an unchanged commit.
+  k.index.db.query("update indexed set declared = json_set(declared, '$.importVersion', 2, '$.workflows.calls', json('[]')) where source_id in (?, ?)").run(sources[0].id, sources[1].id);
+  k.index.read.clear();
+  const reparsed = k.workflowView("o/r");
+  cell("calls_parsed_before_bracket_reads_are_read_live", listed(reparsed) === "caller-a,caller-b" && reparsed.unread.length === 0, reparsed);
+
+  recordMove(k.store, sources[1], "3".repeat(40));
+  const pushed = k.workflowView("o/r");
+  const said = callerCheck(base, head, [CALLED], "o/r", pushed, "main");
+  cell("a_pushed_and_unread_repository_is_named_as_unread", pushed.unread.join() === "caller-b" && said.notes.some((x: string) => x.startsWith("1 connected repository was not read at the current commit")) && said.detail.includes("not read at the current commit: caller-b") && !said.notes.join().includes("caller-b"), [pushed.unread, said]);
+
+  const action = "runs:\n  using: composite\n  steps: []\n";
+  const built = layer();
+  await built.sync(built.connect(repo("built-actions", { "build/x/action.yml": action, "dist/y/action.yml": action, "node_modules/z/action.yml": action })));
+  const callees = Object.keys(built.workflowView("o/r").callees["built-actions"] ?? {}).sort().join();
+  cell("an_action_under_build_or_dist_is_read_and_one_under_node_modules_is_not", callees === "build/x,dist/y", callees);
+
+  const promised = (yaml: string): any => promisedBy(CALLED, yaml);
+  const forms = [promised("on: workflow_call\n"), promised("on: [push, workflow_call]\n"), promised("on:\n  workflow_call:\n    inputs:\n      x:\n        required: true\n        type: string\n")];
+  cell("workflow_call_is_read_as_a_string_a_list_and_a_map_under_a_bare_on", forms.every((f: any) => f !== null) && forms[2].inputs.x === true && promised("on: push\n") === null, forms);
 }
 
 // ---- the brief of a run, and the Hub's MCP service ----

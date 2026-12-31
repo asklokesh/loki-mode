@@ -81,6 +81,7 @@ required = [
     "skills/fixtures/demo-receipt/pubkey.jwk",
     "benchmarks/seeded-defects/manifest.json",
     "scripts/verify-pr-sandbox.sh",
+    "scripts/sync-to-vibe-kanban.sh",  # run by path by `loki export vibe-kanban`
     "tests/detect-mock-problems.sh", "tests/detect-test-mutations.sh",
     "tests/detect-semantic-test-problems.sh", "tests/detect-invariant-violations.sh",
     "tests/detect-hallucinated-deps.sh",
@@ -187,7 +188,11 @@ res("the fetch pin is packed, and every platform package in it has a version and
 # The marks of the VERIFIED label come from a syntax tree: the grammar files are packed, are the ones their maintainers published, and give a tree; an install without them gives the reason and no tree.
 import hashlib, tempfile
 grammars = re.findall(r'\["([\w-]+\.wasm)", "([0-9a-f]{64})"\]', open("loki-ts/src/util/syntax_tree.ts", encoding="utf-8").read())
-off = [n for n, h in grammars if "loki-ts/data/grammars/" + n not in have or hashlib.sha256(open("loki-ts/data/grammars/" + n, "rb").read()).hexdigest() != h]
+def node(script, *args):  # the grammar files are kept brotli-compressed; python has no brotli of its own
+    return subprocess.run(["node", "-e", script, *args], capture_output=True, check=True).stdout
+def published(n):
+    return node('process.stdout.write(require("zlib").brotliDecompressSync(require("fs").readFileSync(process.argv[1])))', "loki-ts/data/grammars/" + n + ".br")
+off = [n for n, h in grammars if "loki-ts/data/grammars/" + n + ".br" not in have or hashlib.sha256(published(n)).hexdigest() != h]
 res("the grammar files are packed with their licences, each with its published SHA-256 (%d)" % len(grammars), len(grammars) >= 4 and not off and "loki-ts/data/grammars/LICENSE.txt" in have, " ".join(off))
 def trees(extra):
     ask = 'const { treeOf } = await import(process.argv[1]); for (const p of ["a.mjs", "a.ts", "a.tsx", "a.zig"]) { const t = await treeOf(p, "const a = 1;"); console.log("root" in t ? t.root.type : t.why); }'
@@ -199,7 +204,10 @@ with tempfile.TemporaryDirectory() as d:
     got = trees({"LOKI_GRAMMARS_DIR": d})
     res("without the grammar files there is no tree, and the reason names the file", got == ["the grammar file web-tree-sitter.wasm is missing from this install"] * 3 + [none], " | ".join(got))
     for n, _ in grammars:
-        open(os.path.join(d, n), "wb").write(open("loki-ts/data/grammars/" + n, "rb").read() + (b"x" if "javascript" in n else b""))
+        if "javascript" in n:  # a readable stream of other bytes
+            node('const fs = require("fs"), z = require("zlib"); fs.writeFileSync(process.argv[2], z.brotliCompressSync(Buffer.concat([z.brotliDecompressSync(fs.readFileSync(process.argv[1])), Buffer.from("x")])))', "loki-ts/data/grammars/" + n + ".br", os.path.join(d, n + ".br"))
+        else:
+            open(os.path.join(d, n + ".br"), "wb").write(open("loki-ts/data/grammars/" + n + ".br", "rb").read())
     got = trees({"LOKI_GRAMMARS_DIR": d})
     res("a grammar file that is not the published one gives no tree", got == ["the grammar file tree-sitter-javascript.wasm is not the one Loki was built with", "program", "program", none], " | ".join(got))
 

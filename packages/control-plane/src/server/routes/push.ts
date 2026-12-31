@@ -180,10 +180,11 @@ export function mount(ctx: RouteCtx): void {
     for (const p of people) {
       const who = `${p.org_id}\0${p.person}`, endKey = `${who}\0end`;
       if (stoppedFor(sqlite, { org: p.org_id })) continue;
-      if (!paused(who)) {
+      // one person's list that cannot be read tells that person nothing this time, and does not end the round for the others
+      if (!paused(who)) try {
         const needs = await needsFor(ctx, { id: p.person, org: p.org_id });
         await tellOnce(sqlite, p, who, needs.map((n) => n.id), mine(sqlite, p.org_id, p.person));
-      }
+      } catch (e) { background("the notices to devices", e); }
       if (!paused(endKey)) await tellEnds(sqlite, p, endKey);
     }
   };
