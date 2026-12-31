@@ -205,10 +205,11 @@ function NotHere({ check }: { check: string | null }) {
   );
 }
 
-function RecallList({ title, rows, note }: { title: string; rows: RecallRow[]; note: (r: RecallRow) => string | undefined }) {
+function RecallList({ title, about, rows, note }: { title: string; about?: string; rows: RecallRow[]; note: (r: RecallRow) => string | undefined }) {
   return (
     <div className="lk-sect">
       <h3>{title} <span className="lk-f3">{rows.length}</span></h3>
+      {about && rows.length > 0 ? <p className="lk-f3 lk-sm">{about}</p> : null}
       {rows.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : (
         <ul className="lk-text">{rows.map((r) => {
           const href = safeHttpsHref(r.pr_url), why = note(r);
@@ -237,7 +238,7 @@ export function RecallView({ check, x }: { check: string; x: Recall }) {
       {x.complete ? null : <p className="lk-text">The list may be short: not every record could be read or shown.</p>}
       <RecallList title="Still held up by another check" rows={x.held} note={(r) => r.held_by} />
       <RecallList title="Resting on nothing now" rows={x.nothing} note={(r) => r.why} />
-      <RecallList title="Could not be told" rows={x.unknown} note={(r) => r.why} />
+      <RecallList title="Could not be told" about="These runs are not all merged, and not all are known to have rested on this check. Each says why." rows={x.unknown} note={(r) => r.why} />
     </>
   );
 }
