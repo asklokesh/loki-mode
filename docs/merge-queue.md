@@ -106,7 +106,7 @@ a merge queue, `Loki verify` and `Loki merge policy`. Pin each context to its ex
 GitHub App in every rule. Record the App IDs separately. Use the exact
 check name `Loki verify` on both events. A caller-prefixed job needs a
 top-level job with the expected name before enrollment. Confirm the required checks actually
-run on the combined commit. The [queue workflow](verify-pr.md#merge-queues)
+run on the combined commit. The [queue workflow](verify-pr.md#the-loki-verify-check-on-github)
 supplies the verification job for supported two-parent groups on the default
 branch. It cannot publish the App's policy decision or sign the evidence below.
 Arrange an independent signer and a policy issuer before enabling delivery.

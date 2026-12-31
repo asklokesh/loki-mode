@@ -302,7 +302,7 @@ docker run -it \
 | `LOKI_PROVIDER` | AI provider: `claude` or `opencode` | `claude` |
 | `LOKI_BUDGET_LIMIT` | Per-run limit on reported spend in USD. Active calls can exceed it. `--max-cost` takes precedence. | unset (no cap) |
 | `LOKI_DASHBOARD` | `true` asks for the dashboard and its API (the container wrappers set it) | unset |
-| `LOKI_DASHBOARD_PORT` | Host port for a container's dashboard (`loki sandbox`, compose); the Control Plane listens on 47821 inside | `47822` |
+| `LOKI_DASHBOARD_PORT` | Host port for a container's dashboard (`loki docker`, compose); the Control Plane listens on 47821 inside | `47822` |
 | `LOKI_CONTROL_TOKEN` | Dashboard/API bearer token; unset: one is written to `.loki/dashboard/control-token` (0600) | unset |
 
 ### Sandbox (`loki sandbox`)
