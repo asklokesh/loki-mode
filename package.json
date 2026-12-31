@@ -2,7 +2,7 @@
   "name": "loki-mode",
   "mcpName": "io.github.asklokesh/loki-mode",
   "version": "13.124.0",
-  "description": "The verifiable software factory. Give it an issue, get back a pull request with a signed record of what was checked.",
+  "description": "Issue in, pull request out. Give it an issue, get back a pull request with a signed record of what was checked.",
   "keywords": [
     "agent",
     "agent-orchestration",
