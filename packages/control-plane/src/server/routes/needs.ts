@@ -30,8 +30,8 @@ import { ranOf, riskOf, sayWrong, type RanView, type RiskView } from "../risk_re
 import { clean } from "./decisions.ts";
 import { currentActor, personKey } from "../auth.ts";
 import { noNewStart, resultLines, type ResultLines } from "../result_lines.ts";
-import { CARD_COLUMNS, envelopeOf, loadEvents, titleOf } from "../runs.ts";
-import { fromAhead, together } from "../../db/reads.ts";
+import { CARD_COLUMNS, envelopeOf, loadEvents, runRow, titleOf } from "../runs.ts";
+import { fromAhead, rowsAhead, together } from "../../db/reads.ts";
 import { itemState, runView } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 import type { Db } from "../../db/migrate.ts";
@@ -455,14 +455,18 @@ export const wideRepos = (cards: readonly Need[]): string[][] => cards.map((n) =
 /** A run the watch paused that nobody has resumed or finished since: a hold, in the watch's own sentence (work.ts pausedRuns reads them). */
 export function needsOfWatch(ctx: RouteCtx, actor: ReturnType<typeof currentActor>, canAct = true): Need[] {
   const refused = refusedRuns(ctx.db);
-  return pausedRuns(ctx.db, actor).map((x) => {
-    const origin = ctx.db.$client.query("select origin_repo o, issue_ref i from runs where source_id = ? and run_id = ?").get(x.source_id, x.run_id) as { o: string | null; i: string | null } | null | undefined;
+  return together(ctx.db.$client, () => {
+  const paused = pausedRuns(ctx.db, actor);
+  readCards(ctx.db, paused.map((x) => ({ source: x.source_id, run: x.run_id })));
+  return paused.map((x) => {
+    const origin = runRow(ctx.db, x.source_id, x.run_id);
     const intake = loadEvents(ctx.db, x.source_id, x.run_id).find((e) => e.type === "stage.completed" && e.stage === "intake");
     const run = { source_id: x.source_id, run_id: x.run_id }, why = sentence(x.why ?? "The watch saw something that stands out and paused the run");
     const places = refused.get(`${x.source_id}/${x.run_id}`)?.places;
     const odd: Odd = { kind: "paused", say: why, ...(places?.length ? { places } : {}) };
-    return { id: `watch:${x.source_id}/${x.run_id}`, kind: "hold", title: "Loki paused this run", about: titleOf(intake?.data as Record<string, unknown> | undefined) ?? origin?.i ?? undefined, repo: origin?.o ?? null, why, at: x.at, link: `#run/${encodeURIComponent(x.source_id)}/${encodeURIComponent(x.run_id)}`, run, question: null, items: [], pr_url: null, goal: null,
+    return { id: `watch:${x.source_id}/${x.run_id}`, kind: "hold", title: "Loki paused this run", about: titleOf(intake?.data as Record<string, unknown> | undefined) ?? origin?.issueRef ?? undefined, repo: origin?.originRepo ?? null, why, at: x.at, link: `#run/${encodeURIComponent(x.source_id)}/${encodeURIComponent(x.run_id)}`, run, question: null, items: [], pr_url: null, goal: null,
       lines: null, odd, steps: [], app: null, risk: null, actions: actionsOf({ run, on: "paused", lines: null, odd, prUrl: null, canAct }) } satisfies Need;
+  });
   });
 }
 
@@ -939,7 +943,9 @@ function heldOf(ctx: RouteCtx, org: string, n: Need): Need | null {
 const ownerOrgOf = (sqlite: Database): string => (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
 const orgNow = (ctx: RouteCtx): string => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : ownerOrgOf(ctx.sqlite ?? ctx.db.$client); };
 /** The rows the cards of a page are told from, one query for each kind of row instead of one for each card. A row that is not there is remembered as such. */
-function readCards(db: Db, have: Map<string, unknown>, cards: readonly { work: string; source: string; run: string }[]): void {
+function readCards(db: Db, cards: readonly { work?: string; source: string; run: string }[]): void {
+  const have = rowsAhead(db.$client);
+  if (!have) return;
   const fresh = cards.filter((c) => !have.has(`run ${c.source}/${c.run}`));
   if (!fresh.length) return;
   const keys = new Set(fresh.map((c) => `${c.source}/${c.run}`)), ids = [...new Set(fresh.map((c) => c.run))], sources = [...new Set(fresh.map((c) => c.source))];
@@ -961,7 +967,7 @@ function readCards(db: Db, have: Map<string, unknown>, cards: readonly { work: s
   } catch { for (const k of keys) have.delete(`lines ${k}`); } // a store that keeps none says so to each reader
   for (const source of sources) if (!have.has(`path ${source}`)) have.set(`path ${source}`, null);
   for (const x of db.select({ source: localRepos.sourceId, realpath: localRepos.realpath }).from(localRepos).where(inArray(localRepos.sourceId, sources)).all()) have.set(`path ${x.source}`, { realpath: x.realpath });
-  const works = [...new Set(fresh.map((c) => c.work))];
+  const works = [...new Set(fresh.flatMap((c) => c.work ?? []))];
   for (const w of works) have.set(`change ${w}`, null);
   for (const w of db.select({ id: workIndex.id, change: workIndex.changeId }).from(workIndex).where(inArray(workIndex.id, works)).all()) have.set(`change ${w.id}`, w.change);
 }
@@ -1095,8 +1101,8 @@ export function mount(ctx: RouteCtx): void {
     if (q.cursor) { try { offset = Math.max(0, Number((JSON.parse(Buffer.from(q.cursor, "base64url").toString("utf8")) as { o?: unknown }).o) || 0); } catch { offset = 0; } }
     const first = offset === 0, page = queue.slots.slice(offset, offset + PAGE);
     // What each card of the page is told from is read for the whole page at once; nothing from here to the answer waits (db/reads.ts together).
-    return together(db.$client, (have) => {
-    readCards(db, have, page.flatMap((s) => (s.row ? [{ work: s.row.id, source: s.row.latestSource, run: s.row.latestRun }] : [])));
+    return together(db.$client, () => {
+    readCards(db, page.flatMap((s) => (s.row ? [{ work: s.row.id, source: s.row.latestSource, run: s.row.latestRun }] : [])));
     // the pieces of work of this page, read the way the list reads them, in one query
     const read = new Map(listWork(db, { include_hidden: true, only: page.flatMap((s) => (s.row ? [s.row.id] : [])), limit: Math.max(page.length, 1) }).work.map((w) => [w.id, w]));
     const out: Need[] = [];
@@ -1114,7 +1120,7 @@ export function mount(ctx: RouteCtx): void {
           ...(n.lines && s.repeats < 2 ? { proof: { label: row.proofLabel, proven: row.proofProven, total: row.proofTotal, sig, ...(missing !== undefined ? { missing } : {}) } } : {}), promises: row.waitingOn === "review" || row.waitingOn === "decide" || row.state === "ready" ? { proven: row.proofProven, total: row.proofTotal } : null } : {}),
       });
     }
-    readCards(db, have, out.flatMap((n) => (n.run ? [{ work: n.id, source: n.run.source_id, run: n.run.run_id }] : []))); // the attempt a card stands on, where it is not the newest
+    readCards(db, out.flatMap((n) => (n.run ? [{ work: n.id, source: n.run.source_id, run: n.run.run_id }] : []))); // the attempt a card stands on, where it is not the newest
     out.splice(0, out.length, ...withWritten(ctx, gated(ctx, out), canAct));
     // a need with a finished run and a stored reading is a change to look at: the reading is read, never decided here
     const rank = (n: Need): number => (n.risk ? TIER_RANK[n.risk.tier] * 2 + (n.risk.reading === "look" ? 0 : 1) : 99);

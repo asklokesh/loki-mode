@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite";
  *  changes: SQLite's own counters for a file, the set of finished transactions for Postgres. null inside a transaction, where a read may see what is undone. */
 export function changeMark(sqlite: Database): string | null {
   if (sqlite.inTransaction) return null;
-  if (!(sqlite instanceof Database)) return ((sqlite as Database).query("select pg_current_snapshot()::text m").get() as { m: string }).m;
+  if (!(sqlite instanceof Database)) return ((sqlite as Database).query("select txid_current_snapshot()::text m").get() as { m: string }).m;
   return `${(sqlite.query("pragma data_version").get() as { data_version: number }).data_version} ${(sqlite.query("select total_changes() n").get() as { n: number }).n}`;
 }
 
@@ -26,14 +26,16 @@ export function keeper(sqlite: Database): <T>(key: string, read: () => T) => T {
 }
 
 const ahead = new WeakMap<object, Map<string, unknown>>();
-/** Runs `answer` with a place for rows read together (its caller fills it with `have`): each is asked for once while it runs. `answer` must not wait, so no
- *  other request reads from it. */
-export function together<T>(sqlite: Database, answer: (have: Map<string, unknown>) => T): T {
-  const have = new Map<string, unknown>();
-  ahead.set(sqlite, have);
-  try { return answer(have); }
+/** Runs `answer` with a place for rows read together (rowsAhead, filled by its caller): each is asked for once while it runs. `answer` must not wait, so no
+ *  other request reads from it, and must not change what it reads. Inside another such run it shares that one's rows. */
+export function together<T>(sqlite: Database, answer: () => T): T {
+  if (ahead.has(sqlite)) return answer();
+  ahead.set(sqlite, new Map());
+  try { return answer(); }
   finally { ahead.delete(sqlite); }
 }
+/** Where rows read together are put; undefined outside `together`, where every read asks the store. */
+export const rowsAhead = (sqlite: Database): Map<string, unknown> | undefined => ahead.get(sqlite);
 /** One row or answer: from the rows read together when there are some, else `read`. */
 export function fromAhead<T>(sqlite: Database, key: string, read: () => T): T {
   const have = ahead.get(sqlite);

@@ -44,8 +44,8 @@ type Answer = { status: number; body: any };
 const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
 
 const ORGS = [["red", "red/api", ["ann", "bob"]], ["blue", "blue/api", ["cat"]], ["green", "green/api", ["dan"]]] as const;
-function hub(more: Record<string, unknown> = {}): { a: App; tokens: Record<string, string> } {
-  const a = createApp({ ...more, dbPath: ":memory:", token: "owner-token", tenancy: true, owner: "me", answerDir: join(scratch, `answers-${Math.random().toString(36).slice(2)}`) }) as App;
+function hub(more: Record<string, unknown> = {}, dbPath = ":memory:"): { a: App; tokens: Record<string, string> } {
+  const a = createApp({ ...more, dbPath, token: "owner-token", tenancy: true, owner: "me", answerDir: join(scratch, `answers-${Math.random().toString(36).slice(2)}`) }) as App;
   const tokens: Record<string, string> = {};
   for (const [org, repo, people] of ORGS) {
     tn.createOrg(a.db, { id: org });
@@ -1127,6 +1127,49 @@ for (const [who, token] of askers) {
   await add(5, 45);
   const many = reads();
   say("load: the Montrics facts take no more statements for 45 runs than for 5", few > 0 && many <= few + 2, { few, many });
+  // Plants: db/reads.ts changeMark returning one fixed text (another program's write stays unseen); keeper never keeping (the second read asks again);
+  // routes/needs.ts readCards not called (statements grow with the cards).
+  {
+    const file = join(scratch, "kept.db"), { a: h, tokens: t } = hub({}, file), sq = h.db.$client as any;
+    const statements = async (ask: () => unknown): Promise<number> => {
+      let n = 0;
+      const seen: { s: any; own: Record<string, unknown> }[] = [], real = { query: sq.query, prepare: sq.prepare };
+      for (const how of ["query", "prepare"] as const) sq[how] = function (...args: unknown[]) {
+        const s = (real[how] as any).apply(sq, args);
+        if (seen.some((x) => x.s === s)) return s;
+        const own: Record<string, unknown> = {};
+        for (const run of ["all", "get", "values"]) { const f = s[run]; own[run] = f; s[run] = (...p: unknown[]) => { n++; return f.apply(s, p); }; }
+        seen.push({ s, own });
+        return s;
+      };
+      try { await ask(); } finally { Object.assign(sq, real); for (const x of seen) Object.assign(x.s, x.own); }
+      return n;
+    };
+    // a run the watch paused asks for a person by itself, one card for each
+    const fail = async (from: number, to: number) => { for (let i = from; i < to; i++) { const run = `kept-${i}`; await ingest(h, "src-kept", run, [...eventsOf(run, "red/api", "running", 0), ev(run, 2, at(0, -1), "watch.paused", { why: `it stood out ${i}` })]); } };
+    await fail(0, 2);
+    const facts = () => mf.factsOf(h.db, undefined, Date.now());
+    facts();
+    const changed = await statements(() => { h.db.$client.query("update orgs set name = 'first' where id = 'red'").run(); facts(); });
+    const same = await statements(facts);
+    say("kept reads: the facts are not read again while the store stands still", same > 0 && same * 2 < changed, { changed, same });
+    const name = async (): Promise<unknown> => (await call(h, "GET", "/v1/montrics", t.ann!)).body.names?.orgs?.red;
+    const before = await name(), { openDb } = await import(`${cp}/db/migrate.ts`), other = openDb(file);
+    other.sqlite.query("update orgs set name = 'Renamed elsewhere' where id = 'red'").run();
+    other.sqlite.close();
+    const after = await name();
+    say("kept reads: a change written by another program shows in the next answer", before === "first" && after === "Renamed elsewhere", { before, after });
+    const needs = async (): Promise<[number, number]> => {
+      await call(h, "GET", "/v1/needs", t.ann!);
+      let cards = 0;
+      const n = await statements(async () => { cards = (await call(h, "GET", "/v1/needs", t.ann!)).body.queue.length; });
+      return [cards, n];
+    };
+    const [few, a1] = await needs();
+    await fail(2, 14);
+    const [many, a2] = await needs();
+    say("needs: a page of many cards takes no more statements than a page of two", few >= 2 && many >= few + 8 && a2 <= a1 + 4, { few, a1, many, a2 });
+  }
   const plan = (sql: string): string => JSON.stringify(client.query(`explain query plan ${sql}`).all());
   const byRun = plan("select data from events where run_id in ('a', 'b') and type = 'cost'"), byTarget = plan("select id from actions where kind = 'x' and target = 'y'");
   say("load: events by run and type, and actions by kind and target, use their index", byRun.includes("events_run_type") && byTarget.includes("actions_kind_target"), { byRun, byTarget });
