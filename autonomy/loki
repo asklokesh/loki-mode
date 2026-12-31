@@ -4020,8 +4020,8 @@ cmd_config() {
             echo "  model.fast           Model for fast tier"
             echo "  provider             Default AI provider: $(loki_supported_providers_joined)"
             echo "  issue.provider       Default issue provider: github, gitlab, jira, azure_devops"
-            echo "  blind_validation     Blind validation mode: true, false (default: true)"
-            echo "  adversarial_testing  Adversarial testing: true, false (default: true)"
+            echo "  blind_validation     [DEPRECATED] No effect (nothing reads it); accepted for back-compat"
+            echo "  adversarial_testing  [DEPRECATED] No effect (nothing reads it); accepted for back-compat"
             echo "  spawn_timeout        [DEPRECATED] No effect since WAVE9 (no consumer); accepted for back-compat"
             echo "  spawn_retries        [DEPRECATED] No effect since WAVE9 (no consumer); accepted for back-compat"
             echo "  budget               Cost budget limit in USD"
@@ -4107,6 +4107,7 @@ cmd_config_set() {
                 true|false) ;;
                 *) echo -e "${RED}Invalid $key: $value (expected: true, false)${NC}"; return 1 ;;
             esac
+            echo -e "${YELLOW}Note: '$key' is deprecated and has no effect (no consumer in the runtime). Accepted for back-compat only.${NC}" >&2
             ;;
         spawn_timeout|spawn_retries)
             if ! echo "$value" | grep -qE '^[0-9]+$'; then
@@ -4208,10 +4209,8 @@ SET_CONFIG
     case "$key" in
         maxTier)          export LOKI_MAX_TIER="$value" ;;
         provider)         export LOKI_PROVIDER="$value" ;;
-        blind_validation) export LOKI_BLIND_VALIDATION="$value" ;;
-        adversarial_testing) export LOKI_ADVERSARIAL_TESTING="$value" ;;
-        # spawn_timeout / spawn_retries: deprecated, no runtime consumer (WAVE9);
-        # intentionally not exported.
+        # blind_validation, adversarial_testing, spawn_timeout, spawn_retries:
+        # deprecated, no runtime consumer; intentionally not exported.
         budget)           export LOKI_BUDGET_LIMIT="$value" ;;
     esac
 }

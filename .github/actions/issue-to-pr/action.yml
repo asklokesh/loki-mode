@@ -45,7 +45,7 @@ inputs:
     required: false
     default: '10.00'
   max_iterations:
-    description: 'Hard ceiling on RARV iterations.'
+    description: 'Deprecated, not read. budget_limit caps the spend.'
     required: false
     default: '20'
     deprecationMessage: 'max_iterations does nothing: a run does not read it. Remove it from your workflow; budget_limit caps the spend.'

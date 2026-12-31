@@ -649,6 +649,26 @@ for line in os.environ.get("_LOKI_CFG_MAP", "").splitlines():
     done <<< "$emitted"
 }
 
+# A YAML or JSON load reads only mapped keys, so name the removed settings the file still holds.
+loki_config_note_ignored() {
+    local file="$1" fmt="$2" keys="" key reason entry rc=0
+    keys="$(loki_config_unknown_keys "$file" "$fmt")" || rc=$?
+    # No parser for the whole key set: look up each removed key in the YAML directly.
+    if [ "$rc" = 2 ] && [ "$fmt" = yaml ]; then
+        for entry in "${LOKI_CONFIG_IGNORED[@]}"; do
+            key="${entry%%|*}"
+            [ "$key" != "-" ] || continue
+            [ -z "$(loki_yaml_fallback_extract "$file" "$key" || true)" ] || keys+="$key"$'\n'
+        done
+    fi
+    while IFS= read -r key; do
+        [ -n "$key" ] || continue
+        if reason="$(loki_config_ignored_reason "$key")"; then
+            printf 'loki: config: %s is ignored: %s\n' "$key" "$reason" >&2
+        fi
+    done <<< "$keys"
+}
+
 #===============================================================================
 # 4 (top). loki_apply_config_file <path> [override]
 #===============================================================================
@@ -689,8 +709,8 @@ loki_apply_config_file() {
     fmt="$(loki_detect_config_format "$path")"
     case "$fmt" in
         env)  loki_parse_env_file "$path" "$override" ;;
-        yaml) loki_parse_yaml_file "$path" "$override" ;;
-        json) loki_parse_json_file "$path" "$override" ;;
+        yaml) loki_config_note_ignored "$path" yaml; loki_parse_yaml_file "$path" "$override" ;;
+        json) loki_config_note_ignored "$path" json; loki_parse_json_file "$path" "$override" ;;
         *)
             printf 'loki: config: cannot detect format for %s (expected .env/.yaml/.yml/.json or recognizable content)\n' "$path" >&2
             return 1
