@@ -417,6 +417,14 @@ const reach = (p: unknown, h: unknown = H()) => R.reachOf(T, h, p);
   ok("plan: a version that brings something worse than it clears is no step", p1(["1.1.0"], { "npm|lodash|1.1.0": worse }).to === null);
   ok("stateOf: with a fix named and no better version known, it says so and not that no fix is known", /names 1\.1\.0 as fixed/.test(F.stateOf({ ...f0, fixed: ["1.1.0"] }, { decision: null, step: "no fix", change: null, running: false }, AT).say));
 }
+{
+  const a = hole("GHSA-aaaa-bbbb-5001", ["GHSA-aaaa-bbbb-5001"], "npm", "k", "1.0.0", "package-lock.json"), full = [rd("package-lock.json")], on = { added: "2026-11-01", due: null };
+  const s1 = F.reconcile([], rec([a], full, { exploited: { "GHSA-aaaa-bbbb-5001": on } }), null, O);
+  const silent = F.reconcile(s1.next, rec([a], full, { at: AT2 }), null, O);
+  ok("reconcile: a list of holes in use that did not answer takes nothing away", same(silent.next[0].exploited, on), silent.next[0].exploited);
+  const delisted = F.reconcile(s1.next, rec([a], full, { at: AT2, exploited: { "CVE-2099-0009": on } }), null, O);
+  ok("reconcile: a list that answered without the hole takes it off", delisted.next[0].exploited === null, delisted.next[0].exploited);
+}
 
 console.log(`FINDINGS-DONE ${pass} ${fail}`);
 process.exit(fail ? 1 : 0);

@@ -1,0 +1,32 @@
+{
+  "id": "gitlab",
+  "title": "GitLab",
+  "address": "https://{instance}/api/v4/mcp",
+  "fields": [
+    {
+      "name": "instance",
+      "label": "GitLab host name"
+    }
+  ],
+  "client": [
+    "register",
+    "pasted"
+  ],
+  "issuer": null,
+  "key": "Bearer",
+  "read_only": {
+    "header": [
+      "X-Gitlab-Mcp-Server-Read-Only",
+      "true"
+    ]
+  },
+  "unattended": {
+    "how": "service_key",
+    "say": "Runs on their own use a fine-grained token."
+  },
+  "approve": "A GitLab administrator turns on the MCP server and allows the app or the token.",
+  "notes": [
+    "Give the host name of your GitLab, without https://.",
+    "Not checked against the vendor's own service."
+  ]
+}

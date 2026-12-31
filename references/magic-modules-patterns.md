@@ -386,18 +386,11 @@ Design tokens are the shared vocabulary that keeps generated components visually
 
 1. Spec-local overrides (in the YAML front matter under `design_tokens:`)
 2. Project overrides (`.loki/magic/tokens.json`)
-3. Extracted defaults (computed by `loki magic tokens extract`)
-4. Built-in Loki defaults (shipped with the CLI)
+3. Built-in Loki defaults (shipped with the CLI)
 
 ### Extraction
 
-`loki magic tokens extract` scans:
-
-- `src/` for Tailwind config and CSS variables
-- `src/**/*.css` for `:root` declarations
-- Existing React components for recurring inline style values
-
-It prefers the most frequent values and writes them to `.loki/magic/tokens.json` with a `source: extracted` marker so subsequent edits are not clobbered.
+Set tokens by editing `.loki/magic/tokens.json`. To see what the codebase already uses, call the `loki_magic_tokens_extract` MCP tool. It returns the observed colors, spacing, typography, radii and shadows and saves nothing.
 
 ---
 
@@ -590,10 +583,10 @@ If the A11y Advocate had flagged a `block`-severity contrast failure and no pers
 | Symptom | Likely Cause | Fix |
 |---------|-------------|-----|
 | `LOKI-MAGIC-HASH` header missing | File edited manually or created outside the generator | Restore the header or regenerate with `loki magic update --only <name> --force` |
-| Regeneration keeps triggering | Token file churn or whitespace differences in spec | Run `loki magic tokens extract --overwrite` once to stabilize; review spec for comment noise |
+| Regeneration keeps triggering | Token file churn or whitespace differences in spec | Keep `.loki/magic/tokens.json` stable; review spec for comment noise |
 | Debate escalates every time | Spec is under-specified in a way that makes one persona block | Expand the Accessibility or Behavior section with explicit choices |
 | Orphan listed in registry | Generated file has no matching spec | Either delete the file or restore its spec from git history |
-| Generated component does not match codebase style | Tokens not extracted or overridden | Run `loki magic tokens extract`, then `loki magic update --force` |
+| Generated component does not match codebase style | Tokens not overridden | Edit `.loki/magic/tokens.json`, then run `loki magic update --force` |
 | `magic_generate` returns `blocked` | Round 3 deadlock | Inspect `.loki/magic/debates/<component>-<hash>.json`; resolve by editing the spec or `--accept round-3` |
 | React and WC variants drift | Spec was edited after only one target regenerated | Run `loki magic update --only <name>` to rebuild all declared targets |
 | Registry stats show many stale | Token change invalidated many specs | Run `loki magic update` to regenerate all dependents |

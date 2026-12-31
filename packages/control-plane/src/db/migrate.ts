@@ -41,6 +41,10 @@ const migrationsFolder = (): string => {
   return found;
 };
 
+const readJournal = (folder: string) => JSON.parse(readFileSync(join(folder, "meta/_journal.json"), "utf8")) as { entries: { tag: string; when: number }[] };
+/** The newest migration this version knows: a store with a later one was changed by a newer version. */
+export const newestMigration = (journal = readJournal(migrationsFolder())): number => Math.max(...journal.entries.map((e) => e.when));
+
 /** True when the store has this table: one this version makes only with another feature, or an older store opened read-only. */
 export function hasTable(sqlite: Database, name: string): boolean {
   const q = sqlite instanceof Database ? "select 1 x from sqlite_master where type = 'table' and name = ?" : "select 1 x from pg_tables where tablename = ? and schemaname = current_schema()";
@@ -102,8 +106,8 @@ export function openDb(store: string) {
   const refused = storeRefusal(store);
   if (refused) throw new Error(refused);
   const folder = migrationsFolder();
-  const journal = JSON.parse(readFileSync(join(folder, "meta/_journal.json"), "utf8")) as { entries: { tag: string; when: number }[] };
-  const newest = Math.max(...journal.entries.map((e) => e.when));
+  const journal = readJournal(folder);
+  const newest = newestMigration(journal);
   const entries = (): Migration[] => journal.entries.map((e) => ({ ...e, sql: readFileSync(join(folder, `${e.tag}.sql`), "utf8") }));
   // refuseNewer is asked again after migrating: a newer version may commit while this opener waits to migrate, and then neither migrator has anything to do.
   // That is all it covers: a file opener with nothing pending does not wait for a newer migration still uncommitted, and a Hub already running is not asked.

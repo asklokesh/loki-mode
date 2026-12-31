@@ -13,6 +13,8 @@ import { withWorkReturn } from "../lib/nav";
 import { href, useHash, useRoute, withQuery } from "../lib/router";
 import { LocalLearningLink, ProductionLearning, protectedLearningPin, receiverLearningPin, SavedExamples } from "./Learning";
 import { GitHubCard } from "./GitHubCard";
+import { GoalAgreement } from "./Agreement";
+import type { Agreement as StartAgreement } from "../lib/agreement";
 import { CloseWithoutReplay } from "./Home";
 import { RepoDoor } from "./AppDoor";
 import { ActionHold, Button, Checkbox, ConfirmDialog, CopyButton, Dialog, Fold, PageHead, Radio, Select, TextArea, TextField } from "./Controls";
@@ -89,6 +91,7 @@ type WorkspaceChecks = { checked: false; held: string } | {
     service?: string; change?: "expand" | "update" | "retire"; without?: string; exit: number; result: "assertion" | "pass" | "unknown"; commits: Record<string, string> }[];
 };
 export interface Goal {
+  start_agreement?: StartAgreement | null; start_agreement_state?: "recorded" | "none" | "unavailable";
   outcome_required?: GoalRow["outcome_required"];
   outcome_finish?: GoalRow["outcome_finish"];
   saved_examples?: LearningExample[] | null;
@@ -2216,6 +2219,7 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
         {!rest ? null : rest.length > 700 ? <details><summary className="lk-tap">The whole goal</summary><p className="lk-text">{whole}</p></details> : <Sect title="The goal" id="goal-text"><p className="lk-text">{rest}</p></Sect>}
         <Sect title="Result" id="goal-result"><p role="status">{refreshing ? "The current worker result is unconfirmed." : sentenceOf(g)}</p></Sect>
         <Sect title="What to do now" id="goal-next">{next}</Sect>
+        <GoalAgreement agreement={g.start_agreement} status={g.start_agreement_state} now={outcomeNow ?? Date.now()} />
         {g.ledger || sections.length > 3 ? <GoalEvidence sections={sections} /> : null}
         <CustomerOutcome goal={g} current={outcomeCurrent} now={outcomeNow} refresh={acts.onActed} assignmentOwner={assignmentOwner} canReviewLocal={!!rehearsal && outcomeCurrent} />
         {g.outcome_finish?.last ? <p className="lk-f2 lk-long" data-testid="goal-last-reading">{outcomeReading(g.outcome_finish)}</p> : null}

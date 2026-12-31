@@ -5,7 +5,7 @@ import type { Workspace as WsConfig } from "../workspace/config.ts";
 import { compatibilityPath, workspaceHold, workspaceMembersHold, type WorkspaceEvidence, type WorkspaceMember, type WorkspaceObservation } from "../util/composite_seal.ts";
 import { sha } from "../features/speed/seal_group.ts";
 import { workspaceCheckError, workspaceKey } from "../workspace/select.ts";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ProofRerun } from "../engine10/proof_rerun.ts";
 import { readEvents } from "../engine10/events.ts";
@@ -339,7 +339,12 @@ export async function closeOnFinal(repoDir: string, treeDir: string, p: R.Progra
   // A repository with a contract step has two final states: with the old interface still there, which callers meet until that step is deployed, and
   // without it. A caller has to work in both, so its lines are checked in both (`last`: with the contract step).
   const workspace = (l: R.AcceptanceLine, own: string, last: boolean): { dir: string; trees: Record<string, string> } | { why: string } => {
-    const need = [...new Set([...(l.needs ?? []).filter((x) => x !== co.contractOf(own)).map((x) => (last && multi?.trees[co.contractStep(x)] ? co.contractStep(x) : x)), own])], missing = need.filter((x) => !multi?.trees[x]);
+    // A repository and its contract step are one folder: each state holds one of the two, for the proving part's own repository too. A step listed
+    // beside its repository stands in the state with the contract step only.
+    const names = [...(l.needs ?? []).filter((x) => x !== co.contractOf(own)), own];
+    const twin = (x: string): boolean => { const b = co.contractOf(x); return b !== null && names.includes(b) && !!multi?.trees[x] && !!multi.trees[b]; };
+    const at = (x: string): string => (last && multi?.trees[co.contractStep(x)] ? co.contractStep(x) : x);
+    const need = [...new Set(names.filter((x) => last || !twin(x)).map(at))], missing = need.filter((x) => !multi?.trees[x]);
     if (missing.length) return { why: `it needs ${missing.join(", ")} built with ${own === "." ? "this repository" : own}, and ${missing.length === 1 ? "that repository has" : "those repositories have"} no final tree in this program` };
     const root = join(rg.programWorktreeRoot(p), `span-${n}-${l.id}${last ? "-contract" : ""}`), folder = (x: string): string => basename(x === "." ? repoDir : p.rec.repos?.[x]?.path ?? x), trees: Record<string, string> = {};
     if (new Set(need.map(folder)).size !== need.length) return { why: `two of the repositories it needs (${need.join(", ")}) share a folder name, so they cannot sit side by side` };
@@ -347,7 +352,7 @@ export async function closeOnFinal(repoDir: string, treeDir: string, p: R.Progra
       rmSync(root, { recursive: true, force: true }); mkdirSync(root, { recursive: true });
       for (const x of need) { const src = multi!.trees[x]!, tip = sha(src, "HEAD"), wt = join(root, folder(x)); safeGit(src, ["worktree", "add", "-f", "-q", "--detach", wt, tip]); /* -f: a killed run leaves the removed path registered */ made.push({ from: src, wt }); trees[x] = sha(wt, "HEAD^{tree}"); }
     } catch (e) { return { why: `the workspace could not be made (${(e as Error).message.split("\n")[0]})` }; }
-    spans.push(root); return { dir: join(root, folder(own)), trees };
+    spans.push(root); return { dir: join(root, folder(at(own))), trees };
   };
 
   const reprove = d.reprove;
@@ -356,7 +361,7 @@ export async function closeOnFinal(repoDir: string, treeDir: string, p: R.Progra
   for (const l of lines) {
     if (l.state !== "proven" || !l.proven_by) { rows.push({ line: l.id, green: false, why: "no part proved it" }); continue; }
     const by = l.proven_by, rp = resolve(repoDir, by.receipt), runDir = dirname(rp), bx = multi ? rg.findPart(p.rec, by.part) : null;
-    const own = bx ? multi!.nameOf(bx) : ".", spanning = !!multi && (l.needs ?? []).some((x) => x !== own), states = spanning && (l.needs ?? []).some((x) => multi!.trees[co.contractStep(x)]) ? [false, true] : [false], wss = spanning ? states.map((last) => workspace(l, own, last)) : [null], ws = wss.find((w) => w && "why" in w) ?? wss.at(-1) ?? null;
+    const own = bx ? multi!.nameOf(bx) : ".", spanning = !!multi && (l.needs ?? []).some((x) => x !== own), states = spanning && [...(l.needs ?? []), own].some((x) => multi!.trees[co.contractStep(x)]) ? [false, true] : [false], wss = spanning ? states.map((last) => workspace(l, own, last)) : [null], ws = wss.find((w) => w && "why" in w) ?? wss.at(-1) ?? null;
     if (ws && "why" in ws) { rows.push({ line: l.id, part: by.part, receipt: by.receipt, green: false, needs: l.needs, why: ws.why }); Object.assign(l, { state: "open", proven_by: null, proven_on: null, proven_across: null }); continue; }
     const dirs = ws ? wss.map((w) => (w as { dir: string }).dir) : [bx ? multi!.treeOf(bx) : treeDir], td = dirs.at(-1)!, across = ws ? Object.assign({}, ...wss.map((w) => (w as { trees: Record<string, string> }).trees)) as Record<string, string> : null, keyOf = (dir: string): string => `${dir}\u0000${runDir}`;
     let item = 0, words = "", held: ProofBlock | null = null, off: string | null = null; try { const j = JSON.parse(readFileSync(rp, "utf8")) as { issue_acceptance?: unknown }; held = readProof(j); off = notCounted(j); const its = Array.isArray(j.issue_acceptance) ? j.issue_acceptance as { line?: unknown }[] : []; item = its.findIndex((r) => typeof r.line === "string" && r.line.startsWith(`[${l.id}] `)) + 1; words = String(its[item - 1]?.line ?? ""); } catch { /* no receipt: reopens */ }

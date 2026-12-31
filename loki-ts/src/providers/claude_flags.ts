@@ -261,8 +261,7 @@ const supportedFlags = (text: string): Set<string> => {
   return new Set(options.match(/(?<!\S)--[A-Za-z][\w-]*(?=$|[\s,=])/g) ?? []);
 };
 
-export function claudeFlagSupported(flag: string, helpText?: string): boolean {
-  if (helpText !== undefined) return supportedFlags(helpText).has(flag);
+export function claudeFlagSupported(flag: string): boolean {
   return !!helpCache && helpCache.key === currentCli()?.key && helpCache.flags.has(flag);
 }
 

@@ -1,0 +1,35 @@
+{
+  "id": "azure-devops",
+  "title": "Azure DevOps",
+  "address": "https://mcp.dev.azure.com/{organization}",
+  "fields": [
+    {
+      "name": "organization",
+      "label": "Organization name"
+    },
+    {
+      "name": "tenant",
+      "label": "Microsoft Entra tenant ID"
+    }
+  ],
+  "client": [
+    "pasted"
+  ],
+  "issuer": "https://login.microsoftonline.com/{tenant}/v2.0",
+  "key": null,
+  "read_only": {
+    "header": [
+      "X-MCP-Readonly",
+      "true"
+    ]
+  },
+  "unattended": {
+    "how": "as_person",
+    "say": "Runs act as the person who signed in, while that sign-in lasts."
+  },
+  "approve": "A Microsoft Entra administrator registers a client in your tenant and allows people to sign in with it.",
+  "notes": [
+    "The vendor's pages disagree on whether other clients can sign in.",
+    "Not checked against the vendor's own service."
+  ]
+}

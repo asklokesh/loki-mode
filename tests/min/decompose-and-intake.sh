@@ -3294,7 +3294,7 @@ const ORD = (id, more = {}) => ({ id, title: "order " + id, acceptance: ["own ch
 // GL2 the person sees the plan once, before the build, and can change a line there: the plan is made again on the new words, under a new hash; with
 // LOKI_CONFIRM=1 and nobody at the terminal nothing is built until they start it
 { const R = repo("gl2"), goal = "Two things\n\nAcceptance criteria:\n- one\n- two", out = [], asked = []; judged({});
-  const o1 = () => ({ product: pack5(["L1", "L2"]), technical: TECH, orders: [ORD("a", { lines: ["L1", "L2"] })] }), plan = planner([o1(), o1(), { complete: true, orders: [], account: "all" }]), replies = ["what is this", "change L2: two and a half", ""], run = withProof(mkRunner());
+  const o1 = () => ({ product: pack5(["L1", "L2"]), technical: TECH, orders: [ORD("a", { lines: ["L1", "L2"] })] }), plan = planner([o1(), o1(), { complete: true, orders: [], account: "all" }]), replies = ["", "what is this", "change L2: two and a half", ""], run = withProof(mkRunner());
   const rc = await goal3(R, goal, { plan, runner: run, out, askPerson: async (t) => { asked.push(t); return replies.shift() ?? "UNEXPECTED"; } }), q = rec(R, goal);
   const R2 = repo("gl2b"), out2 = [], run2 = withProof(mkRunner()), plan2 = planner([o1(), { complete: true, orders: [], account: "all" }]);
   const w1 = await goal3(R2, goal, { plan: plan2, runner: run2, out: out2, env: { LOKI_CONFIRM: "1" } }), h1 = rec(R2, goal), ran1 = run2.calls.length, w2 = await goal3(R2, goal, { plan: plan2, runner: run2, out: out2, env: { LOKI_CONFIRM: "1" } });
@@ -3490,7 +3490,7 @@ grep -qxF 'FL18 6 gen.cbl+old/a.cbl+old/b.cbl old/b.cbl t/old.test true red_with
     && ok "program FL18: the inventory is measured and accounted; the integrator seals the characterization part's tests from its copied receipt, their strength is measured on the old tree, they run green on the final program tree with the old files removed, and an uncovered file caps the label at NOT PROVEN" || bad "FL18: $(grep '^FL18 ' <<< "$PD")"
 grep -qxF 'GL1 0 L1+L2+L3 0 true true true true deep/model the_billing_team api true record true' <<< "$PD" \
     && ok "goal GL1: a goal of three lines gets an id for each, frozen and hashed before the planner is asked; a model judges how deep to plan; a product plan that leaves out a line is refused once by name; the product plan and the technical plan are in the record and written for a person" || bad "GL1: $(grep '^GL1 ' <<< "$PD")"
-grep -qxF 'GL2 0 3 two_and_a_half 2 the_person_at_the_terminal true 1 2 | 130 held 0 0 1' <<< "$PD" \
+grep -qxF 'GL2 0 4 two_and_a_half 2 the_person_at_the_terminal true 1 2 | 130 held 0 0 1' <<< "$PD" \
     && ok "goal GL2: the person sees the plan once before the build and can change a line there: the lines get a new hash and the plan is made again on the new words; with LOKI_CONFIRM=1 and nobody at the terminal nothing is built until they start it" || bad "GL2: $(grep '^GL2 ' <<< "$PD")"
 grep -qxF 'GL3 dependency cycle among a, b ; goal line L2 is in no order: every open line needs at least one order that shows it, or a proposed drop with a reason ; b (web) takes from a (.) in another repository without naming the interface: give the input an "interface" the technical plan names ; b names the interface grpc between web and ., which the technical plan does not have ; b needs docs built beside ., and the technical plan names no interface between them ; a<,b<a ; a< ; a takes an input from unknown order zz' <<< "$PD" \
     && ok "goal GL3: a cycle, a goal line in no order, a hand-over between repositories with no interface or an unknown one, and an unknown order are each refused by name; a good graph passes and taking an input is waiting for it" || bad "GL3: $(grep '^GL3 ' <<< "$PD")"
@@ -3518,7 +3518,7 @@ key = {"c": b"\x03", "d": b"\x04", "enter": b"\r"}[sys.argv[1]]
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(sys.argv[2], sys.argv[2:])
-buf, sent, end = b"", False, time.time() + 120
+buf, sent, agreed, end = b"", False, False, time.time() + 120
 while time.time() < end:
     if not select.select([fd], [], [], 1)[0]:
         continue
@@ -3529,6 +3529,10 @@ while time.time() < end:
     if not got:
         break
     buf += got
+    if not agreed and b"to approve this agreement" in buf:
+        time.sleep(0.3)
+        os.write(fd, b"\r")
+        agreed = True
     if not sent and b"to build this plan" in buf:
         time.sleep(0.3)
         os.write(fd, key)
@@ -4552,7 +4556,7 @@ echo "TEST: the change explained (explain.ts)"
 mkdir -p "$T/explain/home" "$T/explain/work"
 EXP="$(env HOME="$T/explain/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/explain.ts" "$ROOT" "$T/explain/work" 2>&1)"
 while IFS= read -r l; do case "$l" in "PASS "*) ok "${l#PASS }" ;; "FAIL "*) bad "${l#FAIL }" ;; esac; done <<< "$EXP"
-[ "$(grep -c '^PASS ' <<< "$EXP")" -eq 21 ] || bad "explain: expected 21 legs: $(tail -5 <<< "$EXP")"
+[ "$(grep -c '^PASS ' <<< "$EXP")" -eq 22 ] || bad "explain: expected 22 legs: $(tail -5 <<< "$EXP")"
 echo "TEST: a later review reads only what moved (review-since.ts)"
 mkdir -p "$T/rsince/home"
 RSO="$(env HOME="$T/rsince/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/review-since.ts" "$ROOT" 2>&1)"

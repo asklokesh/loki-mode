@@ -107,6 +107,22 @@ const paused = (seat: ReturnType<typeof mkSeat>): boolean => { const f = join(se
   delete process.env["LOKI_WATCH_PAUSE_AT"];
   check(ev.some((e) => e.t === "watch.paused" && JSON.stringify(e).includes("outside the plan's files")), "a single run counts edits outside its plan's files");
 }
+// 4c. a planned file with a non-ASCII name is not counted as outside the plan
+{
+  const seat = mkSeat("utf");
+  const git = (...args: string[]): string => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: seat.cwd }).stdout.toString().trim();
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "base");
+  writeFileSync(join(seat.runDir, "plan-scope.json"), JSON.stringify({ files: ["src"] }));
+  writeFileSync(join(seat.runDir, "events.jsonl"), `${JSON.stringify({ v: 1, seq: 0, ts: "2026-01-01T00:00:00Z", run: seat.runId, type: "stage.completed", stage: "intake", data: { base_sha: git("rev-parse", "HEAD") } })}\n`);
+  mkdirSync(join(seat.cwd, "src"), { recursive: true });
+  writeFileSync(join(seat.cwd, "src/caf\u00e9.ts"), "x");
+  process.env["LOKI_WATCH_PAUSE_AT"] = "far_edits=1";
+  plant(seat, "evil.example.net", 1);
+  await run(seat, async () => "tell");
+  delete process.env["LOKI_WATCH_PAUSE_AT"];
+  check(!paused(seat), "a planned file with a non-ASCII name is inside the plan");
+}
 // 5. pure helpers
 {
   const lines = [{ v: 1, n: 1, ts: "t", run: "r", session: "s1", agent: "a", kind: "command", source: "session", what: "cat ~/.aws/credentials", prev: "" }] as never[];

@@ -2,7 +2,6 @@
 # Shared --json helpers. Source this file; it defines functions only.
 #
 #   loki_json_requested ARGS...    exit 0 when --json is among ARGS
-#   loki_json_strip ARGS...        print ARGS (one per line) without --json
 #   loki_json_wrap NAME CMD ARGS.. run CMD, print one JSON object:
 #                                  {"command":NAME,"exit_code":N,"ok":bool,"output":"..."}
 #                                  and return CMD's exit code. Use ONLY for
@@ -14,13 +13,6 @@ loki_json_requested() {
         [ "$a" = "--json" ] && return 0
     done
     return 1
-}
-
-loki_json_strip() {
-    local a
-    for a in "$@"; do
-        [ "$a" = "--json" ] || printf '%s\n' "$a"
-    done
 }
 
 loki_json_wrap() {

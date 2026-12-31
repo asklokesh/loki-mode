@@ -27,5 +27,36 @@
   "mark": "stand-in",
   "against": "a local HTTP answerer on 127.0.0.1 with a bare repository that git itself answers over http (tests/min/fixtures/code-host.ts); the real service was not called",
   "checked_at": "2026-12-22T12:06:46Z",
-  "failed": []
+  "failed": [],
+  "permissions": [
+    "The key in LOKI_GITLAB_TOKEN, with the right to read the repository and its issues, push a branch, open and update merge requests, post comments and set commit statuses."
+  ],
+  "on_failure": [
+    {
+      "when": "The branch cannot be pushed or the change cannot be opened: the run ends as failed with the reason, and the work stays on its branch.",
+      "then": "held"
+    },
+    {
+      "when": "A comment cannot be posted: it is not sent again by this part.",
+      "then": "skipped"
+    },
+    {
+      "when": "The receipt status cannot be set: the run goes on without it.",
+      "then": "skipped"
+    },
+    {
+      "when": "Checks, reviews or the state of a change cannot be read: the answer is an error or unknown, never green, merged or approved.",
+      "then": "held"
+    }
+  ],
+  "resumes": [
+    "A change already open for the branch is reused, not opened twice.",
+    "A comment with the same mark is posted once.",
+    "A branch can be pushed again; a push never forces out commits that are there.",
+    "A finding already placed on a line is not placed again."
+  ],
+  "stops": [
+    "It never pushes main, master or the default branch, and never pushes to an address other than the one the run started with.",
+    "A refused key or a redirect ends the call; a redirect is never followed."
+  ]
 }

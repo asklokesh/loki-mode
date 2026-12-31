@@ -29,5 +29,21 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": true,
-  "remove_instead": null
+  "remove_instead": null,
+  "permissions": [
+    "The sign-in of the host's own tool on this machine."
+  ],
+  "on_failure": [
+    {
+      "when": "The tool fails after it ran: it is not run again, and part of the change may be there.",
+      "then": "held"
+    },
+    {
+      "when": "The host has no way to put one named commit back: a person is told to use the host's own rollback.",
+      "then": "held"
+    }
+  ],
+  "stops": [
+    "It stops before anything is sent when the folder is not at the approved commit or the deploy step refuses it."
+  ]
 }

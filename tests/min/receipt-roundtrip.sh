@@ -360,6 +360,9 @@ r="$(verdict --pubkey "$PP/good/pubkey.jwk" "$PP/good/flip.dsse.json")"
 [ "$r" = "1 TAMPERED" ] && ok "passport: one changed payload character is TAMPERED" || bad "flipped passport gave: $r"
 r="$(pp "$PP/bad" "$PP/k.pem")"
 case "$r" in MISSING*"not issued"*) ok "passport: a NOT PROVEN run gets none ($r)" ;; *) bad "NOT_PROVEN passport leg gave: $r" ;; esac
+# A filesystem with no hard links (linkSync gives EPERM): the signing key is still created, private, with no temp left behind.
+r="$(cd "$ROOT/loki-ts" && env -u LOKI_RECEIPT_SIGNING_KEY LOKI_RECEIPT_SIGNING_KEY_FILE="$PP/nolink/k.pem" bun -e 'const fs = require("node:fs"); fs.linkSync = () => { throw Object.assign(new Error("no hard links"), { code: "EPERM" }); }; const s = await import("./src/util/receipt_signer.ts"); const made = s.loadSigningKey() !== null; console.log([made, made && (fs.statSync(process.env.LOKI_RECEIPT_SIGNING_KEY_FILE).mode & 0o777).toString(8), fs.readdirSync(process.env.PP + "/nolink").join("+")].join(","));' 2>&1 | tail -1)"
+[ "$r" = "true,600,k.pem" ] && ok "signing key: created where the filesystem has no hard links" || bad "signing key with no hard links gave: $r"
 r="$(cd "$ROOT/loki-ts" && env RUN="$T/old-passport/.loki/runs/e10-old" bun -e 'const fs = await import("node:fs"), b = await import("./src/util/receipt_bundle.ts"); fs.mkdirSync(process.env.RUN, { recursive: true }); fs.copyFileSync("../tests/min/fixtures/receipt-without-proof/receipt.json", process.env.RUN + "/receipt.json"); const p = await b.buildPassport(process.env.RUN, process.env); console.log(p.missing ?? "issued");' 2>&1 | tail -1)"
 case "$r" in "not issued: run outcome NOT_PROVEN (its receipt holds no record of a check that fails without the change"*) ok "passport: a run sealed VERIFIED with no proof record is told why it gets none" ;; *) bad "passport reason for an older VERIFIED run: $r" ;; esac
 r="$(pp "$PP/leak" "$PP/k.pem")"
@@ -392,6 +395,10 @@ say("otherRun", rr.classifyReceiptComment(good.replace("<!-- loki-receipt-run: e
 const j = JSON.parse(pub) as { x: string };
 const flow = rr.trustedKeysFrom([`receipts:\n  trusted_keys:\n    - {kty: OKP, crv: Ed25519, x: ${j.x}}\n    - {kty: OKP, crv: Ed25519, x: ${j.x}, d: secret}\n    - not a key\n`]);
 say("flowKeys", flow.keys.size); say("flowBad", flow.bad.length);
+// A double-quoted key split with a trailing backslash (what a YAML rewrite emits), and dashes at the key's own indent.
+const dq = JSON.stringify(pub), cut = dq.indexOf(",") + 1;
+say("splitKey", rr.trustedKeysFrom([`receipts:\n  trusted_keys:\n    - ${dq.slice(0, cut)}\\\n      ${dq.slice(cut)}\n`]).keys.size);
+say("flatDash", rr.trustedKeysFrom([`receipts:\n  trusted_keys:\n  - '${pub}'\n`]).keys.size);
 const yd = `${pp}/yaml`; mkdirSync(yd, { recursive: true });
 say("defaults", `${rr.receiptCommentOn(yd)}`);
 writeFileSync(`${yd}/loki.yaml`, "receipts:\n  pr_comment: false\npr:\n  draft_early: false\n");
@@ -433,6 +440,8 @@ tampered=unverified
 otherRun=unverified
 flowKeys=1
 flowBad=2
+splitKey=1
+flatDash=1
 defaults=true
 off=false
 atBaseTreeOff=true
@@ -2268,6 +2277,19 @@ seal_first() { head -1 <<< "$1" | sed 's/ (.*//'; }
     && [ "$(cat <<< "$S_TESTED$S_FAILED$S_GONE$S_VAGUE" | grep -c 'labels: definition version 1, ')" = 4 ] && ! grep -qiE 'verified' <<< "$S_TESTED$S_FAILED$S_GONE$S_VAGUE" \
     && ok "loki-seal: TESTED for a fixed and covered request, FAILED for a new failure, NOT PROVEN for a removed test and for a request that names nothing; always grade local, never VERIFIED" \
     || bad "loki-seal labels: [$(head -1 <<< "$S_TESTED")] [$(head -1 <<< "$S_FAILED")] [$(head -1 <<< "$S_GONE")] [$(head -1 <<< "$S_VAGUE")] $(tr '\n' '|' <<< "$S_TESTED" | cut -c1-300)"
+# Four passes that were not earned, each red without its fix in loki-seal.js: an assertion only commented out; a second test newly red under the name of one
+# already red; the test command gone after the session ran tests; and, with no baseline, a repository's subfolder read against files from its top.
+seal_repo quiet 'a + b'; sed -i.bak 's|assert.strictEqual(.*(1, 2), 3); });|/* assert.strictEqual(1, 1); */ });|' "$SL/quiet/test/add.test.js"; rm "$SL/quiet/test/add.test.js.bak"; S_QUIET="$(seal_hook quiet stop "$SL/none.jsonl")"
+mkdir -p "$SL/twin/test"; echo '{"scripts":{"test":"node --test --test-reporter=tap"}}' > "$SL/twin/package.json"; echo 'module.exports = 1;' > "$SL/twin/a.js"; echo 'module.exports = 2;' > "$SL/twin/b.js"
+for t in a b; do printf '%s\n' "const assert = require('node:assert');" "require('node:test')('adds numbers', () => assert.strictEqual(require('../$t.js'), 1));" > "$SL/twin/test/$t.test.js"; done
+seal_hook twin start >/dev/null; echo 'module.exports = 3;' > "$SL/twin/a.js"; S_TWIN="$(seal_hook twin stop "$SL/none.jsonl")"
+seal_repo bare 'a + b'; echo '{}' > "$SL/bare/package.json"; S_BARE="$(seal_hook bare stop "$SL/none.jsonl")"
+mkdir -p "$SL/mono/pkg/test"; printf '%s\n' "test('one', () => { assert.ok(1); });" > "$SL/mono/pkg/test/one.test.js"
+(cd "$SL/mono" && git init -q && git add pkg && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm base)
+printf '%s\n' "test('one', () => {});" > "$SL/mono/pkg/test/one.test.js"; S_MONO="$(seal_hook mono/pkg stop "$SL/none.jsonl")"
+[ "$(tail -1 <<< "$S_QUIET")$(tail -1 <<< "$S_TWIN")$(tail -1 <<< "$S_BARE")" = "rc=2rc=2rc=2" ] && grep -q 'assertion count dropped by 1 in test/one.test.js' <<< "$S_MONO" \
+    && ok "loki-seal: a commented-out assertion, a second failure under one name, a missing test command and a subfolder with no baseline are all caught" \
+    || bad "loki-seal gaps: [$(tail -1 <<< "$S_QUIET")] [$(tail -1 <<< "$S_TWIN")] [$(tail -1 <<< "$S_BARE")] [$(tr '\n' '|' <<< "$S_MONO" | cut -c1-200)]"
 SEAL_CLAIM="checks the suite in your session and refuses done when tests newly fail or were weakened"
 SC=1; for f in README.md skills/loki-seal/SKILL.md; do grep -qF "$SEAL_CLAIM" "$ROOT/packages/loki-seal/$f" && grep -qiF "for Claude Code only" "$ROOT/packages/loki-seal/$f" || SC=0; done
 [ "$SC" = 1 ] && ok "loki-seal: README and SKILL.md state the plugin's claim in those words and say it is for Claude Code only" || bad "loki-seal: README or SKILL.md does not state the plugin's claim, or not that it is for Claude Code only"
