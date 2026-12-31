@@ -14,6 +14,7 @@ import { unsupported, type AdapterResult, type GitHubQueueState, type SourceCont
 import { appendDeliveryEvent, originRepo } from "../integrations/delivery.ts";
 import { sendShip } from "../trace/send.ts";
 import { appProbe, stopApp } from "../util/app_probe.ts";
+import { appAnswers } from "../features/app_proof.ts";
 import { mergeState } from "../util/base_guard.ts";
 import { runCost } from "../util/child_ledger.ts";
 import { parseOnce, signDeployRecord, signedRecordProblem } from "../util/receipt_signer.ts";
@@ -119,9 +120,15 @@ export async function withAppAt<T>(repoDir: string, commit: string, env: NodeJS.
   try {
     fetched(repoDir, commit);
     git(repoDir, "worktree", "add", "--quiet", "--detach", dir, commit);
+    const until = Date.now() + 180_000;
     const probe = await appProbe(dir, join(dir, ".loki"), { skipStop: true, ownProject, timeoutMs: 180_000 });
     const booted = probe.checks.find((c) => c.name === "app boot")?.result === "pass";
     if (!booted || !probe.url) return no("the app of this commit could not be started here", true);
+    // The runner's own health check gives up early: an app still starting keeps the rest of the start limit, while its process lives.
+    while (probe.pid && probe.checks.find((c) => c.name === "http probe")?.result !== "pass" && Date.now() < until && !(await appAnswers(probe.url))) {
+      try { process.kill(probe.pid, 0); } catch { break; }
+      await new Promise((r) => setTimeout(r, 250));
+    }
     return yes(await use(probe.url));
   } catch (e) {
     return no(said(e), true);
