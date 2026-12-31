@@ -21,7 +21,7 @@ import { switchOn } from "./switches.ts";
 import { doorKey, keyGate } from "./tools.ts";
 
 export interface ToolServer { id: string; org_id: string; name: string; address: string; key_ref: string | null; removed_at?: string | null; catalog?: string | null; fields?: string | null; writes?: number | boolean | null }
-export type ToolHeaders = { address: string; headers: Record<string, string> } | { no: string };
+export type ToolHeaders = { address: string; headers: Record<string, string> } | { no: string; state?: "not_reachable" };
 
 const CALLBACK = "/auth/tools/callback", DOCUMENT = "/auth/tools/client.json";
 const hash = (v: string): string => createHash("sha256").update(v).digest("base64url");
@@ -29,8 +29,12 @@ const cookieOf = (state: string): string => `loki_tool_${hash(state).slice(0, 16
 const serverOf = (sqlite: Database, org: string, id: string): ToolServer | null =>
   sqlite.query("select * from tool_servers where org_id = ? and id = ?").get(org, id) as ToolServer | null;
 const rowOf = async (s: ToolServer) => (s.catalog ? (await catalog()).find((r) => r.id === s.catalog) : undefined);
-/** The address the kept token was signed in for: a token is sent nowhere else. */
-const boundTo = (doc: unknown): string | undefined => (doc as { for_address?: string } | null)?.for_address;
+/** Whether the kept document was made for this server address: a token or a client goes nowhere else. */
+const boundHere = (doc: unknown, address: string): boolean => {
+  const u = new URL(address);
+  u.hash = "";
+  return (doc as { address?: string } | null)?.address === u.href;
+};
 const expired = (at: unknown): boolean => at !== null && at !== undefined && !((typeof at === "number" ? at : Date.parse(String(at))) > Date.now());
 const plain = (v: unknown): string => redactSecrets(String(v)).split("\n")[0]!.slice(0, 200);
 // one renewal at a time for a server: a vendor that rotates refresh tokens refuses the second use of one
@@ -64,17 +68,20 @@ async function build(sqlite: Database, server: ToolServer): Promise<ToolHeaders>
   const waiting = !!stored && !stored.doc["access"] && !!stored.doc["client"];
   if (stored && !stored.doc["access"]) stored = null;
   if (stored) {
-    const bound = boundTo(stored.doc);
-    if (bound !== server.address) return notSignedIn("its address changed since the sign-in. Sign in again.");
+    if (!boundHere(stored.doc, server.address)) return notSignedIn("its address changed since the sign-in. Sign in again.");
     if (expired(stored.expiresAt)) {
       const next = await refreshToken(stored.doc as unknown as TokenDoc, server.address);
       if ("no" in next) {
         // another call may have refreshed it first, which makes the vendor refuse the old one
         const now = readToken(sqlite, server.org_id, server.id);
-        if (!now || now.version === stored.version || expired(now.expiresAt)) return refused("the vendor did not renew the sign-in. Sign in again.");
+        if (!now || now.version === stored.version || expired(now.expiresAt)) {
+          // an outage keeps the sign-in: only an answer that asks for a new one marks the server signed out
+          return next.no.includes("sign in again") ? refused("the vendor did not renew the sign-in. Sign in again.")
+            : { no: `${server.name} could not renew its sign-in just now: try again.`, state: "not_reachable" };
+        }
         stored = now;
       } else {
-        const doc = { ...next.doc, for_address: server.address };
+        const doc = { ...next.doc };
         if (writeToken(sqlite, server.org_id, server.id, doc, next.expiresAt, stored.version)) stored = { ...stored, doc };
         else {
           const now = readToken(sqlite, server.org_id, server.id);
@@ -82,10 +89,12 @@ async function build(sqlite: Database, server: ToolServer): Promise<ToolHeaders>
           stored = now;
         }
       }
-      if (boundTo(stored.doc) !== server.address) return notSignedIn("the sign-in changed while it was renewed. Try again.");
+      if (!boundHere(stored.doc, server.address)) return notSignedIn("the sign-in changed while it was renewed. Try again.");
       sqlite.query("update tool_servers set state = ? where id = ? and org_id = ?").run("working", server.id, server.org_id);
     }
-    headers["authorization"] = authHeader(stored.doc as unknown as TokenDoc);
+    const auth = authHeader(stored.doc as unknown as TokenDoc, server.address);
+    if (!auth) return notSignedIn("its address changed since the sign-in. Sign in again.");
+    headers["authorization"] = auth;
   } else if (server.key_ref && !waiting) {
     const key = doorKey(server.key_ref);
     if (key === undefined) return { no: `The Hub has no key for ${server.name}. Save the server again with its key.` };
@@ -129,9 +138,11 @@ export function mount(ctx: RouteCtx): void {
     try { fields = JSON.parse(s.fields ?? "{}") as Record<string, string>; } catch { /* issuerOf names what is missing */ }
     const issuer = issuerOf(row, fields);
     if ("no" in issuer) return no(c, issuer.no, "no_sign_in", 409);
-    const held = readToken(sqlite(), org, s.id)?.doc;
+    let held: Record<string, unknown> | undefined;
+    try { held = readToken(sqlite(), org, s.id)?.doc; }
+    catch { return no(c, `This Hub cannot open what it keeps for ${s.name}. Forget the key or save the server again.`, "no_sign_in", 409); }
     // a client kept for another address is not handed to this one
-    const pasted = boundTo(held) === s.address ? (held as { client?: unknown }).client : undefined;
+    const pasted = held && boundHere(held, s.address) ? held["client"] : undefined;
     const began = await beginSignIn({ address: s.address, client: row.client, issuer: issuer.issuer, redirect: hub + CALLBACK,
       document: named && https && !onlyNear(hub) ? hub + DOCUMENT : null, ...(pasted ? { pasted: pasted as Parameters<typeof beginSignIn>[0]["pasted"] } : {}) });
     if ("no" in began) return no(c, plain(began.no), "no_sign_in", 409);
@@ -170,10 +181,9 @@ export function mount(ctx: RouteCtx): void {
     if (s.address !== keep.for_address) return stop("The server's address changed during the sign-in. Start it again.");
     if (!code) return stop("The vendor did not allow the sign-in.");
     try {
-      const done = await finishSignIn(keep, code);
+      const done = await finishSignIn(keep, code, state);
       if ("no" in done) return stop(plain(done.no).split(code).join("[hidden]"));
-      const doc = { ...done.doc, for_address: s.address };
-      if (!writeToken(sqlite(), kept.org, s.id, doc, done.expiresAt)) return stop("The sign-in could not be kept. Start it again.");
+      if (!writeToken(sqlite(), kept.org, s.id, { ...done.doc }, done.expiresAt)) return stop("The sign-in could not be kept. Start it again.");
       sqlite().query("update tool_servers set state = ? where id = ? and org_id = ?").run("working", s.id, kept.org);
     } catch {
       return stop("The sign-in could not be completed.");

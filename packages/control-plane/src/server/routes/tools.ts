@@ -123,12 +123,12 @@ function rulesOf(sqlite: Database, s: Server): Map<string, Rule> {
 }
 
 /** The address and sign-in headers of a server, and the function that takes them out of any text before it leaves. */
-async function connect(sqlite: Database, org: string, s: Server): Promise<{ address: string; headers: Record<string, string>; hide: (v: string) => string; clean: (v: string) => string } | { no: string }> {
+async function connect(sqlite: Database, org: string, s: Server): Promise<{ address: string; headers: Record<string, string>; hide: (v: string) => string; clean: (v: string) => string } | { no: string; state?: "not_reachable" }> {
   try {
     // a key handed over before keys were sealed moves to the sealed store on first use
     const name = s.key_ref && MADE.test(s.key_ref) ? s.key_ref.slice(4) : "";
     if (name && keyKept(name)) {
-      await writeToken(sqlite, org, s.id, { kind: "key", access: doorKey(s.key_ref, name)!, scheme: rowOf(s.catalog)?.key || "Bearer", for_address: s.address }, null);
+      await writeToken(sqlite, org, s.id, { kind: "key", access: doorKey(s.key_ref, name)!, scheme: rowOf(s.catalog)?.key || "Bearer", address: s.address }, null);
       keepKey(name, null);
     }
     const a = await headersFor(sqlite, s);
@@ -147,7 +147,7 @@ const setState = (sqlite: Database, id: string, state: string): void => { sqlite
 async function relist(sqlite: Database, org: string, s: Server, real: boolean): Promise<{ ok: boolean; say: string } | { no: string }> {
   rulesOf(sqlite, s); // a rule without a description takes it from the list this one replaces
   const a = await connect(sqlite, org, s);
-  if ("no" in a) { setState(sqlite, s.id, "not_signed_in"); return a; }
+  if ("no" in a) { setState(sqlite, s.id, a.state ?? "not_signed_in"); return a; }
   let serverName = "";
   const r = await mcpClient({ seen: (n) => { serverName = n; } }).listTools(a.address, null, a.headers);
   const mark = serverName === STAND_IN_NAME ? "stand-in" as const : "real" as const;
@@ -187,7 +187,7 @@ export async function callFor(ctx: RouteCtx, org: string, serverId: string, tool
     .run(id, org, s.id, tool, why ? "refused" : "failed", run?.source_id ?? null, run?.run_id ?? null, work, goal, trace, new Date().toISOString());
   if (!why) {
     const a = await connect(sqlite, org, s);
-    if ("no" in a) { outcome = "failed"; say = a.no; setState(sqlite, s.id, "not_signed_in"); }
+    if ("no" in a) { outcome = "failed"; say = a.no; setState(sqlite, s.id, a.state ?? "not_signed_in"); }
     else {
       const t0 = Date.now(), r = await mcpClient().call(a.address, null, tool, args, a.headers);
       ms = Date.now() - t0;
@@ -299,6 +299,7 @@ export function mount(ctx: RouteCtx): void {
     let url: URL;
     try { url = new URL(address); } catch { return no(c, "address is an http or https URL", "bad_address", 400); }
     if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || url.search) return no(c, "address is an http or https URL with no user name, password or query", "bad_address", 400);
+    url.hash = ""; // a token is kept for the address as it is sent
     if (linkLocal(url.host)) return no(c, "this address is not one a tool server can have", "bad_address", 400);
     // a key or client pasted here is sealed on the Hub; else the name of an environment variable is given
     const given = (k: string): boolean => b[k] !== undefined && b[k] !== "";
@@ -312,12 +313,12 @@ export function mount(ctx: RouteCtx): void {
         if (row && !row.key) return no(c, "this service takes a sign-in, not a key", "bad_key", 400);
         const k = keyValue(b["key"]);
         if ("no" in k) return no(c, k.no, "bad_key", 400);
-        doc = { kind: "key", access: k.value, scheme: row?.key || "Bearer", for_address: url.href };
+        doc = { kind: "key", access: k.value, scheme: row?.key || "Bearer", address: url.href };
       } else {
         const cid = keyValue(b["client_id"]), secret = given("client_secret") ? keyValue(b["client_secret"]) : { value: "" };
         if ("no" in cid) return no(c, "paste the client id with its secret", "bad_key", 400);
         if ("no" in secret) return no(c, secret.no, "bad_key", 400);
-        doc = { kind: "oauth", access: "", scheme: "Bearer", client: { id: cid.value, secret: secret.value }, for_address: url.href };
+        doc = { kind: "oauth", access: "", scheme: "Bearer", client: { id: cid.value, secret: secret.value }, address: url.href };
       }
     }
     const named = keyRef(doc ? null : b["key_ref"]);
@@ -334,7 +335,7 @@ export function mount(ctx: RouteCtx): void {
     if (replaced && keyKept(made.slice(4))) { const why = keepKey(made.slice(4), null); if (why) return no(c, why, "not_kept", 409); }
     const sid = have?.id ?? randomBytes(8).toString("hex"), at = new Date().toISOString();
     const service = row?.id ?? (moved ? null : (have?.catalog ?? null)), kept = row ? JSON.stringify(fields) : moved ? null : (have?.fields ?? null);
-    const keep = async (d: Parameters<typeof writeToken>[3]): Promise<boolean> => { try { await writeToken(sqlite(), org, sid, { ...d, for_address: url.href }, null); return true; } catch { return false; } };
+    const keep = async (d: Parameters<typeof writeToken>[3]): Promise<boolean> => { try { await writeToken(sqlite(), org, sid, d, null); return true; } catch { return false; } };
     const notKept = () => no(c, "The key could not be kept. Save the server again with its key.", "not_kept", 409);
     // the old sealed sign-in goes before the row names another address
     if (have && replaced) { try { dropToken(sqlite(), org, sid); } catch { return notKept(); } }

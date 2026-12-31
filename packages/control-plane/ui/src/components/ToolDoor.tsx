@@ -191,7 +191,7 @@ function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServer
         {t.held !== null && t.held !== undefined ? (
           <Note tone="warn" icon="alert">
             This tool's description changed. Before: {t.description || "none"}. Now: {t.held || "none"}.
-            {edit ? <> <Button small busy={busy} aria-label={`I have looked at ${t.name}`} onClick={() => void run(() => setToolRule(s.id, { tool: t.name, seen: true }))}>I have looked</Button></> : null}
+            {edit ? <> <Button small busy={busy} aria-label={`I have looked at ${t.name}`} onClick={() => void run(() => setToolRule(s.id, { tool: t.name, seen: t.held_mark ?? "" }))}>I have looked</Button></> : null}
           </Note>
         ) : null}
       </div>
