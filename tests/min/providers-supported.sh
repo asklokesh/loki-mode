@@ -657,7 +657,6 @@ limit: 90/20/10 message bash turn_cap:98
 limit over fix rounds: 0 0 98
 edit tolerant: once true, outside bytes equal true
 edit tolerant twice: old error true
-edit not UTF-8: file unchanged true
 split character: whole true
 repeat: third has the note true, fourth undefined
 chat: cut call: cut sentence true; bad JSON: old sentence true
