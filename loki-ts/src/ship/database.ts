@@ -11,7 +11,6 @@ import { sendShip } from "../trace/send.ts";
 import { putSecret, stepSecrets, type Step } from "./secrets.ts";
 import { policyRefusal, productionPolicy, type TargetSpec } from "./targets.ts";
 
-export const DATABASE_PROVIDERS = Object.keys(DATABASE_ADAPTERS);
 export const databaseProvider = (t: TargetSpec): DatabaseProvider | null => (t.database && Object.hasOwn(DATABASE_ADAPTERS, t.database.provider) ? DATABASE_ADAPTERS[t.database.provider]! : null);
 
 /** Resolve the approved target again at the write boundary, including the exact old reader. */

@@ -56,6 +56,7 @@ import { agreementOwner, standingOf, type Agreement, type Readings } from "../..
 import { closedNothing } from "./backlog.ts";
 import { incidentsNow } from "./signals.ts";
 import { wideNeeds } from "./wide.ts";
+import { serviceReviewNeeds } from "../service_record.ts";
 import { toolNeeds } from "../tool_needs.ts";
 import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, checkReads, checksFor, checkSay, uniqueAckRun, type AppRef, type Odd, type PrChecks } from "./work.ts";
 import { and, desc, eq, sql } from "drizzle-orm";
@@ -416,9 +417,12 @@ async function readDeliveries(ctx: RouteCtx): Promise<void> {
   }
   alones.set(ctx.db, kinds);
 }
-/** The delivery, merge-alone and note cards this person may act on, of the repositories of their organisation. */
+/** The delivery, merge-alone and note cards this person may act on, of the repositories of their organisation, and the service reviews that are due. */
 export function deliveryNeeds(ctx: RouteCtx): Need[] {
-  const may = deliveryRole(), a = currentActor(), alone = [...aloneNeeds(ctx), ...noteNeeds(ctx)];
+  const may = deliveryRole(), a = currentActor();
+  // GET /v1/ship/services is declared `machine` (auth.ts): only the owner of this machine is served the service record, so nobody else gets its cards
+  const services = !a || a.kind === "owner" ? serviceReviewNeeds(repositories(ctx.repoDir, null)) : [];
+  const alone = [...aloneNeeds(ctx), ...noteNeeds(ctx), ...services];
   // the delivery routes are not in HELD_ROUTES (auth.ts): a person held to some repositories is refused every one of them
   const held = !!a && a.kind !== "owner" && a.repos !== null;
   const as = may.act || may.write ? signsAs() : null;

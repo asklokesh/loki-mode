@@ -433,7 +433,7 @@ export function Access({ who, tick = 0 }: { who: WhoAmI | null; tick?: number })
       <CompanySignIn key={org ?? ""} org={org} mayChange={owner} />
       <DataPlaces key={org ?? ""} org={org} owner={owner} tick={tick} />
       <AccessStatement key={`statement ${org ?? ""}`} org={owner ? org : undefined} name={(owner ? org : who?.org) || ""} />
-      {load(keep, "how long records are kept", (d) => <RetentionForm key={JSON.stringify([org, d])} retention={d} onSet={async (r) => { keep.set((await setRetention(org, r)).retention); }} />)}
+      {load(keep, "how long records are kept", (d) => <RetentionForm key={JSON.stringify([org, d])} retention={d} onSet={async (r) => { try { keep.set((await setRetention(org, r, d)).retention); } catch (e) { keep.again(); throw e; } }} />)}
       {load(tens, "the organisations", (d) => <Tenants tenants={d} onAdd={owner ? async (id, name) => { tens.set((await addTenant(id, name)).orgs); } : null} onRepo={owner ? async (id, repo) => { tens.set((await addTenantRepo(id, repo)).orgs); } : null}
         onRemove={owner ? async (id, repo) => { const r = await removeTenantRepo(id, repo); tens.set(r.orgs); return [...r.stopped, ...r.not_reached, ...r.remains]; } : null} />)}
       {load(toks, "the keys for programs", (d) => <Tokens tokens={d} />, ORG_CLI.tokens)}
@@ -653,14 +653,20 @@ export function CompanySignIn({ org, mayChange = true }: { org: string | undefin
     );
   }
   const start = formOf(r.data), dirty = JSON.stringify(bodyOf(form)) !== JSON.stringify(bodyOf(start)) || form.client_secret !== start.client_secret || form.idp_cert !== start.idp_cert;
+  // every save says what was read, so another admin's change since is refused and read again instead of overwritten
+  const read = r.data;
+  const put = (body: Record<string, unknown>): Promise<unknown> => sendJson("PUT", `/v1/org/sign-in${qs}`, { ...body, expected: { provider: read.provider, draft: read.draft, domains: read.domains, required: read.required } }).catch((e: unknown) => { if (e instanceof HttpError && e.code === "changed") {
+      // what this person typed stays on the form; a field the other admin changed shows as the Hub has it
+      keep.current = (_was, fresh) => ({ ...fresh, ...stillUnsaved(unsaved(form, start), fresh) }); setSaved(false); r.again();
+    } throw e; });
   const edit = (f: SignInForm): void => { restored.current = true; setForm(f); setKept(unsaved(f, start)); };
-  const save = async (): Promise<void> => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { ...bodyOf(form), wait: true }); setSaved(true); typed.current = typedDomains(form, start); setKept(typed.current === null ? "" : unsaved({ ...start, domains: typed.current }, start)); r.again(); };
+  const save = async (): Promise<void> => { await put({ ...bodyOf(form), wait: true }); setSaved(true); typed.current = typedDomains(form, start); setKept(typed.current === null ? "" : unsaved({ ...start, domains: typed.current }, start)); r.again(); };
   return <CompanyView read={r.data} form={form} dirty={dirty} busy={busy} saved={saved} confirm={confirm} onForm={edit} onConfirm={setConfirm}
     onSave={() => void run(async () => { await save(); return r.data?.unreadable ? "Saved." : "Saved. Test it, then switch it on."; })}
     onTest={() => void run(async () => { if (dirty) await save(); const t = await sendJson<{ url: string }>("POST", `/v1/org/sign-in/test${qs}`, {}); location.assign(t.url); return "Opening the provider. Sign in with your own account."; })}
     onOn={() => void run(async () => { await sendJson("POST", `/v1/org/sign-in/on${qs}`, {}); typed.current = typedDomains(form, start); r.again(); return "Company sign-in is on."; })}
-    onDomains={() => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { domains: domainsOf(form.domains) }); setKept(unsaved({ ...form, domains: start.domains }, start)); keep.current = (was, fresh) => ({ ...was, domains: fresh.domains }); r.again(); return "Domains saved."; })}
-    onRequire={(to) => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { required: to }); setConfirm(false); keep.current = (was) => was; r.again(); return to ? "Everyone signs in through the company sign-in now." : "Other sign-ins work again."; })} />;
+    onDomains={() => void run(async () => { await put({ domains: domainsOf(form.domains) }); setKept(unsaved({ ...form, domains: start.domains }, start)); keep.current = (was, fresh) => ({ ...was, domains: fresh.domains }); r.again(); return "Domains saved."; })}
+    onRequire={(to) => void run(async () => { await put({ required: to }); setConfirm(false); keep.current = (was) => was; r.again(); return to ? "Everyone signs in through the company sign-in now." : "Other sign-ins work again."; })} />;
 }
 
 /** The Invite dialog for the owner's own organisation, read for itself: Settings and the set-up steps open it without the People page. */
