@@ -165,16 +165,18 @@ export async function rehearse(args: { scratch: string; postgres: string | null 
     checked.push("region limits");
 
     // 7. each organisation's workers, one item at a time in each (the queue's own limits stay as they are)
+    let drained = o.workers !== false;
     if (o.workers !== false) for (const g of hub.orgs) {
       const r = regional.get(g.id);
       try {
         if (r) await hub.worker.drain({ ...g, worker: r.worker }, undefined, (repo) => executed.add(repo));
         await hub.worker.drain(g, undefined, (repo) => executed.add(repo));
-      } catch (e) { failures.push(`workers of ${g.id}: ${(e as Error).message.slice(0, 200)}`); }
+      } catch (e) { drained = false; failures.push(`workers of ${g.id}: ${(e as Error).message.slice(0, 200)}`); }
     }
-    checked.push("workers");
+    if (drained) checked.push("workers");
 
-    // 8. everybody reads their lists at once: nothing of another organisation is in them, nor, for a held person, of another team
+    // 8. everybody reads their lists at once: nothing of another organisation is in any of them, and a held person's runs, work and queue name no other
+    // team's repository (whoami and needs are checked for other organisations only)
     await Promise.all(everybody.flatMap(([g, p]) => READS.map(async (path) => {
       const r = await call(`GET ${path}`, "GET", path, p.token);
       expect(r.status === (removed.has(p.id) ? 401 : 200), `${path} for ${p.id}, a ${p.role} of ${g.id}, answered ${r.status}`);
@@ -216,7 +218,9 @@ export async function rehearse(args: { scratch: string; postgres: string | null 
   finally { hub?.close(); }
   return {
     size, repositories: { discovered: discovered.size, attempted: attempted.size, executed: executed.size, completed: completed.size, ran_for_real: 0 },
-    kept_from_running: Object.fromEntries((["person removed", "role lowered", "repository disconnected"] as const).map((why) => [why, [...lost.values()].filter((v) => v === why).length])),
+    // null: the workers or the outcome were not got through, so what was kept from running is not known
+    kept_from_running: checked.includes("workers") && checked.includes("outcome") ? Object.fromEntries((["person removed", "role lowered", "repository disconnected"] as const)
+      .map((why) => [why, [...lost].filter(([repo, v]) => v === why && !executed.has(repo)).length])) : null,
     changes, duplicate_effects: duplicates,
     timings: Object.fromEntries(Object.entries(times).map(([k, v]) => [k, spread(v)])),
     failures: failures.length, first_failures: failures.slice(0, 40), not_checked: PHASES.filter((p) => !checked.includes(p)), open: OPEN,

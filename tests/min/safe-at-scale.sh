@@ -39,7 +39,7 @@ if [ "${1:-}" != --enterprise-supplement ]; then
 const small = { orgs: 4, users: 16, repos: 16 }, at = { scratch, postgres: null }, a = await rehearse(at, small), b = await rehearse(at, small, { workers: false });
 const n = (o) => Object.values(o.repositories).join(",");
 console.log(`full=${n(a)} failures=${a.failures} unchecked=${a.not_checked.length} kept=${Object.values(a.kept_from_running).join(",")} refused=${a.changes.conflicting_writes_refused}`);
-console.log(`idle=${n(b)} said=${b.first_failures.includes("no repository ran")}`);
+console.log(`idle=${n(b)} said=${b.first_failures.includes("no repository ran")} unseen=${b.not_checked.join(",")} kept=${b.kept_from_running}`);
 if (a.failures) console.log(a.first_failures.slice(0, 8).join(" | "));'
     res="$(HOME="$T/home-sim" bun --no-env-file -e "$sim" "$ROOT" "$T/home-sim" 2>&1)"
     case "$res" in
@@ -47,7 +47,7 @@ if (a.failures) console.log(a.first_failures.slice(0, 8).join(" | "));'
         *) bad "rehearsal: $(tail -5 <<< "$res" | tr '\n' ' ')" ;;
     esac
     case "$res" in
-        *'idle=16,16,0,0,0 said=true'*) ok "rehearsal: with no worker it reports that no repository ran" ;;
+        *'idle=16,16,0,0,0 said=true unseen=workers kept=null'*) ok "rehearsal: with no worker it reports that no repository ran" ;;
         *) bad "rehearsal with no worker: $(tail -5 <<< "$res" | tr '\n' ' ')" ;;
     esac
 fi
