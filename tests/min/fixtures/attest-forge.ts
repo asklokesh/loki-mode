@@ -436,7 +436,7 @@ async function deliveries(store: string, db: string, o: { dir: string; token: st
     check(`${store}: a push delivered twice starts one run for the hand-written and none for the agent-written pull request`, lines().length === 1 && lines()[0]!.startsWith(`start ${REPO}#7`), JSON.stringify(lines()));
     const others = (await items()).filter((r) => r["repo"] !== REPO).length;
     o.rows.push([`${store}: queue items after ${issueSent} issue deliveries (one id 3x, 1 altered, 1 forged, 1 new id)`, `${after.length} item, ${others} for another repository`],
-      [`${store}: runs started by ${sent - issueSent} push deliveries (2 pull requests, each sent twice)`, `${lines().length} (hand-written), 0 (agent-written)`]);
+      [`${store}: runs started by ${sent - issueSent} push deliveries (2 pull requests, each sent twice)`, `${lines().filter((l) => l.startsWith(`start ${REPO}#7`)).length} (hand-written), ${lines().filter((l) => l.startsWith(`start ${REPO}#8`)).length} (agent-written)`]);
   } finally { await at?.stop(); await hub.stop(); }
 }
 
