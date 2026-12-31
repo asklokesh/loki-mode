@@ -258,6 +258,8 @@ if [ "$#" -eq 1 ] && [ "$1" = --lab ]; then
     docker info >/dev/null 2>&1 || { echo "FAIL: --lab needs a running Docker" >&2; exit 2; }
     lab="loki-lab-$$"
     export HOME="$T/lab-home" GIT_CONFIG_NOSYSTEM=1
+    # an exported KUBECONFIG would otherwise have kind and the legs write their users and contexts into the person's own file
+    export KUBECONFIG="$HOME/.kube/config"
     mkdir -p "$HOME/.kube"
     lab_down() {
         kind delete cluster --name "$lab" >/dev/null 2>&1

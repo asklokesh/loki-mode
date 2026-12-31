@@ -128,6 +128,7 @@ function wordOf(l: ShipLine): { word: string; mark: Stand | null; weight?: Weigh
   if (l.kind === "accept" && l.data.provider === "gitops")
     return { word: end === "accepted" && configOid(l.data.operator_reported_configuration) ? "Operator report" : "Report unconfirmed", mark: null, weight: "look" };
   if (l.kind === "accept") return l.data.withdrawn ? { word: "Acceptance taken back", mark: null, weight: "look" } : { word: "Accepted by a person", mark: null };
+  if (l.kind === "yes" && l.data.withdrawn) return { word: "Yes taken back", mark: null, weight: "look" };
   const other = { yes: "Yes given", approval: "Approved", database: "Database", incident: "Incident", program: "Change", recovery: "Automatic recovery" }[l.kind];
   return { word: other, mark: null, weight: l.kind === "incident" ? "look" : undefined };
 }
@@ -139,6 +140,7 @@ function sayOf(l: ShipLine): string {
       ? `The database matched its pre-migration state at review time. Recorded${by} for automatic reversal of deployment ${d.expected_deploy}. The review left the deployment held.`
       : `The database matched its pre-migration state at review time. Recorded${by} for rollback ${d.expected_deploy}, migration ${d.migration_deploy}${d.acceptance ? `, acceptance ${d.acceptance}` : ""}. The review left the rollback held.`
     : "The original signed migration records could not be confirmed. Ask the database operator to review them.";
+  if (l.kind === "yes" && d.withdrawn) return `${l.by ?? "A named person"} took back their yes${d.via ? `, from ${d.via},` : ""} on ${stamp(l.at)}.`;
   if (l.kind === "yes") return d.via ? `${l.by ?? "A named approver"}, a named approver, said yes, from ${d.via}, on ${stamp(l.at)}.` : `A yes for this build${by}, on ${stamp(l.at)}.`;
   if (l.kind === "approval") return `${ended(`approved ${(d.class ?? "a change").replace(/-/g, " ")}${by}`)}${d.note ? ` ${ended(d.note)}` : ""}`;
   if (l.kind === "accept" && d.finding) return `${ended(`${d.withdrawn ? "no longer accepted" : "a safety finding was accepted"}${by}: ${d.finding.plain ?? "not named"}`)}${d.reason ? ` The reason: ${ended(d.reason)}` : ""}`;

@@ -9624,6 +9624,7 @@ await leg("Y1 a named approver takes back their own yes, and only theirs, throug
   eq(counts(), null, "a withdrawal with no build takes back every one of theirs");
   said_("Dana", "--commit", commit);
   eq(counts(), "Dana", "a new yes after a withdrawal counts");
+  eq([cliRun("Sam", "--withdraw").status, counts()], [1, "Dana"], "a name that said no yes is told none was taken back");
   eq(cliRun("Dana", "--commit", commit, "--withdraw", "--sha256", "0".repeat(64)).status !== 0, true, "a withdrawal takes no digest");
 });
 
@@ -9665,13 +9666,14 @@ if (process.env["LOKI_LAB"]) {
   const builder = generateKeyPairSync("ed25519"), builderKey = join(HOME, "lab-builder.pem");
   writeFileSync(builderKey, builder.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
   const image_signer = Buffer.from(builder.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex");
-  const built: string[] = [];
+  // named for the suite's cleanup as soon as it exists: a leg that fails later still has its images removed
+  const built = (ref: string): void => writeFileSync(join(T, "lab-images"), "\n" + ref, { flag: "a" });
   /** Build the checked-out commit and push it; the digest is the registry's own. */
   const build = (dir: string, name: string): { commit: string; ref: string; digest: string } => {
     const commit = head(dir), ref = `localhost:${lab.registry}/${name}:${commit}`, meta = join(T, "build-meta.json");
     sh(["docker", "build", "-q", "-t", ref, dir]);
+    built(ref);
     sh(["docker", "push", "-q", ref]);
-    built.push(ref);
     void meta;
     const digest = (JSON.parse(sh(["docker", "image", "inspect", "-f", "{{json .RepoDigests}}", ref])) as string[]).find((d) => d.startsWith(ref.slice(0, ref.lastIndexOf(":"))))!.split("@")[1]!;
     return { commit, ref, digest };
@@ -9782,8 +9784,8 @@ exec ${lab.kubectl} "$@"
     for (const [p, text] of Object.entries(appFiles("v0", 200))) { mkdirSync(join(dir, p, ".."), { recursive: true }); writeFileSync(join(dir, p), text); }
     const ref = `localhost:${lab.registry}/base:v0`;
     sh(["docker", "build", "-q", "-t", ref, dir]);
+    built(ref);
     sh(["docker", "push", "-q", ref]);
-    built.push(ref);
     return ref;
   })();
   for (const stage of STAGES) seed(stage);
@@ -10101,7 +10103,6 @@ esac
   });
   monitor.stop(true);
   unhook();
-  writeFileSync(join(T, "lab-images"), "\n" + built.join("\n"), { flag: "a" });
   console.log("\n| measured in our own rehearsal (kind, one machine, not a customer's) | result | n |\n|---|---|---|\n" + table.map((r) => `| ${r.join(" | ")} |`).join("\n") + "\n");
 }
 

@@ -905,15 +905,16 @@ export function changedSince(p: Place, latest: readonly ReadLine[], target: stri
   const relevant = (rows: readonly ReadLine[]) => rows.filter((l) => l.trusted && ((l.target === target && (isMove(l) || l.kind === "yes" || l.kind === "database" || l.kind === "migration_review" || l.kind === "migration_effect" || l.kind === "migration_close" || l.kind === "run_close" || l.kind === "recovery")) || l.kind === "approval"));
   return JSON.stringify(p.policy) !== JSON.stringify(productionPolicy(p.repoDir)) || JSON.stringify(relevant(p.lines)) !== JSON.stringify(relevant(latest));
 }
+const withdrawal = (l: ReadLine): boolean => l.kind === "yes" && l.data["withdrawn"] === true;
 /** The yes that counts now: to this target as it is set up, for this build (null: for the target itself, so its database), not from before the build
  *  was taken back (going there again is a new decision), and not one the same person has withdrawn since. A withdrawal with no build takes back all of theirs here. */
 export function yesLine(lines: readonly ReadLine[], target: TargetSpec, environment: Environment, commit: string | null, previewWrites = false, only?: readonly string[]): ReadLine | null {
   const here = (l: ReadLine): boolean => l.trusted && l.target === target.name && l.environment === environment && l.commit === commit;
   const setup = yesTo(target).setup;
-  const withdrawnAfter = (from: number, by: string): boolean => lines.slice(from + 1).some((l) => l.trusted && l.kind === "yes" && l.data["withdrawn"] === true &&
+  const withdrawnAfter = (from: number, by: string): boolean => lines.slice(from + 1).some((l) => l.trusted && withdrawal(l) &&
     l.by === by && l.target === target.name && l.environment === environment && (l.commit === null || l.commit === commit));
   const at = lines.findLastIndex((l, i) => l.kind === "yes" && here(l) && !!l.by?.trim() && (!only || only.includes(l.by)) && (l.data["preview_writes"] === true) === previewWrites &&
-    l.data["withdrawn"] !== true && !withdrawnAfter(i, l.by));
+    !withdrawal(l) && !withdrawnAfter(i, l.by));
   if (at < 0 || lines[at]!.data["setup"] !== setup) return null;
   const takenBack = commit !== null && lines.slice(at + 1).some((l) => here(l) && !!(l.data["rolled_back"] as { to?: string | null } | null | undefined)?.to);
   return takenBack ? null : lines[at]!;
@@ -1078,7 +1079,9 @@ function reservation(p: Place, target: TargetSpec, environment: Environment, id:
       l.data["admission"] !== (i ? "rollback" : kind) || !nowOf(l)?.template_sha256)) return null;
     return own.every((l) => l.trusted && l.kind === kind && l.target === target.name && l.environment === environment && l.commit === commit &&
       l.data["end"] === "started" && l.data["pid"] === process.pid && l.data["target_sha256"] === yesTo(target).setup) &&
-      !changedSince(p, linesFor(all.filter((l) => l.id !== id), target), target.name) ? own.at(-1)! : null;
+      // A withdrawal stops a move before it writes (each write asks changedSince itself). It never takes this move's claim away:
+      // what was written is still checked, and taken back if it fails.
+      !changedSince({ ...p, lines: p.lines.filter((l) => !withdrawal(l)) }, linesFor(all.filter((l) => l.id !== id && !withdrawal(l)), target), target.name) ? own.at(-1)! : null;
   } catch { return null; }
 }
 const reserved = (...args: Parameters<typeof reservation>): boolean => !!reservation(...args);
@@ -1373,7 +1376,7 @@ async function prepareBuild(p: Place, a: Destination & { commit: string }, decid
     if (!stage || index < 0 || p.lines.indexOf(got.yes) <= index || !p.policy.approvers.some((x) => x.name === got.yes?.by) ||
         got.yes.data["via"] !== rehearsalReview(release, stage.deploy)) got.yes = null;
   }
-  const saidBefore = p.lines.some((l) => l.trusted && l.kind === "yes" && l.target === target.name && l.environment === "production" && l.commit === a.commit);
+  const saidBefore = p.lines.some((l) => l.trusted && l.kind === "yes" && !withdrawal(l) && l.target === target.name && l.environment === "production" && l.commit === a.commit);
   if (localRehearsal && (target.provider !== "rehearsal" || !got.receipt || got.plan.migrations.length || got.yes))
     no("Review the changed build, policy or approval before rehearsal.");
   if (!got.yes && !localRehearsal && !got.refused.length) got.next = "yes";

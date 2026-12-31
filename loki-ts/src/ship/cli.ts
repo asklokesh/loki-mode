@@ -46,8 +46,8 @@ const HELP = `loki deploy: moving a proven build to production
   loki deploy yes --target T --environment E [--commit C] --by NAME [--sha256 DIGEST] [--via TEXT]     Say yes to the reviewed target and optional build. --via
                                                           says where it was said (for example slack:U123) and needs --by to be a named approver
   loki deploy yes --target T --environment preview --preview-writes --sha256 DIGEST --by NAME
-  loki deploy yes --target T --environment E [--commit C] --by NAME --withdraw     Take back your own yes; without --commit, every yes of yours there
                                                           Trust the exact local fixture and checks reviewed in the target configuration
+  loki deploy yes --target T --environment E [--commit C] --by NAME --withdraw     Take back your own yes; without --commit, every yes of yours there
   loki deploy image sign METADATA --target T --commit FULL_SHA --sha256 RECEIPT_HASH    Sign Git-backed BuildKit metadata on the trusted builder
   loki deploy image import FILE --target T --commit FULL_SHA    Verify and pin a builder statement before preview
   loki deploy controller request --target T --environment E --expected-deploy ID
@@ -362,9 +362,15 @@ function yesCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
   const writes = a.has("--preview-writes");
   if (a.has("--withdraw")) {
     if (writes || a.get("--sha256") !== null) throw new Usage("--withdraw takes back a yes; it is not sent with --preview-writes or --sha256.");
-    // Recorded even when no yes of theirs is found: a withdrawal can only hold a move, never open one.
+    // Recorded even when no yes of theirs is found: a withdrawal can only hold a move, never open one. But only one that matches a yes says it took one back.
+    const found = p.lines.some((l) => l.trusted && l.kind === "yes" && l.data["withdrawn"] !== true && l.by === by && l.target === target && l.environment === where && (c === null || l.commit === c));
     appendShip(p.recordDir, { id: newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target, environment: where, commit: c, by, data: { withdrawn: true, ...(via !== null ? { via: redactSecrets(via).slice(0, 120) } : {}) } });
-    out(`Recorded: ${by} withdrew their yes to ${target} in ${where}${c ? ` for build ${short(c)}` : ", for every build"}. What is already there is not changed.`);
+    const what = `${target} in ${where}${c ? ` for build ${short(c)}` : ", for every build"}`;
+    if (!found) {
+      out(`No yes from ${by} to ${what} was found, so none was taken back. A yes from someone else still counts. Check the name and --commit with loki deploy history.`);
+      return 1;
+    }
+    out(`Recorded: ${by} withdrew their yes to ${what}. What is already there is not changed.`);
     return 0;
   }
   if (where === "production" && listed.exposure) out(exposureWords(listed, DEPLOY_ADAPTERS[listed.provider])!);
