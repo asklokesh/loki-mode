@@ -7,7 +7,8 @@
 // <file>.files holds the receipts, logs, pictures and proof pages as plain files (collectFiles; loki-ts commands/export_verify.ts checks them).
 // files_only writes that folder alone, also when the store is a database server.
 import type { Database } from "bun:sqlite";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createPublicKey, randomBytes } from "node:crypto";
+import { kidOf, ownPublicKeys } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -17,7 +18,7 @@ import { FILES_SCHEMA, MANIFEST, readPlain, safeRel, sha256Of, SUMS, type LeftOu
 import { secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
-import type { Db } from "../../db/migrate.ts";
+import { hasColumn, tableNames, type Db } from "../../db/migrate.ts";
 import { PgDatabase } from "../../db/pg.ts";
 import * as schema from "../../db/schema.ts";
 import { ownerOrg } from "../../db/tenancy.ts";
@@ -50,6 +51,8 @@ const hashOf = (file: string): string => {
 };
 
 // ---- receipts, logs, pictures and proof pages ----
+export const KEYS_FOLDER = "receipt-keys";
+export const ORG_SETTINGS = ["org_switches", "org_ready", "standing_rules", "targets", "playbooks"];
 export const NEVER_COPIED = "Never in a copy of the files: kept keys, the keys of connections and of alert senders, the sealing key and every other kept secret, the knowledge index, and files that are only on other computers.";
 const SENT_NAME = /^(?:receipt\.json|events\.jsonl|app-proof\.json|seen\.json|[0-9a-f]{64}\.png|line-[0-9]{1,6}\.(?:local|base)\.sha)$/;
 const RUN_PICTURE = /^(?:(?:before_after\/(?:before|after)\/)?evidence\/[0-9a-f]{12}\/[A-Za-z0-9._-]{1,100}\.png|app-proof\/line-[0-9]{1,6}\.(?:local|base)\.png|before_after\/seen\.json)$/;
@@ -125,12 +128,8 @@ function fill(o: Collect): Collected {
     taken.add(rel);
     files.push({ path: rel, sha256: sha256Of(body), size: body.length, org: owner });
   };
-  const add = (from: string, rel: string, owner: string | null): boolean => {
-    if (taken.has(rel)) return false;
-    try {
-      if (lstatSync(from).nlink > 1) { left.push({ path: rel, why: "the file has another name elsewhere (a hard link)" }); return false; }
-      const body = readPlain(from);
-      if (!body) { left.push({ path: rel, why: "it is a link or not a regular file" }); return false; }
+  /** Writes a body that holds no kept secret and nothing shaped like a credential; says why otherwise. */
+  const clean = (body: Buffer, rel: string, owner: string | null): boolean => {
       if (o.kept.some((v) => body.includes(v))) { left.push({ path: rel, why: "it holds a kept secret" }); return false; }
       // text is also held to the shapes of credentials; a receipt's own signature is not one
       if (TEXT.test(rel)) {
@@ -139,6 +138,14 @@ function fill(o: Collect): Collected {
       }
       write(rel, body, owner);
       return true;
+  };
+  const add = (from: string, rel: string, owner: string | null): boolean => {
+    if (taken.has(rel)) return false;
+    try {
+      if (lstatSync(from).nlink > 1) { left.push({ path: rel, why: "the file has another name elsewhere (a hard link)" }); return false; }
+      const body = readPlain(from);
+      if (!body) { left.push({ path: rel, why: "it is a link or not a regular file" }); return false; }
+      return clean(body, rel, owner);
     } catch (e) {
       left.push({ path: rel, why: `it could not be copied (${(e as NodeJS.ErrnoException).code ?? "error"})` });
       return false;
@@ -173,6 +180,27 @@ function fill(o: Collect): Collected {
     if (org !== null && row.o === org && !(row.repo && holds.get(org, row.repo))) return { why: "the run names no repository of the organisation" };
     return { org: row.o, row };
   };
+
+  // the public keys receipts are checked with: this computer's, and those the owner trusted for runners; never a private key, a claimed or a revoked one
+  const publicKeys = ownPublicKeys();
+  // the owner's trust is kept on the Hub's own runner rows (org_id ''), so an organisation's copy needs those too; a kid revoked anywhere stays out
+  const trusted = !hasColumn(sqlite, "runners", "key_state") ? [] : sqlite.query(`select key_jwk k from runners where key_state = 'trusted' and key_jwk is not null and key_kid not in (select key_kid from runners where key_state = 'revoked' and key_kid is not null)${org === null ? "" : " and org_id in ('', ?)"}`).all(...(org === null ? [] : [org])) as { k: string }[];
+  for (const r of trusted) {
+    try { publicKeys.push(createPublicKey({ key: JSON.parse(r.k), format: "jwk" })); } catch { left.push({ path: `${KEYS_FOLDER}/runner`, why: "a trusted runner key cannot be read" }); }
+  }
+  for (const key of publicKeys) {
+    const rel = `${KEYS_FOLDER}/${kidOf(key)}.pem`;
+    if (!taken.has(rel)) write(rel, Buffer.from(key.export({ type: "spki", format: "pem" })), org);
+  }
+  // the settings of one organisation that a restore does not put back, as JSON to read; a copy of the whole Hub has them in its database
+  if (org !== null) {
+    const present = tableNames(sqlite);
+    for (const table of ORG_SETTINGS) {
+      if (!present.includes(table)) continue;
+      const found = sqlite.query(`select * from "${table}" where org_id = ?`).all(org);
+      if (found.length) clean(Buffer.from(`${JSON.stringify(found, null, 1)}\n`), `settings/${table}.json`, org);
+    }
+  }
 
   // what runners sent
   const seen = rootOf(o.home, "seen");

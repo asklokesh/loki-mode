@@ -192,7 +192,7 @@ export function StandWord({ p }: { p: ShipProgram }) {
 function Steps({ steps, rehearsal, history }: { steps: readonly StepEnd[]; rehearsal: boolean; history?: boolean }) {
   return (
     <div role="list" className="lk-sect" aria-label="Steps of the change">
-      {steps.map((x, i) => { const [w, weight] = history && !rehearsal && x.end === "accepted" ? ["Accepted"] as const : endOf(x.end, rehearsal); return <div role="listitem" key={`${x.step}-${i}`} className="lk-line"><span className="lk-f3">{i + 1}</span><b className="lk-name lk-cut">{x.name}</b><StateWord word={w} weight={weight} />{x.then ? <><span className="lk-f3">then</span><StateWord word={endOf(x.then, rehearsal)[0]} weight={endOf(x.then, rehearsal)[1]} /></> : null}{x.since ? <StateWord word={SINCE[x.since]?.[0] ?? x.since} weight={SINCE[x.since]?.[1]} /> : null}</div>; })}
+      {steps.map((x, i) => { const [w, weight] = history && !rehearsal && x.end === "accepted" ? ["Accepted"] as const : endOf(x.end, rehearsal); return <div role="listitem" key={`${x.step}-${i}`} className="lk-line"><span className="lk-f3">{i + 1}</span><b className="lk-name lk-long">{x.name}</b><StateWord word={w} weight={weight} />{x.then ? <><span className="lk-f3">then</span><StateWord word={endOf(x.then, rehearsal)[0]} weight={endOf(x.then, rehearsal)[1]} /></> : null}{x.since ? <StateWord word={SINCE[x.since]?.[0] ?? x.since} weight={SINCE[x.since]?.[1]} /> : null}</div>; })}
     </div>
   );
 }
