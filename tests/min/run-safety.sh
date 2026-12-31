@@ -3546,4 +3546,33 @@ case "$(hgf net)" in unsure:the\ network:*|unsure:no\ network\ interface) ok "un
 case "$(hgf watcher)" in "hung:it is a watcher and waits for file changes") ok "hung command: a watcher run as a check (idle, kqueue or inotify watches, --watch) is hung and named" ;; *) bad "hung command: a watcher read '$(hgf watcher)'" ;; esac
 [ "$(hgf run)" = "hung true true bystander=true" ] && ok "hung command: run() stops only the recorded group, sets hung with silent and timedOut, and an idle process of another group lives on" || bad "hung command: run() read '$(hgf run)'"
 [ "$(hgf nogroup)" = "true true" ] && ok "unsure command: with no recorded group the old silence limit stops it, as before, and no hung verdict is made" || bad "unsure command: no-group leg read '$(hgf nogroup)'"
+# start --attempts (runner/attempts.ts): the winner's patch keeps the bytes and reaches every folder, also from a subfolder and
+# with diff.noprefix set.
+mkdir -p "$T/att/repo/sub"
+printf 'caf\351\n' > "$T/att/repo/sub/a.txt"; printf 'one\n' > "$T/att/repo/top.txt"
+git -C "$T/att/repo" init -q -b main; git -C "$T/att/repo" config user.name rs; git -C "$T/att/repo" config user.email rs@example.invalid
+git -C "$T/att/repo" add sub/a.txt top.txt; git -C "$T/att/repo" commit -q -m base; git -C "$T/att/repo" config diff.noprefix true
+att="$(LOKI_DIR="$T/att/loki" bun -e 'const { productionDeps } = await import(process.argv[1] + "/loki-ts/src/runner/attempts.ts");
+const { readFileSync, writeFileSync } = await import("node:fs");
+const repo = process.argv[2] + "/repo", wt = process.argv[2] + "/wt/attempt-1", deps = productionDeps(repo + "/sub", async () => 0, async () => 0, { noPr: true });
+const base = deps.baseSha();
+deps.createWorktree(wt, base);
+writeFileSync(wt + "/sub/a.txt", Buffer.from("caf\xe9 two\n", "latin1")); writeFileSync(wt + "/top.txt", "two\n");
+try { deps.applyWinner(wt, base); console.log(`bytes=${readFileSync(repo + "/sub/a.txt").toString("hex")} top=${readFileSync(repo + "/top.txt", "utf8").trim()}`); }
+catch (e) { console.log("apply threw"); }
+deps.removeWorktree(wt);' "$ROOT" "$T/att" 2>&1)"
+[[ "$att" == *"bytes=636166e92074776f0a top=two"* ]] && ok "attempts: the winner applies byte for byte, outside the subfolder too, with diff.noprefix set" || bad "attempts: apply: $att"
+
+# onboard org (runner/org_scan.ts): a stop removes the clones folder although cli.ts exits on the same signal.
+mkdir -p "$T/orgstop/bin"
+printf '#!/bin/sh\nprintf %s '\''[{"nameWithOwner":"o/r","isArchived":true}]'\''\n' "'%s'" > "$T/orgstop/bin/gh"; chmod +x "$T/orgstop/bin/gh"
+for leg in SIGINT:130 SIGTERM:143; do
+    mkdir -p "$T/orgstop/${leg%:*}"
+    TMPDIR="$T/orgstop/${leg%:*}" PATH="$T/orgstop/bin:$PATH" LOKI_DIR="$T/orgstop/loki" bun -e 'for (const [s, c] of [["SIGINT", 130], ["SIGTERM", 143]]) process.on(s, () => { if (globalThis[Symbol.for("loki.ownsStopSignals")] !== true) process.exit(c); });
+const { scanOwner } = await import(process.argv[1] + "/loki-ts/src/runner/org_scan.ts");
+await scanOwner("o", { onListed: async () => { process.kill(process.pid, process.argv[2]); await new Promise((r) => setTimeout(r, 5000)); } });' "$ROOT" "${leg%:*}" >/dev/null 2>&1
+    rc=$?
+    [ "$rc" = "${leg#*:}" ] && ! compgen -G "$T/orgstop/${leg%:*}/loki-org-*" >/dev/null \
+        && ok "onboard org: ${leg%:*} removes the clones folder and exits ${leg#*:}" || bad "onboard org: ${leg%:*} rc=$rc left: $(ls "$T/orgstop/${leg%:*}")"
+done
 finish

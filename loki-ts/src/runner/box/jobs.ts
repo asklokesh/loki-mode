@@ -36,6 +36,17 @@ export function jobLogs(id: string, offset: number, dir: string = JOB_DIR): stri
   if (!Number.isInteger(offset) || offset < 0) throw new BoxError("invalid", `not an offset: ${offset}`);
   return ["sh", "-c", 'tail -c +"$(($3 + 1))" "$2/$1/out" 2>/dev/null; exit 0', "loki-job", okId(id), okDir(dir), String(offset)];
 }
+/** Text of the log bytes read at offset. A character the read cut in two is left for the next read; a `last` read takes the bytes as they are. */
+export function logSlice(bytes: Uint8Array, offset: number, last = false): { text: string; next: number } {
+  let n = bytes.length;
+  for (let i = n - 1; !last && i >= 0 && i >= bytes.length - 3; i--) {
+    const b = bytes[i]!;
+    if ((b & 0xc0) === 0x80) continue;
+    if (b >= 0xc2 && b <= 0xf4 && bytes.length - i < (b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : 2)) n = i;
+    break;
+  }
+  return { text: new TextDecoder().decode(bytes.subarray(0, n)), next: offset + n };
+}
 /** tar -x from stdin into dir. */
 export const putArgv = (dir: string): string[] => ["sh", "-c", 'mkdir -p "$1" && tar -x -C "$1"', "loki-put", okDir(dir)];
 /** tar -c of a path to stdout. */

@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:f
 import { join, resolve } from "node:path";
 import { dockerClientEnv } from "../container_check.ts";
 import { BOX_LABEL, boxIdFor, labelArgs, type BoxLabels } from "./labels.ts";
-import { fetchArgv, jobLogs, jobStart, jobStatus, JOB_DIR, newJobId, parseJobStatus, putArgv } from "./jobs.ts";
+import { fetchArgv, jobLogs, jobStart, jobStatus, JOB_DIR, logSlice, newJobId, parseJobStatus, putArgv } from "./jobs.ts";
 import { BoxError, type Box, type BoxDriver, type BoxFlags, type BoxSpec, type CpuKind, type Exec, type Isolation, type Job, type JobStatus } from "./types.ts";
 
 const dec = new TextDecoder();
@@ -176,10 +176,7 @@ export function containerDriver(o: { install: string; stateDir: string; exec?: E
       const r = await call(["exec", job.box, ...jobStatus(job.id, jobDir)]);
       return r.code === 0 ? parseJobStatus(dec.decode(r.stdout)) : { state: "lost", exit_code: null };
     },
-    async logs(job, offset) {
-      const out = await inBox(job.box, jobLogs(job.id, offset, jobDir));
-      return { text: dec.decode(out), next: offset + out.length };
-    },
+    async logs(job, offset, last) { return logSlice(await inBox(job.box, jobLogs(job.id, offset, jobDir)), offset, last); },
     async put(box, tar, dir) { await inBox(box, putArgv(dir), { stdin: tar }); },
     async fetch(box, path) { return inBox(box, fetchArgv(path)); },
     async renew(box, end_time) {
@@ -190,14 +187,17 @@ export function containerDriver(o: { install: string; stateDir: string; exec?: E
     async delete(box) {
       const own = /^loki-(box|disk)-[0-9a-f]{20}$/.test(box);
       if (!own && !/^loki-(session|check)-[A-Za-z0-9_.-]+$/.test(box)) throw new BoxError("invalid", `not a box or disk of Loki's: ${box.slice(0, 60)}`); // list also names today's session, check and gate containers
-      void (async () => {
-        const disk = box.startsWith("loki-disk-");
-        try {
-          if (!disk) await quiet(["rm", "-f", box]);
-          if (own) await quiet(["volume", "rm", "-f", disk ? box : diskIdFor(box)]);
-        } catch { /* the sweep finds what is left */ }
-        try { if (own && !disk) rmSync(join(stateDir, "boxes", box), { recursive: true, force: true }); } catch { /* same */ }
-      })();
+      const disk = box.startsWith("loki-disk-");
+      try {
+        // A stopped --rm box is being removed by the daemon itself: rm says so until that is done, and the volume is in use until then.
+        for (let i = 0; !disk; i++) {
+          const r = await call(["rm", "-f", box]);
+          if (i >= 50 || !/removal of container .* is already in progress/i.test(r.stderr)) break;
+          await new Promise((f) => setTimeout(f, 100));
+        }
+        if (own) await quiet(["volume", "rm", "-f", disk ? box : diskIdFor(box)]);
+      } catch { /* the sweep finds what is left */ }
+      try { if (own && !disk) rmSync(join(stateDir, "boxes", box), { recursive: true, force: true }); } catch { /* same */ }
     },
   };
 }
