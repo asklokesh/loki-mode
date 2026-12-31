@@ -953,4 +953,8 @@ for k in follow earn hub; do
     if HOME="$T/learning-$k/home" LOKI_CONTROL=0 bun --no-env-file "$f" "$ROOT" "$T/learning-$k" >"$T/out-learning-$k.txt" 2>&1; then ok "learning-$k"; else sed 's/^/    /' "$T/out-learning-$k.txt" | tail -20; bad "learning-$k"; fi
 done
 
+# A new incident is told on the chosen channels, and a repair is asked for a test first.
+mkdir -p "$T/incident-notice/home"
+if HOME="$T/incident-notice/home" LOKI_CONTROL=0 bun --no-env-file "$ROOT/tests/min/fixtures/incident-notice.ts" "$ROOT" "$T/incident-notice" >"$T/out-incident-notice.txt" 2>&1; then ok "incident-notice"; else sed 's/^/    /' "$T/out-incident-notice.txt" | tail -20; bad "incident-notice"; fi
+
 finish
