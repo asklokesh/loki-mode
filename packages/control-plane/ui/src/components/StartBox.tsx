@@ -21,7 +21,7 @@ import { choiceOptions, ModelField, NO_CHOICE, RunChoices, ROLES, pickRoles, typ
 import { PriceQuote } from "./RunCost";
 import { GoalAgreement } from "./Agreement";
 import type { ContractView } from "../lib/contract";
-import { agreementOwner, type Agreement } from "../lib/agreement";
+import { agreementOwner, type Agreement } from "../../../../../loki-ts/src/plan/agreement_standing";
 import { blankSuccess, goalAgreement, GoalMetricFields, goalMetric, matchReceiverWorkspace, matchWriterWorkspace,
   receiverWorkspace, ReceiverRepositories, writerWorkspace, WriterRepositories, type GoalReceiverOffer } from "./PlanStep";
 
