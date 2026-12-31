@@ -83,7 +83,8 @@ export function callsIn(path: string, content: string): WorkflowCall[] {
     const m = USES.exec(uses);
     if (!m) return; // a local path, a container image, or an expression
     const name = id.replace(/[^\w-]/g, "");
-    const reads = name ? [...scope.matchAll(new RegExp(`\\b(?:${job ? "needs" : "steps"}\\.${name}|jobs\\.${job ? name : "(?!)"})\\.outputs(?:\\.|\\[\\s*')([\\w-]+)`, "g"))].map((r) => r[1]!.toLowerCase()) : []; // outputs.name or outputs['name']
+    const at = `(?:\\.${name}|\\[\\s*'{1,2}${name}'{1,2}\\s*\\])`; // .name or ['name'], the quotes doubled inside a single-quoted YAML scalar
+    const reads = name ? [...scope.matchAll(new RegExp(`\\b(?:${job ? "needs" : "steps"}${at}|jobs${job ? at : "(?!)"})\\.outputs(?:\\.|\\[\\s*'{1,2})([\\w-]+)`, "g"))].map((r) => r[1]!.toLowerCase()) : []; // outputs.name or outputs['name']
     out.push({ repo: m[1]!.toLowerCase(), target: m[2]!.replace(/^\//, ""), ref: m[3]!, path, line: lineFor(uses), job, with: keys(node.with),
       secrets: node.secrets === "inherit" ? "inherit" : keys(node.secrets), reads: [...new Set(reads)] });
   };

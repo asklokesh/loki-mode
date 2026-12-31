@@ -1876,6 +1876,8 @@ for (const command of ["cargo test --test jest", "go test ./... && npx vitest ru
   expect("CC1 each of the six changes holds when a connected caller uses a branch", got.every(([, r]) => held(r)), JSON.stringify(got.filter(([, r]) => !held(r)).map(([n, r]) => [n, r.verdict, r.obstacle])));
   const bracket = await judge(changes[4]![1], calling("main", "secrets: { s: x }", "needs.build.outputs['out']"));
   expect("CC2 an output read as outputs['name'] is read too", held(bracket), JSON.stringify([bracket.verdict, bracket.obstacle]));
+  const byId = await judge(changes[4]![1], calling("main", "secrets: { s: x }", "needs['build'].outputs.out"));
+  expect("CC2b an output of a job named as needs['build'] is read too", held(byId), JSON.stringify([byId.verdict, byId.obstacle]));
   const fixed = await Promise.all(["c".repeat(40), "1.2.3"].flatMap((ref) => changes.map(async ([name, after]) => [name, ref, await judge(after, calling(ref))] as const)));
   expect("CC3 a full commit id or an exact version gets a note and no hold", fixed.every(([, , r]) => !held(r) && r.notes.some((x: string) => x.includes("on a pinned version would fail if moved"))), JSON.stringify(fixed.filter(([, , r]) => held(r)).map(([n, ref]) => [n, ref])));
   const tag = await judge(changes[0]![1], calling("v3"), { target: "main" });

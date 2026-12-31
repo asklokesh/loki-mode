@@ -912,6 +912,12 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   const live = k.workflowView("o/r");
   cell("an_index_from_before_workflows_is_read_live", listed(live) === "caller-a,caller-b" && live.unread.length === 0, live);
 
+  // An index whose calls were parsed before bracket reads were seen is not believed, at an unchanged commit.
+  k.index.db.query("update indexed set declared = json_set(declared, '$.importVersion', 2, '$.workflows.calls', json('[]')) where source_id in (?, ?)").run(sources[0].id, sources[1].id);
+  k.index.read.clear();
+  const reparsed = k.workflowView("o/r");
+  cell("calls_parsed_before_bracket_reads_are_read_live", listed(reparsed) === "caller-a,caller-b" && reparsed.unread.length === 0, reparsed);
+
   recordMove(k.store, sources[1], "3".repeat(40));
   const pushed = k.workflowView("o/r");
   const said = callerCheck(base, head, [CALLED], "o/r", pushed, "main");
