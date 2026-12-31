@@ -42,6 +42,9 @@ import { SavePlaybook } from "./Playbooks";
 import { BuiltBy } from "./ModelLevels";
 import { TaskReading } from "./TaskReading";
 import { ToolCalls } from "./ToolDoor";
+import { Tries } from "./Tries";
+import { RequestTimeline } from "./Proposals";
+import { CustomerEffect } from "./CustomerEffect";
 
 /** RELEASE B2: the sentence for a promise list before its lines are checked (Loki's own run proves them in the Check step and the label is computed from them) and the words for what can check each line. */
 const PROMISE_NOT_PROVED = "Loki's own run checks each line in the Check step, and the label is computed from them; a line marked not checkable holds the run.";
@@ -857,6 +860,9 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
             {!edited && !distrusted && !app && !merged ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
             {shipped}
           </div> : null}
+          {workId ? <><Tries workId={workId} />{/* a run with no files, pull request or merge made no change to affect anyone; read again when it ends, not on every tick */}
+            {files.length || prNow || merged ? <CustomerEffect tick={r.ended_at ?? ""} run={{ source_id: r.source_id, run_id: r.run_id }} /> : null}
+            <RequestTimeline key={workId} id={workId} /></> : null}
           {r.diff_stat || fold === "change" ? <div ref={changes} tabIndex={-1} role="group" aria-label="Changes"><Folded label="See what changed" open={fold === "change"}>
             {r.diff_stat ? <ChangeView workId={workId} expectedHead={r.diff_stat.head} mayReview={canActHere} pr={prSafe ? { href: `${prSafe.replace(/\/+$/, "")}/files`, label: "See the pull request", short: "Pull request" } : undefined} />
               : <p className="lk-f2">The files this run changed are not measured on this Hub.</p>}
