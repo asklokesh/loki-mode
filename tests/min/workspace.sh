@@ -54,10 +54,12 @@ if [ "${1:-}" = "--cancellation" ] && [ "${2:-}" = "--containers" ]; then
     }
     trap '_rehearsal_down; _min_cleanup' EXIT
     secret="synthetic$RANDOM$RANDOM"
-    pg="$(docker run -d -e POSTGRES_PASSWORD="$secret" -p 127.0.0.1::5432 postgres:17-alpine)" || { echo "workspace: Postgres did not start" >&2; exit 2; }
+    pg="$(docker create -e POSTGRES_PASSWORD="$secret" -p 127.0.0.1::5432 postgres:17-alpine)" || { echo "workspace: Postgres did not start" >&2; exit 2; }
     started+=("$pg")
-    mq="$(docker run -d -p 127.0.0.1::6379 redis:7-alpine redis-server --appendonly yes)" || { echo "workspace: Redis did not start" >&2; exit 2; }
+    docker start "$pg" >/dev/null || { echo "workspace: Postgres did not start" >&2; exit 2; }
+    mq="$(docker create -p 127.0.0.1::6379 redis:7-alpine redis-server --appendonly yes)" || { echo "workspace: Redis did not start" >&2; exit 2; }
     started+=("$mq")
+    docker start "$mq" >/dev/null || { echo "workspace: Redis did not start" >&2; exit 2; }
     up=""
     for _ in $(seq 1 120); do
         # -h: the server that first creates the database listens on its socket only.
