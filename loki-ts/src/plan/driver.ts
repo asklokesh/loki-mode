@@ -43,6 +43,7 @@ import { validOrderContext } from "../util/context_pack.ts";
 import { applyEdgeAnswers, edgeText } from "./edge_rules.ts";
 import { pastRecord } from "./past_lessons.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
+import { keepSources, sourceReport, sourcesText } from "./source_files.ts";
 import { pinnedScript, checkEnv, checkOrders, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, verifyWorkspace, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
 import { alternativesText } from "./alternatives.ts";
 import { draftExamples, planDepth, planRound, readGoal, type GoalRead, type PlanRoundOpts, type RoundPlan } from "./planner.ts";
@@ -293,7 +294,7 @@ async function programStateOf(repoDir: string, progRef: string, rec: R.ProgramRe
  *  folder. `explicit`: started with `loki start --program` (a stopped program is restarted only then, and says so). `remote` (fleet lane 5): every part
  *  attempt runs on a Hub worker; kept in the record, so a start that continues the program stays remote. Refused (exit 2, nothing enqueued) when no
  *  Hub work queue answers or the checkout has no origin a worker can fetch: never a silent fallback to running the parts here. */
-export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; remote?: boolean; repos?: string[]; workspace?: Workspace; env?: NodeJS.ProcessEnv; signal?: AbortSignal; inject?: Partial<ProgramDeps> }): Promise<number> {
+export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; remote?: boolean; repos?: string[]; sources?: string[]; workspace?: Workspace; env?: NodeJS.ProcessEnv; signal?: AbortSignal; inject?: Partial<ProgramDeps> }): Promise<number> {
   const rawRequest = (o.env ?? process.env).LOKI_HUB_GOAL_REQUEST;
   const rawResume = (o.env ?? process.env).LOKI_HUB_GOAL_RESUME;
   if (rawRequest !== undefined || rawResume !== undefined) {
@@ -880,6 +881,9 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     let noProg = p.rec.no_progress_rounds ?? 0, stopped: string | null = null, peak = 0, landedSince = false, completing = false; // landedSince: an order landed since the last closing check or base merge round
     // #964: the goal is read, its lines get their ids and are frozen, and only then is anything planned.
     const jdir = rg.judgeDir(p.path), say = (t: string): void => d.out(`loki: program ${progId}: ${t}\n`);
+    // Named source files are told to the person before anything is spent. A delegated receiver is shown only its own checkout's record.
+    const src = receiver ? null : keepSources(p.path, o.repoDir, o.sources ?? []);
+    for (const line of src ? sourceReport(src) : []) say(line);
     const askPerson = d.askPerson !== undefined ? d.askPerson : terminal(env);
     const saveLedger = (): void => { // #966: the ledger is part of the work record, so it is read back after any restart; the goal record stays the truth it is built from
       const ref = workRefOf({ goal });
@@ -1573,7 +1577,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const past = pastRecord([{ name: ".", path: o.repoDir }, ...writable], goal, userEnv);
         if (past.block) say(`the planner is given ${past.lessons} lesson(s) and ${past.incidents} recorded incident(s)${past.unavailable.length ? `. ${past.unavailable.join(" ")}` : ""}`);
         const plan = await d.plan({ repoDir: o.repoDir, lokiDir, provider: o.provider, goal: { number: 0, title: oneLineText(goal), body: goal, labels: [] }, env: userEnv,
-          program: { wave: n, ...(past.block ? { past: past.block } : {}), ...(receiver ? { recordPath: null, primaryContext: JSON.stringify({
+          program: { wave: n, ...(past.block ? { past: past.block } : {}), ...(src ? { sources: sourcesText(src) } : {}), ...(receiver ? { recordPath: null, primaryContext: JSON.stringify({
               lines: goalLines(p.rec).map(({ id, text, state, drop }) => ({ id, text, state, proposed_drop: drop?.reason })),
               product: p.rec.plan?.product, technical: p.rec.plan?.technical,
               orders: p.rec.waves.flatMap(w => Object.values(w.parts).filter(x => !x.closing && !x.withdrawn)

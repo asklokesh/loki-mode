@@ -950,7 +950,7 @@ export function setAsideProgram(repoDir: string, goal: string, old: Program | nu
     plan(have, moved, key, () => safeGit(dir, ["branch", "-m", from, to]), () => safeGit(dir, ["branch", "-m", to, from]));
   }
   const extras = readdirSync(dirname(file)).filter((n) => n.startsWith(basename(base) + ".")).map((n) => n.slice(basename(base).length))
-    .filter((ext) => /^\.(?:parts|ledger|account\.txt|outcome\.json|composite|close-\d+\.json|pr-body(?:-[A-Za-z0-9_.-]+)?\.md)$/.test(ext));
+    .filter((ext) => /^\.(?:parts|ledger|account\.txt|outcome\.json|sources\.json|composite|close-\d+\.json|pr-body(?:-[A-Za-z0-9_.-]+)?\.md)$/.test(ext));
   for (const ext of [...extras, ".json"]) {
     const from = base + ext, to = archive + ext;
     if (sharedLedger && ext === ".ledger" && resolve(sharedLedger) === resolve(from)) continue;

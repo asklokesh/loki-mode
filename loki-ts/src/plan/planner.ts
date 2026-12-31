@@ -167,7 +167,9 @@ export type RoundAsk = RoundContext & ({ recordPath: string } | { recordPath: nu
   /** What is known of the calls between them and the order a change follows (knowledge/change_order.ts orderBrief). */
   order?: readonly string[];
   /** What is said of the steps beyond the code when the goal calls for them (knowledge/change_order.ts stepBrief). */
-  steps?: readonly string[] };
+  steps?: readonly string[];
+  /** The source files the person named, quoted as data (plan/source_files.ts sourcesText). */
+  sources?: string };
 const orderForm = (k: number): string => `{"id":"w${k}-1","title":"<short title>","repo":".","acceptance":["<checkable criterion>"],"lines":["<goal line id>"],"depends_on":[],"inputs":[{"from":"<order id>","what":"<what it takes>","interface":"<interface name, when that order is in another repository>"}],"hands_over":["<what the next orders can rely on>"],"files":["<every path this order writes>"],"supersedes":null${k === 1 ? ',"seals":[]' : ""}}`;
 const PLANS_FORM = '"product":{"for_whom":"<who the result is for>","parts":[{"name":"<part>","must_do":["<what it must do>"],"lines":["<goal line id>"]}],"not_included":["<what is left out on purpose>"]},"technical":{"structure":"<how the parts fit together>","interfaces":[{"name":"<name>","between":["<one side>","<other side>"],"contract":"<what passes, in what shape>"}],"data":"<what is stored or moved, and how>","risks":[{"risk":"<what can go wrong>","answer":"<what the plan does about it>"}]}';
 /** The planner's brief for one round: both plans and the whole graph in round 1; later only what is still open, or the answer that nothing is left. */
@@ -210,6 +212,7 @@ export function roundBrief(i: GhIssue, outPath: string, p: RoundAsk, note = ""):
     "",
     i.body,
     ...(p.past ? ["", p.past] : []),
+    ...(p.sources ? ["", p.sources] : []),
     ...(note ? ["", note] : []),
   ].filter((l, n, a) => l !== "" || (n > 0 && a[n - 1] !== "")).join("\n");
 }
