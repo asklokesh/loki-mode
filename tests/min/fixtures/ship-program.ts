@@ -35,12 +35,13 @@ let listed = 0;
 const lines: string[] = [];
 const leg = async (name: string, f: () => void | Promise<void>): Promise<void> => {
   if (REHEARSAL && !name.startsWith("P51 ")) return;
+  const last = lines.at(-1); // the previous leg's result, read before this part's own markers cover it
   if (share) {
     lines.push(`LEG_LISTED ${name}`);
     if (listed++ % Number(share[2]) !== Number(share[1]) - 1) return;
     lines.push(`LEG_RAN ${name}`);
   }
-  process.stderr.write(`LEG ${new Date().toISOString().slice(11,19)} ${lines.at(-1)?.slice(0,300) ?? ""} || ${name}\n`);
+  process.stderr.write(`LEG ${new Date().toISOString().slice(11,19)} ${last?.slice(0,300) ?? ""} || ${name}\n`);
   try {
     await f();
     lines.push(`PASS ${name}`);
