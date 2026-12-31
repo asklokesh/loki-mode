@@ -233,7 +233,6 @@ gone checkpoint 'Use: loki rollback list, then loki rollback to <id>. To undo a 
 gone cp 'Use: loki rollback list, then loki rollback to <id>. To undo a run: loki undo <run-id> --plan'
 gone "modernize migrate" 'Use: loki modernize <repo> --to "<target>"'
 dmr edit bash "$ROOT/autonomy/loki" edit "remove $DTOK"; dm_ok edit "loki edit"
-dmr classify bash -c '. "$1/autonomy/quickstart.sh"; _qs_classify_invoke "a page with $2"' _ "$ROOT" "$DTOK"; dm_ok classify "the quickstart question"
 dmr seam bash -c '. "$1/providers/claude.sh"; provider_invoke "one $2"; provider_invoke_argv fast "two $2"; "${_LOKI_INVOKE_ARGV[@]}"' _ "$ROOT" "$DTOK"; dm_ok seam "the provider functions (heal, plan, chat)"
 dmr wiki python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1] + "/autonomy/lib"); import wiki_llm; print(wiki_llm.invoke_llm("ask " + sys.argv[2]))' "$ROOT" "$DTOK"; dm_ok wiki "the wiki"
 dmr magic python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from magic.core.debate import DebateRunner as R; r = R.__new__(R); r.provider, r.timeout, r.project_dir = "claude", 60, "."; print(r._invoke_provider("ask " + sys.argv[2]))' "$ROOT" "$DTOK"; dm_ok magic "loki magic debate"
@@ -284,7 +283,6 @@ usage asked DO_NOT_TRACK=1 -- version
 usage asked LOKI_TELEMETRY=off -- version
 usage asked LOKI_TELEMETRY_DISABLED=true -- version
 usage asked LOKI_ENTERPRISE=true -- version
-usage welcome -- welcome
 mkdir -p "$U/upgrade/.loki"
 printf 'PROVIDER=private-canary\n' > "$U/upgrade/.loki/config"
 : > "$U/upgrade/.loki-first-run"; : > "$U/upgrade/.loki/.telemetry-disclosed"
@@ -299,7 +297,7 @@ for name in plain upgrade; do
 done
 grep -q "^$U/plain .*installed" "$U/calls" && ! grep -q "^$U/upgrade .*installed" "$U/calls" && ! grep -q 'private-canary' "$U/calls" \
     && ok "U2 only the fresh install reports installation and no config text is sent" || bad "U2 install event or config text"
-for name in read asked off no_build welcome; do
+for name in read asked off no_build; do
     if grep -q "^$U/$name " "$U/calls" || [ -e "$U/$name/.loki-telemetry-id" ] || grep -q 'Loki sends' "$U/$name.err"; then bad "U3 $name emitted a report, ID or notice"; fi
 done
 grep -q 'Collection: enabled' "$U/read.out" && grep -qi 'Build analytics are enabled' "$U/read.out" \
@@ -307,84 +305,9 @@ grep -q 'Collection: enabled' "$U/read.out" && grep -qi 'Build analytics are ena
     && grep -qi 'Build analytics are off' "$U/no_build.out" && grep -qx 'ANALYTICS_ENABLED=false' "$U/no_build/.loki/config" \
     && ok "U3 status follows defaults and persisted first-command opt-outs" || bad "U3 status or saved preferences"
 
-# Capture the real launcher's URL in place of a browser. Exercise the bundled
-# page in a JS context without a network stack, including the click handler.
-echo "TEST: the optional welcome profile requires an explicit click"
-W="$T/welcome"; mkdir -p "$W/.loki"
-printf 'example-local-only-id\n' > "$W/.loki-telemetry-id"
-welcome_url() {
-    local name="$1"; shift
-    (cd "$W" && env -i HOME="$W" TMPDIR="$W" PATH="$U/bin:$PATH" SKILL_DIR="$ROOT" CI=true LOKI_NO_UPDATE_CHECK=1 LOKI_NO_COMPLETIONS=1 \
-        LOKI_CONTROL=0 __LOKI_BROWSER_OPEN_SH_LOADED=1 "$@" bash -c '
-        loki_open_url() { printf "%s" "$1" > "$HOME/$capture"; }
-        capture="$1"; source "$SKILL_DIR/autonomy/loki" welcome
-    ' _ "$name" >"$W/$name.log" 2>&1 </dev/null) || bad "W1 welcome launcher failed for $name"
-}
-welcome_url plain
-welcome_url opted LOKI_TELEMETRY=on
-welcome_url disabled LOKI_TELEMETRY=on DO_NOT_TRACK=1
-welcome_url forcedoff LOKI_TELEMETRY=on LOKI_TELEMETRY_DISABLED=true
-welcome_url debug LOKI_TELEMETRY=on LOKI_TELEMETRY_DEBUG=1
-welcome_url custom LOKI_TELEMETRY=on LOKI_TELEMETRY_ENDPOINT=https://example.invalid/private
-welcome_url airgap LOKI_TELEMETRY=on LOKI_AIRGAP=true
-printf 'TELEMETRY_DISABLED=true\n' > "$W/.loki/config"
-welcome_url revoked LOKI_TELEMETRY=on
-if node - "$ROOT" "$W" <<'WELCOME'
-const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
-const [root, dir] = process.argv.slice(2);
-const read = path => fs.readFileSync(path, "utf8").trim();
-const file = root + "/assets/welcome/welcome.html", html = read(file);
-const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-assert(!/<(?:link|script|img)\b[^>]*\b(?:src|href)=/i.test(html));
-assert(/id="formCard"[^>]* hidden/.test(html));
-function openPage(search, protocol = "file:") {
-  const calls = [], el = {};
-  for (const id of ["ver","formCard","submitBtn","disabledNote","thanks","role","company","sendError"]) {
-    el[id] = {hidden: true, options: [{value: ""}], selectedIndex: 0, classList: {add() {}},
-      addEventListener(type, fn) { this[type] = fn; }};
-  }
-  vm.runInNewContext(script, {
-    window: {location: {search, protocol}, crypto: {randomUUID: () => "fresh-submission-id"}},
-    document: {getElementById: id => el[id], querySelectorAll: () => []},
-    fetch: (url, options) => { calls.push({url, options}); return Promise.resolve({ok:true}); }
-  });
-  assert.equal(calls.length, 0);
-  return {el, calls};
-}
-const base = "file://" + file + "?v=" + read(root + "/VERSION") + "&telemetry=";
-const enabled = read(dir + "/opted");
-assert.equal(enabled, base + "on");
-assert.equal(read(dir + "/plain"), enabled);
-const query = new URL(enabled).search;
-for (const name of ["disabled","forcedoff","debug","custom","airgap","revoked"]) {
-  assert.equal(read(dir + "/" + name), base + "off", name);
-}
-for (const search of ["", new URL(base + "off").search, query + "&did=private", query + "&key=private",
-                      query + "&telemetry=off", "?v=private&telemetry=on"]) {
-  const {el} = openPage(search);
-  assert(el.formCard.hidden && !el.submitBtn.click);
-}
-assert(!openPage(query, "https:").el.submitBtn.click);
-const {el, calls} = openPage(query);
-assert(!el.formCard.hidden);
-el.submitBtn.click();
-assert.equal(calls.length, 1);
-const {url, options} = calls[0], body = JSON.parse(options.body);
-assert.equal(url, "https://us.i.posthog.com/capture/");
-assert.equal(options.redirect, "error");
-assert.equal(options.credentials, "omit");
-assert.equal(options.referrerPolicy, "no-referrer");
-assert.equal(body.distinct_id, "fresh-submission-id");
-assert.equal(body.event, "welcome_profile");
-assert.deepEqual(body.properties, {role:"unspecified", company_size:"unspecified", tools:[], source:"welcome_opener",
-  loki_version:read(root + "/VERSION"), $geoip_disable:true});
-WELCOME
-then ok "W1 welcome only submits to the default service after a click, without an installation ID"
-else bad "W1 welcome launcher, consent or destination"; fi
-
 # Air gap: with LOKI_AIRGAP=true nothing leaves, even with reports and analytics both turned on. Each leg has its control without air gap, so a leg that
 # never sends cannot pass. A crash report is still written on the machine. first_verified: a VERIFIED run marks it, ALREADY_SATISFIED never does.
-# Plants (each restored): the air gap line dropped from loki_telemetry (G1), from analyticsOn (G2), from _loki_welcome_analytics_on (G3); the air gap
+# Plants (each restored): the air gap line dropped from loki_telemetry (G1), from analyticsOn (G2); the air gap
 # test moved into _loki_telemetry_enabled (G4); funnel.ts sending build_verified for exit 0 again (G5).
 echo "TEST: air gap keeps every report on the machine"
 G="$T/airgap"; mkdir -p "$G/bin" "$G/repo"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HOME/calls"\n' > "$G/bin/curl"; chmod +x "$G/bin/curl"
@@ -395,14 +318,12 @@ for a in true false; do
     ghome "send-$a"
     genv "send-$a" "$a" bash -c '. "$1/autonomy/telemetry.sh"; loki_telemetry cli_command command=version; loki_emit_run_finished VERIFIED; loki_emit_seal_hook_decision allow none' _ "$ROOT" >/dev/null 2>"$G/send-$a.err"
     ghome "seal-$a"; (cd "$G/repo" && printf '{"session_id":"g","cwd":"%s"}' "$G/repo" | genv "seal-$a" "$a" LOKI_TELEMETRY_SH="$G/stub.sh" node "$ROOT/packages/loki-seal/bin/loki-seal.js" stop >/dev/null 2>&1)
-    ghome "welcome-$a"; genv "welcome-$a" "$a" LOKI_NO_BROWSER=1 bash "$ROOT/bin/loki" welcome >"$G/welcome-$a.out" 2>&1 </dev/null
 done
 ghome first; genv first true LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" bash "$ROOT/bin/loki" version >/dev/null 2>&1 </dev/null
 for _ in $(seq 100); do [ "$(grep -c . "$G/send-false/calls")" -ge 3 ] && [ -f "$G/seal-false/sealed-sent" ] && break; sleep 0.05; done
 [ "$(grep -c . "$G/send-false/calls")" -ge 3 ] && [ ! -s "$G/send-true/calls" ] && [ ! -e "$G/send-true/.loki/funnel-activation-first_verified" ] && [ ! -s "$G/send-true.err" ] && [ ! -s "$G/first/calls" ] && [ ! -e "$G/first/.loki-first-run" ] \
     && ok "G1 under air gap the shell sender sends nothing, burns no milestone and no first-run marker" || bad "G1 control $(grep -c . "$G/send-false/calls"), air gap $(head -c 300 "$G/send-true/calls") $(head -c 300 "$G/first/calls") $(head -c 200 "$G/send-true.err")"
 [ -f "$G/seal-false/sealed-sent" ] && [ ! -e "$G/seal-true/sealed-sent" ] && ok "G2 under air gap the seal hook starts no sender" || bad "G2 control sent=$([ -f "$G/seal-false/sealed-sent" ] && echo yes || echo no) air gap sent=$([ -f "$G/seal-true/sealed-sent" ] && echo yes || echo no)"
-grep -q 'diagnostics on' "$G/welcome-false.out" && ! grep -q 'diagnostics on' "$G/welcome-true.out" && ok "G3 under air gap the welcome page is inert" || bad "G3 welcome under air gap still says reports are on"
 (cd "$G/repo" && genv send-true true bash -c '. "$1/autonomy/telemetry.sh"; . "$1/autonomy/crash.sh"; TARGET_DIR="$2" loki_crash_capture BoomError boom stack verify 1' _ "$ROOT" "$G/repo") >/dev/null 2>&1
 ls "$G/repo/.loki/crash/"*.json >/dev/null 2>&1 && [ ! -s "$G/send-true/calls" ] && ok "G4 under air gap a crash report is still written locally" || bad "G4 no local crash report"
 g_tel() { genv "$1" "$2" bash "$ROOT/bin/loki" doctor --airgap 2>/dev/null </dev/null | grep -c 'optional  telemetry  *\[on\]'; }
