@@ -716,11 +716,14 @@ function deadSessionItem(events: readonly EventEnvelope[]): (DisplayItem & { cau
   return { kind: "model session failed", class: "work", what, file: null, todo: "", raw: `model session failed: ${what}`, cause: "environment" };
 }
 const stopOf = (events: readonly EventEnvelope[]): string | null => { const x = currentAttempt(events).findLast((e) => e.type === "escalated")?.data["stop"]; return typeof x === "string" ? x : null; };
+const SIGN_IN_SAY = "Sign in or add credit";
+/** True for a run whose step is signInNext's, whichever agent it used: some agents have no one command, so the words are read too. */
+export const isSignInStep = (o: { command?: unknown; next?: unknown } | null | undefined): boolean => o?.command === "claude auth login" || (typeof o?.next === "string" && o.next.startsWith(SIGN_IN_SAY));
 /** The step after a refused sign-in or an empty account, in the words of the agent the run used. */
 export function signInNext(provider: string): { say: string; command: string | null } {
-  if (provider === "claude") return { say: "Sign in or add credit, then start it again", command: "claude auth login" };
+  if (provider === "claude") return { say: `${SIGN_IN_SAY}, then start it again`, command: "claude auth login" };
   const fix = provider === "opencode" ? "opencode auth login, or export OPENROUTER_API_KEY" : provider === "codex" ? "check OPENAI_API_KEY" : provider === "gemini" ? "check GEMINI_API_KEY" : "loki doctor says how";
-  return { say: `Sign in or add credit for ${provider} (${fix}), then start it again`, command: provider === "opencode" ? "opencode auth login" : null };
+  return { say: `${SIGN_IN_SAY} for ${provider} (${fix}), then start it again`, command: provider === "opencode" ? "opencode auth login" : null };
 }
 /** Whose turn it is and the one step they take. Exactly one command, or none when the step is a person's reading. */
 function nextOfRun(o: { provider: string; runId: string; label: string; ended: RunEnded; stop: string | null; dirty: boolean /* the start refused a folder with uncommitted edits */; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; prBranch: string | null /* the branch of the pull request this run goes on with */; signIn: boolean /* the repository is on GitHub and nobody was signed in, so no pull request could be opened */; hostOff: boolean /* it is on another code host that gave no way to open one */; ranOut: boolean /* the run tried every step it could and none moved the work */; noModel: NoModel | null; say?: string }): Pick<RunResult, "who" | "next"> {

@@ -510,7 +510,8 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   const st = starts[0]!.data as Record<string, unknown>, route = await resumeModelEnv(st, process.env);
   if ("error" in route) {
     // exit 2, not 4: nothing is wrong with the run, so a start with the same words stops here instead of beginning again from the base
-    if (route.recorded) { out(`resume: run ${it.runId} was not resumed (${plainLine(route.error, 400)}). Nothing was started. Go on with it: loki start --resume ${it.runId} --provider ${plainLine(route.recorded, 40)} with the model settings it started with. Start over instead: loki start <task> --fresh\n`); return 2; }
+    // `loki answer` has no --provider, and a blocked run is not one --resume can take
+    if (route.recorded) { const by = plainLine(route.recorded, 40); out(`resume: run ${it.runId} was not resumed (${plainLine(route.error, 400)}). Nothing was started. Go on with it: ${answer === undefined ? `loki start --resume ${it.runId} --provider ${by}` : `LOKI_PROVIDER=${by} loki answer ${it.runId}`} with the model settings it started with. Start over instead: loki start <task> --fresh\n`); return 2; }
     return cannotResume(out, it.runId, route.error, keptWork(repoDir, it.runId, it.events));
   }
   if (rp.skip.length === 0) return cannotResume(out, it.runId, "no stage had settled, so there is nothing to resume from", keptWork(repoDir, it.runId, it.events));
