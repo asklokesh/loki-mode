@@ -4,7 +4,7 @@ import { COST_KEY, STAGE_OF, stageRows, type StageKey } from "../measures/stages
 import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens, shortenNameList } from "../util/term_width.ts"; import { plainHold } from "./hold_labels.ts"; import { faultOf } from "./receipt_story.ts";
 export { formatDuration }; // one owner: util/term_width.ts
 import { prRefOf } from "../util/receipt_record.ts";
-import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
+import type { PrBodySection } from "./pr_body.ts"; import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
 import { conflictReasonOf, summaryCost } from "./events.ts"; import { fourLines, leftLines, lineAsk, type RunResult } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
 const NAME_WIDTH = 12; // fits "implement" + padding to align the next column
 const STATUS_WIDTH = 8; // E-44: "skipped" plus one separating space (7 ran it into the duration)
@@ -248,14 +248,16 @@ export function mergeLine(r: RunResult, headSha: string | null, draft: boolean):
   if (ref === null || headSha === null || !/^[0-9a-f]{40}$/.test(headSha)) return null;
   return `loki deliver arm ${ref.number} --head ${headSha} --by "$USER"`;
 }
+/** The pull request's reach section as terminal lines: markup off, indentation kept, repository text on one clean line each. */
+const reachLines = (s: PrBodySection): string[] => [`${s.name}:`, ...s.text.split("\n").filter((l) => l !== "").map((l) => `${/^ */.exec(l)![0]}  ${plainLine(l.replace(/\*\*|\u200b/g, ""), 300)}`)];
 /** THE end of a run on the terminal: the label, the four lines (each open item on a line of its own), the pull request, what it cost and where the rest is.
  *  The supervisor prints this and nothing else. cost: a caller's own cost words (a partly measured run). more: the file that holds the details. */
-export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; models?: string | null; more?: string | null; dashboard?: string | null; unsigned?: string | null; kept?: readonly string[]; merge?: string | null; numbers?: { said: readonly string[]; worse: readonly string[] } | null; /** under the label, never part of it */ note?: string | null } = {}): string[] {
+export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; models?: string | null; more?: string | null; dashboard?: string | null; unsigned?: string | null; kept?: readonly string[]; merge?: string | null; numbers?: { said: readonly string[]; worse: readonly string[] } | null; /** under the label, never part of it */ note?: string | null; /** what the change reaches, when no pull request carries it */ reach?: PrBodySection | null } = {}): string[] {
   const row = (name: string, text: string): string => `${labelCol(name)}${plainLine(text, 600)}`, pad = " ".repeat(LABEL_WIDTH), left = leftLines(r.left); // the lines the Left row counts
   return [row("Outcome", r.label === "CANCELLED" ? "Stopped" : labelWords(r.label)), ...(o.note ? [`${pad}${plainLine(o.note, 300)}`] : []), ...(o.unsigned ? [row("Signed", o.unsigned)] : []), ...fourLines(r).flatMap(([name, text]) => [row(name, text), ...(name === "Left" && left.length > 1 ? [...left.slice(0, HOLD_LINES).map((l) => `${pad}${plainLine(lineAsk(l), 300)}`), ...(left.length > HOLD_LINES ? [`${pad}and ${left.length - HOLD_LINES} more`] : [])] : [])]),
     ...(r.checked ? [row("Checked", r.checked)] : []), ...(r.holds_for ? [row("Holds for", r.holds_for)] : []),
     ...[...(o.numbers?.said ?? []), ...(o.numbers?.worse ?? [])].map((s) => row("Number", s)),
-    ...(r.pr_url ? [`${row("PR", r.pr_url)}${o.draft ? " (draft)" : ""}`] : []), ...(o.merge ? [row("Merge", `when the rules of the branch pass: ${o.merge}`)] : []), row("Cost", o.cost ?? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`)), ...(o.models ? [row("Models", o.models)] : []), ...(o.dashboard ? [row("Dashboard", o.dashboard)] : []), ...(o.kept ?? []), ...(o.more ? [row("Details", o.more)] : [])];
+    ...(r.pr_url ? [`${row("PR", r.pr_url)}${o.draft ? " (draft)" : ""}`] : []), ...(o.merge ? [row("Merge", `when the rules of the branch pass: ${o.merge}`)] : []), row("Cost", o.cost ?? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`)), ...(o.models ? [row("Models", o.models)] : []), ...(o.dashboard ? [row("Dashboard", o.dashboard)] : []), ...(o.kept ?? []), ...(o.more ? [row("Details", o.more)] : []), ...(o.reach ? reachLines(o.reach) : [])];
 }
 /** The one line a run ends with: which part of it took longest, and what that part cost. null when no stage ended.
  *  Dollars print only when every cost event carries them (the unmetered invoker's zero is not a measurement), so a partial sum is never shown as the run's.

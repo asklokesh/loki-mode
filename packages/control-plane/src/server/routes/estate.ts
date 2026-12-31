@@ -32,12 +32,23 @@ const clip = (v: unknown, n: number): string => (typeof v === "string" ? v.repla
 /** The text a yes to a start counts for: the words and the repositories. */
 const shownOf = (s: { words: string; repos: string[] }): string => createHash("sha256").update(`${s.words}\n${s.repos.join("\n")}`).digest("hex");
 type Row = { repo: string; key: string; value: string; evidence: string; at: string };
+/** The row that keeps a repository in the list when it has no version, or not all of it was read. No rule names this key, so it meets none. */
+const MARK = "repo:read";
+/** The last reading of a checkout failed: what was read before stays, with what it could not read, and the repository says so. */
+function markFailed(sqlite: Database, org: string, repo: string, at: string): void {
+  sqlite.transaction(() => {
+    if (sqlite.query("update estate_rows set value = 'failed', at = ? where org_id = ? and repo = ? and key = ?").run(at, org, repo, MARK).changes) return;
+    sqlite.query("insert into estate_rows (org_id, repo, key, value, evidence, scan_id, at) values (?, ?, ?, 'failed', '', ?, ?)").run(org, repo, MARK, `scan-${randomBytes(8).toString("hex")}`, at);
+  })();
+}
 
 /** Replaces what is kept for one repository; answers how many facts were kept. The command's put and the Hub's own reading both store here. */
 function store(sqlite: Database, org: string, repo: string, facts: readonly unknown[], at: string): number {
   const scan = `scan-${randomBytes(8).toString("hex")}`;
   const kept = new Map<string, { value: string; evidence: string }>();
+  let unread = "";
   for (const f of facts as Record<string, unknown>[]) {
+    if (f?.["key"] === "repo:not-read") { unread = clip(f["evidence"], 500); continue; }
     const key = clip(f?.["key"], 300), value = clip(f?.["value"], 200), evidence = clip(f?.["evidence"], 500);
     if (KEY.test(key) && value && evidence) kept.set(key, { value, evidence });
   }
@@ -45,13 +56,14 @@ function store(sqlite: Database, org: string, repo: string, facts: readonly unkn
     sqlite.query("delete from estate_rows where org_id = ? and repo = ?").run(org, repo);
     const put = sqlite.query("insert into estate_rows (org_id, repo, key, value, evidence, scan_id, at) values (?, ?, ?, ?, ?, ?, ?)");
     for (const [key, f] of kept) put.run(org, repo, key, f.value, f.evidence, scan, at);
+    if (kept.size === 0 || unread) put.run(org, repo, MARK, "read", unread, scan, at);
   })();
   return kept.size;
 }
 
 /** How old a reading of a checkout may get before the Hub reads it again. */
 const READ_AGAIN_MS = 6 * 3_600_000;
-/** What the Hub remembers between ticks: a folder's repository name, when it was last tried (a repository with no facts keeps no row), and what was said. */
+/** What the Hub remembers between ticks: a folder's repository name, when it was last tried, and what was said. */
 interface Reading { ctx: RouteCtx; names: Map<string, string>; tried: Map<string, number>; said: Set<string> }
 const mounted = new WeakMap<object, Reading>();
 
@@ -83,6 +95,7 @@ function readDue(m: Reading, sqlite: Database, now: Date): void {
     store(sqlite, due.org, due.repo, estateOf(due.dir), now.toISOString());
     m.said.delete(due.key);
   } catch (e) {
+    try { markFailed(sqlite, due.org, due.repo, now.toISOString()); } catch { /* the store did not answer: said below */ }
     if (m.said.has(due.key)) return;
     m.said.add(due.key);
     process.stderr.write(`loki-control: versions of ${due.repo} not read, what was read before stays: ${e instanceof Error ? e.message : String(e)}\n`);
@@ -228,10 +241,16 @@ export function mount(ctx: RouteCtx): void {
   const answer = (sqlite: Database) => {
     const org = orgOfCaller(sqlite);
     const found = (sqlite.query("select repo, key, value, evidence, at from estate_rows where org_id = ? order by repo, key").all(org) as Row[]).filter((r) => sees(r.repo));
-    const byRepo = new Map<string, { repo: string; facts: { key: string; value: string; evidence: string }[]; at: string }>();
+    const byRepo = new Map<string, { repo: string; facts: { key: string; value: string; evidence: string }[]; at: string; failed?: boolean; not_read?: string }>();
     for (const r of found) {
       const row = byRepo.get(r.repo) ?? { repo: r.repo, facts: [], at: r.at };
-      row.facts.push({ key: r.key, value: r.value, evidence: r.evidence });
+      if (r.key === MARK) {
+        if (r.value === "failed") row.failed = true;
+        if (r.evidence) row.not_read = r.evidence;
+      } else {
+        row.facts.push({ key: r.key, value: r.value, evidence: r.evidence });
+        row.at = r.at; // when the versions shown were read, not when a later reading failed
+      }
       byRepo.set(r.repo, row);
     }
     const rows = [...byRepo.values()];
@@ -247,9 +266,10 @@ export function mount(ctx: RouteCtx): void {
       const fell = fellOf(sqlite, org, r.id, no), alone = newest && (mine || newest.state === "started") ? aloneOf(org, newest) : null;
       return { id: r.id, key: r.key, version: r.version, by: r.by, yes: judged.filter((j) => j.is === "yes").length, no: no.length, not_read: judged.filter((j) => j.is === "not read").length, names: { yes: judged.filter((j) => j.is === "yes").map((j) => j.repo), no, not_read: judged.filter((j) => j.is === "not read").map((j) => j.repo) }, ask: s.words, repos: s.repos, shown: shownOf(s), started, can, fell, alone };
     });
+    const unopened = rows.filter((x) => x.failed && x.facts.length === 0).length, read = rows.length - unopened;
     const say = rows.length === 0
       ? "No repository has been read yet."
-      : `${rows.length} ${rows.length === 1 ? "repository" : "repositories"} read, ${rules.length} ${rules.length === 1 ? "rule" : "rules"} standing.`;
+      : `${read} ${read === 1 ? "repository" : "repositories"} read, ${rules.length} ${rules.length === 1 ? "rule" : "rules"} standing.${unopened ? ` ${unopened} could not be read.` : ""}`;
     const a = currentActor();
     return { rules, rows, say, can: { rule: !a || a.kind === "owner" || (a.kind !== "service" && a.repos === null && a.scopes.includes("org:admin")) } };
   };
