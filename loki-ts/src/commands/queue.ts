@@ -1340,8 +1340,12 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       d.err(`loki queue ${name}: SIGTERM: finishing ${held} and taking no more work; a second SIGTERM stops it now\n`);
       return;
     }
-    if (!stop.signal.aborted) { stopReason = sig; stoppedHolding = held !== null; leaving.abort(); stop.abort(); }
+    // already stopping and asked again: something here does not end on abort, so end now as cli.ts would have
+    if (stop.signal.aborted) process.exit(sig === "SIGINT" ? 130 : 143);
+    stopReason = sig; stoppedHolding = held !== null; leaving.abort(); stop.abort();
   };
+  // a SIGINT or SIGTERM, not o.ci.stop: such a stop sends the Hub nothing about a look or an app check, which stays leased
+  const signalled = (): boolean => stop.signal.aborted && stopReason !== "stop";
   // cli.ts ends the process on SIGINT and SIGTERM unless the running command owns the stop: this one does while it holds an item. With none
   // in hand a signal ends the worker there.
   const flags = globalThis as Record<symbol, unknown>, OWNS = Symbol.for("loki.ownsStopSignals"), owned = flags[OWNS];
@@ -1480,6 +1484,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       }
       held = item.id;
       cut = false;
+      const leftLeased = (): void => d.err(`loki queue ${name}: stopped by ${stopReason}; ${item.ref} (${item.id}) stays leased until its lease expires, then returns to the queue\n`);
       if (sigs.length) flags[OWNS] = true;
       // Kept in the held record with the item, so a restart tells this lease's runs from an earlier lease's. A record from before this has none.
       const lease = item as typeof item & { lease_taken_at?: number };
@@ -1585,6 +1590,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
             await ship();
           } else why = code === null ? "The check could not be started on the runner." : "The check on the runner made no record.";
         }
+        if (signalled()) { leftLeased(); break; }
         why ??= runAbort.signal.aborted ? "It was stopped before it was finished." : null;
         const how = why === null ? "complete" : "fail";
         if (!lost) { try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/${how}`, leased(token, epoch, why === null ? { result: { state: "done", why: null } } : { error: why })); } catch { /* the lease expires */ } }
@@ -1605,7 +1611,8 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         if (copy && "cwd" in copy) {
           try { rmSync(copy.cwd, { recursive: true, force: true }); } catch { /* a paid answer is sent all the same */ }
         }
-        // also when this runner is being stopped: the item ends here with its cost, so no other runner pays for the same look
+        if (signalled()) { leftLeased(); break; }
+        // also when o.ci.stop stops this runner: the item ends here with its cost, so no other runner pays for the same look
         if (!lost) { try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/complete`, leased(token, epoch, { result: said })); } catch { /* the lease expires */ } }
         d.err(`loki queue ${name}: ${item.id}: look ${said.why === null ? "done" : `gave no answer: ${said.why}`}\n`);
         cut = lost; free(); dropCheckoutLock(d.lokiDir, lockId); last = said.why === null ? 0 : 1;
@@ -1752,17 +1759,19 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         let head = item.repo === repo ? await remoteHead(join(d.lokiDir, ".."), "origin", env, runAbort.signal) : null;
         head ??= await remoteHead(d.lokiDir, hostUrl(`${item.repo}.git`, env), env, runAbort.signal);
         let said = { status: 0, body: {} as Record<string, unknown> };
-        for (let k = 0; k < 3 && said.status !== 200 && said.status !== 409 && said.status !== 404; k++) {
+        for (let k = 0; k < 3 && !stop.signal.aborted && said.status !== 200 && said.status !== 409 && said.status !== 404; k++) {
           if (k) await sleep(1000);
           said = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/heartbeat`, leased(token, epoch, { lease_seconds: leaseSec, start_revision: head })).catch(() => ({ status: 0, body: {} as Record<string, unknown> }));
         }
+        // a stop ends ls-remote too: a head not read for that reason says nothing about the target
+        if (stop.signal.aborted) { leftLeased(); dropCheckoutLock(itemLoki, lockId); break; }
         const recorded = said.status === 200 ? startRevision(said.body.start_revision) : null;
         const moved = said.status === 200 ? targetMoved(recorded, head) : null;
         const gone = said.status === 409 || said.status === 404;
         if (gone || moved !== null) { // any other failed answer: the run goes on, as after a missed periodic beat
           const held = moved !== null && (await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/hold`, leased(token, epoch, { cause: "target_moved", reason: moved })).catch(() => ({ status: 0 }))).status === 200;
           d.err(`loki queue ${name}: ${item.id} (${item.ref}): not run: ${moved ?? "the lease was lost before the run"}${held ? " The item is held." : " It returns to the queue when its lease expires."}\n`);
-          free();
+          cut = lost; free();
           dropCheckoutLock(itemLoki, lockId);
           if (once) { last = 1; break; }
           continue;
@@ -1805,7 +1814,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         }
       }
       if (stop.signal.aborted) {
-        d.err(`loki queue ${name}: stopped by ${stopReason}; ${item.ref} (${item.id}) stays leased until its lease expires, then returns to the queue\n`);
+        leftLeased();
         break;
       }
       cut = lost;
@@ -1894,13 +1903,14 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       const keep = !o.drain, patient = keep && !once;
       if (keep) work.writeHeld(d.lokiDir, { item, lease_token: token, lease_epoch: epoch, end: { how, body: ending } });
       const settled = (): boolean => aboutItem(fin.status);
-      for (let k = 0; !settled() && (k < 3 || patient) && !stop.signal.aborted; k++) {
+      // asked to leave: the three tries and no more, since no heartbeat holds the lease here; the kept end goes out at the next start
+      for (let k = 0; !settled() && (k < 3 || (patient && !leaving.signal.aborted)) && !stop.signal.aborted; k++) {
         try { fin = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/${how}`, ending); } catch { /* no answer yet */ }
         if (k === 3) d.err(`loki queue ${name}: the Hub does not ${fin.status === 0 ? "answer" : `accept it yet (HTTP ${fin.status})`}; the end of ${item.ref} is kept and sent when it does\n`);
-        if (!settled()) await Promise.race([sleep(k < 3 ? 1000 : backoffMs(1000, k - 2)), new Promise((r) => stop.signal.addEventListener("abort", r, { once: true }))]);
+        if (!settled()) await Promise.race([sleep(k < 3 ? 1000 : backoffMs(1000, k - 2)), new Promise((r) => leaving.signal.addEventListener("abort", r, { once: true }))]); // every stop sets leaving too
       }
       if (keep && !settled()) { // the kept end goes out at the next start
-        if (once) { d.err(`loki queue ${name}: the end of ${item.ref} (${item.id}) is not recorded yet; the next start of this runner sends it\n`); last = res.rc || 75; }
+        if (once || (leaving.signal.aborted && !stop.signal.aborted)) { d.err(`loki queue ${name}: the end of ${item.ref} (${item.id}) is not recorded yet; the next start of this runner sends it\n`); last = res.rc || 75; }
         break;
       }
       if (fin.status === 409 && fin.body.code === "stale_epoch") d.err(`loki queue ${name}: the lease on ${item.ref} (${item.id}) was taken by a newer one; its end was not recorded\n`);
