@@ -1907,6 +1907,12 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
           const missing = lostBase(prior, report);
           if (missing.length) return np(`the package suite lost previously passing tests: ${few(missing.map(testCode))}`);
         }
+        if (!rep) { // exit 0 with no report names no test, so it cannot say that the other tests still pass
+          const silent = `other tests were not checked, so Loki does not know whether the change breaks one: the package suite passes and leaves no test report, because its test script is not one vitest or jest call (${s.replace(/`/g, "'")})`;
+          if (!unjudged) return np(silent);
+          if (!unjudged.includes(silent)) unjudged.push(silent);
+          continue;
+        }
         res.notes.push(`package suite passed on the pull request: ${s}`);
         continue;
       }
