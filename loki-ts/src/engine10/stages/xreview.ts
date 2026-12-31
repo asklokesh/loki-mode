@@ -7,11 +7,11 @@ import { hostileFilesOf, hostileReviewLine, isHostileRow, saveHostileRows } from
 import { defaultBudgetsOn } from "../types.ts";
 import { MAX_NOTES, notesCapped, reviewNoteBody } from "../closure.ts";
 import { dirname, join, resolve, sep } from "node:path"; import { tmpdir } from "node:os";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"; import { baseFiles } from "./blind.ts"; import { holdsCode, namesOf } from "../../util/check_result.ts"; import { readLinguistAttrs } from "../../project_model/linguist.ts"; import { transcriptsOf } from "../../util/withheld.ts"; import { atomicWriteText } from "../../util/atomic.ts";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"; import { baseFiles } from "./blind.ts"; import { holdsCode, mapPool, namesOf } from "../../util/check_result.ts"; import { readLinguistAttrs } from "../../project_model/linguist.ts"; import { transcriptsOf } from "../../util/withheld.ts"; import { atomicWriteText } from "../../util/atomic.ts";
 import { asProvider, isOff, loadReviewStageAgent, reviewProvider, xvendorDefault, type ReviewProvider } from "../../council/role_agents.ts";
 export { reviewProvider, xvendorDefault, type ReviewProvider } from "../../council/role_agents.ts"; // re-exported: callers and tests import the review provider pick from here
 import { claudeCallOverlay } from "../../util/credential_env.ts";
-import { runChildCli, withChildLedger } from "../../util/child_ledger.ts";
+import { childRemaining, runChildCli, withChildLedger } from "../../util/child_ledger.ts";
 import { ensureClaudeHelpCache } from "../../providers/claude_flags.ts";
 import { reviewArgv, reviewerReadsPictures } from "../../runner/providers.ts";
 import { ignoredPaths, safeGitRun, safeGit } from "../../util/safe_git.ts"; export { ignoredPaths }; import { acceptanceLines, acceptancePromptBlock, impliedLines, issueAcceptanceCapOn, issueAcceptanceOf } from "../../util/intent_card.ts";
@@ -210,6 +210,7 @@ export const LINE_CHECK_DIFF_MAX = 240_000; // a 9-item feature diff ran to 127K
 export const LINE_CHECK_ASK_GROUP = 40;
 /** The reviewer CLI gets its prompt as one argument, and Linux bounds one argument at 128 KiB (MAX_ARG_STRLEN): a review prompt stays under this many bytes. */
 export const REVIEW_ARG_BYTES = 120_000;
+const REVIEW_READS_AT_ONCE = 4; // the parts of one review do not depend on each other: at most this many reviewer sessions in flight
 /** NO-LIMITS (#827): the diff in parts of at most `max` (measured by `size`), split by file: whole file sections packed in order, and a section larger than
  *  `max` split at line ends into pieces that each repeat the section's header (a longer line is split inside). Nothing is dropped. Pure. */
 export function diffParts(diff: string, max: number, size: (t: string) => number = (t) => t.length): { text: string; files: string[] }[] {
@@ -601,7 +602,8 @@ async function ownProviderRead(ctx: RunContext, prompt: string, head: string, id
 /** REVIEW-BESIDE-PROOF: the reviewer calls running now, so a worker cancel (SIGINT/SIGTERM, worker.ts) stops their process groups before it exits. The
  *  first review now runs beside the prover for minutes, and a cancel then would leave its reviewer running with no parent. Never throws. */
 const LIVE_REVIEWS = new Set<AbortController>();
-export function cancelReviews(): void { for (const c of [...LIVE_REVIEWS]) { try { c.abort(); } catch { /* best effort */ } LIVE_REVIEWS.delete(c); } }
+let cancels = 0; // a review that saw no cancel when it began starts no further read after one
+export function cancelReviews(): void { cancels++; for (const c of [...LIVE_REVIEWS]) { try { c.abort(); } catch { /* best effort */ } LIVE_REVIEWS.delete(c); } }
 export async function crossReview(ctx: RunContext, verdict: Wanted, head: string, signal?: AbortSignal, early = false, follow?: { from: string; earlier: string[]; n?: number; answers?: ReadonlyMap<number, string>; defects?: readonly Defect[]; checks?: ReadonlyMap<string, string> }, costTag = ""): Promise<CrossReview | null> {
   const mergedTarget = mergedIn(ctx.repoDir, ctx.baseSha, head, ctx.outputs?.().intake); ctx = readAgainst(ctx, mergedTarget); // what the run merged in from its target is not its change, so it is not what is reviewed
   // early: no risk record exists yet (verify writes it), so the reviewer is the configured one, else the run's own provider; `head` is a tree of the uncommitted change
@@ -650,26 +652,41 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   const costId = `${ctx.runId}-xreview-${p}${follow ? `-follow${follow.n ?? 1}` : early ? `-early${costTag}` : ""}`; // costTag: REVIEW-BESIDE-PROOF's serial reread after a discarded early read keeps its own file; the reviewer's own result-cost file, so seal's cost read includes it
   const results: CrossReview[] = [], outs: { stdout: string; stderr: string }[] = [], ran = new Set<number>(), opened = new Set<string>(); let threw = 0, traced = true; const sessionIds: string[] = [];
   if (p === "claude") noteRoleModel("review", agent?.model || pin || ctx.model); // ROLE-MODELS: the receipt's models_by_role
-  for (const [j, { rp, part, i }] of reads.entries()) {
-    const tagN = (parts.length > 1 ? ` (part ${i + 1} of ${parts.length})` : "") + (rps.length > 1 ? ` (rules part ${rp + 1} of ${rps.length})` : "");
-    if (j > 0 && signal?.aborted) { results.push({ provider: p, level: "not_run", notes: [`cross-review not run: the run was stopped before read ${j + 1} of ${reads.length}${tagN}`] }); continue; }
+  const cancelsBefore = cancels, stopped = (): boolean => signal?.aborted === true || cancels !== cancelsBefore;
+  const env = p === "claude" ? await (async () => { await ensureClaudeHelpCache(); return claudeCallOverlay(); })().catch(() => null) : {}; // once for every read; null: the CLI cannot be set up, so each read says so
+  interface Slot { results: CrossReview[]; outs: { stdout: string; stderr: string }[]; sessionIds: string[]; ran?: number; own?: Iterable<string> | null; hostile?: string; threw?: boolean }
+  const tagOf = (j: number): string => { const { rp, i } = reads[j]!; return (parts.length > 1 ? ` (part ${i + 1} of ${parts.length})` : "") + (rps.length > 1 ? ` (rules part ${rp + 1} of ${rps.length})` : ""); };
+  const unavailable = (j: number): CrossReview => ({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable${tagOf(j)}`] });
+  const readOne = async (j: number): Promise<Slot> => {
+    const { rp, part, i } = reads[j]!, slot: Slot = { results: [], outs: [], sessionIds: [] };
     try {
-      const live = new AbortController(), relay = (): void => live.abort(); if (signal?.aborted) live.abort(); else signal?.addEventListener("abort", relay, { once: true }); LIVE_REVIEWS.add(live);
+      if (!env) throw new Error("reviewer CLI setup failed");
+      const live = new AbortController(), relay = (): void => live.abort(); if (stopped()) live.abort(); else signal?.addEventListener("abort", relay, { once: true }); LIVE_REVIEWS.add(live);
       const prompt = promptOf(part.text, parts.length > 1 ? [...cutNote, partNoteOf(i + 1, parts.length, part.files, changedAll)] : cutNote, rp);
       const sessionId = `${costId}-${head.slice(0, 12)}-${j + 1}`;
-      const env = p === "claude" ? (await ensureClaudeHelpCache(), await claudeCallOverlay()) : {};
       const r = await (p === "claude"
         ? withChildLedger(runChildCli, join(ctx.repoDir, ".loki"), "xreview")(reviewArgv(prompt, process.env, agent?.model || pin), { cwd: ctx.repoDir, timeoutMs: boxFor(ctx) * 1000, group: true, signal: live.signal, env }) // SESSION-KEEP (#827): the review agent gets no project secret
-        : ownProviderRead(ctx, prompt, head, sessionId, boxFor(ctx), live.signal).then((o) => { sessionIds.push(sessionId); return o; })
+        : ownProviderRead(ctx, prompt, head, sessionId, boxFor(ctx), live.signal).then((o) => { slot.sessionIds.push(sessionId); return o; })
       ).finally(() => { LIVE_REVIEWS.delete(live); signal?.removeEventListener("abort", relay); });
-      outs.push({ stdout: r.stdout, stderr: r.stderr });
-      if (r.exitCode !== 0) { results.push({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} exited ${r.exitCode}${tagN}`] }); continue; }
+      slot.outs.push({ stdout: r.stdout, stderr: r.stderr });
+      if (r.exitCode !== 0) { slot.results.push({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} exited ${r.exitCode}${tagOf(j)}`] }); return slot; }
       const one: CrossReview = { ...parseReview(p, r.stdout, !!follow), ...(follow ? { still_open: stillOpen(replyText(p, r.stdout), follow.earlier.length) } : {}) }, qs = follow ? questionLines(replyText(p, r.stdout), follow.earlier.length) : new Map<number, string>();
-      if (hostile.length) saveHostileRows(ctx.runDir, replyText(p, r.stdout));
+      if (hostile.length) slot.hostile = replyText(p, r.stdout);
       if (qs.size) one.questions = Object.fromEntries([...qs].map(([k, v]) => [String(k), v]));
-      results.push(one);
-      if (one.level !== "not_run") { ran.add(i); const own = p !== "claude" ? null : openedBy(ctx.repoDir, head, d.stdout, r.stdout, { ...process.env, ...env }); if (own) for (const f of own) opened.add(f); else traced = false; }
-    } catch { threw++; results.push({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable${tagN}`] }); }
+      slot.results.push(one);
+      if (one.level !== "not_run") { slot.ran = i; slot.own = p !== "claude" ? null : openedBy(ctx.repoDir, head, d.stdout, r.stdout, { ...process.env, ...env }); }
+    } catch { slot.threw = true; slot.results.push(unavailable(j)); }
+    return slot;
+  };
+  // One read is always made. Of several, none starts after the run is stopped, and each one not started says so.
+  // Under a dollar cap one read at a time: each is paid for, and checked against the cap, before the next one starts.
+  const slots = reads.length === 1 ? [await readOne(0)] : await mapPool(reads.map((_, j) => j), childRemaining() === null ? REVIEW_READS_AT_ONCE : 1, readOne, stopped);
+  for (let j = 0; j < reads.length; j++) { // in read order, whatever order the sessions finished in
+    const slot: Slot = slots[j] ?? { results: [{ provider: p, level: "not_run", notes: [`cross-review not run: the run was stopped before read ${j + 1} of ${reads.length}${tagOf(j)}`] }], outs: [], sessionIds: [] };
+    if (slot.hostile !== undefined) try { saveHostileRows(ctx.runDir, slot.hostile); } catch { slot.results = [unavailable(j)]; slot.ran = undefined; slot.threw = true; }
+    results.push(...slot.results); outs.push(...slot.outs); sessionIds.push(...slot.sessionIds);
+    if (slot.threw) threw++;
+    if (slot.ran !== undefined) { ran.add(slot.ran); if (slot.own) for (const f of slot.own) opened.add(f); else traced = false; }
   }
   const coverage: ReviewCoverage = { ...reviewCoverage(d.stdout, rd.truncated ? rd.text : null, parts.filter((_, i) => !ran.has(i)).map((x) => x.text), opened, traced, d.generated), ...(d.unhid.length ? { unhid: d.unhid } : {}) };
   if (threw === reads.length) return tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable`], coverage, ...(sessionIds.length ? { session_ids: sessionIds } : {}) });
