@@ -567,13 +567,13 @@ async function runEngine10(cwd: string, o: ParsedStartOpts, env: NodeJS.ProcessE
   if (o.brief !== true) env = writebackEnv(task, env); // #765: a --brief value that reads "jira:X-1" is words, never a tracker ref to write back to
   const argv = engineArgv(o, task, forceNoPr);
   if (big && !o.specFirst) argv.push("--prd", realpathSync(spec));
-  return await spawnEngine(cwd, argv, env);
+  return await spawnEngine(cwd, argv, env, !forceNoPr && !o.specFirst); // one run, not a parallel attempt: a person at the terminal can answer what a start check offers to fix
 }
 
-async function spawnEngine(cwd: string, argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
+async function spawnEngine(cwd: string, argv: string[], env: NodeJS.ProcessEnv, answers: boolean): Promise<number> {
   const { spawn } = await import("node:child_process");
   return await new Promise<number>((resolveExit) => {
-    const child = spawn(process.execPath, [...SAFE_BUN_FLAGS, ...argv], { cwd, env, stdio: ["ignore", "inherit", "inherit"] });
+    const child = spawn(process.execPath, [...SAFE_BUN_FLAGS, ...argv], { cwd, env, stdio: [answers && process.stdin.isTTY ? "inherit" : "ignore", "inherit", "inherit"] });
     child.on("error", () => resolveExit(1));
     child.on("close", (code) => resolveExit(code ?? 1));
   });

@@ -189,6 +189,8 @@ const building = S.stageRows(one, [], [], [cost("implement", "r-impl", 1.004), c
 leg("M28 the second reader is its own part and the parts sum to the building row", building.parts.some((p: { name: string }) => p.name === "The second reader's reads") && building.parts.reduce((n: number, p: { usd: number }) => n + Math.round(p.usd * 100), 0) === Math.round(building.usd * 100), building);
 const unread = S.stageRows(one, [], [], [cost("implement", "reader:7", null)]).rows.find((r: { key: string }) => r.key === "build");
 leg("M29 a read with no price is not measured, never zero", unread.usd === null && unread.parts[0].usd === null, unread);
+const partly = S.stageRows(one, [], [], [cost("implement", "r-impl", 1), cost("implement", "reader:7", null)], [{ run: "s/o", usd: 2 }]).money_say;
+leg("M29b the money sentence says what it left out and never calls an unread pull request not merged", /1 session of delivered work had no measured cost/.test(partly) && /not known to be merged/.test(partly), partly);
 const ev = (seq: number, type: string, data: Record<string, unknown>) => ({ type, stage: type === "review.cost" ? null : "implement", seq, data });
 const read = [ev(1, "review.cost", { cost_iteration: "a", early: true, usd: 0.2 }), ev(2, "review.early", { level: "flags", usd: 0.2 }), ev(3, "review.cost", { cost_iteration: "b", early: true, usd: 0.1 }), ev(4, "review.discarded", { cost_iteration: "b" }), ev(5, "review.cost", { cost_iteration: "c", early: false, usd: 0.12 })];
 const split = S.stageRows(one, [], [], [cost("implement", "r-impl", 1), ...S.readerReads("s/r", read)]).rows;

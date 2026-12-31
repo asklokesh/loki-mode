@@ -10,6 +10,7 @@ import { nowOf, queueHold, queueJournal, readShipJournal, SHIP_ID, type QueueReq
 import { STAY_DAYS } from "../measures/kept.ts";
 import { askGrant, type Act, type GrantAnswer } from "../util/grants.ts";
 import { createExclusive, withGate, writeAtomic } from "../util/repo_record.ts";
+import { costNote, lastMoment, type OwnersMoved, type OwnersPin } from "./last_moment.ts";
 
 export const DELIVER_STATES = ["opened", "answering", "up_to_date", "answered", "armed", "waiting_for_merge", "merged", "preview", "staging", "waiting_for_yes", "live", "watching", "stayed", "taken_back", "stopped"] as const;
 export type DeliverStateName = (typeof DELIVER_STATES)[number];
@@ -23,7 +24,7 @@ export const DELIVERY_ATTEMPT = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-
 export interface ProductionAttempt { target: string; attempt: string; deploy: string; commit: string }
 /** A deploy that waits for a person's yes to the build. The record stays open until the signed record says how it ended. */
 export interface HeldDeploy { environment: Environment; target: string; commit: string; deploy: string; attempt?: string; by?: string | null }
-export interface DeliveryRecord { v: 1; held?: HeldDeploy; production_attempts?: ProductionAttempt[]; queue_request?: QueueRequest; queue_approval?: string; worker_proof?: true; withdraw_status?: true; withdraw_reason?: string; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[] }
+export interface DeliveryRecord { v: 1; held?: HeldDeploy; production_attempts?: ProductionAttempt[]; queue_request?: QueueRequest; queue_approval?: string; worker_proof?: true; withdraw_status?: true; withdraw_reason?: string; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[]; /** who owned the changed paths at the last decision */ owners_pin?: OwnersPin }
 type R<T = undefined> = AdapterResult<T>;
 /** How many minutes one look at the live app holds, and the least time between the two looks that blame a change. */
 export const JOURNEYS_EVERY = 10;
@@ -76,11 +77,18 @@ export interface DeliverDeps {
   /** Fresh checks on the rolled back deployments, independent of the watch cache. */
   recovered?(r: DeliveryRecord, places: Place[]): Promise<boolean>;
   ownersCurrent?(r: DeliveryRecord): Promise<boolean>;
+  /** Who owns the changed paths, kept with the decision; null: it could not be read. */
+  ownersPin?(r: DeliveryRecord, head: string): OwnersPin | null;
+  ownersMoved?(r: DeliveryRecord): OwnersMoved;
+  /** Why this build could not be taken back from the place now; null when it could. */
+  recovery?(r: DeliveryRecord, environment: Environment, target: string, commit: string): string | null;
   reversal?(r: DeliveryRecord, place: Place): "done" | "not" | "unknown";
   /** The answer now, reported on the commit. Asked again before a merge is armed and for as long as it is. */
   mergeAnswer(r: DeliveryRecord, head: string): Promise<R<{ may: boolean; category: string; reasons: string[]; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; queue_approval?: string }>>;
   withdrawStatus?(head: string): Promise<R>;
   arm(r: DeliveryRecord, head: string): Promise<R>;
+  /** Why the signed order across repositories holds this merge now; null when it does not. */
+  mergeOrder?(r: DeliveryRecord, head: string): Promise<string | null>;
   disarm(r: DeliveryRecord): Promise<R>;
   /** accepted: a person took this deployment; carried: a later live build holds the change; gone: it was taken back. Absent: a held deploy ends the record. */
   held?(held: HeldDeploy): "accepted" | "carried" | "gone" | "waiting";
@@ -579,6 +587,17 @@ async function hold(r: DeliveryRecord, deps: DeliverDeps, before: string, why: s
   return keep(r, deps, before);
 }
 
+/** Asked again right before anything goes on unattended. With a place, also whether the build could be taken back from it. */
+function atLast(r: DeliveryRecord, deps: DeliverDeps, place?: { environment: Environment; target: string; commit: string }, attended = false) {
+  if (place && deps.there(place.environment, place.target, place.commit) === true) return { hold: null, person: false };
+  // A named yes is a person deciding this deploy now: it takes on who owns the paths and the way back. The spend hold stays.
+  // Owners are asked up to the merge and for unattended production: preview and staging have no named yes that could clear that hold.
+  const owners = !attended && (!place || place.environment === "production");
+  return lastMoment({ spend: deps.state(),
+    ...(owners && r.owners_pin && deps.ownersMoved ? { owners: deps.ownersMoved(r) } : {}),
+    recovery: place && !attended ? deps.recovery?.(r, place.environment, place.target, place.commit) ?? null : null });
+}
+
 /** One transition or one act, written down as a step. */
 async function move(r: DeliveryRecord, deps: DeliverDeps, before: string, to: DeliverStateName, o: { act?: DeliverAct; by?: string | null; ok?: boolean; waits?: string | null; undo?: DeliverUndo | null; /** the words of this step, when the record says something wider */ say?: string } = {}): Promise<DeliveryRecord> {
   const changed = r.state !== to;
@@ -587,7 +606,8 @@ async function move(r: DeliveryRecord, deps: DeliverDeps, before: string, to: De
   r.waits = o.waits ?? null;
   if (ended(r)) r.ended_at = at;
   const undo = o.undo !== undefined ? o.undo : changed ? (UNDO_OF_STATE[to] ?? null) : null;
-  const s: DeliverStep = { n: r.steps.length + 1, at, state: to, act: o.act ?? null, by: o.by ?? null, say: o.say ?? (to === "waiting_for_merge" && r.steps.at(-1)?.say === stateSay(r) ? SENTENCE.waiting_for_merge : stateSay(r)), ok: o.ok ?? true, undo, undone: false, ids: r.ids, trace_id: r.trace_id };
+  const unmeasured = o.act === "arm" || o.act?.startsWith("deploy_") ? costNote(deps.state()) : null;
+  const s: DeliverStep = { n: r.steps.length + 1, at, state: to, act: o.act ?? null, by: o.by ?? null, say: o.say ?? (to === "waiting_for_merge" && r.steps.at(-1)?.say === stateSay(r) ? SENTENCE.waiting_for_merge : stateSay(r)) + (unmeasured ? " " + unmeasured : ""), ok: o.ok ?? true, undo, undone: false, ids: r.ids, trace_id: r.trace_id };
   r.steps.push(s);
   if (s.ok && s.act === "arm") deps.confirmArm?.(r);
   deps.save(r);
@@ -944,6 +964,9 @@ async function checkIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Pr
   }
   const journeys = await deps.journeys(head);
   if (!journeys.ok) return hold(r, deps, before, journeys.reason);
+  const pin = deps.ownersPin?.(r, head);
+  if (pin === null) return hold(r, deps, before, "The owners of the changed paths could not be read.");
+  if (pin) r.owners_pin = pin;
   const res = await outside(r, deps, "post_answer", `post_answer:${head}:${r.answers}:${r.steps.length}`, () => deps.mergeAnswer(r, head));
   if (!res) return r;
   if (!res.ok && r.recheck_host && r.withdraw_status) return withdrawPending(r, deps, before, res.reason);
@@ -1002,6 +1025,8 @@ async function queueStep(r: DeliveryRecord, deps: DeliverDeps, before: string): 
     if (!current.ok || current.value.state !== "open" || current.value.head !== r.head || current.value.base !== r.base ||
         current.value.behind || current.value.open_remarks || current.value.checks !== "green" || current.value.armed ||
         !host.authorized(r) || !deps.state().on) return hold(r, deps, before, wait);
+    const last = atLast(r, deps);
+    if (last.hold) return hold(r, deps, before, last.hold);
     const won = withGate(join(host.recordDir, "queue-request.gate"), () => {
       if (queueJournal(host.recordDir, request)) return false;
       queueJournal(host.recordDir, request, true);
@@ -1056,6 +1081,15 @@ async function armIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Prom
   if (!deps.mergeTurn(r)) return hold(r, deps, before, "Another change of this repository merges first.");
   const no = await mayStill(r, deps, before, head);
   if (no) return no;
+  // a decision made before owners were kept with it is made again
+  if (deps.ownersPin && r.owners_pin?.head !== head) {
+    r.done = r.done.filter((k) => k !== mayKey(r));
+    return move(r, deps, before, "up_to_date");
+  }
+  const order = await deps.mergeOrder?.(r, head);
+  if (order) return hold(r, deps, before, order); // another pull request merges first: waiting clears it
+  const last = atLast(r, deps);
+  if (last.hold) return last.person ? move(r, deps, before, "waiting_for_merge", { waits: last.hold }) : hold(r, deps, before, last.hold);
   const res = await outside(r, deps, "arm", `arm:${head}:${r.steps.length}`, () => deps.arm(r, head));
   if (!res) return r;
   if (!res.ok && r.withdraw_status) return withdrawPending(r, deps, before, res.reason);
@@ -1141,6 +1175,8 @@ async function deployTo(r: DeliveryRecord, deps: DeliverDeps, before: string, en
     if (!g.allowed && !g.code) return hold(r, deps, before, g.ask);
   }
   const act = `deploy_${environment}` as const;
+  const last = atLast(r, deps, { environment, target, commit });
+  if (last.hold) return hold(r, deps, before, last.hold);
   const res = await outside(r, deps, act, keyOf(target), () => deps.deploy(environment, target, commit, r));
   if (!res) return r;
   if (!res.ok && !res.unsupported) return hold(r, deps, before, res.reason);
@@ -1241,6 +1277,8 @@ async function promote(r: DeliveryRecord, deps: DeliverDeps, before: string, che
     if (!yes.ok) return hold(r, deps, before, yes.reason);
     const by = yes.value?.by.trim() || null;
     if (!by && !deps.autoRehearse?.(r, target)) return hold(r, deps, before, null);
+    const last = atLast(r, deps, { environment: "production", target, commit }, by !== null);
+    if (last.hold) return hold(r, deps, before, last.hold);
     let attempt: string | undefined;
     const res = await outside(r, deps, "deploy_production", `deploy_production:${target}:${commit}`, (intent) => {
       attempt = intent.attempt;
@@ -1472,7 +1510,7 @@ export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<D
     return withdrawQueue(r, deps, r.withdraw_reason ?? "Delivery is off or the queue approval was withdrawn.");
   if (r.queue_request?.github && !deps.githubQueue) return hold(r, deps, before, "The original GitHub queue adapter is required.");
   if (deps.githubQueue && queueState && !r.withdraw_status && !r.intent && deps.state().on) {
-    const outcome = await deps.githubQueue(r, r.state === "answered" && deps.mergeTurn(r));
+    const outcome = await deps.githubQueue(r, r.state === "answered" && deps.mergeTurn(r) && !atLast(r, deps).hold);
     if (outcome && "wait" in outcome) {
       if (outcome.revoke && pendingGitHubQueue(r)) return withdrawQueue(r, deps, outcome.wait);
       if (outcome.revoke && !r.queue_request && deps.withdrawStatus && r.head && r.done.includes(mayKey(r)) && !r.merge_commit)

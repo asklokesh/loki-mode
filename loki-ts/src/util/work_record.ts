@@ -11,7 +11,6 @@ import { readReceiptJson, readRunResult, RESULT_FILE, runEndedOf, runResultOf, t
 import { receiptDollars } from "./child_ledger.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { readShip, standings, type Standing } from "../ship/ledger.ts";
-import { redactEventData } from "./redact.ts";
 import { PUBLISHED_FILE, readPublished } from "./run_outputs.ts";
 import { blindDirOf, ensureSub, listRuns, readLease, readOutcomes, withGate, writeAtomic, type RunOutcome } from "./repo_record.ts";
 

@@ -93,6 +93,11 @@ const wide = Array.from({ length: 3000 }, (_, i) => ({ path: `gen/part${i % 7}/a
 const folded = explainSection(null, wide, null).text;
 leg("a_very_long_list_is_folded_by_folder", folded.length < 30_000 && Array.from({ length: 7 }, (_, i) => `gen/part${i}/ (`).every((d) => folded.includes(d)), `${folded.length}`);
 
+// Plant: reviewer_brief.ts receiptProof counting any passing check as a test run, so lint alone ticks "all tests pass".
+const { receiptProof } = await import(join(src, "util/reviewer_brief.ts"));
+const testsTicked = (...names: string[]): boolean => receiptProof("VERIFIED", { verify: { checks: names.map((name) => ({ name, result: "pass" })) } }, "d").testsPassed;
+leg("lint_alone_is_not_a_test_pass", !testsTicked("lint:eslint") && testsTicked("lint:eslint", "bun:calc.test.ts"), `${testsTicked("lint:eslint")} ${testsTicked("lint:eslint", "bun:calc.test.ts")}`);
+
 // Plant: a fixed list of types in either place that calls runPr, and the Hub never gets the explanation or the order.
 const { PR_STAGE_EVENTS } = await import(join(src, "engine10/types.ts"));
 const text = (p: string): string => readFileSync(join(src, p), "utf8");
