@@ -59,7 +59,7 @@ try {
   const a = older("pending"), one = open(a.file);
   check("pending: the store is upgraded and nothing is said", one.threw === "" && one.said.length === 0 && applied(a.file) === journal.length);
   check("pending: the copy is the store before the upgrade, 0600", whole(a.copy) && applied(a.copy) === journal.length - 1 && (statSync(a.copy).mode & 0o777) === 0o600 && (statSync(`${a.copy}.sha256`).mode & 0o777) === 0o600);
-  check("pending: no temporary file is left", kept(a.dir).length === 2 && !readdirSync(a.dir).some((n) => n.startsWith(".upgrade-copy-")));
+  check("pending: no temporary file is left", kept(a.dir).length === 2 && !readdirSync(a.dir).some((n) => n.startsWith(".control.db.upgrade-temp-")));
 
   const b = older("there");
   writeFileSync(b.copy, "an earlier attempt's");

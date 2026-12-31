@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { failureOf } from "../server/error_words.ts";
 import { PgDatabase, pgLabel } from "./pg.ts";
@@ -113,10 +113,14 @@ const leftoverPrefix = (store: string): string => `.${basename(store)}.upgrade-t
  *  The copy and its sha256 are written under temporary names, then named under the write lock: no migration can commit and no other opener can name its own
  *  copy meanwhile, so what gets the name is the store before the upgrade, and the sha256 beside it is its own. The sha256 is named first. */
 function keepCopy(sqlite: Database, copy: string, last: number): boolean {
-  const temp = join(dirname(copy), `${leftoverPrefix(copy.slice(0, copy.lastIndexOf(".before-upgrade-")))}${randomUUID()}`), sum = `${temp}.sha256`;
+  let work = "";
   try {
+    // written in a folder only the owner can enter: a file made again there, after another opener cleared it, is still out of reach
+    work = mkdtempSync(join(dirname(copy), leftoverPrefix(copy.slice(0, copy.lastIndexOf(".before-upgrade-")))));
+    const temp = join(work, "copy"), sum = `${temp}.sha256`;
     closeSync(openSync(temp, "wx", 0o600)); // vacuum writes into an empty file and keeps its mode
     sqlite.query("vacuum into ?").run(temp);
+    chmodSync(temp, 0o600);
     writeFileSync(sum, hashOf(temp), { flag: "wx", mode: 0o600 });
     return sqlite.transaction(() => {
       if (lastApplied(sqlite) !== last) return existsSync(copy); // another opener migrated while this one copied
@@ -128,12 +132,12 @@ function keepCopy(sqlite: Database, copy: string, last: number): boolean {
     if (lastApplied(sqlite) !== last && existsSync(copy)) return true;
     const kind = failureOf(e);
     const why = kind === "disk_full" ? "there is no room on the disk" : kind === "write_failed" ? "its folder could not be written to" : String((e as Error).message).split("\n")[0]!.slice(0, 200);
-    process.stderr.write(`loki control: no copy of the store was kept before this upgrade: ${why}. The upgrade goes on.\n`);
+    // another start's copy may stand there (one still migrating holds the lock): it is named, not vouched for
+    const said = existsSync(copy) ? `this start made no new copy of the store before the upgrade: ${why}. ${copy} is there; check when it was made` : `no copy of the store was kept before this upgrade: ${why}`;
+    process.stderr.write(`loki control: ${said}. The upgrade goes on.\n`);
     return false;
   } finally {
-    for (const f of [temp, `${temp}-journal`, sum]) {
-      try { rmSync(f, { force: true }); } catch { /* a folder that cannot be written to holds none of them */ }
-    }
+    if (work) try { rmSync(work, { recursive: true, force: true }); } catch { /* it stays; the next upgrade tries again */ }
   }
 }
 
@@ -147,7 +151,7 @@ function dropEarlierCopies(store: string, journal: Journal, tag: string): void {
   for (const name of names) {
     const old = name.startsWith(prefix) && earlier.has(name.slice(prefix.length).replace(/\.sha256$/, ""));
     if (!old && !name.startsWith(leftoverPrefix(store))) continue;
-    try { unlinkSync(join(dir, name)); } catch { /* it stays; the next upgrade tries again */ }
+    try { if (old) unlinkSync(join(dir, name)); else rmSync(join(dir, name), { recursive: true, force: true }); } catch { /* it stays; the next upgrade tries again */ }
   }
 }
 

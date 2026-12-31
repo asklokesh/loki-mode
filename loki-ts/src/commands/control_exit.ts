@@ -1,10 +1,9 @@
 // loki control upgrade-preview and loki control leave: what an upgrade would change, and what is left to do before a Hub is gone. Both only read; they
 // delete, migrate and uninstall nothing. New file: no command file owns upgrading or leaving.
 import { Database } from "bun:sqlite";
-import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { isPgUrl, openReadOnly, postgresRefusal, previewMigrations, storeLabel, storeRefusal, tableNames, type MigrationPreview } from "../../../packages/control-plane/src/db/migrate.ts";
+import { hashOf, isPgUrl, openReadOnly, postgresRefusal, previewMigrations, storeLabel, storeRefusal, tableNames, type MigrationPreview } from "../../../packages/control-plane/src/db/migrate.ts";
 import { instancePath, isLoopbackHttp } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { lokiHome } from "../ship/secret_stores.ts";
 import { redactSecrets } from "../util/redact.ts";
@@ -71,13 +70,6 @@ function isSqlite(file: string): boolean | null {
   } catch { return null; }
 }
 
-function sha256(file: string): string {
-  const hash = createHash("sha256"), chunk = Buffer.alloc(1 << 20), fd = openSync(file, "r");
-  try {
-    for (let n = readSync(fd, chunk); n > 0; n = readSync(fd, chunk)) hash.update(chunk.subarray(0, n));
-  } finally { closeSync(fd); }
-  return hash.digest("hex");
-}
 
 const isFile = (file: string): boolean => statSync(file, { throwIfNoEntry: false })?.isFile() === true;
 const runCount = (db: Database): number => Number((db.query("select count(*) n from runs").get() as { n: number }).n);
@@ -99,7 +91,7 @@ function verifyChecks(file: string | undefined, store: string): Check[] {
   const sum = "the copy matches its checksum";
   try {
     if (!existsSync(`${file}.sha256`)) out.push(one(sum, "unknown", `${file}.sha256 is not there`));
-    else out.push(sha256(file) === readFileSync(`${file}.sha256`, "utf8").trim()
+    else out.push(hashOf(file) === readFileSync(`${file}.sha256`, "utf8").trim()
       ? one(sum, "done", "it is unchanged since the checksum was written")
       : one(sum, "not done", "the file does not match its .sha256 file: it was changed or is not whole"));
   } catch (e) { out.push(one(sum, "unknown", why(e))); }
