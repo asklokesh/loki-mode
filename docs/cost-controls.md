@@ -122,6 +122,16 @@ Claude Code checks a client-side estimate. In print mode `--max-budget-usd` can 
 
 A workspace applies one limit to the whole goal. The planner and parallel workers share what remains. Workers receive shares of the available amount. A retry still counts the recorded cost of earlier attempts. A capped workspace stops assigning new work if the shared spending record is lost, goes down unexpectedly, or cannot account for a charge. A provider that cannot enforce a requested limit can be refused before a workspace starts. The operator can review the saved record before deciding whether to start a fresh period with `--fresh`.
 
+### Limits kept across restarts
+
+- A goal (`--program`) keeps the limit you set for it. A bare start, a restart and
+  the Hub's Continue go on under it. `--max-cost` sets another one and
+  `LOKI_BUDGET_LIMIT=0` lifts it. A standing limit can only lower it. A workspace
+  goal keeps the limit it started with.
+- A stopped run that goes on keeps its own limit. A lower one you give then holds
+  from that point. A higher one needs a new run.
+- `loki modernize` keeps `--budget` and what was spent under it when you `--resume`.
+
 ### What you keep at the cap
 
 At a limit, the engine stops starting more development work. It can still commit

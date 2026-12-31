@@ -3390,6 +3390,14 @@ const ORD = (id, more = {}) => ({ id, title: "order " + id, acceptance: ["own ch
   const waits = []; let n = 0; const lim8 = { run: async (o) => { if (n++ === 0) return { exit: 1, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: "[sdk-loop error: usage limit: You have hit your limit, resets 5pm (UTC)]", summary: "" }; fs.writeFileSync(o.outputs[0], JSON.stringify({ orders: [ORD("a")] })); return { exit: 0, markers: { done: true, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: "", summary: "" }; } };
   const pw = await pn.planRound({ repoDir: D, lokiDir: D + "/l8/.loki", provider: "stub", goal: { number: 0, title: "g", body: "g", labels: [] }, program: { wave: 2, recordPath: "/r" }, sessions: lim8, env: {}, clock: { now: () => 0, sleep: async () => {} }, onWait: (t) => waits.push(t) });
   f.push("GL8 " + [pr.ok && pr.orders.length, rd.lines.length, rc, run.calls.length, part(q, "a").attempt, slept.length, /usage limit was reached; the goal waits/.test(out.join("")), part(q, "a").spent.length, "|", pw.kind, waits.length].join(" ")); }
+// GL-CAP the limit a person set for a goal is kept: a bare start goes on under it, --max-cost sets another, a standing limit only lowers it, LOKI_BUDGET_LIMIT=0 lifts it
+{ const R = repo("glcap"), goal = "Two things\n\nAcceptance criteria:\n- one\n- two", out = []; judged({});
+  const o1 = () => ({ product: pack5(["L1", "L2"]), technical: TECH, orders: [ORD("a", { lines: ["L1", "L2"] })] }), seen = [];
+  const at = async (start, env = {}) => { await dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, ...start, env: { ...process.env, LOKI_CONFIRM: "1", LOKI_BUDGET_LIMIT: "", ...env },
+    inject: { plan: planner([o1()]), runner: withProof(mkRunner()), out: (s) => out.push(s), askPerson: null, landDeps: async () => [], verifyReceipt: vr, runTests: () => 1, reprove: mkReprove(), runCheck: async () => ({ exitCode: 0 }) } }); seen.push(rec(R, goal).cap_usd ?? "none"); };
+  await at({ capUsd: 5, capNamed: true }); await at({}); await at({ capUsd: 9 }); await at({ capUsd: 7, capNamed: true }); await at({}, { LOKI_BUDGET_LIMIT: "0" });
+  f.push("GLCAP " + seen.join(" ") + " " + /the cost limit of \$5 holds/.test(out.join(""))); }
+
 // GL9 what a person says while Loki is busy is never overtaken by VERIFIED: a line changed while a round is planned is
 // planned again before anything is built, and one changed during the closing check is shown on its new words first; an order that still waited is taken back and does not hold the label; their own start answers the plan they were shown
 { const two = "Two\n\nAcceptance criteria:\n- one\n- two", o1 = () => ({ product: pack5(["L1", "L2"]), technical: TECH, orders: [ORD("a", { lines: ["L1", "L2"] })] }), all = { complete: true, orders: [], account: "all" }, say9 = (R) => ba.recordProgramAnswer(R, "change L2: two and a half", "loki answer"), out9 = [];
@@ -3537,6 +3545,8 @@ grep -qxF 'GL7 other:0:red:other/model:["b.txt","a.txt"]:true env:0:merged:-:no-
     && ok "goal GL7: a model judges whose fault a failed integration is: a landed order at fault is repaired by the fix order too, an environment failure is run once more and lands, and an answer that names no landed order falls back to building the order again" || bad "GL7: $(grep '^GL7 ' <<< "$PD")"
 grep -qxF 'GL8 40 40 0 2 2 60 true 2 | wave 1' <<< "$PD" \
     && ok "goal GL8: a round holds 40 orders and a goal 40 lines with nothing set; a usage limit in a part is waited out by the driver and the same round goes on, and one in the planner is waited out by the planner" || bad "GL8: $(grep '^GL8 ' <<< "$PD")"
+grep -qxF 'GLCAP 5 5 5 7 none true' <<< "$PD" \
+    && ok "goal GL-CAP: a goal keeps the limit a person set through a bare start, a named one replaces it, a standing one only lowers it and LOKI_BUDGET_LIMIT=0 lifts it" || bad "GL-CAP: $(grep '^GLCAP ' <<< "$PD")"
 grep -qxF 'GL9 0 true/one:proven+two_and_a_half:proven 1 | 0 true/one:proven+two_and_a_half:proven | 0 true/one:proven+two_and_a_half:proven a:done,b:held/withdrawn,c:held/withdrawn,d:done | 0' <<< "$PD" \
     && ok "goal GL9: a line changed while a round is planned is planned again before anything is built for the old words, and one changed during the closing check is shown on its new words before the goal is finished; the orders that still waited are taken back and do not hold the label; a start after LOKI_CONFIRM=1 answers the plan" || bad "GL9: $(grep '^GL9 ' <<< "$PD")"
 grep -qxF 'GL11 none/none/path' <<< "$PD" && ok "goal GL11: a check on the merged tree sees no database address and no deploy sign-in of the person" || bad "GL11: $(grep '^GL11 ' <<< "$PD")"

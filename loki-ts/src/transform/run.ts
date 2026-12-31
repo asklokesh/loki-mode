@@ -15,7 +15,7 @@ import { prepareSlice, testsPath } from "./prepare.ts";
 import { SessionFailed, sessionPropose } from "./propose.ts";
 import type { CaseInput } from "./replay.ts";
 import { type Neighbour, notRunAsProgram, type Proof, proveSlice, writeStatement } from "./prove.ts";
-import { branchName, headCommit, makeTransformId, type Plan, readInventory, readPlan, readStatus, sha256, type SliceStatus, transformDir, TransformLog, type TransformStatus, treeDir } from "./record.ts";
+import { branchName, headCommit, makeTransformId, type Plan, readInventory, readPlan, readStatus, sha256, type SliceStatus, transformDir, TransformLog, transformEvents, type TransformStatus, treeDir } from "./record.ts";
 import { cutSlices, newPath, planText, type Slice } from "./slices.ts";
 import { commitOf, git, gitOk, openTree, repoProblem, withCheckout } from "./tree.ts";
 
@@ -43,11 +43,16 @@ class Purse {
   private spent = 0;
   private steps = 0;
   private unknown = 0;
-  constructor(private readonly limit: number | null) {}
+  private note: ((usd: number | null) => void) | null = null;
+  constructor(readonly limit: number | null) {}
   add(usd: number | null): void {
     this.steps++;
     if (usd === null) this.unknown++;
     else this.spent += usd;
+    this.note?.(usd);
+  }
+  record(note: (usd: number | null) => void): void {
+    this.note = note;
   }
   left(): number | null {
     return this.limit === null ? null : this.unknown > 0 ? 0 : Math.max(0, this.limit - this.spent);
@@ -60,6 +65,17 @@ class Purse {
     if (this.limit === null || this.left()! > 0) return null;
     return this.unknown > 0 ? "the last step's cost was not measured, so the budget cannot be kept" : `the budget of $${this.limit} is used up`;
   }
+}
+
+/** The purse of one command: the limit is --budget, else the one recorded for this transformation, and what earlier commands spent counts. A limit given
+ *  again starts from the measured dollars alone; a carried one does not guess what an unmeasured step cost. */
+function purseFor(repoDir: string, id: string, given: number | null, log: TransformLog): Purse {
+  const events = transformEvents(repoDir, id), set = events.findLast((e) => e.type === "budget.set")?.data["usd"];
+  const purse = new Purse(given ?? (typeof set === "number" && set > 0 ? set : null));
+  for (const e of events) if (e.type === "step.cost") { const usd = e.data["usd"]; if (typeof usd === "number") purse.add(usd); else if (given === null) purse.add(null); }
+  if (given !== null && given !== set) log.append("budget.set", { usd: given });
+  purse.record((usd) => void log.append("step.cost", { usd }));
+  return purse;
 }
 
 const pick = (plan: Plan, only: string | null): Slice[] => (only === null ? plan.slices : plan.slices.filter((s) => s.id === only || s.files.includes(only)));
@@ -337,8 +353,9 @@ export async function runTransform(o: RunOptions, deps: Deps = {}): Promise<numb
     problem(o.only === null ? "there is nothing here Loki can move yet: no public Python function and no program it can run and switch" : `no slice is or holds ${o.only}`);
     return 1;
   }
-  const w: Work = { o, id, to: status.to, plan, oldCommit: status.old_commit, log: new TransformLog(o.repoDir, id), purse: new Purse(o.budgetUsd), deps };
-  if (o.until === "build") say(`Each slice takes one or more runs of loki start. ${o.budgetUsd === null ? "No spend limit is set; --budget USD sets one." : `They stop at $${o.budgetUsd}.`}`);
+  const log = new TransformLog(o.repoDir, id), purse = purseFor(o.repoDir, id, o.budgetUsd, log);
+  const w: Work = { o, id, to: status.to, plan, oldCommit: status.old_commit, log, purse, deps };
+  if (o.until === "build") say(`Each slice takes one or more runs of loki start. ${purse.limit === null ? "No spend limit is set; --budget USD sets one." : `They stop at $${purse.limit}${o.budgetUsd === null ? ", the limit set before, counting what was spent under it (--budget USD sets another)" : ""}.`}`);
   if (slices.some((s) => !statusOf(w, s).captured)) say("The old code now runs on this machine to record it. It does what it always did: keep live databases and services out of its reach.");
   let stopped = await capture(w, slices);
   if (o.until === "build" && stopped === null) {

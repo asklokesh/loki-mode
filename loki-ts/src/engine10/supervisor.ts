@@ -621,7 +621,7 @@ async function runInManaged(o: { base: import("../commands/issues_run.ts").Manag
 }
 /** A stopped run goes on in this folder (`loki start --resume [run]`, and the child of a start that found one), and so does a blocked one with its answer
  *  (`loki answer`): under the run's own lease, claim and budget, with the live line, and with its record written again at the end. */
-export async function goOnHere(named: string | undefined, o: { isolation?: string | null; noPr: boolean; json: boolean; verbose: boolean; quiet: boolean; answer?: { text: string; decide?: boolean; card?: import("./events.ts").QuestionCard | null } }): Promise<number> {
+export async function goOnHere(named: string | undefined, o: { isolation?: string | null; noPr: boolean; json: boolean; verbose: boolean; quiet: boolean; /** a limit this start names: it can lower the run's own, never raise it */ maxCost?: string | null; answer?: { text: string; decide?: boolean; card?: import("./events.ts").QuestionCard | null } }): Promise<number> {
   const ro = await import("../util/run_outputs.ts"), ir = await import("../commands/issues_run.ts"), parentEnds = process.env[ir.RECORD_END_ENV] === "parent"; delete process.env[ir.RECORD_END_ENV];
   let repoDir: string; try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { return ro.resumeFlag(named, o.noPr); }
   const stopped = ro.findInterrupted(repoDir, named, true), runId = stopped?.runId ?? named, runDir = join(repoDir, ".loki", "runs", runId ?? ""), path = join(runDir, "events.jsonl"), started = runId ? readEvents(path).find((e) => e.type === "run.started")?.data : undefined;
@@ -637,8 +637,13 @@ export async function goOnHere(named: string | undefined, o: { isolation?: strin
   };
   if (!o.answer && (!stopped || stopped.phase === "publish")) { const code = await prepareAgent(original); if (code !== null) return code; }
   if (o.answer && !noPr) { const olg = await import("../util/one_line_goal.ts"), pp = await olg.publishPlan(readOriginUrl(repoDir), () => import("./preflight.ts").then((m) => m.ghReady(process.env as Record<string, string>)), (at) => import("../integrations/other_hosts.ts").then((m) => m.hostReady(repoDir, at))), note = olg.publishNote(pp.reason, pp.say, pp.gh); noPr = pp.noPr; if (note) process.stderr.write(`${note}\n`); } // as a start reads it: an answer takes no flag of its own
-  const issue = typeof started["issue_ref"] === "string" && started["issue_ref"] ? started["issue_ref"] : null, max = Number(started["max_cost_usd"]);
-  const cap = resolveCap(max > 0 ? String(max) : null, repoDir); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; } const bs = await budgetStart(repoDir, runId, cap, process.env, { provider: String(started["provider"] ?? "claude") }); if (bs !== null) return bs;
+  const issue = typeof started["issue_ref"] === "string" && started["issue_ref"] ? started["issue_ref"] : null;
+  // The run's own limit holds: the lowest it was started or gone on with. A lower one given now (--max-cost, LOKI_BUDGET_LIMIT, loki.yaml) holds from here on.
+  const kept = readEvents(path).flatMap((e) => (e.type === "run.started" || e.type === "run.resumed") && Number(e.data["max_cost_usd"]) > 0 ? [Number(e.data["max_cost_usd"])] : []), was = kept.length ? Math.min(...kept) : 0;
+  const now = resolveCap(o.maxCost ?? null, repoDir); if ("error" in now) { process.stderr.write(`loki: ${now.error}\n`); return 2; }
+  const max = was > 0 && now.usd > 0 ? Math.min(was, now.usd) : was || now.usd;
+  if (o.maxCost && was > 0 && now.usd > was) process.stderr.write(`loki: run ${runId} keeps its cost limit of $${was}; a higher one needs a new run (loki start <spec> --fresh --max-cost ${o.maxCost})\n`);
+  const cap = max > 0 ? { usd: max, source: max === now.usd ? now.source : "--max-cost" as const } : now; const bs = await budgetStart(repoDir, runId, cap, process.env, { provider: String(started["provider"] ?? "claude") }); if (bs !== null) return bs;
   if (issue && !noPr) { const step = await ir.followed(repoDir, issue, runId); if (step) { process.stdout.write(`loki: ${step.say}\n`); return step.code; } } // what became of its pull request is read before anything goes on
   const rec = ir.recordSession({ repoDir, runId, runDir, task: issue ?? "", isIssue: issue !== null, parentEnds, claim: !noPr });
   if (rec && "refused" in rec) { process.stdout.write(`loki: ${rec.refused}\n`); noteRefusal("other"); return 2; }
@@ -649,6 +654,7 @@ export async function goOnHere(named: string | undefined, o: { isolation?: strin
   try {
     const rc = await resume({ prepareAgent, holds: () => rec?.holds() ?? true, supervise: async (s) => {
       view = liveView({ repoDir, eventsPath: path, provider, json: o.json, verbose: o.verbose }); const pr = s.pr;
+      if (max > 0) { s.env = { ...s.env, LOKI_E10_MAX_COST_USD: String(max) }; s.started = { ...s.started, max_cost_usd: max }; }
       if (cap.source === "budget") s.env = { ...s.env, LOKI_E10_MAX_COST_USD: String(Math.min(max > 0 ? max : Infinity, cap.usd + (Number(s.env?.LOKI_E10_SPENT_USD) || 0))) }; // a grant is new spend; the meter counts the earlier too
       s.env = { ...s.env, ...quoteOf(readEvents(path)) }; const many = o.json || o.quiet ? null : multiAgentLine(s.env); if (many) process.stdout.write(`${many}\n`);
       const now = readEvents(path), intake = now.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data, was = runBaseOverride(now) ?? intake?.["base_sha"], target = (intake?.["pr_base"] as { target?: unknown } | undefined)?.target;
@@ -803,7 +809,7 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
   if (resume && specFile !== null) { process.stderr.write("loki: resume uses the frozen specification. Start a new run to supply --spec.\n"); return 2; }
   // a resume, and a start that goes on with a stopped run, ask for this one: the run's own record is held against it. A name no start knows keeps its own refusal.
   if (providerNamed && (resume || VALID_PROVIDERS.has(provider))) process.env.LOKI_PROVIDER = provider;
-  if (resume) return goOnHere(words[0], { isolation: isoFlag, noPr, json, verbose, quiet });
+  if (resume) return goOnHere(words[0], { isolation: isoFlag, noPr, json, verbose, quiet, maxCost });
   delete process.env.LOKI_E10_SPEC_PATH;
   delete process.env.LOKI_E10_SPEC_SHA256;
   let spec: LoadedSpec | null = null;
@@ -818,8 +824,8 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
     let rd = ""; try { rd = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { /* not a repo */ }
     const open = rd && existsSync(join(rd, ".loki", "milestones")) ? (await import("../plan/record.ts")).openProgramFor(rd) : null;
     if (open) { const iso = await settleIsolation(isoFlag, provider, rd); if (typeof iso === "number") return iso; // #828: the resumed program's parts keep an asked-for container
-      const cap = resolveCap(maxCost, rd); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; } return (await import("../plan/driver.ts")).startProgram({ repoDir: rd, noPr, provider, capUsd: cap.usd, goal: open.rec.goal }); }
-    const went = rd ? await (await import("../commands/issues_run.ts")).goOnWithNewest(rd, noPr, [...(json ? ["--json"] : []), ...(verbose ? ["--verbose"] : []), ...(quiet ? ["--quiet"] : [])]) : null; if (typeof went === "number") return went; if (went !== null) { task = went; args = [...args, went]; }
+      const cap = resolveCap(maxCost, rd); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; } return (await import("../plan/driver.ts")).startProgram({ repoDir: rd, noPr, provider, capUsd: cap.usd, capNamed: maxCost !== null, goal: open.rec.goal }); }
+    const went = rd ? await (await import("../commands/issues_run.ts")).goOnWithNewest(rd, noPr, [...(maxCost !== null ? ["--max-cost", maxCost] : []), ...(json ? ["--json"] : []), ...(verbose ? ["--verbose"] : []), ...(quiet ? ["--quiet"] : [])]) : null; if (typeof went === "number") return went; if (went !== null) { task = went; args = [...args, went]; }
   }
   if (!task) { process.stderr.write('loki: no goal given.\nusage: loki "<goal>"   (or: loki start <prd.md | owner/repo#N>)\n'); noteRefusal("prd_missing"); return noGoalCode; } // L009: a bare `loki start` or `loki quick` ends here (with no stopped run to go on with), never in the legacy loop
   if (spec === null) { const r = (await import("../util/one_line_goal.ts")).refuseCommandGoal(task); if (r !== null) return r; } // run safety: "status --help" passed as one argument is a command typed in quotes, never a run
@@ -979,7 +985,7 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
     for (const e of [env, process.env]) { e.LOKI_E10_SPEC_PATH = relative(repoDir, spec.path); e.LOKI_E10_SPEC_SHA256 = spec.sha256; e.LOKI_E10_REPO_DIR = repoDir; }
   }
   let continueFrom: string | null = null, continueTarget: string | null = null, syncLine: string | null = null, baseUnread: string | null = null, goesOnPr: string | null = null;
-  const seed = cap.usd > 0 ? priorSpend(repoDir, task) : 0; env.LOKI_E10_MAX_COST_USD = String(cap.source === "budget" && seed > 0 ? Math.min(ownCap > 0 ? ownCap : Infinity, cap.usd + seed) : cap.usd); if (seed > 0) env.LOKI_E10_SPENT_USD = String(seed); if (sealPatch !== null) { if (!existsSync(sealPatch)) { process.stderr.write(`loki: --seal-existing patch not found: ${sealPatch}\n`); return 2; } env.LOKI_E10_SEAL_EXISTING_PATCH = sealPatch; } if (!isIssue) env.LOKI_E10_TASK_TEXT = task;
+  const seed = cap.usd > 0 ? priorSpend(repoDir, task) : 0; env.LOKI_E10_MAX_COST_USD = String(cap.source === "budget" && seed > 0 ? Math.min(ownCap > 0 ? ownCap : Infinity, cap.usd + seed) : cap.usd); if (seed > 0) { env.LOKI_E10_SPENT_USD = String(seed); process.stderr.write(`loki: $${seed.toFixed(2)} already spent on this task by a run stopped at its limit counts toward the $${Number(env.LOKI_E10_MAX_COST_USD).toFixed(2)} limit\n`); } if (sealPatch !== null) { if (!existsSync(sealPatch)) { process.stderr.write(`loki: --seal-existing patch not found: ${sealPatch}\n`); return 2; } env.LOKI_E10_SEAL_EXISTING_PATCH = sealPatch; } if (!isIssue) env.LOKI_E10_TASK_TEXT = task;
   if (from.closes) irm.noteReplaces(runDir, from.closes);
   if (isIssue) {
     mkdirSync(runDir, { recursive: true }); // runDir must exist before the fetch child writes issue.json
@@ -1018,12 +1024,12 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
     if (program && !textGoal) { process.stderr.write("loki: --program takes a one-line text goal (not an issue, a --spec file, --seal-existing, --deep or --json); nothing was run\n"); noteRefusal("unsupported_flag"); return 2; } // #827
     if (textGoal) {
       if (hubRequest !== undefined) return (await import("../plan/driver.ts")).startProgram({
-        repoDir, noPr, provider, capUsd: cap.usd, goal: task, explicit: true,
+        repoDir, noPr, provider, capUsd: cap.usd, capNamed: maxCost !== null, goal: task, explicit: true,
         env: { ...process.env, LOKI_HUB_GOAL_REQUEST: hubRequest },
       });
       const open = existsSync(join(repoDir, ".loki", "milestones")) && process.env.LOKI_NO_RESUME !== "1" ? (await import("../plan/record.ts")).openProgramFor(repoDir, task) : null; // #827: the same goal with an open program continues it (--fresh sets the old record aside and starts a new program), never as one run beside it
-      if (open) return (await import("../plan/driver.ts")).startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: open.rec.goal, ...(sources.length ? { sources } : {}), ...(repos.length ? { repos } : {}), ...(fresh ? { fresh: true } : {}), ...(remote ? { remote: true } : {}) });
-      if (program) return (await import("../plan/driver.ts")).startProgram({ repoDir, noPr, provider, capUsd: cap.usd, goal: task, explicit: true, ...(sources.length ? { sources } : {}), ...(repos.length ? { repos } : {}), ...(fresh ? { fresh: true } : {}), ...(many.parallel !== undefined ? { parallel: many.parallel } : {}), ...(remote ? { remote: true } : {}) }); // #827: --program, the one way in for a new program (and the one way to restart a stopped one)
+      if (open) return (await import("../plan/driver.ts")).startProgram({ repoDir, noPr, provider, capUsd: cap.usd, capNamed: maxCost !== null, goal: open.rec.goal, ...(sources.length ? { sources } : {}), ...(repos.length ? { repos } : {}), ...(fresh ? { fresh: true } : {}), ...(remote ? { remote: true } : {}) });
+      if (program) return (await import("../plan/driver.ts")).startProgram({ repoDir, noPr, provider, capUsd: cap.usd, capNamed: maxCost !== null, goal: task, explicit: true, ...(sources.length ? { sources } : {}), ...(repos.length ? { repos } : {}), ...(fresh ? { fresh: true } : {}), ...(many.parallel !== undefined ? { parallel: many.parallel } : {}), ...(remote ? { remote: true } : {}) }); // #827: --program, the one way in for a new program (and the one way to restart a stopped one)
       if (sz.textSplitOn(process.env)) { // --split (opt-in): the understand call is asked here, before the worker, so the parts can be planned; the plan stage then reads the recorded answer (same task, same hash) and makes no second call
         const rec = await (await import("./stages/plan.ts")).understandAtStart({ runDir, repoDir, runId }, task);
         modelTitle = rec?.answer?.title;

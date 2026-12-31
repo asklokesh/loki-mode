@@ -529,7 +529,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   const capHit = it.events.findLast((e) => e.type === "cap.hit");
   if (capHit) {
     const hold = budgetHold(capHit.data["reason"]);
-    out(`loki: --resume refused: ${hold ? `${hold.what}. ${hold.next}` : `run ${it.runId} already hit its cost or time cap`}\n`);
+    out(`loki: --resume refused: ${hold ? `${hold.what}. ${hold.next}` : `run ${it.runId} already hit its cost or time cap. Start it again with a higher one: loki start <spec> --max-cost <usd> or --max-time <duration>`}\n`);
     return 2;
   }
   let activeS = 0; for (let i = 1; i < it.events.length; i++) { const g = (Date.parse(it.events[i]!.ts) - Date.parse(it.events[i - 1]!.ts)) / 1000; if (g <= 0) continue; const ev = it.events[i]!; if (g <= 120 || ev.type !== "run.resumed") activeS += g; else { const alive = Date.parse(String(ev.data["last_alive_ts"] ?? "")), since = (alive - Date.parse(it.events[i - 1]!.ts)) / 1000; if (since > 0) activeS += Math.min(since, g); } } // P12-07l: a long gap is downtime only when it ends in run.resumed; a long verify (or any quiet running stage) that ends in its own event counts in full; P12-07n: a gap ending in run.resumed counts up to the supervisor's last heartbeat (last_alive_ts) as active, only the rest as downtime

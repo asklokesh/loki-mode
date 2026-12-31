@@ -233,7 +233,7 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
     ...(early(v)
       ? [{ key: "found", label: "What was found", cell: (i: WideItem) => <>{i.hits[0] ? <span className="lk-mono lk-sm">{i.hits[0].path}:{i.hits[0].line} {i.hits[0].text}</span> : <Hint>{i.reason || "Nothing."}</Hint>}{i.hits_total > 1 ? <Hint> and {i.hits_more ? "at least " : ""}{i.hits_total - 1} more</Hint> : null}</> }]
       : [
-        { key: "state", label: "State", w: 150, cell: (i: WideItem) => { const t = lastTry(i); return <>{stateWord(i) || <None />}{t?.said && (i.state !== "ended" || !t.label) ? <Hint> {t.said}</Hint> : null}</>; } },
+        { key: "state", label: "State", w: 150, cell: (i: WideItem) => { const t = lastTry(i); return <>{stateWord(i) || <None />}{t?.said && (i.state !== "ended" || !t.label) ? <Hint> {t.said}</Hint> : null}{i.state === "waiting" && i.blocked ? <Hint> {i.blocked}</Hint> : null}</>; } },
         { key: "label", label: "Label", w: 150, cell: (i: WideItem) => <Label i={i} /> },
         { key: "pr", label: "Pull request", w: 170, cell: (i: WideItem) => <Pr t={lastTry(i)} /> },
       ]),

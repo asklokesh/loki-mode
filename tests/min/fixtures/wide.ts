@@ -469,6 +469,17 @@ const hubYoung = await hubTry(10), hubOld = await hubTry(120);
 say("M7 the Hub keeps a start that left no trace as on its way, then ends it with the same sentence", hubYoung.ended === false && hubOld.ended === true && hubOld.waits === old.waits, [hubYoung, hubOld]);
 for (const h of [hub, unconnected, reached]) h.close(); // a Hub moves every open record of this machine; from here this file moves them alone
 
+// The Hub restarted after a start was refused: the request is gone from memory and its kept log still says why.
+{
+  const id = "rq-20260101000000-0a0b0c0d", logs = join(scratch, "start-logs");
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(logs, `${id}.log`), "loki: the model opus is not allowed for build on claude by loki.yaml\n");
+  local.keepRequest(lost, rec_.changeIdOf(lost.id, "svc-01"), id);
+  writeFileSync(local.keepsItself(lost, id, [])[3], JSON.stringify({ pid: 999999999, start: "gone" }));
+  const after = await hubDeps({ db: hub.db, requests: { dir: logs, get: () => undefined } } as any).follow(lost, { ...lostItem, tries: [] }, { n: 1, request_id: id, started_at: new Date().toISOString() } as any);
+  say("M7 after a Hub restart a refused start still says why", after.ended === true && after.waits === "the model opus is not allowed for build on claude by loki.yaml", after);
+}
+
 // A change on another code host: the checkout's origin says which host, its adapter says the state, and the wire is a stub.
 {
   const away = join(co, "away");

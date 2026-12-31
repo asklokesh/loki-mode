@@ -10,7 +10,7 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
-import { safeGit } from "../util/safe_git.ts";
+import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { testFileWeakened } from "../util/test_guard.ts";
 import { readPlanScope } from "../util/run_cap.ts";
@@ -185,6 +185,16 @@ function removeAttemptTrees(primary: string, root: string, dirs: string[]): void
   try { safeGit(primary, ["worktree", "prune"]); } catch { /* best effort */ }
   try { if (basename(root).startsWith(ATTEMPTS_TMP_PREFIX) && dirname(realpathSync(root)) === realpathSync(tmpdir()) && !lstatSync(root).isSymbolicLink()) rmSync(root, { recursive: true, force: true }); } catch { /* a leaked temp dir is removed with the temp root */ }
 }
+/** One try's whole change against base as a patch `git apply` takes (bytes kept). A throwaway index, so no tree's own index is touched. */
+function patchOf(root: string, base: string, indexFile: string, excludes: string[]): Buffer {
+  const env = { ...process.env, GIT_INDEX_FILE: indexFile };
+  safeGit(root, ["read-tree", base], { env });
+  safeGitSpawn(root, ["add", "-A", "--", ".", ...excludes], { env }); // exits nonzero when an excluded path is gitignored
+  const d = safeGitSpawn(root, ["diff", "--cached", "--binary", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base], { env });
+  if (d.status !== 0) throw new Error("git diff of a try failed");
+  return d.stdout;
+}
+
 /** Builds the real ops over treeswap. `wallPaths` are repo-relative sealed Wall files. Attempt i runs in <temp>/loki-attempts-<random>/B<i>, a detached worktree of `base` with the primary's node_modules linked in. */
 export function treeswapOps(a: {
   primary: string; runDir: string; base: string; k: number; wallPaths: Set<string>; wallContent?: Map<string, string>; // wallContent: sealed bytes per Wall path; a Wall file is weakened only if it differs from these or is deleted
@@ -192,7 +202,7 @@ export function treeswapOps(a: {
   keep: (path: string) => boolean; // untracked files that are not the first attempt's work: the user's own (recorded at intake), the installed Wall, install-owned dependency files
   runSession: (i: number, cwd: string, signal: AbortSignal) => Promise<SessionResult>;
   score?: (i: number) => Promise<AttemptSignal>; // Loki's verify on the entered tree (machine.ts)
-}): AttemptOps & { dispose(): void; dirs: string[] } {
+}): AttemptOps & { dispose(): void; dirs: string[]; patches: ReadonlyMap<number, Buffer> } {
   const EX = ATTEMPT_EXCLUDES, attemptsDir = mkdtempSync(join(tmpdir(), ATTEMPTS_TMP_PREFIX));
   const dirs = [a.primary];
   const dispose = (): void => removeAttemptTrees(a.primary, attemptsDir, dirs.slice(1));
@@ -206,6 +216,8 @@ export function treeswapOps(a: {
   } catch (e) { dispose(); throw e; }
   const pre = new Set(untracked(a.primary).filter(a.keep)); // never dropped between attempts; every other untracked file now in the primary is the first attempt's own work (this runs after it finished), dropped when another attempt's tree is entered and counted in its diff
   let snapInc: ReturnType<typeof snapshotDiff> | null = null;
+  const patches = new Map<number, Buffer>();
+  const patchExcludes = [...EX.map((e) => `:(exclude)${e}`), ...[...pre].map((p) => `:(exclude,literal)${p}`)];
   // installWall leaves the sealed Wall files untracked in the primary, so presence in a diff proves nothing: judge by bytes.
   const wallWeakened = (root: string, isPrimary: boolean, p: string, touched: Set<string>): boolean => {
     const sealed = a.wallContent?.get(p), f = join(root, p);
@@ -215,7 +227,7 @@ export function treeswapOps(a: {
   };
   const dropOwnUntracked = (): void => applyDiff(a.primary, untracked(a.primary).filter((p) => !pre.has(p)).map((path) => ({ path, kind: "delete" as const })), EX);
   return {
-    dirs, dispose,
+    dirs, dispose, patches,
     run: (i, signal) => a.runSession(i, dirs[i]!, signal),
     enter(i) {
       if (i === 0 && !snapInc) return; // no swap yet: the primary still holds the incumbent
@@ -234,6 +246,7 @@ export function treeswapOps(a: {
       const staged: Staged[] = parseStaged(safeGit(root, ["diff", "--name-status", "--no-renames", "-z", a.base, "--", ".", ...ex]));
       const editedTests = staged.filter(({ st, f }) => st !== "A" && isTestFile(f) && testFileWeakened(root, a.base, null, f, st)); // seal's weakened-test rule: an attempt that loosens an existing test never wins by passing it
       const out = outsideScope(a.outputs(), staged, anchoredPlanScope(readPlanScope(a.runDir), String(a.outputs().intake?.task ?? ""), root)); // R3: the same plan-scope anchor seal applies
+      try { patches.set(i, patchOf(root, a.base, join(attemptsDir, `index-${i}`), patchExcludes)); } catch { /* the try then has no patch file */ }
       return { diff: tracked + added, reviewDiff: tracked + fresh.map((p) => newFileDiff(root, p)).join(""), weakensTest: editedTests.length > 0 || [...a.wallPaths].some((p) => wallWeakened(root, i === 0, p, touched)), outsideFiles: out?.length ?? 0 };
     },
     score: (i) => a.score ? a.score(i) : Promise.reject(new Error("attempts: no verify bound to score an attempt")),
@@ -342,8 +355,10 @@ export interface TryRow {
   verify: "green" | "red" | null; spec_conflict: boolean | null; not_proven: number | null;
   diff_lines: number | null; outside_files: number | null;
   reason: string; diff: string | null;
+  /** The file in the run's folder that applies this try's change; only on a try that was not kept. */
+  patch?: string;
 }
-export interface TriesRecord { version: 1; winner: number; reason: string; requested: number; tries: TryRow[] }
+export interface TriesRecord { version: 1; winner: number; reason: string; requested: number; tries: TryRow[]; base?: string }
 export function triesRecord(r: AttemptsResult, total: number, diffs: ReadonlyMap<number, string>, models: (string | undefined)[] = []): TriesRecord {
   const lines = attemptsReceiptLines(r, total, models);
   const tries = Array.from({ length: r.launched + 1 }, (_, i): TryRow => {
@@ -357,6 +372,17 @@ export function triesRecord(r: AttemptsResult, total: number, diffs: ReadonlyMap
   });
   return { version: 1, winner: r.winner, reason: r.reason, requested: total, tries };
 }
+/** Writes `try-N.patch` for each try that was not kept, so one can be used instead. A patch that reads like it holds a secret is not written. Returns index -> file name. */
+export function writeTryPatches(runDir: string, winner: number, patches: ReadonlyMap<number, Buffer>): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const [i, patch] of patches) {
+    const text = patch.toString("utf8"), name = `try-${i + 1}.patch`;
+    if (i === winner || patch.length === 0 || redactSecrets(text) !== text) continue;
+    try { writeFileSync(join(runDir, name), patch, { mode: 0o600 }); out.set(i, name); } catch { /* that try has no patch file */ }
+  }
+  return out;
+}
+
 /** null: no record (a single try, a run made before the record was kept, or a file that cannot be read). */
 export function readTries(runDir: string): TriesRecord | null {
   try {
@@ -384,7 +410,13 @@ export async function runExtraAttempts(ctx: RunContext, signal: AbortSignal, dep
   try {
     const r = await runAttempts({ ...ops, inspect, ...(review ? { review } : {}) }, deps.k, signal);
     const total = deps.k + 1, models = attemptModels().length ? Array.from({ length: total }, (_, i) => attemptModel(i, deps.model) ?? "session model") : [];
-    if (r.launched > 0) { try { writeFileSync(join(ctx.runDir, TRIES_FILE), JSON.stringify(triesRecord(r, total, diffs, models)), { mode: 0o600 }); } catch { /* the record is for reading only; the run goes on */ } }
-    return { winner: r.winner, launched: r.launched, ids: ids.slice(0, r.launched), tookExtra: r.winner > 0, summary: { total, launched: r.launched, winner: r.winner === 0 ? "incumbent" : `x${r.winner}`, reason: r.reason, early_accept: r.early, scored: r.scored, receipt: attemptsReceiptLines(r, total, models), ...(models.length ? { models, winner_model: models[r.winner] } : {}), ...(r.winner > 0 ? { winner_site_lines: (r.sessions[r.winner]?.summary ?? "").match(/^\W*SITE\s.*$/gim) ?? [] } : {}) } }; // R2: seal reads the winner's own SITE lines (util/conflict_resume.ts namedUnchangedOf; not imported here, it would close an import cycle)
+    const saved = r.launched > 0 ? writeTryPatches(ctx.runDir, r.winner, ops.patches) : new Map<number, string>();
+    if (r.launched > 0) {
+      const record = triesRecord(r, total, diffs, models);
+      const kept = { ...record, base: ctx.baseSha, tries: record.tries.map((t) => (saved.has(t.index) ? { ...t, patch: saved.get(t.index)! } : t)) };
+      try { writeFileSync(join(ctx.runDir, TRIES_FILE), JSON.stringify(kept), { mode: 0o600 }); } catch { /* the record is for reading only; the run goes on */ }
+    }
+    const useLine = saved.size ? [`not kept, saved on the machine that ran this: ${[...saved.values()].join(", ")} in .loki/runs/${basename(ctx.runDir)}/; to use one instead, git apply it on a clean checkout of ${ctx.baseSha.slice(0, 12)}`] : [];
+    return { winner: r.winner, launched: r.launched, ids: ids.slice(0, r.launched), tookExtra: r.winner > 0, summary: { total, launched: r.launched, winner: r.winner === 0 ? "incumbent" : `x${r.winner}`, reason: r.reason, early_accept: r.early, scored: r.scored, receipt: [...attemptsReceiptLines(r, total, models), ...useLine], ...(models.length ? { models, winner_model: models[r.winner] } : {}), ...(r.winner > 0 ? { winner_site_lines: (r.sessions[r.winner]?.summary ?? "").match(/^\W*SITE\s.*$/gim) ?? [] } : {}) } }; // R2: seal reads the winner's own SITE lines (util/conflict_resume.ts namedUnchangedOf; not imported here, it would close an import cycle)
   } finally { ops.dispose(); }
 }

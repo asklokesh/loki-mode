@@ -41,7 +41,7 @@ import { resultLines } from "./result_lines.ts";
 import { pausedRuns, pausedSay } from "./routes/work.ts";
 import { startClash, startKeys } from "./routes/start.ts";
 import type { RouteCtx } from "./routes/index.ts";
-import { planStart, runCollect, spawnStart, spawnWatched, StartRequests } from "./spawn.ts";
+import { cliReason, logTail, planStart, runCollect, spawnStart, spawnWatched, StartRequests } from "./spawn.ts";
 
 /** Said where a start is asked for on a Hub that other machines reach: it starts nothing on its own machine. */
 export const STARTS_ELSEWHERE = "This Hub starts no work on its own machine, so a change in many repositories cannot be run from it. Run it on the machine that holds the checkouts.";
@@ -305,8 +305,9 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
         const rq = requests.get(t.request_id), v = rq ? requests.view(rq) : null;
         const over = v ? (v.state === "starting" || v.state === "running" ? null : { why: v.reason }) : startOver(rec, item.repo, t.request_id, t.started_at);
         if (!over) return none;
-        // the process ended and no run began: the reason is all there is to say
-        return { ...none, ended: true, waits: over.why ?? "Loki ended before a run began." };
+        // the process ended and no run began: the reason is all there is to say. A Hub restarted since no longer holds the request, but its log is kept
+        const said = over.why === null && !rq && requests.dir && /^rq-[0-9]{14}-[a-f0-9]{8}$/.test(t.request_id) ? cliReason(logTail(join(requests.dir, `${t.request_id}.log`))) : null;
+        return { ...none, ended: true, waits: over.why ?? said ?? "Loki ended before a run began." };
       }
       const base = { source_id: row.sourceId, run_id: row.runId };
       const read = row.verdict === null ? null : readResult({ verdict: row.verdict, tampered: row.tampered === 1, attested: row.attested === 1, sig_checked: row.sigChecked === 1, reread: row.reread });
