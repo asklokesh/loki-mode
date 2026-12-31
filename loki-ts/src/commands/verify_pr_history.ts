@@ -21,6 +21,7 @@ import { parseOnce } from "../util/receipt_signer.ts";
 import { tokenFreeEnv } from "../util/safe_git.ts";
 import { byOthers } from "../util/pr_lessons.ts";
 import { dockerBin, ghText, parsePrRef, prRoute, type PrRef, type VerifyPrResult, type VprKind } from "./verify_pr.ts";
+import type { PlantedJob as PlantedRunJob, PlantedPr, PlantedRow } from "./verify_pr_planted.ts";
 
 /** The time one pull request takes: the mean of R1 (#870, 40 public pull requests, 2026-12-25, 13.92.1; median 107 seconds, longest stopped at 5400). The mean, because
  *  it is multiplied into a total and a few long ones hold most of the time. A repository that has been replayed before uses its own mean instead. */
@@ -546,6 +547,28 @@ function isRunning(job: { pid: number; started_at: string; ended_at: string | nu
   return job.pid > 0 ? alive(job.pid) : Date.now() - Date.parse(job.started_at) < 30_000;
 }
 
+/** Runs `start` while holding the folder, so two commands cannot both start a job while the pull requests are still being listed. */
+function claimed(dir: string, out: (s: string) => void, start: () => number): number {
+  const lock = join(dir, "start.lock");
+  mkdirSync(dir, { recursive: true });
+  const take = (): boolean => {
+    try { writeFileSync(lock, String(process.pid), { flag: "wx" }); return true; } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; return false; }
+  };
+  let held = take();
+  if (!held) {
+    let owner = 0;
+    try { owner = Number(readFileSync(lock, "utf8")); } catch { /* released in between */ }
+    // an owner that is gone left the file behind; one that cannot be read is treated as alive
+    if (owner > 0 && !alive(owner)) { rmSync(lock, { force: true }); held = take(); }
+  }
+  if (!held) return (out(`Another command is starting a job here, so no second one was started. If none is, remove ${lock}\n`), 0);
+  try {
+    // another command may have started its job between the first check and the claim
+    if (isRunning(readJson<HistoryJob>(join(dir, "job.json")))) return (out("A job was just started here, so no second one was started.\n"), 0);
+    return start();
+  } finally { rmSync(lock, { force: true }); }
+}
+
 /** The merged pull requests a new job works on, or the exit code when there is none to work on. */
 function pickRecent(repo: string, n: number, deps: HistoryDeps, err: (s: string) => void): ReturnType<typeof pickMerged> | number {
   let picked: ReturnType<typeof pickMerged>;
@@ -558,13 +581,10 @@ function pickRecent(repo: string, n: number, deps: HistoryDeps, err: (s: string)
 
 const PLANTED_SCHEMA = "loki.verify-pr-planted/1";
 /** job.json of a planted run. How many versions there will be, and so how long it takes, is not known when it starts. */
-export type PlantedJob = Omit<HistoryJob, "schema" | "expected_s"> & { schema: typeof PLANTED_SCHEMA; versions: number | null; expected_s: number | null };
-/** One planted version of one pull request. null: not known. */
-export interface PlantedRow { pr: number; id: string; kind: string; file: string; lines: unknown; wrong: boolean | null; suite: "pass" | "fail" | null; check: ReturnType<typeof prRoute>["outcome"] | null; reason: string; seconds: number | null }
-interface PlantedFile { pr: number; done: boolean; not_made: number | null; rows: PlantedRow[] }
+export type PlantedJob = PlantedRunJob & Pick<HistoryJob, "reverted" | "not_judged"> & { expected_s: number | null };
 
-const plantedFile = (dir: string, n: number): PlantedFile | null => {
-  const f = readJson<PlantedFile>(join(dir, `pr-${n}.json`));
+const plantedFile = (dir: string, n: number): PlantedPr | null => {
+  const f = readJson<PlantedPr>(join(dir, `pr-${n}.json`));
   return f && Array.isArray(f.rows) ? f : null;
 };
 
@@ -595,7 +615,7 @@ function plantedCounts(rows: readonly PlantedRow[]) {
 }
 
 const rowLine = (r: PlantedRow): string =>
-  clean(`    #${r.pr} ${r.id} ${r.kind} ${r.file}:${r.lines == null ? "unknown" : String(r.lines)}, tests ${r.suite ?? "unknown"}, check ${r.check ?? "unknown"}${r.reason ? `: ${r.reason}` : ""}`).replace(/[\r\n]+/g, " ");
+  clean(`    #${r.pr} ${r.id} ${r.kind} ${r.file === null ? "several files" : `${r.file}:${r.lines ?? "unknown"}`}, tests ${r.suite ?? "unknown"}, check ${r.check ?? "unknown"}${r.reason ? `: ${r.reason}` : ""}`).replace(/[\r\n]+/g, " ");
 
 function plantedRun(rest: string[], cwd: string, host: string, deps: HistoryDeps, out: (s: string) => void, err: (s: string) => void): number {
   const verb = rest[0] === "status" || rest[0] === "stop" ? rest.shift() : null;
@@ -631,17 +651,14 @@ function plantedRun(rest: string[], cwd: string, host: string, deps: HistoryDeps
     const c = plantedCounts(rows);
     const sentence = job ? c.sentence : `No planted run of ${clean(repo)} here.`;
     if (json) return (out(`${JSON.stringify({ repo: job?.repo ?? repo, state, sentence, prs: prs.length, prs_done: done, not_made: notMade, rows, per_version_s: perVersionSeconds(dir) })}\n`), 0);
-    const lines = [sentence, `${clean(job!.repo)}: ${state}.`];
-    if (c.wrong.length) {
-      lines[1] = `${clean(job!.repo)}: ${state}, ${done} of ${prs.length} pull requests done.`;
-      for (const [title, list] of [["Wrong versions", c.wrong], ["Let through by the repository's tests", c.suitePass], ["Let through by the Loki check", c.verified], ["Not judged by the Loki check", c.unjudged]] as const) {
-        if (list.length) lines.push(`  ${title}:`, ...list.map(rowLine));
-      }
-      for (const [title, list] of [["Not known to be wrong: the version behaves as the original", rows.filter((r) => r.wrong === false)], ["Unknown whether wrong", rows.filter((r) => r.wrong !== true && r.wrong !== false)], ["Wrong, with no result from the repository's tests", c.suiteUnknown]] as const) {
-        if (list.length) lines.push(`  Apart, ${title.charAt(0).toLowerCase()}${title.slice(1)} (${list.length}):`, ...list.map(rowLine));
-      }
-      lines.push(`  Apart, versions not made: ${notMade ?? "unknown"}.`);
+    const lines = [sentence, `${clean(job!.repo)}: ${state}, ${done} of ${prs.length} pull requests done.`];
+    for (const [title, list] of [["Wrong versions", c.wrong], ["Let through by the repository's tests", c.suitePass], ["Let through by the Loki check", c.verified], ["Not judged by the Loki check", c.unjudged]] as const) {
+      if (list.length) lines.push(`  ${title}:`, ...list.map(rowLine));
     }
+    for (const [title, list] of [["Not known to be wrong: the version behaves as the original", rows.filter((r) => r.wrong === false)], ["Unknown whether wrong", rows.filter((r) => r.wrong !== true && r.wrong !== false)], ["Wrong, with no result from the repository's tests", c.suiteUnknown]] as const) {
+      if (list.length) lines.push(`  Apart, ${title.charAt(0).toLowerCase()}${title.slice(1)} (${list.length}):`, ...list.map(rowLine));
+    }
+    lines.push(`  Apart, versions not made: ${notMade ?? "unknown"}.`);
     if (state === "stopped") lines.push("  The run stopped before its end. Start it again with loki verify-pr --history planted.");
     lines.push("These versions were planted on purpose. These counts are not an accuracy rate.");
     out(`${lines.join("\n")}\n`);
@@ -650,18 +667,20 @@ function plantedRun(rest: string[], cwd: string, host: string, deps: HistoryDeps
   }
 
   if (!deps.docker()) return (err("loki verify-pr: planted runs need Docker, and it does not answer here\n"), 2);
-  const picked = pickRecent(repo, asked ?? defaultN(secondsPerPr(historyDir(cwd, repo)).seconds), deps, err);
-  if (typeof picked === "number") return picked;
-  const per = perVersionSeconds(dir);
-  out(`Planting wrong versions of ${picked.prs.length} merged pull request${picked.prs.length === 1 ? "" : "s"} of ${clean(repo)}, each tried in containers on this machine.\n`);
-  out(`Time for each version: ${per === null ? "not measured here yet" : `about ${words(per)}, the mean of the versions tried here before`}. How many versions there will be is not known yet.\n`);
-  mkdirSync(dir, { recursive: true });
-  rmSync(stopFile, { force: true });
-  const next: PlantedJob = { schema: PLANTED_SCHEMA, repo, ...(ref?.host ? { host: ref.host } : {}), pid: 0, started_at: new Date().toISOString(), ended_at: null, prs: picked.prs, reverted: picked.reverted, not_judged: picked.not_judged, versions: null, expected_s: null };
-  writeWhole(join(dir, "job.json"), `${JSON.stringify(next, null, 2)}\n`);
-  const pid = deps.start(dir);
-  out(`It runs in the background (process ${pid}). Results: ${dir}\nSee how far it is: loki verify-pr --history planted status\n`);
-  return 0;
+  return claimed(dir, out, () => {
+    const picked = pickRecent(repo, asked ?? defaultN(secondsPerPr(historyDir(cwd, repo)).seconds), deps, err);
+    if (typeof picked === "number") return picked;
+    const per = perVersionSeconds(dir);
+    out(`Planting wrong versions of ${picked.prs.length} merged pull request${picked.prs.length === 1 ? "" : "s"} of ${clean(repo)}, each tried in containers on this machine.\n`);
+    out(`Time for each version: ${per === null ? "not measured here yet" : `about ${words(per)}, the mean of the versions tried here before`}. How many versions there will be is not known yet.\n`);
+    mkdirSync(dir, { recursive: true });
+    rmSync(stopFile, { force: true });
+    const next: PlantedJob = { schema: PLANTED_SCHEMA, repo, ...(ref?.host ? { host: ref.host } : {}), pid: 0, started_at: new Date().toISOString(), ended_at: null, prs: picked.prs, reverted: picked.reverted, not_judged: picked.not_judged, versions: null, expected_s: null };
+    writeWhole(join(dir, "job.json"), `${JSON.stringify(next, null, 2)}\n`);
+    const pid = deps.start(dir);
+    out(`It runs in the background (process ${pid}). Results: ${dir}\nSee how far it is: loki verify-pr --history planted status\n`);
+    return 0;
+  });
 }
 
 export function runHistory(args: readonly string[], cwd: string, host: string, deps: HistoryDeps, out: (s: string) => void, err: (s: string) => void): number {
@@ -705,20 +724,22 @@ export function runHistory(args: readonly string[], cwd: string, host: string, d
     if (!status) out("A replay of this repository is already running, so no second one was started.\n");
     return 0;
   }
-  const per = secondsPerPr(dir);
-  const n = asked ?? defaultN(per.seconds);
-  const picked = pickRecent(repo, n, deps, err);
-  if (typeof picked === "number") return picked;
-  const window = picked.prs.length + picked.not_judged.length;
-  const expected = picked.prs.length * per.seconds;
-  out(`Replaying ${picked.not_judged.length ? `${picked.prs.length} of the last ${window}` : `the last ${window}`} merged pull request${window === 1 ? "" : "s"} of ${clean(repo)}, each in containers on this machine.\n`);
-  out(`Expected time: about ${words(expected)} (${words(per.seconds)} each on average: ${per.basis}).\n`);
-  mkdirSync(dir, { recursive: true });
-  const next: HistoryJob = { schema: "loki.verify-pr-history/1", repo, ...(ref?.host ? { host: ref.host } : {}), pid: 0, started_at: new Date().toISOString(), ended_at: null, prs: picked.prs, reverted: picked.reverted, not_judged: picked.not_judged, expected_s: expected };
-  writeWhole(join(dir, "job.json"), `${JSON.stringify(next, null, 2)}\n`);
-  const pid = deps.start(dir); // the background process writes its own id into job.json
-  out(`It runs in the background (process ${pid}). Results: ${dir}\nSee how far it is: loki verify-pr --history status\n`);
-  return 0;
+  return claimed(dir, out, () => {
+    const per = secondsPerPr(dir);
+    const n = asked ?? defaultN(per.seconds);
+    const picked = pickRecent(repo, n, deps, err);
+    if (typeof picked === "number") return picked;
+    const window = picked.prs.length + picked.not_judged.length;
+    const expected = picked.prs.length * per.seconds;
+    out(`Replaying ${picked.not_judged.length ? `${picked.prs.length} of the last ${window}` : `the last ${window}`} merged pull request${window === 1 ? "" : "s"} of ${clean(repo)}, each in containers on this machine.\n`);
+    out(`Expected time: about ${words(expected)} (${words(per.seconds)} each on average: ${per.basis}).\n`);
+    mkdirSync(dir, { recursive: true });
+    const next: HistoryJob = { schema: "loki.verify-pr-history/1", repo, ...(ref?.host ? { host: ref.host } : {}), pid: 0, started_at: new Date().toISOString(), ended_at: null, prs: picked.prs, reverted: picked.reverted, not_judged: picked.not_judged, expected_s: expected };
+    writeWhole(join(dir, "job.json"), `${JSON.stringify(next, null, 2)}\n`);
+    const pid = deps.start(dir); // the background process writes its own id into job.json
+    out(`It runs in the background (process ${pid}). Results: ${dir}\nSee how far it is: loki verify-pr --history status\n`);
+    return 0;
+  });
 }
 
 /** True when a folder is a replay's or a planted run's own: the hidden background entry acts on nothing else. */

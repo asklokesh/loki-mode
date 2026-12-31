@@ -36,7 +36,12 @@ const row = (pr: number, id: string, wrong: boolean | null, suite: string | null
 const put = (pr: number, rows: unknown[]) => writeFileSync(join(dir, `pr-${pr}.json`), JSON.stringify({ pr, done: true, not_made: 1, rows }));
 put(1, [row(1, "a", false, "pass", "verified"), row(1, "b", null, "pass", "verified")]);
 run("status", "o/r");
-expect("no wrong version, no count", text.startsWith("No planted version is known to be wrong.\n") && !/\d/.test(text.replace(/o\/r/g, "")), text);
+expect("no wrong version, no count", text.startsWith("No planted version is known to be wrong.\n") && !text.includes("let through") && !text.includes("Wrong versions"), text);
+expect("no wrong version still shows progress, the rows apart and not made", ["1 of 2 pull requests done", "not known to be wrong", "unknown whether wrong", "versions not made: unknown"].every((s) => text.includes(s)), text);
+
+put(1, [{ ...row(1, "a", true, "pass", "verified"), file: null, lines: null }]);
+run("status", "o/r");
+expect("a copy over several files names no file or line", text.includes("#1 a without_hunk several files, tests pass") && !text.includes("null"), text);
 
 put(1, [row(1, "a", true, "pass", "verified"), row(1, "b", true, "pass", "failed"), row(1, "c", false, "pass", "verified")]);
 put(2, [row(2, "d", true, "fail", "blocked"), row(2, "e", true, null, null), row(2, "f", null, "pass", "verified")]);
