@@ -174,6 +174,8 @@ export function scopeJudgmentOf(v: unknown, dirs: readonly string[]): ScopeJudgm
 export const scopedOutNote = (s: { name: string; cmd: string }): string => `n/a: ${s.name} (\`${s.cmd}\`) not run: no changed file is in this package and its manifest does not depend on a package the change touched`;
 /** The check name of a package's suite. Two packages may share a name; their directory then tells the checks apart. No space or bracket: readers cut there. */
 export const suiteName = (packages: readonly { name: string; root: string }[], p: { name: string; root: string }): string => `full suite: ${packages.some((o) => o.root !== p.root && o.name === p.name) ? `${p.name}@${p.root}` : p.name}`;
+/** The suite check name of the package that holds `path`, the name its base record is stored under; undefined with no package test command. */
+export const suiteOfPath = (api: ProjectApi | null | undefined, path: string): string | undefined => { const p = api?.packageOf(path); return p?.commands.test ? suiteName(api!.packages(), p) : undefined; };
 export function packageSuiteSpecs(api: ProjectApi | null | undefined, repoDir?: string): SuiteSpec[] | null {
   if (!isMultiRoot(api)) return null;
   const specs = api.packages().filter((p) => p.commands.test).map((p): SuiteSpec => { const tc = p.commands.test!, doc = repoDir !== undefined ? guideSuite(join(repoDir, tc.cwd), cmdRunners(tc.cmd), tc.cmd, repoDir) : null /* REPO-GUIDES: a stored model may still hold the discovered command */, g = repoDir !== undefined && !doc ? goMakeSuite(repoDir, tc.cwd, tc.cmd) : null, line = doc?.line ?? g?.run ?? tc.cmd; return { name: suiteName(api.packages(), p), cmd: `(cd ${tc.cwd} && ${line})`, cwd: tc.cwd, run: line, ...(g ? { go: g.go } : {}) }; });

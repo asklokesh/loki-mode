@@ -5774,6 +5774,11 @@ res("SCOPE two packages with one name get distinct check names, a unique name is
   execFileSync("git", ["-C", M, "update-index", "--index-info"], { input: paths.map((f) => `100644 ${blob}\t${f}\n`).join("") });
   res("MODEL more deep files than the list cap do not crowd out a later shallow package", gt.shallowDirs(M).includes("z"));
 }
+{
+  const twin = [{ name: "opencode", root: ".", commands: { test: { cmd: "bun test", cwd: "." } } }, { name: "opencode", root: "packages/cli", commands: { test: { cmd: "bun test", cwd: "packages/cli" } } }];
+  const api = { packages: () => twin, packageOf: (f: string) => twin[f.startsWith("packages/cli/") ? 1 : 0] } as never;
+  res("SCOPE a test file of a same-named package is looked up under the suite name its base record has", ps.suiteOfPath(api, "packages/cli/a.test.ts") === "full suite: opencode@packages/cli" && ps.suiteOfPath(api, "a.test.ts") === "full suite: opencode@.");
+}
 // ---- #805: a workspace whose root test script tests every package with one command: the command is told which packages, and the receipt lists the ones left out
 {
   const W = T + "/rw805", w = (f: string, t: string) => { mkdirSync(W + "/" + f.slice(0, f.lastIndexOf("/") + 1), { recursive: true }); writeFileSync(W + "/" + f, t); };
@@ -5863,7 +5868,7 @@ res("BUDGET a suite's timeout is the time left of the stage, at most 300 s with 
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/rw01.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "rw01 unit script crashed or exited non-zero: $(printf '%s\n' "$out" | tail -3)"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 46 ] || bad "rw01 unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 46"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 47 ] || bad "rw01 unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 47"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"

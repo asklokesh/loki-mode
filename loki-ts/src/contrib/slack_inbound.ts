@@ -298,7 +298,7 @@ export async function runSlackCli(args: string[], env: NodeJS.ProcessEnv = proce
   if (!Number.isInteger(port) || port < 0 || port > 65535) { process.stderr.write("slack: invalid --port\n"); return 2; }
   const state = newInboundState(join(process.cwd(), ".loki", "slack-seen-events"));
   state.allowedUsers = parseAllowedUsers(env.LOKI_SLACK_ALLOWED_USERS);
-  if (!parseAllowedUsers(readAllowFile(env) ?? env.LOKI_SLACK_ALLOWED_USERS)) process.stderr.write("slack: warning: LOKI_SLACK_ALLOWED_USERS is not set, so every mention is rejected (set user IDs, or * to allow anyone)\n");
+  if (!parseAllowedUsers(readAllowFile(env) ?? env.LOKI_SLACK_ALLOWED_USERS)) process.stderr.write(`slack: warning: ${env.LOKI_SLACK_ALLOWED_USERS_FILE ? "the LOKI_SLACK_ALLOWED_USERS_FILE allow file is unreadable or lists nobody" : "LOKI_SLACK_ALLOWED_USERS is not set"}, so every mention is rejected (set user IDs, or * to allow anyone)\n`);
   const deps: InboundDeps = { ...spawnRunDeps(process.cwd(), env, join(installRoot(), "bin", "loki")), post: slackPoster(token), update: slackUpdater(token), allowed: () => parseAllowedUsers(readAllowFile(env) ?? env.LOKI_SLACK_ALLOWED_USERS), ...opts.deps };
   const serve = opts.serve ?? ((o) => Bun.serve(o));
   const server = serve({ hostname: host, port, fetch: makeSlackFetch(secret, state, deps) });
