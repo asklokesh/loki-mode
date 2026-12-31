@@ -63,6 +63,40 @@ if [ "${1:-}" = schema ]; then
     exit $?
 fi
 
+# The interrupted-payment rehearsal: the story on a SQLite Hub and, where there is a server, a Postgres one (LOKI_TEST_PG names a running one;
+# otherwise a private one is started here, which initdb refuses to root). Prints one table of what each run measured. All under $T, removed on exit.
+incident_rehearsal() {
+    local store res rc pgbin port
+    local -a run
+    if [ -z "${LOKI_TEST_PG:-}" ] && pgbin="$(_min_postgres_bin)" && port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')" &&
+        "$pgbin/initdb" -D "$T/pgdata" -A trust -U loki --locale=C -E UTF8 >"$T/pg-init.log" 2>&1 &&
+        "$pgbin/pg_ctl" -D "$T/pgdata" -l "$T/pg.log" -o "-p $port -c listen_addresses=127.0.0.1 -c unix_socket_directories=''" -w start >/dev/null 2>&1 </dev/null; then
+        rehearsal_pgbin="$pgbin" # not local: the trap runs after this function returns
+        trap '"$rehearsal_pgbin/pg_ctl" -D "$T/pgdata" -m immediate stop >/dev/null 2>&1; _min_cleanup' EXIT
+        LOKI_TEST_PG="postgres://loki@127.0.0.1:$port"
+    fi
+    : >"$T/measured"
+    for store in sqlite postgres; do
+        run=(env -u LOKI_TEST_PG bun --no-install --no-env-file)
+        if [ "$store" = postgres ]; then
+            if [ -z "${LOKI_TEST_PG:-}" ]; then echo "  SKIP: incident rehearsal on Postgres NOT RUN (no server: set LOKI_TEST_PG, or run as a user initdb accepts)"; continue; fi
+            run=(env "LOKI_TEST_PG=$LOKI_TEST_PG" bun --no-install --no-env-file --preload "$ROOT/tests/min/fixtures/on-postgres.ts")
+        fi
+        mkdir -p "$T/incident-$store/home"
+        res="$(HOME="$T/incident-$store/home" "${run[@]}" "$ROOT/tests/min/fixtures/ship-program.ts" "$ROOT" "$T/incident-$store" --incident-rehearsal 2>&1)"; rc=$?
+        if [ "$rc" = 0 ] && grep -q '^PASS P51 ' <<< "$res" && ! grep -q '^FAIL ' <<< "$res" && grep -q '^MEASURE ' <<< "$res"; then
+            ok "incident rehearsal ($store)"
+            sed -n "s/^MEASURE /$store	/p" <<< "$res" >>"$T/measured"
+        else
+            bad "incident rehearsal ($store) exit $rc: $(grep -v '^ ' <<< "$res" | head -5 | tr '\n' ' ')"
+        fi
+    done
+    echo "Our own rehearsal on this machine (stand-in provider and on-call, synthetic data), not a customer's. Each value: one run, n=1."
+    echo "The times follow the driver's own pace (it files each report and asks for the notice itself), so they are not production detection or paging latency."
+    awk -F'\t' 'BEGIN { printf "| %-8s | %-62s | %-14s |\n", "store", "measured", "value" } { printf "| %-8s | %-62s | %-14s |\n", $1, $2, $3 }' "$T/measured"
+}
+if [ "${1:-}" = --incident-rehearsal ]; then incident_rehearsal; finish; exit; fi
+
 # The walkthrough and the full suite use the same ordered evidence.
 journey_summary() {
     python3 -I -u -c '
@@ -1144,5 +1178,7 @@ if [ -d "$ROOT/packages/control-plane/node_modules" ]; then
 else echo "SKIP: service numbers (packages/control-plane is not installed)"; fi
 
 mkdir -p "$T/cr"; cr="$(HOME="$T/cr" bun "$ROOT/tests/min/fixtures/condition-readings.ts" 2>&1)" && ok "each agreement condition gets its own reading" || bad "condition-readings: $cr"
+
+incident_rehearsal
 
 finish
