@@ -5,19 +5,22 @@ import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { distrustRun, standingOf } from "../../../../../loki-ts/src/util/provenance.ts";
 import { recallCheck, runChecks, type RecallAnswer } from "../../../../../loki-ts/src/util/recall.ts";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { runs } from "../../db/schema.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { recordAction } from "../audit.ts";
 import { runInOrg } from "../auth.ts";
 import type { RouteCtx } from "./index.ts";
-import { runFolderOf } from "../repos.ts";
+import { runBaseOf, runFolderOf } from "../repos.ts";
 import { sameOrigin } from "./session_control.ts";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+// A receipt check name of a test file, runner:path. Proof candidates carry the path alone, so the path is what is asked.
+const RUNNER_PATH = /^[A-Za-z0-9_-]+:([^\s:]*\/[^\s:]*|[^\s:]+\.[A-Za-z0-9]+)$/;
 export interface RunTrust { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null }
-/** recall: only with ?check=. local false: the run's folder is not on this machine, so nothing could be asked. */
-export interface TrustAnswer extends RunTrust { checks: string[] | null; recall?: RecallAnswer | { local: false } | { error: string } }
+/** recall: only with ?check=. local false: this machine holds neither the run's folder nor its repository, so nothing could be asked.
+ *  checks_error: the repository is here and the run's receipt could not be read. */
+export interface TrustAnswer extends RunTrust { checks: string[] | null; checks_error?: string; recall?: RecallAnswer | { local: false } | { error: string } }
 export interface DistrustAnswer extends RunTrust { withdrawn: string[]; used_by: string[]; local: boolean }
 
 export function mount(ctx: RouteCtx): void {
@@ -41,10 +44,15 @@ export function mount(ctx: RouteCtx): void {
   };
 
   // A row is another run: a scoped reader gets only the runs it may open, and a list with a row left out says it is not complete.
-  const seenBy = (source: string, a: RecallAnswer): RecallAnswer => {
+  // Each checkout and worktree has its own source, so a row is looked up under every source this repository's runs came from.
+  const seenBy = (r: { source: string; run: string }, a: RecallAnswer): RecallAnswer => {
     const who = currentActor();
     if (!who || who.kind === "owner") return a;
-    const may = (row: { run_id: string }): boolean => runInOrg(db, source, row.run_id, who, false);
+    const repo = db.select({ repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, r.source), eq(runs.runId, r.run))).get()?.repo?.toLowerCase();
+    const known = db.select({ source: runs.sourceId, run: runs.runId, repo: runs.originRepo }).from(runs)
+      .where(inArray(runs.runId, [...a.held, ...a.nothing, ...a.unknown].map((x) => x.run_id))).all();
+    const may = (row: { run_id: string }): boolean => known.some((k) => k.run === row.run_id
+      && (k.source === r.source || (!!repo && k.repo?.toLowerCase() === repo)) && runInOrg(db, k.source, k.run, who, false));
     const held = a.held.filter(may), nothing = a.nothing.filter(may), unknown = a.unknown.filter(may);
     const all = held.length === a.held.length && nothing.length === a.nothing.length && unknown.length === a.unknown.length;
     return { held, nothing, unknown, complete: a.complete && all };
@@ -58,14 +66,16 @@ export function mount(ctx: RouteCtx): void {
     if (!runOf(r)) return missing(c);
     const check = c.req.query("check");
     if (check !== undefined && (!check.trim() || check.length > 300)) return c.json({ error: "a check is 1 to 300 characters", code: "bad_check" }, 400);
-    const dir = runFolderOf(db, r.source, r.run);
+    // A managed run's worktree goes once its pull request is open: the record's mirror or a checkout still answers.
+    const dir = runFolderOf(db, r.source, r.run) ?? runBaseOf(db, r.source, r.run)?.git ?? null;
     const answer: TrustAnswer = { ...trustOf(r), checks: dir ? runChecks(dir, r.run) : null };
+    if (dir && !answer.checks) answer.checks_error = "No receipt of this run could be read on the Hub's machine. The run may not have written one, or it is damaged.";
     if (check !== undefined) {
       if (!dir) answer.recall = { local: false };
       else {
         try {
-          const found = await recallCheck(dir, check);
-          answer.recall = "error" in found ? found : seenBy(r.source, found);
+          const found = await recallCheck(dir, RUNNER_PATH.exec(check)?.[1] ?? check);
+          answer.recall = "error" in found ? found : seenBy(r, found);
         } catch { answer.recall = { error: "the record of this repository could not be read" }; }
       }
       // asked again: what the reader may see can change while the record is read

@@ -244,7 +244,7 @@ export function RecallView({ check, x }: { check: string; x: Recall }) {
 
 /** The run's checks, read when the fold is opened; one press asks what stands on a check found wrong. Reads only. */
 function RestedOn({ source, run }: { source: string; run: string }) {
-  const [open, setOpen] = useState(false), [checks, setChecks] = useState<{ list: string[] | null } | null>(null);
+  const [open, setOpen] = useState(false), [checks, setChecks] = useState<{ list: string[] | null; why?: string } | null>(null);
   const [error, setError] = useState<string | null>(null), [again, setAgain] = useState(0);
   const [asked, setAsked] = useState<{ check: string; x: Recall | null } | null>(null);
   const latest = useRef(0);
@@ -253,7 +253,7 @@ function RestedOn({ source, run }: { source: string; run: string }) {
     if (!open) return;
     let live = true;
     setError(null);
-    get<{ checks: string[] | null }>(path).then((r) => { if (live) setChecks({ list: r.checks }); }).catch((e: Error) => { if (live) setError(e.message); });
+    get<{ checks: string[] | null; checks_error?: string }>(path).then((r) => { if (live) setChecks({ list: r.checks, why: r.checks_error }); }).catch((e: Error) => { if (live) setError(e.message); });
     return () => { live = false; };
   }, [open, path, again]);
   const ask = (check: string): void => {
@@ -268,6 +268,7 @@ function RestedOn({ source, run }: { source: string; run: string }) {
       <Fold label="Checks this run rested on" open={open} onToggle={() => setOpen(!open)} />
       {!open ? null : error ? <ErrorNote title="Could not read the checks of this run" what={error} action={<Button onClick={() => setAgain((n) => n + 1)}>Try again</Button>} />
         : !checks ? <Loading what="Reading the checks of this run" />
+        : checks.why ? <ErrorNote title="Could not read the checks of this run" what={checks.why} action={<Button onClick={() => setAgain((n) => n + 1)}>Try again</Button>} />
         : checks.list === null ? <NotHere check={null} />
         : checks.list.length === 0 ? <p className="lk-f3 lk-sm">No check is on record for this run.</p> : (
           <ul className="lk-text">{checks.list.map((c) => (
