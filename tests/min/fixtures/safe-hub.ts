@@ -149,7 +149,7 @@ try {
   const over = await allow();
   say(!over.paused && over.again === (resultLines(db, SRC, RUN)?.can_rerun === true) && over.again, "safety of an ended run that can be started again: again", JSON.stringify(over));
   const ui = join(ROOT, "packages/control-plane/ui/src/components/Safety.tsx");
-  const { pressAllow, SafetyView, AllowedRows, hostShows, readSince } = await import(ui);
+  const { pressAllow, SafetyView, RefusedHosts, AllowedRows, hostShows, readSince } = await import(ui);
   const sent: [string, unknown][] = [], press = { source: SRC, run: RUN, repo: "acme/app", host: "api.example.com", until: "2027-01-06T00:00:00.000Z", why: "tests" };
   const ok = async (_m: string, path: string, body: unknown): Promise<unknown> => { sent.push([path, body]); return {}; };
   await pressAllow(ok, { ...press, then: null });
@@ -163,7 +163,10 @@ try {
   const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
   const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
   const view = (source: string, repo: string | null): string => renderToStaticMarkup(createElement(SafetyView, { error: null, source: SRC, run: RUN, onChanged: () => {}, x: { trace: { id: null, link: null }, agents: [], watch: [], trust: { state: "trusted", why: null, by: null, at: null }, network: { reached: [], refused: [{ host: "bad.example.net", count: 1 }], commands: 0, denied: 0, sessions: 1, log_sha256: null, source }, repo, paused: true, again: false } }));
-  say(view("proxy", "acme/app").includes(">Allow</button>") && !view("none", "acme/app").includes(">Allow</button>") && !view("proxy", null).includes(">Allow</button>"), "a button only with a recorded network and a repository", view("proxy", null));
+  // The safety part offers no Allow until the repository's allowances are read; this render never reads them, so the button itself is asked of the list, read and empty.
+  const list = (repo: string | null): string => renderToStaticMarkup(createElement(RefusedHosts, { source: SRC, run: RUN, repo, rows: [{ host: "bad.example.net", count: 1 }], then: null, grants: [], onDone: () => {} }));
+  say(list("acme/app").includes(">Allow</button>") && !list(null).includes(">Allow</button>") && !view("none", "acme/app").includes("bad.example.net") && view("proxy", null).includes("1 host was refused 1 time") && !view("proxy", null).includes("Reading what is allowed"), "a button only with a recorded network and a repository", list("acme/app") + view("proxy", null));
+  say(!view("proxy", "acme/app").includes(">Allow</button>"), "no button while the allowed hosts are not read", view("proxy", "acme/app"));
   say(view("proxy", "acme/app").includes("Reading what is allowed for this repository"), "an unread list of allowed hosts is not shown as none", view("proxy", "acme/app"));
   const ended = renderToStaticMarkup(createElement(AllowedRows, { onDone: () => {}, rows: [{ id: "g1", targets: ["api.example.com"], until: "2020-01-01T00:00:00.000Z", given_by: "ada", taken_back_at: null, why: "old" }] }));
   say(ended.includes("api.example.com") && !ended.includes("Take back"), "an ended row has no Take back", ended);
