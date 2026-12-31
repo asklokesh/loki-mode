@@ -484,7 +484,11 @@ const tw = (repo: string, task: string, files = ["pkg/mod.py"]) => wf(repo, file
     const ig = await import(join(SRC, "engine10/integrate.ts")), said = ig.concernOf({ units: [{ id: "u1", items: ["Fixes #12 for @octocat\nand more"] }] }, "u1");
     out.rp_commit = [/fixes #12/i.test(said), said.includes("@octocat"), said.includes("\n"), rf(join(SRC, "engine10/stages/seal.ts"), "utf8").includes("Signed-off-by")].join(",");
     const today = pb.readingOrder(files, facts)!.text;
-    out.rp_order = [pb.readingOrder(files, facts, two)!.text.startsWith("This change has 2 parts."), pb.readingOrder(files, facts, [two[0]!])!.text === today, pb.readingOrder(files, facts, [two[0]!, { name: "x", files: ["a/1.ts", "b/1.ts", "b/2.ts"] }])!.text === today].join(","); }
+    out.rp_order = [pb.readingOrder(files, facts, two)!.text.startsWith("This change has 2 parts."), pb.readingOrder(files, facts, [two[0]!])!.text === today, pb.readingOrder(files, facts, [two[0]!, { name: "x", files: ["a/1.ts", "b/1.ts", "b/2.ts"] }])!.text === today].join(",");
+    const open = pb.faultSection({ review: { findings: ["DEFECT: app/@modal/page.tsx:12 renders twice"], provider: "claude" } });
+    const many = pb.noteLines([...Array.from({ length: 14 }, (_, n) => `reviewer note: point ${n + 1}`), "outside stated scope: z.ts"]);
+    const cr = await import(join(SRC, "util/check_result.ts")), gone = pb.undoText(cr.diffFilesFromPatch('diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,0 +2 @@\n+db.run("delete from sessions");\n', []), () => null);
+    out.pb_text = [open.startsWith("A reviewer found a fault and it is still open: app/@\u200bmodal/page.tsx:12: renders twice"), many.length, many[10], many[11]?.startsWith("1 changed file"), gone.includes("SQL that deletes stored data is added")].join("|"); }
   // TG LOKI_E10_REVIEW_TURN_GUARD: the turn's edits are taken back only when a test that passes without them fails with them; the implement diff stays.
   { const ts = await import(join(SRC, "e10ext/treeswap.ts")), rd = (d: string, f: string) => { try { return rf(join(d, f), "utf8"); } catch { return "<gone>"; } };
     const runT = (d: string) => (t: { path: string }) => (rd(d, t.path).includes("bad") ? "fail" : "pass") as "pass" | "fail";
@@ -918,6 +922,7 @@ eqv rp_line "1,true,true,0" "RP a broken rule gives one line of at most 25 words
 eqv rp_names "branch,docs,from,read_at,release_note,reviewed_merges,sign_off,test_helpers,title_form,v" "RP the profile holds only the contract's keys, no title or name"
 eqv rp_commit "false,false,false,false" "RP a part's name in a merge commit closes no issue and mentions nobody; Loki adds no sign-off line in a person's name"
 eqv rp_order "true,true,true" "RP two parts group the read order; one part, or a code file in two, gives the order by file"
+eqv pb_text "true|12|and 4 more in the signed record|true|true" "PR body: a finding on a path with @ keeps its place; past 12 note lines the counts are kept and the rest is said; a delete of every row is named in Undo"
 eqv tg_revert "true|tests/t_a.txt|other.txt,tests/t_a.txt,tests/t_new.txt|2|ok|<gone>|o" "TG a review turn that breaks a test passing without it is taken back on its own paths only (edit restored, added file removed, deleted file back); the implement edit stays"
 eqv tg_both "false|bad after" "TG a test that also fails without the turn keeps the turn"
 eqv tg_none null "TG a turn that changed nothing runs no test"

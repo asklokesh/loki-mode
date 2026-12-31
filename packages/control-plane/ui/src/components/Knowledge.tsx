@@ -11,6 +11,7 @@ import { BuiltChapters } from "./Book";
 import { CouldNotRead } from "./Holes";
 import { hasLocalRehearsalLearning, Learning, LocalRehearsalLearning, OfflineLearning } from "./Learning";
 import { KnowledgeFolder } from "./KnowledgeFolder";
+import { repoId, SystemMap } from "./SystemMap";
 import { firstSentence } from "./QuestionCard";
 import { Tile, Tiles } from "./Chart";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
@@ -144,6 +145,7 @@ export function KnowledgeView({ sources, map, scope, facts, err, loading, busy, 
       {facts.measured ? <p className="lk-f3 lk-xs">Measured <Time at={facts.measured.at} /> on cases Loki plants to catch itself. They say nothing about the facts below.</p> : null}
       {said}
       {map ? <Dependencies map={map} scope={scope} /> : null}
+      {map ? <SystemMap scope={scope} /> : null}
       <Fold label="Where it comes from" open={fold} onToggle={() => setFold((o) => !o)} count={sources.length} />
       {fold ? <><DataTable label="Sources" flush columns={sourceColumns(onSync, busy)} rows={[...sources]} rowId={(x) => x.id} summary={(x) => ({ title: x.name, facts: `${KIND[x.kind] ?? x.kind} · ${x.items.current} fresh · ${x.items.stale} stale` })} />
         <div><Button small busy={busy === "all"} disabled={busy !== null} onClick={() => onSync(null)}>Read all again</Button></div></> : null}
@@ -164,8 +166,7 @@ export function KnowledgeView({ sources, map, scope, facts, err, loading, busy, 
 const errOf = (e: unknown): { status: number; message: string } => ({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message });
 /** The sources named for one repository. */
 export const mineOf = (repo: string, sources: readonly KnownSource[]): KnownSource[] => {
-  const id = (s: string): string => s.toLowerCase().replace(/^(?:github:|github\.com\/)/, "");
-  const exact = sources.filter((x) => (x.kind === "code" || x.kind === "code_host") && id(x.name) === id(repo));
+  const exact = sources.filter((x) => (x.kind === "code" || x.kind === "code_host") && repoId(x.name) === repoId(repo));
   return exact.sort((a, b) => Number(a.kind !== "code") - Number(b.kind !== "code"));
 };
 
