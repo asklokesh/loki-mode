@@ -2027,7 +2027,8 @@ await leg("switch off (with a token set): every 11.208.0 route answers the same 
 await leg("switch on with no organisation, user or token: every route answers as with the switch off", async () => {
   const off = mk({ token: OWNER }), on = mk({ token: OWNER, tenancy: true });
   // switching on writes one row of the Hub's own, which the audit list shows; it is set aside so the rest compares
-  eq(on.db.$client.query("delete from actions where kind = 'authority.boundary' returning actor").all(), [{ actor: ten.AUTHORITY_ACTOR }], "the one row switching on writes");
+  // in a transaction, as every deletion of the Hub's own is: on Postgres an audit log that shrank outside one reads as a database that went back, and stops the Hub
+  eq(on.db.$client.transaction(() => on.db.$client.query("delete from actions where kind = 'authority.boundary' returning actor").all())(), [{ actor: ten.AUTHORITY_ACTOR }], "the one row switching on writes");
   await seed(off, OWNER); await seed(on, OWNER);
   const H = [undefined, OWNER, "wrong", "lkt_000000000000_" + "a".repeat(43)];
   eq(diff(await sweep(off, H), await sweep(on, H)), [], "on-empty vs off");
