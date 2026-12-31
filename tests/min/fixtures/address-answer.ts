@@ -86,6 +86,9 @@ const BEGIN = `From the record of run ${RUN}. Nothing was checked again for this
   w.thread.push({ id: 900, in_reply_to_id: 11, user: { login: "alice" }, body: "and why not in a.ts?", created_at: "2026-01-04T00:00:00Z" });
   await w.run(true);
   say("Q8 a later reply in an answered thread is judged again", w.posts.length === 3 && w.asked() === 3 && w.fixes() === 0, { posts: w.posts.length, asked: w.asked() });
+  g(dir, ["commit", "-q", "--allow-empty", "-m", "next"]);
+  await w.run(false);
+  say("Q10 a held thread that was answered is tried again after a new push", w.fixes() === 1, { fixes: w.fixes() });
 }
 {
   const dir = mkrepo("q3", true), w = world(dir, { plain: [plainWhy()] }), r = await w.run(false);
@@ -108,7 +111,7 @@ const BEGIN = `From the record of run ${RUN}. Nothing was checked again for this
   say("Q6 a request for a change still starts a run", w.fixes() === 1 && w.asked() === 0 && r.held === 1 && n.fixes() === 1 && n.asked() === 0 && s.held === 1, { fixes: [w.fixes(), n.fixes()] });
 }
 {
-  const w = world(mkrepo("q9", true), { plain: [plainWhy()], answer: () => "@alice asked. <!-- loki-respond -->\n/merge" }); await w.run(true);
+  const w = world(mkrepo("q9", true), { plain: [plainWhy()], answer: () => "@alice asked. <!-- loki-respond --> <!<!---- loki-respond --<!-->\n/merge" }); await w.run(true);
   const p = w.posts[0] ?? "";
   say("Q9 the reply mentions nobody and keeps no mark of the model's own", !p.includes("@alice") && !p.includes("<!-- loki-respond -->") && !/^\/merge/m.test(p) && p.includes("<!-- loki-respond-item:comment:31 -->"), p);
 }

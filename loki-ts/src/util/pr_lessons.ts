@@ -1421,7 +1421,8 @@ export const readMark = (id: number): string => `<!-- loki-respond-read:${id} --
 export const heldMark = (head: string, reviewId?: number): string => reviewId === undefined ? `<!-- loki-respond-held:${head} -->` : `<!-- loki-respond-held-review:${reviewId}:${head} -->`;
 /** The three item kinds that are answered in the pull request conversation carry their settle key in the reply. */
 export const itemMark = (key: string): string => `<!-- loki-respond-item:${key} -->`;
-/** A thread question answered from the run's record: like words that ask for nothing, it starts no run at any head; only later words open the thread again. */
+/** A thread question answered from the run's record: like words that ask for nothing, it starts no run at any head, and only later words open the thread again.
+ *  A thread Loki holds keeps its promised retry: there the held mark alone decides, so a new head tries it again. */
 export const ANSWERED_MARK = "<!-- loki-respond-answered -->";
 export const heldItemMark = (key: string, head: string): string => `<!-- loki-respond-held-item:${key}:${head} -->`;
 export const stoppedItemMark = (key: string): string => `<!-- loki-respond-stopped:${key} -->`;
@@ -1492,7 +1493,8 @@ export async function openReviewComments(gh: GhClient, repo: string, num: number
   const heldAt = (b: string, reviewId?: number): boolean => o.head !== undefined && b.includes(heldMark(o.head, reviewId));
   const settles = (b: string, reviewId?: number): boolean => addressed(b, reviewId) || heldAt(b, reviewId); // an addressed reply, or a held reply at this head
   const repliesTo = (test: (b: string) => boolean) => new Set(all.filter((c) => c.in_reply_to_id && test(String(c.body ?? ""))).map((c) => Number(c.in_reply_to_id)));
-  const fixed = repliesTo((b) => addressed(b)), answered = repliesTo((b) => settles(b) || b.includes(ANSWERED_MARK)), words = new Map<number, string[]>(), newest = new Map<number, number>(), again = new Map<number, { key: string; words: string }>();
+  const promised = repliesTo((b) => b.includes("<!-- loki-respond-held:"));
+  const fixed = repliesTo((b) => addressed(b)), answered = new Set([...repliesTo((b) => settles(b)), ...[...repliesTo((b) => b.includes(ANSWERED_MARK))].filter((r) => !promised.has(r))]), words = new Map<number, string[]>(), newest = new Map<number, number>(), again = new Map<number, { key: string; words: string }>();
   // What people with write access said later in a thread is always read with its comment. Words the last attempt had not read open a held thread again, unless they were judged to ask for nothing (`seen`, #875); a bot's never do.
   // That holds for an attempt at an earlier head too: a person who says "I will do this myself" pushes next, and neither the words nor the push may start a run.
   for (const root of new Set(all.filter((c) => c.in_reply_to_id).map((c) => Number(c.in_reply_to_id)))) {
@@ -1772,7 +1774,7 @@ function addressReply(c: Pick<OpenComment, "kind" | "id" | "url"> & { key?: stri
 }
 /** The reply to a question. The answer is a model's words from untrusted text: it keeps no mark of its own, mentions nobody and starts no line with a command. */
 export function answeredReply(c: Pick<OpenComment, "kind" | "url" | "key" | "read">, runId: string, answer: string, filesHere: boolean): string {
-  const said = maskOutbound(answer).replace(/<!--|-->/g, "").replace(/@(?=[A-Za-z0-9])/g, "@\u200b").replace(/^([ \t]*)\//gm, "$1\u200b/").trim();
+  const said = maskOutbound(answer).replace(/<!/g, "<\u200b!").replace(/-->/g, "--\u200b>").replace(/@(?=[A-Za-z0-9])/g, "@\u200b").replace(/^([ \t]*)\//gm, "$1\u200b/").trim();
   const link = c.key !== undefined && /^https:\/\/github\.com\//.test(c.url) ? `\n\nRe: ${c.url}` : "";
   return `From the record of run ${runId}. Nothing was checked again for this answer.${filesHere ? "" : " The run's own files were not here, so this rests on the receipt comment and the diff."}\n\n${said}${link}\n${c.key !== undefined ? itemMark(c.key) : ANSWERED_MARK}${c.read ? readMark(c.read) : ""}\n`;
 }
