@@ -44,10 +44,6 @@ loki tour
 
 A sample receipt that passes, and an altered copy that gets caught. No account, no key, no cost.
 
-Want to see a change reach a test store? Run `loki tour --delivery`. Watch three local pull requests merge in order,
-check the stock shown to shoppers, then watch both test environments roll back. The coding replies and host are
-simulated. [Requirements and what the tour proves](docs/DEPLOYMENT.md#try-the-whole-flow-locally).
-
 **3. Go to your project and say what you want**
 
 ```bash
@@ -58,6 +54,10 @@ loki start "add a dark mode switch to the settings page"
 That is all. Loki plans the change, builds it on a branch of its own, runs the checks and opens a pull request for you to read. It uses the [Claude Code](https://docs.claude.com/en/docs/claude-code) login you already have. If something is missing, `loki doctor --fix` tells you what.
 
 Start with a small issue whose answer you know. NOT PROVEN is common and does not mean the change is wrong: Loki names what is missing.
+
+## When it stops
+
+Each run ends with one block: what is done, what is left, whose turn it is and the one next step. To find it again, run `loki` or `loki status` in your project. If Loki asked a question, answer with `loki start --answer "..."`. If something on your computer is missing, `loki doctor` names the fix.
 
 ## Start from what you have
 

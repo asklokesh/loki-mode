@@ -25,9 +25,7 @@ Loki Mode provides a unified HTTP API + Dashboard server for session management,
 
 Start the server:
 ```bash
-loki dashboard start
-# or directly:
-LOKI_DIR=.loki PYTHONPATH=/path/to/loki-mode python3 -m uvicorn dashboard.server:app --host 127.0.0.1 --port 57374
+loki dashboard start    # the Control Plane, on http://127.0.0.1:47821
 ```
 
 ### Configuration

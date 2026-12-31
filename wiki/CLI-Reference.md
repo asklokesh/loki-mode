@@ -457,7 +457,7 @@ loki memory clear mistakes
 `loki analyze` and `loki explain` were removed.
 
 ```bash
-loki onboard [path]           # inspect a folder without running its code: stack and test hints
+loki onboard                  # inspect the current folder without running its code: stack and test hints
 loki onboard access o/r       # how far the gh sign-in reaches; --require exits 2 if known to reach further
 loki onboard pilot-summary FILE   # summarize first-use attempts, unfinished ones too
 ```
@@ -664,6 +664,7 @@ loki enterprise [SUBCOMMAND]
 loki enterprise status
 
 # A read-only service token for one organisation (expires in 30 days)
+loki enterprise org create acme --name "Acme"   # once
 loki enterprise token create ci-bot --org acme --role viewer --expires 30
 
 # List all tokens
@@ -671,7 +672,7 @@ loki enterprise token list
 loki enterprise token list --all
 
 # Revoke a token
-loki enterprise token revoke ci-bot
+loki enterprise token revoke ci-bot --org acme
 ```
 
 `loki enterprise audit` was removed (it read the dashboard audit log, which nothing writes any more); it prints a pointer and exits 2. A run's record is `.loki/runs/<run id>/events.jsonl` and its receipt (`loki verify <run id>`); actions taken through the Control Plane are at `GET /v1/audit`. See [[Audit Logging]].

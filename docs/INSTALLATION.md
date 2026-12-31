@@ -233,7 +233,7 @@ Loki runs with zero configuration. To set options in one place, use a config fil
 
 ```bash
 loki config example > loki.yaml   # annotated starter; edit it (it names example repositories)
-loki config validate loki.yaml    # rejects raw secrets and bad keys
+loki config validate loki.yaml    # rejects raw secrets and bad keys; needs PyYAML (pip install pyyaml) or yq
 loki start ./prd.md               # reads loki.yaml from the repository; --config was removed
 ```
 
