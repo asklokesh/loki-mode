@@ -833,6 +833,17 @@ console.log([JSON.stringify(cf.regeneratedPaths(rd)), d(), d({ LOKI_E10_REGEN_DR
 ' 2>&1)"
 [ "$RDR" = '["docs/encode.md","docs/named.md","docs/system.md"] | docs/system.md | - | rewritten only by Loki'"'"'s own check run, not by the change, and left out of the commit: docs/system.md' ] && ok "RD commit filter: a file only a verify run rewrote (a machine-specific doc) is left out; a file a model stage also wrote, a task-named file and a doc regenerated in step with the change stay; =0 drops nothing; the drop is noted ($RDR)" || bad "RD regenerated-file drop gave: $RDR"
 grep -q '(name === "verify" && regenDropOn()) ? treeSnapshot(ctx.repoDir) : null' "$ROOT/loki-ts/src/engine10/machine.ts" && grep -q 'if (regenDropOn()) noteRegenerated(ctx.runDir, name,' "$ROOT/loki-ts/src/engine10/machine.ts" && grep -q 'const drop = \[...drop0, ...regen, ...need\];' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q '...regen.map(({ f }) => regenDropNote(f))' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && ok "RD wiring: the machine snapshots verify runs and records their writes; the commit stage drops and names the regenerated files" || bad "RD wiring missing in machine.ts or seal.ts"
+# The diff stat names a non-ASCII path as it is, so the drop sets above can match it.
+QP="$(QD="$T/quotepath" ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const { treeDiffStat } = await import(process.env.ROOT + "/loki-ts/src/util/safe_git.ts");
+const { mkdirSync, writeFileSync } = await import("node:fs"); const { spawnSync } = await import("node:child_process");
+const d = process.env.QD, name = "caf\u00e9.md"; mkdirSync(d, { recursive: true });
+const git = (...a) => String(spawnSync("git", ["-C", d, "-c", "user.name=t", "-c", "user.email=t@e.invalid", ...a], { encoding: "utf8" }).stdout).trim();
+git("init", "-q"); writeFileSync(d + "/" + name, "a\n"); git("add", "."); git("commit", "-qm", "a"); const a = git("rev-parse", "HEAD");
+writeFileSync(d + "/" + name, "b\n"); git("commit", "-qam", "b");
+console.log(treeDiffStat(d, a, git("rev-parse", "HEAD"))?.paths?.[0]?.path === name);
+' 2>&1)"
+[ "$QP" = "true" ] && ok "diff stat: a non-ASCII path is not quoted" || bad "non-ASCII diff stat gave: $QP"
 # SD stray check-written files (acc-170, RD now on by default, =0 opts out). (a) A NEW file only a check run wrote leaves the diff unless the task names its
 # exact path or file name; a plain task word in it ("components") no longer keeps it. (b) The guard puts the picked paths back to base on disk, reruns the
 # targeted tests, and restores and keeps them byte for byte when a test needs one. (c) targetedBreak runs only targeted checks, and reads "breaks" when

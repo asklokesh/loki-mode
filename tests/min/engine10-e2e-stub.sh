@@ -1055,6 +1055,11 @@ rm -f "$T/c1e-audit/receipts/$rid/attestation.dsse.json"
 aout="$(LOKI_AUDIT_VERIFIER="bash $ROOT/bin/loki verify" sh "$T/c1e-audit/verify.sh" 2>&1)"; arc=$?
 [ "$arc" = 1 ] && grep -qx "FAIL $rid: attestation.dsse.json missing (the archive was built with --attest)" <<< "$aout" && grep -qx 'RESULT: FAILED (tamper or inconsistency)' <<< "$aout" \
     && ok "C1 E5b: one attestation deleted from an --attest archive: verify.sh FAILED rc 1, the run named" || bad "C1 E5b: rc $arc $(tail -4 <<< "$aout" | tr '\n' '|')"
+# C1 E5c: a tar that fails part way leaves no archive under the --out name.
+mkdir -p "$T/badtar" && printf '#!/bin/sh\nprintf x > "$2"\nexit 1\n' > "$T/badtar/tar" && chmod +x "$T/badtar/tar"
+(cd "$REPO" && PATH="$T/badtar:$PATH" LOKI_RECEIPT_SIGNING_KEY_FILE="$KEY" bash "$ROOT/bin/loki" proof bundle --audit "main..loki/$rid" --out "$T/c1e-cut.tgz" >"$T/c1e-cut.log" 2>&1); crc=$?
+[ "$crc" != 0 ] && grep -q 'tar failed' "$T/c1e-cut.log" && [ ! -e "$T/c1e-cut.tgz" ] \
+    && ok "C1 E5c: a failed tar leaves no partial audit archive" || bad "C1 E5c: rc $crc file $([ -e "$T/c1e-cut.tgz" ] && echo yes || echo no) log $(tail -2 "$T/c1e-cut.log" | tr '\n' '|')"
 
 LOKI_CHANGE_ID=CHG0030001 run_engine done
 [ "$(started_change)" = CHG0030001 ] && ok "A1: LOKI_CHANGE_ID=CHG0030001 is recorded as the run's change_id" || bad "A1: LOKI_CHANGE_ID gave change_id '$(started_change)'"
@@ -1368,10 +1373,12 @@ git("init", "-q", "-b", "main"); git("config", "user.name", "e2e"); git("config"
 writeFileSync(d + "/setup.py", ten); writeFileSync(d + "/setup.cfg", tenCfg);
 writeFileSync(d + "/pyproject.toml", "[build-system]\nrequires = [\"setuptools\", \"setuptools_scm[toml]>=3.4\"]\n\n[tool.ruff]\nline-length = 88\n");
 git("add", "-A", "."); git("commit", "-q", "-m", "base"); const before = declaresPythonEnv(d, "HEAD");
+mkdirSync(d + "/requirements"); writeFileSync(d + "/requirements/base.txt", "tornado\n"); git("add", "requirements/base.txt"); git("commit", "-q", "-m", "reqs dir"); const inDir = declaresPythonEnv(d, "HEAD");
+git("rm", "-q", "requirements/base.txt");
 writeFileSync(d + "/requirements.txt", "tornado\n"); git("add", "requirements.txt"); git("commit", "-q", "-m", "reqs");
-console.log(pyc.map(py).join(" ") + " | " + cfc.map(cfg).join(" ") + " | " + before + " " + declaresPythonEnv(d, "HEAD"));' 2>&1)"
+console.log(pyc.map(py).join(" ") + " | " + cfc.map(cfg).join(" ") + " | " + before + " " + inDir + " " + declaresPythonEnv(d, "HEAD"));' 2>&1)"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
-[ "$SD" = "false false false true true true false true true false true true | false true true false false true true true | false true" ] && ok "SETUP-DEPS: a setup.py or setup.cfg counts as a Python environment only with runtime requirements (tenacity's reads false, a requirements.txt makes it true)" || bad "SETUP-DEPS unit gave: $SD"
+[ "$SD" = "false false false true true true false true true false true true | false true true false false true true true | false true true" ] && ok "SETUP-DEPS: a setup.py or setup.cfg counts as a Python environment only with runtime requirements (tenacity's reads false, a requirements/base.txt or requirements.txt makes it true)" || bad "SETUP-DEPS unit gave: $SD"
 # SYSTEM-PROVIDES-DEPS (util/python.ts systemProvidesDeclared, seal.ts sysInfo): a repo that declares runtime requirements reads the
 # system-interpreter note as informational only when the interpreter that ran the tests meets every one. Readers first (no interpreter): poetry
 # caret and tilde bounds as PEP 440 (^0.x is the lift-direction trap), a computed setup.py list unreadable, [project] dynamic dependencies unreadable;
@@ -3601,11 +3608,23 @@ const view = (data: Record<string, unknown>): string => { let buf = ""; const c 
 const stat = { diff_stat: { files: 3, added: 12, removed: 0, paths: [{ path: "t1.ts" }, { path: "t2.ts" }, { path: "calc.ts" }] } };
 const over = view({ ...stat, base_merge: { state: "aborted", base_sha: B, files: [], left: 0 } }), plain = view(stat);
 res("candidate: after an undone merge the Candidate diff line counts the change from the effective base; with no base_merge it is as before", over === "Candidate diff (candidate, not yet checked): 1 file, +2 -0" && plain === "Candidate diff (candidate, not yet checked): 3 files, +12 -0", `over '${over}', plain '${plain}'`);
+// handoff hunks: the run's own head, not the checkout's (back on main), with the kept branch and, once it is deleted, the head branch.json recorded; a deleted file keeps its own hunk
+const hd = `${d}-hunks`, hg = (...a: string[]) => cp.execFileSync("git", ["-C", hd, ...a], { encoding: "utf8" }).trim();
+fs.mkdirSync(hd, { recursive: true }); hg("init", "-q", "-b", "main"); hg("config", "user.name", "t"); hg("config", "user.email", "t@example.invalid");
+fs.writeFileSync(`${hd}/a.ts`, "1\n"); fs.writeFileSync(`${hd}/z.ts`, "1\n"); hg("add", "a.ts", "z.ts"); hg("commit", "-q", "-m", "B"); const hb = hg("rev-parse", "HEAD");
+hg("checkout", "-q", "-b", "loki/e10-h"); fs.writeFileSync(`${hd}/a.ts`, "2\n"); hg("rm", "-q", "z.ts"); hg("add", "a.ts"); hg("commit", "-q", "-m", "run"); const hh = hg("rev-parse", "HEAD"); hg("checkout", "-q", "main");
+const hunks = () => s.composeHandoff({ ...facts, repoDir: hd, runId: "e10-h", baseSha: hb }).hunks.map((h: { file: string }) => h.file).join(",");
+const kept = hunks();
+res("handoff hunks: a kept branch is read, not the checkout's HEAD", kept.startsWith("a.ts"), `'${kept}'`);
+res("handoff hunks: a deleted file's hunk is named for that file", kept === "a.ts,z.ts", `'${kept}'`);
+fs.mkdirSync(`${hd}/.loki/runs/e10-h`, { recursive: true }); fs.writeFileSync(`${hd}/.loki/runs/e10-h/branch.json`, JSON.stringify({ branch: "loki/e10-h", head_sha: hh })); hg("branch", "-q", "-D", "loki/e10-h");
+const gone = hunks();
+res("handoff hunks: a deleted branch is read at the head branch.json recorded", gone.startsWith("a.ts"), `'${gone}'`);
 TS
 O765="$(cd "$ROOT/loki-ts" && bun "$T/o765.ts" "$ROOT" "$T/o765-cand" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$O765" || bad "#765 output unit script crashed: $(printf '%s\n' "$O765" | tail -5 | tr '\n' ' ')"
 while IFS= read -r line; do case "$line" in "OK "*) ok "#765 ${line#OK }" ;; "NO "*) bad "#765 ${line#NO }" ;; esac; done <<< "$O765"
-[ "$(grep -c '^OK ' <<< "$O765")" = 8 ] || bad "#765 output unit script: $(grep -c '^OK ' <<< "$O765") of 8 legs passed"
+[ "$(grep -c '^OK ' <<< "$O765")" = 11 ] || bad "#765 output unit script: $(grep -c '^OK ' <<< "$O765") of 11 legs passed"
 # words: through bin/loki and route.sh on the stub, in a checkout whose origin is github.com/acme/x, with a gh that only logs (no network).
 o765_words() { # o765_words <name> <loki args...> -> "<task_source>|<issue_ref>|<gh calls, the read of the repository's merged pull requests for its review habits (project_model/conventions.ts) left out once: a host that does not answer is asked one time in a run>|<issue when the goal line read it as an issue, else words>|<first word of the Outcome line>|<rungs level:reasons:whether a push line printed>"
     local name="$1" d; shift; d="$(mktemp -d "$T/o765w.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
