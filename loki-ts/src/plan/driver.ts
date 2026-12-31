@@ -984,6 +984,11 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     const planEvent = (type: string, data: Record<string, unknown>): void => { // an event with ids is the span; the log is the goal's own, kept beside its record
       try { new EventLog(join(jdir, "events.jsonl"), progId).append(type, null, { ...data, ids: actIds(env, { goal: key, work: `program-${key}`, run: progId }) }); } catch { /* the record holds it all */ }
     };
+    /** Signed terms attached after the agreement was made reach it, so the plan a person reads holds them. */
+    const takeSigned = (): void => {
+      const was = p!.rec.agreement, signed = rg.planOutcomeState(p!);
+      if (was && signed.state === "confirmed") p!.rec.agreement = ag.amended(was, null, signed.outcome.terms);
+    };
     const showPlan = async (seen: R.GoalPlan["shown"], refreshWorkspaceBase = false): Promise<number | null | "again"> => {
       const rec = p!.rec, plan = rec.plan;
       const reviewer = linked ? null : askPerson;
@@ -1010,6 +1015,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         }
       }
       rec.edge_rulings ??= [];
+      takeSigned();
       const text = planText(rec), md = p!.path.replace(/\.json$/, ".plan.md");
       try { writeFileSync(md, `${text}\n`); } catch { if (linked) return hold("the reviewed plan could not be written for the local Hub"); }
       d.out(`\n${text}\n\n`);
@@ -1495,7 +1501,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const before0 = frozenProblem(p.rec); // read before their changes are carried out, which freezes the lines again
       if (before0) throw new Error(before0);
       hear(); // #966: what a person said about the lines since the last round
-      if (linked && p.rec.agreement && rg.hubPlanApproved(p.rec)) { const signed = rg.planOutcomeState(p); p.rec.agreement = ag.hubApproved(p.rec.agreement, signed.state === "confirmed" ? signed.outcome.terms : undefined); }
+      takeSigned();
+      if (linked && p.rec.agreement && rg.hubPlanApproved(p.rec)) p.rec.agreement = ag.hubApproved(p.rec.agreement);
       if (p.rec.wanted === "held") { d.out(`loki: program ${progId} is held: ${p.rec.stop_reason ?? "it waits for a person"}. The record ${relPath(o.repoDir, p.path)} is kept; run loki start there yourself to continue.\n`); return EXIT_WAIT; }
       if (draft && !reviewMatches(p.rec)) {
         const base = g(o.repoDir, ["rev-parse", "--verify", `refs/heads/${p.rec.base_branch}^{commit}`]);
@@ -1921,6 +1928,7 @@ export function planText(rec: R.ProgramRecord): string {
   return [
     `# Plan for: ${oneLineText(rec.goal)}`, "",
     "## The goal's lines", ...goalLines(rec).map((l) => `- ${l.id} ${l.text}${l.drop ? ` (Loki proposes to drop it: ${l.drop.reason})` : ""}`), "",
+    ...(rec.agreement ? ["## Agreement", ...rg.agreementLines(rec.agreement).map((l) => `- ${l}`), ""] : []),
     ...(rec.examples ? ["## Customer examples", JSON.stringify(rec.examples, null, 2), ""] : []),
     ...(rec.reading?.assumptions.length ? ["## Taken as true, because the goal does not say", ...rec.reading.assumptions.map((a) => `- ${a}`), ""] : []),
     ...(rec.edge_rulings ? [...edgeText(rec), ""] : []),

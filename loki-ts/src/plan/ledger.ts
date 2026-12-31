@@ -3,13 +3,14 @@
 // Everything here is read from the goal record (record.ts), so a restarted runner reads the same ledger; the label (programOutcome) is read from the same record.
 import { applyEdgeAnswers } from "./edge_rules.ts";
 import { pickOf, recordPick } from "./alternatives.ts";
+import { amended } from "./agreement.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { exitCodeOf, labelCol, labelWords } from "../engine10/output.ts";
 import { readJudgments } from "../features/opus_consult.ts";
 import { label, notCounted, type ProofBlock, type Verified } from "../util/label_gate.ts";
-import { acceptDrop, addAcceptance, frozenLinesHash, hubPlanApproved, isPartialAttemptCost, judgeDir, lineOf, nowIso, outcomeAgreementProblem, writeProgram, type AcceptanceLine, type GoalAsk, type OrderInput, type Program, type ProgramPart, type ProgramRecord } from "./record.ts";
+import { acceptDrop, addAcceptance, frozenLinesHash, hubPlanApproved, isPartialAttemptCost, judgeDir, lineOf, nowIso, outcomeAgreementProblem, writeProgram, type AcceptanceLine, type GoalAsk, type OrderInput, type Program, type ProgramPart, type ProgramRecord, planOutcomeState } from "./record.ts";
 
 // ---------- the rows of a split or a goal, their cost and their PR lines ----------
 export interface SliceResult {
@@ -87,6 +88,9 @@ function refreeze(p: Program, by: string, change: string): void {
   const sha256 = linesHash(p.rec);
   const revision = f.revision + 1;
   p.rec.frozen = { ...f, sha256, at, revision, history: [...f.history, { revision, sha256, at, by, change }] };
+  if (!p.rec.agreement) return;
+  const signed = planOutcomeState(p);
+  p.rec.agreement = amended(p.rec.agreement, goalLines(p.rec).filter((l) => l.state !== "dropped"), signed.state === "confirmed" ? signed.outcome.terms : undefined);
 }
 
 // ---------- what a person says about the lines ----------

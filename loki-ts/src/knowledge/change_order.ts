@@ -31,7 +31,7 @@ export function stepAsks(goal: string): StepAsks {
   return {
     enable, remove,
     flags: enable || remove || has(/\b(feature[ -]?(flag|toggle|gate)s?|behind an? [^.\n]{0,30}?\b(flag|toggle)|flag(ged)? off|dark[ -]launch(ed)?)\b/i),
-    rollout: has(/\b(roll(ing)?[ -]?out|go(es)?[ -]live|runbook|capacity|alerts|alerting|(release|deploy(ment)?) to prod(uction)?)\b/i),
+    rollout: has(/\b(roll(ing)?[ -]?out|go(es)?[ -]live|runbook|(release|deploy(ment)?) to prod(uction)?)\b/i),
     publicInterface: has(/\b(public (api|interface|contract|endpoint)s?|breaking change)\b/i),
     support: has(/\b(support (note|team)|release notes?)\b/i),
   };

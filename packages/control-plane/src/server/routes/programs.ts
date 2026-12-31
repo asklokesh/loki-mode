@@ -2716,7 +2716,7 @@ export function registerPrograms(ctx: RouteCtx): void {
     const workspace_repos = declared.map(([alias, repo]) => read_only_repos.includes(repo) ? { repo, access: "read_only" as const }
       : { repo, access: "change" as const, work: started.has(alias) ? "started" as const : "no_work_yet" as const });
     // The agreement follows the measured target: unconfirmed requests and records of another goal show neither.
-    const { goal_sha256: agreedGoal, approval: _approval, ...terms } = record.agreement ?? { goal_sha256: undefined, approval: undefined };
+    const { goal_sha256: agreedGoal, approval: _approval, deadline_unread: _unread, ...terms } = record.agreement ?? { goal_sha256: undefined, approval: undefined };
     const readable = currentGoal && (request === undefined || binding.hub_consent === "approved") && (record.agreement === undefined || (agreedGoal === goal_sha256 && agreementTerms(terms) !== null));
     const start_agreement_state = !readable ? "unavailable" : record.agreement ? "recorded" : "none";
     const agreement_owner = start_agreement_state === "recorded" ? agreementOwner(record.agreement!) : null;

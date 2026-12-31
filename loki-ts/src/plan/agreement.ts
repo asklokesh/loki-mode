@@ -14,19 +14,23 @@ export function startRoute(env: NodeJS.ProcessEnv, hubGoal = false): StartRoute 
   return /^(queue|job):/.test(by) ? "queue" : "terminal";
 }
 
-/** The fields a goal states itself, one "Name: value" line each. The words are data: they fill the agreement and decide nothing. */
-function statedTerms(goal: string): AgreementTerms {
-  const t: AgreementTerms = {}, lists: Record<string, "constraints" | "exceptions"> = { constraint: "constraints", constraints: "constraints", exception: "exceptions", exceptions: "exceptions" };
+/** The fields a goal states itself, one "Name: value" line each. The words are data: they fill the agreement and decide nothing. A field stated more than once
+ *  keeps every value, and a deadline nobody can read is kept as unread words. */
+function statedTerms(goal: string): AgreementTerms & { deadline_unread?: string } {
+  const said = new Map<string, Set<string>>();
   for (const line of goal.split("\n")) {
     const m = /^(owner|baseline|deadline|customers|constraints?|exceptions?|reversal|rollback):[ \t]*(\S.*)$/i.exec(line.trim());
     if (!m) continue;
-    const name = m[1]!.toLowerCase(), value = redactSecrets(m[2]!.trim()), list = lists[name];
-    if (list) (t[list] ??= []).push(value);
-    else if (name === "customers") { const all = value.split(",").map((s) => s.trim()).filter(Boolean); if (all.length) t.customers = all; }
-    else if (name === "deadline") { if (agreementTerms({ deadline: value })) t.deadline = value; } // a date nobody can read is not given
-    else if (name === "owner") t.owner = value;
-    else if (name === "baseline") t.baseline = value;
-    else t.reversal = value;
+    const word = m[1]!.toLowerCase(), name = word === "rollback" ? "reversal" : word === "constraint" || word === "exception" ? `${word}s` : word;
+    said.set(name, (said.get(name) ?? new Set()).add(redactSecrets(m[2]!.trim())));
+  }
+  const t: AgreementTerms & { deadline_unread?: string } = {};
+  for (const [name, values] of said) {
+    const all = [...values], joined = all.join("; ");
+    if (name === "constraints" || name === "exceptions") t[name] = all;
+    else if (name === "customers") { const each = [...new Set(all.flatMap((v) => v.split(",")).map((s) => s.trim()).filter(Boolean))]; if (each.length) t.customers = each; }
+    else if (name === "deadline") { if (agreementTerms({ deadline: joined })) t.deadline = joined; else t.deadline_unread = joined; }
+    else if (name === "owner" || name === "baseline" || name === "reversal") t[name] = joined;
   }
   return t;
 }
@@ -34,7 +38,8 @@ function statedTerms(goal: string): AgreementTerms {
 /** The agreement for one goal. `terms` (a signed success agreement's) win over what the goal states. A field nobody gave stays absent; the reversal says "none
  *  known". A condition has no deadline, period or data source unless one was given, so it cannot be read as met. */
 export function makeAgreement(o: { goal: string; terms?: AgreementTerms; requester?: string | null }): Agreement {
-  const goal = o.goal.trim(), t: AgreementTerms = { ...statedTerms(goal), ...o.terms };
+  const goal = o.goal.trim(), t: AgreementTerms & { deadline_unread?: string } = { ...statedTerms(goal), ...o.terms };
+  if (t.deadline !== undefined) delete t.deadline_unread;
   const requester = o.terms?.requester ?? redactSecrets((o.requester ?? "").trim());
   if (requester) t.requester = requester;
   if (!t.conditions) {
@@ -52,7 +57,7 @@ export function agreementText(a: Agreement): string {
   const one = (v: string | null | undefined): string => (v ? plain(v) : "not given");
   const many = (v: string[] | undefined): string => (v === undefined ? "not given" : v.length ? v.map(plain).join("; ") : "none");
   return ["Agreement",
-    `  requester: ${one(a.requester)}`, `  owner: ${one(agreementOwner(a))}`, `  affected customers: ${many(a.customers)}`, `  baseline: ${one(a.baseline)}`, `  deadline: ${one(a.deadline)}`,
+    `  requester: ${one(a.requester)}`, `  owner: ${one(agreementOwner(a))}`, `  affected customers: ${many(a.customers)}`, `  baseline: ${one(a.baseline)}`, `  deadline: ${a.deadline === undefined && a.deadline_unread ? `not read: "${plain(a.deadline_unread)}"` : one(a.deadline)}`,
     `  constraints: ${many(a.constraints)}`, `  exceptions: ${many(a.exceptions)}`, `  safe reversal: ${one(a.reversal)}`,
     a.conditions?.length ? "  conditions:" : "  conditions: not given",
     ...(a.conditions ?? []).map((c) => `    ${plain(c.id)}: ${plain(c.text)} (per-case deadline: ${span(c.case_deadline_s)}; observation period: ${span(c.observe_s)}; data source: ${one(c.source)})`),
@@ -84,12 +89,23 @@ export async function approveStart(a: Agreement, o: { env: NodeJS.ProcessEnv; ro
   if (prior?.approval?.state === "approved") return prior;
   const under = (state: "approved" | "not_approved_by_person"): Agreement => ({ ...a, approval: { state, via: o.route, at: new Date().toISOString() } });
   const part = !!(o.env.LOKI_UNIT_ID || o.env.LOKI_SPLIT_PART || o.env.LOKI_MILESTONE);
-  if (o.route !== "terminal" || part || !o.ask) return prior?.approval ? prior : under("not_approved_by_person");
+  if (o.route !== "terminal" || part || !o.ask) {
+    if (!prior && a.deadline_unread) o.out(`loki: the agreement's deadline was not read: "${plain(a.deadline_unread)}". No deadline is watched; write it as YYYY-MM-DD.\n`);
+    return prior?.approval ? prior : under("not_approved_by_person");
+  }
   o.out(`\n${agreementText(a)}\n\n`);
   const reply = await o.ask("Enter to approve this agreement and start. Type stop to stop.\n> ");
   return reply !== null && /^(|y|yes|go|approve)$/i.test(reply.trim()) ? under("approved") : null;
 }
 
-/** A Hub plan approval covers the plan and its success agreement, so a goal approved there is recorded as approved, with the signed terms. */
-export const hubApproved = (a: Agreement, signed?: AgreementTerms): Agreement =>
-  a.approval?.state === "approved" ? a : { ...a, ...signed, approval: { state: "approved", via: "hub", at: new Date().toISOString() } };
+/** The agreement after its goal lines changed or signed terms arrived (signed terms win). A person approved other words, so it is not approved by a person. */
+export function amended(a: Agreement, lines: readonly { id: string; text: string }[] | null, signed?: AgreementTerms): Agreement {
+  const next: Agreement = { ...a, ...(lines ? { conditions: lines.map((l) => ({ id: l.id, text: redactSecrets(l.text) })) } : {}), ...signed };
+  if (next.deadline !== undefined) delete next.deadline_unread;
+  if (isDeepStrictEqual(next, a)) return a;
+  return a.approval ? { ...next, approval: { state: "not_approved_by_person", via: a.approval.via, at: new Date().toISOString() } } : next;
+}
+
+/** A Hub plan approval covers the plan, which holds the agreement's lines, and its success agreement. */
+export const hubApproved = (a: Agreement): Agreement =>
+  a.approval?.state === "approved" ? a : { ...a, approval: { state: "approved", via: "hub", at: new Date().toISOString() } };

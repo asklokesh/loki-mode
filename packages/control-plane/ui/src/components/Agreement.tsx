@@ -32,7 +32,7 @@ export function GoalAgreement({ agreement, status, now, readings }: {
           ["Owner", agreementOwner(shown) ?? NOT_GIVEN],
           ["Customers affected", many(shown.customers)],
           ["Starting point", shown.baseline ?? NOT_GIVEN],
-          ["Deadline", shown.deadline ?? NOT_GIVEN],
+          ["Deadline", shown.deadline ?? (shown.deadline_unread ? `not read: "${shown.deadline_unread}"` : NOT_GIVEN)],
           ["Constraints", many(shown.constraints)],
           ["Exceptions", many(shown.exceptions)],
           ["How to undo it", shown.reversal ?? NOT_GIVEN],
