@@ -22,6 +22,8 @@
 #   LOCAL_CI_RUN_ID=r1 bash scripts/local-ci.sh --shard 2/8 ~/shards   run part 2 of 8, write ~/shards/shard-2-of-8.txt
 #   LOCAL_CI_RUN_ID=r1 bash scripts/local-ci.sh --shard-check 8 ~/shards   pass only when all 8 results are there and passed
 #   bash scripts/local-ci.sh --shard-list 2/8    name the suites of part 2 of 8 and stop
+# delivery takes hours whole, so a split round divides it (SPLIT below): each of its parts runs its share of the legs, and --shard-check also fails
+# unless every leg ran in exactly one part.
 # Only --shard-check says the whole gate passed. A passing shard leaves no release-evidence record.
 # A plain Ubuntu machine is set up with: bash tests/min/fixtures/setup-ubuntu.sh
 #
@@ -55,6 +57,18 @@ while [ "$#" -gt 0 ]; do
 done
 set -- ${args[@]+"${args[@]}"}
 
+# A suite that can name its own legs is divided over several parts of a split round: "<suite>:<parts>:<seconds a part when no times file says>".
+# Each part is a unit <suite>@<p>of<k>. It gets LOCAL_CI_PART=p/k and writes the legs it knows and the ones it ran to LOCAL_CI_LEGS; --shard-check
+# turns the round red when a leg was in no part. Every other run takes the suite whole.
+SPLIT=(delivery:6:900)
+
+units=()
+for t in "${TESTS[@]}"; do
+    k=1
+    for s in "${SPLIT[@]}"; do [ "${s%%:*}" != "$t" ] || { k="${s#*:}"; k="${k%:*}"; }; done
+    if [ "$k" = 1 ]; then units+=("$t"); else for ((p = 1; p <= k; p++)); do units+=("$t@${p}of$k"); done; fi
+done
+
 # A release receipt must name every scheduled script. Listing never builds or runs them.
 if [ "${1:-}" = "--list" ]; then printf '%s\n' "${TESTS[@]}"; exit 0; fi
 
@@ -69,11 +83,19 @@ fi
 
 weighted() { # one "<seconds> <suite>" line per suite
     local t w
-    for t in "${TESTS[@]}"; do
+    local s of
+    for t in "${units[@]}"; do
         w=1
         if [ -n "$times_file" ]; then
-            w="$(awk -v n="$t" '$1 == n && $2 ~ /^[0-9]+$/ { print $2; exit }' "$times_file")"
-            w="${w:-$SHARD_DEFAULT_WEIGHT}"
+            of=1
+            [ "$t" = "${t%@*}" ] || of="${t##*of}"
+            w="$(awk -v n="${t%@*}" -v k="$of" '$1 == n && $2 ~ /^[0-9]+$/ { print int($2 / k); exit }' "$times_file")"
+            if [ -z "$w" ]; then
+                w="$SHARD_DEFAULT_WEIGHT"
+                for s in "${SPLIT[@]}"; do [ "${s%%:*}" != "${t%@*}" ] || w="${s##*:}"; done
+            fi
+        else
+            for s in "${SPLIT[@]}"; do [ "${s%%:*}" != "${t%@*}" ] || w=2; done
         fi
         printf '%s %s\n' "$w" "$t"
     done
@@ -95,13 +117,13 @@ shard_plan() { # shard_plan <index> <count>
         [ "$best" -ne $((index - 1)) ] || mine="$mine$t "
     done < <(weighted | LC_ALL=C sort -k1,1nr -k2,2)
     part_suites=()
-    for t in "${TESTS[@]}"; do
+    for t in "${units[@]}"; do
         case "$mine" in *" $t "*) part_suites+=("$t") ;; esac
     done
 }
 
-shard_count_ok() { # a count above the number of suites would make an empty part
-    [[ "$1" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$1" -le "${#TESTS[@]}" ]
+shard_count_ok() { # a count above the number of units would make an empty part
+    [[ "$1" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$1" -le "${#units[@]}" ]
 }
 
 shard_parse() { # shard_parse <I/N>: sets shard_i and shard_n, or ends the run
@@ -109,7 +131,7 @@ shard_parse() { # shard_parse <I/N>: sets shard_i and shard_n, or ends the run
         shard_i="${BASH_REMATCH[1]}"; shard_n="${BASH_REMATCH[2]}"
         if [ "$shard_i" -le "$shard_n" ] && shard_count_ok "$shard_n"; then return 0; fi
     fi
-    echo "local-ci: a shard is I/N with 1 <= I <= N <= ${#TESTS[@]} (got '${1:-}')" >&2
+    echo "local-ci: a shard is I/N with 1 <= I <= N <= ${#units[@]} (got '${1:-}')" >&2
     exit 2
 }
 
@@ -137,7 +159,7 @@ shard_check() { # shard_check <count> <dir>
     head="$(git rev-parse HEAD 2>/dev/null)" || { echo "local-ci: cannot read HEAD" >&2; return 2; }
     [ -n "$times_file" ] || { [ ! -f "$dir/times.txt" ] || times_file="$dir/times.txt"; }
     local t unrun
-    result_table "$dir" "${TESTS[@]}"
+    result_table "$dir" "${units[@]}"
     for ((i = 1; i <= count; i++)); do
         shard_plan "$i" "$count"
         file="$dir/shard-$i-of-$count.txt"
@@ -164,12 +186,38 @@ shard_check() { # shard_check <count> <dir>
             printf 'PASS  shard %s/%s: %s\n' "$i" "$count" "${part_suites[*]}"
         fi
     done
-    if [ "$total" -ne "${#TESTS[@]}" ]; then
-        echo "local-ci: the parts name $total suites, the plan has ${#TESTS[@]}" >&2
+    if [ "$total" -ne "${#units[@]}" ]; then
+        echo "local-ci: the parts name $total suites, the plan has ${#units[@]}" >&2
         return 1
     fi
+    local s legs_bad=0
+    for s in "${SPLIT[@]}"; do legs_check "${s%%:*}" "$dir" || legs_bad=1; done
     if [ "$bad" -gt 0 ]; then echo "local-ci: FAILED: $bad of $count shards" >&2; return 1; fi
+    [ "$legs_bad" = 0 ] || { echo "local-ci: FAILED: the legs of a divided suite did not each run once" >&2; return 1; }
     echo "local-ci: all $total tests passed in $count shards"
+}
+
+# Every part of a divided suite knows the same legs, and between them ran each of them exactly once.
+legs_check() { # legs_check <suite> <dir>
+    local t="$1" dir="$2" u file known="" all ran="" n=0
+    for u in "${units[@]}"; do
+        [ "${u%@*}" = "$t" ] && [ "$u" != "$t" ] || continue
+        file="$dir/$u.legs"
+        [ -s "$file" ] || { echo "FAIL  legs of $t: $u recorded none" >&2; return 1; }
+        all="$(sed -n 's/^all //p' "$file" | LC_ALL=C sort)"
+        [ "$n" = 0 ] || [ "$all" = "$known" ] || { echo "FAIL  legs of $t: $u knows another list of legs than the parts before it" >&2; return 1; }
+        known="$all"
+        ran="$ran$(sed -n 's/^ran //p' "$file")"$'\n'
+        n=$((n + 1))
+    done
+    [ "$n" -gt 0 ] || return 0
+    ran="$(printf '%s' "$ran" | sed '/^$/d' | LC_ALL=C sort)"
+    if [ -z "$known" ] || [ "$ran" != "$known" ]; then
+        echo "FAIL  legs of $t: not every leg ran exactly once (< known, > ran):" >&2
+        diff <(printf '%s\n' "$known") <(printf '%s\n' "$ran") | grep '^[<>]' | head -20 >&2
+        return 1
+    fi
+    printf 'PASS  legs of %s: %s legs, each in one of %s parts\n' "$t" "$(printf '%s\n' "$known" | wc -l | tr -d ' ')" "$n"
 }
 
 shard=""
@@ -195,7 +243,7 @@ case "${1:-}" in
         # A relative result dir is the caller's, but this script has moved to the checkout root.
         case "$3" in /*) shard_dir="$3" ;; *) shard_dir="$CALLER_DIR/$3" ;; esac
         if [ "$1" = --shard-check ]; then
-            shard_count_ok "${2:-}" || { echo "local-ci: a shard count is 1 to ${#TESTS[@]} (got '${2:-}')" >&2; exit 2; }
+            shard_count_ok "${2:-}" || { echo "local-ci: a shard count is 1 to ${#units[@]} (got '${2:-}')" >&2; exit 2; }
             shard_check "$2" "$shard_dir"
             exit $?
         fi
@@ -253,10 +301,14 @@ if [ "$only_failed" = 1 ]; then
     selected=()
     elsewhere=0
     for t in "${TESTS[@]}"; do
-        file="$home_results/last/$t.result"
-        [ -f "$file" ] || continue
-        if [ "$(shard_field status "$file")" != pass ]; then selected+=("$t")
-        elif [ "$(shard_field commit "$file")" != "$head_now" ]; then elsewhere=$((elsewhere + 1)); fi
+        red=0
+        old=0
+        for file in "$home_results/last/$t.result" "$home_results/last/$t"@*.result; do
+            [ -f "$file" ] || continue
+            if [ "$(shard_field status "$file")" != pass ]; then red=1
+            elif [ "$(shard_field commit "$file")" != "$head_now" ]; then old=1; fi
+        done
+        if [ "$red" = 1 ]; then selected+=("$t"); else elsewhere=$((elsewhere + old)); fi
     done
     [ "$elsewhere" = 0 ] || echo "local-ci: --failed: $elsewhere suites passed at another commit and are not run again"
     if [ "${#selected[@]}" -eq 0 ]; then
@@ -325,7 +377,7 @@ fi
 # A full script list can still skip most of a script. Do not count such a run as release
 # evidence, or let --failed clear a red suite with it, even if every selected check would pass.
 if [ -z "${LOCAL_CI_ONLY:-}" ]; then
-    for filter in SHIP_LEGS RUNNER_LEGS SAY_LEGS OW_ONLY OW_LEG; do
+    for filter in SHIP_LEGS SHIP_PART LOCAL_CI_PART RUNNER_LEGS SAY_LEGS OW_ONLY OW_LEG; do
         if [ -n "${!filter:-}" ]; then
             echo "local-ci: $filter narrows the full suite. Unset it or use LOCAL_CI_ONLY for a diagnostic run." >&2
             exit 2
@@ -342,6 +394,7 @@ write_result() { # write_result <suite> <status> <exit> <passed> <failed> <skipp
         mv "$results/$1.result.new" "$results/$1.result" || echo "local-ci: could not save the result of $1" >&2
     # A subset run is a diagnostic: it never changes what --failed owes.
     [ -z "${LOCAL_CI_ONLY:-}" ] && [ -n "$home_results" ] || return 0
+    case "$1" in *@*) ;; *) rm -f -- "$home_results/last/$1"@*.result ;; esac # the whole suite answers for its parts
     cp "$results/$1.result" "$home_results/last/$1.result.$$" && mv "$home_results/last/$1.result.$$" "$home_results/last/$1.result" ||
         echo "local-ci: could not record the result of $1 for --failed" >&2
 }
@@ -350,7 +403,7 @@ if [ -z "$shard" ] && [ -n "$home_results" ]; then
 fi
 # Every chosen suite is "not run" until it reports, so a round that stops here or later cannot leave an old pass.
 if [ -n "$results" ]; then
-    for t in "${selected[@]}"; do write_result "$t" not-run - - - - - "-"; done
+    for t in "${selected[@]}"; do rm -f -- "$results/$t.legs"; write_result "$t" not-run - - - - - "-"; done
 fi
 
 # Build loki-ts/dist once, serially, before any test runs it (parallel tests must not race a build).
@@ -448,7 +501,7 @@ if ! [[ "$JOBS" =~ ^[0-9]+$ ]] || ! [ "$JOBS" -gt 0 ] 2>/dev/null; then
     echo "local-ci: LOCAL_CI_JOBS must be a positive integer" >&2
     exit 2
 fi
-HEAVY=(run-safety scope-and-fix newcomer-path auto-route engine10-e2e-stub learn-from-runs decompose-and-intake host-guard h2h-harness)
+HEAVY=(delivery run-safety scope-and-fix newcomer-path auto-route engine10-e2e-stub learn-from-runs decompose-and-intake host-guard h2h-harness)
 
 # Suites that share something outside their own HOME and temp folder, with the reason. With --jobs they run alone.
 ALONE=(
@@ -466,7 +519,7 @@ runs_alone() { # runs_alone <suite>: only with --jobs
 order=()
 if [ "$JOBS" -gt 1 ]; then
     for h in "${HEAVY[@]}"; do
-        for t in "${selected[@]}"; do [ "$t" = "$h" ] && order+=("$t"); done
+        for t in "${selected[@]}"; do [ "${t%@*}" = "$h" ] && order+=("$t"); done
     done
 fi
 for t in "${selected[@]}"; do
@@ -492,13 +545,17 @@ own_home() {
     export HOME="$out/j$slot/h" TMPDIR="$out/j$slot/t"
 }
 run_one() { # run_one <test>: log to $out/<test>.log, then record seconds and exit code (the rc file marks completion)
-    local t="$1" start rc
+    local t="$1" start rc part
     shift
     start="$(date +%s)"
     if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then printf 'BEGIN %s %s\n' "$t" "$(date -u +%FT%TZ)" >&2; fi
     (
         [ -z "$jobs_flag" ] || own_home || exit 125
-        bash "tests/min/$t.sh" "$@"
+        if [ "$t" != "${t%@*}" ]; then
+            part="${t#*@}"
+            export LOCAL_CI_PART="${part%of*}/${part#*of}" LOCAL_CI_LEGS="$out/$t.legs"
+        fi
+        bash "tests/min/${t%@*}.sh" "$@"
     ) >"$out/$t.log" 2>&1
     rc=$?
     if [ "$rc" = 0 ] && [ "$t" = verify-pr ] && [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] &&
@@ -520,7 +577,7 @@ judge() { # judge <suite>
     local t="$1" rc line passed=- failures=- skipped
     rc="$(cat "$out/$t.rc")"
     sec="$(cat "$out/$t.sec")"
-    line="$(grep -aE "^$t: [0-9]+ passed, [0-9]+ failed\$" "$out/$t.log" 2>/dev/null | tail -1)"
+    line="$(grep -aE "^${t%@*}: [0-9]+ passed, [0-9]+ failed\$" "$out/$t.log" 2>/dev/null | tail -1)"
     if [[ "$line" =~ :\ ([0-9]+)\ passed,\ ([0-9]+)\ failed$ ]]; then passed="${BASH_REMATCH[1]}"; failures="${BASH_REMATCH[2]}"; fi
     skipped="$(grep -acE '^[[:space:]]*SKIP([[:space:]:]|$)' "$out/$t.log" 2>/dev/null)"
     why=""
@@ -530,6 +587,7 @@ judge() { # judge <suite>
     else status=pass
     fi
     keep_log "$t"
+    [ ! -f "$out/$t.legs" ] || cp "$out/$t.legs" "$results/$t.legs" || echo "local-ci: could not save the legs of $t" >&2
     write_result "$t" "$status" "$rc" "$passed" "$failures" "${skipped:-0}" "$sec" "$kept/$t.log"
 }
 tabled=0

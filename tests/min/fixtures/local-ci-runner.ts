@@ -29,7 +29,7 @@ for (const d of [home, sync, join(work, "tmp")]) mkdirSync(d, { recursive: true 
 
 const names = ["red", "nocount", "green", "homea", "homeb"];
 const script = readFileSync(join(root, "scripts/local-ci.sh"), "utf8");
-const stubbed = script.replace(/^TESTS=\([\s\S]*?\)$/m, () => `TESTS=(${names.join(" ")})`);
+const stubbed = script.replace(/^TESTS=\([\s\S]*?\)$/m, () => `TESTS=(${[...names, "delivery"].join(" ")})`);
 if (stubbed === script) {
   console.error("FAIL setup: no TESTS=( ... ) block in scripts/local-ci.sh");
   process.exit(1);
@@ -60,13 +60,24 @@ const files: Record<string, string> = {
   "tests/min/green.sh": stub("green", passes("green")),
   "tests/min/homea.sh": homeStub("homea", "homeb"),
   "tests/min/homeb.sh": homeStub("homeb", "homea"),
+  // The one suite local-ci.sh divides: it names seven legs and runs its part's share, less the one CI_DROP names.
+  "tests/min/delivery.sh": stub(
+    "delivery",
+    `if [ -n "\${LOCAL_CI_LEGS:-}" ]; then
+    for i in 1 2 3 4 5 6 7; do
+        echo "all ship L$i" >>"$LOCAL_CI_LEGS"
+        if [ $(((i - 1) % \${LOCAL_CI_PART#*/} + 1)) = "\${LOCAL_CI_PART%/*}" ] && [ "L$i" != "\${CI_DROP:-}" ]; then echo "ran ship L$i" >>"$LOCAL_CI_LEGS"; fi
+    done
+fi
+${passes("delivery")}`,
+  ),
 };
 for (const [path, text] of Object.entries(files)) writeFileSync(join(repo, path), text);
 
 const env: Record<string, string> = {};
 for (const [k, v] of Object.entries(process.env)) {
   if (v === undefined || /^(LOCAL_CI_|LOKI_|GIT_)/.test(k)) continue;
-  if (["BASH_ENV", "SHIP_LEGS", "RUNNER_LEGS", "SAY_LEGS", "OW_ONLY", "OW_LEG"].includes(k)) continue;
+  if (["BASH_ENV", "SHIP_LEGS", "SHIP_PART", "RUNNER_LEGS", "SAY_LEGS", "OW_ONLY", "OW_LEG"].includes(k)) continue;
   env[k] = v;
 }
 Object.assign(env, { HOME: home, TMPDIR: join(work, "tmp"), LOCAL_CI_RESULTS: results, CI_RAN: ran, CI_SYNC: sync });
@@ -139,6 +150,24 @@ check(
   part.code === 0 && joined.code === 1 && joined.out.includes("PASS  shard 1/2:") && line.includes("missing or empty") &&
     missing.length > 0 && line.endsWith(`: ${missing.join(" ")}`),
   `shard exit=${part.code} check exit=${joined.code} ${part.code === 0 ? joined.out : part.out}`,
+);
+
+const whole = (id: string, extra: Record<string, string> = {}): { code: number | null; out: string } => {
+  const dir = join(work, id);
+  for (const i of [1, 2]) ci(["--shard", `${i}/2`, dir], { CI_FIXED: "1", LOCAL_CI_RUN_ID: id, ...extra });
+  return ci(["--shard-check", "2", dir], { CI_FIXED: "1", LOCAL_CI_RUN_ID: id });
+};
+const all = whole("r2");
+check(
+  "--shard-check counts the legs of a divided suite: all seven ran once over its six parts",
+  all.code === 0 && all.out.includes("PASS  legs of delivery: 7 legs, each in one of 6 parts"),
+  `exit=${all.code} ${all.out}`,
+);
+const lost = whole("r3", { CI_DROP: "L5" });
+check(
+  "--shard-check turns the round red when a leg was in no part, and names it",
+  lost.code === 1 && lost.out.includes("not every leg ran exactly once") && lost.out.includes("< ship L5"),
+  `exit=${lost.code} ${lost.out}`,
 );
 
 const homes = ci(["--jobs", "2"], { CI_HOMES: "1", LOCAL_CI_ONLY: "homea,homeb" });

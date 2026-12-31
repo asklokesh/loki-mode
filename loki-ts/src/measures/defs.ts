@@ -250,8 +250,12 @@ export function firstUseful(f: Facts, p: Period): { rows: Row[]; unread: number 
 const usefulHeld = new WeakMap<Facts, { from: string; to: string; found: { rows: Row[]; unread: number } }>();
 function firstUsefulIn(f: Facts, p: Period): { rows: Row[]; unread: number } {
   const repos = new Map<string, Piece[]>();
-  // pushed, never copied: a repository holds thousands of pieces
-  for (const x of f.pieces) if (x.repo) { const held = repos.get(x.repo); if (held) held.push(x); else repos.set(x.repo, [x]); }
+  // pushed, never copied: a repository holds thousands of pieces and a copy for each one is what made the page slow
+  for (const x of f.pieces) {
+    if (!x.repo) continue;
+    const at = repos.get(x.repo);
+    if (at) at.push(x); else repos.set(x.repo, [x]);
+  }
   const rows: Row[] = [];
   let unread = 0;
   for (const pieces of repos.values()) {
