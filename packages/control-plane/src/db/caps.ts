@@ -128,7 +128,7 @@ function openHolds(db: Db, org: string, at: Date): Held[] {
   });
 }
 /** What others hold: the asker's own run left out; with `group`, also what the running parts of its goal hold (what waiting for them could free). */
-const outstanding = (db: Db, org: string, at: Date, own?: Own): Held[] => openHolds(db, org, at).filter((h) => h.run_id !== own?.run && !(h.live && h.group === own?.group));
+const outstanding = (holds: readonly Held[], own?: Own): Held[] => holds.filter((h) => h.run_id !== own?.run && !(h.live && h.group === own?.group));
 const sum = (held: readonly Held[]): number => held.reduce((n, h) => n + h.micros, 0);
 function heldFor(db: Db, org: string, scope: CapScope, subject: string, held: readonly Held[]): Held[] {
   if (held.length === 0) return [];
@@ -319,28 +319,31 @@ export function settlePlanning(db: Db, run: string, caller: string, usd: number)
   if (usd > 0) db.update(budgetReservations).set({ usdMicros: caller === "owner" ? micros : sql`case when ${budgetReservations.seenMicros} < ${micros} then ${budgetReservations.seenMicros} else ${micros} end`, grp: run }).where(row).run();
   else db.delete(budgetReservations).where(row).run();
 }
+/** A read that does not depend on which repository is asked about. `each` reads every time; reachedRepos keeps what it read for its one pass. */
+type Once = <T>(key: readonly unknown[], read: () => T) => T;
+const each: Once = (_, read) => read();
 /** left: micro-dollars the least of the caps still has free; Infinity when none applies. */
-function weigh(db: Db, who: Who, at: Date, own?: Own): { out: CapCheck; left: number } {
+function weigh(db: Db, who: Who, at: Date, own?: Own, once: Once = each): { out: CapCheck; left: number } {
   const org = who.org ?? tenantOf(db, who.repo), out: CapCheck = { org, left_usd: null, stop: null, warnings: [] };
   if (!org) return { out, left: Infinity };
-  const outside = regionRefusal(db, org);
+  const outside = once(["region", org], () => regionRefusal(db, org));
   if (outside) return { out: { ...out, left_usd: 0, stop: outside }, left: 0 };
-  const held = outstanding(db, org, at, own);
+  const holds = once(["holds", org], () => openHolds(db, org, at)), held = outstanding(holds, own);
   // a run that died without reporting its cost keeps its hold, since what it spent is unknown; the sentence says who can give it back and how
   const aside = (by: readonly Held[]): string => (by.length > 0 ? `, and ${money(sum(by))} more is set aside for runs that have not reported their cost, or was spent planning goals (${by.slice(0, 5).map((h) => h.run_id).join(", ")}${by.length > 5 ? ` and ${by.length - 5} more` : ""}). For one that will not report, an admin can release its hold: PUT /v1/org/caps with {"release": "<run id>"} (GET /v1/org/caps lists them)` : "");
   const over = new Date(month(at).until).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
   let left = Infinity;
   for (const { cap, subject } of capsFor(db, org, who)) {
-    const s = spent(db, org, cap.scope as CapScope, subject, at), mine = heldFor(db, org, cap.scope as CapScope, subject, held), promised = sum(mine), rest = cap.usdMicros - s.micros - promised, pct = cap.usdMicros > 0 ? Math.floor((s.micros / cap.usdMicros) * 100) : 100;
+    const s = once(["spent", org, cap.scope, subject], () => spent(db, org, cap.scope as CapScope, subject, at)), mine = heldFor(db, org, cap.scope as CapScope, subject, held), promised = sum(mine), rest = cap.usdMicros - s.micros - promised, pct = cap.usdMicros > 0 ? Math.floor((s.micros / cap.usdMicros) * 100) : 100;
     left = Math.min(left, Math.max(0, rest));
     if (rest <= 0) out.stop ??= `${subject} has spent ${money(s.micros)} of the ${money(cap.usdMicros)} a month an admin of ${org} allows${aside(mine)}. It can start again ${promised > 0 ? "when those runs end, " : ""}on ${over}, or when an admin raises it`;
     else if (pct >= cap.warnPct) out.warnings.push(`${subject} has spent ${money(s.micros)} of the ${money(cap.usdMicros)} a month an admin of ${org} allows (${pct}%); ${money(rest)} is left until ${over}`);
     if (s.unpriced > 0) out.warnings.push(`${s.unpriced} of ${subject}'s runs this month have no price, so the true figure is higher than the one the cap is held against`);
   }
   const pools = poolsFor(db, org, who.repo);
-  const covered = pools.length ? openHolds(db, org, at).filter((h) => h.live).map((h) => h.run_id) : [];
+  const covered = pools.length ? holds.filter((h) => h.live).map((h) => h.run_id) : [];
   for (const pool of pools) {
-    const facts = teamFacts(db, org, pool.team, at, covered), s = facts?.priced;
+    const facts = once(["team", org, pool.team], () => teamFacts(db, org, pool.team, at, covered)), s = facts?.priced;
     if (!s || !Number.isSafeInteger(pool.micros) || pool.micros <= 0) {
       const named = facts?.uncertain.length ? ` The cost of ${facts.uncertain.join(", ")} is not fully known.` : "";
       out.stop ??= `The team ${pool.name} has incomplete spending or repository attribution.${named} Review the shared budget before starting more work.`;
@@ -361,9 +364,12 @@ export function reachedRepos(sqlite: Database, at = new Date()): Map<string, "sp
   const held = heldByRegion(sqlite), why = new Map<string, "spend_cap" | "region_pin">();
   if (!held.size && !sqlite.query("select 1 x from spend_caps where scope = 'project' limit 1").get() && !sqlite.query("select 1 x from team_pools limit 1").get()) return why;
   const db = dbOf(sqlite), waiting = sqlite.query("select distinct repo from queue_items where state = 'queued' and repo is not null").all() as { repo: string }[];
+  // many repositories wait under one organisation, project and team: each of those is added up once in this pass, which only reads
+  const read = new Map<string, unknown>();
+  const once: Once = <T>(key: readonly unknown[], f: () => T): T => { const k = JSON.stringify(key); if (!read.has(k)) read.set(k, f()); return read.get(k) as T; };
   for (const { repo } of waiting) {
     if (held.size && held.has(tenantOf(db, repo) ?? "")) why.set(repo, "region_pin");
-    else if (checkCaps(db, { person: null, repo }, at).stop !== null) why.set(repo, "spend_cap");
+    else if (weigh(db, { person: null, repo }, at, undefined, once).out.stop !== null) why.set(repo, "spend_cap");
   }
   return why;
 }

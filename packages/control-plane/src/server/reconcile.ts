@@ -112,6 +112,9 @@ const settledOf = (db: Db, source: string, run: string): number =>
 /** The newest row of the audit list about going on with this run after a restart. */
 export const wentOn = (db: Db, source: string, run: string): { ts: string; result: string; detail: string | null } | null =>
   db.$client.query("select ts, result, detail from actions where kind = 'run.went_on' and target = ? order by id desc limit 1").get(`${source}/${run}`) as { ts: string; result: string; detail: string | null } | null;
+/** wentOn for every run at once, by `source/run`, read in one query: what a page over the whole queue asks. */
+export const wentOnAll = (db: Db): Map<string, { ts: string; result: string; detail: string | null }> =>
+  new Map((db.$client.query("select target, ts, result, detail from actions where kind = 'run.went_on' order by id").all() as { target: string; ts: string; result: string; detail: string | null }[]).map((a) => [a.target, a]));
 
 const orgOfCut = (db: Db, r: CutRun): string => r.orgId || (db.$client.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id || "";
 
