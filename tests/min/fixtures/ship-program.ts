@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign as signReport } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { missingPostgres, withPostgres } from "./pg-cluster.ts";
 
 const [ROOT, T] = process.argv.slice(2) as [string, string];
 const HOME = process.env["HOME"]!;
@@ -344,8 +345,195 @@ await leg("schema retirement requires every sealed partition and a successful pr
   const exact = await applyMigrations(db, place, id, large);
   yes(exact.applied && (await reverseData(db, place, exact)).ok, "an exact 64-bit reader round trip is admissible");
 });
+// The same retirement on a real Postgres of this machine (database.engine "postgres" on a rehearsal target): old jobs in the old format drain one
+// partition at a time, then the column goes and a reversal brings it back for the previous reader. Our own synthetic data, not a customer's.
+const measured: [string, string][] = [];
+const PARTITIONS = ["p0", "p1", "p2", "p3"], ORDERS = 1000, JOBS_EACH = 25;
+if (missingPostgres().length && process.env.LOKI_ENTERPRISE_SIMULATION !== "1") {
+  lines.push("SKIP schema retirement on a real Postgres: missing local " + missingPostgres().join(", "));
+} else await leg("schema retirement on a real Postgres drains every partition, retires the column and reverses to readable data", async () => {
+  yes(missingPostgres().length === 0, "missing required local PostgreSQL tools: " + missingPostgres().join(", "));
+  const { digest } = await import(src("ship/providers.ts"));
+  const { applyMigrations, reverseData, drainReadiness, DRAIN_HOLD } = await import(src("ship/migrations.ts"));
+  const { databaseProvider, targetCurrent, migrationReady } = await import(src("ship/database.ts"));
+  const { databaseConformance } = await import(src("ship/adapters/conformance.ts"));
+  const { productionPolicy } = await import(src("ship/targets.ts"));
+  const { putSecret } = await import(src("ship/secrets.ts"));
+  const { SQL } = await import("bun");
+  const version = Bun.spawnSync(["postgres", "--version"]).stdout.toString().trim();
+  await withPostgres(T, async (url) => {
+    const started = Date.now();
+    const root = join(T, "pg-drain-" + process.pid);
+    mkdirSync(join(root, ".loki"), { recursive: true });
+    const drain = { schema: "v1", compatible_schemas: ["v2"], partitions: PARTITIONS, table: "orders", column: "legacy" };
+    const policy = (database: Record<string, unknown>, provider = "rehearsal", environments = ["preview"]) => {
+      writeFileSync(join(root, ".loki/policies.json"), JSON.stringify({ production: { targets: [{ name: "drain", provider, environments, database }] } }));
+      return productionPolicy(root).targets[0];
+    };
+    const approved = { provider: "rehearsal", engine: "postgres", drain };
+    for (const bad of [() => policy({ ...approved, engine: "mysql" }), () => policy({ provider: "rehearsal", engine: "postgres" }),
+      () => policy(approved, "rehearsal", ["preview", "production"]), () => policy({ ...approved, provider: "postgres" }, "postgres")]) {
+      let refused = false;
+      try { bad(); } catch { refused = true; }
+      yes(refused, "an engine outside a preview or staging rehearsal was accepted");
+    }
+    const target = policy(approved);
+    const db = databaseProvider(target);
+    const place = { recordDir: root, target, environment: "preview", secrets: { POSTGRES_ADMIN_URL: url }, targetCurrent: targetCurrent(root, target) };
+    eq(await databaseConformance(db, place), [], "provider conformance");
+    for (const away of [url.replace("127.0.0.1", "db.example.invalid"), url + "?host=db.example.invalid"]) {
+      let why = "";
+      try { await db.create({ ...place, secrets: { POSTGRES_ADMIN_URL: away } }); } catch (e) { why = (e as Error).message; }
+      yes(why.includes("only on a server of this machine"), "an address off this machine must be refused: " + why);
+    }
+    const made = await db.create(place), id = made.id;
+    const run = (sql: string) => db.run(place, id, sql);
+    const app = async <R>(f: (sql: InstanceType<typeof SQL>) => Promise<R>): Promise<R> => {
+      const sql = new SQL(made.secrets.DATABASE_URL, { max: 1 });
+      try { return await f(sql); } finally { await sql.close(); }
+    };
+    const previousReader = () => app(async (sql) => digest((await sql.unsafe("select id, legacy from orders order by id") as unknown[]).map((r) => ({ ...(r as object) }))));
+    await run(`create table orders (id integer primary key, backup text, legacy text);
+      insert into orders select g, 'row ' || g, 'row ' || g from generate_series(1, ${ORDERS}) g;
+      create table loki_queue_partitions (partition text primary key, generation integer, schema_version text, sealed integer);
+      create table loki_queue_jobs (id serial, partition text, schema_version text, state text, run_at timestamptz);
+      insert into loki_queue_partitions select p, 1, 'v1', 1 from unnest(array['p0','p1','p2','p3']) p;
+      insert into loki_queue_jobs (partition, schema_version, state, run_at)
+        select p, 'v1', 'delayed', now() + interval '1 day' from unnest(array['p0','p1','p2','p3']) p, generate_series(1, ${JOBS_EACH})`);
+    const migrations = [{ name: "retire", up: "alter table orders drop column legacy",
+      down: "alter table orders add column legacy text; update orders set legacy = backup" }];
+    const facts = async () => digest(await db.facts(place, id));
+    const column = async () => (await app((sql) => sql.unsafe("select 1 from information_schema.columns where table_name='orders' and column_name='legacy'")) as unknown[]).length;
+    const readBefore = await previousReader();
+    let attempts = 0, holds = 0;
+    const held = async (why: string, provider = db) => {
+      const before = await facts();
+      attempts++;
+      const step = await applyMigrations(provider, place, id, migrations);
+      yes(!step.applied && !step.left, why);
+      eq(step.note, DRAIN_HOLD, why + ": held by the queue guard");
+      eq(await column(), 1, why + ": the column stays");
+      eq(await facts(), before, why + ": nothing changed");
+      holds++;
+    };
+    // The preflight a deploy runs reads the address from the secrets store, as a team's would.
+    putSecret({ recordDir: root, target: "drain", environment: "preview" }, { name: "POSTGRES_ADMIN_URL", value: url, steps: ["migrations"], by: "Dana", lifetime_s: null });
+    const preflight = () => migrationReady({ recordDir: root, repoDir: root, env: process.env, now: () => new Date(),
+      lines: [{ trusted: true, kind: "database", target: "drain", environment: "preview", data: { id } }] }, target, "preview", migrations);
+    yes(!await preflight(), "preflight catches delayed jobs in the old format");
+    await held("delayed jobs in every partition");
+    for (const p of PARTITIONS.slice(0, -1)) {
+      await run(`delete from loki_queue_jobs where partition = '${p}'`);
+      await held("delayed jobs left after " + p + " drained");
+    }
+    await run("delete from loki_queue_jobs where id <> (select max(id) from loki_queue_jobs)");
+    await held("one delayed job in the old format");
+    await run("delete from loki_queue_jobs");
+    await run("delete from loki_queue_partitions where partition = 'p1'");
+    await held("missing queue partition");
+    await run("insert into loki_queue_partitions values ('p1', 2, 'v1', 0)");
+    await held("a partition whose producers are not stopped");
+    await run("update loki_queue_partitions set sealed = 1; insert into loki_queue_partitions values ('extra', 1, 'v1', 1)");
+    await held("a partition outside the approved list");
+    await run("delete from loki_queue_partitions where partition = 'extra'; alter table loki_queue_jobs enable row level security");
+    await held("row security could hide a job");
+    await run("alter table loki_queue_jobs disable row level security; insert into loki_queue_jobs (partition, schema_version, state) values ('p2', 'v9', 'delayed')");
+    await held("an unreviewed format");
+    await run("delete from loki_queue_jobs; insert into loki_queue_jobs (partition, schema_version, state) values ('p2', 'v2', 'delayed')");
+    yes(await preflight() && await drainReadiness(db, place, id, migrations), "every partition drained, one job in a reviewed format left");
+    // A producer that is still in its transaction when the drop would run: its job cannot be seen yet, and its lock holds the drop.
+    const producer = new SQL(url.replace(/\/postgres$/, "/" + id), { max: 1 });
+    try {
+      let release!: () => void, inserted!: () => void;
+      const done = new Promise<void>((r) => { release = r; }), ready = new Promise<void>((r) => { inserted = r; });
+      let open: Promise<unknown> | undefined, waited = false;
+      const racing = { ...db, drain: { ...db.drain, retire: async (...args: unknown[]) => {
+        open = producer.begin(async (tx) => {
+          await tx.unsafe("insert into loki_queue_jobs (partition, schema_version, state) values ('p3', 'v1', 'delayed')");
+          inserted();
+          await done;
+        });
+        await ready;
+        // Let go by itself too, so a retirement that waits for the producer is seen as a failure and not as a hang.
+        const let_go = setTimeout(() => { waited = true; release(); }, 3000);
+        try { return await db.drain.retire(...args); } finally { clearTimeout(let_go); release(); await open; }
+      } } };
+      attempts++;
+      const step = await applyMigrations(racing, place, id, migrations);
+      yes(!step.applied && !step.left && step.note === DRAIN_HOLD && await column() === 1, "an uncommitted old job holds the drop: " + step.note);
+      yes(!waited, "the retirement must refuse at once, never wait behind a producer");
+      holds++;
+    } finally { await producer.close(); }
+    await run("delete from loki_queue_jobs where schema_version = 'v1'");
+    // The app's login makes a queue of its own name, which its unqualified queries would reach first.
+    await app((c) => c.unsafe(`create schema "${id}"; create table "${id}".loki_queue_jobs (partition text, schema_version text)`));
+    await held("a second queue in the login's own schema");
+    await run(`drop schema "${id}" cascade`);
+    // A job committed after the retirement's transaction began, under a database whose default isolation keeps one snapshot.
+    const { postgresRehearsalDatabase } = await import(src("ship/adapters/postgres.ts"));
+    let injected = false;
+    const late = postgresRehearsalDatabase((address: string) => {
+      const real = new SQL(address, { max: 1 });
+      return new Proxy(real, { get(t, k) {
+        if (k !== "begin") { const v = Reflect.get(t, k); return typeof v === "function" ? v.bind(t) : v; }
+        return (...args: unknown[]) => {
+          const body = args.pop() as (tx: unknown) => Promise<unknown>;
+          return (t.begin as (...a: unknown[]) => Promise<unknown>).call(t, ...args, (tx: InstanceType<typeof SQL>) => body({ unsafe: async (q: string) => {
+            if (q.startsWith("lock table") && !injected) {
+              injected = true;
+              await app((c) => c.unsafe("insert into loki_queue_jobs (partition, schema_version, state) values ('p3','v1','delayed')"));
+            }
+            return tx.unsafe(q);
+          } }));
+        };
+      } });
+    });
+    await run(`alter database "${id}" set default_transaction_isolation = 'repeatable read'`);
+    attempts++;
+    const raced = await applyMigrations({ ...db, drain: { ...db.drain, retire: late.drain!.retire } }, place, id, migrations);
+    yes(injected && !raced.applied && !raced.left && raced.note === DRAIN_HOLD && await column() === 1, "a job committed just before the lock holds the drop: " + raced.note);
+    holds++;
+    await run(`alter database "${id}" reset default_transaction_isolation; delete from loki_queue_jobs where schema_version = 'v1'`);
+    attempts++;
+    const oneWay = await applyMigrations(db, place, id, [{ ...migrations[0]!, down: migrations[0]!.down + " /* do not abort */" }]);
+    yes(!oneWay.applied && oneWay.note === DRAIN_HOLD && await column() === 1, "a reversal that would be refused later holds the drop now");
+    holds++;
+    const beforeFacts = await facts(), beforeCatalog = await db.catalog(place, id);
+    attempts++;
+    const step = await applyMigrations(db, place, id, migrations);
+    yes(step.applied && step.proof.drain?.reader, step.note);
+    eq(await column(), 0, "the column is gone");
+    let refused = 0;
+    for (const [sql, said] of [["insert into loki_queue_jobs (partition, schema_version, state) values ('p0','v1','delayed')", "Retired or unapproved queue"],
+      ["update loki_queue_jobs set schema_version = 'v1'", "Retired or unapproved queue"],
+      ["delete from loki_queue_partitions where partition = 'p0'", "inventory is sealed"],
+      ["truncate loki_queue_partitions", "inventory is sealed"]] as const) {
+      try { await app((c) => c.unsafe(sql)); } catch (e) { if (String(e).includes(said)) refused++; }
+    }
+    eq(refused, 4, "old writers are refused after the drop");
+    await run("update orders set backup = 'later' where id = 1");
+    yes(!(await reverseData(db, place, step)).ok && await column() === 0, "changed data holds the reversal");
+    await run("update orders set backup = 'row 1' where id = 1");
+    const back = await reverseData(db, place, step);
+    yes(back.ok && back.how === "reversal", back.note);
+    eq(await previousReader(), readBefore, "the previous reader reads every value");
+    eq(await db.catalog(place, id), beforeCatalog, "the schema is as it was, fence removed");
+    eq(await facts(), beforeFacts, "rows as they were");
+    await app((c) => c.unsafe("insert into loki_queue_jobs (partition, schema_version, state) values ('p0','v1','delayed')"));
+    await held("after the reversal the old queue must drain again");
+    measured.push(["Server", `${version}, private loopback cluster, ${process.platform}`],
+      ["Synthetic data", `${ORDERS} rows, ${PARTITIONS.length} partitions, ${JOBS_EACH * PARTITIONS.length} delayed old-format jobs`],
+      ["Retirement attempts held", `${holds} of ${holds} that had to hold`],
+      ["Retirements applied", `1 of ${attempts} attempts`],
+      ["Old writes refused after the drop", `${refused} of 4`],
+      ["Values the previous reader got back", `${ORDERS} of ${ORDERS} (digest equal)`],
+      ["Leg wall time, 1 run", `${((Date.now() - started) / 1000).toFixed(1)} s`]);
+  });
+}, "local PostgreSQL");
 if (process.argv[4] === "--drain-only") {
   for (const line of lines) console.log(line);
+  if (measured.length) console.log(["", "Our own rehearsal on synthetic data, not a customer's.", "| measured | result |", "|---|---|",
+    ...measured.map(([name, value]) => `| ${name} | ${value} |`)].join("\n"));
   process.exit(lines.some(line => line.startsWith("FAIL")) ? 1 : 0);
 }
 

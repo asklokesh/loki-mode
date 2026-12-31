@@ -5756,8 +5756,32 @@ const c7 = () => leg("C7 a lease lost while running (the item was cancelled) tel
   eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[])[0]!.state, "cancelled", "stays cancelled");
   a.close();
 });
+// Planted defect: db/tenancy.ts restampTenants: drop the hold of a leased item: C7z (the run is never stopped).
+const c7z = () => leg("C7z a repository disconnected from its organisation while a worker runs its item: the next heartbeat stops the run and every process it started", async () => {
+  const tok = "owner-token-c7z", a = mk({ queue: true, tenancy: true, token: tok }), d = checkout("c7z"), c = cli(a, d, { LOKI_QUEUE_LEASE_SEC: "10", LOKI_CONTROL_TOKEN: tok }), stop = new AbortController();
+  ten.createOrg(a.db, { id: "beta" }); ten.addProjectRepos(a.db, { orgId: "beta", repos: ["acme/api"] });
+  await c.run(["add", "#1"]);
+  const stub = join(d, "loki-stub"); writeFileSync(stub, `#!/usr/bin/env bash\nsleep 40 >/dev/null 2>&1 &\necho $! > "${d}/gc.pid"\nwait\n`, { mode: 0o755 });
+  const real = queueCmd.makeDefaultRunner(join(d, ".loki"), stub);
+  const worker = c.run(["work", "--once"], { stop: stop.signal, runner: async (ref: string, o: Parameters<typeof real>[1]) => real(ref, o) });
+  const gc = await pidIn(join(d, "gc.pid"));
+  const gone = await call(a, "DELETE", "/v1/orgs/beta/repos?repo=acme%2Fapi", { tok, body: {} });
+  eq(gone.status, 200, JSON.stringify(gone.body));
+  // the next heartbeat is a third of the 10 s lease away, and the runner then gives the group its time to leave
+  for (let i = 0; i < 1500; i++) { try { process.kill(gc, 0); } catch { break; } await new Promise((r) => setTimeout(r, 10)); }
+  let alive = true; try { process.kill(gc, 0); } catch { alive = false; }
+  // the worker says the lease is gone once the run has ended; it then waits for more work until told to stop
+  for (let i = 0; i < 500 && !alive && !c.errs.join("").includes("its run was stopped"); i++) await new Promise((r) => setTimeout(r, 10));
+  stop.abort();
+  if (alive) try { process.kill(gc, "SIGKILL"); } catch { /* gone */ }
+  await worker;
+  ok(gc > 1 && !alive, `the run's own child ${gc} is ${alive ? "still running" : "gone"}`);
+  ok(c.errs.join("").includes("was lost (cancelled, or expired and taken); its run was stopped"), c.errs.join(""));
+  eq(((await call(a, "GET", "/v1/queue/items", { tok })).body.items as { state: string }[])[0]!.state, "queued", "held for a person, not completed");
+  a.close();
+});
 // C18, C25 and C7 spend their time waiting on a heartbeat timer and share nothing (own app, store, checkout and worker): they wait side by side.
-await Promise.all([c18(), c25(), c7()]);
+await Promise.all([c18(), c25(), c7(), c7z()]);
 // Planted defects: util/runner_work.ts runEnvOf: read the switches from env again (auth unused) and the provider from LOKI_PROVIDER: C7a loses the AWS and Claude sign-ins.
 await leg("C7a what a worker's run is started with (#955): the model sign-in stays, also a cloud one switched on in the person's Claude settings and that of a provider the item names; a deploy credential does not", async () => {
   const a = mk({ queue: true }), d = checkout("c7a"), home = join(T, "c7a-home"), seen: NodeJS.ProcessEnv[] = [];

@@ -940,8 +940,9 @@ export function deleteOrg(db: Db, o: { org: string; confirm?: string; by: string
     const folders = { removed: 0, left: [] as string[] };
     // what an assignment moved before this Hub kept a record of it cannot be told from the organisation's own: said, never guessed
     const since = db.select({ ts: actions.ts }).from(actions).where(eq(actions.kind, HISTORY_MOVED)).orderBy(actions.id).limit(1).get()?.ts ?? null;
-    const older = Number((client.query(`select count(*) as n from runs where org_id = ?${since === null ? "" : " and coalesce(julianday(coalesce(started_at, last_event_at)) < julianday(?), 1)"}`)
-      .get(...(since === null ? [o.org] : [o.org, since])) as { n: number }).n);
+    // two whole statements: each is read by the Postgres check (tests/min/fixtures/control-store.ts), and a run with no readable time counts as older
+    const older = Number(((since === null ? client.query("select count(*) as n from runs where org_id = ?").get(o.org)
+      : client.query("select count(*) as n from runs where org_id = ? and coalesce(julianday(coalesce(started_at, last_event_at)) < julianday(?), true)").get(o.org, since)) as { n: number }).n);
     const before = older === 0 ? null : since === null
       ? `Loki has no record of what any assignment moved, so it cannot tell which of its ${older} run(s) came from this Hub's owner. Deleting the organisation deletes them.`
       : `${older} of its run(s) are older than the first record of what an assignment moved. Loki cannot tell whether they came from this Hub's owner, and deleting the organisation deletes them.`;
