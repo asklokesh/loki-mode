@@ -132,8 +132,8 @@ function fill(o: Collect): Collected {
       const body = readPlain(from);
       if (!body) { left.push({ path: rel, why: "it is a link or not a regular file" }); return false; }
       if (o.kept.some((v) => body.includes(v))) { left.push({ path: rel, why: "it holds a kept secret" }); return false; }
-      // a copy that goes to an organisation is also held to the shapes of credentials; a receipt's own signature is not one
-      if (org !== null && TEXT.test(rel)) {
+      // text is also held to the shapes of credentials; a receipt's own signature is not one
+      if (TEXT.test(rel)) {
         const text = body.toString("utf8").replace(/("jwt"\s*:\s*)"eyJ[A-Za-z0-9_.-]*"/g, '$1""');
         if (redactSecrets(text) !== text) { left.push({ path: rel, why: "it holds text that looks like a credential" }); return false; }
       }

@@ -668,7 +668,7 @@ const sandboxMode = (env: Readonly<Record<string, string | undefined>>): "off" |
 /** The tier a run's sessions work at, from LOKI_OS_SANDBOX (off, auto or on; default off) and the provider. off: no OS sandbox. on: the sandbox, or
  *  refuse (a host without it is refused with the reason). auto: the sandbox when this host
  *  has it, else no OS sandbox with the reason in the line; never a silent fallback. line: what the run prints and records. */
-export function isolationTier(provider: string, env: Readonly<Record<string, string | undefined>> = process.env, avail: SandboxProbe = osSandboxAvailableOnce, ctr: ContainerProbe = containerAvailableOnce, byDefault: SessionPlace = env["LOKI_BOX_DEFAULT"] === "container" ? "container" : CLAUDE_BOUNDARY_DEFAULT): TierLine { // LOKI_BOX_DEFAULT: set by a runner or queue worker (box/open.ts)
+export function isolationTier(provider: string, env: Readonly<Record<string, string | undefined>> = process.env, avail: SandboxProbe = osSandboxAvailableOnce, ctr: ContainerProbe = containerAvailableOnce, byDefault: SessionPlace = CLAUDE_BOUNDARY_DEFAULT): TierLine {
   if (provider !== "claude" || containerAsked(env)) return containerTier(provider, env, ctr); // #828, #897: the container tier is decided on its own, never mixed with the OS sandbox
   const b = sessionBoundary(env, ctr, byDefault);
   if (b.container) return containerTier(provider, env, ctr);

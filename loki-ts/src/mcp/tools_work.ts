@@ -19,13 +19,13 @@ export interface ToolContext { askPerson?: AskPerson | undefined }
 const CONFIRM = { type: "object" as const, properties: { confirm: { type: "boolean" as const, title: "Send this answer as you", default: false } }, required: ["confirm"] };
 interface ElicitingServer {
   getClientCapabilities(): { elicitation?: { form?: unknown } | undefined } | undefined;
-  elicitInput(params: { mode: "form"; message: string; requestedSchema: typeof CONFIRM }, options: { relatedRequestId: string | number }): Promise<Asked>;
+  elicitInput(params: { mode: "form"; message: string; requestedSchema: typeof CONFIRM }, options: { relatedRequestId: string | number; timeout: number }): Promise<Asked>;
 }
 /** The way to ask the person behind one tool call, or undefined when this client offers none. */
 export function askPersonThrough(server: ElicitingServer, requestId: string | number): AskPerson | undefined {
   if (!server.getClientCapabilities()?.elicitation?.form)
     return undefined;
-  return (message) => server.elicitInput({ mode: "form", message, requestedSchema: CONFIRM }, { relatedRequestId: requestId });
+  return (message) => server.elicitInput({ mode: "form", message, requestedSchema: CONFIRM }, { relatedRequestId: requestId, timeout: 2 ** 31 - 1 }); // a person reads at their own pace: the longest a timer takes
 }
 
 export type Post = (path: string, body: Rec) => Promise<{ status: number; text: string }>;

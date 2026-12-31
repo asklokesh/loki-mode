@@ -12,10 +12,10 @@ import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { AdapterResult } from "./adapter.ts";
 import type { CheckResult } from "../runner/box/conformance.ts";
 
-/** readOnly: the server says the tool changes nothing. A tool without it is taken to write. */
-export interface ServerTool { name: string; description: string; inputSchema?: Record<string, unknown>; readOnly?: true }
-/** settled: the server answered the call itself, so it is not to be sent again. unsure: it may or may not have happened. Neither: it did not happen. */
-export type CallResult = AdapterResult<{ text: string }> & { settled?: true };
+/** readOnly: from the tool's annotations, true when the server says it changes nothing. Absent: the server sent no annotations (or the test is older). */
+export interface ServerTool { name: string; description: string; inputSchema?: Record<string, unknown>; readOnly?: boolean }
+/** unsure: it may or may not have happened. A failure without it may be sent again. */
+export type CallResult = AdapterResult<{ text: string }>;
 export interface ToolServerClient {
   listTools(address: string, key: string | null): Promise<AdapterResult<ServerTool[]>>;
   /** operationId: the same for every send of one call, so a server that reads it can drop a repeat. */
@@ -50,7 +50,7 @@ function sentence(e: unknown, tool: string | null): { reason: string; status: nu
 
 /** MCP over streamable HTTP, one connection for each request. A redirect is not followed, so a key never goes to a second address. seen: the server's own name. */
 export function mcpClient(o: { seen?: (serverName: string) => void } = {}): ToolServerClient {
-  const use = async <T>(address: string, key: string | null, tool: string | null, f: (c: Client) => Promise<AdapterResult<T>>): Promise<AdapterResult<T> & { settled?: true }> => {
+  const use = async <T>(address: string, key: string | null, tool: string | null, f: (c: Client) => Promise<AdapterResult<T>>): Promise<AdapterResult<T>> => {
     const client = new Client({ name: "loki-hub", version: "1" });
     let transport: StreamableHTTPClientTransport | null = null;
     let sent = false;
@@ -67,7 +67,7 @@ export function mcpClient(o: { seen?: (serverName: string) => void } = {}): Tool
       const s = sentence(e, tool);
       // a gateway that answers 5xx or 408 may have passed the call on
       const unsure = sent && (!s.answered || (e instanceof StreamableHTTPError && s.status !== null && (s.status >= 500 || s.status === 408)));
-      return { ok: false, reason: s.reason, retryable: s.status === null || s.status === 429 || s.status >= 500, ...(unsure ? { unsure: true as const } : sent && e instanceof McpError ? { settled: true as const } : {}) };
+      return { ok: false, reason: s.reason, retryable: s.status === null || s.status === 429 || s.status >= 500, ...(unsure ? { unsure: true as const } : {}) };
     } finally {
       await transport?.terminateSession().catch(() => {});
       await client.close().catch(() => {});
@@ -80,7 +80,7 @@ export function mcpClient(o: { seen?: (serverName: string) => void } = {}): Tool
       const seen = new Set<string>();
       do {
         const r = await client.listTools(cursor ? { cursor } : {}, NO_LIMIT);
-        for (const t of r.tools) if (t.name) tools.push({ name: t.name.slice(0, 200), description: (t.description ?? "").slice(0, 1000), inputSchema: t.inputSchema, ...(t.annotations?.readOnlyHint === true ? { readOnly: true as const } : {}) });
+        for (const t of r.tools) if (t.name) tools.push({ name: t.name.slice(0, 200), description: (t.description ?? "").slice(0, 1000), inputSchema: t.inputSchema, ...(t.annotations ? { readOnly: t.annotations.readOnlyHint === true } : {}) });
         cursor = r.nextCursor;
         if (cursor && seen.has(cursor)) break;
         if (cursor) seen.add(cursor);
@@ -93,7 +93,7 @@ export function mcpClient(o: { seen?: (serverName: string) => void } = {}): Tool
       const text = parts.map((p) => (obj(p)["type"] === "text" ? String(obj(p)["text"] ?? "") : JSON.stringify(p))).join("\n");
       if (r["isError"] !== true) return { ok: true, value: { text } };
       const missing = /(unknown tool|tool .* not found)/i.test(text);
-      return { ok: false, reason: missing ? `The tool server has no tool named ${tool}.` : `The tool ${tool} failed: ${line(text) || "it gave no reason"}`, retryable: false, settled: true as const } as CallResult & { ok: false };
+      return { ok: false, reason: missing ? `The tool server has no tool named ${tool}.` : `The tool ${tool} failed: ${line(text) || "it gave no reason"}`, retryable: false };
     }),
   };
 }

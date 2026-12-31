@@ -77,8 +77,8 @@ export function verifyFiles(folder: string): Checked {
     if (!b) problems.push(`${path} is missing`);
     else if (sha256Of(b) !== hash) problems.push(`${path} was changed`);
   }
-  // README.txt is written for a person to read and is not listed
-  for (const path of found) if (!want.has(path) && path !== SUMS && path !== "README.txt") problems.push(`${path} is not on the list`);
+  // README.txt is written for a person to read and is not listed; .DS_Store is macOS Finder's own and is never restored
+  for (const path of found) if (!want.has(path) && path !== SUMS && path !== "README.txt" && !/(^|\/)\.DS_Store$/.test(path)) problems.push(`${path} is not on the list`);
   return { ok: problems.length === 0, files: m.files.length, problems, manifest: m };
 }
 

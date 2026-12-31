@@ -2,8 +2,9 @@
 // call's own tool_calls row, whose id is the operation id, so the primary key lets one Hub claim it, on SQLite and on Postgres.
 //   unsure   sent, or being sent, with no answer that settles it: never sent again until a status read or a person says what happened
 //   allowed  done: repeated from the record
-//   failed   the server answered that it failed: repeated from the record. A call that did not reach the tool gives its id up and may be sent.
-// Two tables are optional. tool_results keeps the answer to repeat, tool_status_reads names the tool that says what happened to an operation.
+//   failed   a status read or an older row says it failed: repeated from the record. A call answered with an error, or that did not reach the tool,
+//            gives its id up and may be sent again.
+// tool_results keeps the answer to repeat, tool_status_reads names the tool that says what happened to an operation.
 import type { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import { hasTable } from "../db/migrate.ts";
