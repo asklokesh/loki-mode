@@ -126,7 +126,7 @@ _chat_run_launch() {
             return 1
             ;;
     esac
-    before_dir="$(_chat_local_run_dir)"; before_state="$(_chat_run_state "$before_dir")"
+    before_dir="$(_chat_local_run_dir 0)"; before_state="$(_chat_run_state "$before_dir")"
     _chat_run_start "$loki" "$input" < /dev/null > "$log" 2>&1 &
     pid=$!
     local wait_s="${LOKI_CHAT_START_WAIT:-15}"
@@ -139,7 +139,7 @@ _chat_run_launch() {
     while :; do
         iter=$(( iter + 1 ))
         local nd ns
-        nd="$(_chat_local_run_dir)"; ns="$(_chat_run_state "$nd")"
+        nd="$(_chat_local_run_dir "$pid")"; ns="$(_chat_run_state "$nd")"
         if [ "$ns" = "running" ] && _chat_run_is_ours "$nd" "$pid" && { { [ "$nd" != "$before_dir" ] && _chat_pidfile_live "$nd/run.pid"; } || { [ "$nd" = "$before_dir" ] && [ "$before_state" != "running" ]; }; }; then
             echo "Run started in the background (pid $pid). Output: $log"
             return 0
@@ -250,10 +250,19 @@ _chat_do() { local _rc=0; "$@" || _rc=$?; [ "$_rc" -eq 0 ] || echo "(exit $_rc)"
 
 # Newest loki start run of this repository (engine10 run dir first, then legacy session state). `internal run-dirs`
 # also names the runs that worked in a worktree of their own; without it, only the runs under this folder's .loki are seen.
-_chat_local_run_dir() {
+# With <pid of a start>, a run elsewhere that does not descend from it is passed over, so another session's later run
+# cannot hide the one just started.
+_chat_local_run_dir() { # [pid of a start]
     local root="${LOKI_DIR:-.loki}" d newest=""
-    newest="$(LOKI_USAGE_REPORTED=1 "${loki:-$(_chat_loki_bin)}" internal run-dirs </dev/null 2>/dev/null | awk '/\/runs\/e10-[^\/]*$/ { last = $0 } END { print last }')" || newest=""
-    if [ -n "$newest" ] && [ -d "$newest" ]; then echo "${newest#"$PWD"/}"; return 0; fi
+    while IFS= read -r d; do
+        [ -d "$d" ] || continue
+        d="${d#"$PWD"/}"
+        if [ -n "${1:-}" ]; then
+            case "$d" in "$root"/runs/*) ;; *) [ -f "$d/run.pid" ] && _chat_run_is_ours "$d" "$1" || continue ;; esac
+        fi
+        newest="$d"; break
+    done < <(LOKI_USAGE_REPORTED=1 "${loki:-$(_chat_loki_bin)}" internal run-dirs </dev/null 2>/dev/null | awk '/\/runs\/e10-[^\/]*$/ { a[++n] = $0 } END { while (n > 0) print a[n--] }')
+    if [ -n "$newest" ]; then echo "$newest"; return 0; fi
     newest=""
     for d in "$root"/runs/e10-*/; do [ -d "$d" ] && newest="${d%/}"; done
     echo "$newest"

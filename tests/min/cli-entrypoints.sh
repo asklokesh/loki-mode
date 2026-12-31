@@ -2448,7 +2448,11 @@ o="$(CHAT_RUN_DIRS="$CRUN" chat_fn "$CR/here" "" _chat_local_run_dir)"
 o="$(bash -c '. "$1/autonomy/lib/chat.sh"; sleep 30 & a=$!; sleep 30 & b=$!; echo "$a" > "$2/run.pid"
 for s in "$a" "$$" "$b"; do _chat_run_is_ours "$2" "$s" && printf y || printf n; done; kill "$a" "$b"' _ "$ROOT" "$CRUN" 2>/dev/null)"
 [ "$o" = yyn ] && ok "chat: a run elsewhere is this start's only when it descends from it" || bad "chat run ownership: $o"
-rm -f "$CRUN/run.pid"
+# Plant: _chat_local_run_dir takes the newest run whatever the start; another session's later run then hides this start's.
+CRUN2="$CR/other/.loki/runs/e10-2"; mkdir -p "$CRUN2"; echo 1 > "$CRUN2/run.pid"; echo "$$" > "$CRUN/run.pid"
+o="$(cd "$CR/here" && env -u LOKI_DIR CHAT_CALLS="$CR/calls" CHAT_RUN_DIRS="$CRUN"$'\n'"$CRUN2" bash -c '. "$1/autonomy/lib/chat.sh"; loki="$2"; _chat_local_run_dir "$3"' _ "$ROOT" "$CR/fake/bin/loki" "$$" 2>&1)"
+[ "$o" = "$CRUN" ] && ok "chat: another session's later run does not hide the one just started" || bad "chat run pick: $o"
+rm -f "$CRUN/run.pid"; rm -rf "$CR/other"
 seq 1 10000 > "$CRUN/plan.json"; printf 'token=ghp_%s\n' aaaaaaaaaaaaaaaaaaaaaaaa > "$CRUN/receipt.md"
 o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_attach_context)"
 case "$o" in *"=== plan.json ==="*"[cut: first 80 of 10000 lines]"*"=== receipt.md ==="*) ok "chat: a file of 10000 lines is cut, under a heading naming it" ;; *) bad "chat record cut: $o" ;; esac
