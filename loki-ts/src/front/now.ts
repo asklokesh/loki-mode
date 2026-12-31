@@ -94,7 +94,7 @@ export async function nowScreen(dir: string, cd: string | null, env: Env = proce
   } else if (n.working) lines.push(`Working: ${n.working}`, "Nothing needs you.", "", `Next: ${go("loki status --follow")}`);
   else {
     const facts = n.last === null && firstRunOpen({ env }) ? await roadFacts(env, dir) : null, road = facts ? roadNext(facts) : null, fix = road?.run && road.run !== "loki dashboard" ? road : null;
-    if (facts && !fix && !facts.inRepo && !emptyFolder(dir)) lines.push("Go to a project folder, or open the Hub:", "", "Next: loki dashboard");
+    if (facts && !fix && !facts.inRepo && !emptyFolder(dir)) lines.push("This folder is not a git repository. Go to one, or run git init here, or open the Hub:", "", "Next: loki dashboard");
     else lines.push(n.last ? `Nothing needs you. Last: ${n.last}` : fix ? fix.say : "Nothing needs you. No work was started here yet.", "", `Next: ${fix ? fix.run : go('loki "<what you want done>"')}`);
   }
   if (others.length) lines.push(`Also waiting for you in: ${others.join(", ")}`);

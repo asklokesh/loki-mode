@@ -46,10 +46,10 @@ try {
 
   const screen = (cwd: string): string => spawnSync(process.execPath, ["-e", "const n = await import(process.argv[1]); process.stdout.write(await n.nowScreen(process.cwd(), null));", join(repoRoot, "loki-ts/src/front/now.ts")], { cwd, env: machine(), encoding: "utf8" }).stdout;
   const plain = screen(outside);
-  check("loki alone in a folder that is no repository and not empty sends the person to a project or the Hub", plain === "Go to a project folder, or open the Hub:\n\nNext: loki dashboard\n", JSON.stringify(plain));
+  check("loki alone in a folder that is no repository and not empty says so and offers a repository, git init or the Hub", plain === "This folder is not a git repository. Go to one, or run git init here, or open the Hub:\n\nNext: loki dashboard\n", JSON.stringify(plain));
   for (const [name, cwd] of [["in a repository", inside], ["in an empty folder", empty]] as const) {
     const got = screen(cwd);
-    check(`loki alone ${name} still asks what you want`, got.includes('Next: loki "<what you want done>"') && !got.includes("Go to a project folder"), JSON.stringify(got));
+    check(`loki alone ${name} still asks what you want`, got.includes('Next: loki "<what you want done>"') && !got.includes("not a git repository"), JSON.stringify(got));
   }
 
   const tty = join(root, "tty.cjs");
