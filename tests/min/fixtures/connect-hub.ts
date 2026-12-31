@@ -141,8 +141,9 @@ for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"],
   say("C4 a repository a person disconnected is not connected again on its own", after.connected === 0 && !store.sources().some((s) => s.location === nine[0]), after);
   const listedAgain = await listPlace(k, dirname(nine[0]!), { dry: true });
   const row = listedAgain.rows.find((r) => r.folder === nine[0]);
-  const { listedRepos } = await import(`${cp}/server/repos.ts`);
-  say("C4 a disconnected repository is not listed", !listedRepos(db).some((r) => r.realpath === nine[0]) && listedRepos(db).length > 0, listedRepos(db).map((r) => r.name));
+  const { listedRepos, repoNames } = await import(`${cp}/server/repos.ts`);
+  // Plants: repos.ts repoNames without the disconnect filter; the filter moved into listedRepos, which stop and withdraw read.
+  say("C4 a disconnected repository is not shown, and stop still reaches its folder", !repoNames(db).includes("r0") && repoNames(db).length > 0 && listedRepos(db).some((r) => r.realpath === nine[0]), repoNames(db));
   say("C4 adding the folder that holds it leaves a disconnected repository out", row?.state === "skipped" && row.why?.startsWith("you disconnected it") === true, row);
   k.connect(nine[0]!);
   say("C4 adding it again ends the disconnect", !k.disconnected(nine[0]!) && store.sources().some((s) => s.location === nine[0]), store.sources().map((s) => s.name));

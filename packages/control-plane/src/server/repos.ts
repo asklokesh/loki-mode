@@ -53,14 +53,10 @@ export function ownCheckout(dir: string): boolean {
 }
 /** The one rule for which rows of local_repos are repositories of this computer to list: the folder is the top of a checkout of its own, is not the home folder and is
  *  not a throwaway path (LOKI_CONTROL_ALLOW_TMP=1 lifts that, as for discovery); or it has runs that name no origin_repo, whose folder name is the only name that work has
- *  (runs with an origin are listed by that origin, reposWithRuns). A throwaway path is never listed, and neither is a checkout a person disconnected. */
+ *  (runs with an origin are listed by that origin, reposWithRuns). A throwaway path is never listed. */
 export function listedRepos(db: Db, env: NodeJS.ProcessEnv = process.env): RepoRow[] {
   const unnamed = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
-  const sqlite = (db as unknown as { $client?: import("bun:sqlite").Database }).$client;
-  const store = sqlite ? new KnowledgeStore(sqlite, knowledgeDir(env), ownerOrg(db) ?? "") : null;
-  // what cannot be read is not taken as a disconnect: the folder stays listed
-  const gone = (dir: string): boolean => { try { return !!store && disconnectedCheckout(store, dir); } catch { return false; } };
-  return db.select({ sourceId: localRepos.sourceId, realpath: localRepos.realpath, name: localRepos.name }).from(localRepos).all().filter((r) => isListed(r, unnamed, env) && !gone(r.realpath));
+  return db.select({ sourceId: localRepos.sourceId, realpath: localRepos.realpath, name: localRepos.name }).from(localRepos).all().filter((r) => isListed(r, unnamed, env));
 }
 const isListed = (r: RepoRow, unnamed: ReadonlySet<string>, env: NodeJS.ProcessEnv): boolean => {
   if (env["LOKI_CONTROL_ALLOW_TMP"] !== "1" && isThrowawayPath(r.realpath)) return false;
@@ -286,9 +282,16 @@ export async function makeRemote(db: Db, gh: GhRunner, folder: string, name: str
     return no(502, "host_refused", words(out.stderr) || "The code host's tool did not make the repository.");
   } finally { makingRemote.delete(folder); }
 }
-/** Display names only, sorted and de-duplicated. */
+/** Display names only, sorted and de-duplicated, without a checkout a person disconnected. Only the shown list leaves it out: stop, withdraw and delivery
+ *  still reach every folder of listedRepos. */
 export function repoNames(db: Db, env: NodeJS.ProcessEnv = process.env): string[] {
-  return [...new Set(listedRepos(db, env).map((r) => r.name))].sort();
+  const sqlite = (db as unknown as { $client?: import("bun:sqlite").Database }).$client;
+  // with the layer off, Add could not end a disconnect, so none is applied
+  const off = /^(0|off|false|no)$/i.test((env["LOKI_KNOWLEDGE"] ?? "").trim());
+  const store = sqlite && !off ? new KnowledgeStore(sqlite, knowledgeDir(env), ownerOrg(db) ?? "") : null;
+  // what cannot be read is not taken as a disconnect: the folder stays listed
+  const gone = (dir: string): boolean => { try { return !!store && disconnectedCheckout(store, dir); } catch { return false; } };
+  return [...new Set(listedRepos(db, env).filter((r) => !gone(r.realpath)).map((r) => r.name))].sort();
 }
 
 /** GET /v1/repos. `act` is the loopback-only router; `peerIsLoopback` checks the real socket address. */
