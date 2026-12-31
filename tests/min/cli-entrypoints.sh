@@ -1048,7 +1048,7 @@ await g.buildGate(c, f); await g.testsGate(c, f); g.secretGate(c, f);
 console.log(f.found.map((x) => x.severity + " " + x.message.split(". ")[0]).join(" | "));' "$ROOT" 2>&1 | tail -1)"
 case "$vc_how" in *"Critical Build did not finish: npm run build ran past 4s"*"could not be started (exit 127)"*"Critical gitleaks could not scan a.txt (exit 1)"*) ok "VC11g a build out of time, a test command that cannot start and a scan that broke are each held and called that" ;; *) bad "VC11g gave: $vc_how" ;; esac
 git -C "$VC" checkout -q -B feat main; printf '{"scripts":{"test":"node t.js"}}\n' > "$VC/package.json"
-printf 'process.stdout.write("used sk-" + "A1b2C3d4E5f6" + "\\u200b" + "G7h8I9j0K1l2\\nMIIEpAIBAAKCAQEA\\n-----END RSA " + "PRIVATE KEY-----"); process.exit(1);\n' > "$VC/t.js"; vcc "a failing test that prints a key"
+printf 'process.stdout.write("used sk-" + "A1b2C3d4E5f6" + "\\u200b" + "G7h8I9j0K1l2 MIIEpAIBAAKCAQEA\\n-----END RSA " + "PRIVATE KEY-----"); process.exit(1);\n' > "$VC/t.js"; vcc "a failing test that prints a key"
 vcv main --no-llm >"$T/vc.tail"
 grep -q '^  blocks: High tests: tests failed (rc=1); the output is in report.md$' "$T/vc.tail" && ! grep -q 'A1b2C3d4E5f6\|G7h8I9j0K1l2\|MIIEpAIBAAKCAQEA' "$T/vc.tail" \
     && ok "VC3f the lines naming what blocks repeat nothing the test run printed" || bad "VC3f: $(grep -c . "$T/vc.tail") lines, blocker line missing or not clean"
