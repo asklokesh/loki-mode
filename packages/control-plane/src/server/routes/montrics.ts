@@ -680,7 +680,7 @@ export function mount(ctx: RouteCtx): void {
     const period = periodOf(c);
     if (period instanceof Response) return period;
     return withEnterpriseIncidentJournal(ctx, c, name, ({ scope, key, root }) =>
-      c.json({ repo: key, organization: scope.org, team: scope.team, period, ...installationDeployments(root, scope, period) },
+      c.json({ repo: `${scope.host}/${scope.repo}`, organization: scope.org, team: scope.team, period, ...installationDeployments(root, scope, period) },
         200, { "Cache-Control": "private, no-store" }));
   });
   app.get("/v1/montrics/stages", (c) => {
