@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 const root = process.argv[2] ?? process.cwd();
 const m = (f: string) => import(join(root, "loki-ts/src/measures", f));
-const { MEASURES, SIX, OUTSIDE_DEFINITIONS } = await m("defs.ts");
+const { MEASURES, SIX, STANDS, OUTSIDE_DEFINITIONS } = await m("defs.ts");
 const C = await m("compute.ts"), T = await m("types.ts");
 const { localFacts } = await m("local.ts");
 
@@ -189,6 +189,8 @@ const building = S.stageRows(one, [], [], [cost("implement", "r-impl", 1.004), c
 leg("M28 the second reader is its own part and the parts sum to the building row", building.parts.some((p: { name: string }) => p.name === "The second reader's reads") && building.parts.reduce((n: number, p: { usd: number }) => n + Math.round(p.usd * 100), 0) === Math.round(building.usd * 100), building);
 const unread = S.stageRows(one, [], [], [cost("implement", "reader:7", null)]).rows.find((r: { key: string }) => r.key === "build");
 leg("M29 a read with no price is not measured, never zero", unread.usd === null && unread.parts[0].usd === null, unread);
+const partly = S.stageRows(one, [], [], [cost("implement", "r-impl", 1), cost("implement", "reader:7", null)], [{ run: "s/o", usd: 2 }]).money_say;
+leg("M29b the money sentence says what it left out and never calls an unread pull request not merged", /1 session of delivered work had no measured cost/.test(partly) && /not known to be merged/.test(partly), partly);
 const ev = (seq: number, type: string, data: Record<string, unknown>) => ({ type, stage: type === "review.cost" ? null : "implement", seq, data });
 const read = [ev(1, "review.cost", { cost_iteration: "a", early: true, usd: 0.2 }), ev(2, "review.early", { level: "flags", usd: 0.2 }), ev(3, "review.cost", { cost_iteration: "b", early: true, usd: 0.1 }), ev(4, "review.discarded", { cost_iteration: "b" }), ev(5, "review.cost", { cost_iteration: "c", early: false, usd: 0.12 })];
 const split = S.stageRows(one, [], [], [cost("implement", "r-impl", 1), ...S.readerReads("s/r", read)]).rows;
@@ -271,6 +273,25 @@ leg("M41 rounds inside runs and later runs are one count, a run with no record i
   leg("M42 the stage rows add up to the run from the receipt or the events, saying which, and no version has a rate over nothing",
     L.receiptSplit(sha, { time: { ...body.time, total_s: 101 } }) === null && sum(with_) === 110000 && rest(with_).median_ms === 21000 && /receipt's time split for 1 of 1 run$/.test(rest(with_).note) && sum(without) === 110000 && rest(without).median_ms === 75000 && /own durations/.test(rest(without).note)
     && JSON.stringify(v) === JSON.stringify([{ version: "13.10.0", label_n: 0, verified: 0, unchecked: 0, label_rate: null, seconds_n: 0, median_s: null }, { version: "13.9.0", label_n: 2, verified: 1, unchecked: 0, label_rate: 0.5, seconds_n: 2, median_s: 20 }, { version: "13.8.0", label_n: 1, verified: 0, unchecked: 1, label_rate: 0, seconds_n: 0, median_s: null }]), [with_.rows, without.rows, v]);
+}
+{
+  // Asked and Came back. All 19 pieces were asked for in the period; p15 is lost (no end, not running), so how it stands is not known.
+  const asked = rows("asked"), stands = STANDS.map((stand: string) => [stand, asked.filter((r: any) => r.result === stand).length]);
+  leg("M44 the stands add up to asked and each stand's rows total its count", fig("asked").n === 19 && asked.length === 19
+    && JSON.stringify(stands.map((x: any) => x[1])) === JSON.stringify([1, 5, 2, 1, 0, 1, 2, 0, 0, 6, 1]) && stands.every(([stand, n]: any) => fig("asked", { stand }).n === n && rows("asked", { stand }).length === n), stands);
+  const only = (...ps: any[]) => ({ ...facts, deploys: [], pieces: ps });
+  const early = only({ ...pieces[0], asked_at: "2026-09-01T00:00:00Z" });
+  leg("M45 asked before the period and merged inside it is delivered, not asked", fig("delivered", {}, P, early).n === 1 && fig("asked", {}, P, early).n === 0, [fig("delivered", {}, P, early).n, fig("asked", {}, P, early).n]);
+  const never = only({ ...pieces[9], asked_at: null, tries: [] });
+  leg("M46 a piece with no asked_at and no try is not counted as asked, and that is said", fig("asked", {}, P, never).n === 0 && fig("asked", {}, P, never).unmeasured !== null, fig("asked", {}, P, never));
+  const withPr = (p: any, extra: Record<string, unknown>) => ({ ...p, pr: { ...p.pr, ...extra } });
+  const back = only(withPr(pieces[0], { fixed: null }), withPr(pieces[1], { fixed: true }), pieces[3]);
+  const part = fig("came_back", {}, P, only(withPr(pieces[0], { fixed: null }), withPr(pieces[2], { fixed: false })));
+  leg("M47 a revert and a later repair came back, a later repair that was not read does not, and with none counted that is not 0", part.n === 0 && part.value === null && part.text === "Not measured" && rows("came_back", {}, P, back).map((r: any) => r.id).join() === "p4,p2" && fig("came_back", {}, P, back).text === "2" && fig("came_back", {}, P, back).unmeasured !== null, rows("came_back", {}, P, back));
+  // ben has the work that was not delivered: by the old order he would come first
+  const by = (p: any, person: string) => ({ ...p, tries: p.tries.map((t: any) => ({ ...t, person })) });
+  const two = C.split(only(by(pieces[15], "ben"), by(pieces[0], "ana")), {}, P, "person", addr).map((r: any) => r.name);
+  leg("M48 the split by person is in name order", two.join() === "ana,ben", two);
 }
 const same = readFileSync(join(root, "docs/montrics.md"), "utf8") === docText();
 leg("M27 docs/montrics.md is exactly what MEASURES prints", same, "regenerate: bun tests/min/fixtures/measures.ts <root> doc > docs/montrics.md");

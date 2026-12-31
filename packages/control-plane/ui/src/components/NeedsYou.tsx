@@ -209,7 +209,36 @@ function Jobs({ n, onDone }: { n: Need; onDone: () => void }) {
 // ---- How closely to read a finished change: drawn from the server's reading; it never approves or merges, and what a person says about a wrong reading is recorded without changing it. ----
 /** The record of a kind of change, in one sentence: how often people said Loki read it wrongly. */
 export const recordSay = (r: RiskView["record"]): string => (r.calls === 0 ? "Nobody has said Loki read a change of this kind wrongly." : `People said Loki read ${r.calls} change${s(r.calls)} of this kind wrongly.`);
-export const NOTHING_LEFT_OUT = "The record names no check that was skipped.";
+/** The server's `ran` and `alone_say` of a need (server risk_reading.ts ranOf). Both are absent on an older Hub. Names, commands and reasons are a run's text. */
+type RanResult = "passed" | "failed" | "flaky" | "not_run";
+interface Ran {
+  known: boolean; counts: Record<RanResult, number>; rows: { name: string; cmd: string | null; cwd: string | null; result: RanResult; seconds: number | null; why: string | null }[];
+  cut: number; host: { red: string[]; running: string[] } | null;
+}
+type WithRan = Need & { ran?: Ran | null; alone_say?: string | null };
+const RAN_WORD: Record<RanResult, string> = { passed: "passed", failed: "failed", flaky: "flaky", not_run: "not run" };
+const hostSay = (h: Ran["host"]): string => (h === null ? "Code host checks: not read." : !h.red.length && !h.running.length ? "Code host checks: none red or still running." : [h.red.length ? `Code host checks red: ${h.red.join(", ")}.` : "", h.running.length ? `Code host checks still running: ${h.running.join(", ")}.` : ""].filter(Boolean).join(" "));
+
+/** Which checks ran and which did not: a sentence of counts, what did not pass, the passed ones folded, and one line for the code host. */
+function WasRun({ ran }: { ran: Ran }) {
+  const c = ran.counts, other = ran.rows.filter((r) => r.result !== "passed"), passed = ran.rows.filter((r) => r.result === "passed");
+  return (
+    <section className="lk-field" data-testid="was-run">
+      <h3 className="lk-label">What was run</h3>
+      {ran.known ? <p>{c.failed} failed, {c.not_run} not run, {c.flaky} flaky, {c.passed} passed.{ran.cut > 0 ? ` ${ran.cut} of them are not listed.` : ""}</p> : <p>The record does not say which checks ran.</p>}
+      {other.length > 0 ? (
+        <ul className="lk-left">{other.map((r, i) => (
+          <li key={i}>
+            <div className="lk-long"><b>{r.name}</b>: {RAN_WORD[r.result]}{r.cmd ? <pre className="lk-code">{r.cmd}</pre> : null}{r.cwd ? <p className="lk-f3 lk-sm">in {r.cwd}</p> : null}{r.why ? <p className="lk-sm">{r.why}</p> : null}</div>
+            <span />
+          </li>
+        ))}</ul>
+      ) : null}
+      {passed.length > 0 ? <details><summary>Passed checks</summary><ul className="lk-left">{passed.map((r, i) => <li key={i}><span className="lk-long">{r.name}{r.seconds !== null ? `, ${r.seconds} s` : ""}</span><span /></li>)}</ul></details> : null}
+      {ran.host?.red.length ? <Note tone="bad">{hostSay(ran.host)}</Note> : <p className="lk-f2">{hostSay(ran.host)}</p>}
+    </section>
+  );
+}
 const SAID_WORD: Record<NonNullable<RiskView["mine"]>, string> = { too_high: "You said Loki read this too high.", too_low: "You said Loki read this too low." };
 const TIER_WORD: Record<RiskView["tier"], string> = { high: "High risk", medium: "Medium risk", low: "Low risk" };
 
@@ -248,8 +277,7 @@ function Reading({ r, onDone }: { r: RiskView; onDone: () => void }) {
           <ul className="lk-left">{r.look.slice(0, 3).map((l, i) => { const at = `${l.path}${l.line ? `:${l.line}` : ""}`, h = safeHttpsHref(l.href); return <li key={i}><span>{h ? <a href={h} target="_blank" rel="noopener noreferrer">{at}</a> : at} {l.why}</span><span /></li>; })}</ul>
         </>
       ) : null}
-      <h3 className="lk-label">Not looked at</h3>
-      {r.not_checked.length > 0 ? <ul className="lk-left">{r.not_checked.map((x, i) => <li key={i}><span>{x}</span><span /></li>)}</ul> : <p className="lk-f2">{NOTHING_LEFT_OUT}</p>}
+      {r.not_checked.length > 0 ? <><h3 className="lk-label">Not looked at</h3><ul className="lk-left">{r.not_checked.map((x, i) => <li key={i}><span>{x}</span><span /></li>)}</ul></> : null}
       <details><summary>Details</summary><div className="lk-field"><p>{recordSay(r.record)}</p><WrongCall a={r.wrong_call} mine={r.mine} onDone={onDone} />{r.protect ? <p className="lk-text">{r.protect.text}</p> : null}</div></details>
     </section>
   );
@@ -341,6 +369,8 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
       {n.jobs ? <Jobs n={n} onDone={again} /> : null}
       {n.items.length > 0 && n.run ? <section className="lk-field"><h3 className="lk-label">Waiting for your yes</h3><Items n={n} onDone={finish} /></section> : null}
       {promises.length > 0 ? <section className="lk-field"><h3 className="lk-label">Promises</h3><PromiseList items={promises.map((i) => ({ text: i.what, state: "not" as const }))} /></section> : null}
+      {(n as WithRan).alone_say ? <section className="lk-field"><h3 className="lk-label">Why it waits for you</h3><p>{(n as WithRan).alone_say}</p></section> : null}
+      {(n as WithRan).ran ? <WasRun ran={(n as WithRan).ran!} /> : null}
       {n.risk ? <Reading r={n.risk} onDone={again} /> : null}
       {n.app ? <p><b>{n.app.name}</b> {n.app.folder ? <span className="lk-f3">{n.app.folder}</span> : null}</p> : null}
       {n.odd?.kind === "paused" && n.run ? <PausedPlaces source={n.run.source_id} run={n.run.run_id} places={n.odd.places} /> : null}

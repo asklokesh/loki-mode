@@ -132,7 +132,7 @@ leg(`every claude or opencode a shell or Python command starts is behind the mas
 
 // ---- who steps in when a model stops ----
 {
-  const { mkdtempSync, rmSync, readFileSync: readIt } = await import("node:fs"), { tmpdir } = await import("node:os"), { join } = await import("node:path");
+  const { mkdtempSync, rmSync, statSync, readFileSync: readIt } = await import("node:fs"), { tmpdir } = await import("node:os"), { join } = await import("node:path");
   const src = (f: string): string => `${root}/${f}`;
   const [pol, fo, co, mr, ty] = await Promise.all(["loki-ts/src/runner/router/policy.ts", "loki-ts/src/runner/provider_failover.ts", "loki-ts/src/util/company_endpoints.ts", "loki-ts/src/providers/model_routes.ts", "loki-ts/src/runner/types.ts"].map((f) => import(src(f))));
   const ladder: string[] = JSON.parse(readIt(src("providers/model_catalog.json"), "utf8")).providers.claude.model_policy.build, [weak, strong] = ladder as [string, string];
@@ -174,6 +174,9 @@ leg(`every claude or opencode a shell or Python command starts is behind the mas
   co.setPolicy(later, { org: "org-a", hosts: null, checkers: [] });
   co.keepPolicy("acme/api", { org: "org-a", hosts: null, checkers: [] }, env);
   leg("a yes an organisation took back does not come back from this machine's own file, with the Hub away too", !co.saidYesFor(host, later) && co.keptPolicy("acme/api", env)?.org === "org-a", JSON.stringify({ later, kept: co.keptPolicy("acme/api", env) }));
+  const kept = join(home, ".loki", "company-endpoints.json"), ino = statSync(kept).ino;
+  co.keepPolicy("acme/web", { org: "org-a", hosts: null, checkers: [] }, env);
+  leg("the kept endpoint list is replaced by rename, never written in place", statSync(kept).ino !== ino && co.keptPolicy("acme/api", env)?.org === "org-a", "written in place");
   const refused = (f: () => unknown): boolean => { try { f(); return false; } catch { return true; } }, { secureUrl } = await import(src("loki-ts/src/integrations/adapter.ts"));
   leg("the address where a cloud keeps a machine's keys gets no yes and no key, however it is written", refused(() => co.sayYes("169.254.169.254", env)) && refused(() => ep.sayStandInYes(db, "org-b", "169.254.169.254:80", "someone")) && ["https://169.254.169.254/x", "https://0xa9fea9fe/", "https://[fe80::1]/", "https://[::ffff:169.254.169.254]/"].every((u) => !secureUrl(u)) && secureUrl("https://git.example.com") && secureUrl("http://localhost:3000"), "169.254.169.254 was taken");
   // What a person reads: a checker that is the stand-in itself, and a run that ended because no model was left.

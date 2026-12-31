@@ -432,7 +432,7 @@ update_version_slot() {
 #
 # Deliberately excludes:
 #   - vscode-extension/package.json (DEPRECATED, see header comment)
-#   - CHANGELOG.md (handled by update-changelog.sh in step 2)
+#   - CHANGELOG.md (--ship writes its section from --notes)
 bump_all_version_files() {
     local new="$1"
     local digits='[0-9]+\.[0-9]+\.[0-9]+'
@@ -581,13 +581,6 @@ bump_all_version_files() {
 # a partially-bumped tree (some files updated on disk but left unstaged).
 RELEASE_COMMIT_FILES="VERSION SKILL.md package.json loki-ts/data/skill-guide.md docker/Dockerfile docker/Dockerfile.sandbox plugins/loki-mode/.claude-plugin/plugin.json packages/loki-seal/.claude-plugin/plugin.json server.json CLAUDE.md docs/INSTALLATION.md wiki/Home.md wiki/_Sidebar.md wiki/API-Reference.md README.md deploy/helm/autonomi/Chart.yaml deploy/helm/control-plane/Chart.yaml docs/CLI-REFERENCE.md docs/CLI-INVENTORY.md CHANGELOG.md .github/workflows/loki-issue-to-pr.yml docs/examples/loki-issue-to-pr.yml.example docs/v10/GUIDE.md .github/workflows/loki-verify-pr.yml docs/verify-pr.md"
 
-# --- Release gate ---------------------------------------------------------
-# Workflow names whose failed run at the cut SHA refuses a release. Empty: the
-# repository runs distribution workflows only. Every name here must match a
-# `name:` in .github/workflows/*.yml.
-# shellcheck disable=SC2034
-RELEASE_REQUIRED_WORKFLOWS=()
-
 # shared by both run_bump_only failure branches below -- restores
 # logs why and exits non-zero. loki-ts/dist is not tracked (the build is atomic, so
 # a failed build leaves the previous dist untouched). A build that exits 0
@@ -730,46 +723,44 @@ ship_refuse() {
 # (founder 2026-11-16), so by default no CI run is required and the check passes without
 # calling gh. With LOKI_RELEASE_CI_WORKFLOWS set, the release refuses unless the latest
 # COMPLETED run of each listed workflow on HEAD (the commit being released) succeeded. When HEAD has no completed run of any listed workflow, its parent's
-# runs decide. A run that is not success, no completed run on either commit, or a gh call that
+# runs decide. A run that is not success, a run for some listed workflows but not all, no completed run on either commit, or a gh call that
 # fails or exceeds LOKI_RELEASE_CI_TIMEOUT_S (default 30) refuses: no evidence is never green.
 # LOKI_RELEASE_CI_WORKFLOWS (comma list, default empty) names the workflows; a listed
-# workflow the repo does not have simply has no runs.
+# workflow the repo does not have (per `gh workflow list`, by name, file name or id) is left out.
 ship_ci_tmo() { if command -v timeout >/dev/null 2>&1; then timeout "$@"; elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"; else shift; "$@"; fi; }
 ship_ci_refuse() {
     log_error "SHIP_CI_NOT_GREEN: $1"
     exit 6
 }
-ship_ci_conclusions() { # ship_ci_conclusions <sha>: one "<workflow>\t<conclusion>\t<run id>" line per listed workflow with a completed run on <sha>; exit 1 when gh fails
-    local sha="$1" wf out t="${LOKI_RELEASE_CI_TIMEOUT_S:-30}" IFS=','
+ship_ci_conclusions() { # ship_ci_conclusions <sha>: one "<workflow>\t<conclusion>\t<run id>" line per listed workflow the repo has (conclusion "norun": no completed run on <sha>); exit 1 when gh fails
+    local sha="$1" wf out known t="${LOKI_RELEASE_CI_TIMEOUT_S:-30}" IFS=','
     case "$t" in '' | *[!0-9]*) t=30 ;; esac
+    known="$(cd "$ROOT_DIR" && ship_ci_tmo "$t" gh workflow list --all --limit 500 --json name,path,id --jq '.[] | .name, (.path | split("/") | last), .id' 2>/dev/null)" || return 1
     for wf in ${LOKI_RELEASE_CI_WORKFLOWS:-}; do
         wf="$(printf '%s' "$wf" | sed 's/^ *//; s/ *$//')"
         [ -n "$wf" ] || continue
-        out="$(cd "$ROOT_DIR" && ship_ci_tmo "$t" gh run list --workflow "$wf" --commit "$sha" --status completed --limit 1 --json conclusion,databaseId --jq '.[] | "\(.conclusion)\t\(.databaseId)"' 2>/dev/null)"
-        case $? in
-            0) ;;
-            *) gh_err="$(cd "$ROOT_DIR" && ship_ci_tmo "$t" gh workflow view "$wf" >/dev/null 2>&1; echo $?)"
-               [ "$gh_err" = 0 ] && return 1 # the workflow exists, so the run listing itself failed or timed out
-               continue ;; # no such workflow in this repo: no runs, not a failure
-        esac
-        [ -n "$out" ] && printf '%s\t%s\n' "$wf" "$out"
+        printf '%s\n' "$known" | grep -qixF -e "$wf" || continue # no such workflow in this repo
+        out="$(cd "$ROOT_DIR" && ship_ci_tmo "$t" gh run list --workflow "$wf" --commit "$sha" --status completed --limit 1 --json conclusion,databaseId --jq '.[] | "\(.conclusion)\t\(.databaseId)"' 2>/dev/null)" || return 1
+        printf '%s\t%s\n' "$wf" "${out:-norun}"
     done
     return 0
 }
 ship_require_ci_green() {
-    local head parent lines bad
+    local head parent lines bad missing
     if [ -z "$(printf '%s' "${LOKI_RELEASE_CI_WORKFLOWS:-}" | tr -d ' ,')" ]; then
         log_info "No CI run required (LOKI_RELEASE_CI_WORKFLOWS is empty)"
         return 0
     fi
     head="$(git -C "$ROOT_DIR" rev-parse HEAD)" || ship_ci_refuse "cannot resolve HEAD"
-    lines="$(ship_ci_conclusions "$head")" || ship_ci_refuse "gh run list failed or timed out for $head (LOKI_RELEASE_CI_TIMEOUT_S=${LOKI_RELEASE_CI_TIMEOUT_S:-30})"
-    if [ -z "$lines" ]; then
+    lines="$(ship_ci_conclusions "$head")" || ship_ci_refuse "gh workflow list or run list failed or timed out for $head (LOKI_RELEASE_CI_TIMEOUT_S=${LOKI_RELEASE_CI_TIMEOUT_S:-30})"
+    if [ -z "$(printf '%s' "$lines" | awk -F'\t' '$2 != "norun"')" ]; then
         parent="$(git -C "$ROOT_DIR" rev-parse -q --verify HEAD^ 2>/dev/null)" || ship_ci_refuse "no completed CI run on $head and it has no parent"
-        lines="$(ship_ci_conclusions "$parent")" || ship_ci_refuse "gh run list failed or timed out for $parent"
-        [ -n "$lines" ] || ship_ci_refuse "no completed CI run on $head or its parent $parent (workflows: ${LOKI_RELEASE_CI_WORKFLOWS}); push it and wait for CI"
+        lines="$(ship_ci_conclusions "$parent")" || ship_ci_refuse "gh workflow list or run list failed or timed out for $parent"
+        [ -n "$(printf '%s' "$lines" | awk -F'\t' '$2 != "norun"')" ] || ship_ci_refuse "no completed CI run on $head or its parent $parent (workflows: ${LOKI_RELEASE_CI_WORKFLOWS}); push it and wait for CI"
         head="$parent"
     fi
+    missing="$(printf '%s\n' "$lines" | awk -F'\t' '$2 == "norun" {printf "%s; ", $1}')"
+    [ -z "$missing" ] || ship_ci_refuse "no completed CI run on $head for: $missing"
     bad="$(printf '%s\n' "$lines" | awk -F'\t' '$2 != "success"')"
     [ -z "$bad" ] || ship_ci_refuse "CI is not green on $head: $(printf '%s' "$bad" | awk -F'\t' '{printf "%s=%s (run %s) ", $1, $2, $3}')"
     log_info "CI green on $head: $(printf '%s\n' "$lines" | awk -F'\t' '{printf "%s run %s ", $1, $3}')"

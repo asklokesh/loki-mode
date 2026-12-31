@@ -54,9 +54,49 @@ leg("a field link is a dependent, by file and line, and a longer name is not", d
 const unread = unreadIn(field, ["B.cls"]);
 leg("unread rows of the files and of the whole tree, each with its kind", unread.map((u: { kind: string; why: string }) => `${u.kind}:${u.why}`).join() === "salesforce:x,salesforce:y", unread);
 
+const factsOf = (name: string, script: string) => {
+  const made = tree(name, { "a.pgsql": script });
+  return readEstate(made.dir, made.files).systems.find((s: { kind: string }) => s.kind === "sql").facts;
+};
+const altered = factsOf("altered", "CREATE TABLE a (y int); ALTER TABLE b ADD CONSTRAINT c CHECK (1=1); SELECT * FROM a WHERE EXISTS (SELECT 1 FROM b WHERE y=1);\n");
+leg("a table seen only in ALTER is not fully listed: an outer column is not claimed", !altered.links.some((l: { to: string; certain: boolean }) => l.to === "A.Y" && l.certain), altered.links);
+const added = factsOf("added", "ALTER TABLE b ADD x int, y int;\nALTER TABLE d ADD COLUMN x int, ADD COLUMN y int, ENGINE=InnoDB;\nALTER TABLE e ADD id int, owner varchar(50), created datetime;\n");
+const addedNames = added.fields.map((f: { unit: string; name: string }) => `${f.unit}.${f.name}`.toUpperCase()).join();
+leg("ALTER TABLE ADD reads every added column", addedNames === "B.X,B.Y,D.X,D.Y,E.ID,E.OWNER,E.CREATED", addedNames);
+const dump = factsOf("dump", "CREATE TABLE b (y text);\nCOPY public.b (y) FROM stdin;\no'brien; DELETE FROM b;\n\\.\nCOPY public.b (y) FROM stdin;\n1\n\\.\nCREATE VIEW v AS SELECT y FROM b;\n");
+leg("COPY data rows are not read as SQL, and lines after them keep their number", dump.unread.every((u: { why: string }) => u.why.includes("COPY")) && !dump.links.some((l: { kind: string }) => l.kind === "writes") && dump.units.some((u: { id: string; line: number }) => u.id === "V" && u.line === 8), dump);
+
 sql.read = () => { throw new Error("boom\nsecond line"); };
 const stopped = readEstate(two.dir, two.files).systems.find((s: { kind: string }) => s.kind === "sql");
 leg("a reader throws: its kind, no facts, one row with the first line", JSON.stringify(stopped?.facts) === JSON.stringify({ units: [], links: [], fields: [], unread: [{ file: ".", line: null, why: "the sql reader stopped: boom" }] }), stopped);
 const after = takeInventory(two.dir, "0".repeat(40));
 const text = inventoryText(after);
 leg("a reader that stopped is not read, never 0, and the other still is", /^System sql: not read$/m.test(text) && /^System salesforce: [1-9]/m.test(text) && after.systems?.find((s: { kind: string }) => s.kind === "sql")?.units === null && after.not_read.includes("sql: .: the sql reader stopped: boom"), text);
+
+type Row = { from: string; to: string; line: number; certain: boolean; id: string; file: string; why: string };
+const readOf = (name: string, content: Record<string, string>): { units: Row[]; links: Row[]; unread: Row[] } => {
+  const t = tree(name, content);
+  return readEstate(t.dir, t.files).systems[0]?.facts ?? { units: [], links: [], unread: [] };
+};
+const sfdx = { "sfdx-project.json": '{"packageDirectories":[{"path":"app","default":true}]}\n' };
+
+const sf = readOf("sf", {
+  ...sfdx,
+  "app/classes/Q.cls": "public class Q {\n  void run() {\n    List<CaseComment> a = [SELECT Parent.Name FROM CaseComment];\n    List<Account> b = [SELECT Parent.Site FROM Account];\n  }\n}\n",
+  "app/aura/Panel/Panel.cmp": '<aura:component controller="acme.AccountController">\n</aura:component>\n',
+  "app/aura/Local/Local.cmp": '<aura:component controller="c.Q">\n</aura:component>\n',
+  "app/lwc/pane/pane.js": 'const slashes = /^\\/*/;\nimport run from "@salesforce/apex/Q.run";\n',
+  "app/pages/Big.page": " ".repeat(2_000_001),
+});
+const linked = (to: string): boolean => sf.links.some((l) => l.to === to);
+leg("salesforce: Parent is the own object only where the standard says so", !linked("object:CaseComment.Name") && linked("object:Account.Site") && sf.unread.some((u) => u.why.includes("CaseComment.Parent")), sf);
+leg("salesforce: a namespaced controller of another package is unread, not a class", !linked("apex:acme") && sf.unread.some((u) => u.why.startsWith("managed package acme")) && sf.links.some((l) => l.from === "aura:Local" && l.to === "apex:Q"), sf);
+leg("salesforce: a regex literal does not start a comment", sf.links.some((l) => l.from === "lwc:pane" && l.to === "apex:Q"), sf);
+leg("salesforce: a page too large to read is named", sf.unread.some((u) => u.file === "app/pages/Big.page"), sf.unread);
+
+const sap = readOf("sap", {
+  ".abapgit.xml": "<x/>\n",
+  "src/zcl_a.clas.abap": "CLASS zcl_a IMPLEMENTATION.\n  METHOD one.\n    DATA lo TYPE REF TO zcl_old.\n    lcl_helper=>go( ).\n  ENDMETHOD.\n  METHOD two.\n    DATA(lo) = NEW zcl_b( ).\n    lo->go( ).\n  ENDMETHOD.\nENDCLASS.\n",
+});
+leg("abap: a local class of another include is unread, not an invented unit", !sap.units.some((u) => u.id === "class:LCL_HELPER") && !sap.links.some((l) => l.to === "class:LCL_HELPER") && sap.unread.some((u) => u.why.includes("LCL_HELPER")), sap);
+leg("abap: an inline DATA( keeps its own type beside an earlier one of the name", sap.links.some((l) => l.to === "class:ZCL_B" && l.line === 8), sap.links);

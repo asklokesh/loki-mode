@@ -44,6 +44,7 @@ loki control serve
 - Every Hub on one database needs the same `LOKI_CONTROL_TOKEN` and the same trusted receipt keys, so each judges a run the same way.
 - With Helm: `--set database.existingSecret=<secret with LOKI_CONTROL_DB> --set replicas=2`. No pod then mounts the volume claim; add
   `--set persistence.enabled=false` on a new install, and on an older one only once the file is copied, since Helm then deletes the claim and the file in it.
+- Every Hub on one database needs the same secrets key (`LOKI_SECRET_HOME`): with Helm, `--set secretHome.existingClaim=<ReadWriteMany claim>`.
 - What stays with one Hub: a checkout belongs to the machine it is on, so stop, retry and steer of a run work on the Hub of that machine or through the work
   queue.
 - Back it up as you do your other databases.
@@ -116,11 +117,13 @@ EFS volume, the token from Secrets Manager).
 
 ## Copies, restores and upgrades
 
-- Copy the Hub before an upgrade: `loki control backup <file>`. Add `--with-keys` to copy the keys handed over in Settings too; the copy does not hold receipts, logs or pictures that runners sent. For a Hub on a database server, take the copy with that server's own dump tool. A Hub of this
+- Copy the Hub before an upgrade: `loki control backup <file>`. Add `--with-keys` to copy the keys handed over in Settings too; the database file itself does not hold receipts, logs or pictures that runners sent; they are copied beside it. For a Hub on a database server, take the copy with that server's own dump tool. A Hub of this
   version or later refuses to start on a store whose layout a later version has migrated. Earlier versions do not check, so to go back, restore the copy; do not start an older version on the upgraded store.
 - `loki control restore <file>` puts a copy back with the Hub stopped. For a Hub on a database server, load the dump with that server's own tool, then run
   `loki control restore --loaded` with every Hub stopped, before any of them starts. It ends the loaded sign-ins and tokens and holds the queue until a person
   lifts the stop.
+- A copy of the whole Hub or of one organisation puts receipts, logs, pictures and proof pages in `<file>.files`, with a list of what was left out.
+  `loki control backup <file> --check` checks it offline, as does `sha256sum -c SHA256SUMS` in that folder. `--files-only` writes that folder alone.
 - An organisation copy (`loki control backup <file> --org <id>`) carries its directory, run history, spend caps, team pools, budget amounts set aside, model
   endpoints, stops, retention, the notes and answers given to runs, and its queue items, grants and knowledge (live work and grants are ended or held). It
   carries no sessions, tokens or campaigns. An older archive still restores and prints what it does not carry. Restore it into a separate offline SQLite

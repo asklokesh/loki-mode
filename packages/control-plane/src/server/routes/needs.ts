@@ -4,6 +4,7 @@
 //
 // Nothing is answered here. A question is answered, and an item approved, on the routes team chat and the tracker use (POST .../answer, POST .../decisions,
 // loki-ts features/runner_entry.ts), so an answer reaches the run the same way from every place.
+import { goalConflictNeeds } from "./backlog.ts";
 import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry.ts";
 import { canStart } from "./start.ts";
 import { maySayYes, yesIsSaid } from "./providers.ts";
@@ -25,7 +26,7 @@ import { productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
 import { folderOf } from "../lines_keeper.ts";
 import { blockedCard } from "../answer.ts";
 import { isAgentActor } from "../agent_actor.ts";
-import { riskOf, sayWrong, type RiskView } from "../risk_reading.ts";
+import { ranOf, riskOf, sayWrong, type RanView, type RiskView } from "../risk_reading.ts";
 import { clean } from "./decisions.ts";
 import { currentActor, personKey } from "../auth.ts";
 import { noNewStart, resultLines, type ResultLines } from "../result_lines.ts";
@@ -51,6 +52,7 @@ import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
 import { endpointRefusal, setPolicy } from "../../../../../loki-ts/src/util/company_endpoints.ts";
 import { policyFor } from "../../db/endpoints.ts";
 import { stoppedFor } from "../stopper.ts";
+import { agreementOwner, standingOf, type Agreement, type Readings } from "../../../../../loki-ts/src/plan/agreement_standing.ts";
 import { closedNothing } from "./backlog.ts";
 import { wideNeeds } from "./wide.ts";
 import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, SIGN_IN_COMMAND, checkReads, checksFor, checkSay, uniqueAckRun, type AppRef, type Odd, type PrChecks } from "./work.ts";
@@ -106,6 +108,10 @@ export interface Need {
   left_out?: { repo: string; name: string; why: string }[];
   /** What the verify stage stored as its reading of the change; null when the need has no finished run or the run has no stored reading. */
   risk: RiskView | null;
+  /** The checks its run recorded; absent for a need with no run, null when this viewer may not read the run. */
+  ran?: RanView | null;
+  /** An approval: what the merge policy of its repository says about this kind of change; null when the kind or the repository is not known. */
+  alone_say?: string | null;
   /** The group of the queue it stands in (needsQueue): the one order every page reads. */
   group?: NeedGroup;
   /** Alike changes that wait for a yes: one owner and one kind of change, only a kind the merge policy allows by rule for that repository. */
@@ -138,7 +144,7 @@ export const GROUP_WORDS: Readonly<Record<NeedGroup, string>> = { harm: "Could c
 export interface NeedJob { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "ack_incident" | "escalate_incident" | "repair" | "yes_host" | "no_host" | "back_host";
+  id: "narrow" | "first_a" | "first_b" | "keep_both" | "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "ack_incident" | "escalate_incident" | "repair" | "yes_host" | "no_host" | "back_host";
   label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
@@ -339,6 +345,8 @@ async function aloneKinds(key: string, dir: string): Promise<AloneKind[]> {
   aloneRead.set(dir, { stamp, at: Date.now(), kinds });
   return kinds;
 }
+/** What aloneKinds read last for this folder; undefined when it was not read. */
+function aloneKept(dir: string): AloneKind[] | undefined { return aloneRead.get(dir)?.kinds; }
 const NO_NOTE_CONFIRM = "The note is removed. Runs never read it.";
 /** One card for each note that waits for a yes. The words are a reviewer's: data, shown as text, and a yes or a no counts only for the words shown. */
 export function needsOfNotes(repo: string, notes: readonly ReviewNote[]): Need[] {
@@ -613,6 +621,25 @@ function incidentNeeds(ctx: RouteCtx, actor: ReturnType<typeof currentActor>, he
   return out;
 }
 
+/** What a goal read gives this: the agreement is there only when the server could read it. */
+interface AgreementGoal { program_id: string; goal: string; repo: string; origin: string | null; start_agreement?: Agreement | null; bucket?: string; wanted?: string }
+
+/** The Needs you card for a goal whose agreed deadline has passed or is at risk, or null. The shape is one Need (server routes/needs.ts). */
+function agreementNeed(g: AgreementGoal, now: number, readings: Readings = {}): Need | null {
+  // a finished or stopped goal asks nothing of anyone
+  if (!g.start_agreement || g.bucket === "delivered" || g.bucket === "history" || g.wanted === "stopped") return null;
+  const s = standingOf(g.start_agreement, now, readings);
+  if (s.state !== "passed" && s.state !== "at_risk") return null;
+  const link = `#goal/${encodeURIComponent(g.program_id)}`;
+  return {
+    id: `goal:${g.program_id}:deadline`, kind: "hold" as const, title: g.goal, repo: g.origin ?? g.repo, at: null, link, why: s.reason,
+    run: null, question: null, items: [], pr_url: null, lines: null, odd: null, steps: [], app: null, risk: null,
+    goal: { program_id: g.program_id, repo: g.repo, run_id: null, lines: [] },
+    owner: agreementOwner(g.start_agreement),
+    actions: [{ id: "open" as const, label: "Open the goal", primary: true, method: "LINK" as const, path: link, body: null, ask: [], confirm: null, instead: null }],
+  };
+}
+
 export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0], f: NeedsFilter = {}, now = Date.now()): NeedsQueue {
   const { db } = ctx, actor = currentActor(), canAct = ownerHere(ctx, c), view = ownView();
   syncWork(db);
@@ -660,9 +687,12 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
     const goals = goalsSeenBy(ctx, c).filter((g) => g.bucket === "needs" && (!f.repo || goalInRepo(g, f.repo)));
     const cards: { n: Need; due: string | null }[] = [
       ...goals.flatMap((g) => needsOfGoal(g, card).map((n) => ({ n, due: n.id.endsWith(":plan") ? text((g as { plan_until?: unknown }).plan_until) : null }))),
+      // every goal, whatever list it is on: a running goal can miss its deadline
+      ...goalsSeenBy(ctx, c).filter((g) => !f.repo || goalInRepo(g, f.repo)).flatMap((g) => { const n = agreementNeed(g as unknown as AgreementGoal, now); return n ? [{ n, due: null }] : []; }),
       ...deploys.map((n) => ({ n, due: null })), ...deliveryNeeds(ctx).map((n) => ({ n, due: null })), ...jobs.map((n) => ({ n, due: null })), ...wideNeeds(ctx, actor).map((n) => ({ n, due: null })), ...needsOfWatch(ctx, actor, canAct || actsFromAway(ctx)).map((n) => ({ n, due: null })),
       ...(ctx.sqlite ? holeCards(ctx.sqlite, view, now) : []).map((n) => ({ n, due: null })),
       ...proposalNeeds(ctx, actor).map((n) => ({ n, due: null })),
+      ...goalConflictNeeds(ctx, c).filter((n) => !f.repo || sameRepo(n.repo, f.repo)).map((n) => ({ n, due: null })),
       ...incidentNeeds(ctx, actor, ctx.peerIsLoopback(c), now).map((n) => ({ n, due: null })),
     ];
     for (const { n, due } of cards) {
@@ -782,6 +812,16 @@ function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][n
     else n = { ...base, kind: x.waiting?.on === "review" ? "approval" : "hold", actions: full };
   }
   n.actions = worded(n.actions);
+  // read from what aloneKinds last kept (readDeliveries), behind the same gate as the cards about merging alone (aloneNeeds)
+  const who = currentActor();
+  if (n.kind === "approval" && x.origin_repo && mayAllowAlone() && (!who || who.kind === "owner" || (who.repos === null && tenantOf(db, x.origin_repo.split("/").slice(-2).join("/")) === who.orgId))) {
+    const at = repositories(ctx.repoDir, null).find((r) => sameRepo(r.key, x.origin_repo!) || sameRepo(x.origin_repo!, r.key));
+    const files = at ? diffStatFor(db, run.source_id, run.run_id)?.files : undefined;
+    const category = files?.length ? categoryOf(files.map((f) => f.path)) : null;
+    const kind = at && aloneKept(at.dir)?.find((k) => k.category === category);
+    // a kind that merges alone is not why this one waits, so its policy sentence is not offered as the reason
+    n.alone_say = kind && !(kind.allowed && kind.record.meets && kind.github_app_id) ? kind.say : null;
+  }
   const one = o.canAct ? mergeOne(ctx, x, row, !!held) : null;
   if (one) { const after = n.actions.findIndex((a) => a.id === "open_pr"); n.actions.splice(after < 0 ? n.actions.length : after + 1, 0, one); }
   if (row.harm === "secret") {
@@ -996,6 +1036,7 @@ export function mount(ctx: RouteCtx): void {
     // a need with a finished run and a stored reading is a change to look at: the reading is read, never decided here
     const rank = (n: Need): number => (n.risk ? TIER_RANK[n.risk.tier] * 2 + (n.risk.reading === "look" ? 0 : 1) : 99);
     for (const n of out) if (n.run && n.lines !== null) n.risk = riskOf(db, n.run.source_id, n.run.run_id, n.pr_url, actor);
+    for (const n of out) if (n.run) n.ran = ranOf(db, n.run.source_id, n.run.run_id, n.pr_url, actor);
     const changes = first ? out.filter((n) => n.risk).sort((x, y) => rank(x) - rank(y) || (y.at ?? "").localeCompare(x.at ?? "")) : [];
     const odd = first ? out.filter((n) => n.group === "harm" && n.odd).map((n) => ({ ...n, id: `odd:${n.id}` })) : [];
     const next = offset + PAGE < queue.slots.length ? Buffer.from(JSON.stringify({ o: offset + PAGE })).toString("base64url") : null;

@@ -31,6 +31,9 @@ export function readEstate(root: string, files: readonly string[]): Estate {
   return { systems };
 }
 
+/** Whether a reader of one of the systems in `e` would open this file. */
+export const claimedIn = (e: Estate, file: string): boolean => READERS.some((r) => e.systems.some((s) => s.kind === r.kind) && r.claims(file));
+
 export function unitsIn(e: Estate, files: readonly string[]): EstateUnit[] {
   const wanted = new Set(files);
   return e.systems.flatMap((s) => s.facts.units.filter((u) => wanted.has(u.file)));

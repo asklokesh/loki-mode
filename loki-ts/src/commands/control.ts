@@ -17,8 +17,10 @@ import { listSinks, putSink, removeSink } from "../../../packages/control-plane/
 import { compareOutbound, exportLines, goalTrailLines, isFormat, isGoalId, outboundLines } from "../../../packages/control-plane/src/server/audit_export.ts";
 import { copyStore } from "../../../packages/control-plane/src/db/pg.ts";
 import { parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
-import { ensureOwnerTenant, pinnedElsewhere, runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
+import { ensureOwnerTenant, pinnedElsewhere, runTenancyCommand, tenancyOn, TENANCY_USAGE, tokenExpired } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { installRoot } from "../util/paths.ts";
+import { parseOnce, signedRecordProblem } from "../util/receipt_signer.ts";
+import { createPublicKey, type KeyObject } from "node:crypto";
 import { suggestWord } from "../cli/registry.ts";
 import { registeredCheckouts, repoRecord, withGate } from "../util/repo_record.ts";
 import { folderLockPath, inContainer, processStartTime, runLockOn } from "../util/run_pid.ts";
@@ -63,6 +65,8 @@ Commands:
                                  Send a test notice through each channel that is set (webhook, email, slack, teams, desktop); exit 0 only when one arrived and none failed
   audit stream add NAME --to https://...|syslog+tls://HOST:PORT | list | remove NAME
                                  Send the same records to your security team's system as they come (also: loki audit stream)
+  audit check FILE [--pubkey PEM]
+                                 Check the signature of a saved access statement and print its counts (run as: loki control audit check)
   copy --to postgres://USER@HOST/DB [--db PATH]
                                  Copy this Hub's file store into an empty Postgres database, for a team (every row, in one step; the file stays)
   stop                           Stop the running control plane (PID from ~/.loki/control/instance.json, verified via /health); it stays
@@ -1996,10 +2000,42 @@ function networkFile(path: string): Record<string, unknown> {
   } finally { closeSync(fd); }
 }
 
+/** `loki audit check FILE` (run as `loki control audit check`): does the signature of a saved access statement hold, and if so, what it counts.
+ *  Offline. Exit 0 holds; 1 edited, unsigned, unknown key or not a statement; 2 usage. */
+function auditCheck(args: string[], out: (s: string) => void): number {
+  const usage = "Usage: loki audit check FILE [--pubkey PEM]   (run as: loki control audit check)\n";
+  const err = (m: string): number => { process.stderr.write(`loki audit check: ${m}\n${usage}`); return 2; };
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) { out(usage); return 0; }
+  const [file, opt, pem, ...more] = args;
+  if (!file || file.startsWith("-")) return err("name the file to check");
+  if (opt !== undefined && (opt !== "--pubkey" || !pem || more.length)) return err(opt === "--pubkey" && !pem ? "--pubkey needs a value" : "unknown argument");
+  let text: string, key: KeyObject | undefined;
+  try { text = readFileSync(file, "utf8"); } catch { return err(`cannot read ${file}`); }
+  try { key = pem ? createPublicKey(readFileSync(pem)) : undefined; } catch { return err(`cannot read a public key from ${pem}`); }
+  const no = (why: string): number => { out(`The signature does not hold: ${why}\n`); return 1; };
+  let rec: Record<string, unknown>;
+  try { rec = parseOnce(text, file) as Record<string, unknown>; } catch (e) { return no(`the file is damaged (${(e as Error).message.split("\n")[0]})`); }
+  if (!rec || typeof rec !== "object" || Array.isArray(rec) || rec["schema"] !== "loki.access_statement/1") return no("this is not an access statement");
+  const problem = signedRecordProblem(rec, "access statement", key);
+  if (problem) return no(problem);
+  const at = Date.parse(String(rec["made_at"]));
+  const count = <T>(part: unknown, say: (rows: T[]) => string): string =>
+    Array.isArray(part) ? say(part as T[]) : `not read: ${(part as { unread?: unknown } | null | undefined)?.unread ?? "missing from the file"}`;
+  const people = count<{ role: string }>(rec["people"], (rows) => {
+    const by = new Map<string, number>();
+    for (const p of rows) by.set(p.role, (by.get(p.role) ?? 0) + 1);
+    return [...by].map(([role, n]) => `${role} ${n}`).join(", ") || "0";
+  });
+  const keys = count<{ revoked_at: string | null; expires_at: string | null }>(rec["keys"], (rows) => String(rows.filter((k) => !k.revoked_at && !tokenExpired(k.expires_at, at)).length));
+  out(`The signature holds.\nOrganisation: ${String(rec["org"])}, made ${String(rec["made_at"])}\nPeople by role: ${people}\nActive keys: ${keys}\nStops: ${count(rec["stops"], (rows) => String(rows.length))}\n`);
+  return 0;
+}
+
 /** `loki control audit export` (#850): from the Hub at LOKI_CONTROL_URL when one is named, else from this machine's store, which is only read. */
 export async function auditExport(args: string[], env: NodeJS.ProcessEnv, out: (s: string) => void = (s) => void process.stdout.write(s)): Promise<number> {
-  const usage = "Usage: loki audit export [--since ISO_DATE] [--format jsonl|csv] [--org ID] [--db STORE]\n       loki audit export --goal ID [--format jsonl|csv] [--org ID] [--db STORE]\n       loki audit export --outbound --org ID --db FILE [--since ISO_DATE]\n       loki audit export --outbound --org ID --db FILE --since ISO_DATE --until ISO_DATE --network-log FILE --allowlist FILE\n", err = (m: string): number => { process.stderr.write(`loki audit export: ${m}\n`); return 2; };
+  const usage = "Usage: loki audit export [--since ISO_DATE] [--format jsonl|csv] [--org ID] [--db STORE]\n       loki audit export --goal ID [--format jsonl|csv] [--org ID] [--db STORE]\n       loki audit export --outbound --org ID --db FILE [--since ISO_DATE]\n       loki audit export --outbound --org ID --db FILE --since ISO_DATE --until ISO_DATE --network-log FILE --allowlist FILE\n       loki audit check FILE [--pubkey PEM]   (run as: loki control audit check)\n", err = (m: string): number => { process.stderr.write(`loki audit export: ${m}\n`); return 2; };
   if (args[0] === "stream") return auditStream(args.slice(1), env);
+  if (args[0] === "check") return auditCheck(args.slice(1), out);
   if (args[0] !== "export") { process.stderr.write(`${usage}       loki audit stream add|list|remove\n`); return 2; }
   if (args.length === 2 && (args[1] === "--help" || args[1] === "-h")) { out(usage); return 0; }
   const outbound = args[1] === "--outbound";

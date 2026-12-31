@@ -97,7 +97,7 @@ export function reconcile(prev: readonly Finding[], scan: ScanRecord, rule: Rule
       direct: pk.some((x) => x.direct === true) ? true : pk.length > 0 && pk.every((x) => x.direct === false) ? false : null,
       dev: pk.some((x) => x.dev === false) ? false : pk.length > 0 && pk.every((x) => x.dev === true) ? true : null,
       via: sortUniq(pk.flatMap((x) => x.via)),
-      exploited: ex ? { added: ex.added, due: [ex.due, ...ids.map((i) => scan.exploited[i]?.due ?? null)].filter((d): d is string => d !== null).sort(lt)[0] ?? null } : null,
+      exploited: ex ? { added: ex.added, due: [ex.due, ...ids.map((i) => scan.exploited[i]?.due ?? null)].filter((d): d is string => d !== null).sort(lt)[0] ?? null } : Object.keys(scan.exploited).length ? null : p?.exploited ?? null, // no list at all: it did not answer, so what was known stays
       first_seen: p ? p.first_seen : scan.at, last_seen: scan.at, judged: true, gone_at: null, gone_commit: null,
       back: Math.max(0, ...hits.map((x) => x.back)) + (p && p.gone_at !== null ? 1 : 0),
       rule_sha: p ? p.rule_sha : rule ? ruleSha(rule) : null,

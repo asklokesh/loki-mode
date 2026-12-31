@@ -15,7 +15,7 @@ const installed = (dir: string, deps: Record<string, string>): void => { for (co
 const answer = (extra: Record<string, unknown> = {}): string => JSON.stringify({ advisories: [{ ids: [ID], ecosystem: "npm", name: "lodash", versions: ["4.17.15"], fixed: ["4.17.21"], severity: "high" }, { ids: [OTHER], ecosystem: "npm", name: "lodash", versions: ["4.17.20"], fixed: ["4.17.21"], severity: "high" }, { ids: ["CVE-2019-3333"], ecosystem: "npm", name: "other", versions: ["1.0.0"], fixed: ["1.0.1"], severity: "low" }], ...extra });
 const FIX = `Fix: ${JSON.stringify([[ID, "npm", "lodash", "package-lock.json"]])}\nKnown to come with it: []`;
 let n = 0;
-interface Opt { base?: Record<string, string>; head?: Record<string, string> | null; task?: string | null; also?: Record<string, string>; scan?: Record<string, unknown>; install?: { needed: boolean; fresh: boolean; ok: boolean }; checks?: boolean; noInstalled?: boolean; unlisted?: boolean }
+interface Opt { base?: Record<string, string>; head?: Record<string, string> | null; task?: string | null; also?: Record<string, string>; scan?: Record<string, unknown>; install?: { needed: boolean; fresh: boolean; ok: boolean }; checks?: boolean; noInstalled?: boolean; unlisted?: boolean; env?: Record<string, string> }
 async function run(o: Opt): Promise<{ b: Awaited<ReturnType<typeof holeProof>>; cands: number }> {
   const dir = join(work, `r${n++}`); rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true });
   git(dir, "init", "-q"); git(dir, "config", "user.email", "a@b.c"); git(dir, "config", "user.name", "t");
@@ -26,7 +26,7 @@ async function run(o: Opt): Promise<{ b: Awaited<ReturnType<typeof holeProof>>; 
   for (const [f, t] of Object.entries(o.also ?? {})) { put(dir, f, t); changed.push(f); }
   const stand = join(work, `s${n}.json`); writeFileSync(stand, answer(o.scan ?? {}));
   const task = o.task === undefined ? FIX : o.task;
-  const b = await holeProof({ repoDir: dir, base, task, changed, install: o.install ?? { needed: true, fresh: true, ok: true }, rule: null, env: { ...process.env, LOKI_HOLE_SCANNER: "standin", LOKI_HOLE_STANDIN: stand }, checks: { green: o.checks ?? true } });
+  const b = await holeProof({ repoDir: dir, base, task, changed, install: o.install ?? { needed: true, fresh: true, ok: true }, rule: null, env: { ...process.env, LOKI_HOLE_SCANNER: "standin", LOKI_HOLE_STANDIN: stand, ...o.env }, checks: { green: o.checks ?? true } });
   return { b, cands: b ? holeCandidates(b).length : -1 };
 }
 const row = (name: string, good: boolean, detail: string): void => console.log(`ROW ${name}: ${good ? "ok" : `FAIL ${detail}`}`);
@@ -47,6 +47,20 @@ await want("the installed packages differ from the lockfile", { noInstalled: tru
 await want("a direct package moved that no step asked for", { base: { lodash: "4.17.15", other: "1.0.0" }, head: { lodash: "4.17.21", other: "1.0.1" } }, "NOT_PROVEN", false, /moved/);
 await want("a version went down", { base: { lodash: "4.17.15", other: "1.0.1" }, head: { lodash: "4.17.21", other: "1.0.0" } }, "NOT_PROVEN", false, /went down|moved/);
 await want("the repository has no check that ran green", { checks: false }, "NOT_PROVEN", false, /nothing shows/);
+{
+  const prog = join(work, "silent.ts"), hole = { group: ID, ids: [ID], severity: "high", ecosystem: "npm", name: "lodash", version: "4.17.15", file: "package-lock.json" };
+  writeFileSync(prog, `await Bun.stdin.text(); console.log(${JSON.stringify(JSON.stringify({ head: { holes: [], reads: [] }, base: { holes: [hole], reads: [] } }))});`);
+  await want("a scanner program that says it read no file shows nothing gone", { env: { LOKI_HOLE_SCANNER: "command", LOKI_HOLE_COMMAND: `'${process.execPath}' '${prog}'` } }, "NOT_PROVEN", false, /not read in full/);
+}
+{
+  const { isManifestPath } = await import("../../../loki-ts/src/supply/supply_guard.ts");
+  row("a requirements file kept in a requirements folder is a dependency file", isManifestPath("requirements/base.txt") && !isManifestPath("docs/base.txt"), "not matched");
+}
+{
+  const { readDeps, privateNames } = await import("../../../loki-ts/src/supply/lock_read.ts");
+  const r = readDeps([{ path: "requirements.txt", text: "-rdeps.txt\n" }], await privateNames("/nonexistent", { HOME: process.env.HOME }, null, { goEnv: {} }));
+  row("an include written without a space is not an empty requirements file", r.reads[0]?.state !== "read", JSON.stringify(r.reads));
+}
 {
   const { b, cands } = await run({ also: { "src/login.ts": "export const a = 2;\n" } });
   row("a bump and a login edit: the scan hands in no check", b !== null && b.stands && !b.only_dependency_files && cands === 0, JSON.stringify({ stands: b?.stands, only: b?.only_dependency_files, cands }));

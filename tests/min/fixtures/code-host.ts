@@ -189,7 +189,7 @@ for (const kind of ["gitlab", "forgejo"] as const) for (const r of (await runHos
 
 // registry
 const says = await codeHostSays("/srv/git/r.git");
-say(codeHost("/srv/git/r.git").system === "git" && codeHost("https://github.com/o/r.git").system === "github" && CODE_HOSTS.length === 4, "registry: a remote nobody owns gets plain git, github.com gets github");
+say(codeHost("/srv/git/r.git").system === "git" && codeHost("https://github.com/o/r.git").system === "github" && CODE_HOSTS.length === 6, "registry: a remote nobody owns gets plain git, github.com gets github");
 say(says.can.length === 0 && says.cannot.length === HOST_CALLS.length, `registry: plain git says each of the ${HOST_CALLS.length} calls it cannot make`);
 
 // named hosts: a host named for a system is answered by that adapter, one that is not named is plain git, the name file is read, and askHost asks a server what it is

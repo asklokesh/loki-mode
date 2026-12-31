@@ -126,4 +126,58 @@ await leg("a run that lives on another machine is not compared, never agrees", a
   eq(r.compared, 1, "only the run held here is compared");
 });
 
+await leg("a Hub that answers nothing is Not compared, never Everything agrees", async () => {
+  const down = (async () => { throw new Error("down"); }) as unknown as typeof fetch;
+  const r = await checkLocal(local, HUB, { env: {}, fetchImpl: down });
+  eq([r.say, r.compared, r.differences.length], ["Not compared", 0, 0], "report");
+  ok(r.not_compared >= 1, `not_compared ${r.not_compared}`);
+});
+
+await leg("loki doctor does not pass a check that compared nothing", async () => {
+  const { numbersCheck } = await import(join(ROOT, "loki-ts/src/commands/doctor.ts"));
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => { throw new Error("down"); }) as unknown as typeof fetch;
+  try {
+    const r = await numbersCheck({ LOKI_CONTROL_URL: HUB.url }, local);
+    eq([r?.status, r?.say], ["warn", "Not compared"], "row");
+  } finally { globalThis.fetch = real; }
+});
+
+await leg("a person held to one organisation reads Not compared, not Everything agrees", async () => {
+  const { actorStore } = await import(join(CP, "server/actor.ts"));
+  const { heldTo } = await import(join(CP, "server/routes/drift.ts"));
+  const report = { checked_at: new Date().toISOString(), compared: 0, not_compared: 1, differences: [], say: "Not compared" };
+  eq(actorStore.run({ kind: "user", orgId: "o1", repos: null, company: null }, () => heldTo(mk().db, report)).say, "Not compared", "say");
+});
+
+await leg("a run on another machine is found past the first page of the Hub's list, and a refused list is not compared", async () => {
+  const t = mk();
+  await send(t, SRC, "rl", eight("rl"));
+  await send(t, "ffffffffffffffff", "zz-elsewhere", eight("zz-elsewhere")); // sorts after "rl", so it is on the second page
+  const via = fetchVia(t);
+  const paged = (async (url: string, init?: RequestInit) => via(url.replace("limit=500", "limit=1"), init)) as unknown as typeof fetch;
+  eq((await checkLocal(local, HUB, { env: {}, fetchImpl: paged })).not_compared, 1, "second page");
+  const refused = (async (url: string, init?: RequestInit) => (url.includes("/v1/runs?") ? new Response("{}", { status: 500 }) : via(url, init))) as unknown as typeof fetch;
+  eq((await checkLocal(local, HUB, { env: {}, fetchImpl: refused })).not_compared, 1, "refused list");
+});
+
+await leg("a log that cannot be read is not compared, and the other runs still are", async () => {
+  const dir = join(T, "unreadable");
+  mkdirSync(join(dir, ".loki", "runs", "bad", "events.jsonl"), { recursive: true }); // a folder where the log belongs: reading it throws
+  mkdirSync(join(dir, ".loki", "runs", "rl"), { recursive: true });
+  writeFileSync(join(dir, ".loki", "runs", "rl", "events.jsonl"), eight("rl").map((e) => JSON.stringify(e)).join("\n") + "\n");
+  const t = mk();
+  await send(t, sourceId(dir), "rl", eight("rl"));
+  const r = await checkLocal(dir, HUB, { env: {}, fetchImpl: fetchVia(t) });
+  eq([r.compared, r.not_compared, r.differences.length], [1, 1, 0], "report");
+});
+
+await leg("runs older than the newest ones checked are counted as not compared", async () => {
+  const one = mk(), two = mk();
+  await send(one, "aaaaaaaaaaaaaaaa", "r1", eight("r1"));
+  await send(two, "aaaaaaaaaaaaaaaa", "r1", eight("r1"));
+  await send(two, "aaaaaaaaaaaaaaaa", "r2", eight("r2"));
+  eq(checkHub(two.db, { newest: 1 }).not_compared, checkHub(one.db).not_compared + 1, "not compared");
+});
+
 process.stdout.write(out.join("\n") + "\n");

@@ -29,9 +29,9 @@ EXT = {".py": "python", ".sh": "bash", ".bash": "bash", ".ts": "typescript", ".t
 LANGS = ("python", "bash", "typescript", "javascript", "markdown", "json", "yaml", "other")
 
 
-def git(*args, raw=False, inp=None):
-    r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, input=inp)
-    return r if raw else r.stdout.decode("utf-8", "replace")
+def git(*args):
+    r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True)
+    return r.stdout.decode("utf-8", "replace")
 
 
 def glob_re(pat):

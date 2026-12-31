@@ -58,15 +58,15 @@ _PO_INSTALL_CMD="npm install -g @anthropic-ai/claude-code"
 # Extracted verbatim from the loki doctor detection loop (design 1.2).
 #
 # DELIBERATELY PATH-ONLY. Do NOT fold the bundled-SDK predicate below into this
-# function. Its callers are provider_offer_gate (used by cmd_demo in
-# autonomy/loki and by quickstart.sh) and quickstart.sh directly. The rationale
+# function. Its caller is provider_offer_gate (used in
+# autonomy/loki). The rationale
 # dates from the removed legacy loop, which ran the provider binary from PATH
 # (providers/claude.sh provider_detect is `command -v claude`). Opening this
 # gate for them would be a fail-open: a green pre-flight followed by a runner
 # that cannot invoke anything.
 # The list must match auto_detect_provider() in providers/loader.sh, which is
 # the authority on what counts as a usable provider. It omitted `opencode`, so
-# an opencode-only machine failed this gate entirely: quickstart told the user
+# an opencode-only machine failed this gate entirely: the user was told
 # they had no provider CLI and offered to install claude, and cmd_start exited
 # 2 -- a fully working machine blocked from starting a build.
 #
@@ -183,7 +183,6 @@ _po_assume_yes() {
 }
 
 # _po_non_interactive: true when we must NEVER prompt (non-TTY or CI).
-# Mirrors cmd_welcome_maybe_firstrun.
 _po_non_interactive() {
     [ ! -t 1 ] && return 0
     [ ! -t 0 ] && return 0
@@ -223,7 +222,7 @@ _po_run_login() {
                 # actually authenticated before claiming readiness (council
                 # HIGH: the old path could falsely report success).
                 if claude auth status 2>/dev/null | grep -q '"loggedIn"[[:space:]]*:[[:space:]]*true'; then
-                    printf "%sProvider ready. Run 'loki doctor' to confirm, or 'loki quickstart' to build.%s\n" "$_PO_BOLD" "$_PO_NC"
+                    printf "%sProvider ready. Run: loki \"<what you want done>\"%s\n" "$_PO_BOLD" "$_PO_NC"
                     return 0
                 fi
                 printf "Login finished but authentication could not be confirmed. Run 'claude auth status' to check, then 'loki doctor'.\n"
@@ -372,8 +371,8 @@ provider_offer_gate() {
 }
 
 # Report that a first run died here. THIS is the wall most first runs hit --
-# every one of `loki start`, `demo`, `quick` and `quickstart` funnels through
-# provider_offer_gate and exits 2 -- and until now not one of those four exits
+# every one of `loki start` and `quick` funnels through
+# provider_offer_gate and exits 2 -- and until now not one of those exits
 # emitted anything. `first_start_attempted` fired, so the funnel recorded that a
 # first run was ATTEMPTED and nothing about whether it survived: an attempt that
 # died for want of a provider CLI looked identical to one that shipped a build.

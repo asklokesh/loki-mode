@@ -9,7 +9,7 @@
 
 <p align="center">by <a href="https://www.autonomi.dev/">Autonomi</a></p>
 
-<p align="center"><b>The verifiable software factory. Give it an issue. Get back a pull request, with a signed record of what was checked.</b></p>
+<p align="center"><b>Issue in, pull request out. Give it an issue. Get back a pull request, with a signed record of what was checked.</b></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/loki-mode"><img src="https://img.shields.io/npm/v/loki-mode?style=flat-square&color=6D3AE8&labelColor=0E0E0E&label=npm" alt="npm version"></a>
@@ -205,7 +205,7 @@ What was shown to work with each one is on the [coding agents page](docs/coding-
 
 <br>
 
-- **MCP server** offers up to [45 tools](docs/dev/mcp-capabilities.md). Install it with `loki mcp install --client claude`, or `cursor`, `vscode`, `windsurf`. One click: [Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=loki-mode&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImxva2ktbW9kZSIsIm1jcCJdfQ==), [VS Code](vscode:mcp/install?%7B%22name%22%3A%22loki-mode%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22loki-mode%22%2C%22mcp%22%5D%7D).
+- **MCP server** offers up to [46 tools](docs/dev/mcp-capabilities.md). Install it with `loki mcp install --client claude`, or `cursor`, `vscode`, `windsurf`. One click: [Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=loki-mode&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImxva2ktbW9kZSIsIm1jcCJdfQ==), [VS Code](vscode:mcp/install?%7B%22name%22%3A%22loki-mode%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22loki-mode%22%2C%22mcp%22%5D%7D).
 - **Claude Code plugin**: `claude plugin marketplace add asklokesh/loki-mode`, then `claude plugin install loki-mode@loki-mode`.
 - **[loki-seal](packages/loki-seal/README.md)**, from the same marketplace: refuses "done" while tests are red, in Claude Code.
 

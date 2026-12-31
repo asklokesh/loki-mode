@@ -58,5 +58,24 @@
   "mark": "stand-in",
   "against": "a local bare repository on this machine, with the real git program and no code host service",
   "checked_at": "2026-12-22T07:23:10.272Z",
-  "failed": []
+  "failed": [],
+  "permissions": [
+    "Push access to the remote with git's own sign-in; Loki passes it no key."
+  ],
+  "on_failure": [
+    {
+      "when": "The push is refused or gets no answer: the run ends as failed with the reason, and the work stays on its branch.",
+      "then": "held"
+    },
+    {
+      "when": "A call for pull requests, issues, comments or statuses: refused with the reason.",
+      "then": "skipped"
+    }
+  ],
+  "resumes": [
+    "A branch can be pushed again; a push never forces out commits that are there."
+  ],
+  "stops": [
+    "It never pushes main, master or the default branch, and never pushes to an address other than the one the run started with."
+  ]
 }

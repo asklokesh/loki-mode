@@ -29,7 +29,7 @@ Loki Mode is a free, source-available autonomous coding agent that:
 - **Executes complete SDLC phases** - From requirements to deployment
 - **Manages multiple AI agents** - Parallel execution across git worktrees
 - **Providers** - Claude Code (Tier 1, CLI or Anthropic Agent SDK), and opencode (model-agnostic, OpenRouter).
-- **MCP server** offers up to 45 tools, 2 resources and 2 prompts. Eight legacy memory names return a migration note. Launch with `loki mcp`.
+- **MCP server** offers up to 46 tools, 2 resources and 2 prompts. Eight legacy memory names return a migration note. Launch with `loki mcp`.
 - **Learns across projects** - Cross-project memory improves over time
 - **Provides enterprise controls** - Authentication, audit logging, sandboxing
 
@@ -71,7 +71,6 @@ Loki Mode is a free, source-available autonomous coding agent that:
 - **Audit Logging** - JSONL audit trails; Loki holds no security certification
 - **Docker Sandbox** - Isolated secure execution environment
 - **Project Registry** - Multi-project orchestration
-- **Guided First Build** - `loki quickstart`: four questions to a running build, with the real cost estimate shown before any spend, and a consent-gated Claude Code install offer when no provider is found (v7.29.0)
 - **Anthropic Agent SDK route** - Claude sessions run on `@anthropic-ai/claude-agent-sdk`, so an API key needs no `claude` binary; `LOKI_E10_INVOKER=cli` selects the CLI instead
 - **Harness intelligence** - Prompt-cache discipline (stable prefix / volatile tail at an explicit cache breakpoint) and hill-climbable goal scoring (flags a goal with no measurable success condition; advisory only) (v8.0.0)
 - **Security Hardening** - Path traversal, XSS, injection, and memory leak protections
@@ -119,7 +118,7 @@ Loki Mode is a free, source-available autonomous coding agent that:
 
 ## Version History
 
-Current Version: **13.124.0** ([CHANGELOG](https://github.com/asklokesh/loki-mode/blob/main/CHANGELOG.md))
+Current Version: **13.125.0** ([CHANGELOG](https://github.com/asklokesh/loki-mode/blob/main/CHANGELOG.md))
 
 See [[Changelog]] for detailed release notes.
 

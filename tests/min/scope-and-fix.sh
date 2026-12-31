@@ -897,6 +897,26 @@ const fx = await import("./src/engine10/stages/fix.ts"), t = new Set(["packages/
 const rows = [fx.structuralAttribution("packages/a", t, reach), fx.structuralAttribution("packages/b", t, reach), fx.structuralAttribution("packages/z", t, reach), fx.structuralAttribution("packages/z", t, null), fx.structuralAttribution(null, t, reach), fx.structuralAttribution(".", t, reach)];
 const v = fx.attributionVerdictsOf({ verdicts: [{ n: 1, attribution: "cannot_tell", reason: "r" }, { n: 2, attribution: "maybe", reason: "r" }, { n: 9, attribution: "attributable", reason: "r" }] }, 2);
 console.log([rows.map(String).join(","), v?.length].join("|"));' 2>&1)"
+# A package check is read by its own file (not attributed here: the change touches another package), and a check's record is found by the group's name, not its
+# place in the list. Plants: fix.ts pkgOf drops fileOfCheck (row 1 reads completed); attributeGroups pairs names[i] with groups[i] (row 2 reads BBBFAIL).
+D1P="$T/d1-pkg"; mkdir -p "$D1P/packages/a" "$D1P/packages/b" "$D1P/run"
+(cd "$D1P" && printf '{"name":"root","private":true,"workspaces":["packages/*"]}\n' > package.json && : > bun.lock \
+    && printf '{"name":"a","scripts":{"test":"bun test"}}\n' > packages/a/package.json && printf '{"name":"b","scripts":{"test":"bun test"}}\n' > packages/b/package.json \
+    && : > packages/b/x.test.ts && mkdir .loki && python3 -I -c 'import json
+pkg = lambda n: {"name": n, "root": "packages/" + n, "runner": None, "commands": {"test": {"cmd": "bun test", "cwd": "packages/" + n, "cite": ["packages/%s/package.json" % n]}, "lint": None, "build": None, "start": None}, "ui": {"present": False, "boot": None, "cite": []}, "cite": ["packages/%s/package.json" % n], "install": None, "dependsOn": []}
+json.dump({"schema": "loki.v10.project/1", "key": "k", "status": "ok", "workspaceKind": "multi-root", "workspaceCite": ["package.json"], "fingerprintFiles": ["package.json"], "packages": [pkg("a"), pkg("b")]}, open(".loki/project.json", "w"))' && git init -q && git add package.json bun.lock packages && git -c user.name=t -c user.email=t@example.invalid commit -q -m base && echo 'export const n = 1;' > packages/a/n.ts)
+D1G="$(cd "$ROOT/loki-ts" && D1P="$D1P" bun --no-env-file --config=/dev/null -e '
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+process.env.LOKI_JUDGE = "off";
+const fx = await import("./src/engine10/stages/fix.ts"), repo = process.env.D1P;
+const sha = (await import("node:child_process")).execFileSync("git", ["-C", repo, "rev-parse", "HEAD"]).toString().trim();
+const off = { state: "not started", fresh: 0, names_changed: false, evidence: "" }, on = { state: "compared", fresh: 1, names_changed: false, evidence: "" };
+let brief = "";
+const run = (outputs) => fx.fixStage.run({ provider: "claude", model: "sonnet", runId: "r", repoDir: repo, runDir: repo + "/run", baseSha: sha, emit: () => {}, cost: { read: () => ({ cacheReadTokens: 0 }) }, outputs: () => outputs, sessions: { run: async (o) => { brief = o.brief; throw new Error("seen"); } } }, new AbortController().signal);
+const one = await run({ intake: { task: "t" }, verify: { blocking_checks: ["bun:packages/b/x.test.ts"], failures_grouped: [{ signature: "bun:packages/b/x.test.ts boom", count: 1, sample: "boom" }], exogenous_attribution: { "bun:packages/b/x.test.ts": off }, checks: [{ name: "bun:packages/b/x.test.ts", cmd: "bun test x.test.ts" }] } });
+await run({ intake: { task: "t" }, fix: { cannot_tell_handed: ["bun:b.test.ts"] }, verify: { blocking_checks: ["bun:b.test.ts", "bun:a.test.ts"], failures_grouped: [{ signature: "bun:a.test.ts AAAFAIL", count: 1, sample: "AAAFAIL" }, { signature: "bun:b.test.ts BBBFAIL", count: 1, sample: "BBBFAIL" }], exogenous_attribution: { "bun:a.test.ts": on, "bun:b.test.ts": off } } }).catch(() => {});
+console.log([one.status, brief.includes("AAAFAIL"), brief.includes("BBBFAIL")].join(" "));' 2>&1 | tail -1)"
+[ "$D1G" = "skipped true false" ] && ok "D1 attribution: a package check is read by its own file, and each group gets its own check's record in any order" || bad "D1 attribution by name gave: $D1G"
 [ "$D1F" = "attributable,attributable,not_attributable,null,null,attributable|1" ] && ok "D1 attribution: touched and dependent packages are attributable, an untouched one with known edges is held, unknown structure goes to the judge, the judge answer is schema-checked" || bad "D1 attribution gave: $D1F"
 
 run_engine "$TASK" E2E_STUB_MODE=wallphantom E2E_STUB_FIX=wallconflict E2E_STUB_WALL_SLEEP=3 LOKI_SESSION_MODEL=haiku E2E_STUB_ARGV_LOG="$T/argv.log"
@@ -2845,8 +2865,8 @@ sys.exit(0 if len(d)==1 and len(n)==1 and d[0].startswith("no check shows the ch
 FR="$(cd "$ROOT/loki-ts" && bun -e 'const { onlyFullSuiteRed } = await import("./src/engine10/machine.ts"); const { fixStage } = await import("./src/engine10/stages/fix.ts"); const g = (s: string) => ({ signature: s }); console.log([onlyFullSuiteRed({ failures_grouped: [g("full suite: vitest FAIL a")] }), onlyFullSuiteRed({ failures_grouped: [g("full suite: npm x"), g("vitest:a.test.ts FAIL b")] }), onlyFullSuiteRed({ failures_grouped: [] }), onlyFullSuiteRed(undefined), onlyFullSuiteRed({ failures_grouped: [{ signature: "vitest:a.test.ts", sample: "Error: No test files found, exiting with code 1" }] }), onlyFullSuiteRed({ failures_grouped: [{ signature: "pytest:t.py", sample: "ERROR collecting t.py: errors during collection" }, g("vitest:b.test.ts expected 1 to be 2")] }), fixStage.limitS, onlyFullSuiteRed({ failures_grouped: [{ signature: "vitest:src/a.test.ts", sample: "Error: Cannot find module './helperz' imported from /r/src/a.ts" }] }), onlyFullSuiteRed({ failures_grouped: [{ signature: "pytest:tests/t.py", sample: "ImportError: cannot import name 'parse_v2'\nInterrupted: 1 error during collection" }] }), onlyFullSuiteRed({ failures_grouped: [{ signature: "jest:src/a.test.ts", sample: "Test suite failed to run\nSyntaxError: Unexpected token" }] })].join(","))' 2>&1 | tail -1)"
 [ "$FR" = "true,false,false,false,true,false,180,false,false,false" ] && ok "fix rounds: only-full-suite or no-tests red caps at one round; mixed, empty and the change's own import, collection and syntax errors do not; fix limit 180 s ($FR)" || bad "fix rounds: got '$FR'"
 # LOKI_E10_SUITE_FIX_SKIP (default on, =0 opts out): no fix round when only full suites fail, none of their failing ids names a changed file, nothing held out failed and a targeted test of the change passed.
-SK="$(cd "$ROOT/loki-ts" && bun -e 'const m = await import("./src/engine10/machine.ts"); const full = { name: "full suite: vitest", result: "fail", ids: ["other.test.ts > x"] }, tgt = { name: "vitest:a.test.ts", result: "pass", n: 3 }, g = [{ signature: "full suite: vitest FAIL other" }], v = (o) => ({ failures_grouped: g, changed_files: ["src/a.ts"], checks: [full, tgt], ...o });
-console.log([m.suiteOnlyRed(v({})), m.suiteOnlyRed(v({ checks: [full, { ...tgt, n: 0 }] })), m.suiteOnlyRed(v({ checks: [{ ...full, ids: ["src/a.ts > y"] }, tgt] })), m.suiteOnlyRed(v({ holdout_failed: 1 })), m.suiteOnlyRed(v({ failures_grouped: [...g, { signature: "vitest:a.test.ts FAIL b" }] })), m.suiteOnlyRed(v({ checks: [full, { ...tgt, name: "lint:tsc" }] })), m.suiteFixSkipEnabled({}), m.suiteFixSkipEnabled({ LOKI_E10_SUITE_FIX_SKIP: "0" }), m.SUITE_FIX_SKIP_NOTE.includes("NOT PROVEN")].join(","));' 2>&1)"
+SK="$(cd "$ROOT/loki-ts" && bun -e 'const m = await import("./src/engine10/machine.ts"), { SUITE_FIX_SKIP_NOTE } = await import("./src/util/check_result.ts"); const full = { name: "full suite: vitest", result: "fail", ids: ["other.test.ts > x"] }, tgt = { name: "vitest:a.test.ts", result: "pass", n: 3 }, g = [{ signature: "full suite: vitest FAIL other" }], v = (o) => ({ failures_grouped: g, changed_files: ["src/a.ts"], checks: [full, tgt], ...o });
+console.log([m.suiteOnlyRed(v({})), m.suiteOnlyRed(v({ checks: [full, { ...tgt, n: 0 }] })), m.suiteOnlyRed(v({ checks: [{ ...full, ids: ["src/a.ts > y"] }, tgt] })), m.suiteOnlyRed(v({ holdout_failed: 1 })), m.suiteOnlyRed(v({ failures_grouped: [...g, { signature: "vitest:a.test.ts FAIL b" }] })), m.suiteOnlyRed(v({ checks: [full, { ...tgt, name: "lint:tsc" }] })), m.suiteFixSkipEnabled({}), m.suiteFixSkipEnabled({ LOKI_E10_SUITE_FIX_SKIP: "0" }), SUITE_FIX_SKIP_NOTE.includes("NOT PROVEN")].join(","));' 2>&1)"
 [ "$SK" = "true,false,false,false,false,false,true,false,true" ] && ok "suite fix skip: only a suite-only red with a passing targeted test and no failing id in a changed file skips the round; =0 runs it; the receipt line says NOT PROVEN ($SK)" || bad "suite fix skip: got '$SK'"
 WD="$(cd "$ROOT/loki-ts" && bun -e 'const { wallEnabled } = await import("./src/engine10/sizing.ts"); console.log([wallEnabled({}), wallEnabled({ LOKI_E10_WALL: "" }), wallEnabled({ LOKI_E10_WALL: "0" }), wallEnabled({ LOKI_E10_WALL: "1" }), wallEnabled({ LOKI_E10_WALL: "on" })].join(","))' 2>&1)"
 [ "$WD" = "false,false,false,true,true" ] && ok "wall default: the Wall session is off unless LOKI_E10_WALL=1/on ($WD)" || bad "wall default: wallEnabled gave '$WD'"
@@ -5034,6 +5054,13 @@ console.log(out.join(" | "));' 2>&1)"
 [ "$R2R" = "Router@svc/router.py:1,Mirror@svc/mirror.py:1 | Mirror:open | 0,svc/mirror.py | it-ns:true:true|true|svc/mirror.py | Mirror:why;Mirror:open;Mirror:open;Mirror:why;none | named site unchanged without a reason: Mirror (svc/mirror.py:1),0,0,1,0,1 | 2,true,0" ] && ok "R2 named sites: both named classes resolve; the hedged one the diff left alone is open, a reason restating the hedge does not close it and a reason about the code does; one -ns resume names it and records the reason; seal reads the final diff (open without a reason, and for a winning extra attempt with no reason of its own); the fold carries the named-site line; with every acceptance line met by checks that ran, the site is a note and holds nothing" || bad "R2 named sites gave: $R2R"
 grep -q 'const r = await resumeForNamedSites(ctx, { ...unchained(), iterationId: ids\[ids.length - 1\]! }, session, task);' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -q 'named_sites: namedRec' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -q 'const named = namedSiteNotes(namedOpen, allLinesMet && proofRun?.exit === 0);' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'because("change", named.holds)\];' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'named_unchanged: namedOpen.map' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'winner_site_lines: (r.sessions\[r.winner\]?.summary' "$ROOT/loki-ts/src/features/attempts.ts" && ok "R2 wiring: implement resumes for named sites and records them, seal caps VERIFIED on an unaccounted one and writes named_unchanged, a winning extra attempt carries its own reasons" || bad "R2 wiring missing in implement.ts, seal.ts or attempts.ts"
 
+# A file name outside ASCII: git quotes it unless asked for -z, and the quoted name matched no named site.
+printf 'class Cafe:\n    pass\n' > "$R2D/svc/café.py"; git -C "$R2D" add -- svc/café.py && git -C "$R2D" -c user.name=f -c user.email=f@x commit -q -m cafe
+R2U="$(printf 'class Cafe:\n    x = 1\n' > "$R2D/svc/café.py"; cd "$ROOT/loki-ts" && R2D="$R2D" bun -e '
+const cr = await import("./src/util/conflict_resume.ts");
+console.log(cr.namedUnchanged(process.env.R2D, "HEAD", [{ symbol: "Cafe", path: "svc/café.py", line: 1 }], {}).length);' 2>&1)"
+[ "$R2U" = 0 ] && ok "R2 named sites: a changed file with a non-ASCII name is not listed as unchanged" || bad "R2 non-ASCII name gave: $R2U"
+
 # acc-145 R3 intake guard. (a) LOKI_E10_PLAN_SCOPE_ANCHOR (default on, =0 opts out): a plan-scope list holding none of the files or symbols the task names is discarded, so
 # the fix file named only by its class is never "outside stated scope". Synthetic repo: a VERSION file the prose word "version" matches, and the class in pkg/fetch.py.
 # (b) LOKI_E10_INTAKE_CAP_S (opt-in since acc-148: unset, 0 or a non-number is off; a positive number of seconds turns it on): the root baseline and the suite baselines
@@ -5538,6 +5565,9 @@ res("TEARDOWN a tearDown added to an existing class with no new case still caps"
 res("TEARDOWN an afterAll with a process exit added beside a new case still caps", weakensTest(routes, routes.replace("  it('returns results'", "  afterAll(() => { process.exit(0); });\n  it('added', async () => {\n    expect(1).toBe(1);\n  });\n  it('returns results'")));
 res("TEARDOWN a beforeEach added beside a new case in an existing describe still caps (setup can stub the subject)", weakensTest(routes, routes.replace("  it('returns results'", "  beforeEach(() => {\n    stub();\n  });\n  it('added', async () => {\n    expect(1).toBe(1);\n  });\n  it('returns results'")));
 rmSync(R, { recursive: true, force: true });
+const rs = "#[test]\nfn a() {\n    assert_eq!(f(), 1);\n}\n", gt = "func TestA(t *testing.T) {\n\tif f() != 1 {\n\t\tt.Errorf(\"got\")\n\t}\n}\n";
+const { assertionCount } = await import(root + "/loki-ts/src/util/wall_owned.ts");
+res("OTHER-FORMS a dropped Rust assert! or Go t.Errorf, and an added #[ignore] or unittest skipIf, are weakened; assert_eq! counts as an assertion", weakensTest(rs, rs.replace("    assert_eq!(f(), 1);\n", "    f();\n")) && weakensTest(gt, gt.replace("t.Errorf(\"got\")", "t.Log(\"got\")")) && weakensTest(rs, "#[ignore]\n" + rs) && weakensTest(py, py.replace("    def test_a", "    @unittest.skipIf(True, 'x')\n    def test_a")) && assertionCount(rs) === 1);
 // MOCK-PKG (FireLater#24 run 1e48: header.tsx gained useRouter from 'next/navigation' and Header.test.tsx mocks that package). The excuse holds only when the
 // file that gains the import is the test's own subject (a base relative import, or the test's stem in its directory or the parent, names without case).
 const R2 = join(T, "weak-pkg"); rmSync(R2, { recursive: true, force: true }); mkdirSync(join(R2, "src/components/layout/__tests__"), { recursive: true }); mkdirSync(join(R2, "src/components/nav"), { recursive: true });
@@ -5561,7 +5591,7 @@ rmSync(R2, { recursive: true, force: true });
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/fl24-weak.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "fl24-weak unit script crashed or exited non-zero"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 25 ] || bad "fl24-weak unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 25"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 26 ] || bad "fl24-weak unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 26"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
@@ -5909,10 +5939,12 @@ res("JS-RESOLVE a directory import maps the index file", sel("src/store/index.ts
 res("JS-RESOLVE the <stem>.test.ts name floor is kept", has("web/other/gateway.test.ts"));
 process.env.LOKI_E10_JS_IMPORT_RESOLVE = "0"; const off = sel("src/store/gateway.ts"); delete process.env.LOKI_E10_JS_IMPORT_RESOLVE;
 res("JS-RESOLVE =0 maps by basename as before (the other gateway modules and the Python tests come back)", ["src/api/client.test.ts", "src/views/other.test.ts", "tests/test_client.py"].every((p) => off.includes(p)) && !tm.jsImportResolveOn({ LOKI_E10_JS_IMPORT_RESOLVE: "0" }) && tm.jsImportResolveOn({}));
+put("tsconfig.json", "\uFEFF{ \"compilerOptions\": { \"baseUrl\": \".\", \"paths\": { \"@app/*\": [\"src/*\"] } } }\n");
+res("JS-RESOLVE a tsconfig saved with a byte order mark keeps its aliases", !sel("src/store/gateway.ts").includes("src/views/other.test.ts"));
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/jsres.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "js-resolve unit script crashed or exited non-zero"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 10 ] || bad "js-resolve unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 10"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 11 ] || bad "js-resolve unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 11"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
@@ -6563,13 +6595,22 @@ res("L5 fence: the task is not cut at 8000 characters; a name past it allows the
 { const sp = await import(root + "/loki-ts/src/util/spec_file.ts"), f = join(W, "spec.md"), text = "# Spec\n" + "filler line\n".repeat(12000) + "Then enable tsconfig strict mode.\n"; writeFileSync(f, text);
   const pointer = sp.specTaskText(f, text);
   res("L5 fence: a spec handed over as its file is matched over the whole file, not its head", pointer.length < text.length && !pointer.includes("strict") && fe.allowFor(pointer)("tsconfig.json") === true && fe.allowFor(pointer)("vitest.config.ts") === false); }
+{ const sp = await import(root + "/loki-ts/src/util/spec_file.ts"), crit = { intent: "x", criteria: ["a"] };
+  const long = "## Acceptance criteria\n\n- " + "word ".repeat(100) + "\n";
+  let lines = 0; try { lines = sp.parseSpec(sp.renderSpec(long, crit, sp.extractClauses(long))).criteria.length; } catch { /* refused */ }
+  res("SPEC a clause over the line limit is clipped so the rendered spec parses", lines === 2);
+  const o = { task: "Add a flag", repoDir: join(W, "spec-repo"), force: true };
+  const run = async (s: { outputs: string[] }) => { writeFileSync(s.outputs[0]!, JSON.stringify(crit)); return { exit: 0, killed: false }; };
+  await sp.generateSpec({ ...o, sessions: { run } });
+  let stale = false; try { await sp.generateSpec({ ...o, sessions: { run: async () => ({ exit: 0, killed: false }) } }); stale = true; } catch { /* refused */ }
+  res("SPEC a forced rerun whose session writes nothing does not read the last answer", !stale); }
 TS
 out="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/l5-scope.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "L5 scope unit script crashed or exited non-zero: $(tail -5 <<< "$out")"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
-[ "$(grep -c '^OK ' <<< "$out")" = 39 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 39" # 31 plus the four line check votes legs of #934 and the four implied-line legs
+[ "$(grep -c '^OK ' <<< "$out")" = 41 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 41" # 31 plus the four line check votes legs of #934, the four implied-line legs and two spec legs
 # L5 end
 
 # ---- LANE 1 legs (12.0.0) begin ----

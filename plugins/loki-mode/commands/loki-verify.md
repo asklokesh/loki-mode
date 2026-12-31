@@ -18,10 +18,11 @@ describe INCONCLUSIVE as a pass. Skip the steps below.
 
 Steps:
 
-1. Run the verifier against the base ref ($ARGUMENTS, or `main` if empty):
+1. Run the verifier against the base ref ($ARGUMENTS, or `main` if empty). Always
+   pass `--base`: a bare `loki verify` checks the last run's receipt instead.
 
    ```
-   loki verify $ARGUMENTS
+   loki verify --base <ref>
    ```
 
    It computes the PR-style delta merge-base(base, HEAD)..HEAD and runs

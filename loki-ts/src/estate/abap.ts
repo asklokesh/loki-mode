@@ -81,7 +81,18 @@ class Facts {
 
   // Run after every unit of the repository is declared: names the targets that are not.
   finish(): EstateFacts {
+    const links: EstateLink[] = [];
+    const elsewhere = new Set<string>();
     for (const l of this.links) {
+      // A local class or interface with no unit is declared in another object or include: not a unit to invent.
+      const local = /^(?:class|interface):(L(?:CL|IF|CX)_.*)$/.exec(l.to)?.[1];
+      if (local && !this.units.has(l.to)) {
+        const key = `${l.file}|${l.line}|${local}`;
+        if (!elsewhere.has(key)) this.skip(l.file, l.line, `local class or interface ${local} is declared in another object or include: not linked`);
+        elsewhere.add(key);
+        continue;
+      }
+      links.push(l);
       if (this.units.has(l.to) || l.to.includes(":(")) continue;
       const cut = l.to.indexOf(":");
       const type = l.to.slice(0, cut);
@@ -89,7 +100,7 @@ class Facts {
       const origin = isSapName(name, this.ownNamespaces) ? "sap" : "outside";
       this.units.set(l.to, { id: l.to, kind: `${origin}_${type}`, name, file: l.file, line: l.line });
     }
-    return { units: [...this.units.values()], links: this.links, fields: this.fields, unread: this.unread };
+    return { units: [...this.units.values()], links, fields: this.fields, unread: this.unread };
   }
 }
 
@@ -296,8 +307,9 @@ function declare(s: Statement, scope: Scope): void {
   // DEFERRED, LOAD and LOCAL FRIENDS only mention an object that is defined elsewhere.
   m = /^TYPES (?:BEGIN OF )?([A-Z0-9_\/]+)/.exec(t) ?? /^(?:CLASS|INTERFACE) ([A-Z0-9_\/]+) (?!.*\b(?:PUBLIC|DEFERRED|LOAD|LOCAL FRIENDS)\b)/.exec(`${t} `);
   if (m) scope.localTypes.add(m[1]!);
-  m = /^(?:CREATE OBJECT) ([A-Z0-9_\/]+) TYPE ([A-Z0-9_\/]+)/.exec(t) ?? /^(?:DATA\()?([A-Z0-9_\/]+)\)? = NEW ([A-Z0-9_\/]+)\(/.exec(t);
-  if (m && !scope.refs.has(m[1]!)) scope.refs.set(m[1]!, new Set([m[2]!]));
+  m = /^(?:CREATE OBJECT) ([A-Z0-9_\/]+) TYPE ([A-Z0-9_\/]+)/.exec(t) ?? /^(?:(?:DATA|FINAL)\()?([A-Z0-9_\/]+)\)? = NEW ([A-Z0-9_\/]+)\(/.exec(t);
+  // An inline DATA( declares its own variable, whatever another of the same name was declared as.
+  if (m && (/^(?:DATA|FINAL)\(/.test(t) || !scope.refs.has(m[1]!))) scope.refs.set(m[1]!, new Set([...(scope.refs.get(m[1]!) ?? []), m[2]!]));
 }
 
 // ---------------------------------------------------------------- ABAP links
