@@ -206,13 +206,16 @@ export async function staticGate(c: Change, f: Findings): Promise<void> {
   const typescript = onPath("tsc") ? "tsc" : "bun";
   // `bun build` reads the module and never runs it (nor its macros); the options keep the project's own bunfig and .env out.
   const parses = (rel: string): boolean => quiet(process.execPath, ["--no-env-file", "--config=/dev/null", "--no-macros", "build", at(".", rel), "--target=bun", "--external=*", "--outfile", "/dev/null"], c.top);
+  // tsc 6 refuses named files beside a tsconfig.json (TS5112) and checks nothing, so bun reads the syntax then
+  const tsc = (rel: string): boolean => {
+    const r = spawnSync("tsc", ["--noEmit", "--allowJs", "--jsx", "preserve", "--target", "esnext", at(".", rel)], { cwd: c.top, encoding: "utf8" });
+    return r.status === 0 || (/\bTS5112\b/.test(r.stdout ?? "") && parses(rel));
+  };
   const python = await findIsolatedPython3();
   const kinds: { files: RegExp; ready: boolean; language: string; source: string; said: string; ok: (rel: string) => boolean }[] = [
     { files: /\.js$/, ready: onPath("node") !== null, language: "JavaScript", source: "node-check", said: "(node --check failed)", ok: (rel) => quiet("node", ["--check", at(c.top, rel)]) },
     { files: /\.jsx$/, ready: true, language: "JavaScript", source: "bun", said: "(bun syntax check failed)", ok: parses },
-    { files: /\.tsx?$/, ready: true, language: "TypeScript", source: typescript, said: `(${typescript} syntax check failed)`, ok: (rel) => typescript === "tsc"
-      ? quiet("tsc", ["--noEmit", "--allowJs", "--jsx", "preserve", "--target", "esnext", at(".", rel)], c.top)
-      : parses(rel) },
+    { files: /\.tsx?$/, ready: true, language: "TypeScript", source: typescript, said: `(${typescript} syntax check failed)`, ok: typescript === "tsc" ? tsc : parses },
     { files: /\.py$/, ready: python !== null, language: "Python", source: "py_compile", said: "(py_compile failed)", ok: (rel) => quiet(python!, ["-I", "-S", "-c", "import sys; compile(open(sys.argv[1],'rb').read(), sys.argv[1], 'exec', dont_inherit=True)", at(c.top, rel)]) },
     { files: /\.(sh|bash)$/, ready: true, language: "Shell", source: "bash-n", said: "(bash -n failed)", ok: (rel) => quiet("bash", ["-n", at(c.top, rel)]) },
   ];
@@ -300,6 +303,9 @@ export async function dependencyGate(c: Change, f: Findings): Promise<void> {
   const tail = ` (${hp.gone.length} go, ${hp.stays.length} stay, ${hp.came.length} come${unread.length ? `; ${new Set(unread.map((r) => r.path)).size} file(s) not read in full` : ""})`;
   for (const k of hp.came) { const [group = "", eco = "", name = "", file = ""] = k.split("|"); f.finding("High", "dependencies", "deterministic:known-holes", file, `${group} in ${eco} ${name} is new with this change.`); }
   if (hp.came.length > 0) return row("fail", `${hp.came.length} known hole(s) come with this change${tail}`);
+  // a changed file that failed to read may be the one that brings the hole; a kind Loki never reads says nothing new here
+  const failed = hp.reads.head.filter((r) => r.state === "unread" && c.names.includes(r.path) && /could not be (read|parsed)|marks of a merge/.test(r.why));
+  if (failed.length > 0) return row("inconclusive", `${failed.map((r) => `${r.path} ${r.why}`).join("; ")}${tail}`);
   row("pass", `no new known hole${tail}`);
 }
 

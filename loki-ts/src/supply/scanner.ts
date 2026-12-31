@@ -150,6 +150,7 @@ function planOf(ask: ScanAsk, priv: PrivateNames): Plan {
   }
   return { keys: [...keys.values()], asked: new Set(asked), held, withheld: new Set(held.map((p) => `${p.ecosystem}|${p.name}`)).size, versions };
 }
+const heldIn = (plan: Plan, s: Side): Pkg[] => { const mine = new Set(s.packages); return plan.held.filter((p) => mine.has(p)); };
 /** A file with a package nobody was asked about is not read in full, whatever its reader said. */
 function readsWith(reads: readonly FileRead[], held: readonly Pkg[]): FileRead[] {
   const n = new Map<string, number>();
@@ -163,9 +164,8 @@ function answerFrom(ask: ScanAsk, plan: Plan, hits: Map<string, Item[]>, meta: {
   const versions: Record<string, VersionHole[]> = {};
   for (const r of plan.versions) versions[keyOf(r)] = (hits.get(keyOf(r)) ?? []).map((it) => ({ group: "", ids: it.ids, severity: it.severity, fixed: it.fixed }));
   const g = regroup(holesOf(ask.head), ask.base ? holesOf(ask.base) : null, versions);
-  const heldIn = (s: Side): Pkg[] => { const mine = new Set(s.packages); return plan.held.filter((p) => mine.has(p)); };
   const linked = (l: Hole[]): Hole[] => l.map((h) => ({ ...h, link: `https://osv.dev/vulnerability/${h.group}` }));
-  const body = { ...meta, head: { reads: readsWith(ask.head.reads, heldIn(ask.head)), holes: linked(g.head) }, base: ask.base && g.base ? { reads: readsWith(ask.base.reads, heldIn(ask.base)), holes: linked(g.base) } : null, versions: g.versions, asked: plan.keys.length, withheld: plan.withheld };
+  const body = { ...meta, head: { reads: readsWith(ask.head.reads, heldIn(plan, ask.head)), holes: linked(g.head) }, base: ask.base && g.base ? { reads: readsWith(ask.base.reads, heldIn(plan, ask.base)), holes: linked(g.base) } : null, versions: g.versions, asked: plan.keys.length, withheld: plan.withheld };
   return { ...body, sha256: sha(body) };
 }
 
@@ -291,16 +291,17 @@ function readRec(x: unknown, withPackage: boolean): Rec & Partial<Hole> | null {
 function readAnswer(text: string, ask: ScanAsk, plan: Plan): ScanAnswer | string {
   let j: Record<string, unknown> | null = null;
   try { j = obj(JSON.parse(text)); } catch { return "the scanner program's answer is not JSON"; }
-  const side = (x: unknown, given: readonly FileRead[]): { reads: FileRead[]; holes: Hole[] } | null => {
+  const side = (x: unknown, asked: Side): { reads: FileRead[]; holes: Hole[] } | null => {
+    const given = asked.reads;
     const o = obj(x);
     if (!o || !Array.isArray(o["holes"])) return null;
     const holes = o["holes"].map((h) => readRec(h, true));
     if (holes.some((h) => h === null)) return null;
     const known = new Map(given.map((g) => [g.path, g.ecosystem])), reads = arr(o["reads"]).map(readFileRead).filter((r): r is FileRead => r !== null).map((r) => ({ ...r, ecosystem: known.get(r.path) ?? r.ecosystem }));
     for (const g of given) if (!reads.some((r) => r.path === g.path)) reads.push({ ...g, state: "unread", why: "the scanner did not say it read this file" });
-    return { reads, holes: holes as Hole[] };
+    return { reads: readsWith(reads, heldIn(plan, asked)), holes: holes as Hole[] };
   };
-  const head = side(j?.["head"], ask.head.reads), base = ask.base ? side(j?.["base"], ask.base.reads) : null;
+  const head = side(j?.["head"], ask.head), base = ask.base ? side(j?.["base"], ask.base) : null;
   if (!j || !head || (ask.base && !base)) return "the scanner program's answer has no usable head and base";
   const versions: Record<string, VersionHole[]> = {}, vs = obj(j["versions"]) ?? {};
   for (const [k, list] of Object.entries(vs)) {
