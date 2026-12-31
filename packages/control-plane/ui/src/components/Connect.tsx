@@ -195,10 +195,10 @@ export function Connect() {
   const [data, setData] = useState<Connections | null>(null);
   const [err, setErr] = useState<{ text: string; denied: boolean } | null>(null);
   const [says, setSays] = useState<Record<string, string>>({});
-  // the search and filters are in the address, so a reload and a shared link keep them
+  // the search and filters are in the address, so a reload and a shared link keep them; own keys, because Runners below reads q and state
   const set = (q: Record<string, string | null>): void => setQuery({ ...route.query, ...q });
-  const find = route.query?.["q"] ?? "", kind = route.query?.["kind"] ? [route.query["kind"]] : [], state = route.query?.["state"] ? [route.query["state"]] : [];
-  const setFind = (v: string): void => set({ q: v || null }), setKind = (v: string[]): void => set({ kind: v[0] ?? null }), setState = (v: string[]): void => set({ state: v[0] ?? null });
+  const find = route.query?.["cq"] ?? "", kind = route.query?.["ckind"] ? [route.query["ckind"]] : [], state = route.query?.["cstate"] ? [route.query["cstate"]] : [];
+  const setFind = (v: string): void => set({ cq: v || null }), setKind = (v: string[]): void => set({ ckind: v[0] ?? null }), setState = (v: string[]): void => set({ cstate: v[0] ?? null });
   const { busy, run } = useDo();
   const alive = useRef(true);
   const load = (): Promise<void> => getConnections().then((d) => { if (alive.current) { setData(d); setErr(null); } }).catch((e: Error) => { if (alive.current) setErr({ text: e instanceof HttpError && e.status === 403 ? plainScope(e.message) : "", denied: e instanceof HttpError && e.status === 403 }); });

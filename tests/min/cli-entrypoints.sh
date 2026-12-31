@@ -1859,8 +1859,9 @@ import { resolveCap } from "./src/e10ext/budget_cap.ts"; import { mkdtempSync, w
 console.log(["per_run_usd: 7", "per_run: 3\n  per_run_usd: 7", "per_run_usd: lots"].map((b) => { const d = mkdtempSync(join(tmpdir(), "loki-pu-")); try { writeFileSync(join(d, "loki.yaml"), `budgets:\n  ${b}\n`); const r = resolveCap(null, d, {}) as { usd?: number; error?: string }; return r.error ?? String(r.usd); } finally { rmSync(d, { recursive: true, force: true }); } }).join("|"));')"
 [ "$pu" = '7|3|loki.yaml budgets.per_run_usd must be a positive number of US dollars (got "lots")' ] && ok "budgets.per_run_usd caps a run like per_run, which wins, and a bad value is refused" || bad "budgets.per_run_usd: $pu"
 # The keys a run reads pass the schema. Plant: drop pr.author from schemas/loki-yaml.schema.json.
-printf 'budgets:\n  run_cap_s: 60\npr:\n  author: bot\nverify:\n  install_deps: false\n' > "$T/read-keys.yaml"
-rk="$(run bin/loki config validate "$T/read-keys.yaml")"; rk_rc=$?
+mkdir -p "$T/read-keys"
+printf 'budgets:\n  run_cap_s: 60\npr:\n  author: bot\nverify:\n  install_deps: false\n' > "$T/read-keys/loki.yaml" # the loki.yaml schema is read by that file name
+rk="$(run bin/loki config validate "$T/read-keys/loki.yaml")"; rk_rc=$?
 [ "$rk_rc" = 0 ] && ok "config validate accepts budgets.run_cap_s, pr.author and verify.install_deps" || bad "config validate refuses a key a run reads: rc $rk_rc: $rk"
 # --max-cost is the shown name of the cap; the start preview takes it. Plant: drop "--max-cost" from VALUE_FLAGS in start.ts.
 mc="$(ht "$HT/repo" '"$L" start "add a hello function" --max-cost 5 --dry-run')"
