@@ -363,6 +363,10 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "hub driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# ---- The incident card's steps: driver tests/min/fixtures/hub-incident-card.ts, static markup, nothing bound or spawned ----
+mkdir -p "$T/incident-card"
+res="$(env HOME="$T/incident-card" bun "$ROOT/tests/min/fixtures/hub-incident-card.ts" "$ROOT" 2>&1)" && ok "hub: the incident card draws the server's steps as one list" || bad "hub: incident card steps: $(head -3 <<< "$res" | tr '\n' ' ')"
+
 # ---- Hub decisions on a finished run (lane DECISIONS): driver tests/min/fixtures/control-decisions.ts, in-process, gh and push script stubbed ----
 echo "TEST: control plane decisions (fair / not fair per holding item, mark ready)"
 mkdir -p "$T/decisions/home"

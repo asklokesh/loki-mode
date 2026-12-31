@@ -5,9 +5,10 @@ import { hubGet } from "./pages";
 
 export type SignalKind = "error" | "alert" | "slow" | "complaint";
 export interface CauseChange { change: string; title: string; pr_url: string; run_id: string | null; state: string; live_at: string | null; undo_step: number | null }
-export interface Cause { build: string | null; live_at: string | null; target: string | null; named_by: "release" | "time" | null; changes: CauseChange[]; evidence: string[]; say: string }
+export interface Cause { build: string | null; live_at: string | null; target: string | null; named_by: "release" | "time" | "deployment" | null; changes: CauseChange[]; evidence: string[]; say: string }
 export interface IncidentChoice { id: "take_back" | "repair"; label: string; does: string; path: string; body: Record<string, unknown>; confirm: string | null; instead: string | null }
-export interface Incident { kind: SignalKind; first_at: string; story: string; cause: Cause; choices: IncidentChoice[]; well: { state: "well" | "not yet" | "not measured"; say: string }; again: boolean }
+export interface IncidentStep { id: "reported" | "cause" | "fix" | "case" | "review" | "live" | "recovered"; state: "done" | "waiting" | "failed" | "unknown"; say: string; at: string | null; by: string | null; link: string | null }
+export interface Incident { steps?: IncidentStep[]; kind: SignalKind; first_at: string; story: string; cause: Cause; choices: IncidentChoice[]; well: { state: "well" | "not yet" | "not measured"; say: string }; again: boolean }
 
 export interface Feedback {
   incident: string; release: string; team: string; example: string;
