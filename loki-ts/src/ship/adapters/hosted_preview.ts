@@ -391,8 +391,9 @@ export async function createPreview(dir: string, type: string, o: DeployOpts, en
   try {
     const asked = new URL(o.healthUrl);
     if (asked.protocol === "http:" || asked.protocol === "https:") {
-      probe = url.replace(/\/$/, "") + asked.pathname + asked.search;
-      if (asked.host !== new URL(url).host) out(`Only the path of --health-url is used for a preview: ${plain(probe)} is checked.`);
+      const other = asked.host !== new URL(url).host; // a query may hold a token meant for that other host
+      probe = url.replace(/\/$/, "") + asked.pathname + (other ? "" : asked.search);
+      if (other) out(`Only the path of --health-url is used for a preview: ${plain(probe)} is checked.`);
     }
   } catch { /* none, or not an address: asked for as given */ }
   state.health = await step("check that it answers", () => lookAt(probe, o.healthMatch, env));
@@ -457,10 +458,11 @@ export function statement(s: PreviewState): string[] {
 function previewRecord(dir: string, s: PreviewState, f: { command: string; exitCode: number; startedAt: string; treeSha: string; envKeys: string[]; envSource: string; healthMatch: string; liveBinding: string; removed: boolean }, env: NodeJS.ProcessEnv): string {
   const facts: PreviewFacts = { id: s.id, label: s.label, proven: s.proven, why: s.why, host: s.host, database: s.database ? { provider: s.database.provider, project_id: s.database.project_id, name: s.database.name } : null, removed: f.removed, safety: safetyWords(s.safety), live_lines: s.live_lines ? `${s.live_lines.shown} of ${s.live_lines.of} shown` : null, before_production: s.before_production };
   const health = f.removed ? "unchecked" : s.health.status === "answers" ? "healthy" : s.health.status === "does not answer" ? "FAILED_HEALTH" : "unchecked";
+  const gone = f.removed || s.host_removed; // no link to state once the host took it down, though the database may remain
   return writeDeployRecord(dir, {
-    command: f.command, exitCode: f.exitCode, runId: s.run_id || "unknown", anchor: s.head_sha, healthStatus: health, healthUrl: f.removed ? "" : s.url, rollbackAttempted: false, rollbackExit: null,
+    command: f.command, exitCode: f.exitCode, runId: s.run_id || "unknown", anchor: s.head_sha, healthStatus: health, healthUrl: gone ? "" : s.url, rollbackAttempted: false, rollbackExit: null,
     receiptSha: s.receipt_sha256, startedAt: f.startedAt, finishedAt: nowZ(), target: HOST.cli, canary: false, postRollbackHealth: "unchecked", healthHttpCode: s.health.code, healthMatch: f.healthMatch,
-    treeSha: f.treeSha, destination: "preview", deployedUrl: f.removed ? "" : s.url, healthUrlSource: f.removed ? "" : "captured", envKeys: f.envKeys, envSource: f.envSource, domain: "", domainStatus: "",
+    treeSha: f.treeSha, destination: "preview", deployedUrl: gone ? "" : s.url, healthUrlSource: gone ? "" : "captured", envKeys: f.envKeys, envSource: f.envSource, domain: "", domainStatus: "",
     tlsStatus: "unchecked", tlsNotAfter: "", domainProvenance: "", liveBinding: f.liveBinding, preview: facts,
   }, env);
 }
