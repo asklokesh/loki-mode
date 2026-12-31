@@ -1923,6 +1923,11 @@ await leg("Needs you: a refresh reads again every page Show more brought in, and
       ok((checks.match(/data-testid="verify-setup"/g) ?? []).length === 1, "the setup is drawn twice");
       ok(view({ hasMove: true }).includes(">Move<"), "Move shows while a move exists");
     });
+    await leg("R2 a repository spelled two ways has one row on the Repositories page, with its counts", async () => {
+      const { countRepos } = await import(join(ui, "components/Repos.tsx"));
+      const c = { repo: "Acme/Api", waiting: 0, ready: 0, running: 1, all: 2, proven: 0, last: null };
+      eq(countRepos([c], ["acme/api"]), [c], "one row");
+    });
     // the side bar's list of ten went in 13.6.0: the Repositories page lists them all, and the search finds any by name
     await leg("R2 past ten repositories every one is listed on the Repositories page with a link, and the search has a row for each", async () => {
       const { Repos } = await import(join(ui, "components/Repos.tsx")), { paletteActions } = await import(join(ui, "components/Palette.tsx")), rs = Array.from({ length: 13 }, (_, i) => `acme/r${String(i).padStart(2, "0")}`), { countRepos } = await import(join(ui, "components/Repos.tsx"));

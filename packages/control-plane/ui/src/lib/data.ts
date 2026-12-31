@@ -551,8 +551,10 @@ export function useWorkIndex(q: WorkIndexQuery, refresh: unknown, enabled = true
     const stale = (): boolean => gone.current || asked.current !== key || my < drawn.current;
     getWorkIndex({ ...q, cursor }).then((r) => {
       if (stale()) return;
-      if (turn.current > my) dropped.current = turn.current; // a read asked while this page was on its way holds fewer pages and does not replace it
+      const passed = turn.current > my;
+      if (passed) dropped.current = turn.current; // a read asked while this page was on its way holds fewer pages and does not replace it
       loaded.current = { key, pages: loaded.current.pages + 1 };
+      if (passed) setAgain((n) => n + 1); // what that read was asked for is read again, with this page
       setSnapshot((had) => had?.key === key ? { key, at: had.at, data: { ...had.data, states: r.states, total: r.total, next_cursor: r.next_cursor }, rows: [...had.rows, ...r.work.filter((w) => !had.rows.some((o) => o.id === w.id))] } : had);
       setFailure(null);
     }).catch((e: unknown) => {
