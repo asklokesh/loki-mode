@@ -2906,8 +2906,8 @@ export function declaredNodeLauncher(dir: string, env: NodeJS.ProcessEnv = proce
 const nodeArgv = (l: { launcher: string[] }, args: string[]): [string, string[]] => l.launcher[0] === "node" ? ["node", [...l.launcher.slice(1), ...args]] : ["npx", ["--no-install", ...l.launcher, ...args]];
 // Command shapes exactly as ENGINE.md section 8's table names them per runner (npm/cargo are
 // "coarse": no per-file selection; go runs per package dir, also coarse below that grain).
-export function runnerCmd(t: TestRef, repoDir: string): [string, string[], Interpreter?] {
-  const own = BUILD_TOOL_RUNNERS.has(t.runner) ? repoTestCommand(repoDir) : null; if (own) return ["bash", ["-c", own]]; // R02: the repo's committed verify.test_command
+export function runnerCmd(t: TestRef, repoDir: string, declaredIn = repoDir): [string, string[], Interpreter?] {
+  const own = BUILD_TOOL_RUNNERS.has(t.runner) ? repoTestCommand(declaredIn) : null; if (own) return ["bash", ["-c", own]]; // R02: the repo's committed verify.test_command
   switch (t.runner) {
     case "pytest": {
       const [cmd, interpreter, pre] = resolveTool(repoDir, "python", "python3", "python", "pytest");
@@ -3082,11 +3082,21 @@ export function diffTestConfig(root: string, baseSha: string, changed: string[],
   } catch { return unavailable(); }
 }
 const ROOT_BUILD_FILES: Partial<Record<RunnerName, readonly string[]>> = { maven: ["pom.xml"], gradle: ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"], dotnet: [] };
+/** True when the root's Maven or Gradle build runs this package: its own command names it in the root reactor or build. A module the root does not list runs
+ *  in its own folder, or a same-named class elsewhere could pass in its place. */
+function rootRuns(runner: RunnerName, site: ReturnType<typeof siteFor>): boolean {
+  if (!site) return true;
+  const cmd = site.pkg.commands.test?.cmd ?? "";
+  if (runner !== "maven") return cmd.includes(`:${site.root.replaceAll("/", ":")}:`);
+  const pom = / -f (\S+) -pl /.exec(cmd)?.[1];
+  return !!pom && join(site.root, pom) === "pom.xml";
+}
 export function commandFor(t: TestRef, repoDir: string, api?: ProjectApi | null, vitestConfig?: string): { cwd: string; cmd: string; args: string[]; argv: string[]; interpreter?: Interpreter; pkgRoot: string } {
-  const rootBuild = !!ROOT_BUILD_FILES[t.runner] && (t.runner === "dotnet" || ROOT_BUILD_FILES[t.runner]!.some((f) => existsSync(join(repoDir, f)))); // a build tool runs from the root when the root holds the build: it resolves sibling modules and the committed wrapper there. `dotnet test` takes the project's path
+  const rootBuild = !!ROOT_BUILD_FILES[t.runner] && (t.runner === "dotnet" || // `dotnet test` takes the project's path, so it runs from the root
+    (ROOT_BUILD_FILES[t.runner]!.some((f) => existsSync(join(repoDir, f))) && rootRuns(t.runner, siteFor(api, repoDir, t.path)))); // else the root build resolves sibling modules and the committed wrapper
   const found = rootBuild ? null : siteFor(api, repoDir, t.path) ?? (t.runner === "vitest" ? ownVitestSite(repoDir, t.path) : null), site = found && t.runner === "vitest" && rootProjectsBreakSite(repoDir, found) ? null : found;
   const base = site?.cwd ?? repoDir, rel = site?.file ?? t.path, mod = t.runner === "go" ? goModDir(base, rel) : base; // go resolves the module from the cwd: a go.mod below the base needs the run to start there
-  const [cmd, args, interpreter] = runnerCmd(mod === base ? (site ? { runner: t.runner, path: site.file } : t) : { runner: t.runner, path: relative(mod, join(base, rel)) }, t.runner === "pytest" || t.runner === "unittest" ? repoDir : mod); // the path is relative to the run's folder, so the files are read there; Python keeps the root's virtualenv
+  const [cmd, args, interpreter] = runnerCmd(mod === base ? (site ? { runner: t.runner, path: site.file } : t) : { runner: t.runner, path: relative(mod, join(base, rel)) }, BUILD_TOOL_RUNNERS.has(t.runner) || mod !== base ? mod : repoDir, repoDir); // a build tool and go read the files of the folder they run in; the root still says what was committed or declared
   // REPO-GUIDES: the way this package's own guide says to run one test file (project_model/guides.ts); a build-tool stack keeps its committed verify.test_command.
   const generic = [cmd, ...args].join(" "), guided = mod === base && !BUILD_TOOL_RUNNERS.has(t.runner);
   const doc = guided ? guideFile(base, t.runner, rel, generic, repoDir) : null;

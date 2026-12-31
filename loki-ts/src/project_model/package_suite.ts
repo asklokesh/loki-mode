@@ -275,12 +275,13 @@ export async function suiteMeasured(cls: { result: string; reason?: string }, ex
   const r = await (await import("../engine10/proof_rerun.ts")).suiteNotices({ ...o, baseSha: o.baseSha }); // lazy: that module reads this one
   return "noticed" in r ? { cls: { result: "pass", count: r.noticed } } : r;
 }
-/** A library with no tests of its own that a Maven, Gradle, .NET or Swift package with tests depends on: that package's tests compile the library's source,
- *  so they are its tests (one solution or reactor run covered it before the packages were listed apart). Declared references only, followed through other
- *  libraries; unknown edges and every other stack give none. */
+/** A .NET library with no tests of its own that a .NET project with tests references: that project's tests compile the library's source, so they are its
+ *  tests (one solution run covered it before the projects were listed apart). Followed through other libraries. An edge to a folder above a package only
+ *  says that a change to its build files reaches it, so it is no reference. */
 export function testsThroughDependents(api: ProjectApi, lib: string): { name: string; root: string }[] {
-  const reaches = (from: string, seen: Set<string>): boolean => (api.dependsOn(from) ?? []).some((d) => d === lib || (!seen.has(d) && reaches(d, seen.add(d))));
-  return api.packages().filter((p) => p.root !== lib && /(?:^|[\s/])(?:dotnet|mvn|mvnw|gradle|gradlew|swift)\s/.test(p.commands.test?.cmd ?? "") && reaches(p.root, new Set()));
+  if (!api.packages().find((p) => p.root === lib)?.cite.some((c) => /\.(?:cs|fs|vb)proj$/.test(c))) return [];
+  const reaches = (from: string, seen: Set<string>): boolean => (api.dependsOn(from) ?? []).filter((d) => d !== "." && !from.startsWith(`${d}/`)).some((d) => d === lib || (!seen.has(d) && reaches(d, seen.add(d))));
+  return api.packages().filter((p) => p.root !== lib && /(?:^|[\s/])dotnet\s/.test(p.commands.test?.cmd ?? "") && reaches(p.root, new Set()));
 }
 export async function runPackageSuites(
   repoDir: string,

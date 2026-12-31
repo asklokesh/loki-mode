@@ -84,6 +84,12 @@ const chain = repo("chain", {
   "Api.Tests/Api.Tests.csproj": tests("Api"), "Other/Other.csproj": lib, "Other.Tests/Other.Tests.csproj": tests("Other"),
 });
 leg("dotnet: a change under a library with no tests reaches the tests two references up", runs(chain, "Core/C.cs") === "Api.Tests");
+// Which test projects stand in for the tests of a library that has none: only those that reference it, never one that merely sits in its folder.
+const { testsThroughDependents } = await import(src("project_model/package_suite.ts"));
+const through = (dir: string, lib: string): string => testsThroughDependents({ packages: () => rows(dir), dependsOn: (r: string) => rows(dir).find((x) => x.root === r)?.dependsOn ?? null }, lib).map((p: { root: string }) => p.root).join(",");
+leg("dotnet: a library is tested by the test project that references it, through another library", through(chain, "Core") === "Api.Tests");
+const nested = repo("nested", { "Calc/Calc.csproj": lib, "Calc/Spec/Spec.csproj": '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /></ItemGroup></Project>' });
+leg("dotnet: a test project in a library's folder that does not reference it does not count as its tests", cmd(nested, "Calc") === null && !!cmd(nested, "Calc/Spec") && through(nested, "Calc") === "");
 const quoted = repo("quoted", { "Svc/Svc.csproj": lib, "Svc.Tests/Svc.Tests.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" /><ProjectReference Include='..\\Svc\\Svc.csproj' /></ItemGroup></Project>" });
 leg("dotnet: a reference this cannot read is unknown, so the test project still runs", runs(quoted, "Svc/S.cs") === "Svc.Tests");
 const partly = repo("partly", { "settings.gradle": "['a'].each { include it }\n", "a/build.gradle": "", "tools/Package.swift": "let package = Package(name: \"t\", targets: [.testTarget(name: \"T\")])\n", "tools/Tests/T.swift": "" });
