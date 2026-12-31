@@ -599,7 +599,8 @@ its headings.
   the change merged with its target as it is now (`merge_check` names both commits and says what voids the label).
 - **Cost**: the provider-reported dollar figure and token count. When the
   provider does not report cost, this line reads `not measured` instead of
-  `$0.00`; a missing cost is never rendered as free.
+  `$0.00`. The one exception is `LOKI_E10_INVOKER=cli`: an unpriced session shows
+  `$0.00`, and NOT PROVEN says `cost unmetered (CLI invoker; recorded as 0)`.
 
 ## Triggers without a cloud
 
@@ -875,7 +876,7 @@ change, and the reading that says which line is shown run on one fixed model
 name another with `--test-model`, `--review-model` or `loki.yaml`; the receipt then
 says so. On a gateway, a cloud or another adapter the site's own model is used, and
 the receipt says "checker model not calibrated". With no reviewer named, the
-run's own provider reviews the change in a throwaway copy. The reading of the lines is made up
+run's own provider reviews a high-risk change (medium with `LOKI_REVIEW_DEFAULT=1`). The reading of the lines is made up
 to three times with the lines in another order each time, and the majority decides.
 
 ### Advisor
