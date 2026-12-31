@@ -568,7 +568,7 @@ export function stillOpen(text: string, earlier: number): number[] | null {
   if (/^\W*none\b/i.test(last)) return [];
   // "all", "both" or a range is not the list asked for: unknown, so the caller reads the whole change rather than drop what it cannot name
   const open = [...new Set((last.match(/\d+/g) ?? []).map(Number).filter((n) => n >= 1 && n <= earlier))].sort((a, b) => a - b);
-  return !open.length || /\d\s*(?:-|\u2013|\u2014|to\b|through\b)\s*#?\d/i.test(last) ? null : open;
+  return !open.length || /\b(?:all|both|every|each)\b|\.\.|\u2026|\d\s*(?:-|\u2013|\u2014|to\b|through\b|thru\b)\s*#?\d/i.test(last) ? null : open;
 }
 /** REVIEW-CALLERS: the reviewer judges the diff and also reads the callers, in the repository, of what the diff changes. Default on; LOKI_E10_REVIEW_CALLERS=0 (or off, false, no) opts out, and the reviewer is told to review only the diff, as before. */
 export const reviewCallersOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_REVIEW_CALLERS"] ?? "").trim());

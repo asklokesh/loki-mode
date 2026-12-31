@@ -1720,9 +1720,9 @@ console.log([n("line-check", true), n("review", false), n("follow", false), n("r
 # Plants: closure.ts reviewHolds returns [] always (cells 7 and 8 go red); implement.ts mayHandBack returns true always (cell 4 goes red); implement.ts needsClosingRead returns false always (cell 5 goes red).
 RH1="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/xreview.ts"), s = x.stillOpen;
-console.log([JSON.stringify(s("x\nSTILL OPEN: 2, 4", 5)), JSON.stringify(s("STILL OPEN: none", 5)), JSON.stringify(s("no such line", 5)), JSON.stringify(s("- **STILL OPEN:** 3, 9", 5)), JSON.stringify(s("STILL OPEN: 1\nthen more\nSTILL OPEN: 2, 2, 3", 5)), JSON.stringify(s("STILL OPEN: all of them", 5)), JSON.stringify(s("STILL OPEN: 1-3", 5))].join(" | "));
+console.log([JSON.stringify(s("x\nSTILL OPEN: 2, 4", 5)), JSON.stringify(s("STILL OPEN: none", 5)), JSON.stringify(s("no such line", 5)), JSON.stringify(s("- **STILL OPEN:** 3, 9", 5)), JSON.stringify(s("STILL OPEN: 1\nthen more\nSTILL OPEN: 2, 2, 3", 5)), JSON.stringify(s("STILL OPEN: all of them", 5)), JSON.stringify(s("STILL OPEN: 1-3", 5)), JSON.stringify(s("STILL OPEN: all 3 are still open", 3)), JSON.stringify(s("STILL OPEN: 1..3", 5))].join(" | "));
 ' 2>&1)"
-[ "$RH1" = '[2,4] | [] | null | [3] | [2,3] | null | null' ] \
+[ "$RH1" = '[2,4] | [] | null | [3] | [2,3] | null | null | null | null' ] \
     && ok "REVIEW-HOLDS unit 1: stillOpen reads the numbers up to the earlier count, none as [], a missing line, a range or 'all' as null, a marked line, and the last line wins" || bad "REVIEW-HOLDS unit 1 gave: $RH1"
 RH2="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/xreview.ts");
