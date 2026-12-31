@@ -254,19 +254,30 @@ type Kept = { open?: "live" | "back" | null; at?: string; reason?: string; answe
 // kept across a re-read only: going anywhere else drops them, as before
 globalThis.addEventListener?.("hashchange", () => drafts.clear());
 const drafts = new Map<string, Kept>();
-const draftKey = (repo: string, program: string): string => JSON.stringify([base(), authToken(), repo, program]);
+const draftKey = (repo: string, c: Change): string => JSON.stringify([base(), authToken(), repo, c.program, c.latest.data.composite_sha256 ?? c.latest.id]);
 const keep = (key: string, value: Kept): void => { drafts.set(key, { ...drafts.get(key), ...value }); };
+/** Sends the Hub has not answered, and the form to tell when it does. Going elsewhere does not end a send, so these are not cleared with the drafts. */
+const onTheWay = new Set<string>(), hearing = new Map<string, () => void>();
 
 function MoveForm({ repo, c, kind, onDone, onClose }: { repo: string; c: Change; kind: "live" | "back"; onDone: () => void; onClose: () => void }) {
-  const draft = draftKey(repo, c.program), [kept] = useState((): Kept => drafts.get(draft) ?? {});
+  const draft = draftKey(repo, c), [kept] = useState((): Kept => drafts.get(draft) ?? {});
   const spots = placesFor(c, kind), [at, setAt] = useState<string>(kept.at ?? placeKey(firstPlace(c, kind))), { target, environment: env } = spots.find((x) => placeKey(x) === at) ?? spots[0]!, [reason, setReason] = useState(kept.reason ?? ""), [typed, setTyped] = useState("");
-  const [busy, setBusy] = useState(false), [answer, setAnswer] = useState<ProgramAnswer | null>(kept.answer ?? null), [bad, setBad] = useState<string | null>(kept.bad ?? null);
+  const [busy, setBusy] = useState(() => onTheWay.has(draft)), [answer, setAnswer] = useState<ProgramAnswer | null>(kept.answer ?? null), [bad, setBad] = useState<string | null>(kept.bad ?? null);
   useEffect(() => { keep(draft, { at, reason }); }, [draft, at, reason]);
+  useEffect(() => { // the send may have been made by a form that is gone: draw what the Hub said to it
+    const hear = (): void => {
+      const d = drafts.get(draft);
+      setBusy(onTheWay.has(draft)); setAnswer(d?.answer ?? null); setBad(d?.bad ?? null);
+      if (d?.answer?.ok && !d.answer.moving) { setReason(""); setTyped(""); }
+    };
+    hearing.set(draft, hear);
+    return () => { if (hearing.get(draft) === hear) hearing.delete(draft); };
+  }, [draft]);
   const moving = answer?.ok && answer.moving ? answer.id : null;
   const back = kind === "back", prod = env === "production", why = reason.trim();
   const reviewed = back ? c.at.get(placeKey({ target, environment: env })) ?? c.latest : c.latest;
   const proof = reviewed.data.composite_sha256;
-  const dash = why.startsWith("-"), ready = reviewed.trusted && !reviewed.data.rehearsal && (!proof || /^[0-9a-f]{64}$/.test(proof)) && !busy && moving === null && (!back || (why.length > 0 && why.length <= 300 && !dash)) && (!prod || typed === "production");
+  const dash = why.startsWith("-"), ready = reviewed.trusted && !reviewed.data.rehearsal && (!proof || /^[0-9a-f]{64}$/.test(proof)) && !busy && !answer?.ok && (!back || (why.length > 0 && why.length <= 300 && !dash)) && (!prod || typed === "production");
   useEffect(() => { // the move runs on its own: ask until it ended
     if (moving === null) return;
     let live = true, timer: ReturnType<typeof setTimeout> | undefined;
@@ -277,13 +288,15 @@ function MoveForm({ repo, c, kind, onDone, onClose }: { repo: string; c: Change;
   }, [moving]);
   const forward = reviewed.data.reverse ? [...reviewed.data.order].reverse() : reviewed.data.order, steps = back ? [...forward].reverse() : forward;
   const send = (): void => {
-    if (!ready) return;
+    if (!ready || onTheWay.has(draft)) return;
     setBusy(true); setBad(null); setAnswer(null);
-    // nothing is kept while it is on its way: a form drawn meanwhile starts closed, so it cannot be sent again with one press
-    drafts.delete(draft);
+    // a form drawn while it is on its way opens busy, so it cannot be sent again
+    onTheWay.add(draft);
+    keep(draft, { open: kind, at, reason, answer: null, bad: null });
     moveProgram({ repo, program: c.program, composite_sha256: proof, target, environment: env, ...(back ? { rollback: true as const, reason: why } : {}), ...(prod ? { confirm: "production" } : {}) })
-      .then((a) => { keep(draft, { open: kind, at, answer: a, reason: a.ok && !a.moving ? "" : reason }); setAnswer(a); onDone(); if (a.ok && !a.moving) { setReason(""); setTyped(""); } })
-      .catch((e: unknown) => { keep(draft, { open: kind, at, bad: actionFailure(e), reason }); setBad(actionFailure(e)); }).finally(() => setBusy(false));
+      .then((a) => { keep(draft, { open: kind, at, answer: a, reason: a.ok && !a.moving ? "" : reason }); onDone(); })
+      .catch((e: unknown) => { keep(draft, { open: kind, at, bad: actionFailure(e), reason }); })
+      .finally(() => { onTheWay.delete(draft); hearing.get(draft)?.(); });
   };
   return (
     <form className="lk-sect" aria-label={back ? "Take this change back" : "Put this change live"} onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}>
@@ -494,7 +507,7 @@ function RecordedHealth({ p }: { p: ShipProgram }) {
 
 /** One change, read in a panel: what it is, where it stands in each environment, how its newest move ended step by step, and the buttons. */
 export function ChangeView({ repo, c, canDecide, onDone }: { repo: string; c: Change; canDecide: boolean; onDone: () => void }) {
-  const draft = draftKey(repo, c.program);
+  const draft = draftKey(repo, c);
   const [open, setOpen] = useState<"live" | "back" | null>(() => drafts.get(draft)?.open ?? null), opener = useRef<HTMLDivElement>(null);
   const p = c.latest, d = p.data, steps = stepsOf(p), stopped = stoppedAt(p), { lead, other, label } = changeLabels(c), earlier = c.lines.slice(0, -1).reverse();
   const moving = standingOf(p) === "moving";

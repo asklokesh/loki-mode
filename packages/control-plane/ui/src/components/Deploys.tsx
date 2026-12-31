@@ -269,7 +269,7 @@ type DecisionReceipt = NonNullable<ReturnType<typeof deploymentDecisionReceipt>>
 };
 type OnDecisionReceipt = (receipt: DecisionReceipt) => void;
 
-type Draft = { kind?: "accept" | "rollback" | null; reason?: string; said?: string; issue?: string | null; start?: string; port?: string };
+type Draft = { kind?: "accept" | "rollback" | null; reason?: string; said?: string; until?: string; issue?: string | null; start?: string; port?: string };
 /** Typed words and a refusal outlive the Loading state drawn while Live is read again. Memory only, kept apart by sign-in and Hub. */
 // kept across a re-read only: going anywhere else drops them, as before
 globalThis.addEventListener?.("hashchange", () => drafts.clear());
@@ -283,13 +283,16 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
 }) {
   // the move list's take back is its own form: it must never open with what was typed into the place's
   const draft = draftKey(repo, target, environment, move, rollbackLabel);
+  // a refusal because the move changed is said beside the move that is there now
+  const place = draftKey(repo, target, environment, undefined, rollbackLabel);
   const [kept] = useState((): Draft => drafts.get(draft) ?? {});
-  const [kind, setKind] = useState<"accept" | "rollback" | null>(kept.kind ?? null);
+  // an accept whose report lapsed while it was away is opened again by the person; the reason stays
+  const [kind, setKind] = useState<"accept" | "rollback" | null>(kept.kind === "accept" && kept.until && Date.now() >= Date.parse(kept.until) ? null : kept.kind ?? null);
   // the word typed to confirm production is never kept: it is typed again
   const [reason, setReason] = useState(kept.reason ?? "");
   const [typed, setTyped] = useState("");
   const [migrationIssue, setMigrationIssue] = useState<string | null>(kept.issue ?? null);
-  useEffect(() => { keep(draft, { kind, reason }); }, [draft, kind, reason]);
+  useEffect(() => { keep(draft, { kind, reason, until: controller?.controller_valid_until }); }, [draft, kind, reason, controller?.controller_valid_until]);
   const heldHeading = useRef<HTMLParagraphElement>(null), controls = useRef<HTMLDivElement>(null), submitted = useRef(false);
   const { busy, said, act } = useAct(onDone), phone = usePhone();
   useEffect(() => {
@@ -300,6 +303,9 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
   const needsName = kind === "rollback" && environment === "production";
   const confirmed = typeof gitops === "object" ? gitops : undefined;
   const canAccept = !controller || controllerFresh(controller);
+  useEffect(() => { if (kind === "accept" && !canAccept) setKind(null); }, [kind, canAccept]);
+  const forget = (): void => { keep(draft, { said: undefined }); drafts.delete(place); };
+  const refused = drafts.get(draft)?.said ?? drafts.get(place)?.said;
   const identity = JSON.stringify([repo, target, environment, move, kind, confirmed?.commit, fence.key,
     controller?.controller_observed_at, controller?.controller_valid_until]);
   const mountedIdentity = useRef<string | null>(null);
@@ -315,7 +321,7 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
       ...(kind === "accept" && confirmed ? { gitops_move: confirmed.move } : {}) };
     const address = location.hash, token = authToken(), hub = base();
     const sameScope = () => location.hash === address && authToken() === token && base() === hub;
-    keep(draft, { said: undefined });
+    forget();
     void act(async () => {
       const release = await fence.reserve();
       if (!release) throw new Error("The original decision could not be reserved. Refresh the deployment evidence.");
@@ -350,10 +356,13 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
         if (e instanceof HttpError && (beforeWrite || (e.status === 409 && ["gitops_changed", "move_changed", "repo_ambiguous"].includes(e.code ?? "")) ||
             [400, 401, 403, 404].includes(e.status))) release();
         else { setKind(null); setReason(""); setTyped(""); keep(draft, { kind: null, reason: "" }); }
-        if ((migrationHeld || beforeWrite || applicationHeld) && sameScope() && mountedIdentity.current === identity) {
-          if (migrationHeld) setMigrationIssue("Ask the database operator to review the original database and signed reversal records before taking another action.");
-          keep(draft, { said: actionFailure(e), ...(migrationHeld ? { issue: "Ask the database operator to review the original database and signed reversal records before taking another action." } : {}) });
-          onDone();
+        if (sameScope()) {
+          const issue = "Ask the database operator to review the original database and signed reversal records before taking another action.";
+          const moved = e instanceof HttpError && e.code === "move_changed";
+          if (migrationHeld) setMigrationIssue(issue);
+          keep(moved ? place : draft, { said: actionFailure(e), ...(migrationHeld ? { issue } : {}) });
+          // read Live again for a held answer, or when the form that sent this is no longer the one drawn
+          if (migrationHeld || beforeWrite || applicationHeld || mountedIdentity.current !== identity) onDone();
         }
         throw e;
       }
@@ -373,8 +382,8 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
     <div className="lk-sect" data-testid="decide" ref={controls} tabIndex={-1}>
       {/* on a phone the two are stacked, never side by side */}
       <div className={phone ? "lk-field" : "lk-line"}>
-        {!rollbackLabel && canAccept ? <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => { keep(draft, { said: undefined }); setKind(kind === "accept" ? null : "accept"); }}>Accept this build</Button> : null}
-        <Button kind="harm" aria-expanded={kind === "rollback"} onClick={() => { keep(draft, { said: undefined }); setKind(kind === "rollback" ? null : "rollback"); }}>{rollbackLabel ?? "Take back"}</Button>
+        {!rollbackLabel && canAccept ? <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => { forget(); setKind(kind === "accept" ? null : "accept"); }}>Accept this build</Button> : null}
+        <Button kind="harm" aria-expanded={kind === "rollback"} onClick={() => { forget(); setKind(kind === "rollback" ? null : "rollback"); }}>{rollbackLabel ?? "Take back"}</Button>
       </div>
       {kind && (kind !== "accept" || canAccept) ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }}>
@@ -382,10 +391,10 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
           {kind === "accept" && confirmed ? <p>Check the applied configuration and serving image in Argo CD or Flux, then include the complete configuration commit in your reason.</p> : null}
           <TextField label="Reason" type="text" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" autoFocus />
           {needsName ? <TextField label={`Type ${environment} to take back`} kind="code" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
-          <div className="lk-line"><Button type="submit" kind={kind === "accept" ? "main" : "harm"} busy={busy} disabled={!ready}>{kind === "accept" ? "Accept" : rollbackLabel ?? `Take back in ${environment}`}</Button><Button onClick={() => { keep(draft, { said: undefined }); setKind(null); }}>Cancel</Button></div>
+          <div className="lk-line"><Button type="submit" kind={kind === "accept" ? "main" : "harm"} busy={busy} disabled={!ready}>{kind === "accept" ? "Accept" : rollbackLabel ?? `Take back in ${environment}`}</Button><Button onClick={() => { forget(); setKind(null); }}>Cancel</Button></div>
         </form>
       ) : null}
-      <Told said={said ?? (drafts.get(draft)?.said ? { t: drafts.get(draft)!.said!, bad: true } : null)} />
+      <Told said={said ?? (refused ? { t: refused, bad: true } : null)} />
     </div>
   );
 }
