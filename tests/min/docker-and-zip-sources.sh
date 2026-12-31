@@ -204,7 +204,8 @@ cd "$ROOT" || exit 2
 
 # Run the same offline assessor the Helm exercise uses. Successful isolated
 # checks must not turn an unproven request into a successful lifecycle.
-if python3 -IB - "$T/enterprise-verdict" "$ROOT/deploy/helm/enterprise-verdict.py" "$ROOT/scripts/local-ci.sh" <<'PYVERDICT'
+# It uses only its own folder, so it runs beside the other legs; its result is read before finish.
+python3 -IB - "$T/enterprise-verdict" "$ROOT/deploy/helm/enterprise-verdict.py" "$ROOT/scripts/local-ci.sh" >"$T/verdict.log" 2>&1 <<'PYVERDICT' &
 import hashlib
 import json
 import pathlib
@@ -3286,8 +3287,7 @@ try:
 finally:
     assessor.root = portfolio_root
 PYVERDICT
-then ok "enterprise verdict holds an unproven request, interruptions, skips, mismatches and stale evidence"
-else bad "enterprise lifecycle verdict did not preserve the hold"; fi
+verdict_pid=$!
 
 echo "TEST: Docker COPY and release zip sources exist"
 
@@ -5234,5 +5234,8 @@ PY
 )"
 [ "$(grep -c '^OK ' <<< "$dep_out")" = 16 ] || bad "image and deploy checks did not all pass: $dep_out"
 while IFS= read -r l; do case "$l" in "OK "*) ok "${l#OK }" ;; "NO "*) bad "${l#NO }" ;; esac; done <<< "$dep_out"
+
+if wait "$verdict_pid"; then ok "enterprise verdict holds an unproven request, interruptions, skips, mismatches and stale evidence"
+else bad "enterprise lifecycle verdict did not preserve the hold: $(tail -c 1500 "$T/verdict.log")"; fi
 
 finish
