@@ -111,10 +111,16 @@ _loki_telemetry_id_load() {
         _LOKI_TID=$(python3 -I -c "import uuid; print(uuid.uuid4())" 2>/dev/null) || \
         _LOKI_TID=$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]') || \
         _LOKI_TID="anon-$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
-        # Concurrent install and command events must use the same ID.
-        if ( umask 077; set -C; printf '%s\n' "$_LOKI_TID" > "$id_file" ) 2>/dev/null; then
+        # Concurrent install and command events must use the same ID, and neither may see the file before the ID is in it: it is written
+        # aside and linked into place. Creating it and then writing into it let the second sender read it empty and drop its report.
+        local made
+        made=$(umask 077; mktemp "${id_file}.XXXXXX" 2>/dev/null) || made=""
+        if [ -n "$made" ] && printf '%s\n' "$_LOKI_TID" > "$made" && ln "$made" "$id_file" 2>/dev/null; then
             _LOKI_TID_MINTED=1
+        elif ( umask 077; set -C; printf '%s\n' "$_LOKI_TID" > "$id_file" ) 2>/dev/null; then
+            _LOKI_TID_MINTED=1 # a file system without hard links
         fi
+        [ -z "$made" ] || rm -f "$made"
     fi
     # Never forward arbitrary text from a pre-existing or replaced file.
     [ -f "$id_file" ] && [ ! -L "$id_file" ] || return 1

@@ -300,7 +300,7 @@ printf 'PROVIDER=private-canary\n' > "$U/upgrade/.loki/config"
 : > "$U/upgrade/.loki-first-run"; : > "$U/upgrade/.loki/.telemetry-disclosed"
 for name in upgrade plain; do usage "$name" -- version; usage "$name" -- version; done
 for _ in $(seq 200); do
-    [ "$(grep -c "^$U/plain .*cli_command" "$U/calls")" -ge 2 ] && [ "$(grep -c "^$U/upgrade .*cli_command" "$U/calls")" -ge 2 ] && break
+    [ "$(grep -c "^$U/plain .*cli_command" "$U/calls")" -ge 2 ] && [ "$(grep -c "^$U/upgrade .*cli_command" "$U/calls")" -ge 2 ] && grep -q "^$U/plain .*installed" "$U/calls" && break
     sleep 0.05
 done
 for name in plain upgrade; do
