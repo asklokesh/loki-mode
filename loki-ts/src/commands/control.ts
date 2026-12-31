@@ -407,7 +407,7 @@ export async function hubAnswers(env: NodeJS.ProcessEnv, store: string): Promise
   if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) return true;
   try {
     const h = (await (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) })).json()) as { service?: string; db?: string | null };
-    return h.service === "loki-control" && (!h.db || h.db === storeLabel(store));
+    return h.service === "loki-control" && (!h.db || h.db === storeLabel(store) || realOf(h.db) === realOf(store));
   } catch { return false; }
 }
 
