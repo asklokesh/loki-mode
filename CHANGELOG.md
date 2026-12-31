@@ -5,6 +5,23 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.134.0 - Long changes are read in parts, and pods ask only your cluster's DNS
+
+### Security
+
+- With network policies on, some pods of the chart could reach any address on port 53. In `values-enterprise.yaml` and `values-airgap.yaml` that was every destination. Every rule the chart writes for names now reaches the cluster's DNS pods only.
+- **Before you upgrade:** on OpenShift, with a node-local DNS cache, or where nodes give pods a cloud address to ask, set `security.networkPolicy.dns` first, or names stop resolving. `deploy/helm/cluster.py check` says STOP when the rule does not reach your DNS. An egress list you wrote yourself is used as written; put `- clusterDNS: true` in it to use the same rule. See "Cluster DNS" in `deploy/helm/README.md`.
+
+### Reviews
+
+- With a review size limit set, a long change is cut to that limit and then read in parts. Before, it went as one argument, which Linux refuses over 128 KiB, and the change was not reviewed. When a change was cut, the answer says so.
+- `loki review eval` sends a prompt over that size on standard input.
+
+### In the Hub
+
+- A Hub that is closing no longer writes a failure on a change across repositories. The next Hub goes on with it.
+- With Signals on, a payment that does not match its order is told to the channels you chose, once, and once more each time it comes back. No order number and no amount is sent.
+
 ## v13.133.0 - Maven, Gradle and .NET suites run in loki verify, and deleting an organisation works on Postgres
 
 ### Security
