@@ -11,6 +11,7 @@
 // environment values, or file CONTENTS -- only which file proved which fact.
 // See redactEvidence() below, which is the single enforcement point.
 
+import { startStep } from "../util/steps.ts";
 import { checkCommand, sandboxRefused } from "./container_check.ts";
 import { armTimer, cmdSilenceS, defaultBudgetsOn } from "../engine10/types.ts"; import { hangGuard, watchEnv, type HungInfo } from "./worker_proc.ts"; import { MAX_STDOUT_BYTES, readStreamCapped } from "../util/shell.ts";
 import { createHash } from "node:crypto";
@@ -678,7 +679,9 @@ export function pickRunnable(repoDir: string, fm: RepoFormatter, probeFile: stri
 export const shellRunner: BaselineRunner = (cmd, cwd, timeoutMs) => {
   if (!Number.isFinite(timeoutMs)) { const g = spawnGroupSync("sh", ["-c", cmd], { cwd, env: { ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, timeoutMs }); return { code: g.status, timedOut: g.status === null, out: stripAnsi(g.output), missing: g.status === 127 || sandboxRefused(g.output, g.status), ...(g.hung ? { hung: g.hung } : {}) }; } // NO-DEFAULT-BUDGET: no limit runs under the silence guard (spawnSync has none)
   const at = checkCommand("sh", ["-c", cmd], { cwd, env: { ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, timeoutMs });
+  const ended = startStep(cmd, cwd);
   const r = spawnSync(at.cmd, at.args, { cwd, env: at.env, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  ended();
   const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" || (r.status === null && r.signal === "SIGKILL");
   const out = stripAnsi(`${r.stdout ?? ""}\n${r.stderr ?? ""}`);
   return { code: r.status, timedOut, out, missing: r.status === 127 || sandboxRefused(out, r.status) };
@@ -817,6 +820,7 @@ export type AsyncBaselineRunner = (cmd: string, cwd: string, timeoutMs: number) 
  *  process group killed whole at the timeout or when `signal` aborts. A stopped run reads as timed out. */
 export const asyncShellRunner = (signal?: AbortSignal, given?: Given): AsyncBaselineRunner => async (cmd, cwd, timeoutMs) => {
   const at = checkCommand("sh", ["-c", cmd], { cwd, env: { ...(given?.values ?? {}), ...plainTestEnv(), PYTHONDONTWRITEBYTECODE: "1", CI: "1" }, timeoutMs });
+  const ended = startStep(cmd, cwd);
   const proc = Bun.spawn([at.cmd, ...at.args], { cwd, env: at.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
   let stopped = false; const kill = (): void => { try { process.kill(-proc.pid, "SIGKILL"); } catch { /* gone */ } }, stop = (): void => { stopped = true; kill(); };
   // NO-DEFAULT-BUDGET: a base run with no limit (Infinity) arms no timer (Bun fires one at once); a hung one is stopped (hangGuard), one Loki cannot judge only after cmdSilenceS() with no output, one that works never.
@@ -827,7 +831,7 @@ export const asyncShellRunner = (signal?: AbortSignal, given?: Given): AsyncBase
     const [o, e, code] = await Promise.all([open ? readStreamCapped(proc.stdout as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, touch) : new Response(proc.stdout).text(), open ? readStreamCapped(proc.stderr as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, touch) : new Response(proc.stderr).text(), proc.exited]);
     const whole = stripAnsi(`${o}\n${e}`), out = (given ? given.mask(whole) : whole).slice(-8 * 1024 * 1024); // masked before the cut, so no value is left in part
     return { code: stopped ? null : code, timedOut: stopped, out, missing: code === 127 || sandboxRefused(out, code), ...(hung ? { hung } : {}) };
-  } finally { timer.clear(); quiet?.(); signal?.removeEventListener("abort", stop); kill(); }
+  } finally { ended(); timer.clear(); quiet?.(); signal?.removeEventListener("abort", stop); kill(); }
 };
 /** FC-BASELINE-PER-PACKAGE: a baseline per full-suite command verify will run (`specs`: package_suite.ts fullSuiteSpecs, the one source), added to the
  *  profile ensureProfile wrote for this HEAD. An entry for the same command is reused unless `rerun` (a dependency install succeeded

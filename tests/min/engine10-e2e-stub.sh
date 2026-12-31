@@ -1019,6 +1019,7 @@ PLAIN_TASK="$TASK"; TASK="$TASK"$'\n    at multiply (calc.ts:3:1)'; run_engine d
 grep -q 'was not reproduced: no Wall test failed on the base tree' "$RUNDIR/receipt.json" 2>/dev/null && ok "a pasted stack trace no Wall reproduced is said on the record" || bad "the record does not say the pasted stack trace was not reproduced"
 
 run_engine done
+TIMED_EVENTS="$RUNDIR/events.jsonl"
 [ "$RC" -eq 0 ] && ok "done run exits 0" || { bad "done run exited $RC"; printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; }
 grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && ok "done run prints Outcome: VERIFIED" || bad "done run did not print Outcome: VERIFIED"
 grep -q 'export function multiply' "$REPO/calc.ts" && ok "stub's change landed in calc.ts" || bad "calc.ts has no multiply()"
@@ -8294,5 +8295,16 @@ apprec_second quiet "" 0; c="$([ "$got" = "$ap" ] && [ "${took:-99}" -le 3 ] && 
 apprec_second metrics "Metrics server listening on http://localhost:PORT" 1; d="$([ "$got" = "$ap" ] && echo kept || echo "$got")"
 apprec_second mixed "Server listening on http://localhost:PORT (metrics at /metrics)" 1; d="$d $([ "$got" = "$other" ] && echo moved || echo "$got")"
 [ "$a $b $c $d" = "moved kept kept kept moved" ] && ok "app start: asked again, a listen line that answers moves the preview; a dead port, no line or a metrics line keeps the chosen port" || bad "app start: asked-again legs: $a $b $c $d (want moved kept kept kept)"
+
+# WHERE THE TIME GOES: a command of a second or more is a `step` with its start; short ones run back to back are one; the run's split adds up to its wall time.
+res="$(cd "$T" && bun -e 'const root = process.argv[1] + "/loki-ts/src", { setStepSink, startStep } = await import(root + "/util/steps.ts"), { spawnGroupSync } = await import(root + "/util/check_result.ts"), { runTimes } = await import(root + "/engine10/output.ts");
+const got: any[] = []; spawnGroupSync("sleep", ["1.1"], { timeoutMs: 9000 }); setStepSink((s: any) => got.push(s));
+spawnGroupSync("true", [], { timeoutMs: 9000 }); const lone = got.length;
+for (let i = 0; i < 3; i++) { const end = startStep("part " + i); await Bun.sleep(400); end(); }
+const ev = (type: string, at: number, stage: string | null = null) => ({ v: 1, seq: 0, run: "r", type, stage, ts: new Date(at).toISOString(), data: type === "step" ? { at: new Date(at - 3000).toISOString() } : {} });
+const t = runTimes([ev("step", 10000), ev("stage.started", 11000, "plan"), ev("stage.started", 12000, "wall"), ev("stage.completed", 14000, "wall"), ev("stage.completed", 15000, "plan"), ev("stage.started", 16000, "verify")], 10000, 20000);
+console.log(got[0]?.step.startsWith("sleep 1.1") && got[0].seconds >= 1, lone, got.length, /^[34] short commands, first: /.test(got[1]?.step), t.wall_s, Object.values(t.stages).reduce((a: any, b: any) => a + b, 0), t.stages["between stages"], t.stages["verify"])' "$ROOT" 2>&1)"
+[ "$res" = "true 1 2 true 13 13 5 4" ] && ok "time: every command of a second is a step with a start, and the split adds up to the wall time" || bad "time: steps and split: $res"
+python3 -I -c 'import json,sys; e=[json.loads(l) for l in open(sys.argv[1])]; t=[x for x in e if x["type"]=="run.completed"][-1]["data"]["time"]; sys.exit(0 if abs(sum(t["stages"].values())-t["wall_s"])<0.05 else 1)' "$TIMED_EVENTS" && ok "time: the run's own split adds up to its wall time" || bad "time: run.completed.time does not add up"
 
 finish

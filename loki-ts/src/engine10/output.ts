@@ -155,12 +155,25 @@ export function reasonOf(ev: EventEnvelope[], tampered: boolean, stop: string | 
 export const plainLine = (v: unknown, max = 200): string => clipWords(redactSecrets(String(v ?? "").replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u061c\u180e\ufeff]+/g, " ").trim()), max);
 export type IntakePhases = Record<string, { ms: number; cached?: boolean } | { skipped: string }>; // intake stage data `intake_timing`: a phase that did not run is skipped, never 0 ms
 export interface PreModelTiming { span_s: number; stages: Record<string, number>; intake_phases?: IntakePhases } // D61-1: startMs to first session.started, self-time per stage ("setup" = none open); sums to span_s
+/** Every second from startMs to endMs charged to one place: the innermost open stage, else `outside`. The values add up to the whole. */
+function chargeStages(events: readonly EventEnvelope[], startMs: number, endMs: number, outside: string): Record<string, number> {
+  const stages: Record<string, number> = {}, open: string[] = []; let prev = startMs;
+  const charge = (at: number): void => { const n = open.at(-1) ?? outside; stages[n] = (stages[n] ?? 0) + (at - prev) / 1000; prev = at; };
+  for (const e of events) { charge(Math.min(Math.max(Date.parse(e.ts) || prev, prev), endMs)); if (e.type === "stage.started" && e.stage) open.push(e.stage); else if (/^stage\.(completed|failed|skipped)$/.test(e.type)) { const i = open.lastIndexOf(String(e.stage)); if (i >= 0) open.splice(i, 1); } }
+  charge(endMs); return stages;
+}
+/** The run's whole time: per stage, and `between stages` for setup, the gaps and what follows the seal. `stages` adds up to `wall_s`. */
+export interface RunTimes { wall_s: number; stages: Record<string, number> }
+export function runTimes(events: readonly EventEnvelope[], startMs: number, endMs: number): RunTimes {
+  const from = events.reduce((m, e) => (e.type === "step" ? Math.min(m, Date.parse(String(e.data["at"])) || m) : m), startMs), end = Math.max(endMs, from);
+  const stages = chargeStages(events, from, end, "between stages");
+  for (const k of Object.keys(stages)) stages[k] = Math.round(stages[k]! * 1000) / 1000;
+  return { wall_s: (end - from) / 1000, stages };
+}
 export function preModelTiming(events: EventEnvelope[], startMs: number): PreModelTiming | null {
   const cut = events.find((e) => e.type === "session.started"); if (!cut) return null;
-  const cutMs = Math.max(startMs, Date.parse(cut.ts)), stages: Record<string, number> = {}, open: string[] = []; let prev = startMs;
-  const charge = (at: number): void => { const n = open.at(-1) ?? "setup"; stages[n] = (stages[n] ?? 0) + (at - prev) / 1000; prev = at; };
-  for (const e of events.slice(0, events.indexOf(cut))) { charge(Math.min(Math.max(Date.parse(e.ts), prev), cutMs)); if (e.type === "stage.started" && e.stage) open.push(e.stage); else if (/^stage\.(completed|failed|skipped)$/.test(e.type)) { const i = open.lastIndexOf(String(e.stage)); if (i >= 0) open.splice(i, 1); } }
-  charge(cutMs); const ph = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data?.["intake_timing"]; return { span_s: (cutMs - startMs) / 1000, stages, ...(ph && typeof ph === "object" ? { intake_phases: ph as IntakePhases } : {}) };
+  const cutMs = Math.max(startMs, Date.parse(cut.ts)), stages = chargeStages(events.slice(0, events.indexOf(cut)), startMs, cutMs, "setup");
+  const ph = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data?.["intake_timing"]; return { span_s: (cutMs - startMs) / 1000, stages, ...(ph && typeof ph === "object" ? { intake_phases: ph as IntakePhases } : {}) };
 }
 export interface SummaryInput {
   cost: {
@@ -286,8 +299,11 @@ export function longestPartLine(events: readonly EventEnvelope[]): string | null
     } else if (e.type === "session.started" && d["ultracode"]) ultra.add(session);
   }
   const top = [...seconds].sort((a, b) => b[1] - a[1])[0];
-  const all = [...seconds.values()].reduce((n, s) => n + s, 0);
-  if (!top || all <= 0) return null;
+  const inStages = [...seconds.values()].reduce((n, s) => n + s, 0);
+  if (!top || inStages <= 0) return null;
+  // "of" is the run's wall time, setup and the gaps between stages included; never less than the stages claim
+  const stamps = events.flatMap((e) => [Date.parse(e.ts), e.type === "step" ? Date.parse(String(e.data["at"])) : NaN]).filter(Number.isFinite);
+  const all = Math.max(inStages, stamps.length ? (Math.max(...stamps) - Math.min(...stamps)) / 1000 : 0);
   const name = stageRows([], [], []).rows.find((r) => r.key === top[0])!.name;
   const minutes = (s: number): string => (s / 60).toFixed(s < 60 ? 1 : 0);
   const usdAll = [...usd.values()].reduce((n, v) => n + v, 0);

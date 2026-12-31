@@ -9,6 +9,7 @@ import { gradleInitScript, installHint, repoTestCommand } from "./stack_tools.ts
 import { dotnetBuildFailedBeforeAnyTest, dotnetFullCmd, dotnetSummary, dotnetTestCmd } from "./dotnet_test.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { hangGuard, HANG_KIT_SRC, killGroup, SAFE_BUN_FLAGS, type HungInfo } from "../runner/worker_proc.ts";
+import { startStep } from "./steps.ts";
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -707,7 +708,9 @@ export function corroborateGoPassSync(c: Classified, out: string, cmdOrLine: str
   if (c.result !== "pass" || goRunner(cmdOrLine, args).runner !== "go") return c;
   const g = corroborateGoSteps(c, out, cmdOrLine, args, args ? [cmdOrLine, ...args] : cmdOrLine.trim().split(/\s+/), o); let step = g.next();
   while (!step.done) {
+    const ended = startStep([step.value[0], ...step.value[1]].join(" "), step.value[2].cwd);
     const [cmd, a, to] = step.value, at = checkCommand(cmd, a, { ...(to.cwd !== undefined ? { cwd: to.cwd } : {}), ...(to.env ? { env: to.env } : {}), timeoutMs: to.timeoutMs }), r = spawnSync(at.cmd, at.args, { cwd: to.cwd, env: at.env, timeout: to.timeoutMs, encoding: "utf8", maxBuffer: to.maxBytes ?? 1024 * 1024 }), res: SpawnRes = { status: r.error || r.signal ? null : r.status, output: `${r.stdout ?? ""}\n${r.stderr ?? ""}` };
+    ended();
     step = g.next(res);
   }
   return step.value;
@@ -2763,7 +2766,9 @@ c.on("error", () => done(null, 1)); c.on("close", done); c.on("exit", (a, b) => 
 export function spawnGroupSync(cmd: string, args: string[], o: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number }): { status: number | null; output: string; hung?: HungInfo } {
   const at = checkCommand(cmd, args, { ...o, env: o.env ?? plainTestEnv() });
   const fin = Number.isFinite(o.timeoutMs); // NO-DEFAULT-BUDGET: no limit (Infinity) runs under the silence guard alone (JSON would turn Infinity into null, a 0 ms timer)
+  const ended = startStep([cmd, ...args].join(" "), o.cwd);
   const r = spawnSync(process.execPath, [...SAFE_BUN_FLAGS, "-e", GROUP_LAUNCHER], { input: JSON.stringify([at.cmd, at.args, o.cwd ?? "", fin ? o.timeoutMs : 0, watchdogArgv(), at.env, fin ? 0 : cmdSilenceS() * 1000, HANG_KIT_SRC, hangWatchS(), hangSampleS()]), env: { PATH: process.env["PATH"] ?? "" }, encoding: "utf8", ...(fin ? { timeout: o.timeoutMs + 5000 } : {}), killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 });
+  ended();
   try { const j = JSON.parse(r.stdout) as { status: number | null; output: string; hung?: HungInfo | null }; return { status: j.status, output: j.output, ...(j.hung ? { hung: j.hung } : {}) }; } catch { return { status: null, output: `${r.stdout ?? ""}\n${r.stderr ?? ""}` }; }
 }
 /** TEN-SPEED-19: async twin of the sync spawn used by RealBaseTestRunner: status is null on spawn error, signal or timeout; output is stdout and stderr merged by arrival. The child leads its own process group: SIGTERM at the timeout, then SIGKILL to the group 1s later, and the result resolves on exit plus a short drain grace, never waiting on a grandchild that holds the pipes. */
@@ -2771,7 +2776,8 @@ export function spawnCollect(cmd: string, args: string[], o: { cwd?: string; env
   return new Promise((resolve) => {
     let out = "", err = "", error = false, done = false; const MAX = o.maxBytes ?? 1024 * 1024; // spawnSync parity: stdin EOF, default maxBuffer, "stdout\nstderr" join
     const timers: NodeJS.Timeout[] = []; let main: { clear: () => void } | undefined, stopGuard = (): void => {}, lastByte = Date.now(), total = 0, hung: HungInfo | undefined;
-    const fin = (status: number | null) => { if (!done) { done = true; timers.forEach(clearTimeout); main?.clear(); stopGuard(); o.signal?.removeEventListener("abort", abort); killGroup(c.pid, "SIGKILL"); wd?.kill("SIGKILL"); resolve({ status: error ? null : status, output: `${out}\n${err}`, ...(hung ? { hung } : {}) }); } };
+    const ended = startStep([cmd, ...args].join(" "), o.cwd);
+    const fin = (status: number | null) => { if (!done) { done = true; ended(); timers.forEach(clearTimeout); main?.clear(); stopGuard(); o.signal?.removeEventListener("abort", abort); killGroup(c.pid, "SIGKILL"); wd?.kill("SIGKILL"); resolve({ status: error ? null : status, output: `${out}\n${err}`, ...(hung ? { hung } : {}) }); } };
     const at = checkCommand(cmd, args, { ...(o.cwd !== undefined ? { cwd: o.cwd } : {}), ...(o.env ? { env: o.env } : {}), timeoutMs: o.timeoutMs });
     const c = spawn(at.cmd, at.args, { cwd: o.cwd, env: at.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const wd = startWatchdog(c.pid);

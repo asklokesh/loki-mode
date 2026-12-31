@@ -11,6 +11,7 @@
 // guardTree is the only destructive call: it restores a tracked file (literal pathspec) only when the file was clean before the
 // install and the install changed it, and counts it restored only if a re-snapshot shows it clean. A file that was already dirty
 // (the agent's work) is never touched, only listed. If a snapshot fails the guard did not run and NOT PROVEN says so.
+import { startStep } from "../util/steps.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { safeGit } from "../util/safe_git.ts";
 import { createHash } from "node:crypto";
@@ -148,14 +149,14 @@ export function runDetached(cmd: string, cwd: string, env: Record<string, string
   return new Promise((resolve) => {
     let child;
     try { child = spawn("bash", ["-c", cmd], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { resolve({ code: null, cut: null, err: String(e), tail: "" }); return; }
-    const pid = child.pid;
+    const pid = child.pid, ended = startStep(cmd, cwd);
     let cut: RunOut["cut"] = null, done = false, tail = "", hung: HungInfo | undefined, seen = 0;
     let lastByte = Date.now();
     const keep = (c: Buffer): void => { lastByte = Date.now(); seen += c.length; tail = (tail + c.toString("utf8")).slice(-TAIL_BYTES); };
     child.stdout?.on("data", keep); child.stderr?.on("data", keep);
     const killGroup = (): void => { if (!signalGroup(pid, "SIGKILL")) { try { child.kill("SIGKILL"); } catch { /* gone */ } } };
     const finish = async (r: Omit<RunOut, "tail">): Promise<void> => {
-      if (done) return; done = true; timer.clear(); quiet?.(); signal.removeEventListener("abort", onAbort);
+      if (done) return; done = true; ended(); timer.clear(); quiet?.(); signal.removeEventListener("abort", onAbort);
       killGroup(); await groupGone(pid); // a backgrounded orphan must not write after the tree guard looks
       child.stdout?.destroy(); child.stderr?.destroy();
       resolve({ ...r, tail, ...(hung ? { hung } : {}) });

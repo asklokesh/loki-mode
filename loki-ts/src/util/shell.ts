@@ -3,6 +3,7 @@
 // (claude, opencode, jq, git, docker, curl, etc.).
 import { descendantsOf, envWithPwd, hangGuard, killGroup, watchEnv, type HungInfo } from "../runner/worker_proc.ts";
 import { armTimer, cmdSilenceS } from "../engine10/types.ts";
+import { startStep } from "./steps.ts";
 
 export type ShellResult = {
   stdout: string;
@@ -103,6 +104,7 @@ export async function run(
   const env = opts.env ? { ...process.env, ...opts.env } : process.env;
   const placed = opts.check ? (await import("../runner/container_check.ts")).checkArgv(given, { env, ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}), ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}), ...(opts.input !== undefined ? { stdin: true } : {}) }) : { argv: given, env };
   const argv = placed.argv;
+  const ended = startStep(given.join(" "), opts.cwd);
   const proc = Bun.spawn({
     cmd: [...argv],
     stdout: "pipe",
@@ -152,6 +154,7 @@ export async function run(
     ]);
     return { stdout, stderr, exitCode, ...(timedOut ? { timedOut: true } : {}), ...(silent ? { silent: true } : {}), ...(hung ? { hung } : {}) };
   } finally {
+    ended();
     timer?.clear(); quiet?.();
     if (killTimer) clearTimeout(killTimer);
     opts.signal?.removeEventListener("abort", stop);
