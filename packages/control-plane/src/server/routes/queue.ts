@@ -4786,13 +4786,13 @@ export function mount(ctx: RouteCtx): void {
   app.use("/v1/queue/*", async (_c, next) => { await next(); void revokeEndedLeases(sqlite).catch(() => {}); });
   app.post("/v1/queue/items/:id/credential", async (c) => send(c, await guard(c, async (b) => {
     const id = c.req.param("id");
-    // with no key for a lease's Hub token and no code host App, there is nothing to give, and the route answers as if it were not there
-    if (!ctx.token && !process.env.LOKI_LEASE_GITHUB_APP_ID?.trim() && !process.env.LOKI_LEASE_GITHUB_APP_KEY_FILE?.trim())
+    // with no lease epochs, or no key for a lease's Hub token and no code host App, there is nothing to give, and the route answers as if it were not there
+    if (!hasLeaseEpoch(sqlite) || (!ctx.token && !process.env.LOKI_LEASE_GITHUB_APP_ID?.trim() && !process.env.LOKI_LEASE_GITHUB_APP_KEY_FILE?.trim()))
       return { status: 404, body: { error: "This Hub issues no lease credentials.", code: "no_lease_credential" } };
     const r = held(sqlite, id, b.lease_token, new Date());
     if (isResult(r)) return r;
     // the exact lease is named: an epoch left out is not taken as this one
-    if (hasLeaseEpoch(sqlite) && b.lease_epoch !== r.lease_epoch) return { status: 409, body: { error: "this lease was taken again since; the epoch is stale", code: "stale_epoch" } };
+    if (b.lease_epoch !== r.lease_epoch) return { status: 409, body: { error: "this lease was taken again since; the epoch is stale", code: "stale_epoch" } };
     if (r.kind === "goal" || isOperation(r)) return { status: 409, body: { error: "Nothing is issued for this kind of work.", code: "no_lease_credential" } };
     const home = tenantOf(dbOf(sqlite), r.repo);
     const out = await leaseCredentials({ sqlite, kind: r.kind, ownerToken: ctx.token, foreignRepo: !!r.org_id && !!home && home !== r.org_id,

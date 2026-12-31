@@ -31,7 +31,7 @@ function delegatedClaim(bearer: string, ownerSha256: string | undefined, at: Dat
       signKey = shaHex(`lkr_${m[1]}.${m[2]}.${createHmac("sha256", ownerSha256).update(`lkr1|${m[1]}|${m[2]}`).digest("base64url")}`);
       column = "id";
       value = m[1]!;
-      const text = leaseHubTokenText(ownerSha256, m[1]!, m[2]!, sqlite);
+      const text = leaseHubTokenText(ownerSha256, m[1]!, m[2]!, sqlite, at);
       leaseKey = text === null ? null : shaHex(text);
     } else {
       if (!/^[0-9a-f]{12}$/.test(c.key)) return null;
