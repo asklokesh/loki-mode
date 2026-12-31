@@ -1,27 +1,4 @@
-# The global guard set (GATE-GUARDS, FC-48). One declared place: scripts/select-tests.sh emits every row
-# below as rule R8 on EVERY non-empty diff (docs-only included) and via --guards-only, whatever the diff
-# touches. scripts/ci/fast-gate.sh plan and scripts/impacted-gate.sh consume the selector, so adding a
-# repo-wide guard here is the only edit needed. Columns: kind<TAB>target. kind is bun_test, shell_test or moat.
-bun_test	loki-ts/tests/util
-bun_test	loki-ts/tests/runner/spawn_env_guard.test.ts
-bun_test	loki-ts/tests/engine10/never_below_raw.test.ts
-bun_test	loki-ts/tests/engine10/l0_guard.test.ts
-shell_test	tests/test-structural-checks.sh
-shell_test	tests/test-no-hardcoded-paths.sh
-moat	tests/moat/p9-rule-of-two.sh
-bun_test	loki-ts/tests/engine10/fc69_ansi.test.ts
-bun_test	loki-ts/tests/engine10/fc69_wall_e2e.test.ts
-shell_test	tests/test-sigpipe-guard.sh
-shell_test	tests/test-shard-coverage.sh
-shell_test	tests/test-workflow-no-masked-failures.sh
-shell_test	tests/test-no-dashes-tree.sh
-shell_test	tests/test-help-changelog-drift.sh
-shell_test	tests/test-no-tmp-sweep.sh
-shell_test	tests/test-hard-deadline-confinement.sh
-shell_test	tests/test-cli-commands.sh
-shell_test	tests/cli/test-completions-coverage.sh
-bun_test	loki-ts/tests/engine10/budget.test.ts
-bun_test	loki-ts/tests/engine10/l2_destructive_registry.test.ts
-bun_test	loki-ts/tests/engine10/pr_body_golden.test.ts
-bun_test	loki-ts/tests/commands/cli_help_routes.test.ts
-shell_test	tests/test-select-tests.sh
+# The global guard set. scripts/select-tests.sh emits every row below as rule R8 on every non-empty
+# diff that does not already select R0 (docs-only included), and for --guards-only and --gate.
+# Columns: kind<TAB>target. kind is bun_test, shell_test or moat.
+shell_test	scripts/local-ci.sh

@@ -106,7 +106,7 @@ EOF
 load_state() {
     if [ -f "$STATE_FILE" ]; then
         if command -v python3 &> /dev/null; then
-            RETRY_COUNT=$(python3 -c "import json; print(json.load(open('$STATE_FILE')).get('retryCount', 0))" 2>/dev/null || echo "0")
+            RETRY_COUNT=$(python3 -c "import json; s = json.load(open('$STATE_FILE')); print(0 if s.get('status') in ('completed', 'failed') else s.get('retryCount', 0))" 2>/dev/null || echo "0")
         else
             RETRY_COUNT=0
         fi
@@ -136,14 +136,7 @@ calculate_wait() {
 is_rate_limit() {
     local exit_code="$1"
 
-    # Exit code 1 with rate limit indicators in log
     if [ $exit_code -ne 0 ]; then
-        # Check recent .loki logs for rate limit indicators
-        if [ -d ".loki/logs" ]; then
-            if grep -r -l "rate.limit\|429\|too.many.requests\|quota.exceeded" .loki/logs/*.log 2>/dev/null | head -1 | grep -q .; then
-                return 0
-            fi
-        fi
         # Assume rate limit on non-zero exit (conservative approach)
         return 0
     fi
@@ -223,7 +216,12 @@ main() {
         # for the rest of the loop, and the very next `((retry++))` (post-increment
         # returns the OLD value, which is 0 = falsey on the first retry) aborted
         # the whole wrapper -- killing the auto-resume on the first rate limit.
-        "$PROVIDER_CLI" $PROVIDER_AUTONOMOUS_FLAG $PROVIDER_PROMPT_FLAG "$prompt" 2>&1 | tee -a "$LOG_FILE"
+        # opencode needs its `run` subcommand and the masking door, both in provider_invoke
+        if [ "$PROVIDER_CLI" = "opencode" ]; then
+            provider_invoke "$prompt" 2>&1 | tee -a "$LOG_FILE"
+        else
+            "$PROVIDER_CLI" $PROVIDER_AUTONOMOUS_FLAG $PROVIDER_PROMPT_FLAG "$prompt" 2>&1 | tee -a "$LOG_FILE"
+        fi
         local exit_code=${PIPESTATUS[0]}
 
         local end_time=$(date +%s)
@@ -251,6 +249,7 @@ main() {
                     # Re-check completion
                     if is_completed; then
                         log_success "Loki Mode completed!"
+                        save_state $retry "completed" 0
                         exit 0
                     fi
                 fi
@@ -292,7 +291,7 @@ main() {
 # Trap signals for clean shutdown
 cleanup() {
     log_warn "Received interrupt signal. Saving state..."
-    save_state $RETRY_COUNT "interrupted" 130
+    save_state "${retry:-$RETRY_COUNT}" "interrupted" 130
     exit 130
 }
 trap cleanup INT TERM
@@ -307,4 +306,7 @@ if ! command -v "$PROVIDER_CLI" &> /dev/null; then
 fi
 
 # Run main
+# A refused opencode run is not a rate limit: stop here instead of retrying it
+[ "$PROVIDER_CLI" != "opencode" ] || loki_opencode_boundary || exit 2
+
 main "$@"

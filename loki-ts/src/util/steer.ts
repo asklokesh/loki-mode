@@ -87,10 +87,12 @@ function sweepOrphans(logs: string, stamp: string, unapplied: (reason: string) =
 
 /** source=hub:<16 hex>@<run id>: a Hub direction addressed to one run. */
 export const HUB_ADDRESSED = /^hub:([0-9a-f]{16})@([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/;
+/** source=mcp@<run id>: a direction an editor addressed to one run (loki_v10_tell). */
+const MCP_ADDRESSED = /^mcp@([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/;
 export interface DiscardedDirective { rev: number | null; source: string; run: string }
 /** Who is reading the inbox: the current run's id, and where a discarded directive is reported. Absent: every directive applies (the old behaviour). */
 export interface SteerScope { runId?: string; onDiscard?: (d: DiscardedDirective[]) => void }
-/** Splits the inbox text at its directive headers and drops each Hub directive addressed to a run other than runId. Text before the first header
+/** Splits the inbox text at its directive headers and drops each Hub or editor directive addressed to a run other than runId. Text before the first header
  *  and every directive without a Hub address are kept byte for byte. Pure. */
 export function dropForeign(text: string, runId: string): { kept: string; discarded: DiscardedDirective[] } {
   const keep: string[] = [], discarded: DiscardedDirective[] = [];
@@ -98,9 +100,9 @@ export function dropForeign(text: string, runId: string): { kept: string; discar
   for (const line of text.split("\n")) {
     const m = REV_HDR.exec(line);
     if (m) {
-      const a = HUB_ADDRESSED.exec(m[4] ?? "");
-      drop = !!a && a[2] !== runId;
-      if (drop) discarded.push({ rev: Number(m[1]), source: m[4]!, run: a![2]! });
+      const to = HUB_ADDRESSED.exec(m[4] ?? "")?.[2] ?? MCP_ADDRESSED.exec(m[4] ?? "")?.[1];
+      drop = !!to && to !== runId;
+      if (drop) discarded.push({ rev: Number(m[1]), source: m[4]!, run: to! });
     }
     if (!drop) keep.push(line);
   }
