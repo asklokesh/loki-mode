@@ -1,6 +1,6 @@
 # Cross-Project Learning
 
-> Removed engine: this page documents the legacy engine (`run.sh`), which was removed after 11.231.0. It is kept as history only; nothing here runs now. For the current Loki 10 commands (`loki "<task>"`, `loki owner/repo#N`, `loki backlog`, `loki verify`) see [[Home]] and [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
+> Removed engine: this page documents the legacy engine (`run.sh`), which was removed after 11.231.0. It is kept as history only; of what is below, the `loki memory` list, show, search, stats, export, clear and dedupe commands and the `/v1/memory` routes still exist. For the current Loki 10 commands (`loki "<task>"`, `loki owner/repo#N`, `loki backlog`, `loki verify`) see [[Home]] and [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
 
 Loki Mode's memory system that learns from every session and applies insights to future projects.
 
@@ -81,11 +81,12 @@ loki memory show patterns --limit 10
 ### Search Learnings
 
 ```bash
-# Search across all types
+# Searches this repository's .loki/ run files, decisions and semantic memory,
+# not the learnings files
 loki memory search "authentication"
 
 # Output as JSON
-loki memory search "database" --format json
+loki memory search "database" --json
 ```
 
 ### Statistics
@@ -97,7 +98,7 @@ loki memory stats
 
 Output:
 ```
-Cross-Project Learnings Statistics
+Learning Statistics
 
 By Category:
   patterns:  25
@@ -127,7 +128,7 @@ loki memory clear patterns
 loki memory clear mistakes
 
 # Clear all
-loki memory clear all
+LOKI_AUTO_CONFIRM=true loki memory clear
 ```
 
 ### Deduplicate

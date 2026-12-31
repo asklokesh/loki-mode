@@ -33,7 +33,7 @@ What it does for you automatically:
   2. your host's existing Claude Code login (macOS Keychain, or `~/.claude/.credentials.json` on Linux), extracted to a private temp file and mounted read-write so the in-container claude can refresh the short-lived token. A Claude Code Max/Pro subscriber needs no API key; it just reuses the login. Else
   3. an honest error with setup guidance.
 - Forwards `~/.gitconfig` and `~/.config/gh` (read-only) plus `GITHUB_TOKEN`/`GH_TOKEN` if set, so commits and PRs work like local.
-- Registers the project with the host dashboard, so one host `loki dashboard` shows all your `loki docker` and local `loki start` projects in a single unified view (see "Run loki in multiple repos" below). Builds run with the dashboard off by default; add `--api` to publish the container's dashboard for a single run (host port 47822 by default, `LOKI_DASHBOARD_PORT`; token in `./.loki/dashboard/control-token` unless you set `LOKI_CONTROL_TOKEN`).
+- Registers the project with the host dashboard, so one host `loki dashboard` shows all your `loki docker` and local `loki start` projects in a single unified view (see "Run loki in multiple repos" below). Builds run with the dashboard off. `loki start` refuses `--api` (exit 2), so use the host `loki dashboard` to watch them.
 
 Flags:
 
@@ -64,15 +64,15 @@ Every `loki docker` project registers on the host (with its real folder path) in
 loki dashboard      # on the host -- lists ALL projects
 ```
 
-The host `loki dashboard` lists every project whether it runs via local `loki start` or via `loki docker start`, and derives each project's running state from its bind-mounted `.loki/session.json`. One dashboard, all repos, same as the local CLI experience.
+The host `loki dashboard` lists every project whether it runs via local `loki start` or via `loki docker start`, and reads each project's runs from its bind-mounted `.loki/`. One dashboard, all repos, same as the local CLI experience.
 
-Note: `loki docker` builds run with the dashboard off by default (so concurrent runs never fight over one port). The unified view is the host `loki dashboard`. To bring up the dashboard for a single containerized run instead, use `loki docker start --api prd.md`, which publishes the container's dashboard on `127.0.0.1:47822` (the first free port from 47822, or `LOKI_DASHBOARD_PORT`) for that one container. Open it with `#token=<token>` appended; the token is in `./.loki/dashboard/control-token` (0600) unless you set `LOKI_CONTROL_TOKEN`.
+Note: `loki docker` builds run with the dashboard off by default (so concurrent runs never fight over one port). The unified view is the host `loki dashboard`. `loki docker start --api` does not work: the wrapper passes `--api` on to `loki start`, which refuses it.
 
 Stopping a containerized build: `loki stop` in the project folder stops its container (`docker stop loki-<hash-of-path>`, the same thing you can run yourself). The run inside the container is not stopped through a file in the workspace: the Loki 10 engine reads no `.loki/STOP`.
 
 ## Quick Start (docker compose)
 
-If you prefer not to install loki on the host, `docker compose` runs Loki from the image directly. You set credentials once in a `.env` file and never retype long flags.
+If you prefer not to install loki on the host, `docker compose` builds the image from the repo and runs Loki in it. You set credentials once in a `.env` file and never retype long flags.
 
 ```bash
 # 1. Get the repo (provides docker/docker-compose.yml and docker/.env.example)
@@ -83,18 +83,21 @@ cd loki-mode
 cp docker/.env.example .env
 # edit .env, set ANTHROPIC_API_KEY=sk-ant-...
 
-# 3. Run a build against a spec in the current directory
+# The image build copies loki-ts/dist, which is not committed: build it first
+(cd loki-ts && bun install && bun run build)
+
+# 3. Run a build against a spec in the repo root (mounted as /workspace)
 docker compose -f docker/docker-compose.yml run loki start prd.md
 ```
 
-To change anything (budget, provider, max iterations), edit `.env` and run the command again. No flags to retype.
+To change anything (budget, provider), edit `.env` and run the command again. No flags to retype.
 
-For a mounted config file instead of a long `.env`, pass `loki start --config /path/to/config.yaml` (also accepts `.json`/`.env`; secrets via `${VAR}`). See "Configuration file" in [docs/INSTALLATION.md](INSTALLATION.md).
+Loki reads `loki.yaml` from the mounted repository; `loki start --config` was removed. See [Configuration](INSTALLATION.md#configuration).
 
 With the dashboard UI:
 
 ```bash
-docker compose -f docker/docker-compose.yml run --service-ports loki start --api prd.md
+docker compose -f docker/docker-compose.yml run --service-ports loki start prd.md    # the compose file sets LOKI_DASHBOARD=true
 # Dashboard at http://localhost:47822/#token=<token> (token: LOKI_CONTROL_TOKEN, else ./.loki/dashboard/control-token)
 ```
 
@@ -115,12 +118,13 @@ docker run -it \
   -v "$(pwd)":/workspace \
   asklokesh/loki-mode start prd.md
 
-# With dashboard UI
+# With dashboard UI (up while the run's container is up)
 docker run -it \
   -e ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
+  -e LOKI_DASHBOARD=true \
   -p 127.0.0.1:47821:47821 \
   -v "$(pwd)":/workspace \
-  asklokesh/loki-mode start --api prd.md
+  asklokesh/loki-mode start prd.md
 # Dashboard at http://localhost:47821/#token=<token> (token: ./.loki/dashboard/control-token, or pass -e LOKI_CONTROL_TOKEN)
 ```
 
@@ -193,8 +197,8 @@ Loki writes its state to `.loki/` inside `/workspace` (memory, session, queue, c
 | Workdir | `/workspace` |
 | CMD | `loki help` |
 | Exposed Port | `47821` (Control Plane: dashboard and API; token required when published) |
-| Node.js | 20 LTS |
-| Python | 3.x (for dashboard server) |
+| Node.js | 24 LTS |
+| Python | 3.x |
 | GitHub CLI | v2.65.0 |
 | Claude Code CLI | pre-installed |
 
@@ -202,13 +206,13 @@ Loki writes its state to `.loki/` inside `/workspace` (memory, session, queue, c
 
 ```bash
 # Interactive shell
-docker run -it -v "$(pwd)":/workspace asklokesh/loki-mode bash
+docker run -it --entrypoint bash -v "$(pwd)":/workspace asklokesh/loki-mode
 
-# Background autonomous mode
+# Background autonomous mode (docker -d backgrounds it; do not add --bg)
 docker run -d \
   -e ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
   -v "$(pwd)":/workspace \
-  asklokesh/loki-mode start --bg prd.md
+  asklokesh/loki-mode start prd.md
 
 # Quick single-task mode
 docker run -it \
@@ -274,8 +278,9 @@ docker run -it \
   -v ~/.gitconfig:/home/loki/.gitconfig:ro \
   -v ~/.ssh:/home/loki/.ssh:ro \
   -v ~/.config/gh:/home/loki/.config/gh:ro \
+  -e LOKI_DASHBOARD=true \
   -p 127.0.0.1:47821:47821 \
-  asklokesh/loki-mode start --api prd.md
+  asklokesh/loki-mode start prd.md
 ```
 
 > **SSH Note**: Prefer SSH agent forwarding over mounting private keys. Mount only `known_hosts` and public keys when possible.
@@ -297,7 +302,7 @@ docker run -it \
 | `LOKI_PROVIDER` | AI provider: `claude` or `opencode` | `claude` |
 | `LOKI_BUDGET_LIMIT` | Per-run limit on reported spend in USD. Active calls can exceed it. `--max-cost` takes precedence. | unset (no cap) |
 | `LOKI_DASHBOARD` | `true` asks for the dashboard and its API (the container wrappers set it) | unset |
-| `LOKI_DASHBOARD_PORT` | Host port for a container's dashboard (`loki docker start --api`, `loki sandbox`, compose); the Control Plane listens on 47821 inside | `47822` |
+| `LOKI_DASHBOARD_PORT` | Host port for a container's dashboard (`loki sandbox`, compose); the Control Plane listens on 47821 inside | `47822` |
 | `LOKI_CONTROL_TOKEN` | Dashboard/API bearer token; unset: one is written to `.loki/dashboard/control-token` (0600) | unset |
 
 ### Sandbox (`loki sandbox`)
@@ -326,17 +331,13 @@ them. The settings Loki supports are in
 | `stop` | Stop execution |
 | `pause` / `resume` | Pause/resume execution |
 | `status [--json]` | Show current status |
-| `logs` | Show recent log output |
-| `init` | Build PRD interactively from templates |
-| `issue <url\|num>` | Generate PRD from GitHub issue |
+| `logs` | Show a legacy log file (a Loki 10 run writes none; use `status --follow`) |
 | `dashboard <cmd>` | Dashboard server: start, stop, status, url, open |
 | `provider <cmd>` | Manage provider: show, set, list, info |
 | `memory <cmd>` | Cross-project learnings |
 | `config <cmd>` | Configuration: show, init, edit, path |
 | `docker <cmd>` | Run any loki command inside the published image (host wrapper, zero config) |
 | `sandbox <cmd>` | Docker sandbox: start, stop, status, logs, shell |
-| `remote [PRD]` | Start remote session (connect from phone/browser, Claude Pro/Max) |
-| `cleanup` | Kill orphaned processes |
 | `version` | Show version |
 | `help` | Show help |
 
@@ -355,24 +356,29 @@ them. The settings Loki supports are in
 
 ## Docker Compose Reference
 
-The repo ships a ready-to-use `docker/docker-compose.yml` with an `env_file: .env` and an `ANTHROPIC_API_KEY` passthrough, plus a commented OAuth-mount volume for Auth Method 2. Copy `.env.example` to `.env`, set your key, and run. For reference, the service looks like this:
+The repo ships a ready-to-use `docker/docker-compose.yml` with an `env_file: .env` and an `ANTHROPIC_API_KEY` passthrough, plus a commented OAuth-mount volume for Auth Method 2. Copy `.env.example` to `.env`, set your key, and run. For reference, the service looks like this (abridged):
 
 ```yaml
 services:
   loki:
-    image: asklokesh/loki-mode:latest
-    env_file: .env
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: loki-mode:latest
+    env_file:
+      - path: ../.env
+        required: false
     volumes:
-      - .:/workspace:rw
+      - ..:/workspace:rw
       - ~/.gitconfig:/home/loki/.gitconfig:ro
       - ~/.ssh:/home/loki/.ssh:ro
       - ~/.config/gh:/home/loki/.config/gh:ro
       # Auth Method 2 (Claude Max/Pro): uncomment to mount host OAuth credentials
-      # - ./.loki-oauth-credentials.json:/home/loki/.claude/.credentials.json:rw
+      # - ../.loki-oauth-credentials.json:/home/loki/.claude/.credentials.json:rw
     environment:
       - ANTHROPIC_API_KEY
     ports:
-      - "127.0.0.1:47822:47821"
+      - "127.0.0.1:${LOKI_DASHBOARD_PORT:-47822}:47821"
     working_dir: /workspace
     stdin_open: true
     tty: true
@@ -388,7 +394,7 @@ docker compose -f docker/docker-compose.yml run loki start prd.md
 For untrusted PRDs, enterprise, or CI/CD environments:
 
 ```bash
-# Build sandbox image
+# Build sandbox image (first build loki-ts/dist: cd loki-ts && bun install && bun run build)
 docker build -t loki-mode:sandbox -f docker/Dockerfile.sandbox .
 
 # Run with resource limits and security controls
@@ -419,9 +425,8 @@ docker inspect --format='{{.State.Health.Status}}' <container-id>
 | Tag | Description |
 |-----|-------------|
 | `latest` | Latest stable release |
-| `8.0.0` | Specific version (current release) |
-| `7.x.x` | Prior versions |
-| `sandbox` | Security-hardened image (Debian slim) |
+| `X.Y.Z` | One per release version |
+| `sandbox` | Security-hardened image (Debian slim); not published by the release workflow, build it locally |
 
 ## Links
 

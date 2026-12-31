@@ -71,9 +71,8 @@ Loki Mode is a free, source-available autonomous coding agent that:
 - **Audit Logging** - JSONL audit trails; Loki holds no security certification
 - **Docker Sandbox** - Isolated secure execution environment
 - **Project Registry** - Multi-project orchestration
-- **Staged Autonomy** - Approval gates for sensitive operations
 - **Guided First Build** - `loki quickstart`: four questions to a running build, with the real cost estimate shown before any spend, and a consent-gated Claude Code install offer when no provider is found (v7.29.0)
-- **Anthropic Agent SDK route** - Opt-in, default-off claude-binary-free path: the RARV loop on `@anthropic-ai/claude-agent-sdk` and judges on the raw SDK, behind the single switch `LOKI_SDK_MODE` (`off`/`judges`/`full`). Unset is byte-identical to the claude-CLI route (v8.0.0)
+- **Anthropic Agent SDK route** - Claude sessions run on `@anthropic-ai/claude-agent-sdk`, so an API key needs no `claude` binary; `LOKI_E10_INVOKER=cli` selects the CLI instead
 - **Harness intelligence** - Prompt-cache discipline (stable prefix / volatile tail at an explicit cache breakpoint) and hill-climbable goal scoring (flags a goal with no measurable success condition; advisory only) (v8.0.0)
 - **Security Hardening** - Path traversal, XSS, injection, and memory leak protections
 - **Dashboard TLS** - The Control Plane has no TLS of its own; put a TLS proxy in front of it
@@ -81,8 +80,7 @@ Loki Mode is a free, source-available autonomous coding agent that:
 - **Roles and scoped tokens** - Owner, admin, operator, member and viewer roles with scoped API tokens on the Control Plane
 - **Prometheus Metrics** - OpenMetrics /v1/metrics endpoint for monitoring
 - **Branch Protection** - Agent sessions auto-create feature branches with PRs
-- **Log Integrity** - SHA-256 chain-hashed audit entries, detecting corruption and truncation (not tamper-proof against a writer who can recompute the chain: `docs/AUDIT-CHAIN-THREAT-MODEL.md`) (cross-file chain verification fixed v7.7.15: new `verify_all_logs()` walks rotated daily logs in mtime order; previously verify_log_integrity false-negatived on any file beyond the first-ever)
-- **Context Window Tracking** - Real-time gauge, timeline, and per-agent breakdown of context usage
+- **Log Integrity** - `loki control backup` records a SHA-256 chain head over the Control Plane audit records (not tamper-proof against a writer who can recompute the chain)
 - **Needs you** - What waits on a person, at `GET /v1/work?bucket=needs`; the configurable triggers of the removed classic server are gone
 
 ---

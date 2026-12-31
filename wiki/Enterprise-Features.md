@@ -2,15 +2,13 @@
 
 Loki holds no security certification. The controls in place, their evidence and the gaps are in `docs/security-controls.md`; help for companies is in `docs/SUPPORT.md`.
 
-> Removed engine: this page documents the legacy engine (`run.sh`), which was removed after 11.231.0. It is kept as history only; nothing here runs now. For the current Loki 10 commands (`loki "<task>"`, `loki owner/repo#N`, `loki backlog`, `loki verify`) see [[Home]] and [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
-
 Comprehensive guide to Loki Mode's enterprise capabilities.
 
 ---
 
 ## Overview
 
-All enterprise features are **opt-in** and disabled by default. This ensures:
+Enterprise features are **opt-in**, except organisations, which are on by default. This ensures:
 - Zero configuration for individual developers
 - No overhead for startups
 - Full control for enterprises when needed
@@ -40,7 +38,7 @@ answers blocked runs; operator also starts and cancels work; admin and owner als
 `LOKI_CONTROL_TOKEN` holder. Full detail: [docs/authentication.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authentication.md) and
 [docs/authorization.md](https://github.com/asklokesh/loki-mode/blob/main/docs/authorization.md).
 
-Not implemented: per-team permissions. The old
+A team grants no role of its own; `loki enterprise scope` holds a member to a team's repositories or to single ones. The old
 `LOKI_ENTERPRISE_AUTH` token auth, `~/.loki/dashboard/tokens.json` and the admin, operator, viewer and auditor roles belonged to the classic
 dashboard server, which was removed (#677); nothing reads them now.
 
@@ -62,14 +60,14 @@ Nothing has written that log since the Python dashboard server was removed.
 
 ### Tracked Actions
 
-`GET /v1/audit` returns the Control Plane's `actions` table. These are the kinds it writes (each row: time, actor, kind, target, result,
+`GET /v1/audit` returns the Control Plane's `actions` table. These are the main kinds it writes (each row: time, actor, kind, target, result,
 detail; never a token or its hash). The actor is the owner's own name, `user:<id>@<org>` for a signed-in person or their token, `service:<name>@<org>` for a service token, and `cli:<OS user>` for `loki control tenancy` / `loki enterprise` commands.
 
 | Kind | Written when |
 |------|--------------|
 | `run.start`, `run.check` | a run is started, or a start is checked, from the dashboard |
 | `run.stop`, `run.retry`, `run.resume` | a run is stopped, retried or resumed from the dashboard |
-| `run.answer` | an API token answers a blocked run (the owner's answers are not recorded) |
+| `run.answer` | somebody answers a blocked run, the owner included |
 | `session.pause`, `session.resume`, `session.stop`, `session.council-review` | a session control from the dashboard |
 | `receipt.verify` | a receipt is verified from the dashboard |
 | `checkpoint.create`, `checkpoint.rollback` | a checkpoint is created or rolled back |
@@ -77,7 +75,6 @@ detail; never a token or its hash). The actor is the owner's own name, `user:<id
 | `keys.read` | the signing keys are listed |
 | `workspace.save` | the workspace (organisations and projects) is saved, or the save is refused |
 | `repo.instructions` | a repository's CLAUDE.md is written from the dashboard |
-| `merge.add`, `merge.list`, `merge.run`, `merge.dry_run`, `merge.pr_merged`, `risk.read` | merge queue and review-risk actions |
 | `ask.start`, `ask.cancel` | an Ask question is started or cancelled |
 | `service.restart`, `service.stop` | the Control Plane is restarted or stopped from the dashboard |
 | `tenancy.org.create`, `tenancy.org.repos`, `tenancy.team.create`, `tenancy.team.add`, `tenancy.user.create`, `tenancy.member.add`, `tenancy.member.remove`, `tenancy.token.create`, `tenancy.token.revoke` | a tenancy command changed (or was refused to change) the store |
@@ -108,7 +105,7 @@ curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
 The Control Plane serves plain HTTP on 127.0.0.1:47821. `loki dashboard start
 --tls-cert ... --tls-key ...` is refused (exit 2): the TLS settings
 (`LOKI_TLS_CERT`, `LOKI_TLS_KEY`) belonged to the removed classic server.
-Terminate TLS at a reverse proxy or Ingress in front of the Control Plane.
+Terminate TLS at a reverse proxy or Ingress in front of the Control Plane. The network listener that `loki dashboard share --cert FILE --key FILE` opens is https.
 
 ---
 
@@ -183,13 +180,13 @@ Isolated execution environment for security-sensitive deployments.
 ### Enable Sandbox
 
 ```bash
-# Via environment
-export LOKI_SANDBOX_MODE=true
-loki start ./prd.md
-
-# Via CLI flag
-loki start ./prd.md --sandbox
+# Run a build's sessions and checks in containers
+loki start ./prd.md --isolation container
+# or
+export LOKI_ISOLATION=container
 ```
+
+`loki start --sandbox` belonged to the removed legacy engine and is refused (exit 2). `LOKI_SANDBOX_MODE` does not put a `loki start` run in a container.
 
 ### Sandbox Commands
 
@@ -200,8 +197,8 @@ loki sandbox start
 # Check status
 loki sandbox status
 
-# View logs
-loki sandbox logs --follow
+# Follow logs
+loki sandbox logs
 
 # Interactive shell
 loki sandbox shell
@@ -219,9 +216,9 @@ loki sandbox build
 |---------|-------------|
 | **Seccomp Profiles** | System call filtering |
 | **Resource Limits** | CPU/memory constraints |
-| **Network Isolation** | Restricted network access |
-| **Read-only Filesystem** | Immutable base system |
-| **Non-root User** | Runs as `appuser` |
+| **Network Isolation** | `LOKI_SANDBOX_NETWORK=none` for no network (default `bridge`) |
+| **Read-only project mount** | Optional: `LOKI_SANDBOX_READONLY=true` |
+| **Non-root User** | Runs as `loki` (UID 1000) |
 
 ### Images
 
@@ -239,7 +236,7 @@ Multi-project orchestration and cross-project learning.
 
 ```bash
 # Register a project
-loki projects register ~/projects/my-app
+loki projects add ~/projects/my-app
 
 # Auto-discover projects
 loki projects discover
@@ -301,12 +298,10 @@ export LOKI_ALLOWED_PATHS="/app/src,/app/tests"
 ```
 
 **SANDBOX-SCOPED.** Enforced by the Docker sandbox at mount time only:
-`autonomy/sandbox.sh:1222` refuses to bind-mount a workspace outside the
-allowlist, and `:1315` refuses a custom `--mount` whose host path is outside
-it. It does **not** restrict writes the AI provider agent makes inside the
-workspace. Requires
-`LOKI_SANDBOX_MODE=true` (default `false`); with sandbox mode off this
-variable enforces nothing.
+`autonomy/sandbox.sh` refuses to bind-mount a workspace outside the
+allowlist, and refuses a custom `--mount` whose host path is outside it. It
+does **not** restrict writes the AI provider agent makes inside the workspace.
+It applies to `loki sandbox start` only.
 
 ### Blocked Commands (operator CLI only)
 
@@ -317,9 +312,9 @@ export LOKI_BLOCKED_COMMANDS="rm -rf /,dd if=,mkfs,shutdown"
 ```
 
 **SANDBOX-SCOPED.** Checked only against the operator-supplied argv of
-`loki sandbox run <cmd>` (`autonomy/sandbox.sh:1517`). It does **not** filter
+`loki sandbox run <cmd>` (`autonomy/sandbox.sh`). It does **not** filter
 commands the AI agent issues; those are governed by the provider CLI own
-permission model. Requires `LOKI_SANDBOX_MODE=true` (default `false`).
+permission model.
 
 Real containment for agent activity is the Docker sandbox itself
 (`autonomy/sandbox.sh`): cap-drop, seccomp, and read-only mounts, plus
@@ -350,14 +345,12 @@ port 47821, token from a Secret); see `deploy/helm/README.md` and
 
 - [ ] Set `LOKI_CONTROL_TOKEN` for API access (and sign-in or scoped tokens for several people or services)
 - [ ] Keep `.loki/runs/` (event logs and receipts) and check runs with `loki verify`
-- [ ] Use `LOKI_SANDBOX_MODE` for untrusted code
-- [ ] Enable `LOKI_SANDBOX_MODE` first: SANDBOX-SCOPED, so `LOKI_ALLOWED_PATHS`
-      and `LOKI_BLOCKED_COMMANDS` enforce nothing without it
+- [ ] Use `--isolation container` for untrusted code
 - [ ] Set `LOKI_ALLOWED_PATHS` to restrict which host paths the sandbox mounts
       writable (does NOT restrict agent writes inside the workspace)
 - [ ] Configure `LOKI_BLOCKED_COMMANDS` for `loki sandbox run` argv (does NOT
       filter agent-issued commands)
-- [ ] Set `LOKI_SANDBOX_NETWORK=none` if the run needs no network (default `bridge`)
+- [ ] Set `LOKI_SANDBOX_NETWORK=none` if a `loki sandbox` container needs no network (default `bridge`)
 - [ ] Rotate tokens regularly
 - [ ] Review Hub actions (`GET /v1/audit`) periodically
 - [ ] Terminate TLS at a proxy or Ingress in front of the Control Plane
@@ -374,5 +367,5 @@ port 47821, token from a Secret); see `deploy/helm/README.md` and
 ### Audit Compliance
 
 - Keep each run's `.loki/runs/<run id>/` directory, or a `loki receipt bundle` of it, for as long as your policy requires
-- Ship `.loki/runs/*/events.jsonl` with your own log shipper, and page `GET /v1/audit` for Hub actions; Loki has no SIEM forwarding (see docs/siem-integration.md)
+- Ship `.loki/runs/*/events.jsonl` with your own log shipper, and send Hub actions with `loki audit export` or `loki audit stream` (see docs/siem-integration.md)
 - Review Hub actions regularly

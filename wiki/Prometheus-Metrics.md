@@ -1,11 +1,11 @@
 # Prometheus Metrics
 
 The Control Plane (the Hub) serves Prometheus text metrics for one
-repository's Loki runs at `GET /v1/metrics` (and `/metrics` for older
-scrapers). `loki metrics prometheus` prints the same text.
+repository's Loki runs at `GET /v1/metrics` (`/metrics` is gone).
+`loki metrics prometheus` prints the same text.
 
-Without `LOKI_CONTROL_TOKEN` the endpoint answers loopback requests only; with
-a token, send it as a bearer token.
+Send the owner token as a bearer token: `LOKI_CONTROL_TOKEN` when you set it,
+else the token the Control Plane keeps in `~/.loki/control/token`.
 
 ## Available metrics
 
@@ -13,7 +13,7 @@ a token, send it as a bearer token.
 |---|---|---|---|
 | `loki_run_active` | gauge | - | `1` while the newest run (`.loki/runs/e10-*`) is running, else `0` |
 | `loki_runs_total` | gauge | - | Runs with a sealed receipt (`.loki/runs/*/receipt.json`) |
-| `loki_runs_by_verdict` | gauge | `verdict` | Sealed receipts by verdict (`verified`, `partial`, `failed`, ...) |
+| `loki_runs_by_verdict` | gauge | `verdict` | Sealed receipts by verdict (`verified`, `not_proven`, `failed`, ...) |
 | `loki_cost_usd` | gauge | - | Estimated total cost in USD from the per-session efficiency records |
 
 A metric with no source prints a `not measured` comment instead of a sample.
@@ -34,6 +34,8 @@ scrape_configs:
     scrape_interval: 30s
     static_configs:
       - targets: ['localhost:47821']
+    authorization:
+      credentials: '<the owner token>'
 ```
 
 ## Example queries

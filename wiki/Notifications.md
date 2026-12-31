@@ -1,10 +1,10 @@
 # Notifications
 
-Loki sends a notice when a run asks a question, is blocked, opens a pull request or finishes. There is no notify command to run: set a channel once and runs use it.
+Loki sends a notice when a run asks a question, is blocked, opens a pull request or finishes. It also sends an alert when a run's spend crosses a warning share of its budget cap, or records no event for 15 minutes (`LOKI_STUCK_MIN` sets the minutes). There is no notify command to run: set a channel once and runs use it.
 
 ## Channels
 
-A channel is set when its settings are present in the environment of the run, or of the Hub.
+A channel is set when its settings are present in the environment of the run, or of the Hub. `loki doctor --parts notices/<channel> --off` turns one off on this computer, and `--on` puts it back.
 
 | Channel | Settings |
 |---------|----------|
@@ -21,7 +21,8 @@ A run started in a terminal on macOS, or on Linux with a display, shows the noti
 ## Who is told, and in what order
 
 - A question or a blocked run goes to one channel at a time and stops at the first that takes it.
-- A pull request or a finished run goes through the Hub when the Hub has a channel: once to each person, on the channel they chose. Without a Hub or a Hub channel, the run sends to every channel it has set.
+- A question, a blocked run, a pull request or a finished run goes through the Hub first when the Hub has a channel: once to each person, on the channel they chose. Without a Hub or a Hub channel, a pull request or finished run goes to every channel the run has set.
+- A budget or silent-run alert goes to every channel the run has set.
 - Each person chooses their channels and their order in the Hub under Settings, Connections, "Where you are told". The Hub cannot show a notice on your screen, so `desktop` is not offered there.
 - `LOKI_NOTIFY_ORDER` (a comma list of channel names) sets the order for anyone who has not chosen.
 - `LOKI_E10_NOTIFY_TIMEOUT_MS` sets how long Loki waits for one channel (default 5000).

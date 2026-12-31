@@ -10,7 +10,8 @@ Guide for contributing to Loki Mode.
 
 - **Bash 4+** (macOS ships with 3.x; install via `brew install bash`)
 - **Node.js 22 LTS** (supported runtime; for the dashboard frontend and Bun-route tooling)
-- **Python 3.10+** (for dashboard backend and memory system)
+- **Bun 1.3+** (for the CLI and the Control Plane)
+- **Python 3.10+** (for Python helpers)
 - **jq** (`brew install jq` or `apt-get install jq`)
 - **Git**
 
@@ -45,17 +46,16 @@ loki-mode/
   VERSION                 # Version number
   CHANGELOG.md           # Release history
 
-  autonomy/              # Runtime and CLI (loki, route.sh)
+  autonomy/              # Bash CLI and helpers (loki, route.sh)
+  loki-ts/               # TypeScript CLI and engine
   providers/             # Provider support (Claude, opencode)
   skills/                # On-demand skill modules
   references/            # Detailed documentation
-  dashboard/             # Dashboard backend (FastAPI)
   packages/control-plane/ # Control Plane (browser UI)
   events/                # Event bus (Python, TypeScript, Bash)
   tests/                 # Test suites
   benchmarks/            # Benchmark harnesses
   wiki/                  # GitHub Wiki content
-  vscode-extension/      # VS Code integration
 ```
 
 ---
@@ -87,7 +87,7 @@ bash scripts/local-ci.sh
 ### Commit Changes
 
 ```bash
-git add -A
+git add path/to/changed-file
 git commit -m "feat: add my feature"
 ```
 
@@ -147,24 +147,13 @@ bash -n autonomy/loki
 bash scripts/local-ci.sh
 ```
 
-### Dashboard E2E Tests (Playwright)
-
-Control Plane tests:
-
-```bash
-cd packages/control-plane
-bun test ./test/
-```
-
-Currently 32 Playwright E2E tests covering API endpoints, sidebar navigation, task queue, logs, memory, learnings, council, and page integration.
-
 ---
 
 ## Documentation
 
 ### Wiki Pages
 
-Wiki source is in `wiki/` directory. Changes sync automatically on release.
+Wiki source is in the `wiki/` directory.
 
 ### Adding New Page
 

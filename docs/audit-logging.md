@@ -48,7 +48,7 @@ JSON Lines, and only the run's supervisor writes it. Each line is one envelope:
 | `stage` | the stage that wrote it, or `null` |
 | `data` | the event's fields |
 
-The envelope is defined in `loki-ts/src/engine10/events.ts`.
+The envelope is defined in `loki-ts/src/engine10/types.ts`.
 
 ### Reading it
 
@@ -144,7 +144,7 @@ loki verify --pubkey pubkey.jwk <run id or receipt.json>
 | `loki receipt bundle <run id> [--out <dir>]` | a directory with `receipt.json`, `events.jsonl`, `pubkey.jwk` and `VERIFY.md`; check it with `loki verify --pubkey pubkey.jwk receipt.json` |
 | `loki receipt bundle --audit <from>..<to> [--out <file.tgz>]` | one archive with every run receipt whose head commit is in the range, an `index.csv` (`run_id,commit,verdict,date`) and a `verify.sh` that re-checks them |
 | `loki verify --export-dsse [run id]` | the receipt of a VERIFIED or ALREADY_SATISFIED run as an in-toto Statement in a DSSE envelope; `loki verify` accepts that file too |
-| `loki receipt share <id>` | publishes the proof page as a GitHub Gist (secret by default) after a redaction preview |
+| `loki receipt share <id>` | publishes the receipt bundle as a GitHub Gist (secret by default) after a secret scan |
 | `loki receipt card <id>` | the receipt as a card to share (`card.svg`, `card-tall.svg`, `card.pdf`, `card.md`), written on this computer; nothing is uploaded |
 
 `verify.sh` in an `--audit` archive runs `LOKI_AUDIT_VERIFIER` if set, else an
@@ -179,8 +179,9 @@ and rollback; config writes; merge actions; every answer to a blocked run
 
 ### Reading and exporting
 
-`GET /v1/audit` needs the owner token (scoped tokens cannot read it). On your own
-machine that is the file `~/.loki/control/token`; the examples below read it into
+`GET /v1/audit` needs the owner token, or an organisation admin's sign-in or token,
+which reads that organisation's rows only. On your own
+machine the owner token is the file `~/.loki/control/token`; the examples below read it into
 a variable first. Rows come newest first.
 
 ```bash
@@ -222,8 +223,9 @@ A second table, `audit`, records run removals: `loki control prune`,
 `DELETE /v1/runs/<source>/<run>`, and the startup clean-up of test fixture
 runs. Each row is written before the rows it describes are deleted.
 `GET /v1/audit/summary?days=N` (default 7)
-returns counts by action and by actor over the last N days. There is no route
-that lists its rows.
+returns counts by action and by actor over the last N days. The export below
+(`GET /v1/audit/export`) lists its rows, except the test fixture clean-up ones and
+`run.remove` (already in `actions`).
 
 ## Getting the records out
 

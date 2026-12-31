@@ -137,7 +137,7 @@ Details:    .loki/review/HANDOFF.md
 loki verify
 ```
 
-It re-checks the receipt's hash, signature and event log, and prints a verdict. Exit 0 is the only verified: a CI gate is `loki verify || fail`. Other codes are in [exit-codes.md](exit-codes.md). To undo a run: `loki undo <run>`. To talk to a running build: `loki chat --attach`.
+It re-checks the receipt's hash, signature and event log, and prints a verdict. Exit 0 is the only verified: a CI gate is `loki verify || fail`. Other codes are in [exit-codes.md](exit-codes.md). To undo a run: preview with `loki undo <run> --plan`, apply with `LOKI_UNDO=1 loki undo <run>`. To talk to a running build: `loki chat --attach`.
 
 ## Local and other models
 

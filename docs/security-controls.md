@@ -19,7 +19,7 @@ The groups follow the order an auditor of a service organisation asks in. "Evide
 | Control | Where it is | Evidence |
 | --- | --- | --- |
 | The session that writes code does not get the person's GitHub token | `loki-ts/src/runner/github_token.ts`, `loki-ts/src/util/credential_env.ts` | Test: `tests/min/run-safety.sh`. The file lists what this does not stop |
-| Every agent but Claude Code runs only in a container that reaches its own model and nothing else | `loki-ts/src/engine10/session.ts`, `loki-ts/src/runner/container_network.ts` | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Every agent but Claude Code runs only in a container that reaches its own model and the package registries, nothing else | `loki-ts/src/engine10/session.ts`, `loki-ts/src/runner/container_network.ts` | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | A run, `loki address` and `loki issues run` send code only to model endpoints an admin listed | `loki-ts/src/util/company_endpoints.ts` | [network-security.md](network-security.md); test: `tests/min/fixtures/control-scale.ts` |
 | Text for a model passes one place that masks secrets | `maskForModel` in `loki-ts/src/util/redact.ts` | Test: `tests/min/fixtures/model-gates.ts`, `tests/min/redaction.sh` |
 
@@ -38,7 +38,7 @@ The groups follow the order an auditor of a service organisation asks in. "Evide
 | --- | --- | --- |
 | Releases are built by a workflow, with provenance and a list of what is inside | `.github/workflows/release.yml` | [image-provenance.md](image-provenance.md) |
 | Third-party build steps are pinned to a commit | `.github/workflows/release.yml` | The posture check below |
-| A commit with something that looks like a secret is stopped | `scripts/install-gitleaks.sh`, `.githooks/pre-push` | `scripts/local-ci.sh` |
+| A push with something that looks like a secret is stopped | `scripts/install-gitleaks.sh`, `.githooks/pre-push` | `.githooks/pre-push` |
 | Security problems have a private path with stated times | `SECURITY.md` | The file |
 | A wrong VERIFIED is answered in public, step by step | [INCIDENT-RUNBOOK.md](INCIDENT-RUNBOOK.md) | [dev/incident-dry-run.md](dev/incident-dry-run.md) |
 | Companies have a stated way to get help | [SUPPORT.md](SUPPORT.md) | [dev/support-dry-run.md](dev/support-dry-run.md) |

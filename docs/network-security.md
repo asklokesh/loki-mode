@@ -14,7 +14,8 @@ from the run's page in the Hub, with a reason and an end, and take it back there
 it holds from the next stage of a run. The setting stays for a machine with no
 Hub. Loki's own checks are then in containers with no
 network. The model's login stays with the proxy where it is a header (an API key
-or a setup token), so the session never holds it. An agent other than Claude
+or a setup token), so the session never holds it (Gemini CLI is the exception: its
+key is inside the session). An agent other than Claude
 Code always runs this way. By default Claude Code runs on the machine itself:
 nothing of Loki's restricts outbound hosts, and the recipes below do it at the
 infrastructure level.

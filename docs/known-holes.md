@@ -10,6 +10,9 @@ Loki reads the dependency files of a repository, asks which packages have a know
     loki control holes decide KEY does-not-apply|accept|go-breaking|withdraw --reason TEXT [--until DATE]
     loki control holes rule [--set FILE]
     loki control holes report [--csv]
+    loki control holes import FILE.sarif --repo OWNER/NAME   put another scanner's findings on the Hub
+    loki control holes imported                              the imported findings, most dangerous and oldest first
+    loki control holes fix-imported KEY... [--yes]           show the expected cost; with --yes, start one fix per repository (a person only)
 
 `scan` and `list` need no Hub. The result is kept in `.loki/holes/findings.json` of the folder. A person's decision, the rule and the report use the Hub's records, and `report` falls back to this folder's list when no Hub is set. An agent's session cannot decide or change the rule.
 
@@ -23,7 +26,7 @@ Read in full: `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yar
 
 ## What leaves the machine
 
-With the default scanner: the ecosystem, the name and the version of each public package. Never code, a path or a repository name. A private name (your own registry settings, the Go tool's private setting, and the prefixes the organisation lists) is never sent. A name of unknown origin is not sent unless an admin turns that on, and the result says how many names were not asked about. The list of holes in active use is fetched whole, so nothing about you goes with it. `LOKI_HOLE_SCANNER=command` runs your own program instead (it can read a local copy of the advisory data on a machine with no network, and what it sends is its own business); `none` turns the check off.
+With the default scanner: the ecosystem, the name and the version of each public package. Never code, a path or a repository name. A private name (your own registry settings, the Go tool's private setting, and the prefixes the organisation lists) is never sent. A name of unknown origin is not sent unless an admin turns that on, and the result says how many names were not asked about. The list of holes in active use is fetched whole, so nothing about you goes with it. `LOKI_HOLE_SCANNER=command` runs your own program instead (it can read a local copy of the advisory data on a machine with no network, and what it sends is its own business); `none` turns the check off. With `LOKI_AIRGAP=true` the default scanner does not run; point `LOKI_OSV_URL` at a mirror in your network, or use the command scanner.
 
 ## The pull request
 

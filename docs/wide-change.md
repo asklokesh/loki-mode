@@ -91,6 +91,7 @@ loki wide "<the change>"           make one and print the scope, the plan and it
 loki wide list [--all]
 loki wide show [<id>] [--place in|out|unsure|unread] [--repo <name>] [--hits N] [--all]
 loki wide scope <id> [--in <repo>] [--out <repo>] --why "..." [--pilot a,b] [--go]
+     [--pilot-count N] [--wave-size N|auto] [--at-once N]
 loki wide go <id>                  approve the scope, or decide what happens to each one a wave is held for:
      [--again <repo>] [--leave-out <repo>] [--stand <repo>] [--rest again|leave-out|stand] [--note "..."]
      [--others [--use-version "<version>"]]   let the repositories that depend on a library go before its pull request is merged
@@ -133,7 +134,7 @@ Montrics counts these runs like any other. The link on the page opens it held to
 | `POST /v1/wide/:id/ready` | `{ repos? }` | `{ marked, not: [{ repo, why }] }`; person only; 409 before the way is approved |
 | `POST /v1/wide/:id/look` | | the view, with `left` read again; person only |
 
-Reads need the `runs:read` scope, starting one `work:start`, and the other writes `runs:write`. A person held to some repositories reaches these routes and sees only theirs.
+Reads and `look` need the `runs:read` scope, starting one `work:start`, and the other writes `runs:write`. A person held to some repositories reaches these routes and sees only theirs.
 
 ## Settings of a plan
 

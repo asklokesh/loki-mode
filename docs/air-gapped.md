@@ -72,18 +72,17 @@ pre-install them, since a failed `npx` fetch fails that gate) and the delegate
 PR (`git push` and `gh pr create` after a successful run when `gh` is
 installed; `LOKI_DELEGATE_PR=0` turns it off).
 
-With a non-claude provider selected, `loki start` on the default (bash) route
-and `loki quickstart` never prompt the `claude` CLI, even when one is
-installed: PRD enrichment, done recognition, the council voters, the USAGE.md
-refresh and the quickstart intent check fall back to their deterministic
-paths.
-`LOKI_ALLOW_CLAUDE_SIDECALLS=1` restores those claude calls, and the audit then lists them as REQUIRED egress, so it cannot read air-gap ready.
+With a non-claude provider selected, `loki quickstart` never prompts the
+`claude` CLI, even when one is installed: its intent check falls back to its
+deterministic path.
+`LOKI_ALLOW_CLAUDE_SIDECALLS=1` restores that claude call, and the audit then lists them as REQUIRED egress, so it cannot read air-gap ready.
 
 **We cannot run a build with no model at all.** Nobody can. What we can do is
 let you point at a model you host. Only a local-weights provider clears the
 required line: opencode with an `ollama/` or `lmstudio/` model
 id in its own variable (for example
-`LOKI_OPENCODE_MODEL=ollama/qwen2.5-coder`). An Ollama cloud model (a `:cloud`
+`LOKI_OPENCODE_MODEL=ollama/qwen2.5-coder`), or Loki's own loop pointed at a
+server on this machine. An Ollama cloud model (a `:cloud`
 or `-cloud` tag) runs on ollama.com and is still reported as required. The
 verdict comes from the model id; the audit does not read where your Ollama or
 LM Studio endpoint listens, so confirm that yourself. Loki's own loop needs no agent program and no opencode settings: point it at your

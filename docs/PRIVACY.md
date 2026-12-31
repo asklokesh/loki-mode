@@ -42,9 +42,8 @@ match the code, the code is the bug; please open an issue.
 
 ### 1. Crash reporting (Phase 0: local-only, no network)
 
-When Loki Mode hits an unexpected error (an uncaught exception, an unhandled
-promise rejection, a nonzero process exit, or an explicit friction signal such
-as a retry loop, a rate-limit loop, or a quality-gate failure), it captures a
+When Loki Mode hits an unexpected error (an uncaught exception or an unhandled
+promise rejection), it captures a
 scrubbed diagnostic report.
 
 Phase 0 behavior:
@@ -185,7 +184,7 @@ to restore the saved setting. This cannot override a global opt-out.
 
 The Bun CLI can report a normal return from status, doctor, verify, verify-pr,
 proof, receipt, deploy, control, dashboard, review, report, metrics, stats,
-provider, memory, onboard, pause, rollback and wiki. Help flags and dry runs
+provider, memory, onboard (`pr` and `org` only), pause, rollback and wiki. Help flags and dry runs
 are excluded. A nonzero exit can mean an intentional refusal. Command reports
 do not count as engine runs. Crashes and forced exits can lack a report.
 
@@ -316,7 +315,7 @@ event fields without submitting them, set `LOKI_TELEMETRY_DEBUG=1`.
 A readable regular settings file is required if one exists. Conflicting
 switches or malformed reporting settings suppress the affected reports.
 
-If `curl` is not installed, nothing is sent. The same gate covers every path:
+If `curl` is not installed, nothing is sent. The same opt-outs cover every path:
 command events, the welcome form and crash reports. The npm postinstall script
 sends nothing.
 

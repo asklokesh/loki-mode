@@ -1,6 +1,6 @@
 # Environment Variables
 
-Complete reference for all Loki Mode environment variables.
+Reference for Loki Mode environment variables. The supported settings are listed in [docs/environment-variables.md](https://github.com/asklokesh/loki-mode/blob/main/docs/environment-variables.md).
 
 ---
 
@@ -9,10 +9,10 @@ Complete reference for all Loki Mode environment variables.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `LOKI_PROVIDER` | `claude` | AI provider: claude, opencode or an agent in a container (docs/coding-agents.md) (cline and aider were removed and exit 2) |
-| `LOKI_MAX_RETRIES` | `50` | Maximum retry attempts |
-| `LOKI_BASE_WAIT` | `60` | Base wait time (seconds) |
-| `LOKI_MAX_WAIT` | `3600` | Maximum wait time (seconds) |
-| `LOKI_SKIP_PREREQS` | `false` | Skip prerequisite checks |
+| `LOKI_MAX_RETRIES` | - | Not read (removed legacy loop) |
+| `LOKI_BASE_WAIT` | - | Not read (removed legacy loop) |
+| `LOKI_MAX_WAIT` | - | Not read (removed legacy loop) |
+| `LOKI_SKIP_PREREQS` | - | Not read (removed legacy loop) |
 
 ---
 
@@ -20,13 +20,13 @@ Complete reference for all Loki Mode environment variables.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LOKI_DASHBOARD` | `true` | Enable web dashboard |
-| `LOKI_DASHBOARD_PORT` | `57374` | Port of the removed classic FastAPI server; still read by `loki status` for a legacy dashboard. The Control Plane uses `--port` (default 47821) |
-| `LOKI_DASHBOARD_HOST` | `127.0.0.1` | Dashboard + API server bind address |
+| `LOKI_DASHBOARD` | unset | `true` asks for the dashboard in a container, which then binds where the published port reaches it. `LOKI_CONTROL=0` is what turns the dashboard off |
+| `LOKI_DASHBOARD_PORT` | `57374` | Port of the removed classic FastAPI server; `loki sandbox` and `loki docker` use it as the host port for a container's dashboard. The Control Plane uses `--port` (default 47821) |
+| `LOKI_DASHBOARD_HOST` | - | Not read: the Control Plane's bind address is `LOKI_CONTROL_HOST` (loopback unless set) |
 | `LOKI_DASHBOARD_CORS` | - | Not read: it belonged to the removed classic server; the Control Plane sets no CORS headers |
 | `LOKI_TLS_CERT` | - | Not read: the Control Plane has no TLS of its own; put a TLS proxy in front of it |
 | `LOKI_TLS_KEY` | - | Not read (see `LOKI_TLS_CERT`) |
-| `LOKI_API_TOKEN` | - | API authentication token (for legacy/remote access) |
+| `LOKI_API_TOKEN` | - | Bearer token for the trigger server's `/jobs` (`loki trigger`); the Control Plane token is `LOKI_CONTROL_TOKEN` |
 
 ---
 
@@ -56,22 +56,22 @@ Complete reference for all Loki Mode environment variables.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LOKI_STAGED_AUTONOMY` | `false` | Require approval before execution |
+| `LOKI_STAGED_AUTONOMY` | - | Not read (removed legacy loop) |
 | `LOKI_AUTONOMY_OVERRIDE` | `on` | When `on`, Loki passes `--append-system-prompt` to the Claude provider authorizing autonomous operation so the agent does not refuse work due to a conflicting global `~/.claude/CLAUDE.md` (v7.7.31). The override is narrow: it does not relax safety rules, keeps commits local-only and staged by path, and leaves destructive/irreversible actions out of scope. Set to `off` to disable. |
-| `LOKI_NO_NEW_SESSION` | (unset) | Set to `1` to stop launching the runner in its own session/process group (v7.7.34). By default a non-interactive `loki start` (script/CI/background) runs in a new session so Stop can group-kill the whole tree; an interactive `loki start` keeps the controlling terminal (so Ctrl+C works) and is not group-launched. This var disables session creation entirely. |
-| `LOKI_FORCE_NEW_SESSION` | (unset) | Set to `1` to force a new session even for an interactive `loki start` (v7.7.34). Note: this detaches the controlling terminal, so Ctrl+C in the terminal will no longer reach the run; use `loki stop` or the dashboard Stop button instead. Mainly for testing the group-kill path. |
-| `LOKI_SETTING_SOURCES` | `on` | When `on` (default), Loki passes `--setting-sources user,project,local` to the Claude provider (when supported) to pin which settings sources load, so the invocation does not drift with Claude Code's implicit default (v7.8.0). Behavior-neutral. Set to `off` to use Claude Code's default. |
-| `LOKI_PARTIAL_MESSAGES` | `on` | When `on` (default), Loki passes `--include-partial-messages` so the agent output streams to the dashboard/terminal in real time (v7.8.0). The stream-json parser de-dupes the final message so text is not printed twice. Set to `off` to receive output only at message boundaries. |
+| `LOKI_NO_NEW_SESSION` | (unset) | Not read (removed legacy loop); `loki docker` still sets it. Use `loki start --detach` to run in the background. |
+| `LOKI_FORCE_NEW_SESSION` | (unset) | Not read (removed legacy loop). |
+| `LOKI_SETTING_SOURCES` | `on` | Claude sessions load the user settings source only. With `LOKI_PROJECT_SETTINGS=1` the bash Claude routes pass `--setting-sources user,project,local`, and `LOKI_SETTING_SOURCES=off` then drops the flag. |
+| `LOKI_PARTIAL_MESSAGES` | `on` | When `on` (default), Loki passes `--include-partial-messages` on the bash Claude route (`providers/claude.sh`) so output streams as it is written (v7.8.0). Set to `off` to receive output only at message boundaries. `loki start` does not read it. |
 | `LOKI_STRICT_MCP` | `1` | When on (default), Loki passes `--strict-mcp-config` to the Claude CLI, so a run loads MCP servers ONLY from Loki's own `--mcp-config` bundle (which includes your `~/.claude/mcp.json` overlay) and ignores all other MCP sources (your claude.ai connectors, user and plugin servers, and a working-directory `.mcp.json`). When the bundle cannot be written the session has no MCP server. `loki heal`, `loki agent run`, `loki review`, `loki edit` and the quickstart question pass it too; `loki chat` keeps your own servers. Set to `0` to let other MCP sources load on these routes. Sessions on the Agent SDK, reviewers and single-question calls are always strict. Gated on CLI support (older `claude` degrades to no-op). |
 | `LOKI_BARE_SUBCALLS` | `1` | When on (default), Loki passes `--bare` to its cheap, self-contained internal subcalls (USAGE generation, conflict resolution, the reviewer and adversarial votes, the grill) to skip hooks/LSP/auto-memory/CLAUDE.md auto-discovery for a faster, cheaper, cache-friendlier call (v7.33.0). Does NOT apply to the main RARV loop (so PRD/codebase analysis, which rides that loop, is unaffected) nor to the Bun-route council voter (it deliberately keeps auto-discovered context to preserve voter judgment). IMPORTANT: `--bare` reads Anthropic auth strictly from `ANTHROPIC_API_KEY` or an `apiKeyHelper` (it does not read OAuth/keychain), so Loki only enables it when one of those is present; on a subscription/OAuth login the subcalls run full-auth exactly as before (no behavior change). Set to `0` to disable entirely. Gated on CLI support. |
 | `LOKI_REVIEW_TOOL_GUARD` | `1` | When on (default), Loki passes `--disallowedTools` to reviewer and adversarial subcalls denying Edit/Write/NotebookEdit and the common git-mutation forms (commit/reset/push/checkout/clean/rm/stash, including the `git -C`/`--git-dir`/`-c` flag-prefixed forms) so a review agent does not casually mutate your tree (v7.33.0). Read-only git stays allowed. This is a guardrail, not a sandbox (a determined agent can still write via other shell commands); commit before agent waves. Set to `0` to disable. Gated on CLI support. |
 | `LOKI_NO_SESSION_PERSIST` | `0` | When `1`, Loki passes `--no-session-persistence` so a run leaves no Claude session state on disk (useful for ephemeral/CI runs) (v7.34.0). Default `0` (sessions persist as before). Gated on CLI support. |
 | `LOKI_AUDIT_LOG` | - | Accepted and ignored (`loki config validate` says so); the audit log it switched was removed |
-| `LOKI_MAX_PARALLEL_AGENTS` | `10` | Max concurrent agents |
-| `LOKI_SANDBOX_MODE` | `false` | Run in Docker sandbox |
+| `LOKI_MAX_PARALLEL_AGENTS` | - | Not read (removed legacy loop) |
+| `LOKI_SANDBOX_MODE` | - | Set by `loki sandbox` inside its own sandbox; it does not make `loki start` use one (use `--isolation container`) |
 | `LOKI_ALLOWED_PATHS` | - | SANDBOX-SCOPED: host paths the sandbox may mount writable. Does NOT restrict agent writes. |
 | `LOKI_BLOCKED_COMMANDS` | see below | SANDBOX-SCOPED: blocked `loki sandbox run` argv. Does NOT filter agent-issued commands. |
-| `LOKI_PROMPT_INJECTION` | `false` | Enable prompt injection (security risk) |
+| `LOKI_PROMPT_INJECTION` | unset | A run reads `.loki/HUMAN_INPUT.md` unless this is `0` or `false`; `loki sandbox prompt` needs it set to `true` |
 
 **Default Blocked Commands:**
 ```
@@ -100,7 +100,7 @@ This is not complete secret-file protection: `Read` denies do not stop `Bash(cat
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LOKI_ENTERPRISE_AUTH` | `false` | Enable token authentication |
+| `LOKI_ENTERPRISE_AUTH` | - | Enables nothing (`loki enterprise` says so); sign-in is set with `loki enterprise sign-in` |
 | `LOKI_AUDIT_VERIFIER` | the installed `loki` | Command the `verify.sh` in a `loki receipt bundle --audit` archive runs |
 | `LOKI_QUEUE_AUTO_RECONCILE` | off | Set to 1 on the loopback Hub to reconcile signed payment exports without resubmitting orders |
 | `LOKI_QUEUE_RECEIPTS_DIR` | unset | Absolute directory of private provider receipt exports |
@@ -129,40 +129,13 @@ Set with `loki enterprise sign-in`, not with environment variables. `LOKI_OIDC_I
 
 ## SDLC Phases
 
-All phases are enabled by default (`true`).
-
-| Variable | Description |
-|----------|-------------|
-| `LOKI_PHASE_UNIT_TESTS` | Run unit tests |
-| `LOKI_PHASE_API_TESTS` | Functional API testing |
-| `LOKI_PHASE_E2E_TESTS` | E2E/UI testing (Playwright) |
-| `LOKI_PHASE_SECURITY` | Security scanning (OWASP) |
-| `LOKI_PHASE_INTEGRATION` | Integration tests (SAML/OIDC/SSO) |
-| `LOKI_PHASE_CODE_REVIEW` | 3-reviewer parallel code review |
-| `LOKI_PHASE_WEB_RESEARCH` | Competitor/feature research |
-| `LOKI_PHASE_PERFORMANCE` | Load/performance testing |
-| `LOKI_PHASE_ACCESSIBILITY` | WCAG compliance testing |
-| `LOKI_PHASE_REGRESSION` | Regression testing |
-| `LOKI_PHASE_UAT` | UAT simulation |
-
-**Example - Disable E2E tests:**
-```bash
-export LOKI_PHASE_E2E_TESTS=false
-```
+Removed with the legacy loop: nothing reads `LOKI_PHASE_UNIT_TESTS`, `LOKI_PHASE_API_TESTS`, `LOKI_PHASE_E2E_TESTS`, `LOKI_PHASE_SECURITY`, `LOKI_PHASE_INTEGRATION`, `LOKI_PHASE_CODE_REVIEW`, `LOKI_PHASE_WEB_RESEARCH`, `LOKI_PHASE_PERFORMANCE`, `LOKI_PHASE_ACCESSIBILITY`, `LOKI_PHASE_REGRESSION` or `LOKI_PHASE_UAT`.
 
 ---
 
 ## Completion & Loop Control
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_COMPLETION_PROMISE` | - | Explicit stop condition text |
-| `LOKI_MAX_ITERATIONS` | `1000` | Maximum loop iterations |
-
-**Example - Custom completion promise:**
-```bash
-export LOKI_COMPLETION_PROMISE="ALL TESTS PASSING 100%"
-```
+Removed with the legacy loop: `LOKI_COMPLETION_PROMISE` and `LOKI_MAX_ITERATIONS` are ignored (a config file that sets them is told so). A run ends at its verdict.
 
 ---
 
@@ -189,15 +162,7 @@ export LOKI_COMPLETION_PROMISE="ALL TESTS PASSING 100%"
 
 ## Parallel Workflows
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_PARALLEL_MODE` | `false` | Enable git worktree parallelism |
-| `LOKI_MAX_WORKTREES` | `5` | Maximum parallel worktrees |
-| `LOKI_MAX_PARALLEL_SESSIONS` | `3` | Maximum concurrent AI sessions |
-| `LOKI_PARALLEL_TESTING` | `true` | Run testing in parallel |
-| `LOKI_PARALLEL_DOCS` | `true` | Run docs in parallel |
-| `LOKI_PARALLEL_BLOG` | `false` | Run blog in parallel |
-| `LOKI_AUTO_MERGE` | `true` | Auto-merge completed features |
+Removed with the legacy loop: nothing reads `LOKI_PARALLEL_MODE`, `LOKI_MAX_WORKTREES`, `LOKI_MAX_PARALLEL_SESSIONS`, `LOKI_PARALLEL_TESTING`, `LOKI_PARALLEL_DOCS`, `LOKI_PARALLEL_BLOG` or `LOKI_AUTO_MERGE`. To work several issues at once: `loki start owner/repo --label L --parallel K`.
 
 ---
 
@@ -205,16 +170,13 @@ export LOKI_COMPLETION_PROMISE="ALL TESTS PASSING 100%"
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LOKI_COMPLEXITY` | `auto` | auto, simple, standard, complex |
-
-**Tiers:**
-- **simple**: 3 phases (1-2 files, UI fixes)
-- **standard**: 6 phases (3-10 files, features)
-- **complex**: 8 phases (10+ files, integrations)
+| `LOKI_COMPLEXITY` | unset (`standard`) | simple, standard, complex; used when choosing Claude effort and model flags |
 
 ---
 
 ## GitHub Integration
+
+These belonged to the removed legacy loop. `loki github status` still prints some of them; a `loki start` run does not act on them.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -256,19 +218,12 @@ loki start ./my-prd.md
 
 ### Development Setup
 ```bash
-export LOKI_DASHBOARD=true
 export LOKI_SLACK_WEBHOOK_URL="https://hooks.slack.com/..."
-export LOKI_MAX_RETRIES=100
+export LOKI_BUDGET_LIMIT=10.00
 ```
 
 ### TLS/HTTPS Setup
-```bash
-export LOKI_TLS_CERT=/path/to/cert.pem
-export LOKI_TLS_KEY=/path/to/key.pem
-loki dashboard start
-# Or via CLI flags:
-loki dashboard start --tls-cert /path/to/cert.pem --tls-key /path/to/key.pem
-```
+The Control Plane serves plain HTTP: `--tls-cert` and `--tls-key` are refused. Put a TLS proxy in front of it and set `LOKI_CONTROL_TOKEN`.
 
 ### Enterprise Setup (Token Auth)
 ```bash
@@ -276,25 +231,15 @@ loki dashboard start --tls-cert /path/to/cert.pem --tls-key /path/to/key.pem
 export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
 # Optional, off by default: organisations, roles and scoped API tokens (docs/authorization.md)
 # export LOKI_TENANCY=0
-export LOKI_SANDBOX_MODE=true
-export LOKI_STAGED_AUTONOMY=true
+export LOKI_ISOLATION=worktree,container   # sessions and checks run in containers
 ```
 
 Sign-in through an identity provider is set with `loki enterprise sign-in`, not here.
 
 ### CI/CD Setup
 ```bash
-export LOKI_DASHBOARD=false
-export LOKI_MAX_ITERATIONS=100
-export LOKI_COMPLEXITY=simple
-```
-
-### Parallel Mode Setup
-```bash
-export LOKI_PARALLEL_MODE=true
-export LOKI_MAX_WORKTREES=5
-export LOKI_MAX_PARALLEL_SESSIONS=3
-export LOKI_AUTO_MERGE=true
+export LOKI_CONTROL=0
+export LOKI_BUDGET_LIMIT=10.00
 ```
 
 ### Monitoring Setup (v5.38.0)

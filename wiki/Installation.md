@@ -129,11 +129,11 @@ Build a simple todo application.
 loki start ./my-prd.md
 
 # Or use a GitHub issue as the spec
-# loki issue 123 --start
+# loki start 123
 
 # Monitor progress
 loki status
-loki logs -f
+loki status --follow
 ```
 
 ---

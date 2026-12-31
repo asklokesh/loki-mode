@@ -1,6 +1,6 @@
 # Sandbox Mode
 
-> Removed engine: this page documents the legacy engine (`run.sh`), which was removed after 11.231.0. It is kept as history only; nothing here runs now. For the current Loki 10 commands (`loki "<task>"`, `loki owner/repo#N`, `loki backlog`, `loki verify`) see [[Home]] and [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
+> `loki sandbox` runs Loki in its own container. A `loki start` run is isolated with `--isolation container` instead (see [docs/network-security.md](https://github.com/asklokesh/loki-mode/blob/main/docs/network-security.md)); `loki start --sandbox` and `LOKI_SANDBOX_MODE` do not do it.
 
 Docker-based isolation for secure execution.
 
@@ -25,26 +25,15 @@ Use sandbox mode for:
 
 ## Enabling Sandbox Mode
 
-### Environment Variable
-
 ```bash
-export LOKI_SANDBOX_MODE=true
-loki start ./prd.md
+# A run whose sessions and checks are in containers
+loki start ./prd.md --isolation container
+
+# Or a sandbox container for this folder
+loki sandbox start ./prd.md
 ```
 
-### CLI Flag
-
-```bash
-loki start ./prd.md --sandbox
-```
-
-### Configuration File
-
-```yaml
-# .loki/config.yaml
-sandbox:
-  enabled: true
-```
+`loki sandbox start` picks Docker Desktop Sandbox when available, else a Docker container, else a git worktree (no filesystem, network or process isolation). `--docker-desktop`, `--docker` and `--worktree` force one.
 
 ---
 
@@ -71,8 +60,8 @@ loki sandbox status
 ### View Logs
 
 ```bash
-loki sandbox logs
-loki sandbox logs --follow
+loki sandbox logs        # last 100 lines, then follows
+loki sandbox logs 500
 ```
 
 ### Open Shell
@@ -89,45 +78,35 @@ Build custom sandbox image:
 loki sandbox build
 ```
 
+### Other Commands
+
+```bash
+loki sandbox run 'npm test'      # run a command inside the sandbox
+loki sandbox serve [port]        # start the project's dev server (default port 3000)
+loki sandbox test [type]         # unit, integration, e2e or all
+loki sandbox phase               # testing suggestions
+loki sandbox expose <port>       # how to expose more ports
+loki sandbox cleanup             # remove orphaned sandbox worktrees and branches
+LOKI_PROMPT_INJECTION=true loki sandbox prompt 'message'
+```
+
 ---
 
 ## Configuration Options
 
-### Full Configuration
-
-```yaml
-# .loki/config.yaml
-sandbox:
-  enabled: true
-  image: "asklokesh/loki-mode:latest"
-
-  # Resource limits
-  memory_limit: "4g"
-  cpu_limit: "2"
-
-  # Network
-  network: false  # Disable network access
-
-  # Filesystem mounts
-  mounts:
-    - "./:/workspace:rw"           # Project directory
-    - "~/.npm:/root/.npm:ro"       # npm cache (read-only)
-    - "~/.claude:/home/loki/.claude:ro" # Claude auth (read-only)
-
-  # Environment variables to pass
-  env:
-    - ANTHROPIC_API_KEY
-    - LOKI_PROVIDER
-```
+The sandbox is configured with environment variables. It does not read a `sandbox:` section from a config file.
 
 ### Environment Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LOKI_SANDBOX_MODE` | `false` | Enable sandbox |
 | `LOKI_SANDBOX_IMAGE` | `loki-mode:sandbox` | Docker image |
 | `LOKI_SANDBOX_MEMORY` | `4g` | Memory limit |
 | `LOKI_SANDBOX_CPUS` | `2` | CPU limit |
+| `LOKI_SANDBOX_PIDS` | `256` | Process limit |
+| `LOKI_SANDBOX_READONLY` | `false` | Mount the project read-only |
+| `LOKI_EXTRA_PORTS` | unset | More port mappings, for example `3000:3000,8080:8080` |
+| `LOKI_DOCKER_MOUNTS` | unset | JSON list of credential mount presets: `gh`, `git`, `ssh`, `aws`, `azure`, `kube`, `terraform`, `gcloud`, `npm` |
 | `LOKI_SANDBOX_NETWORK` | `bridge` | Network mode: `bridge`, `none`, `host` |
 | `LOKI_SANDBOX_ALLOW_HOSTS` | unset | Opt-in egress allowlist, comma-separated hostnames. The sandbox joins an internal network and reaches only these hosts through a proxy sidecar; link-local (169.254/16, fe80::/10) and private (10/8, 172.16/12, 192.168/16) targets are always refused. Requires `LOKI_SANDBOX_NETWORK=bridge`. |
 
@@ -135,31 +114,29 @@ sandbox:
 
 ## Docker Image
 
-### Official Image
+### Default Image
 
-```bash
-docker pull asklokesh/loki-mode:latest
-```
+`loki sandbox` uses the local image `loki-mode:sandbox` and builds it from `docker/Dockerfile.sandbox` when it is missing. (`docker pull asklokesh/loki-mode:latest` is the general Loki image.)
 
 ### Building Custom Image
 
-Create `Dockerfile.sandbox`:
+Create `Dockerfile.custom`:
 
 ```dockerfile
-FROM asklokesh/loki-mode:latest
+FROM loki-mode:sandbox
 
 # Add custom tools
+USER root
 RUN npm install -g your-tool
-
-# Custom configuration
-COPY .loki/config.yaml /root/.config/loki-mode/config.yaml
+USER loki
 ```
 
-Build:
+Build and use it:
 
 ```bash
-docker build -f Dockerfile.sandbox -t my-loki-sandbox .
-loki sandbox build --image my-loki-sandbox
+loki sandbox build
+docker build -f Dockerfile.custom -t my-loki-sandbox .
+LOKI_SANDBOX_IMAGE=my-loki-sandbox loki sandbox start
 ```
 
 ---
@@ -170,21 +147,15 @@ loki sandbox build --image my-loki-sandbox
 
 For maximum isolation:
 
-```yaml
-sandbox:
-  network: false
+```bash
+export LOKI_SANDBOX_NETWORK=none
 ```
 
 ### Allow Specific Hosts
 
-Allow only AI provider APIs:
-
-```yaml
-sandbox:
-  network: true
-  allowed_hosts:
-    - api.anthropic.com
-    - api.openai.com
+```bash
+export LOKI_SANDBOX_ALLOW_HOSTS=api.anthropic.com
+loki sandbox start
 ```
 
 ---
@@ -196,43 +167,26 @@ sandbox:
 | Host Path | Container Path | Mode | Purpose |
 |-----------|----------------|------|---------|
 | `.` | `/workspace` | rw | Project files |
-| `~/.claude` | `/home/loki/.claude` | ro | Claude auth |
+| `~/.gitconfig` | `/home/loki/.gitconfig` | ro | Git identity |
+| SSH agent socket, else `~/.ssh/known_hosts` | `/ssh-agent`, else `/home/loki/.ssh/known_hosts` | ro | Git over SSH |
+| `~/.config/gh` | `/home/loki/.config/gh` | ro | GitHub CLI login |
+
+Model keys are passed as environment variables (for example `ANTHROPIC_API_KEY`).
 
 ### Adding Custom Mounts
 
-```yaml
-sandbox:
-  mounts:
-    - "./:/workspace:rw"
-    - "/path/to/data:/data:ro"
-    - "~/.aws:/home/loki/.aws:ro"
+```bash
+loki sandbox start --docker --mount /path/to/data:/data:ro
 ```
 
 ---
 
 ## Resource Limits
 
-### Memory
-
-```yaml
-sandbox:
-  memory_limit: "8g"
-  memory_swap: "16g"
-```
-
-### CPU
-
-```yaml
-sandbox:
-  cpu_limit: "4"
-  cpu_shares: 1024
-```
-
-### Storage
-
-```yaml
-sandbox:
-  storage_limit: "50g"
+```bash
+export LOKI_SANDBOX_MEMORY=8g   # swap is capped at the same value
+export LOKI_SANDBOX_CPUS=4
+export LOKI_SANDBOX_PIDS=512
 ```
 
 ---
@@ -259,11 +213,10 @@ sandbox:
 ### Security Hardening (v5.36.0+)
 
 The sandbox container applies these security measures:
-- **Non-root execution**: Runs as UID 1000 (appuser)
-- **No SETUID/SETGID**: Docker capabilities intentionally dropped (v5.37.1)
-- **Rate limiting**: API endpoints limited to 10 req/min for session control
-- **Salted token hashing**: SHA-256 with per-token random salt
-- **Input validation**: Shell injection prevention on all user inputs
+- **Non-root execution**: Runs as UID 1000 (`loki`)
+- **Dropped capabilities**: all dropped, then only CHOWN added back
+- **No new privileges** and a seccomp profile
+- **Resource limits**: CPU, memory and process count
 
 ---
 
@@ -300,7 +253,7 @@ docker info
 lsof -i :47822   # the sandbox's host dashboard port (LOKI_DASHBOARD_PORT)
 
 # View container logs
-docker logs loki-sandbox
+loki sandbox logs
 ```
 
 ### Out of Memory
@@ -308,10 +261,6 @@ docker logs loki-sandbox
 ```bash
 # Increase memory limit
 export LOKI_SANDBOX_MEMORY=8g
-
-# Or in config
-sandbox:
-  memory_limit: "8g"
 ```
 
 ---
@@ -327,13 +276,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run Loki Mode in sandbox
+      - name: Run Loki Mode in containers
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          LOKI_SANDBOX_MODE: true
         run: |
           npm install -g loki-mode
-          loki start ./prd.md --sandbox
+          loki start ./prd.md --isolation container
 ```
 
 ### GitLab CI
@@ -345,8 +293,7 @@ loki-build:
     - docker:dind
   script:
     - npm install -g loki-mode
-    - export LOKI_SANDBOX_MODE=true
-    - loki start ./prd.md --sandbox
+    - loki start ./prd.md --isolation container
 ```
 
 ---

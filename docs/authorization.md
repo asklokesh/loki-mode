@@ -37,7 +37,7 @@ A token's scopes are always intersected with its role's at the moment of the req
 | `org:read` | `GET /v1/whoami`, `GET /v1/org/members`, `GET /v1/org/endpoints`, `GET /v1/sessions` and `DELETE /v1/sessions/<id>` (their own sign-ins, sign out). On a Hub other machines reach, a signed-in person also asks what their organisation knows (`/v1/knowledge`, `/v1/knowledge/mcp`); who may read each source is decided there ([ARCHITECTURE.md](ARCHITECTURE.md#organisation-knowledge)) |
 | `org:admin` | the organisation's audit rows (`GET /v1/audit`, `/v1/audit/export`, `/v1/audit/streams`), its tokens (never a token or its hash), giving and taking roles (`PUT` and `DELETE /v1/org/members/<person>`), and its retention, spend caps and model endpoints |
 | `org:provision` | `/scim/v2`, nothing else |
-| `machine` | shipping runs (`POST /v1/ingest`, `/v1/import`: runs reach the store only through the owner token in this release), `/v1/tenancy`, the sign-in and audit stream settings (they name a file or an address of the Hub's machine), and everything that spans organisations or acts on this machine: stats, cost, fleet, Ask, workspace, settings, memory, starting runs on this machine, removing runs, service restart and stop, and a run's artifacts, stop, retry, resume and verify (these find the run's checkout on this machine by its source id, which an ingesting client chooses) |
+| `machine` | shipping runs (`POST /v1/ingest`, `/v1/import`: runs reach the store only through the owner token in this release), `/v1/tenancy`, the sign-in and audit stream settings (they name a file or an address of the Hub's machine), and everything that spans organisations or acts on this machine: cost snapshot and timeline, metrics, Ask, workspace, settings, memory, starting runs on this machine, removing runs, service restart and stop, and a run's artifacts, stop, retry and resume (these find the run's checkout on this machine by its source id, which an ingesting client chooses) |
 
 ## Company, organisation, team, repository
 
@@ -96,8 +96,8 @@ A run belongs to an organisation when its `origin_repo` is one of the organisati
 ## Not implemented
 
 - Holding a person to a team from the identity provider: a group there can give a role; which repositories a person is held to is set here.
-- Per-organisation versions of the `machine` views (a viewer cannot see their organisation's stats or cost yet).
-- An HTTP API to create organisations or tokens; use `loki enterprise`.
+- Per-organisation versions of the `machine` views (stats, fleet and per-repository cost are already filtered to the caller's organisation).
+- An HTTP API to create tokens; use `loki enterprise`. The Hub's owner can also create organisations with `POST /v1/orgs`.
 
 ## Known limits
 

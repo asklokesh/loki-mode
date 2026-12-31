@@ -17,8 +17,7 @@ The [store example and program review](DEPLOYMENT.md#try-the-whole-flow-locally)
 
 A command that was removed (for example `loki council`, `loki init`, `loki ship`)
 exits 2 before any engine, provider check or model call, prints nothing on
-stdout and one line on stderr: `loki: 'loki NAME' was removed in Loki Mode 11.N.
-<replacement>.` The full list is the REMOVED class in `docs/CLI-INVENTORY.md`.
+stdout and one line on stderr: `loki: 'loki NAME' was removed. <replacement>.` The full list is the REMOVED class in `docs/CLI-INVENTORY.md`.
 
 ## `loki start`
 
@@ -194,6 +193,8 @@ verdict may leave stdout empty.
   intact unsigned receipt with a qualifying run outcome. It provides no proof of
   signature. With `--pubkey` an unsigned receipt still exits 3. An unsuccessful
   run still exits 4. Tampered or unchecked results never pass.
+- `--max-age DUR` (such as `7d`, or seconds) rejects a receipt signed longer
+  ago than that, or with no signing time: UNCHECKED, exit 2.
 - `--require-exogenous` or `LOKI_VERIFY_REQUIRE_EXOGENOUS=1` checks who supplied
   a passing check. An unrelated pre-existing test can satisfy it. A qualifying
   receipt with no such evidence exits 4.
@@ -247,11 +248,15 @@ is not a verify-pr result).
 
 ## `loki receipt verify <run-id>`
 
-`loki receipt verify` and `loki proof verify` require one run ID. They use
+`loki receipt verify` and `loki proof verify` take one run ID. They use
 the [receipt verification codes](#run-receipt-verification) after locating the receipt.
 These wrappers return 66 for a missing receipt and 64 for a missing or extra ID,
 `--help`, `-h` or the retired `--jwks` and `--human` options. To inspect a
 receipt file by path, use `loki verify path/to/receipt.json`.
+
+`loki receipt verify --pr <url> --pubkey FILE` checks the receipt comment on a pull request: 0 signed by that key for
+the current head with a verified label, 4 the same with another label, 1 it does not check, 2 it cannot be decided,
+64 usage.
 
 `loki receipt chain` and `loki receipt passport` were removed with the
 legacy proof pages; each prints one line and exits 2.
@@ -286,7 +291,7 @@ loki doctor || { echo "host is not ready"; exit 1; }
 An absent optional provider CLI is a warning, not a blocker, so this will not
 refuse to start over a tool you were never going to use.
 
-## Security scan
+## `loki review`
 
 | Code | Meaning |
 |---|---|

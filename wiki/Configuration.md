@@ -6,12 +6,9 @@ Complete guide to configuring Loki Mode.
 
 ## Configuration Priority
 
-Configuration is loaded in this order (later overrides earlier):
+A run reads, highest first: a command-line flag, an environment variable, `loki.yaml` (the repository root, then `~/.loki/loki.yaml`; see [docs/loki.yaml.example](https://github.com/asklokesh/loki-mode/blob/main/docs/loki.yaml.example)), then the built-in default.
 
-1. Built-in defaults
-2. User-global config (`~/.config/loki-mode/config.yaml`)
-3. Project-local config (`.loki/config.yaml`)
-4. Environment variables
+The `config.yaml` files described on this page are not read by a `loki start` run: nothing loads them automatically, and `loki start --config <path>` is refused. `loki config` still creates, shows and validates them. Set environment variables or use `loki.yaml` to change a run.
 
 ---
 
@@ -38,6 +35,12 @@ loki config edit
 
 # Show config path
 loki config path
+
+# Check loki.yaml, or a config file you name
+loki config validate [FILE]
+
+# The recognised keys and the variable each maps to
+loki config schema
 ```
 
 ---
@@ -78,19 +81,6 @@ dashboard:
   port: 57374
 
 #-------------------------------------------------------------------------------
-# API Server Settings (Legacy Node.js API - separate from dashboard)
-#-------------------------------------------------------------------------------
-api:
-  # API server port (legacy Node.js server; dashboard uses LOKI_DASHBOARD_PORT)
-  port: 57374
-
-  # API server host (use 0.0.0.0 for external access)
-  host: localhost
-
-  # API authentication token (for remote access)
-  token: ""
-
-#-------------------------------------------------------------------------------
 # Resource Monitoring
 #-------------------------------------------------------------------------------
 resources:
@@ -127,17 +117,6 @@ security:
   # from that built-in default.
   # blocked_commands: "rm -rf /,dd if=,mkfs"
 
-  # Enable prompt injection via HUMAN_INPUT.md
-  prompt_injection: false
-
-#-------------------------------------------------------------------------------
-# Enterprise Features
-#-------------------------------------------------------------------------------
-enterprise:
-  # Enable token-based authentication
-  auth: false
-
-
 #-------------------------------------------------------------------------------
 # SDLC Phases (all enabled by default)
 #-------------------------------------------------------------------------------
@@ -158,8 +137,10 @@ phases:
 # Model Selection & Routing
 #-------------------------------------------------------------------------------
 model:
-  # Enable Haiku for fast tier
-  allow_haiku: false
+  # Model for each tier
+  # planning: ""
+  # development: ""
+  # fast: ""
 
 #-------------------------------------------------------------------------------
 # Parallel Workflows
@@ -231,20 +212,6 @@ notifications:
   # Enable desktop notifications
   enabled: true
 
-  # Play notification sounds
-  sound: true
-
-  # Slack incoming webhook URL
-  slack_webhook: ""
-
-  # Discord webhook URL
-  discord_webhook: ""
-
-  # Generic webhook URL
-  webhook_url: ""
-
-  # Active channels (all, slack, discord, webhook)
-  channels: all
 ```
 
 ---
@@ -259,7 +226,7 @@ dashboard:
   enabled: true
 
 notifications:
-  slack_webhook: "https://hooks.slack.com/services/T00/B00/xxx"
+  enabled: true
 ```
 
 ### Startup Team
@@ -280,8 +247,6 @@ github:
 
 notifications:
   enabled: true
-  slack_webhook: "https://hooks.slack.com/..."
-  discord_webhook: "https://discord.com/api/webhooks/..."
 ```
 
 ### Enterprise
@@ -293,13 +258,8 @@ security:
   sandbox_mode: true
   allowed_paths: "/app/src,/app/tests"
 
-enterprise:
-  auth: true
-  audit: true
-
 notifications:
   enabled: true
-  webhook_url: "https://monitoring.company.com/api/events"
 ```
 
 ### CI/CD Pipeline
@@ -323,29 +283,24 @@ notifications:
 
 ## Environment Variable Override
 
-Each config key maps to one environment variable (the canonical list is
-`LOKI_CONFIG_MAP` in `autonomy/lib/config-map.sh`). An environment variable that
-is already set wins over the config file:
-
-```bash
-export LOKI_MAX_RETRIES=100        # core.max_retries
-export LOKI_DASHBOARD=false        # dashboard.enabled
-export LOKI_PARALLEL_MODE=true     # parallel.enabled
-export LOKI_GITHUB_IMPORT=true     # github.import
-```
+Each recognised config key has one environment variable name (the list is
+`LOKI_CONFIG_MAP` in `autonomy/lib/config-map.sh`, printed by `loki config schema`).
+Many of those names belonged to the removed legacy loop and nothing acts on them
+now. The settings Loki supports are listed in
+[docs/environment-variables.md](https://github.com/asklokesh/loki-mode/blob/main/docs/environment-variables.md).
 
 ## Output-token compressor (caveman)
 
 Loki integrates [caveman](https://github.com/JuliusBrussee/caveman), an optional
 Claude Code skill that compresses the model's OUTPUT tokens only (keeping all
-technical substance). It is ACTIVATED on free-form generation (the main RARV dev
-loop) and HARD-SUPPRESSED on every trust-gate subcall (council votes, code-review
-verdict, evidence parses), so it can never change a verdict or completion
-decision. Claude-provider-only; on opencode the run is unaffected.
+technical substance). It is ACTIVATED on free-form generation and
+HARD-SUPPRESSED on trust-gate calls (review verdict, evidence parses), so it does
+not change a verdict or completion decision. Claude-provider-only; on opencode
+the run is unaffected.
 
 ```bash
 export LOKI_CAVEMAN=0                 # opt out (default on)
-export LOKI_CAVEMAN_LEVEL=full        # lite | full (default) | ultra | wenyan*
+export LOKI_CAVEMAN_LEVEL=full        # lite | full | ultra | wenyan*; unset: lite for planning, else full
 ```
 
 Savings are output-token-only and bounded; Loki discloses the savings class and
@@ -373,12 +328,12 @@ Never commit secrets to version control. Use environment variables for:
 ```bash
 # .env (gitignored)
 LOKI_SLACK_WEBHOOK_URL=https://hooks.slack.com/...
-LOKI_API_TOKEN=secret_token
+LOKI_CONTROL_TOKEN=secret_token
 ```
 
 ```bash
 # Load before running
-source .env
+set -a; source .env; set +a
 loki start ./prd.md
 ```
 
@@ -394,5 +349,5 @@ For production deployments, restrict CORS origins:
 
 ### Symlink Protection
 
-Loki Mode rejects symlinks in project paths to prevent path traversal attacks.
-Symlinks are allowed in home directory paths.
+The config-file loader refuses a symlinked project-relative file to prevent path traversal.
+Absolute paths and paths under your home directory are accepted.
