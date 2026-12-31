@@ -5,6 +5,7 @@ import { downloadMontricsCsv, getMontricsRows, type MontricsRows as MontricsRows
 import { Button, Dialog, useMedia } from "./Controls";
 import { MEDIA } from "../lib/touch";
 import { withQuery } from "../lib/router";
+import { hostOf, safeHttpsHref } from "../lib/model";
 import { ErrorNote, Loading, Money } from "./Status";
 import { DataTable, type Column } from "./Table";
 import { TraceTimeline } from "./Run";
@@ -72,6 +73,7 @@ function RowsDialog({ address, onClose }: { address: string; onClose: () => void
   const key = (r: RowView): string => `${r.kind}-${r.id}-${rows.indexOf(r)}`;
   const shown = rows.find((r) => key(r) === open);
   const deployment = shown && deploymentHref(shown);
+  const pr = safeHttpsHref(shown?.pr_url);
   const cols: Column<RowView>[] = [
     { key: "title", label: "Record", cell: (r) => r.title },
     { key: "repo", label: "Repository", from: 1280, cell: (r) => r.repo ?? "not known" },
@@ -98,7 +100,9 @@ function RowsDialog({ address, onClose }: { address: string; onClose: () => void
             <p>Deployment acceptance was recorded. {deployment ? "Open the exact history to review incident and recovery evidence." :
               "An exact deployment history link is unavailable for this row."}</p> : null}
           {deployment ? <p><Button href={deployment} onClick={onClose}>Open exact deployment history</Button></p> : null}
-          {shown.source_id && shown.run_id ? <><p><Button href={`#run/${encodeURIComponent(shown.source_id)}/${encodeURIComponent(shown.run_id)}`} onClick={onClose}>Open the run page</Button></p><TraceTimeline source={shown.source_id} run={shown.run_id} /></> : null}
+          {shown.source_id && shown.run_id ? <p><Button href={`#run/${encodeURIComponent(shown.source_id)}/${encodeURIComponent(shown.run_id)}`} onClick={onClose}>Open the run page</Button></p> : null}
+          {pr ? <p><Button href={pr} icon="ext" target="_blank" rel="noopener noreferrer">Open the pull request</Button> <span className="lk-f3 lk-sm">{hostOf(pr)}</span></p> : null}
+          {shown.source_id && shown.run_id ? <TraceTimeline source={shown.source_id} run={shown.run_id} /> : null}
           {shown.piece_id?.startsWith("goal:") ? <p><Button kind="plain" href={`#goal/${encodeURIComponent(shown.piece_id.split(":")[1]!)}`} onClick={onClose}>Open the goal</Button></p> : null}
         </section>
       ) : null}
