@@ -2978,7 +2978,9 @@ await leg("crash: a body that is not an object is a 4xx on every write route", a
       // the body is sent as bytes when no type is named, so none is filled in
       const r = await t.app.fetch(new Request(`http://127.0.0.1${path.replace(/:[a-z]+/g, "x")}`, { method, headers: { host: "127.0.0.1", ...(type ? { "content-type": type } : {}) }, body: type ? body : new TextEncoder().encode(body) }), LOOP);
       // with no type named a route may take a body it never reads; what it may not do is fail on it
-      if (r.status >= 500 || (type && r.status < 400)) bad.push(`${w} ${body} ${type ?? "no type"} ${r.status}`);
+      // A2A is JSON-RPC: its caller reads a refusal from a 200 (f74e86aabd, server/app.ts), so there the refusal itself is required, not a status
+      const refused = type && path === "/v1/a2a" && r.status === 200 ? ((await r.json()) as { error?: { code?: number } }).error?.code === -32600 : false;
+      if (r.status >= 500 || (type && r.status < 400 && !refused)) bad.push(`${w} ${body} ${type ?? "no type"} ${r.status}`);
     }
   }
   ok(writes.length > 40, `write routes found: ${writes.length}`);
