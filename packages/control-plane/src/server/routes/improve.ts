@@ -658,9 +658,9 @@ function mountLearning(ctx: RouteCtx): void {
       if (loop) loop = { ...loop, candidates: loop.candidates.map((x) => ({ ...x, can: [] })) };
       if (alone) alone = { ...alone, kinds: alone.kinds.map((x) => ({ ...x, can: [] })) };
     }
-    // an act whose route declares no scope is the owner's alone (ROUTE_SCOPES), so nobody else is offered its button
+    // nobody is offered a button its route refuses: these two are declared "machine" (ROUTE_SCOPES), which no role holds
     if (a && a.kind !== "owner" && loop) {
-      const listed = (w: string): boolean => (w !== "replay" && w !== "keep") || ROUTE_SCOPES.some(([m, p]) => m === "POST" && p === `/v1/learning/lessons/:id/${w}`);
+      const listed = (w: string): boolean => (w !== "replay" && w !== "keep") || ROUTE_SCOPES.some(([m, p, s]) => m === "POST" && p === `/v1/learning/lessons/:id/${w}` && a.scopes.includes(s));
       loop = { ...loop, candidates: loop.candidates.map((x) => ({ ...x, can: x.can.filter(listed) })) };
     }
     // letting a kind merge without a reviewer is an administrator's; taking it back is not
