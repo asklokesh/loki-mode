@@ -713,7 +713,7 @@ function structuralErrors(parsed) {
 // listed is refused), the people who answer a held change, and the kinds of change that may merge without a reviewer. The deploy step
 // (loki-ts/src/ship) reads the block through production(). A block the engine cannot read is a structural error, so it denies every action.
 const PRODUCTION_KEYS = ['targets', 'approvers', 'merge_without_review'];
-const TARGET_KEYS = ['name', 'approvers', 'change_windows', 'environments', 'provider', 'pipeline', 'kubernetes', 'gitops', 'command', 'local', 'secrets_from', 'url', 'health_path', 'database', 'read_only_checks', 'preview_writes', 'errors', 'phase_effects', 'journey_monitor'];
+const TARGET_KEYS = ['name', 'approvers', 'change_windows', 'environments', 'provider', 'pipeline', 'kubernetes', 'gitops', 'command', 'local', 'secrets_from', 'url', 'health_path', 'database', 'read_only_checks', 'preview_writes', 'errors', 'phase_effects', 'journey_monitor', 'numbers', 'availability', 'exposure', 'service', 'traces'];
 // A provider is any lowercase name; the deploy step refuses one Loki has no adapter for and says which it has (ship/adapters/index.ts), so there is one list.
 const PROVIDER_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const SECRET_STEPS = ['deploy', 'migrations', 'tests', 'checks'];
@@ -830,9 +830,67 @@ function windowOpen(target, now) {
   return target.change_windows === undefined || target.change_windows.some(w => Date.parse(w.start) <= now && now < Date.parse(w.end));
 }
 
+// Optional watch and service fields. A target without them reads as before.
+const httpAddress = function (v) { return isText(v) && /^https?:\/\/[^\s/@]+(\/[^\s]*)?$/.test(v); };
+const isSeconds = function (v) { return typeof v === 'number' && Number.isFinite(v) && v > 0; };
+function watchFieldErrors(t, at) {
+  const errors = [];
+  if (t.numbers !== undefined) {
+    if (!Array.isArray(t.numbers) || !t.numbers.length) errors.push(at + '.numbers must list one or more watched numbers');
+    else t.numbers.forEach(function (n, i) {
+      const k = at + '.numbers[' + i + ']';
+      if (!isMap(n)) { errors.push(k + ' must be a map'); return; }
+      errors.push(...unknownKeys(n, ['name', 'url', 'field', 'direction', 'limit', 'kind', 'window_s', 'unit'], k));
+      if (!isText(n.name) || !isText(n.field) || !httpAddress(n.url)) errors.push(k + ' requires name, field and an http or https url with no user name in it');
+      if (n.direction !== 'max' && n.direction !== 'min') errors.push(k + '.direction must be max or min');
+      if (typeof n.limit !== 'number' || !Number.isFinite(n.limit)) errors.push(k + '.limit must be a number');
+      if (n.kind !== undefined && ['latency', 'integrity', 'cost', 'affected'].indexOf(n.kind) === -1) errors.push(k + '.kind must be latency, integrity, cost or affected');
+      if (n.window_s !== undefined && !isSeconds(n.window_s)) errors.push(k + '.window_s must be a positive number');
+      if (n.unit !== undefined && !isText(n.unit)) errors.push(k + '.unit must be one line of text');
+    });
+  }
+  const a = t.availability;
+  if (a !== undefined && (!isMap(a) || unknownKeys(a, ['target', 'window_s'], at).length || typeof a.target !== 'number' || !(a.target > 0 && a.target <= 1) ||
+      (a.window_s !== undefined && !isSeconds(a.window_s))))
+    errors.push(at + '.availability requires a target above 0 and at most 1, and may set window_s');
+  const x = t.exposure;
+  if (x !== undefined) {
+    if (!isMap(x) || unknownKeys(x, ['limit_percent', 'window_s'], at).length || typeof x.limit_percent !== 'number' || !(x.limit_percent > 0 && x.limit_percent < 100) ||
+        (x.window_s !== undefined && !isSeconds(x.window_s)))
+      errors.push(at + '.exposure requires limit_percent above 0 and below 100, and may set window_s');
+    if ((t.provider !== 'kubernetes' && t.provider !== 'pipeline') || !Array.isArray(t.environments) || t.environments.indexOf('production') === -1)
+      errors.push(at + '.exposure requires provider kubernetes or pipeline with a production environment');
+  }
+  const s = t.service;
+  if (s !== undefined) {
+    if (!isMap(s)) errors.push(at + '.service must be a map');
+    else {
+      errors.push(...unknownKeys(s, ['owner', 'budget', 'recovery', 'review_at'], at + '.service'));
+      if (s.owner !== undefined && !isText(s.owner)) errors.push(at + '.service.owner must be one line of text');
+      const b = s.budget;
+      if (b !== undefined && (!isMap(b) || unknownKeys(b, ['amount', 'currency', 'period', 'url', 'field'], at).length ||
+          typeof b.amount !== 'number' || !(b.amount >= 0) || !isText(b.currency) || (b.period !== undefined && !isText(b.period)) ||
+          (b.url !== undefined && !httpAddress(b.url)) || (b.field !== undefined && !isText(b.field))))
+        errors.push(at + '.service.budget requires amount and currency, and may set period, url and field');
+      const r = s.recovery;
+      if (r !== undefined && (!isMap(r) || unknownKeys(r, ['plan', 'exercised_at'], at).length || !isText(r.plan) ||
+          (r.exercised_at !== undefined && !isText(r.exercised_at))))
+        errors.push(at + '.service.recovery requires plan, and may set exercised_at');
+      if (s.review_at !== undefined && !isText(s.review_at)) errors.push(at + '.service.review_at must be a date');
+    }
+  }
+  const tr = t.traces;
+  if (tr !== undefined && (!isMap(tr) || unknownKeys(tr, ['url', 'file'], at).length || (tr.url === undefined) === (tr.file === undefined) ||
+      (tr.url !== undefined && !httpAddress(tr.url)) ||
+      (tr.file !== undefined && (!isText(tr.file) || /^[\\/]|^-/.test(tr.file) || tr.file.split(/[\\/]/).indexOf('..') !== -1))))
+    errors.push(at + '.traces requires one of url or file (a path inside the repository)');
+  return errors;
+}
+
 function targetErrors(t, at) {
   if (!isMap(t)) return [at + ' must be a map'];
   const errors = unknownKeys(t, TARGET_KEYS, at);
+  errors.push(...watchFieldErrors(t, at));
   if (typeof t.name !== 'string' || !TARGET_NAME.test(t.name)) errors.push(at + '.name must be 1 to 40 of a-z 0-9 -');
   if (!Array.isArray(t.environments) || t.environments.length === 0 || !t.environments.every(function (e) { return ENVIRONMENTS.indexOf(e) !== -1; })) errors.push(at + '.environments must list one or more of ' + ENVIRONMENTS.join(', '));
   if (typeof t.provider !== 'string' || !PROVIDER_NAME.test(t.provider)) errors.push(at + '.provider must be the name of a deploy provider: lowercase letters, digits and -');

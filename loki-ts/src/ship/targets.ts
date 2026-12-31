@@ -21,6 +21,22 @@ export interface KubernetesSpec { namespace: string; deployment: string; contain
 export interface ErrorsSpec { url: string; field: string; window_s?: number; max_new?: number }
 /** Read the keys of a step from a Kubernetes Secret the team named (read only; values are never printed). steps default to ["deploy"]. */
 export interface SecretsFromSpec { kubernetes_secret: string; namespace?: string; context?: string; steps?: Step[] }
+/** A number read with a plain GET from the team's own address. direction "max": the value must not go above limit; "min": not below it.
+ * An address that gives no number is unknown, never within the limit. */
+export interface WatchedNumberSpec { name: string; url: string; field: string; direction: "max" | "min"; limit: number; kind?: "latency" | "integrity" | "cost" | "affected"; window_s?: number; unit?: string }
+/** The share of health samples that must answer, from 0 to 1. */
+export interface AvailabilitySpec { target: number; window_s?: number }
+/** The most users a limited stage before production may reach, in percent. Declaring it turns the stage on. */
+export interface ExposureSpec { limit_percent: number; window_s?: number }
+/** Who answers for a service and what keeps it running. A missing part is shown as missing. */
+export interface ServiceSpec {
+  owner?: string;
+  budget?: { amount: number; currency: string; period?: string; url?: string; field?: string };
+  recovery?: { plan: string; exercised_at?: string };
+  review_at?: string;
+}
+/** Where failing request traces are read from: an address read with GET, or an export file in the repository. */
+export interface TracesSpec { url?: string; file?: string }
 export interface ReportKeys { sender: string; receiver: string }
 export interface TargetSpec {
   name: string;
@@ -49,6 +65,11 @@ export interface TargetSpec {
   /** Only the exact handler and HTTP checks approved by the operator, on disposable local data. */
   preview_writes?: { handler: string; sha256: string; checks: string[] };
   errors?: ErrorsSpec;
+  numbers?: WatchedNumberSpec[];
+  availability?: AvailabilitySpec;
+  exposure?: ExposureSpec;
+  service?: ServiceSpec;
+  traces?: TracesSpec;
 }
 export const simpleRehearsal = (t: TargetSpec, phased = false) => t.provider === "rehearsal" &&
   Object.keys(t).every(k => ["name", "provider", "environments", "url", "health_path"].includes(k) || (phased && k === "phase_effects"));
