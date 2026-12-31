@@ -23,12 +23,13 @@ const ACCESS_KINDS: ReadonlySet<string> = new Set(["permission-set"]);
 /** A line that starts a GRANT or REVOKE statement, in any file but a document. */
 const GRANT_LINE = /^\s*(GRANT|REVOKE)\b/im;
 
-const unknown = (): Reach => ({ systems: null, units: [], unread: [], removed: [], needs_yes: [] });
+/** A reach nothing could be worked out for. */
+export const unknownReach = (): Reach => ({ systems: null, units: [], unread: [], removed: [], needs_yes: [] });
 
 /** `root` and `all` are the tree after the change; `was` is the estate of the base tree, for the units of deleted files (null when it was not read). */
 export function reachOf(root: string, all: readonly string[], changed: readonly ChangedFile[], was: Estate | null): Reach {
   let now: Estate;
-  try { now = readEstate(root, all); } catch { return unknown(); }
+  try { now = readEstate(root, all); } catch { return unknownReach(); }
   const gone = changed.filter((f) => f.status === "deleted").map((f) => f.path), here = changed.filter((f) => f.status !== "deleted");
   const found: { unit: EstateUnit; system: string; change: ReachUnit["change"]; from: Estate }[] = [];
   const added = new Set(here.filter((f) => f.status === "added").map((f) => f.path));
@@ -76,17 +77,14 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
   return { systems, units, unread, removed, needs_yes: needs };
 }
 
-/** The reach of a run's change. A file list that could not be read is unknown, never "no system"; one that was cut is said as not read. */
-export function reachOfRun(root: string, listing: { files: readonly string[]; truncated: boolean; failed?: true }, changed: readonly ChangedFile[]): Reach {
-  if (listing.failed) return unknown();
+/** The reach of a run's change, from the whole file list. A list that could not be read is unknown, never "no system". So is a change whose only trace
+ *  of a system is in the files it deleted: the tree before it is not read here. */
+export function reachOfRun(root: string, listing: { files: readonly string[]; failed?: true }, changed: readonly ChangedFile[]): Reach {
+  if (listing.failed) return unknownReach();
   const reach = reachOf(root, listing.files, changed, null);
-  if (listing.truncated && reach.systems !== null) {
-    const why = "the file list was cut, so some files were not read";
-    if (reach.systems.length === 0) return unknown();
-    reach.unread.push({ kind: "files", file: ".", line: null, why });
-    reach.needs_yes.push({ why: "not_read", what: ".", detail: why });
-  }
-  return reach;
+  const gone = changed.filter((f) => f.status === "deleted").map((f) => f.path);
+  if (reach.systems?.length !== 0 || gone.length === 0 || readEstate(root, gone).systems.length === 0) return reach;
+  return { ...unknownReach(), removed: gone, needs_yes: gone.map((what) => ({ why: "removed", what, detail: "the tree before the change was not read" })) };
 }
 
 /** The run event "estate.reach": the reach with at most 40 dependents a unit, `more` saying how many are left out. Unknown counts are null. */
@@ -110,19 +108,25 @@ const CHANGED = { added: "added", modified: "changed", deleted: "removed" } as c
 export function reachSection(r: Reach): PrBodySection | null {
   if (r.systems !== null && r.systems.length === 0) return null;
   const name = "What this change reaches";
-  if (r.systems === null) return { name, text: "The readers stopped, so what this change reaches is unknown." };
+  const lost = "The files could not be read, so what this change reaches is unknown.";
+  if (r.systems === null && !r.needs_yes.length) return { name, text: lost };
   const list = <T>(rows: readonly T[], max: number, line: (row: T) => string): string[] =>
     [...rows.slice(0, max).map(line), ...(rows.length > max ? [`- and ${rows.length - max} more`] : [])];
-  const at = (file: string, line: number | null): string => quoteSafe(line === null ? file : `${file}:${line}`);
-  const out: string[] = [];
-  if (r.needs_yes.length) out.push("**Needs a person's yes**", ...list(r.needs_yes, 30, (n) => `- ${WHY[n.why]}: ${quoteSafe(n.what)} (${quoteSafe(n.detail)})`), "");
+  const say = (t: string): string => quoteSafe(t.length > 200 ? `${t.slice(0, 200)}...` : t);
+  const at = (file: string, line: number | null): string => say(line === null ? file : `${file}:${line}`);
+  const out: string[] = r.systems === null ? [lost, ""] : [];
+  if (r.needs_yes.length) out.push("**Needs a person's yes**", ...list(r.needs_yes, 30, (n) => `- ${WHY[n.why]}: ${say(n.what)} (${say(n.detail)})`), "");
   if (r.units.length) {
     out.push(...list(r.units, 30, (u) => {
-      const deps = u.dependents.slice(0, 10).map((d) => `  - used by ${quoteSafe(d.id)} at ${at(d.file, d.line)}${d.certain ? "" : " (not certain)"}`);
+      const deps = u.dependents.slice(0, 10).map((d) => `  - used by ${say(d.id)} at ${at(d.file, d.line)}${d.certain ? "" : " (not certain)"}`);
       if (u.dependents.length > 10) deps.push(`  - and ${u.dependents.length - 10} more`);
-      return [`- ${quoteSafe(u.id)} (${quoteSafe(u.system)} ${quoteSafe(u.kind)}, ${CHANGED[u.change]}) at ${at(u.file, u.line)}`, ...deps].join("\n");
+      return [`- ${say(u.id)} (${say(u.system)} ${say(u.kind)}, ${CHANGED[u.change]}) at ${at(u.file, u.line)}`, ...deps].join("\n");
     }), "");
-  } else out.push("No unit Loki reads is in the changed files.", "");
-  if (r.unread.length) out.push("**Not read**", ...list(r.unread, 20, (u) => `- ${at(u.file, u.line)}: ${quoteSafe(u.why)}`));
-  return { name, text: out.join("\n").trim() };
+  } else if (r.systems !== null) out.push("No unit Loki reads is in the changed files.", "");
+  if (r.unread.length) out.push("**Not read**", ...list(r.unread, 20, (u) => `- ${at(u.file, u.line)}: ${say(u.why)}`));
+  // a pull request body has a size the host refuses past, so a very long section ends with how much it left out
+  let size = 0, kept = 0;
+  while (kept < out.length && (size += out[kept]!.length + 1) <= 15_000) kept++;
+  const text = [...out.slice(0, kept), ...(kept < out.length ? [`(and ${out.length - kept} more entries)`] : [])].join("\n").trim();
+  return { name, text };
 }
