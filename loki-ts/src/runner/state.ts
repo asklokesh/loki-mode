@@ -24,36 +24,6 @@ import { VALID_PROVIDERS, removedSavedProviderHint, unsupportedProviderMessage }
 import { lokiDir } from "../util/paths.ts";
 import { fsyncParentDir, withFileLockSync } from "../util/atomic.ts";
 
-// --- injectable fs primitives (test-only) ----------------------------------
-//
-// atomicWriteFileSync historically used the destructured renameSync/copyFileSync
-// imports directly, which meant tests could not simulate cross-device EXDEV
-// failures without process-wide module mocking. We capture the imports in
-// module-local mutable bindings so a test helper can swap them in to drive
-// the EXDEV branch deterministically. Production code paths are unchanged.
-let _renameSync: typeof renameSync = renameSync;
-let _copyFileSync: typeof copyFileSync = copyFileSync;
-let _writeFileSync: typeof writeFileSync = writeFileSync;
-let _unlinkSync: typeof unlinkSync = unlinkSync;
-
-/**
- * @internal Test-only helper. Swap the rename/copy/write/unlink syscalls used
- * by atomicWriteFileSync. Pass an empty object or omit fields to restore the
- * defaults selectively. Not part of the public API; the `__` prefix and this
- * tag exist to keep API surface scanners from picking it up.
- */
-export function __setFsForTesting(overrides: {
-  renameSync?: typeof renameSync;
-  copyFileSync?: typeof copyFileSync;
-  writeFileSync?: typeof writeFileSync;
-  unlinkSync?: typeof unlinkSync;
-}): void {
-  _renameSync = overrides.renameSync ?? renameSync;
-  _copyFileSync = overrides.copyFileSync ?? copyFileSync;
-  _writeFileSync = overrides.writeFileSync ?? writeFileSync;
-  _unlinkSync = overrides.unlinkSync ?? unlinkSync;
-}
-
 // --- path helpers ----------------------------------------------------------
 
 function resolveLokiDir(override?: string): string {
@@ -108,8 +78,7 @@ const LOCK_MAX_WAIT_MS = 5_000;      // total time we'll wait for a contended lo
 // v7.77.0 (W77-D MED): fsync a file by path via a fresh fd. Best-effort -- a
 // failure (e.g. the path was already renamed away, or the platform rejects the
 // fsync) is swallowed because the rename ordering still holds; this only adds
-// durability on top. Deliberately does NOT route through the _writeFileSync
-// test seam so EXDEV simulation stays unaffected.
+// durability on top.
 function fsyncFileByPath(path: string): void {
   let fd: number | null = null;
   try {
@@ -148,18 +117,17 @@ export function atomicWriteFileSync(targetPath: string, contents: string): void 
       // Node's writeFileSync replaces the file atomically *only* via rename; the
       // initial write to tmp may interleave on crash, which is exactly what
       // load_state's orphan sweep is designed to clean up.
-      _writeFileSync(tmpPath, contents);
+      writeFileSync(tmpPath, contents);
       // v7.77.0 (W77-D MED): fsync the tmp file before the rename so the state
       // bytes are on stable storage before the name points at them, and fsync
       // the parent dir after the rename so the rename entry itself is durable.
       // Without this, a crash in the post-rename window can surface a
       // zero-length state.json -- load_state degrades SAFE (reset-to-fresh) but
       // a durable write avoids needless work loss. The tmp fsync goes via a
-      // fresh fd open (not the _writeFileSync seam) so the test EXDEV seam is
-      // untouched; a failure to fsync is swallowed -- the rename still proceeds.
+      // fresh fd open; a failure to fsync is swallowed -- the rename still proceeds.
       fsyncFileByPath(tmpPath);
       try {
-        _renameSync(tmpPath, targetPath);
+        renameSync(tmpPath, targetPath);
         fsyncParentDir(targetPath);
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
@@ -168,21 +136,21 @@ export function atomicWriteFileSync(targetPath: string, contents: string): void 
           // but the orphan sweep handles a kill -9 between copy and unlink by
           // collecting the leftover tmp file.
           try {
-            _copyFileSync(tmpPath, targetPath);
+            copyFileSync(tmpPath, targetPath);
             fsyncFileByPath(targetPath);
             fsyncParentDir(targetPath);
-            try { _unlinkSync(tmpPath); } catch { /* orphan sweep handles it */ }
+            try { unlinkSync(tmpPath); } catch { /* orphan sweep handles it */ }
             return;
           } catch (copyErr) {
             // Copy failed -- best-effort cleanup of tmp and re-throw the copy
             // error (more informative than the original EXDEV).
-            try { _unlinkSync(tmpPath); } catch { /* ignore */ }
+            try { unlinkSync(tmpPath); } catch { /* ignore */ }
             throw copyErr;
           }
         }
         // Best-effort cleanup of the tmp file if rename fails for any other
         // reason (EACCES, ENOSPC, etc.).
-        try { _unlinkSync(tmpPath); } catch { /* orphan sweep handles it */ }
+        try { unlinkSync(tmpPath); } catch { /* orphan sweep handles it */ }
         throw err;
       }
     },

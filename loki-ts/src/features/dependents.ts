@@ -25,8 +25,9 @@ export function importTargets(rel: string, text: string, js?: JsResolve | null):
       const up = dots > 0 ? join(dir, ...Array(dots - 1).fill("..")) : "", roots = dots > 0 ? [up] : [".", dir], path = mod.split(".").filter(Boolean).join("/");
       for (const r of roots) { const b = join(r, path); if (path) out.push(...pyMod(posix(b)).map(posix)); for (const n of names) out.push(...pyMod(posix(join(b, n)))); }
     };
-    for (const m of text.matchAll(PY_FROM)) { const dots = /^\.*/.exec(m[1]!)![0].length; add(dots, m[1]!.slice(dots), m[2]!.replace(/[()]/g, "").split(",").map((s) => s.trim().split(/\s+as\s+/)[0]!).filter((s) => /^\w+$/.test(s))); }
-    for (const m of text.matchAll(PY_IMP)) for (const part of m[1]!.split(",")) add(0, part.trim().split(/\s+as\s+/)[0]!, []);
+    const code = text.replace(/#[^\n]*/g, "").replace(/\\\r?\n/g, " "); // a comment or a continued line never hides an imported name
+    for (const m of code.matchAll(PY_FROM)) { const dots = /^\.*/.exec(m[1]!)![0].length; add(dots, m[1]!.slice(dots), m[2]!.replace(/[()]/g, "").split(",").map((s) => s.trim().split(/\s+as\s+/)[0]!).filter((s) => /^\w+$/.test(s))); }
+    for (const m of code.matchAll(PY_IMP)) for (const part of m[1]!.split(",")) add(0, part.trim().split(/\s+as\s+/)[0]!, []);
   }
   return out;
 }

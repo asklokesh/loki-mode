@@ -265,6 +265,7 @@ export function mount(ctx: RouteCtx, host: HostReview | null): void {
     const words = typeof b.words === "string" ? b.words.trim() : "";
     const hostId = typeof b.host_id === "string" && b.host_id ? b.host_id : null;
     let theirs: { by: string; body: string } | undefined;
+    let stale = false;
     if (hostId) {
       const read = await hostRead(url);
       if ("err" in read) return c.json({ error: read.err, code: "host_cannot" }, 409);
@@ -278,6 +279,8 @@ export function mount(ctx: RouteCtx, host: HostReview | null): void {
       from = h.line_from ?? h.line_to ?? 0;
       to = h.line_to ?? from;
       theirs = { by: h.by, body: h.body };
+      // the host numbers its lines at the pull request's head now: at any other commit they would quote the wrong lines
+      stale = !(await showsHead(at, read.head));
     } else {
       if (b.side !== "+" && b.side !== "-") return c.json({ error: "side must be + or -", code: "bad_body" }, 400);
       if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from) return c.json({ error: "from and to must be line numbers", code: "bad_body" }, 400);
@@ -288,7 +291,7 @@ export function mount(ctx: RouteCtx, host: HostReview | null): void {
     // the line numbers are those of the head the person read
     if (typeof b.head === "string" && b.head !== stat.head) return c.json({ error: MOVED, code: "head_moved" }, 409);
     let lines: string[] = [];
-    if (from > 0) {
+    if (from > 0 && !stale) {
       lines = cut(filePatchFor(db, at.source_id, at.run_id, file, 0, Number.MAX_SAFE_INTEGER)?.lines ?? [], side, from, to);
       if (lines.length < to - from + 1) {
         // lines the patch does not show: the lines of the file itself at that side

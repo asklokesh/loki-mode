@@ -140,8 +140,8 @@ export function transplantFor(c: OpenChoice, picked: number, issue: string, repo
     return { binding, why: binding ? `${shared.length} statement(s) shared by 2+ sibling tests, and the issue asks for sibling behavior` : mayBind ? "shared by 2+ sibling tests, but the issue does not ask for sibling behavior: advisory" : "shared by 2+ sibling tests; the option was settled by something other than the sibling vote: advisory", statements: shared.map(fill), test };
   } catch { return null; }
 }
-/** Precedent is ON by default; LOKI_E10_PRECEDENT=0 opts out. */
-export const precedentOn = (): boolean => process.env.LOKI_E10_PRECEDENT !== "0";
+/** Precedent is ON by default; LOKI_E10_PRECEDENT=0 (or off, false, no) opts out. */
+export const precedentOn = (): boolean => !/^(0|off|false|no)$/i.test((process.env.LOKI_E10_PRECEDENT ?? "").trim());
 /** One tool-less question per open choice: which option do the sibling implementations follow. The voter sees only the options and the sibling bodies. */
 export const SYS_PRECEDENT_VOTE = "You compare code conventions. Answer only in the requested format.";
 export function precedentVotePrompt(c: OpenChoice, siblings: string, comments: string[] = [], issue = ""): string {

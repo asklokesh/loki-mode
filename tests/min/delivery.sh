@@ -296,7 +296,8 @@ cat > "$BIN/neon" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >> "${STUB_NEON_LOG:-/dev/null}"
 case "$1 $2" in
-  "projects create") [ "${STUB_NEON_RC:-0}" = 0 ] || { echo "ERROR: project limit reached" >&2; exit "$STUB_NEON_RC"; }
+  "projects create") [ "${STUB_NEON_RC:-0}" != kill ] || kill -9 $$
+     [ "${STUB_NEON_RC:-0}" = 0 ] || { echo "ERROR: project limit reached" >&2; exit "$STUB_NEON_RC"; }
      printf '{"project":{"id":"quiet-moon-%s","name":"%s"},"connection_uris":[{"connection_uri":"postgresql://app:pw-of-this-preview@db.example/neondb?sslmode=require"}]}\n' "$(wc -l < "$STUB_NEON_LOG" | tr -d ' ')" "$4" ;;
   "projects delete") exit "${STUB_NEON_RM_RC:-0}" ;;
   *) exit 9 ;;
@@ -892,10 +893,17 @@ o="$(cd "$R" && bun "$LOKI_TS_ENTRY" deploy down "$PV" 2>&1)"; rc=$?
 has "D17 loki deploy previews lists it as removed" "$(cd "$R" && bun "$LOKI_TS_ENTRY" deploy previews 2>&1)" "$PV  removed"
 R="$(mkapp d17v)"; sealrun "$R" chg-d17v; run "$R" DEST=preview "${HE[@]}"
 [ "$RC" = 0 ] && grep -q "Label: preview of a VERIFIED build" <<< "$OUT" && [ "$(cd "$R" && bun "$LOKI_TS_ENTRY" engine10 verify "$(ls "$R"/.loki/deploys/*.json | sed -n 1p)" 2>&1 | sed -n 2p)" = "verdict: VERIFIED" ] && ok "D17 a preview of a VERIFIED build says that, and its record verifies" || bad "D17 proven: rc $RC $(mask "$OUT") $ERR"
+R="$(mkapp d17h)"; run "$R" DEST=preview "${HE[@]}" H_URL=http://127.0.0.1:1/
+[ "$RC" = 0 ] && grep -q "Only the path of --health-url is used for a preview" <<< "$OUT" && grep -q "Health: it answers (HTTP 200)" <<< "$OUT" && ok "D17 --health-url of another host does not stand in for the preview" || bad "D17 health url: rc $RC $OUT"
+R="$(mkapp d17q)"; : > "$STUB_NEON_LOG"; run "$R" DEST=preview STUB_LINK= "${HE[@]}"; PVQ="$(basename "$(ls "$R"/.loki/previews/pv-*.json)" .json)"
+o="$(cd "$R" && bun "$LOKI_TS_ENTRY" deploy down "$PVQ" 2>&1)"; rc=$?
+[ "$rc" = 1 ] && grep -q "does not know whether Vercel made a deployment" <<< "$o" && ! grep -q "is removed\|are removed" <<< "$o" && ok "D17 a publish that gave no address is never reported as removed" || bad "D17 unknown host: rc $rc $o"
 R="$(mkapp d17f)"; : > "$STUB_NEON_LOG"; run "$R" DEST=preview STUB_RC=3 "${HE[@]}"
 [ "$RC" = 3 ] && grep -q "projects delete" "$STUB_NEON_LOG" && grep -q '"state": "failed"' <<< "$(pvstate "$R")" && [ ! -d "$R/.loki/deploys" ] && ok "D17 a deploy the host refuses leaves no database behind and is not called a preview" || bad "D17 failed deploy: rc $RC $(cat "$STUB_NEON_LOG") $ERR"
 R="$(mkapp d17n)"; run "$R" DEST=preview STUB_NEON_RC=1 "${HE[@]}"
 [ "$RC" = 1 ] && grep -q "project limit reached" <<< "$ERR" && ok "D17 no database, no preview: the provider's reason is shown" || bad "D17 neon refusal: rc $RC $ERR"
+R="$(mkapp d17k)"; run "$R" DEST=preview STUB_NEON_RC=kill "${HE[@]}"
+[ "$RC" = 1 ] && grep -q "is in your Neon account, delete it there" <<< "$ERR" && ok "D17 a database creation that was cut off says a project may be left at Neon" || bad "D17 neon cut off: rc $RC $ERR"
 R="$(mkapp d17d)"; : > "$STUB_SITE.down"; run "$R" DEST=preview "${HE[@]}"; rm -f "$STUB_SITE.down"
 [ "$RC" = 4 ] && grep -q "it does not answer (last status 500)" <<< "$OUT" && ! grep -q "Live preview:" <<< "$OUT" && ok "D17 an address that does not answer is not called a live preview (exit 4)" || bad "D17 down link: rc $RC $OUT"
 # A local boot failure and a hosted wall both withhold app health. Only the wall reached the host.

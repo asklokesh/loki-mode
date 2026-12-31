@@ -161,7 +161,7 @@ crash-resume and an exit-code contract.
 
 ```
 autonomy/                  Bash CLI and shared shell helpers
-  loki                     CLI: command dispatch, ~100 cmd_ functions
+  loki                     CLI: command dispatch, ~80 cmd_ functions
   app-runner.sh            Builds, runs, and health-checks the generated app
   hooks/                   Lifecycle hooks (healing gates, bash validation, child cap)
   lib/                     Shared helpers: proof redaction, crash
@@ -175,7 +175,7 @@ loki-ts/                   Default Bun/TypeScript runtime
   src/council/             Role agents and finding schema
   src/providers/           Provider flag/config helpers (claude, mcp config)
   src/commands/            Subcommands: doctor, status, memory, wiki, ...
-  src/metrics/             Efficiency and reward metrics
+  src/metrics/             loki improve, run comparison, scorecard
 
 providers/                 Provider configs (shell-sourceable)
   claude.sh                Claude Code - Tier 1 (full features)
