@@ -178,13 +178,12 @@ async function notebook(e: Env, files: string[]): Promise<void> {
 function judged(e: Env, found: { files: string[]; notChecked: string[] }): string[] {
   return found.files.filter((f) => {
     const b = basename(f);
-    if (!present(e, f) || SCHEMA_DUMP.test(f) || /^(?:R__.*|__init__\.py|env\.py|index\.[jt]s)$/.test(b)) return false;
+    if (!present(e, f) || neverJudged(f)) return false;
     if (found.notChecked.some((l) => l.startsWith(`${f}: `) && l.endsWith("so it was not checked"))) return false;
     return MIGRATION_FILE.test(f) || f.endsWith(".sql") || /^[VvU]?\d+[._-]/.test(b) || /^[VvU]?\d+[._-]/.test(basename(dirname(f)))
       || (f.endsWith(".py") && /^(?:down_revision\b|class Migration\b)/m.test(read(join(e.ctx.repoDir, f))));
   });
 }
-const SCHEMA_DUMP = /(^|\/)schema\.(prisma|rb|sql)$/i;
 
 function migrations(e: Env): void {
   const found = migrationFindings(e.ctx.repoDir, e.ctx.baseSha, e.all);
