@@ -587,6 +587,7 @@ jobs:
           # The Helm chart as a package, under the release's own version (helm is on the runner image).
           helm package deploy/helm/autonomi --version "${V}" --app-version "${V}" --destination release
           mv "release/autonomi-${V}.tgz" "release/loki-mode-chart-${V}.tgz"
+          cp deploy/helm/cluster.py "release/loki-mode-cluster-${V}.py"
 
       - name: Download the npm SBOM
         id: sbom_download
@@ -688,6 +689,7 @@ jobs:
             "release/loki-mode-claude-code-${V}.zip" \
             "release/loki-mode-claude-code-${V}.tar.gz" \
             "release/loki-mode-chart-${V}.tgz" \
+            "release/loki-mode-cluster-${V}.py" \
             "release/loki-seal-${V}.tgz" \
             "${inventories[@]}" \
             --title "Loki Mode v${V}" \

@@ -4,10 +4,10 @@
 // The parts of Access and of the audit are in Admin.tsx.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
-  addTenant, addTenantRepo, downloadAudit, get, getAuditRecords, getEndpoints, getInvites, getMontrics, getOpenGoalItems, handOverGoal, setItemPriority, type OwnGoalItem, getPeople, getRetention, getTenants, getTokens, HttpError, listGrants, makeInvite, removeMember, sendJson, setEndpoint, setPeopleNames, setRetention, setRole, takeBackGrant, takeBackInvite,
+  addTenant, addTenantRepo, removeTenantRepo, downloadAudit, get, getAuditRecords, getEndpoints, getInvites, getMontrics, getOpenGoalItems, handOverGoal, setItemPriority, type OwnGoalItem, getPeople, getRetention, getTenants, getTokens, HttpError, listGrants, makeInvite, removeMember, sendJson, setEndpoint, setPeopleNames, setRetention, setRole, takeBackGrant, takeBackInvite,
   type AllowedEndpoint, type AuditFilter, type AuditPage, type AuditRecord, type Grant, type InviteRow, type Person, type Retention, type Tenant, type TokenRow, type WhoAmI,
 } from "../api";
-import { accessText, goalTitle, mayAdminister, ORG_CLI, safeHttpsHref } from "../lib/model";
+import { accessText, goalTitle, mayAdminister, AT_HUB_STORE, ORG_CLI, safeHttpsHref } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
 import { useFrame } from "./Shell";
 import { Audit, auditKey, CopyRow, Endpoints, givenRole, RetentionForm, RolesTable, roleOptions, Tenants, Tokens, useDo } from "./Admin";
@@ -46,7 +46,7 @@ export function NotAdmin({ who }: { who: WhoAmI | null }) {
 function Refused({ what, err, cli, retry }: { what: string; err: Err; cli?: string; retry: () => void }) {
   const denied = err.status === 401 || err.status === 403 || err.status === 404 || err.code === "owner_no_org";
   return denied
-    ? <NotAllowed>{accessText(what, ADMINS, err)}{cli ? ` On the Hub's machine: ${cli}` : ""}</NotAllowed>
+    ? <NotAllowed>{accessText(what, ADMINS, err)}{cli ? ` Run this ${AT_HUB_STORE}: ${cli}` : ""}</NotAllowed>
     : <ErrorNote what={`${what[0]!.toUpperCase()}${what.slice(1)} could not be read.`} who="Try again, and tell the person who runs this Hub if it keeps failing." details={err.message} action={<Button onClick={retry}>Try again</Button>} />;
 }
 const orgPicker = (who: WhoAmI | null, orgs: readonly Tenant[], org: string | undefined, onChange: (id: string) => void): ReactNode =>
@@ -150,7 +150,7 @@ export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs, o
       <FactList items={[["Person", m.user_id], ["Email", m.email && m.email !== m.user_id ? m.email : ""], ["Last seen", m.last_seen ? <Time at={m.last_seen} /> : ""], ["Spent this month", <Money key="s" usd={m.spent_usd} />]]} />
       {m.unpriced_runs > 0 ? <p className="lk-f2 lk-sm">{m.unpriced_runs} run{m.unpriced_runs === 1 ? "" : "s"} this month had no price, so the sum may be low.</p> : null}
       <section className="lk-sect"><h2>Role</h2>
-        {kept ? <p className="lk-f2">{m.role}. A role like this is kept on the command line: <code>{ORG_CLI.members}</code></p>
+        {kept ? <p className="lk-f2">{m.role}. A role like this is kept on the command line. Run this {AT_HUB_STORE}: <code>{ORG_CLI.members}</code></p>
           : <Select label={`Role of ${nameOf(m)}`} value={m.role} options={roleOptions} disabled={busy} onChange={(role) => void run(async () => { await acts.onRole(m.user_id, role); return `Now ${role}.`; })} />}
       </section>
       <section className="lk-sect"><h2>Monthly cap</h2>
@@ -366,7 +366,8 @@ export function Access({ who, tick = 0 }: { who: WhoAmI | null; tick?: number })
       <CompanySignIn key={org ?? ""} org={org} mayChange={owner} />
       {load(ends, "the allowed endpoints", (d) => <Endpoints endpoints={d} onSet={async (host, allowed) => { ends.set((await setEndpoint(org, host, allowed)).endpoints); }} />)}
       {load(keep, "how long records are kept", (d) => <RetentionForm key={JSON.stringify([org, d])} retention={d} onSet={async (r) => { keep.set((await setRetention(org, r)).retention); }} />)}
-      {load(tens, "the organisations", (d) => <Tenants tenants={d} onAdd={owner ? async (id, name) => { tens.set((await addTenant(id, name)).orgs); } : null} onRepo={owner ? async (id, repo) => { tens.set((await addTenantRepo(id, repo)).orgs); } : null} />)}
+      {load(tens, "the organisations", (d) => <Tenants tenants={d} onAdd={owner ? async (id, name) => { tens.set((await addTenant(id, name)).orgs); } : null} onRepo={owner ? async (id, repo) => { tens.set((await addTenantRepo(id, repo)).orgs); } : null}
+        onRemove={owner ? async (id, repo) => { const r = await removeTenantRepo(id, repo); tens.set(r.orgs); return [...r.stopped, ...r.not_reached, ...r.remains]; } : null} />)}
       {load(toks, "the keys for programs", (d) => <Tokens tokens={d} />, ORG_CLI.tokens)}
     </>
   );

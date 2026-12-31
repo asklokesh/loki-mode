@@ -1,13 +1,13 @@
 // B4: opt-in cross-lab review between verify and seal. A second provider reads the committed diff read-only and may only DOWNGRADE the verdict (flag adds NOT PROVEN, block caps at NOT PROVEN). Off
-// unless loki.yaml `review:`, LOKI_REVIEW_PROVIDER or LOKI_XVENDOR_DEFAULT is set; with none of these, a high-tier run on the claude provider reviews with its own CLI, a medium-tier one only with LOKI_REVIEW_DEFAULT=1 (reviewDefaultOn; LOKI_REVIEW_PROVIDER=off|none opts out). L003: this is the run's only review session.
+// unless loki.yaml `review:`, LOKI_REVIEW_PROVIDER or LOKI_XVENDOR_DEFAULT is set; with none of these, a high-tier run reviews with its own provider (claude: its CLI; any other: a session in a throwaway copy, ownProviderRead), a medium-tier one only with LOKI_REVIEW_DEFAULT=1 (reviewDefaultOn; LOKI_REVIEW_PROVIDER=off|none opts out). L003: this is the run's only review session.
 import { mergedIn, readAgainst } from "../../util/base_guard.ts";
 import { citationOf } from "../../util/already_done_evidence.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { hostileFilesOf, hostileReviewLine, isHostileRow, saveHostileRows } from "../../features/hostile_input.ts";
 import { defaultBudgetsOn } from "../types.ts";
 import { MAX_NOTES, notesCapped, reviewNoteBody } from "../closure.ts";
 import { dirname, join, resolve, sep } from "node:path"; import { tmpdir } from "node:os";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"; import { holdsCode, namesOf } from "../../util/check_result.ts"; import { readLinguistAttrs } from "../../project_model/linguist.ts"; import { transcriptsOf } from "../../util/withheld.ts"; import { atomicWriteText } from "../../util/atomic.ts";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"; import { baseFiles } from "./blind.ts"; import { holdsCode, namesOf } from "../../util/check_result.ts"; import { readLinguistAttrs } from "../../project_model/linguist.ts"; import { transcriptsOf } from "../../util/withheld.ts"; import { atomicWriteText } from "../../util/atomic.ts";
 import { asProvider, isOff, loadReviewStageAgent, reviewProvider, xvendorDefault, type ReviewProvider } from "../../council/role_agents.ts";
 export { reviewProvider, xvendorDefault, type ReviewProvider } from "../../council/role_agents.ts"; // re-exported: callers and tests import the review provider pick from here
 import { claudeCallOverlay } from "../../util/credential_env.ts";
@@ -56,7 +56,7 @@ export function splitFlags(xr: CrossReview | null | undefined, ctx: { touched: r
   return { held, disclosed };
 }
 export type ReviewedBy = "model" | "deterministic" | "none";
-export interface CrossReview { provider: ReviewProvider; level: ReviewLevel; notes: string[]; kinds?: (ReviewKind | null)[]; same_vendor_default?: boolean; hygiene?: string[]; reviewed_by?: ReviewedBy; reviewer_model?: string; cost_iteration?: string; reasons?: string[]; defects?: Defect[] /* the reviewer findings of this read that hold, whole, with the tree it read (defectsOf) */; dropped_ids?: string[] /* a follow-up read that ran and gave a STILL OPEN line: the ids of the findings given to it that the line leaves out */; kept_ids?: string[] /* and those it finds still open */; still_open?: number[] | null; questions?: Record<string, string>; requalified?: number; judged?: FindingVerdict[]; reused?: "implement loop"; pictures?: number /* pages whose pictures the reviewer was given */; carried_from?: string /* the run whose review of this same change stands */; rules?: { chars: number; files: number; parts?: number; cares?: string[] /* the files about what the repository cares about that were quoted, each with how far when it was cut */ }; coverage?: ReviewCoverage /* which changed files the reviewer did not see: a record only */; parts?: number /* NO-LIMITS (#827): the diff was reviewed in this many parts by file */; places?: FindingPlace[] /* where each finding that can hold the change points (quoted.ts placeOf): a record only */; }
+export interface CrossReview { provider: ReviewProvider; level: ReviewLevel; notes: string[]; kinds?: (ReviewKind | null)[]; same_vendor_default?: boolean; hygiene?: string[]; reviewed_by?: ReviewedBy; reviewer_model?: string; cost_iteration?: string; session_ids?: string[] /* another provider's read: the sessions it ran, whose cost records are its cost */; reasons?: string[]; defects?: Defect[] /* the reviewer findings of this read that hold, whole, with the tree it read (defectsOf) */; dropped_ids?: string[] /* a follow-up read that ran and gave a STILL OPEN line: the ids of the findings given to it that the line leaves out */; kept_ids?: string[] /* and those it finds still open */; still_open?: number[] | null; questions?: Record<string, string>; requalified?: number; judged?: FindingVerdict[]; reused?: "implement loop"; pictures?: number /* pages whose pictures the reviewer was given */; carried_from?: string /* the run whose review of this same change stands */; rules?: { chars: number; files: number; parts?: number; cares?: string[] /* the files about what the repository cares about that were quoted, each with how far when it was cut */ }; coverage?: ReviewCoverage /* which changed files the reviewer did not see: a record only */; parts?: number /* NO-LIMITS (#827): the diff was reviewed in this many parts by file */; places?: FindingPlace[] /* where each finding that can hold the change points (quoted.ts placeOf): a record only */; }
 /** True only when a model reviewer really returned a verdict; a deterministic-only result never credits "one reviewer". */
 export const modelReviewRan = (xr: CrossReview | null | undefined): xr is CrossReview => !!xr && xr.level !== "not_run" && xr.reviewed_by !== "deterministic" && xr.reviewed_by !== "none"; // a hygiene flag can lift level off not_run with no model call (reviewed_by none)
 // Compiled or bytecode cache files by extension or dir (generic across stacks). Any other run-added path counts only when the repo's own ignore rules ignore it (it was force-added); legit source such as src/build/index.ts never counts.
@@ -192,7 +192,7 @@ export const reviewDefaultOn = (tier: string, env: NodeJS.ProcessEnv = process.e
 export const reviewBoxS = (env: NodeJS.ProcessEnv = process.env): number => { const n = Number(env["LOKI_E10_REVIEW_BOX_S"]); return n > 0 ? n : defaultBudgetsOn(env) ? 300 : Infinity; }; // NO-DEFAULT-BUDGET: no box unless set (shell.run's silence guard ends a silent review)
 function pickReviewer(ctx: RunContext, agent: ReturnType<typeof configuredReviewer>): { p: ReviewProvider | null; dflt: boolean } {
   const p = reviewProvider(ctx.repoDir, process.env, ctx.provider) ?? agent?.provider ?? null; if (p) return { p, dflt: false };
-  const ok = reviewDefaultOn(String(readRiskRecord(ctx.repoDir, ctx.startedAtMs ?? 0)?.tier)) && !isOff(process.env["LOKI_REVIEW_PROVIDER"]) && ctx.provider === "claude"; // FC-MEDIUM-REVIEWER-UNCREDITED + L003: with nothing configured, high (and medium with LOKI_REVIEW_DEFAULT=1) runs the run's own CLI as the one reviewer; otherwise "one reviewer" stays on NOT PROVEN (never credited); LOKI_REVIEW_PROVIDER=off|none opts out
+  const ok = reviewDefaultOn(String(readRiskRecord(ctx.repoDir, ctx.startedAtMs ?? 0)?.tier)) && !isOff(process.env["LOKI_REVIEW_PROVIDER"]); // FC-MEDIUM-REVIEWER-UNCREDITED + L003: with nothing configured, high (and medium with LOKI_REVIEW_DEFAULT=1) runs the run's own provider as the one reviewer; otherwise "one reviewer" stays on NOT PROVEN (never credited); LOKI_REVIEW_PROVIDER=off|none opts out
   return { p: ok ? (ctx.provider as ReviewProvider) : null, dflt: ok };
 }
 // Box clamped to the time left before the run backstop (minus 25s: seal tail + margin, 30s: diff/help-cache), not counting the time the run waited for a person's answer (ctx.heldMs, as the supervisor's backstop does); below MIN_REVIEW_S (a claude review cannot finish sooner) no review runs.
@@ -438,7 +438,10 @@ const sameMarks = (a: LineCheckRecord, b: LineCheckRecord): boolean => !!a.marks
  *  part says MET with evidence, else unmet when every part says nothing here is for it; a part that still answers nothing records not_reviewed for the whole
  *  check, naming the part, so the label never rests on a part of the diff nobody read. The record says how many parts. */
 export async function issueLineCheck(ctx: RunContext, asks: string[], head: string, checks: { name: string; result: string }[], reply: string, facts: string[] = [], extra?: LineCheckExtra): Promise<LineCheckRecord> {
-  const model = lineCheckModel(ctx);
+  const model = lineCheckModel(ctx), intake = ctx.outputs?.().intake;
+  // The check is a Claude call. On another provider it reads only the runs whose own list it always read: a spec, or an issue's checklist. Every other such
+  // run's change is not sent: its lines are decided by Loki's own proof run, and with none the label is held as not reviewed.
+  if (ctx.provider !== "claude" && !(issueAcceptanceOf(intake).length && (intake?.source === "issue" || intake?.spec_sha256))) return { model, outcome: "not_sent", usd: 0, calls: 0, input_chars: 0, diff_cut: [], diff_truncated: false, not_reviewed: `the line check is a Claude call, and this ${ctx.provider} run's change is not sent to Claude` };
   const d = await safeGitRun(ctx.repoDir, ["diff", "--no-color", ctx.baseSha, head, "--", ".", ":(exclude).loki"], { timeoutMs: 20000 }).catch(() => null);
   const n = await safeGitRun(ctx.repoDir, ["diff", "--name-only", ctx.baseSha, head, "--", ".", ":(exclude).loki"], { timeoutMs: 20000 }).catch(() => null);
   if (!d || d.exitCode !== 0) return { model, outcome: "no_diff", usd: null, calls: 0, input_chars: 0, diff_cut: [], diff_truncated: false, not_reviewed: "the diff could not be read" };
@@ -575,6 +578,25 @@ export const reviewLead = (agentPrompt?: string, env: NodeJS.ProcessEnv = proces
     ...(callers ? [`For each signature, return shape or behaviour the diff changes, search the repository for its callers and read them. A caller the change breaks is ${kinds ? "a `DEFECT:`" : "a concern"}: name the changed file and function first, then the caller's file:line and what breaks there.`] : []),
     "Reply with a first line exactly `VERDICT: PASS`, `VERDICT: FLAG` (concerns) or `VERDICT: BLOCK` (a reproduced defect), then one `- reason` line per concern." + (kinds ? ` Start each reason with its kind and a colon: \`DEFECT:\` (the change is wrong), \`UNMET:\` (an asked-for line is not delivered), \`LIMIT:\` (something you could not check or a coverage limit, with no defect found) or \`INFO:\` (an observation that states no defect). A failing test in a file this diff does not touch is \`INFO:\`. On each \`DEFECT:\` name the place (a path from the diff and, when you can, the function) and add one indented line under it that starts \`EXPECT:\` and says the case and the right result, so a check can be written for it. ` + REVIEW_QUESTION_RULE : "")];
 };
+/** What an agent reads by itself from the folder it works in. In the reviewer's copy these would be the change's own words to its reviewer, so none is there. */
+const AGENT_OWN_FILES: ReadonlySet<string> = new Set(["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "CONTEXT.md", "GEMINI.md", "opencode.json", "opencode.jsonc", ".opencode", ".claude", ".codex", ".gemini", ".agents"]);
+const dropAgentFiles = (dir: string): void => { for (const e of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, e.name); if (AGENT_OWN_FILES.has(e.name)) rmSync(p, { recursive: true, force: true }); else if (e.isDirectory()) dropAgentFiles(p); } };
+/** One read by the run's own provider when it is not claude. The session works in a throwaway copy of the reviewed tree (a container, as every session of such an
+ *  agent is), so nothing it writes reaches the work: read only by construction. Its answer is the one file it is told to write. */
+async function ownProviderRead(ctx: RunContext, prompt: string, head: string, id: string, limitS: number, signal: AbortSignal): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
+  const parent = mkdtempSync(join(tmpdir(), "loki-review-")), cwd = join(parent, "code"), answer = join(cwd, `loki-review-${randomUUID()}.md`);
+  try {
+    baseFiles(ctx.repoDir, head, cwd);
+    dropAgentFiles(cwd);
+    const brief = [prompt.replace(REVIEW_TOOLS_NOTE, "Your working folder is a throwaway copy of the changed code: an edit there changes nothing and is thrown away. Do not run the project's code or tests; trace behaviour by reading the code. If you could not inspect something, say so plainly in your reasons."),
+      `Write your whole reply, the VERDICT line first, to the file ${answer} and write no other file.`, "Finish with exactly one line: LOKI_DONE."].join("\n\n");
+    const r = await ctx.sessions.run({ stage: "seal", role: "review", aside: true, brief, tier: "development", iterationId: id, limitS, signal, cwd, outputs: [answer] });
+    const made = !r.killed && r.exit === 0 && existsSync(answer) && lstatSync(answer).isFile(); // a link would read a file of this machine into the receipt
+    return { stdout: made ? readFileSync(answer, "utf8") : "", stderr: r.stderrTail ?? "", exitCode: r.killed ? null : r.exit };
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+}
 /** follow (loki-mode#692): a follow-up review of from..head instead of base..head; n numbers its cost file (default 1). An empty diff returns null with no call. */
 /** REVIEW-BESIDE-PROOF: the reviewer calls running now, so a worker cancel (SIGINT/SIGTERM, worker.ts) stops their process groups before it exits. The
  *  first review now runs beside the prover for minutes, and a cancel then would leave its reviewer running with no parent. Never throws. */
@@ -582,8 +604,8 @@ const LIVE_REVIEWS = new Set<AbortController>();
 export function cancelReviews(): void { for (const c of [...LIVE_REVIEWS]) { try { c.abort(); } catch { /* best effort */ } LIVE_REVIEWS.delete(c); } }
 export async function crossReview(ctx: RunContext, verdict: Wanted, head: string, signal?: AbortSignal, early = false, follow?: { from: string; earlier: string[]; n?: number; answers?: ReadonlyMap<number, string>; defects?: readonly Defect[]; checks?: ReadonlyMap<string, string> }, costTag = ""): Promise<CrossReview | null> {
   const mergedTarget = mergedIn(ctx.repoDir, ctx.baseSha, head, ctx.outputs?.().intake); ctx = readAgainst(ctx, mergedTarget); // what the run merged in from its target is not its change, so it is not what is reviewed
-  // early: no risk record exists yet (verify writes it), so the reviewer is the configured one, else the run's own CLI; `head` is a tree of the uncommitted change
-  const agent = configuredReviewer(ctx.repoDir), picked = pickReviewer(ctx, agent), earlyP = early && !picked.p && ctx.provider === "claude" && !isOff(process.env["LOKI_REVIEW_PROVIDER"]) ? (ctx.provider as ReviewProvider) : null;
+  // early: no risk record exists yet (verify writes it), so the reviewer is the configured one, else the run's own provider; `head` is a tree of the uncommitted change
+  const agent = configuredReviewer(ctx.repoDir), picked = pickReviewer(ctx, agent), earlyP = early && !picked.p && !isOff(process.env["LOKI_REVIEW_PROVIDER"]) ? (ctx.provider as ReviewProvider) : null;
   const p = picked.p ?? earlyP, dflt = picked.p ? picked.dflt : earlyP !== null; if (!p) return null; // a configured reviewer/council agent turns the default review on
   if (verdict !== "VERIFIED" && verdict !== "ALREADY_SATISFIED") return null; // nothing a review could downgrade
   const tier = early ? "high" : readRiskRecord(ctx.repoDir, ctx.startedAtMs ?? 0)?.tier, medium = tier === "medium";
@@ -611,7 +633,7 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   rules = readReviewRules(ctx.repoDir, ctx.baseSha, changedAll); // RM10: read from the base commit only, never the working tree
   ruleParts = rules ? reviewRulesParts(rules) : [];
   const implied = impliedLines((ctx.outputs?.() ?? {}).intake);
-  const look = await import("../../integrations/before_after.ts"), pics = reviewKindsOn() && reviewerReadsPictures(process.env, agent?.model || pin) ? look.picturesForReview(ctx.repoDir, ctx.runDir, ctx.baseSha, head) : []; // with the kinds off every note holds, so no picture is given: its INFO would hold too
+  const look = await import("../../integrations/before_after.ts"), pics = p === "claude" && reviewKindsOn() && reviewerReadsPictures(process.env, agent?.model || pin) ? look.picturesForReview(ctx.repoDir, ctx.runDir, ctx.baseSha, head) : []; // with the kinds off every note holds, so no picture is given: its INFO would hold too
   given = pics.length;
   const leadOf = (rp: number): string[] => [...reviewLead(agent?.prompt), ...(rules ? reviewRulesBlock(rules, { text: ruleParts[rp]!, k: rp + 1, n: ruleParts.length }) : []), ...(follow ? followBlock(follow.earlier, answersFor, unchanged, byNumber) : [...acceptancePromptBlock(reviewAcceptance(ctx)), ...impliedBlock(implied), ...reviewChecksBlock(ctx), ...askedBlock(asked)]), ...look.reviewPicturesBlock(pics)];
   const cutNote = rd.truncated || rd.cut.length ? [`The diff below is NOT the whole change: ${rd.truncated ? "it is cut at its end" : "it is complete except for the files named next"}${rd.cut.length ? `; lock files, snapshots and files the base commit marks as generated are left out (${rd.cut.slice(0, 8).join(", ")})` : ""}. Every changed file is listed here; read any you need with your tools before saying something is missing: ${changedList}`] : [];
@@ -626,35 +648,39 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   const parts = budgets || fits ? [{ text: rd.text, files: [] as string[] }] : diffParts(rd.text, Math.max(20_000, room), (t) => Buffer.byteLength(t));
   const reads = rps.flatMap((rp) => parts.map((part, i) => ({ rp, part, i })));
   const costId = `${ctx.runId}-xreview-${p}${follow ? `-follow${follow.n ?? 1}` : early ? `-early${costTag}` : ""}`; // costTag: REVIEW-BESIDE-PROOF's serial reread after a discarded early read keeps its own file; the reviewer's own result-cost file, so seal's cost read includes it
-  const results: CrossReview[] = [], outs: { stdout: string; stderr: string }[] = [], ran = new Set<number>(), opened = new Set<string>(); let threw = 0, traced = true;
+  const results: CrossReview[] = [], outs: { stdout: string; stderr: string }[] = [], ran = new Set<number>(), opened = new Set<string>(); let threw = 0, traced = true; const sessionIds: string[] = [];
   if (p === "claude") noteRoleModel("review", agent?.model || pin || ctx.model); // ROLE-MODELS: the receipt's models_by_role
   for (const [j, { rp, part, i }] of reads.entries()) {
     const tagN = (parts.length > 1 ? ` (part ${i + 1} of ${parts.length})` : "") + (rps.length > 1 ? ` (rules part ${rp + 1} of ${rps.length})` : "");
     if (j > 0 && signal?.aborted) { results.push({ provider: p, level: "not_run", notes: [`cross-review not run: the run was stopped before read ${j + 1} of ${reads.length}${tagN}`] }); continue; }
     try {
-      if (p === "claude") await ensureClaudeHelpCache();
       const live = new AbortController(), relay = (): void => live.abort(); if (signal?.aborted) live.abort(); else signal?.addEventListener("abort", relay, { once: true }); LIVE_REVIEWS.add(live);
       const prompt = promptOf(part.text, parts.length > 1 ? [...cutNote, partNoteOf(i + 1, parts.length, part.files, changedAll)] : cutNote, rp);
-      const env = await claudeCallOverlay(), r = await withChildLedger(runChildCli, join(ctx.repoDir, ".loki"), "xreview")(reviewArgv(prompt, process.env, p === "claude" ? agent?.model || pin : undefined), { cwd: ctx.repoDir, timeoutMs: boxFor(ctx) * 1000, group: true, signal: live.signal, env }) // SESSION-KEEP (#827): the review agent gets no project secret
-        .finally(() => { LIVE_REVIEWS.delete(live); signal?.removeEventListener("abort", relay); });
+      const sessionId = `${costId}-${head.slice(0, 12)}-${j + 1}`;
+      const env = p === "claude" ? (await ensureClaudeHelpCache(), await claudeCallOverlay()) : {};
+      const r = await (p === "claude"
+        ? withChildLedger(runChildCli, join(ctx.repoDir, ".loki"), "xreview")(reviewArgv(prompt, process.env, agent?.model || pin), { cwd: ctx.repoDir, timeoutMs: boxFor(ctx) * 1000, group: true, signal: live.signal, env }) // SESSION-KEEP (#827): the review agent gets no project secret
+        : ownProviderRead(ctx, prompt, head, sessionId, boxFor(ctx), live.signal).then((o) => { sessionIds.push(sessionId); return o; })
+      ).finally(() => { LIVE_REVIEWS.delete(live); signal?.removeEventListener("abort", relay); });
       outs.push({ stdout: r.stdout, stderr: r.stderr });
       if (r.exitCode !== 0) { results.push({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} exited ${r.exitCode}${tagN}`] }); continue; }
       const one: CrossReview = { ...parseReview(p, r.stdout, !!follow), ...(follow ? { still_open: stillOpen(replyText(p, r.stdout), follow.earlier.length) } : {}) }, qs = follow ? questionLines(replyText(p, r.stdout), follow.earlier.length) : new Map<number, string>();
       if (hostile.length) saveHostileRows(ctx.runDir, replyText(p, r.stdout));
       if (qs.size) one.questions = Object.fromEntries([...qs].map(([k, v]) => [String(k), v]));
       results.push(one);
-      if (one.level !== "not_run") { ran.add(i); const own = openedBy(ctx.repoDir, head, d.stdout, r.stdout, { ...process.env, ...env }); if (own) for (const f of own) opened.add(f); else traced = false; }
+      if (one.level !== "not_run") { ran.add(i); const own = p !== "claude" ? null : openedBy(ctx.repoDir, head, d.stdout, r.stdout, { ...process.env, ...env }); if (own) for (const f of own) opened.add(f); else traced = false; }
     } catch { threw++; results.push({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable${tagN}`] }); }
   }
   const coverage: ReviewCoverage = { ...reviewCoverage(d.stdout, rd.truncated ? rd.text : null, parts.filter((_, i) => !ran.has(i)).map((x) => x.text), opened, traced, d.generated), ...(d.unhid.length ? { unhid: d.unhid } : {}) };
-  if (threw === reads.length) return tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable`], coverage });
-  writeReviewerCost(join(ctx.repoDir, ".loki"), costId, { reviewer: `xreview-${p}`, provider: p, model: p === "claude" ? agent?.model || pin : undefined, stdout: outs.length === 1 ? outs[0]!.stdout : summedCostJson(outs.map((o) => o.stdout)), stderr: outs.map((o) => o.stderr).join("\n") });
-  if (outs.length) emitReviewCost(ctx, costId, early); // the one place every read passes, the final one too
+  if (threw === reads.length) return tag({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable`], coverage, ...(sessionIds.length ? { session_ids: sessionIds } : {}) });
+  const billed = p === "claude" ? { cost_iteration: costId } : { session_ids: sessionIds }; // another provider's read is priced by its sessions' own records (readCosts), so it gets no review.cost event
+  if (p === "claude") writeReviewerCost(join(ctx.repoDir, ".loki"), costId, { reviewer: `xreview-${p}`, provider: p, model: p === "claude" ? agent?.model || pin : undefined, stdout: outs.length === 1 ? outs[0]!.stdout : summedCostJson(outs.map((o) => o.stdout)), stderr: outs.map((o) => o.stderr).join("\n") });
+  if (outs.length && p === "claude") emitReviewCost(ctx, costId, early); // the one place every read passes, the final one too
   const { parts: _reads, ...whole } = mergeReviews(p, results, follow ? follow.earlier.length : null), merged: CrossReview = { ...whole, ...(parts.length > 1 ? { parts: parts.length } : {}), coverage };
-  if (merged.level === "not_run") return { ...tag(merged), cost_iteration: costId };
-  const parsed = { ...tag(merged), cost_iteration: costId };
+  if (merged.level === "not_run") return { ...tag(merged), ...billed };
+  const parsed = { ...tag(merged), ...billed };
   const out = asked.length ? requalifyAsked(parsed, asked, reviewAcceptance(ctx)) : parsed;
-  const fin = !early && !follow ? await sealAdjudicate(ctx, out, signal) : out;
+  const fin = !early && !follow && p === "claude" /* the judge is a Claude call: another provider's findings are not sent to it */ ? await sealAdjudicate(ctx, out, signal) : out;
   const written = new Map(outs.flatMap((o) => reviewFlagLines(replyText(p, o.stdout)).map((r) => [clean(r), r] as const))); // each finding as the reviewer wrote it, by its text in the notes, which has lost its backticks
   const src = { written, changed: changedAll, diff: d.stdout, file: (p: string) => worktreeFile(ctx.repoDir, p), asks: reviewAcceptance(ctx) }, placed = withPlaces(fin, src);
   let at = head; try { at = safeGit(ctx.repoDir, ["rev-parse", `${head}^{tree}`]).trim() || head; } catch { /* the head itself names the tree the read saw */ }
@@ -668,6 +694,8 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   } catch { /* the review stands without it */ }
   return read;
 }
+/** Every cost record one read left: claude's one file, or one per session of another provider's read. */
+export const readCosts = (xr: { cost_iteration?: string; session_ids?: string[] } | null | undefined): string[] => [...(xr?.cost_iteration ? [xr.cost_iteration] : []), ...(xr?.session_ids ?? [])];
 /** review.cost: what one read of the second reader cost, from the result-cost file written for it; `usd` is absent when the file names no price. */
 function emitReviewCost(ctx: RunContext, costId: string, early: boolean): void {
   let usd: unknown;
@@ -817,6 +845,9 @@ export const ADJUDICATE_QUESTION = "An independent reviewer read a code change a
  *  on the review (judged) and its "decision" ones at ADJUDICATE_MIN_CONFIDENCE or more join the review's questions (the existing questions field), shown
  *  as receipt observations. Level, notes and kinds are never changed here: a finding the judge reads as a decision still holds the label as before. Never throws. */
 export const SEAL_JUDGE_S = 60;
+/** Whether the judge, a Claude call, may read this run's review findings: a claude run, or a run with claude named as its reviewer. The findings of another
+ *  provider's own read, and the diff with them, are not sent to it. */
+export const judgeMayRead = (ctx: Pick<RunContext, "provider" | "repoDir">): boolean => ctx.provider === "claude" || (reviewProvider(ctx.repoDir, process.env) ?? configuredReviewer(ctx.repoDir)?.provider) === "claude";
 /** SEAL-FIX-CARRY (#816): the seal judge's "fixable" verdicts at ADJUDICATE_MIN_CONFIDENCE or more, each with its finding (first 300 characters), for the seal
  *  "judge" event. A continue run maps them onto the receipt's "cross-review block|flag" holds (commands/issues_run.ts uncutFinding). {} when there is none. Pure. */
 export const sealFixableOf = (found: readonly string[], vs: readonly FindingVerdict[]): { fixable?: { finding: string; instruction: string }[] } => {

@@ -107,15 +107,22 @@ function goalDecision(sqlite: Database, request: HubGoalRequest, revision: strin
     throw new Error("Different accepted checkout");
   const target = "program-" + goal_sha256.slice(0, 16);
   const decision = { request_ref: invocation, revision, outcome_id: outcomeId, assignment_sha256: assignment.assignment_sha256 };
-  const detail = JSON.stringify({ decision, operator: requester, checkout_sha256: request.checkout_sha256, item, goal_sha256 });
-  const rows = sqlite.query(`select id,org_id,actor,detail from actions where org_id=? and ${goalPlanCandidate} limit 2`)
+  const detailFor = (of: typeof decision) => JSON.stringify({ decision: of, operator: requester, checkout_sha256: request.checkout_sha256, item, goal_sha256 });
+  const detail = detailFor(decision);
+  // One decision per reviewed revision: each round of a goal has its own Go. Every row must be an exact owner
+  // decision of this assignment, and only the row naming this revision answers for it.
+  const rows = sqlite.query(`select id,org_id,actor,detail from actions where org_id=? and ${goalPlanCandidate} order by id`)
     .all(org, target, item, invocation, assignment.assignment_sha256) as { id: number; org_id: string; actor: string; detail: string }[];
   let id: number | null = null;
+  const reviewed = new Set<string>();
   for (const row of rows) {
     if (!row.detail || repeatedName(row.detail) !== null) throw new Error("Unreadable plan decision");
-    if (id !== null || row.org_id !== org || row.actor !== "owner" || row.id <= start.id || row.detail !== detail)
+    const of = object(object(JSON.parse(row.detail))?.decision)?.revision;
+    if (row.org_id !== org || row.actor !== "owner" || row.id <= start.id || !digest(of) || reviewed.has(of) ||
+        row.detail !== detailFor({ ...decision, revision: of }))
       throw new Error("Conflicting owner decision");
-    id = row.id;
+    reviewed.add(of);
+    if (of === revision) id = row.id;
   }
   return { id, org, target, detail, item, requester };
 }
@@ -467,7 +474,7 @@ export function goalOutcomeView(raw: unknown, goal: string, now = Date.now()): R
   if ((m.incident !== undefined || !meets || prior_misses > 0) && !incident) return view;
   if (timing?.first_restored_at && (incident?.state !== "target_restored" ||
     timing.first_restored_at !== (object(incident.restored)?.admitted_at ?? timing.admitted_at))) return view;
-  return { ...view, ...(replacement && expiry > now && observation !== "stale" ? { replacement } : {}), observation: expiry <= now ? "stale" : observation, measurement: { scope: source, move, target: service, environment, record, value: count,
+  return { ...view, ...(replacement && expiry > now && observation !== "stale" ? { replacement } : {}), observation: expiry <= now && observation !== "missed" ? "stale" : observation, measurement: { scope: source, move, target: service, environment, record, value: count,
     samples, generation, sha256, started_at, ended_at, observed_at, expires_at, prior_misses, expectation_sha256,
     goal_sha256: measuredGoal, composite_sha256, release_sha256, installation_sha256, boundary_sha256, ...(incident ? { incident } : {}), ...(timing ? { timing } : {}) } };
 }
@@ -1870,6 +1877,8 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
         return currentRepair() ? currentRepair : undefined;
       } catch { return; }
     };
+    // An old miss is still shown as missed, but only one still in force can start or resume a correction.
+    const inForce = (reading?: { expires_at: string }) => !!reading && Date.parse(reading.expires_at) > Date.now();
     const correction: NonNullable<WriterReview["correction"]> = async (resolveService, input, command) => {
       // An embedded, local owner is the only caller. Never grant authority
       // to a single-repository target, a replacement or a production move.
@@ -1884,7 +1893,7 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
       const original = exampleBoundary;
       if (!original || original.boundary_sha256 !== boundary_sha256 || original.predecessor) return command ? undefined : input;
       const expectation = original.expectation;
-      if (issue.state === "open" && input.observation === "missed" && m.value === 0 &&
+      if (issue.state === "open" && input.observation === "missed" && inForce(m) && m.value === 0 &&
           expectation.metric === "rehearsal_manifest_available" && expectation.direction === "increase" &&
           expectation.baseline === 0 && expectation.target === 1)
         input = { ...input, catalog_enrollment_org: org };
@@ -1893,7 +1902,7 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
       const log = correctionRecord(sqlite, org, item, pin.assignment_sha256, m, receipt)!;
       const initial = log.read();
       if (!initial) throw new Error("The correction record is incomplete.");
-      if (!initial.stage && (issue.repair || input.observation !== "missed"))
+      if (!initial.stage && (issue.repair || input.observation !== "missed" || !inForce(m)))
         return command ? undefined : input;
       // The enrolled service sees protected writer identities only. Never
       // forward a peer checkout, archive bytes, the brief, or a model output.
@@ -1921,7 +1930,7 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
       const { review_sha256, reference, description, adjustment } = detail;
       if (initial.stage && initial.raw !== raw) throw new Error("The local correction proposal changed.");
       const project = (v: WriterObservation, stage: number, effect?: OutcomeRepairEffect): WriterObservation => ({
-        ...v, correction: { state: stage === 3 ? "applied" : stage === 1 && v.observation === "missed"
+        ...v, correction: { state: stage === 3 ? "applied" : stage === 1 && v.observation === "missed" && inForce(v.measurement)
           ? "reserved" : stage ? "unconfirmed" : "available",
           review_sha256, reference, description, miss, ...(effect ? { action_sha256: effect.action_sha256 } : {}) },
       });
@@ -1939,14 +1948,14 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
       if (mode === "apply") {
         const resume = command.mode === "resume";
         if ((resume ? initial.stage !== 1 : initial.stage !== 0 || issue.state !== "open" || !!issue.repair) ||
-            input.observation !== "missed" || !exampleBoundary || exampleBoundary.boundary_sha256 !== boundary_sha256 || exampleBoundary.predecessor) return;
+            input.observation !== "missed" || !inForce(m) || !exampleBoundary || exampleBoundary.boundary_sha256 !== boundary_sha256 || exampleBoundary.predecessor) return;
         const boundary = exampleBoundary;
         // Serialize the miss, its current request projection and the unique
         // service reservation with manual notes and new window admission.
         const accepted = resume ? reserved() : withGate(shipFile(home) + ".gate", () => log.transition(0, detail, () => {
           if (!enrolled()) return false;
           const now = measurementView(home, boundary, m.timing.goal_opened_at);
-          return now.observation === "missed" && isDeepStrictEqual(now.measurement, m) &&
+          return now.observation === "missed" && inForce(now.measurement) && isDeepStrictEqual(now.measurement, m) &&
             requestHistory(sqlite, home, context, now, () => currentObservation(receipt))?.state === "confirmed";
         }));
         if (!accepted || !reserved()) return;
@@ -2617,7 +2626,7 @@ export function registerPrograms(ctx: RouteCtx): void {
       digest(workspace_checks.expectation_sha256) && digest(workspace_checks.composite_sha256));
     const expired = typeof measurement?.expires_at === "string" && Date.parse(measurement.expires_at) <= Date.now();
     const singleCurrent = singleDelivery?.(singleDelivery.pin);
-    const display = a.fresh === false || !matches || expired || ((single || paired) && !singleCurrent) ? withoutCurrentOutcome(g) : g;
+    const display = a.fresh === false || !matches || (expired && outcome?.observation !== "missed") || ((single || paired) && !singleCurrent) ? withoutCurrentOutcome(g) : g;
     const binding = object(g.hub_request);
     const resume = a.fresh !== false && g.request_unavailable !== true && !binding?.assignment && digest(g.goal_sha256)
       ? readGoalResume(f.dir, g.goal) : null;

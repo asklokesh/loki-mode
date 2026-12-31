@@ -3,9 +3,9 @@
 // reported as unknown. A success verdict (VERIFIED or ALREADY_SATISFIED) needs at least one Loki-executed check with n>0 and a
 // pass (hasExecutedProof). Every site that sets result "pass" for a test run routes through classifyCheck.
 
-import { checkCommand, SANDBOX_HOLD, sandboxRefused } from "../runner/container_check.ts";
+import { checkCommand, checksInContainer, SANDBOX_HOLD, sandboxRefused } from "../runner/container_check.ts";
 import { isDeployCredential } from "../ship/credentials.ts";
-import { gradleInitScript, repoTestCommand } from "./stack_tools.ts";
+import { gradleInitScript, installHint, repoTestCommand } from "./stack_tools.ts";
 import { dotnetBuildFailedBeforeAnyTest, dotnetFullCmd, dotnetSummary, dotnetTestCmd } from "./dotnet_test.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { hangGuard, HANG_KIT_SRC, killGroup, SAFE_BUN_FLAGS, type HungInfo } from "../runner/worker_proc.ts";
@@ -2233,8 +2233,9 @@ function nodeIsRed(f: TestRef, raw: string): boolean {
 // D42 (3) exit classification. B4 (r2): any "system"-interpreter result is not_run, same as verify (E-98a).
 // Red: pytest exit 1/resolved 2; jest/vitest/bun a parsed failed count>0; go/cargo a readable failing test id. npm (B2, coarse): never fail.
 /** FC-69: why a base run was not_run, for the receipt and console ("Wall test not executed: <file>: <reason>"). */
-export function notRunReason(status: number | null, interpreter?: "project" | "system"): string {
+export function notRunReason(status: number | null, interpreter?: "project" | "system", ran?: { cmd: string; out: string }): string {
   if (interpreter === "system") return "ran under the system interpreter, not the project's, so the result proves nothing";
+  if (ran?.cmd === "cargo" && status !== 0 && (spawnFailedTool(ran.out, status) === "cargo" || ((status === null || status === 127) && !checksInContainer() && !Bun.which("cargo", { PATH: process.env["PATH"] ?? "" })))) return `cargo could not start, so no test ran${installHint("cargo", ran.out)}`;
   if (status === null) return "the test runner did not start or timed out";
   if (status === 126 || status === 127) return `the test runner command was not found or not executable (exit ${status})`;
   return status === 0 ? "exit 0 but no executed test count could be confirmed" : `exit ${status} but the runner output showed no readable failing test`;
@@ -2532,6 +2533,7 @@ export function spawnFailedTool(out: string, exitCode: number | null): string | 
   if (sandboxRefused(out, exitCode)) return SANDBOX_HOLD; // the command never began: never a code failure
   const t = stripAnsi(out), lines = t.split("\n").filter((l) => l.trim() !== "" && !UV_PROGRESS.test(l)); // uv's own setup lines are not the tool's output
   if (lines.length > 6) return null;
+  if (/^error: (?:rustup could not choose a version of cargo|no override and no default toolchain|toolchain '[^'\n]+' is not installed|'cargo' is not installed for the toolchain)/m.test(t)) return "cargo"; // rustup's cargo is on PATH and has no toolchain to start
   const uv = /^\s*error: Failed to spawn: `([^`]+)`/m.exec(t); if (uv) return uv[1]!;
   const sh = exitCode === 127 ? /^(?:\S*sh: (?:line \d+: )?)?([\w.+-]+): (?:command )?not found\s*$/m.exec(t) : null; if (sh) return sh[1]!;
   const en = /\bspawn ([\w./+-]+) ENOENT\b/.exec(t); return en ? en[1]! : null;

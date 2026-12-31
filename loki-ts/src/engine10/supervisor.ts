@@ -209,6 +209,13 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   await assertPreflight({ repoDir: opts.repoDir, provider: typeof startedProvider === "string" ? startedProvider : "claude", pr: opts.pr !== undefined, env, runDir: join(opts.repoDir, ".loki", "runs", opts.runId) });
   writeEngineMarker(opts.repoDir, opts.runId); // first: a failing run still leaves it
   const origin = readOriginUrl(opts.repoDir); const rmRunPid = writeRunPid(join(opts.repoDir, ".loki", "runs", opts.runId), opts.runId, process.pid, process.argv, opts.repoDir); process.once("exit", rmRunPid); // origin pinned once, before any provider runs; CPE-09 run.pid for Control Plane Stop, removed on every exit path
+  // LOKI_GITHUB_ACCESS=repo: refused here, before any money is set aside. A reach the host does not state is not refused.
+  { const { codeHostAccess, repoAccessRequired, NARROW_HOW } = await import("../runner/github_token.ts"), here = githubRepoFromUrl(origin);
+    if (repoAccessRequired(env) && here) {
+      const access = codeHostAccess(here, (a) => { const r = spawnSync("gh", a, { cwd: opts.repoDir, env, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" }); return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: r.stderr ?? "" }; });
+      if (!access) throw new PreflightError(`LOKI_GITHUB_ACCESS=repo is set and how far the sign-in reaches could not be read for ${here}.`);
+      if (access.wider.length) throw new PreflightError(`The code host sign-in reaches further than ${here} (${access.wider.join("; ")}). ${NARROW_HOW}`);
+    } }
   // the spend cap: set aside after every refusal, before any session; after run.pid, so `loki stop` reaches a run that waits for it
   { const runDir = join(opts.repoDir, ".loki", "runs", opts.runId);
     if (opts.resume) await (await import("../e10ext/ship_hook.ts")).shipOnce(opts.repoDir, join(opts.repoDir, eventsRelPath(opts.runId)), env); // the Hub hears of the earlier end first
@@ -394,18 +401,18 @@ const isIssueTask = (task: string): boolean => ISSUE_RE.test(task.trim()) || par
  *  an issue, a tracker key, several issues or a repository to clone. A typed positional carries no mark and is read as before. */
 export const WORDS_FLAG = "--words";
 /** RW-02 ONE ROAD: whether a text task takes the proof and acceptance road an issue takes (types.ts WORK_ROAD_ENV). Decided once per run, from the task alone.
- *  RELEASE B2 (lead decision 2026-12-10, founder-delegated): a run's lines are proved and decide the label on every road, so every text task on the claude
- *  provider with prove-by-running on takes this road; its lines are its own list, else the promise list the plan stage writes (proof_rerun.ts fallbackLines).
+ *  RELEASE B2: a run's lines are proved and decide the label on every road, so every text task, on every provider,
+ *  with prove-by-running on takes this road; its lines are its own list, else the promise list the plan stage writes (proof_rerun.ts fallbackLines).
  *  The 600-character bar and the own-checklist gate no longer decide whether a run gets lines. History kept for the cost check: keyed on length alone, the
  *  road cost 4 to 6 times more per run than the plain road on the same model and bought accuracy once, and for a prose task it replaced mechanisms the plain
  *  road has (42 legs of tests/min/scope-and-fix.sh). Still off the road, unchanged:
  *  - LOKI_E10_ONE_ROAD=0, a spec run (--spec FILE), a --seal-existing run and a group unit (LOKI_UNIT_ID);
- *  - another provider, or LOKI_E10_PROVE_BY_RUNNING=0 (no proof script is ever asked for there).
+ *  - LOKI_E10_PROVE_BY_RUNNING=0 (no proof script is ever asked for there).
  *  RELEASE A: a task that sizes large by structure (several deliverables) now takes this road too: the keyword group split it kept the plain road for is removed
  *  (features/speed/route.ts), so its lines are proved and decide the label like every other text task's. */
 export function workRoad(task: string, o: { spec: boolean; sealPatch: boolean; provider: string }, env: NodeJS.ProcessEnv = process.env): boolean {
   if (/^(0|off|false|no)$/i.test((env["LOKI_E10_ONE_ROAD"] ?? "").trim()) || o.spec || o.sealPatch || env["LOKI_UNIT_ID"]) return false;
-  if (o.provider !== "claude" || !proveByRunningOn(env)) return false; // the road's brief exists only there (types.ts issueRunBrief): a run that is never asked for a proof script must not get lines read at intake or be held for leaving none
+  if (!proveByRunningOn(env)) return false; // the road's brief exists only there (types.ts issueRunBrief): a run that is never asked for a proof script must not get lines read at intake or be held for leaving none
   return true; // RELEASE B2: every other text task takes the proof and acceptance road, so its lines (its own list, else the promise list) are proved and decide the label; the 600-character and own-checklist gates no longer decide whether a run gets lines
 }
 /** The road a run takes, for run.started: "issue" (an issue ref, or an issue supplied as a file in LOKI_E10_ISSUE_JSON, which intake reads as the task),
@@ -414,7 +421,7 @@ export function workRoad(task: string, o: { spec: boolean; sealPatch: boolean; p
 export function roadReason(road: string, task: string, o: { spec: boolean; sealPatch: boolean; provider: string }, env: NodeJS.ProcessEnv = process.env): string {
   if (road === "issue") return "an issue"; if (road === "spec") return "a --spec run"; if (road === "work") return "a text task: its lines are proved and decide the label (Release B2 default)";
   if (/^(0|off|false|no)$/i.test((env["LOKI_E10_ONE_ROAD"] ?? "").trim())) return "LOKI_E10_ONE_ROAD=0 (the opt-out)";
-  if (o.sealPatch) return "--seal-existing"; if (env["LOKI_UNIT_ID"]) return "a group unit"; if (o.provider !== "claude") return `provider ${o.provider}`;
+  if (o.sealPatch) return "--seal-existing"; if (env["LOKI_UNIT_ID"]) return "a group unit";
   if (!proveByRunningOn(env)) return "LOKI_E10_PROVE_BY_RUNNING=0";
   return "plain road";
 }

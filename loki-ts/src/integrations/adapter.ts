@@ -86,6 +86,8 @@ export interface BranchRules {
   strict_statuses?: string[];
   /** Every active check requirement, including duplicates and unbound sources. A name alone never proves the expected sender. */
   status_sources?: { context: string; integration_id: number | null }[];
+  /** The host's own id of the repository that answers under this name now. A name can pass to another repository; the id cannot. */
+  host_repo_id?: string;
 }
 /** GitHub's current PR and queue entry. The entry commits are observations,
  * not proof of a combined group, a successful check or the final branch tip. */

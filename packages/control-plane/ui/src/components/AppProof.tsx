@@ -84,12 +84,12 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, canShar
 const NONE: AppProofAnswer = { proof: null, problem: null, videos: 0, page: null, reach: "network" };
 
 /** Loads the run's app proof and the check of it. With neither an answer about a check nor a proof or page to show, nothing is drawn. */
-type AppProofProps = { source: string; run: string; listed?: boolean; onEnded?: () => void };
+type AppProofProps = { source: string; run: string; listed?: boolean; onEnded?: () => void; /** false: the record is read, and nothing can be started, stopped or shared */ canAct?: boolean };
 export function AppProof(props: AppProofProps) {
   return <CurrentAppProof key={JSON.stringify([props.source, props.run])} {...props} />;
 }
 
-function CurrentAppProof({ source, run, listed, onEnded }: AppProofProps) {
+function CurrentAppProof({ source, run, listed, onEnded, canAct = true }: AppProofProps) {
   const [a, setA] = useState<AppProofAnswer | null>(null);
   const [check, setCheck] = useState<ProofRunView | null>(null);
   const [read, setRead] = useState<"reading" | "read" | "failed">("reading"), [again, setAgain] = useState(0);
@@ -154,8 +154,8 @@ function CurrentAppProof({ source, run, listed, onEnded }: AppProofProps) {
     setCheck(await f());
     return "";
   });
-  return <>{trouble}<AppProofCard a={a ?? NONE} busy={busy} msg={said} origin={base()} canShare={canShare && read !== "failed"}
-    check={check && read === "failed" ? { ...check, can: [] } : check} checkBusy={checking.busy} checkMsg={checking.said} listed={listed}
+  return <>{trouble}<AppProofCard a={a ?? NONE} busy={busy} msg={said} origin={base()} canShare={canAct && canShare && read !== "failed"}
+    check={check && (!canAct || read === "failed") ? { ...check, can: [] } : check} checkBusy={checking.busy} checkMsg={checking.said} listed={listed}
     onCheck={() => press(() => startProofRun(source, run))} onStop={() => press(() => stopProofRun(source, run))}
     onShare={(videos) => change(() => shareAppProof(source, run, videos), "The page is made.")} onUnshare={() => change(() => unshareAppProof(source, run), "The page is taken down.")} /></>;
 }

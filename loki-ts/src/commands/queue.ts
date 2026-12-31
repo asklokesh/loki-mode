@@ -972,10 +972,19 @@ async function controlAdd(cp: Cp, refs: readonly string[], d: QueueDeps, repo: s
   return 0;
 }
 
+/** Goals another person held that are now this person's to start. A Hub without this list ignores the question, so only a marked answer is read. */
+async function handedLines(cp: Cp, d: QueueDeps): Promise<void> {
+  const r = await cp.call("GET", "/v1/queue/items?handed_to=me").catch(() => null);
+  if (r?.status !== 200 || r.body.handed_to !== "me") return;
+  for (const it of (r.body.items as (CpItem & { handover: { from: string; by: string; reason?: string } })[]) ?? [])
+    d.out(`Handed to you: ${it.repo} (${it.id}), from ${it.handover.from} by ${it.handover.by}${it.handover.reason ? `: ${it.handover.reason}` : ""}. Start it from the Hub and approve it again.\n`);
+}
+
 async function controlList(cp: Cp, d: QueueDeps, json: boolean, repo: string | null): Promise<number> {
   const starts = await openItems(cp, repo);
   if (typeof starts === "string") { d.err(`loki queue list: the Control Plane work queue answered ${starts}\n`); return 1; }
   if (json) { d.out(JSON.stringify(starts.map((it) => it.ref)) + "\n"); return 0; }
+  await handedLines(cp, d);
   const goals = await openItems(cp, repo, "queued,leased", "goal");
   if (typeof goals === "string") { d.err(`loki queue list: the Control Plane goal queue answered ${goals}\n`); return 1; }
   const items = goals.length ? [...starts, ...goals].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)) : starts;
@@ -1342,6 +1351,8 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       if (!waiting) {
         if (o.drain || once) break;
         if (!o.task) await ship();
+        // An enrolled worker with nothing to take still says it is ready, so the Hub can count it as free. Nothing is leased.
+        if (o.workerPin || hubToken?.startsWith("lkt_")) await pick({ owner, kinds: [...leaseKinds, "idle"], can: ["tries", "split"], ...(anyRepo ? {} : { repo }), lease_seconds: leaseSec }).catch(() => null);
         await Promise.race([sleep(pollMs), new Promise((r) => stop.signal.addEventListener("abort", r, { once: true }))]);
         continue;
       }

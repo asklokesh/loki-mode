@@ -1,4 +1,4 @@
-// Q1 PROVE (LOKI_E10_PROVE, off by default; 1/on/true/yes turns it on, see proveOn): an issue run on the claude provider. A short listing call fixes the issue's asks
+// Q1 PROVE (LOKI_E10_PROVE, off by default; 1/on/true/yes turns it on, see proveOn): an issue run on any provider. A short listing call fixes the issue's asks
 // (stages/prove_list.ts, each a verbatim line of the issue); one fresh session that did not write the change writes one script per ask that runs it
 // against an empty environment built by the repository's own setup path; the harness runs the scripts and the exit codes decide. New file: no existing
 // stage owns a session kept away from the implementer's reply, nor harness-run user-level scripts. FireLater#24: 22 attempts scored blind by starting
@@ -40,8 +40,8 @@ import { askReader, changedSurface, type ReaderSaid, requestOnly, type Writer } 
 const off = (v: string | undefined): boolean => /^(0|off|false|no)$/i.test((v ?? "").trim());
 const num = (v: string | undefined, d: number): number => { const n = Number((v ?? "").trim()); return (v ?? "").trim() !== "" && Number.isFinite(n) && n > 0 ? n : d; };
 export const proveOn = (env: NodeJS.ProcessEnv = process.env): boolean => /^(1|on|true|yes)$/i.test((env["LOKI_E10_PROVE"] ?? "").trim()); // off by default (2026-11-16 wrap-up); LOKI_E10_PROVE=1 turns the stage on
-/** The runs the prove stage owns. Every other run (a text goal, opencode, the opt-out) never sees this stage, its notes, its budget or its receipt key. */
-export const proveScope = (provider: string, o: Partial<Record<string, Obj>>, env: NodeJS.ProcessEnv = process.env): boolean => provider === "claude" && o.intake?.source === "issue" && proveOn(env) && !checksInContainer(env); // its scripts start servers this machine then looks for, which a container's checks cannot show
+/** The runs the prove stage owns, whatever the provider. Every other run (a text goal, checks in a container, the opt-out) never sees this stage, its notes, its budget or its receipt key. */
+export const proveScope = (_provider: string, o: Partial<Record<string, Obj>>, env: NodeJS.ProcessEnv = process.env): boolean => o.intake?.source === "issue" && proveOn(env) && !checksInContainer(env); // its scripts start servers this machine then looks for, which a container's checks cannot show
 /** The stage runs, and seal requires its record, when implement ended done (any other exit is already below VERIFIED). */
 export const proveApplies = (provider: string, o: Partial<Record<string, Obj>>, env: NodeJS.ProcessEnv = process.env): boolean => proveScope(provider, o, env) && o.implement?.exit === "done" && o.intake?.already_satisfied !== true;
 /** The stage's own budget (listing, prover session, head pass, base pass), held back from implement and added to a sized run cap. */

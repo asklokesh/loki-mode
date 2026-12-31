@@ -18,6 +18,7 @@ import { readGithub } from "./connect_github.ts";
 import { readTracker } from "./connect_tracker.ts";
 import { NoAccess, type Reading } from "./connectors.ts";
 import { driftReport, type Drift } from "./drift.ts";
+import type { Promised, WorkflowCall } from "./workflows.ts";
 import { cleanHead, declaredBy, dependencyEvidence, eventEvidence, ownersOf, readTraces, type Edge, type EventExport, type EventObservation, type Owner } from "./edges.ts";
 import { CLOSE_TAG, factsBlock, headOf, importCommitted, importDecisions, markStale, OPEN_TAG, reread, runCheck, sourceWords, type CheckRunner, type Reread } from "./facts.ts";
 import { dueForLook, hostOf, HostSilent, isAddress, isKept, holdsCommit, keepClone, keptFolder, keptName, LOOK_EVERY_MS, markRead, moveClone, recordMove, settle, takeNext, unread, whereNow, type PushRow } from "./pushes.ts";
@@ -359,6 +360,29 @@ export class Knowledge {
     return value;
   }
 
+  /** For one repository's workflows and actions: who calls them, and what the other connected repositories promise. Only what this person may read. */
+  workflowView(repo: string, who: Who = ME): WorkflowView {
+    return this.recorded(`workflow callers of ${repo}`, who, undefined, (allowed) => {
+      const code = allowed.filter((a) => a.source.kind === "code"), waiting = unread(this.store);
+      const held = this.index.declaredBy(code.map((a) => a.source.id));
+      const view: WorkflowView = { callers: [], callees: {}, branches: {}, unread: [], repositories: 0 };
+      for (const { source: s } of code) {
+        const identity = (parseRemote(readOriginUrl(s.location) ?? "")?.segments.join("/") ?? s.name).toLowerCase();
+        if (identity === repo.toLowerCase() || identity.endsWith("/" + repo.toLowerCase())) continue;
+        view.repositories++;
+        // An index made at an earlier commit is not used: the checkout is read as it is now.
+        const stale = this.index.report(s.id)?.commit !== this.headNow(s);
+        const d = (stale ? undefined : held.get(s.id)) ?? declaredBy(s.location);
+        const branch = branchOf(s.location);
+        if (branch) view.branches[identity] = branch;
+        if (waiting.has(s.id) || s.note || d.unavailable || !d.workflows) { view.unread.push(s.name); if (!d.workflows) continue; }
+        for (const call of d.workflows.calls) if (call.repo === repo.toLowerCase()) view.callers.push({ repo: identity, call });
+        view.callees[identity] = d.workflows.callees;
+      }
+      return { value: view, rows: view.callers.length };
+    });
+  }
+
   find(what: Find, query: string, who: Who = ME, o: { source?: string; limit?: number; all?: boolean } = {}): Answer {
     const q = query.trim();
     if (q === "") throw new Error("the question is empty");
@@ -563,6 +587,28 @@ export class Knowledge {
     });
     return factsBlock(lines, BRIEF_BYTES);
   }
+}
+
+export interface WorkflowView {
+  callers: { repo: string; call: WorkflowCall }[];
+  /** owner/name, lower case, to what each file there promises. */
+  callees: Record<string, Record<string, Promised>>;
+  /** owner/name to the branch its files were read from; absent when that is not known. */
+  branches: Record<string, string>;
+  /** Connected repositories that are not read at their current commit. */
+  unread: string[];
+  repositories: number;
+}
+
+/** The checked out branch, or the server's default branch for a checkout on no branch. */
+function branchOf(dir: string): string | null {
+  for (const [ref, prefix] of [["HEAD", ""], ["refs/remotes/origin/HEAD", "origin/"]] as const) {
+    try {
+      const name = safeGit(dir, ["symbolic-ref", "-q", "--short", ref]).trim();
+      if (name) return name.slice(prefix.length);
+    } catch { /* not a branch */ }
+  }
+  return null;
 }
 
 /** Enough hits to know which repositories hold a name that no symbol index has. */

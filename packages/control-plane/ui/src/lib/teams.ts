@@ -2,7 +2,7 @@
 import { sendJson } from "../api";
 import { hubGet } from "./pages";
 
-export interface PoolRow { team: string; name: string; spent_usd: number | null; /** above 0, spent_usd is only the known part */ unpriced_runs?: number; pool_usd: number | null; owner: string | null; people: number; repos: number; regional_capacity?: { region: string; repos: number; authorized: number; recently_polling: number; free_slots: null }[] | null }
+export interface PoolRow { team: string; name: string; spent_usd: number | null; /** above 0, spent_usd is only the known part */ unpriced_runs?: number; pool_usd: number | null; owner: string | null; people: number; repos: number; regional_capacity?: { region: string; repos: number; authorized: number; recently_polling: number; free_slots: number | null }[] | null }
 export interface PoolsAnswer { teams: PoolRow[]; month: string; say: string; can: { set: boolean } }
 
 export const getPools = (): Promise<PoolsAnswer> => hubGet<PoolsAnswer>("/v1/teams/pools");

@@ -514,7 +514,7 @@ await leg("team preview is scoped, read only and fails closed", async () => {
     person(h, "acme", "admin@acme.example", "admin");
     const token = ten.createToken(h.db, { orgId: "acme", name: "preview", userId: "admin@acme.example" }).token;
     const db = h.db.$client;
-    db.run("insert into teams (org_id,id,name,created_at) values ('acme','red','Red','2026-01-01'), ('acme','green','Green','2026-01-01'), ('beta','blue','Blue','2026-01-01')");
+    db.query("insert into teams (org_id,id,name,created_at) values ('acme','red','Red','2026-01-01'), ('acme','green','Green','2026-01-01'), ('beta','blue','Blue','2026-01-01')").run();
     ten.addTeamRepos(h.db, { orgId: "acme", teamId: "red", repos: ["acme/api"] });
     ten.addProjectRepos(h.db, { orgId: "acme", repos: ["acme/store"] });
     ten.addTeamRepos(h.db, { orgId: "acme", teamId: "green", repos: ["acme/store"] });
@@ -528,12 +528,15 @@ await leg("team preview is scoped, read only and fails closed", async () => {
     run.run("other", "invalid", "invalid", "acme/web");
     run.run("sibling", "2020-01-01", "2020-01-01", "acme/store");
     run.run("logged", "2020-01-01", "2020-01-01", "acme/api");
-    db.run("update runs set last_event_at = '2020-01-01' where run_id in ('logged','sibling')");
-    for (const id of ["logged", "old", "sibling"]) db.run("insert into events (source_id,run_id,seq,ts,type,data,line_sha256,received_at) values ('s',?,1,?,'start','{}','sha',?)", [id, now, now]);
+    db.query("update runs set last_event_at = '2020-01-01' where run_id in ('logged','sibling')").run();
+    for (const id of ["logged", "old", "sibling"]) db.query("insert into events (source_id,run_id,seq,ts,type,data,line_sha256,received_at) values ('s',?,1,?,'start','{}','sha',?)").run(id, now, now);
     const read = (team: string) => api(h, "GET", `/v1/teams/pools?preview=1&team=${team}&usd=5&days=30`, token);
     // Authentication updates last_used_at on first use. Measure only the preview requests.
     eq((await api(h, "GET", "/v1/me", token)).status, 200, "preview caller authenticated");
-    const changes = () => db.query("select total_changes() n").get();
+    // Postgres keeps no write counter: every row version of every table stands for it, so a rewrite of the same value shows too.
+    const changes = () => !process.env.LOKI_TEST_PG ? db.query("select total_changes() n").get()
+      : (db.query("select tablename t from pg_tables where schemaname = current_schema() order by 1").all() as { t: string }[])
+        .map(({ t }) => [t, db.query(`select count(*) n, coalesce(sum(hashtext(xmin::text || ctid::text)::bigint), 0) v from "${t}"`).get()]);
     const before = changes();
     const { preview } = (await read("red")).json;
     eq([preview.spent, preview.reached, preview.aged.runs, preview.aged.logs, preview.expiring, preview.protected],
@@ -572,27 +575,27 @@ await leg("team preview is scoped, read only and fails closed", async () => {
       const { removeRun, pruneRuns, dropRunEvents, setRetention } = await import(join(CP, "db/prune.ts"));
       const advisory = "merge-queue-logged";
       const after = new Date(Date.parse(entry.as_of) + 1000).toISOString();
-      db.run("insert into events (source_id,run_id,seq,ts,type,data,line_sha256,received_at) values ('s',?,1,?,'merge_queue.observed','{}','sha',?)",
-        [advisory, "2020-01-01", after]);
+      db.query("insert into events (source_id,run_id,seq,ts,type,data,line_sha256,received_at) values ('s',?,1,?,'merge_queue.observed','{}','sha',?)").run(
+        advisory, "2020-01-01", after);
       eq((await apply(changed.preview_sha256)).status, 409, "newly received advisory invalidates the proposal");
       eq((await read("red")).json.preview.preview_sha256, null, "inventory cannot cover a later stream");
-      db.run("update events set received_at = ? where run_id = ?", [now, advisory]);
+      db.query("update events set received_at = ? where run_id = ?").run(now, advisory);
       eq((await apply(changed.preview_sha256)).status, 409, "the extra advisory changes the digest even with an old timestamp");
       const updated = (await read("red")).json.preview;
       // An ingest collision sets conflict independently of the tamper flag
       // and can leave the sequence number and original event unchanged.
-      db.run("update runs set conflict = 1 where run_id = 'current'");
+      db.query("update runs set conflict = 1 where run_id = 'current'").run();
       const conflicted = (await read("red")).json.preview;
       eq([conflicted.spent, conflicted.reached, conflicted.hold_status, conflicted.preview_sha256],
         [null, null, "unverified", null], "conflicting evidence invalidates the reviewed policy");
       eq((await apply(updated.preview_sha256)).status, 409, "conflicting evidence blocks application");
-      db.run("update runs set conflict = 0 where run_id = 'current'");
-      db.run("insert into store_leases (run,org_id,holder,epoch) values ('logged','acme','worker',1)");
+      db.query("update runs set conflict = 0 where run_id = 'current'").run();
+      db.query("insert into store_leases (run,org_id,holder,epoch) values ('logged','acme','worker',1)").run();
       eq((await apply(updated.preview_sha256)).status, 409, "a lease prevents retirement");
-      db.run("delete from store_leases where run = 'logged'");
-      db.run("insert into run_notes (id,org_id,source_id,run_id,actor,body,sha256,created_at) values ('note','acme','s','logged','admin','review','sha',?)", [now]);
+      db.query("delete from store_leases where run = 'logged'").run();
+      db.query("insert into run_notes (id,org_id,source_id,run_id,actor,body,sha256,created_at) values ('note','acme','s','logged','admin','review','sha',?)").run(now);
       eq((await apply(updated.preview_sha256)).status, 409, "dependent evidence prevents retirement");
-      db.run("delete from run_notes where id = 'note'");
+      db.query("delete from run_notes where id = 'note'").run();
       const sibling = () => [
         db.query("select * from team_pools where org_id = 'acme' and team = 'green'").get(),
         db.query("select * from runs where run_id = 'sibling'").get(),
@@ -641,21 +644,21 @@ await leg("team preview is scoped, read only and fails closed", async () => {
       run.run("boundary", started, started, "acme/api");
       const impact = previewTeam(h.db, "acme", "red", 5, 30, at)!;
       eq([impact.spent, impact.reached, impact.aged?.runs], [null, null, aged], "ambiguous month boundary " + started);
-      db.run("delete from runs where run_id = 'boundary'");
+      db.query("delete from runs where run_id = 'boundary'").run();
     }
     for (const field of ["cost_usd = -1", "tampered = 1", "measured_sessions = 0"]) {
-      db.run(`update runs set ${field} where run_id = 'current'`);
+      db.query(`update runs set ${field} where run_id = 'current'`).run();
       const impact = (await read("red")).json.preview;
       eq([impact.spent, impact.reached, impact.aged.runs], [null, null, 1], "uncertain spend " + field);
-      db.run("update runs set cost_usd = 5, tampered = 0, measured_sessions = 1 where run_id = 'current'");
+      db.query("update runs set cost_usd = 5, tampered = 0, measured_sessions = 1 where run_id = 'current'").run();
     }
-    db.run("update runs set ended_at = 'invalid' where run_id = 'old'");
+    db.query("update runs set ended_at = 'invalid' where run_id = 'old'").run();
     eq((await read("red")).json.preview.aged, null, "an invalid end date blocks the preview");
-    db.run("update runs set ended_at = '2020-01-01' where run_id = 'old'");
-    db.run("update runs set origin_repo = 'acme/api ' where run_id = 'current'");
+    db.query("update runs set ended_at = '2020-01-01' where run_id = 'old'").run();
+    db.query("update runs set origin_repo = 'acme/api ' where run_id = 'current'").run();
     const ambiguous = (await read("red")).json.preview;
     eq([ambiguous.spent, ambiguous.aged], [null, null], "ambiguous repository attribution");
-    db.run("update runs set origin_repo = 'acme/api' where run_id = 'current'");
+    db.query("update runs set origin_repo = 'acme/api' where run_id = 'current'").run();
     const path = "/v1/teams/pools?preview=1&team=red&usd=5&days=30";
     person(h, "acme", "viewer@acme.example", "viewer");
     const viewer = ten.createToken(h.db, { orgId: "acme", name: "viewer", userId: "viewer@acme.example" }).token;
@@ -667,7 +670,7 @@ await leg("team preview is scoped, read only and fails closed", async () => {
     run.run("invalid", "invalid", now, "acme/api");
     const invalid = (await read("red")).json.preview;
     eq([invalid.spent, invalid.aged], [null, null], "invalid team dates");
-    db.run("update runs set started_at = '2020-01-01' where run_id = 'invalid'");
+    db.query("update runs set started_at = '2020-01-01' where run_id = 'invalid'").run();
     run.run("unknown", now, now, null);
     const missing = (await read("red")).json.preview;
     eq([missing.spent, missing.aged], [null, null], "missing attribution");

@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { readEvents } from "../engine10/events.ts";
 import { contractOf, contractStep, HOME_REPO } from "../knowledge/change_order.ts";
-import { delegatedWorkspaceMatches, delegatedWritersMatch, hubGoalRequest, matchesHubApproval, outcomeAgreementProblem, partLanded, receiverCurrent, singleWriterDigest, workspaceHeadLineage, type WriterScope, type OutcomeExpectation, type ProgramOutcome, type ProgramRecord } from "../plan/record.ts";
+import { delegatedWorkspaceMatches, delegatedWritersMatch, hubGoalRequest, matchesHubApproval, outcomeAgreementProblem, partLanded, planOutcomeState, receiverCurrent, singleWriterDigest, workspaceHeadLineage, type WriterScope, type OutcomeExpectation, type ProgramOutcome, type ProgramRecord } from "../plan/record.ts";
 import { traceIdOfLog } from "../trace/ids.ts";
 import { sendShip } from "../trace/send.ts";
 import { writerArchiveMatches, writerArchivePin, type WriterArchive, type WriterArchivePin } from "./providers.ts";
@@ -28,6 +28,7 @@ import { applyWriterAdjustment, outcomePredecessor, type AppliedOutcomeEffect, t
 export type { ProgramAdjustmentRequest } from "./business_outcome.ts";
 import { admitReport, paymentJournalLines, readJourneyReport, type JourneyMonitor, type CustomerCheck, type CustomerSample } from "./journeys.ts";
 import { commitOf } from "./change.ts";
+import { runStep, stepSecrets } from "./secrets.ts";
 import { programMergeTurn, type ProgramPull } from "./deliver.ts";
 import { ensureSub, recordDir, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
 import { inspectBuild, startPointerMatches, NEEDS, type Prepared, atSetup, busyReason, completed, controllerObservation, goesBackTo, installedInRehearsal, linesFor, moveJournal, moveTo, placeOf, prepare, REHEARSAL_CHANGED, rehearsalMatches, rollBack, running, yesLine, yesTo, type MoveEnd, type Place } from "./environments.ts";
@@ -1103,7 +1104,9 @@ export function hostedPayments(repoDir: string, sender: JourneyMonitor, receiver
   if (feedbackBinding !== undefined && !digestField(feedbackBinding)) return null;
   const a = sender.request, b = receiver.request, keys = { sender: sender.public_key, receiver: receiver.public_key };
   const { expected_operations_sha256: orders, expected_outcomes_sha256: digest } = intake;
-  if (!["preview", "staging"].includes(a.environment) || a.environment !== b.environment || a.rehearsal || b.rehearsal ||
+  // Production is compared and nothing else: no observation is recorded, no finding opened and no recovery written.
+  const readOnly = a.environment === "production";
+  if (a.environment !== b.environment || a.rehearsal || b.rehearsal ||
       a.repo !== sha256(repoId(repoDir).key) || a.repo !== b.repo || a.target === b.target || a.deploy === b.deploy ||
       keys.sender === keys.receiver || a.boundary_sha256 === b.boundary_sha256 ||
       ![orders, digest, keys.sender, keys.receiver, a.boundary_sha256, b.boundary_sha256].every(digestField) ||
@@ -1123,6 +1126,7 @@ export function hostedPayments(repoDir: string, sender: JourneyMonitor, receiver
   /** Why read() answers null for signed reports that disagree with the intake: the orders, or none when that is not the reason. */
   const differing = (): string[] => inspect().differing_orders ?? [];
   return { boundary_sha256, file, receiver_file, not_before, max_age_s, differing, read(record = feedbackBinding === undefined, expectedReport?: string) {
+    if (readOnly) record = false;
     const affected: string[] = [];
     const report = inspect(affected);
     const { generation, observed_at, payment_observed_through, sha256: hash, totals, state } = report;
@@ -2238,6 +2242,106 @@ export async function measuredProgramOutcome(home: string, expected: ProgramOutc
     return { ...expected, observation: view.observation, ...(view.measurement ? { measurement: view.measurement } : {}),
       ...(view.replacement ? { replacement: view.replacement } : {}) };
   } catch { return { ...expected, observation: "unavailable" }; }
+}
+
+/** Where the configured observer leaves its next signed window for this program: outside the checkout, private to this person, like the other reports. */
+export function outcomeInbox(home: string, program: string, env: NodeJS.ProcessEnv): { root: string; file: string; path: string } {
+  const root = resolve(env.HOME || homedir()), path = join(recordDir(repoId(home), env), "journeys", "reports", `outcome-${program}.json`);
+  return { root, file: relative(root, path), path };
+}
+
+export interface CollectedOutcome { state: "admitted" | "refused"; say: string; /** names the file's content, so one report is taken once */ digest: string }
+
+/** Takes the report the observer left, if there is a new one, and admits it exactly as `loki deploy outcome --report` does.
+ * Null: nothing new to take. A report past the agreed freshness is left alone; the overdue reading already asks a person for it. */
+export async function collectProgramOutcome(home: string, program: string, env: NodeJS.ProcessEnv,
+    taken: (digest: string) => boolean = () => false): Promise<CollectedOutcome | null> {
+  if (!/^[a-f0-9]{16}$/.test(program)) return null;
+  const inbox = outcomeInbox(home, program, env);
+  if (!lstatSync(inbox.path, { throwIfNoEntry: false })) return null;
+  let digest = "unreadable";
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(effectBytes(inbox.root, inbox.file, 64 * 1024));
+    digest = sha256(text);
+    if (taken(digest)) return null;
+    const report: unknown = JSON.parse(text);
+    if (repeatedName(text) !== null || !report || typeof report !== "object" || Array.isArray(report))
+      return { state: "refused", say: "The observer's file is not one JSON report without duplicate fields.", digest };
+    const path = join(home, ".loki", "milestones", program + ".json");
+    const state = planOutcomeState({ path, rec: JSON.parse(readFileSync(path, "utf8")) as ProgramRecord });
+    if (state.state !== "confirmed" || !state.outcome.observer) return null;
+    const { target, environment, max_age_s } = state.outcome.observer;
+    if (Date.parse(String((report as { ended_at?: unknown }).ended_at)) + max_age_s * 1000 <= Date.now()) return null;
+    const last = readShipJournal(recordDir(repoId(home), env)).lines.findLast(l => l.kind === "program" && l.target === target &&
+      l.environment === environment && l.data["program"] === program);
+    const composite_sha256 = last?.data["composite_sha256"];
+    if (!last || typeof composite_sha256 !== "string") return null;
+    const view = await programMeasurement(home, { program, move: last.id, target, environment, composite_sha256 }, env, report);
+    return { state: "admitted", say: `The observer's window for ${target} in ${environment} was recorded: ${view.observation}.`, digest };
+  } catch (e) {
+    return { state: "refused", say: e instanceof Error ? redactSecrets(e.message.split("\n", 1)[0]!) : "The observer's report could not be taken.", digest };
+  }
+}
+
+/** A person cuts traffic to the running build, or puts it back, with the target's own isolate and restore commands. Off unless the team
+ * names those commands in its policy file. Nothing calls this by itself, and a command that does not confirm is never run again by Loki. */
+export async function containProgram(home: string, ask: MeasurementAsk & { act: "isolate" | "restore"; by: string },
+    env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; say: string; id?: string }> {
+  checkMeasurementAsk(ask);
+  const no = (say: string) => ({ ok: false, say });
+  const session = sessionProblem(env);
+  if (session) return no(session);
+  if (!ask.by || personOf(ask.by, env) !== ask.by) return no("Name the person who is doing this.");
+  const p = placeOf(home, env), journal = readShipJournal(p.recordDir);
+  if (!journal.complete) return no("The signed deployment history is incomplete.");
+  const move = journal.lines.findLast(l => l.kind === "program" && l.target === ask.target && l.environment === ask.environment);
+  if (!move?.trusted || move.id !== ask.move || move.data["program"] !== ask.program || move.data["composite_sha256"] !== ask.composite_sha256)
+    return no("This is not the latest move of this program on that target. Review the deployment history.");
+  const target = p.policy.targets.find(t => t.name === ask.target);
+  if (!target || !target.environments.includes(ask.environment)) return no(`${ask.target} in ${ask.environment} is not on the allow list in .loki/policies.json`);
+  const argv = target.provider === "command" ? target.command?.[ask.act] : undefined;
+  if (!argv?.length) return no(`Loki cannot ${ask.act} traffic for target ${target.name}. Use your platform's own controls.`);
+  const allowed = target.approvers ?? (ask.environment === "production" ? p.policy.approvers.map(x => x.name) : null);
+  if (allowed && !allowed.includes(ask.by))
+    return no(allowed.length ? `${ask.by} may not do this. ${allowed.join(" or ")} may.` : "Production traffic needs a named approver for this target in .loki/policies.json.");
+  const commit = journal.lines.findLast(l => l.kind === "deploy" && l.target === ask.target && l.environment === ask.environment &&
+    l.data["program_move"] === ask.move)?.commit;
+  if (!commit) return no("This repository has no deployment in that move, so there is nothing here to " + ask.act + ".");
+  const secrets = stepSecrets({ recordDir: p.recordDir, target: target.name, environment: ask.environment }, target, "deploy", env, p.now());
+  const record = (state: "started" | "done" | "unknown", reason: string): string => {
+    const at = p.now(), id = newShipId(at);
+    appendShip(p.recordDir, { id, at: at.toISOString(), kind: "journey", target: ask.target, environment: ask.environment, commit, by: ask.by,
+      data: { act: "traffic_contain", step: ask.act, state, move: ask.move, program: ask.program, reason, pid: process.pid } });
+    return id;
+  };
+  // Checked and marked under the journal's gate, so two people cannot both start. A line left by a process that is gone does not block.
+  const busy = withGate(`${shipFile(p.recordDir)}.gate`, (): string | null => {
+    const now = readShipJournal(p.recordDir);
+    if (!now.complete) return "The signed deployment history is incomplete.";
+    if (now.lines.findLast(l => l.kind === "program" && l.target === ask.target && l.environment === ask.environment)?.id !== ask.move)
+      return "This is not the latest move of this program on that target. Review the deployment history.";
+    const moving = running(now.lines, ask.target, ask.environment);
+    if (moving) return `${busyReason(moving)}. If this cannot wait, use your platform's own controls.`;
+    const open = now.lines.findLast(l => l.trusted && l.kind === "journey" && l.data["act"] === "traffic_contain" &&
+      l.target === ask.target && l.environment === ask.environment);
+    if (open?.data["state"] === "started" && alive(open.data["pid"]))
+      return `${open.by} is running the ${String(open.data["step"])} command for ${ask.target} in ${ask.environment} now, wait for it to end.`;
+    record("started", `${ask.act} traffic: started`);
+    return null;
+  });
+  if (busy) return no(busy);
+  const filled = argv.map(a => a.replace(/\{commit\}|\{environment\}|\{target\}/g,
+    token => token === "{commit}" ? commit : token === "{environment}" ? ask.environment : target.name));
+  // Loki sets no wait of its own here, as for the target's other commands.
+  const got = await runStep(filled, { cwd: home, secrets, timeoutMs: 2_147_483_647, env });
+  if (got.code !== 0) {
+    const say = `The ${ask.act} command ended with exit ${got.code}: ${redactSecrets((got.stderr || got.stdout).trim().split("\n")[0]!.slice(0, 200)) || "it said nothing"}. ` +
+      `What ${ask.environment} serves is unknown. Check the platform before doing anything else.`;
+    return { ok: false, say, id: record("unknown", say) };
+  }
+  const say = `The ${ask.act} command finished for ${target.name} in ${ask.environment}. Loki did not read the traffic back: check it on the platform. ` +
+    "Only this repository's target was changed.";
+  return { ok: true, say, id: record("done", say) };
 }
 
 /** A promotion and a retry need the same proof of the active deployment.

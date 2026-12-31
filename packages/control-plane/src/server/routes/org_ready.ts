@@ -188,6 +188,32 @@ export function stopScans(sqlite: Database, org: string | null): string[] {
   return [...missed];
 }
 
+/** A repository left its organisation: the scan reading it now is ended. One process reads an owner's repositories in turn, so that scan ends
+ *  with it. Returns how many were ended and what could not be reached. */
+export function stopRepoScan(sqlite: Database, org: string, repo: string): { stopped: number; missed: string[] } {
+  if (!hasTable(sqlite, "org_scans")) return { stopped: 0, missed: [] };
+  const running = sqlite.query("select id, org_id, owner, repo, step, pid from org_scans where state = 'running'").all() as Scan[];
+  const hit = running.filter((s) => s.org_id === org && (s.repo.toLowerCase() === repo || (s.step === SCOPED_ROOT && retainedScanScope(sqlite, s)?.repo === repo)));
+  const missed: string[] = [];
+  let stopped = 0;
+  const done = new Set<string>();
+  for (const s of hit) {
+    const generation = s.id.split(":")[0]!;
+    if (done.has(s.id)) continue;
+    if (s.pid === null) { missed.push(`the scan reading ${repo} runs on another machine, or has only just started: stop it there`); continue; }
+    if (alive(s.pid)) {
+      if (!isScan(s.pid)) { missed.push(`the scan reading ${repo}: its recorded process is no longer the scan`); continue; }
+      try { process.kill(s.pid, "SIGTERM"); } catch { /* it ended on its own */ }
+    }
+    for (const x of running) if (x.owner === s.owner && (GENERATION.test(generation) ? belongs(x, generation) : x.pid === s.pid)) {
+      sqlite.query("update org_scans set state = 'stopped', note = ?, ended_at = ? where id = ?").run(STOPPED, new Date().toISOString(), x.id);
+      done.add(x.id);
+    }
+    stopped++;
+  }
+  return { stopped, missed };
+}
+
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const sqlite = () => ctx.sqlite!;
@@ -213,6 +239,10 @@ export function mount(ctx: RouteCtx): void {
       return;
     }
     const started = old && old.state === "running" ? old.started_at : new Date().toISOString();
+    // The row is replaced, so how the earlier try ended is kept: a retry never takes a stopped or failed try out of the count.
+    if (old && old.repo !== "" && old.state !== "running")
+      recordAction(sqlite(), { kind: "org.scan_replaced", target: owner.toLowerCase(), result: old.state, org: old.org_id || undefined,
+        detail: JSON.stringify({ org: old.org_id, repo: old.repo.toLowerCase(), started_at: old.started_at }) });
     if (old) sqlite().query("delete from org_scans where id = ?").run(old.id);
     sqlite().query("insert into org_scans (id, org_id, owner, repo, state, step, pid, started_at, ended_at, note) values (?,?,?,?,?,?,?,?,?,?)")
       .run(generation ? repo ? `${generation}:${randomBytes(8).toString("hex")}` : generation : `scan_${randomBytes(8).toString("hex")}`, org, owner, repo, "running", step, pid, started, null, null);
@@ -225,6 +255,19 @@ export function mount(ctx: RouteCtx): void {
       const done = s.repo === "" && finished && !incomplete;
       end(s.id, done ? "done" : "closed", done ? null : s.repo === "" ? why ?? note : note);
     }
+  };
+  /** The tries a later one replaced, as this viewer may count them. */
+  const earlierOf = (owner: string, view: View | undefined, only?: RepoScanScope) => {
+    const past = (sqlite().query("select result, detail from actions where kind = 'org.scan_replaced' and target = ?").all(owner.toLowerCase()) as { result: string; detail: string | null }[])
+      .filter((row) => {
+        let d: { org?: unknown; repo?: unknown };
+        try { d = JSON.parse(row.detail ?? "") as typeof d; } catch { return false; }
+        if (typeof d.org !== "string" || typeof d.repo !== "string") return false;
+        if (only) return d.org === only.org && d.repo === only.repo;
+        return !view || covers(view, d.org, d.repo);
+      });
+    const ended = (state: Scan["state"]) => past.filter((row) => row.result === state).length;
+    return { total: past.length, finished: ended("done"), stopped: ended("stopped"), closed_without_result: ended("closed") };
   };
   const roots = (owner: string): Scan[] => scansOf(owner).filter((s) => !s.repo && GENERATION.test(s.id));
   const begin = (owner: string, org: string, pid: number | null, replace: boolean): string | null => {
@@ -280,9 +323,10 @@ export function mount(ctx: RouteCtx): void {
       return pin ? { ...row, scan_scope: pin } : row;
     });
     const counts = { ready: rows.filter((r) => r.state === "ready").length, not_yet: rows.filter((r) => r.state === "not_yet").length, not_read: rows.filter((r) => r.state === "not_read").length };
-    // Each repository's latest recorded attempt. Forgetting a row keeps its scan, so it is still counted here; a retry replaces the one before.
+    // Each repository's latest recorded attempt. Forgetting a row keeps its scan, so it is still counted here; the ones a retry replaced are `earlier`.
     const tried = mineNow.filter((s) => s.repo !== ""), inState = (state: Scan["state"]) => tried.filter((s) => s.state === state).length;
-    const attempts = { total: tried.length, running: inState("running"), finished: inState("done"), stopped: inState("stopped"), closed_without_result: inState("closed") };
+    const attempts = { total: tried.length, running: inState("running"), finished: inState("done"), stopped: inState("stopped"), closed_without_result: inState("closed"),
+      earlier: earlierOf(soloRepo ? "" : owner ?? "", view, only) };
     const busy = mineNow.some((s) => s.state === "running");
     const latest = mineNow.find((s) => s.repo === "" && (only || s.step !== SCOPED_ROOT));
     const summary = rows.length === 0 ? "No repository has been scanned yet." : `${counts.ready} ready, ${counts.not_yet} not yet, ${counts.not_read} not read, of ${rows.length}.`;

@@ -2,7 +2,7 @@
 // fail-then-pass is "flaky". An empty diff with the already_done marker seals ALREADY_SATISFIED; without it, FAILED (ENGINE.md 2). Reaches testmap.ts/ machine.ts only through RunContext's `tests: TestMapProvider`, injected as a fake in tests, never imported here.
 import { checkCommand } from "../../runner/container_check.ts";
 import { escapeRegex } from "../../util/regex_escape.ts"; import { markBranches } from "../../util/base_stubs.ts"; import { onlyCases } from "../../util/test_coverage.ts"; import { outsideFunctions } from "../../util/context_pack.ts"; import { holdsCode } from "../../util/check_result.ts";
-import { installHint } from "../../util/stack_tools.ts";
+import { installHint, rustupFix } from "../../util/stack_tools.ts";
 import { atomicWriteText } from "../../util/atomic.ts"; import { maskOutbound, redactSecrets } from "../../util/redact.ts";
 import { type DepsBlock, depsBlockLine, depsBlockOf, declinedInstallLine, depsCheckReason, depsFresh, DEPS_NOT_INSTALLED, installOwned, projectDeclaresRuff, unusedInstallNotes, withGuideNotes } from "../../project_model/install.ts";
 import { scopedOutOf } from "../../project_model/scope.ts";
@@ -368,7 +368,7 @@ export async function runCheck(
     const hl = kind === "test" && !a.ok && !a.cut && !a.missing ? await harnessLoad({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, skip: installOwned(ctx.repoDir, ctx.outputs?.().intake?.install_created), out: a.out, cmd, args, signal, cwd, protect: opts.protect, ...(opts.path ? { env: { PATH: opts.path } } : {}) }) : undefined, lr = hl?.reason; // FC-02: only kind "test"; lint/tsc/selector (kind "static") never reach it
     if (lr) c = { result: "not_run", reason: lr, owner: "harness", ...(hl!.external.length ? { load_external: hl!.external } : {}) }; // UNRUNNABLE-EXTERNAL: the modules both sides miss
     if (!lr && kind === "static" && !a.ok && !a.cut && !a.missing && opts.wall?.size && wallOwnedFailure(a.out, cwd, ctx.repoDir, opts.wall)) c = { result: "not_run", reason: WALL_COMPILE_REASON, owner: "harness" }; // FC-23: never a fix round on a read-only Wall file // harness-owned load error: never retried, never a fix round
-    const reason = a.missing ? (a.spawnTool ? `${a.spawnTool} could not be started (not installed)${installHint(a.spawnTool)}` : `${cmd} not found on PATH${installHint(cmd)}`) : a.cut ? (signal.aborted ? "aborted" : a.hung ? hangReason(a.hung) : a.silent ? `stopped after ${cmdSilenceS()}s with no output` : `timed out after ${(opts.timeoutMs ?? checkTimeoutMs()) / 1000}s`) : c.reason;
+    const reason = a.missing ? (a.spawnTool ? `${a.spawnTool} could not be started${a.spawnTool === "cargo" && rustupFix(a.out) ? "" : " (not installed)"}${installHint(a.spawnTool, a.out)}` : `${cmd} not found on PATH${installHint(cmd)}`) : a.cut ? (signal.aborted ? "aborted" : a.hung ? hangReason(a.hung) : a.silent ? `stopped after ${cmdSilenceS()}s with no output` : `timed out after ${(opts.timeoutMs ?? checkTimeoutMs()) / 1000}s`) : c.reason;
     return { ...c, ...(reason ? { reason } : {}) };
   };
   const rep = kind === "test" && !opts.opaque && structuredResultsMode() !== "off" ? reportSource(cmd, args) : null, repDir = rep ? mkdtempSync(join(tmpdir(), "loki-report-")) : null, repFile = repDir ? join(repDir, "report") : null; // VERIFY-PLAN V5: cmdStr above stays the original command

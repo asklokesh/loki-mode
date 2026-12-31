@@ -403,7 +403,7 @@ _app_runner_reconcile_port() {
     local max_iter=$(( max_secs * 2 ))
     [ "$max_iter" -gt 0 ] || max_iter=1
 
-    local real_port="" iter=0
+    local real_port="" iter=0 ask_port=true ask_rc
     while [ "$iter" -lt "$max_iter" ]; do
         if [ -f "$log_file" ]; then
             real_port=$(_parse_listen_port "$log_file")
@@ -414,6 +414,19 @@ _app_runner_reconcile_port() {
             break
         fi
         sleep 0.5
+        # An app that logs no listen line can still come up a moment late: ask
+        # its port again. A request that hangs (curl exit 28) is not repeated.
+        if [ "$ask_port" = true ] && command -v curl >/dev/null 2>&1; then
+            ask_rc=0
+            curl -sf -o /dev/null -m 2 "http://localhost:${_APP_RUNNER_PORT}/" 2>/dev/null || ask_rc=$?
+            if [ "$ask_rc" -eq 0 ]; then
+                # A listen line written during that sleep is still read first.
+                real_port=$(_parse_listen_port "$log_file")
+                [ -n "$real_port" ] && break
+                return 0
+            fi
+            [ "$ask_rc" -ne 28 ] || ask_port=false
+        fi
         iter=$(( iter + 1 ))
     done
 

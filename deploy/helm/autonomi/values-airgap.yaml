@@ -1,5 +1,9 @@
 # Autonomi Loki Mode - Air-gapped install profile
 # ------------------------------------------------
+# deploy/helm/cluster.py bundles the images and the chart, loads them into your
+# registry and writes the image values below (deploy/helm/README.md,
+# "Install with no network").
+#
 # Layer it on the enterprise profile:
 #
 #   helm install loki ./deploy/helm/autonomi -n loki \

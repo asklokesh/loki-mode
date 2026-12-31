@@ -16,6 +16,7 @@ import { listPreviews } from "../../../../../loki-ts/src/ship/adapters/hosted_pr
 import { redactSecrets, stripInvisible } from "../../../../../loki-ts/src/util/redact.ts";
 import { currentActor, runInOrg } from "../auth.ts";
 import { strayRun } from "../ingest.ts";
+import { storeRefusal } from "../../db/tenancy.ts";
 import { runDirsOf, runFileOf, runFolderOf } from "../repos.ts";
 import type { RouteCtx } from "./index.ts";
 
@@ -382,6 +383,10 @@ export function mount(ctx: RouteCtx): void {
     if (!known(source, run)) return c.json(noRun, 404);
     const a = currentActor();
     if (a && a.kind !== "owner" && a.item && strayRun(db, a.item, { source, run_id: run })) return c.json({ error: "this run token is for another organisation's work", code: "run_not_in_org" }, 403);
+    // region pin: what a run left is not stored here either, as its records are not (ingest.ts)
+    const org = (db.$client.query("select org_id from runs where source_id = ? and run_id = ?").get(source, run) as { org_id: string | null } | null)?.org_id;
+    const elsewhere = org ? storeRefusal(db.$client, org) : null;
+    if (elsewhere) return c.json({ error: `${elsewhere}.`, code: "region_pinned" }, 403);
     if (cap && Number(c.req.header("content-length") ?? 0) > MAX_ARTIFACT_BYTES) return c.json({ error: `over ${MAX_ARTIFACT_BYTES} bytes` }, 413);
     return null;
   };

@@ -158,6 +158,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/orgs", "org:admin"], // an admin's own; every one for the owner, who alone makes them
   ["POST", "/v1/orgs", "machine"],
   ["POST", "/v1/orgs/:id/repos", "machine"],
+  ["DELETE", "/v1/orgs/:id/repos", "machine"],
   ["GET", "/v1/caps/check", "runs:ingest"], // asked before a run spends anything: the owner, or the run token of a queue worker's run, as /v1/cost/usage
   ["POST", "/v1/caps/hold", "runs:ingest"], // the same callers, once the run is about to spend: what it is granted under a limit of its own is set aside for its run
   ["GET", "/v1/org/retention", "org:admin"], // #992
@@ -177,6 +178,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/montrics.csv", "runs:read"],
   ["GET", "/v1/montrics/*", "runs:read"],
   ["POST", "/v1/montrics/check", "org:admin"],
+  ["PUT", "/v1/montrics/business", "org:admin"], ["DELETE", "/v1/montrics/business", "org:admin"], // a company's own numbers (routes/montrics.ts), of the whole organisation, so not in HELD_ROUTES
   ["PUT", "/v1/montrics/settings", "org:admin"],
   ["PUT", "/v1/montrics/target", "org:admin"], ["DELETE", "/v1/montrics/target", "org:admin"], // one target per organisation (routes/targets.ts); its baseline is of the whole organisation, so it is not in HELD_ROUTES
   ["PUT", "/v1/scorecards", "runs:write"], // the caller's own organisation's repositories only (routes/company.ts)

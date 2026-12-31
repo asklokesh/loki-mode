@@ -15,7 +15,7 @@ import { and, eq, gte, inArray, isNull, ne, lt, notInArray, or, sql } from "driz
 import { actorOf } from "../../../../loki-ts/src/util/run_identity.ts";
 import { dbOf, type Db } from "./migrate.ts";
 import { budgetReservations, identities, projectRepos, projects, queueItems, runs, spendCaps, teamRepos, teams, users } from "./schema.ts";
-import { listMembers, ownerOrg, tenantOf, TenancyError } from "./tenancy.ts";
+import { heldByRegion, listMembers, ownerOrg, regionRefusal, tenantOf, TenancyError } from "./tenancy.ts";
 import { previewAge } from "./prune.ts";
 import { meterPeriod, usageOf } from "./usage.ts";
 
@@ -150,15 +150,18 @@ export function releaseReservation(db: Db, org: string, run: string): void {
 export function teamsOfRepo(db: Db, org: string, repo: string): string[] {
   return db.select({ t: teamRepos.teamId }).from(teamRepos).where(and(eq(teamRepos.orgId, org), sql`lower(${teamRepos.repo}) = ${repo.toLowerCase()}`)).all().map((x) => x.t).sort();
 }
-/** What one team's repositories spent in the month, counted from the same run rows as spent(). */
-export function teamSpent(db: Db, org: string, team: string, at: Date): { micros: number; unpriced: number } {
+/** What one team's repositories spent in the month, counted from the same run rows as spent(). `covered`: runs still going under money set aside for them. */
+export function teamSpent(db: Db, org: string, team: string, at: Date, covered: readonly string[] = []): { micros: number; unpriced: number } {
   const ofTeam = sql`lower(${runs.originRepo}) in (select lower(${teamRepos.repo}) from ${teamRepos} where ${teamRepos.orgId} = ${org} and ${teamRepos.teamId} = ${team})`;
   const where = and(inMonth(org, at), ofTeam)!;
   // unpriced: every run whose spend is not fully known, by the rule a reservation is kept by, so a partial sum never reads as the total
-  const unpriced = db.select({ n: sql<number>`count(*)` }).from(runs).where(and(where, or(isNull(runs.costUsd), ne(runs.measuredSessions, runs.totalSessions), ne(runs.tampered, 0)))).get()!.n;
+  const unknown = and(isNull(runs.costUsd), or(sql`${runs.endedAt} is not null`, notInArray(runs.runId, [...covered])));
+  const unpriced = db.select({ n: sql<number>`count(*)` }).from(runs).where(and(where, or(unknown, ne(runs.measuredSessions, runs.totalSessions), ne(runs.tampered, 0)))).get()!.n;
   return { micros: total(usageOf(db, where)).micros, unpriced: Number(unpriced) };
 }
-function teamFacts(db: Db, org: string, team: string, at: Date) {
+/** `covered`: runs still going whose cost has not arrived and that have money set aside. Their set-aside is counted against the pool, so their missing
+ *  figure does not hold it; a finished session with no price, a finished run with no cost and a run with nothing set aside still do. */
+function teamFacts(db: Db, org: string, team: string, at: Date, covered: readonly string[] = []) {
   const sqlite = db.$client;
   if (!sqlite.query("select 1 from teams where org_id = ? and id = ?").get(org, team)) return null;
   const repos = sqlite.query("select repo from team_repos where org_id = ? and team_id = ? order by repo")
@@ -177,18 +180,19 @@ function teamFacts(db: Db, org: string, team: string, at: Date) {
   // The existing cap uses text bounds. A date-only or offset timestamp
   // crossing a month boundary can disagree with the UTC calendar.
   const { since, until } = month(at);
-  const uncertainSpend = !incomplete && sqlite.query(`
-    select 1 from runs where org_id = ?
+  const uncertain = incomplete ? [] : sqlite.query(`
+    select run_id from runs where org_id = ?
       and lower(origin_repo) in (select lower(repo) from team_repos where org_id = ? and team_id = ?)
       and ((started_at >= ? and started_at < ?) <>
           (julianday(started_at) >= julianday(?) and julianday(started_at) < julianday(?))
         or (started_at >= ? and started_at < ? and
-            (tampered <> 0 or conflict <> 0 or cost_usd is null or cost_usd < 0 or cost_usd > 9007199254 or
-             measured_sessions <> total_sessions)))
-    limit 1`).get(org, org, team, since, until, since, until, since, until);
-  const spend = incomplete || uncertainSpend ? null : teamSpent(db, org, team, at);
+            (tampered <> 0 or conflict <> 0 or cost_usd < 0 or cost_usd > 9007199254 or
+             measured_sessions <> total_sessions or
+             (cost_usd is null and (ended_at is not null or run_id not in (select value from json_each(?)))))))
+    limit 5`).all(org, org, team, since, until, since, until, since, until, JSON.stringify(covered)) as { run_id: string }[];
+  const spend = incomplete || uncertain.length ? null : teamSpent(db, org, team, at, covered);
   const priced = spend && Number.isSafeInteger(spend.micros) && !spend.unpriced ? spend : null;
-  return { incomplete, priced, since, repos: repos.map(r => r.repo) };
+  return { incomplete, priced, since, repos: repos.map(r => r.repo), uncertain: uncertain.map((r) => r.run_id) };
 }
 
 export function teamProposal(db: Db, org: string, team: string, usd: number, days: number, at = new Date(), inventory?: unknown) {
@@ -319,6 +323,8 @@ export function settlePlanning(db: Db, run: string, caller: string, usd: number)
 function weigh(db: Db, who: Who, at: Date, own?: Own): { out: CapCheck; left: number } {
   const org = who.org ?? tenantOf(db, who.repo), out: CapCheck = { org, left_usd: null, stop: null, warnings: [] };
   if (!org) return { out, left: Infinity };
+  const outside = regionRefusal(db, org);
+  if (outside) return { out: { ...out, left_usd: 0, stop: outside }, left: 0 };
   const held = outstanding(db, org, at, own);
   // a run that died without reporting its cost keeps its hold, since what it spent is unknown; the sentence says who can give it back and how
   const aside = (by: readonly Held[]): string => (by.length > 0 ? `, and ${money(sum(by))} more is set aside for runs that have not reported their cost, or was spent planning goals (${by.slice(0, 5).map((h) => h.run_id).join(", ")}${by.length > 5 ? ` and ${by.length - 5} more` : ""}). For one that will not report, an admin can release its hold: PUT /v1/org/caps with {"release": "<run id>"} (GET /v1/org/caps lists them)` : "");
@@ -331,10 +337,13 @@ function weigh(db: Db, who: Who, at: Date, own?: Own): { out: CapCheck; left: nu
     else if (pct >= cap.warnPct) out.warnings.push(`${subject} has spent ${money(s.micros)} of the ${money(cap.usdMicros)} a month an admin of ${org} allows (${pct}%); ${money(rest)} is left until ${over}`);
     if (s.unpriced > 0) out.warnings.push(`${s.unpriced} of ${subject}'s runs this month have no price, so the true figure is higher than the one the cap is held against`);
   }
-  for (const pool of poolsFor(db, org, who.repo)) {
-    const s = teamFacts(db, org, pool.team, at)?.priced;
+  const pools = poolsFor(db, org, who.repo);
+  const covered = pools.length ? openHolds(db, org, at).filter((h) => h.live).map((h) => h.run_id) : [];
+  for (const pool of pools) {
+    const facts = teamFacts(db, org, pool.team, at, covered), s = facts?.priced;
     if (!s || !Number.isSafeInteger(pool.micros) || pool.micros <= 0) {
-      out.stop ??= `The team ${pool.name} has incomplete spending or repository attribution. Review the shared budget before starting more work.`;
+      const named = facts?.uncertain.length ? ` The cost of ${facts.uncertain.join(", ")} is not fully known.` : "";
+      out.stop ??= `The team ${pool.name} has incomplete spending or repository attribution.${named} Review the shared budget before starting more work.`;
       left = 0;
       continue;
     }
@@ -346,9 +355,15 @@ function weigh(db: Db, who: Who, at: Date, own?: Own): { out: CapCheck; left: nu
   if (Number.isFinite(left)) out.left_usd = Math.floor(left / 10_000) / 100;
   return { out, left };
 }
-/** The repositories with work in the queue whose project or team has reached its budget, so their items wait (routes/queue.ts lease). */
-export function reachedRepos(sqlite: Database, at = new Date()): string[] {
-  if (!sqlite.query("select 1 x from spend_caps where scope = 'project' limit 1").get() && !sqlite.query("select 1 x from team_pools limit 1").get()) return [];
+/** The repositories with work in the queue that may not start now, each with why: their organisation is pinned to another region than this Hub's, or
+ *  their project or team has reached its budget. Their items wait (routes/queue.ts lease). */
+export function reachedRepos(sqlite: Database, at = new Date()): Map<string, "spend_cap" | "region_pin"> {
+  const held = heldByRegion(sqlite), why = new Map<string, "spend_cap" | "region_pin">();
+  if (!held.size && !sqlite.query("select 1 x from spend_caps where scope = 'project' limit 1").get() && !sqlite.query("select 1 x from team_pools limit 1").get()) return why;
   const db = dbOf(sqlite), waiting = sqlite.query("select distinct repo from queue_items where state = 'queued' and repo is not null").all() as { repo: string }[];
-  return waiting.map((r) => r.repo).filter((repo) => checkCaps(db, { person: null, repo }, at).stop !== null);
+  for (const { repo } of waiting) {
+    if (held.size && held.has(tenantOf(db, repo) ?? "")) why.set(repo, "region_pin");
+    else if (checkCaps(db, { person: null, repo }, at).stop !== null) why.set(repo, "spend_cap");
+  }
+  return why;
 }

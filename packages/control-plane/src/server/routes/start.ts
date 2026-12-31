@@ -35,7 +35,7 @@ import { readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts"
 import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
 import type { RouteCtx } from "./index.ts";
 import { displayedGoalPlan, goalFolder, goalOutcomeView, retainedGoalDecision } from "./programs.ts";
-import { acceptedGoalStart, acceptedLeasedGoal, closeGoalPlanning, continueLocalGoal, enqueueHubBrief, goalAssignmentProgress, goalCheckoutPin, goalRecoveryInbox, offerLocalItem, reopenWorkerOutput, hasStartReceipts, hubStart, hubStartIssues, issueBatchScope, keepIssueStartIntent, keepStartReceipt, liveGoalAssignment, localFeedbackProof, localGoalClaimCurrent, localGoalOfferMatches, localGoalStatus, normRepo, queueSettings, reserveStartReceipt, retainedOwnerGoal, savedReceiver, savedWriters, settleGoal, terminalReceiverResult, terminalWriterResult, type GoalAssignment, type QueueResult } from "./queue.ts";
+import { acceptedGoalStart, acceptedLeasedGoal, closeGoalPlanning, continueLocalGoal, enqueueHubBrief, goalAssignmentProgress, goalCheckoutPin, goalRecoveryInbox, offerLocalItem, restoreRoundWait, reopenWorkerOutput, hasStartReceipts, hubStart, hubStartIssues, issueBatchScope, keepIssueStartIntent, keepStartReceipt, liveGoalAssignment, localFeedbackProof, localGoalClaimCurrent, localGoalOfferMatches, localGoalStatus, normRepo, queueSettings, reserveStartReceipt, retainedOwnerGoal, savedReceiver, savedWriters, settleGoal, terminalReceiverResult, terminalWriterResult, type GoalAssignment, type QueueResult } from "./queue.ts";
 
 const ISSUE_TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 
@@ -315,6 +315,41 @@ export function planningCheckpoint(checkout: string, goal: string, request: HubG
     const shown = displayedGoalPlan(opened.program.path, rec, planText(rec) + "\n", "absent", null, displayRequest, rec.workspace_approval);
     return { plan_revision: shown.revision, record_sha256: opened.pin.revision, base };
   } catch { return; }
+}
+
+/** A Go is written for the round after the waves on record, so one given for an earlier round never counts here. */
+const goAnswered = (rec: ProgramRecord) => rec.answers.some(a => a.hub_plan_sha256 !== undefined && a.wave === rec.waves.length + 1);
+
+/** A later round of an assigned goal is waiting for its Go. Everything is read from saved rows and the held record, so
+ *  the drive that just returned and a Hub that restarted before writing this decide it the same way. Anything inexact
+ *  writes nothing and the assignment stays at reconcile. So does a goal pinned to a receiver or a writer set, since
+ *  the plan review accepts their Go for the first start only. */
+export function recordRoundWait(sqlite: Database, a: GoalAssignment,
+    worker: Pick<GoalWorker, "checkout" | "goal" | "provider" | "env">): void {
+  if (a.receiver_sha256 || a.workspace_sha256) return;
+  try {
+    sqlite.transaction(() => {
+      const resumed = latestStart(sqlite, a), request = retainedOwnerGoal(sqlite, a.invocation)?.goal_request;
+      if (resumed?.kind !== "goal.resume" || resumed.actor !== "owner" || !request?.assignment ||
+          !claimedStart(sqlite, a, resumed.id) || !acceptedLeasedGoal(sqlite, request, a)) return;
+      if (sqlite.query(`select 1 from actions where org_id=? and ((target=? and (kind='goal.output' or (kind='goal.plan_wait' and id>?))) or
+          (target=? and kind='goal.plan' and id>?))`).get(a.org, a.item, resumed.id, "program-" + a.goal_sha256.slice(0, 16), resumed.id)) return;
+      const row = sqlite.query("select lease_owner,lease_expires_at from queue_items where org_id=? and id=? and state='leased' and lease_epoch=?")
+        .get(a.org, a.item, a.lease_epoch) as { lease_owner: string | null; lease_expires_at: string | null } | null;
+      if (!row?.lease_owner || !row.lease_expires_at || !(Date.parse(row.lease_expires_at) > Date.now())) return;
+      const opened = readGoalResume(worker.checkout, worker.goal), rec = opened && heldWorkerPlan(worker, opened.program);
+      if (!opened || !rec || !isDeepStrictEqual(rec.hub_request, request) || goAnswered(rec) ||
+          rec.asks?.findLast(q => q.kind === "plan")?.answered !== null) return;
+      // The Go this resume consumed is the latest one, its round has been planned past, and nothing of the new round ran.
+      const used = JSON.parse(resumed.detail) as { watch_id?: unknown; plan_revision?: unknown; hub_plan_sha256?: unknown };
+      const go = rec.answers.findLast(x => x.hub_plan_sha256 !== undefined);
+      if (!go?.wave || go.hub_plan_sha256 !== used.hub_plan_sha256 || go.plan_revision !== used.plan_revision || rec.waves.length < go.wave ||
+          Object.values(rec.waves.at(-1)!.parts).some(p => p.state !== "planned" || p.attempt || p.run_id !== null || p.started_at !== null || p.result !== null)) return;
+      recordAction(sqlite, { org: a.org, actor: `service:${row.lease_owner}@${a.org}`, kind: "goal.plan_wait", target: a.item, result: "held",
+        detail: JSON.stringify({ assignment_sha256: request.assignment.assignment_sha256, accepted_action: resumed.id,
+          watch_id: used.watch_id, round: rec.waves.length, record_sha256: opened.pin.revision }) });
+    }).immediate();
+  } catch { /* no exact evidence: the assignment stays at reconcile */ }
 }
 
 function approvedGo(sqlite: Database, request: HubGoalRequest, worker: GoalWorker): ApprovedGo | null {
@@ -858,6 +893,9 @@ function acceptedProgram(sqlite: Database, assigned: AssignedStart, request: Hub
               accepted_action: action, start_watch: watch, plan_revision: checkpoint.plan_revision, record_sha256: checkpoint.record_sha256 }) });
         }).immediate();
       }
+      // A resumed drive that stopped for the Go of a further round records it while the slot still says running.
+      if (assigned.consent && ordinary && code === (await import("../../../../../loki-ts/src/commands/issues_run.ts")).EXIT_WAIT)
+        recordRoundWait(sqlite, details, worker);
       if (code === 0 && ordinary) {
         // The ordinary in-process callback must already have recorded output.
         // A successful engine exit supplies no separate recovery authority.
@@ -1111,7 +1149,7 @@ function mountWorkerInbox(ctx: RouteCtx, submit: (c: Context, body: object, take
     if (!request || !acceptedLeasedGoal(sqlite, request, a)) return { action: "reconcile" };
     if (progress.phase === "planning") {
       const ask = rec.asks?.findLast(q => q.kind === "plan");
-      return { action: ask && !ask.answered && !rec.answers.some(answer => answer.hub_plan_sha256) ? "review" : "reconcile" };
+      return { action: ask && !ask.answered && !goAnswered(rec) ? "review" : "reconcile" };
     }
     const go = approvedGo(sqlite, request, slot.worker);
     if (go && (progress.phase === "approved" || (progress.phase === "resuming" &&
@@ -1197,9 +1235,14 @@ function mountWorkerInbox(ctx: RouteCtx, submit: (c: Context, body: object, take
   // Browser operators have a different inbox and cannot renew a worker.
   const workerHere = (c: Context) => ctx.peerIsLoopback(c) && isLoopbackHost(c.req.header("host")) &&
     c.req.header("origin") === undefined;
+  // A Hub that stopped between a round's hold and its wait record writes it on the worker's next request.
+  const restoreWait = (item: string) => {
+    if (![...slots.values()].some(slot => slot.running && slot.bound.assignment.item === item)) restoreRoundWait(sqlite, item, ctx.repoDir);
+  };
   act.post("/v1/queue/items/:id/goal/status", async (c) => {
     if (!workerHere(c)) return denied(c);
     const body = await read(c);
+    restoreWait(c.req.param("id"));
     const status = body && localGoalStatus(sqlite, c.req.param("id"), body, ctx.repoDir);
     return status ? c.json(status, 200, headers) : denied(c);
   });
@@ -1221,6 +1264,7 @@ function mountWorkerInbox(ctx: RouteCtx, submit: (c: Context, body: object, take
     if (!bound) return denied(c);
     const a = bound.assignment, key = liveGoalAssignment(sqlite,a)?.assignment_sha256;
     if (!key) return denied(c);
+    restoreWait(a.item);
     const opened = reopenWorkerOutput(sqlite,a);
     const reply = { item_id: a.item, lease_epoch: a.lease_epoch, assignment_sha256: key };
     let slot = slots.get(key);

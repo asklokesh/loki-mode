@@ -305,6 +305,9 @@ export function workspaceWriterHeadsDigest(pin: string, approval: WorkspaceAppro
     [member.alias, member.repo, heads.get(member.alias)])]));
 }
 /** Why the statement is not VERIFIED, from its own rows; [] when it is. */
+/** The same rule an outside pull request meets (knowledge/workflows.ts): a call that would fail holds, whether or not a check ran. */
+export const callHolds = (calls: ProgramComposite["calls"], changed: ReadonlySet<string>): string[] =>
+  calls.filter((e) => e.kind === "workflow_break" && (changed.has(e.from) || changed.has(e.to))).map((e) => `${e.from} calls ${e.to} through ${e.name} (${e.path}:${e.line})`);
 export function programHolds(c: ProgramRows): string[] {
   const missing: string[] = [];
   return [...checkProgramRows(c, missing), ...new Set(missing)];
@@ -370,6 +373,7 @@ function checkProgramRows(c: ProgramRows, missing: string[]): string[] {
         out.push(`${m.key} has no passing check with another workspace member`);
     }
   }
+  out.push(...callHolds(c.calls, changed));
   const covered = (e: { from: string; to: string }): boolean => c.interface_tests.some((t) => t.needs.includes(e.from) && t.needs.includes(e.to));
   // A planner wait is not evidence of a successful migration. Recheck the signed
   // steps in delivery order, including callers that never received a work order.

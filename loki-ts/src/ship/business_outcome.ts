@@ -219,9 +219,10 @@ function historyLines(root: string): ReadLine[] {
 function promotion(boundary: OutcomeBoundary, last?: OutcomeSample) {
   if (!last) return { state: "held", reason: "missing" } as const;
   const now = Date.now();
-  if (now < instant(last.admitted_at) || now >= instant(last.report.ended_at) + boundary.max_age_s * 1000)
-    return { state: "held", reason: "stale" } as const;
+  if (now < instant(last.admitted_at)) return { state: "held", reason: "stale" } as const;
+  // A proven miss stays a miss however old it is. Age only takes away a pass.
   if (last.state === "missed") return { state: "held", reason: "missed" } as const;
+  if (now >= instant(last.report.ended_at) + boundary.max_age_s * 1000) return { state: "held", reason: "stale" } as const;
   if (boundary.scope === "offline_simulation") return { state: "held", reason: "simulation" } as const;
   const { boundary_sha256, move } = boundary;
   return { state: "eligible", pin: { boundary_sha256, move, record: last.record, sha256: last.sha256 } } as const;
@@ -820,7 +821,7 @@ export function measurementView(root: string, boundary: OutcomeBoundary, goalOpe
     ...(firstRestored ? { restored_by: firstRestored.record, restored: { ...point(firstRestored), started_at: firstRestored.report.started_at } } : {}),
   };
   return {
-    boundary, next_generation: generation + 1, observation: now >= expires ? "stale" : latest.state,
+    boundary, next_generation: generation + 1, observation: now >= expires && latest.state !== "missed" ? "stale" : latest.state,
     ...(replacement ? { replacement } : {}),
     measurement: { scope, move, target, environment, goal_sha256, expectation_sha256, composite_sha256, release_sha256,
       installation_sha256, boundary_sha256, started_at, ended_at, observed_at, generation, samples, value,

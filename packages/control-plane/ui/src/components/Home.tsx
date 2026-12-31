@@ -1,7 +1,7 @@
 // Overview uses the same needs queue and work indexes as the detail pages. Counts never come from a page of rows.
 // HomeView is pure in its props; Home asks for each list itself and shows the rows this browser saw last, marked with their age, until the answer is in.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { authToken, base, closeGoalWithoutReplay, getMe, getOpenGoalItems, previewGoalClose, type GoalCloseReview, type OwnGoalItem, getQuestionState, HttpError, type Need, type PieceState, type QuestionState, type WorkIndexResponse, type WorkItem } from "../api";
+import { authToken, base, closeGoalWithoutReplay, getHandedGoals, getMe, getOpenGoalItems, previewGoalClose, type GoalCloseReview, type OwnGoalItem, getQuestionState, HttpError, type Need, type PieceState, type QuestionState, type WorkIndexResponse, type WorkItem } from "../api";
 import { getBacklog } from "../lib/backlog";
 import { actionFailure, inFolder, outcomeUnknown, useGoals, useKept, useNeeds, useWorkIndex } from "../lib/data";
 import { hubGet, missingFrom, type DoctorCheck, type FirstWork, type Missing } from "../lib/pages";
@@ -224,6 +224,26 @@ function StuckRequests({ user, tick }: { user: string; tick: string }) {
       {failed ? <Quiet action={<Button small kind="plain" onClick={() => setTurn((n) => n + 1)}>Try again</Button>}>Your stuck requests could not be read.</Quiet> : null}
       {rows.map((i) => <div key={i.id} className="lk-line"><span className="lk-grow lk-long">{(i.repo ?? i.id).replace(/^github\.com\//, "")}, no progress since <Time at={i.updated_at} /></span><CloseWithoutReplay item={i.id} onClosed={(say) => { setSaid(say); setTurn((n) => n + 1); }} /></div>)}
       {more ? <p className="lk-f3 lk-sm">Only the newest open requests were checked.</p> : null}
+    </section>
+  );
+}
+
+/** Goals an admin handed to this person that they have not started. The earlier approval ended, so they start and approve it themselves. */
+function HandedGoals({ tick }: { tick: string }) {
+  const [rows, setRows] = useState<Awaited<ReturnType<typeof getHandedGoals>>["items"]>([]), [failed, setFailed] = useState(false), [turn, setTurn] = useState(0);
+  useEffect(() => {
+    let live = true;
+    getHandedGoals().then((r) => { if (live) { setRows(r.handed_to === "me" ? r.items : []); setFailed(false); } },
+      (e: unknown) => { if (live) { const denied = e instanceof HttpError && (e.status === 403 || e.status === 404); if (denied) setRows([]); setFailed(!denied); } });
+    return () => { live = false; };
+  }, [tick, turn]);
+  if (!rows.length && !failed) return null;
+  return (
+    <section className="lk-block" aria-label="Handed to you">
+      <h2>Handed to you</h2>
+      {failed ? <Quiet action={<Button small kind="plain" onClick={() => setTurn((n) => n + 1)}>Try again</Button>}>Goals handed to you could not be read.</Quiet> : null}
+      {rows.map((i) => <p key={i.id} className="lk-long">{(i.repo ?? i.id).replace(/^github\.com\//, "")}{i.handover ? <>, from {i.handover.from}, handed over by {i.handover.by} <Time at={i.handover.at} />{i.handover.reason ? `: ${i.handover.reason}` : ""}</> : null}</p>)}
+      {rows.length ? <p className="lk-f2 lk-sm">The earlier approval ended. Start the goal from the Hub and approve it again.</p> : null}
     </section>
   );
 }
@@ -451,7 +471,7 @@ export function Home({ tick, repos, folders, canStart, me, user = null, onStarte
   const total = run.data?.states.all ?? null;
   const named = (rows: WorkItem[] | null): WorkItem[] | null => rows && rows.map((w) => inFolder(w, w.latest.source_id, folders));
   return <HomeView index={run.data}
-    stuck={user ? <StuckRequests key={user} user={user} tick={tick} /> : null}
+    stuck={user ? <><HandedGoals key={`handed ${user}`} tick={tick} /><StuckRequests key={user} user={user} tick={tick} /></> : null}
     goals={{ rows: goals.data?.programs ?? [], error: goals.error, elsewhere: !goals.here }}
     needs={{ readAt: needs.asOf ?? n.readAt, a: needs.shown, denied: n.denied, error: n.error, loading: n.loading, onRetry: n.retry, onDone: n.retry, onMore: n.more, told, me: me ?? name, stale: needs.asOf !== null, top: <AsOf at={needs.asOf} /> }}
     running={{ rows: run.denied ? null : named(keptRun.shown), asOf: run.denied ? null : keptRun.asOf, readAt: run.readAt, error: run.error, onRetry: run.retry }}

@@ -205,6 +205,7 @@ const nextCheck = new Map([
   ["repair_and_recheck", "Repair the regression and rerun the checks."],
   ["resolve_review_findings", "Resolve the open review findings and recheck."],
   ["restore_review_access", "Restore access to the review and recheck."],
+  ["update_callers_first", "Update the callers that would fail, then verify again."],
   ["inspect_timeout", "Inspect the timeout before repeating the check."],
   ["check_runner", "Check the runner setup and rerun the test."],
   ["check_container_image", "Check the container image and retry verification."],

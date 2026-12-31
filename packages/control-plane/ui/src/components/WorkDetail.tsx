@@ -873,7 +873,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
         <h2 className="lk-rcard-h">See it</h2>
         <PreviewCard previews={previews.filter((p) => p.state !== "removed")} />
         {canActHere && work ? <PreviewPoint key={checksEnded} workId={work.id} onLines={setLinedRun} /> : null}
-        {canActHere ? <AppProof source={r.source_id} run={r.run_id} listed={!!work && linedRun === `${r.source_id}/${r.run_id}`} onEnded={() => setChecksEnded((n) => n + 1)} /> : null}
+        {!assignmentView ? <AppProof canAct={canActHere} source={r.source_id} run={r.run_id} listed={!!work && linedRun === `${r.source_id}/${r.run_id}`} onEnded={() => setChecksEnded((n) => n + 1)} /> : null}
         {canActHere && app ? <AppHome app={app} source={r.source_id} run={r.run_id} recordHref={to("proof")} /> : null}
         {r.ended_at && r.origin_repo && trusted && !deliveryPending && !shipping.failure ? <RepoDoor repo={r.origin_repo} quiet notThis openOnly={!canActHere || !!takenBack || (!!prNow && !merged) || current?.state === "waiting_for_yes"} noBack={prRead?.state !== "merged"} /> : null}
       </section>

@@ -30,11 +30,12 @@ export const isEnvironment = (v: unknown): v is Environment => (ENVIRONMENTS as 
  *  migration_effect: one signed reversal result under the original application acceptance.
  *  migration_intent: a schema write on a live database is about to start. The move's own line records what came of it.
  *  migration_close: a named approver's observation of an interrupted schema write, checked against the database's facts.
+ *  recovery: a named person turning automatic take-back on or off for a target.
  *  run_close: a named person's statement about a move whose pipeline run or command recorded no result. It changes no place.
  *  migration_review: a signed observation of an interrupted data reversal. It never changes application state.
  *  deliver: delivery was turned on, off or paused, or one of its acts on the code host was recorded (ship/merge_policy.ts). */
-export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "program_check" | "alone" | "journey" | "deliver" | "controller" | "migration_review" | "migration_effect" | "migration_intent" | "migration_close" | "run_close";
-const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "program_check", "alone", "journey", "deliver", "controller", "migration_review", "migration_effect", "migration_intent", "migration_close", "run_close"];
+export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "program_check" | "alone" | "journey" | "deliver" | "controller" | "migration_review" | "migration_effect" | "migration_intent" | "migration_close" | "run_close" | "recovery";
+const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "program_check", "alone", "journey", "deliver", "controller", "migration_review", "migration_effect", "migration_intent", "migration_close", "run_close", "recovery"];
 
 /** The ids an act belongs to; carried in data.ids of every new ship line, with data.trace_id beside them. A missing id is null, never made up. */
 export interface ActIds { goal: string | null; work: string | null; run: string | null; session: string | null; /** the agreed expectation the sealed run states; absent when none was recorded */ expectation?: string }
