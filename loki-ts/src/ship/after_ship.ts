@@ -105,13 +105,13 @@ export function afterDeployOf(repoDir: string, recordDir: string, o: Pick<RunOut
 }
 
 /** The first signed healthy acceptance in production that contains the landed change. */
-export function liveSince(repoDir: string, recordDir: string, o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head">, target: string | null = null): { at: string; commit: string } | null {
+export function liveSince(repoDir: string, recordDir: string, o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head">, target: string | null = null): { at: string; commit: string; id: string; by: string | null } | null {
   const change = changeOf(o);
   if (!sha(change)) return null;
   for (const l of production(recordDir)) {
     if (l.data["end"] !== "accepted" || (target !== null && l.target !== target)) continue;
     const commit = liveBuild(l);
-    if (commit && holds(repoDir, change, commit) === true) return { at: l.at, commit };
+    if (commit && holds(repoDir, change, commit) === true) return { at: l.at, commit, id: l.id, by: l.by };
   }
   return null;
 }
