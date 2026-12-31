@@ -2,7 +2,7 @@
 // split and CSV below is the measures module's (loki-ts/src/measures), so the number on the page, the rows behind it, the CSV and the command line cannot disagree.
 // A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
 import { journeyFacts } from "../journey_links.ts";
-import { and, eq, gte, inArray, lt, ne } from "drizzle-orm";
+import { and, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -34,6 +34,9 @@ import { deliveryNeeds, deliveryRepos, heldDeployNeeds, jobRepos, wideRepos } fr
 import { wideNeeds } from "./wide.ts";
 import { goalsSeenBy, ownerHere } from "./work.ts";
 
+const VERSION_KEYS = ["sourceId", "runId", "lokiVersion", "endedAt", "wallS", "labelVersion", "verdict", "tampered", "attested", "sigChecked", "reread"] as const;
+type VersionRow = Pick<typeof runs.$inferSelect, (typeof VERSION_KEYS)[number]>;
+const VERSION_COLUMNS = sql.join(VERSION_KEYS.map((k) => sql`${runs[k]} as ${sql.identifier(k)}`), sql`, `);
 const DAY_MS = 86_400_000, HOUR_MS = 3_600_000, ROWS_PAGE = 200;
 const BY = ["repo", "team", "model", "org", "person"] as const;
 type By = (typeof BY)[number];
@@ -330,7 +333,8 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
     if ((!s.model || t.model === s.model) && (!s.person || t.person === s.person)) tried.add(`${t.source_id}/${t.run_id}`);
   }
   // a range on the runs_started index; the caller's view and filters are the tries above
-  const mine = db.select({ sourceId: runs.sourceId, runId: runs.runId, lokiVersion: runs.lokiVersion, endedAt: runs.endedAt, wallS: runs.wallS, labelVersion: runs.labelVersion, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, reread: runs.reread }).from(runs).where(and(gte(runs.startedAt, p.from), lt(runs.startedAt, p.to))).all().filter((r) => tried.has(`${r.sourceId}/${r.runId}`));
+  // named by the store itself, as montrics_facts.ts runRows does: every run of the period is read
+  const mine = db.all<VersionRow>(sql`select ${VERSION_COLUMNS} from ${runs} where ${and(gte(runs.startedAt, p.from), lt(runs.startedAt, p.to))}`).filter((r) => tried.has(`${r.sourceId}/${r.runId}`));
   const versions = byLokiVersion(mine);
   // a change merged in the period may have been built before it, so its version is read by the run
   const versionOf = (keys: readonly { source: string; run: string }[]): Map<string, string | null> => {
