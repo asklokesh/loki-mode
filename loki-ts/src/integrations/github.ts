@@ -317,7 +317,7 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     standIn: false,
     owns: (remote) => slugOnHost(remote, process.env) !== null,
     async can(remote, env = process.env): Promise<HostCan> {
-      const signed = slugOnHost(remote, env) !== null && (await gh(["auth", "status"], env)).code === 0;
+      const signed = slugOnHost(remote, env) !== null && (await gh(["auth", "status", "--hostname", ghHost(env)!], env)).code === 0; // only this server: another's expired sign-in is not ours
       return Object.fromEntries(HOST_CALLS.map((c: HostCall) => [c, c === "event" || signed ? true : NO_GH])) as HostCan;
     },
     async readIssue(a) {
@@ -730,7 +730,8 @@ export function githubActionsObserver(gh: GhExec, workflow: string): PipelineAda
       if (l.code !== 0) return ghFailure("gh run list", l);
       let runs: unknown;
       try { runs = JSON.parse(l.stdout.slice(0, 500_000)); } catch { return { ok: false, reason: "gh run list returned unreadable output", retryable: true }; }
-      const first = Array.isArray(runs) ? (runs as Array<Record<string, unknown>>).find((r) => r && r.headSha === oid && (typeof r.databaseId === "number" || (typeof r.databaseId === "string" && /^\d{1,20}$/.test(r.databaseId)))) : undefined;
+      // a skipped run did no deploying: it is neither a success nor a failure
+      const first = Array.isArray(runs) ? (runs as Array<Record<string, unknown>>).find((r) => r && r.headSha === oid && String(r.conclusion ?? "").toLowerCase() !== "skipped" && (typeof r.databaseId === "number" || (typeof r.databaseId === "string" && /^\d{1,20}$/.test(r.databaseId)))) : undefined;
       if (!first) return { ok: true, value: { merged: true, mergeCommit: oid, run: null } };
       const id = String(first.databaseId);
       const st = String(first.status ?? "").toLowerCase(), con = String(first.conclusion ?? "").toLowerCase();
