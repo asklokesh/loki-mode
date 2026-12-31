@@ -17,6 +17,8 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { githubAppId } from "../integrations/adapter.ts";
 import { safeGit } from "../util/safe_git.ts";
+import { classifyRisk, criticalRules, diffFilesFromPatch, type RiskTier } from "../util/check_result.ts";
+import { classSetting, mergeLimit } from "../util/grants.ts";
 import { readOutcomes, recordDir as recordDirOf, repoId, withGate, writeAtomic, type RunOutcome } from "../util/repo_record.ts";
 import { isSettled, kept, settledOf, takenBack } from "../measures/kept.ts";
 import type { CardRow } from "../metrics/scorecard.ts";
@@ -29,26 +31,53 @@ import { holdsOf, holdStates, moreHolds, waitingFor } from "./holds.ts";
 import { judgeOff } from "../features/opus_consult.ts";
 import { POLICY_FILE, productionPolicy, distinctRehearsals } from "./targets.ts";
 import { customerProof, journeysAnswer } from "./journeys.ts";
+import type { PlantedRecord } from "../commands/verify_pr_planted.ts";
 
 export const STATUS_NAME = "Loki merge policy";
 export interface MergeAnswer { hold_review_unavailable?: true; receipt_pin?: string; customer_pin?: string; may: boolean; category: Category; head: string; reasons: string[] }
 
 export const EARN_BAR = { window: 10, kept: 9, taken_back: 0 } as const; // of the newest 10 settled changes of the kind by Loki here
+/** And of the wrong versions planted in this repository (loki verify-pr --history planted): this many judged, and none let through. */
+export const PLANT_BAR = { judged: 10, let_through: 0 } as const;
 export const NEVER_ALONE: readonly Category[] = ["schema"];
 const NEVER_SAY = "A change to data always needs a person.";
-export interface EarnRecord { category: Category; settled: number; kept: number; taken_back: number; meets: boolean; say: string }
+export interface PlantedCount { judged: number; let_through: number; not_judged: number; /** false: no wrong version is in a file of this kind, so every one of the repository counts */ own: boolean }
+export interface EarnRecord { category: Category; settled: number; kept: number; taken_back: number; meets: boolean; say: string; planted?: PlantedCount | null }
 export interface AloneKind { category: Category; queue?: QueueGrant; github_app_id?: number | null; allowed: boolean; by: string | null; at: string | null; taken_back: { at: string; why: string; pr_url: string | null; by: string | null } | null; record: EarnRecord; can: ("allow" | "take_back")[]; say: string }
 export interface AloneLine { at: string; github_app_id?: number | null; act: "allow" | "take_back"; category: string; by: string | null; why: string | null; pr_url: string | null; record: EarnRecord | null }
 export interface AloneState { repo: string; kinds: AloneKind[]; say: string; log: AloneLine[] }
 
-interface History { rows: CardRow[]; complete: boolean }
+interface History { rows: CardRow[]; complete: boolean; planted: PlantedRecord | null }
 const rowsOf = async (repoDir: string, env: NodeJS.ProcessEnv, now = new Date()): Promise<History> => {
   const { cardRows } = await import("../metrics/scorecard.ts");
-  return (await cardRows(repoDir, env, now)) ?? { rows: [], complete: true };
+  const { plantedRecord } = await import("../commands/verify_pr_planted.ts");
+  return { ...((await cardRows(repoDir, env, now)) ?? { rows: [], complete: true }), planted: plantedRecord(repoDir) };
 };
 
+const UNJUDGED: readonly unknown[] = [null, "blocked", "stalled", "stale"];
+/** The planted versions that count for one kind, and what they say about it. */
+function plantedOf(category: Category, planted: PlantedRecord | null): { count: PlantedCount | null; meets: boolean; say: string; passed: PlantedRecord["rows"][number] | null } {
+  if (!planted) return { count: null, meets: false, say: "No wrong versions are planted here yet (`loki verify-pr --history planted`).", passed: null };
+  const wrong = [...planted.rows, ...planted.earlier].filter((r) => r.wrong === true), mine = wrong.filter((r) => r.file !== null && categoryOf([r.file]) === category);
+  const own = mine.length > 0, rows = own ? [...mine, ...wrong.filter((r) => r.file === null)] : wrong;
+  const judged = rows.filter((r) => !planted.earlier.includes(r) && !UNJUDGED.includes(r.check ?? null)).length;
+  const through = rows.filter((r) => r.check === "verified").sort((a, b) => a.pr - b.pr);
+  const count = { judged, let_through: through.length, not_judged: rows.filter((r) => UNJUDGED.includes(r.check ?? null)).length, own };
+  const passed = through[0] ?? null;
+  const every = own ? "" : ` No wrong version is in a ${category} file, so every one of this repository counts.`;
+  const meets = !planted.unreadable.length && judged >= PLANT_BAR.judged && through.length <= PLANT_BAR.let_through;
+  const say = passed
+    ? `A planted wrong version of pull request #${passed.pr} passed the check (${passed.file === null ? "several files" : `${passed.file}, lines ${passed.lines ?? "unknown"}`}).`
+    : planted.unreadable.length
+      ? `The planted record does not count: ${planted.unreadable.join(", ")} could not be read.`
+      : judged < PLANT_BAR.judged
+        ? `${judged} of the ${PLANT_BAR.judged} planted wrong versions that are needed were judged.`
+        : `${judged} planted wrong versions were judged and none passed.`;
+  return { count, meets, say: say.replace(/[\r\n]+/g, " ") + every, passed };
+}
+
 /** The record of one kind: the newest EARN_BAR.window settled changes of it that Loki made here. */
-function earnRecord(category: Category, { rows, complete }: History): EarnRecord {
+function earnRecord(category: Category, { rows, complete, planted }: History): EarnRecord {
   const when = (r: CardRow): string => r.outcome.merged_at ?? r.outcome.read_at;
   const newest = rows
     .filter((r) => r.category === category)
@@ -59,12 +88,13 @@ function earnRecord(category: Category, { rows, complete }: History): EarnRecord
   const settled = newest.length;
   const stood = newest.filter(kept).length;
   const back = newest.filter(takenBack).length;
-  const meets = complete && settled >= EARN_BAR.window && stood >= EARN_BAR.kept && back <= EARN_BAR.taken_back;
+  const stands = complete && settled >= EARN_BAR.window && stood >= EARN_BAR.kept && back <= EARN_BAR.taken_back;
+  const plant = plantedOf(category, planted), meets = stands && plant.meets;
   const counts = `${stood} reviewed or checked and stood, ${back || "none"} taken back`;
   const say = !complete ? `${category}: the pull request history is incomplete or inconsistent. Check the run and outcome records before merging without a reviewer.` : settled < EARN_BAR.window
     ? `${category}: ${settled} of the ${EARN_BAR.window} settled changes that are needed; ${counts}. Not enough yet.`
-    : `${category}: ${stood} of the newest ${settled} were reviewed or checked and stood, ${back || "none"} taken back.${meets ? "" : ` Under the bar: ${EARN_BAR.kept} are needed and none taken back.`}`;
-  return { category, settled, kept: stood, taken_back: back, meets, say };
+    : `${category}: ${stood} of the newest ${settled} were reviewed or checked and stood, ${back || "none"} taken back.${stands ? "" : ` Under the bar: ${EARN_BAR.kept} are needed and none taken back.`}`;
+  return { category, settled, kept: stood, taken_back: back, meets, say: `${say} ${plant.say}`, planted: plant.count };
 }
 
 /** Authority can change during a host read or status write. Check the same history as the initial grant. */
@@ -124,7 +154,7 @@ export async function aloneState(repoDir: string, env: NodeJS.ProcessEnv = proce
       ? `${category} always needs a reviewer. ${NEVER_SAY}`
       : allowed
         ? record.meets
-          ? `${category} meets the policy allowed by ${last!.by} on ${last!.at.slice(0, 10)}. ${app ? `Requires GitHub App ${app} for unattended merging.${queue ? ` Queue only on ${queue.branch} with ${queue.policy_source} group policy. Loki verify must come from App ${queue.check_app_id}.` : ""}` : "A person merges until a GitHub App ID is signed."} ${counts}`
+          ? `${category} meets the policy allowed by ${last!.by} on ${last!.at.slice(0, 10)}. ${app ? `Requires GitHub App ${app} for unattended merging.${queue ? ` Queue only on ${queue.branch} with ${queue.policy_source} group policy. Loki verify must come from App ${queue.check_app_id}.` : ""}` : `A person merges until a GitHub App ID is signed: ${signApp(category)}.`} ${counts}`
           : `${category} needs a reviewer: allowed by ${last!.by}, but the record is under the bar now. ${counts}`
         : olderAllow(last)
           ? `${category}: allowed before reviews were counted. It must earn it again: ${record.kept} of the newest ${record.settled} were reviewed or checked and stood.`
@@ -137,8 +167,12 @@ export async function aloneState(repoDir: string, env: NodeJS.ProcessEnv = proce
   });
   const on = kinds.filter((k) => k.allowed && k.record.meets && k.github_app_id).map((k) => k.category);
   const log = aloneLines(lines).map((l): AloneLine => ({ at: l.at, github_app_id: githubAppId(l.data["github_app_id"]), act: l.data["act"] as AloneLine["act"], category: String(l.data["category"]), by: l.by, why: textOr(l.data["why"]), pr_url: textOr(l.data["pr_url"]), record: (l.data["record"] as EarnRecord | null) ?? null }));
-  return { repo: repoId(repoDir).key, kinds, say: on.length ? `${on.join(", ")} changes may merge unattended when VERIFIED, free of holds and protected by the matching GitHub App rule.` : "Every change needs a reviewer here.", log };
+  return { repo: repoId(repoDir).key, kinds, say: on.length ? `${on.join(", ")} changes may merge unattended when VERIFIED, free of holds and protected by the matching GitHub App rule.${idle(repoDir, env)}` : "Every change needs a reviewer here.", log };
 }
+
+const signApp = (kind: string): string => `loki merge policy allow ${kind} --by NAME --github-app-id N`;
+/** Only delivery asks the code host to merge, so a permission says when it is off. */
+const idle = (repoDir: string, env: NodeJS.ProcessEnv): string => (deliverState(repoDir, env).on ? "" : " Delivery is off here, so Loki asks for no merge: loki deliver on --by NAME.");
 
 const aloneLine = (repoDir: string, env: NodeJS.ProcessEnv, by: string | null, data: { act: AloneLine["act"]; category: string; why: string | null; pr_url: string | null; record: EarnRecord | null; rule?: 2 | 3; github_app_id?: number; repo?: string; queue?: QueueGrant }): void => {
   appendShip(shipRecordDir(repoDir, env), { id: newShipId(new Date()), kind: "alone", at: new Date().toISOString(), target: null, environment: null, commit: null, by, data: { ...data, ids: actIds(env), trace_id: null } });
@@ -197,8 +231,8 @@ export async function allowAlone(repoDir: string, category: string, by: string, 
   } catch (e) {
     return no((e as Error).message);
   }
-  if (queue) return { ok: true, say: `${kind} allowed only through the ${queue.branch} merge queue with GitHub App ${app}. ${record.say}` };
-  return { ok: true, say: `${kind} allowed. ${app ? `Unattended merging requires GitHub App ${app}.` : "A person merges until a GitHub App ID is signed."} ${record.say}` };
+  if (queue) return { ok: true, say: `${kind} allowed only through the ${queue.branch} merge queue with GitHub App ${app}. ${record.say}${idle(repoDir, env)}` };
+  return { ok: true, say: `${kind} allowed. ${app ? `Unattended merging requires GitHub App ${app}.` : `A person merges until a GitHub App ID is signed: ${signApp(kind)}.`} ${record.say}${app ? idle(repoDir, env) : ""}` };
 }
 
 /** Revoking a policy and reaching every known pending request are independent outcomes. */
@@ -262,6 +296,23 @@ export async function takeBackOnBad(repoDir: string, o: RunOutcome, env: NodeJS.
   return (await takeBackAlone(repoDir, category, { by: null, why, pr_url: o.pr_url }, env)).ok ? [category] : [];
 }
 
+/** A planted wrong version that passed the check ends the allow of every kind it counts for. Nothing gives it back: a person allows the kind again. */
+export async function takeBackOnPlanted(repoDir: string, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  const named = namedIn(repoDir), lines = named.length ? linesOf(repoDir, env) : [];
+  const allowed = CATEGORIES.filter((c) => allowedNow(named, lines, c));
+  if (!allowed.length) return [];
+  const { plantedRecord } = await import("../commands/verify_pr_planted.ts");
+  const planted = plantedRecord(repoDir), taken: string[] = [];
+  for (const category of allowed) {
+    const passed = plantedOf(category, planted).passed;
+    if (!passed) continue;
+    const why = `a planted wrong version of pull request #${passed.pr} passed the check (run of ${planted!.started_at?.slice(0, 10) ?? "unknown date"})`;
+    if (aloneLines(linesOf(repoDir, env), category).some((l) => l.data["act"] === "take_back" && l.data["why"] === why)) continue;
+    if ((await takeBackAlone(repoDir, category, { by: null, why }, env)).ok) taken.push(category);
+  }
+  return taken;
+}
+
 // Files that decide what may merge, run or be read: a person always looks at a change to one, whatever its kind and record.
 const GUARDED = /^\.(github|loki)\/|(^|\/)\.env(rc$|\..*$|$)|^(docs\/)?codeowners$/i;
 /** Why a person must look at one of its files, or null: a guarded file, or a link or another repository inside this one, which can point anywhere. */
@@ -272,6 +323,16 @@ function guardedFile(repoDir: string, from: string, head: string, files: readonl
   const raw = safeGit(repoDir, ["diff", "--raw", "--no-renames", "-z", from, head]).split("\0");
   for (let i = 0; i + 1 < raw.length; i += 2) if (/^:(120000|160000) |^:\d+ (120000|160000) /.test(raw[i]!)) return `${raw[i + 1]} is a link or another repository, so a person always looks at a change to it`;
   return null;
+}
+
+/** The computed risk tier of a change, which no environment setting lowers; null when it could not be measured. */
+function tierOf(repoDir: string, from: string, head: string): RiskTier | null {
+  try {
+    const patch = safeGit(repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "--no-color", "--no-ext-diff", "-U0", from, head, "--", ".", ":(exclude).loki"]);
+    return classifyRisk(diffFilesFromPatch(patch, criticalRules(repoDir, from)), {}, { gate: true }).computed;
+  } catch {
+    return null;
+  }
 }
 
 /** Whether this commit may merge without a reviewer under the team's own policy, with a sentence for each thing against it. */
@@ -327,6 +388,9 @@ export async function mergeAnswer(p: Place, base: string, head: string, checks?:
   }
   const guarded = guardedFile(p.repoDir, from, head, change.files);
   if (guarded) reasons.push(guarded);
+  const dataClass = classSetting(p.policy.data_class);
+  const limited = mergeLimit(dataClass, dataClass === null ? null : tierOf(p.repoDir, from, head));
+  if (limited) reasons.push(limited);
   const evidence = await mergeEvidence(p.repoDir, p.recordDir, base, head);
   if (evidence.why) reasons.push(evidence.why);
   const asked = evidence.asked;

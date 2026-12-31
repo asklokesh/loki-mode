@@ -1,0 +1,38 @@
+{
+  "contract": "code-host",
+  "loki_version": null,
+  "removable": false,
+  "remove_instead": "To stop using it, unset LOKI_AZURE_DEVOPS_TOKEN: the host is then answered as plain git, which can only push.",
+  "adapter": "azure-devops",
+  "title": "Azure DevOps",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Read work items of the project as issues, open and update pull requests, and read their checks and reviews.",
+    "Push the branch with plain git and open a draft pull request, or reuse the open one for the branch.",
+    "Update a change and mark it ready. A description longer than 4000 characters is cut, and says so.",
+    "Post a comment once, however many times it is asked.",
+    "Set the receipt status (loki/receipt) on a commit.",
+    "Read whether the checks are green, pending or red, from build and status policies and posted statuses.",
+    "Read votes and comments as plain data, never as orders.",
+    "Read whether a change is open, merged or closed.",
+    "List open changes.",
+    "For loki verify-pr, read how git signs in to fetch a pull request.",
+    "For loki verify-pr, read a pull request: its state, head, target branch and that branch's commit, default branch, author and clone address.",
+    "For loki verify-pr, read every comment of a pull request.",
+    "Read an Azure DevOps service hook only when its sender is proven (the password of its basic authentication)."
+  ],
+  "cannot": [
+    { "call": "branchRules", "why": "Loki cannot read branch rules on Azure DevOps yet, so a person merges there." },
+    { "call": "armMerge", "why": "Loki cannot arm a merge on Azure DevOps yet, so a person merges there." },
+    { "call": "disarmMerge", "why": "Loki cannot arm a merge on Azure DevOps yet, so there is none to disarm." }
+  ],
+  "key_where": "LOKI_AZURE_DEVOPS_TOKEN in the environment (a personal access token); a company's own server is named for the system with LOKI_CODE_HOSTS or code-hosts.json",
+  "secret_names": [
+    "LOKI_AZURE_DEVOPS_TOKEN"
+  ],
+  "mark": "not run",
+  "against": null,
+  "checked_at": null,
+  "failed": []
+}

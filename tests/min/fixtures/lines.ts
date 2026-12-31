@@ -131,8 +131,28 @@ if (process.argv.includes("--write-results")) {
   for (const [k, v] of Object.entries(files)) {
     if (results[k]?.length) { check(false, `no result file for ${k}: the list did not pass`); continue; }
     const o = v as Record<string, unknown>;
-    writeFileSync(join(ROOT, "providers/conformance/trigger", `${k}.json`), `${JSON.stringify({ contract: o["contract"], adapter: o["adapter"], title: o["title"], default: false, stand_in: false, can: o["can"], cannot: o["cannot"], key_where: o["key_where"], secret_names: [], mark: "stand-in", against: o["against"], checked_at: at, loki_version: o["loki_version"], failed: [], removable: false, remove_instead: o["remove_instead"] }, null, 2)}\n`);
+    const had = JSON.parse(readFileSync(join(ROOT, "providers/conformance/trigger", `${k}.json`), "utf8")) as Record<string, unknown>;
+    writeFileSync(join(ROOT, "providers/conformance/trigger", `${k}.json`), `${JSON.stringify({ contract: o["contract"], adapter: o["adapter"], title: o["title"], default: false, stand_in: false, can: o["can"], cannot: o["cannot"], key_where: o["key_where"], secret_names: [], mark: "stand-in", against: o["against"], checked_at: at, loki_version: o["loki_version"], failed: [], removable: false, remove_instead: o["remove_instead"], permissions: had["permissions"], on_failure: had["on_failure"], resumes: had["resumes"], stops: had["stops"] }, null, 2)}\n`);
   }
+}
+// Needs you: a job that was turned on and whose leave has ended has a card. A real Hub over a folder of this run, no network.
+{
+  const repo = join(W, "ended-repo");
+  mkdirSync(join(repo, "loki/jobs"), { recursive: true });
+  execFileSync("git", ["init", "-q", repo]);
+  execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start"]);
+  writeFileSync(join(repo, "loki/jobs/ended.json"), JSON.stringify({ version: 1, name: "ended", when: { kind: "schedule", cron: "0 * * * *", zone: "utc" }, what: "do the chores", where: ".", leave: { actions: [], until: "2020-01-31" }, owner: "ann", stand_in: "bob" }));
+  const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
+  const hub = createApp({ dbPath: join(W, "ended-hub.db"), token: "owner-token", tenancy: true, owner: "me", repoDir: repo, startBin: "loki", spawnImpl: async () => ({ pid: 4242 }), answerDir: join(W, "ended-answers") }) as any;
+  const call = async (method: string, path: string, body?: string): Promise<any> => (await hub.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", authorization: "Bearer owner-token", "content-type": "application/json" }, ...(body === undefined ? {} : { body }) }), { requestIP: () => ({ address: "127.0.0.1" }) })).json();
+  await call("POST", "/v1/jobs/read", "{}");
+  const job = (await call("GET", "/v1/jobs")).jobs.find((j: any) => j.name === "ended");
+  await call("POST", `/v1/jobs/${job?.id}/on`, JSON.stringify({ sha256: job?.sha256 }));
+  const card = (await call("GET", "/v1/needs")).items.find((n: any) => n.id === `job:${job?.id}`);
+  check(!!card && /ended on 2020-01-31/.test(card.why) && card.actions.map((x: any) => x.id).join() === "off", `a job whose leave ended has a card that says why and can turn it off (${JSON.stringify(card)?.slice(0, 300)})`);
+  await call("POST", `/v1/jobs/${job?.id}/off`, "{}");
+  check(!(await call("GET", "/v1/needs")).items.some((n: any) => n.id === `job:${job?.id}`), "a job a person turned off has no such card");
+  hub.close?.();
 }
 console.log(bad === 0 ? "all ok" : `${bad} bad`);
 process.exit(bad === 0 ? 0 : 1);

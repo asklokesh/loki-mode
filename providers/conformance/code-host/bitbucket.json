@@ -1,0 +1,51 @@
+{
+  "contract": "code-host",
+  "loki_version": null,
+  "removable": false,
+  "remove_instead": "To stop using it, unset LOKI_BITBUCKET_TOKEN: a bitbucket.org remote is then answered as plain git, which can only push.",
+  "adapter": "bitbucket",
+  "title": "Bitbucket",
+  "default": false,
+  "stand_in": false,
+  "can": [
+    "Open and update pull requests on Bitbucket Cloud, and read their checks and reviews.",
+    "Push the branch with plain git and open a draft, or reuse the open one for the branch.",
+    "Update a change and mark it ready.",
+    "Post a comment once, however many times it is asked.",
+    "Set the receipt status (loki/receipt) on a commit.",
+    "Read whether the checks are green, pending or red.",
+    "Read reviews and comments as plain data, never as orders.",
+    "Read whether a change is open, merged or closed.",
+    "List open changes.",
+    "For loki verify-pr, read how git signs in to fetch a pull request.",
+    "For loki verify-pr, read a pull request: its state, head, target branch and that branch's commit, default branch, author and clone address.",
+    "For loki verify-pr, read every comment of a pull request.",
+    "Read a Bitbucket event only when its sender is proven (a signature of the body)."
+  ],
+  "cannot": [
+    {
+      "call": "readIssue",
+      "why": "Loki does not read issues on Bitbucket, so give the issue text itself."
+    },
+    {
+      "call": "branchRules",
+      "why": "Loki cannot read branch rules on Bitbucket yet, so a person merges there."
+    },
+    {
+      "call": "armMerge",
+      "why": "Loki cannot arm a merge on Bitbucket yet, so a person merges there."
+    },
+    {
+      "call": "disarmMerge",
+      "why": "Loki cannot arm a merge on Bitbucket yet, so there is none to disarm."
+    }
+  ],
+  "key_where": "LOKI_BITBUCKET_TOKEN in the environment: a repository, project or workspace access token for Bitbucket Cloud (bitbucket.org); Bitbucket Data Center is refused",
+  "secret_names": [
+    "LOKI_BITBUCKET_TOKEN"
+  ],
+  "mark": "not run",
+  "against": null,
+  "checked_at": null,
+  "failed": []
+}

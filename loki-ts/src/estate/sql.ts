@@ -44,6 +44,7 @@ interface State {
   facts: EstateFacts;
   units: Map<string, EstateUnit>;
   columns: Map<string, Set<string>>;
+  listed: Set<string>; // tables a CREATE TABLE gave a column list; ALTER alone never lists all
   cols: ColumnRef[];
   writes: WriteRef[];
   calls: CallRef[];
@@ -71,6 +72,10 @@ const NOT_CALL = words(
 const KNOWN = words(
   "CREATE ALTER DROP SELECT INSERT UPDATE DELETE MERGE WITH TRUNCATE GRANT REVOKE DENY COMMENT LABEL SET USE COMMIT ROLLBACK SAVEPOINT DECLARE BEGIN END IF ELSE WHILE PRINT RAISERROR THROW RETURN EXEC EXECUTE CALL PRAGMA LOCK ANALYZE VACUUM CONNECT DISCONNECT EXIT QUIT FOR FETCH OPEN CLOSE DEALLOCATE DO NULL PERFORM RAISE EXCEPTION CASE PREPARE VALUES",
 );
+// After ADD and a comma: words that start another action but can also be a column's name, and the types that show it is one.
+const ACTION_OR_COLUMN = /^(ENGINE|AUTO_INCREMENT|CHARSET|ROW_FORMAT|MODIFY|CHANGE|RENAME|ENABLE|DISABLE|OWNER|RESET|VALIDATE|ATTACH|DETACH|INHERIT|NO|CLUSTER|REPLICA|FORCE|ALGORITHM|LOCK)$/;
+const COLUMN_TYPE = /^(TINYINT|SMALLINT|MEDIUMINT|INT|INTEGER|BIGINT|SERIAL|BIGSERIAL|DECIMAL|NUMERIC|NUMBER|FLOAT|REAL|DOUBLE|MONEY|BIT|BOOL|BOOLEAN|CHAR|NCHAR|VARCHAR|VARCHAR2|NVARCHAR|NVARCHAR2|CHARACTER|TEXT|NTEXT|TINYTEXT|MEDIUMTEXT|LONGTEXT|CLOB|NCLOB|BLOB|BYTEA|BINARY|VARBINARY|DATE|TIME|DATETIME|DATETIME2|TIMESTAMP|TIMESTAMPTZ|INTERVAL|UUID|UNIQUEIDENTIFIER|JSON|JSONB|XML|ENUM)$/;
+const AFTER_TYPE = /^([(,;]|NOT|NULL|DEFAULT|CONSTRAINT|PRIMARY|REFERENCES|UNIQUE|CHECK|COLLATE|COMMENT|IDENTITY|GENERATED|UNSIGNED|PRECISION|VARYING|WITH|WITHOUT)$/;
 // T-SQL needs no semicolons, so one of these opening a line ends a skipped statement,
 // unless the word before shows it belongs to a clause (ON DELETE, FOR UPDATE, GRANT SELECT).
 const TSQL_VERBS = words("SELECT INSERT UPDATE DELETE MERGE EXEC EXECUTE TRUNCATE BEGIN IF WHILE DECLARE SET PRINT ALTER DROP");
@@ -269,6 +274,21 @@ function lex(src: string, dialect: Dialect, firstLine: number, bad: (line: numbe
       continue;
     }
     const punct = sticky(/:=|::|\|\||<>|<=|>=|!=|=>|<<|>>|\.\./y) || c;
+    // pg_dump: the lines after COPY ... FROM stdin; up to \. are data, not SQL.
+    if (punct === ";" && depth === 0) {
+      let k = out.length;
+      while (k > 0 && out[k - 1]?.u !== ";" && out[k - 1]?.k !== "t" && out[k - 1]?.k !== "d") k--;
+      if (out[k]?.u === "COPY" && out.some((t, x) => x > k && t.u === "STDIN" && out[x - 1]?.u === "FROM")) {
+        const done = /^\\\.[ \t\r]*$/gm;
+        done.lastIndex = eol(i);
+        if (done.exec(src)) {
+          push("p", punct, line); // the statement still ends here, so the next one is not read as this COPY
+          count(i, done.lastIndex);
+          i = done.lastIndex;
+          continue;
+        }
+      }
+    }
     if (punct === "(") depth++;
     if (punct === ")" && depth > 0) depth--;
     push("p", punct, line);
@@ -549,6 +569,10 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
   };
   const column = (table: Name, columns: Set<string>, i: number, end: number): void => {
     if (/^(CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|KEY|INDEX|PERIOD|LIKE|EXCLUDE|SUPPLEMENTAL)$/.test(U(i))) return;
+    // MySQL index and table-comment clauses share the comma list with columns.
+    // KEY and INDEX are optional in MySQL: a name and then "(" is an index too, unless the word between is a column type
+    if (/^(FULLTEXT|SPATIAL)$/.test(U(i)) && (/^(KEY|INDEX|\()$/.test(U(i + 1)) || (U(i + 2) === "(" && !COLUMN_TYPE.test(U(i + 1)) && !/^(GEOMETRY|GEOGRAPHY)$/.test(U(i + 1))))) return;
+    if (U(i) === "COMMENT" && at(i + 1).k === "s") return;
     const t = at(i);
     if (i >= end || (t.k !== "w" && t.k !== "q")) return;
     let type = "";
@@ -701,7 +725,10 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
     if (type === "TABLE") {
       if (temporary || isTemp(nm)) return U(j) === "(" ? after(j) : j;
       unit(nm.id, "table", nm.text, nm.line, true);
-      if (U(j) === "(") return tableDefinition(nm, j);
+      if (U(j) === "(") {
+        st.listed.add(nm.id);
+        return tableDefinition(nm, j);
+      }
       while (j < toks.length && at(j).k !== "t" && U(j) !== ";" && U(j) !== "AS") j++;
       if (U(j) === "AS") newFrame(nm.id, "stmt");
       return U(j) === "AS" ? j + 1 : j;
@@ -923,15 +950,27 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
           if (U(i + 1) === "TABLE") {
             const nm = readName(i + 2);
             if (nm && U(nm.end) === "ADD" && !isTemp(nm)) {
-              let j = nm.end + 1;
-              if (U(j) === "COLUMN") j++;
               let columns = st.columns.get(nm.id);
               if (!columns) st.columns.set(nm.id, (columns = new Set()));
-              if (U(j) === "(") tableDefinition(nm, j);
-              else {
+              const stop = skipStatement(i);
+              // One column or (list) after each ADD or comma, until another verb.
+              for (let j = nm.end + 1; j < stop; j++) {
+                if (U(j) === "COLUMN") j++;
                 let k = j;
-                while (k < toks.length && at(k).k !== "t" && U(k) !== ";" && U(k) !== ",") k = U(k) === "(" ? after(k) : k + 1;
-                column(nm, columns, j, k);
+                if (U(j) === "(") k = tableDefinition(nm, j);
+                else {
+                  while (k < stop && U(k) !== ",") k = U(k) === "(" ? after(k) : k + 1;
+                  column(nm, columns, j, k);
+                }
+                if (U(k) !== ",") break;
+                if (U(k + 1) === "ADD") k++;
+                else if (U(k + 2) === "=" || /^(DEFAULT|CHARACTER|COLLATE|CONVERT|ORDER|DROP|ALTER|SET)$/.test(U(k + 1))) break;
+                else if (ACTION_OR_COLUMN.test(U(k + 1)) && !(COLUMN_TYPE.test(U(k + 2)) && (k + 3 >= stop || AFTER_TYPE.test(U(k + 3))))) {
+                  // These words also name columns. Without a type after it, it is taken as an action, and said so.
+                  if (!(U(k + 1) === "OWNER" && U(k + 2) === "TO")) unread(at(k + 1).line, `${U(k + 1)} after an added column was read as another action, so the rest of this ALTER TABLE was not read`);
+                  break;
+                }
+                j = k;
               }
             }
           }
@@ -1286,7 +1325,7 @@ function resolve(st: State): void {
       const has = new Set(tables.filter((tb) => st.columns.get(known(tb))?.has(col)));
       if (has.size === 1) add(r.from, `${known([...has][0] as string)}.${col}`, "reads", r.file, r.line, r.certain);
       // Stop unless every table here is known not to have the column.
-      if (has.size > 0 || tables.some((tb) => !st.columns.has(known(tb)))) break;
+      if (has.size > 0 || tables.some((tb) => !st.listed.has(known(tb)))) break;
     }
   }
 
@@ -1327,7 +1366,7 @@ export const reader: EstateReader = {
   claims: (file) => EXTENSIONS.test(file),
   read(root, files) {
     const facts: EstateFacts = { units: [], links: [], fields: [], unread: [] };
-    const st: State = { facts, units: new Map(), columns: new Map(), cols: [], writes: [], calls: [], links: [] };
+    const st: State = { facts, units: new Map(), columns: new Map(), listed: new Set(), cols: [], writes: [], calls: [], links: [] };
     for (const file of files) {
       if (!EXTENSIONS.test(file)) continue;
       try {

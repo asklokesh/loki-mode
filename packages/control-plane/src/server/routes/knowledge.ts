@@ -13,8 +13,11 @@ import type { Context } from "hono";
 import { z } from "zod";
 import { KnowledgeRefusal, signedIn, type Who } from "../../../../../loki-ts/src/knowledge/access.ts";
 import { CodeIndex } from "../../../../../loki-ts/src/knowledge/code_index.ts";
-import { addListed, listPlace, placeKind, relist, type ManyDeps, type ManyRecord, type ManyRow } from "../../../../../loki-ts/src/knowledge/connect_many.ts";
+import { addListed, listPlace, placeKind, relist, type ManyRecord, type ManyRow } from "../../../../../loki-ts/src/knowledge/connect_many.ts";
+import { committed, KEPT_IN_REPOSITORY, lapsed, setTerms, termsOf } from "../../../../../loki-ts/src/knowledge/facts.ts";
+import { termsWords, type Terms } from "../../../../../loki-ts/src/e10ext/knowledge_facts.ts";
 import { DATA_NOTICE, FIND, Knowledge, type Find } from "../../../../../loki-ts/src/knowledge/knowledge.ts";
+import { readIncidents } from "../../../../../loki-ts/src/integrations/incidents_read.ts";
 import { correctFolderFile, deleteFolderFile, listFolder, readFolderFile, relOk } from "../../../../../loki-ts/src/e10ext/knowledge_facts.ts";
 import { anyWaiting, dueForLook, isAddress, LOOK_EVERY_MS, readPush, recordPush } from "../../../../../loki-ts/src/knowledge/pushes.ts";
 import { INDEX_FILE, knowledgeDir, KnowledgeStore, lastMeasured, LOCAL, type ItemState } from "../../../../../loki-ts/src/knowledge/store.ts";
@@ -23,9 +26,11 @@ import { getProvider } from "../../db/people.ts";
 import { holdsOf, ownerOrg, standingNow, tenantOf, tokenScopesNow } from "../../db/tenancy.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
-import { audit } from "../audit.ts";
+import { audit, recordAction } from "../audit.ts";
+import { requiredScope } from "../auth.ts";
 import { rememberRepo } from "../repos.ts";
 import { childEnv } from "../spawn.ts";
+import { systemMap } from "../system_map.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { mutationAllowed } from "./memory.ts";
 import { repoDirsOf } from "./workspace.ts";
@@ -35,6 +40,9 @@ const inFolder = (p: string): boolean => relOk(p) && !p.includes("\\") && !p.inc
 
 const RUN_HEADER = "x-loki-knowledge-run";
 const MAX_PUSH = 1_000_000;
+
+/** The kinds of item a person can give an owner and dates: what was learned, not the issues and pages that were read. */
+const LEARNED: readonly string[] = ["fact", "rule", "decision"];
 
 /** The tools an agent gets: two, so a session that never asks pays for two descriptions. */
 export function knowledgeServer(k: Knowledge, who: Who): McpServer {
@@ -96,8 +104,6 @@ function syncApart(bin: string, source: string | null, db: string, org: string |
   });
 }
 
-/** Tests set the stand-in host here; a Hub never does. */
-export const connectSeam: { deps?: ManyDeps } = {};
 const MANY_ID = /^km-[0-9a-f]{12}$/;
 const MANY_PLACE_MAX = 2000;
 const WITH_SECRET = /^https?:\/\/[^/]*@/i; // the check keepClone makes: a user name or a token in an address
@@ -215,17 +221,49 @@ export function mount(ctx: RouteCtx): void {
     const store = new KnowledgeStore(sqlite, dir, a.orgId, undefined, actorLabel);
     return { k: layer(store), who: { asker: signedIn(a.userId), label: a.label, holds: holdsOf(ctx.db, a.orgId, a.userId), repos: a.repos, run: c.req.header(RUN_HEADER)?.slice(0, 200) || null } };
   };
-  const answered = (c: Context, answer: (k: Knowledge, w: Who) => unknown): Response => {
+  const answered = async (c: Context, answer: (k: Knowledge, w: Who) => unknown): Promise<Response> => {
     const from = asked(c);
     if (from instanceof Response) return from;
     try {
-      return c.json(answer(from.k, from.who) as object);
+      return c.json((await answer(from.k, from.who)) as object);
     } catch (e) {
       if (e instanceof KnowledgeRefusal) return c.json({ error: e.message, code: e.code }, e.code === "stale_snapshot" ? 409 : 404);
       throw e;
     }
   };
-  ctx.app.get("/v1/knowledge", (c) => answered(c, (k, w) => k.map(w)));
+  // view=system: the system map, under the same sign-in and permission. view=people and view=incidents are read with this machine's own sign-ins, which
+  // belong to no organisation, so only this machine's own person gets them.
+  ctx.app.get("/v1/knowledge", (c) => {
+    const view = c.req.query("view");
+    // a run is limited to what one person may read, and these two reads are not, so no run is given them either
+    if ((view === "people" || view === "incidents") && (network || c.req.header(RUN_HEADER))) return c.json({ error: "This is read with this machine's own sign-in and is shown only to the person on the machine itself.", code: "local_only" }, 403);
+    return answered(c, (k, w) => {
+      if (view === "incidents") {
+        k.overCode("incidents", w, () => ({ value: null, rows: 0 })); // put on record like every other read
+        return readIncidents(Number(c.req.query("days")));
+      }
+      return view === "system" ? systemMap(k, w) : view === "people" ? k.people(w) : k.map(w);
+    });
+  });
+  /** Who may change a fact's owner and dates: on this machine its owner; on a Hub people sign in to, an administrator of the organisation not held to
+   *  some repositories. A person, never a run, a service or an agent. Null: may. */
+  const termsBar = (c: Context): { error: string; code: string } | null => {
+    const a = currentActor();
+    if (c.req.header(RUN_HEADER) || (a && (isAgentActor(a) || a.kind === "service"))) return { error: "Only a person can change a fact's owner and dates; a run, an agent or a service cannot.", code: "person_only" };
+    if (!network) return ctx.peerIsLoopback(c) ? null : { error: "loopback only", code: "loopback_only" };
+    if (!a || a.kind !== "user" || a.userId === null) return { error: "A fact's owner and dates are changed by a signed-in person on this Hub, with their own token.", code: "person_required" };
+    if (!getProvider(ctx.db, a.orgId)) return { error: "Sign-in is not set up for this organisation yet (loki enterprise sign-in set).", code: "sign_in_required" };
+    if ((a.role !== "owner" && a.role !== "admin") || !a.scopes.includes("org:admin")) return { error: "Changing a fact's owner and dates is for an administrator of the organisation.", code: "admin_only" };
+    if (a.repos !== null) return { error: "You are held to some repositories, so you cannot change this. Ask an administrator who is not.", code: "held" };
+    return null;
+  };
+  /** A listed item with its owner and dates, when it is one that can have them. No owner, review_by or expires key: this store cannot hold them. */
+  const withTerms = <T extends { id: string }>(k: Knowledge, may: boolean, f: T): T => {
+    const item = k.store.item(f.id);
+    if (!item || !LEARNED.includes(item.kind)) return f;
+    const t = termsOf(item), fixed = committed(item);
+    return { ...f, ...(t ?? {}), expired: lapsed(item, k.store.now()), can: { terms: may && t !== null && !fixed }, ...(may && fixed ? { terms_why: KEPT_IN_REPOSITORY } : {}) };
+  };
   // #987: the facts themselves, retired ones too, a page at a time, and the two counts `loki knowledge check` measured last on this machine (null: never, or
   // the reader is not at this machine)
   const STATES: readonly string[] = ["current", "stale", "retired"];
@@ -236,7 +274,8 @@ export function mount(ctx: RouteCtx): void {
     const words = (c.req.query("q") ?? "").trim().slice(0, 500);
     const got = k.facts(w, { limit: PAGE, offset, words, ...(c.req.query("source") ? { source: c.req.query("source")! } : {}), ...(state && STATES.includes(state) ? { states: [state as ItemState] } : {}) });
     const next = !words && offset + got.facts.length < got.total ? String(offset + got.facts.length) : null;
-    return { notice: DATA_NOTICE, ...got, next_cursor: next, measured: network ? null : lastMeasured() };
+    const may = termsBar(c) === null && (!network || requiredScope("POST", "/v1/knowledge/facts/x/terms", true) !== null); // no Edit while the guard keeps the route closed
+    return { notice: DATA_NOTICE, ...got, facts: got.facts.map((f) => withTerms(k, may, f)), next_cursor: next, measured: network ? null : lastMeasured() };
   }));
   ctx.app.get("/v1/knowledge/report", (c) => answered(c, (k, w) => k.syncReport(w)));
   ctx.app.get("/v1/knowledge/drift", (c) => answered(c, (k, w) => k.drift(w)));
@@ -318,7 +357,7 @@ export function mount(ctx: RouteCtx): void {
     const index = new CodeIndex(dir), k = new Knowledge(store, index, { env: childEnv() });
     void (async () => {
       try {
-        const rec = await addListed(k, id, () => undefined, connectSeam.deps, {
+        const rec = await addListed(k, id, () => undefined, undefined, {
           check(current) {
             if (org !== null && (!actor || actor.kind !== "user" || !actor.userId ||
                 !tokenScopesNow(ctx.db, actor.tokenId)?.includes("org:admin") || standingNow(ctx.db, org, actor.userId).repos !== null)) {
@@ -384,7 +423,7 @@ export function mount(ctx: RouteCtx): void {
     if (network && kind !== "owner" && !(kind === "one" && isAddress(place))) return c.json({ error: "On a Hub people sign in to, add repositories by the address of your organisation on your code host. Folders on this Hub's machine are for the person who runs it.", code: "owner_address_only" }, 403);
     const index = new CodeIndex(dir);
     try {
-      const rec = await listPlace(new Knowledge(g.store, index, { env: childEnv() }), place, { addAnyway: anyway as string[], deps: connectSeam.deps });
+      const rec = await listPlace(new Knowledge(g.store, index, { env: childEnv() }), place, { addAnyway: anyway as string[] });
       audit(ctx.db, { kind: "knowledge.connect.list", target: rec.id, result: "ok", detail: `${rec.listed} listed` });
       return c.json(clean(rec));
     } catch (e) {
@@ -408,7 +447,7 @@ export function mount(ctx: RouteCtx): void {
       mem.asking = true;
       void (async () => {
         try {
-          mem.found = await relist(layer(g.store), connectSeam.deps);
+          mem.found = await relist(layer(g.store));
         } catch {
           mem.found = [];
         } finally {
@@ -427,6 +466,47 @@ export function mount(ctx: RouteCtx): void {
     return rec ? c.json({ ...clean(rec), counts: manyCounts(rec.rows), running: running.has(rec.id), error: stopped.get(rec.id) ?? null }) : c.json({ error: "No such list.", code: "no_list" }, 404);
   };
   const router = network ? ctx.app : ctx.act;
+  router.post("/v1/knowledge/facts/:id/terms", async (c) => {
+    const id = c.req.param("id") ?? "";
+    const bar = termsBar(c);
+    if (bar) {
+      audit(ctx.db, { kind: "knowledge.fact_terms", target: id, result: "refused", detail: bar.code });
+      return c.json(bar, 403);
+    }
+    if (!network && !mutationAllowed(ctx, c)) return c.json({ error: "loopback JSON requests only" }, 403);
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "send JSON" }, 415);
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    const given = body !== null && typeof body === "object" && !Array.isArray(body) ? Object.entries(body) : [];
+    if (given.length === 0 || given.some(([key, v]) => !["owner", "review_by", "expires"].includes(key) || (v !== null && typeof v !== "string")))
+      return c.json({ error: "send owner, review_by or expires, each text or null", code: "bad_terms" }, 400);
+    const terms = Object.fromEntries(given.map(([key, v]) => [key, typeof v === "string" ? v.trim() || null : null])) as Terms;
+    const a = currentActor();
+    const store = network && a?.kind === "user" ? new KnowledgeStore(sqlite, dir, a.orgId, undefined, actorLabel) : storeNow();
+    const item = store.item(id);
+    if (!item || !LEARNED.includes(item.kind)) return c.json({ error: "no such fact", code: "no_fact" }, 404);
+    // on a shared Hub only what this person may read: the same answer as GET gives for its source
+    if (network) {
+      const from = asked(c);
+      if (from instanceof Response) return from;
+      try { from.k.facts(from.who, { source: item.source_id, limit: 1 }); } catch (e) {
+        if (!(e instanceof KnowledgeRefusal)) throw e;
+        return c.json({ error: "no such fact", code: "no_fact" }, 404);
+      }
+    }
+    // the change and its audit row are written together, or neither is
+    const problem = sqlite.transaction((): string | null => {
+      const was = termsOf(item);
+      const why = setTerms(store, id, terms);
+      if (why === null) recordAction(sqlite, { kind: "knowledge.fact_terms", target: id, result: "ok", detail: `was: ${termsWords(was!)}; now: ${termsWords(termsOf(store.item(id)!)!)}`, org: store.tenant || null });
+      return why;
+    })();
+    if (problem !== null) {
+      const code = problem === KEPT_IN_REPOSITORY ? "kept_in_repository" : termsOf(item) === null ? "terms_unavailable" : "bad_terms";
+      return c.json({ error: problem, code }, code === "bad_terms" ? 400 : 409);
+    }
+    const now = store.item(id)!;
+    return c.json({ id, ...termsOf(now), expired: lapsed(now, store.now()) });
+  });
   router.post("/v1/knowledge/connect", connectPost);
   router.get("/v1/knowledge/connect", connectList);
   router.get("/v1/knowledge/connect/:id", connectOne);

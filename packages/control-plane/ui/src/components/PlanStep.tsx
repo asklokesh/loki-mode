@@ -1,11 +1,12 @@
 // The plan a long goal shows before it builds, on the goal's page: its lines, each one to change or drop, how long Loki waits before it builds by itself, and one Go.
 // New file: Goals.tsx owns the goal page and is long already, and no component owns this step (the words go to the goal's record through POST /v1/programs/:id/plan).
 // PlanView is pure in its props (tests draw every state from fixed data); PlanStep reads the plan, keeps it fresh while it waits, and sends the words.
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { authToken, base, getGoalPlan, HttpError, retainGoalPlan, sendGoalPlan, type GoalOutcomeInput, type GoalOutcomeView, type GoalPlan, type GoalPlanDecisionReadback, type GoalPlanWords, type GoalWorkspaceMember, type GoalWorkspaceOffer, type PlanLine } from "../api";
 import { ago } from "../lib/model";
 import { useLive } from "../lib/touch";
 import { ActionHold, Button, CopyButton, Field, Select, TextField } from "./Controls";
+import { GoalReach } from "./GoalReach";
 import { Say } from "./Shell";
 import { ErrorNote, FactList, LineBar, Loading, Note } from "./Status";
 import { usePhone } from "./Table";
@@ -31,13 +32,59 @@ export interface PlanViewProps {
   /** true: the Hub took it */ onSend: (words: GoalPlanWords, about: string) => void | Promise<boolean>; onRetry: () => void;
   /** the line being written, held by the caller so a re-read of the plan does not drop it */ draft?: LineDraft; onDraft?: (change: Partial<LineDraft>) => void;
   onRetain?: (decision: GoalPlanDecisionReadback) => void;
+  /** who the change reaches, drawn above Go */ reach?: ReactNode;
 }
 /** Nothing more comes of asking again: a plan that was shown does not wait any more, or this goal cannot be read here. A changed line takes the plan off the page
  *  until Loki has planned again, and then it waits once more. Pure. */
 export const planOver = (plan: GoalPlan | null, err: PlanViewProps["err"]): boolean => (plan === null ? err?.status === 403 || err?.status === 404 : !!plan.shown && !plan.waiting && plan.decision_readback?.state !== "pending_retention");
 type Edit = { id: string; kind: "change" | "drop" } | "add" | null;
-export interface LineDraft { edit: Edit; text: string }
+export interface LineDraft { edit: Edit; text: string; /** words typed for an open edge case, by class */ words?: Record<string, string> }
 const NO_DRAFT: LineDraft = { edit: null, text: "" };
+// The answers the plan's text asks for. The patterns follow the lines alternativesText (loki-ts/src/plan/alternatives.ts) writes under "## Approaches" and
+// edgeText (loki-ts/src/plan/edge_rules.ts) writes under "## Edge cases"; a row with a rule or "not applicable" does not end in "): open".
+const APPROACH = /^- (A\d+): /;
+const OPEN_CASE = /^- ([a-z_]+) \([^)]*\): open$/;
+export function planChoices(text: string): { approaches: string[]; open: string[] } {
+  const out = { approaches: [] as string[], open: [] as string[] };
+  let at = "";
+  for (const line of text.split("\n")) {
+    if (line.startsWith("## ")) { at = line; continue; }
+    const m = at === "## Approaches" ? APPROACH.exec(line) : at === "## Edge cases" ? OPEN_CASE.exec(line) : null;
+    const list = at === "## Approaches" ? out.approaches : out.open;
+    if (m && !list.includes(m[1]!)) list.push(m[1]!);
+  }
+  return out;
+}
+/** No hooks: the fixture calls it and presses what it draws. */
+export function PlanAnswers({ text, words, onWords, disabled, onSend }: {
+  text: string; words: Record<string, string>; onWords: (words: Record<string, string>) => void; disabled: boolean; onSend: PlanViewProps["onSend"];
+}) {
+  const { approaches, open } = planChoices(text);
+  if (!approaches.length && !open.length) return null;
+  const answer = (cls: string, verb: "rule" | "not applicable"): void => {
+    const said = ONE(words[cls] ?? "");
+    if (disabled || !said) return;
+    void Promise.resolve(onSend({ change: `${verb} ${cls}: ${said}` }, `${verb} ${cls}`)).then((taken) => { if (taken) onWords({ ...words, [cls]: "" }); });
+  };
+  return (
+    <section className="lk-sect lk-read" aria-label="Approaches and edge cases" data-testid="plan-answers">
+      {approaches.length ? <div className="lk-line">{approaches.map((a) => (
+        <Button key={a} disabled={disabled} onClick={() => { void onSend({ change: `pick ${a}` }, `pick ${a}`); }}>Choose {a}</Button>
+      ))}</div> : null}
+      {open.map((cls) => (
+        <form key={cls} className="lk-sect" onSubmit={(e) => { e.preventDefault(); answer(cls, "rule"); }}>
+          <TextField label={`Edge case ${cls}: what must happen, or why it does not apply`} kind="text" maxLength={400} autoComplete="off"
+            value={words[cls] ?? ""} onChange={(e) => onWords({ ...words, [cls]: e.target.value })} />
+          <div className="lk-line">
+            <Button type="submit" disabled={disabled || !ONE(words[cls] ?? "")}>Set rule</Button>
+            <Button kind="plain" disabled={disabled || !ONE(words[cls] ?? "")} onClick={() => answer(cls, "not applicable")}>Not applicable</Button>
+          </div>
+        </form>
+      ))}
+    </section>
+  );
+}
+
 const HASH = /^[a-f0-9]{64}$/;
 const OUTCOME_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
 const opaque = (value: unknown): value is string => typeof value === "string" && OUTCOME_ID.test(value);
@@ -312,9 +359,16 @@ export function goalAgreement(draft: SuccessDraft, owner: string, request_ref: s
   return validOutcome(value, goal_sha256) ? value : null;
 }
 
+/** The success criteria being written, held by the caller so a re-read of the plan does not drop them. */
+type Agreement = { current?: { who: string; goal?: string; defining: boolean; draft: SuccessDraft } };
+const KeptSuccess = createContext<Agreement>({});
+const signedIn = (): string => JSON.stringify([base(), authToken()]);
+
 function SuccessReview({ plan, disabled, busy, phone, onRetry, onGo }: { plan: GoalPlan; disabled: boolean; busy: boolean; phone: boolean; onRetry: () => void; onGo: (words: GoalPlanWords) => void }) {
-  const [defining, setDefining] = useState(false);
-  const [draft, setDraft] = useState(blankSuccess);
+  const kept = useContext(KeptSuccess);
+  const [start] = useState(() => { const k = kept.current; return k && k.who === signedIn() && k.goal === plan.goal_sha256 ? k : undefined; });
+  const [defining, setDefining] = useState(start?.defining ?? false);
+  const [draft, setDraft] = useState(start?.draft ?? blankSuccess);
   const [reviewed, setReviewed] = useState<GoalOutcomeInput | null>(null);
   const [error, setError] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -323,8 +377,11 @@ function SuccessReview({ plan, disabled, busy, phone, onRetry, onGo }: { plan: G
   const assignment = linked?.assignment;
   const assigned = assignment && state === "absent" ? assignedOutcome(plan) : null;
   const approval = planApproval(plan, reviewed ?? undefined);
-  const put = (key: keyof typeof blankSuccess, value: string) => { setDraft(current => ({ ...current, [key]: value })); setError(null); };
-  const cancel = (): void => { heading.current?.focus(); setDefining(false); setReviewed(null); setDraft(blankSuccess); setError(null); };
+  const put = (key: keyof typeof blankSuccess, value: string) => {
+    const next = { ...draft, [key]: value };
+    setDraft(next); setError(null); kept.current = { who: signedIn(), goal: plan.goal_sha256, defining: true, draft: next };
+  };
+  const cancel = (): void => { heading.current?.focus(); setDefining(false); setReviewed(null); setDraft(blankSuccess); setError(null); kept.current = undefined; };
   const review = (): void => {
     if (disabled || state !== "absent" || assignment) return;
     const value = goalAgreement(draft, linked?.owner ?? draft.owner.trim(), linked?.request_ref ?? draft.request_ref.trim(), plan.goal_sha256!);
@@ -379,19 +436,25 @@ function SuccessReview({ plan, disabled, busy, phone, onRetry, onGo }: { plan: G
   </div>;
 }
 
+/** The button that opened a line's form is drawn again when the form closes: the focus goes back to it. */
+function focusAfter(from: Element | null | undefined, selector: string): void {
+  if (from) requestAnimationFrame(() => from.querySelector<HTMLElement>(selector)?.focus());
+}
+
 function Line({ l, edit, text, busy, setEdit, setText, send }: { l: PlanLine; edit: Edit; text: string; busy: boolean; setEdit: (e: Edit) => void; setText: (t: string) => void; send: () => void }) {
   const dropped = l.state === "dropped", mine = edit !== null && edit !== "add" && edit.id === l.id ? edit : null;
+  const close = (from: Element | undefined): void => { focusAfter(from?.closest("li"), `button[aria-label^="${mine?.kind === "drop" ? "Drop" : "Change"} line "]`); setEdit(null); };
   return (
     <li data-testid="plan-line">
       <LineBar state={dropped ? "unchecked" : l.state === "proven" ? "proven" : "not"} />
       <div>
         <span className={dropped ? "lk-f3" : undefined}><b>{l.id}</b> {dropped ? <s>{l.text}</s> : l.text}</span>
         {mine ? (
-          <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setEdit(null); } }}>
+          <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); close(e.currentTarget); } }}>
             <TextField label={mine.kind === "change" ? `New words for ${l.id}` : `Why drop ${l.id}`} kind="text" maxLength={400} value={text} onChange={(e) => setText(e.target.value)} autoComplete="off" autoFocus />
             <div className="lk-line">
               <Button type="submit" kind={mine.kind === "drop" ? "harm" : "quiet"} disabled={busy || !ONE(text)}>{mine.kind === "change" ? "Change the line" : "Drop the line"}</Button>
-              <Button kind="plain" onClick={() => setEdit(null)}>Cancel</Button>
+              <Button kind="plain" onClick={(e) => close(e?.currentTarget)}>Cancel</Button>
             </div>
           </form>
         ) : null}
@@ -407,7 +470,7 @@ function Line({ l, edit, text, busy, setEdit, setText, send }: { l: PlanLine; ed
 }
 
 /** The step, drawn. Five states: reading, could not read, planning again (what was sent stays on the page), nothing waiting (a plan was shown and the build went on), and the plan itself. A goal with no plan shown draws nothing. */
-export function PlanView({ plan, err, loading, now, busy, held, said, sent, onSend, onRetry, onRetain, draft, onDraft }: PlanViewProps) {
+export function PlanView({ plan, err, loading, now, busy, held, said, sent, onSend, onRetry, onRetain, draft, onDraft, reach }: PlanViewProps) {
   const [own, setOwn] = useState(NO_DRAFT);
   const { edit, text } = draft ?? own;
   const put = onDraft ?? ((change: Partial<LineDraft>): void => setOwn((d) => ({ ...d, ...change })));
@@ -476,12 +539,12 @@ export function PlanView({ plan, err, loading, now, busy, held, said, sent, onSe
       {plan.lines.length === 0 ? <p className="lk-f2">The plan has no line to show yet.</p> : <ul className="lk-left" aria-label="The plan, line by line">{plan.lines.map((l) => <Line key={l.id} l={l} edit={edit} text={text} busy={busy || left === "now"} setEdit={setEdit} setText={setText} send={send} />)}</ul>}
       {gone && text ? <div className="lk-sect"><Note>Line {gone.id} is no longer in the plan. You wrote: {text}</Note><Button kind="plain" onClick={() => put(NO_DRAFT)}>Discard</Button></div> : null}
       {edit === "add" ? (
-        <form className="lk-sect lk-read" onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setEdit(null); } }}>
+        <form className="lk-sect lk-read" onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); focusAfter(e.currentTarget.closest("section"), "[data-add-line] button"); setEdit(null); } }}>
           <TextField label="The new line, in your words" kind="text" maxLength={400} value={text} onChange={(e) => setText(e.target.value)} autoComplete="off" autoFocus />
-          <div className="lk-line"><Button type="submit" disabled={busy || left === "now" || !ONE(text)}>Add the line</Button><Button kind="plain" onClick={() => setEdit(null)}>Cancel</Button></div>
+          <div className="lk-line"><Button type="submit" disabled={busy || left === "now" || !ONE(text)}>Add the line</Button><Button kind="plain" onClick={(e) => { focusAfter(e?.currentTarget?.closest("section"), "[data-add-line] button"); setEdit(null); }}>Cancel</Button></div>
         </form>
       ) : null}
-      <div className={phone ? "lk-sect" : "lk-line"}>
+      <div className={phone ? "lk-sect" : "lk-line"} data-add-line="">
         {edit === "add" ? null : <Button full={phone} disabled={busy || left === "now"} onClick={() => { setEdit("add"); setText(""); }}>Add a line</Button>}
       </div>
       {plan.workspace_approval && !hold ? plan.hub_request?.assignment?.receiver_sha256 ?
@@ -490,6 +553,8 @@ export function PlanView({ plan, err, loading, now, busy, held, said, sent, onSe
           <p>Go authorizes edits to the writable repository. The peer stays at its reviewed commit and is used only for integration proof.</p>
           <ReceiverRepositories members={plan.workspace_approval.members} />
         </section> : <WorkspaceReview scope={plan.workspace_approval} assigned={!!plan.hub_request?.assignment?.workspace_sha256} /> : null}
+      {plan.text ? <PlanAnswers text={plan.text} words={(draft ?? own).words ?? {}} onWords={(words) => put({ words })} disabled={busy || left === "now"} onSend={onSend} /> : null}
+      {reach}
       <SuccessReview key={JSON.stringify([plan.revision, plan.goal_sha256, plan.outcome_state, plan.outcome?.id, consentKey(plan)])}
         plan={plan} phone={phone} busy={busy} disabled={busy || left === "now" || live === 0 || (edit !== null && !gone)}
         onRetry={onRetry} onGo={words => onSend(words, "go")} />
@@ -519,6 +584,7 @@ export function PlanStep(props: Parameters<typeof ScopedPlanStep>[0]) {
 
 function ScopedPlanStep({ id, repo, stamp, request, held, waits, onMoved, onSent }: { id: string; repo: string; stamp: string; request?: GoalPlan["hub_request"]; held?: boolean; /** what the goal's own read says: its plan waits for a go */ waits?: boolean; /** told when the plan says something else than that read, or was made again, so the page reads the goal at once and both say the same */ onMoved?: () => void; /** told when a go or a changed line was sent, so the page drops the plan it had read before */ onSent?: () => void }) {
   const [snapshot, setSnapshot] = useState<{ plan: GoalPlan; stamp: string; current: () => boolean } | null>(null), [err, setErr] = useState<PlanViewProps["err"]>(null), [loading, setLoading] = useState(true);
+  const success = useRef<Agreement["current"]>(undefined);
   const [now, setNow] = useState(() => Date.now()), [busy, setBusy] = useState(false), [said, setSaid] = useState<PlanViewProps["said"]>(null), [sent, setSent] = useState<string[]>([]);
   const link = requestKey(request);
   const [line, setLine] = useState(NO_DRAFT);
@@ -595,6 +661,7 @@ function ScopedPlanStep({ id, repo, stamp, request, held, waits, onMoved, onSent
       return sendGoalPlan(id, repo, revision, words);
     }).then((r) => {
       if (!r) return;
+      if ("go" in words) success.current = undefined; // the Hub took it: it must not come back to be sent again
       if (!same()) return;
       if ("go" in words && (words.outcome || words.outcome_id) &&
           (!r.outcome_id || !HASH.test(r.outcome_id) || (words.outcome_id && r.outcome_id !== words.outcome_id)))
@@ -643,12 +710,13 @@ function ScopedPlanStep({ id, repo, stamp, request, held, waits, onMoved, onSent
       what="The Hub did not provide a plan revision. Refresh before sending a decision." action={<Button onClick={again}>Refresh plan</Button>} /></section>
     : <PlanView key={JSON.stringify([plan?.revision ?? plan?.shown?.at ?? stamp, consentKey(plan)])} plan={plan} err={err}
       draft={line} onDraft={(change) => setLine((d) => ({ ...d, ...change }))}
+      reach={plan ? <GoalReach id={id} repo={repo} stamp={`${stamp} ${plan.revision ?? ""}`} /> : undefined}
       loading={(loading || (!plan && !err)) && late} now={now} busy={busy} held={held} said={said} sent={sent} onSend={onSend}
       onRetain={decision => void onRetain(decision)} onRetry={() => {
         decisionFocus.current?.focus(); setSnapshot(null); setLoading(true); setErr(null); again();
       }} />;
   return <div ref={decisionFocus} role="group" aria-label="Plan decision" tabIndex={-1}>
     {busy ? <p role="status">Checking the plan decision.</p> : null}
-    {body}
+    <KeptSuccess.Provider value={success}>{body}</KeptSuccess.Provider>
   </div>;
 }

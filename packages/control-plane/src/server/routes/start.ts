@@ -12,6 +12,8 @@ import { workspaceWriterHeadsDigest, type ProgramComposite } from "../../../../.
 import type { WriterTerminalAuthority, WriterTerminalPin } from "../../../../../loki-ts/src/ship/program_deploy.ts";
 import { parseOnce } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { planText, programModelHash, type ProgramDeps } from "../../../../../loki-ts/src/plan/driver.ts";
+import { agreementText, makeAgreement } from "../../../../../loki-ts/src/plan/agreement.ts";
+import { actorLabel, HUB_SERVICE } from "../actor.ts";
 import type { StartPlan } from "../spawn.ts";
 import { isLoopbackHost } from "../auth.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -29,7 +31,7 @@ import { currentActor } from "../actor.ts";
 import { stoppedFor } from "../stopper.ts";
 import { syncWork } from "../work_index.ts";
 import { checkMany, childEnv, hubEnv, localIssueBatchPin, makeAppFolder, planMany, planStart, registryRepos, runCheck, spawnStart, START_BODY_MAX, spawnWatched, startAnswer, StartRequests, runFlags, type RunOpts, type LocalIssueBatchPin } from "../spawn.ts";
-import { addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo, startFolder, makeRemote, originHasBranch, runFolderOf, webUrl } from "../repos.ts";
+import { accessOf, addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo, startFolder, makeRemote, originHasBranch, runFolderOf, webUrl } from "../repos.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts";
 import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
@@ -1682,7 +1684,11 @@ export function mount(ctx: RouteCtx): void {
     const goal = plan.argv.at(-1) === "--program"; // the CLI's dry run has no goal preview and refuses the flag: the other options are checked, and the answer says so
     const r = await (ctx.checkImpl ?? runCheck)([...(goal ? plan.argv.slice(0, -1).filter((a) => a !== "--hub") : plan.argv), "--dry-run"], plan.cwd, plan.env);
     audit(db, { kind: "run.check", target, result: r.exit === 0 ? "ok" : "failed", detail: `exit ${r.exit}` });
-    return c.json({ ok: r.exit === 0, exit: r.exit, output: goal ? `${r.output}\nA long goal has no preview: Loki plans its parts after you start it. Only the options above were checked.` : r.output });
+    // What the start would be made under, shown before anything is spent. An issue or a file is read at the start, so only a goal given in words is shown here.
+    const at = plan.argv.indexOf("--brief"), words = at >= 0 ? plan.argv[at + 1] : undefined, who = actorLabel();
+    const agreement = words ? makeAgreement({ goal: words, requester: who === HUB_SERVICE ? null : who }) : undefined;
+    const output = goal ? `${r.output}\nA long goal has no preview: Loki plans its parts after you start it. Only the options above were checked.` : r.output;
+    return c.json({ ok: r.exit === 0, exit: r.exit, output: agreement ? `${output}\n\n${agreementText(agreement)}` : output, ...(agreement ? { agreement } : {}) });
   });
   act.post("/v1/runs", handler);
   act.post("/v1/start", handler);
@@ -1700,8 +1706,8 @@ export function mount(ctx: RouteCtx): void {
     const repo = (body as { repo?: unknown } | null)?.repo;
     if (typeof repo !== "string") return refuse(400, "Name the repository as owner/name, then press Add again.");
     const r = await addRepo(db, ctx.ghImpl ?? cloneGh, repo);
-    audit(db, { kind: "repo.add", target: repo.slice(0, 200), result: r.ok ? "added" : "refused", detail: r.ok ? "cloned" : r.error });
-    return r.ok ? c.json({ repo: r.repo, folder: r.folder }) : c.json({ error: r.error }, r.status);
+    audit(db, { kind: "repo.add", target: repo.slice(0, 200), result: r.ok ? "added" : "refused", detail: r.ok ? "cloned" : r.error.replace(/, at .*(?=\. Rename)| The folder is .*$/, "") }); // the folder the two 'press Add again' sentences name stays out of the record
+    return r.ok ? c.json({ repo: r.repo, folder: r.folder, searchable: r.searchable, access: await accessOf(ctx.ghImpl ?? defaultGh, r.repo) }) : c.json({ error: r.error }, r.status);
   });
 
   // GET /v1/repos/remote?source=&run= or ?repo=<folder name>: whether this folder has a repository on a code host. POST {source, run or repo, name}: makes a

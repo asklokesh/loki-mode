@@ -517,6 +517,9 @@ await leg("987 states: the page draws a fresh, a stale and a retired fact with w
   ok(rows.includes("acme/shop It has changed since it was read. Repository on this computer never 1 1 1"), `the source row: ${rows}`);
   ok(!html.includes("javascript:"), "a link that is not https");
   const say = (o: Record<string, unknown>): string => text(draw(KnowledgeView, { ...on, ...o }));
+  // Plant: draw facts.total for a search, which the server counts no further than one page.
+  const full = say({ facts: { ...facts, facts: Array.from({ length: 50 }, (_, i) => fact(`m${i}`, "current")), total: 50 }, words: true, filtered: true });
+  ok(full.includes("50 or more facts match.") && !full.includes("50 facts.") && say({ words: true, filtered: true }).includes("3 facts."), "a full page of a search is told as the total");
   const named = [{ kind: "code", name: "price/api" }, { kind: "code_host", name: "github:stock/api" }, { kind: "code", name: "stock/api" }];
   eq(mineOf("github.com/stock/api", named).map((x: any) => x.name), ["stock/api", "github:stock/api"], "the owner and complete repository name decide which facts appear");
   eq(mineOf("other/api", named), [], "a shared last name is insufficient");
@@ -525,6 +528,7 @@ await leg("987 states: the page draws a fresh, a stale and a retired fact with w
   ok(say({ map, scope: "stock/api" }).includes("1 to review Ambiguous trace service name") && !say({ map, scope: "price/api" }).includes(review.name), "unresolved evidence is distinct and scoped");
   ok(!say({ map: { sources } }).includes("Service dependencies"), "a server with no map is not an empty graph");
   ok(say({ facts: { ...facts, measured: null } }).startsWith("Stale facts given as true not measured The check has not run on this computer."), `never measured: ${say({ facts: { ...facts, measured: null } }).slice(0, 300)}`);
+  ok(say({ sources: [], facts: { ...facts, facts: [], total: 0 } }).includes("Add a repository"), "an empty Knowledge page leads to where a repository is added");
   eq([say({ sources: null, facts: null }), say({ err: { status: 403, message: "x" } }), say({ sources: [], facts: { ...facts, facts: [], total: 0 } }), say({ err: { status: 409, message: "x" } })].map((x) => x.split(". ")[0]!.slice(0, 60)),
     ["Reading what is known", "Not shown from here What Loki knows is read from the compute", "Nothing to learn from yet Loki has not been connected to a f", "Checked too long ago Who may read these sources was checked "], "loading, not allowed, empty, too old");
 });
@@ -613,6 +617,13 @@ await leg("1016 history: a deploy and a rollback are listed under their environm
 await leg("first place: Deploys offers the set-up to who decides, and a local address is a link only on this computer", async () => {
   const { DeploysView, PlacePanel, placeLinesFor } = await view("Deploys.tsx"), { appHref } = await view("AppDoor.tsx");
   const on = { repos: [], err: null, onRetry: () => undefined, noPlace: [{ repo: "github.com/acme/notes", kind: "node" }] };
+  // Plant: leave Hold enabled, or drop the line about a failed read.
+  const again = { ...on, canDecide: true, noPlace: [{ repo: "r", name: "r" }] };
+  const reading = draw(DeploysView, { ...again, earlier: { turn: 1, off: true, failed: null } }), missed = draw(DeploysView, { ...again, earlier: { turn: 1, off: true, failed: "The Hub did not answer." } });
+  ok(/<fieldset disabled=""[^>]*><section[^>]*data-testid="no-place"/.test(reading) && !/<fieldset disabled/.test(draw(DeploysView, again)), "a decision stays on while the page is read again");
+  ok(text(missed).includes("Could not read again: The Hub did not answer. What is shown was read earlier and may be old") && !text(reading).includes("may be old"), "a failed read is not said to leave old figures");
+  // Plant: draw the warning above the tabs while a panel is open too.
+  eq(text(draw(DeploysView, { ...again, open: "app:none", earlier: { turn: 1, off: true, failed: "The Hub did not answer." } })).split("Could not read again").length - 1, 1, "one warning with a panel open");
   const mine = text(draw(DeploysView, { ...on, canDecide: true })), theirs = text(draw(DeploysView, on));
   for (const t of [mine, theirs]) ok(t.includes("Apps with no place yet") && t.includes("acme/notes needs a place to run."), `the part: ${t}`);
   ok(mine.includes("Set up a place on this computer") && !theirs.includes("Set up a place on this computer"), "the press is for who decides");
@@ -834,8 +845,8 @@ await leg("1003 audit: the page and the export hold the same records; a person, 
   h.close();
 });
 await leg("1003 pages: each admin page draws what it changes in plain words; an organisation's admin is offered no new organisation; the audit page names each record's person and action and offers the export", async () => {
-  const { PersonPanel, Access } = await view("Org.tsx");
-  const { RolesTable, Endpoints, RetentionForm, Tenants, Audit, auditFilters, moreOf } = await view("Admin.tsx");
+  const { PersonPanel, Access, Refused } = await view("Org.tsx");
+  const { RolesTable, Endpoints, RetentionForm, Tenants, Tokens, Audit, auditFilters, moreOf } = await view("Admin.tsx");
   const { RunnersView } = await view("Runners.tsx");
   const nothing = async () => undefined, none = () => undefined;
   const admin = { kind: "user", actor: "user:ada@acme", role: "admin", scopes: ["org:admin"] };
@@ -845,7 +856,16 @@ await leg("1003 pages: each admin page draws what it changes in plain words; an 
   const mia = person({});
   has(text(mia), ["Mia", "mia@example.com", "Remove Mia"]);
   ok(/<button[^>]*aria-label="Role of Mia"[^>]*><span[^>]*>Member[:<]/.test(mia), `a role to choose, the one the person has chosen: ${mia.slice(0, 1500)}`);
-  has(text(person({ user_id: "ana", role: "owner", name: null, email: null })), ["ana", "owner. A role like this is kept on the command line"]);
+  // a command a page gives says which store it must run against, or it would read the default file
+  const atStore = "on the Hub's machine, with the same LOKI_CONTROL_DB (or --db) the Hub runs with";
+  has(text(person({ user_id: "ana", role: "owner", name: null, email: null })), ["ana", "owner. A role like this is kept on the command line", `Run this ${atStore}: loki control tenancy member add`]);
+  // the key page's replace sentence; a key is revoked by its button, so no revoke command is written
+  const keys = text(draw(Tokens, { tokens: [] }));
+  ok(/create a replacement with loki control tenancy token create [^.]* on the Hub's machine, with the same LOKI_CONTROL_DB \(or --db\) the Hub runs with\./.test(keys), keys);
+  const { ORG_CLI } = await import(join(UI, "src/lib/model.ts"));
+  for (const [cli, command] of [[ORG_CLI.members, "member add"], [ORG_CLI.tokens, "token create"]]) has(text(draw(Refused, { what: "the list", err: { status: 403 }, cli, retry: none })), ["may not see the list", `Run this ${atStore}: loki control tenancy ${command}`]);
+  const orgSrc = readFileSync(join(ROOT, "packages/control-plane/ui/src/components/Org.tsx"), "utf8");
+  ok(orgSrc.includes('what="the list of people" err={people.err} cli={ORG_CLI.members}') && orgSrc.includes("(d) => <Tokens tokens={d} />, ORG_CLI.tokens)") && orgSrc.includes("<Refused what={what} err={r.err} cli={cli}"), "a refused member list or key list is not given its command");
   // a hold that gives nothing says so, also from a Hub that sends no `waiting`; emptying a hold gives the whole organisation, so it is asked first (red: the form saves at once)
   ok(text(person({ held_to: { teams: ["gone"], named: [], repos: [] } })).includes("so Mia sees no repository.") && !text(mia).includes("sees no repository"), "a hold that gives nothing");
   ok(/if \(widens\) setWiden\(true\);\s+else save\(\);/.test(readFileSync(join(ROOT, "packages/control-plane/ui/src/components/Org.tsx"), "utf8")), "an emptied hold is asked about before it is saved");
@@ -872,6 +892,23 @@ await leg("1003 pages: each admin page draws what it changes in plain words; an 
   ok(moreOf(record).some(([k, v]: string[]) => k === "Repository" && v === "acme/shop"), "the repository of a record");
   has(audit({ records: [record], next_cursor: "x", facets }, { person: "mia" }), ["mia", "run.start", "s/e10-1", "Show older records", "Save as a table"]);
   has(audit({ records: [], next_cursor: null, facets: { people: [], actions: [] } }), ["Nothing has been recorded yet", "Changes made here and by the command line show up in this list."]);
+});
+await leg("organisations: the owner and an organisation's admin are both told the command that takes a repository out, and the store to run it with, on a desk and on a phone", async () => {
+  const { Tenants } = await view("Admin.tsx");
+  const { MEDIA } = await import(join(UI, "src/lib/touch.ts"));
+  const tenants = [{ id: "acme", name: "Acme", owner: false, people: 3, repos: ["acme/shop"] }];
+  const g = globalThis as any, before = g.matchMedia;
+  try {
+    for (const phone of [false, true]) {
+      g.matchMedia = (q: string) => ({ matches: phone && q === MEDIA.phone, addEventListener: () => undefined, removeEventListener: () => undefined });
+      for (const [who, act, lead] of [["owner", async () => [], "From a terminal, run"], ["admin", null, "To take a repository out of an organisation, run"]] as const) {
+        const html = draw(Tenants, { tenants, onAdd: act, onRepo: act, onRemove: act }), said = text(html), at = `${who}, ${phone ? "phone" : "desk"}: ${said}`;
+        eq(html.includes("lk-cards"), phone, `the width drawn, ${at}`);
+        ok(said.includes(`${lead} loki control tenancy org repos &lt;org&gt; --remove owner/name on the Hub's machine, with the same LOKI_CONTROL_DB (or --db) the Hub runs with`), at);
+        ok(said.includes("The command says what stays."), at);
+      }
+    }
+  } finally { g.matchMedia = before; }
 });
 await leg("1003 viewer: a person who is no admin is shown one sentence instead of these pages, and no way to them in the sidebar", async () => {
   const { NotAdmin } = await view("Org.tsx");
@@ -1130,6 +1167,12 @@ await leg("1016 changes: a change across repositories is one card with its order
   ok(!("phase_health" in reply.move), "the CLI log cannot supply trusted service responses");
 });
 
+await leg("Settings names a loki.yaml problem even when the other settings were read", async () => {
+  const st = await view("Settings.tsx");
+  const h = text(draw(st.WhereSettingsView, { a: { sources: [{ key: "base", from: "default" }], errors: ["unknown key bsae"] }, open: false, onToggle: () => undefined }));
+  ok(h.includes("loki.yaml has a problem: unknown key bsae"), "the problem is drawn");
+});
+
 await leg("974 plan: the plan of a waiting goal is lines to change or drop, a time left and one Go; each state has its own sentence; nothing is drawn when nothing waits", async () => {
   const ps = await view("PlanStep.tsx"), now = Date.parse("2026-12-21T12:00:00Z"), until = (sec: number) => new Date(now + sec * 1000).toISOString();
   eq([ps.leftOf(until(612), now), ps.leftOf(until(45), now), ps.leftOf(until(-5), now), ps.leftOf(null, now)], ["10\u00a0min 12\u00a0s", "45\u00a0s", "now", null], "the time left");
@@ -1311,6 +1354,14 @@ await leg("hub fix needs: items over all pages, the total, counts.needs and Wait
   const refused = { verdict: "FAILED", pr: null, hasPr: false, outcome: { command: "claude auth login", ended: "finished", next: "Sign in", label: "FAILED" } };
   ok(waitingOf(refused).waiting.why.startsWith("Your AI provider did not take the sign-in."), "a refused sign-in");
   eq(waitingOf({ ...refused, verdict: "TAMPERED" }).waiting.on, "check", "an edited record comes first");
+  // Plants: routes/work.ts waitingOf or routes/needs.ts signInSteps knowing a refused sign-in by claude's command alone.
+  const { signInNext } = await import("../../../loki-ts/src/engine10/hold_labels.ts"), { signInSteps } = await import(join(CP, "server/routes/needs.ts"));
+  for (const agent of ["opencode", "codex", "gemini"]) {
+    const n = signInNext(agent), run = { who: "you", command: n.command, ended: "finished", next: n.say, label: "FAILED" };
+    ok(waitingOf({ ...refused, outcome: run }).waiting.why.startsWith("Your AI provider did not take the sign-in."), `a refused sign-in of ${agent}`);
+    ok(!signInSteps("then", run).join(" ").includes("claude"), `the steps for ${agent} never name claude's command`);
+  }
+  for (const command of ["opencode auth login", null]) ok(waitingOf({ ...refused, outcome: { ...refused.outcome, command, next: "Sign in or add credit, then start it again" } }).waiting.why.startsWith("Your AI provider did not take the sign-in."), `a refused sign-in of another provider (${command})`);
   // a person of the organisation is told the app's name and never a path of this machine
   h.db.$client.query("update runs set org_id = ? where run_id = 'e10-app'").run(tenancy.ownerOrg(h.db));
   const theirs = await h.ask("GET", "/v1/work", undefined, h.person("bo", "member"));
@@ -1510,7 +1561,7 @@ await leg("hub open settings: the network switch reads and writes /v1/share and 
   ok(put.status === 200 && typeof put.json.restarting === "boolean", `PUT /v1/share: ${put.status}`);
 });
 await leg("hub open settings: Switch on stays disabled until a good test of this draft, and a person's sign-ins name sign out everywhere", async () => {
-  const { CompanyView, formOf, TestResult, SignInsPart } = await view("Org.tsx");
+  const { CompanyView, formOf, TestResult, SignInsPart, InviteDialog, typedDomains } = await view("Org.tsx");
   const read = (o: Record<string, unknown>) => ({ org: "acme", provider: { kind: "oidc", issuer: "https://login.example.com", client_id: "abc", client_secret: "env:S", base_url: "https://loki.example.com", default_role: "member", group_claim: "groups", group_roles: {}, redirect_uri: "https://loki.example.com/auth/callback" }, domains: [], required: false, draft: null, last_test: null, enabled: false, ...o });
   const props = (r: any, o: Record<string, unknown> = {}) => ({ read: r, form: formOf(r), dirty: false, busy: false, confirm: false, onForm: () => undefined, onSave: () => undefined, onTest: () => undefined, onOn: () => undefined, onDomains: () => undefined, onRequire: () => undefined, onConfirm: () => undefined, ...o });
   const none = draw(CompanyView, props(read({})));
@@ -1527,6 +1578,10 @@ await leg("hub open settings: Switch on stays disabled until a good test of this
   const part = text(draw(SignInsPart, { user: "sam", name: "Sam", company: false }));
   ok(part.includes("Sign out everywhere") && part.includes("Make a sign-in link"), "the sign-ins of a person");
   ok(!text(draw(SignInsPart, { user: "sam", name: "Sam", company: true })).includes("Make a sign-in link"), "no link with a company sign-in");
+  const unread = draw(InviteDialog, { org: undefined, company: null, onClose: () => undefined, onDone: () => undefined });
+  ok(text(unread).includes("How people sign in here is not read") && !text(unread).includes("This Hub has no company sign-in") && /aria-disabled="true"/.test(unread), "an unread sign-in is not shown as none");
+  const was = formOf(read({}));
+  ok(typedDomains({ ...was, domains: "acme.example" }, was) === "acme.example" && typedDomains(was, was) === null, "Save keeps the typed domains");
 });
 await leg("hub open settings: browsers signed in show how and when, mark this one, and sign out everywhere asks first", async () => {
   const { SessionsView } = await view("Settings.tsx");
@@ -1591,13 +1646,13 @@ await leg("hands check stop: one signal to the recorded process, none to another
   const d = new Database(":memory:"), heard = join(T, "hands-stop.txt");
   for (const s of readFileSync(join(CP, "../drizzle/0055_proof_asks.sql"), "utf8").split("--> statement-breakpoint")) d.run(s);
   writeFileSync(heard, "");
-  const child = Bun.spawn(["bash", "-c", `trap 'echo x >> "${heard}"' INT; while :; do sleep 0.1; done`, "loki", "app-proof", "run", "e10-stop"], { stdout: "ignore", stderr: "ignore" });
+  const child = Bun.spawn(["bash", "-c", `trap 'echo x >> "${heard}"' INT; echo ready; exec >/dev/null; while :; do sleep 0.1; done`, "loki", "app-proof", "run", "e10-stop"], { stdout: "pipe", stderr: "ignore" });
   const add = (id: string, org: string, run: string, pid: number) => d.query(`insert into proof_asks (id, org_id, source_id, run_id, state, where_at, "by", asked_at, pid) values (?, ?, 's', ?, 'running', 'here', 'sam', '2026-12-24T00:00:00.000Z', ?)`).run(id, org, run, pid);
   const at = (id: string) => (d.query("select state, note from proof_asks where id = ?").get(id) as { state: string; note: string | null });
   try {
     add("a", "acme", "e10-stop", child.pid);
     add("b", "acme", "e10-other", process.pid);
-    await Bun.sleep(300);
+    await child.stdout.getReader().read(); // its trap is set; a child that exits first ends this wait too
     eq(endChecks(d, "beta"), [], "another organisation");
     eq(at("a").state, "running", "another organisation's check goes on");
     eq([endChecks(d, "acme"), endChecks(d, null)], [[], []], "reached");
@@ -1619,6 +1674,58 @@ await leg("hands check card: no button when nothing can be started, and no word 
   eq(card([]), "", "a check nobody here can start and that never ran draws nothing"); // plant: AppProof.tsx draws the line of a check with an empty `can`
   ok(text(card(["start"])).includes("Check it in the running app"), "the button");
   ok(!readFileSync(join(CP, "server/routes/proof_page.ts"), "utf8").includes("in its folder"), "no road to a terminal");
+});
+await leg("left hub screens: the added person, the handed goal, the plan's limit, a Hub without the links route, and the endpoints heading", async () => {
+  const { InviteDialog, PersonGoal } = await view("Org.tsx"), { PlanText } = await view("AppDoor.tsx"), { notServed } = await view("JourneyLinks.tsx") as { notServed: (s: number, c?: string) => boolean }, { Endpoints } = await view("Admin.tsx");
+  const none = (): undefined => undefined;
+  // plant: InviteDialog promises the company sign-in with no condition
+  ok(text(draw(InviteDialog, { org: undefined, company: true, onClose: none, onDone: none })).includes("Where your identity provider adds people here, they are refused until it gives them access too."), "a provisioned sign-in is promised");
+  // plant: PersonGoal names a goal by its repository alone
+  const goal = draw(PersonGoal, { item: { id: "i1", repo: "github.com/acme/shop", state: "queued", updated_at: "2026-12-22T10:00:00Z", request: { by: "user:mia@acme", brief: "Add a Save button\nand more" } }, name: "Mia", others: [], busy: false, onPriority: none, onHandOver: none });
+  ok(goal.includes("Add a Save button") && goal.includes("Hand acme/shop: Add a Save button to") && !goal.includes("and more"), "two goals of one repository look alike");
+  // plant: PlanText drops the exposure sentence
+  const plan = { target: "web", environment: "production", provider: "x", commit: "4f1c2ab9d0e8", keys_from: "", ok: true, changes: [], note: "", tried: { adapter: "x", mark: "not run", words: "", against: null, checked_at: null }, exposure: "A limited stage of 5 percent, which this provider cannot enforce." };
+  ok(text(draw(PlanText, { plans: [plan] })).includes(plan.exposure), "the exposure limit is not shown");
+  // plant: JourneyLinks says "not allowed" for every 404
+  eq([notServed(404), notServed(404, "route_not_served"), notServed(404, "repo_not_found"), notServed(403)], [true, true, false, false], "which answers draw nothing");
+  // plant: Endpoints heads its part with h2
+  ok(draw(Endpoints, { endpoints: [], onSet: none }).includes("<h3>Places Loki may reach</h3>"), "the heading level");
+});
+await leg("left hub screens: one press for the signer's key reads the route once and saves that reply", async () => {
+  const { signerKey } = await view("WorkDetail.tsx") as { signerKey: (s: string, r: string) => Promise<{ t: string; bad: boolean }> };
+  const g = globalThis as unknown as Record<string, unknown>, was = { fetch: g.fetch, document: g.document };
+  let reads = 0;
+  const saved: string[] = [];
+  g.fetch = async () => { reads++; return new Response(JSON.stringify({ state: "trusted", say: `reply ${reads}`, kid: "k" }), { headers: { "content-type": "application/json" } }); };
+  g.document = { createElement: () => ({ set download(n: string) { saved.push(n); }, click: () => undefined, remove: () => undefined }), body: { appendChild: () => undefined } };
+  try {
+    eq([await signerKey("s", "r1"), reads, saved], [{ t: "reply 1", bad: false }, 1, ["signer-key-r1.jwk"]], "one read, one save"); // plant: signerKey downloads the path a second time
+  } finally { g.fetch = was.fetch; g.document = was.document; }
+});
+
+await leg("a handed goal shows its words and who had it before, and a team's spend links to its runs", async () => {
+  const { HandedGoalRow } = await view("Home.tsx"), { teamRuns } = await view("TeamPools.tsx");
+  const goal = { id: "g", repo: "github.com/acme/api", request: { brief: "Ship the export" }, handover: { from: "bo", by: "ada", at: "2026-12-02T00:00:00Z" } };
+  const shown = text(draw(HandedGoalRow, { goal, passed: [{ from: "al", to: "bo", at: "2026-12-01T00:00:00Z" }, { from: "bo", to: "cy", at: "2026-12-02T00:00:00Z" }, { from: "dee", to: "eve", at: "2026-12-03T00:00:00Z" }] }));
+  ok(shown.includes("Ship the export") && shown.includes("Before that: from al to bo") && !shown.includes("from bo to cy") && !shown.includes("from dee to eve"), shown);
+  ok(text(draw(HandedGoalRow, { goal, passed: "unread" })).includes("Earlier handovers could not be read."), "an unread history says so");
+  eq((teamRuns as (...a: string[]) => string)("core", "2026-12", "2026-12-30", "acme"), "#montrics?period=dates&from=2026-12-01&to=2026-12-30&team=core&org=acme", "the rows of the team's month");
+});
+
+await leg("925: the public page says what the change reaches in counts, with no name or path, and unknown as unknown", async () => {
+  const { publicProof, proofHtml } = await import(join(CP, "server/routes/proof_page.ts"));
+  const proof: any = { run_id: "e10-r1", head_sha: null, url_live: null, lines: [], safety: null, label: "NOT_PROVEN", made_at: "2026-12-20T12:00:00Z" };
+  const reach: any = { systems: null, counts: { units: 3, dependents: null, unread: 1, elsewhere: 2 }, needs_yes: [], unread: [{ kind: "abap", file: "src/secret_name.abap", line: 1, why: "not parsed" }], elsewhere: [], removed: [], units: [], left_out: 0 };
+  const view = publicProof(proof, { label: null, label_version: null }, { app: "acme/shop", folders: [], videos: false, transcript: () => null, reach });
+  const t = text(proofHtml(view, () => null));
+  for (const w of ["Systems: unknown.", "Units the change touches: 3.", "Dependents: unknown.", "Needs a person's yes: unknown.", "Not read", "In what the change reaches: 1."]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  ok(!t.includes("secret_name"), "no path of the repository");
+});
+await leg("versions page: a repository with no version says so, and a person's Start that failed is said", async () => {
+  const { readSay, startSay } = (await view("Estate.tsx")) as any;
+  eq(readSay({ repo: "a/b", facts: [], at: "", failed: true, not_read: "x" }), ["no version read", "The last reading of this repository failed.", "Not read: x"], "the row");
+  eq(startSay({ started: { state: "failed", by: "ada", note: "no room." }, alone: null }), "The last start, by ada, failed: no room.", "a failed start");
+  eq(startSay({ started: { state: "started", by: "ada", note: null } }), null, "a start that opened says nothing");
 });
 
 console.log(out.join("\n"));

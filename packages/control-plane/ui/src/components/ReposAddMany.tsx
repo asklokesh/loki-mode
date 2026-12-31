@@ -19,6 +19,13 @@ const importUnavailable = (e: unknown): boolean => e instanceof HttpError && [40
 const IMPORT_ID = /^km-[a-f0-9]{12}$/;
 const selectionLifetime = 30 * 60_000;
 
+/** Every "Add anyway" choice to send with a new listing: what was pressed here, and what the shown list already holds from before (a reopened list). A row already connected is left out, so a later disconnect holds. */
+function chosenAnyway(rec: ManyRecord, pressed: readonly string[], name?: string): string[] {
+  const kept = rec.rows.filter((r) => (r.state === "to_add" || r.state === "waiting" || r.state === "failed") &&
+    (r.archived || r.fork || r.empty || (r as { again?: boolean }).again) && !r.why?.startsWith("connected, but not read")).map((r) => r.name);
+  return [...new Set([...pressed, ...kept, ...(name ? [name] : [])])];
+}
+
 function Table({ rec, busy, done, onAnyway }: { rec: ManyRecord; busy: boolean; done: boolean; onAnyway: (name: string) => void }) {
   const [all, setAll] = useState(false);
   const rows = orderRows(rec.rows), shown = all ? rows : rows.slice(0, SHOWN);
@@ -34,7 +41,7 @@ function Table({ rec, busy, done, onAnyway }: { rec: ManyRecord; busy: boolean; 
   ];
   return (
     <div className="lk-sect">
-      <div className="lk-scroll" tabIndex={0} aria-label="The repositories listed, and what Loki will do with each">
+      <div className="lk-scroll" tabIndex={0} role="region" aria-label="The repositories listed, and what Loki will do with each">
         <DataTable<ManyRecord["rows"][number]> label="The repositories listed, and what Loki will do with each" columns={columns} rows={shown} rowId={(r) => r.name} wrap
           summary={(r) => ({ title: r.name, facts: [DOES[r.state], r.why, r.address].filter(Boolean).join(" · "), right: action(r) })} />
       </div>
@@ -331,7 +338,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       setError(null);
       setPhase("reconciling");
     } else if (fresh && phase !== "done" && left > 0) void go();
-    else void list(where, fresh ? anyway : []);
+    else void list(where, fresh ? chosenAnyway(rec, anyway) : []);
   };
   const primary = unread || phase === "reconciling" ? "Check add progress" : phase === "listing" ? "Listing" : phase === "starting" ? "Requesting add" : phase === "adding" ? "Adding" : fresh && phase !== "done" && left > 0 ? (phase === "stopped" ? `Continue adding ${left}` : tight ? `Go on and add ${left}` : `Add ${left}`) : "Review repositories";
   return (
@@ -368,7 +375,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       {rec && phase !== "listing" ? (
         <div className="lk-sect">
           <p className="lk-say" role="status">{headline(rec, phase === "adding" || unread || phase === "done")}</p>
-          {rec.rows.length === 0 ? <p className="lk-f2 lk-sm">Nothing was listed there. Check the address, and that the sign-in this machine holds may read it.</p> : <Table rec={rec} busy={busy || unread || !fresh} done={phase === "done"} onAnyway={(name) => void list(rec.place, [...new Set([...anyway, name])])} />}
+          {rec.rows.length === 0 ? <p className="lk-f2 lk-sm">Nothing was listed there. Check the address, and that the sign-in this machine holds may read it.</p> : <Table rec={rec} busy={busy || unread || !fresh} done={phase === "done"} onAnyway={(name) => void list(rec.place, chosenAnyway(rec, anyway, name))} />}
           {!fresh ? <p className="lk-f2 lk-sm">These results are for {rec.place}. List the new location before adding repositories.</p> : null}
           {disk && phase !== "done" ? <Note tone={tight ? "warn" : "ok"}>{disk}</Note> : null}
           <p className="lk-f2 lk-sm">{rec.said ? rec.said : "Listed: what this sign-in may read."}</p>

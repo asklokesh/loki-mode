@@ -5,7 +5,7 @@ import "./home-guard.ts";
 // New file: no fixture owned the stage's choice of road. Planted defects to see red: a changed argument for a GitHub origin (P1, P2); the adapter called twice or with
 // another input (P3); a token name outside secretNames in the adapter env (P4); the synchronous push opening an other host's pull request (P5).
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = process.env.ROOT!, D = process.env.PH_T!, HOME = process.env.HOME ?? "";
@@ -73,6 +73,43 @@ check(calls.filter((c) => c.what === "status").length === 1, "P6 the receipt sta
   check(ok1.status === "completed" && up.length === 1 && u["url"] === ok1.data["pr_url"] && u["keepDraft"] === true && /Make a say b/.test(String(u["title"])) && String(u["text"]).includes(`built from ${baseSha.slice(0, 7)}`) && !JSON.stringify(ok1.data).includes("kept its old body"), "P7 an open pull request on another host gets the body and title of the new head", JSON.stringify([up.length, u["title"], u["keepDraft"], String(u["text"]).slice(0, 700), ok1.data["not_proven"]]));
   refuse = true; const no1 = await stage();
   check(no1.status === "completed" && JSON.stringify(no1.data["not_proven"] ?? []).includes("the open pull request kept its old body: the host said no"), "P7b a host that refuses the new text is said in the result", JSON.stringify(no1.data).slice(0, 500));
+}
+
+// What the pull request says about how the change was checked, and a target that moved after the seal. The origin git fetches from is a bare repository
+// here; the host the pull request is opened on stays the stand-in. Planted: pr.ts drops the Checked line; movedSinceSeal returns null; targetRefOf keeps the local branch;
+// the pull request step runs mergeResultCheck on a moved target (P9c).
+{
+  const R = join(D, "moved"), bare = join(D, "moved.git"), runDir = join(R, ".loki/runs/e10-mv"), g = (...a: string[]): string => execFileSync("git", ["-C", R, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" }).trim();
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]); execFileSync("git", ["init", "-q", "-b", "main", R]); mkdirSync(runDir, { recursive: true });
+  writeFileSync(join(R, ".git/info/exclude"), ".loki/\n"); writeFileSync(join(R, "a.txt"), "a\n");
+  const ran = join(D, "ran-in-pr-step"); // a test of the repository that leaves a file behind when anything runs it
+  writeFileSync(join(R, "a.test.ts"), `import { test } from "bun:test";\nimport { writeFileSync } from "node:fs";\ntest("a", () => writeFileSync(${JSON.stringify(ran)}, "ran"));\n`); g("add", "a.txt", "a.test.ts"); g("commit", "-qm", "one"); g("remote", "add", "origin", bare); g("push", "-q", "origin", "main");
+  const baseSha = g("rev-parse", "HEAD"); g("checkout", "-q", "-b", "loki/e10-mv"); writeFileSync(join(R, "a.txt"), "b\n"); g("commit", "-qam", "two");
+  const head = g("rev-parse", "HEAD"), receiptPath = join(runDir, "receipt.json"), holds = `head ${head.slice(0, 12)} merged with main at ${baseSha.slice(0, 12)}`;
+  writeFileSync(receiptPath, JSON.stringify({ run_id: "e10-mv", verdict: "VERIFIED", base_sha: baseSha, head_sha: head, checks: [{ name: "bun:a.test.ts", result: "pass", n: 1 }], not_proven: [],
+    verified_by: { ran: ["1 targeted test file(s)", "no review"], proved_by: "a task check: t" }, proof: { candidates: [{ id: "t", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] },
+    merge_check: { head, target: "main", target_sha: baseSha, state: "same", result: "pass", checks: [], valid_for: `${holds}: a later commit on the head, or a moved main, voids it` } }));
+  let text = "";
+  Object.assign(standIn, { openOrUpdatePr: async (a: Record<string, unknown>) => { text = readFileSync(String(a["bodyFile"]), "utf8"); return { ok: true, value: { url: "https://git.standin.test/acme/calc/-/merge_requests/4", existing: false, local: false } }; } });
+  const outputs = () => ({ intake: { base_sha: baseSha, start_branch: "main", task: "Make a say b" }, verify: { checks: [], changed_files: ["a.txt"] }, seal: { verdict: "VERIFIED", not_proven: [], receipt_path: receiptPath } });
+  const ctx = { runId: "e10-mv", repoDir: R, runDir, branch: "loki/e10-mv", baseSha, headSha: head, pinnedOrigin: origin, provider: "claude", model: "m", noDeep: true, emit: () => undefined, outputs };
+  const events: { type: string; data: Record<string, unknown> }[] = []; ctx.emit = ((type: string, _s: unknown, data: Record<string, unknown>) => { events.push({ type, data }); }) as never;
+  const open = () => pr.runPr(ctx, new AbortController().signal, { pushScriptPath: stub });
+  const still = await open(), before = text;
+  check(still.status === "completed" && before.includes("Checked: not reviewed; proved by a task check: t") && before.includes(`Holds for: ${holds}`) && (still.data["pr_scope"] as { ok?: boolean }).ok !== false, "P8 the pull request says no review ran, what proved the change and what the label holds for", JSON.stringify(still).slice(0, 600) + before.slice(0, 900));
+  g("checkout", "-q", "main"); writeFileSync(join(R, "c.txt"), "c\n"); g("add", "c.txt"); g("commit", "-qm", "main moves"); g("push", "-q", "origin", "main");
+  const tip = g("rev-parse", "HEAD"); g("reset", "-q", "--hard", baseSha); g("checkout", "-q", "loki/e10-mv");
+  const moved = await open(), scope = moved.data["pr_scope"] as { ok?: boolean; reason?: string };
+  check(moved.status === "completed" && moved.data["draft"] === true && scope.ok === false && /target main moved from .* holds only for the old target/.test(scope.reason ?? "") && /did not run the checks again/.test(scope.reason ?? "") && JSON.stringify(moved.data["not_proven"] ?? []).includes("moved from") && !text.includes("## Loki: VERIFIED"), "P9 a target that moved after the seal and cannot be checked again takes the label down", JSON.stringify(moved.data).slice(0, 600));
+  check(!existsSync(ran), "P9c the pull request step runs nothing from the repository on a moved target");
+  const { displayFactsOf } = await import(`${src}/engine10/hold_labels.ts`), later = displayFactsOf(events.filter((e) => e.type === "pr.recheck"), JSON.parse(readFileSync(receiptPath, "utf8")), "VERIFIED");
+  check(later.prScopeOk === false && /moved from/.test(String(later.prScopeReason)), "P9b a later reading of the run keeps the hold", JSON.stringify([later.prScopeOk, later.prScopeReason]));
+  const { mergeResultCheck } = await import(`${src}/engine10/merge_result.ts`), m = await mergeResultCheck(ctx, head, [], false, new AbortController().signal);
+  check(m?.check.target_sha === tip && m.check.not_refreshed === true, "P10 with no pull request base the target is origin's branch, not the stale local one, and it says it was not fetched", JSON.stringify(m));
+  // Planted: the "could not all be run" line removed reads as "no check ran", which the combine step drops beside passing Walls.
+  g("branch", "moved", tip);
+  const cut = await mergeResultCheck({ ...ctx, tests: { detect: async () => ({ runners: ["bun"], tests: [] }) }, outputs: () => ({ intake: { pr_base: { target: "moved" } } }) }, head, [{ name: "bun:a.test.ts" }], true, AbortSignal.abort());
+  check(cut?.check.result !== "pass" && /could not all be run/.test(String(cut?.notes[0])), "P10b checks that were asked for and gave no result on the merge are said so", JSON.stringify(cut));
 }
 
 // A reply that went out while the resolve failed is finished by the next call, on the real GitHub adapter with a stub gh.

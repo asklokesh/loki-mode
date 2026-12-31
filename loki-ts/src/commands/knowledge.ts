@@ -26,6 +26,7 @@ export const LAYER_USAGE = `Across repositories, trackers and documents:
        loki knowledge sources                  what is connected, how fresh it is, who owns it, which repository calls which
        loki knowledge find <${FIND.join("|")}> <words> [--source <name>] [--limit <n>] [--all] [--as <account>] [--run-as <account>]
        loki knowledge fact <text> --at <path>#<symbol> [--source <name>] [--check <command>]   write down a fact, or a rule with a command that shows it holds
+                   [--owner <name>] [--review-by <YYYY-MM-DD>] [--expires <YYYY-MM-DD>]   who answers for it, and the last day a run is given it (refused until the store has these columns)
        loki knowledge confirm <id>             say that a stale fact is still true of the code as it is now
        loki knowledge drift                    documents that no longer match the code
        loki knowledge report [<name>]          what the last sync found different in who can read what
@@ -49,7 +50,7 @@ interface Parsed {
   flags: Map<string, string[]>;
   bad: string | null;
 }
-const VALUED = new Set(["--scip", "--traces", "--ttl", "--source", "--limit", "--as", "--run-as", "--at", "--check", "--with", "--org", "--add-anyway"]);
+const VALUED = new Set(["--scip", "--traces", "--ttl", "--source", "--limit", "--as", "--run-as", "--at", "--check", "--with", "--org", "--add-anyway", "--owner", "--review-by", "--expires"]);
 const BARE = new Set(["--json", "--full", "--all", "--watch", "--list", "--yes"]);
 function parse(argv: readonly string[]): Parsed {
   const p: Parsed = { words: [], flags: new Map(), bad: null };
@@ -82,7 +83,7 @@ function answerLines(a: Answer, what: Find): string[] {
   const words = { symbol: "", import: " (in a file that imports the package)", text: what === "text" ? "" : " (text match)" };
   return [
     ...a.code.map((c) => `${c.source} ${c.path}:${c.line}${words[c.match]}${c.text ? `  ${plain(c.text, 160)}` : ""}`),
-    ...a.facts.map((f) => `[${sourceWords({ kind: f.kind, url: f.url, path: null, symbol: null, at: f.date, commit_sha: f.commit, state: f.state }, f.source)}] ${plain(f.title, 160)}\n${f.text === f.title ? "" : `    ${plain(f.text, 400)}\n`}    id ${f.id}${f.why_stale ? `; ${plain(f.why_stale, 200)}` : ""}`),
+    ...a.facts.map((f) => `[${sourceWords({ kind: f.kind, url: f.url, path: null, symbol: null, at: f.date, commit_sha: f.commit, state: f.state }, f.source)}] ${plain(f.title, 160)}\n${f.text === f.title ? "" : `    ${plain(f.text, 400)}\n`}    id ${f.id}${f.why_stale ? `; ${plain(f.why_stale, 200)}` : ""}${f.terms_words ? `; ${f.terms_words}` : ""}`),
     ...(a.code.length + a.facts.length === 0 ? ["Nothing found in what you can read."] : []),
     ...a.notes.map((n) => `Note: ${n}`),
   ];
@@ -239,7 +240,11 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     const source = k.connect(word, { scip: p.flags.get("--scip") ?? [], ...(hours ? { ttl_s: Math.round(Number(hours) * 3600) } : {}), ...(traces ? { traces } : {}) });
     const r = await k.sync(source);
     if (json) out(JSON.stringify(r));
-    else syncLines(r).forEach(out);
+    else {
+      syncLines(r).forEach(out);
+      // a folder name may hold a space or another character a shell reads
+      if (r.ok) out(`Next: loki knowledge find text <words> --source ${/^[\w./@-]+$/.test(source.name) ? source.name : `'${source.name.replaceAll("'", `'\\''`)}'`}`);
+    }
     return r.ok ? 0 : 1;
   }
   if (sub === "sync") {
@@ -277,7 +282,7 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     const s = pick(k, word);
     if (!s) return fail(`no source named ${word ?? "(none given)"}; see: loki knowledge sources`);
     k.remove(s);
-    out(`Removed ${s.name}: its items, its index and its record of who can read it. Nothing outside Loki was changed.${s.kind === "code" ? " It stays disconnected until you add it again with loki knowledge add." : ""}`);
+    out(`Removed ${s.name}: its items, its index and its record of who can read it. Nothing outside Loki was changed.${s.kind === "code" ? " It stays disconnected until you add it again with loki knowledge add, and the Hub drops it from its repository list unless runs name it." : ""}${s.kind === "code" && !s.config.kept ? ` The folder ${s.location} was not touched.` : ""}`);
     return 0;
   }
   if (sub === "find") {
@@ -296,7 +301,7 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     const s = pick(k, flag("--source") ?? process.cwd());
     if (!s || s.kind !== "code") return fail("name a connected repository with --source, or run this in one");
     const rule = flag("--check");
-    const id = addCodeFact(k.store, s, { text: p.words.join(" "), path: at[1]!, symbol: at[2]!, ...(rule ? { check: rule } : {}) });
+    const id = addCodeFact(k.store, s, { text: p.words.join(" "), path: at[1]!, symbol: at[2]!, ...(rule ? { check: rule } : {}), owner: flag("--owner") || null, review_by: flag("--review-by") || null, expires: flag("--expires") || null });
     k.store.audit(LOCAL, "knowledge.fact", id, "ok", p.words.join(" "));
     out(`Written down as ${id}, tied to ${at[2]} in ${at[1]}. It goes stale when that file changes.`);
     return 0;

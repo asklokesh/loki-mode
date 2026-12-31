@@ -10,12 +10,17 @@ import { NOT_MEASURED, costSnapshot, lokiDirExists, lokiDirOf, readJson, session
 import { pidAlive } from "./fleet.ts";
 import { currentLabel } from "../../../../../loki-ts/src/engine10/types.ts";
 import { outcomeOf } from "../../../../../loki-ts/src/features/receipt_dsse.ts";
+import { resultOfRun } from "../../../../../loki-ts/src/util/run_outputs.ts";
+import { hubNow, type HubGauge } from "../hub_health.ts";
 
 type Rec = Record<string, unknown>;
 const isObj = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
 
-export function buildMetricsText(repoDir: string): string {
-  if (!lokiDirExists(repoDir)) return "# loki_up 0\n";
+/** The Hub's own gauges (hub_health.ts): no sample for what is unknown, as for the run gauges. */
+const hubLines = (hub: readonly HubGauge[]): string => hub.map((g) => `# HELP ${g.name} ${g.help}\n# TYPE ${g.name} gauge\n${g.value === null ? `# ${g.name} ${NOT_MEASURED}` : `${g.name} ${g.value}`}\n\n`).join("");
+
+export function buildMetricsText(repoDir: string, hub: readonly HubGauge[] = []): string {
+  if (!lokiDirExists(repoDir)) return `# loki_up 0\n${hubLines(hub)}`;
   const loki = lokiDirOf(repoDir);
   const L: string[] = [];
   const gauge = (name: string, help: string, type: string, samples: string[] | null) => {
@@ -42,7 +47,9 @@ export function buildMetricsText(repoDir: string): string {
     const d = readJson(join(r.dir, "receipt.json"));
     if (!isObj(d)) continue;
     total++;
-    const v = typeof d.verdict === "string" && /^[A-Z_]{1,40}$/.test(d.verdict) ? currentLabel(outcomeOf(d)).toLowerCase() : "unknown";
+    let said = typeof d.verdict === "string" && /^[A-Z_]{1,40}$/.test(d.verdict) ? currentLabel(outcomeOf(d)) : "unknown";
+    if (said === "VERIFIED" || said === "ALREADY_SATISFIED") said = resultOfRun(r.dir, r.id)?.label ?? said; // a proven word the run lowered later is not counted as proven
+    const v = said.toLowerCase();
     byVerdict.set(v, (byVerdict.get(v) ?? 0) + 1);
   }
   gauge("loki_runs_total", "Runs of this repository with a sealed receipt", "gauge", [`loki_runs_total ${total}`]);
@@ -50,12 +57,12 @@ export function buildMetricsText(repoDir: string): string {
 
   const cost = costSnapshot(loki, sessionsElsewhere(repoDir));
   gauge("loki_cost_usd", "Estimated total cost in USD from the per-session efficiency records", "gauge", cost.estimated_cost_usd !== null ? [`loki_cost_usd ${cost.estimated_cost_usd}`] : null);
-  return L.join("\n") + "\n";
+  return L.join("\n") + "\n" + hubLines(hub);
 }
 
 export function mount(ctx: RouteCtx): void {
-  ctx.app.get("/v1/metrics", (c) => {
+  ctx.app.get("/v1/metrics", async (c) => {
     if (!probeAllowed(ctx, c)) return c.json({ error: "loopback only without a token" }, 403);
-    return c.text(buildMetricsText(ctx.repoDir), 200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" });
+    return c.text(buildMetricsText(ctx.repoDir, (await hubNow(ctx)).gauges), 200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" });
   });
 }

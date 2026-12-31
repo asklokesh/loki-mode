@@ -8,6 +8,7 @@ import { offSentence, partsOff, partsOffFile } from "./parts_off.ts";
 import { codeHostTest } from "../integrations/code_hosts.ts";
 import { testNotice } from "./notify.ts";
 import { sessionProblem } from "../ship/ledger.ts";
+import { FACT_KEYS, FACT_TITLES, factLines, factsOf, NOT_STATED, unstated, type PartFacts } from "./part_words.ts";
 
 export type PartKind = "code-host" | "deploy" | "database" | "secrets" | "notices" | "model" | "trigger";
 export type PartMark = "real" | "stand-in" | "not run";
@@ -23,7 +24,7 @@ export const KIND_TITLES: Record<PartKind, string> = {
   trigger: "When work starts by itself",
 };
 
-export interface Part {
+export interface Part extends PartFacts {
   id: string; contract: PartKind; adapter: string; title: string; default: boolean; stand_in: boolean;
   can: string[]; cannot: { call: string; why: string }[]; key_where: string | null; secret_names: string[];
   mark: PartMark; against: string | null; checked_at: string | null; loki_version: string | null;
@@ -37,7 +38,7 @@ const rootOf = (env: NodeJS.ProcessEnv): string => env["LOKI_PARTS_ROOT"] || REP
 function fromFile(root: string, kind: PartKind, file: string, off: string[]): Part {
   const adapter = file.replace(/\.json$/, "");
   const id = `${kind}/${adapter}`;
-  const base: Part = { id, contract: kind, adapter, title: adapter, default: false, stand_in: false, can: [], cannot: [], key_where: null, secret_names: [], mark: "not run", against: null, checked_at: null, loki_version: null, failed: [], removable: false, remove_instead: null, off: off.includes(id) };
+  const base: Part = { id, contract: kind, adapter, title: adapter, default: false, stand_in: false, can: [], cannot: [], key_where: null, secret_names: [], mark: "not run", against: null, checked_at: null, loki_version: null, permissions: [], on_failure: [], resumes: [], stops: [], failed: [], removable: false, remove_instead: null, off: off.includes(id) };
   let j: Record<string, unknown>;
   try {
     const raw = JSON.parse(readFileSync(join(root, "providers", "conformance", kind, file), "utf8")) as unknown;
@@ -58,6 +59,7 @@ function fromFile(root: string, kind: PartKind, file: string, off: string[]): Pa
   const checked = typeof j["checked_at"] === "string" ? j["checked_at"] : null;
   return {
     ...base,
+    ...factsOf(j),
     title: typeof j["title"] === "string" && j["title"] ? j["title"] : adapter,
     default: isDefault,
     stand_in: j["stand_in"] === true,
@@ -101,7 +103,9 @@ export async function testPart(id: string, cwd: string, env: NodeJS.ProcessEnv =
   if (!PART_KINDS.includes(kind as PartKind) || !name) return { id, ok: false, note: `no part is called ${id}; run: loki doctor --parts`, at };
   const part = listParts(env).find((p) => p.id === id);
   if (!part) return { id, ok: false, note: `no part is called ${id}; run: loki doctor --parts`, at };
-  const got = await testOf(id, kind as PartKind, name, cwd, env, at);
+  const tried = await testOf(id, kind as PartKind, name, cwd, env, at);
+  const missing = unstated(part); // said beside the answer; it does not change whether the check passed
+  const got = missing.length ? { ...tried, note: `${tried.note.replace(/[.]$/, "")}. ${NOT_STATED[0]!.toUpperCase()}${NOT_STATED.slice(1)}: ${missing.map((k) => FACT_TITLES[k].toLowerCase()).join(", ")}.` } : tried;
   return part.off && kind !== "notices" ? { ...got, note: `${got.note.replace(/[.]$/, "")}. ${offSentence(id)}` } : got; // a notice test says it itself
 }
 async function testOf(id: string, kind: PartKind, name: string, cwd: string, env: NodeJS.ProcessEnv, at: string): Promise<PartTest> {
@@ -162,6 +166,7 @@ export function renderParts(parts: Part[]): string {
       if (p.can.length) lines.push(wrap(p.can, "      "));
       lines.push(p.cannot.length ? "    It cannot:" : "    It cannot: nothing listed");
       if (p.cannot.length) lines.push(wrap(p.cannot.map((c) => `${c.call}: ${c.why}`), "      "));
+      for (const key of FACT_KEYS) lines.push(`    ${FACT_TITLES[key]}:`, wrap(factLines(p, key), "      "));
       if (p.failed.length) lines.push("    Did not pass:", wrap(p.failed, "      "));
       lines.push("");
     }

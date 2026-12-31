@@ -8,7 +8,8 @@ import { implementCostSplit } from "../../util/cost_breakdown.ts"; // IMPLEMENT-
 import { dirname, join, relative } from "node:path";
 import { closeToSessions, dropWithheld, proofWords, READERS_LEAD, setAside, transcriptFolders, transcriptsOf, withheldFile, withheldPath } from "../../util/withheld.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts"; import { fragmentWriterOn, outOfRepoReask, outOfRepoTests } from "../../project_model/conventions.ts";
-import { loadStandardsPacks, standardsBlock, standardsConfigured, writePackSnapshot } from "../../util/knowledge.ts"; import { standardsEventError } from "../events.ts"; import { lessonsForBrief } from "../../util/pr_lessons.ts"; import { orgKnowledgeBlock } from "../../knowledge/knowledge.ts";
+import { loadStandardsPacks, STD_LIMITS, standardsBlock, standardsConfigured, writePackSnapshot } from "../../util/knowledge.ts"; import { standardsEventError } from "../events.ts"; import { lessonsForBrief } from "../../util/pr_lessons.ts"; import { orgKnowledgeBlock } from "../../knowledge/knowledge.ts";
+import { livePacks } from "../../metrics/improve_loop.ts";
 import { saysUnfinished } from "../types.ts"; import { judgeMayRead, readCosts } from "./xreview.ts"; import { baseMergeBriefBlock, finishBaseMerge, mergedIn, readAgainst } from "../../util/base_guard.ts"; import { outcomesBrief } from "../../util/receipt_record.ts"; import { preflightBriefBlock } from "../../features/issue_preflight.ts"; import { FINISH_LINE, fixedRules, briefRecord, ISSUE_FINISH_LINE, TEXT_FINISH_LINE, issueRunBrief, pinnedTestUpdateEnabled, PLAN_HINT_LEAD, planHintsOn, proveByRunningBlock, thinImplementBrief, thinRoute, contractBlock, CONTRACT_MAX_LINES, repoRulesBlock, type BriefRecord } from "../../e10ext/context.ts"; import { pinnedTestUpdates } from "../../util/test_guard.ts";
 import { fastTierModel } from "../../runner/model_downgrades.ts"; import { resolveClaudeModel, roleModel } from "../../util/claude_model.ts";
 import { untouchedSinceIntake, wordsOnly } from "../../e10ext/preexisting_dirty.ts";
@@ -169,8 +170,8 @@ export const reviewExtraRounds = (env: NodeJS.ProcessEnv = process.env): number 
 /** True while the review findings may still be handed back: handBacks counts the hand-backs that carried review findings. An unmet acceptance line is handed back whatever this says. Pure. */
 export const mayHandBack = (s: { handBacks: number; max: number }): boolean => s.handBacks < s.max;
 /** SEAL-REUSE: the fields of a model read that seal needs to rebuild the review (notes already capped by xreview). */
-export interface ReviewRead { notes: string[]; reasons: string[]; provider: string; reviewed_by?: string; reviewer_model?: string }
-export const readOf = (xr: CrossReview): ReviewRead => ({ notes: xr.notes, reasons: xr.reasons ?? [], provider: xr.provider, ...(xr.reviewed_by ? { reviewed_by: xr.reviewed_by } : {}), ...(xr.reviewer_model ? { reviewer_model: xr.reviewer_model } : {}) });
+export interface ReviewRead { notes: string[]; reasons: string[]; provider: string; reviewed_by?: string; reviewer_model?: string; same_vendor_default?: boolean }
+export const readOf = (xr: CrossReview): ReviewRead => ({ notes: xr.notes, reasons: xr.reasons ?? [], provider: xr.provider, ...(xr.same_vendor_default && xr.provider !== "claude" ? { same_vendor_default: true } : {}),...(xr.reviewed_by ? { reviewed_by: xr.reviewed_by } : {}), ...(xr.reviewer_model ? { reviewer_model: xr.reviewer_model } : {}) });
 /** True when a model review ran in this stage and the tree now differs from the tree the last review read: one more read of reviewedTree..tree is due, and nothing is handed back from it. Pure. */
 export const needsClosingRead = (s: { reviewRan: boolean; tree: string; reviewedTree: string }): boolean => s.reviewRan && s.tree !== s.reviewedTree;
 const UNTRUSTED_INPUT_RULE = "Code that reads untrusted input uses the parser or escaping library this repository already depends on for that format. Hand-written matching of such input is a defect unless the repository has no such dependency; then say so in your reply.";
@@ -199,8 +200,11 @@ const REPRO_LINE = "If the task reports a bug, first add a new test function tha
  *  packs as read now in the run directory, so the after-build check reads what this brief was built from. */
 function standardsBriefFor(ctx: RunContext, taskPaths: string[]): string {
   try {
-    if (!standardsConfigured(ctx.repoDir)) return "";
-    const load = loadStandardsPacks(ctx.repoDir, process.env, undefined, ctx.baseSha), b = standardsBlock(ctx.repoDir, load, taskPaths);
+    const tried = livePacks(ctx.repoDir), configured = standardsConfigured(ctx.repoDir); // packs a person is trying or kept (metrics/improve_loop.ts)
+    if (!configured && !tried.length) return "";
+    const load = configured ? loadStandardsPacks(ctx.repoDir, process.env, undefined, ctx.baseSha) : { packs: [], rejected: [] };
+    for (const p of tried) if (load.packs.length < STD_LIMITS.packs && !load.packs.some((q) => q.name === p.name)) load.packs.push(p); // a configured pack of the same name wins
+    const b = standardsBlock(ctx.repoDir, load, taskPaths);
     writePackSnapshot(ctx.runDir, load);
     for (const r of load.rejected) process.stderr.write(`loki: standards pack ${r.source} rejected: ${r.reason}; the run continues without it\n`);
     if (b.record.dropped.length) process.stderr.write(`loki: standards: ${b.record.dropped.length} applicable rule(s) left out of the brief (cap ${b.record.cap} characters): ${b.record.dropped.slice(0, 5).join(", ")}${b.record.dropped.length > 5 ? ", ..." : ""}\n`);

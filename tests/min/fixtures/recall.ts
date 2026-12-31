@@ -18,7 +18,7 @@ try {
   spawnSync("git", ["init", "-q", repo]);
   spawnSync("git", ["-C", repo, "remote", "add", "origin", "https://github.com/acme/recall.git"]);
   const rr = await import("../../../loki-ts/src/util/repo_record.ts");
-  const { recallCheck, runChecks } = await import("../../../loki-ts/src/util/recall.ts");
+  const { checkRuns, recallCheck, runChecks } = await import("../../../loki-ts/src/util/recall.ts");
   const { computeReceiptHash } = await import("../../../loki-ts/src/engine10/verify_cmd.ts");
   const { signReceipt } = await import("../../../loki-ts/src/util/receipt_signer.ts");
   const record = rr.repoRecord(repo).dir;
@@ -60,8 +60,19 @@ try {
   check("an edited receipt, an unread outcome and a passed check with no proof block are unknown", ids(r.unknown) === "e10-edited,e10-later,e10-noproof,e10-unread" && r.unknown.every((x) => !!x.why && x.held_by === undefined));
   check("an unmerged change and one with no match are in no list", ![...r.held, ...r.nothing, ...r.unknown].some((x) => x.run_id === "e10-closed" || x.run_id === "e10-unmatched"));
   check("a run's checks are its candidate ids and check names", runChecks(repo, "e10-noproof")?.join() === `repo-tests:${WRONG}` && runChecks(repo, "e10-second")?.length === 2 && runChecks(repo, "e10-absent") === null);
+  const byName = await recallCheck(repo, `bun:${WRONG}`);
+  check("the name a receipt shows, runner:path, asks about the same test", !("error" in byName) && ids(byName.held) === ids(r.held) && ids(byName.nothing) === ids(r.nothing));
   const none = await recallCheck(repo, "test/never.test.ts");
   check("a text nothing matches lists only the edited receipt, as unknown", !("error" in none) && none.held.length === 0 && none.nothing.length === 0 && ids(none.unknown) === "e10-edited" && none.complete === r.complete);
+
+  run("e10-timed", { checks: [{ name: "lint", cmd: "l", result: "pass", duration_s: 2.5 }, { name: "types", cmd: "t", result: "fail" }] }, "merged");
+  run("e10-unsigned", { checks: [{ name: "only-unsigned", cmd: "u", result: "pass" }] }, "merged", (x) => { delete x["verification"]; });
+  run("e10-noreceipt", {}, "merged");
+  rmSync(join(record, "runs", "e10-noreceipt", "receipt.json"));
+  const c = (await checkRuns(repo))!;
+  const of = (name: string) => c.runs.filter((x) => x.name === name).map((x) => [x.run_id, x.result, x.seconds, x.pr?.split("#")[0]]);
+  check("a signed receipt's checks are listed with their time, unknown time as null", JSON.stringify([of("lint"), of("types")]) === JSON.stringify([[["e10-timed", "pass", 2.5, "github.com/acme/recall"]], [["e10-timed", "fail", null, "github.com/acme/recall"]]]));
+  check("an unsigned, an edited and a missing receipt are not counted, and said", of("only-unsigned").length === 0 && !c.runs.some((x) => x.run_id === "e10-edited" || x.run_id === "e10-noreceipt") && c.not_read === 3 && c.read === 11);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

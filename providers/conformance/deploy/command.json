@@ -14,5 +14,25 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": true,
-  "remove_instead": null
+  "remove_instead": null,
+  "permissions": [
+    "Whatever your own commands need. They get only the values kept for the deploy step."
+  ],
+  "on_failure": [
+    {
+      "when": "The deploy or rollback command fails: it is not run again, and part of the change may be there.",
+      "then": "held"
+    },
+    {
+      "when": "The health or serving command does not confirm the build: it is asked again, as often as a health address is.",
+      "then": "retried"
+    },
+    {
+      "when": "The new build does not pass its health check: it is held for a person or rolled back, never counted as healthy.",
+      "then": "held"
+    }
+  ],
+  "stops": [
+    "When the serving command does not confirm a rollback, the rollback is not counted as done."
+  ]
 }

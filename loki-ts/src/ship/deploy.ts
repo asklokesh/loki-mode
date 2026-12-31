@@ -14,7 +14,8 @@ import { askTargetYes, gate, noYes, targetOf, targetYes } from "./gate.ts";
 import { DEPLOY_HELP } from "./help.ts";
 import { commandOnPath, detectCicd, detectType, provenanceRoot } from "./providers.ts";
 import { CURRENT_RELEASE, envFileVerb, firstInstalledCommand, installHint, isDestructive, NO_STAGED_ROLLOUT, NO_STAGING_COMMAND, optionsForType, rollbackFor, stagedRollout, stagingCommand, type EnvFileVerb, type StagedRollout } from "./adapters/index.ts";
-import type { DeployProvider, DeployResult } from "./providers.ts";
+import type { DeployProvider, DeployRequest, DeployResult } from "./providers.ts";
+import type { TargetSpec } from "./targets.ts";
 import { maskValues } from "./secrets.ts";
 import { sessionProblem, type Environment } from "./ledger.ts";
 import { offSentence, partOff } from "../util/parts_off.ts";
@@ -481,8 +482,76 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
     err("  Record this yourself: a deploy with no record of itself is unevidenced.");
   }
   if (rec && !to) await recordOnChange(dir, rec, env); // a target's deploy is put on its Change by moveTo, with its own statement
+  // The pages of a deploy with no target, read last so a slow or interrupted read loses no record. A target's move reads them in moveTo. A report only,
+  // and only of a build that is still there; filed under this commit only when the address said it serves it.
+  if (!to && rc === 0 && healthStatus !== "FAILED_HEALTH" && !rbAttempted && deployedUrl) {
+    const { untargetedPages } = await import("./after_deploy.ts");
+    for (const l of await untargetedPages({ repoDir: dir, where: `${command.split(" ")[0]!} ${destination || "production"}`, live: deployedUrl, proof: { runDir: dirname(rp), head: auth.head }, build: liveBinding === "VERIFIED" ? anchor : null, env })) out(l);
+  }
   const ended = rc !== 0 ? rc : healthStatus === "FAILED_HEALTH" ? (postRb === "FAILED_HEALTH" ? 5 : 4) : dom.rc !== 0 ? 6 : failed.length ? 4 : 0;
   return { rc: ended, ran: true, url: deployedUrl, unhealthy: healthStatus === "FAILED_HEALTH", tookBack: rbAttempted && rbExit === 0 };
+}
+
+// ---------- the limited stage of a target (TargetSpec.exposure) ----------
+
+/** A provider that can put a build in front of a share of users only. One without `limited` cannot enforce a limit. */
+export type LimitedProvider = DeployProvider & { limited?(r: DeployRequest, percent: number): Promise<DeployResult> };
+export interface LimitedStage { percent: number; policy: NonNullable<ReturnType<typeof trialPolicy>>; url: string }
+/** What the limited stage did, kept with the move. partial: a share of users may still be on this build. full: the full release was sent and was not
+ *  confirmed; absent when it was never sent. */
+export interface LimitedRecord { limit_percent: number; prior: string; loki_id: string; partial: boolean; full?: "not written" | "may have written"; trial: Awaited<ReturnType<typeof observeTrial>> | null }
+
+function unenforceable(target: TargetSpec, provider: LimitedProvider | undefined): string | null {
+  if (!provider?.limited) return `${target.provider} here cannot send only a share of users to a new build`;
+  if (target.pipeline?.image_signer) return "a signed pipeline has no limited run";
+  return null;
+}
+
+/** The sentence a plan and a yes show for a target that declares an exposure limit; null for every other target. */
+export function exposureWords(target: TargetSpec, provider: LimitedProvider | undefined): string | null {
+  if (!target.exposure) return null;
+  const why = unenforceable(target, provider), limit = `Exposure limit ${target.exposure.limit_percent}% of users before production`;
+  return why ? `${limit}: it cannot be enforced (${why}), so nothing is moved to production while the target declares it.`
+    : `${limit}: your pipeline holds the share (action limit, input limit_percent); Loki measures it against a control group before it asks for the full release.`;
+}
+
+/** The limited stage this production move has to pass, why it cannot run, or null when the target declares no limit. `prior` is the build confirmed live in production: the control group. */
+export function limitedStage(target: TargetSpec, provider: LimitedProvider | undefined, commit: string, prior: string | null, env: NodeJS.ProcessEnv): LimitedStage | { refused: string } | null {
+  const x = target.exposure;
+  if (!x) return null;
+  const no = (why: string) => ({ refused: `Target ${target.name} limits a new build to ${x.limit_percent}% of users, and ${why}. Nothing is moved to production.` });
+  const why = unenforceable(target, provider);
+  if (why) return no(why);
+  if (prior === commit) return no("this build is already live in production");
+  if (!prior) return no("no different build is confirmed live in production to compare it with");
+  const url = target.url?.production;
+  if (!url?.startsWith("https:")) return no("the target gives no https production address for the trial monitor to confirm");
+  const policy = trialPolicy(env["LOKI_CANARY_COHORT"] ?? "", target.name);
+  if (!policy) return no("LOKI_CANARY_COHORT gives no valid trial monitor and limits for this target");
+  if (policy.prior !== prior) return no(`LOKI_CANARY_COHORT names another prior build than the one in production (${prior.slice(0, 12)})`);
+  if (policy.max_exposure_bps > Math.floor(x.limit_percent * 100)) return no("LOKI_CANARY_COHORT allows a larger share than that");
+  const window_s = Math.max(policy.window_s, x.window_s ?? 0);
+  if (window_s > 3600) return no("the trial monitor compares at most one hour");
+  return { percent: x.limit_percent, policy: { ...policy, window_s }, url };
+}
+
+/** The limited run, the comparison with the control group, then the full release through the same provider. Anything short of a confirmed full release
+ *  once the limited run may have written is `partial`: not ok, and left for a person. `recheck` reads the authority again after the window. */
+export async function limitedRelease(provider: LimitedProvider, request: DeployRequest, stage: LimitedStage, limitId: string,
+  recheck: () => Promise<string | null>): Promise<{ result: DeployResult; record: LimitedRecord }> {
+  const record: LimitedRecord = { limit_percent: stage.percent, prior: stage.policy.prior, loki_id: limitId, partial: false, trial: null };
+  const stopped = (result: DeployResult, why: string): { result: DeployResult; record: LimitedRecord } => ({ record: { ...record, partial: true },
+    result: { ...result, ok: false, note: `${why} Up to ${stage.percent}% of users may still be on this build.` } });
+  const first = await provider.limited!({ ...request, id: limitId }, stage.percent);
+  if (!first.ok) return first.unsure ? stopped(first, `The limited run is unconfirmed: ${first.note}.`) : { result: first, record };
+  record.trial = await observeTrial(stage.policy, request.commit, stage.url);
+  if (!record.trial.ok) return stopped(first, `Not released to everyone. ${record.trial.reason}`);
+  const why = await recheck();
+  if (why) return stopped(first, `Not released to everyone. ${why}`);
+  const full = await provider.deploy(request);
+  if (full.ok) return { result: full, record };
+  record.full = full.unsure ? "may have written" : "not written";
+  return stopped(full, `The full release was not confirmed: ${full.note}.`);
 }
 
 /** `loki deploy --execute --target NAME`: the same move as `loki deploy to`, with the flags of this command. */

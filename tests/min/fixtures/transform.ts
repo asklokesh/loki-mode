@@ -129,6 +129,9 @@ const uses = (f: string): string[] => jinv.units.find((u: any) => u.files.includ
 res("TF1 Java imports are links: a class, a static member, a whole package; and the Maven dependency is read", uses("app/src/shop/Main.java").join() === "app/src/shop/model/Order.java,app/src/shop/tax/Rates.java,app/src/shop/util/Text.java" && jinv.dependencies[0]?.name === "junit:junit" && jinv.entry_points.some((e: any) => e.path.endsWith("Main.java")), [uses("app/src/shop/Main.java"), jinv.dependencies]);
 res("TF1 Python 2 source and PHP includes are read too", uses("two/old.py").join() === "two/helper.py" && uses("web/index.php").join() === "web/lib/db.php" && jinv.data_stores.some((s: any) => s.kind.startsWith("MySQL")), jinv.units);
 
+const unread = inv.takeInventory(makeRepo({ "big.py": "x = 1\n".repeat(400_000), "app.yaml": "a: \u0000\n", "shop.db": "\u0000" }), "x").not_read.join("; ");
+res("TF1 a source or config file that is too large or holds a NUL byte is named as not read, a database file is not", unread.includes("big.py: larger than") && unread.includes("app.yaml: holds a NUL byte") && !unread.includes("shop.db"), unread);
+
 // ---- TF3 recording ----
 const CASES = [
   ...["ca", "ny"].map((s) => ({ entry: "billing/rates.py:rate", args: [s] })), { entry: "billing/rates.py:rate", args: ["zz"] },
@@ -198,6 +201,22 @@ const picks = (files: string[], env: Record<string, string> = {}): any => cap.ol
 res("TF3 the old code runs on the Python that is named for it", picks(["two/old.py"], { LOKI_MOD_OLD_RUNTIME: two }).python2 === true && picks(["two/helper.py"]).python === "python3" && picks(["two/helper.py"]).python2 === false && /does not run/.test(picks([], { LOKI_MOD_OLD_RUNTIME: "/nowhere/python" }).why));
 const without2 = picks(["two/old.py"]);
 res("TF3 Python 2 source is never recorded on Python 3: a Python 2 is found, or the slice says it needs one", without2.python2 === true || /is Python 2 and no Python 2 is on this machine/.test(without2.why), without2);
+const dead = join(WORK, "dead-python");
+put(dead, { python3: "#!/bin/sh\nexit 127\n" });
+const path = process.env["PATH"];
+process.env["PATH"] = dead;
+const no3 = picks(["two/helper.py"]);
+process.env["PATH"] = path;
+res("TF3 a python3 that does not run is said, not taken for Python 2 source", /python3 does not run/.test(no3.why) && /LOKI_MOD_OLD_RUNTIME/.test(no3.why), no3);
+const shortFor = async (body: string, input: (x: string) => unknown): Promise<string[]> => {
+  const slice = { id: "p", kind: "command", files: ["p.sh"], switched: ["p.sh"], entries: [], runner: "sh", lines: 2, uses: [] };
+  const given = cap.readInputs(slice, ["a", "b", "c", "d", "e"].map((x) => JSON.stringify(input(x))).join("\n"));
+  return (await cap.recordBehaviour({ tree: makeRepo({ "p.sh": `#!/bin/sh\n${body}\n` }), slice, runtime: { python: "python3", python2: false }, given, propose: null })).short_of;
+};
+const onlyReads = await shortFor('cat "$1" > /dev/null', (x) => ({ args: ["./in.txt"], files: { "./in.txt": x } }));
+res("TF3 the input files a program was given are not something it did", onlyReads.some((w) => /see nothing happen/.test(w)), onlyReads);
+const neverRan = await shortFor("echo no module >&2\nexit 1", (x) => ({ args: [x] }));
+res("TF3 a program that fails the same way every time and does nothing is not recorded behaviour", neverRan.some((w) => /was not seen to work/.test(w)), neverRan);
 let briefed: any = null;
 const session = { run: async (o: any) => { briefed = { ...o, holds: execFileSync("find", [".", "-type", "f"], { cwd: o.cwd, encoding: "utf8" }).trim().split("\n").sort() }; writeFileSync(o.outputs[0], '{"entry":"billing/tax.py:total","args":[2.0,"ca"]}\n{"entry":"billing/tax.py:gone","args":[]}\nnot json\n'); return { exit: 0 }; } };
 const taxSlice = rec.readPlan(S, sid).slices.find((s: any) => s.id === "billing_tax");
@@ -597,4 +616,15 @@ res("TF9 a dry run made later does not hide the move that is under way: commands
 const looks = makeRepo({ "m.py": "def f(x):\n    return x\n" });
 for (const tid of ["mod-20261221T000000Z-ffffff", "mod-20261221T000000Z-000000"]) await quiet(() => run.runTransform(opts(looks, { until: "plan" }), { id: tid }));
 res("TF9 of two started in one second the later one is the newest", rec.newestTransform(looks) === "mod-20261221T000000Z-000000", rec.newestTransform(looks));
+{ // what a stop, a held slice and a system nothing moves say
+  const stuckRepo = makeRepo({ "m.py": "def f(x):\n    return x\n" });
+  const first = await quiet(() => run.runTransform(opts(stuckRepo, { until: "capture", casesFile: null }), { propose: () => null, id: "mod-20261222T000000Z-000000" }));
+  res("TF6 a held slice prints the command that goes on", first.r === 1 && first.out.includes(`loki modernize ${stuckRepo} --resume mod-20261222T000000Z-000000`), first.out);
+  const rerun = await quiet(() => run.runTransform(opts(stuckRepo, { until: "plan" }), { id: "mod-20261222T000001Z-000000" }));
+  res("TF9 a new start names the unfinished one first", rerun.out.startsWith("mod-20261222T000000Z-000000 (to a new layout) is not finished"), rerun.out);
+  const abap = makeRepo({ "src/zbill.prog.abap": "REPORT zbill.\n", "src/zbill.prog.xml": "<abapGit/>\n", ".abapgit.xml": "<abapGit/>\n" });
+  const dry = await quiet(() => run.runTransform(opts(abap, { until: "plan" })));
+  res("TF2 a dry run with nothing to move offers no resume and says why", dry.r === 0 && !dry.out.includes("--resume") && dry.out.includes("--assess") && dry.out.includes("there is nothing to cut"), dry.out);
+  res("TF2 the assessment names the system it cannot move", /abap: (\d+ units read|not read, so how many units is unknown); modernize cannot move or size them/.test(dry.out) && !dry.out.includes("(0)"), dry.out);
+}
 void L;

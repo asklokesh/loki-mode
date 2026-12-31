@@ -16,7 +16,7 @@ const RULES: Record<HoldClass, Rule> = {
   "production-data": {
     words: "changes to production data",
     judge: "someone who can judge what a migration does to live data",
-    path: MIGRATION_FILE,
+    get path() { return MIGRATION_FILE; }, // read when used: ./change.ts and this file can load each other
     lines: /\b(alter|drop|truncate)\s+table\b|\bdelete\s+from\b|\bupdate\s+\w+\s+set\b/i,
     asked: /\b(migrat\w+|backfill|schema change|(alter|drop) (the )?(table|column))\b/i,
   },

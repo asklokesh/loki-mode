@@ -138,8 +138,12 @@ export interface SourceControlAdapter {
   setStatus(a: { repoDir: string; sha: string; state: "success" | "failure"; description: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv; context?: string }): Promise<AdapterResult>;
   /** ignore: the names of the statuses that are Loki's own answers, which are not checks of the change. */
   checks(a: HostAsk & { change: string; ignore?: readonly string[] }): Promise<AdapterResult<{ state: "green" | "pending" | "red" | "none"; /** by name, where the host gives names */ red?: string[]; running?: string[] }>>;
-  reviews(a: HostAsk & { change: string }): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string }[]>>;
-  mergeState(a: HostAsk & { change: string }): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; armed?: boolean; draft?: boolean; fork?: boolean; /** the branch it merges into */ base?: string | null }>>;
+  /** id: the host's own name for the review. writes: its author may write on the repository and is no bot; absent or unreadable is no. A host that needs
+   *  a read for each author to say so fills it only when asked (writers). */
+  reviews(a: HostAsk & { change: string; writers?: boolean }): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string; id?: string; writes?: boolean }[]>>;
+  mergeState(a: HostAsk & { change: string }): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; armed?: boolean; draft?: boolean; fork?: boolean; /** the branch it merges into */ base?: string | null;
+    /** true: the host says it cannot merge into its base; false: it says it can. Absent is unknown, never false. */ conflicts?: boolean;
+    /** the host requires the branch to hold its base and it does not. Absent is unknown, never false. */ behind?: boolean }>>;
   branchRules(a: HostAsk & { branch: string }): Promise<AdapterResult<BranchRules>>;
   /** Opt-in GitHub.com operations for signed policy callers only. A mutation
    * correlation ID is not an idempotency key. Never retry an uncertain reply. */

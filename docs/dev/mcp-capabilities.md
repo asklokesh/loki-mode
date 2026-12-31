@@ -1,11 +1,11 @@
-# MCP capability list (the 41 tools of `server.json`)
+# MCP capability list (the 46 tools of `server.json`)
 
 The Loki MCP server is TypeScript: `loki-ts/src/mcp/`, started by `loki mcp` over stdio (or loopback HTTP with `--transport http`). The language-server
 proxy is a second server, `loki mcp lsp` (section at the end). `tests/min/mcp-server.sh` starts the server, lists its tools and checks that the list equals
 `server.json` (`_meta` publisher-provided `tools`), this table and the code registry (`loki-ts/src/mcp/registry.ts`). Add a tool in all four places or the
 test fails.
 
-The table covers the writable stdio server. A read-only server or a server using an agent seat offers only the 18 tools marked yes in the read-only column. Loopback HTTP omits `loki_verify_pr`.
+The table covers the writable stdio server. A read-only server or a server using an agent seat offers only the 21 tools marked yes in the read-only column. Loopback HTTP omits `loki_verify_pr`.
 
 | Tool | Group | Read-only | Backing | Port status |
 |---|---|---|---|---|
@@ -22,14 +22,15 @@ The table covers the writable stdio server. A read-only server or a server using
 | loki_task_queue_update | project | no | the file .loki/state/task-queue.json | kept, lead to decide (no consumer) |
 | loki_state_get | project | yes | .loki/runs/<id>/events.jsonl of engine10 | kept |
 | loki_metrics_efficiency | project | yes | .loki/metrics (tool-usage.jsonl, result-cost-*.json) | kept |
-| loki_complete_task | project | no | .loki/signals/TASK_COMPLETION_CLAIMED and .loki/events.jsonl | kept, lead to decide (no reader) |
-| loki_start_project | project | no | .loki/state/prd.md and project.json | kept |
-| loki_project_status | project | yes | .loki/state/orchestrator.json, project.json, task-queue.json | kept |
+| loki_complete_task | project | no | none: answers one line that names loki_v10_status | removed, name kept |
+| loki_start_project | project | no | none: answers one line that names loki_v10_run | removed, name kept |
+| loki_project_status | project | yes | .loki/state/orchestrator.json, task-queue.json | kept |
 | loki_agent_metrics | project | yes | .loki/metrics/efficiency and token-economics.json | kept, token_economics has no writer |
 | loki_checkpoint_restore | project | no | .loki/state/checkpoints (runner/checkpoint.ts) | kept |
 | loki_quality_report | project | yes | .loki/state/quality-gates.json, council-results.json, metrics/coverage.json | kept, council has no writer |
 | loki_v10_run | run | no | bin/loki | kept |
 | loki_v10_status | run | yes | .loki/runs/<id>/events.jsonl | kept |
+| loki_v10_tell | run | no | `loki answer` for a blocked run, else one direction in the run's .loki/HUMAN_INPUT.md | kept |
 | loki_v10_verify | run | no | bin/loki verify | kept |
 | loki_seal_diff | run | no | bin/loki --seal-existing on a scratch clone | kept |
 | loki_verify_fast | run | no | loki-ts/src/verify/fast.ts, the code of `loki verify --fast` | kept |
@@ -50,6 +51,10 @@ The table covers the writable stdio server. A read-only server or a server using
 | cp_stats | control plane | yes | the Hub read API (LOKI_CONTROL_URL) | kept |
 | cp_cost | control plane | yes | the Hub read API (LOKI_CONTROL_URL) | kept |
 | cp_repos_list | control plane | yes | the Hub read API (LOKI_CONTROL_URL) | kept |
+| loki_work_list | work | yes | the Hub's /v1/work, with this person's sign-in | kept |
+| loki_work_open | work | yes | the Hub's /v1/work/<id> | kept |
+| loki_decisions_list | work | yes | the Hub's /v1/needs | kept |
+| loki_decision_answer | work | no | the Hub's answer route, after the person confirms in the client | kept |
 
 ## Verify a pull request from an MCP client
 
@@ -113,12 +118,11 @@ The count includes tools with limited backing. Each line names the command that 
 1. `loki_task_queue_list`, `loki_task_queue_add`, `loki_task_queue_update` and the `loki://queue/pending` resource read and write `.loki/state/task-queue.json`.
    `grep -rIl "task-queue.json" loki-ts/src autonomy packages/control-plane/src tools scripts providers` finds only these tools (`loki-ts/src/mcp/tools_project.ts`):
    the engine, the commands and the Hub keep no such queue (`loki queue` holds issue refs in another store). A client can use them as a scratch task list; nothing else acts on it.
-2. `loki_complete_task` writes `.loki/signals/TASK_COMPLETION_CLAIMED` and one line in `.loki/events.jsonl`. The same grep for `TASK_COMPLETION_CLAIMED` finds no reader:
-   the loop that stopped on this signal was removed with the legacy loop.
-3. `loki_quality_report` field `council` reads `.loki/state/council-results.json`: no writer exists (`grep -rIl council-results ...` finds only the tool); the `loki council` command is removed. `gates` reads `.loki/state/quality-gates.json`: no writer exists since 13.47.0 (the hook that wrote it was never started by Loki and is gone).
-4. `loki_agent_metrics` field `token_economics` reads `.loki/metrics/token-economics.json`: no writer exists.
-5. `loki_magic_generate`, `loki_magic_update` and `loki_magic_debate` run `loki magic`, a bash command on the Python `magic/` package (class HIDE, "Legacy UI generator" in the registry). `loki_magic_tokens_extract`, `_list`, `_get` and `_stats` are TypeScript and need no Python.
+2. `loki_quality_report` field `council` reads `.loki/state/council-results.json`: no writer exists (`grep -rIl council-results ...` finds only the tool); the `loki council` command is removed. `gates` reads `.loki/state/quality-gates.json`: no writer exists since 13.47.0 (the hook that wrote it was never started by Loki and is gone).
+3. `loki_agent_metrics` field `token_economics` reads `.loki/metrics/token-economics.json`: no writer exists.
+4. `loki_magic_generate`, `loki_magic_update` and `loki_magic_debate` run `loki magic`, a bash command on the Python `magic/` package (class HIDE, "Legacy UI generator" in the registry). `loki_magic_tokens_extract`, `_list`, `_get` and `_stats` are TypeScript and need no Python.
 
+`loki_start_project` and `loki_complete_task`: the first started nothing and nothing read what the second wrote; each name answers one line that points to `loki_v10_run` or `loki_v10_status`.
 Removed: `loki_get_doc_coverage`. It read `.loki/docs/docs-manifest.json`, which no Loki command writes.
 The eight memory tools and the resource `loki://memory/index`: what Loki remembers is the folder `.loki-knowledge/` in the checkout; each old name answers one line that says so.
 `loki_code_search` and `loki_code_search_stats`: they needed a ChromaDB container started by hand. Use `loki_graph_query` for structure, `lsp_workspace_symbols` (`loki mcp lsp`) for names, or the client's own search.
@@ -128,7 +132,6 @@ The eight memory tools and the resource `loki://memory/index`: what Loki remembe
 - `loki_magic_list` and `loki_magic_get` return the entries as objects (the Python tool returned the dataclass repr as a string).
   `loki_magic_update` and `loki_magic_debate` call `loki magic update --name N [--force]` and `loki magic debate N --rounds R`, the flags the command takes; `spec_update` and `personas` are refused with a plain error because the command has no such flag.
 - `loki mcp --yes` and `--` (flags of the Python launcher) are accepted and do nothing, so an older client config still starts the server.
-- `loki_start_project` extracts a PDF or DOCX spec in-process with the same extractor `loki start` uses (the Python tool ran `loki internal spec-text`).
 - The HTTP transport is stateless: a server and transport per request, loopback only, `/mcp`, bearer token from `LOKI_MCP_AUTH_TOKEN`. A request whose Host or Origin is not a loopback name is refused with 403, so a web page cannot reach it.
 
 ## Language-server proxy (`loki mcp lsp`)

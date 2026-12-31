@@ -336,7 +336,7 @@ await leg("P7 only this machine's owner: every goal route refuses another machin
   const writers = declared.filter(([, path]) => /\/(plan-delivery|rehearse|observation|local-correction|regression-example)$/.test(path));
   const regular = declared.filter(x => !writers.includes(x)), routes = regular.filter(([, path]) => !path.startsWith("/v1/programs/assignments"));
   eq(mounted(t), regular.map(([m, x]) => `${m} ${x}`).sort(), "writer delivery is absent on an ordinary Hub");
-  ok(routes.length === 7 && regular.length === 11 && writers.length === 5 && declared.every(x => x[2] === "machine"), "every current goal route is the owner's");
+  ok(routes.length === 9 && regular.length === 13 && writers.length === 5 && declared.every(x => x[2] === "machine"), "every current goal route is the owner's");
   const before = onDisk(p), far = asked().length;
   for (const [m, x] of routes) {
     const at = x.replace(":id", p.id), body = { text: "hello", run_id: "e10-a3" };
@@ -423,6 +423,36 @@ await leg("P6c an open signed miss keeps a finished goal waiting on a person whe
   eq(P.goalBucket({ ...stale, outcome_breach: { miss: "ship-20261230T000001Z-bbbbbb", opened_at: "2026-12-30T00:00:01.000Z" } }), "needs", "retained miss");
 });
 
+await leg("P6e a miss is never read as past: an expired rehearsal, an unread history, a refused recovery file and the page's words all keep it open, and it proposes one repair", async () => {
+  const work = await import(join(CP, "server/routes/work.ts")), { finishedGoalOutcome } = await import(join(CP, "../ui/src/lib/model.ts"));
+  const past = new Date(Date.now() - 1000).toISOString();
+  const rehearsal = { state: "finished", outcome_required: true, repo: "o/r", program_id: "f".repeat(16), ledger: { outcome: { observation: "stale",
+    metric: "errors", target: 0, direction: "decrease", measurement: { scope: "rehearsal", environment: "staging", sha256: "a".repeat(64), value: 3, observed_at: past, expires_at: past } } } };
+  eq([P.goalBucket(rehearsal), work.goalWaits(rehearsal).map((w: any) => w.kind)], ["needs", ["outcome"]], "an expired rehearsal miss still waits");
+  const breach = { miss: "ship-20261230T000001Z-bbbbbb", opened_at: "2026-12-30T00:00:01.000Z", environment: "production" };
+  const gone = { state: "finished", outcome_required: true, repo: "o/r", program_id: "e".repeat(16), ledger: { outcome: { observation: "unavailable" } } };
+  ok(work.goalWaits({ ...gone, outcome_breach: { ...breach, miss: null, unread: true } })[0].why.includes("could not be read"), "an unread history says so");
+  work.refusedReadings.set(`o/r/${gone.program_id}`, "the window starts before the repair");
+  ok(work.goalWaits({ ...gone, outcome_breach: breach })[0].why.includes("The observer's last file was refused"), "a refused recovery file is on the miss card");
+  work.refusedReadings.delete(`o/r/${gone.program_id}`);
+  ok(finishedGoalOutcome({ state: "finished", outcome_required: true, outcome_breach: breach }).sentence.includes("Deploy the repaired change"), "the page says the next action");
+  const { Database } = await import("bun:sqlite"), db = new Database(":memory:");
+  db.run("create table proposals (id text primary key, org_id text, repo text, title text, why text, state text, at text, updated_at text)");
+  db.run("create table signals (id text primary key, org_id text, source text, text text, count int, proposal_id text, stand_in int, at text, key text)");
+  const made = [P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, breach), P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, breach),
+    P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, { ...breach, unread: true })];
+  eq([made, (db.query("select count(*) n from proposals").get() as { n: number }).n, (db.query("select text from signals").get() as { text: string }).text.includes(breach.miss)],
+    [[true, true, false], 1, true], "one repair per miss, none from a history that cannot be read");
+  const later = { ...breach, miss: "ship-20261230T010001Z-cccccc" }, count = () => (db.query("select count(*) n from proposals").get() as { n: number }).n;
+  eq([P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, later), count()], [true, 1], "a later missed window of the same open miss adds no proposal");
+  db.run("update proposals set state = 'rejected'");
+  eq([P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, later), count(), P.repairWaiting(db, "org", "o/r", gone.program_id)], [false, 1, false], "a decided proposal is not offered again, and nothing waits");
+  P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, undefined);
+  eq([P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, later), count()], [false, 1], "a history that is not known closes nothing");
+  P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, null);
+  eq([P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, later), count()], [true, 2], "after a window passed, a new miss is proposed");
+});
+
 await leg("P6d an overdue reading waits for a new one without reading as missed, and a rehearsal reading says so", () => {
   const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
   const goal = (scope: string, ended_at: string, window_seconds: number) => ({ state: "finished", outcome_required: true, ledger: { outcome: { observation: "stale",
@@ -434,6 +464,63 @@ await leg("P6d an overdue reading waits for a new one without reading as missed,
   eq((P.goalOutcomeFinish(goal("deployment", ago(1000), 3600)) as any).reading_due_at, undefined, "the next window has not had time to end");
   const rehearsal = P.goalOutcomeFinish(goal("rehearsal", ago(7_200_000), 3600)) as any;
   eq([rehearsal.reading_due_at, rehearsal.last.rehearsal], [undefined, true], "a rehearsal is labelled and never due");
+});
+
+await leg("P6g the card of an overdue reading claims a miss only when the last value missed, with no open breach returned", async () => {
+  const { goalWaits } = await import(join(CP, "server/routes/work.ts")), ended = new Date(Date.now() - 7_200_000).toISOString();
+  const card = (value: number) => goalWaits({ repo: "card", program_id: "a".repeat(16), state: "finished", outcome_required: true, ledger: { outcome: { observation: "stale",
+    metric: "errors", target: 0, direction: "decrease", window_seconds: 3600, measurement: { scope: "deployment", environment: "staging", sha256: "a".repeat(64), value,
+      ended_at: ended, observed_at: ended, expires_at: ended } } } } as any).map((w: any) => w.why);
+  eq(card(0), ["A new outcome reading is due. The last one no longer counts."], "met: nothing about a miss");
+  eq(card(1), ["A new outcome reading is due. The last one missed the target and no longer counts."], "missed: the card says so");
+});
+
+await leg("P6e Needs you holds one reading card for an overdue production reading and counts it; with an open miss the miss card alone", async () => {
+  const W = await import(join(CP, "server/routes/work.ts"));
+  const d = folder("due/shop"), p = goalIn(d, "Cut order errors."), goal_sha256 = p.rec.spec_sha256; edit(p, { complete: true }); register([d]);
+  const agreement = { goal_sha256, request_ref: "cut-errors", owner: "checkout", metric: "errors", baseline: 1, direction: "decrease", target: 0, window_seconds: 60,
+    observer: { public_key: "e".repeat(64), target: "web", environment: "production", min_samples: 1, max_age_s: 600 } };
+  const h = (c: string) => c.repeat(64), ship = "ship-20261230T000001Z-bbbbbb";
+  const read = async (ago: number) => {
+    const end = Date.now() - ago, at = (ms: number) => new Date(end + ms).toISOString();
+    says(d, p, { state: "finished", goal_sha256, ledger: { outcome: { ...agreement, id: rg.outcomeId(rg.outcomeInput(agreement, goal_sha256)), observation: "stale",
+      measurement: { scope: "deployment", move: ship, target: "web", environment: "production", record: ship, value: 0, samples: 1, generation: 1, sha256: h("a"),
+        started_at: at(-60_000), ended_at: at(0), observed_at: at(0), expires_at: at(600_000), prior_misses: 0, expectation_sha256: rg.outcomeId(rg.outcomeInput(agreement, goal_sha256)),
+        goal_sha256, composite_sha256: h("b"), release_sha256: h("c"), installation_sha256: h("d"), boundary_sha256: h("f") } } } });
+    const t = mk(), goals = await call(t, "GET", "/v1/programs"), goal = goals.json.programs.find((g: any) => g.program_id === p.id);
+    const needs = await call(t, "GET", `/v1/needs?repo=${encodeURIComponent(goal.repo)}`);
+    t.close();
+    return { goal, count: needs.json.count as number,
+      cards: (needs.json.queue as { id: string }[]).map((n) => n.id).filter((id) => id.startsWith(`goal:${p.id}:`)) };
+  };
+  const fresh = await read(30_000), due = await read(7_200_000);
+  eq(fresh.cards, [], "a reading that still counts asks nothing");
+  eq([fresh.count, due.cards, due.count], [0, [`goal:${p.id}:reading`], 1], "one reading card, counted by the badge");
+  const open = { ...due.goal, outcome_breach: { miss: ship, opened_at: "2026-12-30T00:00:01.000Z", environment: "production" } };
+  eq(W.goalWaits(open).map((w: { id: string }) => w.id), [`goal:${p.id}:outcome`], "an open miss shows the miss card only");
+});
+
+await leg("P6f the outcome collector runs only on the Hub of this machine, says a refused file once, and stops when the app closes", async () => {
+  const { outcomeInbox } = await import(join(LK, "ship/program_deploy.ts"));
+  const d = folder("refused/shop"), p = goalIn(d, "Keep checkout fast."); register([d]);
+  const file = outcomeInbox(d, p.id, process.env).path; mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 }); writeFileSync(file, "{}", { mode: 0o620 }); chmodSync(file, 0o620);
+  const realSet = globalThis.setInterval, realClear = globalThis.clearInterval, write = process.stdout.write;
+  const ticks: (() => void)[] = [], timers: unknown[] = [], cleared: unknown[] = [], said: string[] = [];
+  globalThis.setInterval = ((f: () => void, ms?: number) => { const t = realSet(f, ms); if (String(f).includes("collecting outcomes failed")) { ticks.push(f); timers.push(t); } return t; }) as typeof setInterval;
+  globalThis.clearInterval = ((t: Parameters<typeof clearInterval>[0]) => { cleared.push(t); realClear(t); }) as typeof clearInterval;
+  try {
+    const away = mk({ loopback: false, token: "owner-secret" });
+    eq(ticks.length, 0, "an app other machines reach runs no collector");
+    away.close();
+    const t = mk();
+    eq(ticks.length, 1, "the app of this machine runs one");
+    process.stdout.write = ((s: string) => { said.push(String(s)); return true; }) as typeof process.stdout.write;
+    for (let i = 0; i < 2; i++) { ticks[0]!(); await Bun.sleep(1500); }
+    process.stdout.write = write;
+    eq(said.filter((s) => s.includes(`outcome of goal ${p.id}:`)).map((s) => s.includes("unsafe observation file")), [true], "said once over two ticks");
+    t.close();
+    ok(cleared.includes(timers[0]), "closing the app stops the timer");
+  } finally { globalThis.setInterval = realSet; globalThis.clearInterval = realClear; process.stdout.write = write; rmSync(file, { force: true }); }
 });
 
 await leg("P7m a production replacement needs a one-use permit digest in its boundary", async () => {
@@ -1082,6 +1169,26 @@ await leg("P16 a goal over several repositories answers every repository and eac
   eq([bad.status, onDisk(p).answers.length], [400, 0], "another folder writes nothing");
   eq((await call(u, "POST", `/v1/programs/${p.id}/answer`, { body: { folder: { name: "lib", dir: lib } } })).status, 200, "the listed folder");
   eq(onDisk(p).answers.map((a: any) => a.text), [`repo lib: ${lib}`], "kept in the record"); t.close(); u.close();
+});
+
+await leg("P16b a paired receiver is Read only on the goal page, and its unmoved commit is Unchanged", async () => {
+  const d = folder("paired/payments"), p = goalIn(d, "Restore the order writers"); register([d]);
+  edit(p, { hub_request: { owner: "owner", request_ref: "checkout-7", assignment: { receiver_sha256: "a".repeat(64) } },
+    workspace_approval: { members: [{ alias: ".", repo: "acme/payments" }, { alias: "orders", repo: "acme/orders" }] } });
+  says(d, p, { counts: {}, acceptance: { proven: 0, total: 0, open: 0, dropped: [], lines: [] }, answers: 0, usd_so_far: null, cost_measured: 0, cost_runs: 0, elapsed_s: null,
+    opened_by: { host: "studio", pid: 1, this_host: true, alive: true } });
+  const t = mk(), r = await call(t, "GET", `/v1/programs/${p.id}`); t.close();
+  eq([r.status, r.json.read_only_repos, r.json.workspace_repos?.map((m: any) => [m.repo, m.access])],
+    [200, ["acme/orders"], [["acme/payments", "change"], ["acme/orders", "read_only"]]], r.text.slice(0, 300));
+  const UI = join(ROOT, "packages/control-plane/ui"), { GoalsView } = await import(join(UI, "src/components/Goals.tsx"));
+  const { renderToStaticMarkup } = await import(join(UI, "node_modules/react-dom/server.js")), { createElement } = await import(join(UI, "node_modules/react/index.js"));
+  // the members of a signed workspace record as workspaceChecks passes them on: the receiver's head is its base
+  const workspace_checks = { checked: true, name: "orders", held: null, observations: [],
+    members: [{ id: "acme/payments", base: "b".repeat(40), head: "d".repeat(40) }, { id: "acme/orders", base: "c".repeat(40), head: "c".repeat(40) }] };
+  const g = { ...r.json, workspace_checks }, read = (data: unknown) => ({ data, error: null, status: 200, loading: false, at: Date.now() });
+  const page = renderToStaticMarkup(createElement(GoalsView, { now: Date.now(), codeOnly: false, back: { href: "#needs", label: "Needs you" },
+    list: read({ read_at: new Date().toISOString(), programs: [g], skipped: [] }), id: g.program_id, one: read(g) }));
+  ok(page.includes("acme/orders: Read only") && !page.includes("acme/payments: Read only") && page.includes("Unchanged: acme/orders<"), page.slice(0, 600));
 });
 
 process.stdout.write(`${out.join("\n")}\n`);

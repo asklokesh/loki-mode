@@ -449,7 +449,6 @@ _NODE_EXEC_TEMPLATE = re.compile(
     r"""\b(?:child_process\.|cp\.)?(?:exec|execSync)\(\s*`[^`]*\$\{"""
 )
 _NODE_CP_FILE = re.compile(r"""\bchild_process\b""")
-_SHELL_INJECTION_PATH_RE = _TLS_FIXTURE_PATH_RE
 
 
 def _shell_rule_applies(rel_path):

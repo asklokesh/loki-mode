@@ -23,6 +23,8 @@ export interface GuardSnapshot {
   tracked: number;
   gitConfig: string;
   hooks: string[];
+  /** Outward symlinks already in the work tree when the session began, path to target: the session did not make them. */
+  links: Record<string, string>;
   backupDir: string;
 }
 
@@ -31,6 +33,19 @@ const git = (cwd: string, args: string[]): string => { try { return safeGit(cwd,
 const gitDir = (cwd: string): string => { const g = git(cwd, ["rev-parse", "--absolute-git-dir"]); return g || join(cwd, ".git"); };
 const listHooks = (gd: string): string[] => { try { return readdirSync(join(gd, "hooks")).filter((f) => !f.endsWith(".sample")).sort(); } catch { return []; } };
 const readSafe = (p: string): string => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
+
+// P12-25: -z gives raw NUL-terminated records; a rename or copy (R/C in either column) carries a second record, its source path.
+function statusRecords(cwd: string): string[] {
+  const rec = (() => { try { return safeGit(cwd, ["status", "--porcelain=v1", "-z", "-uall"]); } catch { return ""; } })().split("\0").filter(Boolean), status: string[] = [];
+  for (let i = 0; i < rec.length; i++) { status.push(rec[i]!); if (/^.[RC]|^[RC]/.test(rec[i]!)) i++; }
+  return status;
+}
+
+/** The target of a symlink that points outside the project, else null. */
+function outwardTarget(root: string, p: string): string | null {
+  const abs = join(root, p);
+  try { return lstatSync(abs).isSymbolicLink() && escapesProject(root, abs) ? readlinkSync(abs) : null; } catch { return null; } // deleted path
+}
 
 /** Capture the state the post-iteration scan compares against. Returns null outside a git repo (scan skipped, never faked). */
 export function beginGuard(cwd: string, backupRoot: string): GuardSnapshot | null {
@@ -41,7 +56,9 @@ export function beginGuard(cwd: string, backupRoot: string): GuardSnapshot | nul
   mkdirSync(backupDir, { recursive: true });
   if (existsSync(join(gd, "config"))) copyFileSync(join(gd, "config"), join(backupDir, "config"));
   const tracked = git(cwd, ["ls-files"]).split("\n").filter(Boolean).length;
-  return { cwd, head, tracked, gitConfig: readSafe(join(gd, "config")), hooks: listHooks(gd), backupDir };
+  const links: Record<string, string> = {};
+  for (const l of statusRecords(cwd)) { const p = l.slice(3), t = outwardTarget(cwd, p); if (t !== null) links[p] = t; }
+  return { cwd, head, tracked, links, gitConfig: readSafe(join(gd, "config")), hooks: listHooks(gd), backupDir };
 }
 
 /** A repo-wide delete: more than half of tracked files gone (and at least 5), or the work tree is empty. */
@@ -63,9 +80,7 @@ export function escapesProject(root: string, linkPath: string): boolean {
 export function scanGuard(s: GuardSnapshot): { violations: Violation[]; deletedPaths: string[]; escapingLinks: string[] } {
   const violations: Violation[] = [];
   const gd = gitDir(s.cwd);
-  // P12-25: -z gives raw NUL-terminated records; a rename or copy (R/C in either column) carries a second record, its source path.
-  const rec = (() => { try { return safeGit(s.cwd, ["status", "--porcelain=v1", "-z", "-uall"]); } catch { return ""; } })().split("\0").filter(Boolean), status: string[] = [];
-  for (let i = 0; i < rec.length; i++) { status.push(rec[i]!); if (/^.[RC]|^[RC]/.test(rec[i]!)) i++; }
+  const status = statusRecords(s.cwd);
   const deletedPaths = status.filter((l) => /^( D|D )/.test(l)).map((l) => l.slice(3));
   if (isRepoDeletion(deletedPaths.length, s.tracked)) violations.push({ kind: "repo-deleted", detail: `${deletedPaths.length} of ${s.tracked} tracked files deleted` });
   if (readSafe(join(gd, "config")) !== s.gitConfig) violations.push({ kind: "git-internals", detail: ".git/config changed" });
@@ -76,8 +91,8 @@ export function scanGuard(s: GuardSnapshot): { violations: Violation[]; deletedP
   for (const l of status) {
     const p = l.slice(3);
     if (p.split("/").includes("..")) { violations.push({ kind: "outside-project", detail: `path escapes project: ${p}` }); continue; }
-    const abs = join(s.cwd, p);
-    try { if (lstatSync(abs).isSymbolicLink() && escapesProject(s.cwd, abs)) { escapingLinks.push(p); violations.push({ kind: "outside-project", detail: `symlink points outside project: ${p}` }); } } catch { /* deleted path */ }
+    const target = outwardTarget(s.cwd, p);
+    if (target !== null && s.links[p] !== target) { escapingLinks.push(p); violations.push({ kind: "outside-project", detail: `symlink points outside project: ${p}` }); }
   }
   return { violations, deletedPaths, escapingLinks };
 }

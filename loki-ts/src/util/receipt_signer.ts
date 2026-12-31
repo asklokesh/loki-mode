@@ -102,7 +102,12 @@ export function loadSigningKey(generate = true): KeyObject | null {
         sweepStaleTmp(dirname(file), new RegExp(`${escapeRegex(basename(file))}\\.[0-9a-f]{12}\\.tmp`)); // a killed generator's key temp, age-judged
         const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`; // random, so a stale temp never blocks creation
         writeFileSync(tmp, generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }), { flag: "wx", mode: 0o600 });
-        try { linkSync(tmp, file); } catch (l) { if ((l as NodeJS.ErrnoException).code !== "EEXIST") throw l; } finally { unlinkSync(tmp); }
+        try { linkSync(tmp, file); } catch (l) {
+          const c = (l as NodeJS.ErrnoException).code;
+          if (c === "EPERM" || c === "ENOTSUP" || c === "EOPNOTSUPP") { // no hard links on this filesystem: an exclusive create, which never replaces a key
+            try { writeFileSync(file, readFileSync(tmp), { flag: "wx", mode: 0o600 }); } catch (w) { if ((w as NodeJS.ErrnoException).code !== "EEXIST") throw w; }
+          } else if (c !== "EEXIST") throw l;
+        } finally { unlinkSync(tmp); }
         pem = readFileSync(file);
       }
     }
@@ -433,9 +438,13 @@ export async function deployAttestCmd(args: readonly string[], env: { takePubkey
 /** The public key for a kid: the local key's public half, or a retired one from LOKI_RECEIPT_RETIRED_PUBKEYS (colon-separated PEM paths). Never creates a key. */
 export function pubFor(kid: unknown, given?: KeyObject): KeyObject | undefined {
   if (given) return kidOf(given) === kid ? given : undefined; // --pubkey: that key only, never the local JWKS
+  return ownPublicKeys().find((k) => kidOf(k) === kid);
+}
+/** The public keys this machine checks receipts with: the active key and the retired ones. Never creates a key. */
+export function ownPublicKeys(): KeyObject[] {
   const active = loadSigningKey(false);
   const pubs = (process.env["LOKI_RECEIPT_RETIRED_PUBKEYS"] ?? "").split(":").map((f) => f.trim()).filter(Boolean).flatMap((f) => {
     try { return [createPublicKey(readFileSync(f))]; } catch { return []; }
   });
-  return [...(active ? [createPublicKey(active)] : []), ...pubs].find((k) => kidOf(k) === kid);
+  return [...(active ? [createPublicKey(active)] : []), ...pubs];
 }

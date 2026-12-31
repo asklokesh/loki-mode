@@ -49,6 +49,8 @@ const evs = [ev(0, "run.started", null, { provider: "claude", model: "haiku" }),
 const ing = await fetch(`${url}/v1/ingest`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ source: "q", run_id: "r1", events: evs }) });
 if (ing.status !== 200) { process.stdout.write(`FAIL setup: ingest ${ing.status} ${await ing.text()}\n`); srv.stop(true); process.exit(0); }
 audit(t.db, { kind: "session.stop", target: "sdk-test", result: "ok" });
+audit(t.db, { kind: "config.write", target: "loki.yaml", result: "updated" });
+audit(t.db, { kind: "config.write", target: "loki.yaml", result: "refused" });
 
 /** Runs a child with the SDK env; its stdout lines are PASS/FAIL legs. */
 async function child(argv: string[], label: string, extraEnv: Record<string, string> = {}): Promise<void> {
@@ -117,6 +119,18 @@ def poll():
     a, b, d = es.poll_events("q:r1"), es.poll_events("r1", since="1"), es.poll_events("q:r1", since="2026-12-08T10:00:01Z")
     return None if (len(a), [e.id for e in b], len(d)) == (4, ["2", "3"], 2) else "got %s %s %s" % (len(a), [e.id for e in b], len(d))
 leg("py: EventStream.poll_events reads /v1 events (after a seq or a timestamp)", poll)
+def poll_fraction():
+    n = len(m.EventStream(c).poll_events("q:r1", since="2026-12-08T10:00:01.500Z"))
+    return None if n == 2 else "got %s events after 10:00:01.500Z" % n
+leg("py: a since with a fraction of a second is compared as a time", poll_fraction)
+def unreachable():
+    try:
+        m.AutonomiClient(base_url="http://127.0.0.1:1").list_runs()
+    except m.AutonomiError as e:
+        return None if e.status_code == 0 else "status %r" % e.status_code
+    return "did not raise"
+leg("py: a Control Plane that does not answer is an AutonomiError", unreachable)
+leg("py: query_audit reads a saved change as done and a refused one as not", lambda: None if sorted(e.success for e in c.query_audit(action="config.write")) == [False, True] else "success %s" % [e.success for e in c.query_audit(action="config.write")])
 leg("py: query_audit reads /v1/audit", lambda: None if any(e.action == "session.stop" for e in c.query_audit()) else "no session.stop entry")
 leg("py: query_audit filters by action and date", lambda: None if len(c.query_audit(action="session.stop")) == 1 and c.query_audit(action="nope") == [] and c.query_audit(end_date="2000-01-01") == [] else "filters ignored")
 leg("py: TaskManager.list_tasks refuses and names list_runs", lambda: refuses(lambda: m.TaskManager(c).list_tasks(), "list_runs()"))
@@ -170,6 +184,7 @@ await leg("ts: a finished run has a status", async () => { const st = (await c.g
 await leg("ts: getRunTimeline maps the run's events", async () => { const e = await c.getRunTimeline("q:r1"); return e.length === 4 && e[0].event_type === "run.started" && e[0].run_id === "q:r1" && e[1].phase === "intake" ? null : JSON.stringify(e).slice(0, 200); });
 await leg("ts: queryAudit reads /v1/audit", async () => (await c.queryAudit()).some((e) => e.action === "session.stop") ? null : "no session.stop entry");
 await leg("ts: queryAudit filters by action and date", async () => (await c.queryAudit({ action: "session.stop" })).length === 1 && (await c.queryAudit({ action: "nope" })).length === 0 && (await c.queryAudit({ end_date: "2000-01-01" })).length === 0 ? null : "filters ignored");
+await leg("ts: queryAudit reads a saved change as done and a refused one as not", async () => (await c.queryAudit({ action: "config.write" })).map((e) => e.success).sort().join() === "false,true" ? null : "wrong success");
 await leg("ts: listTasks refuses and names listRuns", () => refuses(() => c.listTasks(), "listRuns()"));
 await leg("ts: projects refuse and name listRuns", async () => (await refuses(() => c.listProjects(), "listRuns()")) ?? (await refuses(() => c.getProject(1), "listRuns()")) ?? (await refuses(() => c.createProject("p"), "listRuns()")));
 await leg("ts: listRuns(projectId) refuses", () => refuses(() => c.listRuns(1), "omit projectId"));
@@ -260,6 +275,11 @@ const names = (want: Shape, at: string): string[] => (Array.isArray(want) ? name
 const undocumented = contract.routes.flatMap((r) => [...(page.includes(r.path) ? [] : [r.path]), ...(r.path === "/v1/runs/{id}" ? [] : names(r.answer, "").filter((f) => !page.includes(`\`${f}\``)))]);
 if (undocumented.length > 0) fail("docs/api-runs-v1.md names every frozen route and field", undocumented.join(", "));
 else pass("docs/api-runs-v1.md names every frozen route and field");
+// The result word of an audit row is not only `ok`: the page must say so, or a reader takes successes for failures.
+const resultRow = page.split("\n").find((l) => l.startsWith("| `actions[].result` |")) ?? "";
+const unnamed = ["saved", "run.answer", "chat.answer", "HTTP status", "queue.stage", "queue.checkpoint", "queue.finish_receipt"].filter((w) => !resultRow.includes(w));
+if (unnamed.length > 0) fail("docs/api-runs-v1.md says what an audit result holds", unnamed.join(", "));
+else pass("docs/api-runs-v1.md says what an audit result holds");
 
 srv.stop(true);
 process.stdout.write(`${out.join("\n")}\n`);

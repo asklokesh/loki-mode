@@ -5,15 +5,15 @@
 // A sign-in is one row of sso_requests, used once and gone after ten minutes. The browser holds its name in a cookie; the provider carries only the
 // hash of it, so an answer that arrives in another browser, twice, or late is refused.
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gt, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { SAML, ValidateInResponseTo } from "@node-saml/node-saml";
 import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
 import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, inviterStill, isProvisioned, isRequired, lastTest, mayTakeIn, newToHub, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, SETTINGS_UNREADABLE, turnOn, unreadableSettings, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
-import { apiTokens, hubBrowsers, memberships, orgInvites, orgs, ssoRequests, teamRepos, teams, users } from "../../db/schema.ts";
-import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, tokenScopesNow, USER_ID, leftByPerson, leftByRepos, orgRepos, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
+import { apiTokens, hubBrowsers, memberships, orgInvites, orgs, ssoRequests, teamRepos, teams, users, runs } from "../../db/schema.ts";
+import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, tokenScopesNow, USER_ID, leftByPerson, leftByRepos, orgRepos, saveWorkspaceOrgs, storeWorkspaceOrgs, ONE_PLACE, regionPin, regionRefusal, setRegionPin } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit, recordAction } from "../audit.ts";
 import { cameTo, hubAddress, mayMakeSignIn } from "./door.ts";
@@ -301,6 +301,20 @@ export function mount(ctx: RouteCtx): void {
   };
   app.get("/v1/caps/check", (c) => capsAsked(c, c.req.query(), false));
   app.post("/v1/caps/hold", async (c) => capsAsked(c, (await json(c)) ?? {}, true));
+  // ---- where data goes: where the records are kept, and which models the organisation's runs named ----
+  app.get("/v1/org/places", (c) => {
+    const org = orgAsked(c), since = new Date(Date.now() - 30 * 86_400_000).toISOString();
+    const models = db.select({ provider: runs.provider, model: runs.model, runs: sql<number>`count(*)`, last_started_at: sql<string | null>`max(${runs.startedAt})` })
+      .from(runs).where(and(eq(runs.orgId, org), gte(runs.startedAt, since))).groupBy(runs.provider, runs.model).orderBy(runs.provider, runs.model).all()
+      .map((r) => ({ ...r, runs: Number(r.runs) })); // Postgres answers a count as text
+    const hub = (process.env.LOKI_HUB_REGION ?? "").trim() || null;
+    return c.json({ org, store: { says: ONE_PLACE, hub_region: hub, pin: regionPin(db.$client, org), refusal: regionRefusal(db, org) }, models });
+  });
+  app.put("/v1/org/region", async (c) => {
+    const b = await json(c), org = orgAsked(c), region = b?.region;
+    if (!b || (region !== null && typeof region !== "string")) return c.json({ error: "region is a name, or null to take the pin away" }, 400);
+    return change(c, "region.set", org, org, () => { setRegionPin(db, org, region as string | null, actorLabel()); return { pin: regionPin(db.$client, org) }; });
+  });
   // ---- the model endpoints code may be sent to, and the counts of an organisation's own checker models (#997) ----
   app.get("/v1/org/endpoints", (c) => { const org = orgAsked(c); return c.json({ org, ...listEndpoints(db, org), policy: policyFor(db, org) }); });
   app.put("/v1/org/endpoints", async (c) => {
@@ -470,7 +484,8 @@ export function mount(ctx: RouteCtx): void {
       const now = tx.select({ r: memberships.role }).from(memberships).where(and(eq(memberships.orgId, org), eq(memberships.userId, email))).get()?.r;
       if (!mayTakeIn(tx, org, email)) throw new TenancyError(`${email} belongs to another organisation of this Hub`);
       if (!tx.select({ id: users.id }).from(users).where(eq(users.id, email)).get()) createUser(tx, { id: email, email, name, at });
-      if (now !== "owner" && now !== "admin") setMembership(tx, { orgId: org, userId: email, role: "admin", at });
+      // giveRole, not setMembership: a person who was removed is let back in, so the company sign-in takes them again
+      if (now !== "owner" && now !== "admin") giveRole(tx, { orgId: org, userId: email, role: "admin", at });
       return openSession(tx, org, email, "setup", at);
     };
     const request = b?.request_id;
@@ -598,12 +613,14 @@ function mountPages(app: Hono, db: Db): void {
     try {
       const made = db.transaction((t) => {
         const tx = t as unknown as Db;
-        if (!tx.select({ u: memberships.userId }).from(memberships).where(and(eq(memberships.orgId, inv.orgId), eq(memberships.userId, user))).get()) throw new TenancyError("this person no longer has access");
+        const has = tx.select({ r: memberships.role }).from(memberships).where(and(eq(memberships.orgId, inv.orgId), eq(memberships.userId, user))).get();
+        if (!has) throw new TenancyError("this person no longer has access");
         const won = tx.update(orgInvites).set({ usedAt: now.toISOString(), usedBy: user }).where(and(eq(orgInvites.id, inv.id), isNull(orgInvites.usedAt), isNull(orgInvites.revokedAt), gt(orgInvites.expiresAt, now.toISOString()))).returning().all();
         if (won.length === 0) throw new TenancyError("this link was already used, taken back, or is too old");
-        return openSession(tx, inv.orgId, user, "link", now);
+        // the role the person has now, which may differ from the one when the link was made
+        return { token: openSession(tx, inv.orgId, user, "link", now).token, role: has.r };
       });
-      audit(db, { actor: `user:${user}@${inv.orgId}`, kind: "link.use", target: inv.id, result: "ok", detail: `role ${inv.role}`, org: inv.orgId });
+      audit(db, { actor: `user:${user}@${inv.orgId}`, kind: "link.use", target: inv.id, result: "ok", detail: `role ${made.role}`, org: inv.orgId });
       return c.json({ token: made.token }, 200, head);
     } catch (e) {
       if (!(e instanceof TenancyError)) throw e;

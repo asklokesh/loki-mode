@@ -497,6 +497,40 @@ const blocked = (a: App, run: string, repo: string): Promise<Answer> => shipRun(
   delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES;
   a.close();
 }
+// ---- Start it again while something holds it ----
+// Plants: control.ts launch without the halted line; everythingStopped asking the organisation only; retry without the spec file check, or with it below the queue branch.
+{
+  const { localRepos } = await import(`${cp}/db/schema.ts`), { stopNow } = await import(`${cp}/server/stopper.ts`);
+  const went: { argv: string[]; exit: (code: number) => void }[] = [];
+  const { a } = hub({ loopbackOnly: true, startBin: "loki", spawnImpl: async (argv: string[], _cwd: string, exit: (code: number) => void) => { went.push({ argv, exit }); return { pid: 4_100_000 + went.length }; } });
+  const checkout = join(scratch, "again-checkout");
+  mkdirSync(checkout, { recursive: true });
+  execFileSync("git", ["init", "-q", checkout]);
+  process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1";
+  a.db.insert(localRepos).values({ sourceId: "src-red-api", realpath: checkout, name: "api", discoveredAt: "2026-12-01T00:00:00Z" }).run();
+  const again = (run: string): Promise<Answer> => call(a, "POST", `/v1/runs/src-red-api/${run}/retry`, "owner-token", {});
+  const halt = (halted: boolean) => a.db.$client.query("insert into actions (ts, actor, kind, target, result, detail) values (?, 'owner', 'hub.queue_settings', '*', 'ok', ?)").run(new Date().toISOString(), JSON.stringify({ halted, reason: null, max_open: null }));
+  await blocked(a, "e10-again", "red/api");
+  halt(true);
+  const halted = await again("e10-again");
+  say("H1 a halted queue holds a start again on this machine", halted.status === 409 && halted.body.code === "stopped" && went.length === 0, halted);
+  halt(false);
+  await stopNow(a.db.$client, { kind: "run", target: "e10-again", org: null, reason: null, by: "suite", driver: null });
+  const one = await again("e10-again");
+  say("H2 a stop of one run holds its start again", one.status === 409 && one.body.code === "stopped" && went.length === 0, one);
+  const long = `The task is the spec file below (200000 bytes).\nSpec file: ${join(scratch, "gone-spec.md")}\nThe first part`;
+  await call(a, "POST", "/v1/ingest", "owner-token", { source: "src-red-api", run_id: "e10-long", events: [ev("e10-long", 0, "run.started", { origin_repo: "red/api", provider: "claude" }), ev("e10-long", 1, "stage.completed", { task: long }, "intake"), ev("e10-long", 2, "run.completed", { verdict: "FAILED", not_proven: [] })] });
+  const gone = await again("e10-long");
+  say("H3 a long task whose file is gone is not started from its first part", gone.status === 400 && /file holding its task text is gone/.test(gone.body.error ?? "") && went.length === 0, gone);
+  const q = hub({ loopbackOnly: false, queue: true }).a;
+  await call(q, "POST", "/v1/ingest", "owner-token", { source: "src-red-api", run_id: "e10-long", events: [ev("e10-long", 0, "run.started", { origin_repo: "red/api", provider: "claude" }), ev("e10-long", 1, "stage.completed", { task: long }, "intake"), ev("e10-long", 2, "run.completed", { verdict: "FAILED", not_proven: [] })] });
+  const held = await call(q, "POST", "/v1/runs/src-red-api/e10-long/retry", "owner-token", {});
+  const items = (q.db.$client.query("select count(*) n from queue_items").get() as { n: number }).n;
+  say("H3b a Hub with a queue does not queue a long task whose file is gone", held.status === 400 && /file holding its task text is gone/.test(held.body.error ?? "") && items === 0, [held, items]);
+  q.close();
+  delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES;
+  a.close();
+}
 // ---- the owner's phone, on a Hub on one computer ----
 // Plants, not yet planted: app.ts answer route without `far` -> H1; without the service test -> H1b; control.ts actsFromAway without the owner test -> H3; ACT_HERE without stoppedFor -> H6; queue.ts mountStartsHere without refused() -> H5.
 {

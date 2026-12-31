@@ -113,7 +113,7 @@ export function withData(what: string, data: string | null): string | null {
 export const runsHere = (ctx: RouteCtx, line: LineRow, spec: LineSpec): boolean => !outsideOrg(ctx, line) && queueRepo(ctx, line, spec) === null;
 
 /** Starts the work one firing stands for. With the queue on the work becomes a queue item; otherwise this Hub spawns the start itself, for its own organisation only. */
-async function startWork(ctx: RouteCtx, line: LineRow, spec: LineSpec, fid: string, trace: string, watchMs: number, data: string | null = null): Promise<Started> {
+async function startWork(ctx: RouteCtx, line: LineRow, spec: LineSpec, fid: string, trace: string, watchMs: number, data: string | null = null, web = false): Promise<Started> {
   const sqlite = ctx.sqlite ?? ctx.db.$client;
   // which work this is comes from the job's own file alone; a job that names an issue is about that issue, and takes no other words
   const issue = ISSUE_OF.exec(spec.what.trim()), what = issue ? spec.what.trim() : withData(spec.what.trim(), data), via = `job:${line.id}`;
@@ -156,7 +156,7 @@ async function startWork(ctx: RouteCtx, line: LineRow, spec: LineSpec, fid: stri
   const bin = ctx.startBin ?? "loki";
   const plan = planStart({ target: what, repo: dir, ...(fl.budget ? { budget: fl.budget } : {}) }, [ctx.repoDir, dir, ...registryRepos()], bin);
   if (!plan.ok) return refusedStart(plan.error);
-  const env = { ...plan.env, LOKI_TRACE_ID: trace, LOKI_JOB: line.id, LOKI_JOB_FIRING: fid, LOKI_STARTED_BY: `job:${line.name}`, ...(ready ? {} : { LOKI_PR_DRAFT: "1" }) };
+  const env = { ...plan.env, LOKI_TRACE_ID: trace, LOKI_JOB: line.id, LOKI_JOB_FIRING: fid, LOKI_STARTED_BY: `job:${line.name}`, ...(web ? { LOKI_START_ROUTE: "webhook" } : {}), ...(ready ? {} : { LOKI_PR_DRAFT: "1" }) };
   const requests = ctx.requests ?? new StartRequests(null), req = requests.open({ kind: "run.start", target: what.slice(0, 300), cwd: plan.cwd, issues: issue ? [Number(issue[2])] : [], opts: fl.budget ? { budget: fl.budget } : null });
   const onExit = (code?: number | null): void => {
     if (typeof code !== "number" || code === 0) return;
@@ -177,7 +177,7 @@ export async function fireNow(ctx: RouteCtx, id: string, o: { due_at: string; ca
   const { line, spec } = g, fid = firingId(line.id, o.due_at), trace = traceOfFiring(line.id, o.due_at);
   if (!insertFiring(sqlite, { line_id: line.id, org: line.org_id, due_at: o.due_at, fired_at: now.toISOString(), cause: o.cause, by: o.by, late: o.late === true, state: "starting", note: o.note ?? null, trace_id: trace })) return { inserted: false, firing: fid, state: null, note: null, trace_id: trace };
   let r: Started;
-  try { r = await startWork(ctx, line, spec, fid, trace, o.cause === "once" ? ctx.startWatchMs ?? 0 : 0 /* a person who pressed the button gets the first answer */, o.data ?? null); } catch (e) { r = refusedStart(`The start failed: ${(e as Error).message.slice(0, 200)}`); }
+  try { r = await startWork(ctx, line, spec, fid, trace, o.cause === "once" ? ctx.startWatchMs ?? 0 : 0 /* a person who pressed the button gets the first answer */, o.data ?? null, o.cause === "webhook"); } catch (e) { r = refusedStart(`The start failed: ${(e as Error).message.slice(0, 200)}`); }
   updateFiring(sqlite, fid, { state: r.state, ...(r.note ? { note: r.note } : {}), item_id: r.item_id, ...(r.trace ? { trace_id: r.trace } : {}) });
   const say = r.state === "fired" ? `Job ${line.name} started work (${o.cause}).${o.note ? ` ${o.note}` : ""}` : `Job ${line.name} could not start work: ${r.note}`;
   audit(ctx.db, { actor: actorOf(line, o.cause === "webhook" ? null : o.by), kind: "job.fired", target: line.id, result: r.state === "fired" ? "ok" : "refused", org: line.org_id, detail: JSON.stringify({ trace_id: r.trace ?? trace, source: null, run: null, goal: null, work: null, session: null, say }) });

@@ -363,7 +363,7 @@ export const proveStage: Stage = {
     const finish = (): StageResult => { rec.wall_s = Math.round((ctx.clock.now() - t0) / 100) / 10; rec.tree_fp = treeFingerprint(ctx.repoDir, ctx.baseSha); ctx.emit("prove.completed", "prove", { asks: rec.asks.length, proved: rec.asks.filter((a) => a.result === "proved").length, base: rec.base, wall_s: rec.wall_s }); return { status: "completed", data: rec as unknown as Obj }; };
     // A resumed run whose prover already finished reuses its fixed list and scripts (prover.done, written only after the session returned).
     let fixed: { id: string; text: string }[] | null = null;
-    try { const d = JSON.parse(readFileSync(join(dir, "prover.done"), "utf8")) as { asks?: { id: string; text: string }[] }; if (Array.isArray(d.asks) && d.asks.length) { fixed = d.asks; rec.reused = true; } } catch { /* a first run */ }
+    try { const d = JSON.parse(readFileSync(join(dir, "prover.done"), "utf8")) as { asks?: { id: string; text: string }[]; notes?: string[]; iteration_ids?: string[] }; if (Array.isArray(d.asks) && d.asks.length) { fixed = d.asks; rec.reused = true; rec.notes.push(...(d.notes ?? [])); rec.iteration_ids.push(...(d.iteration_ids ?? [])); } } catch { /* a first run */ }
     ctx.emit("prove.started", "prove", { dir: dirRel, budget_s: budgetS, reused: fixed !== null });
     if (!fixed) {
       rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -395,7 +395,7 @@ export const proveStage: Stage = {
       if (edited.length) rec.notes.push(`not proved: the prover changed ${edited.length} file(s) in the tree (put back): ${clean(edited.join(", "), 200)}`);
       if (added.length) rec.notes.push(`prove: the prover's own run left ${added.length} new file(s) in the tree; they were removed: ${clean(added.join(", "), 200)}`);
       if (ps.killed && !existsSync(join(dir, "setup.sh"))) rec.notes.push(`not proved: the prover session was stopped${Number.isFinite(proverS) ? ` at its limit (${proverS}s)` : ""} before it wrote setup.sh`);
-      if (!signal.aborted) writeFileSync(join(dir, "prover.done"), JSON.stringify({ asks: fixed }) + "\n");
+      if (!signal.aborted) writeFileSync(join(dir, "prover.done"), JSON.stringify({ asks: fixed, notes: rec.notes, iteration_ids: rec.iteration_ids }) + "\n");
     }
     const ids = fixed.map((a) => a.id);
     rec.asks = fixed.map((a) => ({ id: a.id, text: a.text, command: `bash ${dirRel}/${askFile(a.id)}`, cmd_line: cmdLineOf(join(dir, askFile(a.id))), head: { exit: "not run", tail: "" }, base: "base not run", result: "not proved", reason: "not run: no stage time was left" }));
@@ -442,21 +442,27 @@ export const proveStage: Stage = {
     const onHead = rec.asks.filter((a) => a.result === "proved").map((a) => a.id);
     if (!onHead.length) rec.base = "base not run: no ask passed on head";
     else if (leftS() < 30 || signal.aborted) rec.base = "base not run: not enough stage time left";
-    else {
-      const { freshBaseCheckout } = await import("../machine.ts"), bdir = freshBaseCheckout(ctx.repoDir, ctx.baseSha);
-      if (!bdir) rec.base = "base not run: no checkout of the base commit could be made";
-      else try {
-        const b = await runPass(bdir, dir, join(dir, "run-base"), onHead, signal, { values: given.values, scriptS, passS: Math.max(1, Math.floor(leftS())), pathAppend, runDir: ctx.runDir });
-        rec.leftovers.push(...b.leftovers);
-        rec.base = b.setup.exit !== 0 ? `base not run: setup failed on base (${b.setup.exit})` : b.skipped ? `base not run: ${b.skipped}` : "run";
-        if (rec.base === "run" || b.cut) for (const id of onHead) { const a = rec.asks.find((x) => x.id === id)!; a.base = b.asks[id]!; const why = a.base.exit === 0 ? ALSO_ON_BASE : a.base.exit === "not run" ? BASE_CUT : null; if (why) { a.result = "not proved"; a.reason = why; } }
-      } finally { rmSync(bdir, { recursive: true, force: true }); try { safeGit(ctx.repoDir, ["worktree", "prune"]); } catch { /* best effort */ } }
-    }
+    else rec.base = await againstBase(ctx, dir, join(dir, "run-base"), rec.asks.filter((a) => a.result === "proved"), rec.leftovers, signal, { values: given.values, scriptS, passS: Math.max(1, Math.floor(leftS())), pathAppend, runDir: ctx.runDir });
     for (const l of rec.leftovers) rec.notes.push(`prove: process ${l.pid} ${l.why}${l.stopped ? "" : " (still alive)"}`);
     return finish();
   },
 };
 export const stage = proveStage;
+
+/** Runs the scripts of these head-passing asks on the base commit, lowers each that also passes there, and returns the record's base line. */
+async function againstBase(ctx: RunContext, dir: string, out: string, asks: ProveAsk[], leftovers: Leftover[], signal: AbortSignal, opts: Parameters<typeof runPass>[5]): Promise<string> {
+  const { freshBaseCheckout } = await import("../machine.ts"), bdir = freshBaseCheckout(ctx.repoDir, ctx.baseSha);
+  if (!bdir) return "base not run: no checkout of the base commit could be made";
+  try {
+    const b = await runPass(bdir, dir, out, asks.map((a) => a.id), signal, opts);
+    leftovers.push(...b.leftovers);
+    const line = b.setup.exit !== 0 ? `base not run: setup failed on base (${b.setup.exit})` : b.skipped ? `base not run: ${b.skipped}` : "run";
+    if (line === "run" || b.cut) for (const a of asks) { a.base = b.asks[a.id]!; const why = alsoOnBase(a); if (why) { a.result = "not proved"; a.reason = why; } }
+    return line;
+  } finally { rmSync(bdir, { recursive: true, force: true }); try { safeGit(ctx.repoDir, ["worktree", "prune"]); } catch { /* best effort */ } }
+}
+/** Why an ask's base run bars it from being proved; null when it failed there or never ran. */
+const alsoOnBase = (a: ProveAsk): string | null => (typeof a.base !== "object" ? null : a.base.exit === 0 ? ALSO_ON_BASE : a.base.exit === "not run" ? BASE_CUT : null);
 
 /** After the verify loop: a fix round, a rule completion or another attempt changed the tree the scripts last ran on. Rerun them on head (no model);
  *  with no time to do so, a note keeps the label below VERIFIED. */
@@ -466,10 +472,17 @@ export async function recheckProve(ctx: RunContext, rec: ProveRecord, leftS: num
   if (fp !== null && fp === rec.tree_fp) return rec;
   if (leftS < 30 || signal.aborted) return { ...rec, notes: [...rec.notes, "not proved: the tree changed after the prove scripts ran (a fix round) and there was no time to run them again"] };
   const dir = withheldFile(ctx.runDir, PROVE_DIR), ids = rec.asks.map((a) => a.id), before = snapshotDiff(ctx.repoDir, ctx.baseSha), round = rec.rounds.length;
-  const p = await runPass(ctx.repoDir, dir, join(dir, `run-${round}`), ids, signal, { values: valuesOf(ctx.repoDir, ctx.runDir).values, passS: Math.max(1, Math.floor(leftS)), pathAppend: readEnvCardFile(ctx.runDir)?.path_appended ?? [], runDir: ctx.runDir });
+  const began = ctx.clock.now(), opts = { values: valuesOf(ctx.repoDir, ctx.runDir).values, pathAppend: readEnvCardFile(ctx.runDir)?.path_appended ?? [], runDir: ctx.runDir };
+  const p = await runPass(ctx.repoDir, dir, join(dir, `run-${round}`), ids, signal, { ...opts, passS: Math.max(1, Math.floor(leftS)) });
   const back = guardTree(ctx.repoDir, ctx.baseSha, before);
-  const asks = rec.asks.map((a) => { const v = headVerdict(p, a.id), onBase = (a.reason === ALSO_ON_BASE || a.reason === BASE_CUT) && v.result === "proved"; const n: ProveAsk = { ...a, head: p.asks[a.id]!, result: onBase ? "not proved" : v.result, reason: onBase ? a.reason : v.reason }; ctx.emit("prove.ask", "prove", { round, id: a.id, text: a.text, exit: n.head.exit, result: n.result, recheck: true }); return n; });
-  return { ...rec, asks, setup: p.setup, endpoints: p.endpoints, leftovers: [...rec.leftovers, ...p.leftovers], rounds: [...rec.rounds, { round, failing: asks.filter((a) => a.result !== "proved").map((a) => a.id) }], tree_fp: treeFingerprint(ctx.repoDir, ctx.baseSha), tree_restored: [...rec.tree_restored, ...back], notes: back.length ? [...rec.notes, `prove: the scripts changed ${back.length} file(s) in the tree; they were put back: ${clean(back.join(", "), 200)}`] : rec.notes };
+  // the base result outlives a failed head run, so it is read from a.base and never from the reason
+  const asks = rec.asks.map((a) => { const v = headVerdict(p, a.id), why = v.result === "proved" ? alsoOnBase(a) : null; return { ...a, head: p.asks[a.id]!, result: why ? "not proved" as const : v.result, reason: why ?? v.reason }; });
+  const unseen = asks.filter((a) => a.result === "proved" && a.base === "base not run"), leftovers = [...rec.leftovers, ...p.leftovers];
+  const left = leftS - (ctx.clock.now() - began) / 1000;
+  let base = rec.base;
+  if (unseen.length) { const line = left >= 30 && !signal.aborted ? await againstBase(ctx, dir, join(dir, `run-base-${round}`), unseen, leftovers, signal, { ...opts, passS: Math.floor(left) }) : "base not run: not enough stage time left"; if (base !== "run") base = line; }
+  for (const n of asks) ctx.emit("prove.ask", "prove", { round, id: n.id, text: n.text, exit: n.head.exit, result: n.result, recheck: true });
+  return { ...rec, asks, base, setup: p.setup, endpoints: p.endpoints, leftovers, rounds: [...rec.rounds, { round, failing: asks.filter((a) => a.result !== "proved").map((a) => a.id) }], tree_fp: treeFingerprint(ctx.repoDir, ctx.baseSha), tree_restored: [...rec.tree_restored, ...back], notes: back.length ? [...rec.notes, `prove: the scripts changed ${back.length} file(s) in the tree; they were put back: ${clean(back.join(", "), 200)}`] : rec.notes };
 }
 
 /** Seal's open notes: one line per unproved ask. Only ever lowers a label; empty outside the stage's scope. A "not run here" line names any service the

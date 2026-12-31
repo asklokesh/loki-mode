@@ -189,7 +189,7 @@ for (const kind of ["gitlab", "forgejo"] as const) for (const r of (await runHos
 
 // registry
 const says = await codeHostSays("/srv/git/r.git");
-say(codeHost("/srv/git/r.git").system === "git" && codeHost("https://github.com/o/r.git").system === "github" && CODE_HOSTS.length === 4, "registry: a remote nobody owns gets plain git, github.com gets github");
+say(codeHost("/srv/git/r.git").system === "git" && codeHost("https://github.com/o/r.git").system === "github" && CODE_HOSTS.length === 6, "registry: a remote nobody owns gets plain git, github.com gets github");
 say(says.can.length === 0 && says.cannot.length === HOST_CALLS.length, `registry: plain git says each of the ${HOST_CALLS.length} calls it cannot make`);
 
 // named hosts: a host named for a system is answered by that adapter, one that is not named is plain git, the name file is read, and askHost asks a server what it is
@@ -487,9 +487,13 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   const sent: string[][] = [];
   let inMerge: unknown = false; // what GitHub says about the merge queue
   const inQueue = (v: unknown) => ({ code: 0, stderr: "", stdout: JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: v } } } }) });
+  // what gh pr view shows (null: the read fails) and how gh pr merge exits
+  let prView: unknown = { state: "OPEN", autoMergeRequest: null }, mergeExit = 0;
   const merger = githubAdapter({ gh: async (argv) => {
     sent.push(argv);
     if (argv[1] === "graphql") return inQueue(inMerge);
+    if (argv[0] === "pr" && argv[1] === "view") return { code: prView === null ? 1 : 0, stderr: "", stdout: prView === null ? "" : JSON.stringify(prView) };
+    if (argv[0] === "pr" && argv[1] === "merge") return { code: mergeExit, stderr: "", stdout: "" };
     const out = argv[1] === "repos/o/r" ? { allow_auto_merge: true } : argv[1] === "repos/o/r/rules/branches/main" ? [{ type: "pull_request", parameters: { required_approving_review_count: 1 } }, { type: "required_status_checks", parameters: { strict_required_status_checks_policy: true, required_status_checks: [{ context: "loki/merge", integration_id: 314159 }] } }, { type: "required_status_checks", parameters: { required_status_checks: [{ context: "lint" }] } }] : {};
     return { code: 0, stdout: JSON.stringify(out), stderr: "" };
   } });
@@ -689,13 +693,36 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   say((await took(() => merger.branchRules({ ...ask, branch: "main" }))) === want(["api", "repos/o/r/rules/branches/main"], ["api", "repos/o/r"]), "github: the two reads of branch rules");
   say((await took(() => merger.armMerge({ ...ask, change: "7", head }))) === want(["pr", "merge", "7", "--repo", "o/r", "--auto", "--merge", "--match-head-commit", head]), "github: arming is gh's own auto-merge held to the head");
   const off = await took(() => merger.disarmMerge({ ...ask, change: "7" }));
-  say(off.startsWith(`true [${JSON.stringify(["pr", "merge", "7", "--repo", "o/r", "--disable-auto"])},["api","graphql",`) && sent.length === 2, "github: disarming turns auto-merge off and then asks whether the change is in the merge queue");
+  say(off.startsWith(`true [${JSON.stringify(["pr", "merge", "7", "--repo", "o/r", "--disable-auto"])},["api","graphql",`) && sent.length === 4, "github: disarming turns auto-merge off and then asks whether the change is in the merge queue");
   inMerge = true;
   const stuck = await merger.disarmMerge({ ...ask, change: "7" });
   inMerge = null;
   const unread = await merger.disarmMerge({ ...ask, change: "7" });
   inMerge = false;
   say(!stuck.ok && /merge queue/.test(stuck.reason) && !unread.ok && unread.unsure === true, "github: a queued change or an unread queue is never reported as disarmed");
+  {
+    const disarm = () => merger.disarmMerge({ ...ask, change: "7" });
+    prView = { state: "OPEN", autoMergeRequest: {} }; // plant: trust the exit code of gh pr merge
+    const set = await disarm();
+    say(!set.ok && set.unsure === true && /does not show auto-merge as off/.test(set.reason), "github: a disarm that exits 0 with auto-merge still set is unsure, not done");
+    prView = { state: "OPEN", autoMergeRequest: null }; inMerge = null; // plant: pass the queue read's own reason on
+    const noQueue = await disarm();
+    say(!noQueue.ok && /already off/.test(noQueue.reason) && /merge queue/.test(noQueue.reason), "github: auto-merge off with an unread queue is not done and says it is off already");
+    inMerge = false; mergeExit = 1; // plant: return the failed command before reading the pull request back
+    const once = await disarm(), twice = await disarm();
+    say(once.ok && twice.ok, "github: a failed disarm of an open pull request with no request and no queue entry is done, twice over");
+    const ended: boolean[] = []; // plant: take a null autoMergeRequest for off whatever the state
+    for (const state of ["MERGED", "CLOSED"]) for (const code of [0, 1]) {
+      prView = { state, autoMergeRequest: null }; mergeExit = code;
+      const got = await disarm();
+      ended.push(!got.ok && (code === 1 || !got.unsure && got.reason.includes(`${state.toLowerCase()} already`)));
+    }
+    say(ended.every(Boolean), "github: a merged or closed pull request is never reported as disarmed");
+    prView = null; mergeExit = 0; // plant: take an unread pull request for disarmed when the command exits 0
+    const blindView = await disarm();
+    say(!blindView.ok && blindView.unsure === true && /could not be read back/.test(blindView.reason), "github: a disarm that exits 0 and cannot be read back is unsure");
+    prView = { state: "OPEN", autoMergeRequest: null };
+  }
   say((await took(() => merger.setStatus({ ...ask, sha: head, state: "success", description: "ok", context: "Loki merge policy" }))) === want(["api", "-X", "POST", `repos/o/r/statuses/${head}`, "-f", "state=success", "-f", "context=Loki merge policy", "-f", "description=ok"]), "github: a named status is posted on the commit");
   sent.length = 0;
   const no = [await merger.armMerge({ ...ask, change: "7", head: "main" }), await merger.armMerge({ ...ask, change: "7 --admin", head }), await merger.branchRules({ ...ask, branch: "../x" })];

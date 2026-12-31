@@ -84,7 +84,6 @@ export function unread(store: KnowledgeStore): Map<string, PushRow> {
   const rows = store.db.query("select * from knowledge_pushes where tenant = ? and state != 'done'").all(store.tenant) as PushRow[];
   return new Map(rows.map((r) => [r.source_id, r]));
 }
-export const pushesOf = (store: KnowledgeStore): PushRow[] => store.db.query("select * from knowledge_pushes where tenant = ? order by received_at desc").all(store.tenant) as PushRow[];
 
 const TAKEABLE = "(state = 'waiting' or (state = 'indexing' and started_at < ?) or (state = 'failed' and started_at < ?))";
 const limits = (now: Date): [string, string] => [new Date(now.getTime() - TAKEN_TOO_LONG_MS).toISOString(), new Date(now.getTime() - RETRY_AFTER_MS).toISOString()];

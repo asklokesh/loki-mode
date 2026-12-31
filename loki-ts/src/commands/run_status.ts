@@ -20,9 +20,10 @@ import { cardWithIssueLines, INTENT_ANSWER_FILE, issueAcceptanceOf, renderIntent
 export const NO_RUN_HINT = "No Loki 10 runs here yet. Start one with: loki \"<task>\" or loki owner/repo#N";
 const TERMINAL = new Set(["stage.completed", "stage.failed", "stage.skipped"]);
 
-export interface ModernStatus {
+interface ModernStatus {
   engine: "loki10";
   run_id: string | null;
+  run_dir: string | null; // the folder that holds this run's record
   ref: string | null;
   state: WorkItemState;
   work_item_id: string | null;
@@ -160,16 +161,21 @@ function compareStatus(argv: readonly string[], root: string): number {
 const lastTs = (ev: EventEnvelope[]): number => (ev.length ? Date.parse(ev[ev.length - 1]!.ts) : 0);
 
 /** Projected total spend: spend so far divided by the share of pipeline stages completed. null (never Infinity or NaN) when spend is unmeasured or nothing has completed. */
-export function projectUsd(soFar: number | null, completedStages: number, runDone: boolean): number | null {
+function projectUsd(soFar: number | null, completedStages: number, runDone: boolean): number | null {
   if (soFar === null || !Number.isFinite(soFar)) return null;
   if (runDone) return soFar;
   return completedStages > 0 ? soFar / (completedStages / STAGE_ORDER.length) : null;
 }
 
-export const STOPPED_UNEXPECTEDLY = "stopped unexpectedly";
+const STOPPED_UNEXPECTEDLY = "stopped unexpectedly";
+/** A resume appends to the same log, after the earlier end. A publish resume does not reopen the run: it may stop with no new end. */
+const reopens = (e: EventEnvelope): boolean => e.type === "run.resumed" && e.data.phase !== "publish";
+const runFinished = (events: readonly EventEnvelope[]): boolean => events.findLast((e) => e.type === "run.completed" || reopens(e))?.type === "run.completed";
 /** The status record for one run's events (and whether its recorded process still runs). */
 export function summarize(runId: string, events: EventEnvelope[], root: string, nowMs: number): Omit<ModernStatus, "control_plane_url" | "control_plane_run_url"> {
-  const f = fold(events), usdNow = (f.run.completed ? endedCostUsd : runCostUsd)(events, false, dirname(root));
+  const back = events.findLastIndex(reopens), reopened = back >= 0 && !runFinished(events);
+  if (reopened) events = events.filter((e, i) => i > back || (e.type !== "run.completed" && e.type !== "receipt.sealed")); // going on again: the earlier end and its receipt are not this run's
+  const f = fold(events), usdNow = f.run.completed?.data.cost_usd === null ? null : (f.run.completed ? endedCostUsd : runCostUsd)(events, false, dirname(root)); // a total recorded as unknown stays unknown: a recount would be partial
   const done = f.run.completed !== null;
   const startMs = f.run.started ? Date.parse(f.run.started.ts) : (events[0] ? Date.parse(events[0].ts) : nowMs);
   const endMs = f.run.completed ? Date.parse(f.run.completed.ts) : nowMs;
@@ -188,6 +194,7 @@ export function summarize(runId: string, events: EventEnvelope[], root: string, 
   return {
     engine: "loki10",
     run_id: runId,
+    run_dir: dir,
     ref: typeof issue === "string" && issue ? issue : null,
     state,
     work_item_id: workItemId(events),
@@ -201,7 +208,7 @@ export function summarize(runId: string, events: EventEnvelope[], root: string, 
     pr_url: typeof pr === "string" && pr ? pr : null,
     last_event_ago_s: events.length && Number.isFinite(lastTs(events)) ? Math.max(0, Math.round((nowMs - lastTs(events)) / 1000)) : null,
     last_event_seq: events.length ? events[events.length - 1]!.seq : null,
-    receipt_path: typeof sealed === "string" && sealed && existsSync(sealed) ? sealed : existsSync(receipt) ? receipt : null,
+    receipt_path: typeof sealed === "string" && sealed && existsSync(sealed) ? sealed : !reopened && existsSync(receipt) ? receipt : null,
   };
 }
 
@@ -258,10 +265,10 @@ async function probeConfiguredControl(env: NodeJS.ProcessEnv): Promise<string | 
   } catch { return null; }
 }
 
-export interface FollowLine { type: "stage" | "test" | "cost" | "next" | "run"; seq: number; ts: string; text: string; json: Record<string, unknown> }
+interface FollowLine { type: "stage" | "test" | "cost" | "next" | "run"; seq: number; ts: string; text: string; json: Record<string, unknown> }
 
 /** Pure: the follow line for one event, or null for event types follow does not show. cost carries usd_so_far, the sum of measured cost events up to and including this one. */
-export function followLine(e: EventEnvelope, usdSoFar: number): FollowLine | null {
+function followLine(e: EventEnvelope, usdSoFar: number, label?: string): FollowLine | null {
   const base = { seq: e.seq, ts: e.ts };
   if (e.type.startsWith("stage.") && e.stage !== null) {
     const what = e.type.slice(6);
@@ -278,13 +285,13 @@ export function followLine(e: EventEnvelope, usdSoFar: number): FollowLine | nul
   const next = decisionLine(e);
   if (next) return { type: "next", ...base, text: next, json: { type: "next", ...base, event: e.type, ...e.data } };
   if (e.type === "run.completed") {
-    const verdict = typeof e.data.verdict === "string" ? e.data.verdict : "completed";
+    const verdict = label ?? (typeof e.data.verdict === "string" ? e.data.verdict : "completed");
     return { type: "run", ...base, text: `run completed: ${verdict}`, json: { type: "run", ...base, verdict } };
   }
   return null;
 }
 
-/** `loki status --follow`: print one line per new event until run.completed or the signal aborts. Read-only: it never signals or writes the run, so detaching leaves the run untouched. */
+/** `loki status --follow`: print one line per new event until the run is finished or the signal aborts. Read-only: it never signals or writes the run, so detaching leaves the run untouched. */
 export async function followRun(path: string, json: boolean, signal: AbortSignal, write: (s: string) => void = (s) => { process.stdout.write(s); }, pollMs = 500): Promise<number> {
   let last = 0, usd = 0;
   const runDir = dirname(path);
@@ -292,14 +299,18 @@ export async function followRun(path: string, json: boolean, signal: AbortSignal
     // Sample liveness before reading events so an owner that finishes between the two is not misreported as dead.
     const rec = readRunPid(runDir);
     const ownerDead = rec !== null && !runOwnerAlive(runDir);
-    for (const e of readEvents(path)) {
+    let ended = false;
+    const all = readEvents(path), end = runFinished(all) ? all.findLast((e) => e.type === "run.completed") : undefined;
+    for (const e of all) {
       if (e.seq <= last) continue;
       last = e.seq;
       if (e.type === "cost" && typeof e.data.usd === "number") usd += e.data.usd;
-      const l = followLine(e, usd);
+      const l = followLine(e, usd, e === end ? resultOfRun(runDir, basename(runDir))?.label : undefined); // the run's own end is said in the label every surface says
       if (l) write(json ? `${JSON.stringify(l.json)}\n` : `${l.text}\n`);
-      if (e.type === "run.completed") return 0;
+      if (e.type === "run.completed") ended = true;
+      else if (reopens(e)) ended = false;
     }
+    if (ended) return 0;
     if (ownerDead && rec) {
       const msg = `run owner process ${rec.pid} is no longer running and the run never completed; stopped following`;
       write(json ? `${JSON.stringify({ type: "owner_dead", pid: rec.pid })}\n` : `${msg}\n`);
@@ -350,13 +361,13 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
   const prog = await (await import("./status.ts")).programStatus(repoDir, env, now), progText = prog ? `${prog.text}\n` : "", withProg = <T extends object>(o: T): T => (prog ? { ...o, program: prog.status } : o); // a long goal run as a program; none: output unchanged
   if (!hit) {
     process.stdout.write(json
-      ? `${JSON.stringify(withProg({ engine: "loki10", run_id: null, ref: null, state: null, stage: null, elapsed_s: null, cost_usd: null, usd_so_far: null, usd_projected: null, outcome: null, pr_url: null, receipt_path: null, control_plane_url: cp, last_event_ago_s: null, last_event_seq: null, control_plane_run_url: null, hint: NO_RUN_HINT }))}\n`
+      ? `${JSON.stringify(withProg({ engine: "loki10", run_id: null, run_dir: null, ref: null, state: null, stage: null, elapsed_s: null, cost_usd: null, usd_so_far: null, usd_projected: null, outcome: null, pr_url: null, receipt_path: null, control_plane_url: cp, last_event_ago_s: null, last_event_seq: null, control_plane_run_url: null, hint: NO_RUN_HINT }))}\n`
       : `${progText || `${NO_RUN_HINT}\n`}${cp ? `  Control Plane: ${cp}\n` : ""}${await otherFolders(repoDir)}`);
     return 0;
   }
   const s: ModernStatus = { ...summarize(hit.id, hit.events, root, now), control_plane_url: cp, control_plane_run_url: controlRunLink(cp, repoDir, hit.id) };
-  const result = hit.events.some((e) => e.type === "run.completed") && !runOwnerAlive(join(root, hit.id)) ? resultOfRun(join(root, hit.id), hit.id) : null; // how it ended, as every surface says it
-  if (result?.label === "UNCHECKED") s.outcome = "UNCHECKED"; // the receipt is gone: the events' own verdict is not repeated
+  const result = runFinished(hit.events) && !runOwnerAlive(join(root, hit.id)) ? resultOfRun(join(root, hit.id), hit.id) : null; // how it ended, as every surface says it
+  if (result && s.state !== "cancelled") s.outcome = result.label; // the events' verdict may have been lowered since: it is not repeated
   const next = json || result ? null : statusNextStep(repoDir, root, hit.id, hit.events); // SB-12: says what the next `loki start` will do with an interrupted or cancelled run
   // C2: the run's Change's deploys from .loki/delivery/events.jsonl, read only when the delivery settings file is present and valid
   const deploys = await (async () => {
@@ -411,7 +422,7 @@ export function runControlVerb(verb: RunControlAction, env: NodeJS.ProcessEnv = 
   const live = (requested ? [requested] : ids.reverse()).find((r) => runOwnerAlive(join(root, r)));
   const id = requested ?? live ?? latest;
   if (live === undefined && readRunPid(join(root, id)) !== null) { process.stderr.write(`loki ${verb}: no live run (supervisor of ${id} is gone)\n`); return 1; }
-  if (readEvents(eventsPath(root, id)).some((e) => e.type === "run.completed")) { process.stderr.write(`loki ${verb}: run ${id} already finished; nothing to ${verb}\n`); return 1; }
+  if (runFinished(readEvents(eventsPath(root, id)))) { process.stderr.write(`loki ${verb}: run ${id} already finished; nothing to ${verb}\n`); return 1; }
   if (verb === "resume" && readRunControl(join(root, id)) !== "pause") { process.stderr.write(`loki resume: run ${id} is not paused\n`); return 1; }
   writeRunControl(join(root, id), verb);
   process.stdout.write(`${verb} requested for run ${id}; it takes effect at the next stage boundary\n`);
@@ -501,7 +512,8 @@ export function collectRuns(env: NodeJS.ProcessEnv, nowMs: number): RunRow[] {
       const events = readEvents(eventsPath(root, id));
       if (events.length === 0) continue;
       const s = summarize(id, events, root, nowMs);
-      rows.push({ id, repo: proj.name, state: s.state, usd: s.cost_usd, verdict: fold(events).run.verdict ?? null });
+      const label = runFinished(events) && !runOwnerAlive(dir) ? resultOfRun(dir, id)?.label : undefined; // a finished run reads as `loki status` reads it
+      rows.push({ id, repo: proj.name, state: s.state, usd: s.cost_usd, verdict: label ?? fold(events).run.verdict ?? null });
     }
   }
   return rows.sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));

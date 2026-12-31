@@ -67,7 +67,9 @@ function masker(hidden: readonly string[]): (s: string) => string {
   const one = `(?<![\\w-])(?:${names.join("|")})(?![\\w-])`, word = new RegExp(one, "gi"), link = new RegExp(`https?://[^\\s,;)]*${one}[^\\s,;)]*`, "gi");
   return (s) => s.replace(link, "a link").replace(word, "another repository").replace(/another repository(?:, another repository)+/g, "other repositories");
 }
-const heldWhy = (wave: number, theirs: number): string => (theirs > 0
+const heldWhy = (wave: number, theirs: number, kind?: unknown): string => (theirs > 0 && kind === "owner_no"
+  ? `An owner closed a pull request of this change. ${theirs} of yours ${theirs === 1 ? "has" : "have"} not started.`
+  : theirs > 0
   ? `${wave === 0 ? "The first repositories" : `Wave ${wave}`}: ${theirs} of yours did not come out good.`
   : `${wave === 0 ? "The first repositories wait" : `Wave ${wave} waits`} for a decision that is not yours to make.`);
 
@@ -98,6 +100,7 @@ export function seenBy(rec: WideRecord, repos: readonly string[] | null): WideRe
   return {
     ...rec,
     items,
+    ...(rec.owner_no && hidden.length > 0 ? { owner_no: rec.owner_no.filter((o) => items.some((i) => i.owners.includes(o))) } : {}),
     signs,
     waves,
     left,
@@ -107,7 +110,7 @@ export function seenBy(rec: WideRecord, repos: readonly string[] | null): WideRe
     example: rec.example === undefined || rec.example === null || seen(from) ? rec.example : { ...rec.example, ref: "" },
     only: rec.only === null ? null : rec.only.filter(seen),
     read: { sources: items.length, read: items.length - unread, unread },
-    held: held === null || hidden.length === 0 ? held : { ...held, why: heldWhy(held.wave, held.repos.length) },
+    held: held === null || hidden.length === 0 ? held : { ...held, why: heldWhy(held.wave, held.repos.length, held.kind), owner: undefined },
     way: rec.way === null || hidden.length === 0 ? rec.way : { ...rec.way, text: say(rec.way.text), not_shown: rec.way.not_shown.filter((l) => items.some((i) => masker([i.repo])(l) !== l)).map(say) },
   };
 }
@@ -148,7 +151,7 @@ export function eventsSeenBy(events: readonly WideEvent[], repos: readonly strin
     }
     for (const k of WHOLE_COUNTS) delete d[k];
     for (const [k, v] of Object.entries(d)) if (typeof v === "string" && k !== "repo") d[k] = say(v);
-    if (e.kind === "wide.held" && hidden.length > 0) d["why"] = heldWhy(typeof d["wave"] === "number" ? d["wave"] : 0, Array.isArray(d["repos"]) ? d["repos"].length : 0);
+    if (e.kind === "wide.held" && hidden.length > 0) d["why"] = heldWhy(typeof d["wave"] === "number" ? d["wave"] : 0, Array.isArray(d["repos"]) ? d["repos"].length : 0, d["kind"]);
     out.push({ ...e, data: d });
   }
   return out;
@@ -253,13 +256,16 @@ export function forecastText(f: WideForecast, plan: { pilot: number; at_once: nu
 }
 
 /** Owners with the repositories they would get a pull request in, and how many of those are open now. Two owners of one repository are both counted. */
-export function byOwner(rec: WideRecord): { owner: string; repos: number; open: number }[] {
-  const by = new Map<string, { owner: string; repos: number; open: number }>();
+type OwnerRow = { owner: string; repos: number; open: number; merged: number; said_no: number; not_started: number };
+export function byOwner(rec: WideRecord): OwnerRow[] {
+  const by = new Map<string, OwnerRow>();
   for (const i of liveItems(rec)) {
-    const open = changeTry(i)?.pr_state === "open" ? 1 : 0;
+    const pr = changeTry(i)?.pr_state;
     for (const o of i.owners.length > 0 ? i.owners : ["no owner"]) {
-      const row = by.get(o) ?? { owner: o, repos: 0, open: 0 };
-      row.repos++; row.open += open;
+      const row = by.get(o) ?? { owner: o, repos: 0, open: 0, merged: 0, said_no: 0, not_started: 0 };
+      row.repos++;
+      if (pr === "open") row.open++; else if (pr === "merged") row.merged++; else if (pr === "closed") row.said_no++;
+      if ((i.state === "none" || i.state === "waiting") && !changeTry(i)) row.not_started++; // one waiting for another try has started
       by.set(o, row);
     }
   }

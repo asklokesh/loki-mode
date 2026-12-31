@@ -2,13 +2,28 @@
 import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
 import { COST_KEY, STAGE_OF, stageRows, type StageKey } from "../measures/stages.ts";
 import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens, shortenNameList } from "../util/term_width.ts"; import { plainHold } from "./hold_labels.ts"; import { faultOf } from "./receipt_story.ts";
-export { formatClock, formatDuration, formatTokens }; // one owner: util/term_width.ts
+export { formatDuration }; // one owner: util/term_width.ts
 import { prRefOf } from "../util/receipt_record.ts";
-import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
-import { conflictReasonOf, summaryCost } from "./events.ts"; import { fourLines, leftLines, lineAsk, type DisplayLabel, type RunResult } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
+import type { PrBodySection } from "./pr_body.ts"; import { redactSecrets } from "../util/redact.ts"; import { fatalReason } from "../runner/retry_class.ts";
+import { conflictReasonOf, summaryCost } from "./events.ts"; import { fourLines, leftLines, lineAsk, type RunResult } from "./hold_labels.ts"; import { flagsFirst, LOKI_OWN_LEAD, ownReason } from "./closure.ts"; import { isBlockingFail } from "../util/failure_memory.ts";
 const NAME_WIDTH = 12; // fits "implement" + padding to align the next column
 const STATUS_WIDTH = 8; // E-44: "skipped" plus one separating space (7 ran it into the duration)
 const LABEL_WIDTH = 12; // fits "NOT PROVEN:" + one space
+/** Whether a review ran and what proved the change, from the sealed record (closure.ts verificationStamp): one sentence for the terminal, the issue and
+ *  the pull request. A proof is named only under a label that still says the change is proved. null: nothing was sealed. */
+export function checkedWords(receipt: Record<string, unknown> | null, label: string): string | null {
+  if (!receipt) return null;
+  const v = receipt["verified_by"] as { ran?: unknown; proved_by?: unknown } | undefined;
+  if (!v || !Array.isArray(v.ran)) return "this record does not say whether a review ran or what proved the change";
+  const review = v.ran.find((x): x is string => typeof x === "string" && x.startsWith("review by "));
+  const given = label === "VERIFIED" || label === "ALREADY_SATISFIED";
+  return `${review ?? "not reviewed"}; ${given && typeof v.proved_by === "string" && v.proved_by !== "none" ? `proved by ${v.proved_by}` : given ? "no single check is recorded as the proof" : "no proof stands behind this label"}`;
+}
+/** The head and target a VERIFIED label holds for (merge_result.ts valid_for), once the merge there passed. */
+export function holdsForWords(receipt: Record<string, unknown> | null, label: string): string | null {
+  const m = receipt?.["merge_check"] as { result?: unknown; valid_for?: unknown } | undefined;
+  return label === "VERIFIED" && m?.result === "pass" && typeof m.valid_for === "string" ? m.valid_for : null;
+}
 export interface StageLine {
   /** Elapsed run time (since run.started) when this line is printed. */
   clockS: number;
@@ -146,27 +161,6 @@ export function preModelTiming(events: EventEnvelope[], startMs: number): PreMod
   charge(cutMs); const ph = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data?.["intake_timing"]; return { span_s: (cutMs - startMs) / 1000, stages, ...(ph && typeof ph === "object" ? { intake_phases: ph as IntakePhases } : {}) };
 }
 export interface SummaryInput {
-  pr: { url: string; draft: boolean; draftReason?: string | null } | null;
-  /** DELIVER-ENG B: the pull request was due and could not be opened (prFailureOf). The PR line then says where the work is, why, and the command
-   *  that publishes it; the "PR not opened" note is not listed again with the items. Absent or null: "PR: none" as before. */
-  prFailed?: PrFailure | null;
-  verdict: Verdict;
-  /** A-110: the one name printed on the Outcome line; absent falls back to the receipt verdict. */
-  outcome?: Outcome;
-  reason?: string; receipt?: { sha: string | null; signed: boolean | null; tampered?: boolean }; // A-130: UNSIGNED/UNCHECKED always shown
-  /** Deferred/missing checks (section 9); rendered comma-joined. */
-  notProven: string[];
-  /** Flaky tests (section 9); rendered as a separate "; flaky ..." clause. */
-  flaky: string[];
-  /** The kinds seal recorded as holding the label (receipt.sealed held_by, heldByKindsOf): those NOT PROVEN items print first, one per line. */
-  heldByKinds?: string[];
-  /** #760 F2: the display label (hold_labels.ts displayLabel). Set only for a receipt verdict of NOT PROVEN: then the Outcome line shows it with its reason,
-   *  each holding item follows on its own line, and what holds nothing is one count line. Absent: the summary is as before. */
-  display?: DisplayLabel | null;
-  /** #765: "Merges into main: yes" (util/base_guard.ts mergeResultLine), printed on its own line right under the PR line. Absent prints nothing. */
-  merges?: string | null;
-  /** RELEASE A: what the run assumed, as util/run_summary.ts assumedSection renders it for the terminal (a few lines, then where the rest are). Absent prints nothing. */
-  assumed?: string | null;
   cost: {
     usd: number | null; // null is unmeasured, never 0 (section 10)
     provider: string;
@@ -179,10 +173,8 @@ export interface SummaryInput {
     /** E-69: some sessions priced, some not (usd above is null because the run isn't FULLY  measured). Renders "partial: $X for N of M sessions" instead of "not measured". Omit,  or leave  measuredSessions 0, for a run with no priced sessions at all. */
     partialUsd?: number;
     measuredSessions?: number;
-    totalSessions?: number; capUsd?: number; // Q17-02: run cap USD when set; the measured Cost line adds "N% of cap $X"
+    totalSessions?: number;
   };
-  wallS: number; // no model tier line: the summary reports Loki's own cost only, never a model comparison (the receipt keeps the model)
-  stages: { label: string; seconds: number }[]; firstSealed?: boolean; // TEN-UX-11: first sealed PR in repo (METRICS row 14); only literal true marks Time
 }
 /** The one wording for a cost known for some sessions only (E-69): shared by the receipt and the split rows, so a partial figure never reads NOT RECORDED. */
 export const partialCostText = (usd: number, measured: number, total: number, digits = 4): string => `partial: $${usd.toFixed(digits)} for ${measured} of ${total} sessions`;
@@ -256,16 +248,20 @@ export function mergeLine(r: RunResult, headSha: string | null, draft: boolean):
   if (ref === null || headSha === null || !/^[0-9a-f]{40}$/.test(headSha)) return null;
   return `loki deliver arm ${ref.number} --head ${headSha} --by "$USER"`;
 }
+/** The pull request's reach section as terminal lines: markup off, indentation kept, repository text on one clean line each. */
+const reachLines = (s: PrBodySection): string[] => [`${s.name}:`, ...s.text.split("\n").filter((l) => l !== "").map((l) => `${/^ */.exec(l)![0]}  ${plainLine(l.replace(/\*\*|\u200b/g, ""), 300)}`)];
 /** THE end of a run on the terminal: the label, the four lines (each open item on a line of its own), the pull request, what it cost and where the rest is.
  *  The supervisor prints this and nothing else. cost: a caller's own cost words (a partly measured run). more: the file that holds the details. */
-export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; models?: string | null; more?: string | null; dashboard?: string | null; unsigned?: string | null; kept?: readonly string[]; merge?: string | null; numbers?: { said: readonly string[]; worse: readonly string[] } | null; /** under the label, never part of it */ note?: string | null } = {}): string[] {
+export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; models?: string | null; more?: string | null; dashboard?: string | null; unsigned?: string | null; kept?: readonly string[]; merge?: string | null; numbers?: { said: readonly string[]; worse: readonly string[] } | null; /** under the label, never part of it */ note?: string | null; /** what the change reaches, when no pull request carries it */ reach?: PrBodySection | null } = {}): string[] {
   const row = (name: string, text: string): string => `${labelCol(name)}${plainLine(text, 600)}`, pad = " ".repeat(LABEL_WIDTH), left = leftLines(r.left); // the lines the Left row counts
   return [row("Outcome", r.label === "CANCELLED" ? "Stopped" : labelWords(r.label)), ...(o.note ? [`${pad}${plainLine(o.note, 300)}`] : []), ...(o.unsigned ? [row("Signed", o.unsigned)] : []), ...fourLines(r).flatMap(([name, text]) => [row(name, text), ...(name === "Left" && left.length > 1 ? [...left.slice(0, HOLD_LINES).map((l) => `${pad}${plainLine(lineAsk(l), 300)}`), ...(left.length > HOLD_LINES ? [`${pad}and ${left.length - HOLD_LINES} more`] : [])] : [])]),
+    ...(r.checked ? [row("Checked", r.checked)] : []), ...(r.holds_for ? [row("Holds for", r.holds_for)] : []),
     ...[...(o.numbers?.said ?? []), ...(o.numbers?.worse ?? [])].map((s) => row("Number", s)),
-    ...(r.pr_url ? [`${row("PR", r.pr_url)}${o.draft ? " (draft)" : ""}`] : []), ...(o.merge ? [row("Merge", `when the rules of the branch pass: ${o.merge}`)] : []), row("Cost", o.cost ?? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`)), ...(o.models ? [row("Models", o.models)] : []), ...(o.dashboard ? [row("Dashboard", o.dashboard)] : []), ...(o.kept ?? []), ...(o.more ? [row("Details", o.more)] : [])];
+    ...(r.pr_url ? [`${row("PR", r.pr_url)}${o.draft ? " (draft)" : ""}`] : []), ...(o.merge ? [row("Merge", `when the rules of the branch pass: ${o.merge}`)] : []), row("Cost", o.cost ?? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`)), ...(o.models ? [row("Models", o.models)] : []), ...(o.dashboard ? [row("Dashboard", o.dashboard)] : []), ...(o.kept ?? []), ...(o.more ? [row("Details", o.more)] : []), ...(o.reach ? reachLines(o.reach) : [])];
 }
 /** The one line a run ends with: which part of it took longest, and what that part cost. null when no stage ended.
- *  Dollars print only when every cost event carries them (the unmetered invoker's zero is not a measurement), so a partial sum is never shown as the run's. */
+ *  Dollars print only when every cost event carries them (the unmetered invoker's zero is not a measurement), so a partial sum is never shown as the run's.
+ *  They are the run's own sessions only: what reviewers and judges spent is on the Cost row, not in these events. */
 export function longestPartLine(events: readonly EventEnvelope[]): string | null {
   const seconds = new Map<StageKey, number>();
   const usd = new Map<StageKey, number>();
@@ -293,14 +289,14 @@ export function longestPartLine(events: readonly EventEnvelope[]): string | null
   const name = stageRows([], [], []).rows.find((r) => r.key === top[0])!.name;
   const minutes = (s: number): string => (s / 60).toFixed(s < 60 ? 1 : 0);
   const usdAll = [...usd.values()].reduce((n, v) => n + v, 0);
-  const money = costs > 0 && unpriced === 0 ? `, ${(usd.get(top[0]) ?? 0).toFixed(2)} of ${usdAll.toFixed(2)} dollars` : "";
+  const money = costs > 0 && unpriced === 0 ? `, ${(usd.get(top[0]) ?? 0).toFixed(2)} of ${usdAll.toFixed(2)} dollars in the run's own sessions` : "";
   const own = [...firstBuild].some((id) => ultra.has(id)) ? " The first build started its own agents." : "";
   return `Longest part: ${name}, ${minutes(top[1])} min of ${minutes(all)} (${Math.round((top[1] / all) * 100)} percent)${money}.${own}`;
 }
 export const NO_MODEL_COST = "$0.00 (no model was used)";
 /** What the run cost, in the words of the Cost row. */
 export function costText(c: SummaryInput["cost"]): string {
-  return c.usd != null ? `$${c.usd.toFixed(2)} (${c.provider}, ${c.tokens != null ? `${formatTokens(c.tokens)} tokens` : "tokens not measured"}${cacheText(c)}${c.note ? `; ${c.note}` : ""}${c.capUsd ? `; ${Math.round((c.usd / c.capUsd) * 100)}% of cap $${c.capUsd.toFixed(2)}` : ""})`
+  return c.usd != null ? `$${c.usd.toFixed(2)} (${c.provider}, ${c.tokens != null ? `${formatTokens(c.tokens)} tokens` : "tokens not measured"}${cacheText(c)}${c.note ? `; ${c.note}` : ""})`
     : c.measuredSessions && c.measuredSessions === c.totalSessions ? `$${(c.partialUsd ?? 0).toFixed(2)}`
     : c.measuredSessions ? `partial: $${(c.partialUsd ?? 0).toFixed(2)} for ${c.measuredSessions} of ${c.totalSessions ?? c.measuredSessions} sessions` : `not measured${c.note ? ` (${c.note})` : ""}`;
 }

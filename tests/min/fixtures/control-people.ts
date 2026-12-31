@@ -405,8 +405,9 @@ await leg("the way back: with no provider an invited sign-in has no end by time 
   eq((await fetch(link.json.url, { redirect: "manual" })).headers.get("location"), seen.headers.get("location"), "a second open shows the same page");
   const first = await press(link.json.url); eq([first.status, first.token.startsWith("lkt_")], [200, true], "the press signs in");
   const again = await fetch(link.json.url, { redirect: "manual" }); eq([again.status, why(again.headers.get("location")!).get("why")], [302, "invite_used"], "not twice");
+  const l3 = await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", adm, {}); eq((await api(h, "PUT", "/v1/org/members/ivy@acme.example?org=acme", adm, { role: "member" })).status, 200, "role changed after the link was made"); eq((await press(l3.json.url)).status, 200, "the link still signs in"); ok(audits(h, "link.use").some((x) => JSON.stringify(x).includes("role member")), "the audit names the role the person has now, not the one when the link was made");
   const l2 = await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", adm, {}); eq((await api(h, "DELETE", `/v1/org/invites/${l2.json.id}?org=acme`, adm)).status, 200, "taken back"); eq(why((await fetch(l2.json.url, { redirect: "manual" })).headers.get("location")!).get("why"), "invite_used", "and then opens nothing");
-  eq((await api(h, "GET", "/v1/org/invites?org=acme", adm)).json.invites.filter((i: { for_user: string | null }) => i.for_user === "ivy@acme.example").length, 2, "links are listed with the person they are for");
+  eq((await api(h, "GET", "/v1/org/invites?org=acme", adm)).json.invites.filter((i: { for_user: string | null }) => i.for_user === "ivy@acme.example").length, 3, "links are listed with the person they are for");
   const ended = await api(h, "DELETE", "/v1/org/members/ivy@acme.example/sessions?org=acme", adm); eq([ended.status, ended.json.ended >= 2, (await api(h, "GET", "/v1/whoami", tok)).status, (await api(h, "GET", "/v1/whoami", first.token)).status], [200, true, 401, 401], "every sign-in of the person ends"); eq(audits(h, "session.end_all").length, 1, "audited");
   await oidcOn(h, "acme"); const e = h.db.$client.query("select count(*) n from api_tokens where user_id = 'ivy@acme.example' and expires_at is null and revoked_at is null").get() as { n: number }; eq(e.n, 0, "with a provider no sign-in is left without an end");
   const t = await api(h, "POST", "/v1/org/invites?org=acme", OWNER, { role: "viewer" }); eq(t.status, 409, "and invites stop"); const k = await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", adm, {}); eq(k.status, 200, "a link still works while the provider is not required");
@@ -418,7 +419,9 @@ await leg("the first administrator: the owner makes a person an admin of the Hub
   const bad = await api(h, "POST", "/v1/setup/admin", OWNER, { name: "", email: "x" }); eq(bad.status, 400, "a name and an address are needed");
   const r = await api(h, "POST", "/v1/setup/admin", OWNER, { name: "Ana Root", email: "Ana@Corp.example" }); eq([r.status, typeof r.json.token], [200, "string"], "made");
   const me = await api(h, "GET", "/v1/me", r.json.token); eq([me.json.name, me.json.role, me.json.org], ["Ana Root", "admin", org], "an admin of the owner's organisation");
-  eq((await api(h, "POST", "/v1/setup/admin", r.json.token, { name: "Eve", email: "eve@corp.example" })).status >= 400, true, "not for a signed-in admin"); eq(audits(h, "setup.admin").map((x) => x.result), ["refused", "ok"], "audited"); h.stop();
+  eq((await api(h, "POST", "/v1/setup/admin", r.json.token, { name: "Eve", email: "eve@corp.example" })).status >= 400, true, "not for a signed-in admin"); eq(audits(h, "setup.admin").map((x) => x.result), ["refused", "ok"], "audited");
+  eq((await api(h, "DELETE", "/v1/org/members/ana@corp.example", OWNER)).status, 200, "removed"); eq((await api(h, "POST", "/v1/setup/admin", OWNER, { name: "Ana Root", email: "ana@corp.example" })).status, 200, "made again");
+  eq((h.db.$client.query("select active a from identities where org_id = ? and user_id = 'ana@corp.example'").get(org) as { a: number }).a, 1, "let back in, so the company sign-in takes them"); h.stop();
 });
 await leg("the original setup receipt survives a lost reply with no second grant or sign-in", async () => {
   const h = hub();
@@ -715,6 +718,109 @@ await leg("people: a run counts for its person under this machine's code host lo
   eq((await api(h, "GET", "/v1/org/caps?org=main", OWNER)).json.caps.map((c: { spent_usd: number; reached: boolean }) => [c.spent_usd, c.reached]), [[4, true]], "and listed as reached");
   await cap("ana", 100); await cap("*", 1); eq([await stop("AnaHub"), await stop("ana")], [true, false], "the cap for each person still holds the login: the match loosens nothing");
   delete process.env.GH_CONFIG_DIR; h.stop();
+});
+await leg("where data goes: a pin from a Hub elsewhere is refused and listed as refused, and an admin's token cannot set the pin", async () => {
+  const h = hub(); ORG(h); const was = process.env.LOKI_HUB_REGION; process.env.LOKI_HUB_REGION = "eu-west";
+  try {
+    const set = (tok: string, region: string | null) => api(h, "PUT", "/v1/org/region?org=acme", tok, { region }), store = async () => (await api(h, "GET", "/v1/org/places?org=acme", OWNER)).json.store as { hub_region: string | null; pin: string | null };
+    const no = await set(OWNER, "us-east"); eq([no.status, /Pin it on the Hub in us-east/.test(no.json.error)], [400, true], "a Hub elsewhere does not pin");
+    eq(audits(h, "region.set").map((x) => [x.target, x.result, x.org_id]), [["acme", "refused", "acme"]], "the refusal has its row");
+    eq([(await store()).hub_region, (await store()).pin], ["eu-west", null], "and nothing is pinned");
+    eq((await set(OWNER, "eu-west")).status, 200, "the owner pins it where the Hub is (control)");
+    const adm = ten.createToken(h.db, { orgId: "acme", name: "adm", role: "admin" }).token as string;
+    eq([(await set(adm, null)).status, (await set(adm, "eu-west")).status], [403, 403], "an admin's token does not set or take away the pin");
+    eq([(await store()).pin, audits(h, "region.set").map((x) => x.result)], ["eu-west", ["refused", "ok"]], "the pin is as the owner left it");
+  } finally { if (was === undefined) delete process.env.LOKI_HUB_REGION; else process.env.LOKI_HUB_REGION = was; h.stop(); }
+});
+// Plants (each alone): ingest.ts without pinnedElsewhere; artifacts.ts refused() or queue.ts enqueue without storeRefusal; control.ts copy() without the pin check.
+await leg("where data goes: a Hub elsewhere than the pin takes no record, file, queued work or database copy of that organisation, and each says so in one sentence", async () => {
+  const h = hub({ queue: true }); ORG(h); const was = process.env.LOKI_HUB_REGION; process.env.LOKI_HUB_REGION = "eu-west";
+  const { runControl } = await import(join(ROOT, "loki-ts/src/commands/control.ts")), err = process.stderr.write.bind(process.stderr);
+  try {
+    const run = (id: string) => api(h, "POST", "/v1/ingest", OWNER, { source: "s1", run_id: id, events: [{ v: 1, seq: 0, ts: new Date().toISOString(), run: id, type: "run.started", stage: null, data: { origin_repo: "acme/api" } }] });
+    eq([(await run("before")).status, (await api(h, "PUT", "/v1/org/region?org=acme", OWNER, { region: "eu-west" })).status], [200, 200], "stored, then pinned where the Hub is");
+    process.env.LOKI_HUB_REGION = "us-east";
+    const says = /^acme is pinned to region eu-west, and this Hub keeps its records in us-east, so it refuses new run records and queued work for acme/;
+    const got = [await run("after"), await api(h, "PUT", "/v1/runs/s1/before/seen", OWNER, { schema: "loki.seen/1", run_id: "before" }), await api(h, "POST", "/v1/queue/items", OWNER, { kind: "start", ref: "acme/api#1", repo: "acme/api", request: { by: "ana" } })];
+    eq(got.map((r) => [r.status, says.test(String(r.json?.error))]), [[403, true], [403, true], [403, true]], "ingest, files and queue");
+    if (!process.env.LOKI_TEST_PG) { // the copy reads a store file; the suite runs with the control plane off
+      let said = ""; process.stderr.write = ((x: string) => { said += x; return true; }) as typeof process.stderr.write;
+      const rc = await runControl(["copy", "--db", h.db.$client.filename, "--to", "postgres://nobody@127.0.0.1:1/none"], { ...process.env, LOKI_CONTROL: "1" });
+      process.stderr.write = err;
+      eq([rc, says.test(said.replace("loki control copy: ", "")), /Nothing was copied/.test(said)], [2, true, true], `the database copy: ${said.slice(0, 200)}`);
+    }
+  } finally { process.stderr.write = err; if (was === undefined) delete process.env.LOKI_HUB_REGION; else process.env.LOKI_HUB_REGION = was; h.stop(); }
+});
+await leg("where data goes: the region command sets, shows and takes away the pin, and refuses a bad name, a Hub or workers elsewhere and worker settings it cannot read", async () => {
+  const h = hub(); ORG(h); const was = process.env.LOKI_HUB_REGION; delete process.env.LOKI_HUB_REGION;
+  try {
+    const { setQueueSettings } = await import(join(CP, "server/routes/queue.ts"));
+    const run = (...a: string[]) => { let said = ""; const code = ten.runTenancyCommand(h.db, ["org", "region", "acme", ...a], { out: (s: string) => { said += s; }, err: (s: string) => { said += s; } }); return { code: code as number, said }; };
+    const is = (a: string[], code: number, says: RegExp, pin: string | null) => { const got = run(...a); eq([got.code, says.test(got.said), ten.regionPin(h.db.$client, "acme")], [code, true, pin], `region ${a.join(" ")}: ${got.said}`); };
+    is([], 0, /acme: not pinned to a region/, null);
+    is(["eu-west"], 0, /pinned to eu-west\nacme is pinned.*does not say where it keeps its records/, "eu-west");
+    is(["EU_West"], 1, /a region is up to 40 characters/, "eu-west");
+    is(["none"], 0, /acme: not pinned to a region/, null);
+    process.env.LOKI_HUB_REGION = "eu-west";
+    is(["us-east"], 1, /Pin it on the Hub in us-east/, null);
+    is(["eu-west"], 0, /pinned to eu-west/, "eu-west");
+    process.env.LOKI_HUB_REGION = "us-east";
+    is([], 0, /this Hub keeps its records in us-east/, "eu-west");
+    is(["none"], 0, /not pinned/, null);
+    delete process.env.LOKI_HUB_REGION;
+    const worker = ten.createToken(h.db, { orgId: "acme", name: "w", role: "worker" }).id;
+    eq(setQueueSettings(h.db.$client, { org: "acme", regions: [{ region: "us-east", workers: [worker], repos: ["acme/api"] }] }).status, 200, "a worker is enrolled");
+    is(["eu-west"], 1, /acme has workers enrolled in us-east; move them to eu-west first/, null);
+    h.db.$client.query("insert into actions (ts, actor, kind, target, result, detail, org_id) values (?, 'x', 'hub.queue_settings', 'acme', 'ok', '{', 'acme')").run(new Date().toISOString());
+    is(["eu-west"], 1, /the worker regions of acme cannot be read/, null);
+  } finally { if (was === undefined) delete process.env.LOKI_HUB_REGION; else process.env.LOKI_HUB_REGION = was; h.stop(); }
+});
+/** A queue Hub with one start queued for the named organisation's repository and one for another's, the doors work starts through, and what each answers. */
+const pinnedHub = async () => {
+  const h = hub({ queue: true }); ORG(h); ten.addProjectRepos(h.db, { orgId: "acme", repos: ["acme/web", "acme/store"] });
+  const queue = await import(join(CP, "server/routes/queue.ts")), { checkCaps } = await import(join(CP, "db/caps.ts")), sql = h.db.$client;
+  const caps = (repo: string) => checkCaps(h.db, { person: null, repo }).stop as string | null;
+  const hold = (run: string) => checkCaps(h.db, { person: null, repo: "acme/api" }, new Date(), { run, usd: 1, group: run }).stop as string | null;
+  const start = (repo: string, brief: string) => queue.enqueueHubBrief(sql, { brief, repo, via: "start" }) as { status: number; body: { code?: string } };
+  const take = () => { const b = queue.lease(sql, { owner: "w1", kinds: ["start"] }).body as { item: { repo: string } | null; reason?: string }; return b.item?.repo ?? b.reason; };
+  return { h, sql, queue, caps, hold, start, take };
+};
+await leg("where data goes: a pinned organisation's caps check, caps hold, Hub start and queue lease are refused unless the Hub says it is in that region; others and unpinned ones are not", async () => {
+  const was = process.env.LOKI_HUB_REGION; delete process.env.LOKI_HUB_REGION;
+  const { h, sql, caps, hold, start, take } = await pinnedHub();
+  try {
+    eq([caps("acme/api"), hold("free"), start("acme/api", "first").status, start("beta/web", "second").status], [null, null, 201, 201], "with no pin nothing changes");
+    ten.setRegionPin(h.db, "acme", "eu-west", "t", new Date(), {});
+    for (const [region, says] of [[undefined, /^acme is pinned to region eu-west, and this Hub does not say where/], ["us-east", /^acme is pinned to region eu-west, and this Hub keeps its records in us-east/]] as const) {
+      if (region) process.env.LOKI_HUB_REGION = region;
+      const held = `held-${region}`, asked = start("acme/api", `while ${region}`);
+      eq([says.test(caps("acme/api") ?? ""), says.test(hold(held) ?? ""), asked.status, asked.body.code], [true, true, 403, "region_pinned"], `refused with ${region ?? "no region"}`);
+      eq([caps("beta/web"), start("beta/web", "second").status < 300], [null, true], "another organisation is not touched");
+    }
+    eq([take(), take()], ["beta/web", "region_pin"], "only the other organisation's work is leased, past the pinned one that was queued first");
+    process.env.LOKI_HUB_REGION = "eu-west";
+    eq([caps("acme/api"), hold("home"), start("acme/api", "at home").status, take()], [null, null, 201, "acme/api"], "a Hub in the region takes and starts it");
+  } finally { if (was === undefined) delete process.env.LOKI_HUB_REGION; else process.env.LOKI_HUB_REGION = was; h.stop(); }
+});
+await leg("where data goes: a worker enrolled in a second region after the pin refuses the organisation's work, and only that organisation's", async () => {
+  const was = process.env.LOKI_HUB_REGION; process.env.LOKI_HUB_REGION = "eu-west";
+  const { h, sql, queue, caps, hold, start, take } = await pinnedHub();
+  try {
+    ten.setRegionPin(h.db, "acme", "eu-west", "t");
+    eq([start("acme/api", "first").status, start("beta/web", "second").status, caps("acme/api")], [201, 201, null], "queued in the region");
+    const [near, far] = ["near", "far"].map((name) => ten.createToken(h.db, { orgId: "acme", name, role: "worker" }).id);
+    eq(queue.setQueueSettings(sql, { org: "acme", regions: [{ region: "eu-west", workers: [near], repos: ["acme/web"] }, { region: "us-east", workers: [far], repos: ["acme/store"] }] }).status, 200, "a second region is enrolled");
+    const says = /^acme is pinned to region eu-west, and it has workers enrolled in us-east, so this Hub starts and leases none of its work$/;
+    eq([says.test(caps("acme/api") ?? ""), says.test(hold("after") ?? ""), caps("beta/web")], [true, true, null], "caps check and hold");
+    eq([take(), take()], ["beta/web", "region_pin"], "the organisation's item is not leased");
+  } finally { if (was === undefined) delete process.env.LOKI_HUB_REGION; else process.env.LOKI_HUB_REGION = was; h.stop(); }
+});
+await leg("where data goes: the models listed are this organisation's runs only, and a run that named no provider or model stays null", async () => {
+  const h = hub(); ORG(h); const at = new Date().toISOString(), old = new Date(Date.now() - 40 * 86_400_000).toISOString();
+  const run = h.db.$client.query("insert into runs (source_id, run_id, started_at, ended_at, org_id, provider, model, cost_usd, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values ('s', ?, ?, ?, ?, ?, ?, 0, 0, 1, 1, 10, 10, 1, 0)");
+  for (const [id, when, org, provider, model] of [["a", at, "acme", "claude", "opus"], ["b", at, "acme", null, null], ["c", at, "beta", "claude", "opus"], ["d", at, "beta", "opencode", "other"], ["e", old, "acme", "claude", "old"]] as const) run.run(id, when, when, org, provider, model);
+  const got = (await api(h, "GET", "/v1/org/places?org=acme", OWNER)).json, rows = got.models as { provider: string | null; model: string | null; runs: number }[];
+  eq([got.org, rows.map((r) => JSON.stringify([r.provider, r.model, r.runs])).sort()], ["acme", ['["claude","opus",1]', '[null,null,1]']], "another organisation's runs never count, nor a run older than 30 days; null stays null"); h.stop();
 });
 idpServer.stop(true);
 for (const l of out) console.log(l);

@@ -124,7 +124,7 @@ def cmd_bundle(a):
         if seen.returncode:
             missing.append(f"{ref}: {pulled.stderr.strip() or 'not found'}")
             continue
-        if not a.platform.startswith(seen.stdout.strip()):
+        if not (a.platform + "/").startswith(seen.stdout.strip() + "/"):  # whole parts: linux/arm is not linux/arm64
             missing.append(f"{ref}: the copy here is {seen.stdout.strip()}, not {a.platform}")
             continue
         if pulled.returncode:
@@ -264,6 +264,19 @@ def key_of(o):
     return (o.get("kind", ""), o.get("metadata", {}).get("name", ""))
 
 
+def writes_namespace(text):
+    """(kind, name) of each object in a rendered chart that writes its own metadata.namespace."""
+    found = set()
+    for doc in re.split(r"(?m)^---.*$", text):
+        kind = re.search(r"""(?m)^kind:[ \t]*["']?(\w+)""", doc)
+        meta = re.search(r"(?m)^metadata:[ \t]*\n((?:(?:[ \t#].*)?(?:\n|\Z))*)", doc)
+        if kind and meta and re.search(r"""(?m)^  namespace:[ \t]*["']?[^"'\s#]""", meta.group(1)):  # an empty one names nothing
+            name = re.search(r"""(?m)^  name:[ \t]*["']?([^"'\s]+)""", meta.group(1))
+            if name:
+                found.add((kind.group(1), name.group(1)))
+    return found
+
+
 def pod_spec(o):
     spec = o.get("spec") or {}
     if o.get("kind") == "Pod":
@@ -390,8 +403,9 @@ def cmd_check(a):
             if read.returncode and not unknown:
                 raise Stop(f"kubectl could not read the {name}: {read.stderr.strip()}")
             objects = json_stream(read.stdout)
+            explicit = writes_namespace(text)
             for o in objects:
-                if o.get("metadata", {}).get("namespace") == own:
+                if o.get("metadata", {}).get("namespace") == own and key_of(o) not in explicit:
                     o["metadata"]["namespace"] = a.namespace
             return objects, unknown
 

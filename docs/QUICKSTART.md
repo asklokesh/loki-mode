@@ -1,6 +1,43 @@
 # First hour
 
-One page: install, check, run, read the result, verify it. Everything else is in the [user guide](v10/GUIDE.md), and every command is in the [CLI reference](CLI-REFERENCE.md).
+Install, go to a project, say what you want.
+
+```bash
+npm install -g loki-mode                  # 1. install
+cd your-repo                              # 2. go to a project
+loki "add rate limiting to /api/login"    # 3. say what you want
+```
+
+At a terminal, Loki asks before it installs the model program (Claude Code) or signs in, and the default answer is no. With an API key and no current Claude Code CLI, the first run downloads the agent program (about 400 MB, once) without asking. There is no default spend cap, with an API key or on a subscription login: a run stops when it is done or makes no progress. Set one with `--max-cost <usd>`.
+
+Loki runs on Bun, and the npm package brings it. You also need Node.js 20+, git and curl, and for issue refs and pull requests the GitHub CLI (`gh`, logged in with `gh auth login`). Python 3.8+ and jq are optional. Claude Code (`claude`) is the default provider, and you can set it up yourself:
+
+```bash
+npm install -g @anthropic-ai/claude-code
+claude auth login
+```
+
+Homebrew, Docker, the slim install and the other channels are in [INSTALLATION.md](INSTALLATION.md).
+
+Also accepted: `loki start prd.md` and `loki start owner/repo#123`. Add `--no-pr` to skip the pull request. The pull request uses your `gh auth login` credentials; on a repo you cannot push to, Loki pushes the branch to your fork and opens the pull request from it (`LOKI_PR_FORK=0` turns that off). Preview the route first with `loki route start prd.md`. Not in a repo? `loki start` with no task shows a sample receipt and spends nothing.
+
+At a terminal, plain words work too: `loki fix the login bug`, `loki check my changes`, `loki stop the run`; `loki --why <words>` shows the command and starts nothing, and `loki` alone shows what needs you (the Hub is `loki dashboard`).
+
+Before a first task, if you want to:
+
+- `loki onboard` reads this folder's stack markers, test commands and tools without running project code or contacting a provider (scans one folder; `--json` for detail, `--preflight` before [pinned CLI verification](verify-pr.md#verify-an-exact-pair-of-commits)).
+- `loki onboard access owner/repo` says how far your GitHub sign-in reaches; with `--require` it exits 2 when it is known to reach further than that repository.
+- `loki tour` checks a bundled sample receipt and shows what happens when it changes; `loki tour --live` makes a tiny real fix in a temporary repository and asks before using a model.
+- `loki tour --delivery` rehearses delivery of a local shop with a scripted worker and no model account ([offline example](DEPLOYMENT.md#try-the-whole-flow-locally)).
+- `loki doctor --fix` checks Bun, git, your provider and your login, creates the state folders and a default config, prints the command for anything missing and never runs sudo (run it in the project folder for local defaults; from your home directory it skips project settings; a blocked repair exits 1).
+
+Our target is your first label in 15 minutes. Allow for provider charges. A finished run or `loki tour --live` can produce a first label such as VERIFIED, TESTED, NOT PROVEN or FAILED. The local clock starts at the inferred install time when available, or at the first timed `loki doctor` or engine start. The first label prints the total, for example `First label: TESTED, 9 min 12 s after the install.` Exact times stay on your machine in `~/.loki/first-label.json`. The clock can include a failed result and does not cover Hub profile setup or a first useful result for an approved pilot.
+
+If a step stops you, `loki doctor` names the fix.
+
+One page: install, say what you want, read the result, verify it. Everything else is in the [user guide](v10/GUIDE.md), and every command is in the [CLI reference](CLI-REFERENCE.md).
+
+## Two ways in
 
 Two ways in:
 
@@ -11,56 +48,7 @@ Free doors, no model call: loki verify-pr owner/repo#123 checks any pull request
 
 Windows: not tested; use WSL.
 
-**Run a first task with a model.** Our target is your first label in 15 minutes. Allow for provider charges.
-
-```bash
-npm install -g loki-mode        # 1. install
-loki doctor --fix               # 2. what is missing, with the command for each thing
-loki tour --live                # 3. a tiny real fix in a temporary repository; asks before using a model
-loki start owner/repo#123       # 4. or: an issue of your own
-```
-
-Step 3 or 4 can end in a label such as VERIFIED, TESTED, NOT PROVEN or FAILED. The first one prints the time since the install, or since the first timed `loki doctor` or run, for example `First label: TESTED, 9 min 12 s after the install.` Exact times stay on your machine in `~/.loki/first-label.json`.
-
-## 1. Install
-
-Loki runs on Bun, and the npm package brings it. You also need Node.js 20+, git and curl, and for issue refs and pull requests the GitHub CLI (`gh`, logged in with `gh auth login`). Python 3.8+ and jq are optional. Claude Code (`claude`) is the default provider:
-
-```bash
-npm install -g @anthropic-ai/claude-code
-claude auth login
-```
-
-Homebrew, Docker, the slim install and the other channels are in [INSTALLATION.md](INSTALLATION.md).
-
-## 2. Check
-
-`loki doctor --fix` checks Bun, git, your provider and your login, creates the state folders and a default config, and prints the command for anything missing. It never runs sudo. Run it from the project folder for local defaults; from your home directory it skips project settings and leaves the legacy `~/.loki/config` file alone. A blocked repair exits with code 1.
-
-Before setting up a model:
-
-- `loki onboard` reads stack markers, test commands and tools on your path in the current folder (for a monorepo, repeat in each package). It runs no project code, installs nothing and contacts no provider, so it does not show that tests pass. `--json` prints the same as JSON.
-- `loki tour` checks a bundled sample receipt and shows what happens when it changes.
-- `loki tour --delivery` rehearses local Git merges, preview, staging and rollback in disposable projects ([offline example](DEPLOYMENT.md#try-the-whole-flow-locally)). It needs no model account.
-- `loki onboard access owner/repo` says how far your GitHub sign-in reaches; with `--require` it exits 2 when it is known to reach further than that repository.
-- `loki onboard --preflight` checks local Git, gh and Docker for checking an open pull request, not repository access or the runner image. For an exact result, see [pinned CLI verification](verify-pr.md#verify-an-exact-pair-of-commits) or [MCP verification](dev/mcp-capabilities.md#verify-a-pull-request-from-an-mcp-client).
-
-## 3. Run
-
-```bash
-cd your-repo
-loki start "add rate limiting to /api/login"
-```
-
-Also accepted: `loki start prd.md` and `loki start owner/repo#123`. At a terminal, plain words work too: `loki fix the login bug`, `loki check my changes`, `loki stop the run`; `loki --why <words>` shows the command and starts nothing, and `loki` alone shows what needs you (the Hub is `loki dashboard`).
-
-Add `--no-pr` to skip the pull request. The pull request uses your `gh auth login` credentials; on a repo you cannot push to, Loki pushes the branch to your fork and opens the pull request from it (`LOKI_PR_FORK=0` turns that off). Preview the route first with `loki route start prd.md`.
-
-There is no default spend cap, with an API key or on a subscription login: a run stops when it is done or makes no progress. Set one with `--max-cost <usd>`.
-
-Not in a repo? `loki start` with no task shows a sample receipt and spends nothing.
-
-## 4. Read the result
+## Read the result
 
 Every run ends with one block:
 
@@ -71,6 +59,7 @@ Done:       all 3 things asked for passed their checks
 Left:       nothing
 Who:        you
 Next:       Review and merge the pull request
+Checked:    not reviewed; proved by a test the change did not touch, which fails on the base commit and passes on the change: t
 PR:         https://github.com/you/repo/pull/12
 Cost:       $0.42
 Details:    .loki/review/HANDOFF.md
@@ -79,7 +68,7 @@ Details:    .loki/review/HANDOFF.md
 
 `Left` names what is still open and why, `Who` says whose turn it is, and `Next` is the one thing to do now. `Cost` reads `not measured` when the provider reported none.
 
-## 5. Verify
+## Verify
 
 ```bash
 loki verify
@@ -112,3 +101,5 @@ Routes: `openrouter`, `ollama`, `lmstudio`, `llamacpp`, `vllm`, and `custom` (se
 ```
 
 The report gives each cohort's enrollment, unfinished reasons, median time of useful attempts and count of useful results under 600 seconds.
+
+Run `loki onboard pilot-summary --this-machine` to summarize the connect and first question attempts recorded on this machine, failed and abandoned ones included. It assigns no cohort.

@@ -30,7 +30,8 @@ import { admitReport, paymentJournalLines, readJourneyReport, type JourneyMonito
 import { commitOf } from "./change.ts";
 import { runStep, stepSecrets } from "./secrets.ts";
 import { programMergeTurn, type ProgramPull } from "./deliver.ts";
-import { ensureSub, recordDir, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
+import { ensureSub, parseRemote, recordDir, registeredCheckouts, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
+import type { SourceControlAdapter } from "../integrations/adapter.ts";
 import { inspectBuild, startPointerMatches, NEEDS, type Prepared, atSetup, busyReason, completed, controllerObservation, goesBackTo, installedInRehearsal, linesFor, moveJournal, moveTo, placeOf, prepare, REHEARSAL_CHANGED, rehearsalMatches, rollBack, running, yesLine, yesTo, type MoveEnd, type Place } from "./environments.ts";
 import { actOf, alive, appendShip, effectBytes, isEnvironment, isMove, newShipId, nowOf, paymentDeployScope, paymentIncidentOrigin, personOf, privateReport, readShip, readShipJournal, sessionProblem, settled, shipFile, shipRecordDir, standings, type Environment, type ReadLine } from "./ledger.ts";
 
@@ -738,6 +739,112 @@ async function mergedEvidence(home: string, ask: Pick<Ask, "program" | "composit
   return { ok: true as const, file, release, move, artifacts: artifacts.map((x) => ({ ...x, path: join(root, x.sha256 + ".mjs") })) };
 }
 
+
+/** What the merge of one workspace pull request reads from the machine and the code host. */
+export interface MergeReads {
+  host(dir: string): { origin: string; adapter: SourceControlAdapter };
+  /** The freshly fetched tip of the base branch, null when it cannot be read. */
+  baseTip(dir: string, branch: string): string | null;
+}
+interface RecordedPull { home: string; program: string; rec: Partial<ProgramRecord> }
+
+const pullNumberOf = (url: string | undefined): string | null => /\/(\d+)\/?$/.exec(url ?? "")?.[1] ?? null;
+const commitIn = (dir: string, ref: string): string | null => {
+  const r = safeGitSpawn(dir, ["rev-parse", "--verify", "-q", ref + "^{commit}"]);
+  return r.status === 0 ? String(r.stdout).trim() : null;
+};
+
+/** Every program record on this machine that names this pull request of this repository. */
+function recordedPulls(repoDir: string, change: string, head: string, env: NodeJS.ProcessEnv): RecordedPull[] {
+  const here = repoId(repoDir).key, found = new Map<string, RecordedPull>();
+  for (const home of new Set([repoDir, ...registeredCheckouts(env)].map(d => { try { return realpathSync(d); } catch { return d; } }))) {
+    const folder = join(home, ".loki", "milestones");
+    let names: string[] = [];
+    try { names = readdirSync(folder).filter(n => /^[a-f0-9]{16}\.json$/.test(n)); } catch { continue; }
+    for (const name of names) {
+      try {
+        const rec = JSON.parse(readFileSync(join(folder, name), "utf8")) as Partial<ProgramRecord>;
+        const places = [{ dir: home, branch: rec.branch, publish: rec.publish },
+          ...Object.values(rec.repos ?? {}).map(r => ({ dir: r.path, branch: r.branch, publish: r.publish }))];
+        for (const at of places) {
+          const number = pullNumberOf(at.publish?.url);
+          if (number !== null ? number !== change : !at.branch || commitIn(at.dir, "refs/heads/" + at.branch) !== head) continue;
+          if ((parseRemote(at.publish?.origin ?? "")?.key ?? repoId(at.dir).key) !== here) continue;
+          found.set(home + "\0" + name, { home, program: name.slice(0, -5), rec });
+        }
+      } catch { /* a record that cannot be read names nothing; the branch check below still holds a program branch */ }
+    }
+  }
+  return [...found.values()];
+}
+
+/** Whether this pull request may be asked to merge now. A pull request of no workspace goal is not affected (member false).
+ *  For a workspace member every reading must be there and unmoved: the signed statement, each earlier pull request merged as
+ *  signed, this one and each later one exactly as verified. It only refuses: the caller's own approvals and rules still apply. */
+export async function workspaceMergeHold(repoDir: string, change: string, head: string, env: NodeJS.ProcessEnv,
+    reads: MergeReads): Promise<{ member: boolean; hold: string | null }> {
+  let member = false;
+  const held = (why: string) => ({ member: true, hold: `This pull request merges only in the signed order of its workspace goal: ${why}` });
+  try {
+    const found = recordedPulls(repoDir, change, head, env), workspace = found.filter(f => f.rec.workspace);
+    if (!workspace.length) {
+      if (found.length) return { member: false, hold: null };
+      const refs = safeGitSpawn(repoDir, ["for-each-ref", "--points-at", head, "--format=%(refname)", "refs/heads/loki", "refs/remotes/origin/loki"]);
+      return refs.status === 0 && /\/loki\/prog-/.test(String(refs.stdout))
+        ? held("its branch belongs to a program that is not recorded on this computer, so the order is unknown.")
+        : { member: false, hold: null };
+    }
+    member = true;
+    if (workspace.length !== 1) return held("more than one program record names it.");
+    const { home, program, rec } = workspace[0]!;
+    const walk = await readProgramBuilds(home, { program }, env);
+    if (walk.refused.length || !walk.workspace || walk.phases) return held(walk.refused[0] ?? "a phased release cannot merge in one pass.");
+    const s = walk.statement, w = s.workspace!;
+    if (s.verdict !== "VERIFIED" || w.goal_verdict !== "VERIFIED" || w.pull_requests !== true) return held("the signed goal does not authorize these pull requests.");
+    if (s.steps.length > 1 && (!w.compatibility || w.compatibility.order.length !== s.steps.length ||
+        s.steps.some((step, i) => step.name !== w.compatibility!.order[i]))) return held("the intermediate versions were not checked in this order.");
+    if (!s.steps.every(step => w.members.some(m => m.key === step.name && w.proof?.essential.includes(m.id)))) return held("the joint assertion does not cover every changed service.");
+    const stale = walk.workspace.hold();
+    if (stale) return held(stale);
+    const here = repoId(repoDir).key;
+    const pulls = s.steps.map(step => {
+      const dir = walk.dirs.get(step.name), place = step.name === HOME_REPO ? rec.publish : rec.repos?.[step.name]?.publish;
+      return { step, dir, number: pullNumberOf(place?.url) };
+    });
+    const at = pulls.findIndex(p => p.number === change && !!p.dir && repoId(p.dir).key === here);
+    if (at < 0) return held("it is not one of the signed steps.");
+    for (const [i, { step, dir, number }] of pulls.entries()) {
+      const was = w.members.find(m => m.key === step.name);
+      if (!dir || !number || !was || !step.base || was.expanded || was.head !== step.head) return held(`${words(step)} has no confirmed pull request.`);
+      const { origin, adapter } = reads.host(dir);
+      const seen = await adapter.mergeState({ repoDir: dir, pinnedOrigin: origin, env, change: number });
+      if (!seen.ok) return held(`${words(step)} could not be read from its code host.`);
+      const v = seen.value, tip = reads.baseTip(dir, step.base);
+      if (v.head !== step.head || v.base !== step.base || tip === null) return held(`the commit or target branch of ${words(step)} moved or could not be read.`);
+      if (i < at) {
+        const merge = v.merge_commit;
+        if (v.state !== "merged") return held(`${words(step)} merges first.`);
+        if (!merge || tip !== merge || commitIn(dir, merge + "^1") !== was.base ||
+            safeGit(dir, ["rev-parse", merge + "^{tree}"]).trim() !== safeGit(dir, ["rev-parse", step.head + "^{tree}"]).trim())
+          return held(`the merge of ${words(step)} or its target differs from what was verified.`);
+        continue;
+      }
+      if (v.state !== "open" || v.draft !== false || v.fork !== false || tip !== was.base) return held(`${words(step)} or its target moved since verification.`);
+      if (i > at && v.armed !== false) return held(`${words(step)} comes later and is already asked to merge, or that is unknown.`);
+      if (i === at && step.head !== head) return held("the commit of this request is not the signed one.");
+      if (i === at) {
+        const rules = await adapter.branchRules({ repoDir: dir, pinnedOrigin: origin, env, branch: step.base });
+        if (!rules.ok || !rules.value.strict_statuses?.length)
+          return held("its target branch must require an up to date head, so that a later move of the branch stops the merge.");
+      }
+    }
+    const moved = walk.workspace.hold();
+    return moved ? held(moved) : { member: true, hold: null };
+  } catch {
+    return member ? held("a reading it needs is unavailable.")
+      : { member: false, hold: "Whether this pull request belongs to a workspace goal could not be read, so nothing was armed." };
+  }
+}
 
 const stepMove = (s: ProgramStep, walk: Walk, end: ProgramStepMove["end"], r: { id?: string | null; say?: string[] } = {}): ProgramStepMove =>
   ({ step: s.name, repo_dir: walk.dirs.get(s.name) ?? "", commit: s.head, ship_id: r.id ?? null, end, say: r.say ?? [] });
@@ -2349,6 +2456,9 @@ export async function containProgram(home: string, ask: MeasurementAsk & { act: 
   if (!ask.by || personOf(ask.by, env) !== ask.by) return no("Name the person who is doing this.");
   const p = placeOf(home, env), journal = readShipJournal(p.recordDir);
   if (!journal.complete) return no("The signed deployment history is incomplete.");
+  // A running move is named first: a program move writes its own start line, so the move the person holds is no longer the latest one.
+  const going = running(journal.lines, ask.target, ask.environment);
+  if (going) return no(`${busyReason(going)}. If this cannot wait, use your platform's own controls.`);
   const move = journal.lines.findLast(l => l.kind === "program" && l.target === ask.target && l.environment === ask.environment);
   if (!move?.trusted || move.id !== ask.move || move.data["program"] !== ask.program || move.data["composite_sha256"] !== ask.composite_sha256)
     return no("This is not the latest move of this program on that target. Review the deployment history.");

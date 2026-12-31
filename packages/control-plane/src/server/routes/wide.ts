@@ -30,7 +30,7 @@ import { mutationAllowed } from "./memory.ts";
  *  Hub starts the runs itself; why_not says why it does not. */
 export type WideView = WideSummary & { needs: Need[]; can: { act: boolean; whole: boolean; start: boolean; why_not: string | null };
   /** The one line every reader gets (counts.ts headline), and who has how many (counts.ts byOwner). */
-  headline: string; by_owner: { owner: string; repos: number; open: number }[];
+  headline: string; by_owner: ReturnType<typeof byOwner>;
   blockers?: { repo: string; needs: string[] }[] };
 export interface WideList { read_at: string; wide: WideView[] }
 export interface WideItems { items: WideItem[]; next: string | null }
@@ -118,6 +118,8 @@ function cardOf(ctx: RouteCtx, seat: Seat, rec: WideRecord): Need[] {
   if (seen.held?.kind === "waits_merge" && !whole) return []; // nothing went wrong and it is not theirs to decide
   if (seen.held?.kind === "amount") return whole ? [{ ...base, kind: "hold", why: `${seen.held.why} Raise the amount or take it off to go on.`, actions: [look, ...stop] }] : [];
   const go = (id: NeedAction["id"], label: string, body: Record<string, unknown>): NeedAction => needAction(id, label, false, `/v1/wide/${rec.id}/go`, body, elsewhere);
+  // an owner said no before more of theirs started: nothing has run there, so nothing can stand
+  if (seen.held?.kind === "owner_no") return [{ ...base, kind: "hold", why: seen.held.why, actions: [go("start_again", "Send them anyway", { all: "again" }), go("leave_out", "Leave them out", { all: "leave_out" })] }];
   if (seen.held?.kind === "waits_merge") {
     // the library is verified and not merged: its dependents wait, and the person may let them go before the merge
     const waits = seen.held.waits ?? [], mine = (r: string): number => seen.items.filter((i) => i.place === "in" && (i.state === "none" || i.state === "waiting") && i.needs.some((x) => x.toLowerCase() === r.toLowerCase())).length;
@@ -296,7 +298,7 @@ export function mount(ctx: RouteCtx): void {
     for (const rec of mine) {
       if (state === "open" && !open(rec)) continue;
       if (hasNothing(seat, rec)) continue;
-      if (repo && !seenIn(ctx, seat, rec).items.some((i) => { const n = i.repo.toLowerCase(); return n === repo || n.endsWith(`/${repo}`) || repo.endsWith(`/${n}`); })) continue;
+      if (repo && !seenIn(ctx, seat, rec).items.some((i) => { if (i.place !== "in" || i.state === "left_out") return false; const n = i.repo.toLowerCase(); return n === repo || n.endsWith(`/${repo}`) || repo.endsWith(`/${n}`); })) continue;
       wide.push(viewOf(ctx, seat, rec));
     }
     return c.json({ read_at: new Date().toISOString(), wide } satisfies WideList);
@@ -351,6 +353,8 @@ export function mount(ctx: RouteCtx): void {
     const done = await locked(ref, `hub:${process.pid}`, async (): Promise<{ answer: ActAnswer; rec: WideRecord | null }> => {
       const fresh = load(ref);
       if (!fresh) return { answer: { ok: false, status: 404, code: "no_repo", error: "No such change." }, rec: null };
+      // an approval names the text that was read: another person's edit since then is not approved by it
+      if (a.act === "way" && a.approve && typeof b.sha256 === "string" && fresh.way && fresh.way.sha256 !== b.sha256) return { answer: { ok: false, status: 409, code: "bad_way", error: "The way changed while you were reading it. Read it again, then approve it." }, rec: null };
       return { answer: await machineAct(fresh, a, by, deps, limitOf(seat, fresh)), rec: fresh };
     });
     if (!done.ok) return refuse(c, 409, "busy", BUSY(done.held_by), {}, id);

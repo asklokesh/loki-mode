@@ -1,12 +1,13 @@
 // Work proposed from business signals, and the address that receives them. New file: no screen showed a signal.
 // Proposals self-reads GET /v1/proposals and draws incidents first, as cards. A start shows its text and expected cost before the yes. SignalDoor shows the sources, their addresses and the last signals.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { authToken, base, HttpError } from "../api";
-import { decideProposal, forgetSourceSecret, getFeedbackEvidence, getLook, getProposals, getSources, pinFeedbackEvidence, pressChoice, startLook, type FeedbackEvidence as FeedbackEvidenceResult, type IncidentChoice, type Look, type LookKind, putSource, removeSource, testSource, type Proposal, type ProposalsAnswer, type SignalSourceRow, type SourcesAnswer } from "../lib/signals";
+import { authToken, base, get, HttpError } from "../api";
+import { decideProposal, forgetSourceSecret, getFeedbackEvidence, getLook, getProposals, getSources, pinFeedbackEvidence, pressChoice, startLook, type FeedbackEvidence as FeedbackEvidenceResult, type IncidentChoice, type IncidentStep, type Look, type LookKind, putSource, removeSource, testSource, type Proposal, type ProposalsAnswer, type SignalSourceRow, type SourcesAnswer } from "../lib/signals";
 import { Field, Button, ConfirmDialog, CopyButton, Dialog, Select, TextField, toast } from "./Controls";
 import { Empty, Loading, Note, plainTimes, Tag, Time, Unread } from "./Status";
 import { href, useRoute, withQuery } from "../lib/router";
 import { useLive } from "../lib/touch";
+import { Timeline } from "./Timeline";
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** A switch that is off answers 404 with code "off": the part then shows nothing on the work list. */
@@ -53,14 +54,14 @@ export function LookFirst({ kind, id, about }: { kind: LookKind; id: string; abo
       {err ? <Note tone="bad">{err}</Note> : null}
       {unread ? <Unread what="The last look could not be read." details={unread} retry={load} /> : null}
       {!unread && look === undefined ? <div className="lk-f3 lk-sm" role="status">Reading the last look.</div> : null}
-      {look ? <div className="lk-field">
+      <div role="status">{look ? <div className="lk-field">
         <div className="lk-f3 lk-sm">{look.by} asked <Time at={look.at} />.{look.commit ? ` Read the checkout at commit ${look.commit.slice(0, 12)}, with what is not committed there.` : ""}</div>
         {look.state === "running" ? <div>{look.why ?? "Looking..."}</div> : <>
           {look.answer ? <div style={{ whiteSpace: "pre-wrap" }}>{look.answer}</div> : null}
           {look.state === "failed" ? <Note tone="bad">{look.why ?? "It could not look."}</Note> : null}
           <div className="lk-f3 lk-sm">{typeof look.usd === "number" ? `Cost $${look.usd.toFixed(2)}` : "Cost not measured"}</div>
         </>}
-      </div> : null}
+      </div> : null}</div>
     </div>
   );
 }
@@ -93,7 +94,7 @@ function Accept({ p, repos, title, fixedRepo, send, onClose, onDone }: { p: Prop
       {p.feedback && p.repo ? <p>Review the redacted example for <strong>{p.repo}</strong>, release <code className="lk-long">{p.feedback.release}</code>. Approval queues this example for incident <code className="lk-long">{p.feedback.incident}</code>.</p>
         : p.repo ? <p>These signals came from a source that is about {p.repo}.</p> : null}
       {fixedRepo ? null : repos.length ? <Field label="Repository">{(f) => <Select id={f.id} label="Repository" value={repo} placeholder="Choose a repository" onChange={pick} options={[{ value: "", label: "Choose a repository" }, ...repos.map((r) => ({ value: r, label: r }))]} />}</Field> : <TextField label="Repository (owner/name)" kind="code" value={repo} onChange={(e) => pick(e.target.value)} />}
-      {cost && shown ? <pre style={{ whiteSpace: "pre-wrap" }}>{shown.brief}</pre> : null}
+      {cost && shown ? <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{shown.brief}</pre> : null}
       {cost && shown && p.feedback ? <Note>Approval requests an extra check that can take more time. An unchanged test must fail on the original code and pass after the fix. A newly added test alone leaves the customer outcome unconfirmed.</Note> : null}
       {cost ? <Note tone="ok">{cost}</Note> : null}
       {err ? <Note tone="bad">{err}</Note> : null}
@@ -203,6 +204,24 @@ function FeedbackEvidence({ id, work, card, repo, incident, release, accepted, c
   </div>;
 }
 
+/** Read only when opened. A Hub that has no timeline to give (404, signals off, an older server) draws nothing. */
+export function RequestTimeline({ id, can = false }: { id: string; can?: boolean }): ReactNode {
+  const [open, setOpen] = useState(false), [state, setState] = useState<"reading" | "show" | "denied" | "absent">("reading");
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    setState("reading");
+    // any other failure is the timeline's own to say, with its retry
+    get<{ rows?: unknown }>(`/v1/proposals?timeline=${encodeURIComponent(id)}`).then((d) => { if (live) setState(Array.isArray(d.rows) ? "show" : "absent"); },
+      (e: unknown) => { const status = e instanceof HttpError ? e.status : 0; if (live) setState(status === 404 ? "absent" : status === 403 ? "denied" : "show"); });
+    return () => { live = false; };
+  }, [open, id]);
+  if (state === "absent") return null;
+  return <div><Button small onClick={() => setOpen(!open)}>{open ? "Hide the timeline" : "Show the timeline"}</Button>
+    {!open ? null : state === "reading" ? <Loading what="the timeline" /> : state === "denied" ? <Note>The timeline is not shown from here.</Note> : <Timeline request={id} canState={can} />}
+  </div>;
+}
+
 /** How the accepted work stands: the link to it and how it ended. */
 function Outcome({ p, can = false }: { p: Proposal; can?: boolean }): ReactNode {
   const first = p.feedback?.first_decision;
@@ -225,22 +244,33 @@ function Outcome({ p, can = false }: { p: Proposal; can?: boolean }): ReactNode 
           repo={p.repo} incident={p.feedback.incident} release={p.feedback.release} accepted={p.state === "accepted"} can={can} /> : null}
       </div> : p.state === "accepted" && p.work ? <div>{p.work_run ? <a className="lk-link" href={href.work(p.work_run)}>See the work</a> : <a className="lk-link" href="#work">Queued, not started yet. See Work</a>}</div> : null}
       {p.end ? <div style={{ overflowWrap: "anywhere" }}>{p.end}</div> : null}
+      <RequestTimeline id={p.id} can={can} />
     </>
   );
 }
 const stateName = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
-const WELL: Record<string, string> = { well: "Well again", "not yet": "Not well yet", "not measured": "Not measured" };
+const STEP_NAME: Record<IncidentStep["id"], string> = { reported: "Reported", cause: "Cause", fix: "Fix", case: "Test that catches it", review: "Reviewed", live: "On production", recovered: "Recovered" };
+const STEP_WORD: Record<IncidentStep["state"], string> = { done: "Done", waiting: "Waiting", failed: "Failed", unknown: "Unknown" };
+/** The seven steps in their fixed order; one the server left out is unknown, never skipped. */
+const allSteps = (got: IncidentStep[]): IncidentStep[] => (Object.keys(STEP_NAME) as IncidentStep["id"][])
+  .map((id) => got.find((s) => s.id === id) ?? { id, state: "unknown", say: "This Hub sent nothing for this step.", at: null, by: null, link: null });
 
 /** One incident. Every sentence and every choice is the server's; text from outside is drawn as text. */
 export function IncidentCard({ p, can, busy, said, onChoice, onReject, onWithdraw }: { p: Proposal; can: boolean; /** a press of this card is in flight */ busy?: IncidentChoice["id"] | null; said?: { say: string; bad: boolean } | null; onChoice: (c: IncidentChoice) => void; onReject: () => void; onWithdraw?: () => void }): ReactNode {
   const i = p.incident;
   if (!i) return null;
-  const well = i.well ? WELL[i.well.state] : undefined;
+  const steps = i.steps?.length ? allSteps(i.steps) : [], current = steps.findIndex((s) => s.state !== "done");
   return (
     <li className="lk-block" style={{ overflowWrap: "anywhere" }}>
       <strong>{p.title}</strong> <Tag>{stateName(p.state)}</Tag> {i.again ? <Tag>Came back</Tag> : null}
       <p>{i.story}</p>
-      {(i.cause?.changes ?? []).map((c) => <div key={c.change}>{c.pr_url?.startsWith("https://") ? <a className="lk-link" href={c.pr_url} target="_blank" rel="noreferrer">{c.title}</a> : c.title}</div>)}
+      {steps.length ? <ol>{steps.map((s, n) => (
+        <li key={s.id} aria-current={n === current ? "step" : undefined}>
+          <strong>{STEP_NAME[s.id]}</strong> <Tag>{STEP_WORD[s.state] ?? "Unknown"}</Tag>{" "}
+          {s.link?.startsWith("https://") ? <a className="lk-link" href={s.link} target="_blank" rel="noreferrer">{s.say}</a> : s.say}
+          {s.at ? <> <Time at={s.at} /></> : null}{s.by ? <> by {s.by}</> : null}
+        </li>
+      ))}</ol> : <p>This Hub does not send the steps of an incident. Update it.</p>}
       <Outcome p={p} can={can} />
       {can && i.choices?.length ? <div className="lk-choices">{i.choices.map((c) => (
         <div key={c.id} className="lk-field">
@@ -249,7 +279,6 @@ export function IncidentCard({ p, can, busy, said, onChoice, onReject, onWithdra
         </div>
       ))}</div> : null}
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.say}</Note> : null}
-      <div>{well ? <Tag>{well}</Tag> : null} {i.well?.say}</div>
       {can ? <div className="lk-door">
         {p.state === "proposed" ? <Button disabled={!!busy} onClick={onReject}>This is not a problem</Button> : null}
         {p.state === "accepted" || p.state === "rejected" ? <Button disabled={!!busy} onClick={onWithdraw}>Take back</Button> : null}

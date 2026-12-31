@@ -21,6 +21,56 @@ export interface KubernetesSpec { namespace: string; deployment: string; contain
 export interface ErrorsSpec { url: string; field: string; window_s?: number; max_new?: number }
 /** Read the keys of a step from a Kubernetes Secret the team named (read only; values are never printed). steps default to ["deploy"]. */
 export interface SecretsFromSpec { kubernetes_secret: string; namespace?: string; context?: string; steps?: Step[] }
+/** A number read with a plain GET from the team's own address. direction "max": the value must not go above limit; "min": not below it.
+ * An address that gives no number is unknown, never within the limit. */
+export interface WatchedNumberSpec { name: string; url: string; field: string; direction: "max" | "min"; limit: number; kind?: "latency" | "integrity" | "cost" | "affected"; window_s?: number; unit?: string }
+/** The share of health samples that must answer, from 0 to 1. */
+export interface AvailabilitySpec { target: number; window_s?: number }
+/** The most users a limited stage before production may reach, in percent. Declaring it turns the stage on. */
+export interface ExposureSpec { limit_percent: number; window_s?: number }
+/** Who answers for a service and what keeps it running. A missing part is shown as missing. */
+export interface ServiceSpec {
+  owner?: string;
+  budget?: { amount: number; currency: string; period?: string; url?: string; field?: string };
+  recovery?: { plan: string; exercised_at?: string };
+  review_at?: string;
+}
+/** Where failing request traces are read from: an address read with GET, or an export file in the repository. */
+export interface TracesSpec { url?: string; file?: string }
+export interface ServiceReading {
+  owner: string | null;
+  recovery: { plan: string; exercised_at: string | null } | null;
+  review_at: string | null;
+  /** due: the date has come. unreadable: a date is written that is not one. */
+  review: "due" | "later" | "missing" | "unreadable";
+  missing: ("owner" | "budget" | "cost source" | "availability target" | "recovery plan" | "recovery exercise" | "review date")[];
+}
+/** A date as written (YYYY-MM-DD, or with a time) in ms; null when it is not a calendar date. */
+function dateOf(v: string | undefined): number | null {
+  if (!v || !/^\d{4}-\d{2}-\d{2}($|T)/.test(v)) return null;
+  const day = Date.parse(`${v.slice(0, 10)}T00:00:00Z`), at = Date.parse(v);
+  return Number.isFinite(day) && Number.isFinite(at) && new Date(day).toISOString().startsWith(v.slice(0, 10)) ? at : null;
+}
+/** What a target says about who answers for its service. A part that is absent, or a date that cannot be true, is listed as missing. */
+export function serviceReading(t: TargetSpec, now: number = Date.now()): ServiceReading {
+  const s = t.service ?? {};
+  const exercised = dateOf(s.recovery?.exercised_at), reviewAt = dateOf(s.review_at);
+  const review = !s.review_at ? "missing" : reviewAt === null ? "unreadable" : reviewAt <= now ? "due" : "later";
+  const missing: ServiceReading["missing"] = [];
+  if (!s.owner?.trim()) missing.push("owner");
+  if (!s.budget) missing.push("budget");
+  if (!s.budget?.url || !s.budget.field) missing.push("cost source");
+  if (!t.availability) missing.push("availability target");
+  if (!s.recovery) missing.push("recovery plan");
+  if (exercised === null || exercised > now) missing.push("recovery exercise");
+  if (review === "missing" || review === "unreadable") missing.push("review date");
+  return {
+    owner: s.owner?.trim() || null,
+    recovery: s.recovery ? { plan: s.recovery.plan, exercised_at: exercised !== null && exercised <= now ? s.recovery.exercised_at! : null } : null,
+    review_at: s.review_at ?? null, review, missing,
+  };
+}
+
 export interface ReportKeys { sender: string; receiver: string }
 export interface TargetSpec {
   name: string;
@@ -49,6 +99,11 @@ export interface TargetSpec {
   /** Only the exact handler and HTTP checks approved by the operator, on disposable local data. */
   preview_writes?: { handler: string; sha256: string; checks: string[] };
   errors?: ErrorsSpec;
+  numbers?: WatchedNumberSpec[];
+  availability?: AvailabilitySpec;
+  exposure?: ExposureSpec;
+  service?: ServiceSpec;
+  traces?: TracesSpec;
 }
 export const simpleRehearsal = (t: TargetSpec, phased = false) => t.provider === "rehearsal" &&
   Object.keys(t).every(k => ["name", "provider", "environments", "url", "health_path"].includes(k) || (phased && k === "phase_effects"));
@@ -74,7 +129,7 @@ export function distinctRehearsals(t: TargetSpec | undefined): t is TargetSpec {
 }
 
 export interface Approver { name: string; team?: string; classes?: HoldClass[] }
-export interface ProductionPolicy { targets: TargetSpec[]; approvers: Approver[]; merge_without_review: string[]; team: string | null }
+export interface ProductionPolicy { targets: TargetSpec[]; approvers: Approver[]; merge_without_review: string[]; team: string | null; /** limits grants and merge rules (util/grants.ts) */ data_class?: string }
 
 const ENGINE = join(REPO_ROOT, "src", "policies", "engine.js");
 const CHECK = join(REPO_ROOT, "src", "policies", "check.js");

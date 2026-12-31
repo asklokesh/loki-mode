@@ -6,6 +6,7 @@ import { processStartTime } from "../util/run_pid.ts"; import { safeGit } from "
 import { RED, NC } from "../util/colors.ts";
 import { lokiDir } from "../util/paths.ts";
 import { otherLiveRuns } from "../util/repo_record.ts";
+import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 
 /** The one checkpoint line for the run shown (runner/ckpt/save.ts checkpointLine); null when the run has no checkpoints.jsonl. Read only, never throws. */
 export async function checkpointStatusLine(runDir: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
@@ -39,6 +40,8 @@ export interface ProgramStatus {
   /** lines: every goal line in the record's order, whole, with the part and receipt that proved it or the reason it was dropped. */
   acceptance: { proven: number; total: number; open: number; dropped: { id: string; text: string; reason: string | null }[]; lines: Pick<import("../plan/record.ts").AcceptanceLine, "id" | "text" | "state" | "proven_by" | "reason">[]; /** Checks the parts added for themselves, counted apart from the goal's own lines. Absent when there are none. */ part_checks?: { proven: number; total: number } };
   /** The Hub whose queue the parts go to, when the goal runs them on runners. */ remote_hub?: string;
+  /** The agreement the goal was started under, and where it stands. Absent when the record holds none. */
+  agreement?: { terms: import("../plan/record.ts").Agreement; standing: import("../plan/agreement_standing.ts").Standing };
   questions: ProgramQuestion[]; answers: number; usd_so_far: number | null; cost_measured: number; cost_runs: number;
   elapsed_s: number | null; opened_by: { host: string; pid: number; this_host: boolean; alive: boolean | null }; next: string;
   /** The record's own words: what the program should be doing (stopped: only `loki start --program` with its goal goes on with it) and why it stopped or is held. `state`
@@ -211,6 +214,18 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       status.merge_order = co.mergeOrder(status.repos.map((r) => r.name), rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing), rec.calls ?? []);
     }
     if (rec.wanted === "held" && !rec.complete && rec.stop_reason?.startsWith("held: ") && / names the repository /.test(rec.stop_reason)) status.held = rec.stop_reason.slice(6); // fleet lane 10: the repository question; other holds print as before
+    const said: string[] = [];
+    if (rec.agreement) { // what a person approved; no condition reading is stored here, so an unread condition stays unknown
+      let standing: import("../plan/agreement_standing.ts").Standing;
+      try {
+        standing = (await import("../plan/agreement_standing.ts")).standingOf(rec.agreement, nowMs);
+        said.push(...rg.agreementLines(rec.agreement), `Standing: ${standing.state.replace("_", " ")}. ${standing.reason}`);
+      } catch {
+        standing = { state: "unknown", reason: "The agreement in the record cannot be read." };
+        said.push(standing.reason);
+      }
+      status.agreement = { terms: rec.agreement, standing };
+    }
     const fmt = (await import("../engine10/output.ts")).formatDuration;
     const doing = state === "finished" ? "is finished" : state === "running" ? "is running now" : halted ? (alive ? "was stopped, and the step it is on is ending" : "was stopped") : state === "stopped" ? "is stopped (nothing is working on it)"
       : state === "unknown" ? `was opened on another machine (${ob.host}), so this one cannot tell whether it is running`
@@ -224,6 +239,7 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       `This folder has a long goal${halted || rec.complete ? "" : " running as a program"}; it ${doing}. It is on round ${rec.waves.length} of parts, ${counts.done} of ${rows.length - counts.superseded} parts are done, and ${proven} of ${acc.length} goal lines are proven.`,
       ...(state === "stopped" && rec.stop_reason && !status.held ? [`  Why it stopped: ${rec.stop_reason.replace(/\s+/g, " ")}`] : []),
       `  Goal: ${rec.goal.replace(/\s+/g, " ").slice(0, 300)}`,
+      ...(said.length ? ["  Agreement:", ...said.map((l) => `    ${l.replace(/\s+/g, " ").replace(UNSAFE_TERMINAL_CHARS_RE, "?")}`)] : []),
       ...(outcome ? [`  Business outcome ${outcome.request_ref} (${outcome.owner}): ${outcome.direction} ${outcome.metric} from ${outcome.baseline} to ${outcome.target} within a ${outcome.window_seconds}s observation window. Observation ${outcome.observation}.`,
         ...(outcome.measurement ? [`  ${outcome.observation === "stale" || outcome.observation === "unavailable" ? "Last recorded " : ""}${outcome.measurement.scope === "rehearsal" ? "Rehearsal" : "Deployment"} ${outcome.measurement.move} on ${outcome.measurement.target}/${outcome.measurement.environment}. Observed ${outcome.measurement.value} in ${outcome.measurement.samples} samples through ${outcome.measurement.ended_at}. Previous missed windows ${outcome.measurement.prior_misses}. Record ${outcome.measurement.record}.`] : [])] : []),
       `  Round: ${rec.waves.length} (a round is a set of parts planned together; the planner plans the next round when this one settles)`,

@@ -13,6 +13,31 @@ export const PHASES = ["expand", "migrate", "contract"] as const;
 export type Phase = (typeof PHASES)[number];
 export const isPhase = (v: unknown): v is Phase => (PHASES as readonly unknown[]).includes(v);
 
+/** Steps beyond the code change, planned only when the goal calls for them. A flag is added switched off; turning it on and removing it are steps of their
+ *  own. A documentation order follows a change of a public interface and an operations order (runbook, alert, capacity) comes before rollout. */
+export const ORDER_STEPS = ["flag_add", "flag_enable", "flag_remove", "docs", "operations"] as const;
+export type OrderStep = (typeof ORDER_STEPS)[number];
+export const isOrderStep = (v: unknown): v is OrderStep => (ORDER_STEPS as readonly unknown[]).includes(v);
+export const isFlagStep = (v: unknown): v is "flag_add" | "flag_enable" | "flag_remove" => v === "flag_add" || v === "flag_enable" || v === "flag_remove";
+export const stepLabel = (step: OrderStep, flag?: string): string =>
+  ({ flag_add: "add flag, off", flag_enable: "turn flag on", flag_remove: "remove flag", docs: "documentation", operations: "operations" })[step] + (isFlagStep(step) && flag ? `: ${flag}` : "");
+
+/** What the goal's own words ask for. A goal that says none of it gets no new step and no new planner text. */
+export interface StepAsks { flags: boolean; enable: boolean; remove: boolean; rollout: boolean; publicInterface: boolean; support: boolean }
+export function stepAsks(goal: string): StepAsks {
+  const has = (re: RegExp): boolean => re.test(goal);
+  const enable = has(/\b(enabl(e|es|ing)|turn(s|ing)? on|switch(es|ing)? on)\b[^.\n]{0,60}\b(flag|toggle|feature gate)\b/i);
+  const remove = has(/\b(remov(e|es|ing)|delet(e|es|ing)|retir(e|es|ing)|clean(s|ing)? up)\b[^.\n]{0,60}\b(flag|toggle|feature gate)\b/i);
+  return {
+    enable, remove,
+    flags: enable || remove || has(/\b(feature[ -]?(flag|toggle|gate)s?|behind an? [^.\n]{0,30}?\b(flag|toggle)|flag(ged)? off|dark[ -]launch(ed)?)\b/i),
+    rollout: has(/\b(roll(ing)?[ -]?out|go(es)?[ -]live|runbook|(release|deploy(ment)?) to prod(uction)?)\b/i),
+    publicInterface: has(/\b(public (api|interface|contract|endpoint)s?|breaking change)\b/i),
+    support: has(/\b(support (note|team)|release notes?)\b/i),
+  };
+}
+export const asksAnyStep = (a: StepAsks): boolean => Object.values(a).some(Boolean);
+
 /** The home repository of a program is ".". */
 export const HOME_REPO = ".";
 const CONTRACT = "~contract";
@@ -73,11 +98,19 @@ export async function programCalls(home: string, others: readonly { name: string
 /** The calls read before the work together with those the final trees declare: a dependency the program itself added counts too. */
 export function joinCalls(before: readonly Edge[], after: readonly Edge[]): Edge[] {
   const key = (e: Edge): string => `${e.from}\0${e.to}\0${e.kind}\0${e.name}\0${e.path}\0${JSON.stringify(e.incompleteFor)}`;
-  const known = new Set(before.map(key));
-  // Whether a call would fail is true of the latest trees only, unless they could not be read.
+  // Whether a call would fail is true of the latest trees only, unless they could not be read: all of them, or one end of the call.
   const read = !after.some((e) => e.path === "knowledge");
-  const kept = read ? before.filter((e) => e.kind !== "workflow_break") : before;
+  const unread = new Set(after.filter((e) => e.kind === "unresolved" && e.path === "git" && e.name === "Cannot read the checkout's tracked files").map((e) => e.from));
+  const kept = before.filter((e) => e.kind !== "workflow_break" || !read || unread.has(e.from) || unread.has(e.to));
+  const known = new Set(kept.map(key)); // of what stays: a break dropped above and read again is put back
   return [...kept, ...after.filter((e) => !known.has(key(e)))];
+}
+
+/** The calls after a planning read. It sees the checkouts and not the program's own branches, so a break found on finished trees stays
+ *  until joinCalls reads finished trees again. `keep`: the earlier edges stay too (a workspace). */
+export function replanCalls(before: readonly Edge[], planned: readonly Edge[], keep: boolean): Edge[] {
+  const broke = before.filter((e) => e.kind === "workflow_break");
+  return [...(keep ? joinCalls(before, planned).filter((e) => e.kind !== "workflow_break") : planned), ...broke];
 }
 
 export interface OrderedPart {
@@ -85,11 +118,15 @@ export interface OrderedPart {
   repo: string;
   phase: Phase | null;
   depends_on: string[];
+  step?: OrderStep | null;
+  flag?: string | null;
 }
 export interface EarlierPart {
   repo: string;
   phase: Phase | null;
   landed: boolean;
+  step?: OrderStep | null;
+  flag?: string | null;
 }
 export interface Ordered {
   parts: OrderedPart[];
@@ -113,7 +150,7 @@ function reaches(parts: ReadonlyMap<string, OrderedPart>, from: string, to: stri
 
 /** Puts one round of parts in change order: adds what each must wait for, turns around a dependency that goes against the phases, and holds a contract
  *  part while a repository that uses the interface has not migrated, in this round or an earlier one. */
-export function orderParts(given: readonly OrderedPart[], evidence: readonly Edge[], earlier: readonly EarlierPart[] = []): Ordered {
+export function orderParts(given: readonly OrderedPart[], evidence: readonly Edge[], earlier: readonly EarlierPart[] = [], asks?: Pick<StepAsks, "enable" | "remove">): Ordered {
   const calls = evidence.filter((e) => e.kind !== "unresolved");
   const probable = evidence.filter((e) => e.kind === "unresolved" && (e.http || e.python));
   const rank = (p: OrderedPart): number => (p.phase === null ? 1 : PHASES.indexOf(p.phase));
@@ -173,7 +210,53 @@ export function orderParts(given: readonly OrderedPart[], evidence: readonly Edg
     });
     waits.push({ id: p.id, why: `it removes an interface that ${how.join(" and ")} still ${left.length === 1 ? "uses" : "use"}; no part has migrated ${left.length === 1 ? "it" : "them"}` });
   }
+  orderSteps(parts, earlier, asks, wait, waits);
   return { parts, waits };
+}
+
+/** The order of the steps beyond the code. Turning a flag on or removing it is held when the same goal adds the flag, because one pull request would then
+ *  carry both, and when the goal does not ask for it. */
+function orderSteps(parts: readonly OrderedPart[], earlier: readonly EarlierPart[], asks: Pick<StepAsks, "enable" | "remove"> | undefined,
+  wait: (p: OrderedPart, on: OrderedPart) => void, waits: Ordered["waits"]): void {
+  const same = (a?: string | null, b?: string | null): boolean => !a || !b || a === b;
+  const all: readonly Pick<OrderedPart, "step" | "flag">[] = [...earlier, ...parts];
+  const built = (p: OrderedPart): boolean => p.phase !== "contract" && p.step !== "flag_enable" && p.step !== "flag_remove";
+  for (const p of parts) {
+    if (p.step === "docs" || p.step === "operations") {
+      for (const on of parts) if (built(on) && on.step !== "docs" && on.step !== "operations") wait(p, on);
+      continue;
+    }
+    if (p.step !== "flag_enable" && p.step !== "flag_remove") continue;
+    for (const on of parts) {
+      if (on.step === "docs" || on.step === "operations" || (on.step === "flag_add" && same(on.flag, p.flag)) ||
+        (p.step === "flag_remove" && on.step === "flag_enable" && same(on.flag, p.flag))) wait(p, on);
+    }
+    const on = p.step === "flag_enable", name = p.flag ? `the flag ${p.flag}` : "the flag";
+    const addedHere = all.some((x) => (x.step === "flag_add" || (!on && x.step === "flag_enable")) && same(x.flag, p.flag));
+    if (addedHere) waits.push({ id: p.id, why: `a person ${on ? "turns on" : "removes"} ${name} in a later goal, after the change that ${on ? "adds it switched off" : "adds or turns it on"} is released` });
+    else if (!(on ? asks?.enable : asks?.remove)) waits.push({ id: p.id, why: `the goal does not ask to ${on ? "turn on" : "remove"} ${name}` });
+  }
+}
+
+/** The steps the goal calls for that no order in the plan carries, one sentence each. */
+export function missingSteps(asks: StepAsks, parts: readonly { phase?: Phase | null; step?: OrderStep | null }[]): string[] {
+  const has = (s: OrderStep): boolean => parts.some((p) => p.step === s);
+  return [
+    ...(asks.flags && !has("flag_add") && !has("flag_enable") && !has("flag_remove") ? ["The goal asks for a feature flag and no order is marked as a flag step."] : []),
+    ...((asks.publicInterface || parts.some((p) => p.phase === "expand" || p.phase === "contract")) && !has("docs") ? ["An interface others use changes and there is no documentation order."] : []),
+    ...(asks.rollout && !has("operations") ? ["The goal speaks of rollout and there is no operations order (runbook, alert, capacity)."] : []),
+  ];
+}
+
+/** What the planner is told about the steps beyond the code. Empty when the goal calls for none. */
+export function stepBrief(goal: string): string[] {
+  const a = stepAsks(goal);
+  const lines = [
+    ...(a.flags ? ['The goal calls for a feature flag. Name the step in "step" and the flag in "flag": "flag_add" adds the flag switched off with the new behaviour behind it; "flag_enable" turns it on; "flag_remove" removes it. Plan "flag_enable" or "flag_remove" only when the goal asks for that, and never in a goal that adds the flag: a person does it later. A goal line that only a turned-on or removed flag would show goes in "dropped" with that reason.'] : []),
+    ...(a.publicInterface ? ['When a public interface changes, plan one order with "step": "docs" that updates its documentation and no behaviour.'] : []),
+    ...(a.rollout ? ['Before rollout, plan one order with "step": "operations" that writes the runbook, the alert definition and the capacity note as files in the repository. It applies nothing to any running system. Every command in the runbook that was not run is followed by "(not run)".'] : []),
+  ];
+  return lines.length ? [...lines, 'No order writes to production or turns a flag on in a running system. An order with a "step" has no "phase".'] : [];
 }
 
 /** The order to merge and deploy the steps of a program in: a repository before those that call it or wait for it, and a contract step after every caller.

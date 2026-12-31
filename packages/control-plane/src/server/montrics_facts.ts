@@ -4,7 +4,7 @@
 import { and, eq, gte, inArray, isNotNull, lt } from "drizzle-orm";
 import { compareDelivery, type DeliveryOutcome, type CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
 import { settledOf, STAY_DAYS } from "../../../../loki-ts/src/measures/kept.ts";
-import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
+import { approved, LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
 import { causeOf, kindOfRun, routingOfRun } from "../../../../loki-ts/src/measures/compute.ts";
 import type { Delivered, Deploy, Facts, MeasureId, Period, Piece, Pr, Scope, Try } from "../../../../loki-ts/src/measures/types.ts";
 import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
@@ -20,7 +20,7 @@ import type { Db } from "../db/migrate.ts";
 import { holdsOf, tenantOf } from "../db/tenancy.ts";
 import { currentActor } from "./actor.ts";
 import { changes, events, localRepos, orgs, projectRepos, runs, scorecards, teamRepos, teams } from "../db/schema.ts";
-import { readResult } from "./integrity.ts";
+import { endSealSeq, readResult, SEAL_TYPES } from "./integrity.ts";
 import { ruleOf, type Rule } from "./routes/stats.ts";
 import { titleOf } from "./runs.ts";
 import { shownOf } from "./result_lines.ts";
@@ -128,6 +128,36 @@ function titlesOf(db: Db, want: ReadonlySet<string>): Map<string, string | null>
   return out;
 }
 
+/** The checks each of these runs executed, by run key: for every check name the folders it ran in. A check recorded not_run did not execute. Lines after the run's
+ *  end seal are not read. A run with no recorded check list is absent from the answer: its set is unknown, not empty. */
+export function checkSetsOf(db: Db, keys: readonly { source: string; run: string }[]): Map<string, Map<string, Set<string>>> {
+  const want = new Set(keys.map((k) => `${k.source}/${k.run}`)), ids = [...new Set(keys.map((k) => k.run))];
+  const lines = new Map<string, { seq: number; type: string; stage: string | null; data: Record<string, unknown> }[]>();
+  for (const part of chunk(ids)) {
+    const found = db.select({ s: events.sourceId, r: events.runId, seq: events.seq, type: events.type, stage: events.stage, data: events.data }).from(events)
+      .where(and(inArray(events.runId, part), inArray(events.type, [...SEAL_TYPES, "stage.completed", "stage.failed"]))).orderBy(events.seq).all();
+    for (const e of found) {
+      const k = `${e.s}/${e.r}`;
+      if (want.has(k)) (lines.get(k) ?? lines.set(k, []).get(k)!).push({ seq: e.seq, type: e.type, stage: e.stage, data: (e.data ?? {}) as Record<string, unknown> });
+    }
+  }
+  const out = new Map<string, Map<string, Set<string>>>();
+  for (const [k, evs] of lines) {
+    const seals = evs.filter((e) => (SEAL_TYPES as readonly string[]).includes(e.type)).map((e) => ({ v: 1 as const, ts: "", run: "", ...e }));
+    const upTo = endSealSeq(seals as Parameters<typeof endSealSeq>[0]);
+    for (const e of evs) {
+      const checks = e.data["checks"];
+      if ((e.stage !== "verify" && e.stage !== "deep") || (upTo !== null && e.seq > upTo) || !Array.isArray(checks)) continue;
+      const set = out.get(k) ?? out.set(k, new Map()).get(k)!;
+      for (const c of checks as { name?: unknown; cwd?: unknown; result?: unknown }[]) {
+        if (typeof c?.name !== "string" || c.result === "not_run") continue;
+        (set.get(c.name) ?? set.set(c.name, new Set()).get(c.name)!).add(typeof c.cwd === "string" ? c.cwd : "");
+      }
+    }
+  }
+  return out;
+}
+
 function build(db: Db, view: View | undefined, now: number, goals: readonly Standing[], ships: readonly ShipRecord[]): MontricsFacts {
   const rows = db.select().from(runs).where(view ? within(view, runs.orgId, runs.originRepo) : undefined).all();
   rows.sort((a, b) => cmp(a.startedAt ?? "", b.startedAt ?? "") || cmp(b.sourceId, a.sourceId) || cmp(b.runId, a.runId)); // oldest first, exactly the reverse of Work's order, so the newest try is the same one
@@ -202,8 +232,9 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     const kind = kindOfRun((verified.all(shown.sourceId, shown.runId) as { data: string }[]).flatMap((x) => { const data = cellObject(x.data); return data ? [data] : []; }));
     const routing = routingOfRun((routed.all(shown.sourceId, shown.runId) as { type: string; data: string }[]).flatMap((x) => { const data = cellObject(x.data); return data ? [{ type: x.type, data }] : []; }));
     pieces.push({
+      ...(prRun && !approved(currentLabel(verdict(prRun))) ? { pr_unapproved: true } : {}),
       id, kind, ...routing, title: titles.get(keyOf(latest)) ?? latest.issueRef ?? latest.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: list[0]!.startedAt,
-      goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? wideOfChange(latest.changeId) ?? null, tries, ...(shown !== latest ? { shown: { source_id: shown.sourceId, run_id: shown.runId } } : {}), pr, waiting, later, ...(goal?.open || s.answered ? { goes_on: true } : {}), ...(s.app ? { app: true } : {}), ...(s.distrusted && prRun === latest ? { distrusted: true } : {}),
+      goal_id: goalOfChange(latest.changeId) ?? list.findLast((r) => !!r.goalId)?.goalId ?? wideOfChange(latest.changeId) ?? null, tries, ...(shown !== latest ? { shown: { source_id: shown.sourceId, run_id: shown.runId } } : {}), pr, waiting, later, ...(goal?.open || s.answered ? { goes_on: true } : {}), ...(s.app ? { app: true } : {}), ...(s.distrusted && prRun === latest ? { distrusted: true } : {}),
     });
     if (goal) { const p = pieces[pieces.length - 1]!, have = partOf.get(goal.id); if (!have || (latest.startedAt ?? "") > (have.tries[have.tries.length - 1]!.started_at ?? "")) partOf.set(goal.id, p); }
   }
@@ -332,7 +363,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   return {
     now: iso(now), pieces, deploys, delivered, ship_holds, ship_records: shipRecords,
     read_at: { runs: lastRun || iso(now), now: iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
-    late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removedRuns(db, view), names,
+    late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removedRuns(db, view), history_cut: removedRuns(db, view) > 0 || agedOut(db, view), names,
   };
 }
 
@@ -453,6 +484,14 @@ export function deliveryBaseline(db: Db, view: View | undefined, scope: Scope, p
 export function removedRuns(db: Db, view: View | undefined, period?: { from: string; to: string }): number {
   const where = `action = 'run.remove'${view ? ` and org_id in (${view.orgs.map(() => "?").join(",") || "null"})` : ""}${period ? " and ts >= ? and ts < ?" : ""}`;
   return (db.$client.query(`select count(*) n from audit where ${where}`).get(...(view ? view.orgs : []), ...(period ? [period.from, period.to] : [])) as { n: number }).n;
+}
+
+/** True when work may be missing from the earliest history: retention removed runs or events (of an organisation or a team), or removed the audit rows that
+ *  say a run was removed, or `loki control prune` ran. A prune names no organisation, so it counts for every caller. */
+function agedOut(db: Db, view: View | undefined): boolean {
+  const orgs = view ? [...view.orgs] : [], where = view ? ` and org_id in (${orgs.map(() => "?").join(",") || "null"})` : "";
+  return !!db.$client.query(`select 1 from actions where (kind = 'retention.team_retired' or (kind = 'retention.prune' and target in ('runs', 'events', 'audit')))${where} limit 1`).get(...orgs)
+    || !!db.$client.query("select 1 from audit where action = 'prune' limit 1").get();
 }
 
 /** The rule line of the page: the caller's runs that ended in the period, or all of them when none is given. */

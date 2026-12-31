@@ -168,8 +168,11 @@ const failed = fetchIssue("a/b#9", (cmd) => { if (cmd === "bash") return first; 
 console.log("no_field", !("closed_by_merged_pr" in ok) && !("closed_by_merged_pr" in closed) && !("closed_by_merged_pr" in failed));
 console.log("states", ok.state, closed.state, failed.state);
 console.log("no_ref_ask", !seen.some((a) => a.join(" ").includes("closedByPullRequestsReferences")));
+console.log("unread_said", failed.body.includes("could not be read") && !ok.body.includes("could not be read"));
 ' 2>&1)"
 echo "    closed_by_merged_pr: $(printf '%s' "$CBM" | tr '\n' ' ')"
+grep -qx 'unread_said true' <<< "$CBM" \
+    && ok "fetch_issue: comments that could not be read are said in the task text, and only then" || bad "fetch_issue: a failed comment lookup is not said: $CBM"
 grep -qx 'no_field true' <<< "$CBM" && grep -qx 'states open closed null' <<< "$CBM" && grep -qx 'no_ref_ask true' <<< "$CBM" \
     && ok "fetch_issue: a payload with no merged key and a failed lookup set no closed_by_merged_pr and never read the issue as closed by a pull request" || bad "fetch_issue: closed_by_merged_pr cells wrong: $CBM"
 
@@ -197,6 +200,9 @@ show("jira_list", await fetchTrackerIssue({ source: "jira", key: "PROJ-1" }, fak
 show("jira_empty", await fetchTrackerIssue({ source: "jira", key: "PROJ-1" }, fake, { ...base }));
 show("linear_list", await fetchTrackerIssue({ source: "linear", key: "ENG-2" }, fake, { ...base, LOKI_LINEAR_STEER_ACTORS: "u-lead", LOKI_JIRA_STEER_ACTORS: "u-z" }));
 show("linear_empty", await fetchTrackerIssue({ source: "linear", key: "ENG-2" }, fake, { ...base, LOKI_LINEAR_STEER_ACTORS: "" }));
+const note = (body) => ({ body, createdAt: "2026-10-02", user: { id: "u-lead", name: "Lead" } });
+const paged = (url, init) => { const second = JSON.parse(init.body).variables.after === "c1"; return Promise.resolve(new Response(JSON.stringify({ data: { issue: { identifier: "ENG-2", title: "L", description: "LD", labels: { nodes: [] }, comments: { nodes: [note(second ? "LIN_PAGE_TWO_45" : "LIN_PAGE_ONE_44")], pageInfo: second ? { hasNextPage: false, endCursor: "c2" } : { hasNextPage: true, endCursor: "c1" } } } } }), { status: 200 })); };
+show("linear_paged", await fetchTrackerIssue({ source: "linear", key: "ENG-2" }, paged, { ...base, LOKI_LINEAR_STEER_ACTORS: "u-lead" }));
 ' 2>&1)"
 printf '%s\n' "$TR" | cut -c1-160 | sed 's/^/    tracker: /'
 line() { printf '%s\n' "$TR" | sed -n "s/^$1 //p"; }
@@ -205,6 +211,8 @@ case "$jl" in *'"c":["JIRA_TRUSTED_31","JIRA_SECOND_33 "]'*) case "$jl" in *JIRA
 case "$je" in *'"c":[]'*) case "$je" in *JIRA_*_3*) bad "Jira empty list still quoted a comment" ;; *) ok "Jira with no trusted-author list adds no comments" ;; esac ;; *) bad "Jira empty list added comments: $je" ;; esac
 case "$ll" in *'"c":["LIN_TRUSTED_41 "]'*) case "$ll" in *LIN_UNTRUSTED_42*|*LIN_BOT_43*) bad "Linear quoted an untrusted or bot comment" ;; *) ok "Linear adds comments only from LOKI_LINEAR_STEER_ACTORS user ids (a matching name or the Jira list does not count)" ;; esac ;; *) bad "Linear trusted comments wrong: $ll" ;; esac
 case "$le" in *'"c":[]'*'"labels":["bug","p1"]'*'Labels: bug, p1'*) ok "Linear with an empty list adds no comments, and adds labels to issue.json and the task text" ;; *) bad "Linear empty list or labels wrong: $le" ;; esac
+lp="$(line linear_paged)"
+case "$lp" in *'"c":["LIN_PAGE_ONE_44","LIN_PAGE_TWO_45"]'*) ok "Linear reads every page of an issue's comments" ;; *) bad "Linear comments past the first page wrong: $lp" ;; esac
 
 # --- briefs: the real bin/loki -> dist -> engine10 on the stub provider ----------------------------------------------
 R="$T/repo"

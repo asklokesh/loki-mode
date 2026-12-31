@@ -79,6 +79,7 @@ export async function estateCmd(rest: readonly string[], env: NodeJS.ProcessEnv,
   for (const x of v.rows) {
     out(`${x.repo}\n`);
     for (const f of x.facts) out(`  ${f.key}  ${f.value}  (${f.evidence})\n`);
+    if (!x.facts.length) out("  no version read\n");
   }
   return 0;
 }

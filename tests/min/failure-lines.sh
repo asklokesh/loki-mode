@@ -115,6 +115,10 @@ const ordinaryGap = comparison("no assertion ran");
 say("F6 an ordinary missing test keeps the existing explanation", ordinaryGap.r.label === "NOT_PROVEN" && /no test was shown/i.test(ordinaryGap.four.Left) && !ordinaryGap.four.Next.includes("expected result"), ordinaryGap.four);
 const quote = comparison("test output: No check tells this change from one that ignores the limit. Add a value where they differ.");
 say("F7 a quoted phrase in an unrelated failure cannot replace the actual explanation", !quote.four.Left.includes("ignores the limit") && !quote.four.Next.includes("expected result"), quote.four);
+// a provider stop names the sign-in command of the run's own provider, and none for one that reads an API key. Plant: hold_labels.ts: always "claude auth login".
+const signIn = (provider: string) => runResultOf({ runId: "r", events: [["run.started", { provider }], ["escalated", { stop: "fatal:auth" }], ["run.completed", { verdict: "FAILED" }]].map(([type, data], i) => ({ v: 1, run: "r", seq: i + 1, ts: `2026-12-21T10:00:0${i}.000Z`, type, stage: null, data })) as any[], receipt: null }).next;
+const cmds = ["claude", "opencode", "codex"].map((p) => signIn(p).command);
+say("F8 a provider stop names the run's own sign-in command", JSON.stringify(cmds) === JSON.stringify(["claude auth login", "opencode auth login", null]), cmds);
 const { noOwnProofNotes } = await import(`${root}/loki-ts/src/engine10/proof_rerun.ts`);
 const absent = noOwnProofNotes("issue", 0, null, {}, true, 1)[0]!, ownMissing = noOwnProofNotes("text", 1, null, {})[0]!;
 const proofSummary = (detail: string, held = true, verdict = "NOT_PROVEN") => {
@@ -134,6 +138,11 @@ const e15 = endOf(b15.recs.at(-1));
 say("P15 a stand-in that cannot start is passed over, and the end says which one and why", a15.r.exit === 0 && a15.ran.join() === "m1,m2,m3" && b15.recs.at(-1).stopped.join() === "m1,m3" && e15.four.Left!.includes("m1 and m3 stopped answering, m2 could not start (m2 runs only in a container, but none answered), and no other model"), [a15.ran, b15.recs, e15.four]);
 const e1 = endOf(held.recs[0]), e2 = endOf({ ...held.recs[0], to_model: "opencode", waits_for_yes: "opencode" }); // an agent whose host Loki cannot name
 say("P14 a run that only lacks a yes names the host and the command that says it", e1.r.asks_host?.host === "c.example" && e1.four.Left!.includes("m2 needs a yes for c.example") && e1.r.next.command === "loki doctor --model m2 --yes-stand-in" && !e2.four.Left!.includes("for opencode") && e2.four.Next!.includes("the service opencode uses"), [e1.r, e2.four]);
+const spent = (...types: [string, object][]) => summarize("r", [["run.started", { branch: "loki/r" }] as [string, object], ["cost", { usd: 1.5 }] as [string, object], ...types]
+  .map(([type, data], i) => ({ v: 1, run: "r", seq: i + 1, ts: `2026-12-21T10:00:0${i}.000Z`, type, stage: type === "cost" ? "implement" : null, data })) as any[], "/nowhere", Date.parse("2026-12-21T10:01:00Z"));
+const unknown: [string, object] = ["run.completed", { verdict: "FAILED", not_proven: [], cost_usd: null }];
+const lost = spent(unknown), live = spent(), again = spent(unknown, ["run.resumed", {}]);
+say("S1 a run whose total was recorded as unknown shows no figure; a live or resumed run shows its spend so far, and status names the run folder", lost.cost_usd === null && lost.usd_so_far === null && lost.usd_projected === null && render(lost).includes("cost not recorded") && !render(lost).includes("$") && live.usd_so_far === 1.5 && again.usd_so_far === 1.5 && lost.run_dir === "/nowhere/r", [lost, live.usd_so_far, again.usd_so_far]);
 const { loopEnded } = await import(`${root}/loki-ts/src/runner/retry_class.ts`);
 say("P9 a turn the loop ended itself is not a failed resume", loopEnded({ stderrTail: "x\nstuck: one call repeated" }) && !loopEnded({ stderrTail: "no conversation found" }));
 TS
@@ -141,5 +150,17 @@ out="$(PROBE_ROOT="$ROOT" bun "$T/probe.ts" 2>&1)" || bad "probe crashed: $out"
 while IFS= read -r l; do
     case "$l" in PASS*) ok "${l#PASS }" ;; FAIL*) bad "${l#FAIL }" ;; esac
 done <<<"$out"
-[ "$(grep -c '^PASS\|^FAIL' <<<"$out")" = 25 ] || bad "expected 25 legs: $out"
+[ "$(grep -c '^PASS\|^FAIL' <<<"$out")" = 26 ] || bad "expected 26 legs: $out"
+# F1 (engine10/failures.ts): pytest parameters that hold a space keep their own test id, so a new failure is not taken for one the base already had.
+cat > "$T/pyid.ts" <<'TS'
+const f = await import(`${process.env.PROBE_ROOT!}/loki-ts/src/engine10/failures.ts`);
+const red = (p: string): string => `FAILED t.py::test_x[${p}] - assert 1`, ids = f.failIds(`${red("hello world")}\n${red("hello there")}\n2 failed in 1s`);
+const ok = ids.join("|") === "t.py::test_x[hello world]|t.py::test_x[hello there]" && f.sameFailures(red("hello there"), red("hello world"), ["t.py::test_x[hello there]"]).same === false;
+const two = ["t.py::test_new", "t.py::test_x[cat a.js > out]"], group = "FAILED t.py::test_x[1]@g - assert x == [1]\n1 failed in 1s";
+const stopped = "ERROR t.py::test_x[a - b] - ConnectionRefusedError: [Errno 111] Connection refused\n1 error in 1s";
+const more = f.comparableIds(two).length === 2 && f.failIds(group).join("|") === "t.py::test_x[1]@g" && f.unstartedSignature(stopped) !== null;
+console.log(ok && more ? "PASS F1 pytest parameters with a space keep their own id" : `FAIL F1 pytest parameters with a space keep their own id ${JSON.stringify(ids)}`);
+TS
+out="$(PROBE_ROOT="$ROOT" bun "$T/pyid.ts" 2>&1)" || bad "pytest id probe crashed: $out"
+case "$out" in PASS*) ok "${out#PASS }" ;; *) bad "${out#FAIL }" ;; esac
 finish

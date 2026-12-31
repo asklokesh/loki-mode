@@ -27,8 +27,8 @@ export const RepoSeal = ({ c, size }: { c: Omit<RepoCount, "repo" | "last">; siz
 
 /** One row per repository: the server's counts, then zeros for a repository this Hub knows that has no work yet. */
 export function countRepos(counts: readonly RepoCount[], repos: readonly string[]): RepoCount[] {
-  const by = new Map(counts.map((c) => [c.repo, c]));
-  for (const repo of repos) if (!by.has(repo)) by.set(repo, { repo, waiting: 0, ready: 0, running: 0, all: 0, proven: 0, last: null });
+  const by = new Map(counts.map((c) => [c.repo.toLowerCase(), c])); // one repository however it is spelled, as the server counts it
+  for (const repo of repos) if (!by.has(repo.toLowerCase())) by.set(repo.toLowerCase(), { repo, waiting: 0, ready: 0, running: 0, all: 0, proven: 0, last: null });
   return [...by.values()];
 }
 
@@ -55,12 +55,14 @@ function AddDialog({ caps, onClose, onAdded, onMany, onStart }: { caps: WorkCaps
   const go = (): void => {
     if (!can || !name || busy) return;
     void act(async () => {
-      const r = await sendJson<{ repo: string; folder: string }>("POST", "/v1/repos/add", { repo: name });
+      const r = await sendJson<{ repo: string; folder: string; searchable: boolean; access: { say: string; wider: string[]; narrow: string } | null }>("POST", "/v1/repos/add", { repo: name });
       setV("");
       setDone(r.repo);
       onAdded(r.repo);
       form.current?.querySelector("input")?.focus(); // Add it, which may hold the focus, gives its place to the next step
-      return `${r.repo} is on this machine now.`;
+      return [`${r.repo} is on this machine now.`,
+        r.searchable ? "" : `It is not read for search: on the Hub's computer, loki knowledge add ${r.folder} says why.`,
+        r.access ? [r.access.say, ...r.access.wider.map((w) => `Wider: ${w}.`), r.access.narrow].filter(Boolean).join(" ") : "How far this sign-in reaches could not be read."].filter(Boolean).join(" ");
     });
   };
   const many = <Button kind="plain" onClick={onMany}>Add many at once</Button>;

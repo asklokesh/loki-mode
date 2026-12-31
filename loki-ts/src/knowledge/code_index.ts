@@ -10,11 +10,10 @@ import { safeGit } from "../util/safe_git.ts";
 import { declaredBy, sourceModule, type Declared } from "./edges.ts";
 import { parseSymbol, readScip } from "./scip.ts";
 import { INDEX_FILE } from "./store.ts";
-import { builtInSearch, zoektSearch, SEARCH_INDEX, type Hit, type TextSearch } from "./text_search.ts";
+import { builtInSearch, zoektSearch, type Hit, type TextSearch } from "./text_search.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 
 export type { Hit };
-export { SEARCH_INDEX };
 
 interface Indexer {
   language: string;
@@ -98,6 +97,11 @@ export class CodeIndex {
     return this.zoekt.available() ? this.zoekt : this.builtIn;
   }
 
+  /** The words through the engine that answers, else through the built-in index, which always holds them. */
+  find(ids: readonly string[], query: string, limit: number): Hit[] {
+    return this.search.search(ids, query, limit) ?? this.builtIn.search(ids, query, limit) ?? [];
+  }
+
   close(): void {
     this.db.close();
   }
@@ -129,10 +133,10 @@ export class CodeIndex {
     const old = now.filter((r) => this.read.get(r.source_id)?.commit !== r.commit_sha);
     const one = this.db.query("select declared from indexed where source_id = ?");
     for (const r of old) this.read.set(r.source_id, { commit: r.commit_sha, declared: JSON.parse((one.get(r.source_id) as { declared: string }).declared) as Declared });
-    // Older rows missed Go and Python callers. Read the checkout until the next sync replaces the row.
+    // Older rows missed Go and Python callers (before 2) and outputs read with brackets (before 3). Read the checkout until the next sync replaces the row.
     return new Map(now.flatMap((r) => {
       const d = this.read.get(r.source_id)!.declared;
-      return d.importVersion === 2 && d.qualified && Array.isArray(d.imports) && Array.isArray(d.http?.operations) && Array.isArray(d.http?.requests) && Array.isArray(d.workflows?.calls) ? [[r.source_id, d] as const] : [];
+      return d.importVersion === 3 && d.qualified && Array.isArray(d.imports) && Array.isArray(d.http?.operations) && Array.isArray(d.http?.requests) && Array.isArray(d.workflows?.calls) ? [[r.source_id, d] as const] : [];
     }));
   }
 
@@ -222,7 +226,7 @@ export class CodeIndex {
     const add = this.db.query("insert into occurrences (source_id, pkg, name, tail, path, line, def) values (?, ?, ?, ?, ?, ?, ?)");
     let report: IndexReport = { commit, seconds: 0, engine };
     this.db.transaction(() => {
-      const rows = changed === null ? found : this.differing(sourceId, found, reread, new Set(files));
+      const rows = changed === null ? found : this.differing(sourceId, found, reread, new Set(files), new Set(changed));
       if (changed === null) this.db.query("delete from occurrences where source_id = ?").run(sourceId);
       for (const f of rows) add.run(sourceId, f.pkg, f.name, f.tail, f.path, f.line, f.def);
       report = { commit, seconds: Math.round((Date.now() - started) / 100) / 10, engine, rows: rows.length, ...(changed === null ? {} : { changed: changed.length }) };
@@ -241,11 +245,15 @@ export class CodeIndex {
     } catch (e) {
       return { part: "Text search", state: "failed", note: (e as Error).message };
     }
-    if (!this.zoekt.available()) return { part: "Text search", state: "indexed", note: this.builtIn.name };
+    if (!this.zoekt.available()) {
+      this.zoekt.remove(sourceId); // what zoekt held of it is now older than the built-in index
+      return { part: "Text search", state: "indexed", note: this.builtIn.name };
+    }
     try {
       this.zoekt.index(sourceId, dir, changed);
       return { part: "Text search", state: "indexed", note: `${this.builtIn.name}, ${this.zoekt.name}` };
     } catch (e) {
+      this.zoekt.remove(sourceId); // and so is what it held before this read failed
       return { part: "Text search", state: "indexed", note: `${this.builtIn.name}; ${this.zoekt.name} failed: ${(e as Error).message}` };
     }
   }
@@ -257,8 +265,8 @@ export class CodeIndex {
     return report;
   }
 
-  /** Of the rows an indexer gave, those of files whose rows are not the ones held; the held rows of those files, and of files that are gone, are removed. */
-  private differing<T extends { pkg: string; tail: string; path: string; line: number; def: number }>(sourceId: string, found: readonly T[], reread: readonly Indexer[], files: ReadonlySet<string>): T[] {
+  /** Of the rows an indexer gave, those of files whose rows are not the ones held; the held rows of those files, of files that are gone and of changed files nothing read again are removed. */
+  private differing<T extends { pkg: string; tail: string; path: string; line: number; def: number }>(sourceId: string, found: readonly T[], reread: readonly Indexer[], files: ReadonlySet<string>, changed: ReadonlySet<string>): T[] {
     const key = (r: { pkg: string; tail: string; line: number; def: number }): string => `${r.line}\0${r.def}\0${r.pkg}\0${r.tail}`;
     const mark = (rows: Iterable<{ path: string } & Parameters<typeof key>[0]>): Map<string, string> => {
       const by = new Map<string, string[]>();
@@ -270,7 +278,8 @@ export class CodeIndex {
     const drop = this.db.query("delete from occurrences where source_id = ? and path = ?");
     for (const path of held.keys()) {
       const mine = reread.some((ix) => ix.files.test(path));
-      if (!files.has(path) || (mine && now.get(path) !== held.get(path))) drop.run(sourceId, path);
+      // a changed file whose indexer failed or is missing: its rows name lines that are no longer there
+      if (!files.has(path) || (mine ? now.get(path) !== held.get(path) : changed.has(path))) drop.run(sourceId, path);
     }
     return found.filter((f) => now.get(f.path) !== held.get(f.path));
   }
@@ -303,7 +312,7 @@ export class CodeIndex {
     for (const pkg of new Set(pkgs.values())) {
       const ids = [...pkgs].filter(([, p]) => p === pkg).map(([id]) => id);
       for (const word of new Set([pkg, pkg.replaceAll("-", "_")])) {
-        for (const h of this.search.search(ids, word, IMPORT_FILES) ?? []) {
+        for (const h of this.find(ids, word, IMPORT_FILES)) {
           if (/(^|\/)(package\.json|[^/]*lock[^/]*)$/.test(h.path)) continue;
           if (!files.has(h.source_id)) files.set(h.source_id, new Set());
           files.get(h.source_id)!.add(h.path);
@@ -312,7 +321,7 @@ export class CodeIndex {
     }
     const word = new RegExp(`(^|[^\\w])${escapeRegex(name)}($|[^\\w])`);
     const out: Hit[] = [];
-    for (const h of this.search.search([...pkgs.keys()], name, MAX_NAME_HITS) ?? []) {
+    for (const h of this.find([...pkgs.keys()], name, MAX_NAME_HITS)) {
       if (!files.get(h.source_id)?.has(h.path) || !word.test(h.snippet ?? "")) continue;
       out.push({ ...h, match: "import", pkg: pkgs.get(h.source_id)! });
     }

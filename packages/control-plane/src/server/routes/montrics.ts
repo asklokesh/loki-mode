@@ -1,13 +1,14 @@
 // The Hub's one answer for every number (GET /v1/montrics and what hangs off it). Nothing here counts: the facts are read once (montrics_facts.ts) and every figure, row, list,
 // split and CSV below is the measures module's (loki-ts/src/measures), so the number on the page, the rows behind it, the CSV and the command line cannot disagree.
 // A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
+import { journeyFacts } from "../journey_links.ts";
 import { and, eq, gte, inArray, lt, ne } from "drizzle-orm";
 import type { Context } from "hono";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, scoped, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
-import { MEASURES, OUTSIDE_DEFINITIONS, outsideOf, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
+import { approved, MEASURES, OUTSIDE_DEFINITIONS, outsideOf, SIX, STANDS } from "../../../../../loki-ts/src/measures/defs.ts";
 import { contradictedHolds, wrongHolds } from "../../../../../loki-ts/src/metrics/improve_causes.ts";
 import { endSealSeq, SEAL_TYPES } from "../integrity.ts";
 import { readerReads, stageRows, type Looks, type PieceTimes, type RunStep, type RunTime, type StageCost, type StageSpan, type TokenSplit } from "../../../../../loki-ts/src/measures/stages.ts";
@@ -23,7 +24,7 @@ import { actorLabel } from "../actor.ts";
 import { audit, recordAction } from "../audit.ts";
 import { askedView, currentActor, viewOf } from "../auth.ts";
 import { ACCEPTED_COST, acceptedCost } from "./cost_ledger.ts";
-import { address, deliveryBaseline, factsOf, ruleFor, removedRuns, type MontricsFacts } from "../montrics_facts.ts";
+import { address, checkSetsOf, deliveryBaseline, factsOf, ruleFor, removedRuns, type MontricsFacts } from "../montrics_facts.ts";
 import { lastCheck } from "./drift.ts";
 import { runFileOf } from "../repos.ts";
 import { byLokiVersion } from "./stats.ts";
@@ -114,14 +115,15 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
   const view = viewFor(), org = c.req.query("org") || undefined;
   if (org !== undefined && view !== undefined && !view.orgs.includes(org)) return err(c, 404, "no such organisation in your company", "org_not_found");
   const goals = goalsSeenBy(ctx, c);
-  const f = factsOf(db, view, c.req.query("team") ? Date.now() : undefined, goals, shipRecords);
+  const f = { ...factsOf(db, view, c.req.query("team") ? Date.now() : undefined, goals, shipRecords), ...journeyFacts(ctx) };
   const inScope = org ? [org] : view ? [...view.orgs] : [...new Set(f.pieces.map((x) => x.org).filter((o): o is string => !!o))];
   const names = namesOn(db, inScope);
   const scope: Scope = {};
-  for (const k of ["org", "team", "repo", "model", "person", "goal", "cause", "wait"] as const) {
+  for (const k of ["org", "team", "repo", "model", "person", "goal", "cause", "wait", "stand"] as const) {
     const v = c.req.query(k);
     if (v === undefined || v === "") continue;
     if (v.length > 300) return err(c, 400, `${k} is at most 300 characters`, "bad_filter");
+    if (k === "stand" && !(STANDS as readonly string[]).includes(v)) return err(c, 400, `stand must be one of ${STANDS.join("; ")}`, "bad_filter");
     scope[k] = k === "repo" ? v.toLowerCase() : v;
   }
   if (scope.person !== undefined && !names) return err(c, 403, "People's names are off for this organisation. An admin turns them on in the Montrics settings.", "names_off");
@@ -152,6 +154,26 @@ function heldByOf(db: Db, keys: readonly { source: string; run: string }[]): Map
     const held = evs.findLast((e) => e.type === "receipt.sealed" && upTo !== null && e.seq <= upTo)?.data["held_by"];
     return [k, (Array.isArray(held) ? held : []).flatMap((h) => { const x = h as { kind?: unknown; cause?: unknown } | null; return typeof x?.kind === "string" ? [{ kind: x.kind, cause: typeof x.cause === "string" ? x.cause : null }] : []; })];
   }));
+}
+
+/** One-sided 95% Wilson upper bound for a binomial proportion, the bound commands/verify_pr_history.ts puts on its calibration figures. No sample: no bound. */
+function upper95(count: number, of: number): number | null {
+  if (of === 0) return null;
+  const p = count / of, z = 1.6448536269514722, z2 = z * z;
+  return Math.min(1, (p + z2 / (2 * of) + z * Math.sqrt((p * (1 - p) + z2 / (4 * of)) / of)) / (1 + z2 / of));
+}
+const bounded = (n: number, of: number) => ({ n, of, upper_95: upper95(n, of) });
+
+/** Exactly what the decision figures were counted over: the period, the filters that apply to them, the organisations and repositories the caller is held to
+ *  (null: every one on this Hub), and the filters asked for that do not narrow them. */
+function decisionScope({ scope: s, p, view }: Asked) {
+  return {
+    from: p.from, to: p.to, tz: "UTC" as const,
+    org: s.org ?? null, team: s.team ?? null, repo: s.repo ?? null, goal: s.goal ?? null, model: s.model ?? null, person: s.person ?? null,
+    organisations: view ? [...view.orgs] : null, repositories: view?.repos ? [...view.repos] : null,
+    not_applied: (["cause", "wait", "stand"] as const).filter((k) => s[k] !== undefined),
+    sample: "changes merged in the period with a known outcome", undecided: "pieces of work with a try that ended in the period and no known outcome",
+  };
 }
 
 /** The changes merged in the period with a known outcome (defs.ts outsideOf), judged by Loki version and hold kind: the run is the one the piece is shown by. */
@@ -191,40 +213,71 @@ function judged(db: Db, a: Asked, versionOf: (keys: readonly { source: string; r
   }
   const newest = (x: { version: string | null }, y: { version: string | null }): number => (y.version ?? "").localeCompare(x.version ?? "", "en", { numeric: true });
   // Each error over its own decided set. Work the outside record says nothing about is counted, never dropped.
-  const approved = (label: string): boolean => label === "VERIFIED" || label === "ALREADY_SATISFIED";
   const wrong = rows.filter((r) => r.outside === "wrong"), right = rows.filter((r) => r.outside === "right");
   const decided = new Set(rows.map((r) => r.run));
   const undecided = a.f.pieces.filter((x) => (!s.org || x.org === s.org) && (!s.repo || x.repo === s.repo) && (!s.team || x.teams.includes(s.team)) && (!s.goal || x.goal_id === s.goal) &&
     x.tries.some((t) => t.ended_at !== null && t.ended_at >= p.from && t.ended_at < p.to && (!s.model || t.model === s.model) && (!s.person || t.person === s.person)) &&
     !x.tries.some((t) => decided.has(`${t.source_id}/${t.run_id}`))).length;
   const decisions = {
-    wrong_approvals: { n: wrong.filter((r) => approved(r.label)).length, of: wrong.length },
-    wrong_holds: { n: right.filter((r) => !approved(r.label)).length, of: right.length },
+    wrong_approvals: bounded(wrong.filter((r) => approved(r.label)).length, wrong.length),
+    wrong_holds: bounded(right.filter((r) => !approved(r.label)).length, right.length),
     undecided,
+    scope: decisionScope(a),
   };
   return { holds: [...holds.values()].sort((x, y) => newest(x, y) || y.against - x.against || x.kind.localeCompare(y.kind)), verified_taken_back: [...back.values()].sort(newest), decisions, definitions: OUTSIDE_DEFINITIONS };
 }
 
-/** Two Loki versions over the same work: the pieces both finished, and of those the ones whose label differs. Asked for by name, else the two newest here. */
-function compared(pieces: readonly Piece[], tried: ReadonlySet<string>, versions: ReadonlyMap<string, string | null>, want: { a?: string; b?: string }) {
+const IMPROVED_RULE = "Said only of the later version (b) over the same work: every piece either version tried was finished by both, no run of b executed fewer checks than the run of a, both check lists are recorded, no piece lost an approval and at least one gained one. It does not say the new approvals were right.";
+
+/** Two Loki versions over the same work: the pieces both finished, of those the ones whose label differs, the pieces one version tried and the other has no finished run of,
+ *  and the runs of b that executed fewer checks than a's. Asked for by name, else the two newest here. */
+function compared(db: Db, pieces: readonly Piece[], tried: ReadonlySet<string>, versions: ReadonlyMap<string, string | null>, want: { a?: string; b?: string }) {
   const names = [...new Set([...versions.values()].filter((v): v is string => !!v))].sort((x, y) => y.localeCompare(x, "en", { numeric: true }));
   const b = want.b && names.includes(want.b) ? want.b : names.find((v) => v !== want.a) ?? null;
   const a = want.a && names.includes(want.a) ? want.a : names.find((v) => v !== b && (b === null || v.localeCompare(b, "en", { numeric: true }) < 0)) ?? names.find((v) => v !== b) ?? null;
-  const flipped: { title: string; a: RunRef & { label: string }; b: RunRef & { label: string } }[] = [];
-  let both = 0;
+  type Side = RunRef & { label: string };
+  const flipped: { title: string; a: Side; b: Side }[] = [], pairs: { title: string; a: Side; b: Side }[] = [];
+  const missing: { title: string; lacks: "a" | "b"; run: Side }[] = [];
   if (a !== null && b !== null && a !== b) {
     for (const x of pieces) {
-      const last = (version: string) => x.tries.filter((t) => t.ended_at !== null && tried.has(`${t.source_id}/${t.run_id}`) && versions.get(`${t.source_id}/${t.run_id}`) === version).sort((m, n) => n.ended_at!.localeCompare(m.ended_at!))[0];
-      const one = last(a), two = last(b);
-      if (!one || !two) continue;
-      both++;
-      const ref = (t: typeof one) => ({ source: t.source_id, run: t.run_id, title: x.title, label: t.label });
-      if (one.label !== two.label) flipped.push({ title: x.title, a: ref(one), b: ref(two) });
+      const of = (version: string) => x.tries.filter((t) => tried.has(`${t.source_id}/${t.run_id}`) && versions.get(`${t.source_id}/${t.run_id}`) === version);
+      const last = (ts: Piece["tries"]) => ts.filter((t) => t.ended_at !== null).sort((m, n) => n.ended_at!.localeCompare(m.ended_at!))[0];
+      const triedA = of(a), triedB = of(b), one = last(triedA), two = last(triedB);
+      const ref = (t: Piece["tries"][number]): Side => ({ source: t.source_id, run: t.run_id, title: x.title, label: t.label });
+      if (one && two) {
+        const pair = { title: x.title, a: ref(one), b: ref(two) };
+        pairs.push(pair);
+        if (one.label !== two.label) flipped.push(pair);
+      } else if (triedA.length || triedB.length) {
+        // the side that lacks a finished run; neither finished: b is the one the claim is about
+        const lacks = one ? "b" : two ? "a" : triedB.length ? (triedA.length ? "b" : "a") : "b";
+        const shown = one ?? two ?? (lacks === "b" ? triedA : triedB).at(-1) ?? triedB.at(-1)!;
+        missing.push({ title: x.title, lacks, run: ref(shown) });
+      }
     }
   }
-  return { versions: names, a, b, both, flipped };
+  const sets = checkSetsOf(db, pairs.flatMap((x) => [x.a, x.b]));
+  const shrunk: { title: string; a: Side; b: Side; lost: string[] }[] = [], unknown: { title: string; a: Side; b: Side }[] = [];
+  for (const pair of pairs) {
+    const [one, two] = [pair.a, pair.b].map((r) => (/^TAMPERED/i.test(r.label) ? undefined : sets.get(`${r.source}/${r.run}`)));
+    if (!one || !two) { unknown.push(pair); continue; }
+    const lost = [...one].filter(([name, folders]) => (two.get(name)?.size ?? 0) < folders.size).map(([name]) => name).sort();
+    if (lost.length) shrunk.push({ ...pair, lost });
+  }
+  const gained = flipped.filter((x) => !approved(x.a.label) && approved(x.b.label)).length;
+  const dropped = flipped.filter((x) => approved(x.a.label) && !approved(x.b.label)).length;
+  const refused = [
+    ...(pairs.length === 0 ? ["no piece of work was finished by both versions"] : []),
+    ...(missing.length ? [`${missing.length} ${missing.length === 1 ? "piece" : "pieces"} of work tried by one version has no finished run of the other`] : []),
+    ...(shrunk.length ? [`${shrunk.length} ${shrunk.length === 1 ? "run" : "runs"} executed fewer checks`] : []),
+    ...(unknown.length ? [`${unknown.length} ${unknown.length === 1 ? "pair has" : "pairs have"} no check list to compare`] : []),
+    ...(dropped ? [`${dropped} ${dropped === 1 ? "piece" : "pieces"} of work lost an approval`] : []),
+    ...(pairs.length && !gained ? ["no piece of work gained an approval"] : []),
+  ];
+  return { versions: names, a, b, both: pairs.length, flipped, missing, shrunk, checks_unknown: unknown, improved: refused.length === 0, refused, rule: IMPROVED_RULE };
 }
 
+/** The labels that let a change through. */
 const unclassifiedReason = "Legacy Change reports lack independently confirmed deployment scope or identity.";
 function deploymentCoverage(db: Db, { f, scope: s, p }: Asked) {
   const teamScope = s.team ? db.select().from(teamRepos).where(eq(teamRepos.teamId, s.team)).all() : null;
@@ -234,7 +287,7 @@ function deploymentCoverage(db: Db, { f, scope: s, p }: Asked) {
   const reasons = [...new Set(holds.map(h => h.reason))].sort();
   if (!reasons.length) return;
   const signed = rowsOf("deploys", f, s, p).length;
-  const dates = s.person || s.model || s.goal || s.cause || s.wait ? [] : holds.flatMap(h =>
+  const dates = s.person || s.model || s.goal || s.cause || s.wait || s.stand ? [] : holds.flatMap(h =>
     h.reason === "change_unconfirmed" && h.at ? [new Date(h.at).toISOString()] : []).sort();
   return { state: signed ? "partial" as const : "unavailable" as const, reasons, signed, attributed_legacy: 0,
     ...(dates.length ? { unclassified: { count: dates.length, first_at: dates[0]!, last_at: dates.at(-1)!,
@@ -284,7 +337,7 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
     for (let i = 0; i < ids.length; i += 500) for (const r of db.select({ s: runs.sourceId, r: runs.runId, v: runs.lokiVersion }).from(runs).where(inArray(runs.runId, ids.slice(i, i + 500))).all()) out.set(`${r.s}/${r.r}`, r.v);
     return out;
   };
-  const outside = judged(db, a, versionOf), compare = compared(started, tried, new Map(mine.map((r) => [`${r.sourceId}/${r.runId}`, r.lokiVersion])), pick);
+  const outside = judged(db, a, versionOf), compare = compared(db, started, tried, new Map(mine.map((r) => [`${r.sourceId}/${r.runId}`, r.lokiVersion])), pick);
 
   const byId = piecesOf(a, rowsOf("not_delivered", f, s, p).map((r) => r.piece_id ?? ""));
   const causes = new Map<string, { cause: string; whose: Whose; n: number; rows: string }>();
@@ -301,12 +354,17 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
     const have = waits.get(w.on);
     if (have) { have.n++; if (w.since && (have.oldest === null || w.since < have.oldest)) have.oldest = w.since; } else waits.set(w.on, { on: w.on, n: 1, oldest: w.since, rows: addr("waiting", { wait: w.on }) });
   }
+  const stood = new Map<string, number>();
+  for (const r of rowsOf("asked", f, s, p)) stood.set(r.result, (stood.get(r.result) ?? 0) + 1);
+  const account = { asked: fig("asked"), stands: STANDS.flatMap((stand) => { const n = stood.get(stand); return n ? [{ stand, n, rows: addr("asked", { stand }) }] : []; }), came_back: fig("came_back") };
   const times = rowsOf("time_to_delivered", f, s, p).map((r) => r.ms).filter((m): m is number => m !== null);
   const uniq = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
   return {
+    scorecard: [fig("first_useful"), fig("approved_waiting"), shipFigure("unattended"), shipFigure("recovery_in_policy")],
     versions, outside, compare, period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p, figures), six, cost_per_delivered: per, cost_per_kept: costPerKeptText(f, s, p),
     activity: { sessions: fig("sessions"), pieces: started.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: new Set(started.map((x) => x.repo).filter(Boolean)).size, people: tryPeople.size },
     weeks: weeks(f, s, 13),
+    account,
     causes: [...causes.values()].sort((x, y) => y.n - x.n || x.cause.localeCompare(y.cause)),
     waits: [...waits.values()].sort((x, y) => y.n - x.n || x.on.localeCompare(y.on)),
     deploys: { made: shipFigure("deploys"), taken_back: shipFigure("rollbacks"), held: shipFigure("deploys_held"), ...(coverage ? { coverage } : {}) },
@@ -317,7 +375,8 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
     check: lastCheck(db),
     rule: ruleFor(db, a.view, p),
     filters: { orgs: uniq(f.pieces.map((x) => x.org)), teams: uniq(f.pieces.flatMap((x) => x.teams)), repos: uniq(f.pieces.map((x) => x.repo)), models: uniq(f.pieces.flatMap((x) => x.tries.map((t) => t.model))) },
-    names: f.names ?? { orgs: {}, teams: {} },
+    // whoever sees the whole Hub gets every organisation's name, with work or without: the limits say whose they are when there are several
+    names: a.view ? f.names ?? { orgs: {}, teams: {} } : { teams: f.names?.teams ?? {}, orgs: Object.fromEntries(db.select({ id: orgs.id, name: orgs.name }).from(orgs).all().map((o) => [o.id, o.name || o.id])) },
     people_names: a.names,
     definitions: (Object.values(MEASURES) as (typeof MEASURES)[MeasureId][]).map((m) => ({ id: m.id, name: m.name, say: m.say, rule: m.rule, unmeasured: m.unmeasured })),
   };
@@ -432,7 +491,7 @@ function stagesOf(db: Db, a: Asked) {
 /** The looks asked for in the period. A look belongs to no run, so under a filter only a run has, none are given. */
 function looksOf(db: Db, a: Asked): { looks?: Looks } {
   const s = a.scope;
-  if (s.team || s.model || s.person || s.goal || s.cause || s.wait) return {};
+  if (s.team || s.model || s.person || s.goal || s.cause || s.wait || s.stand) return {};
   const where = [gte(looks.at, a.p.from), lt(looks.at, a.p.to), ne(looks.state, "running")];
   if (a.view) where.push(within(a.view, looks.orgId, looks.repo));
   if (s.org) where.push(eq(looks.orgId, s.org));
@@ -542,7 +601,7 @@ function mountNumbers(ctx: RouteCtx): void {
   app.delete("/v1/montrics/business", async (c) => {
     if (!maySendNumbers()) return err(c, 403, whole, "not_allowed");
     const b = await bodyOf(c);
-    const goal = goalIdOf(b?.goal), metric = wordsOf(b?.metric, 100), source = wordsOf(b?.source, 100);
+    const goal = goalIdOf(b?.goal), metric = wordsOf(b?.metric, 1000), source = wordsOf(b?.source, 1000); // wider than a send: redaction can make a stored name longer than 100, and it must still be named here
     if (!b || !goal || !metric || !source) return err(c, 400, "name the goal, the metric and the source", "bad_body");
     const org = numbersOrg(db, b.org);
     if (org === undefined) return err(c, 404, "no such organisation", "org_not_found");
@@ -560,6 +619,19 @@ const cell = (v: string | number | boolean | null): string => {
   return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
 };
 const ROW_COLUMNS: readonly (keyof Row)[] = ["kind", "id", "title", "org", "repo", "result", "tries", "n", "usd", "priced", "at", "source_id", "run_id", "trace_id", "pr_url", "ms"];
+/** The decision figures with their sample, bound and exact scope. An empty rate or bound cell is not known (no sample), never zero. */
+function decisionsCsv(db: Db, a: Asked): string {
+  const d = page(db, a).outside.decisions, s = d.scope, all = "all";
+  const where = [s.from, s.to, s.tz, s.org ?? all, s.team ?? all, s.repo ?? all, s.goal ?? all, s.model ?? all, s.person ?? all,
+    s.organisations ? s.organisations.join(" ") || "none" : all, s.repositories ? s.repositories.join(" ") || "none" : all, s.not_applied.join(" "), s.sample, a.f.read_at.runs, a.f.read_at.prs];
+  const head = "figure,name,count,sample_size,rate,upper_95,from,to,tz,org,team,repo,goal,model,person,held_to_organisations,held_to_repositories,filters_not_applied,sample,runs_read_at,pull_requests_read_at,rule";
+  const line = (id: string, name: string, n: number, of: number | null, upper: number | null, rule: string): string =>
+    [id, name, n, of, of ? n / of : null, upper, ...where, rule].map(cell).join(",");
+  const { wrong_approvals: wa, wrong_holds_of_correct: wh } = OUTSIDE_DEFINITIONS;
+  return [head, line("wrong_approvals", wa.name, d.wrong_approvals.n, d.wrong_approvals.of, d.wrong_approvals.upper_95, wa.rule),
+    line("wrong_holds", wh.name, d.wrong_holds.n, d.wrong_holds.of, d.wrong_holds.upper_95, wh.rule),
+    line("undecided", "Undecided", d.undecided, null, null, s.undecided)].join("\n") + "\n";
+}
 type Extra = readonly (readonly [string, string])[];
 const rowsCsv = (rows: readonly Row[], more: Extra): string => [[...ROW_COLUMNS, ...more.map(([k]) => k)].join(","), ...rows.map((r) => [...ROW_COLUMNS.map((k) => cell(r[k] as string | number | boolean | null)), ...more.map(([, v]) => cell(v))].join(","))].join("\n") + "\n";
 /** A value that goes into a CSV column of its own: a leading = + - or @ is defused as in cell(). */
@@ -567,7 +639,9 @@ const defused = (v: string): string => (/^[=+\-@\t\r]/.test(v) ? `'${v}` : v);
 const scopeName = (a: Asked, k: keyof Scope, v: string): string => (k === "org" ? a.f.names?.orgs[v] : k === "team" ? a.f.names?.teams[v] : undefined) ?? v;
 /** The scope and the read time as columns of a CSV. An empty scope column: not narrowed by it, everything the caller may see. */
 const csvScope = (a: Asked, keys: readonly (keyof Scope)[]): [string, string][] => [...keys.map((k): [string, string] => [`scope_${k}`, a.scope[k] ? defused(scopeName(a, k, a.scope[k]!)) : ""]), ["read_at", a.f.now]];
-const SCOPE_WORDS: readonly (readonly [keyof Scope, string])[] = [["org", "organisation"], ["team", "team"], ["repo", "repository"], ["goal", "goal"], ["model", "model"], ["person", "person"], ["cause", "cause"], ["wait", "waiting on"]];
+const SCOPE_WORDS: readonly (readonly [keyof Scope, string])[] = [["org", "organisation"], ["team", "team"], ["repo", "repository"], ["goal", "goal"], ["model", "model"], ["person", "person"], ["cause", "cause"], ["wait", "waiting on"], ["stand", "standing"]];
+/** stand narrows Asked only, so the list of another number is not named by it; cost per accepted change refuses it instead. */
+const onlyNarrowing = (a: Asked, id: string): void => { if (id !== "asked" && id !== ACCEPTED_COST.id) delete a.scope.stand; };
 /** The scope of a list of rows, in words. */
 const scopeWords = (a: Asked): string => SCOPE_WORDS.flatMap(([k, word]) => (a.scope[k] ? [`${word} ${scopeName(a, k, a.scope[k]!)}`] : [])).join(", ") || "all work you can see";
 /** The tries behind "Cost per accepted change", for the caller GET /v1/montrics/accepted-cost answers and no other: a person held to repositories is refused there
@@ -575,8 +649,8 @@ const scopeWords = (a: Asked): string => SCOPE_WORDS.flatMap(([k, word]) => (a.s
 function acceptedFor(db: Db, c: Context, a: Asked): ReturnType<typeof acceptedCost> | Response {
   const who = currentActor();
   if (who && who.kind !== "owner" && who.repos !== null) return c.json({ error: "this is for people who see the whole organisation; you are held to some of its repositories", code: "whole_organisation" }, 403);
-  const { model, person, cause, wait, org, team, repo, goal } = a.scope;
-  if (model || person || cause || wait) return err(c, 400, "cost per accepted change is narrowed by organisation, team, repository or goal only", "bad_filter");
+  const { model, person, cause, wait, stand, org, team, repo, goal } = a.scope;
+  if (model || person || cause || wait || stand) return err(c, 400, "cost per accepted change is narrowed by organisation, team, repository or goal only", "bad_filter");
   const asked = askedView(c, db);
   return asked instanceof Response ? asked : acceptedCost(db, asked.view, { org, team, repo, goal, ...a.p });
 }
@@ -612,18 +686,21 @@ export function mount(ctx: RouteCtx): void {
     return a instanceof Response ? a : c.json(stagesOf(db, a));
   });
   app.get("/v1/montrics.csv", (c) => {
+    const of = c.req.query("of");
+    if (of !== undefined && of !== "decisions") return err(c, 400, "of must be decisions", "bad_export");
     const a = ask(ctx, c);
     if (a instanceof Response) return a;
+    if (of === "decisions") return csv(c, decisionsCsv(db, a));
     const addr = address(a.scope, a.p);
     const coverage = deploymentCoverage(db, a);
     const figures = (Object.keys(MEASURES) as MeasureId[]).map(id => {
       const fig = figure(id, a.f, a.scope, a.p, addr);
-      return ["deploys", "rollbacks", "deploys_held", "opened_to_live", "person_acts"].includes(id)
+      return ["deploys", "rollbacks", "deploys_held", "opened_to_live", "person_acts", "unattended", "recovery_in_policy"].includes(id)
         ? deploymentFigure(fig, coverage) : fig;
     });
     const held = coverage?.unclassified;
-    const more = csvScope(a, ["org", "team", "repo", "goal", "model", "person"]);
-    const line = (values: (string | number | null)[]): string => [...values, ...more.map(([, v]) => v)].map(cell).join(",") + "\n";
+    const more = csvScope(a, ["org", "team", "repo", "goal", "model", "person", "stand"]);
+    const line = (values: (string | number | null)[]): string => [...values, ...more.map(([k, v]) => (k === "scope_stand" ? "" : v))].map(cell).join(",") + "\n";
     const unclassified = held ? line(["unclassified_change_activity", "Unclassified Change reports", held.count,
       "Excluded from deployment and recovery counts", held.first_at, held.last_at, unclassifiedReason]) : "";
     const got = acceptedFor(db, c, a);
@@ -653,6 +730,7 @@ export function mount(ctx: RouteCtx): void {
     if (id instanceof Response) return id;
     const a = ask(ctx, c);
     if (a instanceof Response) return a;
+    onlyNarrowing(a, id);
     const from = Math.max(Number.parseInt(c.req.query("cursor") ?? "0", 10) || 0, 0);
     let all: Row[];
     if (id === ACCEPTED_COST.id) {
@@ -677,6 +755,7 @@ export function mount(ctx: RouteCtx): void {
     if (id instanceof Response) return id;
     const a = ask(ctx, c);
     if (a instanceof Response) return a;
+    onlyNarrowing(a, id);
     let all: Row[];
     if (id === ACCEPTED_COST.id) {
       const got = acceptedFor(db, c, a);
@@ -685,7 +764,7 @@ export function mount(ctx: RouteCtx): void {
     } else all = rowsOf(id, a.f, a.scope, a.p);
     const about = id === ACCEPTED_COST.id ? { ...ACCEPTED_COST, now: false } : MEASURES[id];
     // a number counted now has no period
-    return csv(c, rowsCsv(all.map(recordResult), [["measure", id], ["period_from", about.now ? "" : a.p.from], ["period_to", about.now ? "" : a.p.to], ...csvScope(a, ["org", "team", "repo", "goal", "model", "person", "cause", "wait"]), ["definition", about.rule]]));
+    return csv(c, rowsCsv(all.map(recordResult), [["measure", id], ["period_from", about.now ? "" : a.p.from], ["period_to", about.now ? "" : a.p.to], ...csvScope(a, ["org", "team", "repo", "goal", "model", "person", "cause", "wait", "stand"]), ["definition", about.rule]]));
   });
   app.put("/v1/montrics/settings", async (c) => {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return err(c, 400, "a JSON object is required", "bad_body");

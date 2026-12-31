@@ -141,6 +141,9 @@ for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"],
   say("C4 a repository a person disconnected is not connected again on its own", after.connected === 0 && !store.sources().some((s) => s.location === nine[0]), after);
   const listedAgain = await listPlace(k, dirname(nine[0]!), { dry: true });
   const row = listedAgain.rows.find((r) => r.folder === nine[0]);
+  const { listedRepos, repoNames } = await import(`${cp}/server/repos.ts`);
+  // Plants: repos.ts repoNames without the disconnect filter; the filter moved into listedRepos, which stop and withdraw read.
+  say("C4 a disconnected repository is not shown, and stop still reaches its folder", !repoNames(db).includes("r0") && repoNames(db).length > 0 && listedRepos(db).some((r) => r.realpath === nine[0]), repoNames(db));
   say("C4 adding the folder that holds it leaves a disconnected repository out", row?.state === "skipped" && row.why?.startsWith("you disconnected it") === true, row);
   k.connect(nine[0]!);
   say("C4 adding it again ends the disconnect", !k.disconnected(nine[0]!) && store.sources().some((s) => s.location === nine[0]), store.sources().map((s) => s.name));
@@ -159,6 +162,33 @@ for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"],
   const sources = new KnowledgeStore(db.$client, knowledgeDir(), "", undefined, () => "test").sources();
   say("C5 a repository added from the host is a source of the layer", added.ok && added.searchable === true && sources.some((s) => s.location.endsWith("/storefront")), { added, sources: sources.map((s) => s.name) });
   const none = await addRepo(db, async () => ({ code: 1, stdout: "", stderr: "not found" }), "acme/missing", process.env);
+  // Plants: repos.ts addRepo without the set of running clones, or without remembering a finished one; the case-blind lookup removed.
+  const slow = join(process.env.LOKI_APPS_DIR!, "slow"), git = (...a: string[]) => execFileSync("git", ["-C", slow, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a]);
+  let release = (): void => {}, clones = 0;
+  const held = new Promise<void>((r) => { release = r; });
+  const late = async () => { clones++; mkdirSync(slow, { recursive: true }); git("init", "-q"); git("remote", "add", "origin", "https://github.com/acme/slow.git"); await held; return { code: 124, stdout: "", stderr: "timed out" }; };
+  const add = (name: string) => addRepo(db, late, name, process.env);
+  const first = add("acme/slow"), second = await add("acme/slow");
+  release(); await first;
+  const third = await add("acme/slow");
+  say("C6 a clone that is running or unfinished is not called a repository", !second.ok && /still cloning/.test(second.error) && !third.ok && /not finished/.test(third.error), { second, third });
+  // Plants: repos.ts without the folder in the two "press Add again" sentences.
+  say("C6 the unfinished copy is named by its folder", !third.ok && third.error.includes(slow), third);
+  // Plants: accessOf answering without asking the host, or asking the second question twice.
+  const { accessOf } = await import(`${cp}/server/repos.ts`);
+  const asked: string[] = [];
+  const classic = async (argv: string[]) => { asked.push(argv.join(" ")); return { code: 0, stdout: 'HTTP/2 200\r\nx-oauth-scopes: repo\r\n\r\n{"permissions":{"push":true,"pull":true}}', stderr: "" }; };
+  const access = await accessOf(classic, "acme/storefront");
+  say("C7 an add says how far the sign-in reaches, and how to narrow it", !!access && access.wider.length === 1 && /gh auth login/.test(access.narrow) && asked.length === 1, { access, asked });
+  say("C7 a sign-in the host did not describe is not called narrow", (await accessOf(async () => ({ code: 1, stdout: "", stderr: "no" }), "acme/storefront")) === null, asked);
+  writeFileSync(join(slow, "a.txt"), "a\n"); git("add", "a.txt"); git("commit", "-q", "-m", "one");
+  const fourth = await add("acme/slow");
+  say("C6 a clone that finished late is added", fourth.ok && clones === 1, fourth);
+  const work = repo(join(scratch, "cased-work"));
+  execFileSync("git", ["-C", work, "remote", "add", "origin", "https://github.com/acme/cased.git"]);
+  rememberRepo(db, work);
+  const cased = await add("Acme/Cased");
+  say("C6 a known checkout is found in any case of its name", !cased.ok && /already on this machine/.test(cased.error) && clones === 1, cased);
   say("C5 a failed clone adds nothing", !none.ok && !new KnowledgeStore(db.$client, knowledgeDir(), "", undefined, () => "test").sources().some((s) => s.location.endsWith("/missing")), none);
 }
 {

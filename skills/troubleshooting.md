@@ -361,10 +361,9 @@ When a circuit breaker is OPEN:
 1. **Check State**
 
    Breaker state is in memory, so read it from the run's own output rather than
-   a file. The budget breaker is the one with durable artifacts:
+   a file. A run that stopped on its budget cap records it:
    ```bash
-   cat .loki/metrics/budget.json          # budget_used vs the cap
-   ls .loki/signals/BUDGET_EXCEEDED       # present once the cap is breached
+   cat .loki/runs/<id>/budget.json
    ```
 
 2. **Calculate Wait Time**

@@ -1,11 +1,18 @@
 // Judges altered copies (verify_pr_plant.ts) of merged pull requests and writes one row per copy. New file: no file joins the altered trees
 // and the judge; verify_pr.ts is over 3,000 lines and verify_pr_plant.ts only builds the copies.
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { createPublicKey } from "node:crypto";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { plantedStatement } from "../engine10/check_statement.ts";
+import { signStatement } from "../features/receipt_dsse.ts";
 import { ownedTempDir } from "../util/credential_env.ts";
+import { GITHUB } from "../util/code_host.ts";
+import { kidOf, loadSigningKey, signingKeyProblem } from "../util/receipt_signer.ts";
 import { tokenFreeEnv } from "../util/safe_git.ts";
+import { repoId } from "../util/repo_record.ts";
 import { isTestFile } from "../util/test_file_text.ts";
+import { historyDir } from "./verify_pr_history.ts";
 import {
   blockedParent, type Checkout, defaultCheckout, defaultInstall, defaultPackageSuites, defaultPrMeta, defaultSandbox, dockerBin, ensureImage,
   judgeMerged, ownTestGroups, pickImage, type PrMeta, type PrRef, prRoute, type VerifyPrDeps, type VerifyPrResult,
@@ -127,7 +134,9 @@ async function judgeCopies(dir: string, job: PlantedJob, number: number, deps: P
     }
     const all = [...results.values()];
     const wrong = all.includes("fail") ? true : edited.length > 0 && edited.every((t) => results.get(t) === "pass") ? false : null;
-    tested.set(id, { wrong, reason, seconds: (Date.now() - began) / 1000 });
+    // a second call, for restored earlier tests, adds its time and keeps the first verdict
+    const first = tested.get(id), spent = (Date.now() - began) / 1000;
+    tested.set(id, first ? { ...first, seconds: first.seconds + spent } : { wrong, reason, seconds: spent });
     return tests.filter((t) => results.get(t) === "pass");
   };
 
@@ -174,11 +183,67 @@ async function judgeCopies(dir: string, job: PlantedJob, number: number, deps: P
   });
 }
 
+export interface PlantedRecord { started_at: string | null; rows: PlantedRow[]; /** passed wrong versions of pull requests the newest job does not name */ earlier: PlantedRow[]; unreadable: string[] }
+/** What the planted runs of this repository hold: the rows of the pull requests job.json names, and every passed wrong version in any other
+ *  pull request file, so a later run does not forget one; null when there is no job here. A file that is there and cannot be read is named in
+ *  `unreadable`, never counted as nothing planted. A pull request with no file yet has not been judged. */
+export function plantedRecord(repoDir: string): PlantedRecord | null {
+  const id = repoId(repoDir), repo = id.segments.join("/"), dir = historyDir(repoDir, repo, "planted");
+  const file = join(dir, "job.json");
+  if (!existsSync(file)) return null;
+  const job = readJson<PlantedJob>(file);
+  if (!job || job.schema !== "loki.verify-pr-planted/1" || !Array.isArray(job.prs) || typeof job.repo !== "string" || typeof job.started_at !== "string") return { started_at: null, rows: [], earlier: [], unreadable: ["job.json"] };
+  if (!sameRepo(job, id)) return null;
+  const rows: PlantedRow[] = [], earlier: PlantedRow[] = [], unreadable: string[] = [], named = new Set(job.prs.map((n) => `pr-${n}.json`));
+  for (const name of readdirSync(dir).filter((f) => /^pr-\d+\.json$/.test(f)).sort()) {
+    const got = readJson<PlantedPr>(join(dir, name));
+    if (!got || !Array.isArray(got.rows) || !got.rows.every((r) => !!r && typeof r === "object" && (r.file === null || typeof r.file === "string"))) unreadable.push(name);
+    else if (named.has(name)) rows.push(...got.rows);
+    else earlier.push(...got.rows.filter((r) => r.wrong === true && r.check === "verified"));
+  }
+  return { started_at: job.started_at, rows, earlier, unreadable };
+}
+const sameRepo = (job: Pick<PlantedJob, "repo" | "host">, id: ReturnType<typeof repoId>): boolean =>
+  job.repo.toLowerCase() === id.segments.join("/") && (job.host ?? "github.com").toLowerCase() === id.host.toLowerCase();
+
+/** A wrong version that passed takes back what was allowed. Only for a job of the clone that holds its folder. */
+async function takeBackAfter(dir: string, job: PlantedJob, env: NodeJS.ProcessEnv, out: (s: string) => void): Promise<void> {
+  try {
+    const clone = resolve(dir, "../../../..");
+    if (!sameRepo(job, repoId(clone)) || resolve(historyDir(clone, job.repo, "planted")) !== resolve(dir)) return;
+    const { takeBackOnPlanted } = await import("../ship/merge_policy.ts");
+    for (const kind of await takeBackOnPlanted(clone, env)) out(`${kind} changes need a reviewer again: a planted wrong version passed the check.\n`);
+  } catch (e) {
+    out(`what Loki may merge alone could not be checked against this run: ${why(e)}\n`);
+  }
+}
+
+export const PLANTED_STATEMENT = "planted-statement.dsse.json";
+
+/** Signs what the folder holds at the end of a run. `through` is false when the run did not go through its list. A failure is one line and changes nothing else. */
+function writeStatement(dir: string, job: PlantedJob, ended_at: string, through: boolean, out: (s: string) => void): void {
+  try {
+    const key = loadSigningKey();
+    if (!key) return out(`no signed record was written: ${signingKeyProblem() ?? "there is no signing key"}\n`);
+    const files = job.prs.flatMap((n) => { const f = readJson<PlantedPr>(join(dir, `pr-${n}.json`)); return f && Array.isArray(f.rows) ? [f] : []; });
+    const every = files.length === job.prs.length;
+    const statement = plantedStatement({
+      repository: job.repo, host: job.host ?? GITHUB, started_at: job.started_at, ended_at,
+      complete: through && !existsSync(join(dir, "stop")) && every && files.every((f) => f.done === true),
+      pull_requests: job.prs,
+      not_made: files.length && every && files.every((f) => typeof f.not_made === "number") ? files.reduce((a, f) => a + f.not_made!, 0) : null,
+      rows: files.flatMap((f) => f.rows).map(({ reason: _reason, seconds: _seconds, ...row }) => row),
+    });
+    writeWhole(join(dir, PLANTED_STATEMENT), signStatement(statement, key, kidOf(createPublicKey(key))));
+  } catch (e) { out(`no signed record was written: ${signingKeyProblem() ?? why(e)}\n`); }
+}
+
 /** Exit 0: every pull request was gone through, or a stop file ended the job. 1: one could not be. 2: no job or no docker. */
 export async function runPlantedJob(dir: string, deps: PlantedDeps, out: (s: string) => void): Promise<number> {
   const file = join(dir, "job.json"), job = readJson<PlantedJob>(file);
   if (job?.schema !== "loki.verify-pr-planted/1" || !Array.isArray(job.prs)) { out(`no job of schema loki.verify-pr-planted/1 in ${file}\n`); return 2; }
-  let work: string | null = null, failed = false;
+  try { rmSync(join(dir, PLANTED_STATEMENT), { force: true }); } catch { /* status compares it with the rows, so an old one is never shown as this run's */ }
+  let work: string | null = null, failed = false, through = false;
   try {
     if (!deps.docker()) { out(`docker is not available (${dockerBin(deps.env)}): no copy was judged\n`); return 2; }
     work = ownedTempDir("loki-planted-", deps.env);
@@ -198,9 +263,13 @@ export async function runPlantedJob(dir: string, deps: PlantedDeps, out: (s: str
         rmSync(own, { recursive: true, force: true });
       }
     }
+    through = !failed;
     return failed ? 1 : 0;
   } finally {
     if (work !== null) rmSync(work, { recursive: true, force: true });
-    writeWhole(file, { ...job, ended_at: new Date().toISOString() });
+    const ended_at = new Date().toISOString();
+    writeWhole(file, { ...job, ended_at });
+    writeStatement(dir, job, ended_at, through, out);
+    await takeBackAfter(dir, job, deps.env, out);
   }
 }

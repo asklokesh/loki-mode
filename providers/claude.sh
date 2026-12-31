@@ -35,10 +35,6 @@ PROVIDER_AUTONOMOUS_FLAG="--dangerously-skip-permissions"
 PROVIDER_PROMPT_FLAG="-p"
 PROVIDER_PROMPT_POSITIONAL=false
 
-# Skill System
-PROVIDER_SKILL_DIR="${HOME}/.claude/skills"
-PROVIDER_SKILL_FORMAT="markdown"  # YAML frontmatter + markdown body
-
 # Capability Flags
 PROVIDER_HAS_SUBAGENTS=true
 PROVIDER_HAS_PARALLEL=true
@@ -73,28 +69,12 @@ PROVIDER_MODEL_PLANNING="${LOKI_CLAUDE_MODEL_PLANNING:-${LOKI_MODEL_PLANNING:-$C
 PROVIDER_MODEL_DEVELOPMENT="${LOKI_CLAUDE_MODEL_DEVELOPMENT:-${LOKI_MODEL_DEVELOPMENT:-$CLAUDE_DEFAULT_DEVELOPMENT}}"
 PROVIDER_MODEL_FAST="${LOKI_CLAUDE_MODEL_FAST:-${LOKI_MODEL_FAST:-$CLAUDE_DEFAULT_FAST}}"
 
-# Model Selection (for Task tool)
-PROVIDER_TASK_MODEL_PARAM="model"
-if [ "${LOKI_ALLOW_HAIKU:-false}" = "true" ]; then
-    PROVIDER_TASK_MODEL_VALUES=("opus" "sonnet" "haiku")
-else
-    PROVIDER_TASK_MODEL_VALUES=("opus" "sonnet")  # No haiku option
-fi
-
 # Context and Limits
 # Opus 4.7 ships with 1M context at standard pricing (no long-context premium).
 # RARV-C uses this headroom for deeper memory retrieval and longer task budgets.
 PROVIDER_CONTEXT_WINDOW=1000000
 PROVIDER_MAX_OUTPUT_TOKENS=128000
 PROVIDER_RATE_LIMIT_RPM=50
-
-# Cost (USD per 1K tokens, approximate)
-PROVIDER_COST_INPUT_PLANNING=0.015
-PROVIDER_COST_OUTPUT_PLANNING=0.075
-PROVIDER_COST_INPUT_DEV=0.003
-PROVIDER_COST_OUTPUT_DEV=0.015
-PROVIDER_COST_INPUT_FAST=0.00025
-PROVIDER_COST_OUTPUT_FAST=0.00125
 
 # Degraded Mode
 PROVIDER_DEGRADED=false
@@ -252,13 +232,11 @@ _loki_build_claude_auto_flags() {
         local _mcp_argv
         if _mcp_argv=$(loki_mcp_config_argv) && [ -n "$_mcp_argv" ]; then
             _LOKI_CLAUDE_AUTO_FLAGS+=("--mcp-config")
-            # Split space-separated path list into individual argv elements.
-            # Both paths come from Loki-controlled writers (loki_mcp_config_path)
-            # or HOME expansion -- whitespace in paths is not supported here.
+            # One path per line, so a folder name with a space stays one argument.
             local _mcp_path
-            for _mcp_path in $_mcp_argv; do
+            while IFS= read -r _mcp_path; do
                 _LOKI_CLAUDE_AUTO_FLAGS+=("$_mcp_path")
-            done
+            done <<< "$_mcp_argv"
         fi
     fi
 

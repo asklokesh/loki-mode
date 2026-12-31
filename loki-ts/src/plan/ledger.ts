@@ -1,13 +1,16 @@
 // The goal ledger (#966, #827): for every line of a goal, whether it is shown, still open, or dropped with a person's agreement; what each order did; what was
 // asked of a person; days and dollars. New file: commands/issues_epic.ts labelled a program, and nothing owned which line is finished or what a person agreed to.
 // Everything here is read from the goal record (record.ts), so a restarted runner reads the same ledger; the label (programOutcome) is read from the same record.
+import { applyEdgeAnswers } from "./edge_rules.ts";
+import { pickOf, recordPick } from "./alternatives.ts";
+import { amended } from "./agreement.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { exitCodeOf, labelCol, labelWords } from "../engine10/output.ts";
 import { readJudgments } from "../features/opus_consult.ts";
 import { label, notCounted, type ProofBlock, type Verified } from "../util/label_gate.ts";
-import { acceptDrop, addAcceptance, frozenLinesHash, hubPlanApproved, isPartialAttemptCost, judgeDir, lineOf, nowIso, outcomeAgreementProblem, writeProgram, type AcceptanceLine, type GoalAsk, type OrderInput, type Program, type ProgramPart, type ProgramRecord } from "./record.ts";
+import { acceptDrop, addAcceptance, frozenLinesHash, hubPlanApproved, isPartialAttemptCost, judgeDir, lineOf, nowIso, outcomeAgreementProblem, writeProgram, type AcceptanceLine, type GoalAsk, type OrderInput, type Program, type ProgramPart, type ProgramRecord, planOutcomeState } from "./record.ts";
 
 // ---------- the rows of a split or a goal, their cost and their PR lines ----------
 export interface SliceResult {
@@ -85,6 +88,9 @@ function refreeze(p: Program, by: string, change: string): void {
   const sha256 = linesHash(p.rec);
   const revision = f.revision + 1;
   p.rec.frozen = { ...f, sha256, at, revision, history: [...f.history, { revision, sha256, at, by, change }] };
+  if (!p.rec.agreement) return;
+  const signed = planOutcomeState(p);
+  p.rec.agreement = amended(p.rec.agreement, goalLines(p.rec).filter((l) => l.state !== "dropped"), signed.state === "confirmed" ? signed.outcome.terms : undefined);
 }
 
 // ---------- what a person says about the lines ----------
@@ -93,6 +99,7 @@ export type LineChange =
   | { kind: "drop"; id: string; reason: string }
   | { kind: "change"; id: string; text: string }
   | { kind: "add"; text: string }
+  | { kind: "pick"; id: string }
   | { kind: "go" };
 /** The line changes in what a person wrote, one per line of text: "accept drop L3", "keep L3", "drop L3: why", "change L2: new words", "add line: words", "go".
  *  Anything else is a direction for the planner and is left as it is: a sentence that only begins like one ("change L2 to be built first") never rewrites a line. Pure. */
@@ -107,6 +114,8 @@ export function lineChanges(text: string): LineChange[] {
     if (drop) return [{ kind: "drop", id: drop[1]!.toUpperCase(), reason: drop[2]! }];
     const change = /^change\s+(L\d+)\s*:\s*(\S.*)$/i.exec(t);
     if (change) return [{ kind: "change", id: change[1]!.toUpperCase(), text: change[2]! }];
+    const picked = pickOf(t);
+    if (picked) return [{ kind: "pick", id: picked }];
     const add = /^add\s+line\s*:\s*(\S.*)$/i.exec(t);
     if (add) return [{ kind: "add", text: add[1]! }];
     return /^(?:go|go ahead|build it|yes)\W*$/i.test(t) ? [{ kind: "go" }] : [];
@@ -119,6 +128,12 @@ export function applyChanges(p: Program, changes: readonly LineChange[], by: str
   let changed = false;
   for (const c of changes) {
     if (c.kind === "go") continue;
+    if (c.kind === "pick") {
+      const r = recordPick(p.rec, c.id, by, nowIso());
+      said.push(r.say);
+      changed ||= r.replan;
+      continue;
+    }
     if (c.kind === "add") {
       const id = addAcceptance(p, p.rec.waves.length, [{ text: c.text }])[0]!;
       const l = lineOf(p, id); // the same words can be there already, as an order's own check or a dropped line: the person makes it a line of the goal
@@ -158,16 +173,20 @@ export function applyChanges(p: Program, changes: readonly LineChange[], by: str
   return { said, changed };
 }
 /** The answers a person gave through `loki answer` or the Hub since the last round, carried out once each; an answer also closes the questions open when it came. */
-export function applyAnswers(p: Program): { said: string[]; changed: boolean; go: boolean; agreement_hold?: string } {
+export function applyAnswers(p: Program): { said: string[]; changed: boolean; go: boolean; edges?: boolean; agreement_hold?: string } {
   const agreement_hold = outcomeAgreementProblem(p);
   if (agreement_hold) return { said: [], changed: false, go: false, agreement_hold };
-  const out = { said: [] as string[], changed: false, go: false };
+  const out = { said: [] as string[], changed: false, go: false, edges: false };
   for (const a of p.rec.answers) {
     if (a.applied) continue;
     const changes = lineChanges(a.text);
     const r = applyChanges(p, changes, a.source);
     out.said.push(...r.said);
     out.changed ||= r.changed;
+    const edge = applyEdgeAnswers(p.rec, a.text, a.source);
+    out.said.push(...edge.said);
+    out.changed ||= edge.rules;
+    out.edges ||= edge.changed;
     a.applied = true;
     const go = changes.some(c => c.kind === "go") && (!p.rec.hub_request || (!!a.hub_plan_sha256 && hubPlanApproved(p.rec)));
     out.go ||= go;

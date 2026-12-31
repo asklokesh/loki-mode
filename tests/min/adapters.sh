@@ -984,6 +984,7 @@ process.stdout.write(JSON.stringify({ head: none, base, versions: { "npm|a|2.0.0
   const inp = JSON.parse(s1.input);
   say(!s1.input.includes("@acme/z") && inp.head.packages.length === 1 && inp.withheld === 1 && inp.versions.length === 1 && inp.format === 1, "its input lists the packages that may be named and the count of those that may not, never a private name");
   say(!fs.existsSync(s1.cwd) && r.ok && r.value.base !== null && r.value.versions["npm|a|2.0.0"]?.length === 0, "its folder is removed when it ends, and its answer comes back as one value for head, base and versions");
+  say(r.ok && r.value.head.reads[0]?.state === "partial", "a file with a package the program was not told of is not read in full, whatever the program said");
   const nb = await scan(c, ask([pkg("a", "1.0.0")]), priv, { ...cmd, MODE: "ok" });
   say(nb.ok && nb.value.base === null, "no base asked, no base in the answer");
   const lost = await scan(c, withFiles, priv, { ...cmd, MODE: "nobase" });
@@ -1028,11 +1029,12 @@ hs="$(cd "$ROOT/loki-ts" && T="$T" ROOT="$ROOT" bun "$T/holes-scan.ts" 2>&1)"; n
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$hs"
-[ "$n" -eq 78 ] || bad "expected 78 holes scan assertions, saw $n: $(tail -4 <<< "$hs" | tr '\n' ' ')"
+[ "$n" -eq 79 ] || bad "expected 79 holes scan assertions, saw $n: $(tail -4 <<< "$hs" | tr '\n' ' ')"
 # findings and reach, and the whole road from a lockfile to gone (it prints PASS and FAIL lines and then its count)
 hf="$(cd "$ROOT/loki-ts" && bun "$ROOT/tests/min/fixtures/holes-findings.ts" "$ROOT" "$T" 2>&1)"; m=0
 while IFS= read -r line; do case "$line" in "  PASS: "*) ok "${line#  PASS: }"; m=$((m + 1)) ;; "  FAIL: "*) bad "${line#  FAIL: }" ;; esac; done <<< "$hf"
 grep -qx "FINDINGS-DONE $m 0" <<< "$hf" || bad "holes findings fixture did not finish: $(tail -3 <<< "$hf" | tr '\n' ' ')"
+hr="$(mkdir -p "$T/holes-reach" && cd "$ROOT/loki-ts" && env HOME="$T/holes-reach" bun "$ROOT/tests/min/fixtures/holes-reach.ts" 2>&1)" && ok "reach: alias, output folder, gopkg.in and tests-only parent" || bad "holes reach: $(grep -v '^ok' <<< "$hr" | head -3 | tr '\n' ' ')"
 # ---- HOLES SCAN end ----
 # ---- CODE HOST begin (the contract any host sits behind; plain git and a stand-in forge, GitHub through a stand-in gh) ----
 mkdir -p "$T/code-host/home" "$T/code-host/repo"
@@ -1044,7 +1046,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$ch"
-[ "$n" -eq 238 ] || bad "expected 238 code host assertions, saw $n: $(tail -4 <<< "$ch" | tr '\n' ' ')"
+[ "$n" -eq 243 ] || bad "expected 243 code host assertions, saw $n: $(tail -4 <<< "$ch" | tr '\n' ' ')"
 
 # The list of files that start the gh program, by themselves or with ghSync (util/repo_record.ts). A new file that starts gh, a listed file that no longer does, or a list longer than its first line says, is red.
 GH_FIND='(spawn|spawnSync|execFile|execFileSync|exec|execer|sh|run|runStep|ghRunner|cmd:)[[:space:]]*\(?[[:space:]]*\[?[[:space:]]*["'"'"']gh["'"'"']'

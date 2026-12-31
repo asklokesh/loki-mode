@@ -21,56 +21,33 @@ try:
             print('Suggestion: ' + suggestion)
         sys.exit(0)
 
-    status = s.get('status', 'unknown').upper()
-    phase = s.get('phase') or 'N/A'
-    iteration = s.get('iteration', 0)
-    completed = s.get('tasks_completed', 0)
-    total = s.get('tasks_total', 0)
-    failed = s.get('tasks_failed', 0)
-    pending = s.get('tasks_pending', 0)
-    budget_used = s.get('budget_used')
-    budget_limit = s.get('budget_limit')
-    elapsed = s.get('elapsed_minutes', 0)
-    provider = s.get('provider', 'unknown')
-    verdict = s.get('council_verdict')
-    version = s.get('version', '')
+    if 'run_id' in s and s['run_id'] is None:
+        print('Loki Mode [NO RUN] - ' + (s.get('hint') or 'no run recorded in this folder'))
+        sys.exit(0)
 
-    lines = []
+    def known(x):
+        return 'unknown' if x is None or x == '' else str(x)
 
-    # Header line
-    header = 'Loki Mode [' + status + '] - ' + phase + ' (iteration ' + str(iteration) + ')'
-    if version:
-        header += ' | v' + version
-    lines.append(header)
+    state = known(s.get('state'))
+    result = s.get('result') or {}
+    lines = ['Loki Mode [' + state.upper() + '] - run ' + known(s.get('run_id')) + ' | stage: ' + known(s.get('stage'))]
+    lines.append('Outcome: ' + known(result.get('label') or s.get('outcome')))
 
-    # Task progress
-    task_line = 'Tasks: ' + str(completed) + '/' + str(total) + ' complete'
-    if failed:
-        task_line += ', ' + str(failed) + ' failed'
-    if pending:
-        task_line += ', ' + str(pending) + ' pending'
-    lines.append(task_line)
+    cost = s.get('usd_so_far')
+    elapsed = s.get('elapsed_s')
+    cost_str = 'unknown' if cost is None else '\$' + '{:.2f}'.format(cost)
+    time_str = 'unknown' if elapsed is None else '{:.0f}'.format(elapsed / 60) + 'm'
+    lines.append('Cost: ' + cost_str + ' | Time: ' + time_str)
 
-    # Cost and timing
-    info_parts = []
-    if budget_used is not None:
-        cost_str = '\$' + '{:.2f}'.format(budget_used)
-        if budget_limit:
-            cost_str += ' / \$' + '{:.2f}'.format(budget_limit) + ' budget'
-        info_parts.append('Cost: ' + cost_str)
-    info_parts.append('Time: ' + '{:.0f}'.format(elapsed) + 'm')
-    info_parts.append('Provider: ' + provider)
-    lines.append(' | '.join(info_parts))
-
-    # Council verdict (if available)
-    if verdict:
-        lines.append('Council: ' + verdict)
-
-    # Warnings
-    if failed > 0:
-        lines.append('WARNING: ' + str(failed) + ' task(s) failed -- check loki logs')
-    if status == 'UNKNOWN':
-        lines.append('WARNING: Session status unknown -- process may have crashed')
+    for blocker in s.get('blockers') or []:
+        lines.append('Blocker: ' + str(blocker))
+    if s.get('pr_url'):
+        lines.append('PR: ' + s['pr_url'])
+    next_say = (result.get('next') or {}).get('say')
+    if next_say:
+        lines.append('Next: ' + next_say)
+    if state in ('stalled', 'failed', 'budget_stopped', 'waiting_for_input'):
+        lines.append('WARNING: run is ' + state + ' -- check loki status')
 
     print('\\n'.join(lines))
 except json.JSONDecodeError:

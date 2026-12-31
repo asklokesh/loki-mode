@@ -22,26 +22,29 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symli
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { safeGitSpawn } from "../util/safe_git.ts";
+import { fetchTarget, mergeHoldNote, resolveBase, type MergeState } from "../util/base_guard.ts";
+import { mergeResultCheck, type MergeCheck } from "../engine10/merge_result.ts";
+import { looseCommit } from "../engine10/stages/verify.ts";
 import { rerunWalls, type WallResult, type WallSet } from "../util/group_integrate.ts";
 import { loadSealedWall } from "../util/check_result.ts";
 import { DEP_DIRS } from "../util/mutation_proof.ts";
 import { readVerdict } from "../util/label_gate.ts";
 import { composeGroupReceipt, compositeVerdict } from "../features/speed/seal_group.ts";
-import { currentLabel, type TestRef } from "../engine10/types.ts";
+import { currentLabel, type RunContext, type TestRef } from "../engine10/types.ts";
 import type { GhIssue } from "./issues_run.ts";
 
 /** LOKI_SPLIT_ONE_PR: on by default (a founder UX rule: improvements ship on); 0, off, false or no restores one PR per slice. */
 export const onePrEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_SPLIT_ONE_PR"] ?? "").trim());
-export const DEFAULT_MAX_FILES = 150;
+const DEFAULT_MAX_FILES = 150;
 /** LOKI_SPLIT_ONE_PR_MAX_FILES: a combined diff over this many files is opened as per-slice PRs instead (default 150). */
 export function oneMaxFiles(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env["LOKI_SPLIT_ONE_PR_MAX_FILES"]);
   return Number.isInteger(n) && n >= 1 ? n : DEFAULT_MAX_FILES;
 }
 /** At most this many resolve sessions per combined branch: one per conflicting slice, bounded so a wide split cannot loop on conflicts. */
-export const MAX_RESOLVES = 4;
+const MAX_RESOLVES = 4;
 
-export interface CombineSlice {
+interface CombineSlice {
   id: string;
   title: string;
   parent: string | null;
@@ -56,7 +59,7 @@ export interface CombineSlice {
   pr?: string | null;
 }
 export interface Resolve { (o: { cwd: string; slice: CombineSlice; files: string[]; hunks: string }): Promise<{ usd: number | null }> }
-export type PushPr = (a: { repoDir: string; branch: string; title: string; bodyFile: string; draft: boolean; pinnedOrigin: string; base?: string | null; scanBase: string /* PUSH-SCAN: the lines added since it are checked for secrets first */ }) => Pushed | Promise<Pushed>;
+type PushPr = (a: { repoDir: string; branch: string; title: string; bodyFile: string; draft: boolean; pinnedOrigin: string; base?: string | null; scanBase: string /* PUSH-SCAN: the lines added since it are checked for secrets first */ }) => Pushed | Promise<Pushed>;
 type Pushed = { ok: true; url: string } | { ok: false; reason: string };
 export interface CombineIo {
   resolve: Resolve;
@@ -70,12 +73,12 @@ export interface CombineIo {
   /** Test files the changed files impact (testmap.ts impactedRefs over buildTestMap). */
   impacted: (dir: string, changed: string[]) => TestRef[];
   /** One combined receipt over the slice receipts; returns its path and verdict. Injected so tests can seal without a signing key. */
-  seal?: (groupDir: string, o: { baseRef: string; head: string; notProven: string[] }) => { path: string; receipt: Record<string, unknown> };
+  seal?: (groupDir: string, o: { baseRef: string; head: string; notProven: string[]; mergeResult?: MergeCheck | null }) => { path: string; receipt: Record<string, unknown> };
   title: (verdict: string, task: string) => string;
   link: (verdict: string) => string;
   say: (s: string) => void;
 }
-export interface CombineInput {
+interface CombineInput {
   repoDir: string;
   /** The epic's run dir: combined/ (receipt, PR bodies) is written under it. */
   runDir: string;
@@ -94,7 +97,7 @@ export interface CombineInput {
   env: NodeJS.ProcessEnv;
   io: CombineIo;
 }
-export interface FallbackPr { id: string; pr: string | null; reason: string }
+interface FallbackPr { id: string; pr: string | null; reason: string }
 export interface CombineResult {
   branch: string;
   /** The combined PR (null when none opened: no slice applied, no origin, push failed). */
@@ -119,9 +122,9 @@ const lines = (s: string): string[] => s.split("\n").map((l) => l.trim()).filter
 const prNumber = (url: string): string => { const m = /\/pull\/(\d+)$/.exec(url); return m ? `#${m[1]}` : url; };
 
 /** The combined branch name for issue N. With a tag: this run's own name, used when an earlier run's branch already holds loki/<n>-combined on the origin. */
-export const combinedBranch = (n: number, tag = ""): string => `loki/${n}-combined${tag ? `-${tag}` : ""}`;
+const combinedBranch = (n: number, tag = ""): string => `loki/${n}-combined${tag ? `-${tag}` : ""}`;
 /** This run's tag for a rerun branch: the epic run dir's name without "e10-", git-safe, at most 40 characters. */
-export const rerunTag = (runDir: string): string => (runDir.split("/").filter(Boolean).pop() ?? "").replace(/^e10-/, "").replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "rerun";
+const rerunTag = (runDir: string): string => (runDir.split("/").filter(Boolean).pop() ?? "").replace(/^e10-/, "").replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "rerun";
 const GH_PR_RE = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+$/;
 /** Read-only: the URLs of open same-repo PRs of earlier runs of issue N (head loki/<n>-combined or loki/<n>-combined-<tag>), except the one on `ownHead`.
  *  They are named in the new PR's body for a person to close; nothing here closes or edits them. A gh failure or unreadable output lists none. */
@@ -134,7 +137,7 @@ export function earlierCombinedPrs(gh: CombineIo["gh"], slug: string, n: number,
     .filter((r) => head.test(r.headRefName) && r.headRefName !== ownHead && GH_PR_RE.test(r.url)).map((r) => r.url);
 }
 /** The PR body paragraph that names the earlier open PRs this one supersedes, as links, for a person to close. */
-export const supersedesText = (urls: readonly string[]): string =>
+const supersedesText = (urls: readonly string[]): string =>
   `\n## Earlier pull requests\nThis pull request supersedes ${urls.join(", ")}, opened by an earlier run of this issue and still open. Loki does not close or edit them; please close ${urls.length === 1 ? "it" : "them"} yourself.\n`;
 /** A refused push is a non-fast-forward only when the origin holds `branch` at a commit `head` does not contain. The remote tip comes from the GitHub API
  *  (gh, which holds the token) or, for a local absolute-path origin only, git ls-remote (a network origin is never asked without credentials, so
@@ -149,7 +152,7 @@ export function nonFastForward(gh: CombineIo["gh"], slug: string, repoDir: strin
 }
 
 /** Files the combined change touches: the union of every slice's diff from the base. */
-export function combinedFiles(repoDir: string, baseSha: string, slices: readonly CombineSlice[]): string[] {
+function combinedFiles(repoDir: string, baseSha: string, slices: readonly CombineSlice[]): string[] {
   const all = new Set<string>();
   for (const s of slices) for (const f of lines(out(repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", baseSha, s.branch, "--", ".", ":(exclude).loki"]))) all.add(f);
   return [...all].sort();
@@ -176,7 +179,7 @@ function markerHunks(wt: string, files: readonly string[]): string {
 }
 
 /** The resolve brief: the same contract as a group conflict fix unit (features/speed/fix_units.ts): keep both sides' intent, no markers. */
-export function resolveBrief(s: CombineSlice, files: readonly string[], hunks: string): string {
+function resolveBrief(s: CombineSlice, files: readonly string[], hunks: string): string {
   return [
     `Resolve a merge conflict. The change of slice ${s.id} (${one(s.title)}) is being applied on top of the other slices of the same issue, and git stopped on a conflict.`,
     "Edit only the conflicted files below. Keep the intent of both sides, remove every conflict marker (<<<<<<<, =======, >>>>>>>). Do not commit, do not run git, do not touch other files.",
@@ -186,7 +189,7 @@ export function resolveBrief(s: CombineSlice, files: readonly string[], hunks: s
 }
 
 /** One slice's section of a PR body: what changed, proof, not proven. Shared by the combined PR and a fallback PR. */
-export function sliceSection(s: CombineSlice, o: { commit?: string | null; files: string[]; wall?: WallResult; resolved?: boolean; notProven: string[]; receiptSha?: string | null }): string {
+function sliceSection(s: CombineSlice, o: { commit?: string | null; files: string[]; wall?: WallResult; resolved?: boolean; notProven: string[]; receiptSha?: string | null }): string {
   const np = o.notProven.filter((r) => r.trim() !== "");
   const wall = o.wall ? (o.wall.status === "pass" ? "its sealed Wall passed again on the combined tree" : o.wall.status === "no_wall" ? `no sealed Wall to rerun (${o.wall.reason ?? "none"})` : `its sealed Wall FAILED on the combined tree (${o.wall.reason ?? "unknown"})`) : "";
   return [
@@ -276,13 +279,15 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
       const pre = out(wt, ["rev-parse", "HEAD"]);
       let r = applySlice(wt, s, parentTipOf(s), ident), resolved = false;
       if (r.kind === "conflict") {
-        const conflicted = r.files;
-        if (resolves >= MAX_RESOLVES) r = { kind: "error", reason: `merge conflict in ${conflicted.join(", ")} with an earlier slice; the ${MAX_RESOLVES} resolve sessions are spent` };
+        const conflicted = r.files, hasMarkers = (f: string): boolean => { try { return MARKER_RE.test(readFileSync(join(wt, f), "utf8")); } catch { return false; } };
+        const bare = conflicted.filter((f) => !hasMarkers(f)); // deleted on one side, or binary: nothing shows whether a session settled it, and `add -A` would keep one side
+        if (bare.length > 0) r = { kind: "error", reason: `merge conflict in ${bare.join(", ")} with an earlier slice, with no conflict markers to resolve` };
+        else if (resolves >= MAX_RESOLVES) r = { kind: "error", reason: `merge conflict in ${conflicted.join(", ")} with an earlier slice; the ${MAX_RESOLVES} resolve sessions are spent` };
         else {
           resolves++;
           io.say(`${tag} ${s.id} conflicts with an earlier slice in ${clip(conflicted.join(", "), 120)}; one resolve session\n`);
           try { res.resolveUsd.push((await io.resolve({ cwd: wt, slice: s, files: conflicted, hunks: markerHunks(wt, conflicted) })).usd); } catch { res.resolveUsd.push(null); }
-          const marked = conflicted.filter((f) => { try { return MARKER_RE.test(readFileSync(join(wt, f), "utf8")); } catch { return false; } });
+          const marked = conflicted.filter(hasMarkers);
           if (marked.length === 0) git(wt, ["add", "-A", "--", ...conflicted]);
           const left = lines(out(wt, ["-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=U"]));
           if (marked.length > 0 || left.length > 0) r = { kind: "error", reason: `merge conflict in ${conflicted.join(", ")} with an earlier slice; the resolve session left ${marked.length > 0 ? `conflict markers in ${marked.join(", ")}` : `${left.join(", ")} unmerged`}` };
@@ -309,6 +314,7 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
     let wallRes: Record<string, WallResult> = {};
     try { wallRes = await rerunWalls({ runEach: (d, refs) => io.runTests(d, refs) }, wt, ids, walls); } catch (e) { for (const id of ids) wallRes[id] = { status: "fail", reason: `Wall rerun error: ${(e as Error).message}` }; }
     for (const id of ids) if (wallRes[id]?.status === "fail") res.notProven.push(`combined: slice ${id} sealed Wall failed on the combined tree (${wallRes[id]!.reason ?? "unknown"})`);
+    else if (wallRes[id]?.status !== "pass") res.notProven.push(`combined: slice ${id} has no sealed Wall rerun on the combined tree (${wallRes[id]?.reason ?? "unknown"})`);
     const changed = lines(out(wt, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", o.baseSha, "HEAD"]));
     let refs: TestRef[] = [];
     let listed: TestRef[] = [];
@@ -318,10 +324,14 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
     refs = refs.filter((r) => !wallPaths.has(r.path));
     const past = listed.slice(200).filter((r) => !wallPaths.has(r.path)).length;
     if (past > 0) res.notProven.push(`combined: ${past} impacted test file${past === 1 ? "" : "s"} past the first 200 not run`);
+    const green: TestRef[] = [];
+    let ran = 0;
     const red = refs.length ? await io.runTests(wt, refs).then((rs) => {
+      refs.forEach((r, k) => { const x = rs[k]; if (!x) return; if (x.pass + x.fail > 0) ran++; if (x.pass > 0 && x.fail === 0) green.push(r); });
       refs.forEach((r, k) => { const x = rs[k]; if (!x || (x.fail === 0 && x.not_run > 0)) res.notProven.push(`combined: ${r.path} did not run to a result on the combined tree`); });
       return refs.filter((_, k) => (rs[k]?.fail ?? 0) > 0);
     }, () => refs) : [];
+    if (ran === 0 && !ids.some((id) => wallRes[id]?.status === "pass")) res.notProven.push("combined: no test ran on the combined tree");
     if (red.length > 0) {
       const base = join(root, "base"), stillRed = new Set<string>();
       if (git(o.repoDir, ["worktree", "add", "-q", "--detach", base, o.baseSha]).status === 0) {
@@ -332,6 +342,7 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
       for (const r of red) if (!stillRed.has(r.path)) res.notProven.push(`combined: ${r.path} fails on the combined tree and passes on the base`);
     }
     if (git(wt, ["status", "--porcelain", "--untracked-files=no"]).stdout.trim() !== "") { git(wt, ["reset", "-q", "--hard", head]); }
+    const merge = await onTarget(o, root, wt, head, ids, walls, green, res.notProven);
 
     // 4. one combined receipt over the combined slices' receipts; the combined verdict is the weakest slice's, lowered by any combined miss
     const groupDir = join(dir, "seal"), unitsDir = join(groupDir, "group", "units");
@@ -340,7 +351,7 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
       for (const id of ids) { const s = byId.get(id)!; if (!s.receiptDir) throw new Error(`slice ${id} kept no receipt`); mkdirSync(join(unitsDir, id), { recursive: true }); for (const f of ["receipt.json", "events.jsonl"]) if (existsSync(join(s.receiptDir, f))) cpSync(join(s.receiptDir, f), join(unitsDir, id, f)); }
       writeFileSync(join(groupDir, "group", "manifest.json"), JSON.stringify({ group_id: `issue-${n}-combined`, units: ids.map((id) => ({ unit_id: id, goal: byId.get(id)!.title, files: filesOf(byId.get(id)!) })) }, null, 2) + "\n");
       const seal = io.seal ?? (await defaultSeal());
-      const sealed = seal(groupDir, { baseRef: o.baseSha, head, notProven: res.notProven });
+      const sealed = seal(groupDir, { baseRef: o.baseSha, head, notProven: res.notProven, mergeResult: merge });
       res.receiptPath = sealed.path; res.verdict = currentLabel(sealed.receipt["verdict"] === undefined ? "NOT_PROVEN" : readVerdict(sealed.receipt).verdict);
     } catch (e) {
       const v = compositeVerdict(ids.map((id) => byId.get(id)!.verdict));
@@ -359,6 +370,7 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
       "## Combined proof",
       `Verdict: ${res.verdict} (the weakest slice verdict${res.notProven.length ? ", lowered by what the combined tree did not prove" : ""}).${receiptSha ? ` Combined receipt sha256 ${receiptSha.slice(0, 16)}, over ${ids.length} slice receipt${ids.length === 1 ? "" : "s"}.` : ""}`,
       `Combined tree: every slice's sealed Wall rerun, plus ${refs.length} impacted test file${refs.length === 1 ? "" : "s"}${red.length ? ` (${red.length} red, rerun on the base)` : ""}.`,
+      ...(merge ? [`Merge result: combined head ${head.slice(0, 12)} with ${merge.target} at ${merge.target_sha?.slice(0, 12) ?? "unknown"}: ${merge.state === "conflict" ? "it does not merge" : merge.result === "pass" ? (merge.state === "same" ? "the target holds nothing this branch was not built on" : "the checks passed on the merge") : merge.result === "fail" ? "the checks FAILED on the merge" : "not checked on the merge"}.`] : []),
       ...(res.notProven.length ? ["Not proven on the combined tree:", ...res.notProven.slice(0, 10).map((r) => `- ${clip(r, 220)}`)] : []),
       `Cost: ${o.costText(res.resolveUsd)}`,
       ...(left.length ? ["", "## Not in this PR", ...left] : []),
@@ -410,6 +422,43 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
     git(o.repoDir, ["worktree", "remove", "--force", wt]);
     git(o.repoDir, ["worktree", "prune"]);
     rmSync(root, { recursive: true, force: true });
+  }
+}
+
+/** A label holds for what lands: the combined branch merged with the pull request's target as it is now (engine10/merge_result.ts). The tests that passed
+ *  here, the target's new ones and every sealed Wall run again on that merge; anything short of that is added to `notProven`. */
+async function onTarget(o: CombineInput, root: string, wt: string, head: string, ids: readonly string[], walls: WallSet, green: readonly TestRef[], notProven: string[]): Promise<MergeCheck | null> {
+  const target = resolveBase(o.repoDir, "", false)?.ref;
+  if (!target) { if (o.pinnedOrigin) notProven.push("combined: no pull request target could be read, so the merge with it was not checked"); return null; }
+  try {
+    const { buildTestMap } = await import("../engine10/testmap.ts");
+    const ctx = { repoDir: o.repoDir, runDir: o.runDir, baseSha: o.baseSha, outputs: () => ({ intake: { pr_base: { target } } }), tests: { detect: async () => buildTestMap(wt) } } as unknown as RunContext;
+    const got = await mergeResultCheck(ctx, head, green.map((t) => ({ name: `${t.runner}:${t.path}` })), true, new AbortController().signal);
+    if (!got) return null;
+    const { check } = got;
+    let notes = got.notes;
+    if (check.state === "conflict") notes = [mergeHoldNote({ target: check.target, conflicts: check.conflicts ?? [] } as unknown as MergeState)];
+    const held = ids.filter((id) => (walls[id]?.files.length ?? 0) > 0);
+    if (check.state === "clean" && check.tree && check.target_sha && held.length > 0) {
+      const commit = looseCommit(o.repoDir, check.tree, [check.target_sha, head], "loki: the combined branch merged with its target, for its Walls"), at = join(root, "merge");
+      let ok = false;
+      if (commit && git(o.repoDir, ["worktree", "add", "-q", "--detach", at, commit]).status === 0) {
+        linkDeps(o.repoDir, at, held.flatMap((id) => walls[id]!.files.map((f) => f.rel)));
+        const again = await rerunWalls({ runEach: (d, refs) => o.io.runTests(d, refs) }, at, held, walls);
+        ok = held.every((id) => again[id]?.status === "pass");
+        for (const id of held) if (again[id]?.status !== "pass") notes.push(`merge result: slice ${id} sealed Wall failed on the merge with ${check.target} (${again[id]?.reason ?? "unknown"})`);
+        git(o.repoDir, ["worktree", "remove", "--force", at]);
+      } else notes.push(`merge result: the sealed Walls could not be run on the merge with ${check.target}`);
+      // Walls are not files of the tree, so a merge whose only checks are Walls has run them here and nowhere else.
+      if (ok && check.checks.length === 0) { notes = notes.filter((n) => !n.startsWith("merge result: no check ran on ")); if (notes.length === 0) check.result = "pass"; }
+      if (target.startsWith("origin/") && (!fetchTarget(o.repoDir, target) || out(o.repoDir, ["rev-parse", target]) !== check.target_sha)) { check.result = "void"; notes.push(`merge result: ${check.target} moved or could not be refreshed while the Walls ran, so this label is void`); }
+    }
+    if (notes.length > 0 && check.result === "pass") check.result = "fail";
+    notProven.push(...notes.map((n) => `combined: ${n}`));
+    return check;
+  } catch (e) {
+    notProven.push(`combined: the merge with ${target.replace(/^origin\//, "")} was not checked (${clip(one((e as Error).message), 200)})`);
+    return null;
   }
 }
 

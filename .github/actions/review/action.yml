@@ -26,8 +26,11 @@ runs:
       run: npm install -g loki-mode@latest
 
     - name: Run Quality Review
+      id: review
       shell: bash
       env:
+        REVIEW_DIRECTORY: ${{ inputs.directory }}
+        REVIEW_JSON: ${{ inputs.json }}
         # Explicitly blanked, not merely omitted: composite steps inherit the
         # caller's env otherwise, and this step runs the agent-capable CLI.
         GH_TOKEN: ''
@@ -35,8 +38,9 @@ runs:
         GH_ENTERPRISE_TOKEN: ''
         GITHUB_ENTERPRISE_TOKEN: ''
       run: |
-        ARGS="${{ inputs.directory }}"
-        if [ "${{ inputs.json }}" = "true" ]; then
-          ARGS="$ARGS --json"
+        # One argument for the directory, whatever it holds: a path with a space stays one path.
+        ARGS=("$REVIEW_DIRECTORY")
+        if [ "$REVIEW_JSON" = "true" ]; then
+          ARGS+=(--json)
         fi
-        loki review $ARGS
+        loki review "${ARGS[@]}"

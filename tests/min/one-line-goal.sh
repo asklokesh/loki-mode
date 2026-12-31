@@ -362,6 +362,13 @@ grep -qF 'startPlace(slug, remotes) === "clone"' "$SUP" && grep -qF '[...SAFE_BU
     && ok "anywhere wiring: the start path asks startPlace, and both respawns into a checkout carry the Bun safety flags" \
     || bad "anywhere wiring is missing in supervisor.ts, issues_run.ts or issues_watch.ts"
 
+# --once over a checkout that cannot be prepared (not made by the watch, so no gh and no git is called) says so and exits 1, not 0.
+WO="$T/watch-once"; mkdir -p "$WO/d/acme__calc/.git" "$WO/home"
+WOOUT="$(cd "$ROOT/loki-ts" && HOME="$WO/home" WOD="$WO/d" bun --no-env-file --config=/dev/null -e 'const { runIssuesWatch } = await import("./src/commands/issues_watch.ts");
+console.log("rc=" + await runIssuesWatch(["acme/calc", "--once", "--no-follow-up", "--dir", process.env.WOD]));' 2>&1)"
+grep -q '^rc=1$' <<< "$WOOUT" && grep -q 'pass 1 skipped: .*was not created by loki issues watch' <<< "$WOOUT" \
+    && ok "issues watch --once: a pass that was skipped exits 1" || bad "issues watch --once with an unusable checkout gave: $WOOUT"
+
 # --- FOLLOW-UP: the watch loop answers open Loki pull requests, steps aside for PR Steward, and looks again only when something changed ------------
 # Planted defects: followUpTargets keeps a fork's pull request (3rd field 2); drops the STEWARD_LABEL test (4th field empty); leaves the check states
 # out of the print (6th field true); parseWatchArgs ignores --no-follow-up (2nd field true); addressArgv drops --post (7th field differs); the loop records the
@@ -374,7 +381,7 @@ const list = (rows) => followUpTargets({ slug: "acme/calc" }, () => ({ code: 0, 
 const t = list([row(1), row(2, { isCrossRepository: true }), row(3, { headRefName: "feature/x" }), row(4, { labels: [{ name: STEWARD_LABEL }] }), row(5, { headRefOid: "short" })]);
 const p1 = list([row(1)]).work[0].print, p2 = list([row(1, { statusCheckRollup: [{ name: "ci", conclusion: "FAILURE" }] })]).work[0].print, p3 = list([row(1, { mergeable: "CONFLICTING" })]).work[0].print;
 const on = parseWatchArgs(["acme/calc"]), off = parseWatchArgs(["acme/calc", "--no-follow-up"]);
-console.log([on.followUp, off.followUp, t.work.map((w) => w.number).join("+"), t.steward.join("+"), String(followUpTargets({ slug: "acme/calc" }, () => ({ code: 1, out: "" }))), p1 === p2 || p1 === p3, addressArgv({ slug: "acme/calc" }, 7, "/w/s.json").join(" "),
+console.log([on.followUp, off.followUp, t.work.map((w) => w.number).join("+"), t.aside.map((x) => x.number).join("+"), String(followUpTargets({ slug: "acme/calc" }, () => ({ code: 1, out: "" }))), p1 === p2 || p1 === p3, addressArgv({ slug: "acme/calc" }, 7, "/w/s.json").join(" "),
   ADDRESS_AGAIN === 75 && ws.includes("if (n === 0 || n >= maxAttempts()) { lastPrint.set(p.number, p.print); tries.delete(p.number); }") && ws.includes("if (await endLeftClones(root, p.number))")].join(","));' 2>&1)"
 [ "$FU" = "true,false,1,4,null,false,address acme/calc#7 --post --seen /w/s.json,true" ] \
     && ok "follow-up: on by default and off with --no-follow-up; only a same-repository pull request on a loki/<run> head is answered; one carrying PR Steward's label is set aside; a changed check or mergeable state changes the print; the command is loki address --post with the seen file; a failing answer is tried a bounded number of times and never leaves more than one clone" \
@@ -411,6 +418,30 @@ console.log([go({}), go({ heads: { "loki/e10-b": [pr("OPEN", "main")] } }), go({
     && ok "stacked base: the watch sends a pull request Loki stacked into the target of its merged parent, once, and leaves one whose parent has not merged, whose base GitHub or a person changed, that a person force-pushed or that is not Loki's own" \
     || bad "stacked base gave: $SB"
 
+# GREEN LABEL after a push (issues_watch.ts dropStaleGreen): the label speaks for the commit the receipt sealed. Rows: the head moved past the receipt; the head has
+# a successful loki/receipt status; the comment names the head; no receipt comment; the head is this run's Wall commit on the sealed one. Only the first edits.
+SG="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+import { followUpTargets, dropStaleGreen } from "./src/commands/issues_watch.ts";
+const O = "a".repeat(40), P = "b".repeat(40), GREEN = "loki: checks passed, please review";
+const comment = (head) => JSON.stringify(["<!-- loki-receipt -->", "<!-- loki-receipt-run: e10-kid -->", "<!-- loki-passport:dsse -->", "```json", JSON.stringify({ payloadType: "application/vnd.in-toto+json", payload: Buffer.from(JSON.stringify({ predicate: { run_id: "e10-kid", head_sha: head, verdict: "VERIFIED" } })).toString("base64"), signatures: [{ keyid: "k", sig: "s" }] }), "```"].join("\n"));
+const go = (status, comments, commit = { commit: { message: "more" }, parents: [{ sha: P }] }) => {
+  const edits = [];
+  const gh = (_c, argv) => {
+    const a = argv.join(" ");
+    if (a.startsWith("pr list")) return { code: 0, out: JSON.stringify([{ number: 7, headRefName: "loki/e10-kid", baseRefName: "main", headRefOid: O, labels: [{ name: GREEN }, { name: "mine" }], isCrossRepository: false, statusCheckRollup: status }]) };
+    if (a.includes("/comments")) return { code: 0, out: comments.join("\n") };
+    if (a.includes("/commits/")) return { code: 0, out: JSON.stringify(commit) };
+    if (a.startsWith("pr edit")) edits.push(argv.slice(2).join(" "));
+    return { code: 0, out: "" };
+  };
+  for (const p of followUpTargets({ slug: "acme/calc" }, gh).work) dropStaleGreen("acme/calc", p, () => {}, gh);
+  return edits.join("+") || "-";
+};
+console.log([go([], [comment(P)]), go([{ context: "loki/receipt", state: "SUCCESS" }], [comment(P)]), go([], [comment(O)]), go([], []), go([], [comment(P)], { commit: { message: "t\n\nLoki-Wall-Publish: e10-kid" }, parents: [{ sha: P }] })].join(","));' 2>&1)"
+[ "$SG" = '7 --repo acme/calc --remove-label "loki: checks passed, please review",-,-,-,-' ] && grep -qF 'if (post) dropStaleGreen(a.slug, p, say);' "$ROOT/loki-ts/src/commands/issues_watch.ts" \
+    && ok "green label: a head the receipt is not for loses Loki's green label and no other; a head with its own receipt, or none to compare with, keeps it" \
+    || bad "stale green label gave: $SG"
+
 # --- ONE-PR WATCH: `loki address owner/repo#N --watch` follows one pull request from fresh clones until it is merged or closed ------------------
 # Behaviour, through runPrWatch with the pull request read, the pass, the wait and the clock injected. Fields: 1 parse (--watch alone does not post,
 # --post does, --interval 5 is refused, a pull URL parses); 2 prWatchView (merged and closed end, a Loki head is work, a feature head is refused, PR
@@ -444,7 +475,7 @@ const r3 = await drive([], [w("p1"), { kind: "ended", state: "merged" }]), f3 = 
 const r4 = await drive(["--post"], [w("p1"), { kind: "ended", state: "merged" }]), f4 = r4.posts.join("+");
 const r5 = await drive([], [{ kind: "unreadable", why: "HTTP 404" }, w("p1")]), f5 = [r5.code, r5.passes, /could not read acme\/calc#7/.test(r5.errs.join(""))].join("|");
 const r6 = await drive([], [pv(row({ headRefName: "feature/x" })) === "refused" ? { kind: "refused", why: "not a pull request Loki opened" } : w("p1")]), f6 = [r6.code, r6.passes].join("|");
-const r7v = (k) => k === "steward" ? { kind: "steward" } : k === "ended" ? { kind: "ended", state: "closed" } : w("p1");
+const r7v = (k) => k === "aside" ? { kind: "aside", label: STEWARD_LABEL } : k === "ended" ? { kind: "ended", state: "closed" } : w("p1");
 const r7 = await drive([], [r7v(pv(row({ labels: [{ name: STEWARD_LABEL }] }))), r7v(pv(row({ state: "CLOSED" })))]), f7 = [r7.code, r7.passes].join("|");
 const r8a = await drive(["--once"], [w("p1")], [1]), r8b = await drive(["--once"], [w("p1")], [0]), f8 = [r8a.code, r8b.code, r8a.passes, r8a.views].join("|");
 const r9 = await drive([], [w("p1"), w("p1"), w("p2"), { kind: "ended", state: "merged" }]), f9 = [r9.code, r9.passes].join("|");
@@ -458,10 +489,45 @@ const vp = fs.readFileSync("./src/commands/verify_pr.ts", "utf8"), rg = fs.readF
 const f13 = [vp.indexOf("if (args.includes(\"--watch\"))") > 0 && vp.indexOf("if (args.includes(\"--watch\"))") < vp.indexOf("const si = args.indexOf(\"--seen\")"), /cmd\("address"[^\n]*bool\("--watch"/.test(rg)].join("|");
 const f14 = [r3.notes.join("+"), r5.notes.length, r7.notes.join("+"), r8a.notes.length].join("|");
 console.log([f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14].join(","));' 2>&1)"
-PW_WANT="false|true|string|9|300,ended|ended|work|refused|steward|unreadable,0|1|false,true,1|0|true,2|0,0|0,1|0|1|1,0|2,0|true|true,true|2|0|true|false,loki address acme/calc#7 --watch --post|undefined|undefined,true|true,acme/calc#7|0|acme/calc#7|0"
+PW_WANT="false|true|string|9|300,ended|ended|work|refused|aside|unreadable,0|1|false,true,1|0|true,2|0,0|0,1|0|1|1,0|2,0|true|true,true|2|0|true|false,loki address acme/calc#7 --watch --post|undefined|undefined,true|true,acme/calc#7|0|acme/calc#7|0"
 [ "$PW" = "$PW_WANT" ] \
     && ok "one-PR watch: --watch alone pushes and posts nothing and --post does; merged or closed ends it, an unreadable first read exits 1, a pull request Loki did not open exits 2, PR Steward's label steps aside, --once reports a failed pass, one state is answered once, 7 days end it, a second live watch is refused in its own root; the hand-off names it for a github.com pull request only" \
     || { bad "one-PR watch gave: $PW"; printf '    want: %s\n' "$PW_WANT"; }
+
+# --- HANDS OFF: a person puts loki-hands-off on a pull request to work on it, and takes it off to give it back -------------------------------
+# Behaviour, through followUpTargets and runPrWatch reading rows with the real prWatchView from a stand-in gh. Fields: 1 a labelled pull request is set
+# aside and not worked (number:label, work count); 2 labelled on three passes, one of them unreadable between: no pass run, the line said once; 3 the
+# label removed: one pass, at the new head; 4 the same print before and after the label: looked at again (2 passes); 5 both labels: nothing to work, one
+# entry; 6 PR Steward's line is unchanged; 7 a labelled fork is still refused and is in neither list; 8 the label put back is said again; 9 the follow's
+# first line names the label.
+# Planted defects: the list drops loki-hands-off (1, 2); the line is said on every pass (2); the print is kept while aside (4); the labels are read
+# before the fork test (7).
+HO="$(cd "$ROOT/loki-ts" && HO_DIR="$T/ho" bun -e '
+import { followUpTargets, prWatchView, runPrWatch, HANDS_OFF_LABEL, STEWARD_LABEL } from "./src/commands/issues_watch.ts";
+const fs = await import("node:fs"), dir = process.env.HO_DIR, O = "a".repeat(40), N = "b".repeat(40), H = [{ name: HANDS_OFF_LABEL }];
+const row = (o = {}) => ({ number: 7, state: "OPEN", headRefName: "loki/e10-abc", headRefOid: O, labels: [], isCrossRepository: false, updatedAt: "t1", mergeable: "MERGEABLE", statusCheckRollup: [], ...o });
+const list = (rows) => followUpTargets({ slug: "acme/calc" }, () => ({ code: 0, out: JSON.stringify(rows) }));
+async function drive(rows) {
+  let i = 0; const oids = [], lines = [];
+  await runPrWatch(["acme/calc#7", "--watch", "--dir", dir], { view: (a) => { const r = i < rows.length ? rows[i++] : row({ state: "CLOSED" }); return prWatchView(a, () => (r ? { code: 0, out: JSON.stringify(r) } : { code: 1, out: "HTTP 502" })); },
+    pass: async (a, work, st) => { if (st.lastPrint.get(7) !== work[0].print) { oids.push(work[0].oid); st.lastPrint.set(7, work[0].print); } return 0; }, sleep: async () => {}, say: (s) => lines.push(s), err: () => {}, note: async () => {} });
+  return { oids, lines };
+}
+const said = (r) => r.lines.filter((l) => l === "#7 carries the label loki-hands-off: a person is working on it, Loki starts nothing there. Remove the label to give it back.").length;
+const t = list([row({ labels: H })]), f1 = [t.aside.map((x) => `${x.number}:${x.label}`).join("+"), t.work.length].join("|");
+const r2 = await drive([row({ labels: H }), null, row({ labels: H }), row({ labels: H, headRefOid: N })]), f2 = [r2.oids.length, said(r2)].join("|");
+const r3 = await drive([row({ labels: H }), row({ headRefOid: N }), row({ headRefOid: N })]), f3 = [r3.oids.length, r3.oids[0] === N].join("|");
+const r4 = await drive([row(), row({ labels: H }), row()]), f4 = String(r4.oids.length);
+const b = list([row({ labels: [...H, { name: STEWARD_LABEL }] })]), f5 = [b.work.length, b.aside.length].join("|");
+const r6 = await drive([row({ labels: [{ name: STEWARD_LABEL }] })]), f6 = String(r6.lines.includes(`carries the label ${STEWARD_LABEL}; PR Steward owns the fixes there, Loki steps aside`));
+const fork = list([row({ labels: H, isCrossRepository: true })]), f7 = [prWatchView({ slug: "acme/calc", number: 7 }, () => ({ code: 0, out: JSON.stringify(row({ labels: H, isCrossRepository: true })) })).kind, fork.work.length + fork.aside.length].join("|");
+const r8 = await drive([row({ labels: H }), row(), row({ labels: H })]), f8 = String(said(r8));
+const f9 = String(fs.readFileSync("./src/commands/issues_watch.ts", "utf8").includes("turns it off; to work on it yourself, add the label ${HANDS_OFF_LABEL}` });"));
+console.log([f1, f2, f3, f4, f5, f6, f7, f8, f9].join(","));' 2>&1)"
+HO_WANT="7:loki-hands-off|0,0|1,1|true,2,0|1,true,refused|0,2,true"
+[ "$HO" = "$HO_WANT" ] \
+    && ok "hands off: a pull request labelled loki-hands-off is set aside with nothing run and the line said once; with the label gone it is read as it then stands; both labels, PR Steward's wording and the fork refusal hold" \
+    || { bad "hands off gave: $HO"; printf '    want: %s\n' "$HO_WANT"; }
 
 # --- FOLLOW AFTER START: a start at a person's terminal goes on watching the pull request it opened (commands/issues_watch.ts followStart) -----
 # The watch is a stand-in. Fields: 1 a terminal start: --no-follow gone, the PR its run noted is watched with --post, the spend line and provider of

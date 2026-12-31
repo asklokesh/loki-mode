@@ -6,8 +6,10 @@ import { moneyText } from "./model";
 import { hubGet } from "./pages";
 
 export type { AfterEnd, Sign, UndoLine, WideCounts, WideEvent, WideExample, WideForecast, WideItem, WidePlan };
+/** merged, said_no and not_started are absent from an older Hub: shown as unknown there, never as zero. */
+export type OwnerRow = { owner: string; repos: number; open: number; merged?: number; said_no?: number; not_started?: number };
 /** headline and by_owner come from the server (counts.headline, counts.byOwner); an older Hub sends neither. */
-export type WideView = WideSummary & { headline?: string; by_owner?: { owner: string; repos: number; open: number }[]; blockers?: { repo: string; needs: string[] }[]; needs: Need[]; can: { act: boolean; whole: boolean; start: boolean; why_not: string | null } };
+export type WideView = WideSummary & { headline?: string; by_owner?: OwnerRow[]; blockers?: { repo: string; needs: string[] }[]; needs: Need[]; can: { act: boolean; whole: boolean; start: boolean; why_not: string | null } };
 export interface ItemQuery { place?: string; state?: string; wave?: number; owner?: string; repo?: string; sampled?: 1; cursor?: string; limit?: number }
 
 const enc = encodeURIComponent;
@@ -98,7 +100,7 @@ export function stageSentence(v: Pick<WideSummary, "stage" | "held" | "stopped" 
     }
     case "held": return v.held?.why ? `Held: ${v.held.why}` : "Held: waiting for you.";
     case "done": return `Finished. Every repository in scope has had its turn.${v.counts.not_good ? ` ${v.counts.not_good} did not come out good and ${v.counts.not_good === 1 ? "was" : "were"} let stand.` : ""}`;
-    case "stopped": return v.stopped ? `Stopped by ${whoName(v.stopped.by)}${v.stopped.reason ? `: ${v.stopped.reason}` : "."}` : "Stopped.";
+    case "stopped": return v.stopped ? `Stopped by ${whoName(v.stopped.by)}. It can go on.` : "Stopped. It can go on.";
   }
 }
 /** The stage as one or two words for a table. */
@@ -124,6 +126,7 @@ const EVENT_WORDS: Record<WideEvent["kind"], string> = {
   "wide.item.again": "Sent a repository again",
   "wide.item.left_out": "Left a repository out",
   "wide.stopped": "Stopped",
+  "wide.resumed": "Let a stopped change go on",
   "wide.done": "Finished",
   "wide.undo.planned": "Looked at what taking it back would do",
   "wide.undo.applied": "Took it back",

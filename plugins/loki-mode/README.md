@@ -78,7 +78,8 @@ you opt in. Set `LOKI_GUARD=1` in your environment to enable it. When enabled it
 blocks a small set of clearly destructive Bash commands that have bitten Loki
 runs before:
 
-- `rm -rf` on `/tmp/loki-*` while a live Loki run may be staging files there
+- `rm -rf` on a `/tmp/loki-*` glob, or on any `/tmp/loki-*` path while a live Loki
+  run may be staging files there
 - `rm -rf` of a filesystem or `$HOME` root
 - `git add -A` / `git add .` (Loki convention: stage files individually)
 
@@ -96,10 +97,10 @@ It blocks completion only when `loki verify --fast --diff-base HEAD` exits 1
 
 It allows the stop (fail-open) when: not opted in; the event has
 `stop_hook_active: true` (never loops after one block); `loki`, `git` or a git
-work tree is absent; no tracked file has uncommitted changes; the verifier
+work tree is absent; there is no uncommitted change and no new file; the verifier
 times out (`LOKI_STOP_VERIFY_TIMEOUT`, default 20 s); or it exits with anything
-other than 1 (INCONCLUSIVE is not a block). Untracked new files are outside the
-diff scope, and the fast verifier covers its detector set, not your test suite.
+other than 1 (INCONCLUSIVE is not a block). The fast verifier covers its detector
+set, not your test suite.
 
 ## Configure Claude Code from the CLI
 

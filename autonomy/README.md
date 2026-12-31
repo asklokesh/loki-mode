@@ -5,6 +5,6 @@ The bash side of the `loki` command and the scripts it calls. The program a pers
 - `loki`: the commands that still run in bash. Help, doctor, start and status are generated or run from the registry in `loki-ts/src/cli/registry.ts`.
 - `route.sh`: the one place that decides how a `start` is routed.
 - `lib/`: helpers the scripts source (config mapping, telemetry, secret scans).
-- `quickstart.sh`, `setup-wizard.sh`, `sandbox.sh`, `grill.sh`, `provider-offer.sh`: the guided and isolated runs.
+- `sandbox.sh`, `grill.sh`, `provider-offer.sh`: isolated runs, the spec grill and the provider offer.
 
 To use Loki, start at the [first-hour page](../docs/QUICKSTART.md); the guide is [docs/v10/GUIDE.md](../docs/v10/GUIDE.md).

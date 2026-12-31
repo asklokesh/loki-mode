@@ -4,6 +4,7 @@
 // menu as a Harm act and opens StopEverything, the one dialog the frame opens too: a reason and a typed word (POST /v1/stop, and Lift on POST /v1/stop/:id/lift, routes/stop.ts). Runs that carry no runner identity show as one row per
 // source. RELEASE C: where it runs, its pool and repositories, filters and group-by from the hash query (#settings/runners?state=live&group=pool; the part is drawn inside Connections), gone runners hidden
 // unless asked for (with their count), and the serving machine's projects counted from folders that still exist (GET /v1/fleet/summary).
+import { queueWorkers } from "../lib/hubHealth";
 import { useEffect, useState } from "react";
 import { forgetRunner, getQueueStats, getRunnerKeys, getRunners, getWork, liftStopById, notServed, postStop, type Runner, type RunnerKeyRow, type RunnersResponse, type StopView } from "../api";
 import { useStops } from "../lib/data";
@@ -15,13 +16,14 @@ import { Button, ConfirmDialog, Dialog, MenuButton, PageHead, Select, SidePanel,
 import { StateWord, type Weight } from "./LabelWord";
 import { DataTable, FilterBar, type Column, type Group, type Summary } from "./Table";
 import { Empty, ErrorNote, FactList, Loading, Money, Note, NotAllowed, Time } from "./Status";
+import { StopEffects } from "./StopEffects";
 
 export interface FleetSummary { /** the projects */ total_runs: number; /** the runs of all of them */ every_run?: number; running_runs: number; stopped_runs: number; total_cost_usd: number | null; total_cost_partial: boolean; skipped_folders?: number }
 const getFleetSummary = (): Promise<FleetSummary> => hubGet<FleetSummary>("/v1/fleet/summary");
 
 export interface RunnersData { rows: Runner[] | null; thresholds: RunnersResponse["thresholds"] | null; err: string | null; missing: boolean; fleet: FleetSummary | null; hiddenGone?: number; runningNow?: number | null; counts?: RunnersResponse["counts"]; newest?: string | null; queue?: QueueDepth | null; keys?: RunnerKeyRow[] }
 /** live: runners heard now, over every runner this viewer sees, filters aside; null when not known. */
-export interface QueueDepth { queued: number; leased: number; halted: boolean; live: number | null }
+export interface QueueDepth { queued: number; leased: number; halted: boolean; live: number | null; /** live queue workers that wait for a sign-in; they are not counted in live */ signIn?: number }
 
 const KIND_WORD: Record<string, string> = { cli: "A person's CLI", queue: "Queue worker", ci: "CI", unknown: "No runner identity reported" };
 const WHERE_WORD: Record<string, string> = { machine: "Machine", container: "Container", pod: "Pod", ci: "CI job" };
@@ -85,7 +87,7 @@ function RunnerPanel({ r, owner, busy, onForget, onClose, th, newest }: { r: Run
       <p className="lk-line">{stateWord(r)}<span className="lk-f3">{seen(r)}</span></p>
       {waiting(r) ? <p>This runner lost its sign-in to the model provider and takes no work. Sign in on that machine; it takes work again by itself.</p> : null}
       {r.state !== "live" ? <p>Check that the runner is still running and can reach this Hub. A fresh report will update its status.</p> : null}
-      <FactList rail items={[["Kind", KIND_WORD[r.kind] ?? r.kind], ["Where", r.where ? WHERE_WORD[r.where] ?? r.where : "Not reported"], ["Pool", r.pool ?? ""], ["Version", r.version ? `${r.version}${r.version_behind ? `, behind the newest version any runner here reported${newest ? `, ${newest}` : ""}` : ""}` : "Not reported"], ["Repositories", (r.repos ?? []).join(", ")],
+      <FactList rail items={[["Kind", KIND_WORD[r.kind] ?? r.kind], ["Where", r.where ? WHERE_WORD[r.where] ?? r.where : "Not reported"], ["Pool", r.pool ?? ""], ["Version", r.version ? `${r.version}${r.version_behind ? `, behind the newest version of the Hub or any runner${newest ? `, ${newest}` : ""}. Update that machine${r.kind === "queue" ? " and restart its worker" : ""}` : ""}` : "Not reported"], ["Repositories", (r.repos ?? []).join(", ")],
         ["Running now", activity], ["Runs", r.runs_total === undefined ? "" : String(r.runs_total)], ["Note", nameNote(r)], ["Id", <code key="i">{r.id}</code>]]} />
       {th ? <p className="lk-f2 lk-sm">A runner reports itself when a run starts and every minute while it works. Live: heard in the last {mins(th.live_s)}. Quiet: heard within {mins(th.gone_s)}. Gone: older. Loki forgets a gone pod, container or CI runner by itself, unless its key was trusted or revoked; a gone machine stays until the owner forgets it. A later report brings a runner back.</p> : null}
       {canForget(r, owner) ? <div className="lk-acts"><Button kind="harm" busy={busy} onClick={() => setForget(true)}>Forget this runner</Button></div> : r.state === "gone" ? <NotAllowed>Only the owner of this Hub can forget a runner, and only one that reported itself.</NotAllowed> : null}
@@ -121,14 +123,14 @@ function StopNotes({ stops, busy, onLift, onRetry, canAct }: { stops: StopView[]
       {s.reached.still_alive.length ? <span><br />Still active: {s.reached.still_alive.join(". ")}.</span> : null}
       {canAct(s) ? <>
         {onRetry && s.id && s.reached.not_reached.length ? <>{" "}<Button small disabled={busy} onClick={() => onRetry(s)}>Retry stop</Button></> : null}
-        {" "}<Button small disabled={busy} onClick={() => onLift(s.id)}>Lift</Button>
+        {" "}<Button small aria-label={`Lift: ${where(s)}`} disabled={busy} onClick={() => onLift(s.id)}>Lift</Button>
       </> : null}
     </Note>))}</>;
 }
 
 const hubChanged = (): void => { window.dispatchEvent(new Event("loki-hub-changed")); };
 
-export interface StopScope { kind: "run" | "goal" | "org"; target: string; name: string }
+export interface StopScope { kind: "run" | "goal" | "org"; target: string; name: string; repo?: string }
 /** Stop everything, or one run, goal or organisation (scope): a reason and a typed word, then the stop is in force until a person lifts it.
  *  With one in force it shows the stops and Lift, and no form. */
 export function StopEverything({ onClose, onDone, scope }: { onClose: () => void; onDone?: () => void; scope?: StopScope }) {
@@ -181,6 +183,7 @@ export function StopEverything({ onClose, onDone, scope }: { onClose: () => void
     <Dialog title={scope?.kind === "goal" ? "Stop this goal on every runner?" : scope ? `Stop ${noun} ${scope.name}?` : "Stop everything?"} slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" busy={busy} disabled={locked} reason={`Write why, and type ${word}`} onClick={() => void stop()}>{scope ? `Stop ${noun} now` : "Stop everything now"}</Button></>}>
       <p>The Hub asks runners to stop active work and blocks jobs in this scope from starting until a person lifts the stop. Commits, pull requests and records are kept.
         {scope?.kind === "goal" ? " Use Stop on the goal page for work started without a runner." : !scope || scope.kind === "org" ? " The Hub also requests cancellation of pending automatic merges. Check any unconfirmed requests on the code host." : ""}</p>
+      {scope?.kind === "goal" ? <><p className="lk-f2">Below is what the goal's own record shows. The block on runners applies either way.</p><StopEffects programId={scope.target} repo={scope.repo} /></> : null}
       <TextField autoFocus label={scope ? "Why are you stopping it?" : "Why are you stopping everything?"} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
       <TextField kind="code" label={`Type ${word} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
       {refused !== null ? <Note tone="bad">{refused}</Note> : null}
@@ -246,7 +249,8 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
       {d.queue ? (
         <p role="status">
           Work queue: {d.queue.queued} queued, {d.queue.leased} leased{d.queue.halted ? ", halted: nothing more is handed out" : ""}.
-          {d.queue.queued > 0 && d.queue.live === 0 ? " Work is waiting with no live runner." : ""}
+          {d.queue.halted ? stops.some((s) => !s.lifted_at && s.kind === "all") ? " Lift the stop above to hand work out again." : <> The owner lifts it by sending <code>{'{"halt": false}'}</code> to <code>POST /v1/queue/settings</code>.</> : null}
+          {d.queue.queued > 0 && d.queue.live === 0 ? <> Work is waiting with no live runner. {d.queue.signIn ? "A worker waits for a sign-in: sign in on that machine and it takes work again by itself." : <>Start one with: <code>loki queue work</code></>}</> : null}
         </p>
       ) : null}
       {d.rows ? (
@@ -290,8 +294,8 @@ export function Runners({ tick = 0, under = false, org }: { tick?: number; under
     // a sign-in that may not read the queue, or a Hub with no queue, shows no line
     getQueueStats().then(async (s) => {
       const queued = s.queued ?? s.states?.queued ?? 0, leased = s.leased ?? s.states?.leased ?? 0;
-      const live = queued > 0 ? await getRunners().then((r) => r.runners.filter((x) => x.kind === "queue" && x.state === "live").length, () => null) : null;
-      put({ queue: { queued, leased, halted: s.halted === true, live } });
+      const workers = queued > 0 ? await getRunners().then((r) => queueWorkers(r.runners), () => null) : null;
+      put({ queue: { queued, leased, halted: s.halted === true, live: workers?.live ?? null, signIn: workers?.signIn ?? 0 } });
     }).catch(() => put({ queue: null }));
     return () => { alive = false; };
   }, [tick, again, qkey]); // eslint-disable-line react-hooks/exhaustive-deps

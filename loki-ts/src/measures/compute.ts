@@ -3,7 +3,7 @@
 import { CATEGORIES, categoryOf } from "../ship/change.ts";
 import { resolveClaudeModel } from "../util/claude_model.ts";
 import { chooseBuilder, kindAgrees, type KindMatch } from "./choose.ts";
-import { CHANGE_PCT_MIN, DAY_MS, MEASURES, PCT_MIN, pieceAt, STAY_DAYS, sessionRows, unpricedSession } from "./defs.ts";
+import { approved, CHANGE_PCT_MIN, DAY_MS, firstUseful, MEASURES, newestTry, pieceAt, STAY_DAYS, sessionRows, unpricedSession, whenAsked } from "./defs.ts";
 import { ALL_CHANGES, costPerKept, KEPT_MIN, keptText, RESULT_SAY, type Result } from "./kept.ts";
 import type { Deploy, Facts, Figure, MeasureId, Period, Piece, Row, Scope, Whose } from "./types.ts";
 
@@ -34,7 +34,10 @@ export function scoped(f: Facts, s: Scope): Facts {
     return true;
   };
   const delivered = f.delivered?.filter((d) => same(d.org, s.org) && same(d.repo?.toLowerCase() ?? null, s.repo) && (!(s.model || s.person || s.goal) || (d.piece_id !== null && ids.has(d.piece_id))) && (!s.team || repos.has(d.repo?.toLowerCase() ?? null)));
-  const facts = { ...f, pieces, deploys: f.deploys.filter(keep).map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })), ...(delivered ? { delivered: delivered.map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })) } : {}) };
+  // a link belongs to a repository, not to a model, a person or a goal: under those scopes its counts are not known
+  const linked = (x: { org: string | null; repo: string }): boolean => same(x.org, s.org) && same(x.repo.toLowerCase(), s.repo) && (!s.team || repos.has(x.repo.toLowerCase()));
+  const journey = s.model || s.person || s.goal || !f.journey_repos?.some(linked) ? undefined : f.journey?.filter(linked).map((x) => ({ ...x, repo: x.repo.toLowerCase() }));
+  const facts = { ...f, journey, pieces, deploys: f.deploys.filter(keep).map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })), ...(delivered ? { delivered: delivered.map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })) } : {}) };
   lastScope.set(f, { key, facts });
   return facts;
 }
@@ -127,7 +130,9 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
   const forPeriod = (period: Period): Row[] => id === "sessions" ? sessionRows(sf, period) : m.rows(sf, s, period);
   const rows = forPeriod(p), n = rows.length;
   const base = { id, name: m.name, n, of: null as number | null, rows: address(id), change: null as string | null };
-  if (f.pieces.length === 0 && f.deploys.length === 0 && id !== "person_acts" && id !== "opened_to_live") return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
+  const onLinks = id === "missed_dependencies" || id === "stale_links" || id === "regressions_prevented";
+  if (onLinks && sf.journey === undefined) return { ...base, value: null, text: "Not available", note: "", unmeasured: m.unmeasured };
+  if (!onLinks && f.pieces.length === 0 && f.deploys.length === 0 && id !== "person_acts" && id !== "opened_to_live" && !(id === "unattended" && f.delivered?.length)) return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
   const other = (x: MeasureId): Row[] => MEASURES[x].rows(sf, s, p);
   let value: number | null = n, text = String(n), note = "", unmeasured: string | null = null;
   switch (id) {
@@ -146,6 +151,19 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
       text = keptText(n, settled.length);
       note = [edited ? `${edited} edited by a person first` : "", back ? `${back} taken back` : "", closed ? `${closed} closed without a merge` : "", unreviewed ? `${unreviewed} merged, not reviewed` : "", unknown ? `${unknown} merged, reviews not read` : "", repaired ? `${repaired} repaired later on the same lines` : "", early ? `${early} too early to say` : ""].filter(Boolean).join("; ");
       if (settled.length === 0 || unknown || early) unmeasured = m.unmeasured;
+      break;
+    }
+    case "asked":
+      // what a goal asks and an older paused try are rows that wait with no try: not pieces asked for
+      if (sf.pieces.some((x) => whenAsked(x) === null && !(x.tries.length === 0 && x.waiting))) unmeasured = m.unmeasured;
+      break;
+    case "came_back": {
+      // a merge not known to have come back, with its outcome or its later repair not read
+      const counted = new Set(rows.map((r) => r.id)), merges = other("delivered"), prs = other("pr_not_read").length;
+      const unread = merges.filter((r) => { const pr = pieceAt(sf, r.piece_id)?.pr; return !counted.has(r.id) && !!pr && (pr.fixed == null || (pr.stayed === null && pr.reverted === null)); }).length;
+      note = [unread ? `${unread} ${plural(unread, "merge")} not read in full` : "", prs ? `${prs} ${plural(prs, "pull request")} not read` : ""].filter(Boolean).join("; ");
+      if (unread || prs) unmeasured = m.unmeasured;
+      if (n === 0 && (unread || prs)) { value = null; text = "Not measured"; }
       break;
     }
     case "merged_unreviewed":
@@ -176,6 +194,40 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
       value = median(ms);
       text = value === null ? "Nothing delivered" : durText(value);
       note = value === null ? "no time to show" : `middle case; slowest tenth over ${durText(slowestTenth(ms))}`;
+      break;
+    }
+    case "first_useful": {
+      const ms = rows.map((r) => r.ms!), left = firstUseful(sf, p).unread;
+      value = median(ms);
+      text = value === null ? "Not known" : durText(value);
+      note = [n ? `middle of ${n} ${plural(n, "repository", "repositories")}` : left ? "" : "no repository had its first delivery here in this period", left ? `${left} left out: an earlier pull request was not read` : ""].filter(Boolean).join("; ");
+      // "first" needs the whole history of each repository: removed runs or a narrower choice of work cannot show it
+      const why = f.history_cut || f.removed_runs ? "older records were removed, so the first is not known" : s.team || s.model || s.person || s.goal ? "asked of a repository's whole history, not of this choice" : "";
+      if (why) { value = null; text = "Not known"; note = why; }
+      if (value === null || left) unmeasured = m.unmeasured;
+      break;
+    }
+    case "approved_waiting": {
+      const left = sf.pieces.filter((x) => x.pr?.state === null && !x.elsewhere && !x.distrusted && !x.pr_unapproved && approved(newestTry(x)?.label ?? "")).length;
+      note = left ? `${left} approved ${plural(left, "pull request")} not read` : "";
+      if (left) { unmeasured = m.unmeasured; if (!n) { value = null; text = "Not known"; } else text = `at least ${n}`; }
+      break;
+    }
+    case "unattended": {
+      if (sf.delivered === undefined) return { ...base, n: 0, value: null, text: "Not known", note: "no delivery record was read", unmeasured: m.unmeasured };
+      const live = MEASURES.person_acts.rows(sf, s, p).length;
+      base.of = live;
+      value = live < KEPT_MIN ? null : n;
+      text = live === 0 ? "Not known" : live < KEPT_MIN ? `Not enough yet: ${n} of ${live} (${KEPT_MIN} are needed)` : `${n} of ${live} (${Math.round((n / live) * 100)}%)`;
+      if (live < KEPT_MIN) unmeasured = m.unmeasured;
+      break;
+    }
+    case "recovery_in_policy": {
+      base.of = n;
+      value = null;
+      text = "Not known";
+      note = n ? `${n} ${plural(n, "deploy")} failed or taken back; no recovery time is set` : "no deploy failed or was taken back";
+      unmeasured = m.unmeasured;
       break;
     }
     case "person_acts": {
@@ -265,7 +317,7 @@ export function weeks(f: Facts, s: Scope, count = 13): Week[] {
 export const splitNote = (by: string): string => (by !== "model" && by !== "person" ? "Each row counts the same way as the page."
   : `Work that waits, runs or was not delivered is counted once, under the ${by} of its newest try. Delivered work is counted under each ${by} that worked on it, so those rows can add up to more than the page.`);
 export interface SplitRow { key: string; /** what people call it; the key when it has no other name */ name: string; delivered: Figure; kept: Figure; not_delivered: Figure; waiting: Figure; spent: Figure; per_delivered: string; time: string }
-/** One row per repository, team, model, organisation or person; the most not delivered plus waiting first. */
+/** One row per repository, team, model, organisation or person; the most not delivered plus waiting first. People are listed by name, never ranked. */
 export function split(f: Facts, s: Scope, p: Period, by: "repo" | "team" | "model" | "org" | "person", address: Address): SplitRow[] {
   const sf = scoped(f, s), keys = new Set<string>();
   for (const x of sf.pieces) {
@@ -279,12 +331,12 @@ export function split(f: Facts, s: Scope, p: Period, by: "repo" | "team" | "mode
     const time = fig("time_to_delivered");
     return { key, name: key === NONE ? NONE_NAME[by] : (by === "team" ? f.names?.teams[key] : by === "org" ? f.names?.orgs[key] : undefined) ?? key, delivered: fig("delivered"), kept: fig("kept"), not_delivered: fig("not_delivered"), waiting: fig("waiting"), spent: fig("spent"), per_delivered: costPerDelivered(f, sc, p), time: time.text };
   });
-  return out.sort((a, b) => b.not_delivered.n + b.waiting.n - (a.not_delivered.n + a.waiting.n) || a.key.localeCompare(b.key));
+  const byKey = (a: SplitRow, b: SplitRow): number => a.key.localeCompare(b.key);
+  return out.sort(by === "person" ? (a, b) => a.name.localeCompare(b.name) || byKey(a, b) : (a, b) => b.not_delivered.n + b.waiting.n - (a.not_delivered.n + a.waiting.n) || byKey(a, b));
 }
 
 /** The level table: what each model's settled changes did, on the rows split makes, for all changes and per kind of change. */
 export interface LevelRow { model: string; kind: string; settled: number; kept: number; kept_text: string; cost_per_kept: string; cost_per_kept_usd: number | null; enough: boolean; /** settled changes whose build moved up from this model; absent: none */ moved_up?: number }
-export { ALL_CHANGES };
 export const KIND_NOT_KNOWN = "kind not known";
 /** A kind as a person reads it. */
 export const kindName = (kind: string): string => kind.replace("user-interface", "user interface");
@@ -367,6 +419,5 @@ const cell = (v: string | number | null): string => {
 /** The figures as CSV: measure,name,value,text,from,to,definition. more: columns a caller adds after them, the same on every line (the Hub's scope and read time). */
 export function csvOf(figs: readonly Figure[], p: Period, more: readonly (readonly [string, string])[] = []): string {
   const head = ["measure,name,value,text,from,to,definition", ...more.map(([k]) => k)].join(",");
-  return [head, ...figs.map((g) => [g.id, g.name, g.value, g.text, p.from, p.to, MEASURES[g.id].rule, ...more.map(([, v]) => v)].map(cell).join(","))].join("\n") + "\n";
+  return [head, ...figs.map((g) => [g.id, g.name, g.value, g.text, p.from, p.to, MEASURES[g.id].rule, ...more.map(([k, v]) => (k === "scope_stand" && g.id !== "asked" ? "" : v)) /* stand narrows Asked only */].map(cell).join(","))].join("\n") + "\n";
 }
-export { PCT_MIN };

@@ -72,10 +72,9 @@ pre-install them, since a failed `npx` fetch fails that gate) and the delegate
 PR (`git push` and `gh pr create` after a successful run when `gh` is
 installed; `LOKI_DELEGATE_PR=0` turns it off).
 
-With a non-claude provider selected, `loki quickstart` never prompts the
-`claude` CLI, even when one is installed: its intent check falls back to its
-deterministic path.
-`LOKI_ALLOW_CLAUDE_SIDECALLS=1` restores that claude call, and the audit then lists them as REQUIRED egress, so it cannot read air-gap ready.
+With a non-claude provider selected, engine side-calls never prompt the
+`claude` CLI, even when one is installed.
+`LOKI_ALLOW_CLAUDE_SIDECALLS=1` restores those calls, and the audit then lists them as REQUIRED egress, so it cannot read air-gap ready.
 
 **We cannot run a build with no model at all.** Nobody can. What we can do is
 let you point at a model you host. Only a local-weights provider clears the
@@ -117,8 +116,8 @@ The audit also lists the outside hosts that Loki's code names itself, under
 "Hosts written into Loki's code" (`fixed_hosts` in `--json`): what each is for,
 how to switch it off, and whether this environment has switched it off. A host
 is called only when its feature is used. `LOKI_AIRGAP=true` stops the update
-check, telemetry (the command line, the loki-seal hook and
-the welcome page; crash reports are still written on the machine), the public hole lookups and the Sigstore key fetch. It does
+check, telemetry (the command line and the loki-seal hook;
+crash reports are still written on the machine), the public hole lookups and the Sigstore key fetch. It does
 not block the rest:
 
 - Code host reads and writes (`gh`, `git`) are listed, not blocked, because a

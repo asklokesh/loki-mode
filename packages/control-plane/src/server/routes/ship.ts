@@ -32,11 +32,13 @@ import { syncWork } from "../work_index.ts";
 import { sameOrigin } from "./session_control.ts";
 import { canStart, originOk } from "./start.ts";
 import { repoDirsOf } from "./workspace.ts";
+import { reposSeen, serviceRecord } from "../service_record.ts";
 import { ownerHere } from "./work.ts";
 import { detectType, digest } from "../../../../../loki-ts/src/ship/providers.ts";
 import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts";
 import type { NeedAction } from "./needs.ts";
+import { settlementAnswer } from "../settlement.ts";
 import { alive, decisionStatement, effectBytes, heldMigrationDecision, isMove, moveStatement, SHIP_ID, ENVIRONMENTS as PLACES, gitopsReadback, gitopsSource, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { parseOnce } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
@@ -45,7 +47,8 @@ import { atSetup, completed, controllerObservation, databaseLine, dataWaits, goe
 import { addTarget, FIRST_PLACE, firstPlace, productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
 import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
-import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { redactDeep, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { keptAccessibility } from "../../../../../loki-ts/src/ship/accessibility.ts";
 import { approvedSlugOnHost, cleanHost, currentIncidentProvider } from "../../../../../loki-ts/src/util/code_host.ts";
 import { listRuns, recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { projectDeliveryFacts, readRecords, UNREADABLE_DELIVERIES } from "../../../../../loki-ts/src/ship/deliver.ts";
@@ -57,6 +60,7 @@ import { auditSteps, cliAnswer, repairHeld, startRepair, workerReceipts } from "
 import { personKey } from "../auth.ts";
 import { incidentLine } from "./signals.ts";
 import { noticeName, tellDelivery } from "../notices.ts";
+import { affectedFor } from "../affected.ts";
 import { getLine, lineId, runOfFiring, turnOff, turnOn, upsertLine } from "../../db/lines.ts";
 import { problemsOf, setClosing, type ProblemRow, type ProblemState } from "../../db/problems.ts";
 import { readResult } from "../integrity.ts";
@@ -387,7 +391,7 @@ export function moveEnd(r: Pick<StartRequest, "log" | "exit" | "signal" | "comma
 }
 
 /** One plan of `loki deploy plan --json`, with what is known of how its provider was tried (providers/conformance/deploy). */
-export interface PlanView { target: string; environment: string; provider: string; commit: string; keys_from: string; ok: boolean; changes: string[]; note: string; unsupported?: true; /** the target names no plan command: the move can be made, what it changes is not listed */ unlisted?: true; /** what is missing before this build can go there, one sentence each */ blocked: string[]; /** the step a person can take now: put it in that environment first, or say yes to this build */ next: "preview" | "staging" | "yes" | null; /** this build runs there now */ there?: true; tried: { adapter: string; mark: "real" | "stand-in" | "not run"; words: string; against: string | null; checked_at: string | null } }
+export interface PlanView { target: string; environment: string; provider: string; commit: string; keys_from: string; /** the declared exposure limit, and whether it can be enforced */ exposure?: string; ok: boolean; changes: string[]; note: string; unsupported?: true; /** the target names no plan command: the move can be made, what it changes is not listed */ unlisted?: true; /** what is missing before this build can go there, one sentence each */ blocked: string[]; /** the step a person can take now: put it in that environment first, or say yes to this build */ next: "preview" | "staging" | "yes" | null; /** this build runs there now */ there?: true; tried: { adapter: string; mark: "real" | "stand-in" | "not run"; words: string; against: string | null; checked_at: string | null } }
 export interface ShipPlanAnswer { plans: PlanView[]; digest: string; can_decide: boolean }
 /** One problem an app's alerts named, as the app card shows it. */
 export interface ProblemView { deployment?: { id: string; repo: string; target: string; environment: "production"; commit: string | null } | null; id: string; title: string; times: number; first_at: string; last_at: string; state: ProblemState; say: string; work: { source_id: string | null; run_id: string | null; pr_url: string | null; label: string | null } | null; live_at: string | null; before: number | null; after: number | null; checked_at: string | null }
@@ -799,9 +803,19 @@ export async function withEnterpriseIncidentJournal(ctx: RouteCtx, c: Context, n
     })();
   } catch { return missing(); }
 }
+/** The settlement of one incident the reader was already allowed to see. Amounts also need the right to write runs. */
+function settlementRead(c: Context, rows: ReturnType<typeof paymentIncidents>, recordDir: string, repoKey: string, id: string, scope?: PaymentIncidentScope): Response {
+  const incident = rows.find(x => x.id === id);
+  if (!incident) return c.json({ error: "That incident is not in this history." }, 404, { "Cache-Control": "private, no-store" });
+  return c.json(settlementAnswer({ recordDir, repoKey, incident, scope, amounts: deliveryRole().write, caseOnly: c.req.query("case") === "1" }),
+    200, { "Cache-Control": "private, no-store" });
+}
 function enterpriseIncidentRead(ctx: RouteCtx, c: Context, name: { host: string; repo: string }): Promise<Response> {
-  return withEnterpriseIncidentJournal(ctx, c, name, ({ scope, key, root }) =>
-    c.json({ repo: key, incidents: paymentIncidents(root, key, scope) }, 200, { "Cache-Control": "private, no-store" }));
+  return withEnterpriseIncidentJournal(ctx, c, name, ({ scope, key, root }) => {
+    const rows = paymentIncidents(root, key, scope), one = c.req.query("settlement");
+    return one !== undefined ? settlementRead(c, rows, root, key, one, scope) :
+      c.json({ repo: key, incidents: rows }, 200, { "Cache-Control": "private, no-store" });
+  });
 }
 const CHANGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** The id of a piece of work; it may hold a colon. It is looked up, never passed to a command. */
@@ -1043,10 +1057,31 @@ function mountDelivery(ctx: RouteCtx): void {
     if (view.repo !== found.key) throw new Error("The repository changed while reading delivery. Refresh to try again.");
     const may = deliveryRole(), by = may.admin && may.act && !found.copy ? signsAs() : null;
     const control = by && view.state?.on ? rehearsalFor(dir, by, tenantOf(ctx.db, repo), view) : null;
+    // the pages link a named approver to the card their yes is taken from, also one who may not start work
+    const me = may.write ? signsAs() : null;
     return { ...withRepairs(ctx.db, deliveryFor(view, may), repo, canStart(ctx.db.$client, !!ctx.queue)), requested_repo: repo,
+      batches: view.batches.map((b) => (me !== null && b.approvers.includes(me) ? { ...b, you: true } : b)),
       ...(control ? { rehearsal_control: control } : {}) };
   });
   read("/v1/ship/journeys", (dir) => journeysFor(deliveryIo.journeysState(dir), deliveryRole()));
+  ctx.app.get("/v1/ship/affected", async (c) => {
+    const repo = (c.req.query("repo") ?? "").toLowerCase(), deploy = c.req.query("deploy") || null, a = currentActor();
+    if (!REPO_NAME.test(repo)) return c.json({ error: "name the repository as owner/name", code: "repo_required" }, 400);
+    const owner = !a || a.kind === "owner";
+    const missing = () => c.json({ error: "repository not found", code: "repo_not_found" }, 404);
+    if (!inOrg(repo) || (a && a.kind !== "owner" && a.repos && !a.repos.includes(repo))) return missing();
+    const found = slugDir(ctx, repo);
+    if (!found) return c.json({ error: NO_COPY, code: "repo_not_local" }, 409);
+    // A grant names owner/name only, so another host's record of that name is not this reader's.
+    if (!owner && (found.key !== `github.com/${repo}` || !publicShipOrigin(found.dir, repo))) return missing();
+    const org = a && a.kind !== "owner" ? a.orgId : (tenantOf(ctx.db, repo) ?? tenantOf(ctx.db, null) ?? "");
+    c.header("Cache-Control", "private, no-store");
+    try {
+      return c.json(await affectedFor({ sql: ctx.db.$client, org, repo, dir: found.dir, key: found.key, copy: !!found.copy, deploy, owner }));
+    } catch (e) {
+      return c.json({ error: `That could not be read: ${cleanQuoted(e instanceof Error ? e.message : String(e), 300)}`, code: "unreadable" }, 409);
+    }
+  });
 
   // A named team is bound at report admission. A caller cannot choose a team,
   // installation or deadline, and a later policy change cannot transfer a hold.
@@ -1089,6 +1124,11 @@ function mountDelivery(ctx: RouteCtx): void {
             escalated_at: escalation?.ts ?? null, overdue: !row.recovered_at && !ack && Date.now() >= Date.parse(row.deadline) };
         };
         if (!action) {
+          const one = c.req.query("settlement");
+          if (one !== undefined) {
+            const answer = settlementRead(c, rows, recordDir(found.key), found.key, one);
+            return repoId(found.dir).key !== exactKey || !publicShipOrigin(found.dir, repo.toLowerCase()) ? deny() : answer;
+          }
           const history = rows.map(status);
           if (repoId(found.dir).key !== exactKey || !publicShipOrigin(found.dir, repo.toLowerCase())) return deny();
           // An incident of an earlier team stays with that team. The owner is told how many there are.
@@ -1566,6 +1606,14 @@ export function mount(ctx: RouteCtx): void {
   const asked = (c: Context): string | null => c.req.query("repo") || null;
   // Served wherever the Hub's token is the gate, not only on this machine: a person who is not at the Hub's machine reads what it recorded (the repositories of
   // their organisation only, with no act offered that needs the machine: doorsOf says whose machine it is). Without a token, only this machine may read it.
+  ctx.app.get("/v1/ship/services", async (c) => {
+    const reader = currentActor();
+    if (!ctx.peerIsLoopback(c) && !ctx.token) return c.json({ error: "only this machine may read its own ship record" }, 403);
+    c.header("Cache-Control", "private, no-store");
+    const mine = reposSeen(ctx.db, repositories(ctx.repoDir, null), reader)
+      .filter((r) => !reader || reader.kind === "owner" || publicShipOrigin(r.dir, r.key.slice(r.key.indexOf("/") + 1).toLowerCase()));
+    return c.json(await serviceRecord(mine));
+  });
   ctx.app.get("/v1/ship/history", (c) => {
     const at = ctx.peerIsLoopback(c), reader = currentActor();
     if (!at && !ctx.token) return c.json({ error: "only this machine may read its own ship record" }, 403);
@@ -1772,6 +1820,9 @@ export function mount(ctx: RouteCtx): void {
           delete data["operator_reported_configuration"];
           if (l.kind === "accept") delete data.reason;
         }
+        const watched = data["checks"] as Record<string, unknown> | null | undefined;
+        if (watched && (watched["numbers"] || watched["availability"])) data["checks"] = { ...watched,
+          ...(watched["numbers"] ? { numbers: redactDeep(watched["numbers"]) } : {}), ...(watched["availability"] ? { availability: redactDeep(watched["availability"]) } : {}) };
         const scope = paymentIncidentScope(incident_scope);
         const incident_repo = at && (!reader || reader.kind === "owner") && l.trusted && l.kind === "deploy" &&
           data.end === "accepted" && data.rehearsal !== true && scope && paymentIncidentOrigin(dir, scope.host, scope.repo)
@@ -1788,7 +1839,7 @@ export function mount(ctx: RouteCtx): void {
       const { complete, wellFormed } = read.get(recordDir(key))!;
       // A torn or unsigned record is not an empty or a whole one: the page holds on it.
       return { repo: key, journal: { complete, well_formed: wellFormed }, ...(key.startsWith("local/") ? { name: basename(dir) } : {}),
-        environments: here.map(s => ({ ...s, ...(interruptions.has(placeKey(s.target, s.environment)) && !unresolved.has(placeKey(s.target, s.environment))
+        environments: here.map(s => ({ ...s, accessibility: redactDeep(keptAccessibility(root, s.target, s.environment)), ...(interruptions.has(placeKey(s.target, s.environment)) && !unresolved.has(placeKey(s.target, s.environment))
           ? { interrupted_reversal: interruptions.get(placeKey(s.target, s.environment)) }
           : reversals.has(placeKey(s.target, s.environment))
           ? { pending_reversal: reversals.get(placeKey(s.target, s.environment)) }

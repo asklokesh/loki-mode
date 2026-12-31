@@ -21,7 +21,7 @@ Reference for Loki Mode environment variables. The supported settings are listed
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `LOKI_DASHBOARD` | unset | `true` asks for the dashboard in a container, which then binds where the published port reaches it. `LOKI_CONTROL=0` is what turns the dashboard off |
-| `LOKI_DASHBOARD_PORT` | `57374` | Port of the removed classic FastAPI server; `loki sandbox` and `loki docker` use it as the host port for a container's dashboard. The Control Plane uses `--port` (default 47821) |
+| `LOKI_DASHBOARD_PORT` | `57374` | Port of the removed classic FastAPI server; `loki docker` uses it as the host port for a container's dashboard. The Control Plane uses `--port` (default 47821) |
 | `LOKI_DASHBOARD_HOST` | - | Not read: the Control Plane's bind address is `LOKI_CONTROL_HOST` (loopback unless set) |
 | `LOKI_DASHBOARD_CORS` | - | Not read: it belonged to the removed classic server; the Control Plane sets no CORS headers |
 | `LOKI_TLS_CERT` | - | Not read: use `LOKI_CONTROL_TLS_CERT` and `LOKI_CONTROL_TLS_KEY` on a non-loopback bind, or put a TLS proxy in front |
@@ -47,9 +47,9 @@ Reference for Loki Mode environment variables. The supported settings are listed
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LOKI_RESOURCE_CHECK_INTERVAL` | `300` | Check interval (seconds) |
-| `LOKI_RESOURCE_CPU_THRESHOLD` | `80` | CPU warning threshold (%) |
-| `LOKI_RESOURCE_MEM_THRESHOLD` | `80` | Memory warning threshold (%) |
+| `LOKI_RESOURCE_CHECK_INTERVAL` | - | Not read (removed legacy loop) |
+| `LOKI_RESOURCE_CPU_THRESHOLD` | - | Not read (removed legacy loop) |
+| `LOKI_RESOURCE_MEM_THRESHOLD` | - | Not read (removed legacy loop) |
 
 ---
 
@@ -177,11 +177,23 @@ Removed with the legacy loop: nothing reads `LOKI_PARALLEL_MODE`, `LOKI_MAX_WORK
 
 ## GitHub Integration
 
-`LOKI_GITHUB_IMPORT`, `_PR`, `_SYNC`, `_REPO`, `_LABELS`, `_MILESTONE`, `_ASSIGNEE`, `_LIMIT` and `_PR_LABEL` belonged to the removed legacy loop. `loki github status` still prints some of them; a `loki start` run does not act on them.
-
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `LOKI_GITHUB_ACCESS` | unset | `repo` refuses a run when the sign-in is known to reach beyond the repository, or its reach cannot be read; a fine-grained token states none and is not refused |
+
+These belonged to the removed legacy loop. `loki github status` still prints some of them; a `loki start` run does not act on them. A config file that sets one is told it is ignored.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LOKI_GITHUB_IMPORT` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_PR` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_SYNC` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_REPO` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_LABELS` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_MILESTONE` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_ASSIGNEE` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_LIMIT` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_PR_LABEL` | - | Not read (removed legacy loop) |
 
 ---
 

@@ -108,6 +108,7 @@ printf '[["normal order","%s"],["returned order","%s"]]\\n' "$normal" "$returned
   eq(run.calls, [], "go cannot approve checks");
   eq(plan.briefs, [], "review precedes planning");
   await start(R, goal, plan, run, {}, undefined, async (prompt) => {
+    if (prompt.includes("this agreement")) return "";
     const approval = /approve [a-f0-9]{64}/.exec(prompt);
     if (approval) return approval[0];
     const p = rg.readProgram(R, goal)!;
@@ -740,6 +741,31 @@ await leg("standing take with organisations off goes on", async () => {
   for (const f of fns) f(); await sleep(500);
   eq(sql.query("select org_id, issue, by_login from issue_answers").all(), [{ org_id: "", issue: "acme/api#1", by_login: "mia" }], "the comment on the issue was read");
   t.close();
+});
+
+// Plant: the driver reads the goal without planHold (heldJudging), or never settles it.
+await leg("reading a goal asks the Hub first: a reached cap holds the goal before any model call, and what the reading cost is counted", async () => {
+  const caps = await import(join(CP, "db/caps.ts")), ten = await import(join(CP, "db/tenancy.ts")), dir = join(T, "goal-cap"); mkdirSync(join(dir, "repo"), { recursive: true });
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: false, token: "cap-owner", tenancy: true, owner: "ana" } as never);
+  const org = ten.ownerOrg(t.db)!, at = new Date().toISOString(), e = (seq: number, type: string, data: unknown) => ({ v: 1, seq, ts: at, run: "spent", type, stage: null, data });
+  const put = await t.app.fetch(new Request("http://hub/v1/ingest", { method: "POST", headers: { authorization: "Bearer cap-owner", "content-type": "application/json" }, body: JSON.stringify({ source: "s1", run_id: "spent", events: [e(0, "run.started", { provider: "claude", actor: "mia" }), e(1, "cost", { usd: 10, input_tokens: 1, output_tokens: 1 }), e(2, "run.completed", { verdict: "PARTIAL", cost_usd: 10 })] }) }));
+  eq(put.status, 200, "the earlier spend arrives");
+  caps.setCap(t.db, org, { scope: "person", subject: "mia", usd: 10 }, "ana");
+  const R = repo(), goal = "Count what reading this goal costs"; let calls = 0;
+  const read = async (o: any) => { calls++; mkdirSync(o.runDir, { recursive: true }); writeFileSync(join(o.runDir, "judgments.jsonl"), `${JSON.stringify({ key: "understand", model: "m", outcome: "ok", usd: 1.5, tokens: null, used: "model" })}\n`);
+    return { lines: ["one"], reading: { source: "model", job: null, assumptions: [] }, questions: [{ question: "which", choices: ["a", "b"], default: "a" }] }; }; // the open question holds the goal before anything else is asked of a model
+  const run = () => dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, env: { HOME: process.env.HOME, PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", LOKI_ACTOR: "mia", LOKI_CONTROL_URL: "http://hub", LOKI_CONTROL_TOKEN: "cap-owner" },
+    inject: { read, out: () => {}, askPerson: null } });
+  const real = globalThis.fetch;
+  globalThis.fetch = ((u: string, i?: RequestInit) => t.app.fetch(new Request(u, i))) as unknown as typeof fetch;
+  try {
+    await run();
+    eq(calls, 0, "no model call under a reached cap");
+    ok(/mia has spent/.test(String(rg.readProgram(R, goal)?.rec.stop_reason)), `held with the Hub's sentence: ${rg.readProgram(R, goal)?.rec.stop_reason}`);
+    caps.setCap(t.db, org, { scope: "person", subject: "mia", usd: 100 }, "ana");
+    await run();
+    eq([calls, caps.listCaps(t.db, org).reserved.map((h: { usd: number }) => h.usd)], [1, [1.5]], "read once, and its cost counts in the Hub");
+  } finally { globalThis.fetch = real; t.close(); }
 });
 
 process.stdout.write(`${out.join("\n")}\n`);
