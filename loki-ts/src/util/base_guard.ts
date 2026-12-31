@@ -1208,14 +1208,15 @@ function resolutionLost(repoDir: string, f: string, ours: string, theirs: string
 const MARKER = /^(<{7}|>{7})( |$)/m;
 /** The line above each "=======" line: a Markdown or RST heading underline is one too. */
 const underlined = (t: string): string[] => t.split(/\r?\n/).flatMap((l, i, all) => (l === "=======" ? [all[i - 1] ?? ""] : []));
-/** Paths among `files` whose working copy still holds a conflict marker line. A "=======" line is not one only when a side of the merge has it under the same line. */
+/** Paths among `files` whose working copy still holds a conflict marker line. "=======" lines are not markers only up to the number a side of the merge has under the same line. */
 export function markersLeft(repoDir: string, files: readonly string[]): string[] {
   return files.filter((f) => { try {
     const p = join(repoDir, f); if (lstatSync(p).isSymbolicLink()) return false;
     const t = readFileSync(p, "utf8"); if (MARKER.test(t)) return true;
     const mine = underlined(t); if (mine.length === 0) return false;
-    const sides = new Set(["HEAD", "MERGE_HEAD"].flatMap((rev) => underlined(git(repoDir, ["show", `${rev}:${f}`]) ?? "")));
-    return mine.some((above) => !sides.has(above));
+    const count = (lines: string[]): Map<string, number> => lines.reduce((m, l) => m.set(l, (m.get(l) ?? 0) + 1), new Map<string, number>());
+    const sides = ["HEAD", "MERGE_HEAD"].map((rev) => count(underlined(git(repoDir, ["show", `${rev}:${f}`]) ?? "")));
+    return [...count(mine)].some(([above, n]) => n > Math.max(...sides.map((m) => m.get(above) ?? 0)));
   } catch { return false; } });
 }
 /** The brief's first task while a merge with the target is in progress (implement reads intake.base_sync). Names are fenced as data. */
