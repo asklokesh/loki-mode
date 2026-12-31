@@ -61,16 +61,6 @@ class Critique:
     raw_response: str = ""
     parse_error: Optional[str] = None
 
-    def to_dict(self) -> dict:
-        return {
-            "persona": self.persona,
-            "severity": self.severity,
-            "issues": list(self.issues),
-            "suggestions": list(self.suggestions),
-            "approves": self.approves,
-            "parse_error": self.parse_error,
-        }
-
 
 @dataclass
 class DebateResult:
@@ -82,16 +72,6 @@ class DebateResult:
     consensus: bool
     blocks: list  # List[Critique] where severity == 'block'
     human_needed: bool
-
-    def to_dict(self) -> dict:
-        return {
-            "rounds": self.rounds,
-            "critiques": [c.to_dict() for c in self.critiques],
-            "refined_code": self.refined_code,
-            "consensus": self.consensus,
-            "blocks": [c.to_dict() for c in self.blocks],
-            "human_needed": self.human_needed,
-        }
 
 
 # ---------------------------------------------------------------------------
@@ -522,7 +502,7 @@ class DebateRunner:
                 severity="info",
                 issues=[],
                 suggestions=[],
-                approves=True,
+                approves=False,
                 raw_response=raw,
                 parse_error="no JSON object found in response",
             )
@@ -540,8 +520,8 @@ class DebateRunner:
         elif isinstance(approves_raw, str):
             approves = approves_raw.strip().lower() in ("true", "yes", "1")
         else:
-            # If the model omitted approves, infer from severity.
-            approves = severity in ("info", "suggestion")
+            # If the model omitted approves, infer from the severity it sent.
+            approves = str(payload.get("severity", "")).strip().lower() in ("info", "suggestion")
 
         # Safety: a blocking severity can never be approved.
         if severity == "block":
@@ -713,53 +693,6 @@ class DebateRunner:
 
 
 # ---------------------------------------------------------------------------
-# CLI entry point (optional convenience)
-# ---------------------------------------------------------------------------
-
-def _main(argv: list) -> int:
-    """Minimal CLI for manual smoke-testing: ``python -m magic.core.debate``.
-
-    Reads code from --code-file, spec from --spec-file, prints the
-    DebateResult as JSON. Not intended as the primary interface; the
-    Python API is the supported contract.
-    """
-    import argparse
-
-    parser = argparse.ArgumentParser(description="Run a multi-persona debate.")
-    parser.add_argument("--code-file", required=True)
-    parser.add_argument("--spec-file", required=True)
-    parser.add_argument("--provider", default="claude")
-    parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--target", default="react", choices=list(VALID_TARGETS))
-    parser.add_argument("--personas", nargs="*", default=None)
-    parser.add_argument("--no-parallel", action="store_true")
-    parser.add_argument("--project-dir", default=".")
-    args = parser.parse_args(argv)
-
-    code = Path(args.code_file).read_text(encoding="utf-8")
-    spec = Path(args.spec_file).read_text(encoding="utf-8")
-
-    runner = DebateRunner(
-        provider=args.provider,
-        project_dir=args.project_dir,
-        parallel=not args.no_parallel,
-    )
-    result = runner.run_debate(
-        component_code=code,
-        spec=spec,
-        personas=args.personas,
-        rounds=args.rounds,
-        target=args.target,
-    )
-    sys.stdout.write(json.dumps(result.to_dict(), indent=2) + "\n")
-    return 0 if not result.human_needed else 2
-
-
-if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
-
-
-# ---------------------------------------------------------------------------
 # Module-level convenience API (called by autonomy/loki cmd_magic)
 # ---------------------------------------------------------------------------
 
@@ -776,7 +709,7 @@ def run_debate(
     from pathlib import Path as _P
     spec = _P(spec_path).read_text() if spec_path and _P(spec_path).exists() else ""
     code = _P(component_path).read_text() if component_path and _P(component_path).exists() else ""
-    runner = DebateRunner(project_dir=project_dir)
+    runner = DebateRunner(provider="opencode" if os.environ.get("LOKI_PROVIDER", "").strip().lower() == "opencode" else "claude", project_dir=project_dir)
     result = runner.run_debate(
         component_code=code,
         spec=spec,
@@ -786,7 +719,7 @@ def run_debate(
     )
     try:
         from dataclasses import asdict as _asdict
-        return {
+        out = {
             "rounds": result.rounds,
             "consensus": result.consensus,
             "human_needed": result.human_needed,
@@ -794,5 +727,8 @@ def run_debate(
             "refined_code": result.refined_code,
             "blocks": [_asdict(b) for b in result.blocks],
         }
+        if result.critiques and all(c.parse_error for c in result.critiques):
+            out["error"] = f"no persona returned a review: {result.critiques[0].parse_error}"
+        return out
     except Exception as exc:
         return {"error": str(exc)}

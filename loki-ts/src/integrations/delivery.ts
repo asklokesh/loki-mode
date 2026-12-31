@@ -275,7 +275,7 @@ export function originRepo(repoDir: string): string | null {
 }
 
 /** The Change of a pull request in this repo: the run.started change_id of the newest run (at most 500 run dirs) whose pr.opened names it. */
-export function changeIdForPr(repoDir: string, prNumber: number): string | null {
+export function changeIdForPr(repoDir: string, prNumber: number, repo: string | null = null): string | null {
   const dirs = newestRunDirs(repoDir);
   for (const dir of dirs) {
     let text = "";
@@ -286,7 +286,8 @@ export function changeIdForPr(repoDir: string, prNumber: number): string | null 
       try {
         const e = JSON.parse(line) as { type?: string; data?: Obj };
         if (e.type === "run.started") cid = str(e.data?.change_id);
-        if (e.type === "pr.opened" && new RegExp(`/pull/${prNumber}(?:[/?#]|$)`).test(String(e.data?.url ?? ""))) hit = true;
+        const url = String(e.data?.url ?? "");
+        if (e.type === "pr.opened" && new RegExp(`/pull/${prNumber}(?:[/?#]|$)`).test(url) && (!repo || url.toLowerCase().includes(`github.com/${repo}/pull/`))) hit = true;
       } catch { /* torn */ }
     }
     if (hit && cid && CHANGE_ID_RE.test(cid)) return cid;
@@ -303,7 +304,9 @@ export async function observePr(repoDir: string, repo: string, prNumber: number,
   const v = obs.value;
   if (!v.merged) return `pull request ${repo}#${prNumber} is not merged`;
   if (!v.run) return `pull request ${repo}#${prNumber} merged as ${v.mergeCommit.slice(0, 12)}; no ${pipe.workflow} run for that commit yet`;
-  const seen = readStream(repoDir).some((e) => { const d = e.data as Obj; return d.source === OBSERVED_GITHUB && d.pipeline_run_id === v.run!.id && d.status === v.run!.status; });
+  // the last status seen for this run, not any: a re-run keeps its id and can return to a status recorded before
+  const last = readStream(repoDir).filter((e) => { const d = e.data as Obj; return d.source === OBSERVED_GITHUB && d.pipeline_run_id === v.run!.id; }).at(-1);
+  const seen = (last?.data as Obj | undefined)?.status === v.run.status;
   if (!seen) {
     appendDeliveryEvent(repoDir, {
       change_id: changeId, environment: pipe.environment, status: v.run.status, commit: v.mergeCommit, source: OBSERVED_GITHUB, pr: `${repo}#${prNumber}`,
@@ -343,7 +346,7 @@ export async function runDeliveryStatus(argv: readonly string[], env: NodeJS.Pro
   const pm = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})\/pull\/(\d{1,7})\/?$/.exec(arg) ?? (/^#?(\d{1,7})$/.exec(arg) ? [arg, repo, arg.replace("#", "")] : null);
   if (pm) {
     prNum = Number(pm[2]); repo = pm[1] ? String(pm[1]).toLowerCase() : null;
-    changeId = changeIdForPr(repoDir, prNum);
+    changeId = changeIdForPr(repoDir, prNum, arg.startsWith("https:") ? repo : null); // a URL names its repository; a bare number does not
     if (!changeId) { process.stdout.write(`No Change in this repository opened pull request #${prNum}.\n`); return 1; }
   } else if (CHANGE_ID_RE.test(arg)) changeId = arg;
   else { process.stderr.write(`loki deploy status: '${arg.slice(0, 60)}' is not a change id or pull request\n`); return 2; }
