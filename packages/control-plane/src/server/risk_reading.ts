@@ -3,11 +3,12 @@
 // After "too low" it says how a person protects the folder. Loki does not start that as work: a run never delivers a file under .loki/ (e10ext/commit_filter.ts).
 // A run with no stored reading has no view: no reading is never "routine".
 import type { Db } from "../db/migrate.ts";
+import { fromAhead } from "../db/reads.ts";
 import type { Actor } from "./actor.ts";
 import { isAgentActor } from "./agent_actor.ts";
 import { audit } from "./audit.ts";
 import type { NeedAction } from "./routes/needs.ts";
-import { loadEvents, reachView } from "./runs.ts";
+import { loadEvents, reachView, runRow } from "./runs.ts";
 import { CHECKS_MAX_ITEMS, checkFolder, checksReadFor } from "./routes/work.ts";
 
 export interface RiskView {
@@ -24,7 +25,7 @@ const orgOf = (a: Actor | null): string | null => (a && a.kind !== "owner" ? a.o
 
 /** The newest stored reading of a run, as written; null when the run has none or the row is not readable. */
 function stored(db: Db, source: string, run: string): Rec | null {
-  const row = db.$client.query("select data d from events where source_id = ? and run_id = ? and type = 'stage.completed' and stage = 'verify' order by seq desc limit 1").get(source, run) as { d: string } | null | undefined;
+  const row = fromAhead(db.$client, `verify ${source}/${run}`, () => db.$client.query("select data d from events where source_id = ? and run_id = ? and type = 'stage.completed' and stage = 'verify' order by seq desc limit 1").get(source, run) as { d: string } | null | undefined);
   if (!row) return null;
   try {
     const d = JSON.parse(row.d) as Rec, r = d["risk"];
@@ -63,8 +64,8 @@ function protectOf(path: string, repo: string): RiskView["protect"] {
 /** True when the caller belongs to an organisation and the run is not one of its runs. */
 function notTheirs(db: Db, source: string, run: string, org: string | null): boolean {
   if (org === null) return false;
-  const own = db.$client.query("select org_id o from runs where source_id = ? and run_id = ?").get(source, run) as { o: string | null } | null | undefined;
-  return !own || own.o !== org;
+  const own = runRow(db, source, run);
+  return !own || own.orgId !== org;
 }
 
 export type RanResult = "passed" | "failed" | "flaky" | "not_run";
@@ -111,8 +112,8 @@ export function ranOf(db: Db, source: string, run: string, prUrl: string | null,
   }).sort((a, b) => RAN_ORDER.indexOf(a.result) - RAN_ORDER.indexOf(b.result));
   const counts: Record<RanResult, number> = { passed: 0, failed: 0, flaky: 0, not_run: 0 };
   for (const r of all) counts[r.result]++;
-  const own = db.$client.query("select org_id o from runs where source_id = ? and run_id = ?").get(source, run) as { o: string | null } | null | undefined;
-  const host = own ? checksReadFor(db, own.o, prUrl) : null;
+  const own = runRow(db, source, run);
+  const host = own ? checksReadFor(db, own.orgId, prUrl) : null;
   return { known: all.length > 0, counts, rows: all.slice(0, CHECKS_MAX_ITEMS), cut: Math.max(0, all.length - CHECKS_MAX_ITEMS), host: host ? { red: host.red, running: host.running } : null };
 }
 

@@ -3,6 +3,7 @@
 // New file: no existing route module owns work grouping, runners or the checks view; runs.ts and diffstat.ts keep the per-run reads they share.
 // Every route is read-only. A scoped token sees only its organisation's repositories (the same repos list /v1/runs uses; the checks route is
 // checked by tenancyGuard through runInOrg). /v1/work counts every run in scope and pages the list by cursor, with a fixed number of queries per request, never one per run.
+import { rowsAhead } from "../../db/reads.ts";
 import { sameOrigin } from "./session_control.ts";
 import { and, asc, desc, eq, inArray, like, sql, type SQL } from "drizzle-orm";
 import type { Context } from "hono";
@@ -329,6 +330,13 @@ export function pausedRuns(db: Db, actor: ReturnType<typeof currentActor>): Paus
     and not exists (select 1 from runs z where z.source_id = p.source_id and z.run_id = p.run_id and z.ended_at is not null)
     order by p.ts desc limit 100`).all() as { s: string; r: string; ts: string; d: string }[];
   const out: PausedRun[] = [];
+  // whose each run is, read for all of them at once when the caller reads together
+  const have = actor && actor.kind !== "owner" ? rowsAhead(db.$client) : undefined;
+  if (have && rows.length) {
+    const keys = new Set(rows.map((x) => `of ${x.s}/${x.r}`));
+    for (const k of keys) have.set(k, null);
+    for (const r of db.select({ s: runs.sourceId, r: runs.runId, org: runs.orgId, repo: runs.originRepo }).from(runs).where(inArray(runs.runId, rows.map((x) => x.r))).all()) if (keys.has(`of ${r.s}/${r.r}`)) have.set(`of ${r.s}/${r.r}`, { org: r.org, repo: r.repo });
+  }
   for (const x of rows) {
     if (actor && actor.kind !== "owner" && !runInOrg(db, x.s, x.r, actor)) continue;
     let why: string | null = null;

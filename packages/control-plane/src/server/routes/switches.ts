@@ -5,6 +5,7 @@
 //   PUT /v1/switches/:name  { on } by an administrator who is a person; one audit row per change
 //   POST /v1/switches/setup       { profile, names, yes, shown } turns on the parts a person picked from a profile
 //   POST /v1/switches/setup/undo  { id } puts them back
+import { fromAhead } from "../../db/reads.ts";
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import type { Context } from "hono";
@@ -97,7 +98,8 @@ type SetUp = { id: string; profile: string; names: string; before: string; by: s
 const ownerId = (sqlite: Database): string => (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
 
 export function switchOn(sqlite: Database, org: string | null, name: SwitchName): boolean {
-  const row = sqlite.query("select state from org_switches where org_id = ? and name = ?").get(org || ownerId(sqlite), name) as { state: string } | null;
+  const of = org || fromAhead(sqlite, "owner org", () => ownerId(sqlite));
+  const row = fromAhead(sqlite, `switch ${of} ${name}`, () => sqlite.query("select state from org_switches where org_id = ? and name = ?").get(of, name) as { state: string } | null);
   return row?.state === "on";
 }
 

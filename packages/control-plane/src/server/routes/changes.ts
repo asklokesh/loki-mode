@@ -1,5 +1,6 @@
 // A1 CHANGE GRAPH: GET /v1/changes and GET /v1/changes/:id. Read-only, served wherever the runs routes are (ctx.app: every bind, bearer-gated
 // by tokenGuard when a token is set). New file: no route file owned changes. PR state is joined from the pr_state cache when read, never stored.
+import { fromAhead } from "../../db/reads.ts";
 import type { Context } from "hono";
 import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { actorLabel, currentActor } from "../actor.ts";
@@ -125,7 +126,7 @@ const PLAIN_ID = /^[\w.-]{1,200}$/;
 /** The base and head the latest run of a change recorded, read from its receipt on this machine; null when that folder is not here. */
 export function rangeOfRun(sqlite: Database, source: string, run: string): { base: string; head: string } | null {
   if (!PLAIN_ID.test(run) || run.includes("..")) return null;
-  const at = sqlite.query("select realpath from local_repos where source_id = ?").get(source) as { realpath: string } | null;
+  const at = fromAhead(sqlite, `path ${source}`, () => sqlite.query("select realpath from local_repos where source_id = ?").get(source) as { realpath: string } | null);
   if (!at) return null;
   try {
     const r = JSON.parse(readFileSync(join(at.realpath, ".loki", "runs", run, "receipt.json"), "utf8")) as { base_sha?: unknown; head_sha?: unknown };
