@@ -552,7 +552,7 @@ await leg("E12 a yes said to a rehearsal, or to a build, is no yes to a real pro
 });
 await leg("E12b a Postgres rehearsal with no usable admin address records no database, so it can be created once the address is right", async () => {
   const drain = { schema: "v1", compatible_schemas: ["v2"], partitions: ["p0"], table: "orders", column: "legacy" };
-  const dir = mkRepo({ targets: [target({ provider: "rehearsal", environments: ["preview"], database: { provider: "rehearsal", engine: "postgres", drain } })], approvers });
+  const dir = mkRepo({ targets: [target({ provider: "rehearsal", environments: ["preview"], database: { provider: "rehearsal", engine: "postgres", drain } })] });
   seal(dir);
   sayYes(dir, null, "preview");
   for (const time of ["first", "second"]) {
