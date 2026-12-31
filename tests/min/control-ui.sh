@@ -363,6 +363,15 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "hub driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# ---- The Hub's own health (server/hub_health.ts): driver tests/min/fixtures/hub-health.ts, in-process ----
+echo "TEST: control plane reports its own health"
+mkdir -p "$T/hub-health/home"
+res="$(env HOME="$T/hub-health/home" bun "$ROOT/tests/min/fixtures/hub-health.ts" "$ROOT" "$T/hub-health" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "hub health: ${l#PASS }" ;; FAIL\ *) bad "hub health: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "hub health driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 # ---- The incident card's steps: driver tests/min/fixtures/hub-incident-card.ts, static markup, nothing bound or spawned ----
 mkdir -p "$T/incident-card"
 res="$(env HOME="$T/incident-card" bun "$ROOT/tests/min/fixtures/hub-incident-card.ts" "$ROOT" 2>&1)" && ok "hub: the incident card draws the server's steps as one list" || bad "hub: incident card steps: $(head -3 <<< "$res" | tr '\n' ' ')"
