@@ -303,6 +303,25 @@ await leg("a run whose sessions were not all priced is counted as unknown spend:
   ten.createTeam(t.db, { orgId: "acme", id: "t" }); ten.addTeamRepos(t.db, { orgId: "acme", teamId: "t", repos: ["acme/api"] });
   eq(caps.teamSpent(t.db, "acme", "t", NOW).unpriced, 1, "unknown"); t.close();
 });
+await leg("a team budget grants a second start what a running run's set-aside leaves, previews as before, and refuses by name a run whose cost cannot be known", async () => {
+  const t = mk(); orgs(t); const sql = t.db.$client, who = { person: "mia", repo: "acme/api" }, at = "2027-03-10T00:00:00.000Z";
+  ten.createTeam(t.db, { orgId: "acme", id: "t" }); ten.addTeamRepos(t.db, { orgId: "acme", teamId: "t", repos: ["acme/api"] });
+  sql.query("insert into team_pools (org_id,team,usd,owner,by,at) values ('acme','t',10000000,'ada','ada','1')").run();
+  const grant = (run: string, usd: number | null) => caps.checkCaps(t.db, who, NOW, { run, usd });
+  const running = (run: string) => call(t, "POST", "/v1/ingest", { body: { source: "s", run_id: run, events: [ev(run, 0, "run.started", at, { origin_repo: "acme/api", actor: "mia" })] } });
+  const named = (run: string) => new RegExp(`cost of ${run} is not fully known`).test(caps.checkCaps(t.db, who, NOW).stop ?? "");
+  grant("r1", 4); eq((await running("r1")).status, 200, "r1 reports, with no cost yet");
+  const seen = caps.previewTeam(t.db, "acme", "t", 5, 30, NOW)!;
+  eq([seen.spent, seen.reached], [null, null], "the preview takes no set-aside for a cost");
+  const second = grant("r2", 8); eq([second.stop, second.left_usd], [null, 6], "what is left after the set-aside");
+  sql.query("update team_pools set usd = 100000000 where org_id = 'acme'").run();
+  for (const [field, undo, why] of [["ended_at = started_at", "ended_at = null", "ended with no cost"], ["total_sessions = 1", "total_sessions = 0", "a session with no price"], ["tampered = 1", "tampered = 0", "tampered"], ["conflict = 1", "conflict = 0", "conflicting"]]) {
+    sql.query(`update runs set ${field} where run_id = 'r1'`).run(); eq(named("r1"), true, why);
+    sql.query(`update runs set ${undo} where run_id = 'r1'`).run(); eq(named("r1"), false, `${why}, put right`);
+  }
+  grant("open", null); eq((await running("open")).status, 200, "a run with no limit reports");
+  eq(named("open"), true, "started with no limit, so nothing stands for its cost"); t.close();
+});
 await leg("the Hub alone grants: parts of one goal with a limit are never promised the same dollars, a part kept out only by its running siblings waits, and no cap refuses nothing", async () => {
   const t = mk(); orgs(t); const part = (run: string, usd: number | null = 8) => caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, NOW, { run, usd, group: "prog-a" });
   eq([part("p0", null).stop, caps.listCaps(t.db, "acme", NOW).reserved], [null, []], "no cap, nothing held");
@@ -507,6 +526,17 @@ await leg("an access statement for an unknown organisation is refused", async ()
     orgs(t);
     eq((await statement(t, "?org=nobody")).status, 400, "status");
     eq(statementRows(t), [], "no statement was recorded");
+  } finally { t.close(); }
+});
+await leg("the export and a request's timeline say a run's result as the run page does, not the stored word", async () => {
+  const t = mk(), at = "2026-12-01T00:00:00.000Z", tl = await import(join(CP, "server/timeline.ts"));
+  try {
+    orgs(t); // an unsigned VERIFIED: the store holds the word, every reader says it was not verified
+    eq((await call(t, "POST", "/v1/ingest", { body: { source: "s", run_id: "u1", events: [ev("u1", 0, "run.started", at, { origin_repo: "acme/api", change_id: "c-unsigned" }), ev("u1", 1, "receipt.sealed", at, { verdict: "VERIFIED", signed: false, receipt_sha256: "a".repeat(64) }), ev("u1", 2, "run.completed", at, { verdict: "VERIFIED" })] } })).status, 200, "run");
+    const rows = lines((await call(t, "GET", "/v1/audit/export")).text).filter((r) => r.action === "run.end");
+    eq(rows.map((r) => r.result), ["UNVERIFIED"], "export");
+    const line = tl.timelineOf({ db: t.db, sqlite: t.db.$client, org: "acme", reader: undefined, records: () => [] }, "c-unsigned")?.rows.find((r: { kind: string }) => r.kind === "run");
+    eq(line?.say, "A run ended: UNVERIFIED.", "timeline");
   } finally { t.close(); }
 });
 for (const l of out) console.log(l);

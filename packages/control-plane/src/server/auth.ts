@@ -134,6 +134,10 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/learning", "runs:read"], ["GET", "/v1/learning/rehearsals", "runs:read"],
   ["POST", "/v1/learning/lessons/:id/try", "work:start"], ["POST", "/v1/learning/lessons/:id/take-back", "work:start"], ["POST", "/v1/learning/lessons/:id/accept", "work:start"], ["POST", "/v1/learning/lessons/:id/refuse", "work:start"], ["POST", "/v1/learning/reviews/:id/approve", "work:start"], ["POST", "/v1/learning/reviews/:id/drop", "work:start"], ["POST", "/v1/learning/reviews/:id/case", "work:start"],
   ["POST", "/v1/learning/alone/allow", "org:admin"], ["POST", "/v1/learning/alone/take-back", "work:start"],
+  // declared so no route is closed to tokens by accident; the owner's alone until someone decides who else may (the same access as with no row)
+  ["POST", "/v1/learning/lessons/:id/replay", "machine"], ["POST", "/v1/learning/lessons/:id/keep", "machine"],
+  ["PUT", "/v1/montrics/cost-limit", "machine"], ["DELETE", "/v1/montrics/cost-limit", "machine"], ["GET", "/v1/holes/drift", "machine"],
+  ["GET", "/v1/goals/:id/challenges", "machine"], ["POST", "/v1/goals/:id/challenges", "machine"], ["POST", "/v1/goals/:id/challenges/:challenge/resolve", "machine"], ["POST", "/v1/goals/:id/runbook-proposals/:miss/decide", "machine"],
   ["GET", "/v1/runs/:source/:run/safety", "runs:read"],
   ["GET", "/v1/runs/:source/:run/trace", "runs:read"],
   ["GET", "/v1/runs/:source/:run/trust", "runs:read"],
@@ -288,6 +292,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["PUT", "/v1/knowledge/folder/file", "machine"],
   ["DELETE", "/v1/knowledge/folder/file", "machine"],
   ["GET", "/v1/knowledge/facts", "machine"],
+  ["POST", "/v1/knowledge/facts/:id/terms", "machine"],
   ["GET", "/v1/knowledge/report", "machine"],
   ["GET", "/v1/knowledge/drift", "machine"],
   ["POST", "/v1/knowledge/sync", "machine"],
@@ -428,6 +433,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/ship/delivery", "runs:read"], ["POST", "/v1/ship/delivery/on", "org:admin"], ["POST", "/v1/ship/delivery/off", "work:start"], ["POST", "/v1/ship/delivery/undo", "work:start"], ["POST", "/v1/ship/delivery/merge", "work:start"], ["POST", "/v1/ship/delivery/merge-many", "work:start"], ["POST", "/v1/ship/delivery/unmerge", "work:start"],
   ["POST", "/v1/ship/delivery/yes", "runs:write"], ["POST", "/v1/ship/delivery/wrong-call", "work:start"], ["POST", "/v1/ship/delivery/repair", "work:start"], ["GET", "/v1/ship/journeys", "runs:read"], ["POST", "/v1/ship/journeys/propose", "work:start"],
   ["POST", "/v1/ship/journeys/confirm", "org:admin"], ["POST", "/v1/ship/journeys/remove", "org:admin"], ["POST", "/v1/ship/journeys/check", "work:start"],
+  ["GET", "/v1/journey-links", "machine"], ["POST", "/v1/journey-links", "machine"], ["GET", "/v1/customer-effect", "machine"], // the owner's alone (journey_links.ts, customer_effect.ts)
   ["POST", "/v1/ship/yes", "runs:write"], // a named approver's yes from chat (runner_entry.ts); REMOTE_SCOPES holds the same
   ["GET", "/v1/transforms", "machine"], // #1024: read from the folders of this machine, as the long goals are
   // HUB-ACTIONS (routes/start.ts): what became of a start this Hub spawned; its output tail is this machine's, so the owner's, as the start is
@@ -480,7 +486,7 @@ const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, sc
   ["GET", "/v1/open/asks", "org:read"], ["POST", "/v1/open/asks/:id", "org:read"],
   // #998: a signed-in person asks for what their own organisation knows (routes/knowledge.ts); on a loopback Hub these read this machine for its owner
   ["GET", "/v1/knowledge/connect", "org:admin"], ["GET", "/v1/knowledge/connect/:id", "org:admin"], ["POST", "/v1/knowledge/connect", "org:admin"],
-  ["GET", "/v1/knowledge", "org:read"], ["GET", "/v1/knowledge/find", "org:read"], ["GET", "/v1/knowledge/facts", "org:read"], ["GET", "/v1/knowledge/report", "org:read"], ["GET", "/v1/knowledge/drift", "org:read"], ["POST", "/v1/knowledge/mcp", "org:read"],
+  ["GET", "/v1/knowledge", "org:read"], ["GET", "/v1/knowledge/find", "org:read"], ["GET", "/v1/knowledge/facts", "org:read"], ["POST", "/v1/knowledge/facts/:id/terms", "org:admin"], ["GET", "/v1/knowledge/report", "org:read"], ["GET", "/v1/knowledge/drift", "org:read"], ["POST", "/v1/knowledge/mcp", "org:read"],
   ["POST", "/v1/org/tokens/:id/revoke", "org:admin"],
   // the next ten: each starts work
   ["POST", "/v1/playbooks/:id/run", "work:start"], ["POST", "/v1/holes/imported/fix", "work:start"], ["POST", "/v1/proposals/:id/decide", "work:start"], ["POST", "/v1/book/edits/:id/decide", "work:start"], ["POST", "/v1/a2a", "work:start"], ["POST", "/v1/preview/points/:id/decide", "work:start"], ["POST", "/v1/talk", "work:start"], ["POST", "/v1/looks", "work:start"], ["GET", "/v1/runs/:source/:run/app-proof/run", "runs:read"], ["POST", "/v1/runs/:source/:run/app-proof/run", "work:start"], ["DELETE", "/v1/runs/:source/:run/app-proof/run", "work:start"]];

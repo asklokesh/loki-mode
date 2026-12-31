@@ -2,7 +2,7 @@ import "./home-guard.ts";
 // KNOWLEDGE SPEED probe (join it to tests/min/context-pack.sh): prints one "name=true" or "name=false <what was seen>" line per cell. argv: loki-ts src dir,
 // scratch dir. No model, no network, no zoekt needed: a run without zoekt names that leg as skipped.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [src, tmp] = process.argv.slice(2) as [string, string];
@@ -34,6 +34,17 @@ const env = { ...process.env, PATH: "/usr/bin:/bin" };
   if (z.available()) cell("textSearchConformance-zoekt", textSearchConformance(() => z, d).length === 0);
   else console.log("textSearchConformance-zoekt=skipped zoekt is not installed here");
   index.close();
+}
+
+// zoekt that has not read a repository does not answer for it, so the built-in index does; stand-ins on the PATH, so this runs without zoekt
+{
+  const bin = join(tmp, "stand-in-zoekt"), home = join(tmp, "partial-zoekt");
+  mkdirSync(bin, { recursive: true }); mkdirSync(join(home, "zoekt", "all"), { recursive: true });
+  for (const name of ["zoekt", "zoekt-git-index"]) { writeFileSync(join(bin, name), "#!/bin/sh\nexit 0\n"); chmodSync(join(bin, name), 0o755); }
+  writeFileSync(join(home, "zoekt", "all", "read_v16.00000.zoekt"), "");
+  writeFileSync(join(home, "zoekt", "all", "unread_v16.00000.zoekt.123.tmp"), "");
+  const z = zoektSearch(home, { PATH: bin });
+  cell("zoekt_answers_only_for_repositories_it_has_read", z.available() && z.search(["read"], "x", 5)?.length === 0 && z.search(["read", "unread"], "x", 5) === null);
 }
 
 // a push reads only the changed files into the text index

@@ -9,6 +9,7 @@
 !loki-ts/package.json
 !loki-ts/bun.lock
 !schemas/
+!providers/tools/
 !VERSION
 !autonomy/lib/setup-requirements.json
 !autonomy/lib/secret-paths.json

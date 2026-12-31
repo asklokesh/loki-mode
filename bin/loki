@@ -91,6 +91,11 @@ _loki_removed_suffix() {
         checkpoint) printf '%s' 'Use: loki rollback list, then loki rollback to <id>. To undo a run: loki undo <run-id> --plan' ;;
         cp) printf '%s' 'Use: loki rollback list, then loki rollback to <id>. To undo a run: loki undo <run-id> --plan' ;;
         notify) printf '%s' 'Notices of a run need no command; loki doctor --parts names the channels, loki control notify test sends a test notice' ;;
+        run) printf '%s' 'Use: loki start with the same arguments' ;;
+        factory) printf '%s' 'Use: loki start -v' ;;
+        serve) printf '%s' 'Use: loki control serve' ;;
+        api) printf '%s' 'Use: loki control serve, loki control stop or loki control status' ;;
+        share) printf '%s' 'Use: loki receipt share <run id>' ;;
         *) return 1 ;;
     esac
 }
@@ -104,6 +109,8 @@ unset _loki_rm_suffix
 _loki_removed_sub() {
     case "$1 $2" in
         "audit scan"|"audit --preset"*|"audit --export") printf '%s' 'loki audit scan was removed in this version. Use: loki verify, which checks the change in this folder.' ;;
+        "report share") printf '%s' 'loki report share was removed in this version. Use: loki receipt share <run id>.' ;;
+        "report metrics") printf '%s' 'loki report metrics was removed in this version. Use: loki metrics.' ;;
         "proof releases"|"receipt releases") printf '%s' 'loki proof releases was removed in this version. Use: git tag --sort=-v:refname.' ;;
         *) return 1 ;;
     esac
@@ -212,10 +219,10 @@ _loki_bash_or_refuse() {
     exec "$BASH_CLI" "$@"
 }
 
-# T5-D2 (FC-38 sweep): quick, run, demo and tour have no attempts engine; --attempts there would
+# T5-D2 (FC-38 sweep): quick, demo and tour have no attempts engine; --attempts there would
 # reach the legacy loop, so it is refused before any route split.
 case "${1:-}" in
-    quick|run|demo|tour)
+    quick|demo|tour)
         # The offline delivery route checks its entire flag list and returns its own usage code.
         if ! _loki_local_review "$@"; then
             for _loki_a1 in "${@:2}"; do
@@ -489,7 +496,7 @@ esac
 # Tool logs are trimmed on a real start unless LOKI_E10_TRIM is set. --help does not set it.
 _loki_trim_default() {
     case "${1:-}" in
-        start|run|quick) ;;
+        start|quick) ;;
         *" "*|*/*\#[0-9]*|http://*|https://*) ;;
         *) return 0 ;;
     esac
@@ -534,8 +541,8 @@ _loki_print_autonomy() {
 # this is meant to close. Placed after the removed-provider guard (that path exits) and
 # before the LOKI_LEGACY_BASH check (which execs).
 #
-# `run` is the deprecated start alias and `quick` is grouped with them in the
-# bash config pre-pass, so all three count as an activation attempt.
+# `quick` is grouped with `start` in the bash config pre-pass, so both count as
+# an activation attempt.
 #
 # Either a usage veto or an analytics veto suppresses these events.
 # Disclosure runs in the FOREGROUND first (the backgrounded emit has all three
@@ -545,7 +552,7 @@ _loki_print_autonomy() {
 # cli_command sites below. No arguments are read, so nothing user-authored can
 # reach the payload.
 case "${1:-}" in
-    start|run|quick)
+    start|quick)
         if [ "$_loki_reporting" = true ] && _loki_analytics_enabled && [ ! -f "${HOME}/.loki/funnel-start-attempted" ]; then
             _loki_disclose_telemetry_once
             ( SCRIPT_DIR="$REPO_ROOT/autonomy"; loki_emit_funnel_once "start-attempted" "first_start_attempted" \
@@ -558,7 +565,7 @@ esac
 # The Bun list: names TypeScript answers. memory, rollback and crash have no bash twin.
 _loki_bun_command() {
     case "$1" in
-        version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|practice|improve|completion|completions|__complete|onboard|deploy|workspace|wide|mcp|acp) return 0 ;;
+        version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|compare-fixes|practice|improve|completion|completions|__complete|onboard|deploy|workspace|wide|mcp|acp) return 0 ;;
     esac
     return 1
 }
@@ -685,13 +692,13 @@ _loki_bun_why() {
 }
 
 # `loki modernize` is two things: the slice by slice move of a system (loki-ts/src/transform/cli.ts, Bun) and the older
-# noun over `heal` (autonomy/loki cmd_modernize, which also refuses the removed `migrate`). Bun gets the words only it knows, and any line with --to
-# or --resume; everything else (heal, migrate, --help, an unknown word) goes on to the bash command and its messages.
+# noun over `heal` (autonomy/loki cmd_modernize, which also refuses the removed `migrate`). Bun gets the words only it knows, and any line with --to,
+# --resume or --assess; everything else (heal, migrate, --help, an unknown word) goes on to the bash command and its messages.
 if [ "${1:-}" = "modernize" ]; then
     _loki_mod=0
-    case "${2:-}" in capture|status|prove|cutover|rollback|unit|edge) _loki_mod=1 ;; esac
+    case "${2:-}" in capture|status|prove|cutover|rollback|unit|edge|region|retire) _loki_mod=1 ;; esac
     for _loki_mod_a in "$@"; do
-        case "$_loki_mod_a" in --to|--resume) _loki_mod=1 ;; esac
+        case "$_loki_mod_a" in --to|--resume|--assess) _loki_mod=1 ;; esac
     done
     case "${2:-}" in heal|migrate) _loki_mod=0 ;; esac
     if [ "$_loki_mod" = 1 ]; then
@@ -889,6 +896,8 @@ fi
 case "v10" in
     v10)
         _e10=0
+        # `export` answers with `report export`, so the new name takes --sarif too.
+        [ "${1:-} ${2:-}" != "report export" ] || case " $* " in *" --sarif "*) set -- export "${@:3}" ;; esac
         _e10_args=("$@")
         case "${1:-}" in
             keys) _e10=1 ;;
@@ -951,7 +960,7 @@ case "v10" in
             _lb="$_LOKI_BUN_BIN"
             # This route skips autonomy/loki. Count explicit verbs once before
             # either exec or detach, never a positional task or issue reference.
-            case "${1:-}" in start|run|quick) _loki_usage_report "$1" ;; esac
+            case "${1:-}" in start|quick) _loki_usage_report "$1" ;; esac
             # Only a run prints the policy lines, and only with --verbose: the default Loki 10 output is
             # held to 8 lines (D48). keys, export, status, verify and plan --spec are data
             # commands whose output callers parse, so they never print them.

@@ -11,7 +11,8 @@
 //   POST   /v1/tools/:id/test      list the server's tools and keep the result
 //   DELETE /v1/tools/:id           remove (with ?forget=1 only the kept key is forgotten); POST /v1/tools/:id/restore brings it back
 //   POST   /v1/tools/:id/call      a run token only (:id is the id or the name): the rule decides; a writing call is sent once (../tool_effects.ts)
-//   POST   /v1/tools/calls/:id/decide  a person says whether an unsure call happened: { verdict: "done" | "not_done" }
+//   POST   /v1/tools/calls/:id/decide  a person says whether an unsure call happened: { verdict: "done" | "not_done" }, and confirm_unfinished: true
+//                                      with "not_done" when no end of the send is recorded
 //   GET    /v1/tools/calls?run=    the calls
 import { createHash, randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
@@ -104,7 +105,7 @@ export function keyGate(ctx: RouteCtx, c: Context): Response | null {
 }
 
 /** The operations this process is sending now: no status read and no person settles one of these as not done. */
-const sending = new Set<string>();
+export const sending = new Set<string>();
 // The key_ref of a server whose key or client was pasted on a page: a mark, not an environment variable.
 const MADE = /^env:TOOL_[0-9A-F]{12}_KEY$/;
 const rowOf = (id: string | null) => (id ? catalog().find((r) => r.id === id) : undefined);
@@ -173,7 +174,7 @@ async function relist(sqlite: Database, org: string, s: Server, real: boolean): 
 const refreshing = new Map<string, Promise<unknown>>();
 
 /** One call of one tool: the rule decides, the call is recorded, and what comes back is masked. run: the run that asks, when there is one. */
-export async function callFor(ctx: RouteCtx, org: string, serverId: string, tool: string, args: unknown, run: { source_id: string; run_id: string } | null, traceId?: unknown, item?: string | null): Promise<{ outcome: "allowed" | "refused" | "failed" | "unsure"; text: string; say: string }> {
+export async function callFor(ctx: RouteCtx, org: string, serverId: string, tool: string, args: unknown, run: { source_id: string; run_id: string } | null, traceId?: unknown, item?: string | null, /** a read of a linked item: asked afresh each time, unless a status read is named for the tool */ read?: boolean): Promise<{ outcome: "allowed" | "refused" | "failed" | "unsure"; text: string; say: string }> {
   const sqlite = ctx.sqlite!;
   if (!switchOn(sqlite, org, "tools")) return { outcome: "refused", text: "", say: "Company tools are turned off; an administrator can turn them on in Settings." };
   await refreshing.get(serverId);
@@ -195,9 +196,9 @@ export async function callFor(ctx: RouteCtx, org: string, serverId: string, tool
   const why = whyNot(tool);
   const note = (result: string, more: Record<string, unknown> = {}): void => { audit(ctx.db, { kind: "tool.call", target: `${s.name}/${tool}`, result, org, detail: JSON.stringify({ goal, work, run: run?.run_id ?? null, session: null, trace_id: trace, ...more }) }); };
   // sent once unless the server itself says the tool only reads; a tool with a named status read is taken to write whatever it says
-  const writes = !why && (list.get(tool)?.readOnly !== true || statusTool(sqlite, s.id, tool) !== null);
+  const writes = !why && ((!read && list.get(tool)?.readOnly !== true) || statusTool(sqlite, s.id, tool) !== null);
   const scope = item ?? (found?.started_by?.startsWith("queue:") ? found.started_by.slice(6) : null) ?? run?.run_id ?? null;
-  const id = writes && scope ? operationId(org, s.id, tool, scope, args ?? {}) : randomBytes(8).toString("hex");
+  const id = writes && scope ? operationId(org, s.id, s.address, tool, scope, args ?? {}) : randomBytes(8).toString("hex");
   const at = new Date().toISOString();
   const add = (outcome: string): boolean => !!sqlite.query("insert into tool_calls (id, org_id, server_id, tool, outcome, ms, source_id, run_id, session, work, goal, trace_id, at) values (?, ?, ?, ?, ?, null, ?, ?, null, ?, ?, ?, ?) on conflict (id) do nothing")
     .run(id, org, s.id, tool, outcome, run?.source_id ?? null, run?.run_id ?? null, work, goal, trace, at).changes;
@@ -216,7 +217,7 @@ export async function callFor(ctx: RouteCtx, org: string, serverId: string, tool
     const said = r?.ok ? statusSaid(r.value.text) : null;
     audit(ctx.db, { kind: "tool.status_read", target: `${s.name}/${tool}`, result: said ?? "unknown", org, detail: JSON.stringify({ goal, work, run: run?.run_id ?? null, session: null, trace_id: trace, operation: id, status_tool: status }) });
     // "not done" frees the call only once its send is over (ms is set): an unfinished send on another Hub could still arrive
-    if (said === "done") settle(sqlite, had, "allowed", had.ms);
+    if (said === "done") settle(sqlite, had, "allowed", null); // no answer of the call itself, so no time taken: never shown as answered
     else if (said === "not_done" && had.ms !== null) release(sqlite, had, had.ms);
     had = effectOf(sqlite, org, id);
   }
@@ -481,13 +482,15 @@ export function mount(ctx: RouteCtx): void {
     if (rule === "allow" && !s.writes && listed?.readOnly !== true) return no(c, `${name} is not known to be read-only. Turn writes on for ${s.name} first.`, "writes_off", 409);
     // status_tool: the tool that says what happened to an operation of this one; null takes it away, leaving it out keeps it
     const status = b?.["status_tool"];
+    // sent with the rule as it is, it only chooses the status tool: a changed description is not thereby read and approved
+    const statusOnly = status !== undefined && rulesOf(sqlite(), s).get(name)?.rule === rule;
     if (status !== undefined) {
       if (status !== null && (typeof status !== "string" || !status || status.length > 200 || status === name)) return no(c, "status_tool is the name of another tool, or null", "bad_body", 400);
       if (!hasStatusReads(sqlite())) return no(c, "A status read is not available on this Hub yet.", "not_available", 409);
       setStatusTool(sqlite(), s.id, name, status, actorLabel());
     }
     // allow keeps the description it was allowed with; refuse leaves the one there is
-    sqlite().query(`insert into tool_rules (server_id, tool, rule, by, at, seen) values (?, ?, ?, ?, ?, ?) on conflict (server_id, tool) do update set rule = excluded.rule, by = excluded.by, at = excluded.at${rule === "allow" ? ", seen = coalesce(excluded.seen, tool_rules.seen)" : ""}`)
+    sqlite().query(`insert into tool_rules (server_id, tool, rule, by, at, seen) values (?, ?, ?, ?, ?, ?) on conflict (server_id, tool) do update set rule = excluded.rule, by = excluded.by, at = excluded.at${rule === "allow" && !statusOnly ? ", seen = coalesce(excluded.seen, tool_rules.seen)" : ""}`)
       .run(s.id, name, rule as string, actorLabel(), new Date().toISOString(), rule === "allow" && listed ? approvedOf(listed) : null);
     record("tool.rule", `${s.name}/${name}`, rule as string, org);
     return answer(c, `${name} on ${s.name} is now ${rule === "allow" ? "allowed" : "refused"}.`);
@@ -528,8 +531,13 @@ export function mount(ctx: RouteCtx): void {
     const org = orgNow(), id = c.req.param("id"), e = isOperation(id) ? effectOf(sqlite(), org, id) : null;
     if (!e) return no(c, "no such call", "not_found", 404);
     if (e.outcome !== "unsure") return no(c, "This call is not waiting for a decision.", "not_unsure", 409);
+    // a card names the send it was drawn for: the same id is used again after "did not happen", and an old press never decides a newer send
+    if (b?.["at"] !== undefined && b["at"] !== e.at) return no(c, "This call changed while you decided. Read it again.", "not_unsure", 409);
     if (sending.has(id)) return no(c, "This call is still being sent.", "still_sending", 409);
-    if (verdict === "done") settle(sqlite(), e, "allowed", e.ms);
+    // no end of the send is recorded: it may still be on its way from another Hub, so freeing the call takes a second yes
+    if (verdict === "not_done" && e.ms === null && b?.["confirm_unfinished"] !== true)
+      return no(c, "No end of this send is recorded, so it may still arrive. Check the service, then send confirm_unfinished true with the verdict.", "send_unfinished", 409);
+    if (verdict === "done") settle(sqlite(), e, "allowed", null); // recorded on a word, not answered
     else if (!release(sqlite(), e, e.ms)) return no(c, "This call changed while you decided. Read it again.", "not_unsure", 409);
     record("tool.decide", id, verdict, org);
     return c.json({ outcome: verdict === "done" ? "allowed" : "failed", say: verdict === "done" ? "Recorded as done. It is not sent again." : "Recorded as not done. The same call may be sent again.", can: {} });

@@ -30,12 +30,12 @@ RUN bun run build:all
 FROM ubuntu:24.04
 
 LABEL maintainer="Lokesh Mure"
-LABEL version="13.126.0"
+LABEL version="13.128.0"
 # v7.4.5 fix (BUG-3): override the OCI-standard image.version label that
 # BuildKit auto-injects from the FROM ubuntu:24.04 base. Registries and
 # scanners read this; without the override they reported the Ubuntu version
 # (24.04) instead of the Loki Mode version.
-LABEL org.opencontainers.image.version="13.126.0"
+LABEL org.opencontainers.image.version="13.128.0"
 LABEL description="Loki Mode by Autonomi - Autonomous spec-to-product system (RARV-C closure loop). Providers: Claude Code (CLI or Agent SDK) and opencode"
 LABEL url="https://www.autonomi.dev/"
 
@@ -166,6 +166,7 @@ RUN node -e "require('/opt/loki-mode/src/policies/claude_permissions.js')"
 COPY --chown=loki:loki src/audit/ ./src/audit/
 COPY --chown=loki:loki schemas/*.json ./schemas/
 COPY --chown=loki:loki scripts/usage-governor.py ./scripts/usage-governor.py
+COPY --chown=loki:loki scripts/sync-to-vibe-kanban.sh ./scripts/sync-to-vibe-kanban.sh
 
 # Control Plane (packages/control-plane), built in the cp-build stage above.
 # Only the bundle, the built UI and the migrations ship: no src, tests or bun

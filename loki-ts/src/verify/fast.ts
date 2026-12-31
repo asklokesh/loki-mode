@@ -1,6 +1,7 @@
 // `loki verify --fast`, the `loki_verify_fast` MCP tool and `loki edit --verify`: the checks that call no model and no network, so anyone
 // with the same commit gets the same answer. One listing of the files (git's index), one pass over them, and a file whose content, path and
 // rules have not changed is not read again. New file: it replaces a Python script, and no TypeScript file owned these rules.
+import { estateUnchecked } from "../engine10/testmap.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -20,6 +21,8 @@ export interface FastResult {
   findings: FastFinding[];
   files_scanned: number;
   files_unreadable?: number;
+  /** Changed files no check here reads, one line per kind; they keep the verdict off PASS. */
+  not_checked?: string[];
   files_from_cache: number;
   elapsed_ms: number;
   schema_version: 1;
@@ -101,14 +104,18 @@ function walk(root: string): string[] {
 }
 
 /** The files to read: what changed against `diffBase`, else what git tracks, else (no repository) every file under the folder. */
+/** Every name the change holds, before the filter for what this scan reads. */
+let changedNames: string[] = [];
 export function discover(root: string, diffBase = ""): string[] {
+  changedNames = [];
   if (diffBase) {
     // The merge-base against the working tree, so committed, uncommitted and untracked work are all read; names start at `root`.
     // A git call that fails lists nothing, which is INCONCLUSIVE: never a pass, and never the whole folder in place of the change.
     const mergeBase = git(["merge-base", diffBase, "HEAD"], root)?.trim();
     const changed = mergeBase ? names(["diff", "--name-only", "--relative", "-z", mergeBase, "--"], root) : null;
     const untracked = changed ? names(["ls-files", "-z", "--others", "--exclude-standard"], root) : null;
-    return changed && untracked ? [...new Set([...changed, ...untracked])].filter(scannable) : [];
+    changedNames = changed && untracked ? [...new Set([...changed, ...untracked])] : [];
+    return changedNames.filter(scannable);
   }
   const tracked = names(["ls-files", "-z"], root);
   return tracked?.length ? tracked.filter(scannable) : walk(root);
@@ -252,12 +259,14 @@ export function verifyFast(folder = ".", diffBase = "", useCache = true): FastRe
     findings.push(...got);
   }
   cache?.save();
+  const unchecked = estateUnchecked(changedNames, root); // only a change has names here: a whole folder scan claims nothing about them
   const blocked = findings.some((f) => f.severity === "high");
   return {
-    verdict: blocked ? "FAIL" : scanned && !unreadable ? "PASS" : "INCONCLUSIVE",
+    verdict: blocked ? "FAIL" : scanned && !unreadable && !unchecked.length ? "PASS" : "INCONCLUSIVE",
     findings,
     files_scanned: scanned,
     ...(unreadable ? { files_unreadable: unreadable } : {}),
+    ...(unchecked.length ? { not_checked: unchecked } : {}),
     files_from_cache: cache?.hits ?? 0,
     elapsed_ms: Math.round((performance.now() - started) * 100) / 100,
     schema_version: 1,
@@ -312,6 +321,7 @@ export function runVerifyFast(args: readonly string[]): number {
     process.stdout.write(`${r.verdict} in ${r.elapsed_ms}ms (${r.files_scanned} files, ${r.files_from_cache} cached)\n`);
     if (r.files_unreadable) process.stdout.write(`  ${r.files_unreadable} file(s) could not be read, so they were not checked\n`);
     if (base && r.files_scanned === 0 && !r.files_unreadable) process.stdout.write(`  nothing was read: no changed file to scan against ${base}, or git could not compare with it\n`);
+    for (const l of r.not_checked ?? []) process.stdout.write(`  ${l}\n`);
     for (const f of r.findings.slice(0, 20)) process.stdout.write(`  [${f.severity}] ${f.rule} ${f.path}:${f.line} - ${f.message}\n`);
     if (r.findings.length > 20) process.stdout.write(`  ... and ${r.findings.length - 20} more\n`);
   }

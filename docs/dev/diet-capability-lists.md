@@ -54,11 +54,11 @@ was not run for any row, and nothing was deleted for it. A row that reads remove
 | `backup` | HIDE | bash | Back up dashboard state (audit log, checkpoint) with a sha256 manifest | removed in the slimming release, exit 2 with a migration line |
 | `restore` | HIDE | bash | Restore dashboard state from a verified backup archive | removed in the slimming release, exit 2 with a migration line |
 | `wiki` | FOLD | both | Cited codebase wiki and Q&A | kept; stored-run check not run, nothing deleted for it |
-| `runs` | FOLD | bun | List runs across registered projects; --remote lists this repository's Loki pull requests with each receipt's verdict and trust | kept; stored-run check not run, nothing deleted for it |
+| `runs` | HIDE | bun | List runs across registered projects; --remote lists this repository's Loki pull requests with each receipt's verdict and trust | kept; stored-run check not run, nothing deleted for it |
 | `intent` | FOLD | bun | Show a past run's intent card | kept; stored-run check not run, nothing deleted for it |
 | `kpis` | HIDE | bun | KPI snapshot (alias of report kpis) | removed, exit 2 with one line (`Use: loki report scorecard`); not removed for the stored-run check, which was not run |
 | `improve` | HIDE | bun | Why runs fail, where each cause is fixed, and a counted improvement loop (causes, why, loop, mark, agreement, export) | kept; stored-run check not run, nothing deleted for it |
-| `report` | HIDE | both | Reporting: kpis, session, metrics, cost, export, share, dogfood, release-notes | kept; stored-run check not run, nothing deleted for it |
+| `report` | HIDE | both | Reporting: kpis, session, metrics, cost, export, dogfood, release-notes | kept; stored-run check not run, nothing deleted for it |
 | `trust` | FOLD | both | Trust trajectory from run receipts: labels over time, VERIFIED rate, check pass rate, cost | removed, exit 2 with one line (`Use: loki merge policy, which shows the record of each kind of change`); not removed for the stored-run check, which was not run |
 | `crash` | HIDE | both | Inspect or submit scrubbed crash reports | TypeScript only; the bash twin is deleted |
 | `contract` | HIDE | bun | Print the spec delivery contract | kept; stored-run check not run, nothing deleted for it |
@@ -67,11 +67,11 @@ was not run for any row, and nothing was deleted for it. A row that reads remove
 | `outbox` | HIDE | bun | Inspect and drain the outbound spool (LOKI_OUTBOX=1) | kept; stored-run check not run, nothing deleted for it |
 | `issues` | FOLD | bun | Run every open issue in a repo and open PRs | kept; stored-run check not run, nothing deleted for it |
 | `claim` | HIDE | bun | List the issue claims on origin (loki/issue-N branches) or take a stopped holder's issue over | kept; stored-run check not run, nothing deleted for it |
-| `verify-pr` | FOLD | bun | Run a PR's checks on base and head in a container | kept; stored-run check not run, nothing deleted for it |
+| `verify-pr` | HIDE | bun | Run a PR's checks on base and head in a container | kept; stored-run check not run, nothing deleted for it |
 | `address` | HIDE | bun | Answer review comments on a Loki pull request | kept; stored-run check not run, nothing deleted for it |
 | `runner` | HIDE | bun | Run Loki on a machine that is always on: it takes work from the Hub and goes on after a restart | kept: new in 13.0 |
 | `app-proof` | HIDE | bun | Show that an app does what its acceptance lines say, by using the running app; the safety list before a publish | kept: new in 13.0 |
-| `answer` | FOLD | bun | Answer a BLOCKED run (it continues under the same run id), or a review question on a NOT_PROVEN run | kept; stored-run check not run, nothing deleted for it |
+| `answer` | HIDE | bun | Answer a BLOCKED run (it continues under the same run id), or a review question on a NOT_PROVEN run | kept; stored-run check not run, nothing deleted for it |
 | `engine10` | HIDE | bun | v10 engine router | kept; stored-run check not run, nothing deleted for it |
 | `internal` | HIDE | bun | Internal plumbing for the bash CLI | kept: infrastructure, not a command a person runs |
 | `completion` | HIDE | bun | Generate shell completions | kept: infrastructure, not a command a person runs |
@@ -88,7 +88,7 @@ was not run for any row, and nothing was deleted for it. A row that reads remove
 | `dashboard` | FOLD | bash | Operations UI server | kept; stored-run check not run, nothing deleted for it |
 | `mcp` | HIDE | bash | Launch the MCP server (stdio) | kept; stored-run check not run, nothing deleted for it |
 | `acp` | HIDE | bun | Run Loki as an ACP agent | kept: the one exception (plan 8.2); ported in 13.0 Core (`loki-ts/src/commands/acp.ts`; the Python agent stays runnable from the v12.1.0 tag) |
-| `pause` | FOLD | both | Pause after the current session | kept; stored-run check not run, nothing deleted for it |
+| `pause` | HIDE | both | Pause after the current session | kept; stored-run check not run, nothing deleted for it |
 | `resume` | FOLD | both | Resume a paused or interrupted run | kept; stored-run check not run, nothing deleted for it |
 | `cancel` | FOLD | both | Cancel the active Loki 10 run at the next stage boundary | kept; stored-run check not run, nothing deleted for it |
 | `why` | FOLD | bash | Explain how the last run ended | removed in the slimming release, exit 2 with a migration line |
@@ -97,18 +97,18 @@ was not run for any row, and nothing was deleted for it. A row that reads remove
 | `github` | HIDE | bash | GitHub integration | kept; stored-run check not run, nothing deleted for it |
 | `ci` | HIDE | bash | CI helpers | kept; stored-run check not run, nothing deleted for it |
 | `modernize` | HIDE | both | Code modernization | kept; stored-run check not run, nothing deleted for it |
-| `share` | FOLD | bash | Share a run | kept; stored-run check not run, nothing deleted for it |
+| `share` | REMOVED | bash | Share a run | removed, exit 2 with a migration line |
 | `export` | FOLD | bash | Export session data | kept; stored-run check not run, nothing deleted for it |
 | `notify` | FOLD | bash | Notifications | removed, exit 2 with one line (`Notices of a run need no command; loki doctor --parts names the channels, loki control notify test sends a test notice`); not removed for the stored-run check, which was not run |
 | `tour` | HIDE | bash | See a sample result | kept; stored-run check not run, nothing deleted for it |
 | `wow` | FOLD | bash | Tiny real task, or the offline sample | kept; stored-run check not run, nothing deleted for it |
-| `factory` | FOLD | bash | loki start with the autonomy policy printed | kept; stored-run check not run, nothing deleted for it |
+| `factory` | REMOVED | bash | loki start with the autonomy policy printed | removed, exit 2 with a migration line |
 | `welcome` | FOLD | bash | First-run opener | kept; stored-run check not run, nothing deleted for it |
 | `onboard` | HIDE | both | onboard pr opens one pull request that sets up loki.yaml and CODEOWNERS for Loki | kept; stored-run check not run, nothing deleted for it |
 | `setup-skill` | FOLD | bash | Install the skill symlinks | kept; stored-run check not run, nothing deleted for it |
 | `self-update` | HIDE | bash | Update Loki | kept; stored-run check not run, nothing deleted for it |
 | `secrets` | HIDE | bash | Secrets handling | kept; stored-run check not run, nothing deleted for it |
-| `api` | FOLD | bash | Dashboard HTTP API | kept; stored-run check not run, nothing deleted for it |
+| `api` | REMOVED | bash | Dashboard HTTP API | removed, exit 2 with a migration line |
 | `sandbox` | HIDE | bash | Docker sandbox | kept; stored-run check not run, nothing deleted for it |
 | `docker` | HIDE | bash | Docker helpers | kept; stored-run check not run, nothing deleted for it |
 | `preview` | FOLD | bash | Preview the built app | kept; stored-run check not run, nothing deleted for it |
@@ -141,12 +141,12 @@ was not run for any row, and nothing was deleted for it. A row that reads remove
 | `policy` | HIDE | bash | Policy decisions: check an action, approve a decision that requires approval, list approvals and decisions | kept; stored-run check not run, nothing deleted for it |
 | `heal` | HIDE | bash | Legacy healing | kept; stored-run check not run, nothing deleted for it |
 | `migrate` | REMOVED | bash | Legacy migration | removed in slim, exit 2 with a migration line |
-| `steer` | FOLD | bash | Nudge a running build | kept; stored-run check not run, nothing deleted for it |
+| `steer` | HIDE | bash | Nudge a running build | kept; stored-run check not run, nothing deleted for it |
 | `outcomes` | HIDE | bash | Outcome analytics: revert, survival and change-failure per receipt; canary {plan,record,evaluate,receipt,verify} | kept; stored-run check not run, nothing deleted for it |
 | `checkpoint` | REMOVED | bash | Legacy checkpoints | removed in slim, exit 2 with a migration line |
 | `demo` | FOLD | bash | Build the sample todo app | kept; stored-run check not run, nothing deleted for it |
-| `run` | FOLD | bash | Deprecated alias of start | kept; stored-run check not run, nothing deleted for it |
-| `serve` | FOLD | bash | Deprecated alias of api start | kept; stored-run check not run, nothing deleted for it |
+| `run` | REMOVED | bash | Deprecated alias of start | removed, exit 2 with a migration line |
+| `serve` | REMOVED | bash | Deprecated alias of api start | removed, exit 2 with a migration line |
 
 ## 13.1: the old verifiers (`verify.sh` in autonomy, `proof-verify.py` and `fast_verify.py` in autonomy/lib)
 

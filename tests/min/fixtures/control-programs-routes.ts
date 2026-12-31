@@ -466,6 +466,15 @@ await leg("P6d an overdue reading waits for a new one without reading as missed,
   eq([rehearsal.reading_due_at, rehearsal.last.rehearsal], [undefined, true], "a rehearsal is labelled and never due");
 });
 
+await leg("P6g the card of an overdue reading claims a miss only when the last value missed, with no open breach returned", async () => {
+  const { goalWaits } = await import(join(CP, "server/routes/work.ts")), ended = new Date(Date.now() - 7_200_000).toISOString();
+  const card = (value: number) => goalWaits({ repo: "card", program_id: "a".repeat(16), state: "finished", outcome_required: true, ledger: { outcome: { observation: "stale",
+    metric: "errors", target: 0, direction: "decrease", window_seconds: 3600, measurement: { scope: "deployment", environment: "staging", sha256: "a".repeat(64), value,
+      ended_at: ended, observed_at: ended, expires_at: ended } } } } as any).map((w: any) => w.why);
+  eq(card(0), ["A new outcome reading is due. The last one no longer counts."], "met: nothing about a miss");
+  eq(card(1), ["A new outcome reading is due. The last one missed the target and no longer counts."], "missed: the card says so");
+});
+
 await leg("P6e Needs you holds one reading card for an overdue production reading and counts it; with an open miss the miss card alone", async () => {
   const W = await import(join(CP, "server/routes/work.ts"));
   const d = folder("due/shop"), p = goalIn(d, "Cut order errors."), goal_sha256 = p.rec.spec_sha256; edit(p, { complete: true }); register([d]);

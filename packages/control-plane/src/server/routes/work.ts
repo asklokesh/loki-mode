@@ -26,7 +26,7 @@ import { covers, heldTo, within, type View } from "../../db/company.ts";
 import { AUTHORITY_ACTOR, orgRepos, ownerOrg, startRight, tenantOf, type ScopedActor } from "../../db/tenancy.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
-import { displayLabel, holdClassOf, WORDS_PR_NEXT } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
+import { displayLabel, holdClassOf, isSignInStep, WORDS_PR_NEXT } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { readResult } from "../integrity.ts";
 import { answerStands } from "../answers.ts";
 import { appsDir, childEnv } from "../spawn.ts";
@@ -38,7 +38,7 @@ import { goalAssignmentProgress, hasLeaseEpoch, hasStartReceipts, hubQueues, loc
 import { canStart } from "./start.ts";
 import { folderSources } from "./workspace.ts";
 import { dirHeld, folderCount, heldFor, resultLines, shownOf, storyOf, whoOf, type PrOfWork, type ResultLines } from "../result_lines.ts";
-import { actionsOf, deliveryNeeds, deliveryRepos, heldDeployNeeds, hostAsk, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
+import { actionsOf, deliveriesRead, deliveryNeeds, deliveryRepos, heldDeployNeeds, hostAsk, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
 import { wideNeeds } from "./wide.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { proofMissing, proofSaid, toldBy, sigOf, type SigState, everyRow, INDEX_PAGE_MAX, indexFacets, PROOFS, queryIndex, refreshRuns, repoCounts, runsOfPieces, untitled, SORTS, STATES, syncWork, waitingRows, fromQueue, type IndexQuery, type IndexRow } from "../work_index.ts";
@@ -144,11 +144,11 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
   if (v.startsWith("SPEC_CONFLICT")) return { bucket: "needs", waiting: { on: "answer", why: "Loki has one question for you." } };
   if (a.hasPr && a.pr === "merged") return { bucket: "delivered", waiting: null };
   if (a.hasPr && a.pr === "closed") return { bucket: "history", waiting: null };
-  if (a.distrusted && who === "you" && !isSignIn(a.outcome)) return { bucket: "needs", waiting: { on: "check", why: DISTRUSTED_SAY } };
+  if (a.distrusted && who === "you" && !isSignInStep(a.outcome)) return { bucket: "needs", waiting: { on: "check", why: DISTRUSTED_SAY } };
   if (who === "you" && a.hasPr) return { bucket: "needs", waiting: { on: "review", why: a.pr ? (a.checks && (a.checks.red.length || a.checks.running.length) ? checkSay(a.checks) : "Review and merge the pull request.") : "The Hub has not read its pull request from GitHub yet. Look at it there to see whether it still needs you." } };
   const asks = a.outcome?.asks_host as { name?: unknown; host?: unknown } | undefined;
   if (typeof asks?.host === "string") return { bucket: "needs", waiting: { on: "start_again", why: `${String(asks.name)} can go on with it once a person says yes to sending the code to ${asks.host}.` } };
-  if (isSignIn(a.outcome)) return { bucket: "needs", waiting: { on: "start_again", why: "Your AI provider did not take the sign-in. Sign in again or add credit, then start it again." } };
+  if (isSignInStep(a.outcome)) return { bucket: "needs", waiting: { on: "start_again", why: "Your AI provider did not take the sign-in. Sign in again or add credit, then start it again." } };
   if (who === "you") return { bucket: "needs", waiting: { on: "decide", why: "The run left items that need a decision." } };
   if (who === "loki" && a.words && a.hasPr && !String(a.outcome?.command ?? "").startsWith("loki start --resume")) return { bucket: "needs", waiting: a.distrusted ? { on: "check", why: DISTRUSTED_SAY } : { on: "start_again", why: `${WORDS_PR_NEXT}.` } };
   if (who === "loki") return { bucket: "needs", waiting: { on: "start_again", why: LOKIS_TURN } };
@@ -162,9 +162,6 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
 
 /** Said of work Loki can go on with. A run whose own next step says another run would not help is told by that step instead (listWork). */
 const LOKIS_TURN = "Loki's turn. Start it again; it works on what is left.";
-/** The command the engine names when the AI provider refused the sign-in (hold_labels.ts nextOfRun): only a person can take it. */
-/** The step is a sign-in with the AI provider: the run's provider has its own command (engine10 hold_labels.ts), or none when it reads an API key. */
-export const isSignIn = (l: { command?: unknown; next?: unknown } | null | undefined): boolean => l?.command === "claude auth login" || l?.command === "opencode auth login" || (!l?.command && typeof l?.next === "string" && l.next.startsWith("Sign in or add credit"));
 /** One thing a goal waits for. kind question: asked in words (a part's question carries its run); approval: lines Loki proposes to drop; hold: a stop that needs a person elsewhere. */
 export interface GoalWait { id: string; kind: "question" | "approval" | "hold" | "plan" | "outcome"; why: string; asked: string | null; run_id: string | null; lines: string[]; /** when it asked; null when only the run it belongs to can say, or nothing does */ since: string | null }
 const goalText = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);
@@ -231,7 +228,7 @@ export function afterQueue(lines: ResultLines | null, q: QueueEnd | null): Resul
 
 /** The run's own lines once a person marked it as not trusted: written before that, they may still say to merge it. The turn of a run Loki starts again stays Loki's. Pure. */
 export const afterMark = (lines: ResultLines | null, distrusted: boolean): ResultLines | null =>
-  !lines || !distrusted || lines.who !== "you" || isSignIn(lines) ? lines : { ...lines, next: DISTRUSTED_SAY.replace(/\.$/, ""), command: null, nothing: false };
+  !lines || !distrusted || lines.who !== "you" || isSignInStep(lines) ? lines : { ...lines, next: DISTRUSTED_SAY.replace(/\.$/, ""), command: null, nothing: false };
 
 /** What can work when nobody can start the run again from this Hub (gone: cannotStartAgain), with no final full stop. Pure. */
 export const goneNext = (gone: string): string =>
@@ -742,7 +739,7 @@ export function listWork(db: Db, q: WorkQuery) {
       ...(issue?.repositoryIssue ? { issue_host: issue.host } : {}),
       label: l.label, reason: l.reason, lowered: parseRun(shown).lowered, holds: l.holds, bucket: w.bucket, waiting: w.waiting?.why === LOKIS_TURN && lines && !lines.can_rerun ? { on: w.waiting.on, why: goalSentence(lines.next) } : w.waiting, queue, ack: w.ack, odd: w.odd, app: w.app, trust: w.trust, lines, attempts: w.list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? r6((costs as number[]).reduce((a, b) => a + b, 0)) : null,
-      pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
+      pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null, merged_at: pr?.merged_at ?? null } : null,
       shown: { source_id: shown.sourceId, run_id: shown.runId },
       latest: {
         source_id: latest.sourceId, run_id: latest.runId, status: lp.status, current_stage: latest.endedAt ? null : liveInfo(stageEvs.get(keyOf(latest)) ?? []).current_stage,
@@ -1089,7 +1086,7 @@ export function mount(ctx: RouteCtx): void {
     const first = !q.cursor, checking = first && readPrs(c);
     return c.json({ checking, states: a.states, total: a.total, next_cursor: a.next_cursor, hidden: { count: a.hidden }, work, ...(first ? { facets: indexFacets(db, asked.view) } : {}), ...overlapsOf(c, asked.view, q.cursor), caps: capsOf(c, null) });
   };
-  app.get("/v1/work", (c) => {
+  app.get("/v1/work", async (c) => {
     const q = c.req.query();
     // a person asking for a repository outside what they may see is told what they are told for one that does not exist: a list of zeros would read as their own, empty
     const who = currentActor();
@@ -1106,6 +1103,7 @@ export function mount(ctx: RouteCtx): void {
     const view = asked.view, checking = !q.cursor && readPrs(c);
     const held = view || !ownerHere(ctx, c) ? [] : heldDeployNeeds(ctx).map((n) => n.repo ?? "");
     // a list asked for by organisation or company holds work only, as the company page counts it
+    if (!c.req.query("org") && !c.req.query("company")) await deliveriesRead(ctx);
     const jobs = c.req.query("org") || c.req.query("company") ? [] : [...jobRepos(ctx.jobs?.needs(c) ?? []), ...wideRepos(wideNeeds(ctx, currentActor())), ...deliveryRepos(deliveryNeeds(ctx))];
     const goals = view ? [] : goalsSeenBy(ctx, c), parts = new Set(goalPieces(goals));
     syncWork(db);

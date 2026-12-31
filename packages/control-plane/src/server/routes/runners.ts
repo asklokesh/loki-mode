@@ -15,6 +15,7 @@ import { currentActor } from "../actor.ts";
 import { isLoopbackHost } from "../auth.ts";
 import { recomputeLegacy } from "../runs.ts";
 import type { RouteCtx } from "./index.ts";
+import { hubVersion } from "../repos.ts";
 import { doingReader } from "./work.ts";
 import { originOk } from "./start.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -91,6 +92,8 @@ export const stateOf = (lastHeard: string, now: Date): State => {
 const cleanName = (s: string): string => s.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80);
 const ver = (v: string | null): [number, number, number] | null => { const m = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})/.exec(v ?? ""); return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null; };
 const older = (a: [number, number, number], b: [number, number, number]): boolean => a[0] !== b[0] ? a[0] < b[0] : a[1] !== b[1] ? a[1] < b[1] : a[2] < b[2];
+/** Whether version a is older than b; false when either cannot be read. */
+export const olderThan = (a: string | null, b: string | null): boolean => { const x = ver(a), y = ver(b); return !!x && !!y && older(x, y); };
 const intIn = (v: unknown, lo: number, hi: number): number | null | undefined => v === undefined || v === null ? undefined : Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi ? (v as number) : null;
 
 /** The changes of what runners wait for, oldest first, kept in the audit list. org is as in the runners table: '' for the owner's. */
@@ -284,7 +287,7 @@ export function listRunners(sqlite: Database, db: RouteCtx["db"], o: { now?: Dat
     out.push({ id: `source:${src}`, name: UNNAMED, kind: "unknown", version: null, running: g.running, capacity: null, holding: null, last_heard_at: at, state: stateOf(at, now), version_behind: false, identity: "none", source: src, where: null, pool: null, ...shape(g) });
   }
   for (const r of out) if (r.state === "gone") { r.running = 0; r.work_now = []; r.waits = null; r.waits_since = null; } // a gone row never counts running work (a run killed without run.completed stays "open" forever)
-  let newest: [number, number, number] | null = null;
+  let newest = ver(hubVersion()); // the Hub's own version counts: a lone worker behind the Hub is not current
   for (const r of out) { const v = ver(r.version); if (v && (!newest || older(newest, v))) newest = v; }
   if (newest) for (const r of out) { const v = ver(r.version); r.version_behind = !!v && older(v, newest); }
   const f = o.filter ?? {}, q = (f.q ?? "").trim().toLowerCase(), showGone = !!f.include_gone || f.state === "gone";

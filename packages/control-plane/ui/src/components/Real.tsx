@@ -17,7 +17,10 @@ const shownBy = (r: RealRow): string => (r.state === "none" ? "Not built" : `${E
 
 export function Real() {
   const route = useRoute(), open = route.query?.["open"] ?? null;
-  const [find, setFind] = useState(""), [state, setState] = useState<string[]>([]), [shut, setShut] = useState<Record<string, boolean>>({ "Features in the release notes": true });
+  const [shut, setShut] = useState<Record<string, boolean>>({ "Features in the release notes": true });
+  const set = (x: Record<string, string | null>): void => setQuery({ ...route.query, ...x });
+  const find = route.query?.["q"] ?? "", state = route.query?.["state"] ? [route.query["state"]] : [];
+  const setFind = (v: string): void => set({ q: v || null }), setState = (v: string[]): void => set({ state: v[0] ?? null });
   const q = find.trim().toLowerCase();
   const rows = LINES.filter((r) => (!q || r.part.toLowerCase().includes(q)) && (!state.length || state.includes(r.state)));
   const groups: Group<Line>[] = SECTIONS.map(([section]) => { const rs = rows.filter((r) => r.section === section); return { id: section, label: section, count: rs.length, rows: rs, fold: { open: !shut[section] || !!q || state.length > 0, onToggle: () => setShut({ ...shut, [section]: !shut[section] }) } }; }).filter((g) => g.count > 0);
@@ -31,10 +34,10 @@ export function Real() {
   const phone = usePhone(), folded = phone ? groups.filter((g) => g.fold && !g.fold.open).map((g) => g.id) : [];
   return (
     <>
-      <PageHead title="Release evidence" facts={<span>Evidence recorded for this release. Open a part to see its basis and how to reach it.</span>} />
+      <PageHead title="What is real today" facts={<span>Evidence recorded for this release. Open a part to see its basis and how to reach it.</span>} />
       <FilterBar search={{ value: find, onChange: setFind, placeholder: "Search in list" }}
         filters={[{ key: "state", label: "State", options: (Object.keys(WORD) as (keyof typeof WORD)[]).map((v) => ({ value: v, label: WORD[v] })), value: state, onChange: setState }]} />
-      <DataTable label="Release evidence" columns={cols} rows={rows} groups={groups.filter((g) => !folded.includes(g.id))} rowId={(r) => r.id} openId={open} onPeek={(r) => setQuery({ ...route.query, open: r.id })} flush wrap
+      <DataTable label="What is real today" columns={cols} rows={rows} groups={groups.filter((g) => !folded.includes(g.id))} rowId={(r) => r.id} openId={open} onPeek={(r) => setQuery({ ...route.query, open: r.id })} flush wrap
         summary={(r) => ({ title: r.part, facts: shownBy(r), right: <StateWord word={WORD[r.state]} weight={r.state === "live" ? undefined : "quiet"} /> })}
         empty={<Empty icon="search" title="No part matches">Try fewer letters, or clear the state filter.</Empty>} />
       {phone && !q && !state.length ? groups.map((g) => <span key={g.id} className="lk-tap"><Fold label={g.label} count={g.count} open={g.fold!.open} onToggle={g.fold!.onToggle} /></span>) : null}

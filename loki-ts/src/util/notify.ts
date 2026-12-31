@@ -14,7 +14,7 @@ export interface Notifier { readonly channel: string; address(env: NodeJS.Proces
 export interface NoticeRecord { channel: string; outcome: Delivery; note: string; at: string; stand_in: boolean }
 
 /** The Hub names its pages after the # (#needs/answer), so that part stays when it is a page of the Hub and is dropped when it is anything else. */
-const PAGE = /^#(needs|work|repos?|deploys|montrics|settings|runs?|goal)(\/[A-Za-z0-9_.:-]+)*(\?run=[A-Za-z0-9_.:%~-]+\/[A-Za-z0-9_.:%~-]+)?$/;
+const PAGE = /^#(needs|work|repos?|deploys|montrics|settings|runs?|goal)(\/[A-Za-z0-9_.:-]+)*(\?run=[A-Za-z0-9_.:%~-]+\/[A-Za-z0-9_.:%~-]+|\?proposal=[A-Za-z0-9_-]+)?$/;
 /** The Hub page address and nothing else: no user, no query, no other fragment. A link that is not http or https is dropped. */
 export function cleanLink(link: string | null | undefined): string | null {
   if (!link) return null;

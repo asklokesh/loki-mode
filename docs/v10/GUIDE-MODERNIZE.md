@@ -6,8 +6,7 @@ and calls the slice **proven equal** only when the new code does the same on
 every recorded test. A proven slice is switched over on one deploy target at a
 time, and can be switched back.
 
-Nobody has moved a real system with it yet. What is shown so far comes from
-`tests/min/transform.sh`: made-up systems and stand-in builders.
+Nobody has moved a real system with it yet.
 
 ## A first look, free
 
@@ -24,27 +23,11 @@ changes nothing and calls no model.
 - **The slices,** in the order they can be moved, and what stays as it is with
   the reason.
 
-This is the start of the output for docutils 0.22.4, a public Python package
-first released in 2002 (204 files):
-
-```
-Inventory of commit 88c792c7ef5b, read 2026-12-21T21:52:21.340Z
-204 files: Python 129, JavaScript 1
-Units: 121 (41148 lines)
-Entry points: 13
-  docutils/__main__.py (script: /usr/bin/env python3)
-  docutils/examples.py (main)
-  and 11 more
-Data stores: 0
-Slices: 30
-Left as it is: 90 unit(s)
-```
-
-`loki modernize <repo> --assess` gives that first look with a size for each
-part. Loki also reads ABAP (abapGit), mainframe source (COBOL, copybooks, JCL),
-Salesforce (DX source) and database code in SQL files as systems of their own,
-naming what it could not read in them; it reads only and changes nothing. It
-does not size ABAP, Apex or SQL files as parts.
+`loki modernize <repo> --assess` gives that first look with an expected figure
+for each part. Both also read ABAP (abapGit), mainframe source (COBOL,
+copybooks, JCL), Salesforce (DX source) and SQL files as systems of their own,
+name what depends on what and what was not read, and change nothing in them.
+ABAP, Apex and SQL files get no figure as parts.
 
 ## The whole move
 
@@ -215,7 +198,8 @@ nothing could start.
 
 `loki modernize edge record --old <address> --port N` passes your requests to the
 old service and keeps its answers. `edge replay --new <address>` sends the same
-requests to the new one and says how many answers are the same.
+requests to the new one and says how many answers are the same. `edge show`
+prints the recording and the last replay.
 
 - A GET is asked twice while it is recorded. A JSON field that differs between
   the two old answers, a time or an id, is named under the count and not compared;
@@ -223,6 +207,13 @@ requests to the new one and says how many answers are the same.
   a recording made before.
 - A text or page that changes on every request is reported as a difference.
 - `--header "Name: value"` on the replay is sent with every request and kept nowhere.
+
+## Old and new in a test region
+
+`loki modernize region compare --cases FILE --stand-in DIR` compares recorded
+cases on the old and new code and exits 0 only when they are equal; `region check
+--stand-in DIR` checks the runner. Only a stand-in exists (`region.json`,
+`old.jsonl` and `new.jsonl` in DIR): no real region is called.
 
 ## What it did before
 

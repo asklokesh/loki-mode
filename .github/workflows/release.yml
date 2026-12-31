@@ -17,8 +17,8 @@ name: Release
 #   publish-mcp-registry         server.json to the MCP registry (GitHub OIDC) once npm serves the version; continue-on-error
 #   smoke-channels               once every publish job has ended: each channel serves this version and what it serves starts (scripts/smoke-channels.sh);
 #                                nothing waits on it, and a red one names the channel that does not
-# Tests, the PR fast tier, nightly, security audit, smoke and SDK-freshness
-# workflows were deleted: run them locally (bash scripts/local-ci.sh). Every publish job is idempotent on
+# This workflow runs no test suite, and none runs on a push or a pull request: run it locally
+# (bash scripts/local-ci.sh) or start test.yml ("Full test round") by hand. Every publish job is idempotent on
 # rerun; npm is never unpublished (npm deprecate is allowed).
 
 on:
@@ -567,7 +567,8 @@ jobs:
           # Runtime-read files only (the tests/detect-*.sh quality-gate detectors, sandbox verify, queue governor); no test suites.
           mkdir -p release/loki-mode/tests release/loki-mode/scripts
           cp tests/detect-*.sh release/loki-mode/tests/
-          cp -r scripts/vpr-pytest-boot scripts/verify-pr-sandbox.sh scripts/usage-governor.py release/loki-mode/scripts/
+          cp -r scripts/vpr-pytest-boot scripts/verify-pr-sandbox.sh scripts/usage-governor.py scripts/sync-to-vibe-kanban.sh release/loki-mode/scripts/
+          mkdir -p release/loki-mode/docs && cp docs/loki.yaml.example release/loki-mode/docs/
           test -f release/loki-mode/tests/detect-mock-problems.sh
           (cd release && zip -qr "loki-mode-claude-code-${V}.zip" loki-mode && tar -czf "loki-mode-claude-code-${V}.tar.gz" loki-mode)
           # The loki-seal plugin alone, attached at creation for the same reason as the brew asset below.
@@ -701,8 +702,9 @@ jobs:
 
   # Hashes the release's brew asset, so it runs after the GitHub Release.
   update-homebrew:
-    needs: release
-    if: needs.release.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.force_republish == 'true')
+    needs: [release, pack-npm]
+    # !cancelled(): a failed image build above must not skip this once the release exists (a rerun would find it and skip again).
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.pack-npm.result == 'success' && (needs.release.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.force_republish == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -724,6 +726,7 @@ jobs:
             echo "formula stays: ${line}" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          [ "$rc" -eq 0 ] || { echo "ERROR: the release tags could not be read; the formula was not written"; exit 1; }
           ASSET="loki-mode-${VERSION}.tar.gz"
           gh release download "v${VERSION}" --repo asklokesh/loki-mode --pattern "${ASSET}" --dir "$RUNNER_TEMP" --clobber
           file "${RUNNER_TEMP}/${ASSET}" | grep -q 'gzip compressed' || { echo "ERROR: asset is not a gzip tarball"; exit 1; }
@@ -743,8 +746,9 @@ jobs:
   # release. A release whose plugin manifest is not at the release version, whose tarball cannot be attached or whose marketplace install does not
   # land at the release version fails here (no continue-on-error): the plugin a person installs must be the one the release notes describe.
   publish-plugin:
-    needs: release
-    if: needs.release.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.force_republish == 'true')
+    needs: [release, pack-npm]
+    # !cancelled(): a failed image build above must not skip this once the release exists (a rerun would find it and skip again).
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.pack-npm.result == 'success' && (needs.release.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.force_republish == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -787,8 +791,9 @@ jobs:
           printf '{"session_id":"smoke","cwd":"%s","stop_hook_active":false}' "$REPO" | node "$BIN" stop | grep -q 'loki-seal:'
 
   notify-slack:
-    needs: release
-    if: needs.release.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.force_republish == 'true')
+    needs: [release, pack-npm]
+    # !cancelled(): a failed image build above must not skip this once the release exists (a rerun would find it and skip again).
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.pack-npm.result == 'success' && (needs.release.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.force_republish == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -830,7 +835,7 @@ jobs:
           ]}
           json.dump(payload, open(sys.argv[2], 'w'))
           PY
-          curl -s -X POST "$SLACK_WEBHOOK_URL" -H 'Content-type: application/json' -d @"$RUNNER_TEMP/slack-payload.json"
+          curl -sS --fail -X POST "$SLACK_WEBHOOK_URL" -H 'Content-type: application/json' -d @"$RUNNER_TEMP/slack-payload.json"
           echo "Slack notification sent for ${VERSION_FOR_SLACK}"
 
   # Idempotent (--skip-existing), so it needs nothing and starts at t=0.

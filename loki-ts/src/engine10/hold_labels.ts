@@ -8,7 +8,7 @@ import { homedir, userInfo } from "node:os";
 import { openItems, withoutOwnLead } from "./closure.ts";
 import { READER_LINE_LEAD, READER_SAYS } from "./quoted.ts";
 import { conflictReasonOf, onlyUnmetered, questionOf } from "./events.ts";
-import { budgetHold, currentAttempt, outcomeOf, noModelOf, noModelSay, notOpenedWhy, prFailureOf, pushByHand, reasonOf, usageLimitOfRun, type NoModel, type Outcome, type PrFailure } from "./output.ts";
+import { checkedWords, holdsForWords, budgetHold, currentAttempt, outcomeOf, noModelOf, noModelSay, notOpenedWhy, prFailureOf, pushByHand, reasonOf, usageLimitOfRun, type NoModel, type Outcome, type PrFailure } from "./output.ts";
 import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
 import type { BlameLayer } from "../metrics/blame.ts";
 import { atomicWriteJson } from "../util/atomic.ts";
@@ -554,7 +554,7 @@ export function readMergeState(runDir: string): unknown { return readReceiptJson
 /** F1's open note when the branch conflicts with its target ("does not merge into main: conflicts in a.ts, b.ts"): work incomplete, matched before the open-note rule. */
 export const NO_MERGE_NOTE = "does not merge into ";
 /** The pull-request-scope reasons seal holds as open notes (util/base_guard.ts prScope): the same item displayLabel adds from the pr_scope fact, matched before the open-note rule. */
-export const PR_SCOPE_NOTE = /^the (pull request would merge \d+ files? the label did not measure|pull request into \S+ would not hold what the label measured|pull request target \S+ could not be read|run recorded no base commit, so what the pull request would merge)/;
+export const PR_SCOPE_NOTE = /^the (pull request would merge \d+ files? the label did not measure|pull request into \S+ would not hold what the label measured|pull request target \S+ could not be read|pull request target \S+ moved from|run recorded no base commit, so what the pull request would merge)/;
 /** The not_proven line an older seal wrote for a reviewer flag that starts with DEFECT (util/label_gate.ts reads the same shape). */
 const OLD_DEFECT_NOTE = /^cross-review (?:flag|block) \([^)]*\):\s*\**DEFECT\b/;
 type Ev = { type: string; stage?: string | null; ts?: string; data: Record<string, unknown> };
@@ -579,6 +579,8 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
   const reread = receipt && stored === "VERIFIED" ? readVerdict(receipt) : null, lowered = reread !== null && reread.verdict !== "VERIFIED", byDefect = lowered && reread!.why !== null && reread!.why.startsWith(DEFECT_OPEN_LEAD);
   const verdict = lowered ? currentLabel(reread!.verdict) : stored, defects = receipt ? defectsIn(receipt) : [];
   const sealedBy = typeof receipt?.["loki_version"] === "string" && receipt["loki_version"] ? ` by Loki ${receipt["loki_version"]}` : "";
+  // The pull request step's own holds reach the run's last event, not a stage record, on a live run: they are read from there, so no later reading gives the label back.
+  const openedUnder = [events.findLast((e) => e.type === "pr.recheck")?.data["held"], ...arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])].find((l): l is string => typeof l === "string" && PR_SCOPE_NOTE.test(l));
   const prUrl = typeof pr?.["pr_url"] === "string" ? pr["pr_url"] : events.findLast((e) => e.type === "pr.opened")?.data["url"];
   const bm = branchMergesOf(mergeState, receipt), target = bm.target ?? (receipt?.["pr_base"] as { target?: unknown } | undefined)?.target;
   return {
@@ -587,7 +589,7 @@ export function displayFactsOf(events: readonly Ev[], receipt: Record<string, un
     baselineLine: typeof v?.["baseline_line"] === "string" ? (v["baseline_line"] as string) : null,
     acceptance: sessionWords(acc as { status?: unknown; line?: unknown; reason?: unknown }[] | null), proofExit: typeof pExit === "number" ? pExit : null, failingChecks: failing,
     prExists: typeof prUrl === "string" && prUrl !== "", branchMerges: bm.state, conflicts: bm.conflicts, target: typeof target === "string" ? target : null,
-    prScopeOk: scope ? scope.ok !== false : true, prScopeReason: typeof scope?.reason === "string" ? scope.reason : null, checkReasons, advice: adviceFromEvents(events), rerunHelps: !workRanOut(events),
+    prScopeOk: scope ? scope.ok !== false : openedUnder === undefined, prScopeReason: typeof scope?.reason === "string" ? scope.reason : openedUnder ?? null, checkReasons, advice: adviceFromEvents(events), rerunHelps: !workRanOut(events),
     ...((receipt?.["text_only"] ?? sealed?.["text_only"]) === true ? { textOnly: true } : {}),
     ...(defects.length ? { defects } : {}), ...(lowered ? { reread: `sealed VERIFIED${sealedBy}; reads NOT PROVEN under today's rule${byDefect ? "" : `: ${clipWords(String(reread!.why ?? ""), 200)}`}` } : {}),
     preflightStop: preflightStopOf(receipt, done("intake"), done("plan"), done("implement")), late: [...(byDefect ? openFindings(receipt).map((d) => defectItem(`${d.id}: ${d.text}`)) : lowered ? [noProofItem(String(reread!.why ?? ""))] : []), ...pushScanItems(arr(events.findLast((e) => e.type === "run.completed")?.data["not_proven"])), ...lastCheckItems(last)],
@@ -668,6 +670,8 @@ export interface RunResult {
   pages_seen?: string[]; // what a changed page shows and did not before: named, never a hold
   asks_host?: { name: string; host: string }; // the run stopped because this model or agent needs a person's yes for its host
   not_opened?: string; // why there is no pull request, when nothing was wrong: the run changed nothing
+  checked?: string; // whether a review ran and what proved the change (output.ts checkedWords)
+  holds_for?: string; // the head and target a VERIFIED label holds for
 }
 /** Whether the record says a person stopped the run: a name, a stop that was asked for, or Ctrl-C. Another signal alone can be the machine's. */
 function personStopped(events: readonly EventEnvelope[]): boolean {
@@ -716,6 +720,15 @@ function deadSessionItem(events: readonly EventEnvelope[]): (DisplayItem & { cau
   return { kind: "model session failed", class: "work", what, file: null, todo: "", raw: `model session failed: ${what}`, cause: "environment" };
 }
 const stopOf = (events: readonly EventEnvelope[]): string | null => { const x = currentAttempt(events).findLast((e) => e.type === "escalated")?.data["stop"]; return typeof x === "string" ? x : null; };
+const SIGN_IN_SAY = "Sign in or add credit";
+/** True for a run whose step is signInNext's, whichever agent it used: some agents have no one command, so the words are read too. */
+export const isSignInStep = (o: { command?: unknown; next?: unknown } | null | undefined): boolean => o?.command === "claude auth login" || o?.command === "opencode auth login" || (typeof o?.next === "string" && o.next.startsWith(SIGN_IN_SAY));
+/** The step after a refused sign-in or an empty account, in the words of the agent the run used. */
+export function signInNext(provider: string): { say: string; command: string | null } {
+  if (provider === "claude") return { say: `${SIGN_IN_SAY}, then start it again`, command: "claude auth login" };
+  const fix = provider === "opencode" ? "opencode auth login, or export OPENROUTER_API_KEY" : provider === "codex" ? "check OPENAI_API_KEY" : provider === "gemini" ? "check GEMINI_API_KEY" : "loki doctor says how";
+  return { say: `${SIGN_IN_SAY} for ${provider} (${fix}), then start it again`, command: provider === "opencode" ? "opencode auth login" : null };
+}
 /** Whose turn it is and the one step they take. Exactly one command, or none when the step is a person's reading. */
 function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: string | null; dirty: boolean /* the start refused a folder with uncommitted edits */; items: readonly DisplayItem[]; pr: boolean; draft: boolean; unopened: PrFailure | null; branch: string | null; ref: string | null; waiting: boolean; prBranch: string | null /* the branch of the pull request this run goes on with */; signIn: boolean /* the repository is on GitHub and nobody was signed in, so no pull request could be opened */; hostOff: boolean /* it is on another code host that gave no way to open one */; ranOut: boolean /* the run tried every step it could and none moved the work */; noModel: NoModel | null; provider: string /* the run's own, from run.started */; say?: string }): Pick<RunResult, "who" | "next"> {
   const you = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "you", next: { say, command } }), loki = (say: string, command: string | null = null): Pick<RunResult, "who" | "next"> => ({ who: "loki", next: { say, command } });
@@ -730,7 +743,7 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
     if (hold && hold.kind === o.stop) return you(hold.next);
   }
   if (o.stop === "cost limit" || o.stop === "time limit") return you(`Start it again${same} and a higher limit${goesOn}`, start ? `${start} ${o.stop === "cost limit" ? "--max-cost" : "--max-time"} <higher>` : null);
-  if (o.stop === "provider") return you("Sign in or add credit, then start it again", ({ claude: "claude auth login", opencode: "opencode auth login" } as Record<string, string>)[o.provider] ?? null); // another provider reads an API key: no command is made up
+  if (o.stop === "provider") { const n = signInNext(o.provider); return you(n.say, n.command); }
   if (o.stop === "stopped") return you("Start it again; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
   if (o.stop === "no end recorded") return loki("Start it again; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
   if (o.stop === "cut off") return loki(onPr ? WORDS_PR_NEXT : `Start it again${same}`, start);
@@ -824,11 +837,12 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   const label = !tampered && !short && (dl.label === DISPLAY_READY || dl.label === "NOT_PROVEN" || good) && outcome !== "BUDGET_STOP" ? dl.label : outcome;
   const step = nextOfRun({ runId: o.runId, label, ended, stop: why && why.kind !== "stopped early" && why.kind !== "not started" ? why.kind : dead ? dead.kind : why ? "other" : null, dirty: currentAttempt(ev).some((e) => e.type === "stage.failed" && e.data["blocker"] === "dirty_tracked_tree"), items: all, pr: !!pr || facts.prExists === true, draft: o.events.findLast((e) => e.type === "pr.opened")?.data["draft"] === true, unopened, branch: s(started["branch"]), ref: s(started["issue_ref"]), prBranch: s((o.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data["continued_from"] as { branch?: unknown } | undefined)?.branch), signIn: started["no_pr"] === "gh_unauthenticated", hostOff: started["no_pr"] === "host_not_ready", waiting: last === "running" && (label === "VERIFIED" || label === DISPLAY_READY), ranOut: workRanOut(o.events), noModel: noModelOf(ev), provider: s(started["provider"]) ?? "claude", ...(say ? { say } : {}) });
   const beside = label === "ALREADY_SATISFIED" && Array.isArray(facts.preflightStop?.unrun) ? (facts.preflightStop!.unrun as { check?: unknown; command?: unknown }[]).flatMap((x) => (typeof x?.check === "string" ? [{ check: clean(x.check), command: typeof x.command === "string" ? clean(x.command) : null }] : [])) : [], unmade = pr ? null : notOpenedWhy(np);
+  const checked = checkedWords(o.receipt, label), holdsFor = holdsForWords(o.receipt, label);
   return {
     v: 1, run_id: o.runId, at: done && "ts" in done ? String(done.ts) : "", label, verdict: facts.verdict, ended, cause: ended === "stopped" && why?.kind === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
     done: say ? clean(dl.reason ?? "") || null : tampered ? null : left.some((i) => i.kind === MISSING_SCRIPT) ? "Loki could not verify the requirements independently" : doneOf(facts.acceptance ?? lastProofRows(o.events), PROVEN_LABELS.includes(label)), left, who: step.who, next: { command: step.next.command === null ? null : clean(step.next.command), say: clean(step.next.say) },
     pr_url: pr, tree: s(o.receipt?.["tree"]), cost_usd: typeof end["cost_usd"] === "number" && !(end["cost_usd"] === 0 && onlyUnmetered(ev)) ? end["cost_usd"] : null,
-    ...(Array.isArray(o.receipt?.["pages_seen"]) ? { pages_seen: (o.receipt["pages_seen"] as unknown[]).map((x) => clean(String(x))) } : {}), ...(beside.length ? { unrun: beside } : {}), ...(noModelOf(ev)?.asks && all.some((i) => i.kind === NEEDS_YES) ? { asks_host: noModelOf(ev)!.asks! } : {}), ...(unmade ? { not_opened: unmade } : {}),
+    ...(Array.isArray(o.receipt?.["pages_seen"]) ? { pages_seen: (o.receipt["pages_seen"] as unknown[]).map((x) => clean(String(x))) } : {}), ...(beside.length ? { unrun: beside } : {}), ...(noModelOf(ev)?.asks && all.some((i) => i.kind === NEEDS_YES) ? { asks_host: noModelOf(ev)!.asks! } : {}), ...(unmade ? { not_opened: unmade } : {}), ...(checked ? { checked: clean(checked) } : {}), ...(holdsFor ? { holds_for: clean(holdsFor) } : {}),
   };
 }
 const cleanBasis = (b: HoldBasis, clean: (t: string) => string): HoldBasis => b.check !== undefined ? { check: clean(plainWords(b.check)) } : b;

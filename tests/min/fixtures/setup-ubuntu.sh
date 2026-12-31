@@ -18,7 +18,9 @@ BASE_COMMIT=67eaf6a71ef479e5f0de9ddf7556cf9dcd76eb5a # policy.sh reads this comm
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y git curl ca-certificates jq openssl perl ruby procps lsof unzip zip xz-utils util-linux \
-    python3 python3-pytest python3-venv python3-pip python3-packaging python3-setuptools build-essential golang-go cargo rustc postgresql
+    python3 python3-pytest python3-venv python3-pip python3-packaging python3-setuptools build-essential golang-go cargo-1.85 rustc-1.85 postgresql
+# The unversioned cargo package is 1.75, which cannot read a version 4 Cargo.lock (the h2h Rust tasks).
+for tool in cargo rustc rustdoc; do ln -sfn "/usr/lib/rust-1.85/bin/$tool" "/usr/local/bin/$tool"; done
 
 cache=/var/cache/loki-ci
 mkdir -p "$cache" /opt/loki-ci/bun /opt/loki-ci/node
@@ -45,7 +47,10 @@ apt-get install -y "$cache/chrome.deb"
 
 id "$CI_USER" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$CI_USER"
 chown -R "$CI_USER" "$ROOT"
-as_ci() { runuser -u "$CI_USER" -- env HOME="/home/$CI_USER" PATH="$PATH" "$@"; }
+# GitHub's machines name the runner user's folders for every login; Chrome cannot write there.
+XDG="XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_RUNTIME_DIR"
+# shellcheck disable=SC2086
+as_ci() { (unset $XDG; exec runuser -u "$CI_USER" -- env HOME="/home/$CI_USER" PATH="$PATH" "$@"); }
 
 as_ci git -C "$ROOT" cat-file -e "$BASE_COMMIT^{commit}" 2>/dev/null || as_ci git -C "$ROOT" fetch --depth=1 origin "$BASE_COMMIT"
 
@@ -59,7 +64,7 @@ as_ci bun install --cwd "$ROOT/packages/github-app" --frozen-lockfile --ignore-s
 pg_bin=""
 for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && pg_bin="$d"; done
 [ -n "$pg_bin" ] || { echo "setup-ubuntu: no initdb found" >&2; exit 1; }
-printf 'export PATH="%s:$PATH"\nexport USER=%s\n' "$pg_bin" "$CI_USER" >/etc/loki-ci.env
+printf 'export PATH="%s:$PATH"\nexport USER=%s\nunset %s\n' "$pg_bin" "$CI_USER" "$XDG" >/etc/loki-ci.env
 
 # Where the container forbids Chrome its own sandbox, Loki's browser driver needs a wrapper that says so.
 if ! as_ci timeout 60 google-chrome --headless=new --dump-dom about:blank >/dev/null 2>&1; then

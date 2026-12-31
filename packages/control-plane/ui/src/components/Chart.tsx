@@ -121,7 +121,7 @@ export function Bars({ items, onOpen, aria }: { items: readonly BarItem[]; onOpe
   return (
     <div className="lk-hbars" role="group" aria-label={aria} data-testid="bars">
       {items.map((x) => (
-        <button key={x.key} type="button" onClick={() => onOpen(x.rows)} aria-label={`${x.label}: ${x.text}. Show the rows`}>
+        <button key={x.key} type="button" onClick={() => onOpen(x.rows)} aria-label={`${x.label}${x.note ? ` ${x.note}` : ""}: ${x.text}. Show the rows`}>
           <span><span className="lk-name">{x.label}{x.note ? <> <span className="lk-f3">{x.note}</span></> : null}</span><span className="lk-track"><span className="lk-fill" style={vars({ "--w": (x.n / tall) * 100 })} /></span></span>
           <span className="lk-sm lk-f2">{x.text}</span>
         </button>

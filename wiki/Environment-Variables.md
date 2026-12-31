@@ -21,7 +21,7 @@ Reference for Loki Mode environment variables. The supported settings are listed
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `LOKI_DASHBOARD` | unset | `true` asks for the dashboard in a container, which then binds where the published port reaches it. `LOKI_CONTROL=0` is what turns the dashboard off |
-| `LOKI_DASHBOARD_PORT` | `57374` | Port of the removed classic FastAPI server; `loki sandbox` and `loki docker` use it as the host port for a container's dashboard. The Control Plane uses `--port` (default 47821) |
+| `LOKI_DASHBOARD_PORT` | `57374` | Port of the removed classic FastAPI server; `loki docker` uses it as the host port for a container's dashboard. The Control Plane uses `--port` (default 47821) |
 | `LOKI_DASHBOARD_HOST` | - | Not read: the Control Plane's bind address is `LOKI_CONTROL_HOST` (loopback unless set) |
 | `LOKI_DASHBOARD_CORS` | - | Not read: it belonged to the removed classic server; the Control Plane sets no CORS headers |
 | `LOKI_TLS_CERT` | - | Not read: use `LOKI_CONTROL_TLS_CERT` and `LOKI_CONTROL_TLS_KEY` on a non-loopback bind, or put a TLS proxy in front |
@@ -39,6 +39,7 @@ Reference for Loki Mode environment variables. The supported settings are listed
 | `LOKI_CONTROL_AUTOSTART` | on | `0`: `loki start` neither starts nor revives the dashboard; `loki dashboard` still does |
 | `LOKI_CONTROL_RESTART_MAX` | `5` | Crashes allowed in 10 minutes before `loki control serve` stops restarting its server; `0` never restarts |
 | `LOKI_CONTROL_RESTART_BACKOFF_MS` | `1000` | First restart delay, doubled each time up to 30 seconds |
+| `LOKI_HUB_REGION` | unset | Region of this Hub's database; organisations pinned elsewhere are refused |
 
 `loki start` brings the dashboard up when none is running. A stop (`loki control stop`, `loki dashboard stop`, Stop in Settings) is kept until the next `loki start` or `loki dashboard`. See [docs/control-plane-migration.md](https://github.com/asklokesh/loki-mode/blob/main/docs/control-plane-migration.md).
 
@@ -176,7 +177,11 @@ Removed with the legacy loop: nothing reads `LOKI_PARALLEL_MODE`, `LOKI_MAX_WORK
 
 ## GitHub Integration
 
-These belonged to the removed legacy loop. `loki github status` still prints some of them; a `loki start` run does not act on them. A config file that sets one is told it is ignored.
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LOKI_GITHUB_ACCESS` | unset | `repo` refuses a run when the sign-in is known to reach beyond the repository, or its reach cannot be read; a fine-grained token states none and is not refused |
+
+The variables below belonged to the removed legacy loop. `loki github status` still prints some of them; a `loki start` run does not act on them. A config file that sets one is told it is ignored.
 
 | Variable | Default | Description |
 |----------|---------|-------------|

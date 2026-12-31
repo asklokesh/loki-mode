@@ -425,8 +425,7 @@ export class Knowledge {
 
   /** One question over every repository the asker may read, in one query. */
   private textHits(code: readonly Allowed[], q: string, limit: number): Hit[] {
-    const ids = code.map((a) => a.source.id);
-    return this.index.search.search(ids, q, limit) ?? this.index.builtIn.search(ids, q, limit) ?? [];
+    return this.index.find(code.map((a) => a.source.id), q, limit);
   }
 
   private symbolHits(what: "symbol" | "references", code: readonly Allowed[], name: string, limit: number): Hit[] {
