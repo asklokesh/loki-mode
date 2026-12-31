@@ -873,6 +873,23 @@ await leg("1003 pages: each admin page draws what it changes in plain words; an 
   has(audit({ records: [record], next_cursor: "x", facets }, { person: "mia" }), ["mia", "run.start", "s/e10-1", "Show older records", "Save as a table"]);
   has(audit({ records: [], next_cursor: null, facets: { people: [], actions: [] } }), ["Nothing has been recorded yet", "Changes made here and by the command line show up in this list."]);
 });
+await leg("organisations: the owner and an organisation's admin are both told the command that takes a repository out, and the store to run it with, on a desk and on a phone", async () => {
+  const { Tenants } = await view("Admin.tsx");
+  const { MEDIA } = await import(join(UI, "src/lib/touch.ts"));
+  const tenants = [{ id: "acme", name: "Acme", owner: false, people: 3, repos: ["acme/shop"] }];
+  const g = globalThis as any, before = g.matchMedia;
+  try {
+    for (const phone of [false, true]) {
+      g.matchMedia = (q: string) => ({ matches: phone && q === MEDIA.phone, addEventListener: () => undefined, removeEventListener: () => undefined });
+      for (const [who, act, lead] of [["owner", async () => [], "From a terminal, run"], ["admin", null, "To take a repository out of an organisation, run"]] as const) {
+        const html = draw(Tenants, { tenants, onAdd: act, onRepo: act, onRemove: act }), said = text(html), at = `${who}, ${phone ? "phone" : "desk"}: ${said}`;
+        eq(html.includes("lk-cards"), phone, `the width drawn, ${at}`);
+        ok(said.includes(`${lead} loki control tenancy org repos &lt;org&gt; --remove owner/name on the Hub's machine, with the same LOKI_CONTROL_DB (or --db) the Hub runs with`), at);
+        ok(said.includes("The command says what stays."), at);
+      }
+    }
+  } finally { g.matchMedia = before; }
+});
 await leg("1003 viewer: a person who is no admin is shown one sentence instead of these pages, and no way to them in the sidebar", async () => {
   const { NotAdmin } = await view("Org.tsx");
   const { mayAdminister } = await import(join(UI, "src/lib/model.ts"));
