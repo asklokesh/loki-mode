@@ -481,8 +481,9 @@ ENGINE_TEST="$T/add-only.test.ts" run_engine oc-none E2E_OPENCODE_TEST=weak PATH
     -- --provider opencode --model openrouter/deepseek/deepseek-v3.2 --isolation none
 python3 -I -c 'import json,sys
 sys.exit(0 if any(e["type"] == "proof.rerun" and (e["data"].get("proved") or 0) > 0 for e in map(json.loads, open(sys.argv[1]))) else 1)' "$REPO"/.loki/runs/*/events.jsonl 2>/dev/null \
-    && grep -q '^run .*--name loki-session-' "$D/docker.log" && grep -q '^run .*--name loki-check-' "$D/docker.log" \
-    && ok "opencode --isolation none: the proof script is re-run and passes; sessions and checks stay in containers" \
+    && grep -q '^run .*--name loki-session-' "$D/docker.log" && grep -q '^run .*--name loki-check-.*--network none .*bun test' "$D/docker.log" \
+    && grep -q '^run .*--name loki-check-.*--network none .*loki-run-marker .*loki-proof.sh' "$D/docker.log" \
+    && ok "opencode --isolation none: the proof script is re-run and passes; sessions and checks stay in containers, the tests and the proof with no network" \
     || { bad "opencode --isolation none: rc=$RC check containers=$(grep -c '^run .*--name loki-check-' "$D/docker.log" 2>/dev/null)"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 
 # The project's saved provider reaches the engine: every session (the stub opencode hands each to the stub claude, so the
