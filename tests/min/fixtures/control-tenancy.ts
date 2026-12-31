@@ -21,7 +21,7 @@ import "./home-guard.ts";
 // Review 3 (lead decision): scoped ingest was removed, so P9, P19, P20 and the review-2 source-claim plants targeted code that no longer
 //   exists. Planted (run 2026-12-09, all red): P25 auth.ts: POST /v1/ingest back to runs:write; P26 db/tenancy.ts: ingest back in SCOPES;
 //   P27 app.ts: the answer guard without the local-repository check.
-import { closeSync, cpSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
@@ -3522,6 +3522,39 @@ await leg("disconnecting: a removed person's devices and chat link go, a removed
   const off = mk({ token: OWNER, tenancy: true }), none = await call(off, "POST", "/v1/queue/items/q-b/unhold", { tok: OWNER, body: {} });
   eq([none.status, none.json?.code], [404, "route_not_served"], "with the queue off the answer is still JSON with a reason");
   off.close();
+});
+
+await leg("disconnecting: the command the Organisations page shows, run as written, takes the repository out of the Hub's store and prints what stays", async () => {
+  const ui = join(ROOT, "packages/control-plane/ui");
+  const { Tenants } = await import(join(ui, "src/components/Admin.tsx"));
+  const { renderToStaticMarkup } = await import(join(ui, "node_modules/react-dom/server.js")), { createElement } = await import(join(ui, "node_modules/react/index.js"));
+  const html = renderToStaticMarkup(createElement(Tenants, { tenants: [{ id: "acme", name: "Acme", owner: false, people: 3, repos: ["acme/api"] }], onAdd: null, onRepo: null }));
+  const shown = [...html.matchAll(/<code>([^<]*)<\/code>/g)].map((m) => m[1]!.replace(/&lt;/g, "<").replace(/&gt;/g, ">")).find((c) => c.includes("--remove"));
+  ok(shown?.startsWith("loki control tenancy org repos <org> --remove owner/name"), `the page shows no removal command: ${shown}`);
+
+  const u = mk({ token: OWNER, tenancy: true, queue: true }), db = u.db, sq = db.$client, path = join(T, `app-${n}`, "control.db");
+  // the Hub's store as the person names it: the file, or on Postgres its address
+  const store = (globalThis as { lokiTestStore?: (p: string) => string }).lokiTestStore?.(path) ?? path;
+  tenants(db);
+  ten.addProjectRepos(db, { orgId: "acme", repos: ["acme/two"] });
+  const at = new Date().toISOString();
+  for (const [id, repo] of [["q-api", "acme/api"], ["q-two", "acme/two"]]) sq.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, created_at, updated_at, org_id) values (?, 'start', ?, ?, ?, ?, 'queued', ?, ?, 'acme')").run(id, repo, `${repo}#1`, JSON.stringify({ by: "vic" }), id, at, at);
+  const bin = join(T, "as-written"); mkdirSync(bin, { recursive: true });
+  symlinkSync(join(ROOT, "bin/loki"), join(bin, "loki"));
+  const { LOKI_CONTROL_DB: _inherited, ...bare } = process.env;
+  const typed = (repo: string, flag: boolean) => {
+    const command = shown!.replace("<org>", "acme").replace("owner/name", repo) + (flag ? ' --db "$STORE"' : "");
+    const r = Bun.spawnSync(["bash", "-c", command], { env: { ...bare, PATH: `${bin}:${bare.PATH}`, STORE: store, ...(flag ? {} : { LOKI_CONTROL_DB: store }) } });
+    return { code: r.exitCode, said: r.stdout.toString() + r.stderr.toString() };
+  };
+  for (const [repo, flag] of [["acme/api", false], ["acme/two", true]] as const) {
+    const r = typed(repo, flag), how = flag ? "with --db" : "with LOKI_CONTROL_DB";
+    eq(r.code, 0, `${how}: ${r.said}`);
+    ok(r.said.includes("1 open item(s) for them are held"), `${how}, it does not print what stays: ${r.said}`);
+  }
+  eq(sq.query("select count(*) n from project_repos where repo in ('acme/api', 'acme/two')").get(), { n: 0 }, "both repositories left the Hub's own store");
+  eq(sq.query("select id, held_cause from queue_items order by id").all(), [{ id: "q-api", held_cause: "access_refused" }, { id: "q-two", held_cause: "access_refused" }], "their open work is held");
+  u.close();
 });
 
 await leg("a hold that stops a lease says when the lease was to end, a queued one does not, and both can still be released or cancelled", async () => {
