@@ -302,6 +302,7 @@ const dedupeTests = (tests: TestRef[]): TestRef[] => [...new Map(tests.map((t) =
 export { changedFiles } from "../../util/check_result.ts"; // one owner: check_result.ts (diffFiles builds on it)
 export interface RunOpts {
   path?: string; // PATH override, tests only, so "missing tool" never depends on the host
+  env?: Record<string, string>; // extra variables for this check, over the check environment
   stdin?: string;
   protect?: boolean; // FC-02: Wall or task-relevant check, never harness-owned
   timeoutMs?: number; group?: boolean; // per-attempt timeout override; defaults to CHECK_TIMEOUT_MS. group: own process group, killed whole on abort, timeout and close (the in-session Stop hook)
@@ -328,7 +329,7 @@ async function runOnceSpawn(cmd: string, args: string[], cwd: string, signal: Ab
   const tmo = opts.timeoutMs ?? checkTimeoutMs(), silence = new AbortController(); let silent = false, lastByte = Date.now(), got = 0, hung: { waiting_on: string | null; idle_s: number } | undefined;
   const grp = opts.group === true || !Number.isFinite(tmo); // no time limit: the command runs in its own process group, which hangGuard judges and, if it is hung, stops whole
   const timeout = Number.isFinite(tmo) ? AbortSignal.timeout(Math.max(0, tmo)) : silence.signal; // AbortSignal.timeout(Infinity) throws in Bun: no limit is the silence guard alone
-  const at = checkCommand(cmd, args, { cwd, env: opts.path ? { ...plainTestEnv(), PATH: opts.path } : plainTestEnv(), timeoutMs: tmo, ...(opts.stdin !== undefined ? { stdin: true } : {}) }); // FC-69
+  const at = checkCommand(cmd, args, { cwd, env: { ...plainTestEnv(), ...(opts.path ? { PATH: opts.path } : {}), ...opts.env }, timeoutMs: tmo, ...(opts.stdin !== undefined ? { stdin: true } : {}) }); // FC-69
   const proc = Bun.spawn([at.cmd, ...at.args], {
     cwd,
     stdin: opts.stdin !== undefined ? Buffer.from(opts.stdin) : "ignore",

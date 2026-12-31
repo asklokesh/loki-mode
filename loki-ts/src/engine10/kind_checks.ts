@@ -3,6 +3,7 @@
 // Nothing here runs init, plan, apply or install, logs in, or is meant to reach a network or a cluster. A static pass is never executed proof (it has no test count).
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { MIGRATION_FILE } from "../ship/change.ts";
 import { migrationFindings } from "./migration_rules.ts";
 import { notStartedCheck, runCheck, type RunOpts, type VerifyCheck } from "./stages/verify.ts";
 import type { RunContext } from "./types.ts";
@@ -33,10 +34,10 @@ function hook(e: Env, tool: string, cwd: string, version: string[], needs?: { re
 
 const TF = /\.(?:tf|tf\.json|tfvars)$/;
 const TF_NEEDS_INIT = /Module not installed|Missing required provider|Module source has changed|(?:terraform|tofu) init\b/;
-async function terraform(e: Env, files: string[]): Promise<void> {
+async function terraform(all: Env, files: string[]): Promise<void> {
+  const e: Env = { ...all, opts: { ...all.opts, env: { ...all.opts.env, CHECKPOINT_DISABLE: "1" } } }; // terraform and tofu ask no release server anything
   const PATH = e.opts.path ?? process.env["PATH"] ?? "";
   const tool = !Bun.which("terraform", { PATH }) && Bun.which("tofu", { PATH }) ? "tofu" : "terraform";
-  // `-help`, not `version`: the version command asks a release server whether a newer one exists.
   const fmt = files.filter((f) => !f.endsWith(".json") && present(e, f));
   if (fmt.length) await run(e, "lint:terraform-fmt", tool, ["fmt", "-check", "-diff", ...fmt.map(arg)], { notStarted: hook(e, tool, e.ctx.repoDir, ["-help"]) });
   const json = files.filter((f) => f.endsWith(".json") && present(e, f));
@@ -140,44 +141,58 @@ for path in sys.argv[1:]:
         print("%s: not a readable notebook: %s: %s" % (path, type(err).__name__, err))
 sys.exit(1 if bad else 0)
 `;
-/** The language a notebook declares; "" when it declares none or cannot be read (python3 then reports that). */
-function language(path: string): string {
-  try {
-    const m = (JSON.parse(read(path)) as { metadata?: { language_info?: { name?: string }; kernelspec?: { language?: string } } }).metadata;
-    return String(m?.language_info?.name ?? m?.kernelspec?.language ?? "").toLowerCase();
-  } catch { return ""; }
+type Cell = { cell_type?: string; source?: string | string[]; input?: string | string[] };
+type Notebook = { metadata?: { language_info?: { name?: string }; kernelspec?: { language?: string } }; cells?: Cell[]; worksheets?: { cells?: Cell[] }[] };
+/** null when it cannot be read here: python3 then reports why. Python writes NaN and Infinity, which JSON.parse refuses. */
+function notebookOf(path: string): Notebook | null {
+  try { return JSON.parse(read(path).replace(/([:[,]\s*)(?:NaN|-?Infinity)(?=\s*[,\]}])/g, "$1null")) as Notebook; } catch { return null; }
 }
-/** A readable notebook with no cell NOTEBOOK_PY would compile. False when it cannot be read: python3 then reports that. */
-function nothingToCompile(path: string): boolean {
-  type Cell = { cell_type?: unknown; source?: unknown; input?: unknown };
-  try {
-    const nb = JSON.parse(read(path)) as { cells?: Cell[]; worksheets?: { cells: Cell[] }[] };
-    return !(nb.cells ?? nb.worksheets!.flatMap((w) => w.cells)).some((c) => {
-      const raw = c.source ?? c.input ?? "", src = (Array.isArray(raw) ? raw.join("") : String(raw)).trimStart();
-      return c.cell_type === "code" && src !== "" && (!src.startsWith("%%") || /^%%(?:time|timeit|capture|prun)(?:\s|$)/.test(src));
-    });
-  } catch { return false; }
+const PY_BODY = /^%%(?:time|timeit|capture|prun)\b/;
+/** False only when the notebook can be read and holds no line of Python in any code cell: there is then nothing to compile. */
+function compiles(nb: Notebook | null): boolean {
+  const cells = nb?.cells ?? nb?.worksheets?.flatMap((w) => w.cells ?? []);
+  if (!Array.isArray(cells)) return true;
+  return cells.some((c) => {
+    if (c?.cell_type !== "code") return false;
+    const src = [c.source ?? c.input ?? ""].flat().join(""), head = src.trimStart();
+    if (head.startsWith("%%") && !PY_BODY.test(head)) return false;
+    return src.split("\n").some((l) => !/^\s*(?:$|[#%!])/.test(l));
+  });
 }
 async function notebook(e: Env, files: string[]): Promise<void> {
-  const all = files.filter((f) => present(e, f));
-  const other = all.filter((f) => !/^(?:|i?python[\d.]*)$/.test(language(join(e.ctx.repoDir, f))));
+  const seen = files.filter((f) => present(e, f)).map((f) => ({ f, nb: notebookOf(join(e.ctx.repoDir, f)) }));
+  const language = (nb: Notebook | null): string => String(nb?.metadata?.language_info?.name ?? nb?.metadata?.kernelspec?.language ?? "").toLowerCase();
+  const python = seen.filter((n) => /^(?:|i?python[\d.]*)$/.test(language(n.nb)));
+  const other = seen.filter((n) => !python.includes(n)).map((n) => n.f);
   if (other.length) e.na.push(`not checked: Loki runs no check for a notebook that is not Python: ${other.join(", ")}`);
-  const empty = all.filter((f) => !other.includes(f) && nothingToCompile(join(e.ctx.repoDir, f)));
-  if (empty.length) e.na.push(`not checked: no Python code cell to compile in: ${empty.join(", ")}`); // a pass would say something was compiled
-  const py = all.filter((f) => !other.includes(f) && !empty.includes(f));
+  const empty = python.filter((n) => !compiles(n.nb)).map((n) => n.f);
+  if (empty.length) e.na.push(`not checked: no code cell holds Python to compile: ${empty.join(", ")}`);
+  const py = python.map((n) => n.f).filter((f) => !empty.includes(f));
   if (!py.length) return;
   await run(e, "lint:notebook", "python3", ["-I", "-c", NOTEBOOK_PY, ...py.map(arg)], { notStarted: notStartedCheck(e.ctx, e.changed, e.signal, e.opts)("python3", "python3", [], e.ctx.repoDir) });
   e.na.push("cells were not run");
 }
 
+/** The files the migration rules really read as a migration. When that cannot be told from here, the file is not counted. */
+function judged(e: Env, found: { files: string[]; notChecked: string[] }): string[] {
+  return found.files.filter((f) => {
+    const b = basename(f);
+    if (!present(e, f) || SCHEMA_DUMP.test(f) || /^(?:R__.*|__init__\.py|env\.py|index\.[jt]s)$/.test(b)) return false;
+    if (found.notChecked.some((l) => l.startsWith(`${f}: `) && l.endsWith("so it was not checked"))) return false;
+    return MIGRATION_FILE.test(f) || f.endsWith(".sql") || /^[VvU]?\d+[._-]/.test(b) || /^[VvU]?\d+[._-]/.test(basename(dirname(f)))
+      || (f.endsWith(".py") && /^(?:down_revision\b|class Migration\b)/m.test(read(join(e.ctx.repoDir, f))));
+  });
+}
+const SCHEMA_DUMP = /(^|\/)schema\.(prisma|rb|sql)$/i;
+
 function migrations(e: Env): void {
   const found = migrationFindings(e.ctx.repoDir, e.ctx.baseSha, e.all);
-  if (found.files.length) {
-    const why = found.problems.join("; ");
+  const why = found.problems.join("; ");
+  if (why || judged(e, found).length) {
     const check: VerifyCheck = { name: "lint:migrations", cmd: "migration rules (static, no database)", duration_s: 0, ...(why ? { result: "fail", reason: why, first_error: found.problems[0]! } : { result: "pass" }) };
     e.checks.push(check);
     e.ctx.emit("test.result", "verify", { ...check });
-  }
+  } else if (found.files.length) e.na.push(`not checked: the migration rules judged no file: ${found.files.join(", ")}`);
   e.na.push(...found.notChecked);
 }
 
