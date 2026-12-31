@@ -1108,9 +1108,8 @@ def dedupe_actions(action_rows: list[Row]):
             g = major.setdefault(key, {"files": set(), "currents": set()})
             g["files"].add(r.file)
             g["currents"].add(r.current.split("  #")[0].strip())
-    for owner_repo in unresolved:
-        del tag_pinned[owner_repo]
-    return major, tag_pinned
+    unresolved_pins = {owner_repo: tag_pinned.pop(owner_repo) for owner_repo in unresolved}
+    return major, tag_pinned, unresolved_pins
 
 
 def build_slice_list(all_rows: dict[str, list[Row]], node20_files: set) -> str:
@@ -1149,7 +1148,7 @@ def build_slice_list(all_rows: dict[str, list[Row]], node20_files: set) -> str:
     # D35 these move to the latest major AND get SHA-pinned (with a "# vN"
     # comment) in the same slice, so they're excluded from the LOW
     # SHA-pinning batch below to avoid double-listing.
-    action_major, tag_pinned = dedupe_actions(all_rows["actions"])
+    action_major, tag_pinned, unresolved_pins = dedupe_actions(all_rows["actions"])
     if action_major:
         lines.append("- **MEDIUM - one slice per Actions MAJOR**, deduped by action across workflows (bump to latest major AND SHA-pin with a `# vN` comment in the same slice, per D35):")
         for (owner_repo, latest), info in sorted(action_major.items()):
@@ -1169,6 +1168,10 @@ def build_slice_list(all_rows: dict[str, list[Row]], node20_files: set) -> str:
             "in security-audit.yml):"
         )
         for owner_repo, files in sorted(already_latest.items()):
+            lines.append(f"  - `{owner_repo}`: {format_files(files)}")
+    if unresolved_pins:
+        lines.append("- **LOW - Actions tag-pinned, latest major unknown** (lookup failed; check the version, then SHA-pin):")
+        for owner_repo, files in sorted(unresolved_pins.items()):
             lines.append(f"  - `{owner_repo}`: {format_files(files)}")
 
     # MEDIUM: Terraform providers, one slice each (they get individual

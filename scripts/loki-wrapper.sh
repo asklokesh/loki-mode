@@ -306,4 +306,7 @@ if ! command -v "$PROVIDER_CLI" &> /dev/null; then
 fi
 
 # Run main
+# A refused opencode run is not a rate limit: stop here instead of retrying it
+[ "$PROVIDER_CLI" != "opencode" ] || loki_opencode_boundary || exit 2
+
 main "$@"

@@ -98,7 +98,7 @@ def escape_sql(s):
     """Escape single quotes for SQL."""
     if s is None:
         return ""
-    return str(s).replace("'", "''")
+    return str(s).replace("\x00", "").replace("'", "''")
 
 def map_status(queue_status):
     mapping = {

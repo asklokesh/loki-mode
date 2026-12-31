@@ -177,7 +177,10 @@ gate_run_row() {
     local kind="$1" target="$2"
     case "$kind" in
         bun_test) ( cd loki-ts && gate_bounded "$GATE_ROW_SECS" bun test "${target#loki-ts/}" ) ;;
-        shell_test | moat) gate_bounded "$GATE_ROW_SECS" bash "$target" ;;
+        shell_test | moat)
+            # local-ci.sh is the whole gate, not one suite: the per-row cap would always cut it off
+            if [ "$target" = scripts/local-ci.sh ]; then bash "$target" </dev/null
+            else gate_bounded "$GATE_ROW_SECS" bash "$target"; fi ;;
         *) echo "gate: unknown guard row kind: $kind" >&2; return 2 ;;
     esac
 }
