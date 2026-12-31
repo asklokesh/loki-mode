@@ -60,13 +60,22 @@ const forgejo: RestDialect = {
     const r = await w.send("POST", `/statuses/${sha}`, { state, context: "loki/receipt", description });
     return r.ok ? { ok: true, value: undefined } : r;
   },
-  async checks(w, id) {
+  async checks(w, id, ignore) {
     const p = await w.get(`/pulls/${id}`); if (!p.ok) return p;
     const sha = obj(obj(p.json)["head"])["sha"]; if (typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha)) return unreadable("Forgejo");
     const r = await w.get(`/commits/${sha}/status`); if (!r.ok) return r;
     const j = obj(r.json), s = j["state"];
-    if (arr(j["statuses"]).length === 0) return { ok: true, value: { state: "none" } };
-    return { ok: true, value: { state: s === "success" ? "green" : s === "failure" || s === "error" ? "red" : "pending" } };
+    const all = arr(j["statuses"]);
+    if (all.length === 0) return { ok: true, value: { state: "none" } };
+    const own = all.filter((x) => ignore?.includes(String(x["context"])));
+    if (!own.length) return { ok: true, value: { state: s === "success" ? "green" : s === "failure" || s === "error" ? "red" : "pending" } };
+    const rest = all.filter((x) => !ignore?.includes(String(x["context"])));
+    const red = (x: unknown): boolean => x === "failure" || x === "error";
+    // A red or unfinished combined state stays so unless one of the ignored statuses is what makes it that.
+    if (rest.some((x) => red(x["status"])) || (red(s) && !own.some((x) => red(x["status"])))) return { ok: true, value: { state: "red" } };
+    const cut = typeof j["total_count"] === "number" && j["total_count"] > all.length; // statuses not listed here were not read
+    const running = cut || rest.some((x) => x["status"] !== "success") || (s !== "success" && !red(s) && !own.some((x) => x["status"] !== "success" && !red(x["status"])));
+    return { ok: true, value: { state: running ? "pending" : rest.length ? "green" : "none" } };
   },
   async reviews(w, id) {
     const r = await pages(w, `/pulls/${id}/reviews`); if (!r.ok) return r;

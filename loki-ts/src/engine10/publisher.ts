@@ -2,7 +2,7 @@
 // Five steps per act: the intent row is on disk first, check on the line before the send, the send with its own time limit, a look at the real system,
 // then the result row. Rows are appended to <runDir>/actions.jsonl, one write each, flushed before the send and after the result.
 // An act whose send failed and whose look cannot tell is returned as unknown and is never sent again by this module.
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { maskOutbound } from "../util/redact.ts";
@@ -47,8 +47,12 @@ const kindOf = (act: string): ActKind => (ACTS as Record<string, ActKind>)[act] 
 const say = (e: unknown): string => maskOutbound(e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").slice(0, 200);
 
 function append(file: string, row: LedgerRow, flush: (fd: number) => void): void {
-  const fd = openSync(file, "a", 0o600);
-  try { writeSync(fd, `${JSON.stringify(row)}\n`); flush(fd); } finally { closeSync(fd); }
+  const fd = openSync(file, "a+", 0o600);
+  try {
+    const size = fstatSync(fd).size, last = Buffer.alloc(1);
+    const lead = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10 ? "\n" : ""; // a torn earlier row must not take this one with it
+    writeSync(fd, `${lead}${JSON.stringify(row)}\n`); flush(fd);
+  } finally { closeSync(fd); }
 }
 
 async function timed<T>(f: () => Promise<T> | T, ms: number): Promise<T> {
