@@ -189,7 +189,15 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
         unread(file, null, "resolves outside the project root");
         return null;
       }
-      return readFileSync(real, "utf8").replace(/^\uFEFF/, "");
+      const bytes = readFileSync(real);
+      const bom = bytes.length > 1 ? bytes.readUInt16BE(0) : 0;
+      // Windows tools write UTF-16; read as UTF-8 it would yield no names and no error.
+      const text = bom === 0xfffe ? bytes.toString("utf16le") : bom === 0xfeff ? bytes.swap16().toString("utf16le") : bytes.toString("utf8");
+      if (text.includes("\0")) {
+        unread(file, null, "holds NUL characters; not UTF-8, or UTF-16 without a byte order mark");
+        return null;
+      }
+      return text.replace(/^\uFEFF/, "");
     } catch (e) {
       unread(file, null, `cannot be opened: ${(e as Error).message}`);
       return null;
@@ -224,7 +232,9 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
   }
   const inProject = norm.filter(([, p]) => {
     if (dirs.length === 0 || dirs.some((d) => p.startsWith(d))) return true;
-    if (/\.(cls|trigger)$|\.(flow|object|field|validationRule|permissionset)-meta\.xml$/.test(p)) unread(p, null, "outside the packageDirectories of sfdx-project.json");
+    const type = META.exec(p)?.[2];
+    const bundleFile = /(^|\/)(lwc|aura)\/[^/]+\/(?!.*__tests__\/).*\.(js|ts|html|cmp|app|evt|intf)$/.test(p);
+    if (/\.(cls|trigger)$/.test(p) || bundleFile || (type && !COMPANION.has(type))) unread(p, null, "outside the packageDirectories of sfdx-project.json");
     return false;
   });
 
@@ -298,7 +308,10 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
     const parts = p.split("/");
     const base = parts[parts.length - 1]!;
     const bundleAt = parts.findIndex((x) => x === "lwc" || x === "aura");
-    if (bundleAt >= 0 && parts.length > bundleAt + 2) {
+    const meta = META.exec(base);
+    // A folder of classes or other metadata may also be named aura or lwc.
+    const elsewhere = /\.(cls|trigger)$/.test(base) || (meta !== null && !COMPANION.has(meta[2]!));
+    if (bundleAt >= 0 && parts.length > bundleAt + 2 && !elsewhere) {
       const type = parts[bundleAt] as "lwc" | "aura";
       const name = parts[bundleAt + 1]!;
       if (parts.includes("__tests__")) continue;
@@ -313,7 +326,6 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
       apex.push({ file, path: p, name, trigger });
       continue;
     }
-    const meta = META.exec(base);
     if (!meta) {
       if (/\.(flow|object|permissionset|profile|workflow|page|component)$/.test(base)) unread(file, null, "not in the source layout (metadata API or Visualforce file)");
       continue;
@@ -373,7 +385,10 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
       const field = custom ? seg.replace(/__r$/i, "__c") : `${seg}Id`;
       link(from, fieldId(obj, field), "reads", file, line, certain);
       const l = seg.toLowerCase();
-      const next = lookups.get(`${obj}.${field}`.toLowerCase()) ?? (custom ? undefined
+      const stated = lookups.get(`${obj}.${field}`.toLowerCase());
+      // Owner may be a User or a Group, and no metadata says which.
+      if (!stated && l === "owner") certain = false;
+      const next = stated ?? (custom ? undefined
         : STANDARD_OBJECTS.get(l) ?? (l === "owner" || l === "createdby" || l === "lastmodifiedby" ? "User" : l === "parent" ? obj : undefined));
       if (!next) { unread(file, line, `target object of relationship ${obj}.${seg} is not known`); return; }
       obj = next;
@@ -677,7 +692,65 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
       else unread(file, line, `${verb}: the object type of the records is not resolved`);
     };
 
+    const flowCall = (name: string, namespaceName: string, line: number): void => {
+      if (namespaceName && namespaceName.toLowerCase() !== namespace.toLowerCase()) {
+        unread(file, line, `managed package ${namespaceName}: its code and metadata are not in the project`);
+        return;
+      }
+      namespaced(name, file, line);
+      const n = local(name);
+      link(me, `flow:${flows.get(n.toLowerCase()) ?? n}`, "calls", file, line);
+    };
+    const createInterview = (open: number): void => { // (name, params) or (namespace, name, params)
+      const close = match[open]!;
+      const args: Tok[][] = [[]];
+      for (let j = open + 1; j < close; j++) {
+        if (at(j).v === ",") { args.push([]); continue; }
+        args[args.length - 1]!.push(at(j));
+        if (match[j]! > j) j = match[j]!;
+      }
+      const literal = (a: Tok[] | undefined): string | undefined => (a?.length === 1 && a[0]!.k === "str" ? a[0]!.v : undefined);
+      const name = literal(args[args.length - 2]);
+      const ns = args.length === 3 ? literal(args[0]) : "";
+      if (name === undefined || ns === undefined) unread(file, at(open).line, "Flow.Interview.createInterview with a flow not known before run time");
+      else flowCall(name, ns, at(open).line);
+    };
+    // Config__c.getOrgDefaults().Enabled__c, Rule__mdt.getAll().get(key).Value__c
+    const settingAccess = (i: number): void => {
+      const object = at(i).v;
+      const method = at(i + 2).l;
+      link(me, objId(object), "reads", file, at(i).line);
+      let j = match[i + 3]! + 1;
+      if (j <= 0) return;
+      if (method === "getall") {
+        if (at(j).v === "." && ["get", "values"].includes(at(j + 1).l) && at(j + 2).v === "(" && match[j + 2]! > j) j = match[j + 2]! + 1;
+        if (at(j).v === "[" && match[j]! > j) j = match[j]! + 1;
+      }
+      const path: string[] = [];
+      let line = at(j).line;
+      while (at(j).v === "." && at(j + 1).k === "id") {
+        const seg = at(j + 1);
+        if (at(j + 2).v === "(") {
+          if (seg.l === "get" && !path.length) {
+            const arg = at(j + 3);
+            if (arg.k === "str" && at(j + 4).v === ")") link(me, fieldId(object, arg.v), "reads", file, seg.line);
+            else dynamicField(object, "reads", seg.line, `field named at run time in get() on ${object}`);
+          }
+          break;
+        }
+        path.push(seg.v);
+        line = seg.line;
+        j += 2;
+      }
+      if (path.length) usePath(me, object, path, at(j).v === "=" ? "writes" : "reads", file, line, true);
+    };
+
     const constructor = (i: number): void => { // i is `new`
+      if (at(i + 1).l === "flow" && at(i + 2).v === "." && at(i + 3).l === "interview" && at(i + 4).v === "." && at(i + 5).k === "id") {
+        const qualified = at(i + 6).v === "." && at(i + 7).k === "id";
+        flowCall(at(qualified ? i + 7 : i + 5).v, qualified ? at(i + 5).v : "", at(i).line);
+        return;
+      }
       const d = typeAt(i + 1);
       if (!d) return;
       const cls = projectClass(d.type.t.toLowerCase());
@@ -731,6 +804,14 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
         let j = i + 1;
         if (next.l === "as") j += 2;
         dml(tok.l, j, tok.line);
+        return;
+      }
+      if (tok.l === "flow" && next.v === "." && at(i + 2).l === "interview" && at(i + 3).v === "." && at(i + 4).l === "createinterview" && at(i + 5).v === "(" && match[i + 5]! > i) {
+        createInterview(i + 5);
+        return;
+      }
+      if (/__(c|mdt)$/.test(tok.l) && next.v === "." && ["getinstance", "getorgdefaults", "getvalues", "getall"].includes(at(i + 2).l) && at(i + 3).v === "(" && !lookup(tok.l) && !projectClass(tok.l)) {
+        settingAccess(i);
         return;
       }
       if (next.v === "." && at(i + 2).k === "id" && at(i + 3).v === "(" && !lookup(tok.l)) {
@@ -925,15 +1006,16 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
       visit(m, line);
     }
   };
-  bundles.sort((a, b) => Number(!/\.(js|cmp|app|evt|intf)$/.test(a.path)) - Number(!/\.(js|cmp|app|evt|intf)$/.test(b.path)));
+  bundles.sort((a, b) => Number(!/\.(js|ts|cmp|app|evt|intf)$/.test(a.path)) - Number(!/\.(js|ts|cmp|app|evt|intf)$/.test(b.path)));
   for (const b of bundles) {
     const markup = /\.(html|cmp|app|evt|intf)$/.test(b.path);
-    if (!markup && !b.path.endsWith(".js")) continue;
+    if (!markup && !/\.(js|ts)$/.test(b.path)) continue;
     const raw = load(b.file);
     if (raw === null) continue;
     const text = markup ? stripMarkupComments(raw) : stripComments(raw);
     const me = `${b.type}:${b.name}`;
-    const main = b.type === "lwc" ? b.path.endsWith(`/${b.name}.js`) : /\.(cmp|app|evt|intf)$/.test(b.path);
+    // name.js sorts before name.ts, so a compiled copy stays the unit.
+    const main = b.type === "lwc" ? b.path.endsWith(`/${b.name}.js`) || (b.path.endsWith(`/${b.name}.ts`) && !units.has(me)) : /\.(cmp|app|evt|intf)$/.test(b.path);
     if (main) unit(me, b.type === "lwc" ? "lwc" : "aura", b.name, b.file, 1);
     const component = (name: string): string => {
       const l = name.toLowerCase();
@@ -969,7 +1051,10 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
     let formObject = "";
     each(text, /<\/?([\w-]+)(?::([\w-]+))?((?:"[^"]*"|'[^']*'|[^'"<>])*)>/g, (m, line) => {
       const [whole, head, tail, attrs = ""] = m;
-      if (whole.startsWith("</")) return;
+      if (whole.startsWith("</")) {
+        if (/record-?(edit-?|view-?)?form$/i.test(tail ?? head!)) formObject = "";
+        return;
+      }
       const attr = (name: string): string => new RegExp(`(?:^|\\s)${name}\\s*=\\s*["']([^"']*)["']`).exec(attrs)?.[1] ?? "";
       if (b.type === "lwc") {
         if (head!.startsWith("c-")) link(me, component(head!.slice(2).replace(/-(\w)/g, (_, c: string) => c.toUpperCase())), "includes", b.file, line);
@@ -983,7 +1068,7 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
       }
       const object = attr("object-api-name") || attr("objectApiName");
       if (/^\w+$/.test(object)) formObject = object;
-      else if (object) formObject = "";
+      else if (object || /(?:^|\s)(?:object-api-name|objectApiName)\s*=\s*\{/.test(attrs)) formObject = "";
       const field = attr("field-name") || attr("fieldName");
       if (/^\w+$/.test(field)) {
         if (formObject) usePath(me, formObject, [field], /input/i.test(whole) ? "writes" : "reads", b.file, line, true);
