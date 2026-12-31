@@ -86,8 +86,10 @@ try {
   r = await verify({}, { "a.ipynb": nb("%matplotlib inline\nimport os\nraise SystemExit(3)", "%%bash\necho (") });
   is("notebook with magic lines: compiles and runs nothing", r.names, ["lint:notebook pass"]);
 
-  r = await verify({}, { "kustomization.yaml": "resources:\n- https://example.invalid/a\n---\nk: 1\n" }, ["kubectl"]);
+  r = await verify({}, { "kustomization.yaml": "resources: []\n---\nk: 1\n" }, ["kubectl"]);
   is("kustomization of two documents: not run", r.names, []);
+  r = await verify({}, { "kustomization.yaml": "resources: []\n---\n" }, ["kubectl"]);
+  is("a closing document marker is still one document", r.names, ["lint:kustomize:. pass"]);
 
   r = await verify({}, { "kustomization.yaml": "Resources:\n- https://example.invalid/a\n" }, ["kubectl"]);
   is("kustomization with a capital field name and a remote resource: not run", r.names, []);
@@ -102,6 +104,8 @@ try {
   is("a values schema that refers elsewhere: helm is not run", [r.names, r.ran.filter((l) => !l.startsWith("helm version"))], [[], []]);
   r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": "\uFEFF{\"$dynamicRef\": \"https://example.invalid/s\"}" }, ["helm"]);
   is("a schema behind a byte order mark is read: helm is not run", r.names, []);
+  r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": "\uFEFF{\"properties\": {\"a\": {\"$ref\": \"#/definitions/a\"}}}" }, ["helm"]);
+  is("a schema behind a byte order mark that refers only inside itself: helm runs", r.names, ["lint:helm:c pass"]);
   for (const [what, schema] of [["an unknown meta-schema", "{\"$schema\": \"https://json-schema.org/nope\"}"], ["a schema that cannot be read", "{ not json"]] as const) {
     r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": schema }, ["helm"]);
     is(`${what}: helm is not run`, r.names, []);

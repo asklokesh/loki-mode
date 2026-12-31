@@ -131,9 +131,9 @@ function fetches(dir: string, root: string, seen = new Set<string>(), inPlugin =
   const raw = read(file ?? "");
   let doc: Record<string, unknown>;
   try {
-    const parsed: unknown = Bun.YAML.parse(raw) ?? {};
-    if (Array.isArray(parsed)) return true; // more than one document: what a build would fetch cannot be told from here
-    doc = parsed as Record<string, unknown>;
+    const docs = [Bun.YAML.parse(raw)].flat().filter((d) => d !== null && d !== undefined); // a closing "---" leaves an empty document
+    if (docs.length > 1) return true; // more than one document: what a build would fetch cannot be told from here
+    doc = (docs[0] ?? {}) as Record<string, unknown>;
   } catch { return /:\/\/|git@|github\.com|\?ref=/.test(raw); }
   if (inPlugin && holdsUrl(raw)) return true; // an inline patch here is part of the configuration too
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
