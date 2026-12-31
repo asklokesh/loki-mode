@@ -187,8 +187,6 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   const prUrls = [...new Set([...groups.values()].flat().map((r) => r.prUrl).filter((u): u is string => !!u))];
   const { prs, outcomes: recorded } = prSnapshot(db, prUrls);
   const outcome = outcomesOf(db, view, prUrls, recorded);
-  const verified = db.$client.query("select data from events where source_id = ? and run_id = ? and stage = 'verify' order by seq"); // one statement for all: it is asked once per piece
-  const routed = db.$client.query("select type, data from events where source_id = ? and run_id = ? and type in ('run.started', 'route.escalated') order by seq");
 
   const teamsOf = new Map<string, string[]>();
   for (const t of db.select().from(teamRepos).all()) { const k = `${t.orgId}/${t.repo.toLowerCase()}`; const l = teamsOf.get(k); if (l) l.push(t.teamId); else teamsOf.set(k, [t.teamId]); }
@@ -196,6 +194,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   const standOf = standReader(db, now), goalBy = new Map(goals.map((g) => [g.id, g])), partOf = new Map<string, Piece>(); // the newest part of each goal
 
   const pieces: Piece[] = [], asked = new Set<string>(); // asked: the paused runs a piece of work asks for
+  const speaks: { piece: Piece; run: Run }[] = []; // the run each piece of work is told by, for what is read of all of them at once
   for (const [id, list] of groups) {
     const latest = list[list.length - 1]!;
     const prRun = prRunOf([...list].reverse(), (u) => prs.get(u)?.state);
@@ -229,15 +228,25 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     else if ((later || waiting) && !latest.endedAt) tries[tries.length - 1]!.state = "waiting";
     const repo = repoOf(latest), org = latest.orgId, goal = goalBy.get(goalOfChange(latest.changeId) ?? "");
     if (goal && waiting?.on !== "paused") waiting = null; // the goal's row asks for all of its parts; a part the watch paused is asked for by itself, as in Needs you
-    const kind = kindOfRun((verified.all(shown.sourceId, shown.runId) as { data: string }[]).flatMap((x) => { const data = cellObject(x.data); return data ? [data] : []; }));
-    const routing = routingOfRun((routed.all(shown.sourceId, shown.runId) as { type: string; data: string }[]).flatMap((x) => { const data = cellObject(x.data); return data ? [{ type: x.type, data }] : []; }));
     pieces.push({
       ...(prRun && !approved(currentLabel(verdict(prRun))) ? { pr_unapproved: true } : {}),
-      id, kind, ...routing, title: titles.get(keyOf(latest)) ?? latest.issueRef ?? latest.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: list[0]!.startedAt,
+      id, kind: null, title: titles.get(keyOf(latest)) ?? latest.issueRef ?? latest.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: list[0]!.startedAt,
       goal_id: goalOfChange(latest.changeId) ?? list.findLast((r) => !!r.goalId)?.goalId ?? wideOfChange(latest.changeId) ?? null, tries, ...(shown !== latest ? { shown: { source_id: shown.sourceId, run_id: shown.runId } } : {}), pr, waiting, later, ...(goal?.open || s.answered ? { goes_on: true } : {}), ...(s.app ? { app: true } : {}), ...(s.distrusted && prRun === latest ? { distrusted: true } : {}),
     });
+    speaks.push({ piece: pieces[pieces.length - 1]!, run: shown });
     if (goal) { const p = pieces[pieces.length - 1]!, have = partOf.get(goal.id); if (!have || (latest.startedAt ?? "") > (have.tries[have.tries.length - 1]!.started_at ?? "")) partOf.set(goal.id, p); }
   }
+  // what the told run of each piece verified and how it was routed: read for all pieces together, never once for each
+  const ofShown = (where: string): Map<string, { type: string; data: Record<string, unknown> }[]> => {
+    const out = new Map<string, { type: string; data: Record<string, unknown> }[]>(), q = db.$client.query(`select source_id s, run_id r, type, data from events where run_id in (select value from json_each(?)) and ${where} order by seq`);
+    for (const part of chunk([...new Set(speaks.map((t) => t.run.runId))])) for (const x of q.all(JSON.stringify(part)) as { s: string; r: string; type: string; data: string }[]) {
+      const data = cellObject(x.data), k = `${x.s}/${x.r}`;
+      if (data) (out.get(k) ?? out.set(k, []).get(k)!).push({ type: x.type, data });
+    }
+    return out;
+  };
+  const verified = ofShown("stage = 'verify'"), routed = ofShown("type || '' in ('run.started', 'route.escalated')"); // the joined empty text: looked up by run, not by type
+  for (const { piece, run } of speaks) Object.assign(piece, { kind: kindOfRun((verified.get(keyOf(run)) ?? []).map((x) => x.data)), ...routingOfRun(routed.get(keyOf(run)) ?? []) });
   for (const g of goals) {
     const part = partOf.get(g.id), newestTry = part?.tries[part.tries.length - 1];
     for (const w of g.waits) {
@@ -360,10 +369,11 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   for (const o of db.select({ id: orgs.id, name: orgs.name }).from(orgs).all()) if (seenOrgs.has(o.id) && o.name) names.orgs[o.id] = o.name;
   for (const t of db.select({ org: teams.orgId, id: teams.id, name: teams.name }).from(teams).all()) if (seenOrgs.has(t.org) && seenTeams.has(t.id) && t.name) { const have = names.teams[t.id]; names.teams[t.id] = have && have !== t.name ? `${have} or ${t.name}` : t.name; }
   const lastRun = rows.reduce((m, r) => (r.lastEventAt && r.lastEventAt > m ? r.lastEventAt : m), "");
+  const gone = removedRuns(db, view);
   return {
     now: iso(now), pieces, deploys, delivered, ship_holds, ship_records: shipRecords,
     read_at: { runs: lastRun || iso(now), now: iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
-    late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removedRuns(db, view), history_cut: removedRuns(db, view) > 0 || agedOut(db, view), names,
+    late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: gone, history_cut: gone > 0 || agedOut(db, view), names,
   };
 }
 

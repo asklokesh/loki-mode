@@ -430,7 +430,7 @@ function leftTakenLine(db: Db, org: string): string | null {
 function giveBack(db: Db, owner: string, gone?: string): string[] {
   const touched: string[] = [];
   for (const row of db.select({ id: actions.id, org: actions.target, detail: actions.detail }).from(actions)
-    .where(and(eq(actions.kind, HISTORY_MOVED), eq(actions.result, "recorded"), gone === undefined ? undefined : eq(actions.target, gone))).all()) {
+    .where(and(eq(actions.kind, HISTORY_MOVED), eq(actions.result, "recorded"), gone === undefined ? undefined : eq(actions.target, gone))).orderBy(actions.id).all()) {
     const org = row.org!, d = readTaken(row.detail);
     if (d === null) {
       const why = `record ${row.id} of what moved to ${org} cannot be read, so that history was not returned to its owner`;
