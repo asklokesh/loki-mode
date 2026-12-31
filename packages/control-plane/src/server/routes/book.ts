@@ -29,6 +29,8 @@ import { repositories } from "./ship.ts";
 import { openStops } from "../stopper.ts";
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** Edits whose start is being answered, per store: until then a second press would be told something that is not so. The second app of a process shares the set. */
+const STARTING = new WeakMap<object, Set<string>>();
 interface SectionRow { id: string; title: string; text: string; sources: string; made_at: string }
 interface EditRow { id: string; org_id: string; repo: string; section: string; text: string; state: string; by: string; at: string; item_id: string | null }
 
@@ -98,8 +100,8 @@ export function mount(ctx: RouteCtx): void {
     const held = orgFor(c, e.repo);
     return held instanceof Response || held.org !== e.org_id ? bad(c, "No such edit.", "not_found", 404) : e;
   };
-  /** Edits whose start is being answered: until then a second press would be told something that is not so. */
-  const starting = new Set<string>();
+  const starting = STARTING.get(ctx.sqlite ?? ctx) ?? new Set<string>();
+  STARTING.set(ctx.sqlite ?? ctx, starting);
   const sectionOf = (org: string, repo: string, id: string): SectionRow | null => id.startsWith("_") ? null : sqlite().query("select id, title, text, sources, made_at from book_sections where org_id = ? and repo = ? and id = ?").get(org, repo, id) as SectionRow | null;
   const note = (kind: string, id: string, goal: string, work: string | null, org: string, result = "ok", extra: Record<string, unknown> = {}): void => {
     audit(db, { kind, target: id, result, detail: JSON.stringify({ goal, work, run: null, session: null, trace_id: traceOfAct(undefined, id), ...extra }), org: org || undefined });
