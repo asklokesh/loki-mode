@@ -37,5 +37,5 @@ CREATE TABLE `tool_items` (
 	`link` text NOT NULL,
 	`at` text NOT NULL,
 	`noted_at` text,
-	PRIMARY KEY(`org_id`, `run_id`, `server_id`, `link`)
+	PRIMARY KEY(`org_id`, `source_id`, `run_id`, `server_id`, `link`)
 );

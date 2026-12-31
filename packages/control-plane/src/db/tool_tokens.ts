@@ -1,6 +1,6 @@
 // Sealed tokens of the connections to outside tools, and the sign-ins that wait for one. New file: no module owns sealed tokens. Each value is sealed with
 // a key of its own organisation, derived from the Hub's secrets key, and bound to its name, so a row moved to another organisation or name does not open.
-// No value is ever put into an error, a log or an audit row.
+// No value is ever put into an error, a log or an audit row. The secrets key is a file (LOKI_SECRET_HOME): Hubs that share a database must share it.
 import type { Database } from "bun:sqlite";
 import { createHash, hkdfSync } from "node:crypto";
 import { seal, storeKey, unseal } from "../../../../loki-ts/src/ship/secrets.ts";
@@ -42,8 +42,9 @@ export function writeToken(sqlite: Database, org: string, serverId: string, doc:
     .run(org, serverId, sealed, expiresAt, now);
   return true;
 }
+/** The value goes; the row and its version stay, so a refresh that read the dropped token cannot match the next one. */
 export function dropToken(sqlite: Database, org: string, serverId: string): void {
-  sqlite.query("delete from tool_tokens where org_id = ? and server_id = ?").run(org, serverId);
+  sqlite.query("update tool_tokens set sealed = '', expires_at = null, version = version + 1, updated_at = ? where org_id = ? and server_id = ?").run(new Date().toISOString(), org, serverId);
 }
 
 const stateHash = (state: string): string => createHash("sha256").update(state).digest("hex");

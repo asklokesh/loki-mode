@@ -694,7 +694,9 @@ const connections = async (store: string): Promise<void> => {
     eq(lib.readToken(db, "beta", "s1"), null, "another organisation reads nothing");
     db.query("update tool_tokens set org_id = 'beta' where org_id = 'acme'").run();
     eq(lib.readToken(db, "beta", "s1"), null, "a row moved to another organisation reads as none");
-    lib.dropToken(db, "beta", "s1"); eq(db.query("select count(*) n from tool_tokens").get(), { n: 0 }, "dropped");
+    lib.dropToken(db, "beta", "s1"); eq(db.query("select sealed from tool_tokens").get(), { sealed: "" }, "dropped");
+    ok(lib.writeToken(db, "acme", "s2", { access: "a" }, null), "connected"); lib.dropToken(db, "acme", "s2"); lib.writeToken(db, "acme", "s2", { access: "new" }, null);
+    eq(lib.writeToken(db, "acme", "s2", { access: "old" }, null, 0), false, "a refresh of the dropped token does not replace the new one");
     const s = { state: "st-1", org: "acme", serverId: "s1", by: "ana", doc: { verifier: "v" } };
     lib.keepSignIn(db, s);
     eq(lib.takeSignIn(db, "st-1"), { org: "acme", serverId: "s1", by: "ana", doc: { verifier: "v" } }, "taken");

@@ -1194,7 +1194,7 @@ export const toolItems = sqliteTable("tool_items", {
   link: text("link").notNull(),
   at: text("at").notNull(),
   notedAt: text("noted_at"),
-}, (t) => [primaryKey({ columns: [t.orgId, t.runId, t.serverId, t.link] })]);
+}, (t) => [primaryKey({ columns: [t.orgId, t.sourceId, t.runId, t.serverId, t.link] })]);
 export const toolCalls = sqliteTable("tool_calls", {
   id: text("id").primaryKey(),
   orgId: text("org_id").notNull(),
