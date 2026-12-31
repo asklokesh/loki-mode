@@ -511,7 +511,7 @@ export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
 
   const cost: Say[] = spent?.unmeasured ? [end(spent.unmeasured)] : [];
   if (spent && delivered) {
-    const per = o.cost === undefined ? "reading" : o.cost?.per_accepted_usd == null ? "not measured" : dollars(o.cost.per_accepted_usd);
+    const per = o.cost === undefined ? "reading" : o.cost === null ? "could not be read" : o.cost.per_accepted_usd == null ? "not measured" : dollars(o.cost.per_accepted_usd);
     const sample = !o.cost ? "Counted by merge date" : o.cost.accepted ? `${o.cost.accepted} merged changes, all retained tries` : "No accepted changes";
     cost.push("Cost per accepted change ", { text: per, rows: o.cost?.rows ?? delivered.rows }, ` (${sample}). `);
   }
@@ -523,7 +523,8 @@ export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
   else if (kept?.note) failed.push(end(kept.note));
 
   const oldest = page.waits.flatMap((w) => (w.oldest ? [w.oldest] : [])).sort()[0];
-  const decide: Say[] = oldest ? [`The oldest began waiting ${ago(oldest, o.now)}. `] : page.waits.length ? ["How long the oldest has waited is not measured. "] : [];
+  const oldestOf = page.waits.some((w) => !w.oldest) ? "The oldest with a known start" : "The oldest";
+  const decide: Say[] = oldest ? [`${oldestOf} began waiting ${ago(oldest, o.now)}. `] : page.waits.length ? ["How long the oldest has waited is not measured. "] : [];
   const need = o.needs?.count, harm = o.needs?.groups?.harm ?? 0;
   decide.push(`${o.filtered ? "Needs you, whole Hub" : "Needs you"}: `, o.needs === undefined ? "reading" : need === undefined ? "could not be read" : { text: String(need), rows: href.home() }, harm > 0 ? ` (${harm} could cause harm).` : ".");
 
@@ -786,8 +787,9 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
     return [printLine(page!, soFar), weekText(weekRows(page!, { cost, needs, filtered: filteredBy(q), soFar, baseline: baselineOf("time_to_delivered", page!, q, target) })), link].join("\n");
   };
   const share = (): void => {
-    // fixed dates, so the same link shows the same numbers tomorrow
-    const p = periodOf(asked), link = `${location.origin}${location.pathname}${withQuery("#montrics", { period: "dates", from: p.from.slice(0, 10), to: day(Date.parse(p.to) - 1), org: asked.org, team: asked.team, repo: asked.repo, goal: asked.goal, by: asked.by === "repo" ? "" : asked.by, va: asked.va, vb: asked.vb })}`;
+    // fixed dates, so the same link shows the same numbers tomorrow; a week still going is linked as a week, so the page it opens still says so far
+    const p = periodOf(asked), dates = inProgress(asked, page!) ? { period: "week", week: p.from.slice(0, 10) } : { period: "dates", from: p.from.slice(0, 10), to: day(Date.parse(p.to) - 1) };
+    const link = `${location.origin}${location.pathname}${withQuery("#montrics", { ...dates, org: asked.org, team: asked.team, repo: asked.repo, goal: asked.goal, by: asked.by === "repo" ? "" : asked.by, va: asked.va, vb: asked.vb })}`;
     // a phone offers its own share sheet; a sheet the person closes is no failure
     const text = summary(link);
     if (touch && typeof navigator.share === "function") { navigator.share({ title: "Metrics", text }).catch(() => undefined); return; }
