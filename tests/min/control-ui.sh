@@ -1200,7 +1200,7 @@ const a = draw(seal(full)), none = draw(seal(undefined)), older = draw([]);
 const nored = draw(seal({ asked: { read: false, why: "the change was read in parts", say: "x" } }));
 console.log([
   storyOf(seal(undefined) as never) === null && storyOf(seal({ rounds: 5, findings: "x", asked: [] }) as never) === null,
-  a.includes("work went back to the builder 2 times (1 after review") && !a.includes("It was built in one round") && !a.includes("The list below") && both.includes("work went back to the builder 2 times (1 after review") && both.includes("The list below shows the one time it went back to repair a failed check"),
+  a.includes("work went back to the builder 2 times (1 after review") && !a.includes("It was built in one round") && !a.includes("build round was recorded") && !a.includes("The list below") && both.includes("work went back to the builder 2 times (1 after review") && both.includes("The list below shows the one time it went back to repair a failed check"),
   /Each round[\s\S]*After review[\s\S]*closed not measured[\s\S]*Undone/.test(a),
   /Findings that hold this change[\s\S]*The total ignores tax\.[\s\S]*href="https:\/\/github\.com\/o\/r\/pull\/7\/files"[\s\S]*src\/cart\.ts:12[\s\S]*names no place/.test(a),
   /Is this what was asked[\s\S]*A reader holds 1 thing/.test(a) && a.includes("could not tell about line 2"),
