@@ -216,6 +216,14 @@ async function runGroupCore(launcher: BacklogLauncher | undefined, dag: Dag, ctx
       const co = safeGitSpawn(repoDir, startBranch ? ["checkout", "-q", startBranch] : ["checkout", "-q", "--detach", baseRef], { encoding: "utf8" });
       if (co.status !== 0) return `cannot leave ${gb}: ${String(co.stderr).trim()}`;
     }
+    // Loki puts only merges on this branch's first parent: a plain commit there is the person's, and is kept under another name.
+    const own = git(repoDir, ["rev-list", "--first-parent", "--no-merges", `${baseRef}..${gb}`]);
+    if (own) {
+      const keep = `${gb}-kept-${own.slice(0, 7)}`;
+      if (safeGitSpawn(repoDir, ["branch", "-m", gb, keep], { encoding: "utf8" }).status !== 0) return `cannot keep your commits on ${gb}`;
+      say(`loki: kept your commits from ${gb} on ${keep}\n`);
+      return null;
+    }
     return safeGitSpawn(repoDir, ["branch", "-D", gb], { encoding: "utf8" }).status !== 0 ? `cannot remove stale ${gb}` : null;
   };
   if (resumable) {
@@ -282,8 +290,10 @@ async function runGroupCore(launcher: BacklogLauncher | undefined, dag: Dag, ctx
     if (u.done) { doneCount++; if (revised) say(`loki: unit ${u.id} skipped-unchanged\n`); }
     else if (resumable && UNIT_ID_RE.test(u.id)) rmSync(join(groupDir, "group", "units", u.id), { recursive: true, force: true });
   }
-  // An unfinished fix unit (and every later one) is dropped: its base integration no longer exists; the fix loop re-derives it.
-  const cut = units.findIndex((u) => (u as Partial<FixUnit>).fixKind && !u.done);
+  // A fix unit (and every later one) is dropped when its base integration no longer exists: a unit is being rerun, the fix itself is unfinished, or a
+  // conflict fix does not hold the branch it replaces (it failed the merged check). The fix loop re-derives it, so an old fix never stands in for new work.
+  const tip = (id: string): string => `refs/heads/loki/unit-${groupId}-${units.findIndex((x) => x.id === id) + 1}`, stale = units.some((u) => !(u as Partial<FixUnit>).fixKind && !u.done);
+  const cut = units.findIndex((u) => { const f = u as Partial<FixUnit>; return !!f.fixKind && (stale || !u.done || (f.fixKind === "conflict" && safeGitSpawn(repoDir, ["merge-base", "--is-ancestor", tip(f.fixFor!), tip(u.id)]).status !== 0)); });
   if (cut >= 0) for (const u of units.splice(cut)) { if (u.done) doneCount--; rmSync(join(groupDir, "group", "units", u.id), { recursive: true, force: true }); }
   if (resumable) say(`loki: resuming group ${groupId}: ${doneCount} of ${units.length} units already VERIFIED\n`);
   const dagPath = join(groupDir, "dag.json");

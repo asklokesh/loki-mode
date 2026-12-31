@@ -103,9 +103,9 @@ function untar(bytes: Uint8Array, limit: number): { name: string; data: Uint8Arr
 // ---- what runs inside the box: plain sh, git only ----
 const PRELUDE = 'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="*"; ';
 // $1 = the input folder, $2 = the snapshot commit, $3 = the base, the rest = folders the session expects to find: the box sees the same uncommitted work as the folder outside.
-const CLONE = `set -e; mkdir -p ${BOX_WORK}; cd ${BOX_WORK}; git init -q; git bundle unbundle "$1/work.bundle" >/dev/null; git checkout -q -f --detach "$2"; git reset -q --mixed "$3"; if [ -d "$1/files" ]; then cp -R "$1/files/." ${BOX_WORK}/; fi; mkdir -p ${BOX_WORK}/.loki ${BOX_SCRATCH} ${BOX_OUT}; if [ -d "$1/scratch" ]; then cp -R "$1/scratch/." ${BOX_SCRATCH}/; fi; : > ${BOX_DENIED}; shift 3; for d in "$@"; do mkdir -p "$d"; done`;
-// $1 = the output folder, $2 = the base, $3 = a private index file: a snapshot with a temp index; the box's HEAD, branch and index do not move.
-const SNAP = `cd ${BOX_WORK} || exit 1; mkdir -p "$1"; export GIT_INDEX_FILE="$3"; rm -f "$GIT_INDEX_FILE"; git add -A . || exit 1; git rm -r -q --cached --ignore-unmatch -- .loki || exit 1; t=$(git write-tree) || exit 1; c=$(git -c user.name=loki -c user.email=loki@localhost commit-tree "$t" -p HEAD -m "loki box snapshot") || exit 1; git update-ref refs/loki/snap "$c" || exit 1; git bundle create "$1/snap.bundle" refs/loki/snap "^$2" >/dev/null 2>&1`;
+const CLONE = `set -e; mkdir -p ${BOX_WORK}; cd ${BOX_WORK}; git init -q; git bundle unbundle "$1/work.bundle" >/dev/null; git checkout -q -f --detach "$2"; git clean -ffdq; git reset -q --mixed "$3"; if [ -d "$1/files" ]; then cp -R "$1/files/." ${BOX_WORK}/; fi; mkdir -p ${BOX_WORK}/.loki ${BOX_SCRATCH} ${BOX_OUT}; if [ -d "$1/scratch" ]; then cp -R "$1/scratch/." ${BOX_SCRATCH}/; fi; : > ${BOX_DENIED}; shift 3; for d in "$@"; do mkdir -p "$d"; done`;
+// $1 = the output folder, $2 = the base, $3 = a private index file, $4 = the snapshot the box started from, so a tracked file that git ignores stays in it: a snapshot with a temp index; the box's HEAD, branch and index do not move.
+const SNAP = `cd ${BOX_WORK} || exit 1; mkdir -p "$1"; export GIT_INDEX_FILE="$3"; rm -f "$GIT_INDEX_FILE"; git read-tree "$4" || exit 1; git add -A . || exit 1; git reset -q "$4" -- .loki || exit 1; t=$(git write-tree) || exit 1; c=$(git -c user.name=loki -c user.email=loki@localhost commit-tree "$t" -p HEAD -m "loki box snapshot") || exit 1; git update-ref refs/loki/snap "$c" || exit 1; git bundle create "$1/snap.bundle" refs/loki/snap "^$2" >/dev/null 2>&1`;
 // $1 = the output folder, the rest = files under .loki the stage asked for. The session's own outputs only, regular files not over 64 MB, copied to one folder that is then fetched.
 const OUTPUTS = `o=$1; shift; mkdir -p "$o/dot-loki"; cd ${BOX_WORK}/.loki 2>/dev/null || exit 0; for f in "$@" iteration-*.log bounds-*.jsonl metrics/result-cost-*.json metrics/partial-usage-*.json sessions/e10-session-*.json runs/*/e10-session-*.json; do if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -le ${MAX_FILE} ]; then mkdir -p "$o/dot-loki/$(dirname "$f")" && cp "$f" "$o/dot-loki/$f"; fi; done; exit 0`;
 // What the session left in its scratch folder (its proof script and what it printed): regular files not over 8 MB, no packages.
@@ -497,7 +497,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
       } else if (now() >= nextCk) {
         n++;
         const dir = `${BOX_OUT}/c${n}`;
-        ck = { job: await d.run(id, ["sh", "-c", PRELUDE + SNAP, "loki-checkpoint", dir, base, `${BOX_OUT}/idx-c${n}`], true), dir };
+        ck = { job: await d.run(id, ["sh", "-c", PRELUDE + SNAP, "loki-checkpoint", dir, base, `${BOX_OUT}/idx-c${n}`, snap], true), dir };
         nextCk = now() + p.checkpointEveryMs;
       }
     } catch (e) {
@@ -519,7 +519,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   try {
     const dir = `${BOX_OUT}/last`;
     const r = await withLimit((async () => {
-      const t = await step(SNAP, [dir, base, `${BOX_OUT}/idx-last`], LAST_SNAPSHOT_MS);
+      const t = await step(SNAP, [dir, base, `${BOX_OUT}/idx-last`, snap], LAST_SNAPSHOT_MS);
       if (t.code !== 0) throw new Error(`the snapshot step failed${t.out.trim() ? `: ${t.out.trim().split("\n").pop()!.slice(0, 120)}` : ""}`);
       const got = await bring(dir);
       if (!("commit" in got)) throw new Error(got.why);
@@ -530,7 +530,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   } catch (e) {
     io.err(lastCommit ? `the last bundle could not be fetched (${plain(e)}); the last checkpoint is used` : `the last bundle could not be fetched (${plain(e)}) and no checkpoint was saved`);
     head = lastCommit;
-    if (!lastCommit) whyNot = "no work came back from the box";
+    whyNot = lastCommit ? "the last work could not be fetched, so only the last checkpoint was written" : "no work came back from the box";
   }
   if (head && io.mayApply?.() === false) {
     whyNot = "the run that started this session is gone, so its work is kept as a checkpoint and was not written into the folder";
@@ -538,7 +538,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   }
   if (head) {
     const ap = applyCommit(workDir, bareDir, head, { from: snap, keep: hide }); // only what the box changed, and never a file it was not shown
-    if (!ap.ok) { whyNot = `the work from the box was not applied: ${ap.why}`; head = null; }
+    if (!ap.ok) { whyNot = `the work from the box ${ap.partial ? "was only partly written into the folder" : "was not applied"}: ${ap.why}`; head = null; }
   }
   try {
     const o = await withLimit(step(OUTPUTS, [`${BOX_OUT}/outputs`, ...asked], 30_000).then(() => d.fetch(id, `${BOX_OUT}/outputs/dot-loki`)), 30_000);
