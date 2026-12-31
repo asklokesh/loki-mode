@@ -561,7 +561,7 @@ export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
   const end = (t: string): string => (/[.!?]$/.test(t) ? `${t} ` : `${t}. `);
 
   const asked: WeekRow = account
-    ? { q: "What was asked?", lead: lead(account.asked), more: [account.asked.note ? end(account.asked.note) : "", account.asked.unmeasured ? end(account.asked.unmeasured) : "", ...account.stands.flatMap((s, i): Say[] => [i ? ", " : "", { text: `${s.n} ${s.stand}`, rows: s.rows }])], changes: changes(account.asked) }
+    ? { q: "What was asked?", lead: lead(account.asked), more: [account.asked.note ? end(account.asked.note) : "", account.asked.unmeasured ? `Not counted: ${end(account.asked.unmeasured)}` : "", ...account.stands.flatMap((s, i): Say[] => [i ? ", " : "", { text: `${s.n} ${s.stand}`, rows: s.rows }])], changes: changes(account.asked) }
     : { q: "Worked on", lead: lead(a.sessions), more: [`Started on ${a.pieces} ${plural(a.pieces, "piece", "pieces")} of work.`], changes: changes(a.sessions) };
 
   const shipped: Say[] = [];
@@ -573,7 +573,9 @@ export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
     shipped.push("Time to delivered: ", { text: say, rows: time.rows }, ` (${moved ? `${moved}; ` : ""}${sample}).`);
   }
 
-  const cost: Say[] = spent?.unmeasured ? [end(spent.unmeasured)] : [];
+  // a total with sessions left out of it is a floor, and says which; with no total at all the fragment names what is missing
+  const floor = !!spent?.unmeasured && spent.value !== null;
+  const cost: Say[] = !spent?.unmeasured ? [] : [floor && spent.note ? end(`Counted: ${spent.note}`) : `Not counted: ${end(spent.unmeasured)}`];
   if (spent && delivered) {
     const per = o.cost === undefined ? "reading" : o.cost === null ? "could not be read" : o.cost.per_accepted_usd == null ? "not measured" : dollars(o.cost.per_accepted_usd);
     const sample = !o.cost ? "Counted by merge date" : o.cost.accepted ? `${o.cost.accepted} merged changes, all retained tries` : "No accepted changes";
@@ -597,7 +599,7 @@ export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
   return [
     asked,
     { q: "What shipped?", lead: lead(delivered), more: shipped, changes: changes(delivered, kept) },
-    { q: "What did it cost?", lead: lead(spent), more: cost, changes: changes(spent) },
+    { q: "What did it cost?", lead: floor ? { text: `at least ${spent!.text}`, rows: spent!.rows } : lead(spent), more: cost, changes: changes(spent) },
     { q: "What failed or came back?", lead: lead(notDelivered), more: failed, changes: changes(notDelivered, account?.came_back) },
     { q: "What needs a decision?", lead: lead(waiting), more: decide, changes: changes(waiting) },
   ];
