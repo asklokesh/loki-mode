@@ -307,6 +307,20 @@ await leg("a question to a closed database is refused at once, as a closed file 
   try { pg.query("select 1").all(); } catch (e) { said = (e as Error).message; }
   eq([/ is closed$/.test(said), Date.now() - t0 < 5000], [true, true], said);
 });
+await leg("a short statement is planned once for the session, a long list of values is not kept, and a changed column costs one refusal", () => { // load: planning was most of a write's time
+  const pg = new PgDatabase(database()), kept = () => (pg.query("select count(*) n from pg_prepared_statements where name like 'q%'").get() as { n: number }).n;
+  try {
+    pg.exec("create table kept (id integer)"); pg.query("insert into kept values (?)").run(1);
+    const read = () => pg.query("select * from kept where id = ?").all(1);
+    eq([read(), read()], [[{ id: 1 }], [{ id: 1 }]], "same answer twice");
+    eq(kept(), 2, "one for each text");
+    pg.query(`select id from kept where id in (${"?,".repeat(40)}?)`).all(...Array(41).fill(1));
+    eq(kept(), 2, "41 values are planned each time");
+    pg.exec("alter table kept add column more integer");
+    let said = ""; try { read(); } catch (e) { said = (e as Error).message; }
+    eq([/cached plan/.test(said), read()], [true, [{ id: 1, more: null }]], "the next question is answered on a new session");
+  } finally { pg.close(); }
+});
 await leg("folders are one machine's: a second machine on the same database sees none of the first's, so it never acts on them", () => {
   const url = database(), { sqlite: here } = openDb(url), add = "insert into local_repos (source_id, realpath, name, discovered_at) values (?, '/workspace', 'api', '1') on conflict (source_id) do update set name = 'api'";
   here.query(add).run("s-here"); here.query(add).run("s-here");
