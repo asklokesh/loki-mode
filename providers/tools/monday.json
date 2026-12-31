@@ -1,0 +1,21 @@
+{
+  "id": "monday",
+  "title": "monday.com",
+  "address": "https://mcp.monday.com/mcp",
+  "fields": [],
+  "client": [
+    "document",
+    "register"
+  ],
+  "issuer": null,
+  "key": "Bearer",
+  "read_only": null,
+  "unattended": {
+    "how": "as_person",
+    "say": "Runs act as the person who signed in, while that sign-in lasts."
+  },
+  "approve": "A monday.com administrator allows the app for the account.",
+  "notes": [
+    "Not checked against the vendor's own service."
+  ]
+}

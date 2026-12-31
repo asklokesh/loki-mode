@@ -245,7 +245,7 @@ export function applyDoctorFixes(cwd: string = process.cwd(), home: string = hom
     }
   }
   if (!providers.some((c) => has(c))) {
-    manual.push("No provider CLI found: install claude (above), or opencode, then log in. `loki setup` is optional: loki start needs no setup once one provider is logged in.");
+    manual.push("No provider CLI found: install claude (above), or opencode, then log in. No setup step is needed once one provider is logged in.");
   }
   if (!has("bun") && !process.versions.bun) {
     manual.push(`bun (required): ${BUN_FIX}`);
