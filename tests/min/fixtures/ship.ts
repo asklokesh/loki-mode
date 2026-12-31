@@ -550,6 +550,16 @@ await leg("E12 a yes said to a rehearsal, or to a build, is no yes to a real pro
   has((await db.createDatabase(place(dir), { target: "web", environment: "production", by: "Dana" })).refused, "needs a yes from a named person", "a yes to a build is not one to a database");
   yes(!(await move(dir, "production")).refused.some((x: string) => x.includes("needs a yes")), "the build has its yes now");
 });
+await leg("E12b a Postgres rehearsal with no usable admin address records no database, so it can be created once the address is right", async () => {
+  const drain = { schema: "v1", compatible_schemas: ["v2"], partitions: ["p0"], table: "orders", column: "legacy" };
+  const dir = mkRepo({ targets: [target({ provider: "rehearsal", environments: ["preview"], database: { provider: "rehearsal", engine: "postgres", drain } })], approvers });
+  seal(dir);
+  sayYes(dir, null, "preview");
+  for (const time of ["first", "second"]) {
+    const r = await db.createDatabase(place(dir), { target: "web", environment: "preview", by: "Dana" }) as { refused?: string[] };
+    has(r.refused ?? [], "POSTGRES_ADMIN_URL", `the ${time} try`);
+  }
+});
 await leg("E13 a yes is to the commands the target had then: when they change, production asks again", async () => {
   const cmd = (word: string) => ({ targets: [target({ provider: "command", command: { deploy: ["echo", word], rollback: ["echo", "back"] } })] });
   const dir = mkRepo(cmd("one"));
