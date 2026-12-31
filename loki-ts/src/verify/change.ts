@@ -229,7 +229,6 @@ async function mergeGate(d: Diff, f: Findings): Promise<void> {
   finally {
     git(["worktree", "remove", "--force", wt]);
     rmSync(root, { recursive: true, force: true });
-    git(["worktree", "prune"]);
   }
 }
 

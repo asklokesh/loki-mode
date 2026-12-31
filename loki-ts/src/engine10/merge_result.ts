@@ -29,6 +29,8 @@ export interface MergeCheck {
 /** The target's own new and changed test files run one by one; past this many only a full suite covers them. */
 const THEIRS_MAX = 50;
 const short = (sha: string | null): string => (sha ?? "unknown").slice(0, 12);
+/** A test file check by name, "runner:path"; the runners are engine10/types.ts RunnerName, without the whole-suite "npm". */
+const NAMED_TEST = /^(pytest|unittest|vitest|jest|bun|node|go|cargo|maven|gradle|javac|dotnet|mocha|ava):(.+)$/;
 const nameOf = (ref: string): string => ref.replace(/^origin\//, "");
 const tipOf = (repoDir: string, ref: string): string | null => {
   try { return safeGit(repoDir, ["rev-parse", "--verify", "-q", `${ref}^{commit}`], { stdio: ["ignore", "pipe", "ignore"] }).trim() || null; } catch { return null; }
@@ -100,7 +102,11 @@ export async function mergeResultCheck(ctx: RunContext, head: string, passed: re
   const there = (f: string): boolean => {
     try { safeGit(ctx.repoDir, ["cat-file", "-e", `${commit}:${f}`], { stdio: "ignore" }); return true; } catch { return false; }
   };
-  const tests = map.tests.filter((t) => own.includes(`${t.runner}:${t.path}`) && there(t.path));
+  // Read from each passed name, not only from this checkout's test list: a publish or a resume can stand on a branch without the files the change added.
+  const tests = own.flatMap((n): TestRef[] => {
+    const [, runner, path = ""] = NAMED_TEST.exec(n) ?? [];
+    return runner && (isTestFile(path) || map.tests.some((t) => t.path === path)) && there(path) ? [{ runner: runner as TestRef["runner"], path }] : [];
+  });
   // The tests the target gained or changed since the run started: what they check is what this change has to live with.
   const theirs = moved.filter((f) => isTestFile(f) && !tests.some((t) => t.path === f) && there(f)).flatMap((path): TestRef[] => {
     const runner = guessRunner(path.slice(path.lastIndexOf("/") + 1), map.runners, path);

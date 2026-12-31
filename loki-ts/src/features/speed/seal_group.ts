@@ -132,7 +132,7 @@ export function composeGroupReceipt(groupDir: string, rh: RecHash, o: { baseRef:
   const extra = (o.notProven ?? []).filter((r) => r.trim() !== ""); // ONE-PR (commands/issues_combine.ts): what the combined tree did not prove; only ever lowers VERIFIED to NOT PROVEN
   const v0 = capGroupVerdict(compositeVerdict(seal.section.units.map((u) => u.verdict)), seal), parts = { children: seal.proofs ?? [] }, verdict = label(extra.length > 0 && (v0 === "VERIFIED" || v0 === "ALREADY_SATISFIED") ? "NOT_PROVEN" : v0, parts);
   const gid = seal.section.group_id;
-  const body = { schema: GROUP_SCHEMA, run_id: gid, verdict, label_definition_version: LABEL_DEFINITION_VERSION, base_sha: o.baseRef, head_sha: o.head, ...(o.mergeResult ? { merge_result: o.mergeResult } : {}), not_proven: [...seal.notProven, ...extra], group: seal.section, proof: proofBlock(parts) };
+  const body = { schema: GROUP_SCHEMA, run_id: gid, verdict, label_definition_version: LABEL_DEFINITION_VERSION, base_sha: o.baseRef, head_sha: o.head, ...(o.mergeResult ? { merge_check: o.mergeResult } : {}), not_proven: [...seal.notProven, ...extra], group: seal.section, proof: proofBlock(parts) };
   const hash = rh(body as unknown as Record<string, unknown>), sig = signReceipt(gid, hash);
   const receipt = { ...body, receipt_sha256: hash, verification: { jwt: sig.jwt, kid: sig.kid } };
   const path = join(groupDir, "receipt.json"), tmp = `${path}.${process.pid}.tmp`;

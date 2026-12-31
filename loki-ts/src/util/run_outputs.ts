@@ -705,18 +705,18 @@ export async function publishFinished(repoDir: string, runId: string, deps: Resu
   if (deps.holds && !deps.holds()) { out("publish: could not confirm ownership of this issue. No pull request opened.\n"); return 5; }
   const sealedData: Record<string, unknown> = { ...((events.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), ...facts.seal };
   const notProven = [...(Array.isArray(sealedData["not_proven"]) ? (sealedData["not_proven"] as string[]) : []), ...("note" in gate && gate.note ? [gate.note] : [])];
-  let scan: Record<string, unknown> | null = null;
-  const r = await publishPr(repoDir, runId, events, events, facts, sealedData, notProven, origin, gate.draft, deps, (c) => { scan = c; }, { headSha: safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/loki/${runId}^{commit}`]).trim() }); // the run branch tip (runPr refuses it unless it is the sealed head, or only sealed Wall files on it), never the checkout's HEAD
+  let scan: Record<string, unknown> | null = null, recheck: Record<string, unknown> | null = null; // a second look at a moved target is kept with the pull request
+  const r = await publishPr(repoDir, runId, events, events, facts, sealedData, notProven, origin, gate.draft, deps, (c) => { scan = c; }, { headSha: safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/loki/${runId}^{commit}`]).trim() }, (t, x) => { if (t === "pr.recheck") recheck = x; }); // the run branch tip (runPr refuses it unless it is the sealed head, or only sealed Wall files on it), never the checkout's HEAD
   const d = r.data as { pr_url?: string; draft?: boolean; existing?: boolean | null };
   if (r.status !== "completed" || !d.pr_url) { out(`publish: failed: ${plainLine(r.reason ?? "no PR url", 600)}; the work is still on branch loki/${plainLine(runId, 80)}\n`); return 5; }
-  try { writeFileSync(join(runDir, PUBLISHED_FILE), JSON.stringify({ run_id: runId, url: d.pr_url, draft: d.draft === true, existing: d.existing ?? null, at: new Date().toISOString(), ...(scan ? { security_scan: scan } : {}) }) + "\n"); } catch { /* the pull request is open; the record is a convenience */ }
+  try { writeFileSync(join(runDir, PUBLISHED_FILE), JSON.stringify({ run_id: runId, url: d.pr_url, draft: d.draft === true, existing: d.existing ?? null, at: new Date().toISOString(), ...(scan ? { security_scan: scan } : {}), ...(recheck ? { recheck } : {}) }) + "\n"); } catch { /* the pull request is open; the record is a convenience */ }
   settleResult(runDir, runId);
   return 0;
 }
 /** The record publishFinished writes (the signed log stays as the run sealed it). */
 export const PUBLISHED_FILE = "published-pr.json";
-export function readPublished(runDir: string): { url: string } | null {
-  try { const j = JSON.parse(readFileSync(join(runDir, PUBLISHED_FILE), "utf8")) as { url?: unknown }; return typeof j.url === "string" && j.url ? { url: j.url } : null; } catch { return null; }
+export function readPublished(runDir: string): { url: string; recheck?: Record<string, unknown> } | null {
+  try { const j = JSON.parse(readFileSync(join(runDir, PUBLISHED_FILE), "utf8")) as { url?: unknown; recheck?: unknown }; return typeof j.url === "string" && j.url ? { url: j.url, ...(j.recheck && typeof j.recheck === "object" ? { recheck: j.recheck as Record<string, unknown> } : {}) } : null; } catch { return null; }
 }
 
 
@@ -961,8 +961,9 @@ export function lastCheckOf(runDir: string, runId: string): LastCheck {
 /** The result of a run from what its folder holds now. A pull request opened after the run ended (publishFinished) is the run's: it is then no longer one
  *  that could not be opened. */
 export function resultFrom(runDir: string, runId: string, events: readonly EventEnvelope[], last: LastCheck = lastCheckOf(runDir, runId)): RunResult {
-  const advice = readAdvice(runDir), later = readPublished(runDir)?.url ?? null;
-  const r = runResultOf({ runId, events, receipt: readReceiptJson(join(runDir, "receipt.json")), mergeState: readMergeState(runDir), last, facts: { ...(advice ? { advice } : {}), ...(later ? { prExists: true } : {}) }, repoDir: resolve(runDir, "../../..") });
+  const advice = readAdvice(runDir), published = readPublished(runDir), later = published?.url ?? null;
+  const again = published?.recheck, held = typeof again?.["held"] === "string" ? again["held"] : null;
+  const r = runResultOf({ runId, events: again ? [...events, { type: "pr.recheck", stage: "pr", data: again }] : events, receipt: readReceiptJson(join(runDir, "receipt.json")), mergeState: readMergeState(runDir), last, facts: { ...(advice ? { advice } : {}), ...(later ? { prExists: true } : {}), ...(held ? { prScopeOk: false, prScopeReason: held } : {}) }, repoDir: resolve(runDir, "../../..") });
   return r.pr_url ? r : { ...r, pr_url: later };
 }
 /** The outcome event: the result in short, for a reader that has only the log. */
