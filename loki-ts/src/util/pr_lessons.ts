@@ -1383,7 +1383,7 @@ export interface RespondDeps {
   /** Update and check again: only the behind item is handled (the branch is behind its target); review comments, checks and a conflict are left alone. */
   update?: boolean;
   /** One run for one item on a pull request Loki did not open: it opens its own pull request into the head branch. Absent: --post refuses there. */
-  propose?: (c: OpenComment, headRef: string) => Promise<FixRun | null>;
+  propose?: (c: OpenComment, headRef: string, baseRef: string) => Promise<FixRun | null>;
   /** Waits until a proposing run has let go of the checkout (its last check runs on after it). */
   settle?: (runId: string) => Promise<void>;
 }
@@ -1957,7 +1957,7 @@ async function proposeFixes(repoDir: string, o: OwnPr, deps: RespondDeps): Promi
     if (moved) { own.halted = `Loki stopped before the next comment: ${moved}`; break; }
     if (c.kind === "conflict") (deps.fetchBase ?? ((b: string) => void safeGit(repoDir, ["fetch", "--quiet", "origin", `+refs/heads/${b}:refs/remotes/origin/${b}`], { allowToken: true })))(String(prJson.base?.ref ?? ""));
     started++;
-    const run = await deps.propose(c, headRef), runId = run && /^e10-[A-Za-z0-9-]+$/.test(run.runId) ? run.runId : null;
+    const run = await deps.propose(c, headRef, safeRef(prJson.base?.ref)), runId = run && /^e10-[A-Za-z0-9-]+$/.test(run.runId) ? run.runId : null;
     last = runId;
     const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/.exec(run?.prUrl ?? ""), url = m && m[1]!.toLowerCase() === pr.repo.toLowerCase() && Number(m[2]) !== pr.num ? m[0] : null;
     const e: AddressEntry = { ...base(c), status: url ? "addressed" : "held", reason: url ? "" : run ? `the run ended ${run.outcome} without a pull request` : "the run ended with no result", run_id: runId, reply: maskReply(proposalReply(c, run, url, head)) };

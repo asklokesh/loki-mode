@@ -2813,8 +2813,8 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
     return parseFixRun(String(r.stdout ?? ""));
   };
   // A pull request Loki did not open: the run is the person's own, with their environment, and opens its pull request into the head branch.
-  const propose = async (c: Parameters<typeof addressTask>[0], headRef: string) => {
-    const r = spawnSync(bin!, [...pre, addressTask(c, headRef), "--base-current", "--json"], { stdio: ["ignore", "pipe", "inherit"], cwd: process.cwd(), env: { ...process.env, LOKI_PR_BASE: headRef /* never the default branch, whatever the shell holds */, LOKI_PR_FORK: "0", LOKI_NO_BROWSER: "1" }, encoding: "utf8", maxBuffer: 16 << 20 });
+  const propose = async (c: Parameters<typeof addressTask>[0], headRef: string, baseRef: string) => {
+    const r = spawnSync(bin!, [...pre, addressTask(c, headRef), "--base-current", "--json"], { stdio: ["ignore", "pipe", "inherit"], cwd: process.cwd(), env: { ...process.env, LOKI_PR_BASE: headRef /* never the default branch, whatever the shell holds */, LOKI_ADDRESS_BASE: baseRef /* what is merged in from it is not the run's change */, LOKI_PR_FORK: "0", LOKI_NO_BROWSER: "1" }, encoding: "utf8", maxBuffer: 16 << 20 });
     if (r.signal || r.status === EXIT.CANCELLED || r.status === 143) process.exit(EXIT.CANCELLED);
     return parseFixRun(String(r.stdout ?? ""));
   };
