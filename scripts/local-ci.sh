@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # scripts/local-ci.sh - the one pre-push and release gate. Runs exactly the tests under
 # tests/min/ (hermetic, offline, no model calls; bash -n and the Python parse are
-# the first of them). GitHub runs no test workflow; this is the only test gate.
+# the first of them). This is the only test gate. GitHub runs it only when a person starts
+# .github/workflows/test.yml (the same suites, split by --shard and joined by --shard-check).
 #
 #   bash scripts/local-ci.sh                     run everything, cheap tests first
 #   LOCAL_CI_ONLY=hygiene,pack-contents bash scripts/local-ci.sh    run a subset
 #   LOCAL_CI_JOBS=1 bash scripts/local-ci.sh     one test at a time (default 4 at a time)
+#   bash scripts/local-ci.sh --jobs 8            8 at a time, each with its own HOME and temp folder; suites in ALONE run by themselves
+#   bash scripts/local-ci.sh --failed            only what was red or did not run in the last round (not the whole gate)
+#
+# Each suite leaves <name>.result and <name>.log in LOCAL_CI_RESULTS (default under ~/.loki-dev/local-ci; a shard
+# uses its result dir). A suite that did not run, was stopped or printed no count is "not run": the round is red.
+# A full round also writes times.txt there. Copy it into each shard's result dir (or name it in LOCAL_CI_TIMES),
+# the same file on every machine and for --shard-check, to spread the longest suites first; without it, by name.
 #
 # Split over N machines. Every machine checks out the same commit, clean, and every command of one round
 # takes the same new LOCAL_CI_RUN_ID, so a result left from an earlier round never counts:
@@ -31,49 +39,59 @@ TESTS=(syntax hygiene version-consistency release-notes docker-and-zip-sources p
        providers-supported trigger-server github-app sdk-clients adapters policy delivery repo-record verify-pr transform estate traces
        trim-notice review-lead choose-floor stacked-ready own-loop failure-lines)
 
+jobs_flag=""
+only_failed=0
+args=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --jobs)
+            if ! [[ "${2:-}" =~ ^[1-9][0-9]{0,3}$ ]]; then echo "local-ci: --jobs needs a positive integer" >&2; exit 2; fi
+            jobs_flag="$2"; shift 2 ;;
+        --failed) only_failed=1; shift ;;
+        *) args+=("$1"); shift ;;
+    esac
+done
+set -- ${args[@]+"${args[@]}"}
+
 # A release receipt must name every scheduled script. Listing never builds or runs them.
 if [ "${1:-}" = "--list" ]; then printf '%s\n' "${TESTS[@]}"; exit 0; fi
 
-# Expected seconds per suite, only to balance shards: a wrong number costs wall time, never coverage. A suite
-# that is not named here counts as SHARD_DEFAULT_WEIGHT and is still assigned to a part.
-SHARD_WEIGHTS=(engine10-e2e-stub:1800 scope-and-fix:1800 run-safety:900 decompose-and-intake:900
-    docker-and-zip-sources:600 cli-entrypoints:600 newcomer-path:400 auto-route:400 learn-from-runs:400
-    host-guard:400 h2h-harness:400 control-ui:400 receipt-roundtrip:300 one-line-goal:300 release-notes:200
-    context-pack:200 providers-supported:200 adapters:200 delivery:200 verify-pr:200 policy:200)
+# Seconds per suite from an earlier round, only to balance shards: a wrong number costs wall time, never coverage.
+# A suite the file does not name counts as SHARD_DEFAULT_WEIGHT; with no file every suite weighs the same.
 SHARD_DEFAULT_WEIGHT=60
+times_file=""
+if [ -n "${LOCAL_CI_TIMES:-}" ]; then
+    case "$LOCAL_CI_TIMES" in /*) times_file="$LOCAL_CI_TIMES" ;; *) times_file="$CALLER_DIR/$LOCAL_CI_TIMES" ;; esac
+    [ -f "$times_file" ] || { echo "local-ci: no times file at LOCAL_CI_TIMES=$LOCAL_CI_TIMES" >&2; exit 2; }
+fi
 
-shard_weight() { # shard_weight <suite>: sets weight
-    local pair
-    weight=$SHARD_DEFAULT_WEIGHT
-    for pair in "${SHARD_WEIGHTS[@]}"; do
-        if [ "${pair%:*}" = "$1" ]; then weight="${pair##*:}"; return; fi
+weighted() { # one "<seconds> <suite>" line per suite
+    local t w
+    for t in "${TESTS[@]}"; do
+        w=1
+        if [ -n "$times_file" ]; then
+            w="$(awk -v n="$t" '$1 == n && $2 ~ /^[0-9]+$/ { print $2; exit }' "$times_file")"
+            w="${w:-$SHARD_DEFAULT_WEIGHT}"
+        fi
+        printf '%s %s\n' "$w" "$t"
     done
 }
 
-# The same answer on every machine at one commit: longest first (ties keep the TESTS order), each into the
+# The same answer on every machine at one commit and one times file: longest first (ties by name), each into the
 # part with the least time so far (ties take the lowest number). Sets part_suites, in TESTS order.
 shard_plan() { # shard_plan <index> <count>
-    local index="$1" count="$2" t i j best weight
-    local -a sorted=() sizes=() load=()
+    local index="$1" count="$2" t j best weight
+    local -a load=()
     local mine=" "
-    for t in "${TESTS[@]}"; do
-        shard_weight "$t"
-        i=${#sorted[@]}
-        while [ "$i" -gt 0 ] && [ "${sizes[$((i - 1))]}" -lt "$weight" ]; do
-            sorted[i]="${sorted[$((i - 1))]}"; sizes[i]="${sizes[$((i - 1))]}"
-            i=$((i - 1))
-        done
-        sorted[i]="$t"; sizes[i]="$weight"
-    done
     for ((j = 0; j < count; j++)); do load[j]=0; done
-    for ((i = 0; i < ${#sorted[@]}; i++)); do
+    while read -r weight t; do
         best=0
         for ((j = 1; j < count; j++)); do
             [ "${load[$j]}" -ge "${load[$best]}" ] || best=$j
         done
-        load[best]=$((load[best] + sizes[i]))
-        [ "$best" -ne $((index - 1)) ] || mine="$mine${sorted[$i]} "
-    done
+        load[best]=$((load[best] + weight))
+        [ "$best" -ne $((index - 1)) ] || mine="$mine$t "
+    done < <(weighted | LC_ALL=C sort -k1,1nr -k2,2)
     part_suites=()
     for t in "${TESTS[@]}"; do
         case "$mine" in *" $t "*) part_suites+=("$t") ;; esac
@@ -93,12 +111,31 @@ shard_parse() { # shard_parse <I/N>: sets shard_i and shard_n, or ends the run
     exit 2
 }
 
-shard_field() { sed -n "s/^$1=//p" "$2"; } # shard_field <key> <result file>
+shard_field() { sed -n "s/^$1=//p" "$2" 2>/dev/null; } # shard_field <key> <result file>
 
-# Every part must be present, from this round and this commit, clean, name exactly its suites and have exit 0.
+# One table from the result files: <dir> <suite>... A suite with no result file is not run, never passed.
+result_table() {
+    local dir="$1" t file status log
+    shift
+    printf '\n  %-24s %-8s %4s %6s %6s %7s %7s  %s\n' suite status exit passed failed skipped seconds commit
+    for t in "$@"; do
+        file="$dir/$t.result"
+        status="$(shard_field status "$file")"
+        [ "$status" = pass ] || [ "$status" = fail ] || status="not run"
+        printf '  %-24s %-8s %4s %6s %6s %7s %7s  %.12s\n' "$t" "$status" "$(shard_field exit "$file")" "$(shard_field passed "$file")" \
+            "$(shard_field failed "$file")" "$(shard_field skipped "$file")" "$(shard_field seconds "$file")" "$(shard_field commit "$file")"
+        if [ "$status" != pass ]; then log="$(shard_field log "$file")"; printf '      log: %s\n' "${log:-none}"; fi
+    done
+}
+
+# Every part must be present, from this round and this commit, clean, name exactly its suites and have exit 0,
+# and every suite must have its own passing result from this round.
 shard_check() { # shard_check <count> <dir>
     local count="$1" dir="$2" i file head bad=0 total=0 why
     head="$(git rev-parse HEAD 2>/dev/null)" || { echo "local-ci: cannot read HEAD" >&2; return 2; }
+    [ -n "$times_file" ] || { [ ! -f "$dir/times.txt" ] || times_file="$dir/times.txt"; }
+    local t unrun
+    result_table "$dir" "${TESTS[@]}"
     for ((i = 1; i <= count; i++)); do
         shard_plan "$i" "$count"
         file="$dir/shard-$i-of-$count.txt"
@@ -111,6 +148,12 @@ shard_check() { # shard_check <count> <dir>
         elif [ "$(shard_field exit "$file")" != 0 ]; then why="it did not pass (exit=$(shard_field exit "$file"))"
         elif [ "$(shard_field dirty "$file")" != no ]; then why="its checkout was not clean"
         fi
+        unrun=""
+        for t in ${part_suites[@]+"${part_suites[@]}"}; do
+            if [ "$(shard_field status "$dir/$t.result")" != pass ] || [ "$(shard_field run "$dir/$t.result")" != "$LOCAL_CI_RUN_ID" ] ||
+                [ "$(shard_field commit "$dir/$t.result")" != "$head" ]; then unrun="$unrun $t"; fi
+        done
+        [ -n "$why" ] || [ -z "$unrun" ] || why="no passing result of this round for:$unrun"
         total=$((total + ${#part_suites[@]}))
         if [ -n "$why" ]; then
             echo "FAIL  shard $i/$count: $why: ${part_suites[*]-}" >&2
@@ -160,6 +203,10 @@ case "${1:-}" in
         # A result inside the checkout would make its own tree dirty, and hygiene would read it.
         case "$shard_dir/" in "$ROOT"/*) echo "local-ci: put the result dir outside the checkout" >&2; exit 2 ;; esac ;;
 esac
+if [ "$only_failed" = 1 ] && { [ -n "$shard" ] || [ -n "${LOCAL_CI_ONLY:-}" ] || [ "${1:-}" = --enterprise-supplement ]; }; then
+    echo "local-ci: --failed picks its own suites: it takes no --shard, LOCAL_CI_ONLY or --enterprise-supplement" >&2
+    exit 2
+fi
 # Resolve both paths before any dependency, build or suite side effect.
 if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
     if [ -z "${LOKI_OFFLINE_DEPENDENCIES_ROOT:-}" ] ||
@@ -178,7 +225,45 @@ if [ "${1:-}" = --enterprise-supplement ]; then
     fi
     supplement=1
 fi
+# Where results and logs stay after the run: a shard uses its result dir. round.txt, which --failed reads, is
+# always in the home of results, so a shard round is known there too. Outside the checkout, or the tree is dirty.
+home_results="${LOCAL_CI_RESULTS:-${HOME:-}/.loki-dev/local-ci/$(basename "$ROOT")-$(printf '%s' "$ROOT" | cksum | cut -d' ' -f1)}"
+case "$home_results" in /*) ;; *) home_results="$CALLER_DIR/$home_results" ;; esac
+case "$home_results/" in "$ROOT"/*) echo "local-ci: put LOCAL_CI_RESULTS outside the checkout" >&2; exit 2 ;; esac
+if ! mkdir -p "$home_results" 2>/dev/null || ! [ -w "$home_results" ]; then
+    echo "local-ci: cannot write to $home_results: --failed will not know this round" >&2
+    home_results=""
+fi
+results="$home_results"
+if [ -n "$shard" ]; then
+    results="$shard_dir"
+    [ -n "$times_file" ] || { [ ! -f "$shard_dir/times.txt" ] || times_file="$shard_dir/times.txt"; }
+fi
+
 selected=("${TESTS[@]}")
+if [ "$only_failed" = 1 ]; then
+    if [ -z "$home_results" ] || [ ! -s "$home_results/round.txt" ]; then
+        echo "local-ci: --failed needs a last round, and none is recorded in ${home_results:-the results folder}" >&2
+        exit 2
+    fi
+    last_full="$(sed -n 1p "$home_results/round.txt")"
+    last_dir="$(sed -n '2s/^results=//p' "$home_results/round.txt")"
+    last=" $(sed -n '3,$p' "$home_results/round.txt" | tr '\n' ' ')"
+    head_now="$(git rev-parse HEAD 2>/dev/null || true)"
+    selected=()
+    elsewhere=0
+    for t in "${TESTS[@]}"; do
+        if [ "$last_full" != full=yes ]; then case "$last" in *" $t "*) ;; *) continue ;; esac; fi
+        if [ "$(shard_field status "$last_dir/$t.result")" != pass ]; then selected+=("$t")
+        elif [ "$(shard_field commit "$last_dir/$t.result")" != "$head_now" ]; then elsewhere=$((elsewhere + 1)); fi
+    done
+    [ "$elsewhere" = 0 ] || echo "local-ci: --failed: $elsewhere suites passed at another commit and are not run again"
+    if [ "${#selected[@]}" -eq 0 ]; then
+        echo "local-ci: --failed: nothing was red or unrun in the last round; nothing ran"
+        exit 0
+    fi
+    echo "local-ci: --failed: ${selected[*]}"
+fi
 if [ -n "$shard" ]; then
     shard_plan "$shard_i" "$shard_n"
     [ "${#part_suites[@]}" -gt 0 ] || { echo "local-ci: shard $shard has no suite" >&2; exit 2; }
@@ -220,7 +305,7 @@ suite_record() {
     printf 'commit=%s\ntime=%s\ndirty=%s\nexit=%s\ntests=%s\nsuites=%s\n' "$ev_sha0" "$ev_start" "$dirty" "$status" "${#selected[@]}" "${selected[*]}" \
         >"$ev_record.new" && mv "$ev_record.new" "$ev_record" || echo "local-ci: could not save the full suite result" >&2
 }
-if [ -z "${LOCAL_CI_ONLY:-}" ]; then
+if [ -z "${LOCAL_CI_ONLY:-}" ] && [ "$only_failed" = 0 ]; then
     ev_sha0="$(git rev-parse HEAD 2>/dev/null || true)"
     ev_st0="$(git status --porcelain --untracked-files=all 2>/dev/null || echo unknown)"
     ev_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -243,6 +328,24 @@ if [ -z "${LOCAL_CI_ONLY:-}" ]; then
             exit 2
         fi
     done
+fi
+
+run_commit="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+run_id="${LOCAL_CI_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
+write_result() { # write_result <suite> <status> <exit> <passed> <failed> <skipped> <seconds> <log>
+    [ -n "$results" ] || return 0
+    printf 'name=%s\nstatus=%s\nexit=%s\npassed=%s\nfailed=%s\nskipped=%s\nseconds=%s\ncommit=%s\nrun=%s\nlog=%s\n' \
+        "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$run_commit" "$run_id" "$8" >"$results/$1.result.new" &&
+        mv "$results/$1.result.new" "$results/$1.result" || echo "local-ci: could not save the result of $1" >&2
+}
+# Every chosen suite is "not run" until it reports, so a round that stops here or later cannot leave an old pass.
+if [ -n "$results" ]; then
+    for t in "${selected[@]}"; do write_result "$t" not-run - - - - - "-"; done
+fi
+if [ -n "$home_results" ]; then
+    full=no
+    [ "${#selected[@]}" -ne "${#TESTS[@]}" ] || full=yes
+    printf '%s\n' "full=$full" "results=${results:-none}" "${selected[@]}" >"$home_results/round.txt" || exit 2
 fi
 
 # Build loki-ts/dist once, serially, before any test runs it (parallel tests must not race a build).
@@ -295,7 +398,7 @@ cleanup() {
     done < <(jobs -rp)
     case "$out" in */loki-local-ci.*) rm -rf -- "$out" ;; esac
 }
-trap 'rc=$?; cleanup; suite_record "$rc"' EXIT
+trap 'rc=$?; ! declare -F end_table >/dev/null || end_table; cleanup; suite_record "$rc"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -335,12 +438,25 @@ check_runtime before || exit 2
 # The tests are hermetic (tests/min/lib.sh: throwaway HOME and temp dir, no model calls), so they run
 # LOCAL_CI_JOBS at a time (default 4; 1 = one after another in the order above). Results print in the
 # order above as each one finishes; with more than one job the slow tests start first.
-JOBS="${LOCAL_CI_JOBS:-4}"
+JOBS="${jobs_flag:-${LOCAL_CI_JOBS:-4}}"
 if ! [[ "$JOBS" =~ ^[0-9]+$ ]] || ! [ "$JOBS" -gt 0 ] 2>/dev/null; then
     echo "local-ci: LOCAL_CI_JOBS must be a positive integer" >&2
     exit 2
 fi
 HEAVY=(run-safety scope-and-fix newcomer-path auto-route engine10-e2e-stub learn-from-runs decompose-and-intake host-guard h2h-harness)
+
+# Suites that share something outside their own HOME and temp folder, with the reason. With --jobs they run alone.
+ALONE=(
+    "typecheck:installs packages/github-app/node_modules in the checkout when it is absent"
+    "github-app:installs packages/github-app/node_modules in the checkout when it is absent"
+    "control-ui:installs packages/control-plane/ui/node_modules in the checkout when it is absent"
+)
+runs_alone() { # runs_alone <suite>: only with --jobs
+    local e
+    [ -n "$jobs_flag" ] || return 1
+    for e in "${ALONE[@]}"; do [ "${e%%:*}" != "$1" ] || return 0; done
+    return 1
+}
 
 order=()
 if [ "$JOBS" -gt 1 ]; then
@@ -351,13 +467,35 @@ fi
 for t in "${selected[@]}"; do
     case " ${order[*]-} " in *" $t "*) ;; *) order+=("$t") ;; esac
 done
+# The ones that run alone go last, so the others are not held up behind them.
+shared=()
+alone=()
+for t in "${order[@]}"; do
+    if runs_alone "$t"; then alone+=("$t"); else shared+=("$t"); fi
+done
+order=(${shared[@]+"${shared[@]}"} ${alone[@]+"${alone[@]}"})
+first_alone="${#shared[@]}"
 
+kept="${results:-$out}" # each run writes its log in its own folder, so two rounds never share one
+slot=0
+# With --jobs, a suite gets its own HOME and temp folder. What lib.sh and the suites read from the real HOME
+# before they replace it (toolchains, the npm cache) is named first, so it is still found.
+own_home() {
+    mkdir -p "$out/j$slot/h" "$out/j$slot/t" || return 1
+    [ -n "${CARGO_HOME:-}" ] || [ ! -d "${HOME:-}/.cargo" ] || export CARGO_HOME="$HOME/.cargo"
+    [ -n "${RUSTUP_HOME:-}" ] || [ ! -d "${HOME:-}/.rustup" ] || export RUSTUP_HOME="$HOME/.rustup"
+    [ -n "${npm_config_cache:-}" ] || [ -z "${HOME:-}" ] || export npm_config_cache="$HOME/.npm"
+    export HOME="$out/j$slot/h" TMPDIR="$out/j$slot/t"
+}
 run_one() { # run_one <test>: log to $out/<test>.log, then record seconds and exit code (the rc file marks completion)
     local t="$1" start rc
     shift
     start="$(date +%s)"
     if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then printf 'BEGIN %s %s\n' "$t" "$(date -u +%FT%TZ)" >&2; fi
-    bash "tests/min/$t.sh" "$@" >"$out/$t.log" 2>&1
+    (
+        [ -z "$jobs_flag" ] || own_home || exit 125
+        bash "tests/min/$t.sh" "$@"
+    ) >"$out/$t.log" 2>&1
     rc=$?
     if [ "$rc" = 0 ] && [ "$t" = verify-pr ] && [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] &&
         [ -n "${LOKI_ENTERPRISE_GROUP_REPORT:-}" ] &&
@@ -369,15 +507,49 @@ run_one() { # run_one <test>: log to $out/<test>.log, then record seconds and ex
     echo "$rc" >"$out/$t.rc.tmp" && mv "$out/$t.rc.tmp" "$out/$t.rc"
 }
 
+keep_log() { # keep_log <suite>
+    [ "$kept" = "$out" ] || [ ! -f "$out/$1.log" ] || cp "$out/$1.log" "$kept/$1.log" || echo "local-ci: could not keep the log of $1" >&2
+}
+# What a finished suite is. Writes its result file and sets status, why and sec. The count is the line finish
+# (tests/min/lib.sh) prints; a checkout with no lib.sh has no such line, so only the exit code speaks there.
+judge() { # judge <suite>
+    local t="$1" rc line passed=- failures=- skipped
+    rc="$(cat "$out/$t.rc")"
+    sec="$(cat "$out/$t.sec")"
+    line="$(grep -aE "^$t: [0-9]+ passed, [0-9]+ failed\$" "$out/$t.log" 2>/dev/null | tail -1)"
+    if [[ "$line" =~ :\ ([0-9]+)\ passed,\ ([0-9]+)\ failed$ ]]; then passed="${BASH_REMATCH[1]}"; failures="${BASH_REMATCH[2]}"; fi
+    skipped="$(grep -acE '^[[:space:]]*SKIP([[:space:]:]|$)' "$out/$t.log" 2>/dev/null)"
+    why=""
+    if [ "$rc" -ge 128 ]; then status=not-run why="it was stopped"
+    elif [ -f tests/min/lib.sh ] && [ "$passed" = - ]; then status=not-run why="it printed no count"
+    elif [ "$rc" != 0 ] || { [ "$failures" != - ] && [ "$failures" != 0 ]; }; then status=fail
+    else status=pass
+    fi
+    keep_log "$t"
+    write_result "$t" "$status" "$rc" "$passed" "$failures" "${skipped:-0}" "$sec" "$kept/$t.log"
+}
+tabled=0
+end_table() { # once, also when the round is stopped: finished suites are judged first, the rest stay not run
+    local t
+    [ "$tabled" = 0 ] && [ -n "$results" ] || return 0
+    tabled=1
+    for t in "${selected[@]}"; do
+        if [ -f "$out/$t.rc" ]; then judge "$t"
+        elif [ -f "$out/$t.log" ]; then keep_log "$t"; write_result "$t" not-run - - - - - "$kept/$t.log"
+        fi
+    done
+    result_table "$results" "${selected[@]}"
+}
+
 failed=()
 next=0      # next entry of "selected" to print
 started=0   # next entry of "order" to start
 report_ready() {
-    local t sec markers
+    local t sec markers status why
     while [ "$next" -lt "${#selected[@]}" ]; do
         t="${selected[$next]}"
         [ -f "$out/$t.rc" ] || break
-        sec="$(cat "$out/$t.sec")"
+        judge "$t"
         markers=""
         if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
             case "$t" in
@@ -390,7 +562,7 @@ report_ready() {
                 workspace) markers=FEEDBACK ;;
             esac
         fi
-        if [ "$(cat "$out/$t.rc")" = 0 ]; then
+        if [ "$status" = pass ]; then
             printf 'PASS  %-24s %3ss\n' "$t" "$sec"
             if [ "${LOCAL_CI_REPORT_SKIPS:-0}" = 1 ]; then
                 sed -nE "s/^[[:space:]]*SKIP[[:space:]:]+/SKIP  $t: /p" "$out/$t.log"
@@ -403,7 +575,9 @@ report_ready() {
                 sed -n '/^ENTERPRISE_GROUP_REPORT /p' "$out/$t.log"
             fi
         else
-            printf 'FAIL  %-24s %3ss\n' "$t" "$sec"
+            if [ "$status" = fail ]; then printf 'FAIL  %-24s %3ss\n' "$t" "$sec"
+            else printf 'NOT RUN  %-24s %3ss  %s\n' "$t" "$sec" "$why"; fi
+            printf '      log: %s\n' "$kept/$t.log"
             failed+=("$t")
             if [ -n "$markers" ]; then
                 sed -nE "/^[[:space:]]*ENTERPRISE_($markers) /p" "$out/$t.log"
@@ -416,7 +590,11 @@ report_ready() {
     done
 }
 while [ "$next" -lt "${#selected[@]}" ]; do
-    while [ "$started" -lt "${#order[@]}" ] && [ "$(jobs -rp | wc -l | tr -d ' ')" -lt "$JOBS" ]; do
+    while [ "$started" -lt "${#order[@]}" ]; do
+        limit="$JOBS"
+        [ "$started" -lt "$first_alone" ] || limit=1
+        [ "$(jobs -rp | wc -l | tr -d ' ')" -lt "$limit" ] || break
+        slot=$((slot + 1))
         run_one "${order[$started]}" &
         pids+=("$!")
         started=$((started + 1))
@@ -455,9 +633,20 @@ if [ "$supplement" = 1 ]; then
 fi
 
 check_runtime after || exit 2
+# A full round leaves its times for the next split.
+if [ -n "$results" ] && [ -z "$shard" ] && [ -z "${LOCAL_CI_ONLY:-}" ] && [ "$only_failed" = 0 ]; then
+    for t in "${selected[@]}"; do
+        [ "$(shard_field status "$results/$t.result")" = not-run ] || printf '%s %s\n' "$t" "$(shard_field seconds "$results/$t.result")"
+    done >"$results/times.txt"
+fi
+end_table
 if [ "${#failed[@]}" -gt 0 ]; then
     echo "local-ci: FAILED: ${failed[*]}" >&2
     exit 1
+fi
+if [ "$only_failed" = 1 ]; then
+    echo "local-ci: --failed: the ${#selected[@]} suites that were red or unrun now pass; a full round says whether the gate does"
+    exit 0
 fi
 if [ -n "$shard" ]; then
     echo "local-ci: shard $shard: its ${#selected[@]} tests passed (--shard-check $shard_n says whether all did)"
