@@ -84,6 +84,9 @@ async function seatNow(token: string | null): Promise<string[] | null> {
 
 /** Words that look like a secret are never written to storage. */
 const SECRET = /lk[tbr]_|glpat-|[sr]k_(live|test)_|npm_[A-Za-z0-9]{20}|hf_[A-Za-z0-9]{20}|AccountKey=|gh[pousr]_[A-Za-z0-9]|github_pat_|sk-[A-Za-z0-9_-]{16}|xox[abposr]-|xapp-|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30}|eyJ[A-Za-z0-9_-]{10,}\.|PRIVATE KEY|:\/\/[^\s/:@]+:[^\s/@]+@|bearer\s+[A-Za-z0-9._~+/-]{16}|(password|passwd|passphrase|secret|token|api[_ -]?key)["']?\s*(is\s+|[:=]\s*)["']?[^\s"']{6}/i;
+const wordsIn = (v: unknown): string[] => (typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).flatMap(wordsIn) : []);
+/** May these words be written to storage? A form kept as JSON escapes its quotes and line ends, so each of its values is read as typed as well. */
+export const keepable = (text: string): boolean => [text, ...wordsIn(draftFields(text))].every((t) => !SECRET.test(t));
 const held = new Map<string, string>(); // also kept in memory, so a remount never waits on storage
 const DRAFT = "loki.draft.v1.";
 
@@ -96,7 +99,7 @@ export function useDraft(name: string): [string, (text: string) => void, () => v
   const write = (key: string, text: string): void => {
     if (text) held.set(key, text); else held.delete(key);
     try {
-      if (text && !SECRET.test(text)) sessionStorage.setItem(key, text);
+      if (text && keepable(text)) sessionStorage.setItem(key, text);
       else sessionStorage.removeItem(key);
     } catch { /* storage blocked: the words stay in memory */ }
   };

@@ -1131,7 +1131,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
   const past = useMemo(() => (repos ? pastOf(repos) : []), [repos]);
   const mergedWork = <Button kind="main" icon="work" href={href.state("delivered", filter ? { repo: filter } : undefined)}>Review merged work</Button>;
   const scope = filter ? `?repo=${encodeURIComponent(filter)}` : "";
-  const tabs = <>{old}<Tabs label="Live" current={tab} tabs={[{ id: "now", label: "Now", href: href.hub("deploys") + scope }, { id: "history", label: "History", href: "#live/history" + scope, count: past.length }]} /></>;
+  const tabs = <>{open ? null : old}<Tabs label="Live" current={tab} tabs={[{ id: "now", label: "Now", href: href.hub("deploys") + scope }, { id: "history", label: "History", href: "#live/history" + scope, count: past.length }]} /></>;
   const routeEnv = ENVS.find((env) => env === at) ?? null, validEnv = at == null || routeEnv !== null;
   const selected = tab === "history" && validEnv ? onlyMatch(past, p => p.id === open && (!routeEnv || p.env === routeEnv) &&
     (commitPin === undefined || (!!routeEnv && filter === p.repoKey && "commit" in p.line &&

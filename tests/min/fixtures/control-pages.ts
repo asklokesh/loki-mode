@@ -622,6 +622,8 @@ await leg("first place: Deploys offers the set-up to who decides, and a local ad
   const reading = draw(DeploysView, { ...again, earlier: { turn: 1, off: true, failed: null } }), missed = draw(DeploysView, { ...again, earlier: { turn: 1, off: true, failed: "The Hub did not answer." } });
   ok(/<fieldset disabled=""[^>]*><section[^>]*data-testid="no-place"/.test(reading) && !/<fieldset disabled/.test(draw(DeploysView, again)), "a decision stays on while the page is read again");
   ok(text(missed).includes("Could not read again: The Hub did not answer. What is shown was read earlier and may be old") && !text(reading).includes("may be old"), "a failed read is not said to leave old figures");
+  // Plant: draw the warning above the tabs while a panel is open too.
+  eq(text(draw(DeploysView, { ...again, open: "app:none", earlier: { turn: 1, off: true, failed: "The Hub did not answer." } })).split("Could not read again").length - 1, 1, "one warning with a panel open");
   const mine = text(draw(DeploysView, { ...on, canDecide: true })), theirs = text(draw(DeploysView, on));
   for (const t of [mine, theirs]) ok(t.includes("Apps with no place yet") && t.includes("acme/notes needs a place to run."), `the part: ${t}`);
   ok(mine.includes("Set up a place on this computer") && !theirs.includes("Set up a place on this computer"), "the press is for who decides");

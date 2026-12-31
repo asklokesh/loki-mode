@@ -607,10 +607,15 @@ export function CompanyView({ read, form, dirty, busy, saved = false, confirm, o
   );
 }
 
-/** The fields that differ from what the Hub holds, as a draft; never the client secret's place, where a secret may be pasted by mistake. "" when nothing differs. */
+/** The fields that differ from what the Hub holds, as a draft, each with what the Hub held then; never the client secret's place, where a secret may be pasted by mistake. "" when nothing differs. */
 export function unsaved(form: SignInForm, start: SignInForm): string {
   const changed = (Object.keys(form) as (keyof SignInForm)[]).filter((k) => k !== "client_secret" && JSON.stringify(form[k]) !== JSON.stringify(start[k]));
-  return changed.length ? JSON.stringify(Object.fromEntries(changed.map((k) => [k, form[k]]))) : "";
+  return changed.length ? JSON.stringify({ ...Object.fromEntries(changed.map((k) => [k, form[k]])), was: Object.fromEntries(changed.map((k) => [k, start[k]])) }) : "";
+}
+/** The draft's fields that still apply: one the Hub changed since it was typed is left as the Hub has it, so a removed group mapping never comes back from a draft. */
+export function stillUnsaved(kept: string, now: SignInForm): Partial<SignInForm> {
+  const d = draftFields(kept), was = (d.was ?? {}) as Record<string, unknown>;
+  return Object.fromEntries(Object.entries(d).filter(([k]) => k !== "client_secret" && k in was && JSON.stringify(was[k]) === JSON.stringify(now[k as keyof SignInForm]))) as Partial<SignInForm>;
 }
 
 /** Company sign-in, loaded for one organisation. The test goes to the provider and comes back to Access, where the answer is read again. */
@@ -635,7 +640,7 @@ export function CompanySignIn({ org, mayChange = true }: { org: string | undefin
   useEffect(() => {
     if (restored.current || !form || !kept) return;
     restored.current = true;
-    setForm({ ...form, ...(draftFields(kept) as Partial<SignInForm>) });
+    setForm({ ...form, ...stillUnsaved(kept, form) });
   }, [kept, form]);
   if (r.err) return <section className="lk-sect"><Refused what="the company sign-in" err={r.err} retry={r.again} /></section>;
   if (!r.data || !form) return <section className="lk-sect"><Loading what="Reading the company sign-in" rows={3} /></section>;
@@ -649,7 +654,7 @@ export function CompanySignIn({ org, mayChange = true }: { org: string | undefin
   }
   const start = formOf(r.data), dirty = JSON.stringify(bodyOf(form)) !== JSON.stringify(bodyOf(start)) || form.client_secret !== start.client_secret || form.idp_cert !== start.idp_cert;
   const edit = (f: SignInForm): void => { restored.current = true; setForm(f); setKept(unsaved(f, start)); };
-  const save = async (): Promise<void> => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { ...bodyOf(form), wait: true }); setSaved(true); typed.current = typedDomains(form, start); setKept(typed.current === null ? "" : JSON.stringify({ domains: typed.current })); r.again(); };
+  const save = async (): Promise<void> => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { ...bodyOf(form), wait: true }); setSaved(true); typed.current = typedDomains(form, start); setKept(typed.current === null ? "" : unsaved({ ...start, domains: typed.current }, start)); r.again(); };
   return <CompanyView read={r.data} form={form} dirty={dirty} busy={busy} saved={saved} confirm={confirm} onForm={edit} onConfirm={setConfirm}
     onSave={() => void run(async () => { await save(); return r.data?.unreadable ? "Saved." : "Saved. Test it, then switch it on."; })}
     onTest={() => void run(async () => { if (dirty) await save(); const t = await sendJson<{ url: string }>("POST", `/v1/org/sign-in/test${qs}`, {}); location.assign(t.url); return "Opening the provider. Sign in with your own account."; })}

@@ -443,7 +443,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
     : <FilterBar compact filters={filters} search={{ value: qText, onChange: setQText }} more={beside ? undefined : moreMenu} />;
 
   /** One row as a line: the list draws it at every width, and Table view draws it on a phone. */
-  const rowOf = (r: Row) => {
+  const rowOf = (r: Row, prBeside = false) => {
     if (r.goal && beside) return { ...goalSummary(r.goal), href: goalHref(r.goal), right: null as ReactNode };
     if (r.goal) return { ...goalSummary(r.goal), href: goalHref(r.goal), facts: shortRepo(r.goal.origin ?? r.goal.repo), right: <Tag>Long goal</Tag> as ReactNode };
     const i = r.item!, s = workState(i), unread = s === "running" || s === "queued", more = proofSay(i.proof);
@@ -452,7 +452,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
       facts: [shortRepo(i.origin_repo ?? i.folder), STATE_WORD[s], !unread && more, i.latest.job && "Recurring"].filter(Boolean).join(" · "),
       right: <Time at={i.updated_at ?? i.latest.started_at} ago={false} /> as ReactNode,
     };
-    return { mark: sealOf(i), title: titleOf(i), facts: [shortRepo(i.origin_repo ?? i.folder), unread ? "" : more, prWords(i.pr)].filter(Boolean).join(" \u00b7 "), href: detailHref(i), right: <>{i.latest.job ? <Tag>Recurring</Tag> : null}{!i.proof ? <Bar w="s" /> : unread ? <StateWord word={STATE_WORD[s]} weight="quiet" /> : labelOf(i)}<Time at={i.updated_at ?? i.latest.started_at} ago={false} /></> as ReactNode };
+    return { mark: sealOf(i), title: titleOf(i), facts: [shortRepo(i.origin_repo ?? i.folder), unread ? "" : more, prBeside ? "" : prWords(i.pr)].filter(Boolean).join(" \u00b7 "), href: detailHref(i), right: <>{i.latest.job ? <Tag>Recurring</Tag> : null}{!i.proof ? <Bar w="s" /> : unread ? <StateWord word={STATE_WORD[s]} weight="quiet" /> : labelOf(i)}<Time at={i.updated_at ?? i.latest.started_at} ago={false} /></> as ReactNode };
   };
   const openedGoalRepo = route.query?.["repo"];
   const roster = goalsState?.data;
@@ -543,11 +543,12 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
             {reading && !failed ? <Loading what="the work list" rows={3} />
               : rows.length === 0 ? (failed ? null : empty)
                 : table ? <DataTable<Row> label="Work" columns={columns} rows={rows} rowId={attemptKey} sort={{ key: COL_OF[sort], dir }} onSort={sortBy} hrefOf={(r) => (r.goal ? goalHref(r.goal) : detailHref(r.item!))}
-                    select={liveActions ? { ids: sel, onChange: setSel, column: true, canSelect: (r) => !!r.item } : undefined} summary={rowOf} onNeedMore={() => { if (hasMore && !loading) nextPage?.(); }} />
+                    select={liveActions ? { ids: sel, onChange: setSel, column: true, canSelect: (r) => !!r.item } : undefined} summary={(r) => rowOf(r)} onNeedMore={() => { if (hasMore && !loading) nextPage?.(); }} />
                   : <ListRows label="Work">{rows.map((r) => {
-                    const s = rowOf(r), stop = stopOf(r), line = <ListRow key={r.id} href={s.href} mark={s.mark} title={s.title} facts={s.facts} right={s.right} current={selected === r} />;
-                    // a row is one link, so its Stop stands beside it, never inside
-                    return stop ? <div key={r.id} className="lk-line"><div className="lk-grow">{line}</div>{stop}</div> : line;
+                    const pr = beside ? null : r.item?.pr, s = rowOf(r, !!pr), stop = stopOf(r), line = <ListRow key={r.id} href={s.href} mark={s.mark} title={s.title} facts={s.facts} right={s.right} current={selected === r} />;
+                    // a row is one link, so its Stop stands beside it and its pull request under it, never inside
+                    const row = stop ? <div key={r.id} className="lk-line"><div className="lk-grow">{line}</div>{stop}</div> : line;
+                    return pr ? <div key={r.id}>{row}<div className="lk-pad lk-sm"><PrCell pr={pr} /></div></div> : row;
                   })}</ListRows>}
             {hasMore ? <div ref={sentinel} aria-hidden="true" data-testid="more-sentinel" /> : null}
             {!beside && !hasMore && total > 0 ? <p className="lk-pad lk-f3 lk-sm">{countText(total)} in all{tab === "needs" && !filtered && (needs?.count ?? 0) > total ? <> here. <a className="lk-link" href={href.home()}>Home lists everything that needs you</a></> : null}</p> : null}

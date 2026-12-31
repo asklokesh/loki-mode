@@ -732,7 +732,7 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
     const n = ++seq.current;
     if (invalidDates) return;
     await Promise.all([
-      getMontrics(q).then((p) => { if (n === seq.current) { setAnswer({ key, who, page: p }); setErr(null); } }, (e: unknown) => { if (n === seq.current) setErr({ key, who, status: e instanceof HttpError ? e.status : 0, code: e instanceof HttpError ? e.code : undefined, message: (e as Error).message }); throw e; }),
+      getMontrics(q).then((p) => { if (n === seq.current) { setAnswer({ key, who, page: p }); setErr(null); } }, (e: unknown) => { if (n === seq.current) { const failed = { key, who, status: e instanceof HttpError ? e.status : 0, code: e instanceof HttpError ? e.code : undefined, message: (e as Error).message }; if (refused(failed)) setAnswer(null); /* numbers the reader may no longer see never come back under a later failure */ setErr(failed); } throw e; }),
       get<AcceptedCost>(`/v1/montrics/accepted-cost?${new URLSearchParams(q)}`, { fresh: true }).then(
         (x) => { if (n === seq.current) setCostRead({ key, viewer: who, value: x }); },
         () => { if (n === seq.current) setCostRead({ key, viewer: who, value: null }); },
