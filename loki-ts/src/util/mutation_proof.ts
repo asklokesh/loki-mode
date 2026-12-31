@@ -1,6 +1,7 @@
 // T2 mutation proof v1: after a VERIFIED verdict, re-run the recorded Wall tests on a temporary worktree of the base
 // (pre-fix) tree. The Wall test files are applied, the fix's source changes are not. Data-only helper (D42, lives in util/ to stay out of the e10ext and features line caps): the test
 // runner is injected by seal.ts, so this file imports nothing from stages/. proof_facts.ts passes the observed cases to label_gate.ts. With requireAssertion, only files in failed supply evidence.
+import { startStep } from "./steps.ts";
 import { checkCommand } from "../runner/container_check.ts";
 import { randomBytes } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -244,7 +245,7 @@ export function proofBudgetS(tests: readonly { runner: string }[], env: NodeJS.P
 export function warmGoBuild(wt: string, tests: readonly { runner: string; path: string }[], remaining: () => number): number {
   const dirs = [...new Set(tests.filter((t) => t.runner === "go").map((t) => { const d = dirname(t.path); return d === "." ? "./" : `./${d}`; }))];
   let n = 0;
-  for (const d of dirs) { const ms = remaining() - 10_000; if (ms < 2_000) break; try { const at = checkCommand("go", ["test", "-run", "^$", "-count=1", d], { cwd: wt, timeoutMs: ms }); spawnSync(at.cmd, at.args, { cwd: wt, ...(at.env ? { env: at.env } : {}), timeout: ms, stdio: "ignore" }); n++; } catch { /* warming is best effort; the timed run decides */ } }
+  for (const d of dirs) { const ms = remaining() - 10_000; if (ms < 2_000) break; try { const at = checkCommand("go", ["test", "-run", "^$", "-count=1", d], { cwd: wt, timeoutMs: ms }), ended = startStep(`go test -run ^$ ${d}`, wt); spawnSync(at.cmd, at.args, { cwd: wt, ...(at.env ? { env: at.env } : {}), timeout: ms, stdio: "ignore" }); ended(); n++; } catch { /* warming is best effort; the timed run decides */ } }
   return n;
 }
 /** Runs the proof. Never throws; the temp worktree is removed on every path with `git worktree remove --force <exact path>`. */

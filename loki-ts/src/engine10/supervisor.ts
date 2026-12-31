@@ -32,7 +32,8 @@ import { fetchTrackerIssueToFile, parseTrackerRef } from "../features/tracker_in
 import { COPY_FAILED_ENV } from "../util/engine_copy.ts";
 import { getVersion } from "../version.ts";
 import { clearRunControl, readRunControl, readStopOrder, stopWords } from "../util/run_control.ts";
-import { costText, currentAttempt, endOfRun, NO_MODEL_COST, EXIT, exitCodeOf, formatHeartbeatLine, formatStageLine, keptLines, longestPartLine, mergeLine, modelsLineOf, notOpenedNote, NOTHING_CHANGED, PR_NOT_OPENED, outcomeOf, preModelTiming, prFailureOf, shownOutcome, spendSoFar, usageLimitOfRun, type Outcome } from "./output.ts"; import { leftLine, readReceiptJson, RESULT_FILE, ADVICE_FILE, type RunResult } from "./hold_labels.ts"; import { spendNow } from "./cost.ts";
+import { setStepSink } from "../util/steps.ts";
+import { costText, currentAttempt, endOfRun, NO_MODEL_COST, EXIT, exitCodeOf, formatHeartbeatLine, formatStageLine, keptLines, longestPartLine, mergeLine, modelsLineOf, notOpenedNote, NOTHING_CHANGED, PR_NOT_OPENED, outcomeOf, preModelTiming, runTimes, prFailureOf, shownOutcome, spendSoFar, usageLimitOfRun, type Outcome } from "./output.ts"; import { leftLine, readReceiptJson, RESULT_FILE, ADVICE_FILE, type RunResult } from "./hold_labels.ts"; import { spendNow } from "./cost.ts";
 import { CandidateView, LiveLine } from "../e10ext/liveline.ts"; import { consoleOn, holdConsoles, LiveConsole } from "../e10ext/console.ts";
 import { SAFE_BUN_FLAGS, killGroup, spawnDetached, spawnWorker, ulimitArgv } from "../runner/worker_proc.ts";
 import { askQuestions, type AskQuestion, confirmRequested, CONSOLE_ACCEPTANCE_ENV } from "../util/intent_card.ts";
@@ -269,6 +270,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
     try { const l = changeLinkFromEnv(env.LOKI_CHANGE_LINK); if (typeof l === "string") process.stderr.write(`loki: ignoring LOKI_CHANGE_LINK (${l})\n`); else recordChangeEvent(log, "change.linked", l); } catch { /* never fails a start */ }
   }
   if (opts.work) log.append("work.step", null, { ...opts.work });
+  setStepSink((s) => { try { log.append("step", null, { ...s }); } catch { /* a log that cannot be written records nothing more */ } }); // after the run's own first lines
   const rungsP = opts.resume || (env.LOKI_E10_RUNGS ?? process.env.LOKI_E10_RUNGS) === "0" ? Promise.resolve(null) : !opts.pr ? import("../e10ext/rungs.ts").then((m) => m.noPrRungs(origin, process.env["GH_HOST"], opts.noPrReason)).catch(() => null) /* TRIAGE: a run that opens no pull request never pushes: L0 recorded, no gh call, no push probe, no line */ : import("../e10ext/rungs.ts").then(async (m) => { const r = await m.probeRungs(opts.repoDir, { ...process.env }); const l = m.rungsStartLine(r); if (l) process.stderr.write(`${l}\n`); return r; }).catch(() => null); // RUNGS (ADR-0007 capability ladder): no model call, bounded, never fails a run; recorded once before run.completed so the event never lands after the seal; LOKI_E10_RUNGS=0 skips it
   if (!opts.resume) void import("../integrations/writeback.ts").then((m) => m.writeBack({ phase: "started", verdict: "", prUrl: null, receiptSha256: null, task: "" }, env)); // P12-18: opt-in tracker "started" comment + transition, never throws
   if (opts.resume) { log.verify(); log.sealLog(); } // resume checkpoint: signs the log up to and including run.resumed, so a hard kill of the resumed part stays resumable from here
@@ -389,9 +391,11 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   { const rg = await rungsP; if (rg) log.append("rungs", null, { ...rg }); }
   try { noteCalls((t, d) => { log.append(t, null, d); }, lokiRoot, opts.runId); } catch { /* the model calls are a record, never a reason to fail the end */ } // model.call lines for this run's child sessions, before run.completed so none lands after the seal
   log.append("outcome", null, outcomeData(result)); // the result in short, for readers that have only the log; before run.completed, whose seal line must follow it
+  completed.time = runTimes(readEvents(log.path), t0, Date.now()); // where the wall time went; `step` events name what ran inside it
   log.append("run.completed", null, completed);
   if (!log.tampered) noteRunStop(opts.runId, attemptEvents, !!cancelled, !!usage);
   if (receiptVerdict && !log.tampered && !cancelled && (!blocked || verdict === "SPEC_CONFLICT")) noteRunSealed(opts.runId, sealedData?.receipt_sha256, verdict);
+  setStepSink(() => {}); // nothing follows the run's last seal: a line after it is unauthenticated, and publishing refuses the log
   log.sealLog(!!cancelled || blocked); log.state("closed", outcome); await settleWithin(Promise.allSettled(outer.runEnded.map((f) => f({ runDir: aliveDir, runId: opts.runId }))), 5000); recordFingerprints(join(opts.repoDir, ".loki", "state"), opts.runId, "failed", failedCheckNames(folded.stages["verify"]?.data.checks, folded.stages["verify"]?.data.pre_red_checks as string[] | undefined), cleanTreeId(opts.repoDir)); // Q17-03/FC-LINT-PRE-RED: real failing checks minus base-red, read by decideRecovery so a flaky check does not mask them
   try { const pl = await import("../util/pr_lessons.ts"); if (cancelled) pl.takeStopBlocks(opts.repoDir, opts.runId); else pl.learnFromRun(opts.repoDir, opts.runId, allEvents, verdict); } catch { /* memory is best-effort; a cancelled run learns nothing but still drops its stop-block lines */ } // learn from runs: every run's mistakes become categorized lessons the next brief can retrieve; here because only the supervisor holds the complete log, killed workers included
   recordFingerprints(join(opts.repoDir, ".loki", "state"), opts.runId, "flaky", folded.stages["verify"]?.data.flaky, cleanTreeId(opts.repoDir));

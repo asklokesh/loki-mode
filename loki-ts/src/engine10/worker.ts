@@ -1,4 +1,5 @@
 // Loki 10 worker (P2, ENGINE.md 6): the token-withheld process that runs intake..seal. It never writes events.jsonl; each event is one JSON line {type, stage, data} on stdout, and the supervisor validates, stamps seq and appends. Its own diagnostics go to stderr.
+import { setStepSink } from "../util/steps.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEvents, readEvents } from "./events.ts";
@@ -103,6 +104,7 @@ export async function main(args: string[]): Promise<number> {
       clock: { now: () => Date.now() },
       outputs: () => ({}), // replaced by the machine
     };
+    if (!deep) setStepSink((s) => emit("step", null, { ...s })); // the deep check runs after the run's last seal
     if (process.env.LOKI_E10_RESUME === "1") { // a run that goes on keeps the model policy it started under
       const policy = readEvents(join(repoDir, eventsRelPath(runId))).find((e) => e.type === "run.started")?.data["model_policy"];
       if (policy) process.env[MODEL_POLICY_ENV] = JSON.stringify(policy);

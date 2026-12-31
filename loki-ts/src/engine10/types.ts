@@ -114,7 +114,7 @@ export const EVENT_TYPES = [
   "policy.decided", "approval.recorded", "deploy.recorded", "change.linked",
   "standards.brief", "standards.check", "standards.checked", // D1 standards packs: reported only (STANDARDS_EVENT_REQUIRED below)
   "receipt.unsigned", // pr stage: the receipt comment carries no signed envelope; data.reason says why
-  "work.step", "item.settled", "spend.now", "outcome", "model.call", "act.intent", "act.result", // WorkEventDataOf below
+  "step" /* one local command or wait of a second or more: step, at (when it began), seconds */, "work.step", "item.settled", "spend.now", "outcome", "model.call", "act.intent", "act.result", // WorkEventDataOf below
 ] as const;
 /** What the pull request stage says for the run's log beside its scan. It runs in the supervisor, which appends these; pr.opened comes from the outcome, never from here. */
 export const PR_STAGE_EVENTS: ReadonlySet<string> = new Set(["act.intent", "act.result", "judge", "reading.order", "pr.findings", "pr.recheck", "estate.reach"]);

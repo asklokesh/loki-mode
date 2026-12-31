@@ -7,6 +7,7 @@
 // the command-running classes stay off. Repo-scope (local/worktree) core.sshCommand, remote.*.uploadpack/receivepack, core.gitProxy
 // and credential helpers are neutralised too (FC-25c a); the user's global and system values are re-added so they keep working.
 // Always returns stdout as a utf8 string.
+import { startStep } from "./steps.ts";
 import { hardenCredentialEnv } from "./credential_env.ts";
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -293,10 +294,11 @@ export function safeGit(repoDir: string, args: readonly string[], opts: SafeGitO
   const held = key === null ? undefined : look!.get(key) as string | undefined;
   if (held !== undefined) return held;
   let out: string | Buffer;
+  const ended = startStep(`git ${args.join(" ")}`, repoDir);
   try { out = execFileSync("git", safeGitArgs(args, allowToken, repoDir, { repoDrivers, userHooks }, env ?? process.env), { stdio: ["ignore", "pipe", "ignore"], ...rest, maxBuffer, cwd: repoDir, env: safeGitEnv(env ?? process.env, allowToken), encoding: "utf8" }); } catch (e) {
     if ((e as { code?: string }).code === "ENOBUFS") noteOverflow(repoDir, args, maxBuffer);
     throw e;
-  }
+  } finally { ended(); }
   const text = typeof out === "string" ? out : "";
   if (key !== null) look?.set(key, text);
   return text;
@@ -321,7 +323,8 @@ export function safeGitSpawn(repoDir: string, args: readonly string[], opts: Saf
   try { argv = safeGitArgs(args, allowToken, repoDir, { repoDrivers, userHooks }, env ?? process.env); } catch (e) {
     return { pid: 0, output: [], stdout: "", stderr: "", status: null, signal: null, error: e as Error };
   }
-  const maxBuffer = rest.maxBuffer ?? SAFE_GIT_MAX_BUFFER, r = spawnSync("git", argv, { ...rest, maxBuffer, cwd: repoDir, env: safeGitEnv(env ?? process.env, allowToken) });
+  const ended = startStep(`git ${args.join(" ")}`, repoDir), maxBuffer = rest.maxBuffer ?? SAFE_GIT_MAX_BUFFER, r = spawnSync("git", argv, { ...rest, maxBuffer, cwd: repoDir, env: safeGitEnv(env ?? process.env, allowToken) });
+  ended();
   if ((r.error as { code?: string } | undefined)?.code === "ENOBUFS") noteOverflow(repoDir, args, maxBuffer);
   if (key !== null && !r.error && r.status !== null) look?.set(key, r);
   return r;

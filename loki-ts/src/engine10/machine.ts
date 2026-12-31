@@ -1,4 +1,5 @@
 // Loki 10 state machine (ENGINE.md section 4): stage table, Plan || Wall, optional() loader, stage limits, global cap, stop reasons (stalled, fatal). Siblings arrive only through RunContext; stages come from ./stages/<name>.ts.
+import { startStep } from "../util/steps.ts";
 import { joinUnderstood, runReading } from "../util/intent_card.ts";
 import { spawnSync } from "node:child_process";
 import { boxDriverName } from "../runner/box/open.ts";
@@ -532,7 +533,8 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     if (ok && k) { const again = await reading(k.review); if (!("failed" in again)) sealKept = again; }
   };
   const reading = async (since: import("./stages/seal.ts").SealReview | null | undefined): Promise<Awaited<ReturnType<typeof import("./stages/seal.ts").evaluateSeal>>> => {
-    sweep(); const r = await (await import("./stages/seal.ts")).evaluateSeal(sctx, capCtl.signal, since); sweep(true); return r;
+    const ended = startStep("the reading of the change, before it is sealed");
+    try { sweep(); const r = await (await import("./stages/seal.ts")).evaluateSeal(sctx, capCtl.signal, since); sweep(true); return r; } finally { ended(); }
   };
   const proveAgain = async (): Promise<void> => { if (outputs.prove) outputs.prove = await recheckProve(sctx, outputs.prove as unknown as ProveRecord, fatal || capHit ? 0 : unbounded ? proveBudgetS() : Math.floor(softCapS(ctx.capS) - elapsedS() - (STAGE_BUDGETS.commit.limitS + STAGE_BUDGETS.seal.limitS + STAGE_BUDGETS.pr.limitS)), capCtl.signal) as unknown as Obj; };
   /** THE COMMIT, of the run's change and of a closure round's, from the first result of the commit stage. A hook that refuses is answered like any other check:

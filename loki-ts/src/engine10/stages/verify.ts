@@ -1,5 +1,6 @@
 // E-09 Fast verify (ENGINE.md 4 "Fast verify", 16 E-09). Runs impacted + changed test files + Wall tests, plus lint/typecheck of changed files, each under one per-check timeout. A missing tool is NOT PROVEN ("not_run"), never a failure; a failing check gets one rerun,
 // fail-then-pass is "flaky". An empty diff with the already_done marker seals ALREADY_SATISFIED; without it, FAILED (ENGINE.md 2). Reaches testmap.ts/ machine.ts only through RunContext's `tests: TestMapProvider`, injected as a fake in tests, never imported here.
+import { startStep } from "../../util/steps.ts";
 import { checkCommand, checksInContainer } from "../../runner/container_check.ts";
 import { escapeRegex } from "../../util/regex_escape.ts"; import { markBranches } from "../../util/base_stubs.ts"; import { onlyCases } from "../../util/test_coverage.ts"; import { outsideFunctions } from "../../util/context_pack.ts"; import { holdsCode } from "../../util/check_result.ts";
 import { installHint, rustupFix, missingDependency } from "../../util/stack_tools.ts";
@@ -334,6 +335,7 @@ async function runOnceSpawn(cmd: string, args: string[], cwd: string, signal: Ab
   const grp = opts.group === true || !Number.isFinite(tmo); // no time limit: the command runs in its own process group, which hangGuard judges and, if it is hung, stops whole
   const timeout = Number.isFinite(tmo) ? AbortSignal.timeout(Math.max(0, tmo)) : silence.signal; // AbortSignal.timeout(Infinity) throws in Bun: no limit is the silence guard alone
   const at = checkCommand(cmd, args, { cwd, env: { ...plainTestEnv(), ...(opts.path ? { PATH: opts.path } : {}), ...opts.env }, timeoutMs: tmo, ...(opts.stdin !== undefined ? { stdin: true } : {}) }); // FC-69
+  const ended = startStep([cmd, ...args].join(" "), cwd);
   const proc = Bun.spawn([at.cmd, ...at.args], {
     cwd,
     stdin: opts.stdin !== undefined ? Buffer.from(opts.stdin) : "ignore",
@@ -347,7 +349,7 @@ async function runOnceSpawn(cmd: string, args: string[], cwd: string, signal: Ab
   // HUNG, NOT SLOW (runner/worker_proc.ts hangGuard): no output, no processor time and no child at work for the whole watched stretch stops the group and reads "could not run", never fail. A command that works is never stopped at any age; the old silence limit acts only when the judge cannot tell.
   const stopGuard = Number.isFinite(tmo) ? undefined : hangGuard({ pgid: proc.pid, bytes: () => got, onHung: (v) => { hung = v; silence.abort(); }, onUnsure: () => { if (Date.now() - lastByte >= cmdSilenceS() * 1000) { silent = true; silence.abort(); } } }); let tail = ""; const keep = goJsonStream(cmd, args) ? GO_JSON_KEEP : 65536, rs = [proc.stdout, proc.stderr].map((s) => s.getReader()); // a go test -json stream is parsed whole (a head-truncated stream reads as torn and never counts), so it keeps far more than the 64 KB tail
   const pumps = rs.map(async (r) => { const d = new TextDecoder(); for (;;) { const c = await r.read().catch(() => ({ done: true, value: undefined })); if (c.done) return; lastByte = Date.now(); got += c.value?.length ?? 0; tail += d.decode(c.value, { stream: true }); if (tail.length > keep * 2) tail = tail.slice(-keep); } });
-  const exitCode = await proc.exited; stopGuard?.();
+  const exitCode = await proc.exited; stopGuard?.(); ended();
   await Promise.race([Promise.all(pumps), new Promise((r) => setTimeout(r, 300))]); rs.forEach((r) => r.cancel().catch(() => {}));
   if (grp) killGroup(); const cut = timeout.aborted || signal.aborted;
   const out = cut ? "" : stripAnsi(tail.slice(-keep)), spawnTool = exitCode !== 0 && !cut ? spawnFailedTool(out, exitCode) : null; // SPAWN-NOT-RUN: a tool that could not start is a missing tool, never a code failure
