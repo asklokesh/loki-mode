@@ -63,7 +63,7 @@ function JourneyRow({ j, busy, onAct, repo }: { j: JourneyView; busy: boolean; o
   const observed = [[j.live?.target ? `Live check (${j.live.target})` : "Live check", j.live], ["App check", j.head]] as const;
   const details = [...observed.filter(([, r]) => r?.ok !== false), ["With the feature taken away", j.shown_to_fail] as const];
   return (
-    <div className="lk-sect lk-each lk-long" data-testid="journey">
+    <div className="lk-sect lk-each lk-field lk-long" data-testid="journey">
       <h3 className="lk-name">{j.words}</h3>
       <p>Expected: {j.expected}</p>
       {observed.map(([label, r]) => r?.ok === false ? <p key={label} className="lk-note lk-bad">

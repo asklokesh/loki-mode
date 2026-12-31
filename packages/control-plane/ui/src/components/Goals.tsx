@@ -649,7 +649,7 @@ const evidenceSections = {
 type EvidenceSection = keyof typeof evidenceSections;
 
 function GoalEvidence({ sections }: { sections: EvidenceSection[] }) {
-  return <nav className="lk-door-act" aria-label="Goal evidence">
+  return <nav className="lk-door-act lk-evidence" aria-label="Goal evidence">
     {sections.map((id) => <button key={id} type="button" className="lk-btn" aria-controls={id} onClick={() => {
       // The route owns location.hash. Move the reading position without navigating away.
       const heading = document.getElementById(id);

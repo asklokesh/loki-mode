@@ -125,18 +125,17 @@ function NeedsState({ open, children }: { open: boolean; children: (view: ReactN
 }
 
 function FrameView({ page, open }: { page: string; open: boolean }) {
-  const [folded, setFolded] = useState(false);
   return (
     <div className="frameview lk-base">
-      <NeedsOrWork page={page} open={open} folded={folded} setFolded={setFolded} />
+      <NeedsOrWork page={page} open={open} />
       <ToastHost />
     </div>
   );
 }
-function NeedsOrWork({ page, open, folded, setFolded }: { page: string; open: boolean; folded: boolean; setFolded: (v: boolean) => void }) {
+function NeedsOrWork({ page, open }: { page: string; open: boolean }) {
   const frame = (view: ReactNode, panel?: ReactNode): ReactNode => (
-      <Frame folded={folded} side={<Side current={page === "needs" ? "home" : "work"} />}
-        top={<TopBar crumbs={[{ label: page === "needs" ? "Needs you" : "Work" }]} onSearch={() => undefined} unfold={folded ? () => setFolded(false) : undefined} />}
+      <Frame folded side={<Side current={page === "needs" ? "home" : "work"} />}
+        top={<TopBar crumbs={[{ label: page === "needs" ? "Needs you" : "Work" }]} onSearch={() => undefined} />}
         phone={<PhoneBar current={page === "needs" ? "home" : "work"} entries={ENTRIES.slice(0, 2)} onNew={() => undefined} more={{ current: false, groups: [{ items: MORE }] }} />}>
         {view}{panel}
       </Frame>);
