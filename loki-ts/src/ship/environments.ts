@@ -19,7 +19,7 @@ import { DEFECT_OPEN_LEAD, NO_RECORD, readVerdict } from "../util/label_gate.ts"
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 import { configuredIncidentAuthority } from "../util/incident_connector.ts";
 import { accessibilityLines } from "./accessibility.ts";
-import { checkAfter, checkLivePages, checkPreviewWrites, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeHealth, proofAtCommit, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
+import { checkAfter, checkLivePages, checkPreviewWrites, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeHealth, proofAtCommit, watchErrors, type AfterDecision, type AfterDeploy, type ProofAt } from "./after_deploy.ts";
 import { OWNER_CHANGED, stagingProofCurrent, checkPromotionExamples, journeyRequest, readJourneyReport, type JourneyMonitor } from "./journeys.ts";
 import { changeOf, type Change } from "./change.ts";
 import { databaseProvider, migrationReady, targetCurrent } from "./database.ts";
@@ -2227,15 +2227,23 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   if (end === "accepted" && !a.program_move && !a.deliveryOn && !p.merged && !p.phaseBuild) say.push(...nextStage(target, a.environment, a.commit));
   // Last, so no decision or way back waits for it. It reports only.
   if (checks && checks.health.status === "healthy" && end !== "rolled back") {
-    try {
-      say.push(...accessibilityLines(await checkLivePages({ repoDir: p.repoDir, target, environment: a.environment, live: liveUrl(target, a.environment, deployed.url),
-        proof: receipt ? { runDir: receipt.folder, head: receipt.head } : proofAtCommit(p.repoDir, a.commit, p.env), logs: linesDir(p.recordDir, id), build: a.commit, env: p.env })));
-    } catch (e) {
-      say.push(`accessibility not checked: ${(e as Error).message}`);
-    }
+    // What answers may still be the build before, and its pages must not be filed under this commit.
+    say.push(...(deployed.unseen ? [PAGES_UNSEEN] : await pagesSaid(p, target, a.environment, a.commit, id, deployed.url,
+      receipt ? { runDir: receipt.folder, head: receipt.head } : proofAtCommit(p.repoDir, a.commit, p.env))));
   }
   const uncertain = deployed.unsure && (end === "failed" || target.provider === "gitops");
   return { ok: end === "accepted", refused: [], id, end, statement, say, ...(deployed.exit === undefined ? {} : { exit: deployed.exit }), ...(rollbackUnconfirmed || step?.left || uncertain || back?.code.unsure ? { unsure: true as const } : {}) };
+}
+
+const PAGES_UNSEEN = "accessibility not checked: Loki cannot see that this build is the one answering. It is read when the held build is accepted.";
+
+/** The accessibility of the live pages as lines for a person. A report only: it never changes what happens to a build. */
+async function pagesSaid(p: Place, target: TargetSpec, environment: Environment, commit: string, id: string, url: string | null, proof: ProofAt | null): Promise<string[]> {
+  try {
+    return accessibilityLines(await checkLivePages({ repoDir: p.repoDir, target, environment, live: liveUrl(target, environment, url), proof, logs: linesDir(p.recordDir, id), build: commit, env: p.env }));
+  } catch (e) {
+    return [`accessibility not checked: ${(e as Error).message}`];
+  }
 }
 
 /** The command that takes an accepted build one environment further; none past production. */
@@ -2964,6 +2972,10 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
     return { ok: false, refused: [], id, end: "held", statement, say: [...details, ...(denied?.refused ?? []), message] };
   });
   await sendShip([asked.recordDir], asked.env);
+  // These adapters cannot see their build run, so the deploy read no pages. A person has now said which build answers.
+  if (taken.ok && (target.provider === "gitops" || target.provider === "package"))
+    taken.say.push(...await pagesSaid(asked, target, a.environment, cur.commit!, id, cur.url,
+      "why" in receipt ? proofAtCommit(asked.repoDir, cur.commit!, asked.env) : { runDir: receipt.folder, head: receipt.head }));
   return taken;
 }
 
