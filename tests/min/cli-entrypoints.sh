@@ -2329,6 +2329,12 @@ case "$o" in *ghp_aaaa*) bad "chat record: a token reached the context" ;; *"tok
 rm -f "$CRUN/plan.json" "$CRUN/receipt.md"
 o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_attach_context)"
 case "$o" in *"=== plan.json"*|*"=== receipt.md"*) bad "chat record: a missing file kept its heading: $o" ;; *"Run state:"*) ok "chat: a missing plan.json or receipt.md leaves its heading out" ;; *) bad "chat record context: $o" ;; esac
+mkdir -p "$CR/elsewhere/.loki/logs"
+printf '{"type":"x","data":{"task":"DB_PASSWORD=hunter2hunter2"}}\n' > "$CRUN/events.jsonl"
+printf '=== receipt.md ===\ntoken=ghp_%s\n' bbbbbbbbbbbbbbbbbbbbbbbb > "$CR/elsewhere/.loki/logs/a.log"
+o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_attach_context)"
+case "$o" in *hunter2*|*ghp_bbbb*) bad "chat tails: a secret reached the context" ;; *"=== Last events ==="*"| "*"[REDACTED"*"=== Log tail ("*"| === receipt.md ==="*"| token=[REDACTED"*) ok "chat: the events and log tails are redacted and prefixed" ;; *) bad "chat tails: $o" ;; esac
+rm -rf "$CRUN/events.jsonl" "$CR/elsewhere/.loki/logs"
 o="$(chat_fn "$CR/none" "" _chat_attach_banner)"
 [ "$o" = "No .loki state here. Start a run with: loki start <prd|brief>" ] && ok "chat: with no run at all the attach message is unchanged" || bad "chat attach, no run: $o"
 : > "$CR/calls"
