@@ -3,6 +3,7 @@
 // Text that came from outside (note words, reasons, names) is drawn as text nodes, a link only when it is https.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { allowAlone, deliveryOff, deliveryOn, setRehearsal, getDelivery, getGoalRehearsal, getLearning, getOfflineLearning, HttpError, startRepair, takeBackAlone, takeBackLesson, tryLesson, acceptLesson, refuseLesson, approveReviewNote, takeBackReviewNote, type NoteSaid, bringBackReviewNote, dropReviewNote, confirmReviewCase, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally, type GoalRehearsalPlan, type GoalRehearsalStage } from "../api";
+import { keepChange, replayChange, type CandidateCan } from "../client/learning";
 import { actOnProductionLearning, getProductionLearning, type LearningExample, type ProductionLearningRead, type ProductionRepair, authToken, base, isGoalItem, retainGoalRegressionExample, type OfflineLearningObservation, type RequestedGoal } from "../api";
 import { KEPT_MIN } from "../../../../../loki-ts/src/measures/kept";
 import type { CheckValue, ChecksAnswer, ChecksPart } from "../client/learning";
@@ -544,18 +545,21 @@ export const ALLOW_MEANS = "If you allow a kind, Loki answers yes on such a chan
 /** The one question asked before a kind is allowed: what it allows and how to take it back. */
 export const allowSay = (kind: string): string => `From now on a ${kind} change that is VERIFIED and not held is merged without a reviewer. To take this back, press Take back on the ${kind} row here; the first revert, rollback or incident also ends it.`;
 
-export type LearningAct = "try" | "accept" | "refuse" | "take_back" | "allow" | "take_back_alone";
+export type LearningAct = CandidateCan | "allow" | "take_back_alone";
 
 const link = (url: string | null): ReactNode => { const h = safeHttpsHref(url ?? undefined); return h ? <a href={h} target="_blank" rel="noopener noreferrer">the pull request</a> : null; };
 const counts = (label: string, t: Tally): string => `${label}: ${t.n} runs, the mistake came back in ${t.recurred}, ${t.verified} VERIFIED, ${t.settled} settled, ${t.kept} reviewed or checked and stood, ${t.taken_back} taken back.`;
 
 function NoteRow({ c, act, busy, onAct }: { c: CandidateView; act: boolean; busy: boolean; onAct: (a: LearningAct, id: string) => void }) {
+  const can: readonly CandidateCan[] = c.can;
   return (
     <div className="lk-sect lk-each" data-testid="learned-note">
       <p>&ldquo;{c.text}&rdquo;</p>
       <p className="lk-f2 lk-sm">{c.state_say} · {c.kind_say}</p>
       <p className="lk-f2 lk-sm">{c.evidence}</p>
       {act && c.can.length ? <p className="lk-line">
+        {can.includes("replay") ? <Button small busy={busy} onClick={() => onAct("replay", c.id)}>Check past runs</Button> : null}
+        {can.includes("keep") ? <Button small busy={busy} onClick={() => onAct("keep", c.id)}>Keep it</Button> : null}
         {c.can.includes("try") ? <Button small busy={busy} onClick={() => onAct("try", c.id)}>Try it</Button> : null}
         {c.can.includes("accept") ? <Button small busy={busy} onClick={() => onAct("accept", c.id)}>I did this</Button> : null}
         {c.can.includes("refuse") ? <Button small busy={busy} onClick={() => onAct("refuse", c.id)}>Refuse</Button> : null}
@@ -796,7 +800,7 @@ function ReviewerScore({ scores }: { scores: Scores | null }) {
       {scores && scores.rows.length ? <>
         <DataTable label="Reviewer scores" columns={SCORE_COLUMNS} rows={scores.rows} rowId={(r) => `${r.arm} ${r.model ?? ""}`} wrap />
         <p className="lk-f2 lk-sm">{scores.cases} confirmed {scores.cases === 1 ? "case" : "cases"}, scored on {shortDay(scores.at)}.</p>
-      </> : <p className="lk-f2 lk-sm">Not measured yet. In this repository, run loki review eval run, then loki review eval report.</p>}
+      </> : <p className="lk-f2 lk-sm">Not measured yet. In this repository, a person allows the cases with loki review eval permit, then run loki review eval run and loki review eval report.</p>}
     </div>
   );
 }
@@ -969,7 +973,7 @@ export function LearningView({ data, err, busy, said, onRetry, onAct, onApprove,
 }
 
 export const learningMessage = (result: LearningDone) => ({ t: result.say, warn: result.reach_complete === false });
-const CALL: Record<LearningAct, (repo: string, id: string) => Promise<LearningDone>> = { try: tryLesson, accept: acceptLesson, refuse: refuseLesson, take_back: takeBackLesson, allow: allowAlone, take_back_alone: takeBackAlone };
+const CALL: Record<LearningAct, (repo: string, id: string) => Promise<LearningDone>> = { try: tryLesson, accept: acceptLesson, refuse: refuseLesson, replay: replayChange, keep: keepChange, take_back: takeBackLesson, allow: allowAlone, take_back_alone: takeBackAlone };
 
 export function OfflineLearning({ repo }: { repo: string }) {
   const item = useRoute().query?.item;
