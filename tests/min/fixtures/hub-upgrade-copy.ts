@@ -61,9 +61,9 @@ try {
   check("pending: no temporary file is left", kept(a.dir).length === 2 && !readdirSync(a.dir).some((n) => n.startsWith(".upgrade-copy-")));
 
   const b = older("there");
-  writeFileSync(b.copy, "another opener's");
+  writeFileSync(b.copy, "an earlier attempt's");
   writeFileSync(`${b.copy}.sha256`, "its sha");
-  check("a copy that is there already is left as it is", open(b.file).threw === "" && readFileSync(b.copy, "utf8") === "another opener's" && readFileSync(`${b.copy}.sha256`, "utf8") === "its sha" && applied(b.file) === journal.length);
+  check("a copy of the same name from before is replaced by the store as it is now", open(b.file).threw === "" && whole(b.copy) && applied(b.copy) === journal.length - 1 && applied(b.file) === journal.length);
 
   const c = older("full"), query = Database.prototype.query;
   Database.prototype.query = function (this: Database, sql: string) {
@@ -87,7 +87,7 @@ try {
   const newer = new Database(a.file);
   newer.query("insert into __drizzle_migrations (hash, created_at) values ('newer', ?)").run(journal[journal.length - 1]!.when + 1);
   newer.close();
-  check("a newer store is refused and the kept copy is named", open(a.file).threw.endsWith(`put it back with: loki control restore ${a.copy}`));
+  check("a newer store is refused and the kept copy is named", open(a.file).threw.includes(`put it back with: loki control restore ${a.copy} (a copy made `));
   rmSync(a.copy);
   check("without a kept copy the sentence names no path", open(a.file).threw.endsWith("or restore a copy made before the upgrade"));
 

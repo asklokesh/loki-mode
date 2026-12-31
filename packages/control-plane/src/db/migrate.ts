@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { failureOf } from "../server/error_words.ts";
 import { PgDatabase, pgLabel } from "./pg.ts";
@@ -83,7 +83,10 @@ function refuseNewer(sqlite: Database, newest: number, store: string, journal: J
   if (lastApplied(sqlite) <= newest) return;
   sqlite.close();
   const copy = isPgUrl(store) ? null : keptCopy(store, journal);
-  throw new Error(`this Hub's data was changed by a newer version of Loki: start that version or a later one, or ${copy ? `put it back with: loki control restore ${copy}` : "restore a copy made before the upgrade"}`);
+  // quoted when a shell would split it; dated, because a copy from an earlier upgrade does not hold what came after it
+  const arg = copy && (/^[A-Za-z0-9_./:@+-]+$/.test(copy) ? copy : `'${copy.replaceAll("'", "'\\''")}'`);
+  const way = copy ? `put it back with: loki control restore ${arg} (a copy made ${statSync(copy).mtime.toISOString()})` : "restore a copy made before the upgrade";
+  throw new Error(`this Hub's data was changed by a newer version of Loki: start that version or a later one, or ${way}`);
 }
 
 function hashOf(file: string): string {
@@ -96,25 +99,24 @@ function hashOf(file: string): string {
   return hash.digest("hex");
 }
 
-/** Copies the store before it is migrated. True when the copy is there, made here or by another opener. Never throws: an upgrade is not refused for this.
+/** Copies the store before it is migrated. True when the copy is there, made here or by an opener that has migrated since. A copy of the same name that is
+ *  there while the store is still unmigrated is replaced: it may be from before a restore and lack what was done after it. Never throws: an upgrade is not refused for this.
  *  The copy and its sha256 are written under temporary names, then named under the write lock: no migration can commit and no other opener can name its own
  *  copy meanwhile, so what gets the name is the store before the upgrade, and the sha256 beside it is its own. The sha256 is named first. */
 function keepCopy(sqlite: Database, copy: string, last: number): boolean {
-  if (existsSync(copy)) return true;
   const temp = join(dirname(copy), `.upgrade-copy-${randomUUID()}`), sum = `${temp}.sha256`;
   try {
     closeSync(openSync(temp, "wx", 0o600)); // vacuum writes into an empty file and keeps its mode
     sqlite.query("vacuum into ?").run(temp);
     writeFileSync(sum, hashOf(temp), { flag: "wx", mode: 0o600 });
     return sqlite.transaction(() => {
-      if (existsSync(copy)) return true;
-      if (lastApplied(sqlite) !== last) return false; // another opener migrated while this one copied
+      if (lastApplied(sqlite) !== last) return existsSync(copy); // another opener migrated while this one copied
       renameSync(sum, `${copy}.sha256`);
       try { renameSync(temp, copy); } catch (e) { rmSync(`${copy}.sha256`, { force: true }); throw e; }
       return true;
     }).immediate() as boolean;
   } catch (e) {
-    if (existsSync(copy)) return true;
+    if (lastApplied(sqlite) !== last && existsSync(copy)) return true;
     const kind = failureOf(e);
     const why = kind === "disk_full" ? "there is no room on the disk" : kind === "write_failed" ? "its folder could not be written to" : String((e as Error).message).split("\n")[0]!.slice(0, 200);
     process.stderr.write(`loki control: no copy of the store was kept before this upgrade: ${why}. The upgrade goes on.\n`);
