@@ -8,8 +8,7 @@
 //     produced by python3 in cmd_doctor_json. Exit 1 when summary.ok is false,
 //     matching text mode and the documented CI/init-container gate contract.
 //
-// Network probes (MiroFish) use AbortSignal.timeout(2000) so a slow
-// probe never hangs the CLI. Secret env vars are checked for presence only --
+// Secret env vars are checked for presence only --
 // the value is never read or echoed.
 import { PROVIDER_INSTALL } from "./provider.ts";
 import { appendFileSync, writeFileSync, mkdirSync, accessSync, constants as fsConstants, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, statfsSync } from "node:fs";
@@ -487,18 +486,6 @@ export function diskCheckFromVolumes(volumes: DiskVolume[]): DiskCheck {
   return { available_gb, status, low_volume, volumes };
 }
 
-// ---------- Network probes ----------------------------------------------------
-
-// HTTP GET with hard 2s timeout. Returns true only on 2xx response.
-export async function httpReachable(url: string, timeoutMs = 2000): Promise<boolean> {
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
 // ---------- Python integration probes -----------------------------------------
 
 // Returns true if `python3 -c "import <mod>"` exits 0. Uses runInline (which
@@ -537,24 +524,21 @@ export interface IntegrationProbes {
   numpyOk: boolean;
   stOk: boolean;
   lsp: string[];
-  mirofishOk: boolean | null;
 }
 
 // Every Integration probe is independent, so run them all at once: the
 // section takes the slowest probe, not the sum. Callers render in their own
 // fixed order, so output is byte-identical to the sequential version.
-export async function probeIntegrations(mfUrl: string | undefined): Promise<IntegrationProbes> {
-  const [numpyOk, stOk, lspHits, mirofishOk] = await Promise.all([
+export async function probeIntegrations(): Promise<IntegrationProbes> {
+  const [numpyOk, stOk, lspHits] = await Promise.all([
     pythonImportOk("numpy", true),
     pythonImportOk("sentence_transformers", true),
     Promise.all(LSP_BINS.map(async (bin) => ((await commandExists(bin)) ? bin : null))),
-    mfUrl ? httpReachable(`${mfUrl}/health`) : Promise.resolve<boolean | null>(null),
   ]);
   return {
     numpyOk,
     stOk,
     lsp: lspHits.filter((b): b is string => b !== null),
-    mirofishOk,
   };
 }
 
@@ -1936,8 +1920,7 @@ async function runText(fixes?: FixResult): Promise<number> {
   process.stdout.write(`${CYAN}Integrations:${NC}\n`);
   // All Integration probes run concurrently (probeIntegrations); the section
   // is rendered below in the original fixed order.
-  const mfUrl = process.env["LOKI_MIROFISH_URL"];
-  const integ = await probeIntegrations(mfUrl);
+  const integ = await probeIntegrations();
   const { numpyOk, stOk } = integ;
   // Only what is on is shown: an integration that is absent is not a warning on a setup that never asked for it.
   const on = (ok: boolean, line: string): void => {
@@ -1948,19 +1931,6 @@ async function runText(fixes?: FixResult): Promise<number> {
   on(numpyOk, "numpy (vector search)");
   on(stOk, "sentence-transformers (embeddings)");
   on(integ.lsp.length > 0, `LSP servers detected (${integ.lsp.length}): ${integ.lsp.join(", ")}`);
-  // MiroFish: only check if env var is set (we can't run docker inspect cheaply
-  // without spawning docker; bash also gates on env var or docker inspect).
-  if (mfUrl) {
-    if (integ.mirofishOk) {
-      process.stdout.write(`  ${badge("pass")}  MiroFish server (${mfUrl})\n`);
-      bump(tally, "pass");
-    } else {
-      process.stdout.write(
-        `  ${badge("warn")}  MiroFish - not running (loki start --mirofish-docker <image>)\n`,
-      );
-      bump(tally, "warn");
-    }
-  }
   const traces = await (await import("../trace/send.ts")).doctorTraceLine(join(process.cwd(), ".loki")); // sends what earlier runs kept, then says so
   if (traces.warn) {
     process.stdout.write(`  ${badge("warn")}  ${traces.text}\n`);

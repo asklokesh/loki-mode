@@ -19,7 +19,6 @@
 - [[Dashboard]]
 - [[Completion Council]]
 - [[Cross-Project Learning]]
-- [[Knowledge Compounding]]
 - [[GitHub Integration]]
 
 ### Enterprise
@@ -41,6 +40,6 @@
 
 ---
 
-**Version:** 13.127.0
+**Version:** 13.128.0
 
 [Autonomi](https://www.autonomi.dev/) | [GitHub](https://github.com/asklokesh/loki-mode) | [npm](https://www.npmjs.com/package/loki-mode)

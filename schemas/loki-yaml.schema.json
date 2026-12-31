@@ -121,14 +121,19 @@
       "additionalProperties": false,
       "properties": {
         "per_run_usd": {
-          "description": "USD cap forwarded to each run as LOKI_BUDGET_LIMIT. Env override: LOKI_BUDGET_PER_RUN_USD.",
+          "description": "Older name of per_run, still read. Env override for loki backlog: LOKI_BUDGET_PER_RUN_USD.",
           "type": "number",
           "exclusiveMinimum": 0
         },
         "per_run": {
-          "description": "Alias of per_run_usd (the key the TypeScript run cap reads).",
+          "description": "USD cap of one run. LOKI_BUDGET_LIMIT and --max-cost win over it.",
           "type": "number",
           "exclusiveMinimum": 0
+        },
+        "run_cap_s": {
+          "description": "Wall-clock cap of one run, in seconds. Env override: LOKI_E10_CAP_S.",
+          "type": "integer",
+          "minimum": 1
         },
         "per_day_usd": {
           "description": "USD per calendar day; backlog stops launching new runs once reached (BUDGET_STOP). Env override: LOKI_BUDGET_PER_DAY_USD.",
@@ -174,6 +179,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "author": { "type": "string", "enum": ["me", "bot"], "default": "me", "description": "Who opens the pull request. Env override: LOKI_PR_AUTHOR." },
         "draft_early": { "type": "boolean", "deprecated": true, "description": "not used any more, Loki opens one pull request when its work is done; you can delete this line." },
         "follow": { "type": "boolean", "default": true, "description": "false: a loki start at a terminal ends when the run ends instead of following the pull request it opened (the same as --no-follow)." }
       }
@@ -240,6 +246,7 @@
       "properties": {
         "test_command": { "description": "Replaces the detected test command of a maven, gradle, dotnet or javac repository.", "type": "string", "minLength": 1, "maxLength": 500 },
         "scope": { "description": "touched (default): the packages the change is in and the ones that depend on them; the receipt lists the rest. all: every package, whatever the change touched.", "type": "string", "enum": ["touched", "all"] },
+        "install_deps": { "description": "false: Loki does not install dependencies before it runs the tests (LOKI_E10_INSTALL=0 does the same).", "type": "boolean", "default": true },
         "start_app": { "description": "true: Loki may start this repository's app (its dev, preview or start script) to take pictures of changed pages. Off by default, because a start script can write anywhere on the computer. Read where the run's base commit and the default branch meet, so neither a change nor a pull request can turn it on for itself. Inside a container Loki starts the app without it.", "type": "boolean", "default": false }
       }
     },

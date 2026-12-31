@@ -482,6 +482,11 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       if (rest[0] === "job") return p.runPracticeJob(rest[1] ?? "", deps, out);
       return p.runPractice(rest, process.cwd(), host, deps, out, (s) => { process.stderr.write(s); });
     }
+    case "compare-fixes": {
+      // Candidate code runs only through the same container sandbox as verify-pr.
+      const { runCompareFixes } = await import("./features/compare_fixes.ts");
+      return runCompareFixes(rest);
+    }
     case "verify-pr": {
       // VPR-2: PR code runs only through the VPR-1 container sandbox.
       const { runVerifyPr } = await import("./commands/verify_pr.ts");

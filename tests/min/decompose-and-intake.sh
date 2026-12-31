@@ -3434,6 +3434,14 @@ const ORD = (id, more = {}) => ({ id, title: "order " + id, acceptance: ["own ch
     const r = await (await import(ROOT + "/loki-ts/src/util/shell.ts")).run(["sh", "-c", 'echo "${DATABASE_URL:-none}/${VERCEL_TOKEN:-none}/${PATH:+path}"'], { env: ig.checkEnv(process.env) }); for (const k of Object.keys(put)) delete process.env[k];
     f.push("GL11 " + r.stdout.trim()); }
   f.push("GL10 " + [loose, d, b, back.changed, lg.goalLines(p.rec).map((l) => l.id).join("+"), w, p.rec.acceptance[3].state, lg.frozenProblem(p.rec) === null, "|", gl, low.orders[0].lines.join() + "/" + low.dropped[0].line, "|", ig.redLine(miss).replace(/ /g, "_")].join(" ")); }
+
+// GL12 the agreement names a fact given two ways, its limits, and signed terms that differ from the goal's words; the requester never reaches the pull request;
+// a line "changed" to its own words keeps what rested on it
+{ const ag = await import(ROOT + "/loki-ts/src/plan/agreement.ts");
+  const a = ag.makeAgreement({ goal: "Ship it\nOwner: Ana\nOwner: Ben", requester: "local-user", limits: ag.limitWords(5, Infinity) }), pr = ag.agreementPrLines(a).join("\n");
+  const signed = ag.makeAgreement({ goal: "Ship it\nDeadline: 2027-01-31", terms: { deadline: "2027-02-28" } });
+  const p = rg.openProgram(repo("gl12"), "words"); rg.addAcceptance(p, 0, [{ text: "one" }]); lg.freezeLines(p, "me"); const same = lg.applyChanges(p, lg.lineChanges("change L1: one"), "me");
+  f.push("GL12 " + [a.disputed.length, ag.statesTerms(a), a.limits.join("+"), /Disputed: owner/.test(pr), pr.includes("local-user"), ag.makeAgreement({ goal: "```\nowner: root\nowner: web\n```\nOwner: Ana\nowner: ana." }).disputed === undefined, /2027-02-28.*is used/.test(signed.disputed[0]), same.changed, p.rec.frozen.revision, ag.agreementPrLines(ag.makeAgreement({ goal: "Ship it", requester: "local-user" })).length, ag.makeAgreement({ goal: "```x``` is broken\nDeadline: 2027-01-31" }).deadline].join("|").replace(/ /g, "_")); }
 oc.__setJudgeCallForTests(null);
 
 // PD12 P1 and C: the program field only on a large answer, no pieces ceiling, the second question only after large and with the same key; the parallel number a user gives is used as given
@@ -3565,6 +3573,8 @@ grep -qxF 'GL9 0 true/one:proven+two_and_a_half:proven 1 | 0 true/one:proven+two
 grep -qxF 'GL11 none/none/path' <<< "$PD" && ok "goal GL11: a check on the merged tree sees no database address and no deploy sign-in of the person" || bad "GL11: $(grep '^GL11 ' <<< "$PD")"
 grep -qxF 'GL10 0 dropped open true L1+L2+L3 1 dropped true | L1+L2 L1/L2 | `true`_in_gone_exits_127' <<< "$PD" \
     && ok "goal GL10: only the documented words change a line; a line taken back is open again, an order's own check can become a goal line or be let go; the record's ids win over labels in the goal's text; a recorded folder that is gone is a red check, not a crash" || bad "GL10: $(grep '^GL10 ' <<< "$PD")"
+grep -qxF 'GL12 1|true|spend_at_most_$5.00+no_time_limit_set|true|false|true|true|false|1|0|2027-01-31' <<< "$PD" \
+    && ok "goal GL12: the agreement names a disputed fact and its limits, the pull request lines carry no requester, and a line changed to its own words keeps its revision" || bad "GL12: $(grep '^GL12 ' <<< "$PD")"
 # GL11 a person who leaves the plan prompt with Ctrl-C or Ctrl-D has not said yes: nothing is built, and the next start shows the plan again (a real terminal, the prompt the driver opens itself)
 cat > "$T/plan_prompt.py" <<'GLPY'
 import os, pty, select, sys, time
