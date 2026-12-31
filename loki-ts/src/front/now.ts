@@ -20,6 +20,14 @@ export interface Now { needs: Need[]; working: string | null; last: string | nul
 
 const LOOK = 15, FRESH_MS = 14 * 86_400_000; // the newest runs, and how long a finished one still asks for something
 
+/** Whether a start can go on with this run; null when only cutting its half-written last line would tell. */
+async function goes(runDir: string, id: string): Promise<boolean | null> {
+  const log = join(runDir, "events.jsonl");
+  if (!existsSync(log) || runOwnerAlive(runDir)) return false;
+  if (!readFileSync(log, "utf8").endsWith("\n")) return null;
+  return (await import("../commands/issues_run.ts")).canGoOn({ checkout: resolve(runDir, "../../.."), run_id: id } as Parameters<typeof import("../commands/issues_run.ts").canGoOn>[0]);
+}
+
 /** What the runs of one folder's repository want from the person, the newest run of each task only: an older one was followed by another try. */
 export async function nowIn(dir: string, env: Env = process.env, look = LOOK): Promise<Now> {
   const out: Now = { needs: [], working: null, last: null, blocked: null, paused: false }, at = Date.now(), seen = new Set<string>();
@@ -55,8 +63,16 @@ export async function nowIn(dir: string, env: Env = process.env, look = LOOK): P
       // `loki start` is offered only for what it goes on with: this run, or the open goal it is a part of
       const part = String(events.find((e) => e.type === "run.started")?.data["change_id"] ?? "").startsWith("program-");
       // canGoOn cuts a half-written last line, and this screen writes nothing: such a run points at its status instead
-      const goesOn = part ? goal !== null && goal.status.state !== "finished" && !halted : readFileSync(join(r.dir, "events.jsonl"), "utf8").endsWith("\n") && (await import("../commands/issues_run.ts")).canGoOn({ checkout: resolve(r.dir, "../../.."), run_id: r.id } as Parameters<typeof import("../commands/issues_run.ts").canGoOn>[0]);
-      out.needs.push({ say: `Stopped before its end: ${name}`, next: goesOn ? "loki start" : `loki status ${r.id}` });
+      // a bare start continues the open goal first, then the newest run that can go on (a half-written newer log may be it); any other run is named
+      const open = goal !== null && goal.status.state !== "finished" && !halted;
+      let next = part && open ? "loki start" : `loki status ${r.id}`;
+      if (!part && await goes(r.dir, r.id) === true) {
+        let newest = !open;
+        for (const x of repoRuns(dir, undefined, env).reverse()) { if (!newest || x.id === r.id) break; newest = await goes(x.dir, x.id) === false; }
+        if (newest) next = "loki start";
+        else if (resolve(r.dir, "../../..") === resolve(dir)) next = `loki start --resume ${r.id}`; // --resume finds only this folder's runs
+      }
+      out.needs.push({ say: `Stopped before its end: ${name}`, next });
     }
   }
   return out;

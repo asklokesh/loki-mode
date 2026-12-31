@@ -1,6 +1,6 @@
 import "./home-guard.ts";
 // Reach (supply/reach.ts): an npm alias, a source folder named like build output, a gopkg.in call, and a production package only tests import a parent of.
-// New file for now: holes-findings.ts, which owns the other reach cases, is being changed elsewhere. Prints ok/bad lines, exits 1 on any bad.
+// Prints ok/bad lines, exits 1 on any bad.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
