@@ -41,14 +41,17 @@ export interface IntegrateResult {
   reason?: string;
 }
 
-const IDENT = ["-c", "user.name=loki-integrate", "-c", "user.email=integrate@loki.invalid", "-c", "commit.gpgSign=false"];
+/** Who commits integrate's merges: what tells them from a person's commits on the group branch. */
+export const INTEGRATE_EMAIL = "integrate@loki.invalid";
+const IDENT = ["-c", "user.name=loki-integrate", "-c", `user.email=${INTEGRATE_EMAIL}`, "-c", "commit.gpgSign=false"];
 const SUITE_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "CI", "LOKI_NO_BROWSER"];
 
 /** A unit's concern as one plain line: its first requirement item. Outside text that leaves in a commit message: no secret, and no word that mentions a person
  *  or closes an issue when the branch is merged. */
 export const concernOf = (dag: Dag, id: string): string => quoteSafe(maskOutbound((dag.units.find((u) => u.id === id)?.items[0] ?? "").replace(/[\x00-\x1f\x7f]+/g, " "))).slice(0, 72).trim();
 
-const git = (dir: string, args: string[]) => safeGitSpawn(dir, [...IDENT, ...args], { encoding: "utf8" });
+// The committer is set in the environment too: one exported there wins over `-c`.
+const git = (dir: string, args: string[]) => safeGitSpawn(dir, [...IDENT, ...args], { encoding: "utf8", env: { ...process.env, GIT_COMMITTER_NAME: "loki-integrate", GIT_COMMITTER_EMAIL: INTEGRATE_EMAIL } });
 
 export async function integrate(o: IntegrateOpts): Promise<IntegrateResult> {
   const branch = `loki/group-${o.groupId}`, order = integrationOrder(o.dag);

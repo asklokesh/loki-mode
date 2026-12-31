@@ -128,7 +128,7 @@ function rowsOf(file: string, lines: readonly string[], miss: Miss): { rows: Row
         if (/^\s*(?:ENVIRONMENT|DATA|PROCEDURE)\s/i.test(body)) inId = false;
       } else if (PARAGRAPH.test(body)) inRemarks = true;
       if (inRemarks) continue;
-    } else if (/^\s*(?:(?:ID|IDENTIFICATION)\s+DIVISION|PROGRAM-ID)\b/i.test(body)) inId = true; // only a program opens here: a copybook paragraph may be named SECURITY
+    } else if (/^\s*(?:(?:ID|IDENTIFICATION)\s+DIVISION|PROGRAM-ID)(?![\w-])/i.test(body)) inId = true; // only a program opens here: a copybook paragraph may be named SECURITY
     const row = { line, body, joined };
     rows.push(row);
     if (format === "fixed") padded.add(row);
