@@ -5,6 +5,17 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.137.0 - The delivery tour runs to its end, and onboarding names your test command
+
+### First use
+
+- `loki tour --delivery` goes through the merges, the release and the rollback of its local shop again. Before, it stopped before its first merge. It no longer needs Python 3.
+- `loki onboard` names a test command for Maven, Gradle, .NET, Swift, Elixir, Ruby, PHP, CMake and bats projects too. It reads files only and runs nothing.
+
+### Delivery
+
+- A rollback in phases goes on past its first service.
+
 ## v13.136.0 - Every command starts, and says what is wrong when it cannot
 
 ### Commands
