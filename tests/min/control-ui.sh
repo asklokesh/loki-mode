@@ -812,6 +812,14 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "contract driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+echo "TEST: the agreement in the contract preview"
+mkdir -p "$T/contract-agreement"
+res="$(bun "$ROOT/tests/min/fixtures/contract-agreement.ts" "$ROOT" "$T/contract-agreement" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "agreement: ${l#PASS }" ;; FAIL\ *) bad "agreement: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "agreement driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 # ---- Hub steering (lane STEER, routes/steer.ts registerSteer): driver tests/min/fixtures/control-steer.ts, in-process, nothing bound ----
 # The live stub-run leg (a direction reaches a real engine run and is acknowledged) is in tests/min/engine10-e2e-stub.sh, block HUB-STEER.
 # Planted defects (run 2026-12-09, each applied to routes/steer.ts alone through this suite, then the file restored byte for byte; red legs):

@@ -809,7 +809,7 @@ async function pinnedWorkerCommand(sub: "worker-identity" | "work-pinned", args:
 
 /** The Control Plane to use, or the reason there is none. LOKI_CONTROL_URL is the operator's choice, else the shared Hub this computer is connected to; else the running instance this install
  *  recorded (never started or replaced from here). The queue answers only on a server started with LOKI_QUEUE=control. */
-export async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch, pinned?: string): Promise<Cp | string> {
+export async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch, pinned?: string, /** what a caller the queue's depth is refused to may still read */ refused?: (cp: Cp) => Promise<void>): Promise<Cp | string> {
   let url: string | null = namedHub(env);
   if (pinned && url !== pinned) return "the configured Hub differs from the approved Hub";
   if (!url) {
@@ -832,6 +832,7 @@ export async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fet
     const r = await call("GET", "/v1/queue/stats");
     if (r.status === 200) return { url: base, call };
     if (r.status === 404) return `the Control Plane at ${base} has no work queue (start it with LOKI_QUEUE=control)`;
+    if (r.status === 403) await refused?.({ url: base, call });
     if (r.status === 401 || r.status === 403) return `the Control Plane at ${base} refused the request (HTTP ${r.status}; the work queue needs the owner token in LOKI_CONTROL_TOKEN)`;
     return `the Control Plane at ${base} answered HTTP ${r.status}${typeof r.body.error === "string" ? `: ${r.body.error}` : ""}`;
   } catch (e) {
@@ -1348,13 +1349,16 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   const discovered = runnerReportsOn(o.env) ? null : await import("../../../packages/control-plane/src/shipper/discover.ts").then((m) => m.discoverControlUrl(o.env)).catch(() => null);
   // A lost sign-in to the model provider: while set, the worker leases nothing and asks the provider's command line at every poll. `cleared` is the
   // answer that ended the last wait; a try that fails the same way on it, with nothing closed between, is not believed a second time (no circle).
-  let signIn: { since: string } | null = null, cleared: string | null = null, distrusted: string | null = null;
-  const lostSignIn = (): void => {
+  // A provider whose command line cannot be asked (`ask` false) ends the worker instead.
+  let signIn = null as { since: string; ask: boolean } | null, cleared: string | null = null, distrusted: string | null = null;
+  const lostSignIn = (ask: boolean): void => {
     distrusted = cleared;
-    signIn = { since: d.now().toISOString() };
-    if (!o.drain) d.err("loki queue work: this runner lost its sign-in to the model provider; it takes no work until it is signed in again (it asks every poll)\n");
+    signIn = { since: d.now().toISOString(), ask };
+    if (!o.drain && ask) d.err("loki queue work: this runner lost its sign-in to the model provider; it takes no work until it is signed in again (it asks every poll)\n");
   };
   const askable = (provider: unknown): boolean => String(provider || o.env.LOKI_PROVIDER || "claude") === "claude"; // the one command line that can say whether it is signed in
+  // Another provider's lost sign-in ends the worker only when it is the worker's own; one item that asked for something else leaves the rest to go on.
+  const stops = (provider: unknown): boolean => askable(provider) || String(provider || o.env.LOKI_PROVIDER || "claude") === String(o.env.LOKI_PROVIDER || "claude");
   const reportsOn = !!runnerReportsOn(o.env, discovered), stopReports = reportsOn ? startWorkerReports({ env: o.env, holding: () => (held ? 1 : 0), waits: () => (signIn ? "sign_in" : null), discovered, fetchImpl: o.ci.fetchImpl }) : null;
   let endBeat: (() => void) | null = null; // stops the beat of the item in hand: its timer, its stop-step timer and its abort listener
   let cred: LeaseCredentialUse | null = null; // the credentials of the lease in hand (runner/github_token.ts)
@@ -1374,7 +1378,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
   await ship();
   try {
     while (!stop.signal.aborted) {
-      if (signIn && o.drain) { end = "this runner lost its sign-in to the model provider; sign in, then run it again"; break; } // a run that ends by itself never waits for a person
+      if (signIn && (o.drain || !signIn.ask)) { end = "this runner lost its sign-in to the model provider; sign in, then run it again"; break; } // a run that ends by itself never waits for a person
       if (signIn) {
         const a = o.ci.loginAnswer ? o.ci.loginAnswer() : (await import("./doctor.ts")).claudeAuthStatusAnswer("claude", work.runEnvOf(o.ci.env ?? process.env, authEnv));
         const mark = `${a.loggedIn} ${a.method ?? ""} ${a.expiresAt ?? ""}`;
@@ -1818,7 +1822,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
           const login = ps.held && ps.line.startsWith("waiting for login"); // partStop's own line
           if (ps.held && !login) { end = `${ps.line} (this worker stops leasing)`; if (once) last = 75; break; } // spent credit needs a person: this worker takes nothing more
           if (once) { last = 75; break; }
-          if (login && askable(item.request?.provider)) { lostSignIn(); continue; }
+          if (login && stops(item.request?.provider)) { lostSignIn(askable(item.request?.provider)); continue; }
           const ms = resetsAt && !login ? Math.max(pollMs, Date.parse(resetsAt) - Date.now()) : pollMs * 6;
           await Promise.race([sleep(ms), new Promise((r) => stop.signal.addEventListener("abort", r, { once: true }))]);
           continue;
@@ -1863,10 +1867,11 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         const evs = (await import("../engine10/events.ts")).readEvents(join(endRunDir, "events.jsonl"));
         return evs.findLast((e) => e.type === "escalated" && Date.parse(e.ts) >= t0)?.data?.["stop"] === "fatal:auth";
       };
-      if (dec.cause === "login_expired" && askable(item.request?.provider) && (await lostLogin())) {
-        if (!once) lostSignIn();
+      if (dec.cause === "login_expired" && stops(item.request?.provider) && (await lostLogin())) {
+        const ask = askable(item.request?.provider);
+        if (!once) lostSignIn(ask);
         const runner = runnerIdentity(o.env, "queue", {}, undefined, cp.url)?.name;
-        if (runner) dec.reason = `${dec.reason} It happened on the runner ${runner}.${once || o.drain || distrusted ? " Sign in there." : " Sign in there; the runner takes work again by itself."}`;
+        if (runner) dec.reason = `${dec.reason} It happened on the runner ${runner}.${once || o.drain || !ask || distrusted ? " Sign in there." : " Sign in there; the runner takes work again by itself."}`;
       } else if (dec.ending === "done" || dec.ending === "failed") { cleared = null; distrusted = null; }
       const how = dec.ending === "done" ? "complete" : dec.ending === "failed" ? "fail" : dec.ending === "not_now" ? "release" : "hold";
       const ending = how === "complete" ? leased(token, epoch, { ...finishId(item.id, epoch), result })
@@ -2316,7 +2321,8 @@ async function workGoal(args: readonly string[], d: QueueDeps, ci: ControlInject
 async function controlQueue(sub: string | undefined, rest: readonly string[], d: QueueDeps, ci: ControlInject): Promise<number | null> {
   const env = ci.env ?? process.env;
   if (sub === "work" && rest.includes("--payment")) return workPayment(rest, d, ci, env);
-  const cp = await controlPlane(env, ci.fetchImpl ?? fetch);
+  // A person's own token may read the items and not the depth (queue:stats), so what was handed to them is listed before the file queue is.
+  const cp = await controlPlane(env, ci.fetchImpl ?? fetch, undefined, sub === "list" && rest.length === 0 ? (person) => handedLines(person, d) : undefined);
   if (typeof cp === "string") {
     if (sub === "work") { d.err(`loki queue work: LOKI_QUEUE=control but ${cp}; no worker started\n`); return 1; }
     if (sub === "unhold") { d.err(`loki queue unhold: ${cp}. No release requested.\n`); return 1; }

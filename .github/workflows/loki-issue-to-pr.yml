@@ -237,7 +237,7 @@ jobs:
               SHA="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("receipt_sha256",""))' "$OUT/result.json" 2>/dev/null || true)"
               echo ""
               echo "Receipt digest (sha256): ${SHA:-unavailable}"
-              echo "Check it: download the loki-patch artifact of this run and run \`loki verify receipt.json\`."
+              echo "Check it: download the loki-run artifact of this run and run \`loki verify ${RUN_DIR##*/}/receipt.json\`."
               if [ "$PROOF" = 1 ]; then
                 HAS="the readable proof page"
                 if [ -f "$RUNNER_TEMP/loki-proof/receipt.dsse.json" ]; then HAS="$HAS, the signed statement"; else HAS="$HAS (no signed statement: the page says why)"; fi
