@@ -1,64 +1,156 @@
-// Company tools in the Hub: the servers, an allow or refuse choice for each tool, where the key lives, and the calls of one run. New file: no
-// part shows a customer's tool server. Buttons come from the server's `can`.
-import { useCallback, useEffect, useState } from "react";
-import { forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, testTool, type ToolCallsAnswer, type ToolsAnswer } from "../lib/tools";
-import { Button, ConfirmDialog, Segmented, TextField, CopyButton, Tip } from "./Controls";
+// Company tools in the Hub: one table of the connections and their state, adding one from the catalog or by address, a panel per connection with its
+// read and write tools, and the calls of one run. Buttons come from the server's `can`. A tool not known to be read only counts as a write.
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { HttpError } from "../api";
+import { forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, setToolUses, signInTool, testTool, type CatalogRow, type ToolCallsAnswer, type ToolRow, type ToolSave, type ToolsAnswer, type ToolServerRow, type ToolState } from "../lib/tools";
+import { Button, ConfirmDialog, Field, Segmented, Select, SidePanel, Switch, TextField, CopyButton, Tip } from "./Controls";
+import { StateWord, type Weight } from "./LabelWord";
+import { DataTable, FilterBar } from "./Table";
 import { Empty, Loading, Note, plainTimes, Time, Unread } from "./Status";
-import { DataTable } from "./Table";
 
 const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const otherHost = (address: string): string | null => {
   try { const u = new URL(address); return u.hostname === "localhost" || u.hostname === "[::1]" || /^127\./.test(u.hostname) ? null : u.host; } catch { return null; }
 };
 
+const STATE: Record<ToolState, { word: string; weight?: Weight }> = {
+  working: { word: "Working" }, not_signed_in: { word: "Not signed in", weight: "look" }, not_approved: { word: "Not approved", weight: "look" },
+  not_reachable: { word: "Not reachable", weight: "look" }, not_tested: { word: "Not tested yet", weight: "quiet" },
+};
+const stateOf = (s: ToolServerRow): { word: string; weight?: Weight } => (s.removed ? { word: "Removed", weight: "quiet" } : STATE[s.state] ?? { word: "Unknown", weight: "quiet" });
+const sentence = (s: ToolServerRow): string => (s.removed || s.state === "working" ? "" : s.do ?? "");
+
+interface Ask { say: string; go: () => void }
+
 export function ToolDoor() {
   const [data, setData] = useState<ToolsAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [name, setName] = useState(""), [address, setAddress] = useState(""), [key, setKey] = useState(""), [keyRef, setKeyRef] = useState("");
-  const [ask, setAsk] = useState<string | null>(null);
+  const [ask, setAsk] = useState<Ask | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [link, setLink] = useState<string | null>(null);
   const run = useCallback(async (f: () => Promise<ToolsAnswer>): Promise<boolean> => {
     setBusy(true);
     try { setData(await f()); setError(null); return true; } catch (e) { setError(words(e)); return false; } finally { setBusy(false); }
   }, []);
   useEffect(() => { void run(getTools); }, [run]);
+  // a sign-in finishes in another tab: read again when this one is looked at
+  useEffect(() => {
+    const again = (): void => { getTools().then(setData, () => undefined); };
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, []);
 
-  const save = async (yes: boolean): Promise<void> => {
-    const host = otherHost(address);
-    if (host && !yes) { setAsk(host); return; }
-    setAsk(null);
-    if (await run(() => saveTool({ name, address, key_ref: keyRef || null, ...(key ? { key } : {}), ...(yes ? { yes } : {}) }))) { setName(""); setAddress(""); setKey(""); setKeyRef(""); }
+  // the tab is opened by the press itself, before any wait, or a browser blocks it
+  const tab = (): Window | null => { const w = window.open("about:blank", "_blank"); if (w) w.opener = null; return w; };
+  const signIn = async (id: string, w: Window | null): Promise<void> => {
+    setBusy(true); setLink(null);
+    try {
+      const a = await signInTool(id);
+      if (!/^https?:\/\//i.test(a.open)) throw new Error("The Hub did not answer with a web address to sign in at.");
+      if (w) w.location.href = a.open; else setLink(a.open);
+      setError(null);
+    } catch (e) { w?.close(); setError(words(e)); } finally { setBusy(false); }
+  };
+  /** Saves; another host is named and asked about first. With a sign-in, its tab opens for the connection that was made. */
+  const save = async (b: ToolSave, sign: boolean, done: () => void): Promise<void> => {
+    const w = sign ? tab() : null, before = new Set(data?.servers.map((s) => s.id));
+    setBusy(true); setAsk(null);
+    try {
+      const d = await saveTool(b);
+      setData(d); setError(null); done();
+      if (!sign) return;
+      // an update makes no new row: with two of the same tool, which one was meant is not known, and each row has its own Sign in
+      const same = d.servers.filter((s) => "catalog" in b && s.catalog === b.catalog && !s.removed);
+      const made = d.servers.find((s) => !before.has(s.id)) ?? (same.length === 1 ? same[0] : undefined);
+      if (made) await signIn(made.id, w); else w?.close();
+    } catch (e) {
+      w?.close();
+      if (e instanceof HttpError && e.code === "confirm_host") setAsk({ say: e.message, go: () => void save({ ...b, yes: true }, sign, done) });
+      else setError(words(e));
+    } finally { setBusy(false); }
   };
 
   if (!data) return error ? <Unread what="The company tools could not be read." details={error} retry={() => void run(getTools)} /> : <Loading what="Loading company tools" />;
   const change = data.can.change;
+  const act = (s: ToolServerRow): ReactNode => {
+    if (!change) return null;
+    const what = s.removed ? "Restore" : s.state === "not_signed_in" ? "Sign in" : "Test";
+    return <Button small busy={busy} aria-label={`${what} ${s.name}`} onClick={() => (what === "Sign in" ? void signIn(s.id, tab()) : void run(() => (what === "Test" ? testTool(s.id) : restoreTool(s.id))))}>{what}</Button>;
+  };
+  const shown = data.servers.find((s) => s.id === open) ?? null;
+  // said on the page and in the open panel, which covers the page on a phone
+  const said = <>{error ? <Note tone="bad">{error}</Note> : null}{link ? <p className="lk-f2"><a href={link} target="_blank" rel="noreferrer">Open the sign-in page</a></p> : null}</>;
   return (
     <section className="lk-blocks" data-testid="tool-door">
       <p className="lk-f2">{data.say}</p>
-      {error ? <Note tone="bad">{error}</Note> : null}
-      {data.servers.length === 0 ? <Empty small title="No tool server">Add one below. Its key stays with the Hub.</Empty> : null}
-      {data.servers.map((s) => (
-        <div key={s.id} className="lk-block" data-testid="tool-server">
-          <h3>{s.name}</h3>
-          <p className="lk-f3 lk-sm" data-testid="tool-mark">{plainTimes(s.mark)}</p>
-          <p className="lk-f2 lk-sm"><span className="lk-long">{s.address}</span> <CopyButton text={s.address} small what={`the address of ${s.name}`} /> {s.key_kept ? "Its key is kept on the Hub." : s.key_ref ? `Key from the environment variable ${s.key_ref.replace(/^env:/, "")}.` : "No key."} {s.calls_7d} calls in 7 days.{s.last_test ? ` ${plainTimes(s.last_test)}` : ""}</p>
-          {s.removed ? (change ? <Button small busy={busy} onClick={() => void run(() => restoreTool(s.id))}>Restore</Button> : <p className="lk-f3">Removed</p>) : (
-            <>
-              {s.tools.map((t) => (
-                <div key={t.name} className="lk-line">
-                  {t.description ? <Tip text={t.description}><span className="lk-long">{t.name}</span></Tip> : <span className="lk-long">{t.name}</span>}
-                  {change
-                    ? <Segmented label={`Rule for ${t.name}`} value={t.rule} options={[{ value: "allow", label: "Allow" }, { value: "refuse", label: "Refuse" }]} onChange={(v) => void run(() => setToolRule(s.id, t.name, v as "allow" | "refuse"))} />
-                    : <span className="lk-f3">{t.rule === "allow" ? "Allowed" : "Refused"}</span>}
-                </div>
-              ))}
-              {change ? <div className="lk-line"><Button small busy={busy} onClick={() => void run(() => testTool(s.id))}>Test</Button>{s.key_kept ? <Button small busy={busy} onClick={() => void run(() => forgetToolKey(s.id))}>Forget the key</Button> : null}<Button small kind="harm" busy={busy} onClick={() => void run(() => removeTool(s.id))}>Remove</Button></div> : null}
-            </>
-          )}
-        </div>
-      ))}
-      {change ? (
-        <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); void save(false); }}>
+      {said}
+      <DataTable label="Tool connections" rows={data.servers} rowId={(s) => s.id} openId={open} onPeek={(s) => setOpen(s.id)} wrap
+        columns={[
+          { key: "name", label: "Name", cell: (s) => <span><b className="lk-name">{s.name}</b>{sentence(s) ? <><br /><span className="lk-f3 lk-sm">{sentence(s)}</span></> : null}</span> },
+          { key: "state", label: "State", w: 160, cell: (s) => { const t = stateOf(s); return <StateWord word={t.word} weight={t.weight} />; } },
+          { key: "calls", label: "Calls in 7 days", w: 130, num: true, cell: (s) => s.calls_7d },
+          { key: "act", label: "", w: 110, num: true, cell: act },
+        ]}
+        summary={(s) => { const t = stateOf(s); return { title: s.name, facts: sentence(s) || `${s.calls_7d} calls in 7 days`, right: <StateWord word={t.word} weight={t.weight} /> }; }}
+        empty={<Empty small title="No tool server">{change ? "Add one below. Its key stays with the Hub." : "An admin adds one."}</Empty>} />
+      {shown ? <ToolPanel key={shown.id} s={shown} change={change} busy={busy} act={act(shown)} said={said} run={run} onClose={() => setOpen(null)} /> : null}
+      {change ? <AddTool catalog={data.catalog ?? []} busy={busy} save={save} /> : null}
+      {ask ? <ConfirmDialog title="Another host" say={ask.say} verb="Save" busy={busy} onClose={() => setAsk(null)} onConfirm={ask.go} /> : null}
+    </section>
+  );
+}
+
+function AddTool({ catalog, busy, save }: { catalog: CatalogRow[]; busy: boolean; save: (b: ToolSave, sign: boolean, done: () => void) => Promise<void> }) {
+  const [find, setFind] = useState(""), [pick, setPick] = useState<string | null>(null), [typed, setTyped] = useState<Record<string, string>>({});
+  const [name, setName] = useState(""), [address, setAddress] = useState(""), [key, setKey] = useState(""), [keyRef, setKeyRef] = useState("");
+  const [ask, setAsk] = useState<string | null>(null);
+  const q = find.trim().toLowerCase();
+  const rows = catalog.filter((r) => !q || r.title.toLowerCase().includes(q));
+  const row = catalog.find((r) => r.id === pick) ?? null;
+  const pasted = !!row && row.client.includes("pasted");
+  // one list for every box the chosen row asks for; a name that starts with a colon is not one of the row's own fields
+  const boxes = row ? [
+    ...row.fields.map((f) => ({ ...f, secret: false, need: true })),
+    ...(pasted ? [{ name: ":id", label: "Client id", secret: false, need: row.client.length === 1 }, { name: ":secret", label: "Client secret", secret: true, need: false }] : []),
+    ...(row.key ? [{ name: ":key", label: row.key, secret: true, need: true }] : []),
+  ] : [];
+  const add = (): void => {
+    if (!row) return;
+    void save({
+      catalog: row.id, fields: Object.fromEntries(row.fields.map((f) => [f.name, typed[f.name] ?? ""])),
+      ...(row.key ? { key: typed[":key"] ?? "" } : {}),
+      ...(pasted && typed[":id"] ? { client_id: typed[":id"] } : {}), ...(pasted && typed[":secret"] ? { client_secret: typed[":secret"] } : {}),
+    }, !row.key, () => { setPick(null); setTyped({}); });
+  };
+  const own = (yes: boolean): void => {
+    const host = otherHost(address);
+    if (host && !yes) { setAsk(host); return; }
+    setAsk(null);
+    void save({ name, address, key_ref: keyRef || null, ...(key ? { key } : {}), ...(yes ? { yes } : {}) }, false, () => { setName(""); setAddress(""); setKey(""); setKeyRef(""); });
+  };
+  return (
+    <div className="lk-blocks">
+      {catalog.length ? (
+        <>
+          <h3>Add a tool</h3>
+          <FilterBar filters={[]} search={{ value: find, onChange: setFind, placeholder: "Filter tools" }} />
+          <div className="lk-acts">{rows.map((r) => <Button key={r.id} small active={r.id === pick} onClick={() => { setPick(r.id); setTyped({}); }}>{r.title}</Button>)}</div>
+          {rows.length === 0 ? <p className="lk-f3">No tool matches.</p> : null}
+        </>
+      ) : null}
+      {row ? (
+        <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); add(); }}>
+          {row.approve ? <p className="lk-f2">{row.approve}</p> : null}
+          {row.notes.map((n) => <p key={n} className="lk-f2">{n}</p>)}
+          <p className="lk-f2">{row.unattended.say}</p>
+          {boxes.map((b) => <TextField key={`${row.id} ${b.name}`} kind={b.secret ? "secret" : "code"} type={b.secret ? "password" : "text"} autoComplete="off" label={b.label} value={typed[b.name] ?? ""} onChange={(e) => { const v = e.target.value; setTyped((t) => ({ ...t, [b.name]: v })); }} />)}
+          <Button type="submit" kind="main" busy={busy} disabled={boxes.some((b) => b.need && !typed[b.name])}>{row.key ? "Add" : "Sign in"}</Button>
+        </form>
+      ) : null}
+      <details>
+        <summary>Your own server</summary>
+        <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); own(false); }}>
           <TextField kind="name" label="Name" value={name} onChange={(e) => setName(e.target.value)} />
           <TextField kind="url" label="Address" value={address} onChange={(e) => setAddress(e.target.value)} help="The server's address. A server on another host is named before it is saved." />
           <TextField kind="secret" label="Key" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} help="Leave it empty when the server needs none. It is kept on this Hub and never shown again." />
@@ -67,9 +159,79 @@ export function ToolDoor() {
           </details>
           <Button type="submit" kind="main" busy={busy} disabled={!name || !address}>Add server</Button>
         </form>
+      </details>
+      {ask ? <ConfirmDialog title="Another host" say={`This server is on ${ask}. Calls and the key go there.`} verb="Save" busy={busy} onClose={() => setAsk(null)} onConfirm={() => own(true)} /> : null}
+    </div>
+  );
+}
+
+function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServerRow; change: boolean; busy: boolean; act: ReactNode; said: ReactNode; run: (f: () => Promise<ToolsAnswer>) => Promise<boolean>; onClose: () => void }) {
+  const writes = s.writes === true, state = stateOf(s), edit = change && !s.removed;
+  const tool = (t: ToolRow): ReactNode => {
+    const blocked = t.read_only !== true && !writes;
+    return (
+      <div key={t.name}>
+        <div className="lk-line">
+          {t.description ? <Tip text={t.description}><span className="lk-long">{t.name}</span></Tip> : <span className="lk-long">{t.name}</span>}
+          {edit ? (
+            <fieldset disabled={blocked || busy} style={{ border: 0, padding: 0, margin: 0 }}>
+              <Segmented label={`Rule for ${t.name}`} value={blocked ? "refuse" : t.rule} options={[{ value: "allow", label: "Allow" }, { value: "refuse", label: "Refuse" }]} onChange={(v) => void run(() => setToolRule(s.id, { tool: t.name, rule: v as "allow" | "refuse" }))} />
+            </fieldset>
+          ) : <span className="lk-f3">{t.rule === "allow" && !blocked ? "Allowed" : "Refused"}</span>}
+        </div>
+        {t.held !== null && t.held !== undefined ? (
+          <Note tone="warn" icon="alert">
+            This tool's description changed. Before: {t.description || "none"}. Now: {t.held || "none"}.
+            {edit ? <> <Button small busy={busy} aria-label={`I have looked at ${t.name}`} onClick={() => void run(() => setToolRule(s.id, { tool: t.name, seen: true }))}>I have looked</Button></> : null}
+          </Note>
+        ) : null}
+      </div>
+    );
+  };
+  const reads = s.tools.filter((t) => t.read_only === true), others = s.tools.filter((t) => t.read_only !== true);
+  return (
+    <SidePanel title={s.name} onClose={onClose} label={`${s.name}, details`}>
+      <p className="lk-line"><StateWord word={state.word} weight={state.weight} /></p>
+      {sentence(s) ? <p className="lk-f2">{sentence(s)}</p> : null}
+      {said}
+      {s.mark ? <p className="lk-f3 lk-sm" data-testid="tool-mark">{plainTimes(s.mark)}</p> : null}
+      <p className="lk-f2 lk-sm"><span className="lk-long">{s.address}</span> <CopyButton text={s.address} small what={`the address of ${s.name}`} /> {s.key_kept ? "Its key is kept on the Hub." : s.key_ref ? `Key from the environment variable ${s.key_ref.replace(/^env:/, "")}.` : ""}{s.last_test ? ` ${plainTimes(s.last_test)}` : ""}</p>
+      <h3>Reads</h3>
+      {reads.length ? reads.map(tool) : <p className="lk-f3">None listed.</p>}
+      <h3>Writes</h3>
+      <p className="lk-line">{edit ? <Switch label="Writes" checked={writes} disabled={busy} onChange={(v) => void run(() => setToolRule(s.id, { writes: v }))} /> : null}<span className="lk-f2">{writes ? "Writes are on." : "Writes are off. No write tool is allowed."}</span></p>
+      {others.map(tool)}
+      {edit ? <ToolUsesForm s={s} writes={writes} busy={busy} run={run} /> : null}
+      {change ? (
+        <div className="lk-acts">
+          {act}
+          {s.removed ? null : <>{s.key_kept ? <Button busy={busy} onClick={() => void run(() => forgetToolKey(s.id))}>Forget the key</Button> : null}<Button kind="harm" busy={busy} onClick={() => void run(() => removeTool(s.id))}>Remove</Button></>}
+        </div>
       ) : null}
-      {ask ? <ConfirmDialog title="Another host" say={`This server is on ${ask}. Calls and the key go there.`} verb="Save" busy={busy} onClose={() => setAsk(null)} onConfirm={() => void save(true)} /> : null}
-    </section>
+    </SidePanel>
+  );
+}
+
+function ToolUsesForm({ s, writes, busy, run }: { s: ToolServerRow; writes: boolean; busy: boolean; run: (f: () => Promise<ToolsAnswer>) => Promise<boolean> }) {
+  const u = s.uses;
+  const [v, setV] = useState({ prefix: u?.prefix ?? "", read: u?.read.tool ?? "", arg: u?.read.arg ?? "", write: u?.write?.tool ?? "", link: u?.write?.link_arg ?? "", text: u?.write?.text_arg ?? "" });
+  const box = (k: keyof typeof v, label: string, off = false): ReactNode => <TextField kind="code" label={label} value={v[k]} disabled={off} onChange={(e) => { const x = e.target.value; setV((o) => ({ ...o, [k]: x })); }} />;
+  const choose = (k: "read" | "write", label: string, tools: ToolRow[], off = false, none: string[] = []): ReactNode => (
+    <Field label={label}>{(f) => <Select id={f.id} label={label} value={v[k]} disabled={off} options={[...none.map((n) => ({ value: "", label: n })), ...tools.map((t) => ({ value: t.name, label: t.name }))]} onChange={(x) => setV((o) => ({ ...o, [k]: x }))} />}</Field>
+  );
+  const whole = !!v.prefix && !!v.read && !!v.arg && (!v.write || (!!v.link && !!v.text));
+  return (
+    <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); void run(() => setToolUses(s.id, { prefix: v.prefix, read: { tool: v.read, arg: v.arg }, write: v.write ? { tool: v.write, link_arg: v.link, text_arg: v.text } : null })); }}>
+      <h3>Use for goals and notes</h3>
+      {box("prefix", "Link prefix")}
+      {choose("read", "Read tool", s.tools.filter((t) => t.read_only === true))}
+      {box("arg", "Read tool argument")}
+      {writes ? null : <p className="lk-f3 lk-sm">Turn Writes on to choose where notes are written.</p>}
+      {choose("write", "Write tool", s.tools.filter((t) => t.read_only !== true && (writes || t.name === v.write)), !writes && !v.write, ["None"])}
+      {box("link", "Write argument for the link", !writes || !v.write)}
+      {box("text", "Write argument for the text", !writes || !v.write)}
+      <Button type="submit" busy={busy} disabled={!whole}>Save</Button>
+    </form>
   );
 }
 
