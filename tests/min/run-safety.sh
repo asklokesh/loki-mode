@@ -2923,6 +2923,17 @@ console.log([planted, after, gone.length === 1, fs.existsSync(at("__pycache__/be
 [ "$PYC" = '1,2,true,true,true,false,0,__pycache__/again.cpython-312.pyc,true,true' ] \
     && ok "run bytecode: a planted unchecked .pyc that hides a wrong source is removed and the source is what runs; intake, tracked-folder and installed caches stay; kept results go with it, and an intake cache written over is named for the hold" \
     || bad "run bytecode gave: $PYC"
+# A runner config under a non-ASCII folder is read by its real name (planted: list the tree without -z: git quotes the path and no note is made).
+UPR="$T/utf8-cfg"; mkdir -p "$UPR/café"
+( cd "$UPR" && git init -q && git config user.name t && git config user.email t@example.invalid && printf 'module.exports = {};\n' > 'café/jest.config.js' && git add -- . && git commit -q -m base \
+  && printf 'module.exports = { setupFiles: ["<rootDir>/s.js"] };\n' > 'café/jest.config.js' && git commit -q -am head )
+UP="$(cd "$ROOT/loki-ts" && R="$UPR" bun -e '
+const rc = await import("./src/features/runner_config.ts");
+console.log(rc.runnerConfigNotes(process.env.R, "HEAD~1", "HEAD", ["café/jest.config.js"]).join(";"));
+' 2>&1)"
+[ "$UP" = 'runner config changed: café/jest.config.js (the run could mock the code under test)' ] \
+    && ok "runner config: a changed config under a non-ASCII folder is noted" \
+    || bad "non-ASCII runner config gave: $UP"
 # --- BUILDER ROUNDS: a round starts only for an item the builder can close, and "untouched" compares the tree before and after ------------------
 # Planted defects: builderCanClose answers true for a hold of a check or a person (2nd field); false for a failing check or a finding (1st); lineCheckFailed reads a line with no measurement as
 # failed (3rd field true first) or the proof script's hold starts a round with no failed check (2nd); machine.ts compares with a clean status again (4th false); supervisor.ts awaits the end advice before the result (5th false).

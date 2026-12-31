@@ -545,6 +545,11 @@ const tw = (repo: string, task: string, files = ["pkg/mod.py"]) => wf(repo, file
   const d2 = repo("de-2", { ...RULE, "lib/rules/color/README.md": "# color\n\nFlags named colors.\n" }); writeFileSync(join(d2.d, "lib/rules/color/index.mjs"), "export const secondary = { ignore: ['inside-function'], ignoreProperties: [], ignoreFunctions: [] };\nexport function check(o) { return optionsMatches(o, 'ignoreFunctions'); }\n");
   out.de_not_enumerating = one(d2, "docs");
   out.de_off = one(d1, "docs", "Add an option", { LOKI_E10_DOC_ENUM: "0" });
+  // non-ASCII paths: the base tree listings and the sibling search read real names, not git's quoted escapes
+  const cls = (n: string) => `class ${n}:\n    def __deepcopy__(self, memo):\n        return None\n`;
+  const u = repo("de-utf8", { ...Object.fromEntries(Object.entries(RULE).map(([f, t]) => [f.replace("color", "coulé"), t])), "pkg/main.py": cls("Base"), "pkg/racíne.py": cls("Root") });
+  writeFileSync(join(u.d, "lib/rules/coulé/index.mjs"), "export const secondary = { ignore: ['inside-function'], ignoreProperties: [], ignoreFunctions: [] };\n"); writeFileSync(join(u.d, "lib/rules/coulé/extra.mjs"), "export const n = 1;\n"); writeFileSync(join(u.d, "pkg/main.py"), cls("Base").replace("None", "self"));
+  out.de_utf8 = `${one(u, "docs").split(":")[0]},${one(u, "stray_files").split(":")[0]},${sr.siblingDefinitions(u.d, u.base, sr.treeStaged(u.d, u.base)).join(";")}`;
   // WC: the stated cases go to the Wall as required cases, with a fire-marker file; once the Wall wrote tests, the cases item reads auto, not a token match
   const TT = "# Negative defaults fail\n\n```\nparse_default('-1')\n```\n\nError: Found `-`.\n\nSimilar error when wrapping it in `{-1}`.\n";
   const rd = join(T, "wc-run"); mkdirSync(rd, { recursive: true });
@@ -842,6 +847,7 @@ eqv tr_off null "TR LOKI_E10_SCAFFOLD_TRACE=0 records no skip reason"
 eqv tr_block '[{"release_note_skipped":"why"},{},{}]' "TR the receipt carries release_note_skipped only when the writer skipped"
 rn de_flag 'flagged: docs that list what the change extends but not the new entry: lib/rules/color/README.md lists' "DE a rule README that lists the rule's options but not the new one is flagged"
 rn de_flag 'but not the new `ignoreFunctions`' "DE the flag names the new option the README lacks"
+eqv de_utf8 'flagged,ok,pkg/racíne.py:2 (__deepcopy__)' "DE non-ASCII paths: the doc is flagged, a new file in a tracked folder is not stray, and the sibling definition is found"
 rn de_after 'ok:' "DE once the README lists the new option the item is ok"
 rn de_not_enumerating 'ok:' "DE a doc that does not enumerate the options is never flagged"
 eqv de_off none "DE LOKI_E10_DOC_ENUM=0 adds no docs item"

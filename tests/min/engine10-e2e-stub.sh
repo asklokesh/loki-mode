@@ -2553,6 +2553,13 @@ has "V10 K1 firedItems: a path glob hit and miss, ** across directories, an adde
 has "V10 K2 forbid_added: an added matching line fails naming file:line; the same text on an unchanged line passes" "$KU" "K2 fail true pass"
 has "V10 K3 readChecklist: the base commit's file is read and a working-tree edit ignored; a file only in the change reads as none; bad JSON and a bad regex are problems, never a throw" "$KU" "K3 base-item none noproblem none problem re-problem end"
 has "V10 K5 cmd: fails on head and passes on base fails; fails on both is not run; no base tree is not run; passes on head never runs base" "$KU" "K5 fail not_run true not_run true pass 0"
+KCM="$(cd "$ROOT/loki-ts" && bun -e '
+import { runChecklist } from "./src/features/checklist.ts";
+const both = { id: "both", trigger: {}, check: { forbid_added: "grep -q", cmd: "false" }, why: "w", taught_by: "t" } as never;
+const go = async (line: string) => (await runChecklist([both], () => [line], { changed: ["a.sh"], run: async () => ({ ok: false, cut: false, missing: false, out: "" }), runBase: async () => ({ ok: true, cut: false, missing: false, out: "" }) }))[0];
+const miss = await go("echo ok"), hit = await go("grep -q x");
+console.log("K8", miss.result, miss.detail.includes("fails on the change"), hit.result, hit.detail.startsWith("an added line matches"));' 2>&1)"
+has "V10 K8 an item with forbid_added and cmd: no forbidden line still runs the cmd, a forbidden line fails without it" "$KCM" "K8 fail true fail true"
 has "V10 K6 addedLines (real git): a modified tracked file fails at its diff line; an untracked file the change creates counts every line as added (fails at new.sh:3, a trigger.added item fires on it, lines numbered 1-3 with no phantom trailing line); an untracked symlink is never read" "$KU" 'K6 fail true {"lines":["grep -q x"],"nos":[4]} fail true trig-new [1,2,3] 0 end'
 # K7 one reader: the -U0 hunk numbering and the per-file added-lines read live only in features/self_review.ts (cold review of V10). Plant (reverted): a hunk
 # loop copied back into checklist.ts, or addedLineNumbers defined again in deep.ts, reads "K7 dup".
@@ -2750,10 +2757,12 @@ out.push(`score_error=${await run({ sig: () => sig(true, 1), scoreThrows: 1 })}`
 out.push(`restore_fail=${await run({ sig: () => sig(true, 1), scoreThrows: 1, enter0Throws: true }).catch((e) => e.name)}`);
 const ac = new AbortController(); ac.abort();
 out.push(`aborted=${await run({ sig: () => sig(true, 1) }, 2, ac.signal)}`);
+const md = mk({ sig: () => sig(false, 0) }); md.ops.inspect = () => ({ diff: "diff --git a/n.md b/n.md\n@@ -0,0 +1 @@\n+n.md\n", reviewDiff: "diff --git a/r.md b/r.md\n--- a/r.md\n+++ b/r.md\n@@ -1 +1,2 @@\n-- item\n+- item two\n+\ndiff --git a/n.md b/n.md\nnew file\n--- /dev/null\n+++ b/n.md\n+a\n+b\n", weakensTest: false, outsideFiles: 0 });
+out.push(`lines=${(await a.runAttempts(md.ops, 1, new AbortController().signal, {})).scored[0].diff_lines}`);
 out.push(`no_receipt_when_none=${a.attemptsReceiptLines({ launched: 0, scored: [], winner: 0, reason: "" }, 3).length}`);
 console.log(out.join(" "));
 ' 2>&1)"
-[ "$U" = "clean=0/0/score0 early=1/1/score0,run1,enter1,score1 rank=2/2/score0,run1,run2,enter1,score1,enter2,score2 tie_review=1/1/score0,run1,enter1,score1,review0+1:true tie_null=0/1/score0,run1,enter1,score1,review0+1,enter0 receipt=3:true throws=0/2/score0,run1,run2 score_error=0/1/score0,run1,enter1,score1,enter0 restore_fail=AttemptsRestoreError aborted=0/0/score0 no_receipt_when_none=0" ] \
+[ "$U" = "clean=0/0/score0 early=1/1/score0,run1,enter1,score1 rank=2/2/score0,run1,run2,enter1,score1,enter2,score2 tie_review=1/1/score0,run1,enter1,score1,review0+1:true tie_null=0/1/score0,run1,enter1,score1,review0+1,enter0 receipt=3:true throws=0/2/score0,run1,run2 score_error=0/1/score0,run1,enter1,score1,enter0 restore_fail=AttemptsRestoreError aborted=0/0/score0 lines=5 no_receipt_when_none=0" ] \
     && ok "unit: attempts over fake ops (clean first starts none, clean extra stops the rest, rank picks, a tie goes to the review, a null review keeps the first, errored and aborted keep it, receipt lines)" || bad "unit (attempts ops) gave: $U"
 
 # ---------------------------------------------------------------- PR-BASE begin (FireLater#19, pull request 70): the label describes exactly what the pull request merges
@@ -7568,6 +7577,11 @@ const run7 = base("run7");
 const p7 = await ap.proveLines({ runDir: run7, brief: "x", lines: [LINES[0]], url: app.url, start, call: answer([{ n: 1, kind: "http", routes: ["GET /api/todos"], script: `process.exit(process.env.APP_URL === ${JSON.stringify(app.url)} ? 0 : 1);` }]) });
 say("E6", [p7.label, states(p7), p7.lines[0].reason.slice(0, 40)].join("|"));
 
+// E11 a stub-out run that reaches the stubbed route and then ends without failing its own assertion (exit 3) was not seen to fail
+const run11 = base("run11");
+const p11 = await ap.proveLines({ runDir: run11, brief: "x", lines: [LINES[0]], url: app.url, start, call: answer([{ n: 1, kind: "http", routes: ["GET /api/todos"], script: `const r = await fetch(process.env.APP_URL + "/api/todos"); process.exit(r.status === 200 ? 0 : 3);` }]) });
+say("E11", [p11.label, states(p11), p11.lines[0].reason.slice(0, 33)].join("|"));
+
 // K1 to K5 the look at a page (features/look.ts), with a page that is not a browser
 const lk = await import(`${SRC}/features/look.ts`), runK = base("run-look");
 const pk = await ap.proveLines({ runDir: runK, brief: "", lines: [LINES[0]], url: app.url, browser: null, start, call: answer([{ n: 1, kind: "browser", routes: ["GET /x"], script: "process.exit(0)" }]) });
@@ -7773,6 +7787,7 @@ apeq E5 'VERIFIED|1:shown/fails' "app proof E5: a line script is given no variab
 apeq E6 'NOT_PROVEN|1:not_shown/not_run|the script failed without calling any ro' "app proof E6 (#911): a script that fails on the stand-in without calling a stubbed route did not detect the missing behaviour, so its line is not shown"
 apeq E7 '404|200|1' "app proof E7: a route with a changing part is stubbed for any value of it and nothing else, and each stubbed answer is counted"
 apeq E8 '1|1' "app proof E8: text in the brief or a line cannot close its quoted block"
+apeq E11 'NOT_PROVEN|1:not_shown/not_run|the script ended with exit code 3' "app proof E11: a stub-out run that ends on anything but a failed assertion does not count as seen to fail, so its line is not shown"
 # Plants: proveLines keeps the model's browser script (K1 reads VERIFIED); lookLine drops the circle check (K2 never ends); scriptOf drops the check for a missing driver (K4 is 1).
 apeq K1 'NOT_PROVEN|not_runnable|true|false' "app proof K1: a browser line with no browser is not runnable, says why, and the script the model wrote for it is never written or run"
 apeq K2 'circle|2||no_expect|' "app proof K2: the same action on an unchanged page ends the look, and a look with nothing to see in it leaves no script"
@@ -7862,6 +7877,12 @@ o="$(hi t.tsv node whole.js)"; rc=$?
 [ "$rc" = 0 ] && [ "$(grep -c ' PROVED 1: ' <<< "$o")" = 2 ] && ok "hostile input: a filter that holds passes, one check for each row" || bad "hostile input, good filter: rc $rc $o"
 o="$(hi nokept.tsv node whole.js)"; rc=$?
 [ "$rc" = 1 ] && grep -q "no harmless row" <<< "$o" && ok "hostile input: a table with no harmless input fails, because dropping everything would pass it" || bad "hostile input, no kept row: rc $rc $o"
+printf 'kept\texample\\.com\thttps://example.com/a\n' > "$HI/onlykept.tsv"
+o="$(hi onlykept.tsv node whole.js)"; rc=$?
+[ "$rc" = 1 ] && grep -q "no hostile input ran" <<< "$o" && ok "hostile input: a table with no hostile row fails" || bad "hostile input, only kept: rc $rc $o"
+{ printf '# note\n\nabsnt\tx\ty\n'; cat "$HI/t.tsv"; } > "$HI/typo.tsv"
+o="$(hi typo.tsv node whole.js)"; rc=$?
+[ "$rc" = 1 ] && [ "$(grep -c 'unknown rule' <<< "$o")" = 1 ] && ok "hostile input: a misspelt rule fails its row; a comment and a blank line do not" || bad "hostile input, unknown rule: rc $rc $o"
 o="$(hi t.tsv ./not-there)"; grep -q "PROVED" <<< "$o" && bad "hostile input: a command that did not start counted: $o" || ok "hostile input: a command that does not start proves nothing"
 o="$(bun -e '
 const [ROOT, RUN] = process.argv.slice(1), h = await import(ROOT + "/loki-ts/src/features/hostile_input.ts"), x = await import(ROOT + "/loki-ts/src/engine10/stages/xreview.ts"), fs = await import("node:fs");

@@ -102,7 +102,18 @@ export interface AttemptOps {
 export type { AttemptSignal };
 export interface AttemptScore { index: number; red: boolean | null; conflict: boolean | null; not_proven: number | null; diff_lines: number; outside_files: number; disqualified: boolean }
 export interface AttemptsResult { winner: number; reason: string; early: boolean; launched: number; sessions: SessionResult[]; scored: AttemptScore[] }
-const diffLines = (d: string): number => d.split("\n").filter((l) => /^[+-][^+-]/.test(l)).length;
+/** Added and removed lines: every +/- line except the "--- " / "+++ " pair between a file's "diff --git" and its first hunk. */
+const diffLines = (d: string): number => {
+  let head = false;
+  return d.split("\n").filter((l) => {
+    if (l.startsWith("diff --git ")) head = true;
+    else if (l.startsWith("@@")) head = false;
+    if (!/^[+-]/.test(l)) return false;
+    if (!head) return true;
+    if (l.startsWith("+++ ")) head = false; // newFileDiff has no hunk line
+    return false;
+  }).length;
+};
 const ERRORED: SessionResult = { exit: 1, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: false };
 const INCUMBENT: SessionResult = { exit: 0, markers: { done: true, alreadyDone: null, specConflict: null }, durationS: 0, killed: false };
 
@@ -119,7 +130,7 @@ export async function runAttempts(ops: AttemptOps, k: number, signal: AbortSigna
   cands.push(inc);
   const summary = (winner: number, reason: string, early: boolean, launched: number): AttemptsResult => ({
     winner, reason, early, launched, sessions,
-    scored: cands.map((c) => ({ index: c.index, red: c.signal?.red ?? null, conflict: c.signal?.conflict ?? null, not_proven: c.signal?.notProven.length ?? null, diff_lines: diffLines(c.diff), outside_files: c.outsideFiles ?? 0, disqualified: !scorable(c) })),
+    scored: cands.map((c) => ({ index: c.index, red: c.signal?.red ?? null, conflict: c.signal?.conflict ?? null, not_proven: c.signal?.notProven.length ?? null, diff_lines: diffLines(c.reviewDiff ?? c.diff), outside_files: c.outsideFiles ?? 0, disqualified: !scorable(c) })),
   });
   let held = 0;
   const ctl = Array.from({ length: k }, () => new AbortController());
