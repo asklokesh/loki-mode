@@ -17,12 +17,12 @@ import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
-import { parseOnce } from "../util/receipt_signer.ts";
+import { canonicalJson, parseOnce } from "../util/receipt_signer.ts";
 import { tokenFreeEnv } from "../util/safe_git.ts";
 import { processStartTime } from "../util/run_pid.ts";
 import { byOthers, parsePages } from "../util/pr_lessons.ts";
-import { dockerBin, ghText, parsePrRef, prRoute, type PrRef, type VerifyPrResult, type VprKind } from "./verify_pr.ts";
-import type { PlantedJob as PlantedRunJob, PlantedPr, PlantedRow } from "./verify_pr_planted.ts";
+import { checkLine, dockerBin, ghText, parsePrRef, prRoute, type PrRef, type VerifyPrResult, type VprKind } from "./verify_pr.ts";
+import { PLANTED_STATEMENT, type PlantedJob as PlantedRunJob, type PlantedPr, type PlantedRow } from "./verify_pr_planted.ts";
 
 /** The time one pull request takes: the mean of R1 (#870, 40 public pull requests, 2026-12-25, 13.92.1; median 107 seconds, longest stopped at 5400). The mean, because
  *  it is multiplied into a total and a few long ones hold most of the time. A repository that has been replayed before uses its own mean instead. */
@@ -603,6 +603,15 @@ function perVersionSeconds(dir: string): number | null {
   return times.length ? times.reduce((a, b) => a + b, 0) / times.length : null;
 }
 
+/** Whether the signed statement in `dir` is over exactly these rows; null when there is none that can be read. */
+function signedOver(dir: string, rows: readonly PlantedRow[]): boolean | null {
+  try {
+    const envelope = readJson<{ payload: string }>(join(dir, PLANTED_STATEMENT));
+    const signed = (JSON.parse(Buffer.from(envelope!.payload, "base64").toString("utf8")) as { subject: { digest: { sha256?: unknown } }[] }).subject[0]!.digest.sha256;
+    return typeof signed !== "string" ? null : signed === createHash("sha256").update(canonicalJson(rows.map(({ reason: _reason, seconds: _seconds, ...row }) => row))).digest("hex");
+  } catch { return null; }
+}
+
 const notJudged = (r: PlantedRow): boolean => r.check == null || r.check === "blocked" || r.check === "stalled" || r.check === "stale";
 
 /** The counts of one planted run as one sentence, and the rows behind each. Only a version known to be wrong is counted as let through or not judged. */
@@ -654,7 +663,8 @@ function plantedRun(rest: string[], cwd: string, host: string, deps: HistoryDeps
     const state = !job ? "none" : running ? (existsSync(stopFile) ? "stopping" : "running") : done === prs.length ? "done" : "stopped";
     const c = plantedCounts(rows);
     const sentence = job ? c.sentence : `No planted run of ${clean(repo)} here.`;
-    if (json) return (out(`${JSON.stringify({ repo: job?.repo ?? repo, state, sentence, prs: prs.length, prs_done: done, not_made: notMade, rows, per_version_s: perVersionSeconds(dir) })}\n`), 0);
+    const over = job && !running ? signedOver(dir, rows) : null, statement = over ? join(dir, PLANTED_STATEMENT) : null;
+    if (json) return (out(`${JSON.stringify({ repo: job?.repo ?? repo, state, sentence, prs: prs.length, prs_done: done, not_made: notMade, rows, per_version_s: perVersionSeconds(dir), statement })}\n`), 0);
     const lines = [sentence, `${clean(job!.repo)}: ${state}, ${done} of ${prs.length} pull requests done.`];
     for (const [title, list] of [["Wrong versions", c.wrong], ["Let through by the repository's tests", c.suitePass], ["Let through by the Loki check", c.verified], ["Not judged by the Loki check", c.unjudged]] as const) {
       if (list.length) lines.push(`  ${title}:`, ...list.map(rowLine));
@@ -665,6 +675,8 @@ function plantedRun(rest: string[], cwd: string, host: string, deps: HistoryDeps
     lines.push(`  Apart, versions not made: ${notMade ?? "unknown"}.`);
     if (state === "stopped") lines.push("  The run stopped before its end. Start it again with loki verify-pr --history planted.");
     lines.push("These versions were planted on purpose. These counts are not an accuracy rate.");
+    if (statement) lines.push(`Signed record: ${statement}`, checkLine(statement));
+    else if (over === false) lines.push("The signed record is older than these rows.");
     out(`${lines.join("\n")}\n`);
     if (verb !== "status") out("A planted run of this repository is already running, so no second one was started.\n");
     return 0;
