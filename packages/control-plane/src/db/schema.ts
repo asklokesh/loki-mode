@@ -574,8 +574,8 @@ export const queueItems = sqliteTable("queue_items", {
 export const campaigns = sqliteTable("campaigns", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
-  kind: text("kind").notNull().default("issues"), // issues: each item is an issue | instruction: one instruction applied to each item's repository checkout
-  instruction: text("instruction"), // kind instruction: the text, stored once here and never copied into an item
+  kind: text("kind").notNull().default("issues"), // issues: each item is an issue. instruction is only found on stored rows: a create with it is refused (loki wide)
+  instruction: text("instruction"), // only on stored rows of kind instruction: its text
   specSha256: text("spec_sha256").notNull(),
   state: text("state").notNull(),
   sealed: integer("sealed").notNull().default(0),
@@ -604,7 +604,7 @@ export const campaignItems = sqliteTable("campaign_items", {
   seq: integer("seq").notNull(),
   ref: text("ref").notNull(),
   repo: text("repo").notNull(),
-  path: text("path"), // kind instruction: the local checkout the worker runs in (its working directory only)
+  path: text("path"), // only on stored rows of kind instruction: the local checkout the worker ran in
   state: text("state").notNull(),
   queueItemId: text("queue_item_id"),
   changeId: text("change_id"),

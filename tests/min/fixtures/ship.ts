@@ -40,7 +40,9 @@ const merge = await import(src("ship/merge_policy.ts"));
 const { historyDir } = await import(src("commands/verify_pr_history.ts"));
 const ship = await import(src("ship/after_ship.ts"));
 const { runDeliverCli, runDeployCli, runMergePolicyCli } = await import(src("ship/cli.ts"));
-const { runDeploy } = await import(src("ship/deploy.ts"));
+const deploy = await import(src("ship/deploy.ts"));
+const { runDeploy } = deploy;
+const { runRollback } = await import(src("commands/rollback.ts"));
 const { pipelineDeploy } = await import(src("ship/pipeline.ts"));
 const { __setJudgeCallForTests } = await import(src("features/opus_consult.ts"));
 const { signReceipt, loadSigningKey, RECEIPT_SIGNER_BASENAME } = await import(src("util/receipt_signer.ts"));
@@ -520,7 +522,7 @@ await leg("E10 a move that is cut off leaves a line that says so, and the next s
   const started = place(dir).lines.filter((l: { data: { end: string } }) => l.data.end === "started").length;
   eq([started, ledger.settled(place(dir).lines).map((l: { data: { end: string } }) => l.data.end)], [1, ["accepted"]], "the start is written first and left out once the end is there");
   cut(999_999);
-  eq([now(dir, "preview").state, (await move(dir, "staging")).refused], ["unknown", ["this build is on preview but it is in an unknown state there"]], "cut off");
+  eq([now(dir, "preview").state, (await move(dir, "staging")).refused], ["unknown", [`this build is on preview but it is in an unknown state there: loki deploy to preview --target web --commit ${head(dir).slice(0, 12)}`]], "cut off");
   yes((await said(() => runDeployCli(["history", "--dir", dir]))).out.includes("started and did not end"), "history says so");
   cut(process.ppid);
   has((await move(dir, "preview")).refused, "is moving a build to preview of web now", "one that is still running");
@@ -633,6 +635,24 @@ await leg("E15 a configuration change cannot retarget a held acceptance or rollb
     const failed = await move(dir, "preview");
     eq([failed.end, prov.rehearsedCommit(place(dir).recordDir, "web", "preview")], ["held", next], "the automatic reversal cannot select a build from another target");
   } finally { app.status = 200; }
+});
+await leg("E15b a package build a named person accepted is a way back, and is never healthy or enough for the next environment", async () => {
+  const dir = mkRepo({ targets: [target({ provider: "package", approvers: ["Dana"], url: undefined, health_path: undefined })] });
+  const ask = { target: "web", environment: "preview", by: "Dana", reason: "return code 0" };
+  const back = () => envs.goesBackTo(place(dir).lines, place(dir).policy.targets[0], "preview");
+  eq((await move(dir, "preview")).end, "held", "a package applies nothing, so it waits for a person");
+  const good = put(dir, { "app.js": "good" });
+  eq((await move(dir, "preview")).end, "held", "the second package");
+  eq(back(), null, "a package nobody accepted is no way back");
+  eq([(await envs.acceptHeld(place(dir), ask)).end, now(dir, "preview").healthy], ["accepted", false], "an acceptance measures no health");
+  has((await move(dir, "staging")).refused, "nobody saw it answer", "an acceptance does not open the next environment");
+  put(dir, { "app.js": "bad" });
+  await move(dir, "preview");
+  eq((await envs.acceptHeld(place(dir), ask)).end, "accepted", "the third package");
+  eq(back(), good, "the build accepted before this one");
+  const undone = await envs.rollBack(place(dir), ask);
+  has(undone.say, `health of ${good.slice(0, 12)} was not measured`, "the person is told what was not checked");
+  eq([undone.end, now(dir, "preview").commit, now(dir, "preview").healthy, JSON.parse(readFileSync(undone.statement, "utf8")).health_status], ["held", good, false, "unchecked"], "a take-back writes a package and waits");
 });
 await leg("E16 an upgrade keeps history, requires fresh evidence and restores rollback only after two healthy builds", async () => {
   const dir = mkRepo(), baseline = head(dir), p = place(dir);
@@ -3538,6 +3558,7 @@ await leg("Q2 a gitops deploy waits for a person: the address that answers may s
   const r = await move(dir, "preview");
   const there = now(dir, "preview");
   eq([r.refused, r.end, there.state, there.healthy], [[], "held", "held", false], `the move: ${r.say.join(" | ")}`);
+  yes(r.say.some((l: string) => l.startsWith("accessibility not checked: Loki cannot see")), `pages that may be the build before are not read: ${r.say.join(" | ")}`);
   has((await move(dir, "staging")).refused, "this build is on preview but it is held there", "staging waits for the person");
   const observed = git(config, "rev-parse", "refs/heads/main");
   const attempts = place(dir).lines.filter((line: any) => line.id === r.id && line.data.configuration_attempt);
@@ -3559,6 +3580,7 @@ await leg("Q2 a gitops deploy waits for a person: the address that answers may s
   } finally { git(dir, "remote", "remove", "origin"); }
   const took = await envs.acceptHeld(place(dir), { ...review, expectedDeploy: r.id });
   eq([took.end, now(dir, "preview").healthy], ["accepted", true], "a named person's yes, with the app asked once more");
+  yes(took.say.some((l: string) => l.startsWith("accessibility") && !l.includes("Loki cannot see")), `the pages are read once a person says which build answers: ${took.say.join(" | ")}`);
   eq(JSON.parse(readFileSync(took.statement, "utf8")).operator_reported_configuration, observed, "signed operator report, not independent measurement");
   const accepted = place(dir), once = accepted.lines.find((line: any) => line.id === took.id && line.data.end === "accepted");
   yes(ledger.gitopsReadback(accepted.lines, source).current(now(dir, "preview")), "one signed report matches the accepted build");
@@ -5511,8 +5533,11 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong", "queue"] as c
     has(bad.refused, "named person", "a direct deploy cannot use a delivery rehearsal grant");
   } else {
     const approve = (sha: string) => said(() => runDeployCli(["yes", "--target", "web", "--environment", "production", "--commit", sha, "--by", "Dana", "--dir", dir]));
+    has(forge.read().comments.map((c: any) => c.body), `loki deploy yes --target web --environment production --commit ${commit.slice(0, 12)} --by NAME`, "the pull request says where to say yes");
+    has(forge.read().comments.map((c: any) => c.body), "Nobody is named to say yes for web", "and says when nobody is named");
     eq((await approve(tip)).code, 0, "a yes can name the old PR tip");
     await pass("waiting_for_yes");
+    eq(deliveryAsks(dir).batches[0]?.yes_by, undefined, "a yes for another commit is not one that counts");
     eq(now(dir, "production").commit, base, "even the same files on another commit cannot go live");
     eq([deliveryAsks(dir).batches[0]?.commit, deliveryAsks(dir).batches[0]?.rehearsal, deliveryAsks(dir).batches[0]?.say], [commit, true, "The staging rehearsal of web passed. A named approval is required for the production rehearsal."], "the Hub offers only the staged rehearsal build");
     const { writeRecord } = await import(src("ship/deliver.ts"));
@@ -5534,13 +5559,20 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong", "queue"] as c
       eq(review(), ["cancellation", "2", []], "a pending cancellation holds even an unrelated staged change in this repository");
       const beforeYes = place(dir).lines.length;
       eq([(await approve(commit)).code, place(dir).lines.length], [1, beforeYes], "the writer rejects approval without appending a yes");
+      eq(deliveryAsks(dir).waiting?.filter((w: any) => w.change === "1").map((w: any) => w.why), [deliveryAsks(dir).hold.say], "a change in no batch says why");
       const status = await said(() => runDeliverCli(["status", "--dir", dir]));
       has([status.out], "has not confirmed cancellation", "the CLI names the hold");
       writeRecord(store, { ...other, intent: null });
       eq(review(), [null, null, [commit]], "a normal merge request can coexist with staged work");
     } finally { rmSync(join(store, "deliver", "2.json")); }
     eq(review(), [null, null, [commit]], "only the original staged build returns");
+    const shown = await said(() => runDeliverCli(["status", "--dir", dir]));
+    const view = JSON.parse((await said(() => runDeliverCli(["status", "--dir", dir, "--json"]))).out);
+    const undoable = view.changes.flatMap((c: any) => c.steps.filter((x: any) => x.can_undo).map((x: any) => `loki deliver undo ${c.change} ${x.n} --by NAME`));
+    yes(undoable.length, "a staged change has a step that can be taken back");
+    for (const command of undoable) has([shown.out], command, "status says how to take the step back");
     eq((await approve(commit)).code, 0, "a person approved this build");
+    eq([deliveryAsks(dir).batches[0]?.yes_by, deliveryAsks(dir).waiting], ["Dana", undefined], "a recorded yes is read back before the next pass");
   }
   if (engine) await holdWrongPrice("production");
   else await rejectDrift("production");
@@ -7234,6 +7266,32 @@ const delivery = async (dir: string, more: Record<string, unknown> = {}): Promis
   keepRecord(place(dir).recordDir, { ...r, ...more });
   return place(dir).recordDir;
 };
+await leg("J9a the watch says when it looked and never claims time nobody looked; a change in no batch says why", async () => {
+  const { newRecord, step } = await import(src("ship/deliver.ts"));
+  const { deliveryAsks } = await import(src("ship/deliver_local.ts"));
+  const commit = "a".repeat(40), live = "2026-01-01T00:00:00.000Z";
+  let at = live;
+  const told: string[] = [];
+  const deps = { now: () => new Date(at), state: () => ({ on: true }), there: () => true, newest: () => true,
+    journeys: async () => ({ ok: true, value: { may: true, reasons: [], looked_at: at } }), save: () => {}, emit: () => {}, tell: async (_r: any, x: string) => { told.push(x); } };
+  let r: any = { ...newRecord({ repo: "o/n", change: "1", pr_url: "https://example.test/pull/1", branch: "loki/x", base: "main", title: "A change", head: null, run_id: null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, targets: ["web"], now: new Date(live) }),
+    state: "watching", merge_commit: commit, done: [`deploy_production:web:${commit}`], live_at: live, watch_until: "2026-01-08T00:00:00.000Z" };
+  at = "2026-01-01T00:10:00.000Z";
+  r = await step(r, deps);
+  eq([r.state, r.looked_at, r.unwatched, told], ["watching", at, undefined, []], "a look is kept and posts nothing");
+  at = "2026-01-01T03:00:00.000Z";
+  r = await step(r, deps);
+  eq(r.unwatched, { from: "2026-01-01T00:10:00.000Z", to: at }, "the stretch with no look is kept");
+  at = "2026-01-09T00:00:00.000Z";
+  r = await step(r, deps);
+  const say = "The change went live. Loki last looked at 2026-01-09 00:00 UTC. No look is recorded between 2026-01-01 03:00 UTC and 2026-01-09 00:00 UTC.";
+  eq([r.state, r.steps.at(-1)?.say, told], ["stayed", say, [say]], "stayed does not claim the unobserved time");
+  const dir = mkRepo({ approvers });
+  await delivery(dir, { state: "watching", merge_commit: commit });
+  has([deliveryAsks(dir).changes[0].say], "No look is recorded yet.", "a watch nobody looked at says so");
+  await delivery(dir, { state: "waiting_for_yes", merge_commit: commit });
+  eq(deliveryAsks(dir).waiting, [{ change: "7", why: "Delivery is off, so no pass will put it live. Turn delivery on again." }], "a change in no batch says why");
+});
 await leg("J9 taking a kind back reaches a merge that is armed already: the commit is told no first, then the merge is disarmed, with no pass in between", async () => { // plant: only write the line
   const { readRecords } = await import(src("ship/deliver.ts"));
   const dir = mkRepo({ approvers, merge_without_review: ["docs"] });
@@ -9266,6 +9324,79 @@ await leg("K1 one person at a time cuts or restores traffic: a second is told wh
   const held = await act("isolate", "Dana");
   yes(!held.ok && held.say.includes(moving), "a running program move is named: " + held.say);
   eq(ran(), 2, "nothing ran during a move");
+});
+
+// ---------- Z: what a person is told at the end of a delivery ----------
+const cli = (dir: string, ...argv: string[]) => said(() => runDeployCli([...argv, "--dir", dir], process.env));
+const row = (dir: string, kind: string, environment: string, commit: string, data: Record<string, unknown>, id?: string, by: string | null = null): string => {
+  const p = place(dir), key = id ?? ledger.newShipId(p.now());
+  ledger.appendShip(p.recordDir, { id: key, kind, at: p.now().toISOString(), target: "web", environment, commit, by, data });
+  return key;
+};
+await leg("Z1 only a listed approver's yes counts, a later yes by another does not hide it, and the refusal names who may say it", async () => {
+  const dir = mkRepo({ targets: [target({ approvers: ["Dana"] })] });
+  const ask = `loki deploy yes --target web --environment preview --commit ${head(dir).slice(0, 12)} --by "<name>"`;
+  has((await move(dir, "preview")).refused, `Dana can: ${ask}`, "who may say yes, and the command");
+  const eve = await cli(dir, "yes", "--target", "web", "--environment", "preview", "--commit", head(dir), "--by", "Eve");
+  eq([eve.code, eve.out.includes("this yes opens nothing: Eve is not one of the approvers of web (Dana)")], [0, true], eve.out + eve.err);
+  has((await move(dir, "preview")).refused, "A service owner must approve", "Eve's yes opens nothing");
+  sayYes(dir, head(dir), "preview");
+  await cli(dir, "yes", "--target", "web", "--environment", "preview", "--commit", head(dir), "--by", "Eve");
+  const r = await move(dir, "preview");
+  eq([r.refused, r.end], [[], "accepted"], "Dana's yes still counts");
+  has(r.say, "errors were not watched", "what nobody watched is said");
+  has(r.say, `next: loki deploy to staging --target web --commit ${head(dir).slice(0, 12)}`, "the next command");
+});
+await leg("Z2 an interrupted move says why it cannot be taken back by its ID, what to run, and keeps the person's statement in view", async () => {
+  const dir = mkRepo(), first = head(dir);
+  eq((await move(dir, "preview")).end, "accepted", "first");
+  const second = put(dir, { "app.js": "// second\n" });
+  const cut = row(dir, "deploy", "preview", second, { ...rehearsed(dir, second), end: "started", pid: 999_999, now: { commit: second, state: "unknown", healthy: false, url: null } });
+  const back = await envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "cut", expectedDeploy: cut });
+  has(back.refused, "was interrupted and has no recorded result", "the true reason");
+  has(back.refused, `loki deploy to preview --target web --commit ${first.slice(0, 12)}`, "the earlier build");
+  yes((await cli(dir, "environments")).out.includes("has no recorded result. Check the target."), "environments says so");
+  row(dir, "run_close", "preview", second, { move: cut, observed: "not-deployed", reason: "looked" }, undefined, "Dana");
+  for (const verb of ["environments", "history"]) {
+    const r = await cli(dir, verb);
+    yes(r.out.includes("recorded not-deployed"), `${verb}: ${r.out}${r.err}`);
+  }
+});
+await leg("Z3 a limited release that stopped part way keeps saying who may be on it, and names the take-back", async () => {
+  const dir = mkRepo({ targets: [target({ provider: "pipeline", pipeline: { workflow: "deploy.yml", repo: "acme/shop" } })] }), first = head(dir);
+  const second = put(dir, { "app.js": "// limited\n" });
+  const base = (commit: string, state: string) => ({ ...rehearsed(dir, commit), rehearsal: false, provider: "pipeline", now: { commit, state, healthy: state === "live", url: null } });
+  row(dir, "deploy", "production", first, base(first, "live"));
+  const held = row(dir, "deploy", "production", second, { ...base(second, "held"), end: "held", limited: { limit_percent: 10, prior: first, loki_id: "limit-1", partial: true, trial: null } });
+  const command = `loki deploy rollback --target web --environment production --expected-deploy ${held} --by "<name>" --reason "<why>"`;
+  for (const verb of ["environments", "history"]) {
+    const r = await cli(dir, verb);
+    yes(r.out.includes("Up to 10% of users may still be on") && r.out.includes(command), `${verb}: ${r.out}${r.err}`);
+    yes(verb === "history" || r.out.includes("bytes not compared between environments"), "unknown bytes are said");
+  }
+  eq(JSON.parse((await cli(dir, "environments", "--json")).out).targets.find((t: any) => t.environment === "production").limited.take_back, command, "json");
+  const stage = deploy.limitedStage({ ...place(dir).policy.targets[0], exposure: { limit_percent: 10 } }, { limited: async () => ({}) }, first, first, {});
+  yes(stage.refused.includes("this build is already live in production"), stage.refused);
+  // a limited run cut off before its result: the share is unknown, never zero
+  const cut = envs.unrecordedShare({ commit: second, data: { limit_id: "limit-2", limit_percent: 10 } });
+  yes(!!cut && cut.includes("limit-2") && cut.includes("up to 10% of users may still be on " + second.slice(0, 12)), String(cut));
+  eq(envs.unrecordedShare({ commit: second, data: {} }), null, "no limited run, no share");
+});
+await leg("Z4 a held build accepted later can be linked to an incident, and loki rollback deploy names its take-back", async () => {
+  const dir = mkRepo({ targets: [target({ provider: "pipeline", pipeline: { workflow: "deploy.yml", repo: "acme/shop" } })] }), commit = head(dir);
+  const data = { ...rehearsed(dir, commit), rehearsal: false, provider: "pipeline" };
+  const made = row(dir, "deploy", "production", commit, { ...data, end: "held", now: { commit, state: "held", healthy: true, url: null } });
+  const link = () => cli(dir, "incident", "--commit", commit, "--deploy", made, "--target", "web", "--link", "https://status.example.com/99", "--by", "Dana");
+  eq((await link()).code, 2, "a build that is only held is not a production deployment");
+  row(dir, "accept", "production", commit, { ...data, accepts: made, end: "accepted" }, undefined, "Dana");
+  const r = await link();
+  eq(r.code, 0, r.out + r.err);
+  const was = process.cwd();
+  try {
+    process.chdir(dir);
+    const back = await said(() => runRollback(["deploy"]));
+    yes(back.out.includes("web production: no earlier healthy build is recorded to go back to"), back.out + back.err);
+  } finally { process.chdir(was); }
 });
 
 server.stop(true);

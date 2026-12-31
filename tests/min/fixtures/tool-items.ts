@@ -30,6 +30,17 @@ try {
   sqlite.query("update tool_servers set writes = 1").run();
   await note();
   check("writes 1: the write tool is called; a server that does not answer leaves it unnoted", calls() === 1 && noted() === null);
+  // an item read before the run record reached the Hub waits under its work item, and moves to that item's run when a note is due
+  const waiting = (org: string, link: string, item: string) => sqlite.query("insert into tool_items (org_id, source_id, run_id, server_id, link, at, noted_at) values (?, '', ?, 's1', ?, '2026-12-01', null)").run(org, `queue:${item}`, `https://tracker.example.test/item/${link}`);
+  const run = (id: string, item: string) => { const v: Record<string, unknown> = { source_id: "src", run_id: id, org_id: "acme", started_at: "2026-12-01", cost_usd: null, partial_usd: 0, measured_sessions: 0, total_sessions: 0, input_tokens: 0, output_tokens: 0, last_seq: 0, tampered: 0, started_by: `queue:${item}` }; sqlite.query(`insert into runs (${Object.keys(v).join()}) values (${Object.keys(v).map(() => "?").join()})`).run(...(Object.values(v) as never[])); };
+  const rows = (where: string): number => sqlite.query(`select link from tool_items where ${where}`).all().length;
+  run("r2", "q2"); waiting("acme", "8", "q2"); waiting("beta", "9", "q2"); waiting("acme", "10", "q3");
+  await noteItems(ctx, { org: "acme", source_id: "src", run_id: "r2", text: "done" });
+  check("a waiting item moves to the run of its work item and is tried", rows("run_id = 'r2'") === 1 && calls() === 2);
+  check("another organisation's and another work item's stay where they are", rows("source_id = ''") === 2);
+  const { removeRun } = await import("../../../packages/control-plane/src/db/prune.ts");
+  run("r3", "q3"); removeRun(sqlite, "src", "r3");
+  check("a waiting item is removed with the run of its work item", rows("run_id = 'queue:q3'") === 0 && rows("source_id = ''") === 1);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

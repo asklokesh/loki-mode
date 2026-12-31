@@ -161,6 +161,7 @@ await leg("cli: loki knowledge show prints what a run is given and why a fact wa
   const cli = (...a: string[]): { rc: number | null; out: string } => { const r = spawnSync("bun", [join(ROOT, "loki-ts/src/cli.ts"), "knowledge", ...a], { cwd: d, encoding: "utf8", env: { ...process.env, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true" } }); return { rc: r.status, out: r.stdout + r.stderr }; };
   const sh = cli("show"); ok(sh.rc === 0 && /1 fact a run would be given, 1 dropped/.test(sh.out) && /export const sub.*not in calc\.ts/.test(sh.out), `show: ${sh.out}`);
   const c = cli("compact"); ok(c.rc === 0 && c.out.includes("Folded 1 run file into .loki-knowledge/INDEX.md") && existsSync(join(d, ".loki-knowledge/INDEX.md")), `compact: ${c.out}`);
+  ok(c.out.includes("git add -f :/.loki-knowledge/INDEX.md"), `the add hint works from a subdirectory: ${c.out}`);
   eq(cli("bogus").rc, 2, "unknown subcommand exits 2");
 });
 
@@ -231,6 +232,8 @@ await leg("cli run from a subdirectory: compact, off and export act on the repos
   mkdirSync(RM.cardDir(d), { recursive: true }); writeFileSync(join(RM.cardDir(d), "card.json"), JSON.stringify({ v: 1, repo: RM.repoName(d), facts: [fact] }));
   eq(RM.exportRepoCard(sub)?.facts, 1, "exported"); eq([existsSync(join(d, RM.CARD_FILE)), existsSync(join(sub, ".github"))], [true, false], "the card at the root");
   ok(/1 in \.github\/loki-repo-card\.md/.test(RM.renderCardText(sub)), "show reads the root card");
+  const j = spawnSync("bun", [join(ROOT, "loki-ts/src/cli.ts"), "knowledge", "show", "--json"], { cwd: sub, encoding: "utf8", env: { ...process.env, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true" } });
+  eq(JSON.parse(j.stdout).sources.repo_file, 1, "show --json reads the root card");
 });
 
 // ---- READ PATH, trust and the capability ladder (ADR-0007 section 5, "Trust and injection defence", "Capability ladder and fallbacks per host") ----
@@ -488,6 +491,19 @@ await leg("folder: no file that gives a label, checks a proof or grants a permis
     ok(at.length > 0, `${f} found`);
     for (const p of at) { const t = readFileSync(join(ROOT, p), "utf8"); ok(!(t.includes("knowledge_facts") && /openFolder|takeNotes|listFolder|readFolderFile|correctFolderFile|deleteFolderFile|moveOver/.test(t)), p); }
   }
+});
+
+await leg("store: a fact written down keeps its owner, review date and last day, and each can be changed (plant: 0066_knowledge_terms left out of the migration journal)", async () => {
+  const { openDb } = await import(join(ROOT, "packages/control-plane/src/db/migrate.ts"));
+  const { KnowledgeStore } = await import(join(ROOT, "loki-ts/src/knowledge/store.ts"));
+  const F = await import(join(ROOT, "loki-ts/src/knowledge/facts.ts"));
+  const [d] = repo(), { sqlite } = openDb(":memory:"), store = new KnowledgeStore(sqlite, join(TMP, `kstore-${++n}`), "", () => NOW);
+  const s = store.addSource({ kind: "code", name: "calc", location: d });
+  const id = F.addCodeFact(store, s, { text: "add is pure", path: "calc.ts", symbol: "export const add", owner: "Ana", review_by: "2027-01-01", expires: "2027-06-01" });
+  eq(F.termsOf(store.item(id)), { owner: "Ana", review_by: "2027-01-01", expires: "2027-06-01" }, "kept");
+  eq(F.setTerms(store, id, { owner: "Bo", expires: null }), null, "changed");
+  eq(F.termsOf(store.item(id)), { owner: "Bo", review_by: "2027-01-01", expires: null }, "after the change");
+  sqlite.close();
 });
 
 console.log(out.join("\n"));

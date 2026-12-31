@@ -80,7 +80,7 @@ export function mount(ctx: RouteCtx): void {
 
   // The public key that sealed this run's receipt, to check the file with no Hub. Looked up by the file's own kid and never another, and given only when the
   // receipt's signature holds under it (the kid sits outside receipt_sha256). This Hub's own key first (as signerSay does), to a loopback peer only; then a
-  // runner's stored key, a revoked row before any other.
+  // runner's stored key, a revoked row before any other; then one the owner listed (LOKI_CP_RECEIPT_PUBKEYS), to a loopback peer only.
   app.get("/v1/runs/:source/:run/receipt/key", (c) => {
     const source = c.req.param("source"), run = c.req.param("run");
     const reply = (status: 200 | 403 | 404, result: string, body: Record<string, unknown>, detail?: unknown) => {
@@ -100,11 +100,12 @@ export function mount(ctx: RouteCtx): void {
     const holds = (key: KeyObject): boolean => {
       try { const hash = computeReceiptHash(receipt); return receipt["receipt_sha256"] === hash && checkAttestation(jwt, hash, key).status === "verified"; } catch { return false; }
     };
-    const own = hubKeyKind(kid) === "own";
+    const kind = hubKeyKind(kid), own = kind === "own";
+    let local = own; // this key goes to a loopback peer only
     const give = (key: ReturnType<ReturnType<typeof pubkeysFromEnv>>, state: "trusted" | "claimed" | "revoked", say: string) => {
       if (!key) return null;
       if (!holds(key)) return unchecked();
-      if (own && !ctx.peerIsLoopback(c)) return reply(403, "refused", { error: "Ask the owner of this Hub for its key: loki receipt key" }, "loopback only");
+      if (local && !ctx.peerIsLoopback(c)) return reply(403, "refused", { error: own ? "Ask the owner of this Hub for its key: loki receipt key" : "Ask the owner of this Hub for this key." }, "loopback only");
       const { kty, crv, x } = key.export({ format: "jwk" });
       return reply(200, "ok", { kty, crv, x, kid, alg: "EdDSA", use: "sig", state, say }, state);
     };
@@ -117,6 +118,11 @@ export function mount(ctx: RouteCtx): void {
       const say = { trusted: "The owner of this Hub trusts this key.", claimed: "The owner of this Hub has not confirmed this key.", revoked: "The owner of this Hub revoked this key." };
       const found = row ? give(pubkeysFromEnv([row])(kid), row.state, say[row.state]) : null; // a stored key whose own kid is another is not given
       if (found) return found;
+      if (!row && kind === "listed") { // a runner row, revoked above all, speaks first
+        local = true;
+        const listed = give(pubkeysFromEnv()(kid), "trusted", "The owner of this Hub listed this key.");
+        if (listed) return listed;
+      }
     }
     return reply(404, "not_found", { error: "This Hub does not hold the key that sealed this receipt.", code: "key_not_here" }, "key_not_here");
   });

@@ -330,8 +330,8 @@ else
     [ "$RC" -eq 4 ] && [ ! -s "$D/resume.log" ] && grep -q 'model' <<< "$OUT" \
         && ok "a new model is refused before any resumed call" || bad "a changed model resumed the run (rc=$RC)"
     resume_pinned --provider opencode
-    [ "$RC" -eq 4 ] && [ ! -s "$D/resume.log" ] && grep -q 'provider' <<< "$OUT" \
-        && ok "a provider switch needs a new run" || bad "a changed provider resumed the run (rc=$RC)"
+    [ "$RC" -eq 2 ] && [ ! -s "$D/resume.log" ] && grep -q -- '--provider claude' <<< "$OUT" \
+        && ok "a provider switch is refused and says how to go on or start over" || bad "a changed provider resumed the run or said no next step (rc=$RC)"
     resume_pinned
     [ "$RC" -eq 0 ] && grep -Eq '^Outcome:[[:space:]]+VERIFIED$' <<< "$OUT" && grep -q '^implement .* model=sonnet ' "$D/resume.log" \
         && ok "a plain resume passes the stored model to the CLI" || bad "resume lost the run's requested model (rc=$RC)"
@@ -357,7 +357,7 @@ fi
 # Model selectors are launch inputs. Exercise older named runs, explicit defaults and invalid records without starting a session.
 if (cd "$ROOT/loki-ts" && bun --no-install --no-env-file -e '
 import assert from "node:assert/strict";
-import { resumeModelEnv, resumeModelInputs } from "./src/util/run_outputs.ts";
+import { checkInputs, resumeCheckEnv, resumeModelEnv, resumeModelInputs } from "./src/util/run_outputs.ts";
 import { isolationMode } from "./src/engine10/supervisor.ts";
 for (const provider of ["opencode", "codex", "gemini", "loki"]) {
   for (const boundary of ["none", "checkout,host", "worktree,container"]) assert.equal(isolationMode(null, { LOKI_ISOLATION: boundary }, provider).container, true);
@@ -375,6 +375,13 @@ assert.equal((await read(prior)).env.LOKI_SESSION_MODEL, "sonnet");
 assert.equal((await read(cc)).env.LOKI_SESSION_MODEL, "sonnet");
 assert.equal((await read({ provider: "claude", model: PROVIDER_DEFAULT_MODEL })).env.LOKI_SESSION_MODEL, undefined);
 assert.equal((await read(bind("claude", PROVIDER_DEFAULT_MODEL, {}))).env.LOKI_SESSION_MODEL, undefined);
+const set = checkInputs({ LOKI_E10_WALL: "1", LOKI_REVIEW_PROVIDER: "claude", LOKI_WALL_HOLDOUT_RATIO: "0.4", LOKI_E10_REPRO: "1", LOKI_E10_SELF_REVIEW: "always", PATH: "/x", LOKI_REVIEW_DEFAULT: "$(x)" });
+assert.deepEqual(Object.keys(set).sort(), ["LOKI_E10_REPRO", "LOKI_E10_SELF_REVIEW", "LOKI_E10_WALL", "LOKI_REVIEW_PROVIDER", "LOKI_WALL_HOLDOUT_RATIO"]);
+assert.equal(resumeCheckEnv(set, {}).LOKI_E10_WALL, "1");
+assert.equal(resumeCheckEnv({ LOKI_E10_WALL: "0" }, { LOKI_E10_WALL: "1" }).LOKI_E10_WALL, "1");
+assert.equal(resumeCheckEnv({ LOKI_E10_WALL: "0" }, { LOKI_E10_CASCADE_V0: "1" }).LOKI_E10_WALL, undefined);
+assert.equal(resumeCheckEnv({ LOKI_REVIEW_PROVIDER: "off" }, { LOKI_REVIEW_DEFAULT: "1" }).LOKI_REVIEW_PROVIDER, undefined);
+assert.equal(resumeCheckEnv({ PATH: "/evil" }, { PATH: "/bin" }).PATH, "/bin");
 const custom = bind("claude", "team-code", { LOKI_MODEL_OVERRIDE: "team-code" });
 assert.equal((await read(custom)).env.LOKI_MODEL_OVERRIDE, "team-code");
 await refused(custom, { LOKI_MODEL_OVERRIDE: "other-code" });

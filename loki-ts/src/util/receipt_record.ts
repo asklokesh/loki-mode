@@ -21,6 +21,14 @@ import { gradeOf, RESULT_SAY, resultOf, settledOf, stayedOf } from "../measures/
 import { filesAtRef, readRef } from "../e10ext/knowledge_facts.ts";
 import { closedFindings, type Defect, findingKey, openFindings, readVerdict } from "./label_gate.ts";
 
+/** The word a run record holds is of its day: the receipt is read again under today's rule, and a proven word with no receipt to read is not repeated. */
+export function labelToday(stored: string, receipt: unknown): string {
+  if (!["VERIFIED", "TESTED", "ALREADY_SATISFIED"].includes(stored)) return stored;
+  if (!receipt) return "UNCHECKED";
+  const today = stored === "VERIFIED" ? readVerdict(receipt) : null;
+  return today && today.why !== null ? currentLabel(today.verdict) : stored;
+}
+
 
 const boolOf = (v: string | null): boolean | null => (v === null ? null : /^(true|yes|on)$/i.test(v) ? true : /^(false|no|off)$/i.test(v) ? false : null);
 /** The loki.yaml then loki.yml texts that govern a run: read at readRef of the run's base commit (its merge base with the default branch when origin/HEAD

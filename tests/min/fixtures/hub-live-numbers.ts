@@ -3,7 +3,7 @@ import "./home-guard.ts";
 // disk, and one history read of a real Hub app over a scratch repository: nothing bound, nothing spawned but git. New file: no driver owned these.
 // Usage: bun hub-live-numbers.ts <repo root> <scratch>
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const ROOT = process.argv[2]!, T = process.argv[3]!;
@@ -56,6 +56,7 @@ say("no page in common never reads as nothing new", apart.includes("nothing was 
 const older = text(renderToStaticMarkup(createElement(Accessibility, { kept, build: "bbbbbbbbbb", at: "2026-12-31T00:00:00Z" })));
 say("a reading older than the latest change says so", older.includes("This reading is older than the latest change recorded here."), older);
 say("a live build that is not known has no reading of its own", draw(kept, null).includes("This build was not checked."));
+say("a held or taken back place keeps its accessibility section (source text)", readFileSync(join(ROOT, "packages/control-plane/ui/src/components/Deploys.tsx"), "utf8").includes('{(c.mark === "Live" || c.mark === "Held" || c.mark === "Taken back") && c.now?.accessibility ?'));
 
 // The Hub: each current place carries the reading, null where there is none, and a secret in a note does not leave it.
 const repo = join(T, "repo");
