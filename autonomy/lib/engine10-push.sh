@@ -1172,6 +1172,42 @@ case "$mode" in
         _e10_gh pr close "$1" --repo "$_e10_repo" --comment "$(cat -- "$2")" >/dev/null || die "gh pr close failed"
         echo closed
         ;;
+    issue-close)
+        # A person closes an issue whose work is merged (commands/issues_close.ts, which checked the merge): one comment of this user carrying the
+        # marker, written over when it is there already, then the labels, then the close. Safe to run again: each step looks first.
+        _e10_edit=()
+        while :; do
+            case "${1:-}" in
+                --add) _e10_edit+=(--add-label "${2:-}"); shift 2 || die "issue-close: --add needs a label" ;;
+                --drop) _e10_edit+=(--remove-label "${2:-}"); shift 2 || die "issue-close: --drop needs a label" ;;
+                *) break ;;
+            esac
+        done
+        [ "$#" -eq 2 ] || die "usage: issue-close [--add <label>]... [--drop <label>]... <issue-number> <body-file>"
+        case "$1" in '' | *[!0-9]*) die "issue-close: not an issue number: $1" ;; esac
+        [ -f "$2" ] && [ "$(head -n 1 -- "$2")" = '<!-- loki-closed -->' ] || die "issue-close: the body must start with <!-- loki-closed -->"
+        [ -z "$_e10_local" ] || { log_info "local origin: no issue to close (no-op)"; echo "skipped: local origin"; exit 0; }
+        [ "$(_e10_can_push)" = "true" ] || { echo "skipped: no push access to $_e10_repo"; exit 0; }
+        _e10_is="$(_e10_gh api "repos/$_e10_repo/issues/$1" --jq '[.state, (has("pull_request") | tostring)] | @tsv' 2>/dev/null)" || die "issue lookup failed"
+        case "$_e10_is" in
+            "$(printf 'open\tfalse')") ;;
+            "$(printf 'closed\tfalse')") echo closed; exit 0 ;;
+            *) die "#$1 is not an issue of $_e10_repo" ;;
+        esac
+        _e10_me="$(_e10_gh api user --jq .login 2>/dev/null)" && [ -n "$_e10_me" ] || die "cannot resolve the gh user"
+        _e10_ids="$(_e10_gh api "repos/$_e10_repo/issues/$1/comments" --paginate \
+            --jq ".[] | select(.user.login == \"$_e10_me\") | select(.body | startswith(\"<!-- loki-closed -->\")) | .id" 2>/dev/null)" || die "issue comment lookup failed"
+        _e10_cid="$(printf '%s\n' "$_e10_ids" | head -n 1)"
+        case "$_e10_cid" in
+            '') _e10_gh issue comment "$1" --repo "$_e10_repo" --body-file "$2" >/dev/null || die "gh issue comment failed" ;;
+            *[!0-9]*) die "unexpected comment id" ;;
+            *) _e10_gh api -X PATCH "repos/$_e10_repo/issues/comments/$_e10_cid" -F "body=@$2" >/dev/null || die "gh api comment update failed" ;;
+        esac
+        [ "${#_e10_edit[@]}" -eq 0 ] || _e10_gh issue edit "$1" --repo "$_e10_repo" "${_e10_edit[@]}" >/dev/null || echo "labels not set"
+        _e10_gh issue close "$1" --repo "$_e10_repo" --reason completed >/dev/null || die "gh issue close failed"
+        [ "$(_e10_gh api "repos/$_e10_repo/issues/$1" --jq .state 2>/dev/null)" = closed ] || die "GitHub still shows issue $1 as open"
+        echo closed
+        ;;
     status)
         [ "$#" -eq 4 ] || die "usage: status <sha> <state> <description> loki/receipt"
         [[ "$1" =~ ^[0-9a-f]{40}$ ]] || die "sha must be 40 lowercase hex characters"
@@ -1189,5 +1225,5 @@ case "$mode" in
             "old "*) _e10_gh api "repos/$_e10_repo/statuses/$1" -f "state=$2" -f "context=loki/deep-verify" -f "description=replaced by loki/receipt" >/dev/null || log_info "the older loki/deep-verify status was left as it is" ;;
         esac
         ;;
-    *) die "usage: engine10-push.sh push-pr|find-pr|pr-ready|issue-comment|pr-close|status|claim|claim-read|claim-drop|ref-tip ..." ;;
+    *) die "usage: engine10-push.sh push-pr|find-pr|pr-ready|issue-comment|issue-close|pr-close|status|claim|claim-read|claim-drop|ref-tip ..." ;;
 esac

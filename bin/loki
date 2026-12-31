@@ -419,7 +419,7 @@ _loki_registry_help() {
         lessons|"lessons "*|"knowledge add"|"knowledge remove"|"knowledge sync"|"knowledge sources"|"knowledge find"|"knowledge fact"|"knowledge confirm"|"knowledge drift"|"knowledge report"|"knowledge check"|"knowledge index"|"knowledge share"|"knowledge link"|"knowledge mcp") return 0 ;;
         "receipt list"|"receipt show"|"receipt open"|"receipt md"|"receipt files"|"receipt bundle"|"intent show"|report|"report release-notes"|"crash list"|"crash show"|"crash submit"|slack|"slack serve"|queue|"queue add"|"queue list"|"queue remove"|"queue clear"|"queue run"|"queue unhold") return 0 ;;
         "control notify"|"control jobs"|"control runners"|"control grants"|"control chat"|"control a2a"|"control env"|"control preview"|"control backup"|"control restore") return 0 ;;
-        "rollback "*|"outbox list"|"outbox drain"|"outbox clear"|issues|"issues run"|answer|engine10|"engine10 "*|completion|"keys export"|"dashboard status"|"dashboard url"|"dashboard stop"|"config init"|"config edit"|"config set"|"config get"|secrets) return 0 ;;
+        "rollback "*|"outbox list"|"outbox drain"|"outbox clear"|issues|"issues run"|"issues close"|answer|engine10|"engine10 "*|completion|"keys export"|"dashboard status"|"dashboard url"|"dashboard stop"|"config init"|"config edit"|"config set"|"config get"|secrets) return 0 ;;
     esac
     return 1
 }

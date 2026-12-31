@@ -1672,6 +1672,19 @@ await leg("NOCAP: no per_run_usd (absent, null or empty) starts with no cost cap
   t.close();
 });
 
+// Plants: the route drops --pr (argv), does it with no yes (argv), answers another site (403), or passes the command's refusal as done (409).
+await leg("close: the page first shows what Loki would write on the issue of a run and changes nothing; the yes closes it with the pull request that was shown; a refusal keeps its words; only this computer's page asks", async () => {
+  const dir = join(T, `app-${++n}`), bin = join(dir, "loki"), log = join(dir, "argv"); mkdirSync(join(dir, "repo"), { recursive: true });
+  writeFileSync(bin, `#!/bin/sh\necho "$*" >> "${log}"\ncase "$*" in *'#41 '*) echo '{"ok":false,"error":"no merged pull request says it is for Acme/API#41"}'; exit 1 ;; *--yes*) c=true ;; *) c=false ;; esac\necho '{"ok":true,"closed":'$c',"issue":"Acme/API#31","pr":{"number":7},"body":"x"}'\n`, { mode: 0o755 });
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, startBin: bin, ghImpl: ghStub });
+  await put(t, "srcClose", "c-31", { repo: "Acme/API", issue: "Acme/API#31", verdict: "VERIFIED" }); await put(t, "srcClose", "c-41", { repo: "Acme/API", issue: "Acme/API#41", verdict: "VERIFIED" });
+  const see = await post(t, "/v1/runs/srcClose/c-31/close"), blind = await post(t, "/v1/runs/srcClose/c-31/close", { body: { yes: true } }), yes = await post(t, "/v1/runs/srcClose/c-31/close", { body: { yes: true, pr: 7 } }), no = await post(t, "/v1/runs/srcClose/c-41/close"), far = await post(t, "/v1/runs/srcClose/c-31/close", { peer: "10.0.0.9", body: { yes: true, pr: 7 } });
+  eq([see.status, see.json.closed, blind.status, yes.status, yes.json.closed, no.status, no.json.error, far.status], [200, false, 400, 200, true, 409, "no merged pull request says it is for Acme/API#41.", 403], "answers");
+  eq(readFileSync(log, "utf8").trim().split("\n"), ["issues close Acme/API#31 --json", "issues close Acme/API#31 --json --pr 7 --yes", "issues close Acme/API#41 --json"], "argv");
+  eq(audits(t, "run.close").map((a) => a.result), ["shown", "refused", "ok", "refused"], "audit");
+  t.close();
+});
+
 await leg("B3 retry (F3): an issue retry holds the issue key start-issues checks (both ways), is refused under a live lease, and a run in Loki's own copy is not retried in place", async () => {
   const t = mkHub(), s0 = spawned.length;
   const R = join(T, "retry-co"); mkdirSync(R, { recursive: true }); git(R, "init", "-q");

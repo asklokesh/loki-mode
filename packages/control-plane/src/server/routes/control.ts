@@ -10,6 +10,7 @@
 import { usdText } from "../../../../../loki-ts/src/measures/compute.ts";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { and, eq } from "drizzle-orm";
 import type { Database } from "bun:sqlite";
@@ -107,11 +108,12 @@ async function redTail(gh: GhRunner, repo: string, num: number, name: string): P
 }
 
 type GoesOn = { ok: true } | { ok: false; error: string; code: string };
-type Kind = "stop" | "retry" | "resume";
+type Press = "stop" | "retry" | "resume";
+type Kind = Press | "close";
 /** Held by the app that spawns, as the starts of a conversation are (start.ts startsHere): stop, retry and resume for the other app of the process and for an answer given where there is no button. */
-const ACT_HERE = new WeakMap<Database, (kind: Kind, source: string, run: string, text: string, url?: string) => Promise<Response | null>>();
+const ACT_HERE = new WeakMap<Database, (kind: Press, source: string, run: string, text: string, url?: string) => Promise<Response | null>>();
 /** One press of Stop it, Start it again or Let it go on, done by the app that spawns, under the caller's name. Retry and resume ask the stops first. Null: this Hub cannot do it here. */
-export const actHere = async (sqlite: Database, kind: Kind, source: string, run: string, text: string, actor: Actor | null, url?: string): Promise<Response | null> => {
+export const actHere = async (sqlite: Database, kind: Press, source: string, run: string, text: string, actor: Actor | null, url?: string): Promise<Response | null> => {
   const act = ACT_HERE.get(sqlite);
   return !act ? null : actor ? actorStore.run(actor, () => act(kind, source, run, text, url)) : act(kind, source, run, text, url);
 };
@@ -183,7 +185,7 @@ export function mount(ctx: RouteCtx): void {
     return { at: { source, run: id, repo, runDir }, done };
   };
   const guarded = (kind: Kind, handler: (a: At & { c: Context }, done: Done) => Promise<Response> | Response, o: { folderOptional?: boolean } = {}) =>
-    [act, ...(remote && kind !== "resume" ? [remote] : [])].forEach((router) => router.post(`/v1/runs/:source/:run/${kind}`, async (c) => {
+    [act, ...(remote && kind !== "resume" && kind !== "close" ? [remote] : [])].forEach((router) => router.post(`/v1/runs/:source/:run/${kind}`, async (c) => {
       if (router === act ? !ctx.local(c) : c.req.header("origin") !== undefined || !(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: router === act ? "loopback JSON requests only" : "JSON requests without a browser origin only", code: "loopback_only" }, 403);
       const p = placed(kind, c.req.param("source"), c.req.param("run"), !!o.folderOptional, (body, status) => c.json(body, status));
       return p instanceof Response ? p : handler({ ...p.at, c }, p.done);
@@ -424,6 +426,31 @@ export function mount(ctx: RouteCtx): void {
     return launch(r, [bin, "answer", a.run], a.repo, done, hubEnv(a.url), [`cwd:${a.repo}`]);
   };
   guarded("resume", (a, done) => goOn({ ...a, url: a.c.req.url }, done));
+
+  // close = `loki issues close <issue> --json`: with no body it answers what would be written on the issue, and {yes: true, pr} does it, with the pull request
+  // the person was shown. The command checks the merge itself, both times; only the page of this computer asks for it, for it uses this computer's sign-in.
+  guarded("close", async (a, done) => {
+    const text = await a.c.req.text();
+    let b: { yes?: unknown; pr?: unknown } | null;
+    try { b = text.trim() ? JSON.parse(text) as typeof b : null; } catch { return done(400, "refused", { error: "invalid JSON", code: "invalid_json" }); }
+    const yes = b?.yes === true, pr = b?.pr;
+    if ((yes || pr !== undefined) && !(Number.isInteger(pr) && (pr as number) > 0)) return done(400, "refused", { error: "name the pull request the issue is closed with", code: "bad_pr" });
+    const row = db.select().from(runs).where(and(eq(runs.sourceId, a.source), eq(runs.runId, a.run))).get(), ref = row?.issueRef?.trim() ?? "";
+    if (!row) return done(404, "refused", { error: "No run with this id on this machine.", code: "run_not_found" });
+    if (!ISSUE_REF.test(ref)) return done(409, "refused", { error: "This run was not started from an issue on GitHub, so there is none to close.", code: "no_issue" });
+    let said: Record<string, unknown> | null = null;
+    try {
+      const p = Bun.spawn([bin, "issues", "close", ref, "--json", ...(pr !== undefined ? ["--pr", String(pr)] : []), ...(yes ? ["--yes"] : [])], { cwd: a.repo || homedir(), env: { ...process.env, ...hubEnv(a.c.req.url) }, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+      const last = (await new Response(p.stdout).text()).trim().split("\n").pop() ?? "";
+      await p.exited;
+      const v = JSON.parse(last) as unknown;
+      said = v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null;
+    } catch { /* it did not start, or printed no answer: said below */ }
+    if (!said && !yes) return done(409, "refused", { error: `Loki could not read what closing ${ref} would write. Nothing was changed.`, code: "no_answer" });
+    if (!said) return done(500, "error", { error: `Loki gave no answer about ${ref}. Look at the issue on GitHub before you try again.`, code: "no_answer" });
+    if (said.ok !== true) return done(409, "refused", { error: `${String(said.error ?? "the issue was not closed")}.`, code: "cli_refused" });
+    return done(200, yes ? "ok" : "shown", said, `${ref} with #${String((said.pr as { number?: unknown } | undefined)?.number ?? "?")}`);
+  }, { folderOptional: true });
   if (ctx.sqlite && ctx.act === ctx.app && !ctx.far) {
     const sqlite = ctx.sqlite;
     ACT_HERE.set(sqlite, async (kind, source, run, text, url) => {

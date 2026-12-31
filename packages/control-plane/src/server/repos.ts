@@ -667,7 +667,7 @@ export function runFileOf(db: Db, source: string, run: string, name: string): st
 
 /** HUB-ACTIONS: the one sentence for an action this Hub has no way to reach (code repo_not_local on every action route): neither the run's folder, the
  *  base its worktree was cut from, nor a runner has what the action needs. */
-export function notLocalSentence(action: "stop" | "retry" | "resume" | "steer" | "publish" | "ready", _run?: string): string {
+export function notLocalSentence(action: "stop" | "retry" | "resume" | "steer" | "publish" | "ready" | "close", _run?: string): string {
   const what: Record<typeof action, string> = {
     stop: "This run is not running on this computer or on a runner this Hub knows, so there is nothing here to stop.",
     retry: "This Hub no longer knows the repository of this run, so it cannot start it again.",
@@ -675,6 +675,7 @@ export function notLocalSentence(action: "stop" | "retry" | "resume" | "steer" |
     steer: "This run has ended and its work is gone, so a note cannot reach it.",
     publish: "The branch of this run is gone from this computer and was never pushed, so no pull request can be opened.",
     ready: "The branch of this run is gone from this computer, so it cannot be marked ready here.",
+    close: "This Hub no longer knows this run, so it cannot close its issue.",
   };
   return what[action];
 }

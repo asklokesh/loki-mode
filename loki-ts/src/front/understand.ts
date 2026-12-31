@@ -39,6 +39,7 @@ const CHECK = whole(`(?:check|verify|review|test|prove) ${CHANGE}|check|is ${CHA
 const RECEIPT = whole("(?:check|verify) (?:the )?(?:last |latest )?(?:run|receipt|result)");
 const PULL = whole("(?:check|verify|review|test)(?: out)?(?: the)?(?: (?:pr|pull request))? ?(?:#?(\\d+)|([\\w.-]+/[\\w.-]+)#(\\d+)|(https://\\S+/pull/\\d+)\\S*)");
 const MERGE = whole("merge(?: the)?(?: (?:pr|pull request))? ?#?(\\d+)");
+const CLOSE = whole("close(?: the)?(?: issue)? ?(?:#?(\\d+)|([\\w.-]+/[\\w.-]+#\\d+)|(https://\\S+/issues/\\d+))(?: (?:as|because it is|it is|it's) (?:done|fixed|finished|complete|completed))?");
 const MERGE_WHICH = whole("merge(?: all)?(?: (?:it|this|that|them|everything|(?:(?:the|my|this) )?(?:prs?|pull requests?)))?");
 const RELEASE = whole("(?:deploy|release|ship|publish|launch)(?: (?:it|this|that|(?:the|my|this) (?:app|site|website|change|changes|project|product)))?(?: (?:to|on|in) (?:the )?(?:preview|staging|production|prod|live|web|internet))?|go live|put (?:it|this) (?:live|online)");
 const SETUP = whole("(?:check|fix) (?:my |the |loki's )?(?:setup|set up|install|installation)|is (?:loki|everything) (?:set up|installed|working)(?: right| correctly)?");
@@ -105,6 +106,8 @@ export function sentence(raw: string, tail: readonly string[], f: Facts): Readin
     }
     const merge = MERGE.exec(s);
     if (merge) return { kind: "pick", question: `Merge pull request ${merge[1]} through Loki's checks? (y/N)`, picks: [{ key: "y", step: { argv: ["merge", "pr", merge[1]!], say: `Merging pull request ${merge[1]} when its checks allow it`, why: "you said yes" } }] };
+    const close = CLOSE.exec(s); // it shows the comment it would write and asks there, so nothing is asked twice
+    if (close) return act(["issues", "close", close[1] ? `#${close[1]}` : (close[2] ?? close[3])!], `Closing issue ${close[1] ? `#${close[1]}` : (close[2] ?? close[3])!}; you see what Loki writes on it first`, "you asked to close it");
     if (MERGE_WHICH.test(s)) return { kind: "words", question: "Which pull request should Loki merge (its number)?", then: (r) => (/^#?\d+$/.test(r) ? sentence(`merge ${r.replace("#", "")}`, [], f) : TYPED) };
     const label = LABELLED.exec(s)?.[1];
     if (label && f.slug) return { kind: "pick", question: `Start one paid run for every open issue of ${f.slug} labelled ${label}? (y/N)`, picks: [{ key: "y", step: { argv: ["start", f.slug, "--label", label], say: `Starting a run for every open issue labelled ${label}`, why: `you said yes; the repository is this folder's origin` } }] };

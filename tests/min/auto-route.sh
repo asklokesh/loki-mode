@@ -555,13 +555,13 @@ has "roles typo on a real run: --dev-model sonet exits before any session, namin
 # the judge (A7); already_done.ts citedPerLine returns `there` (A9); sharedUnshown returns [] (A10: half the request reads as done); citedPerLine leaves the shared lines out of left when something else is open (A10: they read as there with no test); plan.ts passes no alreadyRefuted, or alreadyChecks runs nothing (A8); plan.ts asks ALREADY_ASK on every run (A4); settleAlreadyCheck never waits for the reader (A1).
 cat > "$T/there.ts" <<'TS'
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const [R, W] = process.argv.slice(2) as [string, string];
 for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
 process.env.LOKI_INTENT_CARD = "0";
 const I = (m: string) => import(`${R}/loki-ts/src/${m}`);
-const as = await I("features/speed/already_done_async.ts"), ad = await I("engine10/already_done.ts"), pl = await I("engine10/stages/plan.ts"), oc = await I("features/opus_consult.ts"), ic = await I("util/intent_card.ts"), mc = await I("engine10/machine.ts"), im = await I("engine10/stages/implement.ts"), ik = await I("engine10/stages/intake.ts"), tm = await I("engine10/testmap.ts");
+const ev13 = await I("util/already_done_evidence.ts"), as = await I("features/speed/already_done_async.ts"), ad = await I("engine10/already_done.ts"), pl = await I("engine10/stages/plan.ts"), oc = await I("features/opus_consult.ts"), ic = await I("util/intent_card.ts"), mc = await I("engine10/machine.ts"), im = await I("engine10/stages/implement.ts"), ik = await I("engine10/stages/intake.ts"), tm = await I("engine10/testmap.ts");
 const leg = (n: string, c: boolean, d: unknown) => console.log(`${c ? "PASS" : "FAIL"} ${n}${c ? "" : `: ${JSON.stringify(d)?.slice(0, 900)}`}`);
 let asked = "", reply: Record<string, unknown> | null = null;
 oc.__setJudgeCallForTests(async (...a: unknown[]) => { asked = JSON.stringify(a); return { text: reply ? JSON.stringify(reply) : "no idea", usd: 0, outcome: "ok" }; });
@@ -638,7 +638,22 @@ leg("A11 a check an earlier pull request left unrun is named beside the result a
   && JSON.stringify(st11["unrun"]) === JSON.stringify([{ check: "bun:tests/race.test.ts", command: (st11["unrun"] as { command: string }[])[0]?.command }]) && /bun test .*tests\/race\.test\.ts$/.test((st11["unrun"] as { command: string }[])[0]!.command) && (st11["lines"] as { code: string; test: string }[]).map((l) => `${l.code} ${l.test}`).join() === "src/f.ts:1 tests/frobnicate.test.ts,src/f.ts:1 tests/frobnicate.test.ts"
   && m11.p.data["already_satisfied"] === undefined && m11.brief.includes("Missing:\n- defrobnicate() is missing") && !m11.brief.includes(`- ${ask11}`) && !m11.brief.includes("Missing:\n- defrobnicate() is missing\n- frobnicate() returns 1") && r11.p.data["already_satisfied"] === undefined && n11.p.data["already_satisfied"] === undefined && n11.brief.includes("Build only what is missing") && u11.p.data["already_satisfied"] === undefined && u11.brief.includes("Missing:\n- frobnicate() returns 1") && !u11.brief.includes("- frobnicate() exists\n- frobnicate() returns 1\n- ") && o11.p.data["already_satisfied"] === undefined && o11.brief.includes(`- ${ask11}`), { g11: g11.data, m: m11.brief.slice(-500), n: n11.brief.slice(-400), u: [u11.p.data["already_satisfied"], u11.brief.slice(-400)], o: o11.brief.slice(-300), r: r11.p.data["already_satisfied"] });
 const hl = await I("engine10/hold_labels.ts"), res12 = hl.runResultOf({ runId: "r", events: [{ type: "run.started", data: { issue_ref: "acme/search#24", branch: "loki/r" } }, { type: "session.started", stage: "intake", data: {} }, { type: "stage.completed", stage: "plan", data: g11.data }, { type: "run.completed", data: { verdict: "ALREADY_SATISFIED", pr_url: null, not_proven: ["PR not opened: nothing changed, so there is nothing to open"] } }], receipt: { verdict: "ALREADY_SATISFIED", not_proven: [] } }), said12 = hl.resultBlock(res12);
-leg("A12 the result and the comment on the issue say it in plain words: nothing to do, which pull request did it and when, the check that could not run, and no pull request was due", res12.label === "ALREADY_SATISFIED" && res12.left.length === 0 && res12.next.say === "Nothing to do. #7 did this on 2026-01-02" && res12.next.command === null && res12.not_opened === "nothing changed, so there is nothing to open" && said12.includes("- **Next:** Nothing to do. #7 did this on 2026-01-02\n") && said12.includes("- **Left:** nothing. One earlier check could not run and is not part of this: bun:tests/race.test.ts (to run it: "), said12);
+leg("A12 the result and the comment on the issue say it in plain words: nothing to do, which pull request did it and when, the check that could not run, and no pull request was due", res12.label === "ALREADY_SATISFIED" && res12.left.length === 0 && res12.next.say === "Nothing to do. #7 did this on 2026-01-02, so you can close the issue" && res12.next.command === 'loki issues close "acme/search#24"' && res12.not_opened === "nothing changed, so there is nothing to open" && said12.includes("- **Next:** Nothing to do. #7 did this on 2026-01-02, so you can close the issue: loki issues close \"acme/search#24\"\n") && said12.includes("- **Left:** nothing. One earlier check could not run and is not part of this: bun:tests/race.test.ts (to run it: "), said12);
+// A13, FireLater#79: the work was merged, the model said so, and Loki threw the answer away for three small reasons, kept no word of it and told the person that a second reading
+// did not confirm it. Plants: judge() keeps no refused answer (refused); readClaim asks once (asks); withoutAccepted returns `there` (accept); citationOf resolves only from the root (path);
+// mergedFiles returns [] (tests); console.ts prints the count at the end (panel).
+{ const d = join(W, "a13"), g = (...a: string[]) => execFileSync("git", ["-C", d, ...a], { env: genv, encoding: "utf8" }).trim(); mkdirSync(join(d, "svc/src"), { recursive: true }); mkdirSync(join(d, "svc/tests"), { recursive: true }); mkdirSync(join(d, "run"), { recursive: true });
+  g("init", "-q"); writeFileSync(join(d, "a.txt"), "a\n"); g("add", "a.txt"); g("commit", "-qm", "one"); writeFileSync(join(d, "svc/src/f.ts"), "export function frobnicate() { return 1; }\n"); writeFileSync(join(d, "svc/tests/own.test.ts"), "// own\n"); g("add", "svc/src/f.ts", "svc/tests/own.test.ts"); g("commit", "-qm", "two (#7)");
+  const files = ["a.txt", "svc/src/f.ts", "svc/tests/own.test.ts"], oid = g("rev-parse", "HEAD"), path = [ev13.citationOf("src/f.ts:1", d, files).ok, ev13.citationOf("other/f.ts:1", d, files).ok];
+  const near = { missing: "little", evidence: ["svc/src/f.ts:1"], left: ["A person reviews and accepts the PR #7 change to the end to end file"] }, accept = [ad.withoutAccepted(near, ["frobnicate() returns 1"], [7]).left.length, ad.withoutAccepted(near, ["frobnicate() returns 1"], []).left.length, ad.withoutAccepted({ ...near, left: ["defrobnicate() is missing"] }, ["frobnicate() returns 1"], [7]).left.length];
+  const replies = [JSON.stringify({ already: { missing: "nothing", evidence: ["it is all there"], left: [] } }), JSON.stringify(answer({ missing: "nothing", evidence: ["svc/src/f.ts:1 returns 1"], left: [] }))], asks: string[] = [];
+  oc.__setJudgeCallForTests(async (...a: unknown[]) => { asks.push(JSON.stringify(a)); return { text: replies[Math.min(asks.length, 2) - 1]!, usd: 0, outcome: "ok" }; });
+  const got = await pl.readClaim({ runDir: join(d, "run"), repoDir: d, baseSha: oid, emit: () => {} }, "add frobnicate", { acceptance: ["frobnicate() returns 1"] }, { satisfied: true, evidence: ["svc/src/f.ts:1"], missing: [], paths: ["svc/src/f.ts"], code: "" });
+  const kept = readFileSync(join(d, "run/judgments.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { refused?: { why: string; answer: unknown } }).filter((r) => r.refused);
+  oc.__setJudgeCallForTests(async (...a: unknown[]) => { asked = JSON.stringify(a); return { text: reply ? JSON.stringify(reply) : "no idea", usd: 0, outcome: "ok" }; });
+  const ran13 = await ad.alreadyChecks({ repoDir: d, runDir: join(d, "run"), emit: () => {}, tests: { impacted: () => [] } } as never, ["svc/src/f.ts"], { runners: ["bun"], tests: [{ runner: "bun", path: "svc/tests/own.test.ts" }] } as never, new AbortController().signal, { prior_art: [{ kind: "pr", number: 7, state: "MERGED", merged_at: "2026-01-02T00:00:00Z", closes: "says not", commit: oid }] });
+  leg("A13 an answer Loki could not use is kept with its reason and asked for once more with what was wrong; a path written from its package's folder is found; a person's acceptance of the merged pull request is not work left; the tests that came with that pull request run too",
+    got?.missing === "nothing" && asks.length === 2 && asks[1]!.includes("could not be used") && kept.length === 1 && !!kept[0]!.refused!.why && path.join() === "true,false" && accept.join() === "0,1,1" && ran13.map((c: { name: string }) => c.name).join() === "bun:svc/tests/own.test.ts", { got, asks: asks.length, kept, path, accept, ran13 }); }
 const a4 = await run("nohit", { reader: null }); await a4.plan(); const plainAsk = asked; const a4b = await run("target", { usable: false }); const r4b = await a4b.plan(); const offTarget = asked; const a4c = await run("hit"); await a4c.plan();
 leg("A4 the question is added only when a reader found the work on the pull request's target; every other run is asked the measured question unchanged", !plainAsk.includes('\\"already\\"') && plainAsk.includes(JSON.stringify(ic.UNDERSTAND_QUESTION).slice(1, 400)) && !offTarget.includes("What a reader found") && r4b.data["already_satisfied"] === undefined && asked.includes("What a reader found") && asked.includes("#7, merged 2026-01-02, and it says it does not close this request") && !asked.includes("#9"), { plain: plainAsk.slice(-300) });
 const through = async (n: string, judge?: Record<string, unknown>) => { const x = await run(n, judge ? { judge } : {}), ran: string[] = [], st = (name: string, f: () => Promise<unknown>) => ({ name, targetS: 1, limitS: 60, run: f });
@@ -650,7 +665,37 @@ process.stderr.write = w0 as never; process.exit(0);
 TS
 res="$(mkdir -p "$T/there" && cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/there.ts" "$ROOT" "$T/there" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "already there ${l#PASS }" ;; *) bad "already there ${l#FAIL }" ;; esac; done <<< "$res"
-[ "$(grep -c '^PASS ' <<< "$res")" = 15 ] || bad "already there driver: expected 15 legs, got $(grep -c '^PASS ' <<< "$res")"
+[ "$(grep -c '^PASS ' <<< "$res")" = 16 ] || bad "already there driver: expected 16 legs, got $(grep -c '^PASS ' <<< "$res")"
+
+# An issue whose pull request is merged is closed from the command line: the real command and the real push script against a stand-in gh that keeps the issue in files. Plants: skip the
+# merge check in planClose (open); drop the lookup of the earlier comment in issue-close (twice); drop the pull request's labels (labels); close before the yes (asked).
+IC="$T/close"; mkdir -p "$IC/bin" "$IC/home" "$IC/repo" "$IC/s"
+cat > "$IC/bin/gh" <<'STUBEOF'
+#!/usr/bin/env bash
+S="$IC_S"; printf '%s\n' "$*" >> "$S/log"; jq=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && jq="$a"; [ "$prev" = --body-file ] && cp "$a" "$S/comment"; case "$a" in body=@*) cp "${a#body=@}" "$S/comment" ;; esac; prev="$a"; done
+pr() { printf '{"number":%s,"title":"Add search (#5)","url":"https://github.com/acme/search/pull/%s","state":"%s","mergedAt":%s,"mergedBy":{"login":"ann"},"headRefName":"feature","isCrossRepository":false,"labels":[{"name":"loki: tested"},{"name":"area"}],"changedFiles":2,"additions":9,"deletions":1,"body":"Refs #5"}\n' "$1" "$1" "$2" "$3"; }
+case "$1 $2" in
+    "issue view") printf '{"number":5,"title":"Search","state":"%s","labels":[{"name":"bug"},{"name":"loki: needs you"}],"url":"https://github.com/acme/search/issues/5"}\n' "$(tr a-z A-Z < "$S/state")" ;;
+    "pr view") case "$3" in 7) pr 7 MERGED '"2026-01-02T00:00:00Z"' ;; 8) pr 8 OPEN null ;; *) exit 1 ;; esac ;;
+    "api user") echo bea ;;
+    "api repos/acme/search") echo true ;;
+    "api repos/acme/search/issues/5/timeline") printf 'acme/search\t7\t2026-01-02T00:00:00Z\tclosed\nacme/search\t8\t\topen\n' ;;
+    "api repos/acme/search/issues/5/comments") [ ! -f "$S/comment" ] || echo 31 ;;
+    "api repos/acme/search/issues/5") case "$jq" in .state) cat "$S/state" ;; *) printf '%s\tfalse\n' "$(cat "$S/state")" ;; esac ;;
+    "issue close") echo closed > "$S/state" ;;
+esac
+STUBEOF
+chmod +x "$IC/bin/gh"; echo open > "$IC/s/state"; git -C "$IC/repo" init -q; git -C "$IC/repo" remote add origin https://github.com/acme/search.git
+ic() { (cd "$IC/repo" && env -u GH_TOKEN -u GITHUB_TOKEN PATH="$IC/bin:$PATH" HOME="$IC/home" IC_S="$IC/s" bun --no-env-file --config=/dev/null "$ROOT/loki-ts/src/cli.ts" issues close "$@" < /dev/null 2>&1); }
+ic_wrote() { grep -cE '^(issue (comment|edit|close)|api -X)' "$IC/s/log"; }
+IC1="$(ic '#5' --dry-run)"; IC2="$(ic '#5')"; IC2_RC=$?; IC3="$(ic '#5' --pr 8 --yes)"; IC3_RC=$?; IC_N="$(ic_wrote)"
+case "$IC1" in *"#7, merged 2026-01-02"*"loki: tested, area (takes away loki: needs you)"*"#8 also names this issue"*"Done in #7"*"Nothing was changed."*) ic_a=1 ;; *) ic_a=0 ;; esac
+[ "$ic_a$IC2_RC$IC3_RC$IC_N" = 1210 ] && case "$IC3" in *"#8 is open, not merged"*) true ;; *) false ;; esac && ok "issues close shows the comment, the labels and what stays open first; with nobody to say yes, or with a pull request that is not merged, it changes nothing" || bad "issues close before a yes: a=$ic_a rc=$IC2_RC/$IC3_RC wrote=$IC_N $IC1 / $IC2 / $IC3"
+IC_W="$(bun --no-env-file --config=/dev/null -e 'const m = await import(process.argv[1] + "/loki-ts/src/front/understand.ts"), f = { host: "github.com", slug: "acme/search", runs: [], blocked: null }; console.log(["close issue 5", "please close acme/search#5", "close #5 as done", "close the door"].map((s) => m.sentence(s, [], f)?.step?.argv?.join(" ") ?? "asks").join(","))' "$ROOT")"
+[ "$IC_W" = "issues close #5,issues close acme/search#5,issues close #5,asks" ] && ok "loki close issue 5, in plain words, is that command; words that name no issue are not" || bad "close in plain words: $IC_W"
+IC4="$(ic acme/search#5 --yes)"; IC4_RC=$?; IC_L="$(grep -E '^issue (comment|edit|close)' "$IC/s/log" | cut -d' ' -f1,2 | tr '\n' ',')"; IC5="$(ic 5 --yes)"; IC_N="$(ic_wrote)"; echo open > "$IC/s/state"; ic 5 --yes > /dev/null
+[ "$IC4_RC$IC_N" = 03 ] && [ "$IC_L" = "issue comment,issue edit,issue close," ] && [ "$(head -n 1 "$IC/s/comment")" = '<!-- loki-closed -->' ] && grep -q -- '--add-label loki: tested --add-label area --remove-label loki: needs you' "$IC/s/log" && grep -q -- '--reason completed' "$IC/s/log" && [ "$(grep -c '^issue comment' "$IC/s/log")" = 1 ] && grep -q '^api -X PATCH repos/acme/search/issues/comments/31' "$IC/s/log" \
+    && case "$IC4/$IC5" in *"Closed acme/search#5 as done in #7."*"is closed already. Nothing was changed."*) true ;; *) false ;; esac && ok "issues close writes one comment, sets the pull request's labels and closes the issue as completed; a closed issue is left alone, and a second close writes over its own comment" || bad "issues close: rc=$IC4_RC wrote=$IC_N order=$IC_L $IC4 / $IC5 / $(cat "$IC/s/log")"
 
 # RM7 begin
 # #668: no claude session Loki starts inside a repository loads the repository's own Claude Code settings (permissions, hooks, tools); each loads the user

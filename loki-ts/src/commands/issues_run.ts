@@ -408,7 +408,7 @@ export function uncutFinding(runDir: string): (line: string) => string { // expo
   };
 }
 // A page of PR bodies can exceed spawnSync's default buffer on both Node and Bun. Never parse a partial result.
-const ghOf = (repoDir: string, env: NodeJS.ProcessEnv) => (args: readonly string[]): GhResult => {
+export const ghOf = (repoDir: string, env: NodeJS.ProcessEnv) => (args: readonly string[]): GhResult => {
   const timeout = ghTimeoutMs();
   const r = spawnSync("gh", [...args], { cwd: repoDir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL", maxBuffer: 32_000_000 });
   const code = (r.error as NodeJS.ErrnoException | undefined)?.code;

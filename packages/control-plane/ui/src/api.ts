@@ -528,6 +528,9 @@ export const getPrState = (): Promise<PrStates> => get<PrStates>("/v1/pr-state")
 export const stopRun = (source: string, run: string): Promise<{ ok?: boolean }> => postJson(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/stop`, {});
 /** #687: continue a run's open draft. The retry route starts `loki start <issue>` again, which continues that issue's open Loki draft on its branch and pull request. */
 export const continueRun = (source: string, run: string): Promise<StartAck> => postRetry(runPath(source, run, "retry"), {});
+/** What Loki would write on the issue of a run whose pull request is merged, and with `pr` (the one that was shown) the close itself. */
+export interface IssueClose { closed: boolean; already?: boolean; labels_set?: boolean; issue: string; url: string; pr: { number: number; url: string }; open: number[]; labels: string[]; drop: string[]; body: string }
+export const closeIssue = (source: string, run: string, pr?: number): Promise<IssueClose> => postJson(runPath(source, run, "close"), pr === undefined ? {} : { yes: true, pr });
 /** The same retry with a person's words, which the new run reads as a direction. */
 export const remarkRun = (source: string, run: string, note: string): Promise<StartAck> => postRetry(runPath(source, run, "retry"), { note });
 

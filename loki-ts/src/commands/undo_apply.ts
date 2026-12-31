@@ -52,7 +52,7 @@ function defaultClosePr(url: string): { ok: boolean; message: string } {
   return { ok: r.status === 0, message: (r.stderr || r.stdout || r.error?.message || "").trim() };
 }
 
-async function defaultConfirm(prompt: string): Promise<boolean> {
+export async function defaultConfirm(prompt: string): Promise<boolean> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
   const { createInterface } = await import("node:readline/promises");
   const rl = createInterface({ input: process.stdin, output: process.stdout });

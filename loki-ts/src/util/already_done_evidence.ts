@@ -131,14 +131,14 @@ export function evidenceLines(hits: EvidenceHit[]): string[] {
 const DOC = /(?:^|\/)(?:CHANGELOG|README|HISTORY|RELEASES?|NEWS)[^/]*$|\.(?:md|mdx|markdown|rst|txt|adoc)$/i, SNIP_LINES = 12, SNIP_MAX = 8;
 export interface Citation { ok: true; files: string[]; code: string /* the cited lines as they stand in the tree */ }
 /** What a "this is already there" answer points at, read in the tree the answer is about: at least one line of a code or test file, every cited line inside its
- *  file. A changelog or a README says that something was written down, not that it works. `files` resolves a file cited by its name alone. Pure reads. */
+ *  file. A changelog or a README says that something was written down, not that it works. `files` resolves a file cited by its name alone, or by the end of its path when one file has it. Pure reads. */
 export function citationOf(text: string, dir: string, files: readonly string[]): Citation | { ok: false; reason: string } {
   const out: string[] = [], code: string[] = []; let last: string | null = null, docs = 0;
   for (const m of text.matchAll(/(?<![\w@./[-])((?:[\w@.+()[\]-]+\/)*[\w@.+()[\]-]*\w\.[A-Za-z]\w{0,9})(?::(\d+)(?:-(\d+))?)?|(?<![\w:]):(\d+)(?:-(\d+))?/g)) {
     const at = Number(m[2] ?? m[4] ?? 0), to = Number(m[3] ?? m[5] ?? 0) || at; let file: string | null = last;
     if (m[1]) {
-      const named = m[1].replace(/^\.\//, ""), real = named.split("/").includes("..") ? [] : existsSync(join(dir, named)) ? [named] : named.includes("/") ? [] : files.filter((f) => f.endsWith(`/${named}`) && existsSync(join(dir, f)));
-      file = real[0] ?? null; last = file;
+      const named = m[1].replace(/^\.\//, ""), real = named.split("/").includes("..") ? [] : existsSync(join(dir, named)) ? [named] : files.filter((f) => f.endsWith(`/${named}`) && existsSync(join(dir, f)));
+      file = named.includes("/") && real.length > 1 ? null : real[0] ?? null; last = file; // a path written from its package's folder names one file, or none
       if (DOC.test(named)) { docs++; last = null; continue; }
       if (!file) { if (at) return { ok: false, reason: `${named} is not in this code` }; continue; } // without a line it may be any word with a dot in it
     }

@@ -3,7 +3,7 @@
 // opens (lib/detail.ts pieceTab). Everything drawn comes from the run detail, its events and stream, its checks, its result lines and the piece of work; a route an
 // older server does not serve leaves its part out.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, get, getDecisions, getDelivery, type DeliveryChangeView, type DeliveryView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, saveExport, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
+import { ackWork, closeIssue, continueRun, deleteRun, type IssueClose, deliveryUndo, doAction, get, getDecisions, getDelivery, type DeliveryChangeView, type DeliveryView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, saveExport, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { authToken, base as hubBase, getRunPublication, reconcileRunPublication, type RunPublication, type WorkGoalAssignmentLink } from "../api";
 import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, isLiveWord, builtBy, modelsLine, isRunning, labelOf, labelWord, measuredAny, nextAction, NOT_BY_LINE, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, resultSay, sigUnchecked, isGoneNext, notOpenedDo } from "../lib/model";
 import { href, parse, useRoute, withQuery } from "../lib/router";
@@ -484,8 +484,9 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   }, [pubKey, running, receipt, r.source_id, r.run_id]);
   const [stopOpen, setStopOpen] = useState(false);
   const [linedRun, setLinedRun] = useState<string | null>(null), [checksEnded, setChecksEnded] = useState(0);
+  const [closing, setClosing] = useState<IssueClose | null>(null);
   const [ask, setAsk] = useState<"delete" | null>(null), [asked, setAsked] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null }>({ busy: false, msg: null });
-  useEffect(() => { setDecAbsent(false); sw.clear(); setPub({ busy: false, msg: null }); setStopOpen(false); setAsk(null); setAsked({ busy: false, msg: null }); setUndo(null); }, [r.source_id, r.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setDecAbsent(false); sw.clear(); setPub({ busy: false, msg: null }); setStopOpen(false); setAsk(null); setClosing(null); setAsked({ busy: false, msg: null }); setUndo(null); }, [r.source_id, r.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
   const readAt = useMemo(() => Date.now(), [r.run_id, r.elapsed_s]);
   const elapsed = running && typeof r.elapsed_s === "number" ? <Elapsed key={r.run_id} seconds={r.elapsed_s} at={readAt} /> : null;
   const stages = d?.stages ?? [];
@@ -642,6 +643,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const asks = !!q && !edited && !running;
   const merged = prRead?.state === "merged" || state === "merged", over = merged || nothing || prRead?.state === "closed";
   const delC = canActHere ? canDo("delete", caps) : { ok: false }, stopC = canActHere ? canDo("stop", caps) : { ok: false };
+  const readClose = /^loki issues close /.test(lines?.command ?? ""), closeCan = canActHere && caps?.act === true && !edited && !running && !!r.issue_ref && (merged || nothing || readClose);
   const undoHere = canActHere && caps?.act && !edited && !!lines && !running && !nothing && (!asks || !!prNow || files.length > 0);
   const show = (at: { current: HTMLElement | null }): void => { requestAnimationFrame(() => { at.current?.focus({ preventScroll: true }); at.current?.scrollIntoView({ block: "nearest" }); }); };
   const openUndo = (): void => { setUndo(caps?.repo_local === false ? "away" : "here"); show(undoBlock); };
@@ -667,6 +669,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     : asks ? <Button kind={lead} href={toLeft} onClick={() => show(question)}>{!canActHere || q.can_answer === false ? "View question" : "Answer"}</Button>
     : merged && liveHref ? <Button kind={lead} href={liveHref}>Open the app</Button>
     : prSafe ? <Button kind={seeOnly ? "quiet" : lead} href={prSafe} target="_blank" rel="noopener noreferrer" icon="ext">{seeOnly ? "See the pull request" : "Review the pull request"}</Button>
+    : closeCan && readClose ? <Button kind={lead} busy={asked.busy} onClick={() => doClose()}>Close the issue</Button>
     : null;
   useFrame({ title, repo: repoName(r), ownMain: (!!headButton && !nothing) || serverMain || fixMain || readyMain || (publish.can && prFirst) });
   const menu: MenuItem[] = [
@@ -674,11 +677,22 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     ...(prSafe && (headMain ? headMain.path !== prSafe : (stoppable && stopC.ok) || asks || (merged && liveHref)) ? [{ label: "See the pull request", icon: "ext" as IconId, onSelect: () => { window.open(prSafe, "_blank", "noopener,noreferrer"); } }] : []),
     ...(app?.folder ? [{ label: "Copy the app folder", icon: "copy" as IconId, onSelect: () => void copyText(app.folder) }] : []),
     ...(stoppable && canActHere ? [{ label: "Tell Loki something", icon: "right" as IconId, onSelect: () => { location.hash = to("activity"); } }] : []),
+    ...(closeCan ? [{ label: "Close the issue", icon: "check" as IconId, onSelect: () => doClose() }] : []),
     ...(undoHere ? [{ label: "Undo this change", icon: "back" as IconId, onSelect: openUndo }] : []),
     ...((headMain && stoppable && stopC.ok) || (!edited && delC.ok) ? ["line" as const] : []),
     ...(headMain && stoppable && stopC.ok ? [{ label: "Stop", icon: "stop" as IconId, harm: true, onSelect: () => setStopOpen(true) }] : []),
     ...(!edited && delC.ok ? [{ label: "Delete run", icon: "x" as IconId, harm: true, onSelect: () => setAsk("delete") }] : []),
   ];
+  // the first press reads what Loki would write on the issue and shows it; the yes closes it with that same pull request
+  const doClose = (pr?: number): void => {
+    if (!closeCan || asked.busy) return;
+    setAsked({ busy: true, msg: null });
+    void closeIssue(r.source_id, r.run_id, pr).then((x) => {
+      if (!x.closed) { setClosing(x); setAsked({ busy: false, msg: null }); return; }
+      setClosing(null);
+      setAsked({ busy: false, msg: { t: x.already ? `${x.issue} is closed already.` : `Closed ${x.issue} as done in #${x.pr.number}.${x.labels_set === false ? " Its labels could not be set." : ""}`, bad: false } });
+    }, (e: unknown) => { setClosing(null); setAsked({ busy: false, msg: { t: actionFailure(e), bad: true } }); });
+  };
   const doAsk = (): void => {
     if (!canActHere) return;
     const what = ask;
@@ -990,6 +1004,10 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
         {sw.view && tab !== "left" ? <Note tone={sw.view.phase === "refused" || sw.view.phase === "exited" ? "bad" : "ok"}>{sw.view.text}</Note> : null}
       </DetailPage>
       {ask ? <ConfirmDialog title="Delete this run?" say="This takes the run and its record off this Hub for good. It cannot be undone." verb="Delete for good" busy={asked.busy} onConfirm={doAsk} onClose={() => setAsk(null)} /> : null}
+      {closing ? <ConfirmDialog title={`Close ${closing.issue}?`} verb="Close the issue" busy={asked.busy} onConfirm={() => doClose(closing.pr.number)} onClose={() => setClosing(null)}
+        say={`Loki writes this on the issue, ${closing.labels.length ? `gives it the labels of #${closing.pr.number} (${closing.labels.join(", ")})` : `links #${closing.pr.number}`} and closes it.${closing.open.length ? ` ${closing.open.map((n) => `#${n}`).join(", ")} ${closing.open.length === 1 ? "also names this issue and stays" : "also name this issue and stay"} open.` : ""}`}>
+        <pre className="lk-code lk-long">{closing.body.split("\n").slice(1).join("\n")}</pre>
+      </ConfirmDialog> : null}
     </>
   );
 }

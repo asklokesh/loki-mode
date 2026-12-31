@@ -211,6 +211,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["DELETE", "/v1/runs/:source/:run/app-proof/page", "machine"],
   ["POST", "/v1/runs/:source/:run/stop", "machine"],
   ["POST", "/v1/runs/:source/:run/retry", "machine"],
+  ["POST", "/v1/runs/:source/:run/close", "machine"],
   ["POST", "/v1/runs/:source/:run/resume", "machine"],
   // each runs a command, or writes a folder, on this machine: its owner's
   ["POST", "/v1/runs/:source/:run/undo", "machine"],

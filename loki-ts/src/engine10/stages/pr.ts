@@ -315,7 +315,7 @@ export function prTitle(verdict: Verdict, runDir: string, task: string, failing:
 /** The label a person can act on without reading the code, and its GitHub label name and color. */
 export const PR_LABELS = { safe: { name: "loki: checks passed, please review", color: "0E8A16", description: "Loki checked every acceptance line of the issue by running the change" }, needs: { name: "loki: needs you", color: "D93F0B", description: "Loki could not prove every acceptance line; the pull request says which" }, ready: { name: "loki: tested", color: "FBCA04", description: "Every acceptance line is met; a few items need a person to check them; the pull request lists them" } } as const;
 /** Names Loki's labels had before ("loki: tested" before 12.1, the green one before this wording): taken off wherever a result puts a current one. */
-const OLD_LABELS = ["loki: ready for review", "loki: safe to merge"];
+export const OLD_LABELS = ["loki: ready for review", "loki: safe to merge"];
 /** The GitHub label of a result, from the one label table (hold_labels.ts LABELS): only a VERIFIED result is ever green. */
 export const lokiLabelFor = (label: string): (typeof PR_LABELS)["safe" | "needs" | "ready"] => PR_LABELS[labelOf(label).github];
 /** What a blocked run asks, under its result: the question, its choices, every way to answer it, what is done and what is open. "" for every other run. */

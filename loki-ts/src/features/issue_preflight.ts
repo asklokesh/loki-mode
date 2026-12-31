@@ -21,6 +21,7 @@ export interface PriorArtRow {
   state: string; title: string; url: string; draft: boolean | null; age_days: number | null;
   review: string; ci: string; mergeable: string; base: string | null; merged_at: string | null;
   closes: "yes" | "says not" | "no link" | "unknown"; found_by: string[];
+  commit?: string; // the merge commit of a merged pull request
   author: string; // GitHub author association of a pull request (OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE ...), UNKNOWN when it could not be read, n/a for an issue
   trusted: boolean; // the author is OWNER, MEMBER or COLLABORATOR, or the review decision is APPROVED: still decides title quoting; it no longer narrows the work by default (LOKI_PREFLIGHT_NARROW=1 restores that)
 }
@@ -211,7 +212,7 @@ export function collectPreflight(a: { repoDir: string; slug: string; number: num
     if (linkedAllowed("pr", closes, v, baseAt)) link(n, "pr", v.title, linkedBodyAllowed(assoc, v.updatedAt, baseAt) ? v.body : "", { created: v.createdAt, settled: v.state.toUpperCase() === "MERGED" ? v.mergedAt : v.closedAt, updated: v.updatedAt }); // never a pull request that closes this issue or settled after the base; its text only from a trusted author
     const byMaintainer = TRUSTED_AUTHORS.has(assoc), review = v.reviewDecision ? String(v.reviewDecision) : "none";
     // A title is text from the pull request's author: it is quoted only for OWNER, MEMBER and COLLABORATOR authors; anyone else contributes a number and structured fields only.
-    prior.push({ author: assoc, trusted: byMaintainer || review === "APPROVED", number: n, kind: "pr", label: "VERIFIED", source: `gh pr view ${n}`, state: v.state.toUpperCase(), title: byMaintainer ? clip(redactSecrets(v.title ?? "").replace(/["`]/g, "'"), 80) : "", url: v.url ?? `https://github.com/${a.slug}/pull/${n}`, draft: typeof v.isDraft === "boolean" ? v.isDraft : null, age_days: age(v.createdAt), review, ci: ciOf(v.statusCheckRollup), mergeable: typeof v.mergeable === "string" && v.mergeable ? v.mergeable : "UNKNOWN", base: v.baseRefName ?? null, merged_at: v.mergedAt ?? null, closes: closes ? "yes" : saysNotClosing(String(v.body ?? ""), a.number) ? "says not" : "no link", found_by: by });
+    prior.push({ author: assoc, trusted: byMaintainer || review === "APPROVED", number: n, kind: "pr", label: "VERIFIED", source: `gh pr view ${n}`, state: v.state.toUpperCase(), title: byMaintainer ? clip(redactSecrets(v.title ?? "").replace(/["`]/g, "'"), 80) : "", url: v.url ?? `https://github.com/${a.slug}/pull/${n}`, draft: typeof v.isDraft === "boolean" ? v.isDraft : null, age_days: age(v.createdAt), review, ci: ciOf(v.statusCheckRollup), mergeable: typeof v.mergeable === "string" && v.mergeable ? v.mergeable : "UNKNOWN", base: v.baseRefName ?? null, merged_at: v.mergedAt ?? null, ...(/^[0-9a-f]{40,64}$/.test(v.mergeCommit?.oid ?? "") ? { commit: v.mergeCommit!.oid! } : {}), closes: closes ? "yes" : saysNotClosing(String(v.body ?? ""), a.number) ? "says not" : "no link", found_by: by });
     if (!closes || v.state.toUpperCase() !== "OPEN") continue;
     if (!Array.isArray(v.reviews)) { unknown.push(`pull request #${n}: reviews not read`); continue; }
     // only counted: no reviewer's name or words are kept. The author's own, a bot's and a text Loki wrote are not a review by somebody else.

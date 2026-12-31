@@ -423,6 +423,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
 
     case "issues": {
       if (rest[0] === "watch") return (await import("./commands/issues_watch.ts")).runIssuesWatch(rest.slice(1)); // the always-on loop around `issues run`
+      if (rest[0] === "close") return (await import("./commands/issues_close.ts")).runIssuesClose(rest.slice(1)); // an issue whose work is merged: the write-up, the labels, the close
       const { runIssues } = await import("./commands/issues_run.ts");
       (await import("./contrib/index.ts")).registerContrib();
       return runIssues(rest);

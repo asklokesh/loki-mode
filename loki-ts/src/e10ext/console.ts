@@ -240,7 +240,7 @@ export class LiveConsole {
     // window could never be wiped (its top would stay behind at every redraw). So a live frame is kept to the window's height minus one row: the
     // details list gives up its oldest entries first, then the acceptance list its last lines, each with a line that says how many are not shown.
     const build = (k: number, r: number): string[] => [...out,
-      ...(items.length ? [`${this.c("1", "Acceptance")} ${this.c("2", `(${LINE_SOURCE[this.lineSource]})`)}   ${met} of ${this.lines.length} met`, ...items.slice(0, k).flat(), ...(k < items.length ? [this.c("2", `  ... and ${items.length - k} more line${items.length - k === 1 ? "" : "s"} (a taller window shows ${items.length - k === 1 ? "it" : "them"})`)] : []), ""] : []),
+      ...(items.length ? [`${this.c("1", "Acceptance")} ${this.c("2", `(${LINE_SOURCE[this.lineSource]})`)}   ${final && this.lines.every((l) => l.state !== "met" && l.state !== "unmet") ? "not checked" : `${met} of ${this.lines.length} met`}`, ...items.slice(0, k).flat(), ...(k < items.length ? [this.c("2", `  ... and ${items.length - k} more line${items.length - k === 1 ? "" : "s"} (a taller window shows ${items.length - k === 1 ? "it" : "them"})`)] : []), ""] : []),
       ...low,
       ...(this.details && !final ? [this.c("2", "Recent:"), ...(r < recent.length ? [this.c("2", `  ... and ${recent.length - r} earlier`)] : []), ...recent.slice(recent.length - r)] : []),
       ...hint];

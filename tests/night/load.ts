@@ -3,13 +3,13 @@
 // New file: enterprise.ts is one request for each repository through the in-process app; this fills the store and times a served Hub.
 //
 // Run by hand only:  HOME=$(mktemp -d) bun tests/night/load.ts <scratch dir> [--postgres <url on this machine, database name starting with night>]
-// LOKI_LOAD_RUNS, LOKI_LOAD_SECONDS and LOKI_LOAD_ROUNDS change the sizes of a run (10000 runs, 60 seconds under load, 3 quiet rounds).
+// LOKI_LOAD_RUNS, _SECONDS and _ROUNDS change the sizes of a run (10000 runs, 60 seconds under load, 3 quiet rounds), and _USERS, _REPOS, _READERS and _WRITERS the company.
 import "../min/fixtures/home-guard.ts";
 import { argsOf, standInHub, type Person } from "./scenarios.ts";
 
 const num = (name: string, d: number): number => Number(process.env[name] ?? d) || d;
 const RUNS = num("LOKI_LOAD_RUNS", 10_000), SECONDS = num("LOKI_LOAD_SECONDS", 60), ROUNDS = num("LOKI_LOAD_ROUNDS", 3);
-const READERS = 20, WRITERS = 50, SIZE = { orgs: 24, users: 200, repos: 300 };
+const READERS = num("LOKI_LOAD_READERS", 20), WRITERS = num("LOKI_LOAD_WRITERS", 50), SIZE = { orgs: 24, users: num("LOKI_LOAD_USERS", 200), repos: num("LOKI_LOAD_REPOS", 300) };
 const realFetch = globalThis.fetch.bind(globalThis);
 
 const spread = (ms: number[]) => {

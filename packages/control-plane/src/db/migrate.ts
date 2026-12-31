@@ -118,8 +118,7 @@ function keepCopy(sqlite: Database, copy: string, last: number): boolean {
     // written in a folder only the owner can enter: a file made again there, after another opener cleared it, is still out of reach
     work = mkdtempSync(join(dirname(copy), leftoverPrefix(copy.slice(0, copy.lastIndexOf(".before-upgrade-")))));
     const temp = join(work, "copy"), sum = `${temp}.sha256`;
-    closeSync(openSync(temp, "wx", 0o600)); // vacuum writes into an empty file and keeps its mode
-    sqlite.query("vacuum into ?").run(temp);
+    sqlite.query("vacuum into ?").run(temp); // SQLite makes the file: from 3.54 it refuses one that is there, also an empty one
     chmodSync(temp, 0o600);
     writeFileSync(sum, hashOf(temp), { flag: "wx", mode: 0o600 });
     return sqlite.transaction(() => {
