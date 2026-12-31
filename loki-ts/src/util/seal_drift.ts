@@ -178,8 +178,27 @@ export function sealDrift(given: string, r: Obj, env: NodeJS.ProcessEnv = proces
   if (cur !== null && typeof task.sha256 === "string" && task.sha256 !== "" && cur !== task.sha256) return { verdict: "UNCHECKED", reason: `intent drift: sealed task sha256 ${task.sha256} differs from the current spec ${cur}` };
   if (env["LOKI_VERIFY_ALLOW_HEAD_DRIFT"] === "1" || typeof r["head_sha"] !== "string") return null;
   // the folder as given and as it really is: a .loki that is a link to a store elsewhere still belongs to the checkout it is reached through
-  for (const repo of new Set([repoOf(receiptPath), repoOf(resolve(given))])) { const d = repo ? headDrift(repo, r, r["head_sha"]) : null; if (d) return d; }
+  for (const repo of new Set([repoOf(receiptPath), repoOf(resolve(given))])) { const d = repo ? headDrift(repo, r, r["head_sha"]) ?? targetDrift(repo, r) : null; if (d) return d; }
   return null;
+}
+
+/** A passed merge check speaks for one pair of commits (engine10/merge_result.ts): null while the target is still at the recorded commit, or once the very tree
+ *  that was checked has landed on it, later commits and all. A target this checkout does not hold is not compared. Reads only: nothing is fetched. */
+function targetDrift(repo: string, r: Obj): Drift | null {
+  const check = r["merge_check"] as { target?: unknown; target_sha?: unknown; state?: unknown; tree?: unknown; result?: unknown } | undefined;
+  const name = check?.target, was = check?.target_sha;
+  if (check?.result !== "pass" || typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(name) || typeof was !== "string" || !/^[0-9a-f]{40,64}$/.test(was)) return null;
+  const read = (a: string[]): string => { try { return safeGit(repo, a, { stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; } };
+  const full = (r["pr_base"] as { target?: unknown } | undefined)?.target; // the ref as the run named it (origin/main), where the receipt has it
+  const refs = typeof full === "string" && full.replace(/^origin\//, "").replace(/^refs\/heads\//, "") === name && /^(origin|refs\/heads)\//.test(full) ? [full] : [`refs/heads/${name}`, `refs/remotes/origin/${name}`];
+  const tips = refs.map((ref) => read(["rev-parse", "--verify", "-q", `${ref}^{commit}`])).filter(Boolean);
+  const within = (older: string, newer: string): boolean => { try { safeGit(repo, ["merge-base", "--is-ancestor", older, newer], { stdio: ["ignore", "ignore", "ignore"] }); return true; } catch { return false; } };
+  // a branch of this checkout that is only behind the checked commit is stale, not moved
+  const now = tips.find((t) => t !== was && within(was, t)) ?? (tips.some((t) => t === was || within(t, was)) ? undefined : tips[0]);
+  if (!now) return null;
+  const checked = check.state === "clean" ? check.tree : r["tree"];
+  if (typeof checked === "string" && read(["log", "--format=%T", `${was}..${now}`]).split("\n").includes(checked)) return null;
+  return { verdict: "UNCHECKED", reason: `target drift: ${name} was at ${was} when the change was checked merged with it, and is now at ${now}, so that check no longer stands for what would land (LOKI_VERIFY_ALLOW_HEAD_DRIFT=1 accepts)` };
 }
 
 /** The receipt against the checkout at `repo`: null when HEAD is the sealed head, or moved without touching what was sealed. */

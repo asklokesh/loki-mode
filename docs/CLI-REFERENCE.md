@@ -1,6 +1,6 @@
 # CLI reference
 
-Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.126.0. Do not edit by hand.
+Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.127.0. Do not edit by hand.
 Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the full inventory.
 
 | Command | Description |
@@ -81,8 +81,11 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki control teams` | Monthly money pools per team: show, set, remove |
 | `loki control numbers` | A number read before and after a change: add a source, watch, read, list |
 | `loki control events` | Send this Hub's events to another system: set, test, tail, off; and your own steps asked about each open change (stations list, add, test, remove) |
-| `loki control backup` | Copy the Hub's store to a file, without kept keys unless --with-keys |
+| `loki control backup` | Copy the Hub's store and its files, without kept keys unless --with-keys |
 | `loki control restore` | Put a copy of the Hub's store back, with the Hub stopped |
+| `loki control drill` | Rehearse a lost worker and a stale approval on throwaway work; asks a person first |
+| `loki control upgrade-preview` | List the store migrations this version would apply, and the backup step; changes nothing |
+| `loki control leave` | Check each step of leaving (export, verify, delete, uninstall); deletes nothing |
 | `loki control setup` | Turn on the parts that fit one person, a team or a company after one yes to the list and what each uses; --undo puts the last set-up back |
 | `loki control share` | Open this Hub to your network (a sign-in page at a second address), close it again, or show where it is open |
 | `loki control service` | Keep the Hub running all the time: install or remove a LaunchAgent (macOS) or a systemd user service (Linux), and print the set-up link |

@@ -18,6 +18,21 @@ const why = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const fellSay = (fell: readonly string[]): string =>
   `${fell.length} ${fell.length === 1 ? "repository" : "repositories"} stopped meeting this rule since it was last started: ${fell.join(", ")}.`;
 
+/** What a repository's row says beside its versions: none read, a reading that failed, and parts not read. */
+export const readSay = (r: EstateRow): string[] => [
+  ...(r.facts.length ? [] : ["no version read"]),
+  ...(r.failed ? ["The last reading of this repository failed."] : []),
+  ...(r.not_read ? [`Not read: ${r.not_read}`] : []),
+];
+
+/** A person's Start that did not open its change. A start the rule made itself is already said by `alone`. */
+export const startSay = (r: EstateRule): string | null => {
+  const s = r.started;
+  if (!s || r.alone || s.state === "started") return null;
+  const what = s.state === "claimed" ? "did not finish" : s.state === "refused" ? "was refused" : "failed";
+  return `The last start, by ${s.by}, ${what}${s.note ? `: ${s.note.replace(/\.$/, "")}` : ""}.`;
+};
+
 export function Estate() {
   const [data, setData] = useState<EstateAnswer | null>(null), [err, setErr] = useState<string | null>(null), [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const [filter, setFilter] = useState(""), [asking, setAsking] = useState<string | null>(null), [key, setKey] = useState(""), [version, setVersion] = useState("");
@@ -38,10 +53,10 @@ export function Estate() {
   ];
   const want = filter.trim().toLowerCase();
   const rows = data.rows.map((r) => ({ ...r, facts: r.repo.toLowerCase().includes(want) ? r.facts :
-    r.facts.filter((f) => `${f.key} ${f.value}`.toLowerCase().includes(want)) })).filter((r) => r.facts.length > 0);
+    r.facts.filter((f) => `${f.key} ${f.value}`.toLowerCase().includes(want)) })).filter((r) => r.facts.length > 0 || r.repo.toLowerCase().includes(want));
   const repos: Column<EstateRow>[] = [
     { key: "repo", label: "Repository", cell: (r) => <span className="lk-long">{r.repo}</span> },
-    { key: "facts", label: "Versions", cell: (r) => <span>{r.facts.map((f) => <span key={f.key}><Tip text={`From ${f.evidence}`}><span className="lk-long">{f.key} {f.value}</span></Tip><br /></span>)}</span> },
+    { key: "facts", label: "Versions", cell: (r) => <span>{r.facts.map((f) => <span key={f.key}><Tip text={`From ${f.evidence}`}><span className="lk-long">{f.key} {f.value}</span></Tip><br /></span>)}{readSay(r).map((s) => <span key={s} className="lk-long lk-f2">{s}<br /></span>)}</span> },
     { key: "at", label: "Read", w: 120, cell: (r) => <Time at={r.at} /> },
   ];
   return (
@@ -60,6 +75,7 @@ export function Estate() {
       ))}
       {data.rules.filter((r) => r.fell?.length).map((r) => <p key={r.id} className="lk-long">{r.key} at least {r.version}: {fellSay(r.fell!)}</p>)}
       {data.rules.filter((r) => r.alone).map((r) => <p key={`${r.id}-alone`} className="lk-long">{r.key} at least {r.version}: {r.alone}</p>)}
+      {data.rules.filter((r) => startSay(r)).map((r) => <p key={`${r.id}-start`} className="lk-long">{r.key} at least {r.version}: {startSay(r)}</p>)}
       {starting?.shown && starting.can?.start ? (
         <div>
           <p className="lk-long">{starting.ask}</p>
@@ -83,7 +99,7 @@ export function Estate() {
             <TextField kind="search" label="Filter by repository or version" value={filter} onChange={(e) => setFilter(e.target.value)} />
             <DataTable label="Repositories" columns={repos} rows={rows} rowId={(r) => r.repo} wrap
               empty={<Empty small title="No matching versions" action={<Button onClick={() => setFilter("")}>Clear filter</Button>} />}
-              summary={(r) => ({ title: r.repo, facts: `Read ${ago(r.at)} · ${r.facts.map((f) => `${f.key} ${f.value} (from ${f.evidence})`).join(" · ")}` })} />
+              summary={(r) => ({ title: r.repo, facts: `Read ${ago(r.at)} · ${r.facts.map((f) => `${f.key} ${f.value} (from ${f.evidence})`).concat(readSay(r)).join(" · ")}` })} />
           </>
         )}
     </section>

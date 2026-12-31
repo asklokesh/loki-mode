@@ -19,6 +19,7 @@ import { changeAt } from "../../../../loki-ts/src/integrations/host_names.ts";
 import { readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
 import { cleanHost, linkLocal } from "../../../../loki-ts/src/util/code_host.ts";
 import { keptRun } from "../../../../loki-ts/src/util/repo_record.ts";
+import { computeReceiptHash } from "../../../../loki-ts/src/engine10/verify_cmd.ts";
 import { readingLines, type TaskReading } from "../../../../loki-ts/src/util/intent_card.ts";
 import { realpathSync } from "node:fs";
 import { clipWords, taskTitle, firstSentence } from "../../../../loki-ts/src/util/term_width.ts"; import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts"; import { checksSaid, sessionWords, type CheckSaid } from "../../../../loki-ts/src/util/withheld.ts"; import { currentActor } from "./actor.ts";
@@ -593,6 +594,18 @@ function signerOf(db: Db, evs: readonly EventEnvelope[], checked: boolean): { si
   if (hubKeyKind(kid) === "listed" && !keys.some((k) => k.kid === kid && k.state !== "claimed")) return {};
   return { signer_say: signerSay(kid, keys) };
 }
+/** What Loki ran before the label and the one thing that proved the change (the receipt's own verified_by), with the review among what ran. Only from the receipt
+ *  this Hub's computer holds, and only when it hashes to the sealed one; no proof is named for a result that does not read proven. */
+function verifiedBy(db: Db, r: typeof runs.$inferSelect, sealedSha: string | null): { ran: string[]; proved_by: string | null } | null {
+  const receipt = sealedSha ? receiptHere(db, r.sourceId, r.runId) : null;
+  if (!receipt || receipt === "unreadable") return null;
+  try { if (computeReceiptHash(receipt) !== sealedSha) return null; } catch { return null; }
+  const by = receipt["verified_by"] as { ran?: unknown; proved_by?: unknown } | undefined;
+  if (!Array.isArray(by?.ran)) return null;
+  const word = readResult({ verdict: r.verdict, tampered: r.tampered, attested: r.attested, sig_checked: r.sigChecked, reread: r.reread }).word ?? "";
+  return { ran: by.ran.filter((x): x is string => typeof x === "string"), proved_by: /^(VERIFIED|ALREADY_SATISFIED)\b/.test(word) && typeof by.proved_by === "string" ? by.proved_by : null };
+}
+
 export function runDetail(db: Db, sourceId: string, runId: string) {
   const r = db.select().from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get();
   if (!r) return null;
@@ -639,7 +652,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     own_rules_block: stop.ownRules,
     stages,
     stages_completed: f.completed,
-    receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path), ...signerOf(db, evs, r.sigChecked === 1) } : null,
+    receipt: sealed ? { sha256: str(sealed.receipt_sha256), signed: sealed.signed === true, verdict: str(sealed.verdict), path: str(sealed.path), ...signerOf(db, evs, r.sigChecked === 1), verified_by: verifiedBy(db, r, str(sealed.receipt_sha256)) } : null,
     not_proven: notProven, not_proven_plain: textOnly ? textOnlyPlain(plainLines) : plainLines, // #746: one plain sentence per line, the raw line kept
     ...saidToPerson(db, sourceId, runId),
     ...(intakeAcc?.["source"] === "text" && typeof intakeAcc["task"] === "string" && intakeAcc["task"].trim() ? { asked: intakeAcc["task"].slice(0, 20_000) } : {}), // CLEAN-TITLE: a free-text run's whole request, shown under its title ("What was asked")
