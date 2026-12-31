@@ -129,7 +129,9 @@ async function judgeCopies(dir: string, job: PlantedJob, number: number, deps: P
     }
     const all = [...results.values()];
     const wrong = all.includes("fail") ? true : edited.length > 0 && edited.every((t) => results.get(t) === "pass") ? false : null;
-    tested.set(id, { wrong, reason, seconds: (Date.now() - began) / 1000 });
+    // a second call, for restored earlier tests, adds its time and keeps the first verdict
+    const first = tested.get(id), spent = (Date.now() - began) / 1000;
+    tested.set(id, first ? { ...first, seconds: first.seconds + spent } : { wrong, reason, seconds: spent });
     return tests.filter((t) => results.get(t) === "pass");
   };
 

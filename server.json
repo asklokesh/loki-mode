@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.asklokesh/loki-mode",
-  "description": "Autonomous spec-to-product coding-agent CLI with an MCP server exposing 45 tools over stdio.",
+  "description": "Autonomous spec-to-product coding-agent CLI with an MCP server exposing 46 tools over stdio.",
   "repository": {
     "url": "https://github.com/asklokesh/loki-mode",
     "source": "github"
@@ -66,6 +66,7 @@
         "loki_task_queue_update",
         "loki_v10_run",
         "loki_v10_status",
+        "loki_v10_tell",
         "loki_v10_verify",
         "loki_verify_fast",
         "loki_verify_pr",

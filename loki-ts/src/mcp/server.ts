@@ -1,4 +1,4 @@
-// The Loki MCP server: 45 tools over stdio (44 over loopback HTTP), 2 resources and 2 prompts.
+// The Loki MCP server: 46 tools over stdio (45 over loopback HTTP), 2 resources and 2 prompts.
 // Built on the official MCP SDK's low-level Server so each tool keeps its own JSON schema and the one result contract (contract.ts) wraps every call.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
