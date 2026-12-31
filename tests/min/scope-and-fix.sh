@@ -5034,6 +5034,13 @@ console.log(out.join(" | "));' 2>&1)"
 [ "$R2R" = "Router@svc/router.py:1,Mirror@svc/mirror.py:1 | Mirror:open | 0,svc/mirror.py | it-ns:true:true|true|svc/mirror.py | Mirror:why;Mirror:open;Mirror:open;Mirror:why;none | named site unchanged without a reason: Mirror (svc/mirror.py:1),0,0,1,0,1 | 2,true,0" ] && ok "R2 named sites: both named classes resolve; the hedged one the diff left alone is open, a reason restating the hedge does not close it and a reason about the code does; one -ns resume names it and records the reason; seal reads the final diff (open without a reason, and for a winning extra attempt with no reason of its own); the fold carries the named-site line; with every acceptance line met by checks that ran, the site is a note and holds nothing" || bad "R2 named sites gave: $R2R"
 grep -q 'const r = await resumeForNamedSites(ctx, { ...unchained(), iterationId: ids\[ids.length - 1\]! }, session, task);' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -q 'named_sites: namedRec' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -q 'const named = namedSiteNotes(namedOpen, allLinesMet && proofRun?.exit === 0);' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'because("change", named.holds)\];' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'named_unchanged: namedOpen.map' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'winner_site_lines: (r.sessions\[r.winner\]?.summary' "$ROOT/loki-ts/src/features/attempts.ts" && ok "R2 wiring: implement resumes for named sites and records them, seal caps VERIFIED on an unaccounted one and writes named_unchanged, a winning extra attempt carries its own reasons" || bad "R2 wiring missing in implement.ts, seal.ts or attempts.ts"
 
+# A file name outside ASCII: git quotes it unless asked for -z, and the quoted name matched no named site.
+printf 'class Cafe:\n    pass\n' > "$R2D/svc/café.py"; git -C "$R2D" add -- svc/café.py && git -C "$R2D" -c user.name=f -c user.email=f@x commit -q -m cafe
+R2U="$(printf 'class Cafe:\n    x = 1\n' > "$R2D/svc/café.py"; cd "$ROOT/loki-ts" && R2D="$R2D" bun -e '
+const cr = await import("./src/util/conflict_resume.ts");
+console.log(cr.namedUnchanged(process.env.R2D, "HEAD", [{ symbol: "Cafe", path: "svc/café.py", line: 1 }], {}).length);' 2>&1)"
+[ "$R2U" = 0 ] && ok "R2 named sites: a changed file with a non-ASCII name is not listed as unchanged" || bad "R2 non-ASCII name gave: $R2U"
+
 # acc-145 R3 intake guard. (a) LOKI_E10_PLAN_SCOPE_ANCHOR (default on, =0 opts out): a plan-scope list holding none of the files or symbols the task names is discarded, so
 # the fix file named only by its class is never "outside stated scope". Synthetic repo: a VERSION file the prose word "version" matches, and the class in pkg/fetch.py.
 # (b) LOKI_E10_INTAKE_CAP_S (opt-in since acc-148: unset, 0 or a non-number is off; a positive number of seconds turns it on): the root baseline and the suite baselines
@@ -5909,10 +5916,12 @@ res("JS-RESOLVE a directory import maps the index file", sel("src/store/index.ts
 res("JS-RESOLVE the <stem>.test.ts name floor is kept", has("web/other/gateway.test.ts"));
 process.env.LOKI_E10_JS_IMPORT_RESOLVE = "0"; const off = sel("src/store/gateway.ts"); delete process.env.LOKI_E10_JS_IMPORT_RESOLVE;
 res("JS-RESOLVE =0 maps by basename as before (the other gateway modules and the Python tests come back)", ["src/api/client.test.ts", "src/views/other.test.ts", "tests/test_client.py"].every((p) => off.includes(p)) && !tm.jsImportResolveOn({ LOKI_E10_JS_IMPORT_RESOLVE: "0" }) && tm.jsImportResolveOn({}));
+put("tsconfig.json", "\uFEFF{ \"compilerOptions\": { \"baseUrl\": \".\", \"paths\": { \"@app/*\": [\"src/*\"] } } }\n");
+res("JS-RESOLVE a tsconfig saved with a byte order mark keeps its aliases", !sel("src/store/gateway.ts").includes("src/views/other.test.ts"));
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/jsres.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "js-resolve unit script crashed or exited non-zero"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 10 ] || bad "js-resolve unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 10"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 11 ] || bad "js-resolve unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 11"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"

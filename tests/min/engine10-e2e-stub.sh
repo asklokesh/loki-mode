@@ -4900,7 +4900,7 @@ RM2C="$(rm2_origin t1)"; RM2TIP="$(git -C "$RM2D/t1-origin.git" rev-parse main)"
     && ok "RM2 a: a folder 4 commits behind starts from the fetched tip and says so" || bad "RM2 a: $RM2P"
 # cell 2: a lockfile edit is the one dirty state the plan refuses on (any other tracked change is intake's own refusal, unchanged)
 RM2C="$(rm2_origin t2)"; echo lock2 >> "$RM2C/package-lock.json"; RM2P="$(rm2_plan "$RM2C")"
-[ "$(rm2_f action <<< "$RM2P")" = refuse ] && grep -q "commits behind origin/main and the working tree has uncommitted changes" <<< "$RM2P" && grep -q "git worktree add" <<< "$RM2P" && ok "RM2 b: a modified lockfile gives the refusal with the git worktree add command" || bad "RM2 b: $RM2P"
+[ "$(rm2_f action <<< "$RM2P")" = refuse ] && grep -q "commits behind origin/main and the working tree has uncommitted changes (package-lock.json)" <<< "$RM2P" && grep -q "git worktree add" <<< "$RM2P" && ok "RM2 b: a modified lockfile gives the refusal with the git worktree add command" || bad "RM2 b: $RM2P"
 RM2C="$(rm2_origin t2b)"; echo edit >> "$RM2C/a.txt"; RM2P="$(rm2_plan "$RM2C")"
 [ "$(rm2_f action <<< "$RM2P")" = keep ] && ok "RM2 b2: any other dirty tracked file stays intake's refusal (plan keeps)" || bad "RM2 b2: $RM2P"
 # cell 3: an untracked file the target would write
@@ -8071,5 +8071,21 @@ const up = [["queue", "work"], ["queue", "work-pinned"], ["queue", "run"], ["run
 console.log(`parts:${existsSync(lost)}:${kept} stays:${up}`);
 ' 2>&1)"
 [ "$ONEVP" = "parts:true:false stays:11111100000" ] && ok "ONE VERSION: a kept copy holds every part of the bundle, and a worker that stays up works from one" || bad "ONE VERSION parts gave: $ONEVP"
+
+# Writes and reads in util/: a body that cannot be written whole leaves the old file; the newline that ends a file is not a line to cite; a "======="
+# heading underline is not a conflict marker. Plants: atomic.ts one writeSync call; already_done_evidence.ts keeps the empty last row; MARKER takes any "=======".
+UW="$(mktemp -d "$T/utilw.XXXXXX")"; printf 'old\n' > "$UW/state.json"; printf 'one\ntwo\n' > "$UW/two.py"
+(cd "$ROOT/loki-ts" && trap '' XFSZ && ulimit -f 1 && UW="$UW" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun -e 'const a = await import("./src/util/atomic.ts"); a.durableWriteThenRename(process.env.UW + "/state.json", "x".repeat(8192));') >/dev/null 2>&1
+[ "$(cat "$UW/state.json")" = old ] && ok "atomic write: a body the disk cannot take whole leaves the old file" || bad "atomic write: a cut body replaced the file ($(wc -c < "$UW/state.json") bytes)"
+git init -q -b main "$UW/r"; printf 'Title\n=======\nbody\n' > "$UW/r/doc.rst"; printf '\n=======\nTitle\n=======\nbody\n' > "$UW/r/over.rst"; git -C "$UW/r" add doc.rst over.rst; git -C "$UW/r" -c user.name=t -c user.email=t@example.invalid commit -qm base
+UWO="$(cd "$ROOT/loki-ts" && UW="$UW" bun -e '
+const ad = await import("./src/util/already_done_evidence.ts"), bg = await import("./src/util/base_guard.ts"), cr = await import("./src/util/check_result.ts"), fs = await import("node:fs"), d = process.env.UW;
+const out = [ad.citationOf("two.py:2", d, []).ok, ad.citationOf("two.py:3", d, []).ok, bg.markersLeft(d + "/r", ["doc.rst"]).length];
+fs.writeFileSync(d + "/r/doc.rst", "Title\n=======\nbody\n=======\n"); out.push(bg.markersLeft(d + "/r", ["doc.rst"]).length);
+out.push(bg.markersLeft(d + "/r", ["over.rst"]).length);
+fs.writeFileSync(d + "/r/over.rst", "\n=======\nTitle\n=======\nbody\n\n=======\n"); out.push(bg.markersLeft(d + "/r", ["over.rst"]).length);
+fs.writeFileSync(d + "/r/new.txt", "a\nb\n"); out.push(cr.diffFiles(d + "/r", "HEAD").find((f) => f.path === "new.txt")?.added);
+console.log(out.join(","));' 2>&1)"
+[ "$UWO" = "true,false,0,1,0,1,2" ] && ok "util reads: line 3 of a two-line file is not cited, and a heading underline is not a marker while a new ======= line is, also one more under a blank line than an overline heading has; a two-line new file counts two added lines" || bad "util reads gave: $UWO"
 
 finish
