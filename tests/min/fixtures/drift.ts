@@ -133,6 +133,23 @@ await leg("a Hub that answers nothing is Not compared, never Everything agrees",
   ok(r.not_compared >= 1, `not_compared ${r.not_compared}`);
 });
 
+await leg("loki doctor does not pass a check that compared nothing", async () => {
+  const { numbersCheck } = await import(join(ROOT, "loki-ts/src/commands/doctor.ts"));
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => { throw new Error("down"); }) as unknown as typeof fetch;
+  try {
+    const r = await numbersCheck({ LOKI_CONTROL_URL: HUB.url }, local);
+    eq([r?.status, r?.say], ["warn", "Not compared"], "row");
+  } finally { globalThis.fetch = real; }
+});
+
+await leg("a person held to one organisation reads Not compared, not Everything agrees", async () => {
+  const { actorStore } = await import(join(CP, "server/actor.ts"));
+  const { heldTo } = await import(join(CP, "server/routes/drift.ts"));
+  const report = { checked_at: new Date().toISOString(), compared: 0, not_compared: 1, differences: [], say: "Not compared" };
+  eq(actorStore.run({ kind: "user", orgId: "o1", repos: null, company: null }, () => heldTo(mk().db, report)).say, "Not compared", "say");
+});
+
 await leg("a run on another machine is found past the first page of the Hub's list, and a refused list is not compared", async () => {
   const t = mk();
   await send(t, SRC, "rl", eight("rl"));
