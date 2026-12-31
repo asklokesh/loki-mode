@@ -134,7 +134,8 @@ function reachOpen(db: Db, source: string, run: string): string[] {
   const elsewhere = v.counts.elsewhere ?? 0;
   return [
     ...(v.systems === null ? ["What this change reaches in the systems Loki reads is unknown."] : []),
-    ...some(v.needs_yes.map((n) => `Needs a yes: ${n.what}: ${n.why}, ${n.detail}`)),
+    // a file that was not read is said once, by its own line below
+    ...some(v.needs_yes.filter((n) => n.why !== "not_read").map((n) => `Needs a yes: ${n.what}: ${n.why}, ${n.detail}`)),
     ...some(v.unread.map((u) => `Not read: ${u.file}${u.line === null ? "" : `:${u.line}`}: ${u.why}`)),
     ...(elsewhere ? [`Not read in files this change did not touch: ${elsewhere}.`] : []),
     ...(v.left_out ? [`Rows of the reach record that could not be shown: ${v.left_out}.`] : []),

@@ -1,6 +1,7 @@
 // engine10/testmap.ts -- runner detection and the impacted-test map (E-05). Runners come from real files only (ENGINE.md section 8). Each changed file maps to tests that import/reference it, unioned with a same-stem floor so Go or import-free tests never drop to zero (under-selecting is unsafe). Pure read. EngineTestMap extends types.ts TestMap without editing it.
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"; import { spawnSync } from "node:child_process";
 import { basename, dirname, extname, join, sep } from "node:path";
+import { kindOf } from "../estate/cobol.ts";
 import { listProjectFiles } from "../util/safe_git.ts";
 import { loadProjectApi } from "../project_model/resolve.ts"; import { languageBytes } from "../project_model/linguist.ts"; 
 import { attachScope, scopeRefs } from "../project_model/scope.ts";
@@ -36,7 +37,9 @@ export const SALESFORCE_META = /\.(?:cls|trigger|page|component|object|field|per
 export function estateUnchecked(files: readonly string[], root: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const sf = existsSync(join(root, "sfdx-project.json")), apex = (f: string): boolean => /\.trigger$/i.test(f) || (/\.cls$/i.test(f) && (sf || existsSync(join(root, `${f}-meta.xml`))));
   const cobc = !!Bun.which("cobc", { PATH: env.PATH ?? "" });
-  return ([["Apex", apex], ["Salesforce metadata", (f) => SALESFORCE_META.test(f)], ["ABAP", (f) => /\.abap$/i.test(f)], ["COBOL", (f) => !cobc && /\.(?:cbl|cob|cpy)$/i.test(f)], ["JCL", (f) => /\.jcl$/i.test(f)]] as [string, (f: string) => boolean][])
+  // a library member has no ending: the reader's own rule, by the folder it is in
+  const member = (f: string, ...kinds: string[]): boolean => !extname(f) && !/^(?:README|LICEN[CS]E|NOTICE|CHANGELOG|Makefile|Dockerfile)$/i.test(basename(f)) && kinds.includes(kindOf(f) ?? "");
+  return ([["Apex", apex], ["Salesforce metadata", (f) => SALESFORCE_META.test(f)], ["ABAP", (f) => /\.(?:abap|asddls|asdcls|asddlxs|asbdef|srvdsrv)$/i.test(f)], ["COBOL", (f) => !cobc && (/\.(?:cbl|cob|cobol|ccp|pco|sqb|cpy|copybook|cpb)$/i.test(f) || member(f, "program", "copybook"))], ["JCL", (f) => /\.(?:jcl|prc)$/i.test(f) || member(f, "jcl")]] as [string, (f: string) => boolean][])
     .flatMap(([kind, is]) => { const hit = files.filter(is); return hit.length ? [`not checked: Loki runs no ${kind} here, and no other file's test stands for it: ${hit.slice(0, 5).join(", ")}${hit.length > 5 ? ` and ${hit.length - 5} more` : ""}`] : []; });
 }
 /** FR05: one plain reason no test can run in this repo on this machine, or null when one can. Same decision as the Wall (harnessRunners): no runnable detected runner, no Wall harness runner, and no committed verify.test_command. Intake prints it before any session. */

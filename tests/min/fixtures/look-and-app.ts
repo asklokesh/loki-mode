@@ -90,7 +90,7 @@ await leg("a wrong call is kept per kind and per person, and writes nothing else
 });
 await leg("an approver is told what the reach needs a yes for and could not read, and the tier stands", () => {
   reading("reach", "o1", r("low", "routine"));
-  const data = { systems: null, counts: { units: 1, dependents: 0, unread: 1, elsewhere: 2 }, needs_yes: [{ why: "removed", what: "class ZCL_A", detail: "gone" }], unread: [{ kind: "abap", file: "src/b.abap", line: 4, why: "not parsed" }], elsewhere: [], removed: [], units: [] };
+  const data = { systems: null, counts: { units: 1, dependents: 0, unread: 1, elsewhere: 2 }, needs_yes: [{ why: "removed", what: "class ZCL_A", detail: "gone" }, { why: "not_read", what: "src/b.abap", detail: "not parsed" }], unread: [{ kind: "abap", file: "src/b.abap", line: 4, why: "not parsed" }], elsewhere: [], removed: [], units: [] };
   put("events", { source_id: "s", run_id: "reach", seq: 2, ts: "2026-12-22T00:00:00Z", type: "estate.reach", stage: "pr", data: JSON.stringify(data), line_sha256: "y", received_at: "2026-12-22T00:00:00Z" });
   const v = riskOf(app.db, "s", "reach", null, null)!;
   eq([v.tier, v.reading, v.not_checked], ["low", "routine", ["a check", "What this change reaches in the systems Loki reads is unknown.", "Needs a yes: class ZCL_A: removed, gone", "Not read: src/b.abap:4: not parsed", "Not read in files this change did not touch: 2."]], "added lines only");
