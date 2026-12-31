@@ -28,6 +28,12 @@ const legs: Record<string, () => Promise<void>> = {
     eq(c.calls[0]!.body, { repo: "acme/calc", target: "web", environment: "production", commit: "abc1234", by: "Ada Lovelace", via: "slack:UADA" }, "the yes body names the person and where it was said");
     eq(c.said, ["Recorded: Ada Lovelace says yes to web in production."], "the reply");
   },
+  async noBuild() {
+    const c = chat(["UADA"], { UADA: "Ada Lovelace" });
+    await c.e.heard("C1", "1.5", "UADA", "approve deploy web production", true);
+    has(c.said.join(" "), "This covers the target only", "a production yes with no build is not told as a yes for a build");
+    has(c.said.join(" "), "approve deploy web production <commit>", "and says what to send");
+  },
   async notApprover() {
     const c = chat(["UADA"], { UADA: "Ada Lovelace" });
     await c.e.heard("C1", "2.0", "UBOB", "approve deploy web staging", true);
