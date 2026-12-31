@@ -132,10 +132,18 @@ _loki_dynvals() {
     *) printf '%s\\n' $spec ;;
   esac
 }
-# one candidate a line, so a name with a space stays one word; filenames mode adds the "/" after a directory (bash 4+)
+# one candidate a line, so a name with a space stays one word. bash 4+: filenames mode quotes it and adds the "/" after a directory.
+# bash 3.2 has no compopt, so the name is quoted here, unless the word already opens a quote.
 _loki_files() {
-  local f found=""
-  while IFS= read -r f; do COMPREPLY+=("$f"); found=1; done < <(compgen -f -- "$1")
+  local f q found="" raw=""
+  type compopt >/dev/null 2>&1 || case "$1" in \\"*|\\'*) ;; *) raw=1 ;; esac
+  while IFS= read -r f; do
+    if [ -n "$raw" ]; then
+      case "$f" in "~/"*) printf -v q '~/%q' "\${f#??}" ;; *) printf -v q '%q' "$f" ;; esac
+      f="$q"
+    fi
+    COMPREPLY+=("$f"); found=1
+  done < <(compgen -f -- "$1")
   [ -z "$found" ] || compopt -o filenames 2>/dev/null || true
 }
 _loki_complete() {

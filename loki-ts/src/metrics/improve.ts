@@ -11,7 +11,7 @@ import type { EventEnvelope } from "../engine10/types.ts";
 import type { RunFacts } from "../measures/stages.ts";
 import { LEGACY_BRANCHES_DIR, runsRoot } from "../commands/run_status.ts";
 import { repoName } from "../e10ext/repomemory.ts";
-import { repoRuns, storeDir } from "../util/repo_record.ts";
+import { isStrayRun, repoRuns, storeDir } from "../util/repo_record.ts";
 import { modelRank } from "../runner/model_rank.ts";
 import { receiptSealIntact } from "../runner/router/history_store.ts";
 import { homeLokiDir } from "../util/paths.ts";
@@ -161,8 +161,8 @@ export function recordOf(input: RunInput): ImproveRecord {
   };
 }
 
-/** Every run of a repository, wherever it worked, oldest first. */
-export const runsHere = (repoDir: string, env: NodeJS.ProcessEnv = process.env): { id: string; dir: string }[] => repoRuns(repoDir, dirname(runsRoot(env, repoDir)), env).filter((r) => r.id !== LEGACY_BRANCHES_DIR);
+/** Every run of a repository, wherever it worked, oldest first. A folder one run's session wrote under another run's id is left out. */
+export const runsHere = (repoDir: string, env: NodeJS.ProcessEnv = process.env): { id: string; dir: string }[] => repoRuns(repoDir, dirname(runsRoot(env, repoDir)), env).filter((r) => r.id !== LEGACY_BRANCHES_DIR && !isStrayRun(r.dir));
 /** The records of the newest run folders of a repository, newest first. Never throws. `since` keeps runs whose `at` is at or after it (a run with no time is kept). */
 export function recordsFor(repoDir: string, o: { limit?: number; since?: string | null } = {}): ImproveRecord[] {
   const limit = o.limit ?? improveWindow(), out: ImproveRecord[] = [];
