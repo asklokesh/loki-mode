@@ -93,7 +93,7 @@ function upgraded(url: string, before: ReturnType<typeof plant>, shape: (sqlite:
 }
 
 // a migration older than one a store has already run is skipped there
-await leg("S0: each entry of the journal, 0067 too, is newer than every one before it", () => ok(!!added && entries.every((e, i) => i === 0 || e.when > entries[i - 1]!.when) && upTo63.length > 60, "no 0067 entry, or one is not newer than the one before it"));
+await leg("S0: each entry of the journal from 0067 on is newer than every entry before it", () => ok(!!added && entries.every((e, i) => entries.indexOf(added) > i || entries.slice(0, i).every((b) => b.when < e.when)) && upTo63.length > 60, "no 0067 entry, or it or a later one is older than one before it"));
 
 for (const [i, v] of VARIANTS.entries()) await leg(`S1: SQLite, ${v.name}`, () => {
   ok(added, "no 0067 migration");

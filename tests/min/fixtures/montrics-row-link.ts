@@ -1,7 +1,7 @@
 import "./home-guard.ts";
-// An opened row of the Montrics rows dialog links to its pull request. The dialog alone, built with Bun and drawn in a browser whose every request is
+// An opened row of the Montrics rows dialog links to its pull request. The dialog alone, built with Bun with the Hub's own style sheets and drawn in a browser whose every request is
 // answered here: no server, no network. New file: control-montrics.ts asks the Hub and draws no dialog. Usage: bun montrics-row-link.ts <repo root> <scratch>
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { accountHome } from "./home-guard.ts";
 
@@ -10,18 +10,18 @@ const ui = join(ROOT, "packages/control-plane/ui");
 const say = (name: string, ok: boolean, got?: unknown): void => console.log(ok ? `PASS ${name}` : `FAIL ${name}: ${JSON.stringify(got)?.slice(0, 400)}`);
 
 const entry = join(T, "entry.js");
-writeFileSync(entry, `import { createElement } from ${JSON.stringify(join(ui, "node_modules/react/index.js"))};
+// The sheets main.tsx loads: they give the dialog its width. Without them it takes its width from its table, which takes its columns from the dialog's width, and never settles.
+writeFileSync(entry, `import ${JSON.stringify(join(ui, "src/styles/tokens.css"))};
+import ${JSON.stringify(join(ui, "src/styles/parts.css"))};
+import { createElement } from ${JSON.stringify(join(ui, "node_modules/react/index.js"))};
 import { createRoot } from ${JSON.stringify(join(ui, "node_modules/react-dom/client.js"))};
 import { MontricsRows } from ${JSON.stringify(join(ui, "src/components/MontricsRows.tsx"))};
 window.closes = 0;
 createRoot(document.getElementById("root")).render(createElement(MontricsRows, { address: "/v1/montrics/rows?measure=delivered", onClose: () => { window.closes++; } }));
 `);
-const built = await Bun.build({ entrypoints: [entry], target: "browser", define: { "process.env.NODE_ENV": '"production"' } });
+const built = await Bun.build({ entrypoints: [entry], target: "browser", external: ["/fonts/*"], define: { "process.env.NODE_ENV": '"production"' } });
 if (!built.success) { console.log(`FAIL the dialog does not build: ${built.logs.join("; ").slice(0, 400)}`); process.exit(1); }
-const js = await built.outputs.find((o) => o.path.endsWith(".js"))!.text();
-
-// The Hub's own stylesheets: they give the dialog its width. Without them it takes the width of its table, which reads the width of the dialog, and never settles.
-const css = ["tokens.css", "parts.css"].map((f) => readFileSync(join(ui, "src/styles", f), "utf8")).join("\n");
+const js = await built.outputs.find((o) => o.path.endsWith(".js"))!.text(), css = await built.outputs.find((o) => o.path.endsWith(".css"))!.text();
 
 const PR = "https://github.com/acme/api/pull/4";
 const row = (title: string, pr_url: string | null, more: Record<string, unknown> = {}) => ({ kind: "run", id: title, title, repo: "acme/api", result: "delivered",
@@ -47,8 +47,9 @@ try {
     await context.route("**/*", (route: any) => {
       const u = new URL(route.request().url());
       if (u.host !== "loki.test") return route.fulfill({ status: 200, contentType: "text/html", body: "" });
-      if (u.pathname === "/") return route.fulfill({ contentType: "text/html", body: `<!doctype html><style>${css}</style><div id="root"></div><script type="module" src="/app.js"></script>` });
+      if (u.pathname === "/") return route.fulfill({ contentType: "text/html", body: '<!doctype html><link rel="stylesheet" href="/app.css"><div id="root"></div><script type="module" src="/app.js"></script>' });
       if (u.pathname === "/app.js") return route.fulfill({ contentType: "text/javascript", body: js });
+      if (u.pathname === "/app.css") return route.fulfill({ contentType: "text/css", body: css });
       if (u.pathname === "/v1/montrics/rows") return route.fulfill({ contentType: "application/json", body: JSON.stringify(answer) });
       return route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
     });
