@@ -2678,6 +2678,18 @@ await leg("roles: a viewer does none of the acts, a member answers and decides, 
   t.close();
 });
 
+await leg("S4 receipt: the run page gets what was run before the label, the review among it, only from the sealed receipt, and no proof for a result that does not read proven", async () => {
+  const t = mk(), rv = await import(join(CP, "server/runs.ts")), { computeReceiptHash: hashOf } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
+  const body = { verdict: "VERIFIED", verified_by: { ran: ["vitest:a.test.ts", "review by claude"], proved_by: "a check that fails without the change" } }, sha = hashOf(body);
+  const { runDir } = repoFor(t, "sv", "w-by");
+  writeFileSync(join(runDir, "receipt.json"), JSON.stringify({ ...body, receipt_sha256: sha }));
+  await putPlus(t, "sv", "w-by", { repo: "acme/api", title: "By", verdict: "VERIFIED" }, [{ type: "receipt.sealed", data: { receipt_sha256: sha, verdict: "VERIFIED", signed: false, path: join(runDir, "receipt.json") } }]);
+  eq(rv.runDetail(t.db, "sv", "w-by").receipt.verified_by, { ran: body.verified_by.ran, proved_by: null }, "unsigned: what ran, no proof claimed");
+  writeFileSync(join(runDir, "receipt.json"), JSON.stringify({ ...body, verified_by: { ran: ["made up"], proved_by: "x" }, receipt_sha256: sha }));
+  eq(rv.runDetail(t.db, "sv", "w-by").receipt.verified_by, null, "a receipt that is not the sealed one is not quoted");
+  t.close();
+});
+
 await leg("S4 change: the files of a piece of work and the patch of one file come from git in its folder, masked and cut at 200 lines unless more are asked for; with no folder here there is no patch, and a path outside the change is refused", async () => {
   const t = mk();
   await put(t, "sd", "w-diff", { repo: "acme/api", title: "Paging", verdict: "FAILED" });
