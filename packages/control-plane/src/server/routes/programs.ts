@@ -39,6 +39,7 @@ import { acceptedGoalStart, assignedGoalOutcome, goalAssignmentProgress, goalPla
 import { inspectRetainedGoalOutput, receiverReviewCurrent, retainedGoalCheckouts, retainedDeliveryAuthority, writerReviewCurrent } from "./start.ts";
 import { isLoopbackHost } from "../auth.ts";
 import { actIds, personOf, readShipJournal, shipFile } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { switchOn } from "./switches.ts";
 import { completed } from "../../../../../loki-ts/src/ship/environments.ts";
 import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
 import type { localItemPin } from "./queue.ts";
@@ -51,7 +52,7 @@ import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/red
 import { parseRemote, recordDir, registeredCheckouts, repoId, withGate } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { liveRuns } from "../../../../../loki-ts/src/util/run_control.ts";
 import { readIntentRevisions } from "../../../../../loki-ts/src/util/steer.ts";
-import { consentWithdrawn, standingNow, startRight, tenantOf } from "../../db/tenancy.ts";
+import { consentWithdrawn, ownerOrg, standingNow, startRight, tenantOf } from "../../db/tenancy.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { deliveryRole, signsAs } from "./ship.ts";
 import { stoppedFor } from "../stopper.ts";
@@ -871,18 +872,23 @@ function bucketedGoal(goal: GoalFinishInput & { program_id: string; goal: string
 /** A signed deployment miss with no later passing window is still open, whether the last
  * reading is old or a rollback or new install has taken that reading off the page. */
 function openBreach(dir: string, path: string, rec: ProgramRecord): OpenBreach | undefined {
-  let watched: string | undefined;
+  let watched: { environment: string; key: ReturnType<typeof repoId> } | undefined;
   try {
     const state = planOutcomeState({ path, rec });
     if (state.state !== "confirmed" || !state.outcome.observer) return;
     const { id, observation: _state, measurement: _reading, ...agreement } = state.outcome, observer = state.outcome.observer;
-    watched = observer.environment;
     const repo = repoId(dir);
+    watched = { environment: observer.environment, key: repo };
     const open = outcomePredecessor(recordDir(repo, childEnv()), { scope: "deployment", repository: repo.key,
       target: observer.target, environment: observer.environment, goal_sha256: agreement.goal_sha256,
       expectation_sha256: id, observer: observer.public_key, agreement });
     return open && { miss: open.miss, opened_at: open.opened_at, environment: observer.environment };
-  } catch { return watched === undefined ? undefined : { miss: null, opened_at: "", environment: watched, unread: true }; }
+  } catch {
+    // the history also refuses an adjustment still to be reconciled, which was read: only a record that cannot be read is unread
+    if (!watched) return;
+    try { if (readShipJournal(recordDir(watched.key, childEnv())).complete) return; } catch { /* unreadable */ }
+    return { miss: null, opened_at: "", environment: watched.environment, unread: true };
+  }
 }
 
 function withoutCurrentOutcome(goal: GoalView): GoalView {
@@ -2357,11 +2363,14 @@ export function proposeOutcomeRepair(sqlite: Database, org: string, repo: string
     on conflict(id) do nothing`).run(id, org, repo, "Repair a missed outcome", "A signed reading missed its target", now, now);
   sqlite.query(`insert into signals (id, org_id, source, text, count, proposal_id, stand_in, at, key) values (?, ?, 'measured outcome', ?, 1, ?, 0, ?, ?)
     on conflict(id) do nothing`).run(`${org}|measured outcome|${example}`, org, text, id, now, "outcome-repair:" + example);
-  return true;
+  return (sqlite.query("select state from proposals where id = ?").get(id) as { state: string } | null)?.state === "proposed";
 }
 /** The open miss of one goal in a checkout on this machine, proposed as a repair. False when there is none, or it cannot be read. */
-export function proposeRepairOf(sqlite: Database, org: string, repo: string, dir: string, program: string): boolean {
+export function proposeRepairOf(sqlite: Database, db: Db, dir: string, program: string): boolean {
   try {
+    // accepting a proposal starts work in owner/name, and only where proposals are on
+    const repo = originSlug(dir), org = repo ? tenantOf(db, repo) || ownerOrg(db) : null;
+    if (!repo || !org || !switchOn(sqlite, org, "signals")) return false;
     const path = join(dir, ".loki", "milestones", program + ".json"), rec = JSON.parse(readFileSync(path, "utf8")) as ProgramRecord;
     return proposeOutcomeRepair(sqlite, org, repo, program, openBreach(dir, path, rec));
   } catch { return false; }

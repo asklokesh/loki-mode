@@ -985,8 +985,7 @@ function mountOutcomeCollection(ctx: RouteCtx): void {
         if (!got) continue;
         if (got.state === "admitted") {
           taken.add(`${dir}/${program}/${got.digest}`); refusedReadings.delete(`${repo}/${program}`);
-          const org = tenantOf(ctx.db, repo) || ownerOrg(ctx.db);
-          if (ctx.sqlite && org && proposeRepairOf(ctx.sqlite, org, repo, dir, program)) proposedRepairs.add(`${repo}/${program}`);
+          if (ctx.sqlite && proposeRepairOf(ctx.sqlite, ctx.db, dir, program)) proposedRepairs.add(`${repo}/${program}`);
           else proposedRepairs.delete(`${repo}/${program}`);
         }
         else refusedReadings.set(`${repo}/${program}`, got.say);

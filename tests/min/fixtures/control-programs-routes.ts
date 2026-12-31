@@ -443,6 +443,8 @@ await leg("P6e a miss is never read as past: an expired rehearsal, an unread his
     P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, { ...breach, unread: true })];
   eq([made, (db.query("select count(*) n from proposals").get() as { n: number }).n, (db.query("select text from signals").get() as { text: string }).text.includes(breach.miss)],
     [[true, true, false], 1, true], "one repair per miss, none from a history that cannot be read");
+  db.run("update proposals set state = 'rejected'");
+  eq(P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, breach), false, "a decided proposal is not offered again");
 });
 
 await leg("P6d an overdue reading waits for a new one without reading as missed, and a rehearsal reading says so", () => {
