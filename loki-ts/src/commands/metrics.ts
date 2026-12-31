@@ -17,6 +17,7 @@ const HELP = [
   "Usage: loki metrics [--from <day>] [--to <day>] [--days <n>] [--repo <owner/name>] [--json] [--csv] [--by model [--kind <kind>] [--agents [--write]]]",
   "",
   "The six numbers of Montrics: delivered, kept (reviewed or checked, and still standing), waiting on people, not delivered, time to delivered and spent.",
+  "The text report then says what was asked, where each of those pieces stands, and what came back.",
   "Times are UTC. With a Hub set (LOKI_CONTROL_URL) they are the Hub's; with none they are counted from this checkout's own runs and",
   "what its repository record last read of their pull requests; what only the Hub can answer is said to need it.",
   "  --days <n>      The last n days, today included (default 30)",
@@ -30,6 +31,7 @@ const HELP = [
   "  --agents        With --by model: one Claude Code agent for each kind of change where the record chose a model, printed",
   "  --write         With --agents: write them as .claude/agents/loki-<kind>.md; a file Loki did not write is left as it is",
   "",
+  "A weekly report: loki metrics --days 7",
   "loki metrics prometheus prints the Hub's Prometheus text (GET /v1/metrics).",
 ].join("\n");
 const NEEDS_HUB: readonly MeasureId[] = ["delivered", "kept", "time_to_delivered"];
@@ -95,6 +97,10 @@ async function agentsOf(a: LevelsAnswer, write: boolean, repoDir: string, env: N
   return 0;
 }
 
+/** What was asked and what came back, as the Hub's Metrics page says it. An empty text is not known, never 0. */
+interface Account { asked: Figure; stands: readonly { stand: string; n: number }[]; came_back: Figure }
+const accountLines = (a: Account): string[] => [`Asked: ${a.asked.text || "not measured"}`, ...a.stands.map((s) => `  ${s.n} ${s.stand}`), `Came back: ${a.came_back.text || "not measured"}`];
+
 const lines = (figs: readonly Figure[]): string[] => figs.flatMap((g) => [`${g.name}: ${g.text}`, ...(g.note ? [`  ${g.note}`] : [])]);
 
 /** Filtered here too, so a Hub that does not know ?kind= still answers only what was asked. */
@@ -156,11 +162,12 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
       const r = await fetchImpl(`${base}/v1/montrics${o.csv ? ".csv" : ""}?${q}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(15000) });
       if (!r.ok) { err(`loki metrics: the Hub answered ${r.status}${connectAgain(env, url, r.status)}`); return 1; }
       if (o.csv) { process.stdout.write(await r.text()); return 0; }
-      const page = (await r.json()) as { say: string; six: Figure[]; cost_per_delivered: string; cost_per_kept?: string; outside?: { decisions?: { wrong_approvals: { n: number; of: number }; wrong_holds: { n: number; of: number }; undecided: number } } };
+      const page = (await r.json()) as { say: string; six: Figure[]; cost_per_delivered: string; cost_per_kept?: string; account?: Account; outside?: { decisions?: { wrong_approvals: { n: number; of: number }; wrong_holds: { n: number; of: number }; undecided: number } } };
       if (o.json) { out(JSON.stringify(page, null, 2)); return 0; }
       out(page.say);
       out("");
       lines(page.six).forEach(out);
+      if (page.account) accountLines(page.account).forEach(out); // an older Hub sends none
       out(`Cost per delivered piece: ${page.cost_per_delivered}`);
       if (page.cost_per_kept) out(`Cost per such change: ${page.cost_per_kept}`); // an older Hub sends none
       const d = page.outside?.decisions, share = (x: { n: number; of: number }): string => (x.of ? `${x.n} of ${x.of}` : "not known");
