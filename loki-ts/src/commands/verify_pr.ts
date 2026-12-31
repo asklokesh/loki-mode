@@ -1840,6 +1840,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
       if (!ps.suites.includes(suite) || !ps.reported?.[suite])
         return np(`the merge no longer runs the reported package suite: ${suite}`);
     }
+    let quiet: VerifyPrResult | null = null; // a suite that names no test is returned only after every later suite has run: a red one outranks it
     for (const s of ps.suites) {
       const rep = ps.reported?.[s], pkg = ps.packages?.[s];
       const baseCmd = pkg ? pkg.base : rep ?? s;
@@ -1909,7 +1910,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
         }
         if (!rep) { // exit 0 with no report names no test, so it cannot say that the other tests still pass
           const silent = `other tests were not checked, so Loki does not know whether the change breaks one: the package suite passes and leaves no test report, because its test script is not one vitest or jest call (${s.replace(/`/g, "'")})`;
-          if (!unjudged) return np(silent);
+          if (!unjudged) { quiet ??= np(silent); continue; }
           if (!unjudged.includes(silent)) unjudged.push(silent);
           continue;
         }
@@ -1936,7 +1937,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
       const failing = sub.already.filter((f) => !f.load).map((f) => testCode(f.id)), unloadable = [...new Set(sub.already.filter((f) => f.load).map((f) => testCode(f.id.split(" > ")[0]!)))], first = failureLine(sub.already[0]?.message ?? "");
       res.notes.push(`package suite ${plain}: ${sub.already.length} failure(s) on the pull request already fail on the base commit (the same tests by name), so the pull request did not cause them${failing.length ? `; tests: ${few(failing)}` : ""}${unloadable.length ? `; files that could not load on either commit: ${few(unloadable, 10)}` : ""}${first ? ` (first failure: \`${first}\`)` : ""}`);
     }
-    return null;
+    return quiet;
   };
 
   type CheckedCommand = { cmd: string; required?: RequiredCases; observed?: (report: ParsedReport | null) => void;
