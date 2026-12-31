@@ -66,7 +66,7 @@ export function findBrowser(env: NodeJS.ProcessEnv = process.env): BrowserAnswer
 export const DRIVER_SOURCE: string = String.raw`// Loki's browser driver. Page text is data: it is never evaluated and never followed. Only the fixed expressions below run in a page.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -336,6 +336,24 @@ export async function open(browserPath, appUrl, o = {}) {
       return false;
     }
   };
+  // A dead process that nobody has collected yet still answers the signal above, and where process 1 collects slowly (a container without an init) that was
+  // over a second after every visit. Where /proc says what each one is, only a running one counts.
+  const running = () => {
+    if (!groupAlive()) return false;
+    try {
+      return readdirSync("/proc").some((d) => {
+        if (!/^\d+$/.test(d)) return false;
+        try {
+          const s = readFileSync("/proc/" + d + "/stat", "latin1"), f = s.slice(s.lastIndexOf(")") + 2).split(" ");
+          return f[2] === String(child.pid) && f[0] !== "Z" && f[0] !== "X";
+        } catch {
+          return false;
+        }
+      });
+    } catch {
+      return true;
+    }
+  };
   const onAbort = () => {
     if (child.pid) signalGroup("SIGKILL");
     die();
@@ -355,10 +373,11 @@ export async function open(browserPath, appUrl, o = {}) {
     closed = true;
     process.off("exit", onExit);
     if (o.signal) o.signal.removeEventListener("abort", onAbort);
+    // Ended at once, not asked to quit: its profile is a folder of its own that is removed next, so there is nothing to save, and a browser asked to quit
+    // takes its time about it after every visit.
     if (child.pid) {
-      signalGroup("SIGTERM");
-      for (let i = 0; i < 40 && groupAlive(); i++) await sleep(50);
-      if (groupAlive()) signalGroup("SIGKILL");
+      signalGroup("SIGKILL");
+      for (let i = 0; i < 200 && running(); i++) await sleep(10);
     }
     die();
     // Bun can keep the debugger pipes alive when the browser exits during the first write.

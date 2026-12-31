@@ -1710,11 +1710,10 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         // GAP-PODS: another repository's item runs from a folder of its own under this worker's .loki
         const place = itemPlace(d.lokiDir, item, brief, gitEnv);
         // A worker pod has no git identity, so a brief's new clone takes the account its git credential belongs to (the issue path's rule)
-        if (brief !== null && "cwd" in place) (await import("./issues_run.ts")).managedIdentity({ kind: "mirror", git: place.cwd, record: "" },
-          (a) => { // no gh on this machine is no identity, which the run says itself
-            try { const r = Bun.spawnSync(["gh", ...a], { env: gitEnv, stdout: "pipe", stderr: "ignore", timeout: 15_000 }); return { code: r.exitCode, out: String(r.stdout ?? "").trim() }; }
-            catch { return { code: 1, out: "" }; }
-          });
+        if (brief !== null && "cwd" in place) {
+          const ir = await import("./issues_run.ts");
+          ir.managedIdentity({ kind: "mirror", git: place.cwd, record: "" }, ir.ghAs(gitEnv)); // no identity is said by the run itself
+        }
         if ("fail" in place) {
           d.err(`loki queue ${name}: ${item.id} (${item.repo}): ${place.fail}\n`);
           try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/fail`, leased(token, epoch, { error: place.fail })); } catch { /* the lease expires */ }
@@ -2653,6 +2652,9 @@ export async function runQueue(args: readonly string[], inject?: Partial<QueueDe
       return queueClear(d);
     case "run":
       return queueRun(rest, d);
+    case "unhold": // only the Hub's work queue holds an item; without it this was "unknown subcommand" for a command the help lists
+      d.err("loki queue unhold: only the Hub's work queue holds items. Set LOKI_QUEUE=control with a Control Plane running, then run it again. Nothing was released.\n");
+      return 2;
     default: {
       if (sub === undefined || sub === "--help" || sub === "-h" || sub === "help") {
         d.err(QUEUE_USAGE);

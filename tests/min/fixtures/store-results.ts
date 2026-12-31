@@ -93,7 +93,7 @@ function upgraded(url: string, before: ReturnType<typeof plant>, shape: (sqlite:
 }
 
 // a migration older than one a store has already run is skipped there
-await leg("S0: 0067 is the newest entry of the journal", () => ok(!!added && entries.every((e) => e === added || e.when < added.when) && upTo63.length > 60, "no 0067 entry, or one is newer"));
+await leg("S0: each entry of the journal from 0067 on is newer than every entry before it", () => ok(!!added && entries.every((e, i) => entries.indexOf(added) > i || entries.slice(0, i).every((b) => b.when < e.when)) && upTo63.length > 60, "no 0067 entry, or it or a later one is older than one before it"));
 
 for (const [i, v] of VARIANTS.entries()) await leg(`S1: SQLite, ${v.name}`, () => {
   ok(added, "no 0067 migration");
@@ -144,7 +144,7 @@ await leg("N1: without the tables the package list, the drift answer and the cos
   const h = createApp({ dbPath: join(dir, "control.db"), answerDir: join(dir, "answers"), repoDir: dir, loopbackOnly: true, token });
   h.db.$client.exec("drop table cost_limits");
   const call = async (method: string, body?: unknown): Promise<{ status: number; json: any }> => {
-    const r = await h.app.fetch(new Request("http://127.0.0.1/v1/montrics/cost-limit", { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    const r = await h.app.fetch(new Request("http://127.0.0.1/v1/montrics/cost-limit", { method, headers: { host: "127.0.0.1", authorization: `Bearer ${token}`, "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), { requestIP: () => ({ address: "127.0.0.1" }) });
     return { status: r.status, json: await r.json() };
   };

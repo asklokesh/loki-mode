@@ -843,12 +843,15 @@ echo "    model scope e2e: haiku pin $HK1, sonnet pin $HK2, haiku pin with =1 $H
 
 # --- candidate 1: an issue run on claude gets its own rules constant, the prove-by-running block, the take-the-time and deliver-each lines, no time sentence,
 # and the small environment card; a text goal and LOKI_E10_PROVE_BY_RUNNING=0 keep today's brief (opencode gets the issue brief too since 9b9eab27ee). Prompts are what the stub session received.
+# The card names a server only when its programs are not already on PATH, so these runs get a PATH of their own: this machine's, without any directory that
+# holds a postgres program (fixtures/setup-ubuntu.sh puts /usr/lib/postgresql/*/bin first). Else the card rows fail, and the rows that expect no card prove nothing.
+C1_SYS_PATH="$(set -f; IFS=:; for d in $PATH; do [ -e "$d/initdb" ] || [ -e "$d/pg_ctl" ] || [ -e "$d/postgres" ] || printf '%s:' "$d"; done)"; C1_SYS_PATH="${C1_SYS_PATH%:}"
 c1_run() { # c1_run <name> <repo setup: none|pg> <start args...> -- [VAR=value...]: one stub run; sets C1P (implement prompt), C1PATH (implement PATH), C1PLANPATH, C1RUN
     local name="$1" setup="$2" d="$T/c1-$1"; shift 2; local args=(); while [ "$1" != "--" ]; do args+=("$1"); shift; done; shift
     make_repo "$d" 0
     if [ "$setup" = pg ]; then printf '{ "name": "svc", "dependencies": { "pg": "^8.11.0" } }\n' > "$d/package.json"; git -C "$d" add package.json; git -C "$d" commit -q -m "pg dependency"; fi
     rm -f "$d.prompt".* "$d.path" "$d.env"
-    run_loki_env "$d" "$d.stub.log" E2E_STUB_MODE=done E2E_STUB_PROMPT_LOG="$d.prompt" E2E_STUB_PATH_LOG="$d.path" E2E_STUB_ENV_LOG="$d.env" LOKI_E10_ENV_CARD_ROOTS="$T/fake-opt" "$@" -- "${args[@]}"
+    run_loki_env "$d" "$d.stub.log" E2E_STUB_MODE=done E2E_STUB_PROMPT_LOG="$d.prompt" E2E_STUB_PATH_LOG="$d.path" E2E_STUB_ENV_LOG="$d.env" LOKI_E10_ENV_CARD_ROOTS="$T/fake-opt" PATH="$T/bin:$FIX/bin:$C1_SYS_PATH" "$@" -- "${args[@]}"
     C1ENV="$(sed -n 's/^implement //p' "$d.env" 2>/dev/null)"; C1ENV="${C1ENV%%$'\n'*}"; C1PLANENV="$(sed -n 's/^plan //p' "$d.env" 2>/dev/null)"; C1PLANENV="${C1PLANENV%%$'\n'*}"
     C1P="$(cat "$d.prompt.implement0" 2>/dev/null)"; C1PATH="$(sed -n 's/^implement //p' "$d.path" 2>/dev/null | head -1)"; C1PLANPATH="$(sed -n 's/^plan //p' "$d.path" 2>/dev/null | head -1)"
     C1RUN="$(dirname "$(ls "$d"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")"
