@@ -739,7 +739,7 @@ ship_ci_conclusions() { # ship_ci_conclusions <sha>: one "<workflow>\t<conclusio
     for wf in ${LOKI_RELEASE_CI_WORKFLOWS:-}; do
         wf="$(printf '%s' "$wf" | sed 's/^ *//; s/ *$//')"
         [ -n "$wf" ] || continue
-        printf '%s\n' "$known" | grep -qixF -e "$wf" || continue # no such workflow in this repo
+        grep -qixF -e "$wf" <<<"$known" || continue # no such workflow in this repo
         out="$(cd "$ROOT_DIR" && ship_ci_tmo "$t" gh run list --workflow "$wf" --commit "$sha" --status completed --limit 1 --json conclusion,databaseId --jq '.[] | "\(.conclusion)\t\(.databaseId)"' 2>/dev/null)" || return 1
         printf '%s\t%s\n' "$wf" "${out:-norun}"
     done
