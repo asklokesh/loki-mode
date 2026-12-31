@@ -46,10 +46,10 @@ try {
   const clean = join(root, "clean");
   spawnSync("git", ["init", "-q", clean]);
   const hub = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ queue: [{ title: "Put the batch live", repo: "acme/api" }], total: 1, can: { answer: true } }) });
-  const up = await nowScreen(clean, null, { ...process.env, LOKI_CONTROL_URL: `http://127.0.0.1:${hub.port}` });
+  const up = await nowScreen(clean, null, { ...process.env, LOKI_CONTROL: "1", LOKI_CONTROL_URL: `http://127.0.0.1:${hub.port}` }); // the suite turns the Hub off (lib.sh)
   check("a decision that waits only on the Hub is on the screen, with its page", up.includes("Put the batch live") && up.includes("#needs/answer") && !up.includes("Nothing needs you"), up);
   await hub.stop(true);
-  const down = await nowScreen(clean, null, { ...process.env, LOKI_CONTROL_URL: "http://127.0.0.1:9" });
+  const down = await nowScreen(clean, null, { ...process.env, LOKI_CONTROL: "1", LOKI_CONTROL_URL: "http://127.0.0.1:9" });
   check("a Hub that does not answer is unknown", down.includes("unknown") && !down.includes("Nothing needs you."), down);
 } finally {
   rmSync(root, { recursive: true, force: true });
