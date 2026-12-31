@@ -154,13 +154,14 @@ async function tellPaymentIncidents(db: Db, env: NodeJS.ProcessEnv): Promise<voi
   if (!sqlite.query("select 1 from org_switches where name = 'signals' and state = 'on'").get()) return;
   const seen = new Set<string>();
   const folders = sqlite.query("select realpath from local_repos order by realpath").all() as { realpath: string }[];
-  for (const { realpath } of folders) {
+  // side by side, as below: one silent channel does not hold up the next repository
+  await Promise.all(folders.map(async ({ realpath }) => {
     try {
       const { key } = repoId(realpath);
-      if (seen.has(key) || !key.startsWith("github.com/")) continue;
+      if (seen.has(key) || !key.startsWith("github.com/")) return;
       seen.add(key);
       const repo = key.slice("github.com/".length), org = assignedTenant(db, repo); // a lookup that fails sends nothing
-      if (!switchOn(sqlite, org, "signals")) continue;
+      if (!switchOn(sqlite, org, "signals")) return;
       const orgKey = org || (ownerOrg(db) ?? "");
       await Promise.all(paymentIncidents(recordDir(key), key).filter((row) => !row.recovered_at).map((row) => {
         const id = `incident:payment:${row.id}:${row.returns ?? 0}`;
@@ -177,7 +178,7 @@ async function tellPaymentIncidents(db: Db, env: NodeJS.ProcessEnv): Promise<voi
     } catch (e) {
       process.stderr.write(`loki-control: the payment incidents of ${realpath} could not be told: ${e instanceof Error ? e.message : String(e)}\n`);
     }
-  }
+  }));
 }
 
 /** A change of an incident older than this is old news: no follow-up is sent for it. */
@@ -186,14 +187,14 @@ const FOLLOWUP_NEWS_MS = 86_400_000;
  *  notice is told once when the Hub no longer shows it so: reported or confirmed well, work started on it, or set aside. The title, the reason and every
  *  signal text of an incident come from outside and are not sent. A stop does not hold it back. */
 export async function tellIncidents(db: Db, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await tellPaymentIncidents(db, env);
   const sqlite = db.$client;
   // the time of the change itself, not updated_at, which every later signal of an incident moves
   const since = new Date(Date.now() - FOLLOWUP_NEWS_MS).toISOString();
   const rows = sqlite.query("select id, org_id, repo, cause, at, state, well_at, well_say, decided_at from proposals where kind = 'incident' and (state = 'proposed' or decided_at >= ? or well_at >= ?)")
     .all(since, since) as { id: string; org_id: string; repo: string | null; cause: string | null; at: string; state: string; well_at: string | null; well_say: string | null; decided_at: string | null }[];
   // side by side, so one silent channel does not hold up the next incident
-  await Promise.all(rows.map(async (p) => {
+  // payment incidents go beside them, and the pass ends only when every send has: the database is released after it
+  const told = await Promise.allSettled([tellPaymentIncidents(db, env), ...rows.map(async (p) => {
     try {
       if (!switchOn(sqlite, p.org_id || null, "signals")) return;
       const orgKey = p.org_id || (ownerOrg(db) ?? "");
@@ -234,7 +235,9 @@ export async function tellIncidents(db: Db, env: NodeJS.ProcessEnv = process.env
     } catch (e) {
       process.stderr.write(`loki-control: the notice for incident ${p.id} could not be sent: ${e instanceof Error ? e.message : String(e)}\n`);
     }
-  }));
+  })]);
+  const failed = told.find((t) => t.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 export interface QuestionState { state: "waiting" | "answered" | "gone"; by: string | null; at: string | null; say: string }
