@@ -34,7 +34,7 @@
 #            "not run here"; a failing setup is NOT PROVEN and teardown runs; a script that passes on base is not evidence; no script and a timeout are
 #            NOT PROVEN with the PR kept; a port held before setup is "port was not ours"; SIGINT during an ask leaves no recorded id alive and a resume reuses
 #            the prover's files; the harness stops a recorded id teardown forgot; the prover's brief has the issue and the fixed list, not the implementer's
-#            reply; its cost is in run.completed; the PR table comes first; a text goal, opencode and the opt-out never meet the stage. Data the
+#            reply; its cost is in run.completed; the PR table comes first; a text goal and the opt-out never meet the stage. Data the
 #            prover's own runs left never reaches the harness's clean pass. Repair (LOKI_E10_PROVE_REPAIR): two resumes that fix nothing leave
 #            NOT PROVEN; one that fixes the ask gives VERIFIED; =0 sends nothing back.
 #   milestones: `loki start prd.md` on a two-milestone PRD in a folder with no remote runs each milestone as its own local run, in order, the
@@ -365,8 +365,8 @@ print(" ".join(sorted("%s:%s" % (e["stage"], e["type"].split(".")[1]) for e in e
 # 2026-12-24: the hash is 802beefce2f7be9b and the receipt key set gained reading (13.80.0). Measured by comparing this leg's kept brief on 13.59.0 (9f6429b6d1b154e6 there) with today's:
 # the difference is the line about .loki-knowledge/ (13.76.0) and the lines that say what Loki itself runs after the session (13.70.0), nothing else.
 # RUNS-APP: every pin here gained the implement key product_run; the full brief gained the RUN_PRODUCT_RULE line (802beefce2f7be9b and d2a00a3040d2c4f5 before; the two briefs differ by that line only) and the thin one the report sentence.
-# 2026-12-31: the hash is 71df9cb9012c696e since b297cda3 (#1086): an issue with no error, path or identifier is now searched by its first words (features/issue_preflight.ts), so this
-# stub gh gives two more UNKNOWN lines (pull request search, issue search). Measured by diffing the kept brief with one built at b297cda3^ (c11f2a37d035a25b there): those two lines, nothing else.
+# 2026-12-31: the hash was c11f2a37d035a25b. b297cda36e (#1086) searches a vague issue's own first words for prior art; the stub gh answers no search, so the
+# brief gains two UNKNOWN search lines. Measured: the kept brief with those two lines removed hashes to the old pin (the same for both BARE-SESSION D9 pins below).
 W3="$T/whole-sig"; make_repo "$W3" 0
 LOKI_E10_PROVE=0 LOKI_E10_PROVE_BY_RUNNING=0 LOKI_E10_ISSUE_ACCEPTANCE=0 E2E_STUB_MODE=done run_loki "$W3" "$T/whole-sig-stub.log" start acme/search#24 --no-pr --max-cost 5
 cp "$(dirname "$(ls "$W3"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)")/implement-brief.txt" "${S1B_KEEP:-/dev/null}" 2>/dev/null # S1B_KEEP=<file>: keep the brief the hash is taken from (for a diff when the pin moves)
@@ -819,8 +819,7 @@ run_loki_env() { # run_loki_env <repo> <log> <VAR=value...> -- <args...>: run_lo
 # and implement key sets and the normalized implement brief's hash; the pins were taken on the unmodified d4de2714f tree, the thin one again on 4da1b18e72 (the same on 9006432a47) after the stub learned the thin route's own sessions in bce8476ee6. Plant: e10ext/context.ts
 # THIN_AUTHOR_TESTS_LINE drops its last sentence (the thin pin moves, rebuild dist). Taken again 2026-12-24: the receipt key reading; both briefs say what Loki runs after the
 # session (13.70.0); the full one also has the exit code sentence of the proof script (13.48.0), the loki_measure lines (13.71.0) and the .loki-knowledge/ line (13.76.0).
-# 2026-12-31: thin 688d2a68deb17562 to c52c47d8a5c114c8 and full a566c7b77bd62622 to 4bad3b13b786e666 since b297cda3 (#1086, the word searches of a vague issue): each kept brief differs
-# from the one built at b297cda3^ (which gives the old hashes) by the two UNKNOWN search lines only.
+# 2026-12-31: both brief hashes moved for the two search lines of b297cda36e (see the S1b pin above).
 bare_sig() { # bare_sig <name> <issue> <VAR=value...>: one issue run on the stub; prints its signature
     local name="$1" issue="$2"; shift 2; local d="$T/bs-$name"; make_repo "$d" 0
     run_loki_env "$d" "$T/bs-$name-stub.log" E2E_STUB_MODE=done "$@" -- start "acme/search#$issue" --no-pr --max-cost 5
@@ -843,7 +842,7 @@ echo "    model scope e2e: haiku pin $HK1, sonnet pin $HK2, haiku pin with =1 $H
 [ "$HK3" = "no/0" ] && ok "whole-first model scope e2e: LOKI_ISSUE_WHOLE_FIRST=1 runs the epic whole on Haiku" || bad "whole-first: =1 on Haiku gave split/epic $HK3 (want no/0)"
 
 # --- candidate 1: an issue run on claude gets its own rules constant, the prove-by-running block, the take-the-time and deliver-each lines, no time sentence,
-# and the small environment card; a text goal and LOKI_E10_PROVE_BY_RUNNING=0 keep today's brief (opencode gets the issue-run block since 9b9eab27). Prompts are what the stub session received.
+# and the small environment card; a text goal and LOKI_E10_PROVE_BY_RUNNING=0 keep today's brief (opencode gets the issue brief too since 9b9eab27ee). Prompts are what the stub session received.
 c1_run() { # c1_run <name> <repo setup: none|pg> <start args...> -- [VAR=value...]: one stub run; sets C1P (implement prompt), C1PATH (implement PATH), C1PLANPATH, C1RUN
     local name="$1" setup="$2" d="$T/c1-$1"; shift 2; local args=(); while [ "$1" != "--" ]; do args+=("$1"); shift; done; shift
     make_repo "$d" 0
@@ -918,9 +917,9 @@ const evs = [], ctx = (repoDir) => ({ repoDir, runDir: process.env.T + "/c1-unit
 const env = { PATH: "/usr/bin:/bin", LOKI_E10_ENV_CARD_ROOTS: process.env.T + "/fake-opt" };
 const errCard = st.envCard(ctx(process.env.T + "/no-such-repo"), env);
 const onPath = st.detectServiceBinaries(["redis"], { PATH: process.env.T + "/fake-opt/redis/bin" }, [process.env.T + "/fake-opt"]);
-console.log([errCard === null, onPath.length === 1 && onPath[0].on_path === true && st.envCardLine(onPath) === null, c.proveByRunningBlock("opencode", "issue") === c.proveByRunningBlock("claude", "issue") && c.proveByRunningBlock("opencode", "issue") !== "", c.proveByRunningBlock("claude", "text") === "", c.fixedRules({}, false) === c.FIXED_RULES].join(" "));
+console.log([errCard === null, onPath.length === 1 && onPath[0].on_path === true && st.envCardLine(onPath) === null, c.proveByRunningBlock("opencode", "issue") !== "" && c.proveByRunningBlock("opencode", "issue") === c.proveByRunningBlock("claude", "issue"), c.proveByRunningBlock("claude", "text") === "", c.fixedRules({}, false) === c.FIXED_RULES].join(" "));
 ' 2>&1)"
-[ "$C1U" = "true true true true true" ] && ok "candidate 1 unit: a detection error gives no card and never throws; a service already on PATH adds no line; an opencode issue run gets the same block as claude (9b9eab27, types.ts issueRunBrief) and a text goal off the work road none; non-issue rules are today's constant" || bad "candidate 1 unit gave: $C1U"
+[ "$C1U" = "true true true true true" ] && ok "candidate 1 unit: a detection error gives no card and never throws; a service already on PATH adds no line; opencode gets the same issue block as claude (9b9eab27ee) and a text goal off the work road gets none; non-issue rules are today's constant" || bad "candidate 1 unit gave: $C1U"
 # --- NO PLAN SESSION: planStage.run on a fake context. An issue in prose and one with its own list are skipped with their reasons, the list is still shown as the
 # card, and a large issue is planned. With no plan the lines a prose issue is judged on fall to its title line (labelAsks source "title"), where a plan output
 # gives "plan"; the docs say so. Plant: plan.ts: drop `ownList ||` from skip (the list row reads the size reason).
@@ -996,7 +995,7 @@ console.log([r.status, r.reason, p ? p.source + ":" + p.lines.map((l) => l.check
     || bad "Release B promise list gave: $PRM"
 # --- RELEASE B2 (written, not run): the promise list is the run's lines on every road. fallbackLines returns promise.json's lines first (a line written as
 # not checkable keeps its mark, so it reads not checked and holds the run), labelAsks hands them to the proof loop and seal, the title line is used only
-# when no list exists, and every text task on every provider takes the work road except the opt-outs (RELEASE A: a large spec too).
+# when no list exists, and every text task takes the work road on every provider (9b9eab27ee) except under the opt-outs (RELEASE A: a large spec too).
 # Plants: (B2-1) fallbackLines skips promiseLines (the first row reads source title); (B2-2) workRoad keeps the 600-character gate (the road row starts false);
 # (B2-3) promiseLines drops the not-checkable mark (the second line lacks it).
 B2L="$(ROOT="$ROOT" T="$T" bun --no-env-file --config=/dev/null -e '
@@ -1010,7 +1009,7 @@ console.log([la.source, la.asks.join(" / "), pr.fallbackLines(undefined, intake,
   [sv.workRoad("fix the typo in README", o, {}), sv.workRoad("x", { ...o, provider: "opencode" }, {}), sv.workRoad("x", o, { LOKI_E10_ONE_ROAD: "0" }), sv.workRoad(process.env.EPIC_TITLE + "\n\n" + process.env.EPIC_BODY, o, {})].join(",")].join("|"));
 ' 2>&1)"
 [ "$B2L" = "promise|GET /api/providers lists every provider / The settings page feels coherent (not checkable as written)|title|true,true,false,true" ] \
-    && ok "Release B2: the promise list is the run's lines (the not-checkable one marked), the title line only when no list exists; a short prose task and (RELEASE A) a large spec take the work road on every provider, the opt-out does not" \
+    && ok "Release B2: the promise list is the run's lines (the not-checkable one marked), the title line only when no list exists; a short prose task, the same on another provider (9b9eab27ee) and (RELEASE A) a large spec take the work road, the opt-out does not" \
     || bad "Release B2 lines gave: $B2L"
 # --- RELEASE A ASK ONCE (part 2): the five legs the plan asks for, four of them here on the stubbed judge (no model call; ASK5 is a stub run in
 # engine10-e2e-stub.sh). ASK1 a vague one-line goal shows its assumption (brief, pull request) and takes the thin route on its stated line; ASK2 an attended
@@ -1450,14 +1449,14 @@ console.log([m.headVerdict(p, "1", 2).reason, m.headVerdict(p, "2", 2).result, D
 pvhp="$(cat "$PVH/hang.pid" 2>/dev/null)"
 [ "$pvh" = "timed out after 2s | proved | fast | true:a process proven the pass's listens on it | proved | true | false" ] && [ -n "$pvhp" ] && ! kill -0 "$pvhp" 2>/dev/null && [ "$(cat "$PVH/td.log" 2>/dev/null)" = teardown ] \
     && ok "prove harness: a hung script is killed at its limit, the next ask still runs, teardown runs and its child (by recorded id) is gone; a recorded listener in its own session is accepted, and the id teardown forgot is stopped by the harness" || { bad "prove harness: '$pvh'; hang child '${pvhp}' alive $(kill -0 "$pvhp" 2>/dev/null && echo yes || echo no); teardown '$(cat "$PVH/td.log" 2>/dev/null)'"; [ -n "$pvhp" ] && kill -TERM "$pvhp" 2>/dev/null; }
-# Scope: every provider, and a text goal and LOKI_E10_PROVE=0 never meet the stage (the issue-run no-loss signature runs under the opt-out; the text-goal one is in scope-and-fix.sh).
+# Scope: an issue run on any provider meets the stage; a text goal and LOKI_E10_PROVE=0 never do (the issue-run no-loss signature runs under the opt-out; the text-goal one is in scope-and-fix.sh).
 pvsc="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const m = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/prove.ts");
 const o = (source) => ({ intake: { source }, implement: { exit: "done" } });
 const at = (p, s, env = {}) => [m.proveApplies(p, o(s), env), m.proveNotes(p, o(s), env).length, Object.keys(m.proveReceiptBlock(o(s))).length].join("/");
 console.log([at("claude", "issue", { LOKI_E10_PROVE: "1" }), at("claude", "text", { LOKI_E10_PROVE: "1" }), at("opencode", "issue", { LOKI_E10_PROVE: "1" }), at("claude", "issue", { LOKI_E10_PROVE: "0" }), at("claude", "issue", {})].join(" "));' 2>&1)"
 [ "$pvsc" = "true/1/0 false/0/0 true/1/0 false/0/0 false/0/0" ] \
-    && ok "prove scope: off by default; with LOKI_E10_PROVE=1 an issue run on claude needs the stage's record (no record caps it); an issue run on opencode needs it too; a text goal, =0 and unset get no stage, no note and no receipt key" || bad "prove scope: $pvsc"
+    && ok "prove scope: off by default; with LOKI_E10_PROVE=1 an issue run on claude or opencode needs the stage's record (no record caps it); a text goal, =0 and unset get no stage, no note and no receipt key" || bad "prove scope: $pvsc"
 # The base commit still counts after the first pass: an ask that passes there stays unproved when a later run passes on head again, an ask first proved by a
 # later run is run on base then, and a resumed run keeps the notes of the run that listed the asks. Plants: recheckProve reads a.reason again; drops
 # againstBase; prover.done written without notes.
@@ -2053,6 +2052,8 @@ git config --global user.useConfigOnly true
 cat > "$T/one.mjs" <<'JS'
 const ir = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts");
 const { receiptSha256 } = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/seal.ts");
+const { sealedWallCopy, sealedWallDir } = await import(process.env.ROOT + "/loki-ts/src/util/check_result.ts");
+const { createHash } = await import("node:crypto");
 const { mkdirSync, writeFileSync, readFileSync, appendFileSync, unlinkSync } = await import("node:fs");
 const { spawnSync } = await import("node:child_process");
 const g = (dir, ...a) => { const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgSign=false", ...a], { cwd: dir, encoding: "utf8" }); return r.stdout.trim(); };
@@ -2078,6 +2079,15 @@ const scen = async (tag, slices, edit, opt = {}) => {
     g(wt, "add", "-A", "--", "."); g(wt, "commit", "-q", "-m", "slice " + id); // .loki/ is ignored by the fixture's .gitignore
     const rd = wt + "/.loki/runs/" + runId; mkdirSync(rd, { recursive: true });
     const body = { schema: "loki.v10.receipt/1", run_id: runId, verdict: "VERIFIED", not_proven: [], proof: JSON.parse(process.env.SHOWN_PROOF) };
+    if (!opt.noWall) { // each slice seals one Wall, which the combine reruns
+      const rel = "wall_" + id + ".test.ts", text = "// wall " + id + "\n";
+      mkdirSync(sealedWallDir(rd), { recursive: true }); writeFileSync(sealedWallCopy(rd, rel), text);
+      body.wall = { files: [{ path: wt + "/" + rel, sha256: createHash("sha256").update(text).digest("hex"), runner: "bun" }] };
+    }
+    if (opt.move && n === 1) { // the pull request target moves on while the slices run
+      const other = base + "/other";
+      g(base, "clone", "-q", origin, other); appendFileSync(other + "/" + opt.move, "export const theirs = 1;\n"); g(other, "add", "-A"); g(other, "commit", "-q", "-m", "target moved"); g(other, "push", "-q", "origin", "main");
+    }
     writeFileSync(rd + "/receipt.json", JSON.stringify({ ...body, receipt_sha256: receiptSha256(body) }, null, 2));
     const pr = o.pr ? "PR: https://github.com/acme/search/pull/" + (40 + n) : opt.earlyPr === id ? "PR: https://github.com/acme/search/pull/39" : "";
     return { rc: 0, output: pr, verdict: "VERIFIED", costUsd: 0.1, runId };
@@ -2090,7 +2100,7 @@ const scen = async (tag, slices, edit, opt = {}) => {
       resolve: async ({ cwd, files }) => { if (opt.fix) for (const f of files) writeFileSync(cwd + "/" + f, readFileSync(cwd + "/" + f, "utf8").split("\n").filter((l) => !/^(<{7}|={7}|>{7})/.test(l)).join("\n")); return { usd: 0.05 }; },
       gh: (a) => { gh.push(a.join(" ")); return { rc: 0, stdout: opt.ghOut?.(a) ?? "", stderr: "" }; },
       ...(opt.push ? { push: opt.push } : {}),
-      runTests: async (d, refs) => refs.map(() => ({ pass: 1, fail: opt.red && !d.endsWith("/base") ? 1 : 0, not_run: 0 })), // G: red on the combined tree only
+      runTests: async (d, refs) => refs.map((x) => ({ pass: 1, fail: (opt.red && !d.endsWith("/base") && !x.path.startsWith("wall_")) || (opt.mergeRed && d.endsWith("/merge")) ? 1 : 0, not_run: 0 })), // G: red on the combined tree only; V: red on the merge only
       impacted: () => (opt.red ? [{ runner: "bun", path: "calc.test.ts" }] : []),
     },
   } });
@@ -2103,6 +2113,7 @@ const scen = async (tag, slices, edit, opt = {}) => {
   try { const r = JSON.parse(readFileSync(runDir + "/combined/seal/receipt.json", "utf8")); rec = r.verdict + " " + r.group.units.map((u) => u.unit_id + "=" + u.verdict).join(","); } catch {}
   try { const b = readFileSync(runDir + "/combined/pr-body.md", "utf8"); bodyS = [...b.matchAll(/^### (s\d+):/gm)].map((m) => m[1]).join(",") + (/^## Combined proof$/m.test(b) ? " proof" : "") + (/^Cost: /m.test(b) ? " cost" : "") + (/^Not proven: nothing\.$/m.test(b) ? " np" : "") + (/^Closes acme\/search#24$/m.test(b) ? " closes" : "") + (/^## Earlier pull requests$/m.test(b) ? " earlier[" + [...b.slice(b.indexOf("## Earlier pull requests")).matchAll(/\/pull\/(\d+)/g)].map((m) => m[1]).join(",") + (/please close them yourself\.$/m.test(b) ? "] ask" : "]") : ""); } catch {}
   console.log(tag + "  receipt " + rec + " | body " + bodyS);
+  try { const m = JSON.parse(readFileSync(runDir + "/combined/seal/receipt.json", "utf8")).merge_check; console.log(tag + "  merge " + m.state + " " + m.result + " " + (m.target_sha === g(origin, "rev-parse", "main")) + " " + m.head.length); } catch {}
   for (const l of block) console.log(tag + "  " + l);
   for (const l of L.filter((l) => /resolve session|opens its own PR|already exists on the origin/.test(l))) console.log(tag + "  say " + l);
   if (opt.refs) console.log(tag + "  refs origin[" + g(origin, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").join(",") + "] local[" + g(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/loki/24-combined*").split("\n").join(",") + "] head=" + g(repo, "rev-parse", "--abbrev-ref", "HEAD") + " subj[" + g(repo, "log", "--reverse", "--format=%s", "main..loki/24-combined").split("\n").join("|") + "]");
@@ -2157,6 +2168,11 @@ await scen("Q", two, ab, {
 });
 console.log("Q  pushes " + pushesQ.join(","));
 await scen("N", two, ab, { noPr: true, refs: true });
+// S: no slice sealed a Wall and no test is impacted, so nothing ran on the combined tree. T, U, V: the target moved: a conflict, a sound merge, a Wall red on it.
+await scen("S", two, ab, { noWall: true });
+await scen("T", two, ab, { move: "a.ts" });
+await scen("U", two, ab, { move: "calc.ts" });
+await scen("V", two, ab, { move: "calc.ts", mergeRed: true });
 const ep = await import(process.env.ROOT + "/loki-ts/src/commands/issues_epic.ts");
 const nine = JSON.stringify({ slices: Array.from({ length: 9 }, (_, i) => sl("s" + (i + 1), [], [])) });
 console.log("M " + [ep.maxSlices({}), ep.maxSlices({ LOKI_SPLIT_MAX_SLICES: "12" }), ep.maxSlices({ LOKI_SPLIT_MAX_SLICES: "1" }), ep.maxSlices({ LOKI_SPLIT_MAX_SLICES: "x" }), ep.maxSlices({ LOKI_SPLIT_MAX_SLICES: "99" })].join(" ")
@@ -2195,6 +2211,12 @@ oneh H | grep -q '^H rc0 prs1 lines[1-8] commits\[s1: part s1|s2: part s2|s3: pa
     && ok "one pr: an 8-slice split (LOKI_SPLIT_MAX_SLICES default 8: two 3-deep chains and two roots) runs and ends in 1 PR with 8 commits" || bad "one pr: case H wrong: $(oneh H)"
 oneh I | grep -q '^I rc0 prs5 lines8 ' && oneb I | grep -Eq '^I  PR: +\(\+4 more, one per slice; listed in the epic tree above\)$' \
     && ok "one pr: 8 slices all falling back print 4 PR URLs and a count line, so the block stays at 8 lines" || bad "one pr: case I wrong: $(oneh I)"
+oneb S | grep -q '^S  receipt NOT_PROVEN ' && grep -q 'combined: slice s1 has no sealed Wall rerun on the combined tree' "$T/one/S/repo/.loki/runs/e10-epic/combined/pr-body.md" && grep -q '^- combined: no test ran on the combined tree$' "$T/one/S/repo/.loki/runs/e10-epic/combined/pr-body.md" \
+    && ok "one pr: a combined tree on which nothing ran reads NOT PROVEN and says which slice had no Wall" || bad "one pr: case S wrong: $(oneb S)"
+oneb T | grep -q '^T  receipt NOT_PROVEN ' && oneb T | grep -q '^T  merge conflict not_run true 40$' && grep -q '^- combined: does not merge into main: conflicts in a.ts$' "$T/one/T/repo/.loki/runs/e10-epic/combined/pr-body.md" \
+    && oneb U | grep -q '^U  receipt VERIFIED ' && oneb U | grep -q '^U  merge clean pass true 40$' \
+    && oneb V | grep -q '^V  receipt NOT_PROVEN ' && oneb V | grep -q '^V  merge clean fail true 40$' \
+    && ok "one pr: a moved target is merged before the label: a conflict or a red merge holds it, a sound merge is recorded with both commits" || bad "one pr: cases T U V wrong: $(oneb T); $(oneb U); $(oneb V)"
 grep -q '^M 8 12 8 8 99 p9=false/true brief=true note=true$' <<< "$ONE" \
     && ok "split cap: LOKI_SPLIT_MAX_SLICES defaults to 8 (12 and 99 honored as given, 1 and x ignored; no 32 clamp, #827); 9 slices are refused by default and accepted at 9; the brief and re-ask name 8" || bad "split cap wrong: $(printf '%s\n' "$ONE" | grep '^M ')"
 oneh J | grep -q '^J rc0 prs1 lines[1-8] commits\[earlier run\] ' && oneb J | grep -Eq '^J  PR: +local:///.+#loki/24-combined-epic$' && oneb J | grep -Eq '^J  Combined: +2 slices in one PR on loki/24-combined-epic$' \
@@ -2411,10 +2433,11 @@ const heading = ic.issueAcceptance("Fix search\n\n**Acceptance criteria**\n- res
 const plainHead = ic.issueAcceptance("Fix\n\nAcceptance criteria:\n1. one works\n2) two works\n- [x] already done\n## Other\n- not an ask");
 const none = ic.issueAcceptance("Fix the off-by-one in paginate()\n\n- it drops the last item\n- see #12");
 const attest = ic.issueAcceptance("Fix\n- [ ] alpha works\n- [x] beta\n- [ ] I have searched existing issues");
-console.log([fl.length, JSON.stringify(fl), JSON.stringify(heading), JSON.stringify(plainHead), JSON.stringify(none), JSON.stringify(attest)].join(" | "));
+const nested = ic.issueAcceptance("Fix\n\n## Acceptance criteria\n### Backend\n- ranks results\n  across every field\n\n  trailing prose\n### Out of scope\n- not this\n### Future work\n- nor this\n### Frontend\n- shows the rank\n## Notes\n- not an ask");
+console.log([fl.length, JSON.stringify(fl), JSON.stringify(heading), JSON.stringify(plainHead), JSON.stringify(none), JSON.stringify(attest), JSON.stringify(nested)].join(" | "));
 ' 2>&1)"
-WIA='9 | ["Implement PostgreSQL full-text search with ranking","Create advanced filter query builder","Add filter template save/load functionality","Implement search history tracking","Build faceted search UI","Create search analytics dashboard","Add comprehensive search tests","Document search query syntax","Optimize search performance for large datasets"] | ["results are ranked","an empty query returns nothing"] | ["one works","two works"] | [] | ["alpha works"]'
-[ "$IA" = "$WIA" ] && ok "issue acceptance: FireLater#24 gives its nine lines verbatim, in order; a bold or plain Acceptance criteria heading without checkboxes is read; no list gives none; checked boxes and attestations are left out" \
+WIA='9 | ["Implement PostgreSQL full-text search with ranking","Create advanced filter query builder","Add filter template save/load functionality","Implement search history tracking","Build faceted search UI","Create search analytics dashboard","Add comprehensive search tests","Document search query syntax","Optimize search performance for large datasets"] | ["results are ranked","an empty query returns nothing"] | ["one works","two works"] | [] | ["alpha works"] | ["ranks results across every field","shows the rank"]'
+[ "$IA" = "$WIA" ] && ok "issue acceptance: FireLater#24 gives its nine lines verbatim, in order; a bold or plain Acceptance criteria heading without checkboxes is read; no list gives none; checked boxes and attestations are left out; a subsection of the list is read, a wrapped item stays whole, an out of scope subsection and the next section are not" \
     || bad "issue acceptance gave: $IA"
 
 # #688 PLAN-SCOPE: with the issue's own acceptance lines the plan may not scope any of them out. The brief swaps the optional "Out of scope:"
@@ -3107,7 +3130,7 @@ if (process.env.PD_CHILD === "kill") { // FL6, the child: part b's post-merge ch
   f.push("FL1 " + [r.rc, run.peak, /up to 2 parts ran side by side/.test(r.out), part(q, "a").state, part(q, "b").state, JSON.stringify(part(q, "a").write_scope), merges, gok(R, "cat-file", "-e", ref + ":a.txt") && gok(R, "cat-file", "-e", ref + ":b.txt"),
     q.acceptance.map((l) => l.id + ":" + l.state + ":" + (l.proven_on ? "tree" : "none")).join(","), untouched(R, head), !gok(R, "show-ref", "--verify", "-q", "refs/heads/" + part(q, "a").branch) || !fs.existsSync(part(q, "a").worktree), q.wanted, /^Outcome: +VERIFIED$/m.test(r.out)].join(" ")); }
 
-// Only a verified completion of an explicitly scoped single-repo goal seals its expectation. An agreement that cannot be read holds before any planning.
+// Only a verified completion of an explicitly scoped single-repo goal seals its expectation.
 for (const mode of ["agreed", "invalid", "missing", "held"]) {
   const R = repo("fl-outcome-" + mode), goal = "single repository outcome " + mode;
   const p = rg.openProgram(R, goal), input = path.join(R, ".loki", "operator-agreement.json");
@@ -3131,8 +3154,7 @@ for (const mode of ["agreed", "invalid", "missing", "held"]) {
       statement?.expectation_sha256 === expected && statement?.steps.length === 1 &&
         statement?.steps[0]?.head === g(R, "rev-parse", progRef(goal)),
       statement ? (await verifier.verifyReceipt(file)).verdict : "no-statement"].join(" "));
-  } else if (mode === "invalid") f.push("FLOUTCOME invalid " + [statement === null, result.rc !== 0, plan.calls.length, /is held: the success agreement is invalid/.test(result.out)].join(" "));
-  else f.push("FLOUTCOME " + mode + " " + [statement === null, mode === "held" ? result.rc !== 0 : result.rc === 0].join(" "));
+  } else f.push("FLOUTCOME " + mode + " " + [statement === null, mode === "missing" ? result.rc === 0 : result.rc !== 0 && (mode !== "invalid" || /the success agreement is invalid/.test(result.out))].join(" "));
 }
 
 // FL1s Complete both runners in the same turn, in a known order. No queued
@@ -3394,6 +3416,14 @@ const ORD = (id, more = {}) => ({ id, title: "order " + id, acceptance: ["own ch
   const waits = []; let n = 0; const lim8 = { run: async (o) => { if (n++ === 0) return { exit: 1, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: "[sdk-loop error: usage limit: You have hit your limit, resets 5pm (UTC)]", summary: "" }; fs.writeFileSync(o.outputs[0], JSON.stringify({ orders: [ORD("a")] })); return { exit: 0, markers: { done: true, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: "", summary: "" }; } };
   const pw = await pn.planRound({ repoDir: D, lokiDir: D + "/l8/.loki", provider: "stub", goal: { number: 0, title: "g", body: "g", labels: [] }, program: { wave: 2, recordPath: "/r" }, sessions: lim8, env: {}, clock: { now: () => 0, sleep: async () => {} }, onWait: (t) => waits.push(t) });
   f.push("GL8 " + [pr.ok && pr.orders.length, rd.lines.length, rc, run.calls.length, part(q, "a").attempt, slept.length, /usage limit was reached; the goal waits/.test(out.join("")), part(q, "a").spent.length, "|", pw.kind, waits.length].join(" ")); }
+// GL-CAP the limit a person set for a goal is kept: a bare start goes on under it, --max-cost sets another, a standing limit only lowers it, LOKI_BUDGET_LIMIT=0 lifts it
+{ const R = repo("glcap"), goal = "Two things\n\nAcceptance criteria:\n- one\n- two", out = []; judged({});
+  const o1 = () => ({ product: pack5(["L1", "L2"]), technical: TECH, orders: [ORD("a", { lines: ["L1", "L2"] })] }), seen = [];
+  const at = async (start, env = {}) => { await dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, ...start, env: { ...process.env, LOKI_CONFIRM: "1", LOKI_BUDGET_LIMIT: "", ...env },
+    inject: { plan: planner([o1()]), runner: withProof(mkRunner()), out: (s) => out.push(s), askPerson: null, landDeps: async () => [], verifyReceipt: vr, runTests: () => 1, reprove: mkReprove(), runCheck: async () => ({ exitCode: 0 }) } }); seen.push(rec(R, goal).cap_usd ?? "none"); };
+  await at({ capUsd: 5, capNamed: true }); await at({}); await at({ capUsd: 9 }); await at({ capUsd: 7, capNamed: true }); await at({}, { LOKI_BUDGET_LIMIT: "0" });
+  f.push("GLCAP " + seen.join(" ") + " " + /the cost limit of \$5 holds/.test(out.join(""))); }
+
 // GL9 what a person says while Loki is busy is never overtaken by VERIFIED: a line changed while a round is planned is
 // planned again before anything is built, and one changed during the closing check is shown on its new words first; an order that still waited is taken back and does not hold the label; their own start answers the plan they were shown
 { const two = "Two\n\nAcceptance criteria:\n- one\n- two", o1 = () => ({ product: pack5(["L1", "L2"]), technical: TECH, orders: [ORD("a", { lines: ["L1", "L2"] })] }), all = { complete: true, orders: [], account: "all" }, say9 = (R) => ba.recordProgramAnswer(R, "change L2: two and a half", "loki answer"), out9 = [];
@@ -3415,6 +3445,14 @@ const ORD = (id, more = {}) => ({ id, title: "order " + id, acceptance: ["own ch
     const r = await (await import(ROOT + "/loki-ts/src/util/shell.ts")).run(["sh", "-c", 'echo "${DATABASE_URL:-none}/${VERCEL_TOKEN:-none}/${PATH:+path}"'], { env: ig.checkEnv(process.env) }); for (const k of Object.keys(put)) delete process.env[k];
     f.push("GL11 " + r.stdout.trim()); }
   f.push("GL10 " + [loose, d, b, back.changed, lg.goalLines(p.rec).map((l) => l.id).join("+"), w, p.rec.acceptance[3].state, lg.frozenProblem(p.rec) === null, "|", gl, low.orders[0].lines.join() + "/" + low.dropped[0].line, "|", ig.redLine(miss).replace(/ /g, "_")].join(" ")); }
+
+// GL12 the agreement names a fact given two ways, its limits, and signed terms that differ from the goal's words; the requester never reaches the pull request;
+// a line "changed" to its own words keeps what rested on it
+{ const ag = await import(ROOT + "/loki-ts/src/plan/agreement.ts");
+  const a = ag.makeAgreement({ goal: "Ship it\nOwner: Ana\nOwner: Ben", requester: "local-user", limits: ag.limitWords(5, Infinity) }), pr = ag.agreementPrLines(a).join("\n");
+  const signed = ag.makeAgreement({ goal: "Ship it\nDeadline: 2027-01-31", terms: { deadline: "2027-02-28" } });
+  const p = rg.openProgram(repo("gl12"), "words"); rg.addAcceptance(p, 0, [{ text: "one" }]); lg.freezeLines(p, "me"); const same = lg.applyChanges(p, lg.lineChanges("change L1: one"), "me");
+  f.push("GL12 " + [a.disputed.length, ag.statesTerms(a), a.limits.join("+"), /Disputed: owner/.test(pr), pr.includes("local-user"), ag.makeAgreement({ goal: "```\nowner: root\nowner: web\n```\nOwner: Ana\nowner: ana." }).disputed === undefined, /2027-02-28.*is used/.test(signed.disputed[0]), same.changed, p.rec.frozen.revision, ag.agreementPrLines(ag.makeAgreement({ goal: "Ship it", requester: "local-user" })).length, ag.makeAgreement({ goal: "```x``` is broken\nDeadline: 2027-01-31" }).deadline].join("|").replace(/ /g, "_")); }
 oc.__setJudgeCallForTests(null);
 
 // PD12 P1 and C: the program field only on a large answer, no pieces ceiling, the second question only after large and with the same key; the parallel number a user gives is used as given
@@ -3470,7 +3508,7 @@ grep -qxF 'GOALOUT 2|2|0|0|2|stopped|a hold remains open|pending|true|2|true|tru
 grep -qxF 'FL1 0 2 true done done ["a.txt"] 2 true L1:proven:tree,L2:proven:tree,L3:proven:tree,L4:proven:tree true true stopped true' <<< "$PD" \
     && ok "program FL1: two parts with disjoint write scopes run side by side (2 live at once), each in its own managed worktree, and both land on the program branch through the one integrator (one --no-ff merge each); every goal line is proven on the merged tree; the person's checkout stays on main, clean, at the same commit; a landed attempt's worktree is removed; the finished program is recorded stopped" || bad "FL1: $(grep '^FL1 ' <<< "$PD")"
 grep -qxF 'FLOUTCOME agreed 0 true true VERIFIED' <<< "$PD" &&
-    grep -qxF 'FLOUTCOME invalid true true 0 true' <<< "$PD" &&
+    grep -qxF 'FLOUTCOME invalid true true' <<< "$PD" &&
     grep -qxF 'FLOUTCOME missing true true' <<< "$PD" &&
     grep -qxF 'FLOUTCOME held true true' <<< "$PD" &&
     ok "program: only a verified single-repository completion seals its agreed outcome" || bad "program outcome: $(grep '^FLOUTCOME ' <<< "$PD")"
@@ -3541,11 +3579,15 @@ grep -qxF 'GL7 other:0:red:other/model:["b.txt","a.txt"]:true env:0:merged:-:no-
     && ok "goal GL7: a model judges whose fault a failed integration is: a landed order at fault is repaired by the fix order too, an environment failure is run once more and lands, and an answer that names no landed order falls back to building the order again" || bad "GL7: $(grep '^GL7 ' <<< "$PD")"
 grep -qxF 'GL8 40 40 0 2 2 60 true 2 | wave 1' <<< "$PD" \
     && ok "goal GL8: a round holds 40 orders and a goal 40 lines with nothing set; a usage limit in a part is waited out by the driver and the same round goes on, and one in the planner is waited out by the planner" || bad "GL8: $(grep '^GL8 ' <<< "$PD")"
+grep -qxF 'GLCAP 5 5 5 7 none true' <<< "$PD" \
+    && ok "goal GL-CAP: a goal keeps the limit a person set through a bare start, a named one replaces it, a standing one only lowers it and LOKI_BUDGET_LIMIT=0 lifts it" || bad "GL-CAP: $(grep '^GLCAP ' <<< "$PD")"
 grep -qxF 'GL9 0 true/one:proven+two_and_a_half:proven 1 | 0 true/one:proven+two_and_a_half:proven | 0 true/one:proven+two_and_a_half:proven a:done,b:held/withdrawn,c:held/withdrawn,d:done | 0' <<< "$PD" \
     && ok "goal GL9: a line changed while a round is planned is planned again before anything is built for the old words, and one changed during the closing check is shown on its new words before the goal is finished; the orders that still waited are taken back and do not hold the label; a start after LOKI_CONFIRM=1 answers the plan" || bad "GL9: $(grep '^GL9 ' <<< "$PD")"
 grep -qxF 'GL11 none/none/path' <<< "$PD" && ok "goal GL11: a check on the merged tree sees no database address and no deploy sign-in of the person" || bad "GL11: $(grep '^GL11 ' <<< "$PD")"
 grep -qxF 'GL10 0 dropped open true L1+L2+L3 1 dropped true | L1+L2 L1/L2 | `true`_in_gone_exits_127' <<< "$PD" \
     && ok "goal GL10: only the documented words change a line; a line taken back is open again, an order's own check can become a goal line or be let go; the record's ids win over labels in the goal's text; a recorded folder that is gone is a red check, not a crash" || bad "GL10: $(grep '^GL10 ' <<< "$PD")"
+grep -qxF 'GL12 1|true|spend_at_most_$5.00+no_time_limit_set|true|false|true|true|false|1|0|2027-01-31' <<< "$PD" \
+    && ok "goal GL12: the agreement names a disputed fact and its limits, the pull request lines carry no requester, and a line changed to its own words keeps its revision" || bad "GL12: $(grep '^GL12 ' <<< "$PD")"
 # GL11 a person who leaves the plan prompt with Ctrl-C or Ctrl-D has not said yes: nothing is built, and the next start shows the plan again (a real terminal, the prompt the driver opens itself)
 cat > "$T/plan_prompt.py" <<'GLPY'
 import os, pty, select, sys, time
@@ -3797,7 +3839,7 @@ const partRunner = (beh = {}) => { const fn = async (task, o) => {
   if (b.wait) { await new Promise((r) => { const t = setTimeout(r, b.wait); o.signal?.addEventListener("abort", () => { clearTimeout(t); r(); }, { once: true }); }); if (o.signal?.aborted) return { rc: 143, output: "", runId }; }
   const dir = cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
   const log = new ev.EventLog(dir + "/events.jsonl", runId); log.append("run.completed", null, { verdict: "VERIFIED" });
-  fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "part " + id); // the worker's clone has no identity of its own, and not every host lets git guess one
+  fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "commit", "-q", "-m", "part " + id);
   fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: b.verdict ?? "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], proof: JSON.parse(process.env.SHOWN_PROOF), issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
   return { rc: 0, output: "", verdict: b.verdict ?? "VERIFIED", costUsd: 0.25, runId };
 }; fn.calls = []; return fn; };
@@ -3818,8 +3860,9 @@ fs.mkdirSync(D + "/wk", { recursive: true });
   const bad = await h.call("POST", "/v1/queue/items", { kind: "part", ref: it.ref, dedupe_key: it.ref, repo: it.repo, request: { ...it.request, issue: { ...it.request.issue, order_context: advisory.replace("order=\"a\"", "order=\"b\"") } } });
   f.push("RP3-pack " + [advisory.includes("context only") && advisory.includes(a.pack.sha256), !it.request.issue.body.includes("context only"), c.issue?.order_context === advisory, !JSON.stringify(c.issue).includes("refused"), bad.status].join(" "));
   f.push("RP3 " + [w.rc, r.rc, run.calls.length, c.env.LOKI_CHANGE_ID === "program-" + key, c.env.LOKI_E10_PRESET_RUN_ID === a.run_id, c.env.LOKI_SPLIT_PART, c.cwd.startsWith(D + "/wk") || c.cwd.includes("/worktrees/"), g(R + ".git", "rev-parse", ev1 + "^") === br, evFiles.every((x) => x.startsWith(".loki/runs/" + a.run_id + "/")), evFiles.length,
-    it.state, it.result.head === br, a.state, a.result.head_sha === br, a.merge.state, gok(R, "cat-file", "-e", "refs/heads/loki/prog-" + key + ":a.txt"), q.acceptance.map((l) => l.id + ":" + l.state + ":" + (l.proven_on ? "tree" : "none")).join(","), a.result.receipt.includes("/remote/" + a.run_id + "/"),
-    /^Outcome: +VERIFIED$/m.test(r.out), g(R, "symbolic-ref", "--short", "HEAD"), h.a.db.$client.query("select result from actions where kind = 'queue.stage' and target = ? order by id").all(it.id).map((x) => x.result).join("+")].join(" ")); h.a.close(); }
+    it.state, it.result.head === br, a.state, a.result.head_sha === br, a.merge?.state, gok(R, "cat-file", "-e", "refs/heads/loki/prog-" + key + ":a.txt"), q.acceptance.map((l) => l.id + ":" + l.state + ":" + (l.proven_on ? "tree" : "none")).join(","), a.result.receipt.includes("/remote/" + a.run_id + "/"),
+    /^Outcome: +VERIFIED$/m.test(r.out), g(R, "symbolic-ref", "--short", "HEAD"), h.a.db.$client.query("select result from actions where kind = 'queue.stage' and target = ? order by id").all(it.id).map((x) => x.result).join("+")].join(" "));
+  if (a.merge?.state !== "merged") f.push("RP3-why " + JSON.stringify({ state: a.state, history: a.history, stop: q.stop_reason, worker: w.err.slice(-600), driver: r.out.slice(-1500) })); h.a.close(); }
 
 // RP4 a stale lease changes nothing: a zombie holder leases the part, its lease expires, and a live worker runs and completes it. The zombie's completion
 // (with a fabricated head) is refused 409 and its push, compared against the base it fetched, is "lost"; the driver lands the live worker's head.
@@ -4037,7 +4080,7 @@ grep -qxF 'RP2 130 started 1 true true part queued true true true true true true
 grep -qxF 'RP12 done 1 L1:proven,L2:open L2 true true' <<< "$RP" \
     && ok "remote RP12: an attempt built for other words of a line does not show it: the line stays open on the words the person gave, and the record keeps the pack the worker got" || bad "RP12: $(grep '^RP12 ' <<< "$RP")"
 grep -qxF 'RP3 0 0 1 true true 1 true true true 3 done true done true merged true L1:proven:tree,L2:proven:tree true true main pushing' <<< "$RP" \
-    && ok "remote RP3: a worker leases the part, runs it in a worktree cut from the attempt branch with the driver's part env, pushes the work and an evidence commit holding only the run folder, reports its stage on the heartbeat (pushing) and completes; the driver fetches both, reads the receipt from the evidence, lands the work through the one integrator, proves the lines on the merged tree and closes VERIFIED, never running a part itself" || bad "RP3: $(grep '^RP3 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+    && ok "remote RP3: a worker leases the part, runs it in a worktree cut from the attempt branch with the driver's part env, pushes the work and an evidence commit holding only the run folder, reports its stage on the heartbeat (pushing) and completes; the driver fetches both, reads the receipt from the evidence, lands the work through the one integrator, proves the lines on the merged tree and closes VERIFIED, never running a part itself" || bad "RP3: $(grep -E '^RP3(-why)? ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP4 true 0 0 409 lease_lost false true 0 1 true true done true true' <<< "$RP" \
     && ok "remote RP4: a zombie whose lease expired cannot complete the part (409) or push over the live worker's work (compare-and-swap: lost); the driver lands the live worker's head" || bad "RP4: $(grep '^RP4 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP5 0 VERIFIED held VERIFIED (receipt TAMPERED: receipt_sha256 mismatch; not counted) false open' <<< "$RP" \
@@ -4108,7 +4151,7 @@ const W = (slices, more = {}) => ({ kind: "wave", orders: slices, ...more }), DO
 const runner = async (task, o) => { const issue = JSON.parse(fs.readFileSync(o.env.LOKI_E10_ISSUE_JSON, "utf8")), id = /^Part (\S+):/.exec(issue.title)[1], runId = o.env.LOKI_E10_PRESET_RUN_ID, cwd = o.cwd;
   const tagged = issue.body.split("\n").filter((l) => /^- \[L\d+\] /.test(l)).map((l) => l.slice(2)); const dir = cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
   new ev.EventLog(dir + "/events.jsonl", runId).append("run.completed", null, { verdict: "VERIFIED" });
-  fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "part " + id); // the worker's clone has no identity of its own, and not every host lets git guess one
+  fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "commit", "-q", "-m", "part " + id);
   fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], proof: JSON.parse(process.env.SHOWN_PROOF), issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; };
 const mkReprove = (fail = () => false) => async (tree, runDir) => { const rows = JSON.parse(fs.readFileSync(runDir + "/receipt.json", "utf8")).issue_acceptance; const lines = {}; rows.forEach((r, i) => { lines[String(i + 1)] = fail(r.line) ? { proved: 0, failed: 1 } : { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
@@ -4161,7 +4204,7 @@ grep -qxF 'MPR3 0 true true true' <<< "$MP" \
 # Fleet lane 10 (#828): a program over several repositories (plan/driver.ts startProgram repos, record.repos, closeOnFinal's side-by-side workspace,
 # repoAccount; status.ts programStatus repos). Source level as above: stub planner, parts and proof re-run; real git, real managed worktrees, real local
 # bare origins and the real push script. MPR0 is the single-repository program's record and output, normalised (paths, shas, times, run ids) and hashed:
-# the hash pins that record and output (re-pinned for 13.120.0, outcome_boundary and days not available, and #1123, the agreement, edge cases, landing and edge_rulings; re-pinned in 12.0.0, when a part's own checks got the id of their part); re-pinned in 13.1.0: a97ce24e24 records the words each part was given ("given", a map of goal line ids to their words, on each part), the only difference measured against the 6ca12a7d08 tree).
+# the hash pins that record and output (re-pinned in 12.0.0, when a part's own checks got the id of their part); re-pinned in 13.1.0: a97ce24e24 records the words each part was given ("given", a map of goal line ids to their words, on each part), the only difference measured against the 6ca12a7d08 tree).
 mkdir -p "$T/mp2" "$T/mpb"
 cat > "$T/mp2.js" <<'MP2JS'
 const ROOT = process.env.ROOT, D = process.env.MP_DIR, f = [];
@@ -4180,7 +4223,7 @@ const mkRunner = () => { const fn = async (task, o) => { const issue = JSON.pars
   fn.calls.push({ id, cwd, common: fs.realpathSync(path.resolve(cwd, g(cwd, "rev-parse", "--git-common-dir"))) });
   const tagged = issue.body.split("\n").filter((l) => /^- \[L\d+\] /.test(l)).map((l) => l.slice(2)); const dir = cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
   new ev.EventLog(dir + "/events.jsonl", runId).append("run.completed", null, { verdict: "VERIFIED" });
-  fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "part " + id); // the worker's clone has no identity of its own, and not every host lets git guess one
+  fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "commit", "-q", "-m", "part " + id);
   fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], proof: JSON.parse(process.env.SHOWN_PROOF), issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
   if (o.env.LOKI_BUDGET_LEDGER) fs.appendFileSync(o.env.LOKI_BUDGET_LEDGER, JSON.stringify({ pid: 1, usd: 0.5 }) + "\n"); // what a real run spends, for the user's cap
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; }; fn.calls = []; return fn; };
@@ -4420,11 +4463,11 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const r1 = await go(A, goal, plan, mkRunner(), { repos: [L] }), q1 = rec(A, goal), r2 = await go(A, goal, plan, mkRunner(), { explicit: false }), q2 = rec(A, goal);
   f.push("MPR4c " + [r1.rc, JSON.stringify(q1.repo_folders) === JSON.stringify([fs.realpathSync(L)]), r2.rc, part(q2, "a").state, gok(L, "cat-file", "-e", q2.branch + ":a.txt")].join(" ")); }
 
-// MPR9 the planner side: the brief of a single-repository program is the one pinned here (both rounds; re-pinned with the two plans and the work orders, #964 and #965, and with the label NOT PROVEN, #892; and in 13.120.0 (landed orders as inputs) and #1123 (smallest change, past lessons, edge rulings)); with another repository it names it and
+// MPR9 the planner side: the brief of a single-repository program is the one pinned here (both rounds; re-pinned with the two plans and the work orders, #964 and #965, and with the label NOT PROVEN, #892); with another repository it names it and
 // the repo and needs fields; the parser keeps repo and needs in program mode and refuses a repo that is not a name
 { const pn = await import(ROOT + "/loki-ts/src/plan/planner.ts"), h = (x) => require("node:crypto").createHash("sha256").update(x).digest("hex");
   const b = (k, more = {}) => pn.roundBrief({ number: 0, title: "g", body: "goal body", labels: [] }, "/out.json", { wave: k, first: k === 1, recordPath: "/r.json", mustKeepGreen: ["t.test"], ...more });
-  const ok1 = h(b(1)) === "d38553a75e26070c791d7a2a4522da789b8829c32f4685717a68811488dc2c0a" && h(b(2)) === "125d3bbabf6cd740f3268dcac10501b54d880f57490522221c73701d6441bc50";
+  const ok1 = h(b(1)) === "14ef5ad3b0749d1a0a37c3bdb1eb8fd27081351f046cfbce267ef32339d91e05" && h(b(2)) === "9a9e586e19515ef26dc4959f9077bf7d6afb418c0c2cb5714686382c92d0e7b2";
   const withRepo = b(2, { repos: [{ name: "lib", path: "/x/lib" }] }), od = await import(ROOT + "/loki-ts/src/plan/orders.ts"), tech = { structure: "s", interfaces: [{ name: "api", between: [".", "lib"], contract: "c" }], data: "none", risks: [] }, pd = od.parseRound(JSON.stringify({ orders: [{ id: "a", title: "a", acceptance: ["x"], repo: "lib", needs: [".", "lib"] }] }), { technical: tech });
   const bad = od.parseRound(JSON.stringify({ orders: [{ id: "a", title: "a", acceptance: ["x"], repo: "../lib" }] }));
   f.push("MPR9 " + [ok1, /the others are "lib" \(\/x\/lib\)/.test(withRepo) && /"needs"/.test(withRepo), pd.ok && pd.orders[0].repo, pd.ok && JSON.stringify(pd.orders[0].needs), bad.ok === false && /repo must be the name of one repository/.test(bad.reason)].join(" ")); }
@@ -4506,7 +4549,7 @@ const mkPlan = (seq) => async (o) => ({ wave: o.program.wave, dropped: [], paren
 const runner = async (task, o) => { const issue = JSON.parse(fs.readFileSync(o.env.LOKI_E10_ISSUE_JSON, "utf8")), id = /^Part (\S+):/.exec(issue.title)[1], runId = o.env.LOKI_E10_PRESET_RUN_ID, cwd = o.cwd;
   const tagged = issue.body.split("\n").filter((l) => /^- \[L\d+\] /.test(l)).map((l) => l.slice(2)); const dir = cwd + "/.loki/runs/" + runId; fs.mkdirSync(dir, { recursive: true });
   new ev.EventLog(dir + "/events.jsonl", runId).append("run.completed", null, { verdict: "VERIFIED" });
-  fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "part " + id); // the worker's clone has no identity of its own, and not every host lets git guess one
+  fs.writeFileSync(cwd + "/" + id + ".txt", id + "\n"); g(cwd, "add", id + ".txt"); g(cwd, "commit", "-q", "-m", "part " + id);
   fs.writeFileSync(dir + "/receipt.json", JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], proof: JSON.parse(process.env.SHOWN_PROOF), issue_acceptance: tagged.map((l) => ({ line: l, status: "met" })) })); fs.writeFileSync(dir + "/loki-proof.sh", "true\n");
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; };
 const reprove = async (tree, runDir) => { const rows = JSON.parse(fs.readFileSync(runDir + "/receipt.json", "utf8")).issue_acceptance; const lines = {}; rows.forEach((r, i) => { lines[String(i + 1)] = { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
@@ -4521,7 +4564,7 @@ process.exit(0);
 MPBJS
 MP2="$(cd "$T/mp2" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE -u LOKI_PR_BOT_TOKEN -u LOKI_BUDGET_LEDGER GIT_CONFIG_GLOBAL=/dev/null ROOT="$ROOT" MP_DIR="$T/mp2" bun --no-env-file --config=/dev/null "$T/mp2.js" 2>&1)"
 MPB="$(cd "$T/mpb" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE GIT_CONFIG_GLOBAL=/dev/null LOKI_JUDGE=off ROOT="$ROOT" MP_DIR="$T/mpb" bun --no-env-file --config=/dev/null "$T/mpb.js" 2>&1)"
-grep -qxF 'MPR0 7170df5e181fbc2b66708f550a75c9807e09479be670d5b73c95bcc8c279d67e' <<< "$MPB" \
+grep -qxF 'MPR0 f36b53ee1585ba9034996bcc3bfb07efe9f79624dde0f64de703a6eaf063abbd' <<< "$MPB" \
     && ok "program MPR0: a single-repository program's record and output are byte for byte the pinned ones (normalised for paths, shas, times and run ids)" || bad "MPR0: $(grep '^MPR0 ' <<< "$MPB" || printf '%s' "$MPB" | tail -5)"
 grep -qxF 'MPR4 0 a+b true lib true true true true true true true true true true true urls ["lib"]' <<< "$MP2" \
     && ok "program MPR4: part b in a second repository waits for part a in the first, each runs in a worktree of its own repository, lands on that repository's own program branch, and each repository gets its own pull request; neither checkout moves; the account gives each repository's label and the merge order" || bad "MPR4: $(grep '^MPR4 ' <<< "$MP2" || printf '%s' "$MP2" | tail -5)"
@@ -4575,7 +4618,7 @@ mp2is 'CHO7 6 NOT_PROVEN true true true 4' "change order CHO7: what holds the st
 mp2is 'CHO8 c:true true 2 composite: body malformed' "change order CHO8: a plan that makes a caller wait for the removal holds the removal; a damaged traces file hides no manifest call; a receipt path outside the folder is refused"
 mp2is 'CHO9 composite: the receipt of part w does not say VERIFIED' "change order CHO9: a statement cannot give a receipt a better label than its own"
 grep -q 'else if (a === "--repo" || a.startsWith("--repo="))' "$ROOT/loki-ts/src/engine10/supervisor.ts" && grep -q 'give it with --program' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
-    && grep -qF -- '--repo) passthru+=(--repo "$val")' "$ROOT/autonomy/route.sh" && grep -q ' --limit --repo --source "' "$ROOT/autonomy/route.sh" && grep -q 'str("--repo", "<dir>", "Experimental. With --program' "$ROOT/loki-ts/src/cli/registry.ts" \
+    && grep -qF -- '--repo) passthru+=(--repo "$val")' "$ROOT/autonomy/route.sh" && grep -q ' --limit --repo "' "$ROOT/autonomy/route.sh" && grep -q 'str("--repo", "<dir>", "Experimental. With --program' "$ROOT/loki-ts/src/cli/registry.ts" \
     && ok "program MPR8: --repo crosses the shell router (with its value), the registry (experimental) and the supervisor, which refuses it without --program" || bad "program MPR8: --repo wiring missing"
 
 # What loki status says about a program (tests/min/fixtures/program-status.ts): S1 its pull request, S2 a part's label is the verdict of a receipt that
@@ -4585,7 +4628,7 @@ mkdir -p "$T/ps/home"
 PSO="$(cd "$T/ps" && env -u LOKI_DIR -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_RECEIPT_SIGNING_KEY_FILE -u LOKI_RECEIPT_RETIRED_PUBKEYS GIT_CONFIG_GLOBAL=/dev/null HOME="$T/ps/home" \
     ROOT="$ROOT" PS_T="$T/ps" ${TO[@]+"${TO[@]}"} bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/program-status.ts" 2>&1)"; PSRC=$?
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$PSO"
-[ "$PSRC" -eq 0 ] && [ "$(grep -c '^  PASS: ' <<< "$PSO")" -eq 25 ] || bad "program status: the fixture did not finish its 25 legs (exit $PSRC): $(tail -5 <<< "$PSO")"
+[ "$PSRC" -eq 0 ] && [ "$(grep -c '^  PASS: ' <<< "$PSO")" -eq 26 ] || bad "program status: the fixture did not finish its 26 legs (exit $PSRC): $(tail -5 <<< "$PSO")"
 
 # The pull request stage and the code hosts (tests/min/fixtures/pr-host.ts): GitHub keeps its road, an origin on another host goes through its adapter.
 echo "TEST: the pull request stage on another code host (pr-host.ts)"
@@ -4665,7 +4708,7 @@ if grep -qF 'places.get(c.name) ?? await remotePlace(c.dir)' "$D"; then ok "part
 # red when: writing the links marks a pull request ready, or rewrites one this call did not push
 if grep -qF 'pinnedOrigin: pub.origin, keepDraft: true });' "$D" && [ "$(grep -cF 'if (pub.ok) linked.push(' "$D")" = 2 ]; then ok "parts-there: writing the links changes no draft state and only pull requests just pushed"; else bad "parts-there: writing the links can change more than the text"; fi
 # red when: settle measures a remote part in the home checkout (o.repoDir returns)
-if grep -qF 'safeGit(wt ?? c.dir, ["diff"' "$D"; then ok "parts-there: a remote part is measured in its own checkout"; else bad "parts-there: a remote part is measured elsewhere"; fi
+if grep -qF 'g(wt ?? c.dir, ["diff"' "$D"; then ok "parts-there: a remote part is measured in its own checkout"; else bad "parts-there: a remote part is measured elsewhere"; fi
 # red when: the item is sent with the home repository's name (rm.repo returns)
 if grep -qF 'repo: place.repo' "$D"; then ok "parts-there: the item names the part's repository"; else bad "parts-there: the item names another repository"; fi
 # red when: repoAccount writes an address without the https test

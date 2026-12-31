@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { failureOf } from "../server/error_words.ts";
 import { PgDatabase, pgLabel } from "./pg.ts";
 import * as schema from "./schema.ts";
 
@@ -62,12 +63,104 @@ export function openReadOnly(store: string): Database {
   return isPgUrl(store) ? (new PgDatabase(store.trim(), { readonly: true }) as unknown as Database) : new Database(store, { readonly: true });
 }
 
+type Journal = readonly { tag: string; when: number }[];
+
+/** When the newest migration the store records was made; 0 for a store that records none. */
+function lastApplied(sqlite: Database): number {
+  return hasTable(sqlite, "__drizzle_migrations") ? Number((sqlite.query("select max(created_at) m from __drizzle_migrations").get() as { m: number | null }).m ?? 0) : 0;
+}
+
+/** The store as it was before an upgrade, kept beside it as <store>.before-upgrade-<tag> with its .sha256. The copy holds sign-ins, so it is 0600. */
+const copyPrefix = (store: string): string => `${resolve(store)}.before-upgrade-`;
+
+/** A kept copy this version can take (its tag is in this journal) and `loki control restore` can check, the newest of them; null when there is none. */
+function keptCopy(store: string, journal: Journal): string | null {
+  try {
+    const prefix = copyPrefix(store), dir = dirname(prefix), names = new Set(readdirSync(dir));
+    const found = journal.map((e) => `${prefix}${e.tag}`).reverse().find((c) => names.has(basename(c)) && names.has(`${basename(c)}.sha256`));
+    return found ?? null;
+  } catch { return null; }
+}
+
 /** An older Loki must not write to a store a newer one has changed: its rows would lack what the newer version relies on. Closes the store and throws. */
-function refuseNewer(sqlite: Database, newest: number): void {
-  const made = hasTable(sqlite, "__drizzle_migrations") ? Number((sqlite.query("select max(created_at) m from __drizzle_migrations").get() as { m: number | null }).m ?? 0) : 0;
-  if (made <= newest) return;
+function refuseNewer(sqlite: Database, newest: number, store: string, journal: Journal): void {
+  if (lastApplied(sqlite) <= newest) return;
   sqlite.close();
-  throw new Error("this Hub's data was changed by a newer version of Loki: start that version or a later one, or restore a copy made before the upgrade");
+  const copy = isPgUrl(store) ? null : keptCopy(store, journal);
+  // quoted when a shell would split it; dated, because a copy from an earlier upgrade does not hold what came after it
+  const quoted = (path: string): string => (/^[A-Za-z0-9_./:@+-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`);
+  // restore writes over the store LOKI_CONTROL_DB names, so the command names this one: it may have been opened with --db
+  const way = copy ? `put it back with: LOKI_CONTROL_DB=${quoted(resolve(store))} loki control restore ${quoted(copy)} (a copy made ${statSync(copy).mtime.toISOString()})` : "restore a copy made before the upgrade";
+  throw new Error(`this Hub's data was changed by a newer version of Loki: start that version or a later one, or ${way}`);
+}
+
+/** The sha256 of a file of any size, as the .sha256 beside a copy of a store holds it. */
+export function hashOf(file: string): string {
+  const hash = createHash("sha256"), chunk = Buffer.alloc(1 << 20), fd = openSync(file, "r");
+  try {
+    for (let n = readSync(fd, chunk); n > 0; n = readSync(fd, chunk)) hash.update(chunk.subarray(0, n));
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+
+/** The temporary names of this store's copies. A process killed while copying leaves one, a whole copy with sign-ins. */
+const leftoverPrefix = (store: string): string => `.${basename(store)}.upgrade-temp-`;
+
+/** Copies the store before it is migrated. True when the copy is there, made here or by an opener that has migrated since. A copy of the same name that is
+ *  there while the store is still unmigrated is replaced: it may be from before a restore and lack what was done after it. Never throws: an upgrade is not refused for this.
+ *  The copy and its sha256 are written under temporary names, then named under the write lock: no migration can commit and no other opener can name its own
+ *  copy meanwhile, so what gets the name is the store before the upgrade, and the sha256 beside it is its own. The sha256 is named first. */
+function keepCopy(sqlite: Database, copy: string, last: number): boolean {
+  let work = "";
+  try {
+    // written in a folder only the owner can enter: a file made again there, after another opener cleared it, is still out of reach
+    work = mkdtempSync(join(dirname(copy), leftoverPrefix(copy.slice(0, copy.lastIndexOf(".before-upgrade-")))));
+    const temp = join(work, "copy"), sum = `${temp}.sha256`;
+    closeSync(openSync(temp, "wx", 0o600)); // vacuum writes into an empty file and keeps its mode
+    sqlite.query("vacuum into ?").run(temp);
+    chmodSync(temp, 0o600);
+    writeFileSync(sum, hashOf(temp), { flag: "wx", mode: 0o600 });
+    return sqlite.transaction(() => {
+      if (lastApplied(sqlite) !== last) return existsSync(copy); // another opener migrated while this one copied
+      renameSync(sum, `${copy}.sha256`);
+      try { renameSync(temp, copy); } catch (e) { rmSync(`${copy}.sha256`, { force: true }); throw e; }
+      return true;
+    }).immediate() as boolean;
+  } catch (e) {
+    if (lastApplied(sqlite) !== last && existsSync(copy)) return true;
+    const kind = failureOf(e);
+    const why = kind === "disk_full" ? "there is no room on the disk" : kind === "write_failed" ? "its folder could not be written to" : String((e as Error).message).split("\n")[0]!.slice(0, 200);
+    // another start's copy may stand there (one still migrating holds the lock): it is named, not vouched for
+    const said = existsSync(copy) ? `this start made no new copy of the store before the upgrade: ${why}. ${copy} is there; check when it was made` : `no copy of the store was kept before this upgrade: ${why}`;
+    process.stderr.write(`loki control: ${said}. The upgrade goes on.\n`);
+    return false;
+  } finally {
+    if (work) try { rmSync(work, { recursive: true, force: true }); } catch { /* it stays; the next upgrade tries again */ }
+  }
+}
+
+/** Removes this store's copies from earlier upgrades, each by its exact name: only a tag that comes before `tag` in this journal, with or without .sha256;
+ *  and what a killed copy of this store left. Run once the store is migrated: an opener still copying then finds its copy no longer needed. */
+function dropEarlierCopies(store: string, journal: Journal, tag: string): void {
+  const prefix = basename(copyPrefix(store)), dir = dirname(resolve(store));
+  const earlier = new Set(journal.slice(0, Math.max(0, journal.findIndex((e) => e.tag === tag))).map((e) => e.tag));
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    const old = name.startsWith(prefix) && earlier.has(name.slice(prefix.length).replace(/\.sha256$/, ""));
+    if (!old && !name.startsWith(leftoverPrefix(store))) continue;
+    try { if (old) unlinkSync(join(dir, name)); else rmSync(join(dir, name), { recursive: true, force: true }); } catch { /* it stays; the next upgrade tries again */ }
+  }
+}
+
+/** openReadOnly for a reader that answers from the records: a store a newer Loki has changed is refused, as openDb refuses it. */
+export function openCurrentReadOnly(store: string): Database {
+  const sqlite = openReadOnly(store);
+  const journal = readJournal(migrationsFolder());
+  refuseNewer(sqlite, newestMigration(journal), store, journal.entries);
+  return sqlite;
 }
 
 type Migration = { tag: string; when: number; sql: string };
@@ -137,7 +230,7 @@ function toWal(sqlite: Database): void {
 function migrateFile(sqlite: Database, entries: Migration[]): void {
   sqlite.exec("CREATE TABLE IF NOT EXISTS __drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at numeric)");
   const pending = (): Migration[] => {
-    const last = Number((sqlite.query("select max(created_at) m from __drizzle_migrations").get() as { m: number | null }).m ?? 0);
+    const last = lastApplied(sqlite);
     return entries.filter((e) => e.when > last);
   };
   if (!pending().length) return; // the ordinary start takes no write lock
@@ -155,25 +248,34 @@ export function openDb(store: string) {
   const refused = storeRefusal(store);
   if (refused) throw new Error(refused);
   const folder = migrationsFolder();
-  const journal = readJournal(folder);
-  const newest = newestMigration(journal);
-  const entries = (): Migration[] => journal.entries.map((e) => ({ ...e, sql: readFileSync(join(folder, `${e.tag}.sql`), "utf8") }));
+  const read = readJournal(folder), journal = read.entries;
+  const newest = newestMigration(read);
+  const entries = (): Migration[] => journal.map((e) => ({ ...e, sql: readFileSync(join(folder, `${e.tag}.sql`), "utf8") }));
   // refuseNewer is asked again after migrating: a newer version may commit while this opener waits to migrate, and then neither migrator has anything to do.
   // That is all it covers: a file opener with nothing pending does not wait for a newer migration still uncommitted, and a Hub already running is not asked.
   if (isPgUrl(store)) {
     const pg = new PgDatabase(store.trim());
-    refuseNewer(pg as unknown as Database, newest);
-    pg.migrate(entries());
-    refuseNewer(pg as unknown as Database, newest);
     const sqlite = pg as unknown as Database;
+    refuseNewer(sqlite, newest, store, journal);
+    const last = lastApplied(sqlite);
+    if (last > 0 && last < newest) process.stderr.write("loki control: the database is about to be changed for this version. The way back is a dump made with the database's own tool.\n");
+    pg.migrate(entries());
+    refuseNewer(sqlite, newest, store, journal);
     return { db: drizzle(sqlite, { schema }), sqlite };
   }
   const sqlite = new Database(store, { create: true });
   sqlite.exec(`PRAGMA busy_timeout = ${BUSY_MS};`);
-  refuseNewer(sqlite, newest);
+  refuseNewer(sqlite, newest, store, journal);
   toWal(sqlite);
   sqlite.exec("PRAGMA synchronous = FULL; PRAGMA fullfsync = ON;");
+  // Only an upgrade has something to keep: a new store and ":memory:" record nothing. The stage of `loki control restore` is itself a copy of the file the
+  // person named, and it must hold nothing else when the restore removes it.
+  const last = store === ":memory:" ? 0 : lastApplied(sqlite);
+  const staged = basename(store) === "copy" && dirname(store).endsWith(".restoring");
+  const tag = last > 0 && last < newest && !staged ? (journal.findLast((e) => e.when <= last)?.tag ?? String(last)) : null;
+  const kept = tag !== null && keepCopy(sqlite, `${copyPrefix(store)}${tag}`, last);
   migrateFile(sqlite, entries());
-  refuseNewer(sqlite, newest);
+  if (kept) dropEarlierCopies(store, journal, tag!);
+  refuseNewer(sqlite, newest, store, journal);
   return { db: drizzle(sqlite, { schema }), sqlite };
 }

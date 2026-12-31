@@ -4,7 +4,7 @@
 // ChecksView is pure in its props, so tests/min/fixtures/control-checks.ts draws every state from fixed data; Checks loads, and owns the keys.
 // The address holds the state: #checks?repo=owner/name&show=tested&pr=owner/name#12.
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { getJourneys, getWork, HttpError, type JourneysState } from "../api";
+import { getJourneys, getRepos, getWork, HttpError, type JourneysState } from "../api";
 import { ago, plainScope } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
@@ -14,6 +14,7 @@ import { LabelWord, StateWord, type Weight } from "./LabelWord";
 import { filtersOf } from "./Repos";
 import { CouldNotRead } from "./Holes";
 import { Journeys } from "./Journeys";
+import { JourneyLinks } from "./JourneyLinks";
 import { Empty, ErrorNote, FactList, Loading, Note, NotAllowed, Time } from "./Status";
 import { DataTable, FilterBar, type Column } from "./Table";
 import { ownerName, VerifySetup } from "./VerifySetup";
@@ -348,7 +349,8 @@ const repoOf = (pr: string | undefined): string | null => { const r = /^(.+)#\d+
 /** The repositories one load asks GitHub for: the one picked, else the first ten; a link to a pull request of another one takes a place among them. */
 export const askFor = (known: readonly string[], picked: string | undefined, pr?: string): string[] => {
   const first = picked ? [picked] : known.slice(0, ASK_AT_MOST), also = repoOf(pr);
-  return !also || first.includes(also) ? first : [also, ...first].slice(0, ASK_AT_MOST);
+  // the link's own spelling stands for the same repository in another case, so it is read once and the row the link names is found
+  return !also || first.includes(also) ? first : [also, ...first.filter((r) => r.toLowerCase() !== also.toLowerCase())].slice(0, ASK_AT_MOST);
 };
 /** "a", "a and b", "a, b and 8 more". */
 const names = (rs: readonly string[]): string => { const l = rs.length > 3 ? [...rs.slice(0, 2), `${rs.length - 2} more`] : rs; return l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`; };
@@ -449,7 +451,7 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
             {ORDER.filter((s) => !RARE.includes(s) || all.some((r) => r.state === s)).map((s) => <section key={s} className="lk-field"><Result state={s} /><p className="lk-text lk-f2">{STATES[s].means}</p></section>)}
             <p className="lk-text">Verified and Tested show that tests went from failing to passing. They do not show that the change is complete.</p>
           </details>
-          <details><summary className="lk-tap">Add a repository</summary><AddRepo added={added} onAdd={onAdd} onRemove={onRemove} /></details>
+          <details><summary className="lk-tap">Read another repository here</summary><AddRepo added={added} onAdd={onAdd} onRemove={onRemove} /></details>
         </div>
       )}
       {open ? <Detail key={open.key} r={open} fresh={!reads[open.repo]?.loading && !reads[open.repo]?.error} checked={all.some((x) => x.repo === open.repo && x.pr.check)} now={now} onClose={close} />
@@ -498,7 +500,7 @@ export function ChecksLine(p: AboutLineProps) {
   const quiet = p.folder ? "This folder has no code host, so there are no pull requests to check." : !j && broken ? <CouldNotRead onRetry={() => setAgain((n) => n + 1)} /> : null;
   return (
     <FoldLine label="Safety checks" state={state} quiet={quiet} open={p.open} onToggle={p.onToggle}>
-      {p.open && !p.folder ? <><VerifySetup key={`setup:${p.repo}`} repo={p.repo} /><Journeys key={p.repo} repo={p.repo} /><Checks tick={0} repo={p.repo} /></> : null}
+      {p.open && !p.folder ? <><VerifySetup key={`setup:${p.repo}`} repo={p.repo} /><Journeys key={p.repo} repo={p.repo} /><JourneyLinks repo={p.repo} /><Checks tick={0} repo={p.repo} /></> : null}
     </FoldLine>
   );
 }
@@ -521,7 +523,15 @@ function ChecksRead({ tick, repo }: { tick: number; repo?: string }) {
       .catch((e: unknown) => { if (alive) setKnownError((e as Error).message || "Could not load the repositories."); });
     return () => { alive = false; };
   }, [tick, again, repo]);
-  const known = useMemo(() => (worked ? [...new Set([...added, ...worked])] : added.length ? added : null), [worked, added]);
+  // the ones added under Repositories are offered too, so they are not typed again; a Hub elsewhere answers none
+  const [cloned, setCloned] = useState<string[]>([]);
+  useEffect(() => {
+    if (repo) return;
+    let alive = true;
+    getRepos().then((r) => { if (alive) setCloned(r.added ?? []); }, () => { if (alive) setCloned([]); });
+    return () => { alive = false; };
+  }, [tick, again, repo]);
+  const known = useMemo(() => { const all = [...added, ...(worked ?? []), ...(repo ? [] : cloned)].filter((r, i, a) => a.findIndex((x) => x.toLowerCase() === r.toLowerCase()) === i); /* one repository, whatever case each source spells it in */ return worked || all.length ? all : null; }, [worked, added, cloned, repo]);
   const picked = query["repo"], askKey = askFor(known ?? [], picked, query["pr"]).join(" ");
   useEffect(() => { for (const r of askKey.split(" ").filter(Boolean)) read(r, false); }, [askKey, tick]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t); }, []); // keeps "just now" true; it asks GitHub nothing

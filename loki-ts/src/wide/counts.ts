@@ -85,7 +85,7 @@ export function seenBy(rec: WideRecord, repos: readonly string[] | null): WideRe
   const words = new Set(signs.map((s) => s.query));
   const from = rec.example ? rec.example.ref.split(rec.example.kind === "commit" ? "@" : rec.example.kind === "issue" ? "#" : ":")[0]! : "";
   const items = rec.items.filter((i) => seen(i.repo)).map((i) => ({
-    ...i, out_before_review: undefined, needs: i.needs.filter(seen), reason: say(i.reason), pilot_why: sayOr(i.pilot_why), note: sayOr(i.note),
+    ...i, out_before_review: undefined, needs: i.needs.filter(seen), reason: say(i.reason), pilot_why: sayOr(i.pilot_why), note: sayOr(i.note), blocked: i.blocked ? say(i.blocked) : null,
     tries: i.tries.map((t) => ({ ...t, note: sayOr(t.note), said: sayOr(t.said), why: t.why === undefined ? t.why : sayOr(t.why), owner_said: t.owner_said === undefined ? t.owner_said : sayOr(t.owner_said) })),
   }));
   const unread = items.filter((i) => i.place === "unread").length;
@@ -265,7 +265,7 @@ export function byOwner(rec: WideRecord): OwnerRow[] {
       const row = by.get(o) ?? { owner: o, repos: 0, open: 0, merged: 0, said_no: 0, not_started: 0 };
       row.repos++;
       if (pr === "open") row.open++; else if (pr === "merged") row.merged++; else if (pr === "closed") row.said_no++;
-      if (i.state === "none" || i.state === "waiting") row.not_started++;
+      if ((i.state === "none" || i.state === "waiting") && !changeTry(i)) row.not_started++; // one waiting for another try has started
       by.set(o, row);
     }
   }

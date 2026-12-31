@@ -2,7 +2,7 @@
 # deploy/helm/exercise.sh - install the Loki chart on a real cluster, use it, and write down what was seen (#793).
 # Rendering and linting a chart does not show that it installs. This makes one namespace of its own, never touches another, and removes it at the end.
 #
-# usage: deploy/helm/exercise.sh --context NAME [--chart DIR|FILE.tgz|URL] [--from DIR|FILE.tgz|URL] [--image REPO:TAG] [--issue OWNER/REPO#N --secret-env FILE] [--keep], or --render [--chart DIR], or --local-failover [--jobs N] [--recovery-seconds N], or --local-enterprise [--full-suite] [--stand-alone [--report-dir PATH] | --post-release --report-dir PATH --release-package FILE --release-revision SHA --release-sha256 DIGEST --distribution-receipt FILE --distribution-receipt-sha256 DIGEST] [--jobs N] [--recovery-seconds N]
+# usage: deploy/helm/exercise.sh --context NAME [--chart DIR|FILE.tgz|URL] [--from DIR|FILE.tgz|URL] [--image REPO:TAG] [--issue OWNER/REPO#N --secret-env FILE] [--keep], or --render [--chart DIR], or --local-failover [--kind] [--jobs N] [--recovery-seconds N], or --local-enterprise [--full-suite] [--stand-alone [--report-dir PATH] | --post-release --report-dir PATH --release-package FILE --release-revision SHA --release-sha256 DIGEST --distribution-receipt FILE --distribution-receipt-sha256 DIGEST] [--jobs N] [--recovery-seconds N]
 #   --context     the kubectl context to use. There is no default, so it never lands on whatever cluster happens to be current.
 #   --chart       the chart to exercise (default: deploy/helm/autonomi beside this script; a release carries loki-mode-chart-X.Y.Z.tgz)
 #   --from        an earlier chart: installed first, given data, then upgraded to --chart
@@ -12,6 +12,7 @@
 #   --keep        leave the namespace for a look
 #   --render      render only, no cluster and no --context: Hub storage, enterprise HA and external workers
 #   --local-failover   run two bundled Hubs and a temporary PostgreSQL pair on loopback only
+#                      with --kind: the Hub chart on two kind clusters of its own, a lost node, and a restore into the second
 #   --local-enterprise   synthetic onboarding, verification, release gates, Redis cancellation and PostgreSQL recovery
 # Steps, each PASS, FAIL or SKIP with what was seen:
 #   install   the chart installs with its default values, its own test pod passes, and a worker pod is running

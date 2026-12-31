@@ -40,16 +40,3 @@ export function getVersion(): string {
   }
   return _version;
 }
-
-// Here and not in commands/doctor.ts: runner/worker_proc.ts needs it, and importing doctor from there closed a circle that left modules unable to load first.
-/** Shared dotted-version comparator: compares the first `depth` parts (default: the longer input, min 2); non-numeric parts count as 0. */
-export function cmpVersion(a: string, b: string, depth?: number): number {
-  const x = a.split(".").map((n) => parseInt(n, 10) || 0);
-  const y = b.split(".").map((n) => parseInt(n, 10) || 0);
-  const n = depth ?? Math.max(x.length, y.length, 2);
-  for (let i = 0; i < n; i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
-    if (d !== 0) return d;
-  }
-  return 0;
-}

@@ -62,7 +62,7 @@ optional  update check        [on]  disable: LOKI_AIRGAP=true or export LOKI_NO_
 ```
 
 It judges the provider `loki start` would use (the project's saved
-`loki provider set` choice, else `LOKI_PROVIDER`), and runs on both the default
+`loki config set provider` choice, else `LOKI_PROVIDER`), and runs on both the default
 route and `LOKI_LEGACY_BASH=1`. `--json` gives the same inventory for scripts.
 It covers the egress the engine configures, and names what it does not audit
 because it depends on the project: package installs (the app runner's npm, pip
@@ -116,8 +116,8 @@ The audit also lists the outside hosts that Loki's code names itself, under
 "Hosts written into Loki's code" (`fixed_hosts` in `--json`): what each is for,
 how to switch it off, and whether this environment has switched it off. A host
 is called only when its feature is used. `LOKI_AIRGAP=true` stops the update
-check, telemetry (the command line, the loki-seal hook and
-the welcome page; crash reports are still written on the machine), the public hole lookups and the Sigstore key fetch. It does
+check, telemetry (the command line and the loki-seal hook;
+crash reports are still written on the machine), the public hole lookups and the Sigstore key fetch. It does
 not block the rest:
 
 - Code host reads and writes (`gh`, `git`) are listed, not blocked, because a

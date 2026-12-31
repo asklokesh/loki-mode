@@ -6,7 +6,7 @@ export const STAGE_BUDGETS: Readonly<Record<StageName, { targetS: number | null;
   intake: { targetS: 15, limitS: 60 },
   plan: { targetS: 45, limitS: 90 },
   wall: { targetS: 45, limitS: 90 },
-  implement: { targetS: 180, limitS: 480 }, // LOKI_E10_IMPLEMENT_KILL_S; 1800 when deep
+  implement: { targetS: 180, limitS: 480 }, // 1800 when deep
   prove: { targetS: 300, limitS: 3600 }, // Q1 PROVE (stages/prove.ts): issue runs on claude only, never in FLOW; the machine sizes it (LOKI_E10_PROVE_BUDGET_S, default 600, within the run time left)
   verify: { targetS: 60, limitS: 120 },
   fix: { targetS: 90, limitS: 180 },
@@ -110,14 +110,14 @@ export const EVENT_TYPES = [
   "network.allowed", // a host a person allowed in the Hub for this repository, once in a run: host, by, until, grant
   "package.asked", // a new npm package a container session wanted, and what the goal's grants said: session_id, target, allowed, grant or why
   "escalated", "cap.hit", "cap.sized", "tamper.detected", "receipt.sealed", "pr.opened",
-  "proof.rerun", "proof.base", "proof.relevance", "proof.search", "proof.kept", "proof.author", "reading.order", "estate.reach", "review.since", "review.moved", "pr.findings", "acceptance.round", "review.early", "review.cost", "review.discarded", "judge", "repo.card", "knowledge.pack", "knowledge.folder", "rungs", "seal.steps", "verify.steps", "deep.started", "deep.completed", "receipt.addendum", "run.completed", "log.sealed", "variant", "route", "route.escalated", "provider.failover", "project_model.fallback", "intent.revised", "steer.discarded", "cancel_requested", "cancel_effective", "loop.repeat", "next.decided" /* fix_in_run.ts NextDecision: what the run does after a check that did not pass, and who decided */, "deps.install", "scaffold.applied", "watchdog.silent", "attempts.selected", "nrd.completed", "s1b.resumed", "env.card", "scratch.cleanup", "prove.started", "prove.ask", "prove.completed", "contract.frozen", "product.run", "test.weakening", "drift.report", "issue.preflight",
+  "proof.rerun", "proof.base", "proof.relevance", "proof.search", "proof.kept", "proof.author", "reading.order", "estate.reach", "review.since", "review.moved", "pr.findings", "pr.recheck", "acceptance.round", "review.early", "review.cost", "review.discarded", "judge", "repo.card", "knowledge.pack", "knowledge.folder", "rungs", "seal.steps", "verify.steps", "deep.started", "deep.completed", "receipt.addendum", "run.completed", "log.sealed", "variant", "route", "route.escalated", "provider.failover", "project_model.fallback", "intent.revised", "steer.discarded", "cancel_requested", "cancel_effective", "loop.repeat", "next.decided" /* fix_in_run.ts NextDecision: what the run does after a check that did not pass, and who decided */, "deps.install", "scaffold.applied", "watchdog.silent", "attempts.selected", "nrd.completed", "s1b.resumed", "env.card", "scratch.cleanup", "prove.started", "prove.ask", "prove.completed", "contract.frozen", "product.run", "test.weakening", "drift.report", "issue.preflight",
   "policy.decided", "approval.recorded", "deploy.recorded", "change.linked",
   "standards.brief", "standards.check", "standards.checked", // D1 standards packs: reported only (STANDARDS_EVENT_REQUIRED below)
   "receipt.unsigned", // pr stage: the receipt comment carries no signed envelope; data.reason says why
   "work.step", "item.settled", "spend.now", "outcome", "model.call", "act.intent", "act.result", // WorkEventDataOf below
 ] as const;
 /** What the pull request stage says for the run's log beside its scan. It runs in the supervisor, which appends these; pr.opened comes from the outcome, never from here. */
-export const PR_STAGE_EVENTS: ReadonlySet<string> = new Set(["act.intent", "act.result", "judge", "reading.order", "pr.findings", "estate.reach"]);
+export const PR_STAGE_EVENTS: ReadonlySet<string> = new Set(["act.intent", "act.result", "judge", "reading.order", "pr.findings", "pr.recheck", "estate.reach"]);
 export type EventType = (typeof EVENT_TYPES)[number];
 /* THE WORK EVENTS. The supervisor writes work.step and outcome (a worker's copy is dropped); the worker writes item.settled and spend.now. All four go in
  * before the run's last log.sealed, and none carries a `verdict` key: after a seal, a verdict-bearing line marks the run as tampered. */
@@ -379,7 +379,7 @@ export interface Receipt {
   protected_files?: { files: { path: string; class: string; renamed_to?: string; diff?: string }[]; accepted_by: null };
   not_proven: string[]; not_applicable?: string[]; held_by?: ({ kind: string; detail: string; cause: import("./hold_labels.ts").Cause } & Partial<{ rule: string; check: string; question: string }>)[]; // F0: seal's reasons, present only below VERIFIED; // FC-SEAL-NA-AS-UNPROVEN: informational notes (package without tests, no app to boot, not selected by risk tier); never part of any verdict
   verified_by?: import("./closure.ts").VerificationStamp; // VERIFY-PLAN V7: always written by seal; optional so older receipts still type
-  failure_classes?: { introduced: string[]; pre_existing: string[]; unknown: { name: string; why: string }[] }; // VERIFY-PLAN V2: absent with LOKI_E10_INTRODUCED=0 or no failing check
+  failure_classes?: { introduced: string[]; pre_existing: string[]; unknown: { name: string; why: string }[] }; // VERIFY-PLAN V2: absent with no failing check
   unit_spec?: { sha256: string }; // #317b: present only for a unit run; the sha256 of its canonical spec (id, items, acceptance, writeSet, base)
   spec?: { path: string; sha256: string }; triage?: { class: "implement" | "spec" | "human"; reason: string }; intent_revisions?: { rev: number; source: string | null; actor: string | null; sha: string }[]; // P12-02 (omitted when none); SPEC-FIRST-INTENT: present only when a user spec file drove the run
   seeded_corpus?: import("../util/run_outputs.ts").SeededCorpus; /* TEN-GATES-15 */ supply?: import("../supply/supply_guard.ts").SupplyBlock; // T10: present only when the guard found newly added dependencies

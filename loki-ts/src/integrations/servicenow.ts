@@ -25,7 +25,7 @@
 // Off unless LOKI_SERVICENOW_URL (https, or http only to a loopback host) and a credential are set and LOKI_WRITEBACK_ISSUE holds a ServiceNow
 // number. Requests never follow a redirect. Never throws.
 import { createHash } from "node:crypto";
-import { type AdapterResult, type ChangeRecordInput, type Ticket, type TicketRef, type TicketingAdapter, httpFailure, instanceOf, secretFingerprint, secureUrl, shown, thrownFailure } from "./adapter.ts";
+import { type AdapterResult, type ChangeRecordInput, type Ticket, type TicketRef, type TicketingAdapter, httpFailure, instanceOf, secretFingerprint, secureUrl, shown, thrownFailure, provenVerdict } from "./adapter.ts";
 import { type OutboxKind, idempotencyKey } from "../util/outbox.ts";
 
 type Env = Record<string, string | undefined>;
@@ -230,7 +230,7 @@ type Step = { kind: OutboxKind; target: "servicenow"; instance: string | null; k
  *  LOKI_SERVICENOW_CHANGE=1, one change_request keyed on the pull request so every replay and every later run finds the same record. */
 export function serviceNowWriteback(key: string, i: { phase?: string; verdict: string; prUrl: string | null }, text: string, env: Env = process.env): Step[] {
   const a = serviceNowAdapter(env), ref: TicketRef = { system: "servicenow", key };
-  const P = (i.phase ?? "done").toUpperCase(), state = P === "STARTED" || P === "BLOCKED" || P === "DONE" ? (env[`LOKI_SERVICENOW_${P}_STATE`] ?? "").trim() : "";
+  const P = (i.phase ?? "done").toUpperCase(), state = P === "STARTED" || P === "BLOCKED" || (P === "DONE" && provenVerdict(i.verdict)) ? (env[`LOKI_SERVICENOW_${P}_STATE`] ?? "").trim() : "";
   const internal = env.LOKI_SERVICENOW_NOTE_FIELD !== "comments";
   const steps: Step[] = [{ kind: "ticket.note_status", target: "servicenow", instance: a.instance(), payload: { ref: key, text, status: state, internal: internal ? "1" : "0" }, now: () => a.noteAndState(ref, text, state || null, internal) }];
   if (env.LOKI_SERVICENOW_CHANGE === "1" && P === "DONE" && i.prUrl) {

@@ -15,9 +15,9 @@ import { exceededErrorAllowance, readCount } from "./after_deploy.ts";
 import type { JourneyFinding, JourneyFindingKind } from "../measures/types.ts";
 import { standingLinks, withCorrections, type LinkEnd, type LinkKind, type LinkRef, type LinkRow, type LinkSource, type LinkView } from "./journey_links.ts";
 import { JOURNEYS_EVERY, readRecords } from "./deliver.ts";
-import { JOURNEYS_DIR, JOURNEYS_FILE } from "../util/test_guard.ts";
 import { actIds, appendShip, effectBytes, isMove, paymentDeployScope, paymentIncidentOrigin, shipFile, newShipId, personOf, readShip, readShipJournal, sessionProblem, shipRecordDir, type Environment, type PaymentIncidentScope, type ReadLine } from "./ledger.ts";
 import { productionPolicy } from "./targets.ts";
+import { JOURNEYS_DIR, JOURNEYS_FILE } from "./change.ts";
 
 export { JOURNEYS_DIR, JOURNEYS_FILE };
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;

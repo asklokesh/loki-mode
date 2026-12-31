@@ -232,8 +232,17 @@ export const evidenceBrief = (e: WallEvidence): string => [
   ...e.exchanges.slice(0, EVIDENCE_BRIEF_PAIRS).map((x) => `Exchange: ${String(x.request ?? "").split(" ").slice(0, 2).map((w) => evidenceText(w, 80)).join(" ")} -> ${evidenceText(x.response, 10)}`),
 ].join("\n").slice(0, EVIDENCE_BRIEF_MAX - EVIDENCE_REQUIRE.length - 1) + "\n" + EVIDENCE_REQUIRE; // hard cap: the requirement line is never cut
 export const clauseEvidenceBlock = (clauses: ClauseSet | null, evidence: WallEvidence | null): string[] => [...clauseBriefBlock(clauses), ...(evidence ? [evidenceBrief(evidence)] : [])]; // the evidence block sits right after the clause block
+const notReproducedLead = (e: WallEvidence): string => `Runtime evidence ${e.sha256.slice(0, 12)} was not reproduced`;
+const notReproducedLine = (e: WallEvidence, why: string): string => `${notReproducedLead(e)}: ${why}, so the fix is not proven against it`;
+/** REPRODUCE FIRST, the seal's side: a Wall that is off, lean, skipped, failed, without a runner or left with no test that ran never reaches
+ *  withUnreproducedEvidence, so the same line is owed for every run with evidence and no Wall test failing on the base tree. null: none owed or said already. */
+export function unreproducedAtSeal(intakeEvidence: unknown, wall: Record<string, unknown> | undefined, said: Iterable<string>): string | null {
+  const e = evidenceOf(intakeEvidence);
+  if (!e || Number((wall?.["base_run"] as { fail?: unknown } | undefined)?.fail ?? 0) > 0 || [...said].some((n) => n.startsWith(notReproducedLead(e)))) return null;
+  return notReproducedLine(e, "no Wall test failed on the base tree");
+}
 export function withUnreproducedEvidence(out: StageResult, evidence: WallEvidence | undefined, alreadySatisfied: boolean, noTests: boolean): StageResult {
-  const unreproduced = evidence && (alreadySatisfied || noTests) ? { reproduction_green_on_base: alreadySatisfied, not_proven: [`Runtime evidence ${evidence.sha256.slice(0, 12)} was not reproduced: ${alreadySatisfied ? "every Wall test passes on the base tree" : "the Wall wrote no test"}, so the fix is not proven against it`] } : null; // GAME10-08b: same fail-closed handling as an untrusted green base
+  const unreproduced = evidence && (alreadySatisfied || noTests) ? { reproduction_green_on_base: alreadySatisfied, not_proven: [notReproducedLine(evidence, alreadySatisfied ? "every Wall test passes on the base tree" : "the Wall wrote no test")] } : null; // GAME10-08b: same fail-closed handling as an untrusted green base
   if (!unreproduced) return out;
   const d = out.data, prev = Array.isArray(d.not_proven) ? (d.not_proven as string[]) : [];
   return { ...out, data: { ...d, already_satisfied: false, reproduction_green_on_base: unreproduced.reproduction_green_on_base, not_proven: [...prev, ...unreproduced.not_proven] } };

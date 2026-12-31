@@ -80,10 +80,87 @@ if [ "${1:-}" = --enterprise-merge ]; then
     exit "$?"
 fi
 
+# `bash tests/min/verify-pr.sh --rehearsal`: our own rehearsal of the combined revision before merging and of an interrupted queue request. It needs
+# Docker and the pinned oven/bun image (pulled when absent, and then removed). GitHub is stood in from local repositories; the commits, merges,
+# containers, checks and process kills are real. It ends with a table of what was measured.
+if [ "${1:-}" = --rehearsal ]; then
+    need bun
+    need git
+    need docker
+    cd "$ROOT" || exit 2
+    echo "REHEARSAL (our own, on synthetic data; not a customer's)"
+    image="oven/bun@sha256:e10577f0db68676a7024391c6e5cb4b879ebd17188ab750cf10024a6d700e5c4" pulled=0
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+        docker pull -q "$image" >/dev/null || { bad "the check image could not be pulled: nothing was measured"; finish; exit $?; }
+        pulled=1
+    fi
+    mkdir -p "$T/group" "$T/queue/home"
+    : > "$T/table"
+    part() { # <name> <command...>
+        local name="$1" rc; shift
+        "$@" > "$T/$name.log" 2>&1; rc=$?
+        grep '^REHEARSAL' "$T/$name.log" >> "$T/table"
+        if [ "$rc" = 0 ] && grep -q '^REHEARSAL' "$T/$name.log"; then ok "$name rehearsal"
+        else bad "$name rehearsal exited $rc"; tail -20 "$T/$name.log" | cut -c1-600 | sed 's/^/    | /'; fi
+    }
+    part group env ROOT="$ROOT" TMPDIR="$T/group" LOKI_VPR_IMAGE="$image" GIT_CONFIG_NOSYSTEM=1 \
+        bun --no-install --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr-group.ts" "$T/group/event.json" --rehearsal
+    part queue env HOME="$T/queue/home" TMPDIR="$T/queue" SHIP_LEGS=J22r GIT_CONFIG_NOSYSTEM=1 \
+        bun --no-install --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/ship.ts" "$ROOT" "$T/queue"
+    [ "$pulled" = 0 ] || docker rmi "$image" >/dev/null || bad "the pulled image was not removed"
+    printf '\n%-52s | %-52s | %s\n' "measured" "result" "sample"
+    awk -F'\t' '{ printf "%-52s | %-52s | %s\n", $2, $3, $4 }' "$T/table"
+    finish
+    exit $?
+fi
+
 need bun
 need git
 need python3
 cd "$ROOT" || exit 2
+if [ "${1:-}" = rehearsal ]; then
+    # The rehearsal (#tests/min/fixtures/attest-forge.ts --rehearsal): real containers, a real Hub on SQLite and Postgres, both SDKs and the real webhook
+    # receiver, over a stand-in GitHub. Asked for by name only: it needs Docker. It removes what it made.
+    need docker; need node; need jq
+    [ -d "$ROOT/loki-ts/node_modules/@sigstore/mock" ] || { echo "rehearsal: run 'bun install --cwd loki-ts --frozen-lockfile' first" >&2; exit 2; }
+    PGBIN="$(_min_postgres_bin)" || { echo "rehearsal: no initdb and pg_ctl" >&2; exit 2; }
+    # verify-pr installs pytest for the project under test with pip inside a container. So that no container needs the network, the image carries the
+    # wheels and tells pip to use only them: the pinned Python image plus pytest from PyPI.
+    base="python:3.12-bookworm@sha256:1881c05f01b230414fa4b1fc23f0ac4890a34d1ebdfddbf8e06324dc0bf02ff3"
+    image="loki-rehearsal:$$" had_base=1 pgdir="" pguser=()
+    _rehearsal_cleanup() {
+        [ -z "$pgdir" ] || { "${pguser[@]}" "$PGBIN/pg_ctl" -D "$pgdir/data" -m immediate stop >/dev/null 2>&1; "${pguser[@]}" rm -rf -- "$pgdir"; }
+        docker image rm "$image" >/dev/null 2>&1
+        [ "$had_base" = 1 ] || docker image rm "$base" >/dev/null 2>&1
+        _min_cleanup
+    }
+    trap _rehearsal_cleanup EXIT
+    docker image inspect "$base" >/dev/null 2>&1 || { had_base=0; docker pull -q "$base" >/dev/null || { echo "rehearsal: cannot pull $base" >&2; exit 2; }; }
+    mkdir -p "$T/image/wheels"
+    python3 -m pip download -q --only-binary=:all: --python-version 3.12 --implementation cp --platform manylinux2014_x86_64 -d "$T/image/wheels" pytest==8.4.2 ||
+        { echo "rehearsal: cannot download pytest" >&2; exit 2; }
+    printf 'FROM %s\nCOPY wheels /wheels\nRUN pip install -q --no-index --find-links /wheels pytest==8.4.2 && chmod -R a+rX /wheels\nENV PIP_NO_INDEX=1 PIP_FIND_LINKS=/wheels\n' "$base" > "$T/image/Dockerfile"
+    docker build -q -t "$image" "$T/image" >/dev/null || { echo "rehearsal: cannot build the test image" >&2; exit 2; }
+    # initdb refuses root: as root the database runs as the postgres account, in a folder of its own that is removed above.
+    pgdir="$(mktemp -d /tmp/loki-min-pg.XXXXXX)" || exit 2
+    if [ "$(id -u)" = 0 ]; then chown postgres "$pgdir" || exit 2; pguser=(setpriv --reuid=postgres --regid=postgres --clear-groups --); else pguser=(env); fi
+    port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    ( cd / && "${pguser[@]}" "$PGBIN/initdb" -D "$pgdir/data" -A trust -U loki --locale=C -E UTF8 >/dev/null &&
+        "${pguser[@]}" "$PGBIN/pg_ctl" -D "$pgdir/data" -l "$pgdir/log" -o "-p $port -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off" -w start >/dev/null </dev/null ) ||
+        { echo "rehearsal: could not start Postgres" >&2; exit 2; }
+    "$PGBIN/psql" -q "postgres://loki@127.0.0.1:$port/postgres" -c 'create database rehearsal' >/dev/null || exit 2
+    echo "TEST: rehearsal (our own, synthetic data, stand-in GitHub and Sigstore)"
+    mkdir -p "$T/re"
+    LOKI_VPR_IMAGE="$image" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/attest-forge.ts" "$ROOT" "$T/re" --rehearsal "postgres://loki@127.0.0.1:$port/rehearsal" > "$T/re.log" 2>&1
+    while IFS= read -r l; do case "$l" in "  judged "*) echo "$l" ;; "PASS "*) ok "${l#PASS }" ;; "FAIL "*) bad "${l#FAIL }" ;; esac; done < "$T/re.log"
+    grep -qx 'REHEARSAL-DONE' "$T/re.log" || { bad "the rehearsal did not finish"; tail -15 "$T/re.log" | sed 's/^/    | /'; }
+    if [ -f "$T/re/rehearsal-rows.tsv" ]; then
+        printf '\n| Measured (one run) | Result |\n|---|---|\n'
+        while IFS=$'\t' read -r k v; do printf '| %s | %s |\n' "$k" "$v"; done < "$T/re/rehearsal-rows.tsv"
+    fi
+    finish
+    exit "$?"
+fi
 echo "TEST: loki verify-pr"
 export LOKI_NO_COMPLETIONS=1 TMPDIR="$T/tmp"
 mkdir -p "$T/tmp" "$T/bin" "$T/fx"
@@ -136,6 +213,16 @@ grep -qx 'PLANTED-DONE' <<< "$res" || { bad "the planted-judging fixture did not
 res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr-planted-cli.ts" "$ROOT" "$T/fx-planted-cli" 2>&1)"; rc=$?
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
 grep -qx 'PLANTED-CLI-DONE' <<< "$res" || { bad "the planted-command fixture did not finish (exit $rc)"; tail -15 <<< "$res" | sed 's/^/    | /'; }
+
+# ---- signed statements of verify-pr and of a planted run (loki-ts/src/engine10/check_statement.ts, fake deps: no docker, no gh) ----
+res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr-statement.ts" "$ROOT" "$T/fx-statement" 2>&1)"; rc=$?
+while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
+grep -qx 'STATEMENT-DONE' <<< "$res" || { bad "the signed-statement fixture did not finish (exit $rc)"; tail -15 <<< "$res" | sed 's/^/    | /'; }
+
+# ---- verify-pr on Bitbucket Cloud and Azure DevOps (a replaced fetch: no network, no docker, no gh) ----
+res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr-hosts.ts" "$ROOT" "$T/fx-hosts" 2>&1)"; rc=$?
+while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
+grep -qx 'VPH-DONE' <<< "$res" || { bad "the verify-pr hosts fixture did not finish (exit $rc)"; tail -15 <<< "$res" | sed 's/^/    | /'; }
 
 # ---- sandbox ----
 SB="$ROOT/scripts/verify-pr-sandbox.sh"
@@ -774,6 +861,9 @@ echo '[{"id":"reads","command":"cat"},{"id":"big","command":"printf %02000000d 0
 o="$(hg bash -c "$hsrc; hook_capture_behavioral_baseline code && hook_compare_behavioral_baseline code" _ "$ROOT")"; rc=$?
 [ "$rc" = 0 ] && grep -q 'captured 2 golden-master' <<< "$o" && grep -q 'all 2 boundary' <<< "$o" \
     && ok "HG4 a boundary that reads stdin eats no other, and a 2 MB output is captured and compared" || bad "HG4 rc=$rc $(head -c 600 <<< "$o")"
+echo '[{"id":"fails","command":"echo no; exit 3"}]' > "$HG/code/.loki/healing/boundaries.json"; rm -f "$HG/code/.loki/healing/behavioral-baseline"/boundary-*.json
+o="$(hg bash -c "$hsrc; hook_capture_behavioral_baseline code; hook_compare_behavioral_baseline code" _ "$ROOT")"; rc=$?
+[ "$rc" = 0 ] && grep -q '1 boundary(ies) equivalent' <<< "$o" && ok "HG5 a boundary that exits non-zero is captured and compared, not the end of the gate" || bad "HG5 rc=$rc $o"
 
 [ "$_min_fail" != 0 ] || [ -z "$group_marker" ] || printf '%s\n' "$group_marker"
 finish

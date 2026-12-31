@@ -1,4 +1,4 @@
-33
+34
 cli.ts
 commands/app_proof.ts
 commands/control.ts
@@ -10,6 +10,7 @@ e10ext/repomemory.ts
 engine10/events.ts
 engine10/hold_labels.ts
 engine10/proof_rerun.ts
+engine10/session.ts
 engine10/stages/deep.ts
 engine10/supervisor.ts
 estate/sql.ts

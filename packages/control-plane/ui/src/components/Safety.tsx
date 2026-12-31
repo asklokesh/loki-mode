@@ -60,7 +60,7 @@ export async function pressAllow(send: Send, p: { source: string; run: string; r
   return p.then === "go_on" ? `${said} The run goes on; its next stage can reach ${p.host}.` : went?.state === "queued" ? `${said} It is in the queue again and waits for a runner.` : `${said} Started again.`;
 }
 
-/** The repository's host rows, read again when `tick` changes. rows is null until the first answer and after a failed read; SafetyView offers no button until the list is read. */
+/** The repository's host rows, read again when `tick` changes. rows is null until the first answer. Neither the safety part nor the paused places list offers a button until then. */
 export function useHostGrants(repo: string | null | undefined, tick: unknown): { rows: Grant[] | null; error: string | null } {
   const [read, setRead] = useState<{ repo: string; rows: Grant[] | null; error: string | null } | null>(null);
   useEffect(() => {

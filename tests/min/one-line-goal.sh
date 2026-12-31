@@ -301,9 +301,9 @@ bun --no-env-file --config=/dev/null "$LCD" "$LCC" worker-stderr-inherited 2>&1 
 # ---- RW-02 ONE ROAD: which road a goal takes (engine10/supervisor.ts workRoad, runRoad), the one gate the stages read (types.ts issueRunBrief) and the time
 # cap rule (util/run_cap.ts issueCapRule, resizeCap). No model, no run.
 #   road: (RELEASE B2) every text task takes the work road, prose and a goal under the small bar included (its lines are its own list, else the promise list);
-#         (RELEASE A) a spec that sizes large by structure too; --spec, --seal-existing, a group unit, a provider other than claude and LOKI_E10_PROVE_BY_RUNNING=0 keep theirs;
+#         (RELEASE A) a spec that sizes large by structure too; every provider takes the road; --spec, --seal-existing, a group unit and LOKI_E10_PROVE_BY_RUNNING=0 keep theirs;
 #         LOKI_E10_ONE_ROAD=0 turns the road off; an issue ref and an issue supplied as a file are "issue".
-#   gate: a text source is on the proof and acceptance road only with the run's flag, only on claude, and not under the prove-by-running opt-out; an issue
+#   gate: a text source is on the proof and acceptance road only with the run's flag, on any provider, and not under the prove-by-running opt-out; an issue
 #         source is as before.
 #   words: the three lines written for an issue run (the finish line, take the time, deliver each) say "task" to a text task on the road; an issue run is
 #         sent them as they were; nothing else in the rules differs between the two. Plant: types.ts taskWording: return its input (cells 1 and 2 read true).
@@ -339,7 +339,7 @@ const words = [/\bissue\b/.test(ty.TEXT_FINISH_LINE), /\bissue\b/.test(tail(blk(
   blk("issue").includes("This is an issue to deliver in full") && blk("issue").includes("This issue lists several things"), cx.fixedRules({}, "text").slice(0, -ty.TEXT_FINISH_LINE.length) === cx.fixedRules({}, true).slice(0, -ty.ISSUE_FINISH_LINE.length)];
 console.log([road.join(","), gate.join(","), cap.join(","), words.join(","), cap2.join(",")].join(" | "));' 2>&1 | tail -1)"
 [ "$rw" = "true,true,true,false,false,false,false,true,false,true,true,true,work,issue,issue,work,spec,work | false,true,true,false,true,false | 900,2400,2400,2400,500,2400 | false,false,true,true,true,true,true | 1640,2460,2460,500,1680" ] \
-    && ok "RW-02 road, gate and cap (Release B2, Release A): every text task takes the work road and the issue time cap rule, prose, a short goal and a large spec included; --spec, --seal-existing, a group unit, the prove-by-running opt-out and the road opt-out keep theirs, another provider takes the work road too; with no plan session the understand call's files size the cap, never below the plan scope, and a fixed cap wins ($rw)" || bad "RW-02 road, gate and cap gave: $rw"
+    && ok "RW-02 road, gate and cap (Release B2, Release A): every text task takes the work road and the issue time cap rule, prose, a short goal and a large spec included; every provider takes the road; --spec, --seal-existing, a group unit, the prove-by-running opt-out and the road opt-out keep theirs; with no plan session the understand call's files size the cap, never below the plan scope, and a fixed cap wins ($rw)" || bad "RW-02 road, gate and cap gave: $rw"
 # ---- end RW-02 ----
 
 # --- ANYWHERE: a GitHub issue ref started outside a checkout of that repository runs in Loki's own clone ---------------------------------
@@ -417,6 +417,30 @@ console.log([go({}), go({ heads: { "loki/e10-b": [pr("OPEN", "main")] } }), go({
 [ "$SB" = "7 --repo acme/calc --base main,-,-,7 --repo acme/calc --base dev,-,-,-,-,-,-,-,-,-,other:0" ] && grep -qF 'retargetStacked(a.slug, t.work, say);' "$ROOT/loki-ts/src/commands/issues_watch.ts" \
     && ok "stacked base: the watch sends a pull request Loki stacked into the target of its merged parent, once, and leaves one whose parent has not merged, whose base GitHub or a person changed, that a person force-pushed or that is not Loki's own" \
     || bad "stacked base gave: $SB"
+
+# GREEN LABEL after a push (issues_watch.ts dropStaleGreen): the label speaks for the commit the receipt sealed. Rows: the head moved past the receipt; the head has
+# a successful loki/receipt status; the comment names the head; no receipt comment; the head is this run's Wall commit on the sealed one. Only the first edits.
+SG="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+import { followUpTargets, dropStaleGreen } from "./src/commands/issues_watch.ts";
+const O = "a".repeat(40), P = "b".repeat(40), GREEN = "loki: checks passed, please review";
+const comment = (head) => JSON.stringify(["<!-- loki-receipt -->", "<!-- loki-receipt-run: e10-kid -->", "<!-- loki-passport:dsse -->", "```json", JSON.stringify({ payloadType: "application/vnd.in-toto+json", payload: Buffer.from(JSON.stringify({ predicate: { run_id: "e10-kid", head_sha: head, verdict: "VERIFIED" } })).toString("base64"), signatures: [{ keyid: "k", sig: "s" }] }), "```"].join("\n"));
+const go = (status, comments, commit = { commit: { message: "more" }, parents: [{ sha: P }] }) => {
+  const edits = [];
+  const gh = (_c, argv) => {
+    const a = argv.join(" ");
+    if (a.startsWith("pr list")) return { code: 0, out: JSON.stringify([{ number: 7, headRefName: "loki/e10-kid", baseRefName: "main", headRefOid: O, labels: [{ name: GREEN }, { name: "mine" }], isCrossRepository: false, statusCheckRollup: status }]) };
+    if (a.includes("/comments")) return { code: 0, out: comments.join("\n") };
+    if (a.includes("/commits/")) return { code: 0, out: JSON.stringify(commit) };
+    if (a.startsWith("pr edit")) edits.push(argv.slice(2).join(" "));
+    return { code: 0, out: "" };
+  };
+  for (const p of followUpTargets({ slug: "acme/calc" }, gh).work) dropStaleGreen("acme/calc", p, () => {}, gh);
+  return edits.join("+") || "-";
+};
+console.log([go([], [comment(P)]), go([{ context: "loki/receipt", state: "SUCCESS" }], [comment(P)]), go([], [comment(O)]), go([], []), go([], [comment(P)], { commit: { message: "t\n\nLoki-Wall-Publish: e10-kid" }, parents: [{ sha: P }] })].join(","));' 2>&1)"
+[ "$SG" = '7 --repo acme/calc --remove-label "loki: checks passed, please review",-,-,-,-' ] && grep -qF 'if (post) dropStaleGreen(a.slug, p, say);' "$ROOT/loki-ts/src/commands/issues_watch.ts" \
+    && ok "green label: a head the receipt is not for loses Loki's green label and no other; a head with its own receipt, or none to compare with, keeps it" \
+    || bad "stale green label gave: $SG"
 
 # --- ONE-PR WATCH: `loki address owner/repo#N --watch` follows one pull request from fresh clones until it is merged or closed ------------------
 # Behaviour, through runPrWatch with the pull request read, the pass, the wait and the clock injected. Fields: 1 parse (--watch alone does not post,
@@ -1085,7 +1109,7 @@ rm -f "$OW/checks.json"; rm -f "$OW/fixes.log"; ow "$OWN" start acme/one#7
     && ok "joins JW2: what Loki could not fix there waits for the person at the next start, and is not tried again" || { bad "joins JW2 next start: rc $RC, fixes $(cat "$OW/fixes.log" 2>/dev/null | wc -l)"; ow_show; }
 rm -f "$OW/threads.json"
 
-ow_new 15; ow_stop "$OWN" "$OWN/calc.ts" start acme/one#7; JW3="$(ow_runs "$OWN")"; git clone -q "$OW/origin.git" "$OW/jw3-mover" || { bad "JW3 could not clone the new main checkout"; finish; }; echo moved > "$OW/jw3-mover/NEWS.txt"; git -C "$OW/jw3-mover" add NEWS.txt; git -C "$OW/jw3-mover" commit -q -m "news"; git -C "$OW/jw3-mover" push -q origin main; JW3_TIP="$(git --git-dir "$OW/origin.git" rev-parse main)"
+ow_new 15; ow_stop "$OWN" "$OWN/calc.ts" start acme/one#7; JW3="$(ow_runs "$OWN")"; git clone -q "$OW/origin.git" "$OW/jw3-mover" || { bad "JW3 could not clone the new main checkout"; finish; }; echo moved > "$OW/jw3-mover/NEWS.txt"; git -C "$OW/jw3-mover" add NEWS.txt; git -C "$OW/jw3-mover" -c user.name=ann -c user.email=ann@example.invalid commit -q -m "news"; git -C "$OW/jw3-mover" push -q origin main; JW3_TIP="$(git --git-dir "$OW/origin.git" rev-parse main)"
 ow "$OWN" start acme/one#7
 [ "$RC" = 0 ] && [ "$(ow_runs "$OWN")" = "$JW3" ] && grep -q '^loki: main moved since this run started; merged in, and everything is checked again on it$' <<< "$OUT" && [ "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["base_sha"], r["verdict"])' "$OWN/.loki/runs/$JW3/receipt.json" 2>&1)" = "$JW3_TIP VERIFIED" ] \
     && [ "$(git --git-dir "$OW/origin.git" diff --name-only "main...loki/$JW3" | sort | tr '\n' ' ')" = "calc.ts " ] && ok "joins JW3: main moved while a run was stopped, so it is merged in first, and the label and the pull request rest on the new base" \
@@ -1171,7 +1195,7 @@ JW9="$(cat "$OW"/p20.implement0 2>/dev/null)"; [ "$(ls "$OW/prs")" = 8 ] && grep
     || { bad "joins JW9: sessions $(tr '\n' ' ' < "$OW/stub.log"), estimates $(grep -c 'estimate: ' <<< "$OUT"), prompt end: $(tail -c 900 <<< "$JW9" | tr '\n' '|')"; ow_show; }
 ow_settle "$OWN"
 
-ow_new 21; ow "$OWN" start acme/one#7; ow_settle "$OWN"; ow_open "check not run" "bun:calc.test.ts" "not run: bun:calc.test.ts"; JW10B="$(sed -n 1p "$OW/prs/8")"; git clone -q -b "$JW10B" "$OW/origin.git" "$OW/breaker"; sed -i.bak 's/return a \* b/return a + b/' "$OW/breaker/calc.ts"; git -C "$OW/breaker" commit -qam "a person's edit"; git -C "$OW/breaker" push -q origin "$JW10B"
+ow_new 21; ow "$OWN" start acme/one#7; ow_settle "$OWN"; ow_open "check not run" "bun:calc.test.ts" "not run: bun:calc.test.ts"; JW10B="$(sed -n 1p "$OW/prs/8")"; git clone -q -b "$JW10B" "$OW/origin.git" "$OW/breaker"; sed -i.bak 's/return a \* b/return a + b/' "$OW/breaker/calc.ts"; git -C "$OW/breaker" -c user.name=ann -c user.email=ann@example.invalid commit -qam "a person's edit"; git -C "$OW/breaker" push -q origin "$JW10B"
 rm -f "$OW"/p21.*; OWENV+=(E2E_STUB_PROMPT_LOG="$OW/p21"); ow "$OWN" start acme/one#7; OWENV+=(E2E_STUB_PROMPT_LOG=); JW10="$(cat "$OW"/p21.implement0 2>/dev/null)"
 grep -q '^- a check fails on this tree: ' <<< "$JW10" && grep -q 'Your task is this 1 open item and nothing else' <<< "$JW10" && ! grep -q '^- not run: ' <<< "$JW10" && ! grep -q 'are proven on this tree' <<< "$JW10" && [ "$(ls "$OW/prs")" = 8 ] \
     && ok "joins JW10: when the stored proof fails on the pull request's head, a build session is told that failure and nothing else" || { bad "joins JW10: sessions $(tr '\n' ' ' < "$OW/stub.log"), prompt end: $(tail -c 900 <<< "$JW10" | tr '\n' '|')"; ow_show; }
@@ -1190,7 +1214,7 @@ ow_settle "$OWN"; ow_code; OWN="$OW/repo22b"; git clone -q --no-local --single-b
 ow "$OWN" start acme/one#7; JW16R="$(ow_runs "$OWN" | tail -1)"; JW16T="$(ow_tip "$JWB")"
 [ -n "$JW16R" ] && [ "$(ls "$OW/prs")" = 8 ] && [ "$JW16T" != "$JW15T" ] && git --git-dir "$OW/origin.git" merge-base --is-ancestor "$JW15T" "$JW16T" && ! git -C "$OWN" show-ref -q "refs/heads/$JWB" \
     && ok "joins JW16: a fresh clone that never had the branch goes on with the pull request and updates it in place" || { bad "joins JW16: rc $RC, origin ${JW15T:0:12} to ${JW16T:0:12}, run '$JW16R'"; ow_show; }
-ow_settle "$OWN"; ow_code; git clone -q -b "$JWB" "$OW/origin.git" "$OW/person"; echo mine > "$OW/person/MINE.txt"; git -C "$OW/person" add MINE.txt; git -C "$OW/person" commit -qm "a person's commit"; JW17T="$(git -C "$OW/person" rev-parse HEAD)"
+ow_settle "$OWN"; ow_code; git clone -q -b "$JWB" "$OW/origin.git" "$OW/person"; echo mine > "$OW/person/MINE.txt"; git -C "$OW/person" add MINE.txt; git -C "$OW/person" -c user.name=ann -c user.email=ann@example.invalid commit -qm "a person's commit"; JW17T="$(git -C "$OW/person" rev-parse HEAD)"
 ow_while git -C "$OW/person" push -q origin "$JWB"; ow "$OWN" start acme/one#7; wait "$OWW"
 [ "$(ow_tip "$JWB")" = "$JW17T" ] && [ "$(ls "$OW/prs")" = 8 ] && grep -q "the pull request could not be updated: .*$JWB changed on origin while this run worked" <<< "$(tr '\n' ' ' <<< "$OUT")" \
     && ok "joins JW17: what a person pushed while the run worked stays, and the run says so" || { bad "joins JW17: rc $RC, origin $(ow_tip "$JWB" | cut -c1-12), the person's ${JW17T:0:12}"; ow_show; }

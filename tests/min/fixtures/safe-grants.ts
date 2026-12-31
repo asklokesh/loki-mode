@@ -1,7 +1,6 @@
 import "./home-guard.ts";
 // 13.3.0 lane grants. Run with a throwaway HOME: HOME=$(mktemp -d) bun tests/min/fixtures/safe-grants.ts <repo root>
-// Prints "ok <what>" or "bad <what>: <why>"; exit 1 on any bad. The Hub table is made here with the SQL of drizzle 0030.
-import { Database } from "bun:sqlite";
+// Prints "ok <what>" or "bad <what>: <why>"; exit 1 on any bad.
 import { join } from "node:path";
 
 const ROOT = process.argv[2] ?? process.cwd();
@@ -14,18 +13,16 @@ const { grantLine } = await import(join(ROOT, "loki-ts/src/commands/grants.ts"))
 let bad = 0;
 const check = (name: string, cond: boolean, why = "") => { if (cond) console.log(`ok ${name}`); else { bad++; console.log(`bad ${name}${why ? `: ${why}` : ""}`); } };
 
-const sqlite = new Database(":memory:");
-sqlite.exec("create table orgs (id text primary key, owner integer); create table runs (source_id text, run_id text, org_id text, started_at text, goal_id text); create table stops (id text, kind text, target text, org_id text, reason text, stopped_by text, stopped_at text, reached text, lifted_at text, lifted_by text); create table queue_items (id text, org_id text);");
-sqlite.exec("create table actions (id integer primary key autoincrement, ts text, actor text, kind text, target text, result text, detail text, org_id text)");
-sqlite.exec("CREATE TABLE `grants` (`id` text PRIMARY KEY NOT NULL, `org_id` text, `goal` text NOT NULL, `actions` text NOT NULL, `repos` text NOT NULL, `targets` text NOT NULL, `until` text NOT NULL, `limit_count` integer NOT NULL, `limit_usd` real, `used_count` integer DEFAULT 0 NOT NULL, `used_usd` real DEFAULT 0 NOT NULL, `given_by` text NOT NULL, `given_at` text NOT NULL, `taken_back_at` text, `taken_back_by` text)");
-sqlite.exec("insert into queue_items values ('abc', 'o1'), ('xyz', 'o2')"); // a run token carries its queue item, and the item its organisation
+const { openDb } = await import(join(ROOT, "packages/control-plane/src/db/migrate.ts"));
+const { db, sqlite } = openDb(":memory:"); // the Hub's own tables: the grant routes also read which checkouts a repository has
+sqlite.exec("insert into queue_items (id, org_id, kind, ref, request, state, created_at, updated_at) values ('abc', 'o1', 'start', '#1', '{}', 'queued', '', ''), ('xyz', 'o2', 'start', '#2', '{}', 'queued', '', '')"); // a run token carries its queue item, and the item its organisation
 const app = new Hono();
 app.use("*", (c, next) => {
   const who = c.req.header("x-actor") ?? "owner";
   const actor = who === "owner" ? { kind: "owner", label: "owner:test" } : who === "user" ? { kind: "user", label: "user:ann", orgId: "o1", tokenId: "", userId: "u1", role: "admin", scopes: [], repos: null, company: null } : who === "held" ? { kind: "user", label: "user:cy", orgId: "o1", tokenId: "", userId: "u3", role: "member", scopes: [], repos: ["acme/other"], company: null } : who === "stranger" ? { kind: "user", label: "user:bo", orgId: "o2", tokenId: "", userId: "u2", role: "admin", scopes: [], repos: null, company: null } : { kind: "service", label: who, orgId: "", tokenId: "", userId: null, role: "viewer", scopes: [], ...(who.startsWith("run:") ? { item: who.slice(4) } : {}), repos: null, company: null };
   return actorStore.run(actor, next);
 });
-mount({ app, act: app, db: { $client: sqlite }, sqlite, repoDir: process.cwd(), peerIsLoopback: () => true });
+mount({ app, act: app, db, sqlite, repoDir: process.cwd(), peerIsLoopback: () => true });
 const call = async (method: string, path: string, body?: unknown, who = "owner") => {
   const r = await app.request(path, { method, headers: { "content-type": "application/json", "x-actor": who }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
   return { status: r.status, j: (await r.json()) as Record<string, any> };
@@ -185,14 +182,14 @@ check("the pull request gate sets LOKI_GOAL_ID", (await Bun.file(join(ROOT, "lok
   // Plant: the check route not asking for open stops.
   await give({ goal: "gz", widen: "this_goal" });
   const halted = async (goal: string, run: string) => (await call("POST", "/v1/grants/check", { ...ask, goal, target: "web", run })).j;
-  sqlite.exec("insert into runs (source_id, run_id, goal_id) values ('s', 'rz', 'gz')");
-  sqlite.exec("insert into stops (id, kind, target, stopped_at) values ('st1', 'goal', 'gz', '2026-12-24T00:00:00Z')");
+  sqlite.exec("insert into runs (source_id, run_id, goal_id, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values ('s', 'rz', 'gz', 0, 0, 0, 0, 0, 0, 0)");
+  sqlite.exec("insert into stops (id, kind, target, stopped_by, stopped_at) values ('st1', 'goal', 'gz', 'owner:test', '2026-12-24T00:00:00Z')");
   const no = await halted("gz", "rz");
   check("a stopped goal gets no leave, whatever was given, and no code to go on by", no["allowed"] === false && no["code"] === undefined && /stopped/.test(no["why"]));
   sqlite.exec("update stops set lifted_at = '2026-12-24T00:01:00Z'");
   check("after the lift the leave counts again", (await halted("gz", "rz"))["allowed"] === true);
   const old = (await give({ goal: "gp", actions: ["pr.open"], limit: 1 })).j["grant"].id as string;
-  sqlite.query("insert into actions (kind, target, detail) values ('grant.used', ?, 'pr.open; acme/app; run r7; agent -')").run(old);
+  sqlite.query("insert into actions (ts, actor, kind, target, result, detail) values ('2026-12-24T00:00:00Z', 'owner:test', 'grant.used', ?, 'ok', 'pr.open; acme/app; run r7; agent -')").run(old);
   sqlite.query("update grants set used_count = 1 where id = ?").run(old);
   check("pr.open detail is unchanged", (await call("POST", "/v1/grants/check", { goal: "gp", action: "pr.open", repo: "acme/app", run: "r7" })).j["allowed"] === true);
 }

@@ -91,6 +91,17 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   expect("T1h review access, an open finding and same-author tests need different follow-ups",
     [unread, held, clear].map(r => vp.prDecision(r.res).follow_up).join() === "restore_review_access,resolve_review_findings,seek_independent_check", "review routing");
 }
+// HIST8b: the pages `gh api --paginate` prints are joined without touching review text. The count alone cannot show that, so the parsed rows are read.
+{
+  const h = await import(join(ROOT!, "loki-ts/src/commands/verify_pr_history.ts")), bin = join(TMP!, "gh-pages"), said = "see a][b";
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf '%s' '[{"user":{"login":"a"},"body":"${said}"}][{"user":{"login":"b"},"body":""}]'\n`); chmodSync(join(bin, "gh"), 0o755);
+  const parse = JSON.parse, bodies: string[] = [];
+  JSON.parse = ((t: string, r?: any) => { const v = parse(t, r); if (Array.isArray(v)) bodies.push(...v.map((x) => x?.body)); return v; }) as typeof JSON.parse;
+  let n: number | null = null;
+  try { n = h.reviewsByOthers("o/r", 1, { author: { login: "dev" }, reviews: [{ author: { login: "a" }, body: said }] }, { PATH: `${bin}:${process.env["PATH"]}`, HOME: TMP! }, "github.com"); } finally { JSON.parse = parse; }
+  expect("HIST8b two pages of reviews are both counted and `][` inside a review stays as written", n === 2 && bodies.includes(said), JSON.stringify([n, bodies]));
+}
 // HIST1-HIST6 (#917): the replay of merged pull requests. Three made-up ones go through the real rules: #11 its test proves it (TESTED), #12 a person merged and a
 // test of the package that passes on base fails on it (FAILED, a wrong hold), #13 has no test (NOT PROVEN, nothing to run).
 {
@@ -1840,5 +1851,42 @@ for (const command of ["cargo test --test jest", "go test ./... && npx vitest ru
   vs.stopServices(got, env);
   const argv = readFileSync(log, "utf8").trim().split("\n");
   expect("V2o a service that listens on its own loopback only is not started yet, what is made carries the labels, the network is internal, no container gets a mount, a port or privilege, and only the recorded id and network are removed", got.started.join() === "postgres" && argv[0]!.startsWith("network create --internal --label loki.install=") && argv[0]!.endsWith(` ${got.network}`) && argv.filter((l) => l.startsWith("exec ")).length === 2 && argv.filter((l) => l.startsWith("create ")).every((l) => l.includes("--label loki.role=check")) && argv.filter((l) => l.startsWith("create ")).every((l) => !/ (-v|-p|--privileged|--volume|--publish|--mount) /.test(l)) && argv.slice(-2).join("\n") === `rm -f -v ${id}\nnetwork rm ${got.network}`, JSON.stringify([got, argv]));
+}
+// CC1-CC6 (#1025 style contracts): a change to a reusable workflow holds when a connected caller of the branch would fail, and only then (knowledge/workflows.ts, callerCheck).
+{
+  const w = await import(join(ROOT!, "loki-ts/src/knowledge/workflows.ts"));
+  const FILE = ".github/workflows/x.yml", CI = ".github/workflows/ci.yml";
+  const flow = (o: { inputs?: string; secrets?: string; outputs?: string } = {}) => `on:\n  workflow_call:\n    inputs:\n${o.inputs ?? "      a: { type: string }\n"}    secrets:\n${o.secrets ?? "      s: { required: false }\n"}    outputs:\n${o.outputs ?? "      out: { value: x }\n"}jobs:\n  j: { runs-on: u, steps: [] }\n`;
+  const calling = (ref: string, secrets = "secrets: { s: x }", read = "needs.build.outputs.out") => `on: push\njobs:\n  build:\n    uses: o/r/${FILE}@${ref}\n    with: { a: "1" }\n    ${secrets}\n  use:\n    needs: build\n    runs-on: u\n    steps:\n      - run: echo \${{ ${read} }}\n`;
+  const view = (yaml: string) => ({ callers: [{ repo: "o/app", call: w.callsIn(CI, yaml)[0]! }], callees: {}, branches: {}, unread: [], repositories: 1 });
+  const changes: [string, string | null][] = [
+    ["removed input", flow({ inputs: "      b: { type: string }\n" })],
+    ["new required input", flow({ inputs: "      a: { type: string }\n      c: { type: string, required: true }\n" })],
+    ["removed secret", flow({ secrets: "      t: { required: false }\n" })],
+    ["new required secret", flow({ secrets: "      s: { required: false }\n      t: { required: true }\n" })],
+    ["removed output that is read", flow({ outputs: "      other: { value: x }\n" })],
+    ["deleted callee", null],
+  ];
+  const answer = (s: string, cmd: string): SR => (isSuite(cmd) ? suitePass() : s === "overlay" ? done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])) : done(0, junit([{ name: "doubles" }])));
+  const judge = async (after: string | null, caller: string, o: { before?: string; target?: string } = {}) =>
+    (await run(trees({ ...BASE, [FILE]: o.before ?? flow() }, { ...headChange, [FILE]: after }), answer, { workflows: async () => view(caller), ...(o.target ? { prMeta: () => ({ baseSha: "a".repeat(40), headSha: "b".repeat(40), cloneUrl: "x", issueRefs: [], files: [FILE, "src/calc.ts", "tests/calc.test.ts"], targetBranch: o.target }) } : {}) })).res;
+  // A changed workflow file already needs a person (protected files), so the hold is read from the reason, not the verdict.
+  const held = (r: any) => r.verdict === "NOT PROVEN" && r.reasons.some((x: string) => x.includes("would fail"));
+  const got = await Promise.all(changes.map(async ([name, after]) => [name, await judge(after, calling("main"))] as const));
+  expect("CC1 each of the six changes holds when a connected caller uses a branch", got.every(([, r]) => held(r)), JSON.stringify(got.filter(([, r]) => !held(r)).map(([n, r]) => [n, r.verdict, r.obstacle])));
+  const bracket = await judge(changes[4]![1], calling("main", "secrets: { s: x }", "needs.build.outputs['out']"));
+  expect("CC2 an output read as outputs['name'] is read too", held(bracket), JSON.stringify([bracket.verdict, bracket.obstacle]));
+  const byId = await judge(changes[4]![1], calling("main", "secrets: { s: x }", "needs['build'].outputs.out"));
+  expect("CC2b an output of a job named as needs['build'] is read too", held(byId), JSON.stringify([byId.verdict, byId.obstacle]));
+  const fixed = await Promise.all(["c".repeat(40), "1.2.3"].flatMap((ref) => changes.map(async ([name, after]) => [name, ref, await judge(after, calling(ref))] as const)));
+  expect("CC3 a full commit id or an exact version gets a note and no hold", fixed.every(([, , r]) => !held(r) && r.notes.some((x: string) => x.includes("on a pinned version would fail if moved"))), JSON.stringify(fixed.filter(([, , r]) => held(r)).map(([n, ref]) => [n, ref])));
+  const tag = await judge(changes[0]![1], calling("v3"), { target: "main" });
+  expect("CC4 a tag the merge does not move is noted and does not hold", !held(tag) && tag.notes.some((x: string) => x.includes("another tag or branch")), JSON.stringify([tag.verdict, tag.notes]));
+  const inherit = await judge(changes[3]![1], calling("main", "secrets: inherit"));
+  const already = await judge(changes[0]![1], calling("main"), { before: changes[0]![1]! + "# was so before\n" });
+  expect("CC5 secrets: inherit raises no secret problem, and a mismatch already at the base does not hold", !held(inherit) && !held(already) && inherit.notes.some((x: string) => x.includes("callers of the changed workflows")), JSON.stringify([inherit.verdict, inherit.obstacle, already.verdict, already.obstacle]));
+  const LIB = ".github/workflows/y.yml", wrong = `on: push\njobs:\n  b:\n    uses: o/lib/${LIB}@main\n    with: { nope: "1" }\n`;
+  const mine = (await run(trees({ ...BASE, [CI]: "on: push\njobs: {}\n" }, { ...headChange, [CI]: wrong }), answer, { workflows: async () => ({ callers: [], callees: { "o/lib": { [LIB]: w.promisedBy(LIB, flow())! } }, branches: { "o/lib": "main" }, unread: [], repositories: 1 }) })).res;
+  expect("CC6 a changed caller here that passes a wrong input to a connected callee holds", mine.verdict === "NOT PROVEN" && mine.reasons.some((x: string) => x.includes("would not work against what that repository declares")), JSON.stringify([mine.verdict, mine.reasons]));
 }
 console.log("VPR-DONE");

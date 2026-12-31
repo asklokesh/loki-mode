@@ -14,7 +14,7 @@ There are two, and neither is set by default:
 
 | Cap | Bounds | Set with |
 |---|---|---|
-| Cost | Total spend, in USD | `--max-cost USD` (or `--budget`), `LOKI_BUDGET_LIMIT`, `budgets.per_run` in loki.yaml |
+| Cost | Total spend, in USD | `--max-cost USD` (`--budget` and `--budget-limit` are accepted), `LOKI_BUDGET_LIMIT`, `budgets.per_run` in loki.yaml |
 | Time | Wall-clock time | `--max-time 90m` (an outer limit the run finishes inside), `--max-duration`, `LOKI_E10_CAP_S`, `budgets.run_cap_s` |
 
 ```sh
@@ -121,6 +121,16 @@ Claude Code checks a client-side estimate. In print mode `--max-budget-usd` can 
 ### Shared workspace budgets
 
 A workspace applies one limit to the whole goal. The planner and parallel workers share what remains. Workers receive shares of the available amount. A retry still counts the recorded cost of earlier attempts. A capped workspace stops assigning new work if the shared spending record is lost, goes down unexpectedly, or cannot account for a charge. A provider that cannot enforce a requested limit can be refused before a workspace starts. The operator can review the saved record before deciding whether to start a fresh period with `--fresh`.
+
+### Limits kept across restarts
+
+- A goal (`--program`) keeps the limit you set for it. A bare start, a restart and
+  the Hub's Continue go on under it. `--max-cost` sets another one and
+  `LOKI_BUDGET_LIMIT=0` lifts it. A standing limit can only lower it. A workspace
+  goal keeps the limit it started with.
+- A stopped run that goes on keeps its own limit. A lower one you give then holds
+  from that point. A higher one needs a new run.
+- `loki modernize` keeps `--budget` and what was spent under it when you `--resume`.
 
 ### What you keep at the cap
 
@@ -261,8 +271,8 @@ A decomposed run (`loki backlog --dag`, or a spec that splits into a unit group)
 total. The resolved cap is exported to every unit as `LOKI_BUDGET_LIMIT`, and the backlog
 runner stops launching pending units with `BUDGET_STOP` once the summed measured cost of
 finished units reaches that cap. Units already running when the cap is crossed finish, so
-the total can overshoot by at most the in-flight units. `budgets.per_run` is accepted as an
-alias of `budgets.per_run_usd` in `loki.yaml`.
+the total can overshoot by at most the in-flight units. The `loki.yaml` key is
+`budgets.per_run`; the older `budgets.per_run_usd` is still read.
 
 ## A budget stop survives a rerun
 

@@ -152,6 +152,8 @@ export interface ProgramRecord extends MilestoneRecord {
   workspace_result?: import("../util/composite_seal.ts").WorkspaceEvidence;
   constraints?: { provider: string; no_pr: boolean; cap_usd: number; model_sha256: string; ledger_sha256?: string };
   cap_error?: string;
+  /** The cost limit a person set for the goal, kept so a bare start, a restart or Continue goes on under it. A workspace or delegated goal keeps its own in constraints. */
+  cap_usd?: number;
   /** A restart cannot spend the ledger's opening balance, or any later charge, a second time. */
   ledger_open_usd?: number;
   ledger_high_usd?: number;
@@ -556,12 +558,13 @@ export interface AgreementTerms {
 export type StartRoute = "terminal" | "queue" | "webhook" | "hub";
 export interface AgreementApproval { state: "approved" | "not_approved_by_person"; via: StartRoute; at: string }
 /** The agreement one start is made under. */
-export interface Agreement extends AgreementTerms { goal_sha256: string; approval?: AgreementApproval; /** Deadline words a goal stated that are not a date. */ deadline_unread?: string }
+export interface Agreement extends AgreementTerms { goal_sha256: string; approval?: AgreementApproval; /** Deadline words a goal stated that are not a date. */ deadline_unread?: string;
+  /** Facts given two ways, one sentence each. */ disputed?: string[]; /** The spend and time limits of the start this was agreed for. */ limits?: string[] }
 export const agreementOwner = (t: AgreementTerms): string | null => t.owner ?? t.requester ?? null;
 /** How to undo the change safely, as given. */
 export const reversalLine = (t: AgreementTerms): string => t.reversal ?? "none known";
 /** The terms as lines a person reads, one fact per line. Whitespace inside a value is flattened so it cannot pose as another line. */
-export function agreementLines(t: AgreementTerms & { deadline_unread?: string } = {}): string[] {
+export function agreementLines(t: AgreementTerms & { deadline_unread?: string; disputed?: string[]; limits?: string[] } = {}): string[] {
   const one = (v: string | null | undefined): string => v?.replace(/\s+/g, " ").trim() || "not given";
   const list = (v: string[] | undefined): string => v === undefined ? "not given" : v.length ? v.map(one).join("; ") : "none";
   const time = (n: number | undefined): string => n === undefined ? "not given" : `${n}s`;
@@ -569,6 +572,7 @@ export function agreementLines(t: AgreementTerms & { deadline_unread?: string } 
     `Requester: ${one(t.requester)}`, `Owner: ${one(agreementOwner(t))}`, `Affected customers: ${list(t.customers)}`,
     `Baseline: ${one(t.baseline)}`, `Deadline: ${t.deadline === undefined && t.deadline_unread ? `not read: "${one(t.deadline_unread)}"` : one(t.deadline)}`, `Constraints: ${list(t.constraints)}`,
     `Exceptions: ${list(t.exceptions)}`, `Safe reversal: ${one(reversalLine(t))}`,
+    ...(t.limits?.length ? [`Limits when agreed: ${list(t.limits)}`] : []), ...(t.disputed ?? []).map((d) => `Disputed: ${one(d)}`),
     ...(t.conditions?.length ? t.conditions.map(c => `Condition ${one(c.id)}: ${one(c.text)} (deadline per case: ${time(c.case_deadline_s)}; observation period: ${time(c.observe_s)}; data source: ${one(c.source)})`)
       : [`Conditions: ${t.conditions ? "none" : "not given"}`]),
   ];
@@ -795,7 +799,7 @@ const SHARED_FIELDS = ["wanted", "stop_reason", "resumes_without_progress"] as c
 const lastSeen = new Map<string, string>();
 const sharedOf = (r: Record<string, unknown>): string => JSON.stringify(SHARED_FIELDS.map((k) => r[k] ?? null));
 export function writeProgram(path: string, rec: ProgramRecord): void {
-  // The folder and the gate are part of the write: a failure there is the same "could not be written" stop, not a bare system error.
+  // the folder and the gate beside the record can fail too (a file in the way, no access): that is a record that was not written, like any other
   try {
     mkdirSync(dirname(path), { recursive: true });
     withGate(path + ".gate", () => writeProgramLocked(path, rec));

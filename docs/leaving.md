@@ -59,6 +59,24 @@ opens a SQLite copy and compares its number of runs with the store. Do this whil
 the store still exists. It does not compare every record. Check a database server
 dump by loading it into a spare database.
 
+### On the other side
+
+A copy carries the public keys receipts are checked with in `<file>.files/receipt-keys`: this computer's and those the owner trusted for runners.
+No private key is in it. On another computer, with no Hub and no key of its own:
+
+```bash
+loki control backup <file> --check            # checksum, list of files, and every receipt against the keys in the copy
+loki verify <file>.files/runs/SOURCE/RUN/receipt.json --pubkey <file>.files/receipt-keys/KID.pem
+```
+
+`--check` exits 0 when everything it holds verifies, 1 on a damaged or changed copy or receipt, and 3 when a receipt could not be verified
+(unsigned, signed by a key that is not in the copy, or the receipt, its log, a picture or recording it names, or the part receipts of a combined receipt left out). The keys are not signed, so a receipt that verifies agrees with a key
+in the copy; compare the key id with one you were given another way to know who signed it.
+
+To make one organisation's copy into a new installation: start the new Hub once, stop it, copy its store file, then
+`loki control restore <file> --org ID --into <store copy>` and `loki control restore <store copy>`. The files are put back beside the new Hub.
+Some tables are not carried; the command that made the copy names them, and its settings are in `<file>.files/settings` to read.
+
 ### 3. Delete
 
 You delete; the check reports what is still there.
@@ -67,6 +85,8 @@ You delete; the check reports what is still there.
   starts again.
 - SQLite: remove the store file and the folder `~/.loki/control`.
 - Postgres: drop the database or its tables with your server's own tool.
+- Remove the `seen`, `proof-pages` and `requests` folders beside a store you named with `--db` or `LOKI_CONTROL_DB`,
+  or in `~/.loki/control` when the Hub used Postgres.
 - Remove `~/.loki/secrets`, or the entries in the secret store you configured.
 - Revoke the apps, webhooks and keys you registered at your code host, model
   provider, chat and trackers. This cannot be checked from here.

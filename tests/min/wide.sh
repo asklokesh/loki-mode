@@ -54,6 +54,18 @@ for d in answer conflict; do
     case "$ans" in *"PASS "*) ;; *) bad "wide-$d printed no leg" ;; esac
 done
 
+# Go on after a stop, and the hold after an owner's no, on the command line, the Hub route and the page (fixtures/wide-go-on.ts).
+mkdir -p "$T/go-on/home"
+out="$(HOME="$T/go-on/home" bun "$ROOT/tests/min/fixtures/wide-go-on.ts" "$ROOT" 2>&1)"; rc=$?
+while IFS= read -r line; do
+    case "$line" in
+        PASS\ *) ok "wide go on: ${line#PASS }" ;;
+        FAIL\ *) bad "wide go on: ${line#FAIL }" ;;
+    esac
+done <<< "$out"
+[ "$rc" = 0 ] || bad "wide-go-on ended with exit $rc: $(printf '%s' "$out" | grep -v '^PASS ' | tail -4 | tr '\n' ' ')"
+case "$out" in *"PASS "*) ;; *) bad "wide-go-on printed no leg" ;; esac
+
 CO="$T/company"
 made="$(bash "$ROOT/tests/fixtures/wide/make_company.sh" "$CO" 2>&1)"; mrc=$?
 [ "$mrc" = 0 ] && ok "company: 40 repositories written and connected" || { bad "company: make_company.sh exit $mrc: $(printf '%s' "$made" | tail -3)"; finish; exit $?; }

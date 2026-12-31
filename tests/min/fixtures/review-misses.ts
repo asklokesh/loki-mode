@@ -46,7 +46,7 @@ const run = (id: string, num: number, receipt: object, outcome: object): void =>
   rr.appendOutcome(record, { v: 1, run_id: id, pr_url: url, read_at: "2026-02-01T00:00:00Z", verdict: "VERIFIED", state: "merged", merged_at: "2026-01-05T00:00:00Z", delivered_head: null, final_head: null, edit: { kind: "unknown", commits: null, base_merges: null, files: null, added: null, deleted: null, names: [] }, reverted: false, checks: null, ...outcome });
 };
 run("e10-1", 1, { head_sha: delivered, proof: { candidates: [check("skips", { unentered: ["calc.ts:2 if (b)"] }), check("runs", { kept_lines_ran: ["calc.ts:2"], unentered: [] }), check("unmeasured", { kept_lines_ran: ["calc.ts:1"], unentered: null })] } }, { merge_sha: squash });
-run("e10-2", 2, { head_sha: base, checks: [{ name: "suite", result: "pass" }, { name: "lint", result: "fail" }] }, { merge_sha: "e".repeat(40), later_fix: { sha: fixed } });
+run("e10-2", 2, { head_sha: base, verdict: "VERIFIED", checks: [{ name: "suite", result: "pass" }, { name: "lint", result: "fail" }] }, { merge_sha: "e".repeat(40), later_fix: { sha: fixed } });
 run("e10-3", 3, { head_sha: base, proof: { candidates: [check("elsewhere", { kept_lines_ran: ["calc.ts:2"] })] } }, { merge_sha: later });
 
 const dir = join(ev.evalHome(REPO), "cases");
@@ -56,7 +56,7 @@ put("squashed", squash, 2, true);
 put("norun", bare, 3, false);
 put("moved", later, 2, true);
 
-type Row = { case_id: string | null; run_id: string | null; say: string; checks: { id: string; entered: string }[] };
+type Row = { case_id: string | null; run_id: string | null; verdict: string | null; say: string; checks: { id: string; entered: string }[] };
 const got = await missRows(REPO) as { rows: Row[] };
 const row = (id: string | null): Row | undefined => got.rows?.find((r) => r.case_id === id);
 const entered = (r: Row | undefined, id: string): string | undefined => r?.checks.find((c) => c.id === id)?.entered;
@@ -69,3 +69,4 @@ say("M5 no run is said", n?.run_id === null && n.checks.length === 0 && n.say.in
 say("M6 an unconfirmed case gives the confirm command", n?.say.includes("loki review eval confirm norun") && !s?.say.includes("confirm"), [n, s]);
 say("M7 a run fixed later with no case reads not known", own?.run_id === "e10-2" && own.checks.length === 1 && own.checks[0]?.id === "suite" && own.checks[0]?.entered === "not known", own);
 say("M8 a delivered commit that differs in the fixed file reads not known", moved?.run_id === "e10-3" && entered(moved, "elsewhere") === "not known", moved);
+say("M9 a run recorded VERIFIED whose receipt no longer reads so is labelled as it reads today", own?.verdict === "NOT_PROVEN", own);

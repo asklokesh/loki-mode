@@ -4,22 +4,9 @@
 # Version: 4.1.0
 
 #===============================================================================
-# Core Settings
-#===============================================================================
-core:
-  # Max retry attempts for rate limits and transient failures
-  max_retries: 50
-  # Base wait time in seconds for exponential backoff
-  base_wait: 60
-  # Maximum wait time in seconds
-  max_wait: 3600
-
-#===============================================================================
 # Dashboard Settings
 #===============================================================================
 dashboard:
-  # Enable web dashboard
-  enabled: true
   # Dashboard port
   port: 57374
 

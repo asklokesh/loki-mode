@@ -924,6 +924,10 @@ cn_sh() { # folder [NAME=value]: strict:bundle of the bash route's auto flags
 CNS="sh-bad=$(cn_sh bad) sh-ok=$(cn_sh ok) off=$(cn_sh ok LOKI_STRICT_MCP=0)"
 [ "$CNS" = "sh-bad=true:false sh-ok=true:true off=false:true" ] \
     && ok "connectors: the bash provider's flags are strict with and without its bundle, and LOKI_STRICT_MCP=0 keeps the person's servers" || bad "connectors (bash provider) gave: $CNS"
+# Plant: split loki_mcp_config_argv's output on spaces in providers/claude.sh again; this leg fails.
+mkdir -p "$CN/sp ace"
+CNP="$(cd "$CN/sp ace" && env -u LOKI_STRICT_MCP -u TARGET_DIR -u LOKI_PROVIDER HOME="$CN/home" PATH="$CN:$PATH" bash -c '. "$1/providers/claude.sh"; _loki_build_claude_auto_flags development standard "" >/dev/null 2>&1; for a in "${_LOKI_CLAUDE_AUTO_FLAGS[@]}"; do case "$a" in *"/sp ace/.loki/mcp-config.json") echo whole ;; esac; done' _ "$ROOT" 2>/dev/null)"
+[ "$CNP" = whole ] && ok "connectors: a bundle path with a space stays one argument" || bad "connectors: a project path with a space was split"
 CNH="$(env -u LOKI_STRICT_MCP PATH="$CN:$PATH" _LOKI_SCRIPT_DIR="$ROOT/autonomy" bash -c 'eval "$(sed -n "/^_loki_no_ambient_mcp()/,/^}/p" "$_LOKI_SCRIPT_DIR/loki")"; a=(); _loki_no_ambient_mcp a; LOKI_STRICT_MCP=0; b=(); _loki_no_ambient_mcp b; echo "${a[*]-}|${b[*]-}"' 2>/dev/null)"
 # Every line of these files that starts claude has, above it, a live _loki_no_ambient_mcp call on an array it passes on.
 CNC="$(python3 -I - "$ROOT/autonomy/loki" "$ROOT/autonomy/edit.sh" <<'PY'

@@ -103,8 +103,9 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       const failed = "Fix the first line of that list, then check again: loki doctor";
       let next = rc === 0 ? "Open the Hub: loki dashboard" : failed;
       try { // local reads only: no model call, no network, no port
-        const n = first.roadNext(await (await import("./front/now.ts")).roadFacts());
-        next = rc !== 0 && n.run === "loki dashboard" ? failed : `${n.say} ${n.run}`;
+        const facts = await (await import("./front/now.ts")).roadFacts(), n = first.roadNext(facts);
+        if (rc === 0 && facts.inRepo && facts.host !== "no") next = 'Say what you want: loki "<what you want done>"'; // a start offers the sign-ins itself, not a gh install
+        else next = rc !== 0 && n.run === "loki dashboard" ? failed : `${n.say} ${n.run}`;
       } catch { /* the fallback sentence stands */ }
       const line = first.firstRunStep("doctor", next);
       if (line) process.stdout.write(`${line}\n`);
@@ -480,6 +481,11 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       const out = (s: string): void => { process.stdout.write(s); };
       if (rest[0] === "job") return p.runPracticeJob(rest[1] ?? "", deps, out);
       return p.runPractice(rest, process.cwd(), host, deps, out, (s) => { process.stderr.write(s); });
+    }
+    case "compare-fixes": {
+      // Candidate code runs only through the same container sandbox as verify-pr.
+      const { runCompareFixes } = await import("./features/compare_fixes.ts");
+      return runCompareFixes(rest);
     }
     case "verify-pr": {
       // VPR-2: PR code runs only through the VPR-1 container sandbox.

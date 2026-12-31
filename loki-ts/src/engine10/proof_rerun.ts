@@ -207,7 +207,7 @@ _lwaits() {
 # _LR_LATE (1: LOKI_STEP_MAX_S, a limit somebody set, stopped it, code 124) and, when the watch stopped it, _LR_HUNG (seconds with no work, code 125) and _LR_WAIT (what it waited on, or empty).
 # A command that works is never stopped; only the group started here is ever signalled.
 _lrun() {
-  local of="$1" lim="\${LOKI_STEP_MAX_S:-}" pid pg was ticks=0 max=0 stretch per ref_cpu="" ref_pids="" ref_bytes="" idle0=0 cur c_cpu c_run c_pids bytes w tk=0 watch="\${LOKI_E10_HANG_WATCH_S:-120}" samp="\${LOKI_E10_HANG_SAMPLE_S:-10}"
+  local of="$1" lim="\${LOKI_STEP_MAX_S:-}" pid pg was ticks=0 max=0 stretch per ref_cpu="" ref_pids="" ref_bytes="" idle0=0 cur c_cpu c_run c_pids bytes w now tk=0 watch="\${LOKI_E10_HANG_WATCH_S:-120}" samp="\${LOKI_E10_HANG_SAMPLE_S:-10}"
   shift
   _LR_RC=0; _LR_LATE=""; _LR_HUNG=""; _LR_WAIT=""
   if [ -n "$lim" ] && awk -v l="$lim" 'BEGIN{exit !(l ~ /^[0-9]+(\\.[0-9]+)?$/ && l + 0 > 0)}'; then max="$(awk -v l="$lim" 'BEGIN{printf "%d", l * 5 + 0.999}')"; fi
@@ -250,7 +250,9 @@ EOF2
         w="$(_lwaits "$c_pids")"
         case "$w" in
           cover*|unsure*) idle0=$ticks ;;  # it sleeps on purpose, or waits on something that may be alive: a new quiet stretch starts when that is over
-          *) _LR_HUNG=$(( (ticks - idle0) / 5 )); _LR_WAIT="\${w#hung }"; break ;;
+          *) # The reading takes time, and a lock let go meanwhile leaves nothing to name: only a step still as it was sampled is stopped.
+            now="$(set -o pipefail; _ltree "$pid")" && [ "\${now#* }" = "\${cur#* }" ] && [ "$(cat "$of" "$of.err" 2>/dev/null | wc -c | tr -d ' ')" = "$bytes" ] || { ref_pids=""; idle0=$ticks; continue; }
+            _LR_HUNG=$(( (ticks - idle0) / 5 )); _LR_WAIT="\${w#hung }"; break ;;
         esac
       fi
     fi
@@ -441,7 +443,10 @@ _loki_bin() {
 loki_pg_start() {
   local dir="$1" initdb pgctl
   initdb="$(_loki_bin initdb)" && pgctl="$(_loki_bin pg_ctl)" || { echo "loki_pg_start: PostgreSQL programs (initdb, pg_ctl) are not installed on this machine" >&2; return 1; }
-  export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+  # A UTF-8 locale this machine has: naming one it lacks makes initdb fail, and bash warns into the output of the test that runs after.
+  local have lc; have="$(locale -a 2>/dev/null || true)"
+  lc="$(grep -ixE 'en_US\\.utf-?8' <<<"$have")" || lc="$(grep -ixE 'C\\.utf-?8' <<<"$have")" || lc=C
+  export LANG="\${lc%%$'\\n'*}" LC_ALL="\${lc%%$'\\n'*}"
   LOKI_PG_DATA="$dir/pg"; LOKI_PG_CTL="$pgctl"; LOKI_PG_BIN="$(dirname "$pgctl")"; PGPORT="$(loki_free_port)" || return 1
   "$initdb" -D "$LOKI_PG_DATA" -U postgres -A trust -E UTF8 >"$dir/pg-init.log" 2>&1 || { echo "loki_pg_start: initdb failed, see $dir/pg-init.log" >&2; return 1; }
   "$pgctl" -D "$LOKI_PG_DATA" -l "$dir/pg.log" -w -t 60 -o "-p $PGPORT -c listen_addresses=127.0.0.1 -c unix_socket_directories=''" start >/dev/null 2>&1 || { echo "loki_pg_start: the server did not start, see $dir/pg.log" >&2; return 1; }
@@ -1046,7 +1051,7 @@ export function discardRepairMeasurements(runDir: string): void {
       rmSync(join(dir, file), { force: true });
 }
 /** Rerun older proof and base records. Version 5 keeps Python observations before their tracebacks in the combined output. */
-const KEPT_V = 7; // Recheck limits, fixed operands and owner inputs on resume.
+const KEPT_V = 8; // Recheck limits, fixed operands, owner inputs and the own-call rule on resume.
 /** The bytes of the script alone: a later attempt reuses the script only when they still hash to this (reusePriorProof, issues_run.ts priorProof). */
 const scriptSha = (runDir: string): string => createHash("sha256").update(readFileSync(withheldFile(runDir, PROOF_SCRIPT))).digest("hex");
 /** The hostile rows a reviewer asked for so far (#689), "" when there are none: a result measured without them does not stand, on the change or on the base. */
@@ -1721,8 +1726,38 @@ function inputChecks(repo: string, base: string, task: string, files: Outside["m
   });
 }
 
-type Effect = { source: string; action: string; negative: boolean; bounded: boolean; files: { path: string; text: string; lines: number[] }[] };
+/** `files`: the changed files with the change's own calls suppressed; `at`: every such call in them, for the limits that guard one. */
+type Effect = { source: string; action: string; negative: boolean; bounded: boolean; files: { path: string; text: string; lines: number[] }[]; at: { path: string; lines: number[] }[] };
 export type BoundaryCheck = Pick<Neighbour, "path" | "line" | "name"> & { observation: string | null };
+/** Whether this call is the change's own work: it wrote or edited a line of it or of the condition around it, the call prints a value a changed line sets, or a changed line calls
+ *  the function it stands in. A call the change left alone is not what the request asks the change to add. */
+function ownCall(code: string, open: number, first: number, changed: ReadonlySet<number>): boolean {
+  let depth = 0, end = open;
+  for (; end < code.length; end++) { if (code[end] === "(") depth++; else if (code[end] === ")" && --depth === 0) break; }
+  const rows = code.split("\n"), last = code.slice(0, end).split("\n").length, indent = (t: string): number => t.length - t.trimStart().length, at = indent(rows[first - 1] ?? "");
+  for (let l = first; l <= last; l++) if (changed.has(l)) return true;
+  for (let l = first - 1; l > 0; l--) {
+    const t = rows[l - 1]!;
+    if (!t.trim() || t.trim() === "{" || indent(t) >= at) continue;
+    // the condition is its header down to the line that opens the block: a changed statement beside the call is not it
+    if (/^\W*(?:(?:else\s+)?(?:el)?if|else)\b/.test(t)) for (let k = l; k < first; k++) { if (changed.has(k)) return true; if (/[{:]\s*$/.test(rows[k - 1]!)) break; }
+    break;
+  }
+  const set = new Set([...changed].flatMap((n) => [...(rows[n - 1] ?? "").matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?::\s*[\w$]+\s*)?(?:[-+*/]|\*\*|\/\/)?=(?![=>])/g)].map((m) => m[1]!)));
+  if ((code.slice(open, end).match(/(?<![\w$.])[A-Za-z_$][\w$]*/g) ?? []).some((name) => set.has(name))) return true;
+  const def = /\b(?:function|def|func|fn)\s+([A-Za-z_$][\w$]*)|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*=>/;
+  // only the blocks the call stands in: each step up is indented less than the one before, so a function that ended above is not one
+  for (let l = first, inside = at; l > 0; l--) {
+    const t = rows[l - 1]!;
+    if (l !== first && (!t.trim() || /^\s*[){]/.test(t) || indent(t) >= inside)) continue;
+    inside = indent(t);
+    const m = def.exec(t);
+    if (!m) continue;
+    const called = new RegExp(`(?<![\\w$.])${(m[1] ?? m[2]!).replace(/\$/g, "\\$")}\\s*\\(`);
+    return [...changed].some((n) => !def.test(rows[n - 1] ?? "") && called.test(rows[n - 1] ?? ""));
+  }
+  return false;
+}
 /** Suppress an observable call while still evaluating its arguments. A missing or unsupported call
  * remains open. Merely finding a matching name in code or in a check description proves nothing. */
 function requestedEffects(out: Outside): Effect[] {
@@ -1738,20 +1773,25 @@ function requestedEffects(out: Outside): Effect[] {
       if (!ask.test(clause)) continue;
       const event = action === "event delivery" ? /\bevent\s+(?:named\s+)?["']([^"'\n]+)["']|["']([^"'\n]+)["']\s+event\b/i.exec(source) : null;
       const named = event?.[1] ?? event?.[2];
+      const at: Effect["at"] = [];
       const files = out.marked.files.flatMap((f) => {
         const noop = f.path.endsWith(".py") ? "(lambda *a, **k: None)" : /\.[cm]?tsx?$/.test(f.path) ? "((..._args: unknown[]) => undefined)" : /\.[cm]?jsx?$/.test(f.path) ? "(() => undefined)" : null;
         if (!noop) return [];
         let text = f.head;
-        const lines: number[] = [];
-        for (const m of [...codeText(f.head, f.path).matchAll(calls)].reverse()) {
+        const lines: number[] = [], every: number[] = [], code = codeText(f.head, f.path);
+        for (const m of [...code.matchAll(calls)].reverse()) {
           const after = m.index + m[0].length;
           if (named && /^\s*\(\s*["']([^"'\n]+)["']/.exec(f.head.slice(after))?.[1] !== named) continue;
-          lines.push(f.head.slice(0, m.index).split("\n").length);
+          const line = f.head.slice(0, m.index).split("\n").length;
+          every.push(line);
+          if (!ownCall(code, after, line, f.changed)) continue;
+          lines.push(line);
           text = text.slice(0, m.index) + noop + text.slice(after);
         }
+        if (every.length) at.push({ path: f.path, lines: every });
         return lines.length ? [{ path: f.path, text, lines }] : [];
       });
-      effects.push({ source, action, negative, bounded, files });
+      effects.push({ source, action, negative, bounded, files, at });
     }
   }
   return effects;
@@ -1767,7 +1807,7 @@ export async function effectObligations(out: Outside, observe: (files: Effect["f
     result.push({ source: check.source, owner: "outside check", counterexample: maskOutbound(check.counterexample),
       observation: seen ? maskOutbound(seen).slice(0, 240) : null, ...(!seen ? { unresolved: check.missing } : {}) });
   }
-  for (const [i, { source, action, negative, bounded, files }] of effects.entries()) {
+  for (const [i, { source, action, negative, bounded, files, at }] of effects.entries()) {
     const add = (counterexample: string, seen: string | null, why: string): void => {
       const observation = seen && maskOutbound(seen).slice(0, 240);
       result.push({ source: maskOutbound(source).slice(0, 240), owner: "outside check", observation, counterexample, ...(!observation ? { unresolved: why } : {}) });
@@ -1777,7 +1817,7 @@ export async function effectObligations(out: Outside, observe: (files: Effect["f
         "No outside check shows that the requested " + action + " occurs. Add an assertion that fails without it.");
     }
     if (!bounded && !negative) continue;
-    const nearby = boundaries.filter((b) => files.some((f) => f.path === b.path && f.lines.some((line) => line === b.line || line === b.line + 1)));
+    const nearby = boundaries.filter((b) => at.some((f) => f.path === b.path && f.lines.some((line) => line === b.line || line === b.line + 1)));
     const why = "No outside assertion establishes when " + action + " must be absent. Check both sides of the condition, including equality.";
     if (!nearby.length) add("allow forbidden " + action, null, why);
     for (const b of nearby) add(b.path + ":" + b.line + " " + b.name + " for " + action, b.observation, why);
@@ -1792,6 +1832,8 @@ function requestedAlternative(out: Outside, name: string): string | undefined {
   const operation = (s: string): string | undefined => {
     const words = s.toLowerCase().match(/\b(?:round(?:s|ing|ed)?(?: (?:up|down))?|truncat(?:e|es|ing|ed)|floor(?:s|ing|ed)?|ceil(?:s|ing|ed)?)\b/g) ?? [];
     const unique = new Set(words.map((w) => /down|floor/.test(w) ? "floor" : /up|ceil/.test(w) ? "ceil" : w.startsWith("trunc") ? "trunc" : "round"));
+    // "to the nearest cent" asks for rounding without the word; a direction beside it makes it something else, so nothing is read then
+    if (!unique.size && /\bto the nearest (?:whole|integer|number|cent|penny|pence|dollar|pound|euro|tenth|ten|hundred\w*|thousand\w*|million\w*|decimal|multiple|even|\d)/i.test(s) && !/\b(?:up|down|below|above|under|over|lower|higher|next|previous|toward|towards|smaller|larger|greater|less|least|most)\b/i.test(s)) return "round";
     return unique.size === 1 ? [...unique][0] : undefined;
   };
   const next = operation(alternative);

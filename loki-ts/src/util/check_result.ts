@@ -22,7 +22,7 @@ import type { RunnerName, TestRef } from "../engine10/types.ts"; import { armTim
 import { declaresPythonDep } from "./lock_ecosystems.ts";
 import { UNITTEST_DISCOVER_ARGS } from "./python_build_check.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "./safe_git.ts";
-import { CONNECTION_ENV } from "./credential_env.ts";
+import { CONNECTION_ENV } from "../engine10/session.ts";
 import { maskOutbound, redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "./redact.ts";
 import { clauseGapOf, extractClauses, weakAssertionNote } from "./spec_file.ts";
 import { langOf, maskCode, symbolSpans } from "./context_pack.ts";
@@ -2630,9 +2630,10 @@ export function spawnFailedTool(out: string, exitCode: number | null): string | 
   if (sandboxRefused(out, exitCode)) return SANDBOX_HOLD; // the command never began: never a code failure
   const t = stripAnsi(out), lines = t.split("\n").filter((l) => l.trim() !== "" && !UV_PROGRESS.test(l)); // uv's own setup lines are not the tool's output
   if (lines.length > 6) return null;
-  if (/^error: (?:rustup could not choose a version of cargo|no override and no default toolchain|toolchain '[^'\n]+' is not installed|'cargo' is not installed for the toolchain)/m.test(t)) return "cargo"; // rustup's cargo is on PATH and has no toolchain to start
+  if (/^error: (?:rustup could not choose a version of cargo|no override and no default toolchain|toolchain '[^'\n]+' is not installed|custom toolchain '[^\n]+' specified in override file '[^\n]+' is not installed|'cargo' is not installed for the toolchain)/m.test(t)) return "cargo"; // rustup's cargo is on PATH and has no toolchain to start
+  if (/^info: syncing channel updates for /.test(lines.find((l) => !l.startsWith("warning: ")) ?? "") && lines.every((l) => /^(?:info|warning|error|help|note): /.test(l)) && /^error: (?:could not download |no release found for )/m.test(t)) return "cargo"; // rustup tried to fetch the named toolchain first and could not: cargo never ran
   const uv = /^\s*error: Failed to spawn: `([^`]+)`/m.exec(t); if (uv) return uv[1]!;
-  const sh = exitCode === 127 ? /^(?:\S*sh: (?:line \d+: )?)?([\w.+-]+): (?:command )?not found\s*$/m.exec(t) : null; if (sh) return sh[1]!;
+  const sh = exitCode === 127 ? /^(?:(?:\S*sh|loki-check): (?:line \d+: )?)?([\w.+-]+): (?:command )?not found\s*$/m.exec(t) ?? /^timeout: failed to run command ['\u2018]([\w.+-]+)['\u2019]: No such file or directory\s*$/m.exec(t) : null; if (sh) return sh[1]!; // loki-check and timeout: a container check whose tool is not in the image
   const en = /\bspawn ([\w./+-]+) ENOENT\b/.exec(t); return en ? en[1]! : null;
 }
 /** NOT-STARTED: true when `out`, printed by a tool that ran in `cwd`, names a file of the repository (`files`: its paths, relative to `repoDir`) or gives a line and column in a
@@ -2905,8 +2906,8 @@ export function declaredNodeLauncher(dir: string, env: NodeJS.ProcessEnv = proce
 const nodeArgv = (l: { launcher: string[] }, args: string[]): [string, string[]] => l.launcher[0] === "node" ? ["node", [...l.launcher.slice(1), ...args]] : ["npx", ["--no-install", ...l.launcher, ...args]];
 // Command shapes exactly as ENGINE.md section 8's table names them per runner (npm/cargo are
 // "coarse": no per-file selection; go runs per package dir, also coarse below that grain).
-export function runnerCmd(t: TestRef, repoDir: string): [string, string[], Interpreter?] {
-  const own = BUILD_TOOL_RUNNERS.has(t.runner) ? repoTestCommand(repoDir) : null; if (own) return ["bash", ["-c", own]]; // R02: the repo's committed verify.test_command
+export function runnerCmd(t: TestRef, repoDir: string, declaredIn = repoDir): [string, string[], Interpreter?] {
+  const own = BUILD_TOOL_RUNNERS.has(t.runner) ? repoTestCommand(declaredIn) : null; if (own) return ["bash", ["-c", own]]; // R02: the repo's committed verify.test_command
   switch (t.runner) {
     case "pytest": {
       const [cmd, interpreter, pre] = resolveTool(repoDir, "python", "python3", "python", "pytest");
@@ -3080,10 +3081,26 @@ export function diffTestConfig(root: string, baseSha: string, changed: string[],
     return { vitestConfig: file, globals };
   } catch { return unavailable(); }
 }
+const ROOT_BUILD_FILES: Partial<Record<RunnerName, readonly string[]>> = { maven: ["pom.xml"], gradle: ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"], dotnet: [] };
+/** True when the root's Maven or Gradle build runs this package: its own command names it in the root reactor or build. A module the root does not list runs
+ *  in its own folder, or a same-named class elsewhere could pass in its place. */
+function rootRuns(runner: RunnerName, site: ReturnType<typeof siteFor>): boolean {
+  if (!site) return true;
+  const cmd = site.pkg.commands.test?.cmd ?? "";
+  if (runner !== "maven") return cmd.includes(`:${site.root.replaceAll("/", ":")}:`);
+  const pom = / -f (\S+) -pl /.exec(cmd)?.[1];
+  return !!pom && join(site.root, pom) === "pom.xml";
+}
 export function commandFor(t: TestRef, repoDir: string, api?: ProjectApi | null, vitestConfig?: string): { cwd: string; cmd: string; args: string[]; argv: string[]; interpreter?: Interpreter; pkgRoot: string } {
-  const found = siteFor(api, repoDir, t.path) ?? (t.runner === "vitest" ? ownVitestSite(repoDir, t.path) : null), site = found && t.runner === "vitest" && rootProjectsBreakSite(repoDir, found) ? null : found;
+  const rootBuild = !!ROOT_BUILD_FILES[t.runner] && (t.runner === "dotnet" || // `dotnet test` takes the project's path, so it runs from the root
+    (ROOT_BUILD_FILES[t.runner]!.some((f) => existsSync(join(repoDir, f))) && rootRuns(t.runner, siteFor(api, repoDir, t.path)))); // else the root build resolves sibling modules and the committed wrapper
+  const found = rootBuild ? null : siteFor(api, repoDir, t.path) ?? (t.runner === "vitest" ? ownVitestSite(repoDir, t.path) : null), site = found && t.runner === "vitest" && rootProjectsBreakSite(repoDir, found) ? null : found;
   const base = site?.cwd ?? repoDir, rel = site?.file ?? t.path, mod = t.runner === "go" ? goModDir(base, rel) : base; // go resolves the module from the cwd: a go.mod below the base needs the run to start there
-  const [cmd, args, interpreter] = runnerCmd(mod === base ? (site ? { runner: t.runner, path: site.file } : t) : { runner: t.runner, path: relative(mod, join(base, rel)) }, mod === base ? repoDir : mod);
+  const [cmd, args, interpreter] = runnerCmd(mod === base ? (site ? { runner: t.runner, path: site.file } : t) : { runner: t.runner, path: relative(mod, join(base, rel)) }, BUILD_TOOL_RUNNERS.has(t.runner) || t.runner === "go" ? mod : repoDir, repoDir); // a build tool and go read the files of the folder they run in; the root still says what was committed or declared
+  // A module run from the root stays scoped to that module: a same-named test class elsewhere must not stand in for it, nor a sibling with no match fail it.
+  const listed = rootBuild && t.runner !== "dotnet" && cmd !== "bash" ? siteFor(api, repoDir, t.path) : null;
+  if (listed && t.runner === "maven") args.push("-pl", listed.root, "-am");
+  if (listed && t.runner === "gradle") args.splice(0, 2, `:${listed.root.replaceAll("/", ":")}:cleanTest`, `:${listed.root.replaceAll("/", ":")}:test`);
   // REPO-GUIDES: the way this package's own guide says to run one test file (project_model/guides.ts); a build-tool stack keeps its committed verify.test_command.
   const generic = [cmd, ...args].join(" "), guided = mod === base && !BUILD_TOOL_RUNNERS.has(t.runner);
   const doc = guided ? guideFile(base, t.runner, rel, generic, repoDir) : null;
@@ -3165,7 +3182,9 @@ export function briefGroups<C extends { name: string; cmd: string; first_error?:
     return failureGroup(c, x, isSuite(c));
   });
   const prevNames = (quick?.prev?.blocking_checks as string[] | undefined) ?? [], prevGroups = (quick?.prev?.failures_grouped as FailureGroup[] | undefined) ?? [];
-  prevNames.forEach((n, i) => { const g = prevGroups[i]; if (g && quick && !quick.ran.has(n)) { names.push(n); groups.push({ ...g, carried: true, sample: `${g.sample.split("\n")[0]}\n(not rerun since the fix; it runs again once the checks above pass)` }); } });
+  // by name, never by position: a filtered list of groups no longer lines up with the names (failureSignature puts the name first; the longest name wins); a signature that names no check (a withheld group's first word) keeps its place
+  const owner = (sig: string): string | undefined => prevNames.filter((n) => sig === n || sig.startsWith(`${n} `)).sort((a, b) => b.length - a.length)[0];
+  prevNames.forEach((n, i) => { const at = prevGroups[i], g = prevGroups.find((x) => owner(x.signature) === n) ?? (at && owner(at.signature) === undefined ? at : undefined); if (g && quick && !quick.ran.has(n)) { names.push(n); groups.push({ ...g, carried: true, sample: `${g.sample.split("\n")[0]}\n(not rerun since the fix; it runs again once the checks above pass)` }); } });
   return { groups, names };
 }
 /** WALL-FAILOUT: the run-dir file holding the last Wall run's failing output (verify.ts writeWallFailureTail; a failed Wall-only delivery puts it back). */

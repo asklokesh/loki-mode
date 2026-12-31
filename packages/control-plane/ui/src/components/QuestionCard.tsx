@@ -79,7 +79,7 @@ export function QuestionCard(props: Parameters<typeof ScopedQuestionCard>[0]) {
   return <ScopedQuestionCard key={JSON.stringify([props.source, props.run, props.card.revision ?? props.card.summary])} {...props} />;
 }
 
-function ScopedQuestionCard({ card, source, run, sendTo, onSent }: { card: Card; source: string; run: string; sendTo?: Send; onSent?: () => void }) {
+function ScopedQuestionCard({ card, source, run, sendTo, onSent }: { card: Card; source: string; run: string; sendTo?: Send; onSent?: (said?: string) => void }) {
   const field = useId();
   // the typed words are kept per run, not per wording, so a question that changes under them does not throw them away
   const name = run ? `${source}/${run}` : card.summary;
@@ -123,7 +123,7 @@ function ScopedQuestionCard({ card, source, run, sendTo, onSent }: { card: Card;
       if (shown.current !== key) return;
       setSent(true);
       setMsg(taken);
-      if (!taken.stays) { pulse(); onSent?.(); }
+      if (!taken.stays) { pulse(); onSent?.(taken.t); }
     } catch (e) {
       if (shown.current !== key) return;
       const code = e instanceof HttpError ? e.code : undefined;
@@ -153,7 +153,7 @@ function ScopedQuestionCard({ card, source, run, sendTo, onSent }: { card: Card;
       {!writing ? null : own || text ? (
         <>
           {changed ? <p className="lk-note" role="status">The question changed since you wrote this. Your words are kept here and were not sent. Read the question above before you send them.</p> : null}
-          <TextArea label="Your answer" value={text} disabled={off} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two" />
+          <TextArea label="Your answer" autoFocus={own && card.choices.length > 0} value={text} disabled={off} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two" />
           <div><Button kind="main" disabled={off || !text.trim()} onClick={() => void send(text.trim())}>Send the answer</Button></div>
         </>
       ) : <div><Button kind="plain" disabled={off} onClick={() => setOwn(true)}>Write your own answer</Button></div>}

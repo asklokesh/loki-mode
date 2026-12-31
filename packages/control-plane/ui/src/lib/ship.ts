@@ -2,6 +2,9 @@
 // the generic senders; these are one feature. Each returns the answer or throws HttpError, whose message is the command's own sentence.
 import { getShipPlan, sendJson, type DeliveryChangeView, type DeliveryView, type ShipPlanAnswer } from "../api";
 
+/** A repository as the cards and the delivery read name it: the code host, when there is one, dropped. */
+export const cardRepo = (repo: string): string => { const p = repo.split("/"); return p.length >= 3 ? p.slice(1).join("/") : repo; };
+
 /** Older servers only report a count. Never infer that delivery is clear from an empty list. */
 export function deliveryHold(v: DeliveryView): DeliveryView["hold"] {
   return v.hold ?? (v.unreadable ? { kind: "unreadable", change: null,

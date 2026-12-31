@@ -9,7 +9,7 @@ import { drizzle } from "drizzle-orm/bun-sqlite";
 import { basename } from "node:path";
 import { z } from "zod";
 import * as schema from "../db/schema.ts";
-import { isPgUrl, openReadOnly, type Db } from "../db/migrate.ts";
+import { isPgUrl, openCurrentReadOnly, type Db } from "../db/migrate.ts";
 import * as T from "./tools.ts";
 
 export const SERVER_NAME = "loki-ask";
@@ -44,18 +44,22 @@ function refuse(sentence: string): never {
 }
 
 /** A database server's session is read only before the first query, and that is checked; a file is opened read only. */
-function openStore(): ReturnType<typeof openReadOnly> {
+function openStore(): ReturnType<typeof openCurrentReadOnly> {
   const url = process.env.LOKI_CONTROL_DB_URL;
   const path = process.env.LOKI_CONTROL_DB;
   if (!url) {
     if (!path || isPgUrl(path)) refuse("LOKI_CONTROL_DB or LOKI_CONTROL_DB_URL is required");
-    const file = openReadOnly(path);
-    file.exec("PRAGMA busy_timeout = 5000;");
-    return file;
+    try {
+      const file = openCurrentReadOnly(path);
+      file.exec("PRAGMA busy_timeout = 5000;");
+      return file;
+    } catch (e) {
+      refuse(`The record could not be opened read only: ${(e as Error).message.split("\n")[0]}`);
+    }
   }
   if (!isPgUrl(url)) refuse("LOKI_CONTROL_DB_URL is not the address of a database server");
   try {
-    const server = openReadOnly(url);
+    const server = openCurrentReadOnly(url);
     const row = server.query("show default_transaction_read_only").get() as { default_transaction_read_only?: string } | null;
     if (row?.default_transaction_read_only !== "on") refuse("The database server did not set this session read only, so nothing is read.");
     return server;

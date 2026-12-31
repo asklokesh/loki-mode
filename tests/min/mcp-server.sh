@@ -85,9 +85,11 @@ gone="$(cd "$ROOT" && git ls-files tools/index-codebase.py tools/token-guard.py 
 [ -z "$gone" ] && ok "the six dropped scripts are not tracked" || bad "tracked again: $gone"
 ! grep -qiE 'chroma|python3|index-codebase|loki_code_search' "$ROOT/loki-ts/src/mcp/tools_code.ts" && ok "no code tool needs a container or Python" || bad "tools_code.ts names ChromaDB, python3 or a dropped tool"
 ! grep -q 'adapters/index' "$ROOT/loki-ts/src/ship/credentials.ts" && ok "credentials.ts reads the names from their owners" || bad "credentials.ts imports adapters/index.ts again (the import circle)"
-# The two files that could not be loaded first while that circle stood. Plant: credentials.ts with isAdapterCredential from ./adapters/index.ts.
-first_bad=""; for f in ship/pipeline.ts ship/adapters/host_cli.ts commands/rollback.ts integrations/gitlab.ts; do bun -e 'await import(process.argv[1])' "$ROOT/loki-ts/src/$f" >/dev/null 2>&1 </dev/null || first_bad="$first_bad $f"; done
-[ -z "$first_bad" ] && ok "the deploy pipeline, the host tools, loki rollback and the GitLab host each load on their own" || bad "cannot be loaded first (an import circle):$first_bad"
+# Every file bin/loki's TypeScript side starts a command from, and the two that once closed an import circle, loads first in its own process.
+# Plant: DEPLOY_ADAPTERS as a plain object in ship/adapters/index.ts, which ended loki rollback and loki deploy before they began.
+first_bad="$(cd "$ROOT/loki-ts/src" && { grep -oE 'import\("\./[^"]+\.ts"\)' cli.ts | sed -E 's/^import\("\.\/(.*)"\)$/\1/'; printf '%s\n' ship/pipeline.ts ship/adapters/host_cli.ts; } | sort -u >"$T/loads-first" \
+  && xargs -P 6 -I{} sh -c 'bun -e "await import(process.argv[1]); process.exit(0)" "$PWD/{}" >/dev/null 2>&1 </dev/null || echo "{}"' <"$T/loads-first" | sort | tr '\n' ' ')"
+[ "$(wc -l <"$T/loads-first")" -gt 20 ] && [ -z "$first_bad" ] && ok "every command's file loads on its own" || bad "cannot be loaded first (an import circle): $first_bad"
 
 # ---- The Magic Modules Python package behind `loki magic` (stand-in model, no model runs) ----
 echo "TEST: magic generate, update, spec and debate"

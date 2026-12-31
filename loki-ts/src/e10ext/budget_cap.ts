@@ -3,7 +3,7 @@
 // makes no progress. A cost limit the user sets (--max-cost, LOKI_BUDGET_LIMIT, loki.yaml budgets.per_run) is enforced exactly as before, and an unusable one fails closed.
 // Enforced in the worker (worker.ts -> machine.ts overCap): once priced cost reaches the cap no further stage starts and the
 // run ends BUDGET_STOP (exit 3). Unpriced sessions add no invented dollars. A reserved workspace share needs complete reporting to continue.
-import { measuredDollars } from "../util/child_ledger.ts";
+import { measuredDollars } from "../util/child_ledger.ts"; import { recordDir, repoId } from "../util/repo_record.ts";
 import { hubHeaders, hubUrl } from "../util/credential_env.ts"; import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts"; import { ledgerSum, loadDefaultMaxCostUsd } from "../runner/budget.ts"; export { ledgerSum };
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"; import { join, resolve } from "node:path"; import { capability } from "../providers/provider_guard.ts";
 export const DEFAULT_MAX_COST_USD = loadDefaultMaxCostUsd(); // LM-002: default per-run cap lives in loki-ts/data/model-pricing.json, read by runner/budget.ts
@@ -18,22 +18,21 @@ export function parseCapUsd(raw: unknown): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 const isZeroCap = (raw: string): boolean => /^\$?(0+(\.0*)?|\.0+)$/.test(raw.trim()); // 0 stays a valid no-cap value, never an error
-/** budgets.per_run from loki.yaml text (a two-level read; no YAML dependency). */
 // Private child environments are populated by String(number), which uses exponents below 1e-6.
 // Keep the external CLI syntax unchanged and never discard a worker's reservation.
 const internalUsd = (raw: string | undefined) =>
   raw && /^\d(?:\.\d+)?e[+-]?\d+$/i.test(raw) ? parseCapUsd(Number(raw)) : parseCapUsd(raw);
-export function yamlPerRun(text: string): number | null { return parseCapUsd(yamlKey(text, "budgets", "per_run")); }
 /** usd 0 means no dollar cap (subscription run). */
 export function resolveCap(cli: string | null, repoDir: string, env: NodeJS.ProcessEnv = process.env): { usd: number; source: CapSource } | { error: string } {
   if (cli !== null) { const n = parseCapUsd(cli); return n === null ? { error: "--max-cost must be a positive number of US dollars" } : { usd: n, source: "--max-cost" }; }
   const envRaw = (env.LOKI_BUDGET_LIMIT ?? "").trim(), envCap = parseCapUsd(envRaw); if (envCap !== null) return { usd: envCap, source: "env" };
   if (envRaw !== "" && !isZeroCap(envRaw)) return { error: `LOKI_BUDGET_LIMIT must be a positive number of US dollars (got "${envRaw}")` }; // same variable the bash front end (autonomy/loki) sets for --budget; flag > env > loki.yaml > default
-  for (const text of lokiYamlTexts(repoDir)) {
-    const n = yamlPerRun(text);
+  // budgets.per_run (a two-level read; no YAML dependency). per_run_usd is the older name of the same cap, read only when neither file names per_run.
+  const texts = lokiYamlTexts(repoDir), key = texts.some((t) => yamlKey(t, "budgets", "per_run") !== null) ? "per_run" : "per_run_usd";
+  for (const text of texts) {
+    const raw = yamlKey(text, "budgets", key), n = parseCapUsd(raw);
     if (n !== null) return { usd: n, source: "loki.yaml" };
-    const raw = yamlKey(text, "budgets", "per_run");
-    if (raw !== null && !isZeroCap(raw)) return { error: `loki.yaml budgets.per_run must be a positive number of US dollars (got "${raw}")` };
+    if (raw !== null && !isZeroCap(raw)) return { error: `loki.yaml budgets.${key} must be a positive number of US dollars (got "${raw}")` };
   }
   return { usd: 0, source: hasApiKey(env) ? "default" : "subscription" }; // NO-DEFAULT-BUDGET: no default dollar cap (was $100 with an API key)
 }
@@ -136,11 +135,14 @@ export function writeBudgetStop(repoDir: string, runId: string, rec: Omit<Budget
 function readBudgetStop(file: string): BudgetStop | null {
   try { const b = JSON.parse(readFileSync(file, "utf8")) as BudgetStop; return b.outcome === "budget_stopped" && typeof b.spent_usd === "number" && typeof b.cap_usd === "number" ? b : null; } catch { return null; }
 }
-/** Most recent budget-stopped run (run ids sort by time) for this task, or null with no task filter match. Its spent_usd is already cumulative. */
+/** Most recent budget-stopped run (run ids sort by time) for this task, or null with no task filter match. Its spent_usd is already cumulative.
+ *  A run in a worktree of its own leaves its stop in the repository's record (<record>/runs), not in the folder the next start works in, so both are read. */
 export function lastBudgetStop(repoDir: string, task?: string): (BudgetStop & { runId: string }) | null {
-  const root = join(repoDir, ".loki", "runs");
-  let ids: string[] = []; try { ids = existsSync(root) ? readdirSync(root).sort().reverse() : []; } catch { return null; }
-  for (const id of ids) { const b = readBudgetStop(join(root, id, "budget.json")); if (b && (task === undefined || b.task === task.trim())) return { ...b, runId: id }; }
+  const roots = [join(repoDir, ".loki", "runs")];
+  try { roots.push(join(recordDir(repoId(repoDir)), "runs")); } catch { /* no record: this folder only */ }
+  const at = new Map<string, string[]>();
+  for (const root of roots) { let ids: string[] = []; try { ids = existsSync(root) ? readdirSync(root) : []; } catch { /* unreadable: the other place still counts */ } for (const id of ids) at.set(id, [...(at.get(id) ?? []), root]); }
+  for (const id of [...at.keys()].sort().reverse()) for (const root of at.get(id)!) { const b = readBudgetStop(join(root, id, "budget.json")); if (b && (task === undefined || b.task === task.trim())) return { ...b, runId: id }; }
   return null;
 }
 /** Dollars already spent on this exact task by budget-stopped runs; 0 when none. */

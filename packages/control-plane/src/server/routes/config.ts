@@ -176,7 +176,8 @@ function renderVerified(doc: Document, next: Json): string | null {
   try {
     visit(doc, { Scalar(_k, n) { if (typeof n.value === "string" && needsQuote(n.value)) n.type = "QUOTE_DOUBLE"; } });
     // U+2028/U+2029 are escaped for comments' sake too: PyYAML reads them raw inside scalars. The final class replace is safe globally because PLAIN_OK forces any such string into double quotes.
-    const out = String(doc).replace(/\u0085/g, "\\N").replace(/\u2028/g, "\\L").replace(/\u2029/g, "\\P")
+    // lineWidth 0: a long value the person did not edit is not folded over several lines
+    const out = doc.toString({ lineWidth: 0 }).replace(/\u0085/g, "\\N").replace(/\u2028/g, "\\L").replace(/\u2029/g, "\\P")
       .replace(/[\x7f-\x84\x86-\x9f]/g, (c) => "\\x" + c.charCodeAt(0).toString(16))
       .replace(/\ufffe/g, "\\uFFFE").replace(/\uffff/g, "\\uFFFF");
     if (PYYAML_REJECTS.test(out)) return null;
@@ -230,6 +231,8 @@ const ENV_OF: Record<string, readonly string[]> = {
   "models.cheap": ["LOKI_MODEL_FAST"],
   "git.token_env": ["LOKI_GIT_TOKEN_ENV"],
   concurrency: ["LOKI_BACKLOG_CONCURRENCY"],
+  "budgets.run_cap_s": ["LOKI_E10_CAP_S"],
+  "pr.author": ["LOKI_PR_AUTHOR"],
   "budgets.per_run_usd": ["LOKI_BUDGET_LIMIT", "LOKI_BUDGET_PER_RUN_USD"],
   "budgets.per_run": ["LOKI_BUDGET_LIMIT"],
   "budgets.per_day_usd": ["LOKI_BUDGET_PER_DAY_USD"],
@@ -254,7 +257,10 @@ function settingSources(config: Json, env: Record<string, string | undefined>): 
     let at: Json = config;
     for (const k of key.split(".")) at = isObj(at) && Object.hasOwn(at, k) ? at[k] : undefined;
     const set_by_repo = at !== undefined;
-    const name = ENV_OF[key]?.find((n) => (env[n] ?? "") !== "");
+    // a blank value, or a run time limit that is no positive number, overrides nothing (util/run_cap.ts)
+    const takes = (n: string): boolean => { const v = (env[n] ?? "").trim(); return v !== "" && (n !== "LOKI_E10_CAP_S" || (Number.isFinite(Number(v)) && Number(v) > 0)); };
+    // LOKI_E10_INSTALL overrides only as "0" (loki-ts/src/project_model/install.ts optedOut)
+    const name = key === "verify.install_deps" ? (env["LOKI_E10_INSTALL"] === "0" ? "LOKI_E10_INSTALL" : undefined) : ENV_OF[key]?.find(takes);
     if (name) return { key, from: "environment", set_by_repo, env: name };
     return { key, from: set_by_repo ? "loki.yaml" : "default", set_by_repo };
   });

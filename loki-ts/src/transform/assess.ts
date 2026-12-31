@@ -13,6 +13,8 @@ export interface Assessment {
   in_the_way: string[];
   order: { part: string; why: string }[];
   not_read: string[];
+  /** One line for each system a reader found whose source modernize cannot move or size. Absent when there is none. */
+  systems?: string[];
 }
 
 /** What `loki modernize` can switch between old and new code today (slices.ts). */
@@ -70,21 +72,25 @@ export function assess(inv: Inventory): Assessment {
     .sort((a, b) => a.used - b.used || a.u.lines - b.u.lines)
     .map(({ u, used }) => ({ part: nameOf(u.files), why: used === 0 ? "it uses no other part" : `it uses ${many(used, "other part")}` }));
 
-  return withExpected({ commit: inv.commit, at: inv.at, languages, parts, in_the_way, order, not_read: inv.not_read });
+  // COBOL programs are parts above, with a rough figure; a COBOL system with none (JCL only) has nothing that sizes it
+  const systems = (inv.systems ?? [])
+    .filter((s) => !(s.kind === "cobol" && parts.some((p) => p.language === "COBOL")))
+    .map((s) => `${s.kind}: ${s.units === null ? "not read, so how many units is unknown" : `${s.units} units read`}; modernize cannot move or size them; change with loki start`);
+
+  return withExpected({ commit: inv.commit, at: inv.at, languages, parts, in_the_way, order, not_read: inv.not_read, ...(systems.length ? { systems } : {}) });
 }
 
 /** The rows the inventory's own text does not have. */
 export function assessmentText(a: Assessment): string {
   const some = (items: readonly string[], n = 20): string[] => [...items.slice(0, n).map((x) => `  ${x}`), ...(items.length > n ? [`  and ${items.length - n} more (--json)`] : [])];
+  const systems = a.systems ?? [];
+  const unsized = systems.length > 0 && a.parts.length === 0; // nothing was sized: say unknown, never a count of 0
   return [
-    "Languages by size:",
-    ...some(a.languages.map((l) => `${l.name}: ${many(l.files, "file")}, ${many(l.lines, "line")}${l.movable ? "" : ", loki modernize cannot move it yet"}`)),
-    `Expected for each part (${a.parts.length}):`,
-    ...some(a.parts.map((p) => `${p.name}: ${p.expected.text}`)),
-    `In total: ${a.total.text}`,
+    ...(systems.length ? ["Systems:", ...some(systems)] : []),
+    ...(unsized && !a.languages.length ? [] : ["Languages by size:", ...some(a.languages.map((l) => `${l.name}: ${many(l.files, "file")}, ${many(l.lines, "line")}${l.movable ? "" : ", loki modernize cannot move it yet"}`))]),
+    ...(unsized ? ["Expected: not known"] : [`Expected for each part (${a.parts.length}):`, ...some(a.parts.map((p) => `${p.name}: ${p.expected.text}`)), `In total: ${a.total.text}`]),
     `In the way: ${a.in_the_way.length}`,
     ...some(a.in_the_way),
-    `Order to move them in (${a.order.length} parts). ${ORDER_IS_ROUGH}`,
-    ...some(a.order.map((o, i) => `${i + 1}. ${o.part}: ${o.why}`)),
+    ...(unsized ? [] : [`Order to move them in (${a.order.length} parts). ${ORDER_IS_ROUGH}`, ...some(a.order.map((o, i) => `${i + 1}. ${o.part}: ${o.why}`))]),
   ].join("\n");
 }

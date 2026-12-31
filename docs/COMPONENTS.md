@@ -132,7 +132,7 @@ The Control Plane (the Hub): a Bun service and browser UI for runs.
 
 **Public interface:**
 - `/v1/*` HTTP endpoints, `/health` and `/ready`.
-- Served by `loki control serve`, also started by `loki dashboard` and `loki api start`.
+- Served by `loki control serve`, also started by `loki dashboard`.
 
 **Dependencies:**
 - `.loki/` run records.

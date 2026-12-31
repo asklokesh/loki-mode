@@ -7,6 +7,7 @@ import type { AdapterResult, HostCan, SourceControlAdapter } from "./adapter.ts"
 import { hostText, restHost } from "./git_plain.ts";
 import type { RestChange, RestDialect, RestThreads, Wire } from "./git_plain.ts";
 import { remoteAddress } from "./host_names.ts";
+import type { PullFacts, PullReads } from "./pull_reader.ts";
 
 type J = Record<string, unknown>;
 const obj = (v: unknown): J => (v && typeof v === "object" && !Array.isArray(v) ? (v as J) : {});
@@ -77,15 +78,33 @@ const threads: RestThreads = {
   async resolve(w, id, thread) { return done(await w.send("POST", `${comment(id, thread)}/resolve`, {})); },
 };
 
+/** What verify-pr reads about one pull request (pull_reader.ts). Only GETs. */
+async function pull(w: Wire, id: string): Promise<AdapterResult<PullFacts>> {
+  const r = await w.get(`/pullrequests/${id}`); if (!r.ok) return r;
+  const j = obj(r.json), s = j["state"], source = obj(j["source"]), target = branchOf(j["destination"]);
+  if ((s !== "OPEN" && s !== "MERGED" && s !== "DECLINED" && s !== "SUPERSEDED") || !target) return unreadable();
+  const from = hostText(obj(obj(obj(source["repository"])["links"])["html"])["href"], 2000);
+  if (from && remoteAddress(from)?.host !== new URL(w.base).host) return { ok: false, reason: "the pull request comes from a repository on another host, so it was not judged", retryable: false };
+  const head = await fullHash(w, obj(source["commit"])["hash"]);
+  if (!head) return { ok: false, reason: "Bitbucket did not give the full head commit of this pull request", retryable: true };
+  // the branch itself: the commit the pull request recorded for its destination may be old
+  const tip = await w.get(`/refs/branches/${target.split("/").map(encodeURIComponent).join("/")}`); if (!tip.ok) return tip;
+  const targetSha = obj(obj(tip.json)["target"])["hash"];
+  if (typeof targetSha !== "string" || !FULL.test(targetSha)) return unreadable();
+  const repo = await w.get(""), main = repo.ok ? branchOfRepo(repo.json) : null;
+  return { ok: true, value: { state: s === "OPEN" ? "open" : s === "MERGED" ? "merged" : "closed", headSha: head, targetBranch: target, targetSha, defaultBranch: main, author: who(j["author"]) || null, cloneUrl: `${w.base}/${w.slug}.git` } };
+}
+const branchOfRepo = (j: unknown): string | null => { const b = obj(obj(j)["mainbranch"])["name"]; return typeof b === "string" && b ? b : null; };
+
 const bitbucket: RestDialect = {
-  threads,
+  threads, pull,
   system: "bitbucket", title: "Bitbucket", tokenName: "LOKI_BITBUCKET_TOKEN", pushUser: "x-token-auth", draftPrefix: "Draft: ", slugOk: /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/,
   ownsHost: (host) => host === "bitbucket.org",
   headers: (token) => ({ authorization: `Bearer ${token}` }),
   root: (slug) => `/2.0/repositories/${slug}`,
   changeUrl: (base, slug, id) => `${base}/${slug}/pull-requests/${id}`,
   probe: async () => false,
-  async defaultBranch(w) { const r = await w.get(""); if (!r.ok) return r; const b = obj(obj(r.json)["mainbranch"])["name"]; return typeof b === "string" && b ? { ok: true, value: b } : unreadable(); },
+  async defaultBranch(w) { const r = await w.get(""); if (!r.ok) return r; const b = branchOfRepo(r.json); return b ? { ok: true, value: b } : unreadable(); },
   async find(w, branch) {
     const r = await pages(w, `/pullrequests?q=${encodeURIComponent(`source.branch.name="${branch}" AND state="OPEN"`)}`); if (!r.ok) return r;
     // a pull request from a fork can carry the same branch name: only one from this repository is this run's
@@ -163,7 +182,7 @@ function notCloud(remote: string): string | null {
   return !a || a.host === "bitbucket.org" || secureUrl(`http://${a.host}`) ? null : NOT_CLOUD;
 }
 
-export function bitbucketAdapter(o: { fetchImpl?: typeof fetch } = {}): SourceControlAdapter {
+export function bitbucketAdapter(o: { fetchImpl?: typeof fetch } = {}): SourceControlAdapter & PullReads {
   const send: typeof fetch = o.fetchImpl ?? (((u: string | URL | Request, i?: RequestInit) => fetch(u, i)) as typeof fetch);
   const host = restHost(bitbucket, { fetchImpl: ((u: string | URL | Request, i?: RequestInit) => send(String(u).replace(/^https:\/\/bitbucket\.org(?=\/)/, "https://api.bitbucket.org"), i)) as typeof fetch });
   const guard = <A extends { pinnedOrigin: string }, R>(call: (a: A) => Promise<R>) => async (a: A): Promise<R | { ok: false; reason: string; retryable: false }> => {
@@ -189,5 +208,7 @@ export function bitbucketAdapter(o: { fetchImpl?: typeof fetch } = {}): SourceCo
     reviews: guard(host.reviews),
     mergeState: guard(host.mergeState),
     listChanges: guard(host.listChanges),
+    async readPull(a) { const why = notCloud(a.remote); return why ? { ok: false, reason: why, retryable: false } : host.readPull!(a); },
+    async pullComments(a) { const why = notCloud(a.remote); return why ? { ok: false, reason: why, retryable: false } : host.pullComments!(a); },
   };
 }
