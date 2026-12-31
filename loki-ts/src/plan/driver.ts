@@ -42,6 +42,7 @@ import { validOrderContext } from "../util/context_pack.ts";
 import { applyEdgeAnswers, edgeText } from "./edge_rules.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
 import { pinnedScript, checkEnv, checkOrders, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, verifyWorkspace, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
+import { alternativesText } from "./alternatives.ts";
 import { draftExamples, planDepth, planRound, readGoal, type GoalRead, type PlanRoundOpts, type RoundPlan } from "./planner.ts";
 import * as ag from "./agreement.ts";
 import * as rg from "./record.ts";
@@ -1013,7 +1014,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (plan) plan.shown = { at: rg.nowIso(), on: reviewer ? "terminal" : "record", waits, ...(waits ? { until } : {}) };
       rg.writeProgram(p!.path, rec);
       planEvent("plan.shown", { on: reviewer ? "terminal" : "record", waits, until });
-      const how = 'change L1: <new words> | drop L1: <why> | add line: <words>';
+      const how = `change L1: <new words> | drop L1: <why> | add line: <words>${rec.alternatives?.length && !linked ? ` | pick ${rec.alternatives.at(-1)!.id}` : ""}`;
       if (!reviewer) {
         if (!linked && wait === "now") { say(`the build starts now. To change a line of the goal: loki answer --text "<one of: ${how}>"; the next round reads it`); return null; }
         const q = ask(p!, { kind: "plan", text: "Look at the plan before the build starts" });
@@ -1573,7 +1574,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
               product: p.rec.plan?.product, technical: p.rec.plan?.technical,
               orders: p.rec.waves.flatMap(w => Object.values(w.parts).filter(x => !x.closing && !x.withdrawn)
                 .map(({ id, title, state, lines, superseded_by }) => ({ id, title, state, lines, superseded_by }))),
-            }) } : { recordPath: p.path }), first, ...(depth ? { depth: depth.level } : {}), known: goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id), open: open.map((l) => l.id),
+            }) } : { recordPath: p.path }), first, ...(depth ? { depth: depth.level } : {}), ...((): { chosen?: R.PlanAlternative } => { const a = p!.rec.alternatives?.find((x) => x.id === p!.rec.alternative?.id); return a ? { chosen: a } : {}; })(), known: goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id), open: open.map((l) => l.id),
             earlier: p.rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing && !x.withdrawn).map((x) => ({ id: x.id, repo: co.contractOf(x.repo ?? ".") ?? x.repo ?? ".", landed: x.state === "done" && !x.superseded_by })), technical: p.rec.plan?.technical ?? null,
             ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(writable.length ? { repos: writable, order: co.orderBrief(calls, [{ name: ".", path: o.repoDir }, ...writable].map((r) => ({ repo: r.name, owners: ownersOf(r.path).map((w) => w.owner) })).filter((r) => r.owners.length > 0)) } : {}) },
           onWait: say,
@@ -1622,6 +1623,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const seen = p.rec.plan?.shown ?? shownBefore;
         if (first && plan.product && plan.technical && depth) p.rec.plan = { at: rg.nowIso(), depth, product: plan.product, technical: plan.technical, sha256: sha256(JSON.stringify([plan.product, plan.technical])), shown: null };
         else if (plan.technical && p.rec.plan) p.rec.plan = { ...p.rec.plan, technical: plan.technical, sha256: sha256(JSON.stringify([p.rec.plan.product, plan.technical])) }; // an interface changed in a later round
+        if (first && plan.kind === "wave" && !p.rec.alternative) { // offered again with each new first plan until a person picks
+          if (plan.alternatives?.length) p.rec.alternatives = plan.alternatives;
+          else delete p.rec.alternatives;
+        }
         for (const x of plan.exclude ?? []) { try { rg.excludeFromInventory(p, x.file, x.reason); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: exclude ${x.file} not applied (${(e as Error).message})\n`); } }
         for (const x of plan.dropped) { const l = p.rec.acceptance.find((a) => a.id === x.line); if (l && l.state === "open") { rg.proposeDrop(p, x.line, x.reason, n); say(`Loki proposes to drop ${l.id} (${oneLineText(l.text)}): ${x.reason}. It stays open until you agree`); ask(p, { kind: "drop", lines: [l.id], text: `drop ${l.id} (${oneLineText(l.text)})? ${x.reason}. To agree: loki answer --text "accept drop ${l.id}". To keep it: loki answer --text "keep ${l.id}"` }); } else if (!l) d.out(`loki: program ${progId}: the planner dropped ${x.line}, which is not a goal line\n`); }
         before = structuredClone(p.rec); // the progress snapshot: goal lines are in it; lines a part adds below count from the next round
@@ -1913,6 +1918,7 @@ export function planText(rec: R.ProgramRecord): string {
       "## Product plan", `For: ${plan.product.for_whom}`, ...plan.product.parts.map((x) => `- ${x.name} (${x.lines.join(", ") || "no line"}): ${x.must_do.join("; ")}`), ...(plan.product.not_included.length ? [`Left out on purpose: ${plan.product.not_included.join("; ")}`] : []), "",
       "## Technical plan", `Structure: ${plan.technical.structure}`, ...plan.technical.interfaces.map((i) => `- Interface ${i.name}, between ${i.between.join(" and ")}: ${i.contract}`), `Data: ${plan.technical.data}`, ...plan.technical.risks.map((r) => `- Risk: ${r.risk}. ${r.answer}`), `Depth: ${plan.depth.level} (${plan.depth.reason})`, "",
     ] : []),
+    ...alternativesText(rec),
     "## Work orders", ...orders.map((x) => `- ${x.id}${x.repo ? ` in ${co.stepWords(x.repo, "the home repository")}` : ""}: ${x.title} (shows ${(x.lines ?? []).filter((id) => goalLines(rec).some((l) => l.id === id)).join(", ") || "no goal line"}${x.depends_on.length ? `; after ${x.depends_on.join(", ")}` : ""})${x.hands_over?.length ? `. Hands over: ${x.hands_over.join("; ")}` : ""}`),
   ].join("\n");
 }

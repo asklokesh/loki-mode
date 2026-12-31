@@ -3,13 +3,14 @@
 // a model's, checked by code (orders.ts parseRound); a planner that cannot answer now never turns the goal into one run.
 import { existsSync, readFileSync } from "node:fs";
 import type { GhIssue } from "../commands/issues_run.ts";
+import { ALTERNATIVES_ASK, ALTERNATIVES_FORM, alternativesOf, chosenNote, type OfferedAlternative } from "./alternatives.ts";
 import { understandAtStart } from "../engine10/stages/plan.ts";
 import { defaultBudgetsOn, noProgressRounds, type SessionRunner } from "../engine10/types.ts";
 import { judge, judgeOff } from "../features/opus_consult.ts";
 import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait, type WaitClock } from "../runner/retry_class.ts";
 import { assumptionLines, issueAcceptance } from "../util/intent_card.ts";
 import { oneLine, parseRound, type DroppedLine, type RoundContext, type RoundExtras, type WorkOrder } from "./orders.ts";
-import type { CustomerExample, GoalReading, PlanDepth } from "./record.ts";
+import type { CustomerExample, GoalReading, PlanAlternative, PlanDepth } from "./record.ts";
 
 // ---------- one planning session (commands/issues_epic.ts splits one issue through it too) ----------
 /** The re-ask sent once for any other refused split: the exact validation error, so the model corrects that one thing. */
@@ -157,6 +158,8 @@ export async function planDepth(o: { repoDir: string; runDir: string; goal: stri
 /** Paired goals supply a primary-only summary instead of a path to the private verification record. */
 export type RoundAsk = RoundContext & ({ recordPath: string } | { recordPath: null; primaryContext: string }) & {
   wave: number; mustKeepGreen?: readonly string[]; depth?: PlanDepth;
+  /** The approach a person picked for this goal. */
+  chosen?: PlanAlternative;
   /** The repositories the goal may change besides this one ("." names this one). */
   repos?: readonly { name: string; path: string; after?: readonly string[] }[];
   /** What is known of the calls between them and the order a change follows (knowledge/change_order.ts orderBrief). */
@@ -166,11 +169,14 @@ const PLANS_FORM = '"product":{"for_whom":"<who the result is for>","parts":[{"n
 /** The planner's brief for one round: both plans and the whole graph in round 1; later only what is still open, or the answer that nothing is left. */
 export function roundBrief(i: GhIssue, outPath: string, p: RoundAsk, note = ""): string {
   const k = p.wave, keep = p.mustKeepGreen ?? [], first = p.first === true;
+  const offer = first && !p.chosen && (p.depth === "standard" || p.depth === "deep");
   return [
     "You are planning the next round of a goal too large for one run. It is delivered as rounds of work orders: each order becomes one autonomous run that is built, proved and landed on its own before the next round is planned.",
+    ...(offer ? [ALTERNATIVES_ASK] : []),
     p.recordPath === null
       ? `This is round ${k}. Work only in the current repository. Do not inspect other checkouts, workspace configuration or runtime records. Use only relative paths here and omit repo and needs. Current goal and order status: ${p.primaryContext}`
       : `This is round ${k}. The goal record is ${p.recordPath}. Read it first with your own tools: the goal's lines (each with an id, and whether it is proven, open or dropped), the product plan and the technical plan when they are there, every earlier round's orders with their outcomes and receipt paths, the sealed old-behaviour tests, the operator's answers, and edge_rulings (the person's rules for classes of edge case: the orders must meet each rule; never write or settle a ruling yourself). Read the receipts it names for any order that did not pass.`,
+    ...(p.chosen ? [chosenNote(p.chosen)] : []),
     "The goal's lines are frozen: they were read and hashed before planning, and only a person changes them. Never reword one, add one or leave one out.",
     first ? `Round 1 writes two plans before it cuts the work. The product plan says who the result is for and what each part must do, and names every goal line in the part it belongs to. The technical plan says how the parts fit together, names every interface between two orders or two repositories with its contract, says what happens to the data, and what can go wrong. ${DEPTHS[p.depth ?? "standard"]}` : "",
     first ? "Then cut the whole goal, not only its start: every goal line is in at least one order of this round. Inventory the repository first (its languages, entry points, build and tests). Only when the goal rewrites or replaces existing behaviour that the repository's own tests do not pin, plan characterization orders that pin the current behaviour in tests kept in the repository and leave the code unchanged, before the orders that change it; every later order keeps those tests green. A goal that adds behaviour or changes a few functions needs none." : "Plan only what is still open: every open goal line is in at least one order of this round.",
@@ -188,7 +194,7 @@ export function roundBrief(i: GhIssue, outPath: string, p: RoundAsk, note = ""):
     "When every goal line is proven, or proposed to be dropped, and nothing is left to build, answer complete instead of planning a round.",
     ...PLAN_RULES.map((r) => r.replace(/\bslice\b/g, "order")),
     `Write exactly one JSON object to the file ${outPath} and nothing else to that file, in one of these forms:`,
-    `{${first ? `${PLANS_FORM},` : ""}"orders":[${orderForm(k)}],"dropped":[{"line":"<goal line id>","reason":"<why>"}]${first ? ',"inventory":["<path pattern>"]' : ""},"exclude":[{"file":"<inventoried path>","reason":"<why>"}]}`,
+    `{${first ? `${PLANS_FORM},` : ""}${offer ? `${ALTERNATIVES_FORM},` : ""}"orders":[${orderForm(k)}],"dropped":[{"line":"<goal line id>","reason":"<why>"}]${first ? ',"inventory":["<path pattern>"]' : ""},"exclude":[{"file":"<inventoried path>","reason":"<why>"}]}`,
     '{"complete":true,"orders":[],"account":"<what was delivered, and what was not and why>"}',
     `Rules: at least 1 order, or complete; no cycles; ${p.recordPath === null ? "" : "files, "}inputs, hands_over, dropped and exclude may be empty${first ? "; inventory and seals may be empty" : '; leave "technical" out unless an interface changed, and then write it whole'}.`,
     "",
@@ -204,7 +210,7 @@ export function roundBrief(i: GhIssue, outPath: string, p: RoundAsk, note = ""):
  *  the wait, a failed login, no reply, a reply refused twice, or the caller's signal), and the driver keeps its record open. It is never a reason to run the
  *  whole goal as one run. */
 export type RoundPlan =
-  | ({ kind: "wave"; wave: number; orders: WorkOrder[]; dropped: DroppedLine[] } & RoundExtras)
+  | ({ kind: "wave"; wave: number; orders: WorkOrder[]; dropped: DroppedLine[]; alternatives?: OfferedAlternative[] } & RoundExtras)
   | ({ kind: "complete"; wave: number; account: string; dropped: DroppedLine[] } & RoundExtras)
   | { kind: "not_now"; wave: number; cause: "usage_limit" | "quota_exhausted" | "auth" | "no_reply" | "refused" | "stopped"; line: string; resets: string | null };
 export interface PlanRoundOpts {
@@ -251,7 +257,9 @@ export async function planRound(o: PlanRoundOpts): Promise<RoundPlan> {
     if (!p.ok) return { kind: "not_now", wave, cause: "refused", line: o.program.recordPath === null ?
       "the primary plan was refused twice" : `the planner's round was refused twice: ${oneLine(p.reason)}`, resets: null };
     const { ok: _ok, orders, dropped, complete, ...extras } = p;
-    return complete !== undefined ? { kind: "complete", wave, account: complete, dropped, ...extras } : { kind: "wave", wave, orders, dropped, ...extras };
+    if (complete !== undefined) return { kind: "complete", wave, account: complete, dropped, ...extras };
+    const alternatives = o.program.first && !o.program.chosen && (o.program.depth === "standard" || o.program.depth === "deep") ? alternativesOf(r.text) : [];
+    return { kind: "wave", wave, orders, dropped, ...extras, ...(alternatives.length ? { alternatives } : {}) };
   } catch (e) {
     if (!remaining) unmeasured = true; // only a metered session reports its cost on the way out
     return { kind: "not_now", wave, cause: "no_reply", line: `the planner call failed: ${oneLine(e instanceof Error ? e.message : String(e))}`, resets: null };
