@@ -115,7 +115,7 @@ _loki_asks_help() { # the words before "help"
     [ "$#" -gt 1 ] || return 0
     case "$*" in
         "start "*\ *|"quick "*\ *|"plan "*\ *|"ask "*\ *|"chat "*\ *|"edit "*\ *|"grill "*\ *|"wide "*\ *) return 1 ;;
-        "steer "*|"answer "*|"wiki ask "*|"agent run "*|"magic generate "*) return 1 ;;
+        "steer "*|"answer "*|"wiki ask "*|"agent run "*) return 1 ;;
     esac
     case "$1 $2" in
         "memory search"|"knowledge find"|"knowledge fact"|"config set") return 1 ;;
