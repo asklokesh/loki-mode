@@ -22,5 +22,17 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": false,
-  "remove_instead": "A job names what starts it in its file; change the file."
+  "remove_instead": "A job names what starts it in its file; change the file.",
+  "permissions": [
+    "The secret of each sender the job names."
+  ],
+  "on_failure": [
+    {
+      "when": "A call that no named sender signed, or that cannot start work, starts nothing and Loki does not run it later.",
+      "then": "skipped"
+    }
+  ],
+  "stops": [
+    "Nothing starts while the job is off, its file waits for a new yes, its leave is used up, or Loki is stopped."
+  ]
 }

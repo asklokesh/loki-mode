@@ -47,7 +47,8 @@ path, the result), a heartbeat line every LOKI_BACKLOG_HEARTBEAT_S seconds
 done, PRs, cost, time). Child output goes only to <checkout>-backlog/logs. A
 SIGINT or SIGTERM stops the children and still prints the rows and the Total
 (exit 130). A finished run's receipts are kept under
-<checkout>-backlog/receipts/<item> before its worktree is removed.
+<checkout>-backlog/receipts/<item> before its worktree is removed; if that copy
+fails the worktree is kept. An item another backlog run is working on is not run.
 
 LOKI_BACKLOG_LOCAL_ORIGIN=1 (off by default) accepts a checkout whose origin is
 a local bare repository (an absolute path, the rule engine10-push.sh uses):
@@ -60,6 +61,7 @@ issue ref, cwd = the issue worktree).
 """
 import argparse
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -155,14 +157,17 @@ def list_tracker(spec, label, numbers, env):
 
 
 def list_issues(repo, label, env):
-    cmd = ["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "200",
+    cmd = ["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "201",  # one more than taken, to see a cut list
            "--json", "number,title,labels,body"]
     if label:
         cmd += ["--label", label]
     r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     if r.returncode != 0:
         raise RuntimeError("gh issue list failed: " + (r.stderr.strip().splitlines() or ["unknown error"])[0])
-    return sorted((_issue(i, repo) for i in json.loads(r.stdout or "[]")), key=lambda i: i["number"])
+    rows = json.loads(r.stdout or "[]")
+    if len(rows) > 200:
+        say("backlog: the issue list was cut: only 200 of the open issues are taken, run again for the rest")
+    return sorted((_issue(i, repo) for i in rows[:200]), key=lambda i: i["number"])
 
 
 def view_issues(repo, numbers, env):
@@ -235,25 +240,29 @@ def spent_today():
 
 def add_spend(usd):
     p = ledger_path()
-    try:
-        with open(p) as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            raise ValueError("ledger is not an object")
-    except FileNotFoundError:
-        data = {}
-    except (OSError, ValueError):
-        # Keep the unreadable bytes; never overwrite history.
-        try:
-            os.replace(p, "%s.corrupt-%d" % (p, int(time.time())))
-        except OSError:
-            pass
-        data = {}
-    k = datetime.date.today().isoformat()
-    data[k] = round(float(data.get(k, 0)) + usd, 6)
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "w") as f:
-        json.dump(data, f)
+    with open(p + ".lock", "a") as lock:  # one read-modify-write at a time across runs
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(p) as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("ledger is not an object")
+        except FileNotFoundError:
+            data = {}
+        except (OSError, ValueError):
+            # Keep the unreadable bytes; never overwrite history.
+            try:
+                os.replace(p, "%s.corrupt-%d" % (p, int(time.time())))
+            except OSError:
+                pass
+            data = {}
+        k = datetime.date.today().isoformat()
+        data[k] = round(float(data.get(k, 0)) + usd, 6)
+        tmp = "%s.tmp%d" % (p, os.getpid())
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, p)  # a reader never sees a half-written ledger
 
 
 def pr_urls(text):
@@ -429,14 +438,14 @@ def main(argv):
         for e in errors:
             print("  - " + e, file=sys.stderr)
         return 2
-    conc = a.concurrency or cfg.get("concurrency", 2)
+    conc = a.concurrency if a.concurrency is not None else cfg.get("concurrency", 2)
     if conc < 1:
         return die("--concurrency must be >= 1")
     if a.slots is not None:
         if a.slots < 1:
             return die("--slots must be >= 1")
         # An explicit --concurrency is capped too: the provider limit always wins.
-        conc = min(a.slots, a.concurrency) if a.concurrency else a.slots
+        conc = min(a.slots, a.concurrency) if a.concurrency is not None else a.slots
 
     env = dict(os.environ)
     token = ""
@@ -562,6 +571,7 @@ def main(argv):
         state[n] = {"status": status, "ok": ok, "cost": None, "ran": False, "prs": 0, "secs": None}
     pending = list(spec)
     running = {}  # key -> (Popen, log path, worktree)
+    locks = {}  # key -> open lock file of the item's worktree, held from before its removal until the job ends
     unmeasured = 0
     t_start = time.time()
     started = {}  # key -> launch time
@@ -604,10 +614,10 @@ def main(argv):
                 p.wait()
 
     def keep_receipts(k, wt):
-        """Copy the run dirs (receipt, events, epic.json, slice receipts) out before the worktree goes."""
+        """Copy the run dirs (receipt, events, epic.json, slice receipts) out before the worktree goes. -> False if the copy failed."""
         src = os.path.join(wt, ".loki", "runs")
         if spec[k]["unit"] or os.path.islink(src) or not os.path.isdir(src):
-            return
+            return True
         dst = os.path.join(wt_root, "receipts", spec[k]["wt"])
         try:
             if os.path.lexists(dst):  # an earlier run's receipts move aside under a dated name, never deleted
@@ -618,21 +628,24 @@ def main(argv):
                 os.rename(dst, aside)
             shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns("worktrees", "node_modules"))
         except (OSError, shutil.Error):
-            pass
+            return False
+        return True
 
     def harvest(k, wt):
-        """Copy the newest unit receipt and events into the group dir before the worktree goes."""
+        """Copy the newest unit receipt and events into the group dir before the worktree goes. -> False if the copy failed."""
         gid = spec[k]["env"].get("LOKI_GROUP_ID")
         uid = spec[k]["env"].get("LOKI_UNIT_ID")
         if not (spec[k]["unit"] and gid and uid):
-            return
+            return True
         try:
             runs = os.path.join(wt, ".loki", "runs")
+            if not os.path.isdir(runs):
+                return True
             cands = [os.path.join(runs, d) for d in os.listdir(runs)
                      if not os.path.islink(os.path.join(runs, d))
                      and os.path.isfile(os.path.join(runs, d, "receipt.json"))]
             if not cands:
-                return
+                return True
             src_dir = max(cands, key=lambda d: os.path.getmtime(os.path.join(d, "receipt.json")))
             dst_dir = os.path.join(top, ".loki", "groups", gid, "group", "units", uid)
             os.makedirs(dst_dir, mode=0o700, exist_ok=True)
@@ -653,7 +666,8 @@ def main(argv):
                     if os.path.isfile(f) and not os.path.islink(f):
                         shutil.copyfile(f, os.path.join(wdst, name))
         except OSError:
-            pass
+            return False
+        return True
 
     def finish(k, stopped=False):
         nonlocal unmeasured
@@ -675,16 +689,27 @@ def main(argv):
             add_spend(usd)
         state[k].update(status=status, ok=ok, cost=usd, prs=pr_count(text))
         say("backlog: %s %s" % (spec[k]["label"], status))
-        harvest(k, wt)
-        keep_receipts(k, wt)
-        if ok:
+        copied = [harvest(k, wt), keep_receipts(k, wt)]
+        if not all(copied):
+            say("backlog: %s receipts could not be copied; worktree kept at %s (copy them before running this item again)" % (spec[k]["label"], wt))
+        elif ok:
             git("worktree", "remove", "--force", wt, cwd=top)
             if not spec[k]["unit"]:  # a passing unit branch is kept for the integrator
                 git("branch", "-D", spec[k]["branch"], cwd=top)
+        locks.pop(k).close()
 
     def launch(k):
         s = spec[k]
         wt = os.path.join(wt_root, s["wt"])
+        lock = open(os.path.join(wt_root, "logs", s["wt"] + ".lock"), "a")  # outside the worktree; never deleted
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock.close()
+            state[k].update(status="FAILED: already running in another backlog run", ok=False)
+            say("backlog: %s %s" % (s["label"], state[k]["status"]))
+            return
+        locks[k] = lock
         if os.path.exists(wt):
             git("worktree", "remove", "--force", wt, cwd=top)
         if os.environ.get("LOKI_WORKSPACES") != "0":  # on by default
@@ -704,6 +729,7 @@ def main(argv):
         else:
             r = git("worktree", "add", "-B", s["branch"], wt, s.get("base") or "HEAD", cwd=top)
         if r is not None and r.returncode != 0:
+            locks.pop(k).close()
             err = (r.stderr.strip().splitlines() or ["git error"])[-1]
             state[k].update(status="FAILED: worktree: " + redact(err, token), ok=False)
             say("backlog: %s %s" % (s["label"], state[k]["status"]))

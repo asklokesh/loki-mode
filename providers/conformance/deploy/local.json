@@ -14,5 +14,25 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": true,
-  "remove_instead": null
+  "remove_instead": null,
+  "permissions": [
+    "Write access to its folder on this machine, a free port, and leave to start and stop its own process."
+  ],
+  "on_failure": [
+    {
+      "when": "The port is taken or the start command does not start: nothing new is running, and the reason is said.",
+      "then": "held"
+    },
+    {
+      "when": "The new build does not pass its health check: it is held for a person or rolled back, never counted as healthy.",
+      "then": "held"
+    }
+  ],
+  "resumes": [
+    "Deploying again stops only the process it started before, then starts the commit."
+  ],
+  "stops": [
+    "It never stops a process it did not start.",
+    "It does not start while something else answers on its port."
+  ]
 }

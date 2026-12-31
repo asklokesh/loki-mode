@@ -21,15 +21,14 @@ export interface WorkerOpts {
   bin?: string;
   timeoutMs?: number;
   maxUsd?: number;
-  /** Signal a process GROUP. Default process.kill(-pgid, sig). */
-  kill?: (pgid: number, sig: NodeJS.Signals) => void;
 }
 
 export const DEFAULT_TIMEOUT_MS = 600_000;
 export const DEFAULT_MAX_USD = 1;
 const KILL_GRACE_MS = 2_000;
 
-const defaultKill = (pgid: number, sig: NodeJS.Signals): void => { process.kill(-pgid, sig); };
+/** Signal a process GROUP. */
+const kill = (pgid: number, sig: NodeJS.Signals): void => { process.kill(-pgid, sig); };
 
 export async function runAskJob(db: Db, messageId: string, o: WorkerOpts): Promise<AskStatus> {
   const msg = getMessage(db, messageId);
@@ -51,7 +50,7 @@ export async function runAskJob(db: Db, messageId: string, o: WorkerOpts): Promi
     const mcpConfigPath = join(jobDir, "mcp.json");
     writeFileSync(mcpConfigPath, JSON.stringify(buildMcpConfig(toolsServer, o.dbPath)), { mode: 0o600 });
     const inv = buildInvocation({
-      provider: thread.provider, model: thread.model, mcpConfigPath, jobDir, maxUsd, bin: o.bin,
+      provider: thread.provider, model: thread.model, mcpConfigPath, maxUsd, bin: o.bin,
     });
     if (!inv.ok) return fail(inv.error);
     const provider = thread.provider as AskProvider;
@@ -64,7 +63,6 @@ export async function runAskJob(db: Db, messageId: string, o: WorkerOpts): Promi
       } catch (e) { resolve(fail(`could not start ${cmd}: ${(e as Error).message}`)); return; }
       const state = newState();
       let buf = "", errTail = "", ended: "timeout" | undefined, settled = false;
-      const kill = o.kill ?? defaultKill;
 
       child.once("error", (e) => { if (settled) return; settled = true; clearTimers(); resolve(fail(`could not start ${cmd}: ${e.message}`)); });
       child.once("spawn", () => {
@@ -85,12 +83,15 @@ export async function runAskJob(db: Db, messageId: string, o: WorkerOpts): Promi
       timer = setTimeout(() => terminate(), o.timeoutMs ?? DEFAULT_TIMEOUT_MS);
 
       const take = (line: string) => { for (const ev of parseLine(provider, line, state)) appendEvent(db, messageId, ev.kind, ev.payload); };
-      child.stdout!.on("data", (d: Buffer) => {
-        buf += d.toString("utf8");
+      // decoded by the stream, which keeps a character cut by a chunk boundary whole
+      child.stdout!.setEncoding("utf8");
+      child.stderr!.setEncoding("utf8");
+      child.stdout!.on("data", (d: string) => {
+        buf += d;
         let i;
         while ((i = buf.indexOf("\n")) >= 0) { take(buf.slice(0, i)); buf = buf.slice(i + 1); }
       });
-      child.stderr!.on("data", (d: Buffer) => { errTail = (errTail + d.toString("utf8")).slice(-2000); });
+      child.stderr!.on("data", (d: string) => { errTail = (errTail + d).slice(-2000); });
       child.stdin!.on("error", () => { /* provider exited before reading the prompt */ });
       child.stdin!.end(prompt);
 

@@ -317,7 +317,7 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     standIn: false,
     owns: (remote) => slugOnHost(remote, process.env) !== null,
     async can(remote, env = process.env): Promise<HostCan> {
-      const signed = slugOnHost(remote, env) !== null && (await gh(["auth", "status"], env)).code === 0;
+      const signed = slugOnHost(remote, env) !== null && (await gh(["auth", "status", "--hostname", ghHost(env)!], env)).code === 0; // only this server: another's expired sign-in is not ours
       return Object.fromEntries(HOST_CALLS.map((c: HostCall) => [c, c === "event" || signed ? true : NO_GH])) as HostCan;
     },
     async readIssue(a) {
@@ -396,9 +396,13 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       if (!CHANGE.test(a.change)) return fail("the change number is not in a form Loki will send");
       const r = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "reviews"], t.env, "gh pr view");
       if (!r.ok) return r;
-      const list = (r.json as { reviews?: { author?: { login?: unknown }; state?: unknown; body?: unknown }[] } | null)?.reviews;
+      const list = (r.json as { reviews?: { id?: unknown; author?: { login?: unknown }; state?: unknown; body?: unknown }[] } | null)?.reviews;
       if (!Array.isArray(list) || list.some((v) => !v || typeof v.state !== "string" || !/^(APPROVED|CHANGES_REQUESTED|COMMENTED|PENDING|DISMISSED)$/.test(v.state) || ((v.state === "APPROVED" || v.state === "CHANGES_REQUESTED") && !text(v.author?.login, 100)))) return { ok: false, reason: "gh pr view returned an incomplete review list", retryable: true, unsure: true };
-      return { ok: true, value: list.map((v) => ({ by: text(v.author?.login, 100), state: v.state === "APPROVED" ? "approved" as const : v.state === "CHANGES_REQUESTED" ? "changes" as const : "comment" as const, body: text(v.body, 20_000) })) };
+      const rows = list.map((v) => ({ by: text(v.author?.login, 100), state: v.state === "APPROVED" ? "approved" as const : v.state === "CHANGES_REQUESTED" ? "changes" as const : "comment" as const, body: text(v.body, 20_000), ...(typeof v.id === "string" ? { id: text(v.id, 100) } : {}) }));
+      if (!a.writers) return { ok: true, value: rows };
+      const { canWrite } = await import("../util/pr_lessons.ts"), seen = new Map<string, boolean>(), value: ((typeof rows)[number] & { writes?: boolean })[] = [];
+      for (const v of rows) value.push(v.state !== "changes" ? v : { ...v, writes: !/\[bot\]$/i.test(v.by) && (await canWrite((args) => gh(args, t.env), t.slug, v.by, seen)) });
+      return { ok: true, value };
     },
     async mergeState(a) {
       const t = target(a); if ("err" in t) return fail(t.err);
@@ -726,11 +730,12 @@ export function githubActionsObserver(gh: GhExec, workflow: string): PipelineAda
       const oid = typeof pr.mergeCommit?.oid === "string" && /^[0-9a-f]{40}$/.test(pr.mergeCommit.oid) ? pr.mergeCommit.oid : "";
       const merged = String(pr.state ?? "").toUpperCase() === "MERGED" && oid !== "";
       if (!merged) return { ok: true, value: { merged: false, mergeCommit: "", run: null } };
-      const l = await gh(["run", "list", "--repo", a.repo, "--workflow", workflow, "--commit", oid, "--limit", "5", "--json", "databaseId,status,conclusion,url,createdAt,headSha"]);
+      const l = await gh(["run", "list", "--repo", a.repo, "--workflow", workflow, "--commit", oid, "--limit", "100", "--json", "databaseId,status,conclusion,url,createdAt,headSha"]);
       if (l.code !== 0) return ghFailure("gh run list", l);
       let runs: unknown;
       try { runs = JSON.parse(l.stdout.slice(0, 500_000)); } catch { return { ok: false, reason: "gh run list returned unreadable output", retryable: true }; }
-      const first = Array.isArray(runs) ? (runs as Array<Record<string, unknown>>).find((r) => r && r.headSha === oid && (typeof r.databaseId === "number" || (typeof r.databaseId === "string" && /^\d{1,20}$/.test(r.databaseId)))) : undefined;
+      // a skipped run did no deploying: it is neither a success nor a failure
+      const first = Array.isArray(runs) ? (runs as Array<Record<string, unknown>>).find((r) => r && r.headSha === oid && String(r.conclusion ?? "").toLowerCase() !== "skipped" && (typeof r.databaseId === "number" || (typeof r.databaseId === "string" && /^\d{1,20}$/.test(r.databaseId)))) : undefined;
       if (!first) return { ok: true, value: { merged: true, mergeCommit: oid, run: null } };
       const id = String(first.databaseId);
       const st = String(first.status ?? "").toLowerCase(), con = String(first.conclusion ?? "").toLowerCase();

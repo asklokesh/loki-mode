@@ -301,7 +301,7 @@ export async function takeOver(lokiDir: string, r: Resume, env: NodeJS.ProcessEn
     const p = Bun.spawnSync(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe", env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 15 * 60_000 });
     return { code: p.exitCode ?? 1, err: String(p.stderr ?? "").trim().split("\n").pop()?.slice(0, 300) ?? "" };
   };
-  if (!existsSync(join(runDir, "events.jsonl"))) {
+  if (!existsSync(join(runDir, "source"))) { // written last: events.jsonl arrives before the head and checkout checks
     rmSync(cwd, { recursive: true, force: true });
     mkdirSync(cwd, { recursive: true });
     const steps: string[][] = [["init", "--quiet"], ["remote", "add", "origin", r.origin], ...(github ? [["config", cred.key, cred.value]] : []), ["fetch", "--quiet", "origin"]];
@@ -311,13 +311,14 @@ export async function takeOver(lokiDir: string, r: Resume, env: NodeJS.ProcessEn
     }
     git(["remote", "set-head", "origin", "--auto"]);
     const got = await (await import("./group_integrate.ts")).fetchAttempt(cwd, r.origin, { branch: r.branch, evidence: r.evidence }, r.run_id, cwd, env, withheldKey(hubToken, r.run_id));
+    rmSync(join(runDir, "source"), { force: true }); // the fetched run folder may carry an earlier take's: ours is the one written below
     if ("why" in got) return { fail: `could not take the run over: ${got.why}` };
     if (got.head !== r.head) return { fail: `the branch ${r.branch} moved on origin since the run was handed over (${got.head.slice(0, 12)}, not ${r.head.slice(0, 12)})` };
     const out = git(["checkout", "--quiet", "-B", r.branch, got.head]);
     if (out.code !== 0) return { fail: `could not check out ${r.branch} (git said: ${out.err})` };
     for (const f of ["ship.json", "run.pid", "alive", "given.json", "control-request.json"]) rmSync(join(runDir, f), { force: true }); // the first machine's own state, never the run's record
-    writeFileSync(join(runDir, "source"), `${r.source}\n`);
     writeFileSync(join(cwd, ".git", "info", "exclude"), ".loki/\n.loki-knowledge/\n");
+    writeFileSync(join(runDir, "source"), `${r.source}\n`);
   }
   const id = git(["config", "user.email"]).code === 0 ? {} : { GIT_AUTHOR_NAME: "Loki", GIT_AUTHOR_EMAIL: "loki@localhost", GIT_COMMITTER_NAME: "Loki", GIT_COMMITTER_EMAIL: "loki@localhost" };
   const pem = keyFile(keys, r.signer);

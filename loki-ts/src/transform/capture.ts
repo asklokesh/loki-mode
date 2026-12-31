@@ -3,7 +3,7 @@
 // from running the old system. The recorded cases are the slice's tests: hashed, kept, and read back only if the hash still holds.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { NO_PROGRESS_ROUNDS } from "../engine10/types.ts";
 import { holdoutSplit } from "../util/holdout.ts";
 import { canonicalJson } from "../util/receipt_signer.ts";
@@ -46,6 +46,7 @@ export function oldRuntime(repoDir: string, tree: string, files: readonly string
   const reads = spawnSync("python3", ["-c", COMPILES, ...python], { env: tokenFreeEnv(), timeout: 60_000 });
   if (!asksForTwo && reads.status === 0) return { python: "python3", python2: false };
   for (const two of ["python2.7", "python2"]) if (onPath(two)) return { python: two, python2: true };
+  if (!asksForTwo && spawnSync("python3", ["-c", ""], { env: tokenFreeEnv(), timeout: 10_000 }).status !== 0) return { why: "python3 does not run on this machine, so the old code was not read: install it, or set LOKI_MOD_OLD_RUNTIME to the Python the old code runs on" };
   return { why: "the old code is Python 2 and no Python 2 is on this machine: install python2.7, or set LOKI_MOD_OLD_RUNTIME to one" };
 }
 
@@ -132,11 +133,19 @@ function namesInputs(slice: Slice, run: (cases: readonly CaseInput[]) => CaseRes
   });
 }
 
-const visible = (got: Outcome): boolean => {
+/** Whether a program's run made, changed or removed a file: the input files put in its folder are not something it did. */
+const wrote = (c: CapturedCase): boolean => {
+  const given = new Map(Object.entries(c.files ?? {}).map(([k, v]) => [posix.normalize(k).replace(/^\/+/, ""), v]));
+  const now = Object.entries((c.want["files"] ?? {}) as Record<string, Tagged>);
+  return now.length !== given.size || now.some(([k, v]) => v.t !== "text" || given.get(k) !== v.v);
+};
+
+const visible = (c: CapturedCase): boolean => {
+  const got = c.want;
   const returned = got["return"] as Tagged | undefined;
   const printed = got["stdout"] as Tagged | undefined;
   return got["exc"] !== undefined || (returned !== undefined && returned.t !== "none") || got["changed"] !== undefined
-    || (printed?.v ?? "") !== "" || Object.keys((got["files"] ?? {}) as object).length > 0 || (typeof got["exit"] === "number" && got["exit"] !== 0);
+    || (printed?.v ?? "") !== "" || wrote(c) || (typeof got["exit"] === "number" && got["exit"] !== 0);
 };
 
 export interface Recording {
@@ -191,9 +200,14 @@ export async function recordBehaviour(o: { tree: string; slice: Slice; runtime: 
     if (without().length > 0) why.push(`no test for ${without().join(", ")}`);
     const silent = (slice.kind === "call" ? slice.entries : [undefined]).filter((e) => {
       const own = [...kept.values()].filter((c) => c.entry === e);
-      return own.length > 0 && !own.some((c) => visible(c.want));
+      return own.length > 0 && !own.some(visible);
     });
     if (silent.length > 0) why.push(`the tests see nothing happen in ${silent.map((e) => e ?? slice.files[0]).join(", ")}, so they would pass on empty code`);
+    // The same failure every time, with nothing printed or written, is a program that did not start (a missing module, say).
+    const runs = slice.kind === "command" ? [...kept.values()] : [];
+    const code = runs[0]?.want["exit"];
+    if (code !== undefined && code !== 0 && runs.every((c) => c.want["exit"] === code && (c.want["stdout"] as Tagged).v === "" && !wrote(c)))
+      why.push(`every run of ${slice.files[0]} ends with code ${String(code)}, prints nothing and writes nothing, so it was not seen to work`);
     const p = pct();
     if (p !== null && p < BRANCH_FLOOR_PCT) why.push(`the tests reach ${p}% of the old code's branches, ${BRANCH_FLOOR_PCT}% needed`);
     return why;
