@@ -647,6 +647,16 @@ console.log(ok.join(","));' "$WF" "$EX" "$ROOT/.github/actions/issue-to-pr/actio
     ok "syntax: the reusable workflow, the example, the composite action and the caller setup writes parse as YAML; publish (not agent) holds statuses: write, and the caller and the example grant the four writes and call the same pinned workflow"
 else bad "syntax: YAML check gave: $YS"; fi
 
+# --- the example's /loki fix job: its own script hands over a patch that holds the change -------------------------------
+world fix "add a multiply(a, b) function to calc.ts" "calc.ts needs multiply(a, b)."
+FIXSTEP='Apply the request (model key, no GitHub token)'
+mkdir -p "$W/runner-a/loki-cmd"; printf 'add a multiply(a, b) function to calc.ts\n' > "$W/runner-a/loki-cmd/fix-text.txt"
+if python3 -I "$T/wf.py" "$EX" step pr-fix "$FIXSTEP" "$T/steps" && mv "$T/steps/$FIXSTEP.sh" "$T/steps/prfix.sh" && mv "$T/steps/$FIXSTEP.env" "$T/steps/prfix.env"; then
+    step prfix "$W/agent" ANTHROPIC_API_KEY=stub GITHUB_ACTOR=tester RUNNER_TEMP="$W/runner-a" E2E_STUB_LINECHECK_FILE="$T/rw02-met.txt"
+    [ "$RC" = 0 ] && grep -q '^+export function multiply' "$W/runner-a/loki-out/loki.patch" 2>/dev/null \
+        && ok "example /loki fix: the patch handed to the publish job holds the change" || { bad "example /loki fix: exit $RC, patch is $(wc -c < "$W/runner-a/loki-out/loki.patch" 2>/dev/null | tr -d ' ') bytes"; dump "$T/prfix.out"; }
+else bad "example /loki fix: no pr-fix agent step"; fi
+
 # --- the review action: its directory input reaches the CLI as one argument ----------------------------------------------
 mkdir -p "$T/steps/review" "$T/review-bin"
 printf '#!/bin/sh\nprintf "[%%s]" "$@"\n' > "$T/review-bin/loki"; chmod +x "$T/review-bin/loki"

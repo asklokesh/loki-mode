@@ -851,6 +851,7 @@ flh="$T/fl-doctor"; mkdir -p "$flh"; fl_out="$(cd "$T" && env -u CI HOME="$flh" 
 case "$fl_out" in "First run: "*" since the first timed step. "*) ok "first label: loki doctor on a new machine ends with the time so far and what is next" ;; *) bad "first label: doctor ended with: $fl_out" ;; esac
 has_not "first label: doctor's last line names no tour" "$fl_out" "loki tour"
 has_not "first label: doctor's last line asks for no issue number" "$fl_out" "owner/repo#N"
+grep -qF 'loki onboard pilot-summary --this-machine' "$ROOT/docs/QUICKSTART.md" && ok "first use: docs/QUICKSTART.md names the summary of this machine's own records" || bad "first use: docs/QUICKSTART.md lacks loki onboard pilot-summary --this-machine"
 grep -q "loki doctor --fix" "$ROOT/docs/QUICKSTART.md" && grep -q "loki tour --live" "$ROOT/docs/QUICKSTART.md" && grep -q "first label in 15 minutes" "$ROOT/docs/QUICKSTART.md" && ok "first label: docs/QUICKSTART.md gives the path" || bad "first label: the path is not in docs/QUICKSTART.md"
 
 # Exercise the real run hooks and seal check with a private HOME and a sender

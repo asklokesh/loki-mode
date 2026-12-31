@@ -1394,6 +1394,17 @@ loki deploy outcome "$PROGRAM" --move "$MOVE" --target "$TARGET" \
   --environment "$ENVIRONMENT" --sha256 "$COMPOSITE_SHA256" --json
 ```
 
+**Guard numbers.** These are numbers you will not trade for one change's own target. Name a JSON file in `LOKI_GUARD_NUMBERS`:
+
+```json
+{"guards": [{"name": "error rate", "owner": "Dana", "url": "https://metrics.example.com/errors", "field": "value", "direction": "max", "limit": 0.01}]}
+```
+
+`unit` and `token_env` (the name of the variable that holds a bearer token; needs `https`) are optional. For a deployment, `loki deploy outcome`
+reads each address with GET for the measured window (`?start=` and `?end=`). The answer must hold the number at `field` and the same `start`
+and `end`. A value past its limit is raised as breached even without them; a value inside it without them is unknown. With `--report`, the command
+exits non-zero when a guard is breached or unknown.
+
 The response includes the exact `boundary`, `next_generation` and `observation` (`pending`, `met`, `missed` or
 `stale`). A successful read means the installation and agreement could be confirmed. Check `observation`
 for the measured result. If the move has been superseded, read the current move with its own composite
@@ -2125,7 +2136,14 @@ The default deploy target is Kubernetes and the default database is Postgres, bo
 | `local` | Runs the build on this machine. Needs a `local` block with `start` (the program and its arguments) and `port`, and holds one environment. The link works on this machine only. |
 | `pipeline` | Starts a workflow of your own pipeline and watches it. |
 | `cli` | Runs your host's own command line tool in this folder (below). |
+| `package` | Writes a change package for your own change system and applies nothing (below). The target must name `approvers`. |
 | `rehearsal` | Writes the simulated deployment locally. Configured checks and secret sources still run. `rehearsal/faults.json` in the repository record (`fail`, `slow_ms`, `forget`) makes it fail, wait and lose what it kept. |
+
+**The change package.** A `package` deploy or rollback reads the repository and writes a folder of Loki's ship record for that
+repository, at `<record>/packages/<target>/<environment>/<commit>/`. It holds `manifest.json` (the changed files, what needs a person's yes,
+who releases it, and what was not done), the changed files under `files/`, and, when they could be read, `reach.json`, `region-proof.json` and
+lists for the systems found. A file that looks like it holds a secret is left out and named in the manifest. After your change system has
+released it, record that with `loki deploy accept --target T --environment E --expected-deploy ID --by NAME --reason "<change number, return codes>"`.
 
 **A move with no recorded result**
 
@@ -2152,6 +2170,7 @@ Read this before choosing a `provider`. No provider reads the bytes that serve a
 | `pipeline` | with `image_signer` | the workflow run and its jobs | only with `guarded_rollback: true` |
 | `command` | no | the commit its `serving` command prints; without one, only whether a health command or the address answers | with a `serving` command, once a named person turns recovery on |
 | `cli` | no | the signed build record at the target's address, when it serves one; else only whether the address answers | no |
+| `package` | no | nothing: it applies nothing, so the move waits for a named person to record the release | no |
 | `local` | no | the process it recorded, whether that process holds the port, and the health address | once a named person turns recovery on |
 | `rehearsal` | no | its own simulated files | yes, in the simulation |
 
@@ -2656,6 +2675,22 @@ decides. A missing health probe, unreadable configured counter or counter reset 
 App proof observations are stored as `shown`, `partial`, `failed` or `unknown`. No script observed means unknown. A healthy endpoint alone cannot
 prove an order or any other write worked.
 
+#### Fields that watch a service
+
+These fields of a `production.targets[]` entry are optional. A value that cannot be read is reported as unknown.
+
+| Field | Contents | What Loki does with it |
+|---|---|---|
+| `numbers` | A list of `name`, `url`, `field` (dots go deeper), `direction` (`max` or `min`), `limit`, and optionally `kind` (`latency`, `integrity`, `cost` or `affected`), `window_s` and `unit` | Reads each address with GET after a deploy. With `window_s` it reads before and after that wait. |
+| `availability` | `target` (above 0, at most 1) and optionally `window_s`, required when the target has no `errors` watch | Records the share of health samples that answered during the window. |
+| `exposure` | `limit_percent` (above 0, below 100) and optionally `window_s`. Only for a `pipeline` target with a `production` environment | Puts a new build in front of that share first. Your workflow is run with `action` `limit` and an input `limit_percent`, so it must declare both. It also needs `LOKI_CANARY_COHORT` and an `https` production `url`; otherwise, and with a signed image pipeline, nothing is moved to production. |
+| `service` | `owner`; `budget` (`amount`, `currency`, optionally `period`, `url`, `field`); `recovery` (`plan`, optionally `exercised_at`); `review_at` (a date) | The Hub lists what is missing and raises a card when the review date has come. |
+| `traces` | One of `url`, or `file` (a path inside the repository) | Failing request traces of an incident window go into the incident record and the repair brief. |
+
+After a deploy whose health check passed, Loki also opens the live pages in a browser on this machine and reports accessibility findings,
+compared with the build before. It reads the pages the build's app proof names. It is a report only and holds nothing. Without a browser or
+a live address it says that accessibility was not checked.
+
 #### Optional isolated preview writes
 
 Use this only for trusted, operator-reviewed code. Leave `preview_writes` out by default. For a preview target, the following optional field
@@ -2840,6 +2875,17 @@ The status JSON lists each available target's `name`, `rehearsal` flag and `targ
 entry under `production.targets` before using its digest. An omitted list means the policy could not be read. An empty list means the
 repository has no deployment destinations. Only a repository with an empty list can use `loki deliver on --merge-only --by Dana`.
 This still permits eligible PRs to merge. Adding destinations later cannot extend that authorization.
+
+**When an unattended move waits.** Before Loki merges or deploys by itself it asks again, and only ever adds a hold:
+
+- The recorded spend passed your money limit.
+- The owners that `CODEOWNERS` gives the changed paths are no longer the ones at the decision, or cannot be read. This is asked up to the
+  merge and for production.
+- For production, there is no known way back. The target cannot guard an automatic rollback (`kubernetes`, `rehearsal`, or `pipeline` with
+  `guarded_rollback: true` can), the ship record cannot be read in full, an earlier data change or reversal is unfinished, or the build that
+  runs there is not recorded as healthy under the current target settings. An environment with no earlier build is not held for that last reason.
+
+A named yes for a production deploy takes on the owners and the way back. It does not lift the spend hold.
 
 1. Confirm journeys. A journey is one thing a person does with your app, with a check for it: an entry in
    `.loki/journeys.json` and its check in `.loki/journeys/<id>.mjs`. You write both, and `loki journeys confirm <id> --by Dana` confirms one. A journey counts once its check was seen to fail with the feature taken away. With no
