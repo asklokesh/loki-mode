@@ -46,9 +46,9 @@ Reference for Loki Mode environment variables. The supported settings are listed
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LOKI_RESOURCE_CHECK_INTERVAL` | `300` | Check interval (seconds) |
-| `LOKI_RESOURCE_CPU_THRESHOLD` | `80` | CPU warning threshold (%) |
-| `LOKI_RESOURCE_MEM_THRESHOLD` | `80` | Memory warning threshold (%) |
+| `LOKI_RESOURCE_CHECK_INTERVAL` | - | Not read (removed legacy loop) |
+| `LOKI_RESOURCE_CPU_THRESHOLD` | - | Not read (removed legacy loop) |
+| `LOKI_RESOURCE_MEM_THRESHOLD` | - | Not read (removed legacy loop) |
 
 ---
 
@@ -176,19 +176,19 @@ Removed with the legacy loop: nothing reads `LOKI_PARALLEL_MODE`, `LOKI_MAX_WORK
 
 ## GitHub Integration
 
-These belonged to the removed legacy loop. `loki github status` still prints some of them; a `loki start` run does not act on them.
+These belonged to the removed legacy loop. `loki github status` still prints some of them; a `loki start` run does not act on them. A config file that sets one is told it is ignored.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LOKI_GITHUB_IMPORT` | `false` | Import issues as tasks |
-| `LOKI_GITHUB_PR` | `false` | Create PR on completion |
-| `LOKI_GITHUB_SYNC` | `false` | Sync status to issues |
-| `LOKI_GITHUB_REPO` | - | Override repo (owner/repo) |
-| `LOKI_GITHUB_LABELS` | - | Filter by labels |
-| `LOKI_GITHUB_MILESTONE` | - | Filter by milestone |
-| `LOKI_GITHUB_ASSIGNEE` | - | Filter by assignee |
-| `LOKI_GITHUB_LIMIT` | `100` | Max issues to import |
-| `LOKI_GITHUB_PR_LABEL` | - | Label for PRs |
+| `LOKI_GITHUB_IMPORT` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_PR` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_SYNC` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_REPO` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_LABELS` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_MILESTONE` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_ASSIGNEE` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_LIMIT` | - | Not read (removed legacy loop) |
+| `LOKI_GITHUB_PR_LABEL` | - | Not read (removed legacy loop) |
 
 ---
 

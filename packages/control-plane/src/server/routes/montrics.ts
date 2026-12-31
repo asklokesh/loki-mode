@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, scoped, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
-import { MEASURES, OUTSIDE_DEFINITIONS, outsideOf, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
+import { MEASURES, OUTSIDE_DEFINITIONS, outsideOf, SIX, STANDS } from "../../../../../loki-ts/src/measures/defs.ts";
 import { contradictedHolds, wrongHolds } from "../../../../../loki-ts/src/metrics/improve_causes.ts";
 import { endSealSeq, SEAL_TYPES } from "../integrity.ts";
 import { readerReads, stageRows, type Looks, type PieceTimes, type RunStep, type RunTime, type StageCost, type StageSpan, type TokenSplit } from "../../../../../loki-ts/src/measures/stages.ts";
@@ -119,10 +119,11 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
   const inScope = org ? [org] : view ? [...view.orgs] : [...new Set(f.pieces.map((x) => x.org).filter((o): o is string => !!o))];
   const names = namesOn(db, inScope);
   const scope: Scope = {};
-  for (const k of ["org", "team", "repo", "model", "person", "goal", "cause", "wait"] as const) {
+  for (const k of ["org", "team", "repo", "model", "person", "goal", "cause", "wait", "stand"] as const) {
     const v = c.req.query(k);
     if (v === undefined || v === "") continue;
     if (v.length > 300) return err(c, 400, `${k} is at most 300 characters`, "bad_filter");
+    if (k === "stand" && !(STANDS as readonly string[]).includes(v)) return err(c, 400, `stand must be one of ${STANDS.join("; ")}`, "bad_filter");
     scope[k] = k === "repo" ? v.toLowerCase() : v;
   }
   if (scope.person !== undefined && !names) return err(c, 403, "People's names are off for this organisation. An admin turns them on in the Montrics settings.", "names_off");
@@ -170,7 +171,7 @@ function decisionScope({ scope: s, p, view }: Asked) {
     from: p.from, to: p.to, tz: "UTC" as const,
     org: s.org ?? null, team: s.team ?? null, repo: s.repo ?? null, goal: s.goal ?? null, model: s.model ?? null, person: s.person ?? null,
     organisations: view ? [...view.orgs] : null, repositories: view?.repos ? [...view.repos] : null,
-    not_applied: (["cause", "wait"] as const).filter((k) => s[k] !== undefined),
+    not_applied: (["cause", "wait", "stand"] as const).filter((k) => s[k] !== undefined),
     sample: "changes merged in the period with a known outcome", undecided: "pieces of work with a try that ended in the period and no known outcome",
   };
 }
@@ -288,7 +289,7 @@ function deploymentCoverage(db: Db, { f, scope: s, p }: Asked) {
   const reasons = [...new Set(holds.map(h => h.reason))].sort();
   if (!reasons.length) return;
   const signed = rowsOf("deploys", f, s, p).length;
-  const dates = s.person || s.model || s.goal || s.cause || s.wait ? [] : holds.flatMap(h =>
+  const dates = s.person || s.model || s.goal || s.cause || s.wait || s.stand ? [] : holds.flatMap(h =>
     h.reason === "change_unconfirmed" && h.at ? [new Date(h.at).toISOString()] : []).sort();
   return { state: signed ? "partial" as const : "unavailable" as const, reasons, signed, attributed_legacy: 0,
     ...(dates.length ? { unclassified: { count: dates.length, first_at: dates[0]!, last_at: dates.at(-1)!,
@@ -355,12 +356,16 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
     const have = waits.get(w.on);
     if (have) { have.n++; if (w.since && (have.oldest === null || w.since < have.oldest)) have.oldest = w.since; } else waits.set(w.on, { on: w.on, n: 1, oldest: w.since, rows: addr("waiting", { wait: w.on }) });
   }
+  const stood = new Map<string, number>();
+  for (const r of rowsOf("asked", f, s, p)) stood.set(r.result, (stood.get(r.result) ?? 0) + 1);
+  const account = { asked: fig("asked"), stands: STANDS.flatMap((stand) => { const n = stood.get(stand); return n ? [{ stand, n, rows: addr("asked", { stand }) }] : []; }), came_back: fig("came_back") };
   const times = rowsOf("time_to_delivered", f, s, p).map((r) => r.ms).filter((m): m is number => m !== null);
   const uniq = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
   return {
     versions, outside, compare, period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p, figures), six, cost_per_delivered: per, cost_per_kept: costPerKeptText(f, s, p),
     activity: { sessions: fig("sessions"), pieces: started.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: new Set(started.map((x) => x.repo).filter(Boolean)).size, people: tryPeople.size },
     weeks: weeks(f, s, 13),
+    account,
     causes: [...causes.values()].sort((x, y) => y.n - x.n || x.cause.localeCompare(y.cause)),
     waits: [...waits.values()].sort((x, y) => y.n - x.n || x.on.localeCompare(y.on)),
     deploys: { made: shipFigure("deploys"), taken_back: shipFigure("rollbacks"), held: shipFigure("deploys_held"), ...(coverage ? { coverage } : {}) },
@@ -486,7 +491,7 @@ function stagesOf(db: Db, a: Asked) {
 /** The looks asked for in the period. A look belongs to no run, so under a filter only a run has, none are given. */
 function looksOf(db: Db, a: Asked): { looks?: Looks } {
   const s = a.scope;
-  if (s.team || s.model || s.person || s.goal || s.cause || s.wait) return {};
+  if (s.team || s.model || s.person || s.goal || s.cause || s.wait || s.stand) return {};
   const where = [gte(looks.at, a.p.from), lt(looks.at, a.p.to), ne(looks.state, "running")];
   if (a.view) where.push(within(a.view, looks.orgId, looks.repo));
   if (s.org) where.push(eq(looks.orgId, s.org));
@@ -634,7 +639,9 @@ const defused = (v: string): string => (/^[=+\-@\t\r]/.test(v) ? `'${v}` : v);
 const scopeName = (a: Asked, k: keyof Scope, v: string): string => (k === "org" ? a.f.names?.orgs[v] : k === "team" ? a.f.names?.teams[v] : undefined) ?? v;
 /** The scope and the read time as columns of a CSV. An empty scope column: not narrowed by it, everything the caller may see. */
 const csvScope = (a: Asked, keys: readonly (keyof Scope)[]): [string, string][] => [...keys.map((k): [string, string] => [`scope_${k}`, a.scope[k] ? defused(scopeName(a, k, a.scope[k]!)) : ""]), ["read_at", a.f.now]];
-const SCOPE_WORDS: readonly (readonly [keyof Scope, string])[] = [["org", "organisation"], ["team", "team"], ["repo", "repository"], ["goal", "goal"], ["model", "model"], ["person", "person"], ["cause", "cause"], ["wait", "waiting on"]];
+const SCOPE_WORDS: readonly (readonly [keyof Scope, string])[] = [["org", "organisation"], ["team", "team"], ["repo", "repository"], ["goal", "goal"], ["model", "model"], ["person", "person"], ["cause", "cause"], ["wait", "waiting on"], ["stand", "standing"]];
+/** stand narrows Asked only, so the list of another number is not named by it; cost per accepted change refuses it instead. */
+const onlyNarrowing = (a: Asked, id: string): void => { if (id !== "asked" && id !== ACCEPTED_COST.id) delete a.scope.stand; };
 /** The scope of a list of rows, in words. */
 const scopeWords = (a: Asked): string => SCOPE_WORDS.flatMap(([k, word]) => (a.scope[k] ? [`${word} ${scopeName(a, k, a.scope[k]!)}`] : [])).join(", ") || "all work you can see";
 /** The tries behind "Cost per accepted change", for the caller GET /v1/montrics/accepted-cost answers and no other: a person held to repositories is refused there
@@ -642,8 +649,8 @@ const scopeWords = (a: Asked): string => SCOPE_WORDS.flatMap(([k, word]) => (a.s
 function acceptedFor(db: Db, c: Context, a: Asked): ReturnType<typeof acceptedCost> | Response {
   const who = currentActor();
   if (who && who.kind !== "owner" && who.repos !== null) return c.json({ error: "this is for people who see the whole organisation; you are held to some of its repositories", code: "whole_organisation" }, 403);
-  const { model, person, cause, wait, org, team, repo, goal } = a.scope;
-  if (model || person || cause || wait) return err(c, 400, "cost per accepted change is narrowed by organisation, team, repository or goal only", "bad_filter");
+  const { model, person, cause, wait, stand, org, team, repo, goal } = a.scope;
+  if (model || person || cause || wait || stand) return err(c, 400, "cost per accepted change is narrowed by organisation, team, repository or goal only", "bad_filter");
   const asked = askedView(c, db);
   return asked instanceof Response ? asked : acceptedCost(db, asked.view, { org, team, repo, goal, ...a.p });
 }
@@ -692,8 +699,8 @@ export function mount(ctx: RouteCtx): void {
         ? deploymentFigure(fig, coverage) : fig;
     });
     const held = coverage?.unclassified;
-    const more = csvScope(a, ["org", "team", "repo", "goal", "model", "person"]);
-    const line = (values: (string | number | null)[]): string => [...values, ...more.map(([, v]) => v)].map(cell).join(",") + "\n";
+    const more = csvScope(a, ["org", "team", "repo", "goal", "model", "person", "stand"]);
+    const line = (values: (string | number | null)[]): string => [...values, ...more.map(([k, v]) => (k === "scope_stand" ? "" : v))].map(cell).join(",") + "\n";
     const unclassified = held ? line(["unclassified_change_activity", "Unclassified Change reports", held.count,
       "Excluded from deployment and recovery counts", held.first_at, held.last_at, unclassifiedReason]) : "";
     const got = acceptedFor(db, c, a);
@@ -723,6 +730,7 @@ export function mount(ctx: RouteCtx): void {
     if (id instanceof Response) return id;
     const a = ask(ctx, c);
     if (a instanceof Response) return a;
+    onlyNarrowing(a, id);
     const from = Math.max(Number.parseInt(c.req.query("cursor") ?? "0", 10) || 0, 0);
     let all: Row[];
     if (id === ACCEPTED_COST.id) {
@@ -747,6 +755,7 @@ export function mount(ctx: RouteCtx): void {
     if (id instanceof Response) return id;
     const a = ask(ctx, c);
     if (a instanceof Response) return a;
+    onlyNarrowing(a, id);
     let all: Row[];
     if (id === ACCEPTED_COST.id) {
       const got = acceptedFor(db, c, a);
@@ -755,7 +764,7 @@ export function mount(ctx: RouteCtx): void {
     } else all = rowsOf(id, a.f, a.scope, a.p);
     const about = id === ACCEPTED_COST.id ? { ...ACCEPTED_COST, now: false } : MEASURES[id];
     // a number counted now has no period
-    return csv(c, rowsCsv(all.map(recordResult), [["measure", id], ["period_from", about.now ? "" : a.p.from], ["period_to", about.now ? "" : a.p.to], ...csvScope(a, ["org", "team", "repo", "goal", "model", "person", "cause", "wait"]), ["definition", about.rule]]));
+    return csv(c, rowsCsv(all.map(recordResult), [["measure", id], ["period_from", about.now ? "" : a.p.from], ["period_to", about.now ? "" : a.p.to], ...csvScope(a, ["org", "team", "repo", "goal", "model", "person", "cause", "wait", "stand"]), ["definition", about.rule]]));
   });
   app.put("/v1/montrics/settings", async (c) => {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return err(c, 400, "a JSON object is required", "bad_body");

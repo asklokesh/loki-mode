@@ -6,7 +6,7 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, extname, isAbsolute, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { getVersion } from "../version.ts";
 import { safePathJoin, type ToolDef } from "./contract.ts";
 
@@ -72,7 +72,9 @@ export function detectLsps(): Record<string, string> {
   return { ...r };
 }
 
-export const resetDetectionCache = (): void => { detected = null; };
+/** The LANG_MAP key that serves `language`: python is served by pylsp when that is the only python server detected. */
+const serverFor = (language: string, have: Record<string, string> = detectLsps()): string =>
+  language === "python" && !have["python"] && have["python-pylsp"] ? "python-pylsp" : language;
 
 // ---- Wire ----
 export function frame(msg: Rec): Buffer {
@@ -126,6 +128,7 @@ export class LSPClient {
   private docMtimes = new Map<string, number>();
   private waiters = new Map<number, (m: Rec) => void>();
   pendingDiagnostics = new Map<string, Rec[]>();
+  private closing = new Set<string>(); // closed, and the server's empty answer to that not yet seen
   private initialized = false;
   private deframer = new Deframer();
   constructor(readonly language: string, readonly binaryPath: string, readonly extraArgs: readonly string[]) { }
@@ -139,6 +142,7 @@ export class LSPClient {
       w({ error: { message: "LSP restarted; request abandoned" } });
     this.waiters.clear();
     this.pendingDiagnostics.clear();
+    this.closing.clear();
     this.docVersions.clear();
     this.docMtimes.clear();
     this.initialized = false;
@@ -170,7 +174,11 @@ export class LSPClient {
       }
       else if (msg["method"] === "textDocument/publishDiagnostics") {
         const p = msg["params"] ?? {};
-        if (p["uri"])
+        // the empty set that answers a close, even when it arrives after the file was opened again
+        if (p["uri"] && !p["diagnostics"]?.length && this.closing.delete(p["uri"]))
+          continue;
+        // a publish that names another version is about content the server no longer holds
+        if (p["uri"] && (p["version"] === undefined || p["version"] === null || p["version"] === this.docVersions.get(p["uri"])))
           this.pendingDiagnostics.set(p["uri"], p["diagnostics"] ?? []);
       }
     }
@@ -185,22 +193,25 @@ export class LSPClient {
      *  Synchronous, so it is on the wire before the request that needs it, and requests of many callers may wait for their answers side by side. */
   didOpen(file: string): void {
     const uri = pathToUri(file);
-    let mtime: number;
+    let m: number;
     let text: string;
     try {
-      mtime = statSync(file, { bigint: true }).mtimeNs as unknown as number;
+      m = Number(statSync(file, { bigint: true }).mtimeNs);
+      if (this.docVersions.has(uri) && this.docMtimes.get(uri) === m)
+        return;
       text = readFileSync(file, "utf8");
     }
     catch {
+      // what was said about the earlier content is no answer for a file that cannot be read now
+      this.pendingDiagnostics.delete(uri);
+      this.docMtimes.delete(uri);
       return;
     }
-    const m = Number(mtime);
-    if (this.docVersions.has(uri) && this.docMtimes.get(uri) === m)
-      return;
     const prev = this.docVersions.get(uri);
     if (prev === undefined) {
       this.write({ jsonrpc: "2.0", method: "textDocument/didOpen", params: { textDocument: { uri, languageId: LANG_MAP[this.language]!.id, version: 1, text } } });
       this.docVersions.set(uri, 1);
+      this.pendingDiagnostics.delete(uri); // a server answers a close with an empty set, which must not stand for the file opened again
     }
     else {
       this.write({ jsonrpc: "2.0", method: "textDocument/didChange", params: { textDocument: { uri, version: prev + 1 }, contentChanges: [{ text }] } });
@@ -208,6 +219,21 @@ export class LSPClient {
       this.pendingDiagnostics.delete(uri);
     }
     this.docMtimes.set(uri, m);
+  }
+  /** Bring every open document up to date: an edited one is re-sent, a deleted one is closed and forgotten. */
+  resync(): void {
+    for (const uri of [...this.docVersions.keys()]) {
+      const file = fileURLToPath(uri);
+      if (existsSync(file)) {
+        this.didOpen(file);
+        continue;
+      }
+      this.write({ jsonrpc: "2.0", method: "textDocument/didClose", params: { textDocument: { uri } } });
+      this.closing.add(uri);
+      this.docVersions.delete(uri);
+      this.docMtimes.delete(uri);
+      this.pendingDiagnostics.delete(uri);
+    }
   }
   /** One request; resolves with the response, or {error:{message}} on timeout, a write failure or the server ending. */
   request(method: string, params: Rec, timeoutMs = 5000): Promise<Rec> {
@@ -224,6 +250,7 @@ export class LSPClient {
         resolveReq(m);
       });
       try {
+        this.resync();
         this.write({ jsonrpc: "2.0", id, method, params });
       }
       catch (e) {
@@ -294,25 +321,26 @@ const clearPidFile = (): void => { try {
 catch { /* best effort */ } };
 
 export async function getOrSpawnClient(language: string): Promise<LSPClient | null> {
-  const bin = detectLsps()[language];
+  const key = serverFor(language);
+  const bin = detectLsps()[key];
   if (!bin)
     return null;
-  const live = clients.get(language);
+  const live = clients.get(key);
   if (live?.alive)
     return live;
-  const client = new LSPClient(language, bin, LANG_MAP[language]!.args);
+  const client = new LSPClient(key, bin, LANG_MAP[key]!.args);
   try {
     await client.start();
   }
   catch {
     return null;
   }
-  const raced = clients.get(language);
+  const raced = clients.get(key);
   if (raced?.alive) {
     await client.shutdown();
     return raced;
   } // a concurrent first call won: keep its client, never leak ours
-  clients.set(language, client);
+  clients.set(key, client);
   return client;
 }
 
@@ -328,6 +356,8 @@ const errMsg = (e: unknown): string => (e && typeof e === "object" ? String((e a
 
 /** Route a position question to the right client: {result, language} or {error}. */
 export async function dispatchLsp(file: string, line: number, character: number, method: string, extra?: Rec): Promise<Rec> {
+  if (!existsSync(file) || !statSync(file).isFile())
+    return { error: `File not found: ${file}` };
   const language = suffixToLanguage(file);
   if (language === null)
     return { error: `Unsupported file type: ${file}` };
@@ -361,7 +391,7 @@ export function resolveWorkspaceRoot(fileOrDir?: string): string {
 export function pickLanguageForWorkspace(root: string): string | null {
   const have = detectLsps();
   for (const [file, lang] of [["package.json", "typescript"], ["tsconfig.json", "typescript"], ["Cargo.toml", "rust"], ["go.mod", "go"], ["pyproject.toml", "python"], ["requirements.txt", "python"], ["setup.py", "python"]] as const) {
-    if (existsSync(join(root, file)) && lang in have)
+    if (existsSync(join(root, file)) && serverFor(lang, have) in have)
       return lang;
   }
   const any = Object.keys(have).sort();
@@ -379,7 +409,7 @@ async function workspaceSymbols(language: string, query: string, limit: number):
   return { result: Array.isArray(result) ? result.slice(0, limit) : [], language };
 }
 
-const KIND: Record<string, number> = { class: 5, method: 6, property: 7, function: 12, variable: 13, constant: 14, enum: 10, interface: 11, module: 2, namespace: 3, package: 4 };
+const KIND: Record<string, number> = { class: 5, method: 6, property: 7, function: 12, variable: 13, constant: 14, enum: 10, interface: 11, module: 2, namespace: 3, package: 4, struct: 23, constructor: 9, field: 8 };
 const ms = (t0: number): number => Math.round((performance.now() - t0) * 10) / 10;
 
 export async function checkExists(symbol: string, kind: string | null, language: string | null): Promise<Rec> {
@@ -389,15 +419,17 @@ export async function checkExists(symbol: string, kind: string | null, language:
   const lang = language || pickLanguageForWorkspace(resolveWorkspaceRoot());
   if (!lang)
     return { error: "No language detected (no LSP server available on PATH for this workspace)", exists: null, hint: "Install one of: pyright, typescript-language-server, gopls, rust-analyzer" };
-  const resp = await workspaceSymbols(lang, symbol, 20);
+  const resp = await workspaceSymbols(lang, symbol, Infinity);
   if ("error" in resp)
     return { ...resp, exists: null, elapsed_ms: ms(t0) };
   let matches: Rec[] = resp["result"];
   if (kind) {
-    const want = KIND[kind.toLowerCase()];
+    const k = kind.toLowerCase();
+    const want = Object.hasOwn(KIND, k) ? KIND[k] : undefined;
     if (want !== undefined)
       matches = matches.filter((m) => m["kind"] === want);
   }
+  matches = matches.slice(0, 20);
   return { exists: matches.length > 0, matches: matches.length, samples: matches.slice(0, 5).map((m) => ({ name: m["name"], kind: m["kind"], location: m["location"]?.["uri"] })), language: lang, elapsed_ms: ms(t0) };
 }
 
@@ -414,8 +446,9 @@ export async function getDiagnostics(file: string): Promise<Rec> {
     return { error: `No LSP detected for language: ${language}`, hint: `Install the language server for ${language}` };
   const uri = pathToUri(abs);
   client.didOpen(abs);
-  // Servers publish asynchronously: poll up to 1 s for this file's set; an empty buffer returns no diagnostics, never an invented error.
-  let diagnostics: Rec[] = [];
+  client.resync();
+  // Servers publish asynchronously: poll up to 1 s for this file's set. No publish means unknown, never a clean file.
+  let diagnostics: Rec[] | null = null;
   for (let i = 0; i < 20; i++) {
     const d = client.pendingDiagnostics.get(uri);
     if (d) {
@@ -424,6 +457,8 @@ export async function getDiagnostics(file: string): Promise<Rec> {
     }
     await sleep(50);
   }
+  if (diagnostics === null)
+    return { error: `The language server published no diagnostics for ${file} within 1 s`, language };
   return { diagnostics: diagnostics.slice(0, 50), count_errors: diagnostics.filter((d) => d["severity"] === 1).length, count_warnings: diagnostics.filter((d) => d["severity"] === 2).length, language, elapsed_ms: ms(t0) };
 }
 
@@ -444,6 +479,8 @@ export async function workspaceSymbolsTool(query: string, limit: number, languag
 
 export async function findDefinitionByName(symbol: string, language: string | null): Promise<Rec> {
   const t0 = performance.now();
+  if (!symbol || typeof symbol !== "string")
+    return { error: "symbol must be a non-empty string", location: null };
   const lang = language || pickLanguageForWorkspace(resolveWorkspaceRoot());
   if (!lang)
     return { error: "No language detected for workspace", location: null };
@@ -496,18 +533,20 @@ export async function writeDiagnosticsArtifact(root: string = process.cwd(), lok
     return false;
   } }).filter((p) => {
     const l = suffixToLanguage(p);
-    return l !== null && l in have;
+    return l !== null && serverFor(l, have) in have;
   });
   if (!targets.length) {
     stale();
     return { measured: false, reason: "no-changed-file-with-detected-server", wrote_artifact: false, detected: Object.keys(have).sort() };
   }
   const all: Rec[] = [];
-  let queried = 0;
+  let queried = 0, unanswered = 0;
   for (const p of targets) {
     const r = await getDiagnostics(p);
-    if ("error" in r)
+    if ("error" in r) {
+      unanswered += 1;
       continue; // a server that failed on this file is skipped, never counted clean
+    }
     queried += 1;
     for (const d of r["diagnostics"] ?? [])
       if (Number.isInteger(d["severity"]))
@@ -520,6 +559,10 @@ export async function writeDiagnosticsArtifact(root: string = process.cwd(), lok
   all.sort((a, b) => (a["file"] < b["file"] ? -1 : a["file"] > b["file"] ? 1 : a["severity"] - b["severity"] || (a["message"] < b["message"] ? -1 : a["message"] > b["message"] ? 1 : 0)));
   const countErrors = all.filter((d) => d["severity"] === 1).length;
   const countWarnings = all.filter((d) => d["severity"] === 2).length;
+  if (unanswered && !countErrors) {
+    stale(); // no error among the files that answered says nothing about the ones that did not
+    return { measured: false, reason: "some-files-yielded-no-diagnostics", wrote_artifact: false, detected: Object.keys(have).sort() };
+  }
   mkdirSync(dirname(artifact), { recursive: true });
   const tmp = `${artifact}.tmp.${process.pid}`;
   writeFileSync(tmp, `${JSON.stringify({ count_errors: countErrors, count_warnings: countWarnings, diagnostics: all }, null, 2)}\n`);

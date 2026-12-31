@@ -333,7 +333,7 @@ EOF
 chmod +x "$T/bigbin/gh"
 big="$(cd "$REPO" && PATH="$T/bigbin:$PATH" LOKI_TRIAGE=0 python3 -I "$ROOT/autonomy/lib/backlog.py" example/calc --all --dry-run 2>&1)"
 grep -q 'the issue list was cut: only 200' <<< "$big" && grep -q ', 200 issue(s)' <<< "$big" \
-    && ok "many: more than 200 open issues: 200 are taken and the run says the list was cut" || bad "many: cut list not reported: $(printf '%s\n' "$big" | head -3 | tr '\n' ';')"
+    && ok "many: more than 200 open issues: 200 are taken and the run says the list was cut" || bad "many: cut list not reported: ${big:0:300}"
 zc="$(cd "$REPO" && python3 -I "$ROOT/autonomy/lib/backlog.py" example/calc --issues 1 --concurrency 0 --dry-run 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && has "many: --concurrency 0 is refused, not replaced by the default" "$zc" "--concurrency must be >= 1" || bad "many: --concurrency 0: exit $rc"
 # two runs adding spend at once: neither amount is lost

@@ -60,9 +60,11 @@ const factsOf = (name: string, script: string) => {
 };
 const altered = factsOf("altered", "CREATE TABLE a (y int); ALTER TABLE b ADD CONSTRAINT c CHECK (1=1); SELECT * FROM a WHERE EXISTS (SELECT 1 FROM b WHERE y=1);\n");
 leg("a table seen only in ALTER is not fully listed: an outer column is not claimed", !altered.links.some((l: { to: string; certain: boolean }) => l.to === "A.Y" && l.certain), altered.links);
-const added = factsOf("added", "ALTER TABLE b ADD x int, y int;\nALTER TABLE d ADD COLUMN x int, ADD COLUMN y int, ENGINE=InnoDB;\n");
+const added = factsOf("added", "ALTER TABLE b ADD x int, y int;\nALTER TABLE d ADD COLUMN x int, ADD COLUMN y int, ENGINE=InnoDB;\nALTER TABLE e ADD id int, owner varchar(50), created datetime;\n");
 const addedNames = added.fields.map((f: { unit: string; name: string }) => `${f.unit}.${f.name}`.toUpperCase()).join();
-leg("ALTER TABLE ADD reads every added column", addedNames === "B.X,B.Y,D.X,D.Y", addedNames);
+leg("ALTER TABLE ADD reads every added column", addedNames === "B.X,B.Y,D.X,D.Y,E.ID,E.OWNER,E.CREATED", addedNames);
+const indexed = factsOf("indexed", "ALTER TABLE t ADD x int, ADD FULLTEXT KEY ft (x), ADD SPATIAL (x), ADD FULLTEXT ft2 (x), ADD SPATIAL sp (g), COMMENT 'a';\n").fields.map((f: { name: string }) => f.name.toUpperCase()).join();
+leg("ALTER TABLE ADD does not read an index or table comment clause as a column", indexed === "X", indexed);
 const dump = factsOf("dump", "CREATE TABLE b (y text);\nCOPY public.b (y) FROM stdin;\no'brien; DELETE FROM b;\n\\.\nCOPY public.b (y) FROM stdin;\n1\n\\.\nCREATE VIEW v AS SELECT y FROM b;\n");
 leg("COPY data rows are not read as SQL, and lines after them keep their number", dump.unread.every((u: { why: string }) => u.why.includes("COPY")) && !dump.links.some((l: { kind: string }) => l.kind === "writes") && dump.units.some((u: { id: string; line: number }) => u.id === "V" && u.line === 8), dump);
 

@@ -129,7 +129,7 @@ export function distinctRehearsals(t: TargetSpec | undefined): t is TargetSpec {
 }
 
 export interface Approver { name: string; team?: string; classes?: HoldClass[] }
-export interface ProductionPolicy { targets: TargetSpec[]; approvers: Approver[]; merge_without_review: string[]; team: string | null }
+export interface ProductionPolicy { targets: TargetSpec[]; approvers: Approver[]; merge_without_review: string[]; team: string | null; /** limits grants and merge rules (util/grants.ts) */ data_class?: string }
 
 const ENGINE = join(REPO_ROOT, "src", "policies", "engine.js");
 const CHECK = join(REPO_ROOT, "src", "policies", "check.js");

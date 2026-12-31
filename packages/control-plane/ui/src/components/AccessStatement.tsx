@@ -1,28 +1,45 @@
-// The signed statement of who may do what in an organisation, saved as a file for an auditor. New file: no screen part offers it.
+// The signed statement of who may do what in an organisation, saved as a file for an auditor. Drawn by Org.tsx under Access, for whoever may administer.
 import { useState } from "react";
-import { downloadFile } from "../api";
-import { Button, CopyButton } from "./Controls";
+import { authToken, base, failIfNotOk, saveExport } from "../api";
+import { Button } from "./Controls";
 import { Note } from "./Status";
 
-const command = "loki control audit check FILE";
+/** What the saved file says about itself. */
+type Made = { name: string; at: string; signed: boolean; why?: string };
 
-export function AccessStatement({ org }: { org: string | undefined }) {
-  const [busy, setBusy] = useState(false), [failed, setFailed] = useState<string | null>(null);
+export function AccessStatement({ org, name }: { /** the organisation the owner named; an admin is answered for their own */ org: string | undefined; /** for the file name */ name: string }) {
+  const [busy, setBusy] = useState(false), [failed, setFailed] = useState<string | null>(null), [made, setMade] = useState<Made | null>(null);
+  const file = name ? `loki-access-${name}.json` : "loki-access.json";
   const save = () => {
     setBusy(true);
     setFailed(null);
-    void downloadFile(`/v1/audit/statement${org ? `?org=${encodeURIComponent(org)}` : ""}`, `loki-access-${org || "hub"}.json`)
+    setMade(null);
+    let got: Made | null = null;
+    void saveExport(file, async () => {
+      const token = authToken(), res = await fetch(`${base()}/v1/audit/statement${org ? `?org=${encodeURIComponent(org)}` : ""}`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+      await failIfNotOk(res);
+      // the file is saved as it arrived; it is only read here for the time and whether it is signed
+      const text = await res.text(), r = JSON.parse(text) as { made_at?: unknown; signed?: unknown; why?: unknown };
+      got = { name: file, at: typeof r.made_at === "string" ? r.made_at : "not known", signed: r.signed === true, ...(typeof r.why === "string" ? { why: r.why } : {}) };
+      return new Blob([text], { type: "application/json" });
+    })
+      .then(() => setMade(got))
       .catch((e) => setFailed(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false));
   };
+  const command = `loki control audit check ${made?.name ?? file}`;
   return (
-    <section className="lk-sect" aria-label="For an auditor">
-      <h2>For an auditor</h2>
-      <p>One file that says who may do what in this organisation today: its people and roles with what each is held to, keys without their secrets, the Hub owner's access and how many browsers are paired to it, open invites and sign-in links, sign-in and which roles it gives, retention, model endpoints, the region pin, how many people of a company over it read it, where records are streamed, the stops in force, and a count and chain hash of the audit records.</p>
-      <p>Check a saved file: <code className="lk-long">{command}</code> <CopyButton small text={command} what="the check command" /></p>
-      <p className="lk-f2">On another machine, add --pubkey PEM with this Hub's public key. The signature shows the file is as this Hub wrote it, no more.</p>
-      <Button busy={busy} onClick={save}>Save the file</Button>
-      {failed ? <Note tone="bad">{failed}</Note> : null}
+    <section className="lk-sect" aria-label="Access statement">
+      <div className="lk-line">
+        <h2>Access statement for an auditor</h2>
+        <Button busy={busy} onClick={save}>Save the file</Button>
+        {failed ? <Note tone="bad">{failed}</Note> : null}
+      </div>
+      {made ? <p role="status">{`Saved ${made.name}, made ${made.at}.`}{made.signed ? "" : ` It is not signed, so it cannot be checked${made.why ? `: ${made.why}` : "."}`}</p> : null}
+      <details><summary className="lk-tap">What it holds, what it does not, and how to check it</summary>
+        <p className="lk-f2 lk-sm">It holds who may do what in this organisation today: people, roles and what each is held to, keys, the Hub owner's access, open invites and sign-in links, sign-in, retention, model endpoints, the region pin, company readers by number, record streams, stops, and a count and chain hash of the audit records. It does not hold secrets, the audit records themselves, the names of company readers or the full address of a stream. A part that could not be read says so.</p>
+        <p className="lk-f2 lk-sm">Check a saved file without the Hub: <code className="lk-long">{command}</code>. On another machine add --pubkey PEM with this Hub&apos;s public key. The signature shows the file is as this Hub wrote it, no more.</p>
+      </details>
     </section>
   );
 }

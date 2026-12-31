@@ -1498,6 +1498,9 @@ ht_o="$(ht "$HT/repo" '"$L" stop --graceful')"
 grep -q '"cancel"' "$HT/repo/.loki/runs/e10-20260101T000000Z-help/control-request.json" 2>/dev/null && [[ "$ht_o" == *$'\nrc=0' ]] && ok "stop --graceful writes the stage-boundary cancel request for the active Loki 10 run" || bad "stop --graceful: $ht_o / $(cat "$HT/repo/.loki/runs/e10-20260101T000000Z-help/control-request.json" 2>&1)"
 (cd "$ROOT/loki-ts" && bun -e 'const { generateKeyPairSync } = require("node:crypto"); process.stdout.write(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }))' > "$HT/key.pem")
 ht_k1="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/key.pem' \"\$L\" receipt key")"; ht_k2="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/key.pem' \"\$L\" keys export")"
+printf junk > "$HT/bad.pem"
+ht_k3="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/bad.pem' \"\$L\" keys export")"
+[[ "$ht_k3" != *"no signing key found"* && "$ht_k3" == *"rc=66" ]] && ok "keys export: a key that is set and refused is not reported as none found" || bad "keys export with a bad key file: $ht_k3"
 [[ "$ht_k1" == *'"kty":"OKP"'*$'\nrc=0' ]] && [ "$ht_k1" = "$ht_k2" ] && ok "receipt key prints the same public JWK as keys export" || bad "receipt key: $ht_k1 / keys export: $ht_k2"
 # route.sh sourced as bin/loki sources it, under /bin/bash (3.2 on macOS): --bg becomes engine10's --detach, and
 # the bare issue forms classify and rewrite as engine10 reads them.
@@ -1903,6 +1906,33 @@ ob_h="$(ob --help)" && [[ "$ob_h" == *"loki onboard org"* && "$ob_h" == *"loki o
     && ok "onboard help keeps host actions separate" || bad "onboard help"
 ob --run >"$T/onboard-refusal"; ob_rc=$?
 [ "$ob_rc" = 2 ] && ok "onboard refuses unknown actions" || bad "onboard accepted --run"
+# onboard pr --require: a reach the host does not state is said and the pull request is opened; a classic repo scope writes nothing.
+# Plant: in runner/github_token.ts codeHostAccess give not_listed a wider entry, or in commands/onboard.ts runOnboardPr drop the wider refusal.
+mkdir -p "$T/obpr" && git -C "$T/obpr" init -q && git -C "$T/obpr" remote add origin https://github.com/acme/app.git
+ob_pr="$(cd "$T/obpr" && ROOT="$ROOT" bun --no-env-file -e '
+const { runOnboardPr } = await import(`${process.env.ROOT}/loki-ts/src/commands/onboard.ts`);
+const go = (scopes) => {
+  const writes = []; let said = "";
+  const gh = (a) => {
+    const c = a.join(" "), ok = (out) => ({ ok: true, out, err: "" }), no = { ok: false, out: "", err: "no" };
+    if (c.startsWith("api -X") || c.startsWith("pr create")) { writes.push(c); return ok("https://github.com/acme/app/pull/1"); }
+    if (c === "api -i repos/acme/app") return ok(`HTTP/2.0 200 OK\r\n${scopes}\r\n{"permissions":{"push":true}}`);
+    if (c.startsWith("api user")) return ok("octo");
+    if (c.startsWith("api repos/acme/app --jq")) return ok("main\tacme");
+    if (c.startsWith("api repos/acme/app/git/ref/")) return ok("a".repeat(40));
+    if (c.startsWith("pr list")) return ok("");
+    return no;
+  };
+  const put = (s) => { said += s; };
+  const rc = runOnboardPr(["--require"], { repoDir: process.cwd(), env: { PATH: process.env.PATH, HOME: process.env.HOME }, gh, out: put, err: put });
+  return { rc, writes, said };
+};
+const u = go(""), c = go("X-OAuth-Scopes: repo, read:org\r\n");
+const good = u.rc === 0 && u.said.includes("cannot be read") && u.said.includes("Opened the onboarding pull request") && u.writes.some((w) => w.startsWith("pr create"))
+  && c.rc === 1 && c.writes.length === 0 && c.said.includes("the repo scope reaches every repository") && c.said.includes("nothing was changed");
+console.log(good ? "held" : JSON.stringify({ u, c }));
+' 2>&1)"
+[ "$ob_pr" = held ] && ok "onboard pr --require opens with an unstated reach and says it cannot be read; a classic repo scope writes nothing" || bad "onboard pr --require: $ob_pr"
 # ---- LANE 9 legs end ----
 
 # ---- LAUNCH lane legs (#856) ----
@@ -2297,6 +2327,46 @@ docs/INSTALLATION.md|**Montrics**
 STALE
 grep -Fq 'Splunk <token>' "$ROOT/docs/siem-integration.md" || stale="$stale [docs/siem-integration.md: the Splunk secret form is not said]"
 [ -z "$stale" ] && ok "corrected doc statements stay corrected" || bad "a doc says again what the code does not support:$stale"
+
+
+# scripts/sync-to-vibe-kanban.sh on a temp database, sqlite3 stood in by python's sqlite3 module (stops at the first error, so an
+# open transaction is rolled back). Plants: drop the "tasks" unwrap; map_priority compares a string; drop the task title fallback; delete
+# outside the transaction.
+VK="$T/vk"; mkdir -p "$VK/bin" "$VK/work/.loki/queue"
+cat > "$VK/bin/sqlite3" <<'EOF'
+#!/usr/bin/env python3
+import sqlite3, sys
+a = [x for x in sys.argv[1:] if x != "-bail"]
+db = sqlite3.connect(a[0], isolation_level=None)
+try:
+    if len(a) > 1:
+        for row in db.execute(a[1]):
+            print("|".join(str(v) for v in row))
+    else:
+        db.executescript(sys.stdin.read())
+except sqlite3.Error as e:
+    sys.exit(str(e))
+EOF
+chmod +x "$VK/bin/sqlite3"
+python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); d.executescript("CREATE TABLE projects(id BLOB, name TEXT, default_agent_working_dir TEXT, created_at TEXT, updated_at TEXT); CREATE TABLE tasks(id BLOB, project_id BLOB, title TEXT, description TEXT, status TEXT, created_at TEXT, updated_at TEXT);"); d.commit()' "$VK/db.sqlite"
+printf '{"tasks":[{"id":"gh-1","title":"wrapped card"}]}\n' > "$VK/work/.loki/queue/pending.json"
+printf '[{"id":"todo-0","priority":"medium","payload":{"action":"string priority card"}}]\n' > "$VK/work/.loki/queue/in-progress.json"
+printf '[{"id":"t-2","title":"title only card"}]\n' > "$VK/work/.loki/queue/completed.json"
+vk_sync() { (cd "$VK/work" && PATH="$VK/bin:$PATH" VIBE_KANBAN_DB="$VK/db.sqlite" run bash "$ROOT/scripts/sync-to-vibe-kanban.sh"); }
+vk_cards() { python3 -c 'import sqlite3, sys; print(";".join(r[0] + "=" + r[1].replace("\n", " ") for r in sqlite3.connect(sys.argv[1]).execute("SELECT title, description FROM tasks ORDER BY title")))' "$VK/db.sqlite"; }
+vk_out="$(vk_sync)"; vk_all="$(vk_cards)"
+has "vibe sync reads a {\"tasks\":[...]} queue file" "$vk_all" "[Loki] wrapped card="
+has "vibe sync takes a string priority" "$vk_all" "Priority: MEDIUM Loki ID: todo-0"
+has "vibe sync names a card with no payload by its title" "$vk_all" "[Loki] title only card="
+printf '[{"id":"cut\n' > "$VK/work/.loki/queue/failed.json"
+vk_out="$(vk_sync)"; vk_rc=$?
+[ "$vk_rc" != 0 ] && [ "$(vk_cards)" = "$vk_all" ] && ! grep -q 'Synced' <<< "$vk_out" \
+    && ok "vibe sync on a cut queue file keeps the old cards and exits nonzero" || bad "vibe sync on a cut file: rc $vk_rc, cards $(vk_cards), $vk_out"
+rm -f "$VK/work/.loki/queue/failed.json"
+python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); d.execute("CREATE TRIGGER no_title_only BEFORE INSERT ON tasks WHEN NEW.title LIKE \x27%title only%\x27 BEGIN SELECT RAISE(ABORT, \x27refused\x27); END"); d.commit()' "$VK/db.sqlite"
+vk_out="$(vk_sync)"; vk_rc=$?
+[ "$vk_rc" != 0 ] && [ "$(vk_cards)" = "$vk_all" ] && ! grep -q 'Synced' <<< "$vk_out" \
+    && ok "vibe sync keeps the old cards when an insert fails" || bad "vibe sync on a refused insert: rc $vk_rc, cards $(vk_cards), $vk_out"
 
 # Config file parsing (autonomy/lib/config-map.sh, loki_yaml.py). Plant: revert either file; each leg fails.
 cm="$T/cm"; mkdir -p "$cm/other" "$cm/mike"
