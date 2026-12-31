@@ -273,8 +273,11 @@ function plan(target: Target, text: string): Map<string, string> {
   // What each output file holds.
   const chunks = new Map<string, { text: string; nodes: TS.Node[] }[]>([["", []]]);
   const extra = new Map<string, Imported[]>([["", []]]);
-  const put = (module: string, textOf: string, nodes: TS.Node[]): void => {
+  const start = (module: string): void => {
     if (!chunks.has(module)) chunks.set(module, []), extra.set(module, []);
+  };
+  const put = (module: string, textOf: string, nodes: TS.Node[]): void => {
+    start(module);
     chunks.get(module)!.push({ text: textOf, nodes });
   };
   const promoted = new Set<string>(); // private until now, exported because another file reads it
@@ -302,13 +305,15 @@ function plan(target: Target, text: string): Map<string, string> {
   const commandList: string[] = [];
   const parts = new Map<string, Map<string, Piece[]>>(); // rights: feature, property, rows
   const shared = new Map<string, Piece[]>(); // rows that name several features
+  const later: Parameters<typeof put>[] = []; // element chunks: they read declarations, so they follow them
   for (const b of body) {
     if (!b.array) continue;
     for (const piece of elementPieces(sf, arrayOf(b.statement))) {
       if (target.kind === "commands") {
         const c = commandHome(piece.node);
         const annotation = `export const ${c.binding}: CmdSpec =\n  ${piece.body};${piece.trail.length ? ` ${piece.trail.join(" ")}` : ""}`;
-        put(c.module, [...piece.lead, annotation].join("\n"), [piece.node]);
+        start(c.module);
+        later.push([c.module, [...piece.lead, annotation].join("\n"), [piece.node]]);
         extra.get(c.module)!.push({ from: specifier(c.module, "spec"), name: "CmdSpec", type: true });
         const alias = identifier("c", c.name);
         extra.get("")!.push({ from: specifier("", c.module), name: c.binding, as: alias, type: false });
@@ -327,7 +332,8 @@ function plan(target: Target, text: string): Map<string, string> {
   }
   for (const [module, properties] of parts) {
     const rows = [...properties].map(([property, list]) => `  ${property}: [\n${list.map((p) => render(p, ",")).join("\n")}\n  ],`);
-    put(module, `export const rights: Rights = {\n${rows.join("\n")}\n};`, [...properties.values()].flatMap((l) => l.map((p) => p.node)));
+    start(module);
+    later.push([module, `export const rights: Rights = {\n${rows.join("\n")}\n};`, [...properties.values()].flatMap((l) => l.map((p) => p.node))]);
     extra.get(module)!.push({ from: specifier(module, "rights/_gather"), name: "Rights", type: true });
     extra.get("")!.push({ from: specifier("", module), name: "rights", as: identifier("r", module.slice("rights/".length)), type: false });
   }
@@ -359,6 +365,8 @@ function plan(target: Target, text: string): Map<string, string> {
     const annotation = (statement as TS.VariableStatement).declarationList.declarations[0]!.type;
     if (annotation) readsFrom("", annotation);
   }
+
+  for (const c of later) put(...c);
 
   // Imports, from what the moved text reads.
   for (const [module, list] of chunks) for (const c of list) for (const node of c.nodes) readsFrom(module, node);
@@ -417,6 +425,8 @@ function readerEdits(planned: Map<string, string>): Edit[] {
     { file: "packages/control-plane/ui/vite.config.ts", old: `new URL("../../../${reg}", import.meta.url)`, next: `new URL("../../../loki-ts/src/cli/", import.meta.url)` },
     { file: "tests/min/hygiene.sh", old: `| grep -v '^loki-ts/src/cli/registry.ts$' |`, next: `| grep -v '^loki-ts/src/cli/registry.ts$' | grep -v '^loki-ts/src/cli/commands/' |` },
     { file: "tests/min/hygiene.sh", old: String.raw`ui\/src\/(api\.ts|lib\/[^/]+\.ts)$`, next: String.raw`ui\/src\/(api\.ts|(lib|client)\/[^/]+\.ts)$` },
+    // The lists in api.ts that re-export a feature file are not a use of a name.
+    { file: "tests/min/hygiene.sh", old: `const s = await Bun.file(f).text(); for (const w of s.match(word) ?? []) seen.set`, next: String.raw`const s = (await Bun.file(f).text()).replace(/^export \{[^}]*\} from "\.\/client\/[^"]*";/gm, ""); for (const w of s.match(word) ?? []) seen.set` },
     { file: "tests/min/cli-entrypoints.sh", old: `':!${reg}'`, next: `':!${reg}' ':!loki-ts/src/cli/commands'`, every: true },
     { file: "tests/min/fixtures/control-ui.ts", old: `...["lib", "components"].flatMap`, next: `...["lib", "components", "client"].flatMap` },
     ...greps.map((g) => ({ file: "tests/min/decompose-and-intake.sh", old: `${g}${reg}"`, next: `${g}${start}"` })),
@@ -446,8 +456,8 @@ function difference(before: string[], after: string[]): string[] {
   return [...new Set([...a.keys(), ...b.keys()])].filter((k) => a.get(k) !== b.get(k)).map((k) => `${a.get(k) ?? 0} before, ${b.get(k) ?? 0} after: ${k.slice(0, 100)}`);
 }
 
-/** The names a module exports, and whether each is a value or only a type. */
-function exportsOf(path: string, files: Map<string, string>): string[] {
+/** A program over one module, its planned files read from memory. */
+function programOf(path: string, files: Map<string, string>): TS.Program {
   const options: TS.CompilerOptions = { noLib: true, types: [], noEmit: true, allowImportingTsExtensions: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
   const host = ts.createCompilerHost(options, true);
   const exists = host.fileExists.bind(host), read = host.readFile.bind(host), get = host.getSourceFile.bind(host);
@@ -455,12 +465,25 @@ function exportsOf(path: string, files: Map<string, string>): string[] {
   host.readFile = (f) => files.get(f) ?? read(f);
   host.getSourceFile = (f, v, ...rest) => (files.has(f) ? ts.createSourceFile(f, files.get(f)!, v, true) : get(f, v, ...rest));
   host.directoryExists = (d) => [...files.keys()].some((f) => f.startsWith(`${d}/`)) || ts.sys.directoryExists(d);
-  const program = ts.createProgram([path], options, host), checker = program.getTypeChecker();
+  return ts.createProgram([path], options, host);
+}
+
+/** The names a module exports, and whether each is a value or only a type. */
+function exportsOf(path: string, files: Map<string, string>): string[] {
+  const program = programOf(path, files), checker = program.getTypeChecker();
   const module = checker.getSymbolAtLocation(program.getSourceFile(path)!)!;
   return checker.getExportsOfModule(module).map((s) => {
     const real = s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
     return `${s.name} ${real.flags & ts.SymbolFlags.Value ? "value" : "type"}`;
   });
+}
+
+/** Values an output file reads before declaring them: it would throw on import. */
+function earlyReads(path: string, files: Map<string, string>): string[] {
+  const program = programOf(path, files);
+  return [...files.keys()].flatMap((f) => program.getSemanticDiagnostics(program.getSourceFile(f) ?? stop(`${relative(ROOT, f)} is not reached from the old file`)))
+    .filter((d) => d.code === 2448 || d.code === 2449 || d.code === 2450) // used before its declaration: variable, class, enum
+    .map((d) => `${relative(ROOT, d.file!.fileName)}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
 }
 
 function edgesOf(path: string, text: string, set: Map<string, string>): string[] {
@@ -579,6 +602,7 @@ function check(target: Target, before: string, after: Map<string, string>): bool
   }
   const then = exportsOf(facade, new Map([[facade, before]])), now = exportsOf(facade, after);
   problems.push(...difference(then, now).map((d) => `export ${d}`));
+  problems.push(...earlyReads(facade, after).map((e) => `read before declaration: ${e}`));
   problems.push(...cycles(after).map((c) => `import cycle: ${c}`));
   const total = [...was.elements.values()].reduce((n, l) => n + l.length, 0);
   console.log(`${target.file}: ${after.size - 1} files beside it, ${was.declarations.length} declarations, ${total} array elements, ${then.length} exports: ${problems.length ? "DIFFERENT" : "equal, no import cycle"}`);
@@ -612,6 +636,8 @@ if (checking) {
 } else {
   const done = TARGETS.filter(isSplit);
   if (done.length) stop(`already split: ${done.map((t) => t.file).join(", ")}`);
+  const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 26 });
+  if (dirty) stop(`the working tree has uncommitted changes, so nothing was written. Commit or stash them first:\n${dirty.trimEnd()}`);
   const planned = new Map<string, string>();
   let ok = true;
   for (const t of TARGETS) {
