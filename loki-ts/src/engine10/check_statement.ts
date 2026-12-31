@@ -3,12 +3,14 @@
 // New file: features/receipt_dsse.ts holds the receipt and the evidence bundle only, and features/pr_statement.ts the statement a workflow signs.
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
+import { basename } from "node:path";
 import type { PlantedRow } from "../commands/verify_pr_planted.ts";
 import type { VerifyPrResult } from "../commands/verify_pr.ts";
 import { buildPrStatement, type RunContext } from "../features/pr_statement.ts";
-import { isEnvelope, STATEMENT_TYPE, verifyStatementSig, type DsseEnvelope } from "../features/receipt_dsse.ts";
+import { ATTEST_FILE, isEnvelope, STATEMENT_TYPE, verifyStatementSig, type DsseEnvelope } from "../features/receipt_dsse.ts";
 import { printable, type ExplainRec } from "../util/check_result.ts";
 import { canonicalJson, jsonTooDeep, kidOf, repeatedNameProblem } from "../util/receipt_signer.ts";
+import { isVerifyRunId } from "../verify/command.ts";
 import { getVersion } from "../version.ts";
 import { takePubkey } from "./keys_cmd.ts";
 import { LABEL_DEFINITION_VERSION } from "./types.ts";
@@ -21,9 +23,9 @@ type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => v !== null && typeof v === "object" && !Array.isArray(v);
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 
-/** The pull request check's statement without what only a workflow can state (its provenance and its log). Null when a commit is not known. */
+/** The pull request check's statement without what only a workflow can state (its provenance and its log). Null when a commit is not known, or the check could not run: there is no label to sign. */
 export function keyCheckStatement(res: VerifyPrResult, resultBytes: string): Rec | null {
-  if (!res.head || !res.base) return null;
+  if (res.blocked || !res.head || !res.base) return null;
   // Only the repository and the number of the context reach the predicate; the rest of it went into the provenance, which is dropped here.
   const ctx = { repo: res.pr.repo, prNumber: res.pr.number } as RunContext;
   const st = buildPrStatement(res, resultBytes, ctx, "none") as Rec;
@@ -76,6 +78,8 @@ function plantedLines(p: Rec, rows: readonly Rec[]): string[] {
   const wrong = rows.filter((r) => r["wrong"] === true);
   const wrongSaid = count(rows, (r) => (typeof r["wrong"] === "boolean" ? r["wrong"] : null));
   const of = (ask: (r: Rec) => boolean | null): string => (wrongSaid === "unknown" ? "unknown" : count(wrong, ask));
+  // a copy the check did not judge is neither passed nor not passed
+  const judged = (r: Rec): boolean => r["check"] === "verified" || r["check"] === "failed" || r["check"] === "unproven";
   return [
     `repository: ${said(p["repository"])}`,
     `host: ${said(p["host"])}`,
@@ -87,8 +91,8 @@ function plantedLines(p: Rec, rows: readonly Rec[]): string[] {
     `copies judged: ${rows.length}`,
     `wrong: ${wrongSaid}`,
     `  passed by the tests: ${of((r) => (r["suite"] === "pass" ? true : r["suite"] === "fail" ? false : null))}`,
-    `  passed by the check: ${of((r) => r["check"] === "verified")}`,
-    `  not judged: ${of((r) => r["check"] === null || r["check"] === "blocked" || r["check"] === "stalled" || r["check"] === "stale")}`,
+    `  passed by the check: ${of((r) => (judged(r) ? r["check"] === "verified" : null))}`,
+    `  not judged: ${of((r) => !judged(r))}`,
   ];
 }
 
@@ -97,12 +101,17 @@ function plantedLines(p: Rec, rows: readonly Rec[]): string[] {
 export async function checkStatementCmd(args: readonly string[], rec: ExplainRec): Promise<number | null> {
   let found: ReturnType<typeof ownEnvelope> = null, file = "";
   for (let i = 0; i < args.length && found === null; i++) {
-    if (args[i] === "--pubkey") i++;
-    else if (!args[i]!.startsWith("-") && (found = ownEnvelope(args[i]!)) !== null) file = args[i]!;
+    const a = args[i]!;
+    if (a === "--pubkey") { i++; continue; }
+    // A run id asks for that run, and a run's own two files are always the receipt and its bundle: neither is read as one of these.
+    if (a.startsWith("-") || isVerifyRunId(a) || basename(a) === "receipt.json" || basename(a) === ATTEST_FILE) continue;
+    if ((found = ownEnvelope(a)) !== null) file = a;
   }
   if (found === null) return null;
   const usage = "Usage: loki verify --pubkey KEY FILE";
-  const pk = takePubkey(args);
+  // Any other option asks for a check these statements cannot answer: not checked, never a verdict about the file.
+  if (process.env["LOKI_VERIFY_REQUIRE_EXOGENOUS"] === "1") return (process.stderr.write("loki verify: LOKI_VERIFY_REQUIRE_EXOGENOUS asks about a run receipt; this statement was not checked\n"), 2);
+  const pk = takePubkey(args.filter((a) => a !== "--allow-unsigned"));
   if (pk.error || !pk.pubkey) return (process.stderr.write(`loki verify: ${pk.error ?? "name the signer's public key: a statement cannot vouch for its own key"}\n${usage}\n`), 2);
   const pub = pk.pubkey, kid = kidOf(pub);
   rec.keyKid = kid;
@@ -114,7 +123,7 @@ export async function checkStatementCmd(args: readonly string[], rec: ExplainRec
   };
   const refuse = (why: string): number => answer(1, "TAMPERED", [`  ${why}`]);
   const twice = repeatedNameProblem(found.text, "the file") ?? repeatedNameProblem(Buffer.from(found.env.payload, "base64").toString("utf8"), "the payload");
-  if (twice) return refuse(twice);
+  if (twice) return refuse(printable(twice));
   const sc = verifyStatementSig(found.env, (k) => (k === kid ? pub : undefined));
   if (!sc.ok) return sc.unchecked ? answer(2, "UNCHECKED", [`  ${printable(sc.reason)}`]) : refuse(printable(sc.reason));
   rec.signingKid = sc.kid;

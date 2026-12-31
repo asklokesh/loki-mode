@@ -8,6 +8,7 @@ import { importTargets } from "../features/dependents.ts"; import { readJsResolv
 import { CS_TEST_RE, DOTNET_MANIFEST_RE, JAVA_TEST_RE, missingStackTool, pascalWords, repoTestCommand, toolOk } from "../util/stack_tools.ts"; export { missingStackTool };
 import { projectInterpreter, pytestPython } from "../util/python.ts"; export { projectInterpreter };
 import type { RunnerName, TestMap, TestMapProvider, TestRef } from "./types.ts";
+import type { kindsIn } from "./kind_checks.ts";
 import { FOREIGN_SOURCE_RE, GO_TEST_RE, JS_SPEC_RE, JS_TEST_RE, PY_TEST_RE, PY_FROM_RE, PY_IMPORT_RE, pySpecToBasename, STDLIB_RUNNERS, coveredStem, detectFromPackageJson, importedRunners, PYTEST_IMPORT_RE, referencedBasenames, scopeRunnersByPackage, COMMANDS, RUNNER_ORDER, type CommandSpec, jsSpecToBasename } from "../util/test_file_text.ts";
 export { isTestFile, COMMANDS, REPORT_RUNNERS, CARGO_TEST_FILE_RE, guessRunner, type CommandSpec } from "../util/test_file_text.ts"; // tables and guessRunner live in util/test_file_text.ts (core line budget)
 /** Extra fields beyond E-01's TestMap. `sourceRefs` is read back by `impacted()` and is not meant for callers outside this file. */
@@ -28,10 +29,17 @@ export interface EngineTestMap extends TestMap {
 /** Detected runner first; the language holding most runnable sources picks its stdlib runner, else Loki's own bun runs the Wall's bun:test file (docs, plugins, config, JS/TS). Off with LOKI_WALL_HARNESS_RUNNER=0 or no bun on PATH, then the repo's own toolchain (RX-1); `focus` (changed or sealed files) picks the toolchain in a polyglot repo. */
 export const harnessRunners = (runners: RunnerName[], files: readonly string[] = [], env: NodeJS.ProcessEnv = process.env, root?: string, focus: readonly string[] = []): RunnerName[] => pickHarnessRunners(runners, files, env, root, focus).filter((r) => toolOk(r, env, root)); // HV1-03b: a Java or .NET build tool that is not installed is never a runner (the Wall then skips with the tool named, see missingStackTool) instead of a base run that cannot start
 /** FR05: one plain reason no test can run in this repo on this machine, or null when one can. Same decision as the Wall (harnessRunners): no runnable detected runner, no Wall harness runner, and no committed verify.test_command. Intake prints it before any session. */
-export function untestableReason(runners: RunnerName[], files: readonly string[], env: NodeJS.ProcessEnv = process.env, root?: string): string | null {
+export function untestableReason(runners: RunnerName[], files: readonly string[], env: NodeJS.ProcessEnv = process.env, root?: string, kinds?: ReturnType<typeof kindsIn>): string | null {
   if ((root && repoTestCommand(root)) || harnessRunners(runners, files, env, root).length > 0) return null;
   const miss = missingStackTool(files, env, root);
-  return miss ? `${miss.tool} is not installed (${miss.install})` : `no test runner Loki can use was found (Loki runs ${[...RUNNER_ORDER, "unittest"].join(", ")} tests)`;
+  return miss ? `${miss.tool} is not installed (${miss.install})` : `no test runner Loki can use was found (Loki runs ${[...RUNNER_ORDER, "unittest"].join(", ")} tests)${kinds ? kindWords(kinds) : ""}`;
+}
+/** What Loki does check in a repository with no test runner it can use; "" when it holds none of those kinds of file. */
+function kindWords({ checked, tool_missing, no_check }: ReturnType<typeof kindsIn>): string {
+  const not = tool_missing.map((m) => `${m.kind}: ${m.tool} is not installed`);
+  if (checked.length) return [`. On changed files Loki runs its checks for ${checked.join(", ")}`, ...not.map((n) => `not for ${n}`)].join("; ");
+  if (not.length) return `. On changed files Loki runs no check for ${not.join("; nor for ")}`;
+  return no_check.length ? `. Loki has no check for ${no_check.join(", ")}` : "";
 }
 const pickHarnessRunners = (runners: RunnerName[], files: readonly string[], env: NodeJS.ProcessEnv, root: string | undefined, focus: readonly string[]): RunnerName[] => {
   const onPath = (tool: string): boolean => !!Bun.which(tool, { PATH: env.PATH ?? "" }), w = languageBytes(root, files, (f) => STDLIB_RUNNERS.find((r) => r.ext.test(f))?.runner ?? (/\.[cm]?[jt]sx?$/i.test(f) ? "js" : FOREIGN_SOURCE_RE.test(f) ? "other" : null)), at = (k: string): number => w.get(k) ?? 0, js = at("js"), top = STDLIB_RUNNERS.reduce((a, r) => (at(r.runner) > at(a.runner) ? r : a)), bun: RunnerName[] = env.LOKI_WALL_HARNESS_RUNNER !== "0" && onPath("bun") ? ["bun"] : toolchainRunner(files, focus); // RX-1: no bun either: the repo's own toolchain runs the Wall instead of skipping it

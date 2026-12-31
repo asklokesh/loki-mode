@@ -5,6 +5,8 @@
 // this tree: `loki control serve` (loki-ts/src/commands/control.ts), docker/Dockerfile.control-plane, the chart at deploy/helm/control-plane, and the runner settings
 // LOKI_CONTROL_URL and LOKI_CONTROL_TOKEN (loki-ts/src/e10ext/ship_hook.ts).
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { PartFacts as Statements } from "../../../../../loki-ts/src/util/part_words";
+import { PartFacts } from "./PartFacts";
 import { getConnections, getNoticeChoice, HttpError, putNoticeChoice, removeConnection, restoreConnection, testConnection, testNotices, type Connections, type ConnectionRow, type NoticeChoice, type NoticeRecord, type NoticeTest, type PartKind } from "../api";
 import { ago, dot, plainScope } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
@@ -136,6 +138,8 @@ export function TellHere() {
 }
 
 // ---- the panel of one part ----
+// The four statements of a part's result file, as the server sends them on its row; an older Hub sends none.
+declare module "../api" { interface ConnectionRow extends Partial<Statements> {} }
 export interface PartPanelProps { r: ConnectionRow; says: string | null; busy: boolean; on: { test: () => void; remove: () => void; restore: () => void; close: () => void } }
 export function PartPanel({ r, says, busy, on }: PartPanelProps) {
   const [ask, setAsk] = useState(false), st = stateOf(r), can = r.actions, note = says ?? r.last_note;
@@ -146,6 +150,7 @@ export function PartPanel({ r, says, busy, on }: PartPanelProps) {
       <p>{r.can[0] ?? "What it does is not described yet."}</p>
       {r.can.length > 1 ? <ul>{r.can.slice(1).map((c) => <li key={c}>{c}</li>)}</ul> : null}
       {r.cannot.length ? <ul>{r.cannot.map((c) => <li key={c.call}>{c.call}: {c.why}</li>)}</ul> : null}
+      <PartFacts part={r} />
       {r.stand_in ? <Note tone="warn" icon="alert">This is a test copy, not the real system.</Note> : r.mark === "stand-in" ? <Note tone="warn" icon="alert">So far it was tried on a test copy, not on the real system.</Note> : null}
       <FactList rail items={[["Where the key goes", r.key_where ?? "It needs no key"], ["Tried before release", r.mark_words || (r.mark === "real" ? "passed on the real system" : r.mark === "stand-in" ? "passed on a test copy" : "not run")], ["Ran against", r.against ?? "Nothing yet"], ["Checked", r.checked_at ? <Time key="c" at={r.checked_at} /> : "Not checked in this build"], ["Address", <code key="a">{r.id}</code>]]} />
       {r.kind === "model" ? <p className="lk-f2">To test one by its address, run: <code>loki doctor --model http://localhost:11434</code></p> : null}
