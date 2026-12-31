@@ -2954,8 +2954,10 @@ fi
       if (!slot || slot.action !== ownerPhase) return;
       if (ownerPhase === "review") {
         const shown = await call(hub, "GET", goalPath, { tok: "own" });
-        // before a Go the agreement shows as assigned; a later round's plan carries the one already confirmed (routes/programs.ts goal view)
-        const shownAgreement = (shown.body.outcome_state === "absent" ? shown.body.assigned_outcome : shown.body.outcome_state === "confirmed" ? shown.body.outcome : undefined) as { id?: string } | undefined;
+        // before the first Go the agreement shows as assigned; the second round's plan carries the one that Go confirmed (routes/programs.ts goal view)
+        const later = twoRounds && resumes === 1;
+        eq(shown.body.outcome_state, later ? "confirmed" : "absent", "only an exact Go confirms the agreement");
+        const shownAgreement = (later ? shown.body.outcome : shown.body.assigned_outcome) as { id?: string } | undefined;
         ok(shown.body.waiting && shownAgreement?.id && shown.body.revision, "visible exact plan and original agreement");
         eq(shownAgreement?.id, expectedOutcome, "the original agreement is pinned with only the locally configured observer");
         if (observer) ok(!JSON.stringify(shownAgreement).includes(observer.public_key), "plan withholds the observer's raw key");

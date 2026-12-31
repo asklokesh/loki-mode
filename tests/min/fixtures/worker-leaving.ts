@@ -18,7 +18,7 @@ type Ran = { signal: AbortSignal; emit: (s: "SIGINT" | "SIGTERM") => void; cance
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const until = async (done: () => boolean, what: string) => { for (let i = 0; !done(); i++) { if (i > 300) throw new Error(`waited too long for ${what}`); await new Promise((r) => setTimeout(r, 50)); } };
 const stopped = (s: AbortSignal) => until(() => s.aborted, "the run to be stopped");
-// The Hub's own reading of the repository makes the process's empty gh folder, whose one SIGTERM handler removes it at exit (util/credential_env.ts). It is
+// The Hub's own reading of the repository makes the process's empty gh folder, which one SIGTERM handler, kept for the life of the process, removes on that signal (util/credential_env.ts). It is
 // made here first, so the count taken now is the process's own and every handler a worker adds still has to be gone.
 (await import(join(ROOT, "loki-ts/src/util/credential_env.ts"))).emptyGhConfigDir();
 const HELD = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM"), false];
