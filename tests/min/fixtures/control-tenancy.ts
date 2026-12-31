@@ -2458,6 +2458,9 @@ await leg("#992 retention: kept by default; an admin sets days per kind; a recor
   for (const org of ["acme", "beta"]) { act(ago(30), org); act(ago(30, 1000), org); act(ago(300), org, "hub.queue_settings"); act(ago(300), org, "switch.repair_by"); }
   // Plant: prune.ts without LIVE_LEAVE: who allowed a host is gone after 30 days, and an allowance that stands for 60 more ends without a word.
   act(ago(40), "acme", "grant.by"); sq.query("insert into grants (id, org_id, goal, actions, repos, targets, until, limit_count, limit_usd, used_count, used_usd, given_by, given_at) values (?, 'acme', '', '[\"host.reach\"]', '[\"acme/api\"]', '[\"api.example.com\"]', ?, 0, null, 0, 0, 'ada', ?)").run(ago(40), ago(-40), ago(40));
+  // Plant: prune.ts without these: a live allowance forgets what it was used for, two switches forget who turned them on, a waiting repair never starts.
+  const stands: [string, string, string][] = [["grant.used", ago(40), "ok"], ["switch.after_restart_by", "after", "ok"], ["switch.estate_by", "estate", "ok"], ["delivery.repair", "acme/api#c1", "waiting"]];
+  for (const [kind, target, result] of stands) sq.query("insert into actions (ts, actor, kind, target, result, org_id) values (?, 'x', ?, ?, ?, 'acme')").run(ago(40), kind, target, result);
   const left = () => [sq.query("select run_id from runs order by run_id").all().map((r: { run_id: string }) => r.run_id), sq.query("select count(*) n from actions where kind = 'run.answer'").get().n, sq.query("select count(*) n from actions where kind in ('hub.queue_settings', 'switch.repair_by')").get().n];
   const all = left(); eq([applyRetention(sq, NOW), left()], [[], all], "nothing set: nothing goes");
   eq([(await call(u, "GET", "/v1/org/retention", { tok: k.ada.token })).json, (await call(u, "PUT", "/v1/org/retention", { tok: k.alice.token, body: { runs: 1 } })).json.code], [{ org: "acme", retention: { runs: null, events: null, audit: null, facts: null } }, "scope_missing"], "read by an admin; a member sets nothing");
@@ -2466,9 +2469,21 @@ await leg("#992 retention: kept by default; an admin sets days per kind; a recor
   const done = applyRetention(sq, NOW); eq(done.map((d: { org: string; kind: string; removed: object }) => [d.org, d.kind, d.removed]), [["acme", "audit", { actions: 1, audit: 0 }], ["acme", "runs", { runs: 1, events: 2 }]], "what went");
   eq(left(), [["sa-exact", "sa-going", "sb-exact", "sb-going", "sb-older"], 3, 4], "the exact ones, the run still going, the settings and beta's are all there");
   eq(sq.query("select count(*) n from actions where kind = 'grant.by'").get().n, 1, "who gave an allowance that still stands is kept");
+  eq(stands.map(([kind]) => sq.query("select count(*) n from actions where kind = ?").get(kind).n), [1, 1, 1, 1], "what a live allowance, a switch or a waiting repair still reads is kept");
   const rows = sq.query("select actor, target, detail, org_id from actions where kind = 'retention.prune' order by id").all() as { actor: string; target: string; detail: string; org_id: string }[];
   eq(rows.map((r) => [r.actor, r.target, r.org_id, r.detail]), [["service:retention", "audit", "acme", `removed 1 actions: older than 30 days (before ${ago(30)})`], ["service:retention", "runs", "acme", `removed 1 runs, 2 events: older than 90 days (before ${ago(90)})`]], "one audit row per prune");
   eq([applyRetention(sq, NOW), sq.query("select count(*) n from actions where kind = 'retention.set' and result = 'ok' and actor = 'user:ada@acme'").get().n], [[], 1], "a second pass finds nothing and writes nothing; who set it is known"); u.close();
+});
+await leg("#992 retention passes over a repository under a team's own retention and still prunes the rest", async () => {
+  const { applyRetention, setRetention } = await import(join(CP, "db/prune.ts")), u = mk({ token: OWNER, tenancy: true }), sq = u.db.$client, old = new Date(Date.now() - 20 * 86_400_000).toISOString();
+  tenants(u.db);
+  for (const [run, repo] of [["held", "acme/held"], ["plain", "acme/api"]] as const) await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: "s", run_id: run, events: [{ ...started(run, repo), ts: old }, { ...ev(run, 1, "run.completed", { verdict: "FAILED" }), ts: old }] } });
+  // as after `org repos --remove` moved an enrolled repository here: the team's mark, and no team application of this organisation
+  sq.query("insert into actions (ts, actor, kind, target, result, org_id) values (?, 'x', 'retention.team_repo', 'acme/held', 'ok', 'beta')").run(old);
+  eq(setRetention(sq, "acme", { events: 10, runs: 10 }, "test"), null, "set");
+  applyRetention(sq);
+  eq(sq.query("select run_id, (select count(*) from events e where e.run_id = runs.run_id) n from runs order by run_id").all(), [{ run_id: "held", n: 2 }], "the enrolled run and its log stay, the other goes");
+  u.close();
 });
 await leg("#992 retention of logs and facts: a finished run's log goes whole while its row and figures stay, a runner that still has it does not bring it back, and facts go by their own date", async () => {
   const { applyRetention } = await import(join(CP, "db/prune.ts")), u = mk({ token: OWNER, tenancy: true }), sq = u.db.$client, old = new Date(Date.now() - 20 * 86_400_000).toISOString(), io = { out: (_: string) => {}, err: (_: string) => {} };
