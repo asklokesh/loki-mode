@@ -255,12 +255,17 @@ export async function scanOwner(owner: string, o: ScanOwnerOpts = {}): Promise<O
   const work = mkdtempSync(join(tmpdir(), "loki-org-"));
   const rows: OrgRow[] = [];
   // A person's stop arrives as a signal: what runs in a box is ended with this process, and the clones are removed.
-  const stopped = (): void => {
+  const stopped = (code: number) => (): void => {
     for (const end of [...live]) end();
     rmSync(work, { recursive: true, force: true });
-    process.exit(143);
+    process.exit(code);
   };
-  process.once("SIGTERM", stopped);
+  // A hang-up is taken only when output goes to a terminal: a handler would undo the ignore that nohup set, and BSD nohup leaves stdin on the terminal.
+  const stops: [NodeJS.Signals, () => void][] = [["SIGINT", stopped(130)], ["SIGTERM", stopped(143)]];
+  if (process.stdout.isTTY || process.stderr.isTTY) stops.push(["SIGHUP", stopped(129)]);
+  const flags = globalThis as Record<symbol, unknown>, owns = Symbol.for("loki.ownsStopSignals"), owned = flags[owns];
+  flags[owns] = true; // cli.ts's blanket exit(130/143) stands down, or nothing here would be cleaned up
+  for (const [sig, stop] of stops) process.once(sig, stop);
   try {
     // Every name first: a scan that is stopped or dies part way still shows what it did not reach.
     await o.onListed?.(wanted.map((l) => l.name));
@@ -270,7 +275,8 @@ export async function scanOwner(owner: string, o: ScanOwnerOpts = {}): Promise<O
       await o.onRow?.(row);
     }
   } finally {
-    process.removeListener("SIGTERM", stopped);
+    for (const [sig, stop] of stops) process.removeListener(sig, stop);
+    flags[owns] = owned;
     if (before === undefined) delete process.env["LOKI_ISOLATION"];
     else process.env["LOKI_ISOLATION"] = before;
     rmSync(work, { recursive: true, force: true });

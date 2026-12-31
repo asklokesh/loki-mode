@@ -55,7 +55,7 @@ function Last({ l }: { l: LineView }) {
 /** When a job starts next: "in 3h", or "now" once its time has come. */
 export const nextText = (due: string): string => (Date.parse(due) <= Date.now() ? "now" : ageText(due));
 const nextOf = (l: LineView): string => (l.next_due ? nextText(l.next_due) : l.call ? "On a signed call" : "Not scheduled");
-const week = (l: LineView) => (l.pace_usd_week === null ? <span className="lk-f3">Not measured</span> : <span><Money usd={l.pace_usd_week} /> a week</span>);
+const week = (l: LineView) => (l.pace_usd_week === null ? <span className="lk-f3">Not measured</span> : <span>about <Money usd={l.pace_usd_week} /></span>);
 /** A job starts work only when it is not off and no yes is waited for: one that waits reads as off until a person turns it on. */
 const isOn = (l: LineView): boolean => !l.off && !l.waits;
 const toggle = (l: LineView): NeedAction | undefined => l.actions.find((a) => a.id === (isOn(l) ? "off" : "on"));
@@ -85,7 +85,7 @@ export function Jobs({ jobs, openId, onOpen, onClose, canAdd, adding, setAdding,
     { key: "when", label: "Schedule", w: 176, from: 1280, cell: (l) => l.when },
     { key: "last", label: "Last result", w: 200, cell: (l) => <Last l={l} /> },
     { key: "next", label: "Next start", w: 104, from: 1280, cell: (l) => nextOf(l) },
-    { key: "cost", label: "Cost a week", w: 124, num: true, from: 1400, cell: (l) => week(l) },
+    { key: "cost", label: "Estimated a week", w: 148, num: true, from: 1400, cell: (l) => week(l) },
     { key: "on", label: "On", w: 76, num: true, cell: (l) => { const t = toggle(l); return <Switch label={`${l.name} is on`} checked={isOn(l)} disabled={!t || act.busy !== null} onChange={() => { if (t) act.go(t); }} />; } },
   ];
   let body;
@@ -101,7 +101,7 @@ export function Jobs({ jobs, openId, onOpen, onClose, canAdd, adding, setAdding,
       <div className="lk-bar lk-even" data-testid="jobs-bar"><span className="lk-f2 lk-sm">Work that starts by itself</span><span className="lk-grow" />{canAdd && a && a.jobs.length > 0 ? <Button icon="plus" onClick={() => setAdding(true)}>Add a recurring job</Button> : null}</div>
       {a && !a.keeper.alive ? <Note>The Hub has not looked at the recurring jobs for a while, so nothing starts by itself until it does.{a.keeper.last_tick_at ? ` It last looked ${ageText(a.keeper.last_tick_at)}.` : ""}</Note> : null}
       {a?.bad.map((b) => <Note key={`${b.repo} ${b.file}`}>The file {b.file} in {b.repo.replace(/^github\.com\//, "")} could not be read, so it starts nothing: {b.why.replace(/\.$/, "")}.</Note>)}
-      <div className="lk-scroll" tabIndex={0} aria-label="Recurring jobs">{body}</div>
+      <div className="lk-scroll" tabIndex={0} aria-label="Recurring jobs">{body}{a?.jobs.some((j) => j.pace_usd_week !== null) ? <p className="lk-f2 lk-sm">A week's cost is an estimate from the runs of each job that had a known price, not money already spent.</p> : null}</div>
       {cur ? <JobPanel l={cur} onClose={onClose} act={act} /> : null}
       {adding ? <AddJob me={me} offers={a?.offers ?? []} start={asked ? { key: asked, repo: query?.["repo"] } : null} made={() => { pulse(); load(); }} onClose={() => setAdding(false)} /> : null}
       {act.asking ? <AskDialog a={act.asking} onClose={() => act.ask(null)} then={() => { pulse(); load(); }} /> : null}

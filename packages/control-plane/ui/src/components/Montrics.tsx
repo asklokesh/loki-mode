@@ -67,7 +67,7 @@ export function withScope(address: string, q: Record<string, string>): string {
 /** What the page was asked for, in words, for the line a printed copy carries. */
 export function printLine(p: Pick<MontricsPage, "period" | "scope" | "read_at" | "names">): string {
   const scope = [p.scope.org ? p.names?.orgs[p.scope.org] ?? p.scope.org : "", p.scope.team ? `team ${p.names?.teams[p.scope.team] ?? p.scope.team}` : "", p.scope.repo].filter(Boolean).join(", ");
-  return `Metrics for ${p.period.from.slice(0, 10)} to ${day(Date.parse(p.period.to) - 1)}${scope ? `, ${scope}` : ""}. Read ${p.read_at.runs.slice(0, 16).replace("T", " ")} UTC.`;
+  return `Metrics for ${p.period.from.slice(0, 10)} to ${day(Date.parse(p.period.to) - 1)}${scope ? `, ${scope}` : ""}. Read ${(p.read_at.now ?? p.read_at.runs).slice(0, 16).replace("T", " ")} UTC.`;
 }
 
 /** How many pieces of work a figure is made of. */
@@ -291,6 +291,8 @@ interface AcceptedCost {
   missing: number;
   per_accepted_usd: number | null;
   stages: { stage: string; known_usd: number; missing: number }[];
+  /** the address of the tries behind it; absent on an older server */
+  rows?: string;
 }
 
 function AcceptedSpend({ cost }: { cost: AcceptedCost }) {
@@ -540,7 +542,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
               value={cost ? !cost.accepted ? "No accepted changes" : cost.per_accepted_usd === null ? "Full cost unavailable" : dollars(cost.per_accepted_usd) :
                 cost === null ? "Unavailable" : "Reading"}
               state={cost?.per_accepted_usd == null ? "missing" : "value"}
-              href={rowsHref(delivered.rows)} sample={cost?.accepted ? `${cost.accepted} merged changes, all retained tries` : "Counted by merge date"} /> : null}
+              href={rowsHref(cost?.rows ?? delivered.rows)} sample={cost?.accepted ? `${cost.accepted} merged changes, all retained tries` : "Counted by merge date"} /> : null}
           </Tiles>
           {byGoal}
           <section className="lk-sect">

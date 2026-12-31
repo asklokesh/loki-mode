@@ -265,9 +265,8 @@ async function runProgram(file: string, args: string[], cwd: string, o: { timeou
   let tail = "";
   let dropped = 0;
   let reading = true;
-  const take = (d: Buffer): void => {
+  const take = (s: string): void => {
     if (!reading) return;
-    const s = d.toString();
     const room = half - head.length;
     head += s.slice(0, room);
     tail += s.slice(room);
@@ -275,8 +274,8 @@ async function runProgram(file: string, args: string[], cwd: string, o: { timeou
     dropped += tail.length - half;
     tail = tail.slice(-half);
   };
-  child.stdout.on("data", take);
-  child.stderr.on("data", take);
+  child.stdout.setEncoding("utf8").on("data", take); // one decoder per stream: a character split between two chunks stays whole
+  child.stderr.setEncoding("utf8").on("data", take);
   const end = (): void => { void endProcesses(child.pid ? [child.pid, ...processesBelow(child.pid)] : []); };
   let late = false;
   const timer = o.timeoutS ? setTimeout(() => { late = true; end(); }, o.timeoutS * 1000) : undefined;

@@ -4,7 +4,7 @@
 // on a TTY (LOKI_CONSOLE=0 keeps the one-line status); pipes and CI keep LiveLine's plain lines. ASCII only, colors off under NO_COLOR.
 // (New file: liveline.ts owns the one-line status and the candidate diff; a multi-line panel with keys is a different surface.)
 import { decisionLine } from "../engine10/fix_in_run.ts";
-import { Waits } from "./liveline.ts";
+import { holdConsoles, owning, Waits } from "./liveline.ts";
 import { formatDuration, spendSoFar, spentWords } from "../engine10/output.ts";
 import { labelOf } from "../engine10/hold_labels.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
@@ -51,11 +51,7 @@ export function fit(line: string, w: number): string {
   return colored ? `${out}\x1b[0m` : out;
 }
 
-/** RELEASE A ASK ONCE: the consoles that own the terminal now. holdConsoles(true) while the supervisor asks a person a question: each wipes its panel,
- *  stops redrawing and passes every write straight through, and its keys only keep Ctrl-C (stop the run); holdConsoles(false) draws the panel again
- *  below the answered question and takes the keys back. So the panel neither hides nor overwrites the question and the typed answer. */
-const owning = new Set<{ hold(on: boolean): void }>();
-export function holdConsoles(on: boolean): void { for (const c of owning) c.hold(on); }
+export { holdConsoles }; // the registry is liveline.ts's: a console joins it while it owns the terminal (hook), as a terminal LiveLine does
 export class LiveConsole {
   private readonly t0: number; private prev: number[] = []; private closed = false; private details = false; private rawOn = false;
   private title = "Loki"; private model = ""; private url: string | null = null; private spent: string | null = null;

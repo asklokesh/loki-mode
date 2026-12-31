@@ -226,6 +226,9 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/verify-pr/setup", "machine"],
   ["GET", "/v1/verify-pr/proof", "machine"],
   ["GET", "/v1/verify-pr/preview", "machine"],
+  ["GET", "/v1/verify-pr/planted", "machine"], // checks the repositories held to, not the organisation
+  ["POST", "/v1/verify-pr/planted", "machine"],
+  ["POST", "/v1/verify-pr/planted/stop", "machine"],
   ["POST", "/v1/repos/start-issues", "machine"], // Hub multi-issue start (routes/start.ts): spawns loki start on this machine, as /v1/start does
   ["GET", "/v1/audit", "org:admin"], // #991: the organisation's own rows
   ["GET", "/v1/audit/summary", "org:admin"],

@@ -7,7 +7,7 @@ Deploys the Autonomi control plane on Azure using AKS and Blob Storage.
 - Resource group for all resources
 - VNet with subnet (or bring your own)
 - AKS cluster with autoscaling node pool (or use existing)
-- Azure Blob Storage with versioning for checkpoints/audit
+- Azure Blob Storage with versioning (provisioned only: the chart does not write to it)
 - System-assigned managed identity with storage access
 - Application Gateway ingress via annotations
 - Helm release of the Autonomi chart

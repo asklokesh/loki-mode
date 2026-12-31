@@ -31,6 +31,7 @@ import { EventsOut, OwnSteps } from "./EventsOut";
 import { Notices } from "./Notices";
 import { Backup } from "./Backup";
 import { StateWord, type Weight } from "./LabelWord";
+import type { DoctorCheck } from "../lib/pages";
 
 /** What starts the Hub after a restart of the computer; an older Hub sends nothing and nothing is said. */
 export function atLoginLine(at: ServiceInfo["at_login"]): ReactNode {
@@ -53,7 +54,9 @@ export function ServiceFacts({ info }: { info: ServiceInfo }) {
         ["Restarts", line],
       ]} />
       {atLogin ? <p className="lk-f2">{atLogin}</p> : null}
-      <details><summary>Details</summary><FactList rail items={[["Process", `pid ${info.pid}${info.keeper_pid ? `, kept up by pid ${info.keeper_pid}` : ""}`]]} /></details>
+      <details><summary>Details</summary><FactList rail items={[["Process", `pid ${info.pid}${info.keeper_pid ? `, kept up by pid ${info.keeper_pid}` : ""}`]]} />
+        {info.restarts.length ? <><p className="lk-f2">Restart history, newest first</p><ul>{[...info.restarts].reverse().map((r, i) => <li key={`${r.at} ${i}`}><Time at={r.at} />, {r.requested ? "requested" : r.signal ? `signal ${r.signal}` : `exit ${r.exit}`}</li>)}</ul></> : <p className="lk-f2">No restart is recorded.</p>}
+      </details>
     </>
   );
 }
@@ -128,6 +131,31 @@ function Dashboard({ tick }: { tick: number }) {
         )}
       {confirm ? <ConfirmDialog title="Stop this Hub?" say="It stays down until the next loki start or loki dashboard. Runs keep going." verb="Stop it" onClose={() => setConfirm(false)} onConfirm={() => void stop()} /> : null}
     </>
+  );
+}
+
+const CHECK_WORD: Record<DoctorCheck["status"], { word: string; weight?: Weight }> = { pass: { word: "Passes" }, warn: { word: "Warning", weight: "look" }, fail: { word: "Fails", weight: "look" } };
+/** Every check of `loki doctor` on the machine that serves this Hub. The route is the owner's alone; the server keeps one answer for a minute, so it says when it was checked. */
+function ThisMachine() {
+  const r = useRead(() => get<{ checks: DoctorCheck[]; checked_at?: string }>("/v1/doctor"), []);
+  return (
+    <section className="lk-sect" aria-label="This machine">
+      <h2>This machine</h2>
+      {r.err ? <Unread what="The checks of this machine could not be read." details={r.err.message} retry={r.again} />
+        : !r.data ? <Loading what="Checking this machine" rows={3} />
+        : <>
+          <p className="lk-f2">{r.data.checked_at ? <>Checked <Time at={r.data.checked_at} />.</> : null} <Button small aria-label="Read the checks of this machine again" onClick={r.again}>Read again</Button></p>
+          <ul aria-label="Checks of this machine" className="lk-picks">
+            {r.data.checks.map((c) => (
+              <li key={c.name}>
+                <p className="lk-line"><b className="lk-name lk-grow">{c.name}</b><StateWord {...CHECK_WORD[c.status]} /></p>
+                <p className="lk-f2 lk-long">{c.detail}</p>
+                {!c.do ? null : c.command ? <p className="lk-line"><span>Fix:</span><code className="lk-grow lk-long">{c.do}</code><CopyButton small text={c.do} what={`the fix for ${c.name}`} /></p> : <p className="lk-long">Fix: {c.do}</p>}
+              </li>
+            ))}
+          </ul>
+        </>}
+    </section>
   );
 }
 
@@ -374,7 +402,7 @@ function Hub({ tick, who }: { tick: number; who: WhoAmI | null }) {
   // a person who signed in here reads what is theirs: this browser, their computers, the way out. The Hub's own service and network are its owner's.
   if (!owner) return <><PageHead title="This Hub" facts={<span>{personOf(who)}</span>} /><Sessions mine /><Notices /><ConnectComputer address={typeof location === "undefined" ? "" : location.origin} reachable={!ownComputer()} /><SignOut who={who} /></>;
   const ours = owner && share.data?.on ? share.data.addresses[0]?.url : undefined;
-  return <><Dashboard tick={tick} /><Network share={share} onShare={share.set} owner={owner} /><Sessions /><Notices /><Backup /><ConnectComputer address={ours ?? (typeof location === "undefined" ? "" : location.origin)} reachable={!!ours || !ownComputer()} /><Providers who={who} /></>;
+  return <><Dashboard tick={tick} /><ThisMachine /><Backup /><Network share={share} onShare={share.set} owner={owner} /><Sessions /><Notices /><ConnectComputer address={ours ?? (typeof location === "undefined" ? "" : location.origin)} reachable={!!ours || !ownComputer()} /><Providers who={who} /></>;
 }
 
 const LABELS = new Map(PARTS);
@@ -672,15 +700,17 @@ function TeamResult({ query }: { query: string }) {
   </>;
 }
 
-/** The pages a viewer sees: the admin pages only with tenancy on and for an admin; Connections for an admin and for the owner, who on a Hub with no organisations is
- *  whoever opened it (the server names nobody there, so who is null). */
-export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" || k === "audit" ? tenancy && mayAdminister(who) : k === "connections" ? (!tenancy && who === null) || mayAdminister(who) : true)) as [SettingsTab, string][];
+/** The pages a viewer sees: People only with tenancy on and for an admin; Connections for an admin and for the owner, who on a Hub with no organisations is
+ *  whoever opened it (the server names nobody there, so who is null). The Audit log is there too on such a Hub, for its owner: with no organisations no scoped token is
+ *  accepted, so /v1/audit/records answers the owner alone. */
+export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" ? tenancy && mayAdminister(who) : k === "audit" ? (tenancy ? mayAdminister(who) : who === null || who.kind === "owner") : k === "connections" ? (!tenancy && who === null) || mayAdminister(who) : true)) as [SettingsTab, string][];
 
 /** tenancyState: whether the read of organisations has finished (cards-ui passes it from useTenancy); without it the answer is taken as read. error is its sentence, onRetry reads again. */
 export function Settings({ tab, part = null, tick = 0, who, tenancy, tenancyState = "ready", tenancyError = null, onRetry = () => location.reload() }: { tab: SettingsTab; part?: SettingsPart | null; tick?: number; who: WhoAmI | null; tenancy: boolean; tenancyState?: "loading" | "ready" | "error"; tenancyError?: string | null; onRetry?: () => void }) {
   const phone = usePhone();
   const selectedOrg = useRoute().query?.["org"];
-  const tabs = settingsTabsOf(tenancy, who), seen = new Set(tabs.map(([k]) => k));
+  // until it is known whether there are organisations, the Audit log of a Hub without them is not offered
+  const tabs = settingsTabsOf(tenancy, who).filter(([k]) => k !== "audit" || tenancy || tenancyState === "ready"), seen = new Set(tabs.map(([k]) => k));
   const shown: SettingsTab = seen.has(tab) ? tab : "hub";
   const away = tab !== shown && (tab === "people" || tab === "audit");
   const noConnections = tab === "connections" && shown !== "connections";
@@ -723,17 +753,21 @@ export function Settings({ tab, part = null, tick = 0, who, tenancy, tenancyStat
   else if (shown === "hub") body = <><Hub tick={tick} who={who} />{seen.has("connections") ? null : <Parts />}</>;
   else if (shown === "connections") body = <><PageHead title="Connections" /><section className="lk-parts" aria-label="Parts of this Hub"><Parts /></section><Connect /><section id="set-runners" tabIndex={-1} aria-label="Runners"><Runners tick={tick} under org={org} /></section></>;
   else if (shown === "people") body = <><PeopleLimits who={who} tick={tick} /><TeamPolicy selectedOrg={who?.kind === "owner" ? selectedOrg : undefined} /><section id="set-access" tabIndex={-1} aria-label="Access"><div className="lk-read"><Access who={who} tick={tick} /></div></section></>;
-  else if (shown === "audit") body = <AuditLog who={who} />;
+  else if (shown === "audit") body = <AuditLog who={!tenancy && who === null ? { kind: "owner" } : who} />;
   else body = <Real />;
   const narrow = away || (noConnections && !runnersAlone) || (shown === "hub" && !runnersAlone);
-  const current = runnersAlone ? "" : shown;
+  const current = runnersAlone ? "" : shown === "people" && part === "access" ? "access" : shown;
   const settingsHref = (key: SettingsTab): string => key === "people" && who?.kind === "owner"
     ? withQuery(href.settings(key), { org: selectedOrg }) : href.settings(key);
-  const items: TabItem[] = tabs.map(([k, label]) => ({ id: k, label, href: settingsHref(k) }));
+  // Access is a part of People with its own entry in the list
+  const items: TabItem[] = tabs.flatMap(([k, label]): TabItem[] => {
+    const own = { id: k, label, href: settingsHref(k) };
+    return k === "people" ? [own, { id: "access", label: "Access", href: who?.kind === "owner" ? withQuery(href.settings("access"), { org: selectedOrg }) : href.settings("access") }] : [own];
+  });
   return (
     <div className="lk-set" data-testid="settings">
       <nav className="lk-nav" aria-label="Settings">
-        {tabs.map(([k, label]) => <a key={k} className="lk-sub" href={settingsHref(k)} aria-current={current === k ? "page" : undefined}>{label}</a>)}
+        {items.map((t) => <a key={t.id} className="lk-sub" href={t.href} aria-current={current === t.id ? "page" : undefined}>{t.label}</a>)}
       </nav>
       <div className="lk-view">
         {phone ? <Tabs label="Settings" tabs={items} current={current} /> : null}

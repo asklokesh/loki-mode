@@ -496,6 +496,16 @@ grep -q 'Provider:.* opencode' <<< "$out" && ok "saved opencode with no LOKI_PRO
 mkdir -p "$T/plan"; rm -f "$T/plan/oc.log"; stand_in "$T/plan" "E2E_OPENCODE_LOG=$T/plan/oc.log"
 out="$(cd "$G" && rm -rf .loki/specs && env -u LOKI_PROVIDER OPENROUTER_API_KEY=sk-or-test-not-a-key PATH="$OCBIN:$FIX/bin:$PATH" E2E_OPENCODE_LOG="$T/plan/oc.log" "${TO[@]}" bash "$ROOT/bin/loki" plan "add a function" --spec </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -s "$T/plan/oc.log" ] && ok "loki plan --spec with opencode saved runs its session on opencode" || bad "plan saved opencode: rc=$rc sessions=$(wc -l < "$T/plan/oc.log" 2>/dev/null || echo 0) out=$(printf '%s' "$out" | tail -2)"
+# plan's own options. The session runner is a stand-in that throws, so no model session can start whatever the parsing does.
+cat > "$T/plan/args.ts" <<EOF
+const { main } = await import("$ROOT/loki-ts/src/contrib/plan_cmd.ts");
+const none = async (): Promise<never> => { throw new Error("no session in this test"); };
+process.exit(await main(process.argv.slice(2), new Proxy({}, { get: (_t, k) => (k === "then" ? undefined : none) }) as never));
+EOF
+out="$(cd "$G" && rm -rf .loki/specs && env -u LOKI_BUDGET_LIMIT LOKI_PROVIDER=claude "${TO[@]}" bun "$T/plan/args.ts" "add a function" --spec --max-cost=5 </dev/null 2>&1)"; rc=$?
+grep -qF 'cap $5.00 (--max-cost)' <<< "$out" && ok "loki plan --max-cost=5 is the cap" || bad "plan --max-cost=5: rc=$rc out=$(printf '%s' "$out" | head -3)"
+out="$(cd "$G" && rm -rf .loki/specs && env LOKI_PROVIDER=claude "${TO[@]}" bun "$T/plan/args.ts" "add a function" --spec --no-such-option </dev/null 2>&1)"; rc=$?
+[ "$rc" -eq 2 ] && grep -qF 'unknown option --no-such-option' <<< "$out" && ok "loki plan: an unknown option exits 2" || bad "plan unknown option: rc=$rc out=$(printf '%s' "$out" | head -3)"
 printf 'cline\n' > "$G/.loki/state/provider"
 out="$(cd "$G" && env -u LOKI_PROVIDER bun "$LOKI_TS_ENTRY" estimate </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg cline)
@@ -657,6 +667,7 @@ limit: 90/20/10 message bash turn_cap:98
 limit over fix rounds: 0 0 98
 edit tolerant: once true, outside bytes equal true
 edit tolerant twice: old error true
+split character: whole true
 repeat: third has the note true, fourth undefined
 chat: cut call: cut sentence true; bad JSON: old sentence true
 messages: cut call: cut sentence true; bad JSON: old sentence true
@@ -1062,6 +1073,10 @@ __setToolLessQueryForTests(async function* ({ options }) {
   opts = options;
   if (mode === "none") return;
   yield { type: "assistant", message: { content: [{ type: "thinking", thinking: "hmm" }, { type: "text", text: "SUB" }] } };
+  if (mode === "thrownbudget" || mode === "thrownerror") { // the real SDK: an is_error result, then a throw
+    yield { type: "result", subtype: mode === "thrownbudget" ? "error_max_budget_usd" : "error_during_execution", is_error: true, total_cost_usd: 0.0003, usage: { input_tokens: 2, output_tokens: 416 } };
+    throw new Error("Claude Code returned an error result: stopped");
+  }
   yield { type: "result", subtype: mode === "budget" ? "error_max_budget_usd" : "success", is_error: false, result: "SUB", total_cost_usd: 0.0003, usage: { input_tokens: 2, output_tokens: 416, cache_read_input_tokens: 0, cache_creation_input_tokens: 720 }, modelUsage: { "claude-haiku-5-5": { thinkingTokens: 387 } } };
 });
 const c = await toolLessCall({ ...base, thinking: "off", ledger: { lokiDir: `${D}/c`, phase: "tl-c" } });
@@ -1075,6 +1090,7 @@ mode = "none"; const n = await toolLessCall({ ...base, thinking: "off", ledger: 
 out.push(`sdk:noresult=${n.outcome.kind}:${ln.length}:${ln[0]?.cost_status}`);
 mode = "budget"; const bu = await toolLessCall({ ...base, thinking: "off", ledger: { lokiDir: `${D}/bu`, phase: "tl-bu" } });
 out.push(`sdk:budgetstop=${bu.outcome.kind}`);
+for (mode of ["thrownbudget", "thrownerror"]) { const t = await toolLessCall({ ...base, thinking: "off", ledger: { lokiDir: `${D}/${mode}`, phase: mode } }); const lt = lines(mode); out.push(`sdk:${mode}=${t.outcome.kind}:${t.usd}:${lt.length}:${lt[0]?.usd}:${lt[0]?.outcome}`); }
 // run cap: LOKI_E10_MAX_COST_USD counts the seed and this run child ledger; a reached cap sends nothing
 mode = "ok"; opts = null;
 process.env.LOKI_E10_MAX_COST_USD = "0.01"; process.env.LOKI_E10_RUN_ID = "r1"; process.env.LOKI_E10_SPENT_USD = "0.004";
@@ -1103,6 +1119,8 @@ sdk:ledger=1:0.0003:387:sdk-toolless:ok:300
 sdk:low={"type":"adaptive"}:low
 sdk:noresult=transport:1:unmeasured
 sdk:budgetstop=budget
+sdk:thrownbudget=budget:0.0003:1:0.0003:budget
+sdk:thrownerror=transport:0.0003:1:0.0003:transport
 cap:remaining=0.0060:ok
 cap:run_id=r1:0.0003
 cap:reached=budget:nosend:1
@@ -1194,8 +1212,10 @@ hub="$(cd "$ROOT/loki-ts" && D="$T/hub" bun -e '
 import { mkdirSync, writeFileSync } from "node:fs";
 const c = await import("../packages/control-plane/src/server/routes/cost_ledger.ts"), out = [];
 for (const model of ["claude-opus-5-6", "claude-opus-5-7"]) { const d = `${process.env.D}/${model}`; mkdirSync(`${d}/metrics/efficiency`, { recursive: true }); writeFileSync(`${d}/metrics/efficiency/iteration-1.json`, JSON.stringify({ iteration: 1, model, input_tokens: 1e6, output_tokens: 0 })); const s = c.costSnapshot(d); out.push(`${s.estimated_cost_usd}:${s.by_model[model].cost_usd}:${s.total_input_tokens}:${c.budgetSnapshot(d).used}:${c.costTimeline(d).current_run.total_usd}`); }
+const u = `${process.env.D}/unread`; mkdirSync(`${u}/metrics/efficiency`, { recursive: true }); [{ iteration: 1, model: "claude-opus-5-6", input_tokens: 1e6 }, { iteration: 2, tokens_measured: false }].forEach((r, i) => writeFileSync(`${u}/metrics/efficiency/iteration-${i + 1}.json`, JSON.stringify(r)));
+out.push(String(c.costSnapshot(u).estimated_cost_usd));
 console.log(out.join(" "));' 2>&1)"
-[ "$hub" = "4:4:1000000:4:4 null:null:1000000:null:null" ] && ok "models: the Hub's cost page prices from the same table, and a model with no row has its tokens and no dollars" || bad "models: hub gave [$hub]"
+[ "$hub" = "4:4:1000000:4:4 null:null:1000000:null:null null" ] && ok "models: the Hub's cost page prices from the same table, and a model with no row has its tokens and no dollars" || bad "models: hub gave [$hub]"
 thk="$(cd "$ROOT/loki-ts" && env -u ANTHROPIC_API_KEY -u LOKI_SDK_OAUTH_DEV -u LOKI_E10_MAX_COST_USD -u LOKI_DIR bun -e '
 const s = await import("./src/runner/sdk_invoker.ts"), out = []; let opts = null, body = null;
 s.__setToolLessQueryForTests(async function* ({ options }) { opts = options; yield { type: "result", subtype: "success", is_error: false, result: "x", total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } }; });

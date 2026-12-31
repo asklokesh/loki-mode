@@ -1,12 +1,10 @@
 // loki improve: why runs fail. Argument parsing, help, the `why` view of one run, and dispatch of every other subcommand to the module that owns it.
 // New file: no command owns cross-run failure cause (stats --outcomes owns numbers per run, lessons owns PR lessons). Read and advise only:
 // nothing here writes to a run folder, a receipt or an event log, and nothing changes a label, a check or a verdict.
-import { existsSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { dirname } from "node:path";
 import { plainLine } from "../engine10/output.ts";
 import { LAYER_PLAIN, type EvidenceRef, type StepBlame } from "../metrics/blame.ts";
-import { readRunDir, recordOf, type ImproveRecord, type LaneMain, type SkipReason } from "../metrics/improve.ts";
-import { latestRunId, runsRoot } from "./run_status.ts";
+import { readRunDir, recordOf, runsHere, type ImproveRecord, type LaneMain, type SkipReason } from "../metrics/improve.ts";
 
 export const IMPROVE_HELP = `Usage: loki improve [subcommand] [flags]
 
@@ -37,8 +35,6 @@ const SKIP_PLAIN: Readonly<Record<SkipReason, string>> = {
   no_event_log: "it has no event log", running: "it is still running", cancelled: "it was cancelled", refused: "Loki refused to start it",
   discarded: "it was discarded", unreadable: "its event log could not be read",
 };
-/** A run id that names one folder under the runs folder and nothing else. */
-const RUN_ARG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /** One printable line with no braces (they read as a record, not a sentence). */
 const say = (v: unknown, max = 300): string => plainLine(v, max).replace(/[{}]/g, (c) => (c === "{" ? "(" : ")"));
 const refText = (r: EvidenceRef): string => `${r.source === "event" ? `event ${r.seq} ${r.type}` : "receipt"} ${r.field} = ${JSON.stringify(r.value)}`;
@@ -98,12 +94,13 @@ async function runWhy(argv: readonly string[], repoDir: string, env: NodeJS.Proc
     else if (run === null) run = a;
     else { process.stderr.write("loki improve why: one run at a time\n"); return 2; }
   }
-  const root = runsRoot(env, repoDir);
   if (run === null) { process.stderr.write("loki improve why: name a run (or latest). Usage: loki improve why <run|latest>\n"); return 2; }
-  if (run === "latest" || run === "last") { const id = latestRunId(root); if (!id) { process.stdout.write("No runs in this repository yet.\n"); return 0; } run = id; }
-  if (!RUN_ARG.test(run) || !existsSync(join(root, run)) || !statSync(join(root, run)).isDirectory()) { process.stderr.write(`loki improve why: no run named ${say(run, 80)} in this repository\n`); return 2; }
-  const rec: ImproveRecord = recordOf(readRunDir(root, run));
-  if (rec.status !== "skipped") { const v = (await import("../metrics/improve_causes.ts")).viewRun(repoDir, root, run); rec.trust = v.trust; rec.facts = v.facts; }
+  const at = new Map(runsHere(repoDir, env).map((r) => [r.id, r.dir])); // the same list mark takes its latest from
+  if (run === "latest" || run === "last") { const id = [...at.keys()].at(-1); if (!id) { process.stdout.write("No runs in this repository yet.\n"); return 0; } run = id; }
+  const dir = at.get(run);
+  if (!dir) { process.stderr.write(`loki improve why: no run named ${say(run, 80)} in this repository\n`); return 2; }
+  const rec: ImproveRecord = recordOf(readRunDir(dirname(dir), run));
+  if (rec.status !== "skipped") { const v = (await import("../metrics/improve_causes.ts")).viewRun(repoDir, dirname(dir), run); rec.trust = v.trust; rec.facts = v.facts; }
   process.stdout.write(json ? JSON.stringify({ schema: "loki.improve.why/1", record: rec }, null, 2) + "\n" : renderWhy(rec, detail));
   return 0;
 }

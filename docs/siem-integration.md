@@ -13,6 +13,8 @@ loki audit stream add logs --to syslog+tls://logs.example.com:6514
 loki audit stream list
 ```
 
+For Splunk, the file must hold `Splunk <token>`; Loki sends it as the header value unchanged.
+
 Each record is one JSON object with the same fields: `type` (`run`, `action`, `policy` or `network`), `ts`, `org`, `id`, `actor`, `action`, `target`, `result`, `detail`,
 `repo`, `issue`, and for a run `started_by`, `session` (`attended`: a person at a terminal, `unattended` or `ci`), `trigger` (`cli`, `hub`, `queue`, `ci` or
 `github:<event>`), `login_kind` (`subscription`, `oauth_token`, `api_key`, `bedrock`, `vertex` or `foundry`, never a value), `runner`, `provider`, `model`,

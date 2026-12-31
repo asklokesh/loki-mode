@@ -1,8 +1,8 @@
 // New: a checkpoint is a git bundle of the work folder (runner/checkpoint.ts is the older state snapshot and cannot leave the machine).
 // Git runs through util/safe_git.ts: hooks off, no pager, no prompts, no repository-defined filter or textconv driver, no token. The bytes of a bundle are hostile input.
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { safeGit, safeGitEnv, safeGitSpawn } from "../../util/safe_git.ts";
 
@@ -89,6 +89,12 @@ export function importBundle(bytes: Uint8Array, o: { bareDir: string; alternates
   finally { rmSync(file, { force: true }); }
 }
 
+/** Removes the folders a deletion emptied: never the root, never through a link; rmdir refuses one that still holds anything. */
+function pruneEmptied(root: string, gone: string): void {
+  for (let dir = dirname(gone); dir !== root && holds(root, dir); dir = dirname(dir)) {
+    try { if (realpathSync(dir) !== join(realpathSync(root), relative(root, dir))) return; rmdirSync(dir); } catch { return; }
+  }
+}
 const badSegment = (s: string): boolean => s === "" || s === "." || s === ".." || s.toLowerCase().replace(/[ .]+$/, "") === ".git" || /^git~\d+$/i.test(s);
 /** The folder's files become the commit's tree. With from (the snapshot the work started at) only what changed between the two is written, so work done here in
  *  the meantime stays. keep: absolute paths that are never written or removed. HEAD, the branch and the index do not move. A .git path, a path that leaves the folder or a changed submodule pointer refuses the whole commit before anything is written. */
@@ -105,12 +111,12 @@ export function applyCommit(workDir: string, bareDir: string, commit: string, o:
       ch.push({ st: st!, mode: nm!, blob: ns!, path });
     }
     const root = resolve(workDir), inside = (p: string): boolean => { const r = resolve(root, p); return r === root || r.startsWith(root + sep); };
-    const plan: (() => void)[] = [], kept = (o.keep ?? []).map((p) => resolve(p));
+    const removals: (() => void)[] = [], plan: (() => void)[] = [], kept = (o.keep ?? []).map((p) => resolve(p));
     for (const c of ch) {
       const to = resolve(root, c.path);
       if (kept.some((k) => holds(k, to))) continue;
       if (!inside(c.path) || normalize(c.path).startsWith("..")) return { ok: false, why: `the checkpoint holds a path that leaves the folder (${c.path.slice(0, 80)}); it was not applied` };
-      if (c.st === "D") { plan.push(() => { try { if (!lstatSync(to).isDirectory()) unlinkSync(to); } catch { /* already gone */ } }); continue; }
+      if (c.st === "D") { removals.push(() => { try { if (lstatSync(to).isDirectory()) return; unlinkSync(to); } catch { return; /* already gone */ } pruneEmptied(root, to); }); continue; }
       if (!["100644", "100755", "120000"].includes(c.mode)) return { ok: false, why: `the checkpoint holds a file kind that is not allowed (${c.path.slice(0, 80)}); it was not applied` };
       const r = gs(bareDir, ["cat-file", "blob", c.blob]);
       if (r.status !== 0) return { ok: false, why: `a file of the checkpoint could not be read (${c.path.slice(0, 80)})` };
@@ -131,7 +137,7 @@ export function applyCommit(workDir: string, bareDir: string, commit: string, o:
         else writeFileSync(to, data, { mode: c.mode === "100755" ? 0o755 : 0o644 });
       });
     }
-    for (const p of plan) p();
+    for (const p of [...removals, ...plan]) p(); // removals first: a folder may turn into a file of the same name
     return { ok: true };
   } catch (e) { return { ok: false, why: `the checkpoint could not be applied: ${String((e as Error).message).split("\n")[0]}` }; }
 }

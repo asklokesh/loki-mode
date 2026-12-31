@@ -1969,6 +1969,8 @@ res("maintainer comment beats the sibling vote: no call, basis stays maintainer"
 process.env.LOKI_E10_PRECEDENT = "0";
 const vO = await voteOpenChoices(Q, { repoDir: PR }, stub("OPTION 2")), rO = one(Q, { repoDir: PR, votes: [1] })!;
 res("knob off: LOKI_E10_PRECEDENT=0 makes no call and adds no precedent even with a vote", calls === 0 && vO.length === 0 && rO.basis === "none" && !rO.precedent);
+process.env.LOKI_E10_PRECEDENT = " Off ";
+res("knob off: off, false and no opt out too, trimmed and in any case", (await voteOpenChoices(Q, { repoDir: PR }, stub("OPTION 2"))).length === 0 && !one(Q, { repoDir: PR, votes: [1] })!.precedent && ["FALSE", "no"].every((v) => { process.env.LOKI_E10_PRECEDENT = v; return !one(Q, { repoDir: PR, votes: [1] })!.precedent; }));
 delete process.env.LOKI_E10_PRECEDENT;
 const vF = await voteOpenChoices(Q, { repoDir: PR }, stub(null)), rF = one(Q, { repoDir: PR, votes: vF })!;
 res("failed or capped call: no vote, no precedent hint is emitted without a vote", calls === 1 && vF[0] === undefined && rF.basis === "none" && !rF.precedent && emitChoiceLines([rF]).length === 0);
@@ -2438,6 +2440,11 @@ writeFileSync(join(r, "go.mod"), "module example.com/app\n\ngo 1.21\n"); writeFi
 writeFileSync(join(r, "api/api_test.go"), "package api\n\nimport (\n\t\"encoding/json\"\n\t\"testing\"\n)\n"); writeFileSync(join(r, "tests/x_test.go"), "package tests\n\nimport \"example.com/app/pkg/util\"\n");
 const m = await tm.buildTestMap(r); console.log(["internal/json/enc.go", "pkg/util/u.go"].map((f) => f + "=" + (tm.impactedRefs(m, [f]).map((t) => t.path).join(",") || "-")).join(" "));' "$T" 2>&1)"
 [ "$GJ" = "internal/json/enc.go=- pkg/util/u.go=tests/x_test.go" ] && ok "go map: imports are keyed on the module import path (internal/json is not encoding/json)" || bad "go map (module path) gave: $GJ"
+PI="$(cd "$ROOT/loki-ts" && bun -e '
+const { importTargets } = await import("./src/features/dependents.ts");
+const t = importTargets("t.py", "from pkg import (\n    a,  # first (old)\n    b,\n)\nfrom pkg import \\\n    c\n");
+console.log(["pkg/a.py", "pkg/b.py", "pkg/c.py"].filter((f) => t.includes(f)).join(","));' 2>&1)"
+[ "$PI" = "pkg/a.py,pkg/b.py,pkg/c.py" ] && ok "python imports: a comment inside the parentheses and a backslash continuation hide no imported name" || bad "python imports gave: $PI"
 # EVIDENCE-PER-PACKAGE: a multi-module repo whose nested _examples/rest/go.mod sorts before every root file, with a Project Model naming both
 # packages (runner null, as discovery writes it): the root module keeps its go runner and its tests (go-chi/chi: the map read 0 tests).
 GE="$(cd "$ROOT/loki-ts" && bun -e '
@@ -2584,8 +2591,10 @@ o.push(wl.wallInstallReject(rr, task2, ["cargo"], false)("loki_wall_c.rs", wallN
 writeFileSync(join(rr, "src", "lib.rs"), "pub struct Counter { n: u32 }\nimpl Counter {\n    pub fn new(start: u32) -> Self { Counter { n: start } }\n    pub fn bump(&mut self, by: u32) { self.n += by; }\n}\n");
 o.push(wl.wallInstallReject(rr, task2, ["cargo"], true)("loki_wall_c.rs", wallNew) ? "changed=rejected" : "changed=kept");
 o.push(wl.wallInstallReject(rr, task2, ["cargo"], true)("loki_wall_c.rs", "fn t() { Counter::new(); }") ? "stale=rejected" : "stale=kept");
+writeFileSync(join(rr, "src", "pair.rs"), "pub struct Pair;\nimpl Pair {\n    pub fn open(url: &str, n: u32) -> Self { Pair }\n}\n"); // a "//" inside a string starts no comment
+o.push(cv.rustCallClash(rr, "loki_wall_p.rs", "fn t() {\n    let p = Pair::open(\"http://x\", 1);\n    assert_eq!(p.id(), \"a\");\n}\n", task2) ? "url=rejected" : "url=kept");
 console.log(o.join(" "));' "$T" 2>&1)"
-[ "$G" = "wrong=rejected same=kept x=kept brief=ok rs=rejected rsok=kept rsnamed=kept blackbox=ok otherpkg=vacuous before=kept changed=kept stale=rejected" ] \
+[ "$G" = "wrong=rejected same=kept x=kept brief=ok rs=rejected rsok=kept rsnamed=kept blackbox=ok otherpkg=vacuous before=kept changed=kept stale=rejected url=kept" ] \
     && ok "grounding: Go package clause and Rust constructor arity are checked against the repo, and the brief names the package and import path" || bad "grounding unit gave: $G"
 
 # go wall / rust wall: the same rejection on the real engine, end to end on the stub provider.
@@ -4137,6 +4146,9 @@ for (const k of process.argv[2]!.split(" ")) {
 console.log(out.join(" "));' "$DI" "$CELLS" 2>&1 | tail -1)"
 DI_WANT="guide:pass:100:0:0/0 cite:pass:100:0:0/0 ci:pass:100:0:0/0 script:pass:100:0:0/0 bare:not_run:000:1:0/1 off:pass:100:0:0/0 npmfresh:pass:100:0:0/0 npmhave:not_run:000:1:0/1 pyreq:pass:011:0:0/0 receipt:true baseline:false,0 pyproj:pass:011:0:0/0 pip311:pass:011:0:0/0 pyhave:not_run:001:1:0/1 keep:mine pyve:not_run:000:1:0/1 pynopip:not_run:001:1:0/1 pyfail:not_run:000:1:0/1 failnote:true pyverify:not_run:000:1:0/1 pyfailrec:not_run:001:0:0/1 rec:.venv/:0:0"
 [ "$DI_OUT" = "$DI_WANT" ] && ok "declared installs and intake venv: declared non-pip installs run, an invented one does not; an unlocked pip install gets a Loki-made .venv at intake and runs only through its python -m pip; an existing .venv or VIRTUAL_ENV is never replaced; no pip or a failed venv is skipped with the note; never outside intake; the receipt names it and it is the baseline ($DI_OUT)" || bad "declared installs and intake venv: got '$DI_OUT' want '$DI_WANT'"
+mkdir -p "$DI/spaced dir/.venv/bin" && printf '#!/bin/sh\nexit 0\n' > "$DI/spaced dir/.venv/bin/python" && chmod +x "$DI/spaced dir/.venv/bin/python"
+PV="$(cd "$ROOT/loki-ts" && timeout 60 bun -e 'const { pipInVenv } = await import("./src/project_model/install.ts"); const { spawnSync } = await import("node:child_process"); const c = pipInVenv("pip install -r r.txt", process.argv[1]); console.log(c ? spawnSync("bash", ["-c", c]).status : "null");' "$DI/spaced dir/.venv" 2>&1 | tail -1)"
+[ "$PV" = 0 ] && ok "intake venv: the pip command for a venv under a path with a space runs under bash -c" || bad "intake venv under a spaced path gave: $PV"
 
 # INSTALL-TOGETHER (install.ts prepareDeps, not yet run): packages in separate folders install side by side; nested ones, and unsure commands, one after the other; lines keep root order.
 IT="$T/inst-together"; rm -rf "$IT"; mkdir -p "$IT/bin" "$IT/side/a" "$IT/side/b" "$IT/nest/sub" "$IT/link/a" "$IT/link/b" "$IT/ws/a" "$IT/ws/b"
@@ -4210,6 +4222,10 @@ for (const k of ["jslock", "pyreq", "nodeps", "have", "linked"]) {
 console.log(out.join(" "));' "$DU" 2>&1 | tail -1)"
 DU_WANT="jslock:install:.=pass:1 pyreq:install:.=pass:1 nodeps:none:0 have:none:0 linked:none:0"
 [ "$DU_OUT" = "$DU_WANT" ] && ok "deps-unknown-model: with no Project Model, intake installs what a root manifest declares (a lockfile's install, requirements.txt through the intake .venv) once; a manifest declaring nothing, an installed checkout and a symlinked node_modules install nothing ($DU_OUT)" || bad "deps-unknown-model: got '$DU_OUT' want '$DU_WANT'"
+mkdir -p "$DU/uni/pkgé/node_modules/x" "$DU/uni/b"; for k in pkgé b; do printf '{"name":"c"}\n' > "$DU/uni/$k/package.json"; done; printf 'node_modules\n' > "$DU/uni/.gitignore"
+(cd "$DU/uni" && git init -q -b main && git add -- . && git -c user.name=e2e -c user.email=e2e@example.invalid commit -q -m base)
+AR="$(cd "$ROOT/loki-ts" && timeout 60 bun -e 'const { absentDepRoots } = await import("./src/project_model/install.ts"); const m = { known: () => true, packages: () => [{ root: "pkgé" }, { root: "b" }], installFor: (r: string) => ({ cmd: "npm ci", cwd: r, cite: [r + "/package.json"] }) }; console.log(absentDepRoots(process.argv[1], m as never).join(","));' "$DU/uni" 2>&1 | tail -1)"
+[ "$AR" = b ] && ok "absent deps: a package folder with a non-ASCII name that holds node_modules is not listed as absent" || bad "absent deps under a non-ASCII folder gave: $AR"
 
 # G2 ENV-GUARD, lint (rule 22, real pytest, fake uv on PATH): a uv project (uv.lock) whose uv ignores UV_PROJECT_ENVIRONMENT, so the lint Loki chose (`uv run -- ruff`) creates a
 # .venv in the checkout, as `uv run ruff` did on hm155462; the tests run through the same uv on the real pytest. The .venv is Loki's own change: the guard removes it, the receipt carries "Loki's own command changed the environment" under N/A, no hold, and the Python fix stays VERIFIED. Plant 253g: guardEnv returns run() unguarded
@@ -5750,6 +5766,26 @@ res("SCOPE two packages with one name are told apart by their directory", e.run.
 const f = ps.scopedSuites(specs, ["packages/types/src/t.ts"], (r: string) => (r === "packages/app" ? ["packages/types"] : dependsOn(r)), ["packages/types", ...specs.map((x) => x.cwd)]);
 res("SCOPE a change in a package with no test command still runs the suites of the packages that depend on it", names(f.run) === "app,ui" && f.skipped.length === 4);
 res("SCOPE the not-run note is an n/a note that names the package, its command and the reason", ps.naNote(ps.scopedOutNote(specs[4])) && ps.scopedOutNote(specs[4]).includes("full suite: slow") && ps.scopedOutNote(specs[4]).includes("(cd packages/slow && bun test)") && /not run: .*no changed file/.test(ps.scopedOutNote(specs[4])));
+// ---- no root package; twin names; the cached model and the tracked list
+res("SCOPE with no root package a changed source file no package holds runs every suite, a README none", ps.scopedSuites(specs, ["shared/util.py"], dependsOn).run.length === 6 && ps.scopedSuites(specs, ["README.md"], dependsOn).run.length === 0);
+const pk2 = [{ name: "opencode", root: "." }, { name: "opencode", root: "packages/cli" }, { name: "solo", root: "packages/solo" }];
+res("SCOPE two packages with one name get distinct check names, a unique name is unchanged", pk2.map((p) => ps.suiteName(pk2, p)).join("|") === "full suite: opencode@.|full suite: opencode@packages/cli|full suite: solo");
+{
+  const rs = await import(root + "/loki-ts/src/project_model/resolve.ts"), gt = await import(root + "/loki-ts/src/project_model/gather.ts");
+  const M = T + "/rw-model"; rmSync(M, { recursive: true, force: true }); mkdirSync(M + "/.loki", { recursive: true }); writeFileSync(M + "/go.mod", "module x\n");
+  writeFileSync(M + "/.loki/project.json", JSON.stringify({ schema: "loki.v10.project/1", status: "ok", workspaceKind: "single", workspaceCite: ["go.mod"], fingerprintFiles: ["go.mod"], packages: [{ name: "x", root: ".", runner: null, commands: { test: null, lint: null, build: null, start: null }, ui: { present: false, boot: null, cite: [] }, cite: ["go.mod"] }] }));
+  res("MODEL a hand-written .loki/project.json with status ok and no key is read", rs.loadProjectApi(M, {})?.packages()[0]?.name === "x");
+  execFileSync("git", ["init", "-q", M]);
+  const blob = execFileSync("git", ["-C", M, "hash-object", "-w", "--stdin"], { input: "x\n", encoding: "utf8" }).trim();
+  const paths = [...Array.from({ length: 20_001 }, (_, i) => `a/b/c/f${i}`), "z/package.json"];
+  execFileSync("git", ["-C", M, "update-index", "--index-info"], { input: paths.map((f) => `100644 ${blob}\t${f}\n`).join("") });
+  res("MODEL more deep files than the list cap do not crowd out a later shallow package", gt.shallowDirs(M).includes("z"));
+}
+{
+  const twin = [{ name: "opencode", root: ".", commands: { test: { cmd: "bun test", cwd: "." } } }, { name: "opencode", root: "packages/cli", commands: { test: { cmd: "bun test", cwd: "packages/cli" } } }];
+  const api = { packages: () => twin, packageOf: (f: string) => twin[f.startsWith("packages/cli/") ? 1 : 0] } as never;
+  res("SCOPE a test file of a same-named package is looked up under the suite name its base record has", ps.suiteOfPath(api, "packages/cli/a.test.ts") === "full suite: opencode@packages/cli" && ps.suiteOfPath(api, "a.test.ts") === "full suite: opencode@.");
+}
 // ---- #805: a workspace whose root test script tests every package with one command: the command is told which packages, and the receipt lists the ones left out
 {
   const W = T + "/rw805", w = (f: string, t: string) => { mkdirSync(W + "/" + f.slice(0, f.lastIndexOf("/") + 1), { recursive: true }); writeFileSync(W + "/" + f, t); };
@@ -5839,7 +5875,7 @@ res("BUDGET a suite's timeout is the time left of the stage, at most 300 s with 
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/rw01.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "rw01 unit script crashed or exited non-zero: $(printf '%s\n' "$out" | tail -3)"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 42 ] || bad "rw01 unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 42"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 47 ] || bad "rw01 unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 47"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"

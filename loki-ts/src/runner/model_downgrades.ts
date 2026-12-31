@@ -1,6 +1,6 @@
 // EL-W0-06 (D86, FC-04, L1/L7): every model pin weaker than the run's default is a downgrade. They are printed on the
 // engine10 start line and recorded on run.started (key only when non-empty, so receipt hashes stay stable).
-import { planMode, resolveModelAlias, wallEnabled, wallModel, wallPinModel } from "../engine10/sizing.ts";
+import { planMode, wallEnabled, wallModel, wallPinModel } from "../engine10/sizing.ts";
 import { PROVIDER_DEFAULT_MODEL } from "../util/claude_model.ts";
 export interface ModelDowngrade { stage: string; model: string; reason: string }
 const weak = (m: string | undefined): m is string => !!m && /sonnet|haiku/i.test(m);

@@ -4,7 +4,7 @@ import { byName } from "../lib/wide";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { sendJson } from "../api";
 import { getExpected } from "../lib/expected";
-import { bookHtml, chaptersOf, decideEdit, editSection, getBook, introOf, planBook, proseOf, readerChapters, sourcesOf, takeOverBook, writeBook, type BookAnswer, type BookChapter, type BookPlan } from "../lib/book";
+import { bookHtml, chaptersOf, decideEdit, editSection, getBook, introOf, planBook, proseOf, readerChapters, sourcesOf, takeOverBook, writeBook, writtenSay, type BookAnswer, type BookChapter, type BookPlan } from "../lib/book";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { Button, CopyButton, Field, FoldLine, Select, TextArea, type AboutLineProps } from "./Controls";
 import { CouldNotRead } from "./Holes";
@@ -278,7 +278,7 @@ function Chapter({ chapter }: { chapter: BookChapter }) {
   );
 }
 
-function Reading({ book, chapters, repo, problem }: { book: BookAnswer; chapters: BookChapter[]; repo: string; problem: string | null }) {
+function Reading({ book, chapters, repo, problem }: { book: Answer; chapters: BookChapter[]; repo: string; problem: string | null }) {
   return (
     <section className="lk-book" aria-label="Guide">
       <div className="lk-book-acts">
@@ -289,7 +289,7 @@ function Reading({ book, chapters, repo, problem }: { book: BookAnswer; chapters
       </div>
       {problem ? <p className="lk-quiet" role="status">{problem}</p> : null}
       <h2>Guide to {repo.split("/").pop()}</h2>
-      {book.made_at ? <p className="lk-f2">Written <Time at={book.made_at} /></p> : null}
+      {book.made_at ? <p className="lk-f2">{writtenSay(book.made_at)}</p> : null}
       <nav className="lk-book-toc" aria-label="Contents">
         <h3>Contents</h3>
         <ol>{chapters.map((c) => <li key={c.key}><a className="lk-tap" href={withQuery(href.repo(repo, "guide"), { read: c.key })}>{c.title}</a></li>)}</ol>
@@ -297,6 +297,7 @@ function Reading({ book, chapters, repo, problem }: { book: BookAnswer; chapters
       {chapters.map((c) => (
         <div key={c.key}>
           <h2 id={`book-${c.key}`}>{c.title}</h2>
+          {book.older?.some((o) => o.key === c.key) ? <p className="lk-f2"><strong>{c.title} is older than the code.</strong></p> : null}
           <Chapter chapter={c} />
         </div>
       ))}

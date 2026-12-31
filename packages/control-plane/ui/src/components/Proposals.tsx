@@ -340,12 +340,15 @@ function Sources({ repos }: { repos: string[] }) {
   const [repo, setRepo] = useState("");
   const [label, setLabel] = useState("");
   const [rule, setRule] = useState("");
+  const [replacing, setReplacing] = useState(false);
   const load = useCallback(() => { getSources().then((d) => { setData(d); setErr(null); }).catch((e: unknown) => setErr(msg(e))); }, []);
   useEffect(load, [load]);
   const run = (p: Promise<SourcesAnswer>, then?: () => void): void => { p.then((d) => { setData(d); setErr(null); then?.(); }).catch((e: unknown) => setErr(msg(e))); };
   if (!data) return err ? <Unread what="The signal sources could not be read." details={err} retry={load} /> : <Loading what="Reading the signal sources" />;
   const remove = (s: SignalSourceRow): void => run(removeSource(s.id), () => toast({ text: `Removed ${s.name}.`, undo: () => run(putSource({ kind: s.kind, name: s.name, secret_ref: s.secret_ref ?? "", ...(s.repo ? { repo: s.repo } : {}), ...(s.label ? { label: s.label } : {}), ...(s.rule ? { rule: s.rule } : {}) })) }));
   const add = (): void => run(putSource({ kind, name, ...(secret ? { secret } : { secret_ref: ref }), ...(repo ? { repo } : {}), ...(kind === "github" ? { label } : {}), ...(kind === "rule" ? { rule: rule.trim() } : {}) }), () => { setName(""); setSecret(""); setRef(""); setRepo(""); setLabel(""); setRule(""); });
+  // saving under a name in use replaces that source: its sender, secret and settings
+  const taken = data.sources.some((s) => !s.removed && s.name === name.trim());
   return (
     <>
       <p>{data.say}</p>
@@ -370,7 +373,8 @@ function Sources({ repos }: { repos: string[] }) {
         </details>
         <Field label={kind === "github" ? "Repository" : "Repository these signals are about (optional)"}>{(f) => <Select id={f.id} label={kind === "github" ? "Repository" : "Repository these signals are about (optional)"} value={repo} placeholder="Choose a repository" onChange={setRepo} options={[{ value: "", label: kind === "github" ? "Choose a repository" : "No repository" }, ...repos.map((r) => ({ value: r, label: r }))]} />}</Field>
         {kind === "github" ? <TextField label="Label" kind="code" value={label} onChange={(e) => setLabel(e.target.value)} /> : null}
-        <Button kind="main" disabled={!kind || !name || (!secret && !ref) || (kind === "github" && (!repo || !label)) || (kind === "rule" && !rule.trim())} onClick={add}>Add source</Button>
+        {replacing ? <ConfirmDialog title={`Replace ${name.trim()}?`} say={`A source named ${name.trim()} exists. Saving replaces its sender, secret and settings. Its address stays the same.`} verb="Replace source" onClose={() => setReplacing(false)} onConfirm={() => { setReplacing(false); add(); }} /> : null}
+        <Button kind="main" disabled={!kind || !name || (!secret && !ref) || (kind === "github" && (!repo || !label)) || (kind === "rule" && !rule.trim())} onClick={() => (taken ? setReplacing(true) : add())}>Add source</Button>
       </div> : null}
     </>
   );
@@ -383,6 +387,7 @@ export function SignalDoor() {
       {err ? (isOff(err) ? <p>{err}</p> : <Unread what="The signals could not be read." details={err} retry={load} />) : !data ? <Loading what="Reading the signals" /> : <>
         <Sources repos={data.repos} />
         <p>Any other sender: send a JSON array or CSV with id, source, customer, text, count and at to <code className="lk-long">{data.address}</code> with an intake token.</p>
+        {data.recent.length && (data.recent_total ?? 0) > data.recent.length ? <p>Showing {data.recent.length} of {data.recent_total} signals, newest first.</p> : null}
         {data.recent.length ? <ul>{data.recent.map((s) => (
           <li key={s.id}><Tag>{s.mark === "stand-in" ? "test copy, not run" : "real"}</Tag> {s.source}{s.customer ? `, ${s.customer}` : ""}: {s.text} <Time at={s.at} /></li>
         ))}</ul> : <Empty small title="Nothing received yet">The last signals will be listed here.</Empty>}

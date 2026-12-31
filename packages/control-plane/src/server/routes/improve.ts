@@ -32,6 +32,7 @@ import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { allowAlone, aloneState, takeBackAlone } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
 import { caseOf, type EvalCase } from "../../../../../loki-ts/src/commands/review_eval.ts";
+import { missRows } from "../../../../../loki-ts/src/commands/review_misses.ts";
 import { recordDir, repoId, writeAtomic } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { approvalOn, approvedOnBase, approveLesson, END_HELP, learnFromPr, lessonStanding, parseEnd, loadDropped, loadDroppedNotes, loadLessons, removeLesson, restoreLesson, takeBackApproval, textSha, type ApprovalSaid, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
 import { stoppedFor } from "../stopper.ts";
@@ -59,6 +60,7 @@ export interface LearningIo {
   cardParts: (repoDir: string) => Promise<CardParts | null>;
   peopleRecord: (p: CardParts) => Promise<unknown>;
   learn: (repoDir: string, pr: string) => Promise<LearnResult>;
+  missRows: typeof missRows;
 }
 /** The one seam between these routes and loki-ts, so a test can stand in for it. */
 export const learningIo: LearningIo = {
@@ -69,6 +71,7 @@ export const learningIo: LearningIo = {
   takeBackAlone: (d, kind, a) => takeBackAlone(d, kind, a),
   cardParts: (d) => cardParts(d),
   peopleRecord: async (p) => peopleRecord(p),
+  missRows: (d) => missRows(d),
   learn: (d, pr) => learnFromPr(d, pr),
 };
 
@@ -594,6 +597,10 @@ function offlineRead(ctx: RouteCtx, c: Context): Response {
   return c.json({ state: held ? "held" : observations.length ? "observed" : "pending", observations }, 200, headers);
 }
 
+type Found = Awaited<ReturnType<typeof missRows>>;
+type Misses = Exclude<Found, { error: string }> | { say: string };
+const missesUnread = (e: unknown): string => `The bug fixes of this repository could not be read: ${why(e)}`;
+
 /** The /v1/learning routes. */
 function mountLearning(ctx: RouteCtx): void {
   const sqlite = ctx.sqlite ?? ctx.db.$client;
@@ -642,7 +649,13 @@ function mountLearning(ctx: RouteCtx): void {
     // letting a kind merge without a reviewer is an administrator's; taking it back is not
     const admin = !a || a.kind === "owner" || a.scopes.includes("org:admin");
     if (can_act && !admin && alone) alone = { ...alone, kinds: alone.kinds.map((x) => (x.can.includes("allow") ? { ...x, can: x.can.filter((w) => w !== "allow"), say: `${x.say ?? ""} An administrator can allow it.`.trim() } : x)) };
-    return c.json({ repo, local: true, loop, alone, people, can_act, ...reviews, ...said });
+    // each bug fix, the change that let the bug in and what its checks did: read only, so a viewer gets it too
+    let misses: Misses;
+    try {
+      const got = await learningIo.missRows(dir);
+      misses = "error" in got ? { say: missesUnread(got.error) } : { complete: got.complete, rows: got.rows.map((r) => ({ ...r, say: cleanQuoted(r.say, 600), checks: r.checks.map((x) => ({ ...x, why: cleanQuoted(x.why, 600) })) })) };
+    } catch (e) { misses = { say: missesUnread(e) }; }
+    return c.json({ repo, local: true, loop, alone, people, can_act, misses, ...reviews, ...said });
   });
 
   /** One act: the guards in order, the function, and one audit row whatever the answer. */

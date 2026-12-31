@@ -14,7 +14,7 @@ inputs:
     required: false
     default: 'false'
   verbose:
-    description: 'Show detailed output per gate'
+    description: 'Accepted for compatibility; has no effect'
     required: false
     default: 'false'
 
@@ -38,8 +38,5 @@ runs:
         ARGS="${{ inputs.directory }}"
         if [ "${{ inputs.json }}" = "true" ]; then
           ARGS="$ARGS --json"
-        fi
-        if [ "${{ inputs.verbose }}" = "true" ]; then
-          ARGS="$ARGS --verbose"
         fi
         loki review $ARGS

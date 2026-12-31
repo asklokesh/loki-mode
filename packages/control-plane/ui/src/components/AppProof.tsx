@@ -21,7 +21,10 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, canShar
   const p = a.proof;
   // the page outlives the run's folder and a proof that no longer holds: it can always be read and taken down
   const down = a.page && canShare ? <Button kind="harm" disabled={busy} onClick={onUnshare}>Take it down</Button> : null;
-  const open = a.page ? <Button href={`${origin}${a.page.path}`} target="_blank" rel="noopener noreferrer" icon="ext">Open the page</Button> : null;
+  // the address of a page whose run is marked not trusted answers 404, so nothing offers it
+  const withheld = !!a.page?.withheld;
+  const hidden = "The page made earlier is not shown, because its run is marked as not trusted.";
+  const open = a.page && !withheld ? <Button href={`${origin}${a.page.path}`} target="_blank" rel="noopener noreferrer" icon="ext">Open the page</Button> : null;
   const result = msg ? <p ref={said} tabIndex={-1} className={msg.bad ? "lk-text" : "lk-f2 lk-text"} role="status">{msg.bad ? <Note tone="bad">{msg.t}</Note> : msg.t}</p> : null;
   const start = !!check?.can?.includes("start");
   // a check nobody can start here, and that never ran, is nothing to act on: no line for it
@@ -36,7 +39,7 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, canShar
     </div>
   ) : null;
   if (!p) {
-    const page = a.page || msg ? <div className="lk-sect"><h2>A page anyone can read</h2>{a.page ? <p className="lk-text">The proof this page was made from is not on this computer any more. Whoever has its address can still read it, with no sign-in.</p> : null}{a.page ? <div className="lk-line">{open}{down}</div> : null}{result}</div> : null;
+    const page = a.page || msg ? <div className="lk-sect"><h2>A page anyone can read</h2>{a.page ? <p className="lk-text">{withheld ? hidden : "The proof this page was made from is not on this computer any more. Whoever has its address can still read it, with no sign-in."}</p> : null}{a.page ? <div className="lk-line">{open}{down}</div> : null}{result}</div> : null;
     return checking || page ? <>{checking}{page}</> : null;
   }
   const shown = p.lines.filter((l) => l.state === "shown").length;
@@ -60,16 +63,16 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, canShar
       ) : null}
       <div className="lk-sect">
         <h2>A page anyone can read</h2>
-        {a.problem ? <><p className="lk-text">No page can be made from this proof, because it cannot be relied on: {a.problem}.</p>{a.page ? <><p className="lk-text">A page made earlier is still there. Whoever has its address can read it.</p><div className="lk-line">{open}{down}</div></> : null}</> : <>
-          {a.page ? <p className="lk-text">{other ? "The page shows another run of this app." : old ? "The page shows an earlier result of this run. Whoever has its address can read it, with no sign-in." : "The page is there. Whoever has its address can read it, with no sign-in."}</p>
+        {a.problem ? <><p className="lk-text">No page can be made from this proof, because it cannot be relied on: {a.problem}.</p>{a.page ? <><p className="lk-text">{withheld ? hidden : "A page made earlier is still there. Whoever has its address can read it."}</p><div className="lk-line">{open}{down}</div></> : null}</> : <>
+          {a.page ? <p className="lk-text">{withheld ? hidden : other ? "The page shows another run of this app." : old ? "The page shows an earlier result of this run. Whoever has its address can read it, with no sign-in." : "The page is there. Whoever has its address can read it, with no sign-in."}</p>
             : <p className="lk-text">It shows each line, what the check saw, the result here and on the live link, and the label. Secrets and paths of this computer are taken out. Whoever has its address can read it, with no sign-in.</p>}
-          {a.page && a.reach === "this_computer" ? <p className="lk-text">This Hub answers on this computer only. To show the page to somebody else, save it and send them the file.</p> : null}
+          {a.page && !withheld && a.reach === "this_computer" ? <p className="lk-text">This Hub answers on this computer only. To show the page to somebody else, save it and send them the file.</p> : null}
           {canShare && a.videos > 0 && (!a.page || old || !a.page.videos) ? (
             <Checkbox label={`Put the ${a.videos === 1 ? "video" : `${a.videos} videos`} on the page. Loki cannot check what is on screen in a video, so watch ${a.videos === 1 ? "it" : "them"} first.`} checked={videos} onChange={setVideos} />
           ) : null}
           <div className="lk-line">
             {open}
-            {a.page ? <a className="lk-btn" href={`${origin}${a.page.path}?save=1`} download>Save it as a file</a> : null}
+            {a.page && !withheld ? <a className="lk-btn" href={`${origin}${a.page.path}?save=1`} download>Save it as a file</a> : null}
             {canShare && (!a.page || old || (a.videos > 0 && videos && !a.page.videos)) ? <Button busy={busy} onClick={() => onShare(videos)}>{busy ? "Making the page" : a.page ? "Put this run on the page" : "Make the page"}</Button> : null}
             {down}
           </div>

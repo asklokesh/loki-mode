@@ -336,6 +336,9 @@ out.rules = ["read the whole function", "sibling branches", "fix the issue prefe
 { const cx = await import(join(SRC, "e10ext/context.ts")), line = String(cx.STASH_RULE ?? ""), ty = cx;
   out.stash_rule = [FIXED_RULES.split("\n").includes(line) && line.startsWith("- "), /never .*git stash/i.test(line), line.includes("stopped"), line.includes("git diff") && line.includes("git show HEAD:<file>") && line.includes("temporary copy"), cx.FIXED_RULES_DOC_V139.includes(line), !cx.LEGACY_FIXED_RULES.includes("stash"), ty.issueRules(FIXED_RULES).includes(line) && ty.issueRules(FIXED_RULES).endsWith(ty.ISSUE_FINISH_LINE), FIXED_RULES.endsWith(ty.FINISH_LINE)].map((b) => (b ? "y" : "n")).join(""); }
 // STASH-GUARD end
+// a comment line before [tool.towncrier] keeps `directory`; with no `directory` the path comes from package_dir and package
+out.rn_tc_comment = releaseNoteBrief(mk("tc-comment", { "towncrier.toml": '# release notes\n[tool.towncrier]\ndirectory = "docs/news"\n', "docs/news/12.bugfix.md": "z" }), []);
+out.rn_tc_package = releaseNoteBrief(mk("tc-package", { "pyproject.toml": '[tool.towncrier]\npackage = "pkg"\npackage_dir = "src"\n', "src/pkg/newsfragments/7.feature.rst": "z" }), []);
 // L3 fragment writer: deterministic release-note fragment from the repo's own convention (LOKI_E10_SCAFFOLD).
 const { writeReleaseNoteFragment: wf, summaryNote, fragmentWriterOn, fragmentNoticeLine } = await import(join(SRC, "project_model/conventions.ts"));
 const { readFileSync: rf, existsSync: ex, readdirSync: rd } = await import("node:fs");
@@ -349,6 +352,12 @@ out.fw_body = t1.endsWith("Fix wrong total when the invoice has no lines. The to
 out.fw_validated = r1.validated;
 const w1q = mk("w1q", csFiles({ ".changeset/old.md": "---\n'@acme/core': patch\n---\n\nOlder fix.\n" })), r1q = wf(w1q, ["packages/core/src/a.ts"], TITLE, "", { tools: false }) as { path?: string };
 out.fw_quote = r1q.path && rf(join(w1q, r1q.path), "utf8").startsWith("---\n'@acme/core': patch") ? "ok" : "bad";
+// pnpm workspace list items may be unindented, with LF or CRLF line ends
+for (const [k, nl] of [["fw_pnpm", "\n"], ["fw_pnpm_crlf", "\r\n"]] as const) {
+  const d = mk(k, csFiles({ "package.json": '{"name":"root","private":true}', "pnpm-workspace.yaml": ["packages:", "- 'packages/*'", ""].join(nl) }));
+  const r = wf(d, ["packages/core/src/a.ts"], TITLE, SUMMARY, { tools: false }) as { path?: string; skipped?: string };
+  out[k] = r.path && rf(join(d, r.path), "utf8").startsWith('---\n"@acme/core": patch') ? "ok" : `bad:${r.path ?? r.skipped}`;
+}
 const skip = (name: string, repo: string, files: string[], task = TITLE, sum = SUMMARY) => { const r = wf(repo, files, task, sum, { tools: false }) as { skipped?: string; path?: string }; return r.skipped ? "skipped" : `wrote:${r.path}`; };
 out.fw_no_task = ((read) => [read("not_wanted"), read("wanted")].map((r) => (r.skipped ? "skipped" : "wrote")).join(","))((value: string) => wf(mk(`w2-${value}`, csFiles()), ["packages/core/src/a.ts"], TITLE, SUMMARY, { tools: false, reading: { changelog: { value, quote: "the changelog" } } } as never) as { skipped?: string });
 out.fw_has_frag = skip("b", mk("w3", csFiles({ ".changeset/mine.md": "---\n'@acme/core': patch\n---\n\nx\n" })), ["packages/core/src/a.ts", ".changeset/mine.md"]);
@@ -491,6 +500,15 @@ const tw = (repo: string, task: string, files = ["pkg/mod.py"]) => wf(repo, file
     out.tg_none = String(await sr.guardReviewTurn(tb.d, tb.base, ts.snapshotDiff(tb.d, tb.base), () => [{ path: "tests/t_a.txt" }], runT(tb.d)));
     out.tg_note = sr.turnGuardNote(g1 ?? undefined).join("").startsWith("review turn reverted: tests/t_a.txt passed before the turn and failed after it") && sr.turnGuardNote(g2 ?? undefined).length === 0 ? "yes" : "no";
     out.tg_knob = [sr.reviewTurnGuardOn({}), sr.reviewTurnGuardOn({ LOKI_E10_REVIEW_TURN_GUARD: "1" })].join(",");
+    // a nested repository is its own entry (not a crash): a change in it is seen, and a restore that would have to write it throws
+    try { const tn = repo("ts-nested", { "lib.txt": "1\n" }), nest = join(tn.d, "vendor"); mkdirSync(nest);
+      const gn = (...a: string[]) => ex2("git", ["-C", nest, "-c", "user.name=n", "-c", "user.email=n@example.invalid", ...a], { stdio: "pipe" });
+      const clean = ts.snapshotDiff(tn.d, tn.base); gn("init", "-q"); writeFileSync(join(nest, "a.txt"), "a\n"); gn("add", "-A"); gn("commit", "-q", "-m", "n");
+      const one = ts.snapshotDiff(tn.d, tn.base); ts.applyDiff(tn.d, one); writeFileSync(join(nest, "a.txt"), "b\n"); const two = ts.snapshotDiff(tn.d, tn.base);
+      ts.applyDiff(tn.d, [{ path: "vendor/", kind: "delete" }]); // git's listing of it: left in place
+      let kept = "restored"; try { sr.restoreTurnPaths(tn.d, tn.base, clean, sr.turnChangedPaths(clean, two)); } catch { kept = "threw"; }
+      out.ts_nested = `${one.map((e: { kind: string; path: string }) => `${e.kind}:${e.path}`)}|${sr.turnChangedPaths(one, two)}|${kept}|${rd(nest, "a.txt").trim()}`;
+    } catch (e) { out.ts_nested = (e as Error).message; }
   }
   const src = (f: string) => rf(join(SRC, f), "utf8");
   out.sr_wired = src("engine10/stages/implement.ts").includes("if (selfReviewWanted(before, mode)) { const fin = verifiedFinishOn() ? verifiedFinishBrief(ctx.repoDir, ctx.baseSha, before, task) : null, preTurn = fin || reviewTurnGuardOn() ? snapshotDiff(ctx.repoDir, ctx.baseSha) : null; const r = fin ? await runVerifiedFinish(") && src("engine10/stages/implement.ts").includes(": await resumeForSelfReview(") && src("engine10/stages/implement.ts").includes("guard = preTurn && !signal.aborted ? await reviewTurnGuard(ctx, preTurn,") && src("engine10/stages/implement.ts").includes("if (!guard?.reverted && !r.session.killed") && src("engine10/stages/seal.ts").includes("for (const n of turnGuardNote(") && src("engine10/stages/implement.ts").includes("...(selfReview ? { self_review: selfReview } : {}),") && src("util/conflict_resume.ts").includes('resumeWith(ctx, { ...first, maxTurns }, firstSession, brief, "-rv")') && src("engine10/stages/seal.ts").includes("...selfReviewReceiptBlock(o.implement)") ? "yes" : "no"; }
@@ -536,6 +554,11 @@ const tw = (repo: string, task: string, files = ["pkg/mod.py"]) => wf(repo, file
   const d2 = repo("de-2", { ...RULE, "lib/rules/color/README.md": "# color\n\nFlags named colors.\n" }); writeFileSync(join(d2.d, "lib/rules/color/index.mjs"), "export const secondary = { ignore: ['inside-function'], ignoreProperties: [], ignoreFunctions: [] };\nexport function check(o) { return optionsMatches(o, 'ignoreFunctions'); }\n");
   out.de_not_enumerating = one(d2, "docs");
   out.de_off = one(d1, "docs", "Add an option", { LOKI_E10_DOC_ENUM: "0" });
+  // non-ASCII paths: the base tree listings and the sibling search read real names, not git's quoted escapes
+  const cls = (n: string) => `class ${n}:\n    def __deepcopy__(self, memo):\n        return None\n`;
+  const u = repo("de-utf8", { ...Object.fromEntries(Object.entries(RULE).map(([f, t]) => [f.replace("color", "coulé"), t])), "pkg/main.py": cls("Base"), "pkg/racíne.py": cls("Root") });
+  writeFileSync(join(u.d, "lib/rules/coulé/index.mjs"), "export const secondary = { ignore: ['inside-function'], ignoreProperties: [], ignoreFunctions: [] };\n"); writeFileSync(join(u.d, "lib/rules/coulé/extra.mjs"), "export const n = 1;\n"); writeFileSync(join(u.d, "pkg/main.py"), cls("Base").replace("None", "self"));
+  out.de_utf8 = `${one(u, "docs").split(":")[0]},${one(u, "stray_files").split(":")[0]},${sr.siblingDefinitions(u.d, u.base, sr.treeStaged(u.d, u.base)).join(";")}`;
   // WC: the stated cases go to the Wall as required cases, with a fire-marker file; once the Wall wrote tests, the cases item reads auto, not a token match
   const TT = "# Negative defaults fail\n\n```\nparse_default('-1')\n```\n\nError: Found `-`.\n\nSimilar error when wrapping it in `{-1}`.\n";
   const rd = join(T, "wc-run"); mkdirSync(rd, { recursive: true });
@@ -584,6 +607,7 @@ const w17 = mk("w17", tcFiles()); const r17 = tw(w17, "Fix crash when the cache 
 out.tc_path = r17.path ?? `skipped:${r17.skipped}`; out.tc_text = r17.path ? rf(join(w17, r17.path), "utf8") : "";
 process.env.LOKI_E10_TOWNCRIER_NEW_ORPHAN = "0"; out.tc_no_issue = tw(mk("w18", tcFiles()), "Fix crash when the cache is empty").skipped ? "skipped" : "wrote"; delete process.env.LOKI_E10_TOWNCRIER_NEW_ORPHAN;
 out.tn_first_orphan = tw(mk("w18n", tcFiles()), "Fix crash when the cache is empty").path ?? "skipped";
+out.tn_mention = tw(mk("w18m", tcFiles()), "Fix crash when the cache is empty\n\nThe earlier attempt is described elsewhere, see #120.").path ?? "skipped";
 out.tn_disabled = tw(mk("w18d", tcFiles({ "pyproject.toml": "[tool.towncrier]\ndirectory = \"changes\"\norphan_prefix = \"\"\n" })), "Fix crash when the cache is empty").path ?? "skipped";
 out.tc_unclear = tw(mk("w19", tcFiles()), "Rework the cache layout for clarity (#43)").skipped ? "skipped" : "wrote";
 out.tc_dup = tw(mk("w20", tcFiles({ "changes/42.bugfix.rst": "Old.\n" })), "Fix crash when the cache is empty (#42)").skipped ? "skipped" : "wrote";
@@ -739,6 +763,8 @@ rn rn_changeset 'newest example: .changeset/new-fix.md' "L3 changeset: newest ex
 rn rn_changeset_root '"rootpkg": patch' "L3 changeset: no relevant file falls back to the root package name"
 rn rn_towncrier 'towncrier, docs/news/' "L3 towncrier: directory key read from [tool.towncrier]"
 rn rn_towncrier 'docs/news/12.bugfix.md' "L3 towncrier: example fragment named"
+rn rn_tc_comment 'towncrier, docs/news/' "L3 towncrier: a comment before [tool.towncrier] in towncrier.toml keeps the directory key"
+rn rn_tc_package 'towncrier, src/pkg/newsfragments/' "L3 towncrier: with no directory key the path is <package_dir>/<package>/newsfragments"
 rn rn_changelogd 'changelog.d/20240101_fix.md' "L3 changelog.d detected"
 rn rn_newsfrag 'newsfragments/7.feature.rst' "L3 newsfragments detected"
 rn rn_changie '.changes/unreleased/Fixed-1.yaml' "L3 changie .changes/unreleased detected"
@@ -780,6 +806,8 @@ eqv fw_path ".changeset/fix-wrong-total-when-the-invoice.md" "FW changeset: a fr
 eqv fw_front ok "FW changeset: front matter names the workspace package of the changed file (not the private root), double quotes as in the newest example"
 eqv fw_body ok "FW changeset: body is the title plus one maintainer-style sentence from the implement summary"
 eqv fw_quote ok "FW changeset: a single-quoted example gives a single-quoted fragment"
+eqv fw_pnpm ok "FW pnpm: an unindented packages list in pnpm-workspace.yaml names the changed package"
+eqv fw_pnpm_crlf ok "FW pnpm: the same list with CRLF line ends"
 eqv fw_validated unavailable "FW changeset: no repo tool present reports validated=unavailable and still writes"
 eqv fw_minor ok "FW changeset: a feature title bumps minor"
 eqv fw_out_towncrier skipped "FW containment: a towncrier directory key of ../x writes nothing outside the repo"
@@ -811,6 +839,7 @@ eqv tc_path "changes/42.bugfix.rst" "FW towncrier: <issue>.<type><ext> taken fro
 eqv tc_text "Fix crash when the cache is empty." "FW towncrier: one-line body"
 eqv tc_no_issue skipped "FW towncrier: with LOKI_E10_TOWNCRIER_NEW_ORPHAN=0, no issue number and no orphan convention writes nothing (old rule)"
 eqv tn_first_orphan "changes/+fix-crash-when-the-cache-is.bugfix.rst" "TN a fix with no issue number gets towncrier's orphan fragment even when the repo has none yet"
+eqv tn_mention "changes/+fix-crash-when-the-cache-is.bugfix.rst" "TN a number the task body only mentions does not name the fragment"
 eqv tn_disabled skipped "TN a towncrier config that disables orphans (orphan_prefix = \"\") still gets no fragment"
 eqv tc_unclear skipped "FW towncrier: an unclear change type writes nothing"
 eqv tc_dup skipped "FW towncrier: a fragment for the same issue and type already exists"
@@ -827,6 +856,7 @@ eqv tr_off null "TR LOKI_E10_SCAFFOLD_TRACE=0 records no skip reason"
 eqv tr_block '[{"release_note_skipped":"why"},{},{}]' "TR the receipt carries release_note_skipped only when the writer skipped"
 rn de_flag 'flagged: docs that list what the change extends but not the new entry: lib/rules/color/README.md lists' "DE a rule README that lists the rule's options but not the new one is flagged"
 rn de_flag 'but not the new `ignoreFunctions`' "DE the flag names the new option the README lacks"
+eqv de_utf8 'flagged,ok,pkg/racíne.py:2 (__deepcopy__)' "DE non-ASCII paths: the doc is flagged, a new file in a tracked folder is not stray, and the sibling definition is found"
 rn de_after 'ok:' "DE once the README lists the new option the item is ok"
 rn de_not_enumerating 'ok:' "DE a doc that does not enumerate the options is never flagged"
 eqv de_off none "DE LOKI_E10_DOC_ENUM=0 adds no docs item"
@@ -888,6 +918,7 @@ eqv tg_both "false|bad after" "TG a test that also fails without the turn keeps 
 eqv tg_none null "TG a turn that changed nothing runs no test"
 eqv tg_note yes "TG the receipt line names the test and that the pre-turn diff was kept; a kept turn adds no line"
 eqv tg_knob "false,true" "TG knob: off by default until measured, LOKI_E10_REVIEW_TURN_GUARD=1 on"
+eqv ts_nested "dir:vendor|vendor|threw|b" "treeswap: a nested repository is compared as an entry, a change in it is seen, and it is never written or deleted"
 eqv sr_wired yes "SR wiring: implement runs the bounded -rv resume only when wanted and records self_review; seal puts it on the receipt; TG snapshots before the turn, guards it, keeps the pre-turn result on a revert and names it on the receipt"
 eqv tr_wired yes "TR wiring: the scaffold hook returns the record, the machine keeps the skip, seal puts it on the receipt"
 eqv sn_pick "The loader now skips unreadable files instead of aborting the whole scan" "FW summary: the maintainer-style sentence is picked over narration and markers"

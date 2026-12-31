@@ -12,7 +12,7 @@
 // (kept beside the setup as a `patch` fact, local only) and hands the session the one that gets the setup to its end, as a fact it ran both ways.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { loadProfile, tookField, tookText } from "../runner/repo_profile.ts";
@@ -42,6 +42,8 @@ export function repoName(repoDir: string): string {
   const m = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^@/]+@)?([^/:]+)[:/](.+?)(?:\.git)?\/?$/i.exec(u);
   return m && !u.startsWith("/") ? `${m[1]!.toLowerCase()}/${m[2]}` : u.replace(/\/+$/, "");
 }
+/** The checkout's top directory for a command a person runs in a subdirectory (committed paths are root-relative); `dir` itself outside a work tree. */
+export const repoRoot = (dir: string): string => { try { return resolve(dir, safeGit(dir, ["rev-parse", "--show-cdup"]).trim()); } catch { return dir; } };
 /** The repository record's card (util/repo_record.ts, shared by every clone) when the record has one, else the legacy ~/.loki/repo-cards/<sha> dir. */
 export const cardDir = (repoDir: string): string => storeDir(repoDir, "card", join(homeLokiDir(), "repo-cards", createHash("sha256").update(repoName(repoDir)).digest("hex")));
 
@@ -274,7 +276,7 @@ export function updateRepoCard(a: { repoDir: string; runId: string; baseSha?: st
 export interface SetupRun { reached: boolean; exit: number | null; seconds: number; tail: string }
 /** What Loki found by running the stored setup on this checkout: it ran to its end; it stopped, and one stored one-file edit alone gets it through; or it stopped. */
 export interface SetupCheck { result: "pass" | "patch" | "stopped"; seconds: number; trials: number; tail?: string; file?: string; patch?: string }
-const TRIAL_BUDGET_S = 120;
+const TRIAL_BUDGET_S = 120, TRIAL_FILE = "setup-trial.patch";
 const pendingCheck = new Map<string, { setup: string; first: Promise<SetupRun | null> }>(); // runDir -> the plain run of the stored setup, started beside the plan session
 const cleanTree = (repoDir: string): boolean => { try { return safeGit(repoDir, ["status", "--porcelain", "--untracked-files=no"]).trim() === ""; } catch { return false; } };
 const gitApply = (repoDir: string, patch: string, flags: string[]): boolean => safeGitSpawn(repoDir, ["apply", "--whitespace=nowarn", ...flags], { input: patch, encoding: "utf8", timeout: 20000 }).status === 0;
@@ -290,8 +292,11 @@ export function startSetupCheck(repoDir: string, runDir: string, run: (setup: st
 /** Waits for that run (starting it now when no plan stage did). When the setup stopped with a non-zero exit, tries each stored one-file edit by itself: apply
  *  it, run the setup, and reverse the patch without overwriting other edits. A patch is the answer only when setup finishes and the tree is clean. Several
  *  edits are never tried together, which keeps an earlier issue's feature code out. Null when nothing was learned (no setup, the run did not finish, or the
- *  script ended itself with exit 0 before the appended line). Never throws. Call it only after the plan and already-done sessions have ended. */
+ *  script ended itself with exit 0 before the appended line). Never throws. Call it only after the plan and already-done sessions have ended.
+ *  A trial edit is noted in runDir before it is applied, so one that a killed run left in the tree is taken out here first. */
 export async function settleSetupCheck(repoDir: string, runDir: string, run: (setup: string) => Promise<SetupRun>, env: NodeJS.ProcessEnv = process.env): Promise<SetupCheck | null> {
+  const trial = join(runDir, TRIAL_FILE);
+  try { if (existsSync(trial)) { const d = readFileSync(trial, "utf8"); if (gitApply(repoDir, d, ["-R", "--check"])) gitApply(repoDir, d, ["-R"]); rmSync(trial, { force: true }); } } catch { /* unreadable: the tree is left as it is */ }
   startSetupCheck(repoDir, runDir, run, env);
   const p = pendingCheck.get(runDir); if (!p) return null;
   pendingCheck.delete(runDir);
@@ -303,8 +308,9 @@ export async function settleSetupCheck(repoDir: string, runDir: string, run: (se
     for (const f of (readLocalCard(repoDir)?.facts ?? []).filter((x) => x.kind === "patch").sort((x, y) => x.text.length - y.text.length).slice(0, MAX_PATCHES)) { // smallest edit first
       if (seconds > TRIAL_BUDGET_S || !cleanTree(repoDir)) break;
       if (REAL_TOKEN.test(f.text) || !gitApply(repoDir, f.text, ["--check"])) continue; // the edit no longer applies here (the file moved on, or the checkout already has it)
-      if (!gitApply(repoDir, f.text, [])) continue;
-      const undo = (): void => { gitApply(repoDir, f.text, ["-R"]); };
+      mkdirSync(runDir, { recursive: true }); writeFileSync(trial, f.text);
+      if (!gitApply(repoDir, f.text, [])) { rmSync(trial, { force: true }); continue; }
+      const undo = (): void => { gitApply(repoDir, f.text, ["-R"]); rmSync(trial, { force: true }); };
       let r: SetupRun | null = null;
       process.once("exit", undo);
       try { trials++; r = await run(p.setup).catch(() => null); } finally {
@@ -360,15 +366,15 @@ export function repoCardBrief(repoDir: string, scratchDir: string | null, env: N
 }
 
 /** `loki knowledge export`: writes the merged card to the one committed path. Says when git ignores that path. */
-export function exportRepoCard(repoDir: string): { path: string; facts: number; ignored: boolean } | null {
-  const { card } = mergedCard(repoDir); card.facts = card.facts.filter(shared); if (!card.facts.length) return null;
+export function exportRepoCard(dir: string): { path: string; facts: number; ignored: boolean } | null {
+  const repoDir = repoRoot(dir), { card } = mergedCard(repoDir); card.facts = card.facts.filter(shared); if (!card.facts.length) return null;
   const p = join(repoDir, CARD_FILE); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, renderCardFile(card));
   let ignored = false; try { safeGit(repoDir, ["check-ignore", "-q", CARD_FILE]); ignored = true; } catch { ignored = false; }
   return { path: CARD_FILE, facts: card.facts.length, ignored };
 }
 /** `loki knowledge`: the card as plain lines, each fact with the commit it was verified on and whether the lockfiles still match. */
-export function renderCardText(repoDir: string): string {
-  const { card, sources } = mergedCard(repoDir), now = lockHash(repoDir);
+export function renderCardText(dir: string): string {
+  const repoDir = repoRoot(dir), { card, sources } = mergedCard(repoDir), now = lockHash(repoDir);
   if (!card.facts.length) return `Loki knows nothing about ${card.repo} yet. The card is written after an issue run (loki start owner/repo#N) whose proof Loki re-ran itself.\n`;
   const mark = (f: CardFact): string => `[${f.sha.slice(0, 12) || "no commit"}${f.lock === now ? "" : ", lockfiles changed since: check before trusting"}]`;
   const rows = card.facts.map((f) => (f.kind === "patch" ? `  patch    ${mark(f)} ${f.key}: ${f.text.split("\n").filter((l) => /^[+-]/.test(l) && !/^(\+\+\+|---) /.test(l)).length} changed lines of the run that verified the setup; Loki tries it alone when the setup stops on a clean checkout (never shared)` : f.kind === "setup" ? `  setup    ${mark(f)} ${f.text.split("\n").length} lines; first steps:\n${f.text.split("\n").filter((l) => l.trim() && !/^\s*#/.test(l)).slice(0, 12).map((l) => `             ${l.slice(0, 150)}`).join("\n")}` : `  ${f.kind.padEnd(8)} ${mark(f)} ${f.kind === "command" || f.kind === "number" || f.kind === "red" ? `${f.key}: ` : ""}${f.text.slice(0, 300)}`));

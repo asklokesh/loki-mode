@@ -4627,6 +4627,28 @@ mkdir -p "$T/parts-there"
 res="$(cd "$T/parts-there" && git init -q a && git -C a remote add origin "$T/parts-there/a.git" && git init -q b && git -C b remote add origin https://github.com/Acme/Api.git && env HOME="$T/parts-there" bun --no-env-file --config=/dev/null -e 'const d = await import(process.argv[1]); const { createHash } = await import("node:crypto"); const a = await d.remotePlace(process.argv[2] + "/a"), b = await d.remotePlace(process.argv[2] + "/b"); console.log([a.origin === process.argv[2] + "/a.git" && a.repo === "origin.local/" + createHash("sha256").update(a.origin).digest("hex").slice(0, 16), b.repo].join(" "))' "$D" "$T/parts-there" 2>&1)"
 if [ "$res" = "true acme/api" ]; then ok "parts-there: remotePlace gives the origin and the queue name"; else bad "parts-there: remotePlace gave $res"; fi
 
+# ---- A group resume never crosses milestones (features/speed/run_group.ts findResumable) ----
+# Every milestone's units are u1..uN, so milestone 2 used to resume milestone 1's group as a "revised spec" and could end without building anything.
+# red when: findResumable takes a revised spec on unit ids alone, or route.ts stops passing the milestone to the group runner
+mkdir -p "$T/msres/cache"
+git init -q -b main "$T/msres/r" && git -C "$T/msres/r" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base && git -C "$T/msres/r" remote add origin https://github.com/acme/one.git
+printf '## Milestone 1\n- add alpha\n\n## Milestone 2\n- add beta\n' > "$T/msres/r/prd.md"
+res="$(cd "$T/msres/r" && env GIT_CONFIG_GLOBAL=/dev/null ROOT="$ROOT" MS_T="$T/msres" bun --no-env-file --config=/dev/null -e '
+const R = process.env.ROOT + "/loki-ts/src/features/speed/", { runGroup } = await import(R + "run_group.ts"), { maybeRunGroup } = await import(R + "route.ts");
+const env = { PATH: process.env.PATH, HOME: process.env.MS_T, LOKI_CACHE_ROOT: process.env.MS_T + "/cache" }, ids = [];
+const launch = async (argv) => { ids.push(argv[argv.indexOf("--group") + 1]); return { code: 1, stdout: "" }; };
+const seal = { receiptSha256: () => "", verifyReceipt: async () => ({ verdict: "NOT_PROVEN", reasons: [] }) };
+const seen = [], group = async (dag, ctx) => { seen.push({ dag, ctx }); await runGroup(launch, dag, { ...ctx, say: () => {} }); return 0; };
+await maybeRunGroup("./prd.md", process.cwd(), env, { group, seal, stderr: () => {}, listFiles: () => [], select: () => [] });
+const one = seen[0];
+await runGroup(launch, one.dag, { ...one.ctx, spec: one.ctx.spec + "\nA note.", say: () => {} });
+Bun.spawnSync(["git", "checkout", "-q", "-b", "loki/group-" + ids[0]]); // as a failed suite leaves it
+const edited = { ...one.dag, units: one.dag.units.map((u) => ({ ...u, items: u.items.map((x) => x + " now") })) };
+await runGroup(launch, edited, { ...one.ctx, spec: one.ctx.spec.replace("add alpha", "add alpha now"), say: () => {} });
+console.log([ids.length, ids[0] === ids[1], ids[0] === ids[2], ids[0] === ids[3]].join(" "));
+' 2>&1)"
+if [ "$res" = "4 false true true" ]; then ok "milestones: milestone 2 gets its own group, and a revised milestone 1 still resumes its own, its items edited on its checked-out branch too"; else bad "milestones: group resume across milestones gave $(printf '%s' "$res" | tail -3 | tr '\n' ' ')"; fi
+
 # ---- Unused size helpers stay out ----
 if grep -q "concernsData" "$ROOT/loki-ts/src/engine10/sizing.ts"; then bad "judged-size: concernsData is back with no caller"; else ok "judged-size: concernsData stays deleted"; fi
 

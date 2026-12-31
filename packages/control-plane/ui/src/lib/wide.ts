@@ -200,7 +200,8 @@ export function daysOpen(t: { pr_opened_at?: string | null } | null, now = Date.
 /** What is left of the old way, in one sentence. Pure. */
 export function leftSentence(l: WideRecord["left"] | undefined): string {
   if (!l) return "Not searched again yet.";
-  if (l.places === 0) return "The old way is in 0 places: none was found in any repository that was read.";
-  return `The old way is in ${plural(l.places, "place", "places")} in ${plural(l.repos.length, "repository", "repositories")}.`;
+  const n = l.unread?.length ?? 0, couldNot = `${plural(n, "repository", "repositories")} could not be read`;
+  if (l.places === 0) return n > 0 ? `What is left of the old way is not known: ${couldNot}.` : "The old way is in 0 places: none was found in any repository that was read.";
+  return `The old way is in ${plural(l.places, "place", "places")} in ${plural(l.repos.length, "repository", "repositories")}${n > 0 ? `; ${couldNot}` : ""}.`;
 }
 export const LEFT_WORD: Record<NonNullable<WideRecord["left"]>["repos"][number]["what"], string> = { open: "A pull request is open", merged: "Merged, but still in the copy on this machine", no_pr: "No pull request", left_out: "Left out by a person", said_no: "The owner said no", new: "New since the scope", out: "Was never in scope" };

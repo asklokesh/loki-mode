@@ -84,7 +84,7 @@ runs on Loki 10 like the positional form.
 ```
 loki route start prd.md
 loki route quick "fix the login redirect loop" --json
-loki start --simple prd.md --explain-route
+loki start prd.md --explain-route
 ```
 
 `loki route [start|quick] <same args>` and `--explain-route` on start or quick
@@ -184,8 +184,9 @@ Linear trust is set in `docs/trackers.md`.
 Flags, from the engine's own `--help`:
 
 - `--no-pr`: build and verify, but skip opening a pull request.
-- `--deep`: request the deep verify pass; the implement time budget goes
-  from 480s to 1800s (`loki-ts/src/engine10/types.ts`).
+- `--deep`: where time limits are on (`--max-duration` or
+  `LOKI_E10_DEFAULT_BUDGETS=1`), the implement limit is 1800s; without
+  `--deep`, implement gets the time left in the run, at least 480s. By default a run has no implement limit, with or without it.
 - `--provider <name>`: pick the coding provider for this run. See the
   provider table below.
 - `--max-cost <usd>`: per-run cost cap in dollars (`--budget` and
@@ -222,7 +223,7 @@ The free-text and issue-ref run itself (the supervisor that plans, builds
 and verifies) is wired into the CLI on main: `loki "<task>"` and `loki
 <issue-ref>` run the full worker flow (intake, plan, wall, implement,
 verify, seal) and then, in the supervisor, the pr stage, ending in the
-5-line summary below.
+summary described under The summary.
 
 Slack is not part of the v10 engine surface (no command, no notification
 hook) and is in progress, tracked with the other wave 3 items.
@@ -597,75 +598,24 @@ an empty diff or a non-git directory.
 
 ## The summary
 
-Every run also ends with one unified block: `Result:`
-(verified, done-unverified, failed or stopped), `Files:` (N changed, +ins
--del), `Cost:` (`$X.XX`, marked `(estimated)` when not provider-reported,
-`not measured` when unknown), `Elapsed:`, `Receipt:` (path, when one exists)
-and one `next:` line naming the suggested command (`loki diff`, `loki verify`,
-`loki undo`, `loki status`, `loki doctor`, or `loki chat --attach`). Pass
-`--quiet` to print only this block and `--json` to add a `summary` object to
-the JSON output. `NO_COLOR=1` disables color, which is also off when stdout is
-not a TTY.
+A finished engine10 run prints the rows `Outcome` (the label), `Done`, `Left`,
+`Who`, `Next`, then `PR` when one was opened (with `(draft)` for a draft) and
+`Cost`. Other rows, such as `Signed`, `Merge` and `Details`, appear when they
+apply. `loki edit` instead ends with a block that starts with `Result:`.
+`--quiet` leaves out the one-time hints and the size quote; `NO_COLOR=1` turns
+color off.
 
-A finished engine10 run prints the start line, then one label per line (Outcome,
-PR, Receipt, NOT PROVEN, Cost, Time; a Reason line is added for any
-outcome other than VERIFIED or ALREADY_SATISFIED). The quiet default stays
-within 8 lines. The block below is the older 5-line form; the labels are the
-same:
+The pull request body puts warnings a person must see first, then the result
+(`## Loki: <label>` with Done, Left, Who, Next), the links, and one folded
+section per topic. With a repository pull request template, the sections fill
+its headings.
 
-```
-PR:         https://github.com/owner/repo/pull/1
-Verdict:    VERIFIED
-NOT PROVEN: full suite, app boot, security scan
-Cost:       $0.42 (claude, 212k tokens)
-Time:       4m12s (intake 11s, plan 20s, implement 3m10s, verify 31s)
-```
-
-- **PR**: the opened pull request URL, or `none` when the run used
-  `--no-pr` or never got that far. A draft PR adds the draft reason in
-  parentheses.
-
-The PR body is reviewable in 60 seconds (note: the INTEL-3 `renderPrBody` renderer, a 60-line reviewer-first layout, exists but is not yet wired into the live PR stage, which still uses `renderReviewerBody`). It leads with what the issue asked,
-then what changed and why, how it was tested, NOT PROVEN, and the receipt digest
-with the `loki verify` command. A field the run did not record reads "not
-recorded", never a number:
-
-```
-## What the issue asked
-- handles empty input
-- rejects bad tokens
-
-## What changed and why
-- Why: Fix the parser
-- src/parser.ts
-- tests/parser.test.ts
-
-## How it was tested
-- Verdict: VERIFIED
-- Checks: 2 passed, 0 failed, 0 not run, 0 flaky (4 individual tests counted)
-- Command: `bun test tests/parser.test.ts` -> pass
-- Target tests (written before the fix): parser.test.ts
-- Before the fix: 2 failing, 0 passing on base; after: pass
-
-## NOT PROVEN
-- none
-
-## Receipt
-- Digest: sha256:ab12... (signed)
-- Verify: `loki verify run-1`
-```
-- **Verdict**: one of VERIFIED, NOT PROVEN, ALREADY_SATISFIED, SPEC_CONFLICT or
-  FAILED.
 - What a VERIFIED run also had to pass, and where the receipt says it: the change edits no file that decides how the tests
   run (`protected_files` lists them; a person accepts them); the base commit's copy of every test it edited still passes, or
   the task asks for the new behavior; a test it wrote counts as proof only when it failed on the base commit on an assertion,
   also with a stand-in for every name the change adds (`fail_before` gives the reason of each: assertion, missing name, crash or
   timeout); and the same checks pass on
   the change merged with its target as it is now (`merge_check` names both commits and says what voids the label).
-- **NOT PROVEN**: everything the run did not check, comma-joined. Never
-  empty by omission: a check that was skipped or deferred is always listed
-  here, not silently dropped. A flaky test found during verify appears as a
-  separate `; flaky ...` clause on the same line.
 - **Cost**: the provider-reported dollar figure and token count. When the
   provider does not report cost, this line reads `not measured` instead of
   `$0.00`; a missing cost is never rendered as free. The one exception is the
@@ -675,12 +625,6 @@ recorded", never a number:
   the efficiency record, shows `$0.00 (...; CLI invoker records no cost)`, and
   adds `cost unmetered (CLI invoker; recorded as 0)` to NOT PROVEN. The cost
   fields are never null on such a run.
-- **Time**: total wall time, then each stage's own duration in parentheses.
-
-This formatter (`loki-ts/src/engine10/output.ts`, `formatSummary`) is
-called by the supervisor at the end of every run, so a real `loki "<task>"`
-or `loki <issue-ref>` run prints this block on completion. The block above
-is that function's real output, not a mockup.
 
 ## Triggers without a cloud
 
@@ -700,9 +644,9 @@ jobs:
       pull-requests: write
       issues: write
       statuses: write
-    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.123.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.124.0
     with:
-      version: '13.123.0'
+      version: '13.124.0'
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
@@ -786,7 +730,7 @@ receipt with no signing key configured (or a key that failed to load) reads
 | Provider | Cost measured | Spend cap enforced | Guardrail scan | Kill blocking enforced |
 |----------|---------------|--------------------|----------------|------------------------|
 | claude   | yes (provider-reported) | yes | native | yes |
-| opencode | estimated from the tokens it reports | no; wall clock limit still applies | yes | no |
+| opencode | estimated from the tokens it reports | no; a wall clock limit applies only when you set one | yes | no |
 
 Claude Code is the default and the only Tier-1 provider. It runs through the
 `claude` CLI, or, for API-key users, through the Anthropic Agent SDK
@@ -797,9 +741,8 @@ were removed.
 
 ### Guardrails on non-Claude providers
 
-With opencode, engine10 enforces the wall-clock limit
-and `BUDGET_LIMIT` (for example `BUDGET_LIMIT=5 loki start prd.md`) by killing
-the process group. After each iteration it scans the diff and reverts and
+With opencode, no cost cap stops a session while it runs, and a wall clock limit
+applies only when you set one. After each iteration it scans the diff and reverts and
 fails the iteration on mass deletion of tracked files, `.git/config` changes,
 new git hooks, and symlinks or paths outside the project (a `guard.violation`
 event). opencode has no sandbox flag; its container is the boundary. The scan is post-hoc rather than
@@ -964,5 +907,4 @@ D48 made v10 the default for `loki start`, `loki "<task>"`,
 (it exits 2 with a removal message). From 11.4.0 PRD-file starts, flag-first
 calls, one-word briefs and the opencode provider run on Loki 10 (see Routing).
 The previous bash loop was removed; there is one engine. The marked
-line near the top of this file and of README.md's Loki 10 section records the
-current state.
+line near the top of this file records the current state.

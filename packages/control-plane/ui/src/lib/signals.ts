@@ -18,7 +18,7 @@ export interface Proposal { kind?: "feedback"; feedback?: Feedback | null; work_
 /** The only way an incident press leaves the page: the server's own path and body. */
 export const pressChoice = <T,>(c: Pick<IncidentChoice, "path" | "body">, more: Record<string, unknown> = {}): Promise<T> => sendJson<T>("POST", c.path, { ...c.body, ...more });
 export interface SignalRow { id: string; source: string; customer: string | null; text: string; at: string; mark: Exclude<PartMark, "not run"> }
-export interface ProposalsAnswer { proposals: Proposal[]; repos: string[]; recent: SignalRow[]; address: string; mark: PartMark; say: string; can: { decide: boolean }; /** accept without yes: the text a start hands over, its mark and its expected cost */ brief?: string; seen?: string; expected?: string }
+export interface ProposalsAnswer { proposals: Proposal[]; repos: string[]; recent: SignalRow[]; /** every signal kept; recent holds the newest of them */ recent_total?: number; address: string; mark: PartMark; say: string; can: { decide: boolean }; /** accept without yes: the text a start hands over, its mark and its expected cost */ brief?: string; seen?: string; expected?: string }
 
 export const getProposals = (): Promise<ProposalsAnswer> => hubGet<ProposalsAnswer>("/v1/proposals", { fresh: true });
 export const decideProposal = (id: string, body: { act: "accept" | "reject" | "withdraw"; repo?: string; yes?: boolean; seen?: string; card?: string }): Promise<ProposalsAnswer> =>
