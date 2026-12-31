@@ -361,6 +361,49 @@ const sender = (label: string, typed: string, key: string, kind: string): Field 
   if (kind === "github") await choose(1, "acme/shop");
   for (const [l, v] of [["Name", "Errors"], ["Environment variable", "SIGNAL_KEY"], ["Label", "bug"], ["Words a line must hold", "failed"]] as const) if (l !== label && (key !== "secret" || l !== "Environment variable") && await p.locator(`#part-signals >> role=textbox[name="${l}"s]`).count()) await p.fill(`#part-signals >> role=textbox[name="${l}"s]`, v);
 }) });
+const POLICY = { ...POOLS, "/v1/teams/pools?preview=1&team=web&usd=1250.5&days=400": { preview: { org: "main", team: "web", repos: ["acme/shop"], usd: 1250.5, days: 400, spent: 12, reached: false, aged: null, hold_status: "matched", hold_as_of: ago(2), hold_expires_at: ago(-48), expiring: 0, expiring_logs: 0, protected: 0, protected_logs: 0, preview_sha256: "a".repeat(64) } } };
+/** Settings, People: the team preview, opened and filled. leave: the one box the field itself types into. */
+const policy = (leave: string, owner = false) => async (p: any): Promise<void> => {
+  await serve(p, POLICY);
+  await p.click('summary:has-text("Preview team spending and retention")');
+  await p.selectOption('select[name="team"]', "web");
+  if (leave !== "usd") await p.fill('role=spinbutton[name="Monthly USD"i]', "1250.5");
+  if (leave !== "days") await p.fill('role=spinbutton[name="Retention days"i]', "400");
+  if (owner) await p.click('button:text-is("Preview")');
+};
+/** The success agreement of a plan, every box filled but the one the field types into. */
+const agreed = (label: string, role: "textbox" | "spinbutton", typed: string, key: string, want: unknown): Field => ({
+  name: `A success agreement: ${label}`, file: "PlanStep.tsx", at: `#goal/${GOAL}`, reach: async (p: any) => {
+    await p.click('button:text-is("Define success")');
+    for (const [r, l, v] of [["textbox", "Outcome owner ID", "ops"], ["textbox", "Request reference", "charge-1"], ["textbox", "Metric ID", "order_errors"], ["spinbutton", "Baseline", "20"], ["spinbutton", "Target", "0"], ["spinbutton", "Observation window (seconds)", "60"]] as const) if (l !== label) await p.fill(`role=${r}[name="${l}"s]`, v);
+    await p.click('button[aria-label="Direction"]');
+    await p.click('[role=menuitemradio]:text-is("Decrease")');
+  }, box: `role=${role}[name="${label}"s]`, typed, press: 'button:text-is("Review agreement")', then: 'button:text-is("Go")', sends: { path: `/v1/programs/${GOAL}/plan`, pick: (b) => b.outcome[key], want } });
+const PERSON_GOALS = { "/v1/queue/items?*": { items: [{ id: "q-1", repo: "github.com/acme/shop", state: "queued", held_cause: null, lease_expires_at: null, updated_at: ago(3), request: { by: "mia", brief: "Round the totals" }, priority: 0 }], next_cursor: null } };
+const openPerson = then((p) => serve(p, PERSON_GOALS), (p) => p.click('tr:has-text("Mia Lindqvist")'));
+const PLACES = { "/v1/org/places": { org: "main", store: { says: "Records are kept on this Hub.", hub_region: "eu-1", pin: null, refusal: null }, models: [] }, "/v1/audit/streams": { streams: [] } };
+const SENT_TO = 'section[aria-label="Audit records are sent to"]';
+const streamField = (label: string, typed: string, key: string): Field => ({
+  name: `An audit stream: ${label}`, file: "DataPlaces.tsx", at: "#settings/access", reach: then((p) => serve(p, PLACES), async (p) => {
+    for (const [l, v] of [["Name", "siem-1"], ["Address", "https://siem.example.com/in"]] as const) if (l !== label) await p.fill(`${SENT_TO} >> role=textbox[name="${l}"s]`, v);
+  }), box: `${SENT_TO} >> role=textbox[name="${label}"s]`, typed, press: `${SENT_TO} button:text-is("Add stream")`, sends: { path: `/v1/audit/streams/${key === "name" ? typed : "siem-1"}`, pick: (b) => b[key === "name" ? "url" : key], want: key === "name" ? "https://siem.example.com/in" : typed } });
+/** A goal measured in production, with what its owner may do about the lesson of a miss. */
+const lesson = (more: Record<string, unknown>) => {
+  const repair = { target: "orders", move: "move-a", miss: "receipt-original-miss", missed_at: ago(5), repair: { record: "receipt-repair", reference: "fix-42", by: "ana", reported_at: ago(4) } };
+  return (p: any): Promise<void> => serve(p, {
+    [`/v1/programs/${GOAL}`]: { ...goal, read_at: ago(0), goal_sha256: GOAL_DIGEST, ledger: { ...goal.ledger, outcome: { id: "1".repeat(64), goal_sha256: GOAL_DIGEST, request_ref: "order-8", owner: "orders", metric: "order_errors", baseline: 1, target: 0, direction: "decrease", window_seconds: 60, observation: "pending", observer: { target: "orders", environment: "production", min_samples: 1, max_age_s: 600 } } } },
+    [`/v1/programs/${GOAL}/plan-delivery?*`]: { saved_examples: [], ...Object.fromEntries(Object.entries(more).map(([k, v]) => [k, { ...repair, ...(v as object) }])) },
+  });
+};
+const LINKS = { "/v1/journey-links?*": { journeys: [{ id: "j1", words: "A guest can pay" }], links: [], stale: [], complete: true, say: "No link yet.", can: ["state"] } };
+const PULL = { "/v1/verify-pr/setup?*": { repo: "acme/shop", default_branch: "main", installed: null, file: "name: loki-verify\n", file_no_action: "name: loki-verify\n", link: "https://github.com/acme/shop/new/main?filename=x&value=y", fit: null }, "/v1/verify-pr/preview?*pr=12": { repo: "acme/shop", number: 12, head: "b".repeat(40), base: "a".repeat(40), branch: "main", files: 3 } };
+const TIMELINE = { "/v1/proposals?timeline=pr1": { request: "pr1", proposals: [{ id: "pr1", title: "Card payments fail", state: "proposed", expected: null, reading: null, suggested_measure: null }], rows: [], notes: [] } };
+const expecting = (label: string, typed: string, key: string): Field => ({
+  name: `What a proposal is expected to change: ${label}`, file: "Timeline.tsx", at: "#needs", reach: then((p) => serve(p, { ...PROPOSED, ...TIMELINE }), (p) => p.click('button:text-is("Show the timeline")'), async (p) => {
+    for (const [l, v] of [["Expected benefit", "fewer failed payments"], ["Measure", "failed payments"]] as const) if (l !== label) await p.fill(`role=textbox[name="${l}"s]`, v);
+  }), box: `role=textbox[name="${label}"s]`, typed, press: 'button:text-is("Record what is expected")', sends: { path: "/v1/proposals/pr1/decide", pick: (b) => [b.act, b[key]], want: ["expect", typed] } });
+const INCIDENTS = { "/v1/knowledge?view=incidents&days=30": { status: "complete", incidents: [{ id: "INC-7", service: "pay", opened_at: ago(5), open: true, resolved_at: null, url: null }], why: [], read_at: ago(0) } };
+const ITEM = "q-12345678-1234-4234-8234-123456789abc";
 export const FIELDS: readonly Field[] = [
   { name: "What to build, started", file: "StartBox.tsx", at: "#all", reach: startBox, box: 'dialog[open] textarea', typed: WORDS, press: START, sends: { path: "/v1/start", pick: (b) => b.target, want: sent } },
   { name: "What to build, its promise first", file: "StartBox.tsx", at: "#all", reach: startBox, box: 'dialog[open] textarea', typed: WORDS, press: 'dialog button:has-text("See what it promises")', sends: { path: "/v1/contract", pick: (b) => b.input, want: sent } },
@@ -500,11 +543,11 @@ export const FIELDS: readonly Field[] = [
   { name: "What a playbook is run for", file: "Playbooks.tsx", at: "#org/members", reach: then((p) => serve(p, PLAYBOOKS), (p) => p.click('button:text-is("Run")'), (p) => p.fill('dialog >> role=textbox[name="Repository (owner/name)"i]', "acme/shop")), box: 'dialog >> role=textbox[name="Goal"i]', typed: WORDS, press: 'dialog button:text-is("See the expected cost")', then: 'dialog button:text-is("Start work")', sends: { path: "/v1/playbooks/pb1/run", pick: (b) => b.goal, want: WORDS } },
   { name: "The name of a playbook made from a run", file: "Playbooks.tsx", at: "#run/s/rounds/record", reach: (p) => serve(p, PLAYBOOKS), box: 'role=textbox[name="Playbook name"i]', typed: NAME, press: 'button:text-is("Save as playbook")', sends: { path: "/v1/playbooks", pick: (b) => b.name, want: NAME } },
   { name: "Whose repositories are scanned", file: "OrgReady.tsx", at: "#org/members", reach: (p) => serve(p, READY), box: 'role=textbox[name="Organisation or owner"i]', typed: "Acme-Web", press: 'button:text-is("Review owner scan")', then: 'dialog button:text-is("Start scan")', review: ["Acme-Web", READY_SCOPE.host, "download dependencies"], sends: { path: "/v1/org/ready/scan", pick: (b) => b, want: { owner: "Acme-Web", host: READY_SCOPE.host } } },
-  { name: "One repository scan requires scoped owner consent", file: "OrgReady.tsx", at: "#org/members", reach: then((p) => serve(p, READY), async (p: any) => {
+  { name: "One repository scan requires scoped owner consent", file: "OrgReady.tsx", at: "#org/members", again: true, reach: then((p) => serve(p, READY), async (p: any) => {
     await p.getByText("Manifest inspected", { exact: true }).waitFor();
     await p.getByText("Build and tests unchecked.", { exact: false }).waitFor();
   }), box: 'role=searchbox[name="Search readiness repositories"i]', typed: READY_SCOPE.repo, press: 'button[aria-label="Review scan for acme/shop"]', then: 'dialog button:text-is("Start scan")', review: [READY_SCOPE.host, READY_SCOPE.repo, "Hub organisation", "orders", "download dependencies"], sends: { path: "/v1/org/ready/scan", pick: (b) => b, want: { only: READY_SCOPE } } },
-  { name: "Changed repository scan scope cannot dispatch", file: "OrgReady.tsx", at: "#org/members", reach: then((p) => serve(p, READY), (p: any) => p.route("**/v1/org/ready?*", (r: any) => {
+  { name: "Changed repository scan scope cannot dispatch", file: "OrgReady.tsx", at: "#org/members", again: true, reach: then((p) => serve(p, READY), (p: any) => p.route("**/v1/org/ready?*", (r: any) => {
     const next = { ...READY_SCOPE, host: "replacement.example.invalid" };
     return r.fulfill({ json: { ...READY_ANSWER, scan_host: next.host, scan_scope: next, rows: [{ ...READY_ANSWER.rows[0], scan_scope: next }] } });
   })), box: 'role=searchbox[name="Search readiness repositories"i]', typed: READY_SCOPE.repo, press: 'button[aria-label="Review scan for acme/shop"]', then: 'dialog button:text-is("Start scan")', review: [READY_SCOPE.host], blocks: "/v1/org/ready/scan", shows: "The readiness update could not be confirmed." },
@@ -567,16 +610,48 @@ export const FIELDS: readonly Field[] = [
   search("Search everything", "Palette.tsx", "#all", 'dialog[open] input[role="combobox"][aria-label="Search or do anything"]', (p) => p.click('button[aria-label="Search or do anything"]')),
   { ...search("The text of a filter bar", "Table.tsx", "#knowledge", 'input[aria-label="Search facts"]'), keys: true },
   search("Filter the lines of a run", "WorkDetail.tsx", "#run/s/many/open", 'input[aria-label^="Filter "]', async (p) => { await p.click('button:has-text("Other notes")'); await p.click('button:has-text("Files changed outside")'); }),
+  { name: "Why a request is closed without running it again", file: "Home.tsx", at: "#home", reach: async (p: any) => {
+    await p.route("**/v1/queue/items/q-1/cancel", (r: any) => (r.request().postDataJSON()?.reason ? r.fallback() : r.fulfill({ json: { close_without_replay: { item_id: "q-1", lease_epoch: 1, assignment_sha256: "a".repeat(64), review_sha256: "b".repeat(64), worker: null, released_repositories: ["acme/shop"], released_repositories_complete: true, warning: "What the worker did is unknown." } } })));
+    await serve(p, { "/v1/whoami": { kind: "user", user: "mia", org: "main", role: "operator", scopes: ["work:start"] }, "/v1/queue/items?*": { items: [{ id: "q-1", repo: "github.com/acme/shop", state: "held", held_cause: "unknown_act", lease_expires_at: null, updated_at: ago(3), request: { by: "mia" } }], next_cursor: null } });
+    await p.click('button:text-is("Close without replay")');
+  }, box: 'role=textbox[name="Why are you closing it?"i]', typed: LINE, press: 'button:text-is("Close, effects unknown")', sends: { path: "/v1/queue/items/q-1/cancel", pick: (b) => [b.reason, b.review_sha256], want: [LINE, "b".repeat(64)] } },
+  { name: "The priority of a person's goal", file: "Org.tsx", at: "#org/members", reach: openPerson, box: 'aside >> role=spinbutton[name="Priority, -100 to 100, higher first"i]', typed: "-25", press: 'aside button:text-is("Save priority")', sends: { path: "/v1/queue/items/q-1/priority", pick: (b) => b.priority, want: -25 } },
+  { name: "Why a goal is handed over", file: "Org.tsx", at: "#org/members", reach: then(openPerson, (p) => p.click('aside button[aria-label^="Hand acme/shop"]'), (p) => p.click('[role=menuitemradio] >> nth=0')), box: 'aside >> role=textbox[name="Reason (optional)"i]', typed: LINE, press: 'aside button:text-is("Hand over")', then: 'dialog button:text-is("Hand over")', sends: { path: "/v1/queue/items/q-1/handover", pick: (b) => b.reason, want: LINE } },
+  agreed("Outcome owner ID", "textbox", "ops-team_2", "owner", "ops-team_2"),
+  agreed("Request reference", "textbox", "charge-2", "request_ref", "charge-2"),
+  agreed("Baseline", "spinbutton", "12.5", "baseline", 12.5),
+  agreed("Target", "spinbutton", "1.5", "target", 1.5),
+  agreed("Observation window (seconds)", "spinbutton", "3600", "window_seconds", 3600),
+  { name: "Who allowed a repair", file: "Learning.tsx", at: `#goal/${GOAL}`, reach: lesson({ authorize: {} }), box: 'role=textbox[name="Person who allowed the repair (optional)"i]', typed: "Mia Lindqvist", press: 'button:text-is("Authorize this repair")', then: 'dialog button:text-is("Authorize repair")', sends: { path: `/v1/programs/${GOAL}/regression-example`, pick: (b) => [b.act, b.allowed_by], want: ["authorize", "Mia Lindqvist"] } },
+  { name: "When a saved example is reviewed", file: "Learning.tsx", at: `#goal/${GOAL}`, reach: lesson({ save: { authorized_at: ago(3), authorized_by: "ana", restored: { sha256: "c".repeat(64), started_at: ago(2), ended_at: ago(1) } } }), box: 'internal:label="Review this example by"i', typed: DAY, press: 'button:text-is("Save example")', sends: { path: `/v1/programs/${GOAL}/regression-example`, pick: (b) => [b.act, b.review_by], want: ["save", `${DAY}T00:00:00.000Z`] } },
+  { name: "The terms of a learned fact", file: "Knowledge.tsx", at: "#knowledge", reach: then((p) => serve(p, { "/v1/knowledge/facts": { total: 1, next_cursor: null, measured: null, facts: [fact("1", "current", "Refunds over 200 need a manager", { owner: "", review_by: "", expires: "", can: { terms: true } })] } }), (p) => p.click('table[aria-label="What is known"] button:text-is("Edit")')), box: 'table[aria-label="What is known"] >> role=textbox[name="Owner"s]', typed: NAME, press: 'table[aria-label="What is known"] button:text-is("Save")', sends: { path: "/v1/knowledge/facts/1/terms", pick: (b) => b.owner, want: NAME } },
+  { name: "The region records are pinned to", file: "DataPlaces.tsx", at: "#settings/access", reach: (p) => serve(p, PLACES), box: 'section[aria-label="Records"] >> role=textbox[name="Region"s]', typed: "eu-central-2", press: 'section[aria-label="Records"] button:text-is("Pin")', then: 'dialog button:text-is("Pin")', sends: { path: "/v1/org/region", pick: (b) => b.region, want: "eu-central-2" } },
+  streamField("Name", "siem-2", "name"),
+  streamField("Address", "syslog+tls://logs.example.com:6514", "url"),
+  streamField("Where the secret is (optional, never the secret itself)", "env:SIEM_KEY-2", "secret"),
+  streamField("Header for the secret (optional)", "X-Api-Key", "auth_header"),
+  { name: "What a journey is linked to", file: "JourneyLinks.tsx", at: "#repo/acme%2Fshop/checks", reach: (p) => serve(p, LINKS), box: 'role=textbox[name="Name or id"i]', typed: "payments-api", press: 'button:text-is("Add a link")', sends: { path: "/v1/journey-links", pick: (b) => b.id, want: "payments-api" } },
+  { name: "The pull request to preview", file: "VerifySetup.tsx", at: "#repo/acme%2Fshop/checks", reach: (p) => serve(p, PULL), box: 'role=textbox[name="Open pull request number"i]', typed: "12", press: 'button:text-is("Preview pull request")', shows: "#12 changes 3 files" },
+  expecting("Expected benefit", LINE, "benefit"),
+  expecting("Measure", "failed payments (p95) & 5xx", "measure"),
+  expecting("Unit, if it has one", "errors/min (p95)", "unit"),
+  { name: "How far back incidents are read", file: "SystemMap.tsx", at: "#knowledge", reach: then((p) => serve(p, INCIDENTS), (p) => p.click('button:has-text("System map")'), (p) => p.click('button:has-text("Incidents in the ticketing system")')), box: 'role=textbox[name="Recent days"i]', typed: "30", press: 'form:has-text("Recent days") button:text-is("Read")', shows: "INC-7" },
+  { name: "The dollars of a team preview", file: "Settings.tsx", at: "#org/members", reach: policy("usd"), box: 'role=spinbutton[name="Monthly USD"i]', typed: "1250.5", press: 'button:text-is("Preview")', shows: "Proposed monthly cap $1250.5 and retention 400 days." },
+  { name: "The retention days of a team preview", file: "Settings.tsx", at: "#org/members", reach: policy("days"), box: 'role=spinbutton[name="Retention days"i]', typed: "400", press: 'button:text-is("Preview")', shows: "Proposed monthly cap $1250.5 and retention 400 days." },
+  { name: "The budget owner of a team", file: "Settings.tsx", at: "#org/members", reach: policy("", true), box: 'role=textbox[name="Budget owner"i]', typed: NAME, press: 'button:text-is("Review application")', shows: `assign ${NAME} as budget owner` },
+  { name: "The team's name, typed to apply its policy", file: "Controls.tsx", at: "#org/members", reach: then(policy("", true), (p) => p.fill('role=textbox[name="Budget owner"i]', "Ana"), (p) => p.click('button:text-is("Review application")')), box: 'dialog >> role=textbox[name="Type web to confirm"i]', typed: "web", keys: true, press: 'dialog button:text-is("Apply budget and retention")', sends: { path: "/v1/teams/pools", pick: (b) => [b.team, b.owner, b.usd, b.days, b.apply_retention, b.preview_sha256], want: ["web", "Ana", 1250.5, 400, true, "a".repeat(64)] } },
+  { name: "A goal assignment to find", file: "Goals.tsx", at: "#goal/assignments", reach: (p) => serve(p, { "/v1/programs/assignments": { enabled: true, offers: [] } }), box: 'role=textbox[name="Queue item ID"i]', typed: ITEM, press: 'button:text-is("Find assignment")', goes: `#goal/assignments?item=${ITEM}` },
 ];
 /** Fields that are the same words in another state of the page, so the fields above stand for them: a goal's new limit is read as the start box reads its cost. */
 export const SAME: Readonly<Record<string, number>> = { "Goals.tsx": 1 };
 
-/** Text boxes of the source that nobody types into, with the reason: the count of the 814 row leaves out this many of a file. */
+/** Boxes of the source that this list does not type into, with the reason: the count of the 814 row leaves out this many of a file. */
 export const NOT_TYPED: readonly { file: string; n: number; why: string }[] = [
   { file: "Admin.tsx", n: 1, why: "read only: a link or a command to copy" },
   { file: "Org.tsx", n: 1, why: "read only: the invite link to copy" },
   { file: "Controls.tsx", n: 2, why: "the two parts every other field is drawn with (TextField and TextArea); each use is counted where it is" },
-  { file: "Controls.tsx", n: 1, why: "the typed word of a confirm dialog: only the parts page of development draws it, no page of the Hub" },
+  { file: "Goals.tsx", n: 1, why: "a file chooser for a signed report: nobody types into it" },
+  { file: "Goals.tsx", n: 2, why: "the repair reference and the signed observation of a local rehearsal: control-goals.ts (G18windows) types into both in a browser and checks what is sent, with the signed plan they need" },
 ];
 export interface HubStandIn { url: string; sent: { path: string; body: any }[]; stop: () => void }
 /** API misses are explicit 404s. Only files that Vite actually built are static responses. */
