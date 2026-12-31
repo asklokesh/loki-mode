@@ -174,7 +174,7 @@ await leg("U5c what is missing is one sentence, and a proposal is text that fill
 await leg("U5d first verification links preserve repository scope and do not require start permission", () => {
   const enterprise = "github.enterprise.test:8443/acme/api";
   const hosted = homeView({ repos: [enterprise], canStart: false });
-  has(hosted, "Find your first verification result", "Opening Checks is read-only.");
+  has(hosted, "Find your first verification result", "Opening Safety checks is read-only.");
   ok(hrefs(hosted).includes("#repo/github.enterprise.test%3A8443%2Facme%2Fapi/checks") &&
     !hrefs(hosted).includes("#repo/acme%2Fapi/checks"), "the viewer's checks link preserves enterprise host and port");
   hasNot(hosted, "What should Loki build or fix?");

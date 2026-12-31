@@ -2,7 +2,7 @@
 
 Loki Mode, by [Autonomi](https://www.autonomi.dev/), turns a spec or an issue into a verified pull request with a receipt you can check. This page covers installing it, a first run, and the options around it.
 
-**Version:** v13.135.0
+**Version:** v13.140.0
 
 For a first look without an account, [review an archive offline](#review-an-archive-offline). Before upgrading a delivery target, [check its rollback baseline](DEPLOYMENT.md#recover-after-an-upgrade-or-target-change).
 
@@ -237,7 +237,7 @@ loki config validate loki.yaml    # rejects raw secrets and bad keys; needs PyYA
 loki start ./prd.md               # reads loki.yaml from the repository; --config was removed
 ```
 
-A CLI flag beats an environment variable, which beats the config file, which beats the defaults. A credential key in `loki.yaml` holds the name of an environment variable, never the value. A project's provider is saved with `loki provider set <name>`. The settings Loki supports are in [environment-variables.md](environment-variables.md); a name a feature page describes is on that page.
+A CLI flag beats an environment variable, which beats the config file, which beats the defaults. A credential key in `loki.yaml` holds the name of an environment variable, never the value. A project's provider is saved with `loki config set provider <name>`. The settings Loki supports are in [environment-variables.md](environment-variables.md); a name a feature page describes is on that page.
 
 ---
 

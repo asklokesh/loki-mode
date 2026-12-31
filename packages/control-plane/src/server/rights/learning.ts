@@ -3,7 +3,7 @@ import type { Scope } from "../../db/tenancy.ts";
 
 export const rights: { routes: ReadonlyArray<readonly [method: string, pattern: string, scope: Scope]> } = {
   routes: [
-    ["POST", "/v1/learning/lessons/:id/replay", "work:start"],
-    ["POST", "/v1/learning/lessons/:id/keep", "work:start"],
+    ["POST", "/v1/learning/lessons/:id/replay", "machine"],
+    ["POST", "/v1/learning/lessons/:id/keep", "machine"],
   ],
 };
