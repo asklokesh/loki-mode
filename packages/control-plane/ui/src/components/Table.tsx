@@ -14,11 +14,11 @@
 //   Keys: j and k move (also with no row focused, unless a field, menu or dialog is in use: they step into the first table), Enter opens, x selects, Shift x selects a range, o opens in the panel. Arrow keys only scroll.
 // Under 620 px a row that select can choose keeps a box beside it, so choosing in bulk works on a phone.
 // ListRows / ListRow {href?, onClick?, mark?, icon?, title, facts?, right?, current?}: one line (lk-row1); mark is the seal of a piece of work (Mark), icon what kind of thing it is, and a row may have neither; facts is the muted part, right the label and age or one button.
-// FilterBar {lead?, filters, search?, right?, compact?}: in the one-button form (compact, or a phone) lead and right are drawn in its sheet, under the filters; filters: {key, label, options: {value, label}[], value: string[], onChange(values), total?}[] (total above the options says "Showing 200 of 340"); search: {value, onChange, placeholder?}.
-// ViewMenu {label, views: {id, label, href, current?}[], onSave?, onCopy?}: the saved views menu. BulkBar {count, children, onClear, note?}: replaces the toolbar while rows are selected.
-// ColumnsMenu {columns: {key, label, on}[], onToggle(key)}. usePhone(): true under 620 px.
+// FilterBar {lead?, filters, search?, right?, more?, compact?}: in the one-button form (compact, or a phone) lead and right are drawn in its sheet, under the filters; more is the page's one More menu, last in the bar at every width; filters: {key, label, options: {value, label}[], value: string[], onChange(values), total?}[] (total above the options says "Showing 200 of 340"); search: {value, onChange, placeholder?}.
+// BulkBar {count, children, onClear, note?}: replaces the toolbar while rows are selected.
+// usePhone(): true under 620 px.
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, isValidElement, type ReactNode } from "react";
-import { Button, Dialog, Fold, MenuButton, Select, vars, type MenuItem, useMedia } from "./Controls";
+import { Button, Dialog, Fold, MenuButton, Select, vars, useMedia } from "./Controls";
 import { MEDIA } from "../lib/touch";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { Count } from "./Status";
@@ -231,7 +231,7 @@ export function ListRow({ href, onClick, mark: seal, icon, tone, spin, title, fa
 
 /* ---------- toolbar ---------- */
 export interface FilterDef { key: string; label: string; options: { value: string; label: string }[]; value: string[]; onChange: (v: string[]) => void; total?: number }
-export function FilterBar({ lead, filters, search, right, compact }: { lead?: ReactNode; filters: FilterDef[]; search?: { value: string; onChange: (v: string) => void; placeholder?: string }; right?: ReactNode; compact?: boolean }) {
+export function FilterBar({ lead, filters, search, right, more, compact }: { lead?: ReactNode; filters: FilterDef[]; search?: { value: string; onChange: (v: string) => void; placeholder?: string }; right?: ReactNode; more?: ReactNode; compact?: boolean }) {
   const [dlg, setDlg] = useState(false), phone = usePhone();
   const small = compact || phone, on = filters.filter((f) => f.value.length);
   const nameOf = (f: FilterDef): string => f.value.map((v) => f.options.find((o) => o.value === v)?.label ?? v).join(", ");
@@ -241,12 +241,13 @@ export function FilterBar({ lead, filters, search, right, compact }: { lead?: Re
   return (
     <div className={`lk-bar${small ? " lk-even" : ""}`} data-testid="filter-bar">
       {small ? null : lead}
-      {small ? <Button icon="filter" onClick={() => setDlg(true)}>Filter{on.length ? <Count n={on.length} /> : null}</Button>
+      {small ? !filters.length && !lead && !right ? null : <Button icon="filter" onClick={() => setDlg(true)}>Filter{on.length ? <Count n={on.length} /> : null}</Button>
         : filters.map((f) => (f.value.length
           ? <span key={f.key} className="lk-token">{f.label}: {nameOf(f)}<button type="button" aria-label={`Remove the filter ${f.label}`} onClick={() => f.onChange([])}><Icon id="x" /></button></span>
           : <MenuButton key={f.key} label={f.label} kind="plain" items={[...(f.total && f.total > f.options.length ? [{ group: `Showing ${f.options.length} of ${f.total}. Search to find the rest.` }] : []), ...f.options.map((o) => ({ label: o.label, checked: false, onSelect: () => f.onChange([o.value]) }))]} />))}
       {field}
       {small ? null : <><span className="lk-grow" />{right}</>}
+      {more}
       {dlg ? (
         <Dialog title="Filters" slim onClose={() => setDlg(false)} foot={<><Button onClick={() => { filters.forEach((f) => f.onChange([])); setDlg(false); }}>Clear filters</Button><Button kind="main" onClick={() => setDlg(false)}>Show</Button></>}>
           {filters.map((f) => <div key={f.key} className="lk-field"><span className="lk-label">{f.label}</span><Select label={f.label} value={f.value[0] ?? null} placeholder="Any" options={f.options} onChange={(v) => f.onChange([v])} /></div>)}
@@ -255,13 +256,6 @@ export function FilterBar({ lead, filters, search, right, compact }: { lead?: Re
     </div>
   );
 }
-export function ViewMenu({ label, views, onSave, onCopy }: { label: string; views: { id: string; label: string; href: string; current?: boolean }[]; onSave?: () => void; onCopy?: () => void }) {
-  const items: MenuItem[] = [...views.map((v) => ({ label: v.label, href: v.href, checked: !!v.current })), "line", { label: "Save view", icon: "save" as IconId, onSelect: onSave }, { label: "Copy link", icon: "copy" as IconId, onSelect: onCopy }];
-  return <MenuButton kind="plain" icon="save" label={label} items={items} chevron />;
-}
 export function BulkBar({ count, children, onClear, note }: { count: number; children: ReactNode; onClear: () => void; note?: string }) {
   return <div className="lk-bar lk-bulk" data-testid="bulk-bar"><b className="lk-name">{count} selected</b>{children}<Button kind="plain" onClick={onClear}>Clear</Button>{note ? <span className="lk-sm lk-f2 lk-cut" title={note}>{note}</span> : null}</div>;
-}
-export function ColumnsMenu({ columns, onToggle }: { columns: { key: string; label: string; on: boolean }[]; onToggle: (key: string) => void }) {
-  return <MenuButton kind="plain" icon="cols" label="Columns" items={columns.map((c) => ({ label: c.label, checked: c.on, onSelect: () => onToggle(c.key) }))} />;
 }

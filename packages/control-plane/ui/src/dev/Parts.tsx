@@ -9,7 +9,7 @@ import { ChangeView, LogView, PromiseList, StageLine, type LogGroup } from "../c
 import { STATE_WORD, ageText, AsOf, Bar, Quiet, StillReading, Count, Empty, ErrorNote, FactList, Loading, Money, Note, NotAllowed, Person, Tag, Time, type ProofLabel, type WorkState } from "../components/Status";
 import { LabelWord, StateWord } from "../components/LabelWord";
 import { Mark } from "../components/Mark";
-import { BulkBar, ColumnsMenu, DataTable, FilterBar, ListGroup, ListRow, ListRows, ViewMenu, type Column } from "../components/Table";
+import { BulkBar, DataTable, FilterBar, ListGroup, ListRow, ListRows, type Column } from "../components/Table";
 
 const NOW = Date.UTC(2026, 11, 22, 17, 15), MIN = 60_000, DAY = 86_400_000;
 interface W { id: string; title: string; state: WorkState; repo: string; by: string; proof: [ProofLabel, number, number]; m: number; usd: number | null; issue: number; tag?: string; end?: string }
@@ -57,6 +57,8 @@ function workColumns(_select: boolean): Column<W>[] {
 const tabs = (cur: string): ReactNode => <Tabs label={`State ${cur}`} current={cur} tabs={[{ id: "all", label: "All", href: "#work", count: 123 }, { id: "queued", label: "Queued", href: "#work/queued", count: 3 }, { id: "running", label: "Running", href: "#work/running", count: 4 }, { id: "waiting", label: "Waiting", href: "#work/needs", count: 15 }, { id: "ready", label: "Ready to merge", href: "#work/ready", count: 5 }, { id: "merged", label: "Merged", href: "#work/merged", count: 90 }, { id: "closed", label: "Closed", href: "#work/closed", count: 6 }, { id: "rec", label: "Recurring", href: "#work/recurring", count: 3 }]} />;
 const FILTERS = (): { key: string; label: string; options: { value: string; label: string }[]; value: string[]; onChange: (v: string[]) => void }[] => ["Repository", "Person", "Proof", "Age"].map((l) => ({ key: l, label: l, options: [{ value: "a", label: "First" }, { value: "b", label: "Second" }], value: [], onChange: () => undefined }));
 
+const BAR_MORE: MenuItem[] = [{ group: "Show as" }, { label: "List", checked: true }, { label: "Table", checked: false }, "line", { label: "Export", icon: "get" }];
+
 function WorkPage({ compactBar }: { compactBar?: boolean }) {
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" }>({ key: "m", dir: "desc" });
@@ -64,8 +66,7 @@ function WorkPage({ compactBar }: { compactBar?: boolean }) {
     <>
       {tabs("all")}
       {sel.size ? <BulkBar count={sel.size} onClear={() => setSel(new Set())} note="Only stopped or old work can be marked as seen"><Button icon="check" disabled reason="Only stopped or old work can be marked as seen">Mark as seen</Button><Button>Export</Button></BulkBar>
-        : <FilterBar compact={compactBar} lead={<ViewMenu label="All work" views={[{ id: "all", label: "All work", href: "#work", current: true }, { id: "mine", label: "Mine", href: "#work?by=me" }]} />} filters={FILTERS()} search={{ value: "", onChange: () => undefined }}
-          right={<><ColumnsMenu columns={[{ key: "a", label: "Attempts", on: false }, { key: "b", label: "Started", on: false }]} onToggle={() => undefined} /><Button kind="plain" icon="get">Export</Button></>} />}
+        : <FilterBar compact={compactBar} filters={FILTERS()} search={{ value: "", onChange: () => undefined }} more={<MenuButton align="end" ariaLabel="More" items={BAR_MORE} />} />}
       <div className="lk-scroll" tabIndex={0} aria-label="List of work">
         <DataTable label="Work" columns={workColumns(true)} rows={WORK} rowId={(w) => w.id} sort={sort} onSort={(key) => setSort({ key, dir: sort.key === key && sort.dir === "desc" ? "asc" : "desc" })} select={{ ids: sel, onChange: setSel, column: true }} hrefOf={(w) => `#work/${w.id}`}
           summary={(w) => ({ mark: <Mark state={w.state} proven={w.proof[1]} total={w.proof[2]} />, title: w.title, facts: `${STATE_WORD[w.state]} · ${w.repo} · ${ageText(at(w.m), NOW, false)}`, href: `#work/${w.id}` })} />
@@ -226,7 +227,7 @@ function All() {
 
       <S id="tabs" title="Tabs, filter bar, bulk bar" text="Underlined words with a Count. A tab with nothing in it is not drawn. A filter bar is one row; under 1280 px it becomes Filters.">
         <div className="box">{tabs("running")}</div>
-        <div className="box"><FilterBar filters={FILTERS()} search={{ value: "", onChange: () => undefined }} lead={<ViewMenu label="All work" views={[{ id: "a", label: "All work", href: "#", current: true }, { id: "b", label: "Mine", href: "#" }]} />} right={<><ColumnsMenu columns={[{ key: "a", label: "Attempts", on: true }]} onToggle={() => undefined} /><Button kind="plain" icon="get">Export</Button></>} /></div>
+        <div className="box"><FilterBar filters={FILTERS()} search={{ value: "", onChange: () => undefined }} more={<MenuButton align="end" ariaLabel="More" items={BAR_MORE} />} /></div>
         <div className="box"><FilterBar compact filters={FILTERS()} search={{ value: "", onChange: () => undefined }} /></div>
         <div className="box"><BulkBar count={3} onClear={() => undefined}><Button icon="check">Mark as seen</Button><Button>Export</Button></BulkBar></div>
       </S>

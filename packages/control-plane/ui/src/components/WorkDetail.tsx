@@ -441,7 +441,8 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   if (first.current.run !== r.run_id) first.current = { run: r.run_id, running };
   const opened = first.current.running;
   const { tab, fold } = pieceTab(section, opened);
-  const [det, setDet] = useState(fold === "details"), [undo, setUndo] = useState(false);
+  const [det, setDet] = useState(fold === "details"), [undo, setUndo] = useState<"here" | "away" | null>(null);
+  const undoBlock = useRef<HTMLDivElement>(null), question = useRef<HTMLDivElement>(null);
   useEffect(() => { if (fold === "details") setDet(true); }, [fold]);
   const [decAbsent, setDecAbsent] = useState(false);
   const sw = useStartWatch();
@@ -480,7 +481,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const [stopOpen, setStopOpen] = useState(false);
   const [linedRun, setLinedRun] = useState<string | null>(null), [checksEnded, setChecksEnded] = useState(0);
   const [ask, setAsk] = useState<"delete" | null>(null), [asked, setAsked] = useState<{ busy: boolean; msg: { t: string; bad: boolean } | null }>({ busy: false, msg: null });
-  useEffect(() => { setDecAbsent(false); sw.clear(); setPub({ busy: false, msg: null }); setStopOpen(false); setAsk(null); setAsked({ busy: false, msg: null }); setUndo(false); }, [r.source_id, r.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setDecAbsent(false); sw.clear(); setPub({ busy: false, msg: null }); setStopOpen(false); setAsk(null); setAsked({ busy: false, msg: null }); setUndo(null); }, [r.source_id, r.run_id]); // eslint-disable-line react-hooks/exhaustive-deps
   const readAt = useMemo(() => Date.now(), [r.run_id, r.elapsed_s]);
   const elapsed = running && typeof r.elapsed_s === "number" ? <Elapsed key={r.run_id} seconds={r.elapsed_s} at={readAt} /> : null;
   const stages = d?.stages ?? [];
@@ -638,8 +639,13 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const merged = prRead?.state === "merged" || state === "merged", over = merged || nothing || prRead?.state === "closed";
   const delC = canActHere ? canDo("delete", caps) : { ok: false }, stopC = canActHere ? canDo("stop", caps) : { ok: false };
   const undoHere = canActHere && caps?.act && !edited && !!lines && !running && !nothing && (!asks || !!prNow || files.length > 0);
-  const openUndo = (): void => { setUndo(true); requestAnimationFrame(() => document.getElementById("undo")?.scrollIntoView({ block: "nearest" })); };
-  const lead = serverMain || edited || distrusted || nothing ? "quiet" : "main";
+  const show = (at: { current: HTMLElement | null }): void => { requestAnimationFrame(() => { at.current?.focus({ preventScroll: true }); at.current?.scrollIntoView({ block: "nearest" }); }); };
+  const openUndo = (): void => { setUndo(caps?.repo_local === false ? "away" : "here"); show(undoBlock); };
+  // One main button: an action of the server, else the answer to the question, else what this run can do next (the fix, or marking it ready), else its pull request.
+  const blocked = serverMain || edited || distrusted || nothing;
+  const fixMain = next === "fix" && !!fix && !blocked && !asks;
+  const readyMain = next === "ready" && !blocked && !asks;
+  const lead = blocked || fixMain || readyMain ? "quiet" : "main";
   // A page that opened on What was asked reaches What is left by its own address, not the bare one.
   const toLeft = to(opened ? "open" : "overview");
   const stopPart = (button: boolean): ReactNode => <StopRun key={`${r.source_id}/${r.run_id}`} source={r.source_id} run={r.run_id} button={button} open={stopOpen} onOpen={setStopOpen} onChanged={onChanged} />;
@@ -654,19 +660,19 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const liveHref = liveRepo && app ? withQuery(href.hub("deploys"), { repo: liveRepo, app: app.name }) : null;
   const headButton = headMain ? <ActionBtn key={actionKey(headMain)} a={headMain} primary onChanged={onChanged} openHref={toLeft} sw={sw} onRetry={retry} />
     : stoppable && stopC.ok ? stopPart(true)
-    : asks ? <Button kind={lead} href={toLeft}>{!canActHere || q.can_answer === false ? "View question" : "Answer"}</Button>
+    : asks ? <Button kind={lead} href={toLeft} onClick={() => show(question)}>{!canActHere || q.can_answer === false ? "View question" : "Answer"}</Button>
     : merged && liveHref ? <Button kind={lead} href={liveHref}>Open the app</Button>
     : prSafe ? <Button kind={seeOnly ? "quiet" : lead} href={prSafe} target="_blank" rel="noopener noreferrer" icon="ext">{seeOnly ? "See the pull request" : "Review the pull request"}</Button>
     : null;
-  useFrame({ title, repo: repoName(r), ownMain: (!!headButton && !nothing) || serverMain || (publish.can && prFirst) });
+  useFrame({ title, repo: repoName(r), ownMain: (!!headButton && !nothing) || serverMain || fixMain || readyMain || (publish.can && prFirst) });
   const menu: MenuItem[] = [
     { label: "Copy link", icon: "copy", onSelect: () => void copyText(location.href) },
-    ...(prSafe ? [{ label: "See the pull request", icon: "ext" as IconId, onSelect: () => { window.open(prSafe, "_blank", "noopener,noreferrer"); } }] : []),
+    ...(prSafe && (headMain ? headMain.path !== prSafe : (stoppable && stopC.ok) || asks || (merged && liveHref)) ? [{ label: "See the pull request", icon: "ext" as IconId, onSelect: () => { window.open(prSafe, "_blank", "noopener,noreferrer"); } }] : []),
     ...(app?.folder ? [{ label: "Copy the app folder", icon: "copy" as IconId, onSelect: () => void copyText(app.folder) }] : []),
-    ...(stoppable || !running ? [{ label: "Tell Loki something", icon: "right" as IconId, onSelect: () => { location.hash = to("activity"); } }] : []),
+    ...(stoppable && canActHere ? [{ label: "Tell Loki something", icon: "right" as IconId, onSelect: () => { location.hash = to("activity"); } }] : []),
     ...(undoHere ? [{ label: "Undo this change", icon: "back" as IconId, onSelect: openUndo }] : []),
-    ...((stoppable && stopC.ok) || (!edited && delC.ok) ? ["line" as const] : []),
-    ...(stoppable && stopC.ok ? [{ label: "Stop", icon: "stop" as IconId, harm: true, onSelect: () => setStopOpen(true) }] : []),
+    ...((headMain && stoppable && stopC.ok) || (!edited && delC.ok) ? ["line" as const] : []),
+    ...(headMain && stoppable && stopC.ok ? [{ label: "Stop", icon: "stop" as IconId, harm: true, onSelect: () => setStopOpen(true) }] : []),
     ...(!edited && delC.ok ? [{ label: "Delete run", icon: "x" as IconId, harm: true, onSelect: () => setAsk("delete") }] : []),
   ];
   const doAsk = (): void => {
@@ -760,7 +766,6 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const [selectedStep, selectStep] = useState<number | null>(null);
   const step = selectedStep === null ? null : logGroups[selectedStep];
   const request = useRef<HTMLDivElement>(null), evidence = useRef<HTMLDivElement>(null), changes = useRef<HTMLDivElement>(null), factsBlock = useRef<HTMLDivElement>(null);
-  const deliveryBlock = useRef<HTMLDivElement>(null);
   const carded = !running && (!!d || !!err);
   const deliveryCard = !!d && !edited && !distrusted && !app && !merged && !publishHeld && !publicationUnread;
   // These are real destinations within the three existing addressable tabs.
@@ -783,19 +788,8 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
           <div className="lk-line"><h2 className="lk-grow">{step.step}</h2><Button small kind="plain" onClick={() => selectStep(null)}>Close</Button></div>
           {step.lines.length ? step.lines.slice(-3).map((line, i) => <p className="lk-long" key={i}>{line.time} {line.text}</p>)
             : <p className="lk-f2">{events ? "No activity recorded for this step." : "Reading activity."}</p>}
-          <Button small kind="plain" href={to("activity")}>View history</Button>
         </div>
       ) : null}
-      <nav className="lk-line" data-work-links="" aria-label="Work journey">
-        <Button kind="plain" small href={to("promised")}>Request</Button>
-        <Button kind="plain" small href={to("proof")} icon="book">Evidence</Button>
-        {!running && d && r.diff_stat ? <Button kind="plain" small href={to("change")} icon="change">Changes</Button> : null}
-        {carded && (deliveryCard || shipped) ? <Button kind="plain" small onClick={() => {
-          deliveryBlock.current?.focus({ preventScroll: true });
-          deliveryBlock.current?.scrollIntoView({ block: "start" });
-        }}>Delivery</Button> : null}
-        <Button kind="plain" small href={to("cost")} icon="clock">Run details</Button>
-      </nav>
     </div>
   );
   const resultBody = running
@@ -814,19 +808,19 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const left = (
     <>
       {resultBody}
-      {publishHeld ? <Quiet action={<Button small onClick={readPublication}>Refresh publication status</Button>}>{publishHold}</Quiet> : null}
-      {publishHeld && publication?.can_reconcile === true ?
-        <Button small busy={pub.busy} onClick={reconcilePublication}>Check GitHub for the original pull request</Button> : null}
+      {publishHeld ? <Quiet action={publication?.can_reconcile === true
+        ? <Button small busy={pub.busy} onClick={reconcilePublication}>Check GitHub for the original pull request</Button>
+        : <Button small onClick={readPublication}>Try again</Button>}>{publishHold}</Quiet> : null}
       {publishHeld ? <Say said={pub.msg} /> : null}
       {!publishHeld && publicationUnread && !running && !edited && !distrusted && !app ?
-        <Quiet action={pubCurrent ? <Button small onClick={readPublication}>Refresh publication status</Button> : undefined}>
+        <Quiet action={pubCurrent ? <Button small onClick={readPublication}>Try again</Button> : undefined}>
           {pubCurrent ? "Publication status is unavailable on this Hub." : "Reading publication status for this attempt."}
         </Quiet> : null}
-      {err ? <Quiet action={<Button small onClick={onChanged}>Refresh run result</Button>}>{err}</Quiet> : null}
+      {err ? <Quiet action={<Button small onClick={onChanged}>Try again</Button>}>{err}</Quiet> : null}
       {running && !halted && !paused ? <p className="lk-f2">{waits ? "Nothing to do." : "Nothing to do. Loki is working on it."}</p> : null}
       {running && !halted && !paused && spend?.quote ? <Note tone="warn">{spend.now} {spend.quote}</Note> : null}
       {paused ? <><p>{odd?.say}</p>{canActHere ? <PausedPlaces source={r.source_id} run={r.run_id} places={odd?.places} /> : null}</> : null}
-      {deliveryHoldWhy ? <Note tone="warn">{deliveryHoldWhy} <Button small onClick={shipping.retry}>Refresh delivery</Button></Note> : null}
+      {deliveryHoldWhy ? <Note tone="warn">{deliveryHoldWhy} <Button small onClick={shipping.retry}>Try again</Button></Note> : null}
       {deliveryFailure && deliveryFailure !== deliveryHoldWhy ? <Note tone="bad">{deliveryFailure}{current ? <> <a className="lk-link" href={withQuery(href.home(), { open: `delivery:failing:${shipping.repo}:${current.change}` })}>Review the failing journey</a></> : null}</Note> : null}
       {!running && !q && !takenBack && !recovery && !publishHeld && !publicationUnread && !deliveryHoldWhy && !deliveryFailure && (lines || delivering) && !distrusted && !(deliveryPending && trusted && !partial && !r.pr_draft) ? <p>{delivering ?? lines?.next}</p> : null}
       {!running && !lines && !q && !prNow && !delivering && resultKnown && !err ? <p className="lk-f2">The Hub recorded no next step for this attempt.</p> : null}
@@ -858,8 +852,8 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       {carded ? (
         <section className="lk-rcard" data-testid="card-change">
           <h2 className="lk-rcard-h">The change</h2>
-          {deliveryCard || shipped ? <div ref={deliveryBlock} className="lk-sect" tabIndex={-1} role="region" aria-label="Delivery">
-            {deliveryCard && d ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={prRead} checking={checking} delivery={d.delivery} say={told} head={r.diff_stat?.head ?? null} publish={publish} gone={caps?.repo_local === false} todo={(!told || told.state === "none") && (!r.diff_stat || files.length > 0) && !isGoneNext(said) ? openDo : ""} primary={prFirst} changeId={r.change_id ?? d.change_id ?? null} /> : null}
+          {deliveryCard || shipped ? <div className="lk-sect" role="region" aria-label="Delivery">
+            {deliveryCard && d ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={prRead} checking={checking} delivery={d.delivery} say={told} head={r.diff_stat?.head ?? null} publish={publish} gone={caps?.repo_local === false} todo={(!told || told.state === "none") && (!r.diff_stat || files.length > 0) && !isGoneNext(said) ? openDo : ""} primary={prFirst && !asks} changeId={r.change_id ?? d.change_id ?? null} /> : null}
             {!edited && !distrusted && !app && !merged ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
             {shipped}
           </div> : null}
@@ -902,7 +896,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const leftTab = (
     <>
       {canActHere && workPage && work && onSeen && (arrived || !hostAsked) ? <Seen work={work} told={!!delivering || repeats(work.waiting?.why)} newer={arrived} onChange={onSeen} /> : null}
-      {asks && q ? <QuestionCard card={canActHere ? q : { ...q, can_answer: false }} source={r.source_id} run={r.run_id} /> : <>{canActHere && result?.stand_in ? <div className="lk-sect"><NewHost ask={result.stand_in} onDone={onChanged} /></div> : null}<Buttons actions={hereActions} onChanged={onChanged} openHref={to("overview")} sw={sw} onRetry={retry} mainOk={!headMain && !nothing && !hostAsked} /></>}
+      {asks && q ? <div ref={question} tabIndex={-1} role="group" aria-label="The question of this run"><QuestionCard card={canActHere ? q : { ...q, can_answer: false }} source={r.source_id} run={r.run_id} /></div> : <>{canActHere && result?.stand_in ? <div className="lk-sect"><NewHost ask={result.stand_in} onDone={onChanged} /></div> : null}<Buttons actions={hereActions} onChanged={onChanged} openHref={to("overview")} sw={sw} onRetry={retry} mainOk={!headMain && !nothing && !hostAsked} /></>}
       {sw.view ? <Note tone={sw.view.phase === "refused" || sw.view.phase === "exited" ? "bad" : "ok"}>{sw.view.text}</Note> : null}
       {carded ? null : shipped}
       {!showDecisions && !running && decisions ? <DisputeHistory dec={decisions} /> : null}
@@ -911,11 +905,11 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
       ) : showDecisions ? (
         <Section title={holding ? `${holding} thing${holding === 1 ? "" : "s"} to check` : "To look at"}>
           <p>Read each edit and say whether it is fair. When every item is fair you can mark the pull request ready; the signed receipt does not change.</p>
-          <Decisions key={decisions?.receipt_sha256} source={r.source_id} run={r.run_id} checks={checks?.items ?? []} initial={decisions} onAbsent={() => setDecAbsent(true)} fix={fix} primaryFix={next === "fix" && !headMain} start={sw.view} />
+          <Decisions key={decisions?.receipt_sha256} source={r.source_id} run={r.run_id} checks={checks?.items ?? []} initial={decisions} onAbsent={() => setDecAbsent(true)} fix={fix} primaryFix={fixMain} primaryReady={readyMain} start={sw.view} />
         </Section>
       ) : items.length > 0 ? (
         <Section title={onlyAdds(items) ? "Every edit only adds. Nothing was taken out." : holding ? `${holding} thing${holding === 1 ? "" : "s"} to check` : "To look at"}>
-          <ItemSections items={items} full fix={fix} primaryFix={next === "fix" && !headMain} start={sw.view} />
+          <ItemSections items={items} full fix={fix} primaryFix={fixMain} start={sw.view} />
           {cut ? <p className="lk-f2 lk-sm">{cut} more {cut === 1 ? "item holds" : "items hold"} the label and {cut === 1 ? "is" : "are"} not listed here.</p> : null}
         </Section>
       ) : null}
@@ -932,8 +926,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const activityTab = (
     <>
       {skippedSay(folded) ? <p className="lk-f2 lk-sm">{skippedSay(folded)}</p> : null}
-      {canActHere && stoppable ? <Section title="Tell it something"><Steer source={r.source_id} run={r.run_id} events={events} /></Section> : null}
-      {canActHere && !running ? <Steer source={r.source_id} run={r.run_id} events={events} /> : null}
+      {canActHere && (stoppable || !running) ? <Steer source={r.source_id} run={r.run_id} events={events} /> : null}
       <Section title="Log">{events ? <LogView groups={logGroups} running={running} name="Log of this run" /> : <Loading what="Reading the log" rows={3} />}{eventsCut ? <p className="lk-f2 lk-sm">This run has more events than the page reads, so the oldest lines are not shown.</p> : null}</Section>
       {stages.length > 0 || running ? <Section title="Where the time went"><TraceTimeline source={r.source_id} run={r.run_id} tick={r.last_seq} allowStop={canActHere} /></Section> : null}
       {canActHere && work ? <ChatThread workId={work.id} /> : null}
@@ -967,11 +960,13 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
           </>
         ) : null}
       </FoldLine></div>
-      {undoHere ? (
-        <div className="lk-sect" id="undo">
-          <Fold label="Undo this change" open={undo} onToggle={() => setUndo((o) => !o)} />
-          {!undo ? null : caps?.act && caps.repo_local !== false ? <UndoThis source={r.source_id} run={r.run_id} />
-            : <p className="lk-f2">This Hub cannot undo this change from here. A merged pull request can be taken back on GitHub, with Revert on its page.</p>}
+      {/* it stays while the page reads its rights again, so the plan is read once; Apply waits for them */}
+      {undo && !running ? (
+        <div ref={undoBlock} className="lk-sect" tabIndex={-1} role="group" aria-label="Undo this change">
+          <h2>Undo this change</h2>
+          {undo === "here" ? <UndoThis source={r.source_id} run={r.run_id} hold={undoHere ? undefined : unavailable} onClose={() => setUndo(null)} />
+            : <><p className="lk-f2">This Hub cannot undo this change from here. A merged pull request can be taken back on GitHub, with Revert on its page.</p>
+              <div className="lk-line"><Button onClick={() => setUndo(null)}>Close</Button></div></>}
         </div>
       ) : null}
     </>
@@ -1048,7 +1043,7 @@ export function DeliveryStepsView({ change, repo, hold, batches = [], canAct = f
   const merged = !!change.merged_at || !!change.merge_commit;
   return (
     <Section title="Delivery">
-      {hold ? <Quiet action={<Button small onClick={onRetry}>Refresh delivery</Button>}>{hold}</Quiet> : null}
+      {hold ? <Quiet action={<Button small onClick={onRetry}>Try again</Button>}>{hold}</Quiet> : null}
       {repo ? <FactList items={[
         ["PR revision", build(change.head)],
         ["Merge requested", change.armed_head && change.armed_head !== change.head ? build(change.armed_head) : null],
@@ -1096,7 +1091,7 @@ function useDelivery(repo: string, prUrl: string | null, runId: string, head: st
       const conflict = matches.length > 1 || !!picked && ((!!picked.run_id && picked.run_id !== runId) ||
         (!!head && !!picked.head && picked.head !== head));
       const change = conflict ? null : picked ?? null;
-      const hold = conflict ? "Delivery could not be matched to this exact attempt and revision. Refresh delivery before taking action." :
+      const hold = conflict ? "Delivery could not be matched to this exact attempt and revision. Try again before taking action." :
         deliveryHold(v)?.say ?? null;
       setGot({ of, change, hold, back: v.taken_back?.find((t) => t.change === change?.change) ?? null,
         failure: v.failing?.find((t) => t.change === change?.change)?.say ?? null,
@@ -1227,24 +1222,26 @@ function Buttons({ actions, onChanged, openHref, sw, onRetry, mainOk = true }: {
   return <div className="lk-line">{ordered.map((a) => <ActionBtn key={actionKey(a)} a={a} primary={mainOk && a === main && a.id !== "stop"} onChanged={onChanged} openHref={openHref} sw={sw} onRetry={onRetry} />)}</div>;
 }
 
-/** Undo this change: the plan first, Apply only when the server says it can be applied here, else the command the server returned. */
-function UndoThis({ source, run }: { source: string; run: string }) {
+/** Undo this change: opened from the More menu, it reads what undoing would do at once (that changes nothing), and Apply only when the server says it can be applied here, else the command the server returned. */
+function UndoThis({ source, run, hold, onClose }: { source: string; run: string; /** why it cannot be applied now */ hold?: string; onClose: () => void }) {
   type Plan = { files: number | null; lines: string[]; can_apply: boolean; why_not: string | null; command: string };
   const [plan, setPlan] = useState<Plan | null>(null), [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null), [busy, setBusy] = useState(false);
-  useEffect(() => { setPlan(null); setMsg(null); }, [source, run]);
   const go = async (f: () => Promise<void>): Promise<void> => { setBusy(true); setMsg(null); try { await f(); } catch (e) { setMsg({ t: actionFailure(e), bad: true }); } finally { setBusy(false); } };
+  const read = (): void => void go(async () => { setPlan((await planUndo(source, run)).plan as Plan); });
+  useEffect(read, []); // eslint-disable-line react-hooks/exhaustive-deps -- the page mounts one for each run
   return (
     <div className="lk-sect">
-      {!plan ? <div className="lk-line"><Button busy={busy} onClick={() => void go(async () => { setPlan((await planUndo(source, run)).plan as Plan); })}>Show what undoing would do</Button></div> : (
+      {!plan ? (busy ? <Loading what="Reading what undoing would do" rows={2} /> : null) : (
         <>
           <p>{plan.files === null ? "Undoing would take this change out." : `Undoing would touch ${plan.files} file${plan.files === 1 ? "" : "s"}.`}</p>
           {plan.lines.length > 0 ? <Raw>{plan.lines.join("\n")}</Raw> : null}
           {plan.can_apply
-            ? <div className="lk-line"><Button kind="harm" busy={busy} onClick={() => void go(async () => { const done = await applyUndo(source, run); setMsg({ t: done.say || "The change was undone.", bad: false }); setPlan(null); })}>Apply the undo</Button></div>
+            ? <div className="lk-line"><Button kind="harm" busy={busy} disabled={!!hold} reason={hold} onClick={() => void go(async () => { const done = await applyUndo(source, run); setMsg({ t: done.say || "The change was undone.", bad: false }); setPlan(null); })}>Apply the undo</Button></div>
             : <p className="lk-f2">{plan.why_not ? `${plan.why_not} ` : ""}To do it yourself, run <code className="lk-mono">{plan.command}</code></p>}
         </>
       )}
       <Say said={msg} />
+      <div className="lk-line">{!plan && msg?.bad ? <Button onClick={read}>Try again</Button> : null}<Button disabled={busy} onClick={onClose}>Close</Button></div>
     </div>
   );
 }
@@ -1291,7 +1288,7 @@ const Priced = ({ why, children }: { why: string | null | undefined; children: R
 /** Every id of the run with a Copy button, the raw reasons, and what built it. */
 function RecordIds({ r, d, work, lines, app, why }: { r: RunRow; d: RunDetail | null; work: WorkItem | null; lines: ResultLines | null; app: { name: string; folder: string } | null; why: { k: string; t: string }[] }) {
   const ro = ranOn(r), sha = d?.receipt?.sha256 ?? null, models = modelsLine(null);
-  const id = (t: string | null | undefined, what: string): ReactNode => (t ? <span className="lk-line"><span className="lk-mono lk-long">{t}</span><Button kind="plain" small icon="copy" onClick={() => void copyText(t)} aria-label={`Copy the ${what}`}>Copy</Button></span> : null);
+  const id = (t: string | null | undefined, what: string): ReactNode => (t ? <span className="lk-line"><span className="lk-mono lk-long">{t}</span><CopyButton text={t} label={`Copy the ${what}`} small iconOnly /></span> : null);
   void models;
   return (
     <>

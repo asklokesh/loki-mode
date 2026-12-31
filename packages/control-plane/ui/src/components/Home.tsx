@@ -9,10 +9,11 @@ import { href, questionOf, setQuery, useRoute, withQuery } from "../lib/router";
 import { Bars, Tile, Tiles } from "./Chart";
 import { Icon } from "./Icon";
 import { goalTitle, outcomeReading, STAGES, stageIndex, type GoalRow } from "../lib/model";
-import { Button, CopyButton, Dialog, Segmented, Tabs, TextField } from "./Controls";
+import { Button, CopyButton, Dialog, MenuButton, Tabs, TextField, type MenuItem } from "./Controls";
 import { NeedsView, type NeedsViewProps } from "./NeedsYou";
 import { Proposals } from "./Proposals";
 import { firstSentence } from "./QuestionCard";
+import { NEW_WORK } from "./Shell";
 import { StartBox } from "./StartBox";
 import { LabelWord } from "./LabelWord";
 import { Mark } from "./Mark";
@@ -83,13 +84,13 @@ function Short({ title, list, done = false, selected }: { title: string; list: H
   );
 }
 
-/** The first available decision follows the server's priority order. */
-function Focus({ needs, running, done, query, said }: Pick<HomeViewProps, "needs" | "running" | "done"> & { query: Record<string, string>; /** the list below already says a failed read */ said: boolean }) {
+/** The first available decision follows the server's priority order. With nothing to decide, follow or read, the next thing to do is new work. */
+function Focus({ needs, running, done, query, said, quiet, onNew }: Pick<HomeViewProps, "needs" | "running" | "done"> & { /** another part of the page holds the one main button */ quiet: boolean; /** absent: this viewer may not start work */ onNew?: () => void; query: Record<string, string>; /** the list below already says a failed read */ said: boolean }) {
   const a = needs.a;
   if (needs.error && !a && !said) return <Quiet action={<Button small kind="plain" onClick={needs.onRetry}>Try again</Button>}>{needs.denied ? "This sign-in may not read the decisions, so what needs you is unknown." : "Decisions could not be read, so what needs you is unknown."}</Quiet>;
   if (needs.error || needs.stale || query.kind || query.open || query.run) return null;
   if (!a) return <section data-focus="" aria-label="Reading priorities" aria-busy="true"><Bar w="s" /><Bar w="l" /><Bar w="m" /><StillReading what="what needs you" on /></section>;
-  const card = (a.queue ?? a.items)[0], waiting = a.count ?? a.total, stopped = a.groups?.stopped;
+  const card = (a.queue ?? a.items)[0], waiting = a.count ?? a.total, kind = quiet ? "quiet" : "main";
   const current = !running.error && running.asOf === null ? running.rows?.[0] : null;
   const merged = !done.error && done.asOf === null ? done.rows?.[0] : null;
   const next = current ?? merged;
@@ -102,9 +103,9 @@ function Focus({ needs, running, done, query, said }: Pick<HomeViewProps, "needs
         {card ? <p className="lk-text lk-f2">{card.why}</p> : next && !waiting ? <p className="lk-f2">{current ? "In progress" : "Recently merged"}</p> : null}
       </div>
       <footer className="lk-line">
-        {card || waiting ? <Button kind="main" onClick={() => showNeeds(card)}>{card?.kind === "question" ? "Review question" : card ? "Review details" : "Open decisions"} <Icon id="right" /></Button>
-          : <Button kind="main" href={review ?? (next ? href.work(next.id) : href.view("all"))}>{current ? "Follow work" : review ? "Review result" : merged ? "Open work" : "Browse work"} <Icon id="right" /></Button>}
-        {stopped ? <Button kind="plain" onClick={() => setQuery({ ...query, flow: "needs", kind: "stopped", open: null, run: null })}>Review stopped work ({stopped})</Button> : null}
+        {card || waiting ? <Button kind={kind} onClick={() => showNeeds(card)}>{card?.kind === "question" ? "Review question" : card ? "Review details" : "Open decisions"} <Icon id="right" /></Button>
+          : !next && onNew ? <Button kind={kind} icon="plus" onClick={onNew}>{NEW_WORK}</Button>
+          : <Button kind={kind} href={review ?? (next ? href.work(next.id) : href.view("all"))}>{current ? "Follow work" : review ? "Review result" : merged ? "Open work" : "Browse work"} <Icon id="right" /></Button>}
         {card ? <span className="lk-sm lk-f3"><Time at={card.at} /></span> : null}
       </footer>
     </section>
@@ -122,19 +123,14 @@ function Pipeline({ index, running }: Pick<HomeViewProps, "index" | "running">) 
   return (
     <aside className="lk-rail lk-blocks" aria-label="Work across the Hub">
       <section className="lk-block">
-        <div className="lk-line"><h2 className="lk-grow">Pipeline</h2><Button kind="plain" small href={href.montrics()}>Insights <Icon id="ext" /></Button></div>
+        <h2>Pipeline</h2>
         <Bars items={items} aria="Work by state" onOpen={(path) => { location.hash = path; }} />
         {running.readAt != null ? <p className="lk-f3 lk-sm">Counted <Time at={new Date(running.readAt).toISOString()} /></p> : null}
       </section>
       {repos?.length ? <section className="lk-block">
-        <div className="lk-line"><h2 className="lk-grow">Repositories</h2><Button kind="plain" small href={href.hub("repos")}>Browse <Icon id="ext" /></Button></div>
+        <h2>Repositories</h2>
         <ListRows label="Work by repository">{repos.slice(0, 5).map(({ value, n }) => <ListRow key={value} href={href.state("all", { repo: value })} icon="repo" title={value.replace(/^github\.com\//, "")} right={<><Count n={n} /> <Icon id="right" /></>} />)}</ListRows>
       </section> : null}
-      <section className="lk-block">
-        <h2>Delivery</h2>
-        <a className="lk-line" href={href.hub("deploys")}><Icon id="ship" />View live deployments <Icon id="right" /></a>
-        <a className="lk-line" href={href.hub("checks")}><Icon id="pr" />Review pull request checks <Icon id="right" /></a>
-      </section>
     </aside>
   );
 }
@@ -269,7 +265,7 @@ function matchesFirst(work: FirstWork, slug: string | undefined): boolean {
 }
 
 export function HomeView({ stuck, goals, index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first }: HomeViewProps) {
-  const [fill, setFill] = useState<{ text: string; repo?: string } | null>(null), [fix, setFix] = useState(false);
+  const [fill, setFill] = useState<{ text: string; repo?: string } | null>(null);
   const token = authToken(), hub = base();
   const [choice, setChoice] = useState<{ repo: string; token: string | null; hub: string }>();
   const [proposalRead, setProposalRead] = useState<{ repo: string; token: string | null; hub: string; address: string;
@@ -294,8 +290,13 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
   const tabs = [tab("recent", "Recent"), tab("running", "In progress", counts?.running), tab("needs", "Needs you", owed), tab("merged", "Merged", counts?.merged)];
   const recent = flow === "recent" || !tabs.some((t) => t.id === flow);
   const firstCheck = query["first-check"];
-  const showFirstCheck = recent && (firstCheck === "1" || (noWork && firstCheck !== "0"));
+  const showFirstWork = fresh && recent && !missing;
+  // the first task names its repository's checks itself; the guide stands alone for a viewer who cannot start work, or when its address asks for it
+  const showFirstCheck = recent && (firstCheck === "1" || (noWork && firstCheck !== "0" && !showFirstWork));
   const composer = query.compose === "1" || (fresh && !missing);
+  const composing = canStart && composer;
+  // one main button a screen: what stops Loki, then the start box of an empty Hub, then a waiting decision, then the guide
+  const guideLeads = showFirstCheck && !composing && !missing && !owed;
   const offeredRepos = [...new Set(repos.filter(name => firstRepoName.test(name)))];
   const chosen = choice?.token === token && choice.hub === hub ? choice.repo : undefined;
   const selected = repo ?? (chosen ?? (offeredRepos.length === 1 ? offeredRepos[0] : undefined));
@@ -326,78 +327,42 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
   const suggestion = first === undefined ? proposal : first;
   const useFirst = offerRepo && !missing && !checkFailed && suggestion && suggestion !== "unavailable" &&
     matchesFirst(suggestion, slug) ? suggestion : undefined;
-  const toggle = () => setQuery({ ...query, compose: composer ? null : "1" });
+  const stopped = a && !needs.stale && !needs.error ? a.groups?.stopped : undefined;
+  const layout = (label: string, to: string | null): MenuItem => ({ label, checked: metrics === (to !== null), onSelect: () => setQuery({ ...query, layout: to }) });
+  const more: MenuItem[] = [
+    ...(counts?.all ? [{ group: "Show" }, layout("Focus", null), layout("Metrics", "metrics")] : []),
+    ...(stopped ? [{ group: "Lists" }, { label: "Only stopped work", hint: String(stopped), onSelect: () => setQuery({ ...query, flow: "needs", kind: "stopped", open: null, run: null }) }] : []),
+  ];
+  const checkAgain = onCheck ? <Button small kind="main" onClick={onCheck}>Check again</Button> : null;
+  const pickRepo = !repo && offeredRepos.length > 1 ? <label className="lk-field">Repository for the first check{showFirstCheck ? "" : " or task"}
+    <select className="lk-in" value={firstRepo ?? ""} onChange={e => {
+      setChoice({ repo: e.target.value, token, hub });
+      setProposalTurn(n => n + 1);
+    }}>
+      <option value="">Choose a repository</option>
+      {offeredRepos.map(name => <option key={name} value={name}>{name}</option>)}
+    </select>
+  </label> : null;
   return (
     <div className="lk-scroll" tabIndex={0} aria-label="Home">
       <div className="lk-home" data-overview="">
         <header className="lk-head">
           <h1 ref={overviewHeading} tabIndex={-1}>Overview</h1>
           <div className="lk-acts">
-            {counts?.all ? <Segmented label="Overview layout" value={metrics ? "metrics" : "focus"} options={[{ value: "focus", label: "Focus" }, { value: "metrics", label: "Metrics" }]} onChange={(layout) => setQuery({ ...query, layout: layout === "focus" ? null : layout })} /> : null}
-            {canStart && !fresh ? <Button kind={composer ? "quiet" : "main"} icon={composer ? "x" : "plus"} onClick={toggle} aria-expanded={composer}>{composer ? "Close" : "Create"}</Button> : null}
+            {composing && !fresh ? <Button icon="x" onClick={() => setQuery({ ...query, compose: null })}>Close</Button> : null}
+            {more.length ? <MenuButton align="end" ariaLabel="More on Home" items={more} /> : null}
           </div>
         </header>
         {missing ? (
           <>
-            <Quiet action={missing.do ? <Button small kind="plain" aria-expanded={fix} onClick={() => setFix(!fix)}>Fix it</Button> : <a href={href.settings("hub")}>Fix it</a>}>Loki cannot run yet: {missing.say}</Quiet>
-            {fix && missing.do ? (
+            <Quiet action={missing.do ? null : <Button small kind="main" href={href.settings("hub")}>Fix it</Button>}>Loki cannot run yet: {missing.say}</Quiet>
+            {missing.do ? (
               <div className="lk-sect">
-                {missing.command ? <><p className="lk-f2">Run this on that computer.</p><pre className="lk-code">{missing.do}</pre><CopyButton small text={missing.do} what="the command" /></> : <p className="lk-f2">{missing.do}</p>}
-                {onCheck ? <Button small onClick={onCheck}>Check again</Button> : null}
+                {missing.command ? <><p className="lk-f2">Run this on that computer.</p><pre className="lk-code">{missing.do}</pre><div className="lk-line"><CopyButton small text={missing.do} what="the command" />{checkAgain}</div></> : <><p className="lk-f2">{missing.do}</p><div className="lk-line">{checkAgain}</div></>}
               </div>
             ) : null}
           </>
         ) : checkFailed ? <Quiet action={again}>Could not check that Loki can run.</Quiet> : null}
-        {showFirstCheck ? <section data-focus="" aria-labelledby="home-first-check">
-          <div className="lk-notes lk-long">
-            <h2 id="home-first-check">Find your first verification result</h2>
-            <p>Open a repository’s Checks to review evidence for the exact pull request revision or see what is needed to run a check. Opening Checks is read-only.</p>
-            {!repo && offeredRepos.length > 1 ? <label className="lk-field">Repository for the first check
-              <select className="lk-in" value={firstRepo ?? ""} onChange={e => {
-                setChoice({ repo: e.target.value, token, hub });
-                setProposalTurn(n => n + 1);
-              }}>
-                <option value="">Choose a repository</option>
-                {offeredRepos.map(name => <option key={name} value={name}>{name}</option>)}
-              </select>
-            </label> : null}
-          </div>
-          <footer className="lk-line">
-            {firstRepo ? <Button kind="main" href={href.repo(firstRepo, "checks")}>Open repository checks</Button> :
-              offeredRepos.length > 1 && !repo ? null : <Button kind="main" href={href.hub("repos")}>Browse repositories</Button>}
-            {firstRepo ? <span className="lk-long">{firstRepo}</span> : null}
-            {firstCheck === "1" ? <Button kind="plain" onClick={() => {
-              overviewHeading.current?.focus();
-              setQuery({ ...query, "first-check": "0" });
-            }}>Dismiss first-check guide</Button> : null}
-          </footer>
-        </section> : null}
-        {fresh && recent && !missing ? (
-          <section data-focus="" aria-labelledby="home-first-work">
-            <div className="lk-notes lk-long">
-              <h2 id="home-first-work">{useFirst ? useFirst.title : "Find your first task"}</h2>
-              {useFirst ? <p className="lk-text lk-f2">{firstRepo}. {useFirst.why}</p> : null}
-              {readOffer && proposal === undefined ? <p role="status">Reading the repository’s suggested task.</p> :
-                readOffer && proposal === "unavailable" ? <p role="status">A task suggestion could not be confirmed. You can still review the repository.</p> : null}
-            </div>
-            <footer className="lk-line">
-              {useFirst?.kind === "issue" && firstRepo ? (
-                <Button kind="main" onClick={() => {
-                  setFill({ text: useFirst.ref, repo: firstRepo });
-                  composerHeading.current?.focus();
-                }}>Prepare {useFirst.ref}</Button>
-              ) : useFirst?.kind === "hole" && firstRepo ? (
-                <Button kind="main" href={href.repo(firstRepo, "holes")}>Review proposed fixes</Button>
-              ) : firstRepo ? (
-                <Button kind="main" href={href.repo(firstRepo, "issues")}>Review issues in {firstRepo}</Button>
-              ) : (
-                <Button kind="main" href={href.hub("repos")}>Browse repositories</Button>
-              )}
-              {readOffer && previous?.work === "unavailable" ?
-                <Button small busy={proposal === undefined} onClick={() => setProposalTurn(n => n + 1)}>Retry task suggestion</Button> : null}
-            </footer>
-          </section>
-        ) : null}
         {canStart ? <div hidden={!composer}>
           <div className="lk-blocks">
             <h2 className="lk-ask" ref={composerHeading} tabIndex={-1}>What should Loki build or fix?</h2>
@@ -410,6 +375,50 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
             {TRY.filter((t) => !t.inRepo || !!firstRepo).map((t) => <button key={t.text} type="button" onClick={() => { setFill({ text: t.text, repo: t.inRepo ? firstRepo : "" }); composerHeading.current?.focus(); }}>{t.text}</button>)}
           </div>
         ) : null}
+        {showFirstCheck ? <section data-focus="" aria-labelledby="home-first-check">
+          <div className="lk-notes lk-long">
+            <h2 id="home-first-check">Find your first verification result</h2>
+            <p>Open a repository’s Checks to review evidence for the exact pull request revision or see what is needed to run a check. Opening Checks is read-only.</p>
+            {pickRepo}
+          </div>
+          <footer className="lk-line">
+            {firstRepo ? <Button kind={guideLeads ? "main" : "quiet"} href={href.repo(firstRepo, "checks")}>Open repository checks</Button> :
+              offeredRepos.length > 1 && !repo ? null : <Button kind={guideLeads ? "main" : "quiet"} href={href.hub("repos")}>Browse repositories</Button>}
+            {firstRepo ? <span className="lk-long">{firstRepo}</span> : null}
+            {firstCheck === "1" ? <Button kind="plain" onClick={() => {
+              overviewHeading.current?.focus();
+              setQuery({ ...query, "first-check": "0" });
+            }}>Dismiss first-check guide</Button> : null}
+          </footer>
+        </section> : null}
+        {showFirstWork ? (
+          <section data-focus="" aria-labelledby="home-first-work">
+            <div className="lk-notes lk-long">
+              <h2 id="home-first-work">{useFirst ? useFirst.title : "Find your first task"}</h2>
+              {useFirst ? <p className="lk-text lk-f2">{firstRepo}. {useFirst.why}</p> : null}
+              {showFirstCheck ? null : pickRepo}
+              {readOffer && proposal === undefined ? <p role="status">Reading the repository’s suggested task.</p> :
+                readOffer && proposal === "unavailable" ? <p role="status">A task suggestion could not be confirmed. You can still review the repository.</p> : null}
+            </div>
+            <footer className="lk-line">
+              {useFirst?.kind === "issue" && firstRepo ? (
+                <Button onClick={() => {
+                  setFill({ text: useFirst.ref, repo: firstRepo });
+                  composerHeading.current?.focus();
+                }}>Prepare {useFirst.ref}</Button>
+              ) : useFirst?.kind === "hole" && firstRepo ? (
+                <Button href={href.repo(firstRepo, "holes")}>Review proposed fixes</Button>
+              ) : firstRepo ? (
+                <Button href={href.repo(firstRepo, "issues")}>Review issues in {firstRepo}</Button>
+              ) : pickRepo ? null : (
+                <Button href={href.hub("repos")}>Browse repositories</Button>
+              )}
+              {firstRepo && !showFirstCheck ? <Button kind="plain" href={href.repo(firstRepo, "checks")}>Open repository checks</Button> : null}
+              {readOffer && previous?.work === "unavailable" ?
+                <Button small busy={proposal === undefined} onClick={() => setProposalTurn(n => n + 1)}>Try again</Button> : null}
+            </footer>
+          </section>
+        ) : null}
         {fresh && !query.repo && !query.person ? <StoreSample repos={repos} /> : null}
         {metrics && counts?.all ? <Tiles>
           <Tile label="All work" value={counts.all} href={href.view("all")} />
@@ -420,12 +429,12 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
         {fresh && !needs.told ? <Proposals /> : (
           <div className="lk-split">
             <div className="lk-blocks">
-              {!metrics || !counts?.all ? <Focus needs={needs} running={running} done={done} query={query} said={recent || flow === "needs"} /> : null}
+              {!metrics || !counts?.all ? <Focus needs={needs} running={running} done={done} query={query} said={recent || flow === "needs"} quiet={composing || !!missing || guideLeads} onNew={canStart ? onMore : undefined} /> : null}
               {stuck}
               {goals ? <Measured goals={goals} /> : null}
               <section className="lk-block" aria-label="Workstream">
                 <div>
-                  <div className="lk-line"><h2 className="lk-grow">Workstream</h2><Button kind="plain" small href={href.view("all")}>All work <Icon id="ext" /></Button></div>
+                  <h2>Workstream</h2>
                   <Tabs current={recent ? "recent" : flow} tabs={tabs} label="Workstream filters" inPage />
                 </div>
                 {recent || flow === "needs" ? <NeedsView {...needs} /> : null}

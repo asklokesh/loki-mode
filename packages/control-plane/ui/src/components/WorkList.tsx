@@ -12,8 +12,8 @@ import { RequestDelivery, RequestOutcome, RequestedLearning, RequestedLearningLi
 import { matchReceiverWorkspace, ReceiverRepositories } from "./PlanStep";
 export { requestedOutcomeHistory, requestedRehearsalEvidence } from "./Learning";
 import { StopRun } from "./WorkDetail";
-import { BulkBar, ColumnsMenu, DataTable, FilterBar, ListRow, ListRows, ViewMenu, type Column, type FilterDef } from "./Table";
-import { Button, Checkbox, CopyButton, Dialog, IconButton, MenuButton, Tabs, TextField, toast, type TabItem } from "./Controls";
+import { BulkBar, DataTable, FilterBar, ListRow, ListRows, type Column, type FilterDef } from "./Table";
+import { Button, Checkbox, CopyButton, Dialog, IconButton, MenuButton, Tabs, TextField, toast, type MenuItem, type TabItem } from "./Controls";
 import { copyText } from "../lib/touch";
 import { Jobs, useJobs } from "./Lines";
 import { NOT_HERE } from "./Goals";
@@ -49,7 +49,8 @@ const SORT_OF: Record<string, WorkSort> = { state: "age", updated: "updated", st
 const COL_OF: Record<WorkSort, string> = { age: "state", updated: "updated", started: "started", cost: "cost", attempts: "attempts", risk: "state" };
 const LOOK_KEYS = ["person", "repo", "proof", "age", "q", "hidden"] as const;
 const SAVED_KEYS: readonly string[] = [...LOOK_KEYS, "sort", "dir", "cols", "table"];
-const OPTIONAL = [["attempts", "Attempts"], ["started", "Started"], ["took", "Took"], ["model", "Model"]] as const;
+const SORTS: readonly [string, WorkSort, "asc" | "desc"][] = [["Recently updated", "updated", "desc"], ["Oldest update", "updated", "asc"], ["Newest start", "started", "desc"]];
+const OPTIONAL = [["repo", "Repository"], ["proof", "Proof"], ["by", "Asked by"], ["cost", "Cost"], ["attempts", "Attempts"], ["started", "Started"], ["took", "Took"], ["model", "Model"]] as const;
 const DEFAULT_ON = ["repo", "proof", "by", "cost"];
 
 const workState = (i: WorkItem): PieceState => i.state ?? (i.bucket === "needs" ? "waiting" : i.bucket === "running" ? "running" : i.bucket === "delivered" ? "merged" : "closed");
@@ -289,7 +290,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const [draft, setDraft] = useState({ base: listAddress, value: currentSearch });
   const qText = draft.base === listAddress ? draft.value : currentSearch;
   const setQText = (value: string): void => setDraft({ base: listAddress, value });
-  const [selection, setSelection] = useState<{ of: string; ids: Set<string> } | null>(null), [saving, setSaving] = useState(false), [adding, setAdding] = useState(false);
+  const [selection, setSelection] = useState<{ of: string; ids: Set<string> } | null>(null), [saving, setSaving] = useState(false), [picking, setPicking] = useState(false), [adding, setAdding] = useState(false);
   useEffect(() => {
     if (qText === currentSearch) return;
     const timer = setTimeout(() => {
@@ -399,6 +400,18 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const exporter = (): void => { downloadWorkCsv(ask, states).then(() => toast({ text: "Saved a CSV with every row of this list" }), (e) => toast({ text: said(e), error: true })); };
   const sortBy = (k: string): void => { const s = SORT_OF[k]; if (s) put(s === sort ? { dir: dir === "desc" ? "asc" : "desc" } : { sort: s, dir: "desc" }); };
 
+  // everything that is not a filter and not the work itself: one menu, in the head of the list beside a piece and in the bar of the page
+  const moreItems: MenuItem[] = [
+    { group: "Sort" }, ...SORTS.map(([label, s, d]): MenuItem => ({ label, checked: sort === s && dir === d, onSelect: () => put({ sort: s, dir: d }, true) })),
+    ...(beside ? [] : [{ group: "Show as" }, { label: "List", checked: !table, onSelect: () => put({ table: null }, true) }, { label: "Table", checked: table, onSelect: () => put({ table: "1" }, true) }] satisfies MenuItem[]),
+    ...(table ? [{ label: "Choose columns", icon: "cols", onSelect: () => setPicking(true) }] satisfies MenuItem[] : []),
+    { group: "Views" }, ...views.map((v): MenuItem => ({ label: v.label, href: v.href, checked: v === current })),
+    { label: "Recurring work", href: href.state("recurring") },
+    { label: "Save view", icon: "save", onSelect: () => setSaving(true) }, { label: "Copy link", icon: "copy", onSelect: copyLink },
+    "line", { label: "Export", icon: "get", onSelect: exporter },
+  ];
+  const moreMenu = <MenuButton align="end" small={!!beside} ariaLabel="More for this list" items={moreItems} search={views.length > 8} />;
+
   const chosen = (liveActions ? rows : []).filter((r) => r.item && sel.has(attemptKey(r))).map((r) => r.item!), waiting = chosen.filter((i) => workState(i) === "waiting");
   const [marking, setMarking] = useState(false), markingNow = useRef(false), mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -420,15 +433,8 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const bar = table && chosen.length > 0
     ? <BulkBar count={chosen.length} onClear={() => setSel(new Set())} note={waiting.length < chosen.length ? "Only work that waits on a person can be marked as seen" : undefined}>
         <Button icon="check" busy={marking} disabled={waiting.length === 0} reason="Only work that waits on a person can be marked as seen" onClick={() => void markSeen()}>Mark as seen</Button>
-        <Button icon="get" onClick={exporter}>Export</Button>
       </BulkBar>
-    : <FilterBar compact lead={<ViewMenu label={current?.label ?? "Views"} views={views.map((v) => ({ ...v, current: v === current }))} onSave={() => setSaving(true)} onCopy={copyLink} />} filters={filters}
-        search={{ value: qText, onChange: setQText }}
-        right={<>
-          <Checkbox label="Table view" checked={table} onChange={(on) => put({ table: on ? "1" : null }, true)} />
-          <Button kind="plain" href={href.state("recurring")}>Recurring work</Button>
-          {table ? <><ColumnsMenu columns={[{ key: "repo", label: "Repository", on: show("repo") }, { key: "proof", label: "Proof", on: show("proof") }, { key: "by", label: "Asked by", on: show("by") }, { key: "cost", label: "Cost", on: show("cost") }, ...OPTIONAL.map(([key, label]) => ({ key, label, on: show(key) }))]} onToggle={choose} /><Button kind="plain" icon="get" onClick={exporter}>Export</Button></> : null}
-        </>} />;
+    : <FilterBar compact filters={filters} search={{ value: qText, onChange: setQText }} more={beside ? undefined : moreMenu} />;
 
   /** One row as a line: the list draws it at every width, and Table view draws it on a phone. */
   const rowOf = (r: Row) => {
@@ -456,10 +462,21 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const matched = beside ? rows.filter(identityMatches) : [];
   const selected = matched.length === 1 ? matched[0] : undefined, index = selected ? rows.indexOf(selected) : -1;
   const previous = rows[index - 1], next = index >= 0 ? rows[index + 1] : undefined;
+  // Next at the end of the rows read so far reads the next page and goes on to its first piece
+  const [stepFrom, setStepFrom] = useState<string | null>(null), stepping = !!selected && stepFrom === selected.id;
+  const nextHref = next ? rowOf(next).href : null;
+  useEffect(() => {
+    if (stepFrom === null) return;
+    if (!stepping) { setStepFrom(null); return; }
+    if (nextHref) { setStepFrom(null); location.hash = nextHref; }
+    else if (failed || (!loading && !hasMore)) setStepFrom(null);
+    else if (!loading) more.current?.();
+  }, [stepFrom, stepping, nextHref, loading, hasMore, failed]);
   const itemKey = route.work ? `work:${route.work.id}` : route.run ? `run:${route.run.source}/${route.run.run}` : JSON.stringify(["goal", route.goal, openedGoalRepo]);
   useEffect(() => {
     if (!expanded && selected) stream.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
   }, [expanded, selected?.id]);
+  const narrowed = `${TAB_WORD[tab]}${filtered ? ", filtered" : ""}`;
   const stateTabs = <Tabs label="State" current={recurring ? "all" : tab} tabs={tabs} />;
 
   const notAllowed = !readable;
@@ -498,13 +515,8 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
         <div className="lk-line lk-pad" data-workstream-head="">
           <h2>Workstream</h2>
           <span className="lk-grow">{complete && total + goals.length > 0 ? <Tag>{countText(total + goals.length)}</Tag> : null}</span>
-          <MenuButton ariaLabel="Sort work" icon="up" small align="end" items={[
-            { label: "Recently updated", href: href.state(TAB_NAME[tab], { ...query, sort: "updated", dir: "desc" }) },
-            { label: "Oldest update", href: href.state(TAB_NAME[tab], { ...query, sort: "updated", dir: "asc" }) },
-            { label: "Newest start", href: href.state(TAB_NAME[tab], { ...query, sort: "started", dir: "desc" }) },
-          ]} />
-          <IconButton label="Filter work" icon="filter" aria-expanded={tools} onClick={() => setTools(!tools)} />
-          {canStart && onStart ? <Button small icon="plus" onClick={onStart}>New goal</Button> : null}
+          <Button kind="plain" small icon="filter" aria-label={`Filter work: ${narrowed}`} aria-expanded={tools} onClick={() => setTools(!tools)}>{narrowed}</Button>
+          {moreMenu}
         </div>
       ) : <>{stateTabs}{assignmentInbox || w.data?.caps?.assigned_goals === true ? <div className="lk-pad lk-line">
         {assignmentInbox ? <Button href={assignmentInbox} small>Goal assignments</Button> : null}
@@ -512,8 +524,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
       </div> : null}</>}
       {recurring ? <Jobs jobs={jobs} openId={query["open"] ?? null} onOpen={(id) => put({ open: id }, true)} onClose={() => put({ open: null }, true)} canAdd={canStart} adding={adding} setAdding={setAdding} me={me} /> : (
         <>
-          {beside ? tools ? <div data-workstream-tools="">{stateTabs}{bar}</div>
-            : filtered || tab !== "all" ? <Button kind="plain" small onClick={() => setTools(true)}>{TAB_WORD[tab]}{filtered ? " · Filtered" : ""}</Button> : null : bar}
+          {!beside ? bar : tools ? <div data-workstream-tools="">{stateTabs}{bar}</div> : null}
           <GoalsNotes g={goalsState} />
           {w.data?.goal_overlaps ? <Overlaps o={w.data.goal_overlaps} /> : null}
           {!beside ? <WideRows /> : null}
@@ -537,6 +548,9 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
           </div>
         </>
       )}
+      {picking && table ? <Dialog title="Choose columns" slim onClose={() => setPicking(false)} foot={<Button kind="main" onClick={() => setPicking(false)}>Done</Button>}>
+        {OPTIONAL.map(([key, label]) => <Checkbox key={key} label={label} checked={show(key)} onChange={() => choose(key)} />)}
+      </Dialog> : null}
       {saving ? <SaveView query={{ state: stateQ ? FILTER_STATE[stateQ]!.name : TAB_NAME[tab], ...Object.fromEntries(Object.entries(query).filter(([k]) => SAVED_KEYS.includes(k))) }} onClose={(ok) => { setSaving(false); if (ok) { loadViews(); pulse(); } }} /> : null}
     </>
   );
@@ -551,9 +565,8 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
           <Button kind="plain" small icon="back" href={here}>Back to list</Button>
           <span className="lk-grow lk-cut lk-f2">{shortRepo(repo)}</span>
           {previous ? <IconButton label="Previous work" icon="up" href={rowOf(previous).href} /> : null}
-          {next ? <IconButton label="Next work" icon="dn" href={rowOf(next).href} /> : null}
-          {index >= 0 && !next && hasMore ? <Button small kind="plain" busy={loading} onClick={() => nextPage?.()}>Load more</Button> : null}
-          <IconButton label="Export work list" icon="get" onClick={exporter} />
+          {next ? <IconButton label="Next work" icon="dn" href={rowOf(next).href} />
+            : index >= 0 && (hasMore || stepping) ? <IconButton label="Next work" icon="dn" busy={stepping} onClick={() => setStepFrom(selected!.id)} /> : null}
         </nav>
         <Fragment key={itemKey}>{beside}</Fragment>
       </div>
