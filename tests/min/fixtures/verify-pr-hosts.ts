@@ -2,7 +2,8 @@ import "./home-guard.ts";
 // Driver for loki verify-pr on Bitbucket Cloud and Azure DevOps (integrations/bitbucket.ts, azure_devops.ts, commands/verify_pr.ts). New file: the other verify-pr
 // drivers answer for GitHub only. Every call is answered here by a replaced fetch; nothing leaves the machine, and docker and gh are not used.
 // Prints "PASS: <leg>" or "FAIL: <leg>: <why>", then "VPH-DONE". Usage: bun verify-pr-hosts.ts <repo root> <tmp dir>
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [, , ROOT, TMP] = process.argv;
@@ -109,6 +110,23 @@ calls = [];
 const dc = { remote: "https://bitbucket.corp.example/projects/X/repos/y", change: "5", env: { LOKI_BITBUCKET_TOKEN: "key" } };
 const dcPull = await bitbucketAdapter().readPull!(dc), dcSaid = await bitbucketAdapter().pullComments!(dc);
 expect("bitbucket: Data Center is refused before any call", !dcPull.ok && !dcSaid.ok && calls.length === 0, `${JSON.stringify([dcPull, dcSaid])} ${calls.join(" | ")}`);
+
+// A branch behind its target: what the target changed since is not the pull request's own. git is pointed at a repository here in place of the host's address.
+const origin = join(TMP!, "origin");
+mkdirSync(origin, { recursive: true });
+const git = (...a: string[]) => execFileSync("git", ["-C", origin, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...a], { encoding: "utf8" }).trim();
+const commit = (file: string) => { writeFileSync(join(origin, file), `${file}\n`); git("add", file); git("commit", "-qm", file); return git("rev-parse", "HEAD"); };
+git("init", "-q", "-b", "main");
+git("config", "uploadpack.allowAnySHA1InWant", "true");
+commit("start.txt");
+git("checkout", "-qb", "change");
+const own = commit("README.md");
+git("checkout", "-q", "main");
+const moved = commit("later.test.js");
+const cloneUrl = "https://bitbucket.org/ws/repo.git";
+const behind = { baseSha: moved, targetSha: moved, headSha: own, cloneUrl, issueRefs: [] as string[], files: undefined as string[] | undefined };
+vp.defaultCheckout({ repo: "ws/repo", number: 5, host: "bitbucket.org", system: "bitbucket" }, behind, join(TMP!, "behind"), { ...process.env, LOKI_BITBUCKET_TOKEN: "", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${origin}.insteadOf`, GIT_CONFIG_VALUE_0: cloneUrl });
+expect("a behind branch: only the pull request's own files are its own", JSON.stringify(behind.files) === JSON.stringify(["README.md"]), JSON.stringify(behind.files));
 
 // The command itself.
 for (const k of ["LOKI_BITBUCKET_TOKEN", "LOKI_AZURE_DEVOPS_TOKEN", "LOKI_CODE_HOSTS", "GH_HOST"]) delete process.env[k];

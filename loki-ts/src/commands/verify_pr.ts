@@ -710,7 +710,14 @@ export function defaultCheckout(ref: PrRef, meta: PrMeta, workDir: string, env: 
       ...(headDiff.status === 0 ? { headDiff: String(headDiff.stdout ?? "").split("\0").filter(Boolean) } : {}) };
   };
   const changed = safeGit(repo, ["diff", "--name-only", "--no-renames", "-z", meta.baseSha, meta.headSha]).split("\0").filter(Boolean);
-  return { ...dirs, changed, renames: renamesBetween(repo, meta.baseSha, meta.headSha), merge: mergeOf() };
+  const merge = mergeOf();
+  // Another code host lists no files of a pull request, so they are read from the merge base (mergeOf fetched the history). None when git finds no common
+  // commit: a file the target branch moved is never counted as the pull request's own.
+  if (other) {
+    const own = safeGitSpawn(repo, ["diff", "--name-only", "--no-renames", "-z", `${meta.targetSha ?? meta.baseSha}...${meta.headSha}`], { encoding: "utf8", timeout: 60_000 });
+    meta.files = own.status === 0 ? String(own.stdout ?? "").split("\0").filter(Boolean) : [];
+  }
+  return { ...dirs, changed, renames: renamesBetween(repo, meta.baseSha, meta.headSha), merge };
 }
 
 /** Seconds one sandbox run may take: LOKI_VPR_TIMEOUT, default 900 (a 6304-test vitest suite took 60s on 1 CPU). */
