@@ -42,6 +42,7 @@ import { validOrderContext } from "../util/context_pack.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
 import { pinnedScript, checkEnv, checkOrders, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, verifyWorkspace, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
 import { draftExamples, planDepth, planRound, readGoal, type GoalRead, type PlanRoundOpts, type RoundPlan } from "./planner.ts";
+import * as ag from "./agreement.ts";
 import * as rg from "./record.ts";
 import type * as R from "./record.ts";
 
@@ -884,6 +885,13 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (receiver) say("only this repository may change. The separate checkout is for final verification only");
     else if (ws?.repos.length) say(`workspace ${ws.name}: it may change ${ws.repos.map((r) => `${r.name} (${r.dir})`).join(", ")}${ws.missing.length ? `; not on this machine: ${ws.missing.join(", ")}` : ""}`);
     if (capLeft() <= 0) return hold(capReason());
+    if (!p.rec.frozen && !p.rec.waves.length) { // the agreement, before the first paid call; a goal already under way keeps what it has
+      const route = ag.startRoute(env, !!linked), signed = rg.planOutcomeState(p);
+      const made = ag.makeAgreement({ goal, terms: signed.state === "confirmed" ? signed.outcome.terms : undefined, requester: ag.requesterOf(env, o.repoDir, route, linked?.assignment?.owner) });
+      const under = await ag.approveStart(made, { env, route, ask: askPerson, out: d.out, prior: p.rec.agreement });
+      if (!under) { wantedNow("stopped", "stopped by the person at the agreement"); say("stopped before anything was spent"); return EXIT_WAIT; }
+      p.rec.agreement = under; rg.writeProgram(p.path, p.rec);
+    }
     /** Reading the goal and judging the plan's depth are model calls outside any run: under an admin's cap they are set aside like planning (e10ext
      *  planHold) and settled to what they cost. A Hub that refuses holds the goal before the call. */
     const heldJudging = async <T>(call: () => Promise<T>): Promise<{ stop: string } | { got: T }> => {
@@ -1469,6 +1477,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const before0 = frozenProblem(p.rec); // read before their changes are carried out, which freezes the lines again
       if (before0) throw new Error(before0);
       hear(); // #966: what a person said about the lines since the last round
+      if (linked && p.rec.agreement && rg.hubPlanApproved(p.rec)) { const signed = rg.planOutcomeState(p); p.rec.agreement = ag.hubApproved(p.rec.agreement, signed.state === "confirmed" ? signed.outcome.terms : undefined); }
       if (p.rec.wanted === "held") { d.out(`loki: program ${progId} is held: ${p.rec.stop_reason ?? "it waits for a person"}. The record ${relPath(o.repoDir, p.path)} is kept; run loki start there yourself to continue.\n`); return EXIT_WAIT; }
       if (draft && !reviewMatches(p.rec)) {
         const base = g(o.repoDir, ["rev-parse", "--verify", `refs/heads/${p.rec.base_branch}^{commit}`]);
