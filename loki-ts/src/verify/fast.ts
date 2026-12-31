@@ -74,10 +74,12 @@ function toothlessTest(path: string, text: string): FastFinding[] {
 }
 
 // ---- which files ----
-function git(args: string[], cwd: string): string {
+function git(args: string[], cwd: string): string | null {
   const r = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 20_000, maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
-  return r.status === 0 ? r.stdout : "";
+  return r.status === 0 ? r.stdout : null;
 }
+/** A -z listing: no name is put in quotes, so every file is found. Null when git failed. */
+const names = (args: string[], cwd: string): string[] | null => git(args, cwd)?.split("\0").filter(Boolean) ?? null;
 
 const scannable = (rel: string): boolean => CODE_EXT.has(extname(rel)) && !EXCLUDED.test(rel);
 
@@ -98,13 +100,16 @@ function walk(root: string): string[] {
 
 /** The files to read: what changed against `diffBase`, else what git tracks, else (no repository) every file under the folder. */
 export function discover(root: string, diffBase = ""): string[] {
-  let listed = "";
   if (diffBase) {
-    listed = git(["diff", "--name-only", `${diffBase}...HEAD`], root);
-    if (!listed.trim()) listed = git(["diff", "--name-only", diffBase], root);
+    // The merge-base against the working tree, so committed, uncommitted and untracked work are all read; names start at `root`.
+    // A git call that fails lists nothing, which is INCONCLUSIVE: never a pass, and never the whole folder in place of the change.
+    const mergeBase = git(["merge-base", diffBase, "HEAD"], root)?.trim();
+    const changed = mergeBase ? names(["diff", "--name-only", "--relative", "-z", mergeBase, "--"], root) : null;
+    const untracked = changed ? names(["ls-files", "-z", "--others", "--exclude-standard"], root) : null;
+    return changed && untracked ? [...new Set([...changed, ...untracked])].filter(scannable) : [];
   }
-  else listed = git(["ls-files"], root);
-  return listed ? listed.split("\n").filter((l) => l && scannable(l)) : walk(root);
+  const tracked = names(["ls-files", "-z"], root);
+  return tracked?.length ? tracked.filter(scannable) : walk(root);
 }
 
 // ---- answers kept per file ----

@@ -112,19 +112,26 @@ export function usedWithdrawn(repoDir: string, run: string, env: NodeJS.ProcessE
 }
 export const withdrawnNote = (n: number): string | null => (n > 0 ? `Note: this run used ${n === 1 ? "1 item that was" : `${n} items that were`} later withdrawn.` : null);
 
-/** `loki undo --distrust <run> [--why "<text>"] [--json]` */
+/** `loki undo --distrust <run> [--why "<text>"] [--json]`, or `loki undo --distrust --check <text> [--json]`, which only reads. */
 export async function runDistrust(args: string[]): Promise<number> {
   if (agentSeated(process.env)) { process.stderr.write("only a person can mark a run as not trusted; an agent's session cannot\n"); return 1; }
-  let run = "", why = "", json = false;
+  let run = "", why = "", json = false, check: string | null = null;
   for (let k = 0; k < args.length; k++) {
     const a = args[k]!;
-    if (a === "--distrust") run = args[++k] ?? "";
+    if (a === "--distrust") { if (!/^--check(=|$)/.test(args[k + 1] ?? "")) run = args[++k] ?? ""; }
+    else if (a === "--check") check = (args[k + 1] ?? "").startsWith("--") ? "" : args[++k] ?? "";
+    else if (a.startsWith("--check=")) check = a.slice(8);
     else if (a.startsWith("--distrust=")) run = a.slice(11);
     else if (a === "--why") why = args[++k] ?? "";
     else if (a.startsWith("--why=")) why = a.slice(6);
     else if (a === "--json") json = true;
   }
-  if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(run)) { process.stderr.write('loki undo --distrust <run> [--why "<text>"] [--json]: name the run to mark as not trusted\n'); return 2; }
+  const usage = 'loki undo --distrust <run> [--why "<text>"] [--json] | loki undo --distrust --check <text> [--json]';
+  if (check !== null) {
+    if (!check.trim() || run) { process.stderr.write(`${usage}: ${run ? "name a run or a check, not both" : "name the check"}\n`); return 2; }
+    return sayRecall(check, json);
+  }
+  if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(run)) { process.stderr.write(`${usage}: name the run to mark as not trusted\n`); return 2; }
   const by = `person:${process.env["USER"] || process.env["LOGNAME"] || "local"}`;
   const r = distrustRun(process.cwd(), run, by, why || "marked not trusted from the command line");
   if (json) { process.stdout.write(`${JSON.stringify({ run, ...r })}\n`); return 0; }
@@ -132,6 +139,18 @@ export async function runDistrust(args: string[]): Promise<number> {
   const out = [`Run ${run} is now marked not trusted.`];
   out.push(r.withdrawn.length ? `What it made is withdrawn and will not be given to a run again (${r.withdrawn.length}):\n${say(r.withdrawn)}` : "It made nothing that Loki had recorded, so nothing was withdrawn.");
   out.push(r.used_by.length ? `These runs were given some of it, so look at their work again (${r.used_by.length}):\n${say(r.used_by)}` : "No other run was given any of it.");
+  process.stdout.write(`${out.join("\n")}\n`);
+  return 0;
+}
+
+/** Which merged changes had a label resting on a check found wrong. */
+async function sayRecall(check: string, json: boolean): Promise<number> {
+  const r = await (await import("./recall.ts")).recallCheck(process.cwd(), check);
+  if ("error" in r) { process.stderr.write(`${r.error}\n`); return 1; }
+  if (json) { process.stdout.write(`${JSON.stringify({ check, ...r })}\n`); return 0; }
+  const list = (title: string, rows: typeof r.held): string => [`${title} (${rows.length})${rows.length ? ":" : ""}`, ...rows.map((x) => `  ${x.pr_url ?? "no pull request link"}  ${x.run_id}: ${x.held_by !== undefined ? `held by ${x.held_by}` : x.why}${x.signature === "checked" ? "" : ` (signature: ${x.signature})`}`)].join("\n");
+  const out = [`Merged changes with a label resting on ${clip(check, 200)}:`, list("Another check still holds", r.held), list("Nothing holds the label now", r.nothing), list("Unknown", r.unknown)];
+  if (!r.complete) out.push("The run record is not complete, so changes may be missing from these lists.");
   process.stdout.write(`${out.join("\n")}\n`);
   return 0;
 }

@@ -7,9 +7,9 @@
 // enhancement: plus exit_project: and impl: for what the repository implements them with.
 // A unit whose kind starts "sap_" is SAP standard; "outside_" is customer named but not in
 // the repository. Both are outside the repository; their file and line are the first use.
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import type { EstateFacts, EstateLink, EstateReader, EstateUnit } from "./types.ts";
+import { type EstateFacts, type EstateLink, type EstateReader, type EstateUnit, MAX_BYTES } from "./types.ts";
 
 type LinkKind = EstateLink["kind"];
 
@@ -17,6 +17,17 @@ interface Source { file: string; object: string; type: string; part: string; ext
 
 const LAYOUT = /^([^.]+)\.([a-z0-9]{4})(?:\.(.+))?\.(abap|xml|asddls|asdcls|asddlxs|asbdef|srvdsrv|baseinfo|json)$/;
 const KNOWN_TYPES = /\.(clas|intf|prog|fugr|ddls|tabl|view|dtel|doma|ttyp|tran|enho|enhs|sxci|sxsd|cmod)\.(?:.+\.)?(abap|xml|asddls)$/;
+const ABAPGIT_XML = /^\uFEFF?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<abapGit[\s>]/;
+
+/** A file name alone is not evidence: `Main.view.xml` is also a SAPUI5 view. */
+function isAbapGitXml(root: string, file: string): boolean {
+  try {
+    const path = join(root, file);
+    return statSync(path).size <= MAX_BYTES && ABAPGIT_XML.test(readFileSync(path, "utf8"));
+  } catch {
+    return false;
+  }
+}
 
 function parseName(file: string): Source | null {
   const base = file.slice(file.lastIndexOf("/") + 1).toLowerCase();
@@ -1015,6 +1026,8 @@ function read(root: string, files: readonly string[]): EstateFacts {
   const xmls: { src: Source; xml: string }[] = [];
   for (const src of sources) {
     const name = src.object;
+    const xml = src.ext === "xml" ? load(src.file) : null;
+    if (src.ext === "xml" && (xml === null || !ABAPGIT_XML.test(xml))) continue;
     if (src.type === "clas") index.classes.add(name);
     else if (src.type === "intf") index.interfaces.add(name);
     else if (src.type === "tabl" || src.type === "view") index.ddic.add(name);
@@ -1027,10 +1040,8 @@ function read(root: string, files: readonly string[]): EstateFacts {
 
     if (src.ext === "abap") abap.push(src);
     else if (src.ext === "asddls") cds.push(src);
-    else if (src.ext === "xml") {
-      const xml = load(src.file);
-      if (xml !== null) xmls.push({ src, xml });
-    } else if (src.ext !== "baseinfo") out.skip(src.file, null, `${src.type.toUpperCase()} source is not read`);
+    else if (xml !== null) xmls.push({ src, xml });
+    else if (src.ext !== "baseinfo") out.skip(src.file, null, `${src.type.toUpperCase()} source is not read`);
   }
 
   const entities: Entity[] = [];
@@ -1109,6 +1120,9 @@ function read(root: string, files: readonly string[]): EstateFacts {
 
 export const reader: EstateReader = {
   kind: "abap",
-  detects: (files) => files.some((f) => /(^|\/)\.abapgit\.xml$/i.test(f) || KNOWN_TYPES.test(f.toLowerCase())),
+  detects: (files, root) =>
+    files.some((f) => /(^|\/)\.abapgit\.xml$/i.test(f) || (/\.(abap|asddls)$/i.test(f) && parseName(f) !== null)) ||
+    files.some((f) => KNOWN_TYPES.test(f.toLowerCase()) && isAbapGitXml(root, f)),
+  claims: (file) => parseName(file) !== null || /\.(abap|asddls)$/i.test(file),
   read,
 };

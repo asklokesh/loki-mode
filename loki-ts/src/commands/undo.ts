@@ -13,12 +13,14 @@ import type { ApplyGit } from "./undo_apply.ts";
 import { formatAge } from "./queue.ts";
 
 /** The only git subcommands this file may run. None writes a ref, the index or the working tree. */
-export const READ_ONLY_GIT: ReadonlySet<string> = new Set(["rev-parse", "log", "merge-base", "for-each-ref", "symbolic-ref", "rev-list", "cat-file", "show"]);
+export const READ_ONLY_GIT: ReadonlySet<string> = new Set(["rev-parse", "log", "merge-base", "for-each-ref", "symbolic-ref", "rev-list", "cat-file", "show", "cherry", "diff"]);
 
 export type GitRunner = (repoDir: string, args: readonly string[]) => { status: number; stdout: string };
 
-export type CommitState = "on-default" | "pushed" | "local-only";
-export interface PlanCommit { sha: string; subject: string; state: CommitState }
+/** "merged": not an ancestor of the default branch, but its change is there (rebase or squash merge). */
+export type CommitState = "on-default" | "merged" | "pushed" | "local-only";
+/** where: for a "merged" commit, the ref that has its change, in words. */
+export interface PlanCommit { sha: string; subject: string; state: CommitState; where?: string }
 export interface UndoPlan {
   run_id: string;
   verdict: Verdict;
@@ -77,6 +79,29 @@ function prUrlOf(eventsPath: string): string | null {
   return url;
 }
 
+/** Which of the run's commits that are not ancestors of `target` have their change on it all the same. Pure reads. A rebase keeps each patch
+ *  (git cherry). A squash shows as the same content in the files the run touched, as one commit with the branch's whole patch, or as a commit
+ *  whose message carries this run's trailer or the recorded PR's number. */
+function landedOn(g: GitRunner, repoDir: string, target: string, refs: { base: string; head: string }, runId: string, prUrl: string | null, open: readonly string[], ancestors: ReadonlySet<string>): string[] {
+  const read = (args: string[]): string => { const r = g(repoDir, args); return r.status === 0 ? r.stdout : ""; };
+  const num = /\/pull\/(\d+)$/.exec(prUrl ?? "")?.[1];
+  const named = read(["log", "--format=%H%x1f%B%x1e", "--end-of-options", `${refs.base}..${target}`]).split("\x1e").some((rec) => {
+    const [sha = "", body = ""] = rec.trim().split("\x1f"), lines = body.split("\n").map((l) => l.trim());
+    if (!sha || ancestors.has(sha)) return false;
+    return lines.includes(`Loki-Run: ${runId}`) || (!!num && (lines[0]!.endsWith(`(#${num})`) || lines[0]!.startsWith(`Merge pull request #${num} `)));
+  });
+  if (named) return [...open];
+  const files = read(["diff", "--no-renames", "--name-only", "-z", "--end-of-options", refs.base, refs.head]).split("\0").filter(Boolean).map((f) => `:(literal)${f}`);
+  if (files.length > 0) {
+    if (g(repoDir, ["diff", "--quiet", "--no-ext-diff", "--no-textconv", "--end-of-options", refs.head, target, "--", ...files]).status === 0) return [...open];
+    const patch = (from: string, to: string): string => read(["diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "--end-of-options", from, to]).replace(/^index .*$/gm, "").replace(/^@@.*$/gm, "@@");
+    const whole = patch(refs.base, refs.head);
+    if (read(["rev-list", "--end-of-options", `${refs.base}..${target}`, "--", ...files]).split("\n").filter(Boolean).some((c) => !ancestors.has(c) && patch(`${c}^`, c) === whole)) return [...open];
+  }
+  const same = new Set(read(["cherry", "--end-of-options", target, refs.head, refs.base]).split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2).trim()));
+  return open.filter((sha) => same.has(sha));
+}
+
 /** Build the plan from an already verified receipt's refs. Pure reads. */
 export function buildPlan(runId: string, verdict: Verdict, refs: { base: string; head: string }, repoDir: string, prUrl: string | null, git: GitRunner): UndoPlan {
   const g: GitRunner = (dir, args) => {
@@ -112,6 +137,21 @@ export function buildPlan(runId: string, verdict: Verdict, refs: { base: string;
     commits.push({ sha, subject: subject ?? "", state });
   }
 
+  const open0 = commits.filter((c) => c.state !== "on-default");
+  if (defaultBranch !== null && open0.length > 0) {
+    const local = defaultBranch.replace(/^origin\//, "");
+    const targets = [defaultBranch, ...(local !== defaultBranch && g(repoDir, ["rev-parse", "--verify", "-q", "--end-of-options", `refs/heads/${local}`]).status === 0 ? [`refs/heads/${local}`] : [])];
+    const ancestors = new Set(commits.filter((c) => c.state === "on-default").map((c) => c.sha));
+    for (const target of targets) {
+      const there = new Set(landedOn(g, repoDir, target, refs, runId, prUrl, open0.map((c) => c.sha), ancestors));
+      for (const c of open0) {
+        if (c.state === "merged" || !there.has(c.sha)) continue;
+        c.state = "merged";
+        c.where = `on ${target.startsWith("refs/heads/") ? `local ${local}` : target}${g(repoDir, ["merge-base", "--is-ancestor", "--end-of-options", c.sha, target]).status === 0 ? "" : " (rebase or squash merge)"}`;
+      }
+    }
+  }
+
   const branchLocal = g(repoDir, ["rev-parse", "--verify", "-q", "--end-of-options", `refs/heads/${branch}`]).status === 0;
   const remoteBranches = lines(g(repoDir, ["for-each-ref", "--format=%(refname:short)", "refs/remotes"]).stdout).filter((r) => r.endsWith(`/${branch}`));
   let extra = 0;
@@ -121,11 +161,14 @@ export function buildPlan(runId: string, verdict: Verdict, refs: { base: string;
     if (extra > 0) warnings.push(`${branch} has ${extra} commit(s) after the run's head; undo would refuse to delete it`);
   }
 
-  const merged = commits.filter((c) => c.state === "on-default"), open = commits.filter((c) => c.state !== "on-default");
+  const merged = commits.filter((c) => c.state === "on-default"), open = commits.filter((c) => c.state !== "on-default" && c.state !== "merged");
+  const rewritten = commits.filter((c) => c.state === "merged").length;
+  const where = [...new Set(commits.flatMap((c) => c.where ?? []))].join(" and ");
   const actions: string[] = [];
   if (commits.length === 0) actions.push("nothing to undo: no commit in the range carries this run's Loki-Run trailer");
-  if (merged.length > 0) actions.push(`revert ${merged.length} commit(s) already on ${defaultBranch}, newest first, on a new branch (git revert --no-edit; history is never rewritten)`);
-  if (open.length > 0 && branchLocal) actions.push(`delete local branch ${branch} (${open.length} commit(s) not on ${defaultBranch ?? "the default branch"})`);
+  if (rewritten > 0) actions.push(`nothing is taken back: the change of ${rewritten} commit(s) is already ${where}; revert it there yourself`);
+  if (merged.length > 0 && rewritten === 0) actions.push(`revert ${merged.length} commit(s) already on ${defaultBranch}, newest first, on a new branch (git revert --no-edit; history is never rewritten)`);
+  if (open.length > 0 && branchLocal && rewritten === 0) actions.push(`delete local branch ${branch} (${open.length} commit(s) not on ${defaultBranch ?? "the default branch"})`);
   if (open.length > 0 && !branchLocal) actions.push(`${open.length} commit(s) not on ${defaultBranch ?? "the default branch"} but local branch ${branch} is gone; nothing to delete`);
   if (remoteBranches.length > 0) actions.push(`remote branch ${remoteBranches.join(", ")} would be left in place (undo never pushes or force-pushes)`);
   if (prUrl) actions.push(`PR ${prUrl} would be closed only with --close-pr`);

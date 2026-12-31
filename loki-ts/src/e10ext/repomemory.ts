@@ -20,7 +20,7 @@ import { readOriginUrl } from "../util/engine_origin.ts";
 import { homeLokiDir } from "../util/paths.ts";
 import { maskOutbound, redactSecrets, stripInvisible } from "../util/redact.ts"; // check commands, and a setup run's output in the brief (maskOutbound); see extractSetup for why a setup is refused, not redacted
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
-import { storeDir } from "../util/repo_record.ts";
+import { storeDir, withGate } from "../util/repo_record.ts";
 import { type Gauge, type GaugeSense, worseThan } from "../util/gauge.ts";
 
 export type CardKind = "setup" | "quirk" | "env" | "command" | "number" | "red" | "patch";
@@ -238,6 +238,8 @@ export interface CardUpdate { wrote: boolean; facts: number; setup: "stored" | "
 export function updateRepoCard(a: { repoDir: string; runId: string; baseSha?: string; headSha?: string; script: string | null; proof: { exit: number | null; proved: number; failed: number; refused?: string } | null; checks: { name: string; cmd: string; result: string }[]; needs: string[]; gauges?: readonly Gauge[] }, env: NodeJS.ProcessEnv = process.env): CardUpdate | null {
   if (!repoCardOn(env)) return null;
   try {
+    const at0 = cardDir(a.repoDir); mkdirSync(at0, { recursive: true, mode: 0o700 });
+    return withGate(join(at0, "card.json.gate"), (): CardUpdate => { // read, merge and write as one: two runs finishing together keep both sets of facts
     const old = readLocalCard(a.repoDir), sha = a.baseSha ?? "", stamp = { sha, lock: lockHash(a.repoDir), commit_time: sha ? commitTime(a.repoDir, sha) : 0, run: a.runId };
     let facts = old?.facts ?? [], setup: CardUpdate["setup"] = facts.some((f) => f.kind === "setup") ? "kept" : "none", why: string | undefined;
     const stored = facts.find((f) => f.kind === "setup");
@@ -264,6 +266,7 @@ export function updateRepoCard(a: { repoDir: string; runId: string; baseSha?: st
     if (!card.facts.length && !old) return { wrote: false, facts: 0, setup, ...(why ? { why } : {}), dir };
     writeLocalCard(a.repoDir, card);
     return { wrote: true, facts: card.facts.length, setup, ...(why ? { why } : {}), dir };
+    });
   } catch { return null; }
 }
 
