@@ -3554,7 +3554,7 @@ const out = {};
 out.idle = await watch(["sh", "-c", `exec "${bun}" -e "${idle}"`], 5000);
 out.cpu = await watch([bun, "-e", "const e = Date.now() + 9000; while (Date.now() < e) {}"], 5000);
 out.sleep = await watch(["sh", "-c", "sleep 30"], 5000);
-const watching = `require("node:fs").watch(require("node:fs").mkdtempSync(require("node:os").tmpdir() + "/watched-"), () => {}); ${idle}`;
+const watching = `require("node:fs").watch(require("node:fs").mkdtempSync(process.env.HOME + "/watched-"), () => {}); ${idle}`;
 out.watcher = await watch([bun, "-e", watching, "x", "--watch"], 5000);
 // The same guard over a file system without /proc/net/tcp6 (Linux with IPv6 off), then one that cannot read /proc/net/tcp.
 if (process.platform === "linux") {
