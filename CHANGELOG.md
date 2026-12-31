@@ -5,6 +5,33 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.149.0 - Close a finished issue from the terminal or the Hub, and a fair read of work that is already merged
+
+### Close an issue whose pull request is merged
+
+- `loki issues close owner/repo#N` shows the comment it would write on the issue, then asks. After a yes it writes the comment, links the pull request, gives the issue the pull request's labels and closes it as completed. The comment says what was asked, what Loki's own run showed for each line and what was left for a person to read.
+- `--dry-run` changes nothing, `--pr N` names the pull request, `--yes` skips the question and `--json` is for scripts. An issue with no merged pull request stays open.
+- `loki close issue 5`, in plain words, does the same.
+- In the Hub, a run that worked on an issue has Close the issue in its menu. It shows the same comment first.
+
+### When the work is already there
+
+- A run that finds a merged pull request for the issue now suggests closing the issue. It suggested building the work again before.
+- When Loki cannot use the model's answer, it says what was wrong and asks once more. The answer and the reason stay in the run's record.
+- A file path written from its package's folder is found, and a person's acceptance of a merged pull request no longer counts as work left to do.
+- The tests that came with the merged pull request run too.
+- The run says when it got no second reading it could use. It said that a second reading disagreed before.
+- The acceptance list says not checked when no line was checked. It said 0 met before.
+
+### Hub upgrades
+
+- On a computer with SQLite 3.54, such as a Mac on macOS 27.3, the Hub kept no safety copy of its store before an upgrade. It printed a line about it and went on. It keeps the copy again.
+
+### Replaced
+
+- The `--fresh` suggestion on an issue whose pull request is merged.
+- The second question that repeated the first one word for word.
+
 ## v13.148.0 - Repair requests ask git once per check, and Needs you reads a page of cards together
 
 ### Delivery
