@@ -3151,20 +3151,24 @@ fi
       pauseAfter = point;
       const rc = await run();
       eq([rc, interruptedAt, finishCalls], [130, point, 0], "lost CLI and Hub before finish at " + point);
+      // The Hub stopped between the round's hold and its wait record. The record is taken out while that Hub is stopping: a running Hub on Postgres
+      // that sees rows it has read disappear stops everything, as after a failover to a copy that was behind (db/pg.ts stopBehind).
+      const waits = () => db.query("select id,detail from actions where target=? and kind='goal.plan_wait' order by id").all(item) as { id: number; detail: string }[];
+      const written = point === "round-two" ? waits() : [];
+      if (point === "round-two") {
+        eq(written.length, 2, "one wait for each round");
+        db.query("delete from actions where id=?").run(written[1]!.id);
+      }
       hub.close();
       hub = openOwner();
       db = hub.db.$client;
       interrupt = new AbortController();
       if (point === "round-two") {
-        // The Hub stopped between the round's hold and its wait record. Only the exact held plan writes it again.
-        const waits = () => db.query("select id,detail from actions where target=? and kind='goal.plan_wait' order by id").all(item) as { id: number; detail: string }[];
+        // Only the exact held plan writes the record again.
         const ask = () => call(hub, "POST", status, { tok: worker, body: {
           repo, lease_operation_id: digest(JSON.stringify(["loki.local-goal/1", "lease", repo, item])),
           finish_operation_id: digest(JSON.stringify(["loki.local-goal/1", "finish", repo, item])),
         } });
-        const written = waits();
-        eq(written.length, 2, "one wait for each round");
-        db.query("delete from actions where id=?").run(written[1]!.id);
         const markdown = join(d, ".loki", "milestones", key.slice(0, 16) + ".plan.md"), shownPlan = readFileSync(markdown);
         writeFileSync(markdown, "Replaced plan\n");
         try { eq([(await ask()).body.state, waits().length], ["reconcile", 1], "a changed held plan writes no wait"); }
@@ -3184,6 +3188,8 @@ fi
         // A later round is a newly reviewed revision with its own Go. One decision per assignment made this conflict.
         const { retainedGoalDecision } = await import(join(CP, "server/routes/programs.ts"));
         const { actorStore } = await import(join(CP, "server/actor.ts"));
+        const undo_planted_rounds = db instanceof PgDatabase ? queueProbe(db) : () => {}; // the file store has no such guard; its rows are deleted below
+        try {
         const first = db.query("select id,org_id,target,detail from actions where kind='goal.plan' and result='ok' and json_extract(detail,'$.item')=?")
           .get(item) as { id: number; org_id: string; target: string; detail: string };
         const prior = JSON.parse(first.detail), revision = digest("second round plan");
@@ -3222,6 +3228,7 @@ fi
         eq(read()?.phase, "reconcile", "an earlier revision cannot be approved a second time");
         eq(retainedGoalDecision(db, request, prior.decision.revision, outcome), null, "two decisions for one revision answer for neither");
         db.query("delete from actions where id>?").run(before);
+        } finally { undo_planted_rounds(); }
       }
       if (twoRounds && point === "output") {
         // A third round, written as rows alone: the output is read from the last drive, however many rounds there were.
@@ -4120,7 +4127,7 @@ fi
             };
             const runOrderChild = (mode: "cancel" | "replay", exit: number) => {
               const child = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", join(ROOT, "tests/min/fixtures/writer-order.ts"), mode, orderDir], {
-                timeout: 10_000, env: { PATH: process.env.PATH ?? "", LOKI_WRITER_FIXTURE_CHILD: "1" },
+                timeout: 10_000, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LOKI_WRITER_FIXTURE_CHILD: "1" }, // its home guard refuses a child with no HOME
                 stdin: Buffer.from(JSON.stringify(identity)), stdout: "pipe", stderr: "pipe",
               });
               eq(child.exitCode, exit, "the isolated order process records its expected exit");

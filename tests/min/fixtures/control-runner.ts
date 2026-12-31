@@ -347,7 +347,8 @@ async function privateGoalWorker(): Promise<void> {
   };
   const listed = await queueProbe(["list"]);
   eq([listed.rc, listed.calls.filter(path => path.startsWith("GET /v1/queue/items:"))],
-    [0, ["GET /v1/queue/items:start", "GET /v1/queue/items:goal"]], "human listing reads normal starts and current goals");
+    // open starts, what was handed to this person (no kind), open goals, then failed starts and what has replaced them since
+    [0, ["start", null, "goal", "start", "start"].map(kind => `GET /v1/queue/items:${kind}`)], "human listing reads normal starts and current goals");
   ok(listed.text.includes("original worker lease expired") && listed.text.includes("held for original-worker review") &&
     listed.text.includes(`loki queue unhold ${ordinaryId}`) && !listed.text.includes(`loki queue unhold ${item}`) &&
     !listed.text.includes(`loki queue unhold ${retainedId}`), "only an ordinary queue hold offers generic unhold");
