@@ -303,10 +303,11 @@ help_bad="$(printf '%s\n' "$help_paths" | xargs -P 8 -I{} bash "$T/help-one.sh" 
 [ "$(printf '%s\n' "$help_paths" | wc -l)" -gt 100 ] && [ -z "$help_bad" ] && ok "every registry path answers --help and loki help without doing work" || bad "help that failed or did work: ${help_bad:0:600}"
 # A trailing "help" asks for a page, except after a first word that is no command, or free words. Planted: drop one free-word entry; answer 0 for every first word.
 { sed -n '/^_loki_bun_command() {/,/^}/p;/^_loki_asks_help() {/,/^}/p' "$ROOT/bin/loki"; printf 'REPO_ROOT=%q\n' "$ROOT"; } >"$T/asks.sh"
-missed="$( . "$T/asks.sh"; while read -r -a words; do _loki_asks_help "${words[0]}" || printf '%s; ' "${words[0]}"; done <<<"$help_paths" | tr ' ' '\n' | sort -u | tr '\n' ' ' )"
-[ -s "$T/asks.sh" ] && [ -z "${missed// /}" ] && ok "every registered command followed by help asks for help" || bad "commands that help does not reach: ${missed:0:600}"
 # The free-word list is held to the registry: every entry is a command, and every command or subcommand that takes a sentence is in it.
 free="$(sed -n '/^_loki_asks_help() {/,/^}/p' "$ROOT/bin/loki" | grep -E '\) return 1 ;;$' | grep -oE '"[a-z -]+(\*|")' | tr -d '"*' | sed 's/ *$//' | sort)"
+# Every registry path followed by help asks for help; the exception is a longer path under a free-word entry, which the launcher reads as a sentence.
+missed="$( . "$T/asks.sh"; while read -r -a words; do _loki_asks_help "${words[@]}" && continue; [ "${#words[@]}" -gt 1 ] && grep -qxF -e "${words[0]}" -e "${words[0]} ${words[1]}" <<<"$free" || printf '%s; ' "${words[*]}"; done <<<"$help_paths" )"
+[ -s "$T/asks.sh" ] && [ -z "$missed" ] && ok "every registry path followed by help asks for help, but for those under a free-word command" || bad "paths that help does not reach: ${missed:0:600}"
 sentence="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; const walk = (c, p) => { const n = p ? p + " " + c.name : c.name; if ((c.positionals ?? []).some((a) => a.type === "string" && ["question", "message", "task", "spec"].includes(a.name))) console.log(n); for (const s of c.subcommands ?? []) walk(s, n); }; for (const c of REGISTRY) if (c.cls !== "REMOVED") walk(c, "");' | sort)"
 unlisted="$(comm -23 <(printf '%s\n' "$sentence") <(printf '%s\n' "$free") | tr '\n' ';')"
 unknown="$( . "$T/asks.sh"; while read -r cmd _; do _loki_asks_help "$cmd" || printf '%s; ' "$cmd"; done <<<"$free" )"
