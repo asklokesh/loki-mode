@@ -12,6 +12,19 @@ loki receipt key > pubkey.jwk
 ```
 
 and check it anywhere with `loki verify --pubkey pubkey.jwk receipt.dsse.json`.
+
+A second verifier that shares no code with Loki needs only Python 3, with no network:
+
+```bash
+python3 tools/statement-verify.py --pubkey pubkey.jwk receipt.dsse.json
+```
+
+It prints the answer on the first line and exits with the codes of
+[STATEMENT-SPEC.md](STATEMENT-SPEC.md), "Results". Get `pubkey.jwk` from the
+signer by another road than the statement: a key that arrives beside a file
+proves nothing about who wrote it. It does not check Sigstore bundles. A bare
+`receipt.json` never gets exit 0 from it: the event log and the other files of
+the run are not read, so give it the signed envelope.
 The legacy `loki proof passport` (an Outcome Contract bound to a proof page,
 `proof-passport.py`) was removed with the proof pages; it now prints one
 line pointing here.
