@@ -58,10 +58,8 @@ export const queueOn = (env: Record<string, string | undefined>): boolean => (en
 // HUB-QUEUE: "answer" is a BLOCKED answer saved on the Hub for a run that ran elsewhere; the worker of its repository runs `loki answer <run>`.
 // F5 (#828): "part" is one attempt of one part of a program whose driver runs on another machine (loki-ts/src/plan/driver.ts startProgram, remote).
 export const KINDS = ["start", "trigger.job", "task", "answer", "part", "scan", "look", "proof"] as const;
-/** What a lease takes when it names no kinds: never a B2 campaign task, which only `loki queue campaign work` runs. */
+/** What a lease takes when it names no kinds: never a stored task item of the removed instruction campaigns. */
 const DEFAULT_LEASE_KINDS = ["start", "trigger.job"] as const;
-/** B2: a campaign task item's ref, request and repository, as only the campaign pump writes them (enqueue with o.internal). */
-export const TASK_REF_RE = /^task:cmp-[0-9a-f-]{36}:[0-9]{1,5}$/;
 /** HUB-QUEUE: an answer item's ref: answer:<run id> (the run id shape control.ts accepts). */
 export const ANSWER_REF_RE = /^answer:([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/;
 /** #955: a run handed from another machine to a runner: ref run:<run id>, request.resume says where its branch and record are on origin. The runner goes
@@ -1116,7 +1114,7 @@ function offboarded(sqlite: Database, org: string | null, by?: unknown): boolean
  *  same key is a 409). Refused with 429 when the open items reach maxOpen. Finished items older than the retention are removed here, 100 at a time. */
 export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?: QueueLimits; internal?: { changeId: string }; retryIdentity?: HubRetryIdentity; /** a person's words for the run, from the Hub's own send back only */ note?: { text: string; by: string }; /** #860: the organisation of the token that asked; its repositories only */ org?: string | null; localGoal?: LocalGoalIntake } = {}): QueueResult {
   const lim = o.limits ?? queueLimits();
-  if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind) || ((b.kind === "task" || b.kind === "look" || b.kind === "proof") && !o.internal)) return bad(`kind must be one of ${DEFAULT_LEASE_KINDS.join(", ")}${b.kind === "task" ? " (a task item is queued only by its campaign)" : ""}`);
+  if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind) || b.kind === "task" || ((b.kind === "look" || b.kind === "proof") && !o.internal)) return bad(`kind must be one of ${DEFAULT_LEASE_KINDS.join(", ")}`);
   if (typeof b.ref !== "string" || b.ref.trim() === "" || b.ref.length > 2000) return bad("ref must be a non-empty string of at most 2000 characters");
   const repo = b.repo === undefined || b.repo === null ? null : typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : undefined;
   if (o.org && (!repo || tenantOf(dbOf(sqlite), repo) !== o.org || !(heldRepos()?.includes(repo) ?? true))) return { status: 403, body: { error: `this token may start work only for organisation ${o.org}'s repositories`, code: "repo_not_in_org" } };
@@ -1197,10 +1195,6 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   if (kind === "start" && !briefItem && !handedOver) {
     const named = /^([^#]+)#/.exec(ref)?.[1] ?? null;
     if (named ? repo !== named : !(repo ?? "").startsWith("checkout.local/")) return bad(named ? `a start item for ${named} must have repo ${named}` : "a bare #N start item needs the repo of its checkout (checkout.local/<id>)", "bad_repo");
-  }
-  if (kind === "task") {
-    const path = (request as { path?: unknown }).path, camp = (request as { campaign?: unknown }).campaign;
-    if (!TASK_REF_RE.test(ref) || repo === null || typeof path !== "string" || !path.startsWith("/") || typeof camp !== "string" || !ref.startsWith(`task:${camp}:`)) return bad("a task item needs its campaign's ref, repository and checkout path", "bad_task");
   }
   if (kind === "answer") {
     const rq = request as { run?: unknown; answer?: unknown; decide?: unknown };
