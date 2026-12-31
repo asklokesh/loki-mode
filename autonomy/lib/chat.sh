@@ -418,7 +418,7 @@ _chat_attach_context() {
     _chat_attach_record "$rd" "$root"
     [ -z "$rd" ] || _chat_record_part "Last events" 20 300 tail "$rd/events.jsonl"
     # shellcheck disable=SC2012
-    lf="$(ls -t "$root"/logs/*.log 2>/dev/null | head -n1 || true)"
+    lf="$(ls -t "$root"/logs/*.log "${LOKI_DIR:-.loki}"/logs/*.log 2>/dev/null | head -n1 || true)"
     [ -z "$lf" ] || _chat_record_part "Log tail ($(_chat_short_path "$lf"))" 40 300 tail "$lf"
 }
 
