@@ -335,6 +335,9 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
   // A prior test belongs to a signed run. Other document readers may accept their own record without checking that comparison.
   const statement = requirePrior ? null : await (await import("../features/pr_statement.ts")).statementCmd(args, rec); // #993: a Sigstore bundle, pinned to a repository, its default branch and a commit
   if (statement !== null) return statement;
+  // The two key-signed statements (check_statement.ts). With a flag they cannot answer they fall through, where another predicate type is refused.
+  const keyed = requirePrior || exportDsse || requireExo || ma.raw !== null ? null : await (await import("./check_statement.ts")).checkStatementCmd(args, rec);
+  if (keyed !== null) return keyed;
   const sc = args.indexOf("--seal-composite");
   if (ma.raw !== null && (sc >= 0 || exportDsse)) return (process.stderr.write("loki verify: --max-age is not supported with --seal-composite or --export-dsse; freshness was not checked\n"), 2);
   if (sc >= 0) return args.length === 2 && sc === 0 ? sealCompositeCmd(args[1]!) : (process.stderr.write("loki verify: --seal-composite takes exactly one run directory\n"), 2);
