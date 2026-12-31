@@ -2479,11 +2479,14 @@ cat > "$CR/fake/bin/loki" <<'EOS'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CHAT_CALLS"
 if [ "$1 $2" = "status --json" ] && [ -n "${CHAT_RECEIPT:-}" ]; then printf '{"run_id":"e10-1","receipt_path":"%s"}\n' "$CHAT_RECEIPT"; fi
+if [ "$1 $2" = "status --json" ] && [ -n "${CHAT_RUN_DIR:-}" ]; then printf '{"run_id":"e10-1","run_dir":"%s","receipt_path":null}\n' "$CHAT_RUN_DIR"; fi
 EOS
 chmod +x "$CR/fake/bin/loki"; : > "$CRUN/receipt.json"
 chat_fn() { (cd "$1" && env -u LOKI_DIR CHAT_CALLS="$CR/calls" CHAT_RECEIPT="${2:-}" bash -c '. "$1/autonomy/lib/chat.sh"; loki="$2"; "$3"' _ "$ROOT" "$CR/fake/bin/loki" "$3" 2>&1); }
 o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_run_dir)"
 [ "$o" = "$CRUN" ] && ok "chat: a run kept in another folder is found through loki status --json" || bad "chat run dir: $o"
+o="$(CHAT_RUN_DIR="$CRUN" chat_fn "$CR/here" "" _chat_run_dir)"
+[ "$o" = "$CRUN" ] && ok "chat: a run with no receipt yet is found through the run_dir of loki status --json" || bad "chat run dir from run_dir: $o"
 seq 1 10000 > "$CRUN/plan.json"; printf 'token=ghp_%s\n' aaaaaaaaaaaaaaaaaaaaaaaa > "$CRUN/receipt.md"
 o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_attach_context)"
 case "$o" in *"=== plan.json ==="*"[cut: first 80 of 10000 lines]"*"=== receipt.md ==="*) ok "chat: a file of 10000 lines is cut, under a heading naming it" ;; *) bad "chat record cut: $o" ;; esac

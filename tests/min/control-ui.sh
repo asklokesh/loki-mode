@@ -933,10 +933,10 @@ if signal_help="$(LOKI_CONTROL=1 bash "$ROOT/autonomy/loki" control signals --he
 else
     bad "signals help failed"
 fi
-# signals-cli-steps.ts: list prints the steps of each incident.
+# signals-cli-steps.ts: list prints the steps of each incident; source-add replaces a source only with --yes.
 res="$(bun "$ROOT/tests/min/fixtures/signals-cli-steps.ts" "$ROOT" 2>&1)"
-if [ "$(grep -c '^PASS: ' <<<"$res")" = 9 ] && ! grep -q '^FAIL' <<<"$res"; then
-    ok "signals list prints each incident's steps"
+if [ "$(grep -c '^PASS: ' <<<"$res")" = 13 ] && ! grep -q '^FAIL' <<<"$res"; then
+    ok "signals list prints each incident's steps and source-add keeps a named source"
 else
     bad "signals list steps: $res"
 fi

@@ -91,6 +91,17 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   expect("T1h review access, an open finding and same-author tests need different follow-ups",
     [unread, held, clear].map(r => vp.prDecision(r.res).follow_up).join() === "restore_review_access,resolve_review_findings,seek_independent_check", "review routing");
 }
+// HIST8: the pages `gh api --paginate` prints are joined without touching review text. The count alone cannot show that, so the parsed rows are read.
+{
+  const h = await import(join(ROOT!, "loki-ts/src/commands/verify_pr_history.ts")), bin = join(TMP!, "gh-pages"), said = "see a][b";
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf '%s' '[{"user":{"login":"a"},"body":"${said}"}][{"user":{"login":"b"},"body":""}]'\n`); chmodSync(join(bin, "gh"), 0o755);
+  const parse = JSON.parse, bodies: string[] = [];
+  JSON.parse = ((t: string, r?: any) => { const v = parse(t, r); if (Array.isArray(v)) bodies.push(...v.map((x) => x?.body)); return v; }) as typeof JSON.parse;
+  let n: number | null = null;
+  try { n = h.reviewsByOthers("o/r", 1, { author: { login: "dev" }, reviews: [{ author: { login: "a" }, body: said }] }, { PATH: `${bin}:${process.env["PATH"]}`, HOME: TMP! }, "github.com"); } finally { JSON.parse = parse; }
+  expect("HIST8 two pages of reviews are both counted and `][` inside a review stays as written", n === 2 && bodies.includes(said), JSON.stringify([n, bodies]));
+}
 // HIST1-HIST6 (#917): the replay of merged pull requests. Three made-up ones go through the real rules: #11 its test proves it (TESTED), #12 a person merged and a
 // test of the package that passes on base fails on it (FAILED, a wrong hold), #13 has no test (NOT PROVEN, nothing to run).
 {

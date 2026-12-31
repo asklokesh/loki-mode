@@ -20,7 +20,7 @@ import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { parseOnce } from "../util/receipt_signer.ts";
 import { tokenFreeEnv } from "../util/safe_git.ts";
 import { processStartTime } from "../util/run_pid.ts";
-import { byOthers } from "../util/pr_lessons.ts";
+import { byOthers, parsePages } from "../util/pr_lessons.ts";
 import { dockerBin, ghText, parsePrRef, prRoute, type PrRef, type VerifyPrResult, type VprKind } from "./verify_pr.ts";
 import type { PlantedJob as PlantedRunJob, PlantedPr, PlantedRow } from "./verify_pr_planted.ts";
 
@@ -61,7 +61,7 @@ export function reviewsByOthers(repo: string, number: number, { author, reviews 
   if (!byOthers((reviews ?? []).map((r) => ({ user: r.author, body: r.body })), prAuthor).length) return 0;
   // the list does not say which review author is a bot, so the reviews themselves are read
   try {
-    const rows = JSON.parse(ghText(["api", "--paginate", `repos/${repo}/pulls/${number}/reviews`], env, host).trim().replace(/\]\s*\[/g, ",") || "[]") as { user?: { login?: string; type?: string }; body?: string }[];
+    const rows = parsePages(ghText(["api", "--paginate", `repos/${repo}/pulls/${number}/reviews`], env, host));
     return byOthers(rows, prAuthor).length;
   } catch { return null; }
 }
