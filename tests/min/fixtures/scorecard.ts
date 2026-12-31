@@ -278,7 +278,9 @@ await leg("SC15 each check is told by what became of the changes it passed: fail
   const ten = Array.from({ length: 10 }, (_, i) => i + 1), rows = ten.map((n) => row(n));
   const quiet = ten.map((n) => run(`c${n}`, n, "lint", "pass"));
   const one = (runs: object[], r: object[] = rows) => sc.checkValues(r, runs)[0];
-  eq([one(quiet).say, one(quiet).stood], ["Passed on all 10 changes it ran on, 20 seconds measured. It has never told two changes apart here. A person decides whether to keep it.", 10], "never told apart");
+  eq([one(quiet).say, one(quiet).stood], ["Passed on all 10 merged changes it was counted on; 20 seconds measured over 10 runs. No failure in the final receipt of any pull request run; failures repaired inside a run are not counted.", 10], "no failure in a final receipt");
+  const shut = [11, 12, 13, 14, 15], more = one([...quiet, ...shut.map((n) => run(`c${n}`, n, "lint", "pass"))], [...rows, ...shut.map((n) => row(n, {}, { state: "closed" }))]);
+  yes(more.say.startsWith("Passed on all 10 merged changes it was counted on; 30 seconds measured over 15 runs."), more.say);
   eq(one(ten.map((n) => run(`c${n}`, n, "lint", "pass", null))).say.includes("no time measured"), true, "no time is not 0 seconds");
   eq(one(quiet.slice(0, 9)).say, "Not enough yet: 9 of 10 changes", "under the minimum");
   const fixed = one([run("b1", 1, "lint", "fail"), run("b2", 1, "lint", "fail"), ...quiet]);
@@ -291,6 +293,8 @@ await leg("SC15 each check is told by what became of the changes it passed: fail
   eq(sc.checkValues(rows, []), [], "no receipt, no row");
   const card = { ...sc.cardOf({ repo: "github.com/acme/score", rows: [], people: [], unread: 0, open: 0, merge_without_review: [] }) };
   yes(!sc.renderScorecard(card).includes("Checks, by"), "no record prints the card as before");
+  const page = sc.scorecardPage([{ ...card, rows: [], checks: { rows: sc.checkValues(rows, ten.map((n) => run(`c${n}`, n, "vitest:test/private-thing.test.ts", "pass"))), receipts_read: 10, receipts_not_read: 0, complete: true } }]);
+  yes(page.includes("- One check: Passed on all 10 merged changes") && !page.includes("private-thing"), page);
   const said = sc.renderScorecard({ ...card, checks: { rows: [], receipts_read: 0, receipts_not_read: 2, complete: false } });
   yes(said.includes("2 receipts were not read, so they are not counted.") && said.includes("The run record is not complete, so checks may be missing."), said);
 });

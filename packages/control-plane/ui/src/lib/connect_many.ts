@@ -64,7 +64,7 @@ export function skippedText(rows: readonly ManyRow[]): string {
 export function headline(rec: Pick<ManyRecord, "listed" | "rows">, adding = false): string {
   const c = countsOf(rec.rows), todo = c.to_add + c.added + c.failed + c.waiting;
   const tail = [c.failed ? `${c.failed} could not be added` : "", c.waiting ? `${c.waiting} wait` : ""].filter(Boolean);
-  if (adding || c.added > 0 || c.failed > 0 || c.waiting > 0) {
+  if ((adding && todo > 0) || c.added > 0 || c.failed > 0 || c.waiting > 0) {
     return [`Added ${c.added} of ${todo}.`, tail.length ? `${tail.join(", ")}.` : "", c.skipped ? `${skippedText(rec.rows)}.` : "", c.already ? `${c.already} already here.` : ""].filter(Boolean).join(" ");
   }
   const parts = [plural(c.to_add, "to add", "to add"), skippedText(rec.rows), c.already ? `${c.already} already here` : ""].filter(Boolean);
@@ -73,7 +73,7 @@ export function headline(rec: Pick<ManyRecord, "listed" | "rows">, adding = fals
 
 /** The disk sentence of a list, or null when the host gave no sizes. */
 export function diskText(rec: Pick<ManyRecord, "need_kb" | "free_kb">): string | null {
-  if (rec.need_kb === null) return null;
+  if (!rec.need_kb) return null;
   return rec.need_kb > rec.free_kb
     ? `This needs about ${sizeText(rec.need_kb)} and ${sizeText(rec.free_kb)} is free. Loki adds what fits and the rest waits.`
     : `About ${sizeText(rec.need_kb)} to add, ${sizeText(rec.free_kb)} free.`;

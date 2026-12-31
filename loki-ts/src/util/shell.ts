@@ -84,18 +84,6 @@ export async function readStreamCapped(
   return out;
 }
 
-export class ShellError extends Error {
-  constructor(
-    public override readonly message: string,
-    public readonly exitCode: number,
-    public readonly stdout: string,
-    public readonly stderr: string,
-  ) {
-    super(message);
-    this.name = "ShellError";
-  }
-}
-
 // Run a command and capture stdout/stderr without throwing on non-zero exit.
 // Use this when you want to inspect exit codes (like `command -v` checks).
 //

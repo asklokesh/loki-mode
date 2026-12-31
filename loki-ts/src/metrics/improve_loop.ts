@@ -4,13 +4,16 @@
 // improve_data.ts. It starts by itself at the first step (observe: it counts and applies nothing). Writes only under the repository's improve
 // store (loop.json, history.jsonl) and ~/.loki/improve/switch.json. What became of the runs' pull requests is read from the repository record
 // (measures/kept.ts). No model call, no network call; it never changes a label, a check or a verdict.
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+// Two more candidates change what a run is given: the model it starts on and a prompt pack (a standards pack whose rules join the brief). Each is
+// replayed against the stored run records, then a person tries it, then a person keeps it or takes it back: the loop makes none of those moves.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { ruleMode, type RuleMode } from "../engine10/closure.ts";
 import { modelRank } from "../runner/model_rank.ts";
-import { policyInForce } from "../runner/router/policy.ts";
+import { nextAllowed, policyInForce, sameModel } from "../runner/router/policy.ts";
+import type { LoadedPack } from "../util/knowledge.ts";
 import { atomicWriteJson, withFileLockSync } from "../util/atomic.ts";
 import { cleanQuoted } from "../util/redact.ts";
 import { homeLokiDir } from "../util/paths.ts";
@@ -29,14 +32,22 @@ interface ProductionTally { incidents: number; recovered: number; unknown: numbe
 export interface Tally { runs: string[]; n: number; recurred: number; verified: number; settled: number; kept: number; taken_back: number; production?: ProductionTally }
 /** One later counted run of a candidate: which tally it is in, whether the target came back, whether the run was VERIFIED. */
 export interface TallyRow { run: string; in: "observe" | "trial"; back: boolean; verified: boolean }
+/** prompt_pack is proposed by a person and never written to a run's applied list: which runs carried it is read from their own events. */
+export type LoopKind = CandidateKind | "prompt_pack";
+/** What the stored run records say about a change before anyone tries it. `with_*`: recorded runs that already had it. No model is run. */
+export interface Replay { at: string; runs: number; reach: number; back: number; verified: number; with_runs: number; with_back: number; with_verified: number }
 export interface Candidate {
   id: string;                  // "c-" + first 12 hex of sha256(kind \0 layer \0 cause \0 target)
-  kind: CandidateKind;
+  kind: LoopKind;
   layer: BlameLayer; cause: string;
-  target: string;              // lesson: the lesson id. setup_fact: cause + "\0" + subject. route_raise: the model the runs were on
+  target: string;              // lesson: the lesson id. setup_fact: cause + "\0" + subject. route_raise: the model the runs were on. prompt_pack: name@version
   also: string[];              // lesson only: other lesson ids with exactly the same source runs (one cause seen as many lines), at most 30
   text: string;                // what a session would be told, one line, at most 300 characters
-  advise_only: boolean;        // true for setup_fact and route_raise in this version
+  advise_only: boolean;        // true for setup_fact, and for route_raise until a replay gives a person something to try
+  to?: string;                 // route_raise: the model a trial starts the work on
+  replay?: Replay;
+  trial_at?: string;           // route_raise and prompt_pack: when a person started the trial
+  pack_sha256?: string;        // prompt_pack: the stored copy of the pack that was proposed
   state: CandidateState;
   created_at: string; source_runs: string[];
   observe: Tally;              // later counted runs where it would have applied (advice: later counted runs)
@@ -52,6 +63,7 @@ export interface SeenRun {
   run_id: string; task_sha256: string | null; verdict: string | null; layer: BlameLayer | null; cause: string | null; subject: string | null; lesson_ids: string[]; applied: AppliedItem[];
   // additive (this lane): the rest of the record the loop needs, so a step never rereads a run it already tallied
   status: "ok" | "blamed" | "skipped"; run_kind: string; key: string | null; model: string | null; started_at: string | null; steps: string[];
+  packs?: string[]; // name@version of the standards packs the brief loaded
 }
 export interface LoopLedger { v: 1; recent: SeenRun[]; candidates: Candidate[]; waiting?: number }   // ~/.loki/improve/<repo key>/loop.json; recent = the runs already tallied, at most LOKI_IMPROVE_WINDOW rows; waiting: qualifying causes with no free place
 export interface LoopEvent { at: string; id: string; from: CandidateState | null; to: CandidateState; by: "loop" | "person"; who?: string; mode: RuleMode; reason: string; observe: Tally; trial: Tally }   // history.jsonl, append only
@@ -68,6 +80,7 @@ const ROWS_MAX = 200, TASKS_MAX = 500, ALSO_MAX = 30, RUN_END_MAX = 5;
 const LIVE: ReadonlySet<CandidateState> = new Set(["observe", "ready", "trial", "kept"]);
 const STATES: ReadonlySet<string> = new Set(["observe", "ready", "trial", "kept", "rolled_back", "retired"]);
 const KINDS: ReadonlySet<string> = new Set(["lesson", "setup_fact", "route_raise"]);
+const CANDIDATE_KINDS: ReadonlySet<string> = new Set([...KINDS, "prompt_pack"]);
 
 export const ledgerPath = (repoDir: string): string => join(improveDir(repoDir), "loop.json");
 export const historyPath = (repoDir: string): string => join(improveDir(repoDir), "history.jsonl");
@@ -75,7 +88,7 @@ const envOff = (env: NodeJS.ProcessEnv): boolean => (env["LOKI_IMPROVE_LOOP"] ??
 /** LOKI_NO_PR_LESSONS=1 blocks every lesson; LOKI_PR_LESSONS=1 already puts every matching lesson in every brief, so the loop has no lesson to decide. */
 const lessonsBlocked = (env: NodeJS.ProcessEnv): "none" | "user" | null => (env["LOKI_NO_PR_LESSONS"] === "1" ? "none" : env["LOKI_PR_LESSONS"] === "1" ? "user" : null);
 const sha12 = (s: string): string => createHash("sha256").update(s).digest("hex").slice(0, 12);
-export const candidateId = (kind: CandidateKind, layer: BlameLayer, cause: string, target: string): string => `c-${sha12(`${kind}\0${layer}\0${cause}\0${target}`)}`;
+export const candidateId = (kind: LoopKind, layer: BlameLayer, cause: string, target: string): string => `c-${sha12(`${kind}\0${layer}\0${cause}\0${target}`)}`;
 const emptyTally = (): Tally => ({ runs: [], n: 0, recurred: 0, verified: 0, settled: 0, kept: 0, taken_back: 0 });
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
@@ -90,7 +103,7 @@ function parseLedger(raw: string): LoopLedger | null {
     run_id: String(r["run_id"]), task_sha256: strOrNull(r["task_sha256"]), verdict: strOrNull(r["verdict"]), layer: strOrNull(r["layer"]) as BlameLayer | null, cause: strOrNull(r["cause"]), subject: strOrNull(r["subject"]),
     lesson_ids: strs(r["lesson_ids"]), applied: (Array.isArray(r["applied"]) ? r["applied"] : []).filter(isObj).filter((a) => typeof a["id"] === "string").map((a) => ({ id: String(a["id"]), kind: (KINDS.has(String(a["kind"])) ? a["kind"] : "lesson") as CandidateKind, mode: (["observe", "applied", "user"].includes(String(a["mode"])) ? a["mode"] : "observe") as AppliedItem["mode"] })),
     status: (["ok", "blamed", "skipped"].includes(String(r["status"])) ? r["status"] : "skipped") as SeenRun["status"], run_kind: typeof r["run_kind"] === "string" ? r["run_kind"] : "unknown",
-    key: strOrNull(r["key"]), model: strOrNull(r["model"]), started_at: strOrNull(r["started_at"]), steps: strs(r["steps"]),
+    key: strOrNull(r["key"]), model: strOrNull(r["model"]), started_at: strOrNull(r["started_at"]), steps: strs(r["steps"]), packs: strs(r["packs"]),
   }));
   const tally = (t: unknown): Tally => {
     if (!isObj(t)) return emptyTally();
@@ -107,9 +120,12 @@ function parseLedger(raw: string): LoopLedger | null {
   };
   const candidates: Candidate[] = [];
   for (const c of (j["candidates"] as unknown[]).filter(isObj)) {
-    if (typeof c["id"] !== "string" || !KINDS.has(String(c["kind"])) || !STATES.has(String(c["state"])) || typeof c["target"] !== "string" || typeof c["cause"] !== "string") return null;
+    if (typeof c["id"] !== "string" || !CANDIDATE_KINDS.has(String(c["kind"])) || !STATES.has(String(c["state"])) || typeof c["target"] !== "string" || typeof c["cause"] !== "string") return null;
     candidates.push({
-      id: c["id"], kind: c["kind"] as CandidateKind, layer: String(c["layer"]) as BlameLayer, cause: c["cause"], target: c["target"], also: strs(c["also"]), text: String(c["text"] ?? ""), advise_only: c["advise_only"] !== false || c["kind"] !== "lesson",
+      id: c["id"], kind: c["kind"] as LoopKind, layer: String(c["layer"]) as BlameLayer, cause: c["cause"], target: c["target"], also: strs(c["also"]), text: String(c["text"] ?? ""),
+      advise_only: c["kind"] === "prompt_pack" ? false : c["kind"] === "route_raise" ? !(c["advise_only"] === false && typeof c["to"] === "string") : c["kind"] !== "lesson" || c["advise_only"] !== false,
+      ...(typeof c["to"] === "string" ? { to: c["to"] } : {}), ...(typeof c["trial_at"] === "string" ? { trial_at: c["trial_at"] } : {}),
+      ...(typeof c["pack_sha256"] === "string" ? { pack_sha256: c["pack_sha256"] } : {}), ...(isObj(c["replay"]) ? { replay: c["replay"] as unknown as Replay } : {}),
       state: c["state"] as CandidateState, created_at: String(c["created_at"] ?? ""), source_runs: strs(c["source_runs"]), observe: tally(c["observe"]), trial: tally(c["trial"]),
       decided_at: strOrNull(c["decided_at"]), reason: strOrNull(c["reason"]), source_tasks: strs(c["source_tasks"]), seen_tasks: strs(c["seen_tasks"]), later: Number(c["later"]) || 0,
       rows: (Array.isArray(c["rows"]) ? c["rows"] : []).filter(isObj).filter((r) => typeof r["run"] === "string").map((r) => ({ run: String(r["run"]), in: r["in"] === "trial" ? "trial" : "observe", back: r["back"] === true, verified: r["verified"] === true })),
@@ -127,6 +143,7 @@ export function seenOf(repoDir: string, input: RunInput, rec: ImproveRecord = re
     run_id: rec.run_id, task_sha256: rec.task_sha256, verdict: rec.verdict, layer: p?.layer ?? null, cause: p?.cause ?? null, subject: p?.subject ? cleanQuoted(p.subject, 120) : null,
     lesson_ids: rec.status === "skipped" ? [] : runLessonIdsOf(repoDir, input.events), applied: rec.applied, status: rec.status, run_kind: rec.run_kind, key: recordBlameKey(rec),
     model: rec.model ? cleanQuoted(rec.model, 120) : null, started_at: input.events.find((e) => e.type === "run.started")?.ts ?? rec.at, steps,
+    packs: [...new Set(input.events.filter((e) => e.type === "standards.brief").flatMap((e) => strs(e.data["packs"])))].slice(0, 20),
   };
 }
 
@@ -207,6 +224,18 @@ const usable = (r: SeenRun, wrong: ReadonlySet<string>): boolean => r.task_sha25
 const accepted = (c: Candidate): boolean => c.advise_only && c.state === "kept";
 const REFUSED = "refused by a person";
 const userLessons = (r: SeenRun): boolean => r.applied.some((a) => a.mode === "user");
+/** A change a person tries and then keeps or takes back: a prompt pack, or a model raise that has been replayed. */
+const personRun = (c: Candidate): boolean => c.kind === "prompt_pack" || (c.kind === "route_raise" && !c.advise_only);
+const hasCause = (c: Candidate, r: SeenRun): boolean => r.steps.some((k) => k.startsWith(`${c.cause}\0`));
+/** Did this recorded run have the change (its model, or the pack in its brief)? Null: it says nothing about this change. */
+function hadIt(c: Candidate, r: SeenRun): boolean | null {
+  if (c.kind === "prompt_pack") return !!r.packs?.includes(c.target);
+  if (r.model === null) return null;
+  return c.to && sameModel(r.model, c.to) ? true : r.model === c.target ? false : null;
+}
+/** The problem the change is for: a pack, a run held on the model's work; a model raise, the same cause. */
+const cameAgain = (c: Candidate, r: SeenRun): boolean => (c.kind === "prompt_pack" ? r.status === "blamed" && r.layer === "model" : hasCause(c, r));
+const countsFor = (c: Candidate, r: SeenRun): boolean => (r.status === "ok" && r.verdict === "VERIFIED") || (r.status === "blamed" && r.layer === c.layer); // a run blamed on another layer says nothing about this change
 /** Did the candidate's target come back in this run? Counted per target, never per cause group. */
 function cameBack(c: Candidate, r: SeenRun): boolean {
   if (c.kind === "lesson") return r.lesson_ids.includes(c.target);
@@ -218,12 +247,17 @@ function cameBack(c: Candidate, r: SeenRun): boolean {
 function tallyRun(c: Candidate, r: SeenRun, wrong: ReadonlySet<string>): boolean {
   if (!LIVE.has(c.state) || r.started_at === null || !(r.started_at > c.created_at) || c.source_runs.includes(r.run_id) || !usable(r, wrong)) return false;
   if (c.seen_tasks.includes(r.task_sha256!) || (c.kind === "lesson" && userLessons(r))) return false;
-  const counted = (r.status === "ok" && r.verdict === "VERIFIED") || (r.status === "blamed" && r.layer === c.layer); // a run blamed on another layer says nothing about this change
-  if (!counted) return false;
+  if (!countsFor(c, r)) return false;
   c.later += 1;
   c.seen_tasks = [...c.seen_tasks, r.task_sha256!].slice(-TASKS_MAX);
   let tally: TallyRow["in"] | null = "observe";
   if (c.kind === "lesson") { const a = r.applied.find((x) => x.id === c.target && x.kind === "lesson"); tally = a?.mode === "applied" ? "trial" : a?.mode === "observe" ? "observe" : null; } // reach: the brief matched it
+  if (personRun(c)) {
+    const had = hadIt(c, r);
+    const side: TallyRow["in"] | null = had === null ? null : !had ? "observe" : c.trial_at && r.started_at > c.trial_at ? "trial" : null;
+    if (side) c.rows = [...c.rows, { run: r.run_id, in: side, back: cameAgain(c, r), verified: r.status === "ok" && r.verdict === "VERIFIED" }].slice(-ROWS_MAX);
+    return true;
+  }
   const after = accepted(c) && r.started_at > c.decided_at!; // started after the person accepted the advice
   if (after) tally = "trial";
   // accepted model advice changes the model, so the same cause on any model is the problem coming back
@@ -265,6 +299,7 @@ function transitions(l: LoopLedger, ctx: Ctx, moves: Move[]): void {
   for (const c of l.candidates) {
     if (!LIVE.has(c.state) || (c.kind === "lesson" && ctx.blocked)) continue;
     c.observe = tallyOf(c.rows, "observe", ctx.wrong, ctx.results); c.trial = tallyOf(c.rows, "trial", ctx.wrong, ctx.results);
+    if (personRun(c)) continue; // a person tries, keeps and takes back these: the counts above are all the loop adds
     const live = c.source_runs.map((r, i) => ({ r, t: c.source_tasks[i] ?? r })).filter((x) => !ctx.wrong.has(x.r));
     if (live.length < 2 || new Set(live.map((x) => x.t)).size < 2) { move(c, "retired", "fewer than 2 of its source runs are left after a blame was marked wrong", ctx, moves); continue; }
     if (c.kind === "lesson" && (c.state === "trial" || c.state === "kept")) {
@@ -288,7 +323,7 @@ function transitions(l: LoopLedger, ctx: Ctx, moves: Move[]): void {
     }
   }
   if (ctx.mode === "enforce" && !ctx.blocked && !l.candidates.some((c) => c.state === "trial")) {
-    const next = l.candidates.filter((c) => c.state === "ready" && !c.advise_only && !productionUnknown(c)).sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1))[0];
+    const next = l.candidates.filter((c) => c.state === "ready" && c.kind === "lesson" && !c.advise_only && !productionUnknown(c)).sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1))[0];
     if (next) move(next, "trial", "the loop is in enforce mode and this was the oldest ready candidate", ctx, moves);
   }
 }
@@ -438,12 +473,102 @@ export function liveLessonCandidates(repoDir: string, env: NodeJS.ProcessEnv = p
   } catch { return []; }
 }
 
+// ---- routing and prompt packs: replay over the stored records, and what a run start reads
+
+const packPath = (repoDir: string, sha: string): string => join(improveDir(repoDir), "packs", `${sha.slice(0, 12)}.json`);
+/** read at the call and not at the top, as for ship/after_ship.ts above: this module is reached from the lesson store */
+const knowledge = (): typeof import("../util/knowledge.ts") => require("../util/knowledge.ts") as typeof import("../util/knowledge.ts");
+
+/** The stored copy of a proposed pack, only while its bytes are the ones proposed. */
+function storedPack(repoDir: string, c: Candidate): LoadedPack | null {
+  try {
+    if (!c.pack_sha256) return null;
+    const text = loopIo.read(packPath(repoDir, c.pack_sha256));
+    if (createHash("sha256").update(text).digest("hex") !== c.pack_sha256) return null;
+    const v = knowledge().validatePack(JSON.parse(text));
+    return "pack" in v && `${v.pack.name}@${v.pack.version}` === c.target ? { ...v.pack, source: `improvement loop ${c.id}` } : null;
+  } catch { return null; }
+}
+
+/** Kept, or on trial with fewer runs than a decision needs: after that the change waits, off, for a person to keep it. */
+function inForce(repoDir: string, env: NodeJS.ProcessEnv): Candidate[] {
+  try {
+    if (envOff(env) || !loopIo.exists(ledgerPath(repoDir)) || loopMode(env) === "off") return [];
+    const l = parseLedger(loopIo.read(ledgerPath(repoDir))), min = improveMinTrial(env);
+    return l ? l.candidates.filter((c) => personRun(c) && ((c.state === "kept" && !productionConcern(c)) || (c.state === "trial" && c.trial.n < min))) : [];
+  } catch { return []; }
+}
+/** The model raise a person is trying or kept here, newest decision first, or null. The caller applies it only where neither a person nor the
+ *  project named a model, and only within what they allow. */
+export function liveRoute(repoDir: string, env: NodeJS.ProcessEnv = process.env): { id: string; from: string; to: string; state: CandidateState } | null {
+  const c = inForce(repoDir, env).filter((x) => x.kind === "route_raise" && x.to).sort((a, b) => String(b.decided_at).localeCompare(String(a.decided_at)))[0];
+  return c ? { id: c.id, from: c.target, to: c.to!, state: c.state } : null;
+}
+/** The prompt packs a person is trying or kept here. */
+export function livePacks(repoDir: string, env: NodeJS.ProcessEnv = process.env): LoadedPack[] {
+  return inForce(repoDir, env).filter((c) => c.kind === "prompt_pack").flatMap((c) => storedPack(repoDir, c) ?? []);
+}
+
+/** Counts the change against the runs already on record, one per task. `rows` are the runs it would have changed: the "before" side of a trial. */
+function replayOver(c: Candidate, l: LoopLedger, wrong: ReadonlySet<string>, now: string): { out: Replay; rows: TallyRow[]; tasks: string[] } {
+  const out: Replay = { at: now, runs: l.recent.length, reach: 0, back: 0, verified: 0, with_runs: 0, with_back: 0, with_verified: 0 };
+  const tasks = new Set<string>(), rows: TallyRow[] = [];
+  for (const r of l.recent) {
+    if (r.status === "skipped" || !usable(r, wrong) || !countsFor(c, r)) continue;
+    const had = hadIt(c, r), back = cameAgain(c, r), verified = r.status === "ok" && r.verdict === "VERIFIED";
+    if (had === null) continue;
+    if (had) { out.with_runs++; if (back) out.with_back++; if (verified) out.with_verified++; continue; }
+    if (tasks.has(r.task_sha256!)) continue;
+    tasks.add(r.task_sha256!);
+    out.reach++; if (back) out.back++; if (verified) out.verified++;
+    rows.push({ run: r.run_id, in: "observe", back, verified });
+  }
+  return { out, rows, tasks: [...tasks] };
+}
+const replaySay = (c: Candidate, p: Replay): string => {
+  const had = c.kind === "prompt_pack" ? "had this pack in their brief" : `started on ${c.to}`;
+  return `Replay of ${p.runs} recorded runs (records only, no model run): of ${p.reach} it would have changed, ${p.back} had the problem and ${p.verified} ended VERIFIED. ${p.with_runs ? `Of ${p.with_runs} recorded runs that ${had}, ${p.with_back} had it and ${p.with_verified} ended VERIFIED.` : `No recorded run ${had}.`}`;
+};
+
+/** A person proposes a prompt pack file as a candidate. Nothing is added to any run until they try it. */
+export function proposePack(repoDir: string, file: string, by: string, env: NodeJS.ProcessEnv = process.env): { ok: boolean; say: string } {
+  const no = (say: string): { ok: boolean; say: string } => ({ ok: false, say });
+  try {
+    const session = sessionProblem(env);
+    if (session) return no(session);
+    const mode = envOff(env) ? "off" : loopMode(env);
+    if (mode === "off") return no("the loop is off, so nothing is proposed. Turn it on with: loki improve loop observe");
+    const k = knowledge(), path = resolve(repoDir, file);
+    if (!statSync(path).isFile() || statSync(path).size > k.STD_LIMITS.packBytes) return no(`a pack is one file of at most ${k.STD_LIMITS.packBytes} bytes`);
+    const text = readFileSync(path, "utf8"), v = k.validatePack(JSON.parse(text));
+    if ("error" in v) return no(`not a standards pack: ${cleanQuoted(v.error, 240)}`);
+    if (!v.pack.rules.length) return no("this pack has no rules, so it would add nothing to a brief");
+    if (k.standardsConfigured(repoDir, env) && k.loadStandardsPacks(repoDir, env).packs.some((p) => p.name === v.pack.name)) return no(`a pack named ${v.pack.name} is already in use here, so the two could not be told apart`);
+    const sha = createHash("sha256").update(text).digest("hex"), target = `${v.pack.name}@${v.pack.version}`;
+    return withFileLockSync(ledgerPath(repoDir), () => {
+      const l = readHeld(repoDir).ledger, id = candidateId("prompt_pack", "model", "", `${target}@${sha}`), at = loopIo.now().toISOString();
+      if (l.candidates.some((c) => c.id === id)) return no(`${id} is that pack already. See it with: loki improve loop`);
+      mkdirSync(join(improveDir(repoDir), "packs"), { recursive: true });
+      writeFileSync(packPath(repoDir, sha), text);
+      const c: Candidate = {
+        id, kind: "prompt_pack", layer: "model", cause: "", target, also: [], text: cleanQuoted(`the prompt pack ${target}: ${v.pack.rules.length} rule${v.pack.rules.length === 1 ? "" : "s"} added to the brief`, 300),
+        advise_only: false, state: "observe", created_at: at, source_runs: [], observe: emptyTally(), trial: emptyTally(), decided_at: null, reason: null,
+        source_tasks: [], seen_tasks: [], later: 0, rows: [], pack_sha256: sha,
+      };
+      l.candidates.push(c);
+      writeOut(repoDir, l, [{ c, from: null, to: "observe", by: "person", who: cleanQuoted(by, 80), reason: "proposed by a person" }], mode, at);
+      return { ok: true, say: `${id} is proposed. No run uses it yet. Check it against the recorded runs: loki improve loop replay ${id}` };
+    }, { timeoutMs: 10_000 });
+  } catch (e) { return no(`the pack could not be proposed: ${cleanQuoted(String((e as Error)?.message ?? e), 200)}`); }
+}
+
 // ---- the one view and the one act (the Hub and the command line), then the command: loki improve loop [promote|accept|refuse|rollback <id>] [off|observe|enforce]
 
 const STATE_PLAIN: Readonly<Record<CandidateState, string>> = {
   observe: "Watching", ready: "Ready to try", trial: "On trial", kept: "Kept", rolled_back: "Taken back", retired: "Retired",
 };
-const KIND_PLAIN: Readonly<Record<CandidateKind, string>> = { lesson: "a note for the next session", setup_fact: "advice about your setup (Loki never applies it)", route_raise: "advice about the model (Loki never applies it)" };
+const KIND_PLAIN: Readonly<Record<LoopKind, string>> = { lesson: "a note for the next session", setup_fact: "advice about your setup (Loki never applies it)", route_raise: "advice about the model (Loki never applies it)", prompt_pack: "a prompt pack you proposed" };
+const TRIAL_ROUTE = "a change of the starting model that you decide on";
 const MODE_PLAIN: Readonly<Record<RuleMode, string>> = {
   off: "The improvement loop is off here: nothing is read, applied or written.",
   observe: "The improvement loop is on in observe mode: Loki counts, and a note reaches a run only when a person tries it.",
@@ -454,12 +579,22 @@ const NOTE = "What the counts mean: they compare runs before and after, on diffe
 const COLD = "Loki has read no run here yet, so there is nothing to learn from.";
 const BUSY = "Another Loki process is updating the loop; try again in a moment.";
 
-export type LoopAct = "try" | "accept" | "refuse" | "take_back";
-export interface CandidateView { id: string; state: CandidateState; state_say: string; kind: CandidateKind; kind_say: string; text: string; evidence: string; observe: Tally; trial: Tally; can: LoopAct[]; why: string | null; created_at: string }
+export type LoopAct = "try" | "accept" | "refuse" | "take_back" | "replay" | "keep";
+export interface CandidateView { id: string; state: CandidateState; state_say: string; kind: LoopKind; kind_say: string; text: string; evidence: string; observe: Tally; trial: Tally; can: LoopAct[]; why: string | null; created_at: string }
 export interface LoopView { mode: RuleMode; mode_say: string; runs_read: number; candidates: CandidateView[]; waiting: number; say: string; note: string }
 
 /** The counts behind one candidate, as sentences. */
 function evidenceOf(c: Candidate, env: NodeJS.ProcessEnv): string {
+  if (personRun(c)) {
+    const min = improveMinTrial(env), say = [c.replay ? replaySay(c, c.replay) : "Not replayed against the recorded runs yet."];
+    if (c.state === "trial" || c.state === "kept") say.push(c.trial.n === 0 ? "No run with it has been counted yet." : `With it, the problem ${countWords(c.trial)} runs (${c.trial.verified} VERIFIED); without it, ${countWords(c.observe)} (${c.observe.verified} VERIFIED). These are counts, not proof.`);
+    if (c.state === "trial") say.push(c.trial.n < min ? `Too few runs to tell: it takes ${min}.` : "The trial has its runs: no further run gets the change until you keep it.");
+    for (const [label, p] of [["Without it", c.observe.production], ["With it", c.trial.production]] as const) {
+      if (p?.incidents) say.push(`${label}, signed evidence linked payment incidents to ${p.incidents} runs and verified recovery for ${p.recovered} of those runs.`);
+      if (p?.unknown) say.push(`${label}, production evidence was unresolved for ${p.unknown} runs.`);
+    }
+    return say.join(" ");
+  }
   const out = [`Seen on ${c.source_runs.length} runs over ${new Set(c.source_tasks).size} tasks.`];
   const min = improveMinTrial(env), tooFew = `Too few runs to tell: it takes ${min}.`;
   if (c.kind !== "lesson" && (accepted(c) || c.trial.n > 0)) {
@@ -479,6 +614,7 @@ function evidenceOf(c: Candidate, env: NodeJS.ProcessEnv): string {
     if (p?.incidents) out.push(`${label}, signed evidence linked payment incidents to ${p.incidents} runs and verified recovery for ${p.recovered} of those runs.`);
     if (p?.unknown) out.push(`${label}, production evidence was unresolved for ${p.unknown} runs.`);
   }
+  if (c.replay && c.kind === "route_raise") out.push(c.to ? replaySay(c, c.replay) : "Replayed: no stronger model is allowed here, so there is nothing to try.");
   return out.join(" ");
 }
 
@@ -488,9 +624,10 @@ function viewOf(l: LoopLedger | null, mode: RuleMode, env: NodeJS.ProcessEnv): L
   const blocked = lessonsBlocked(env), onTrial = l.candidates.some((c) => c.state === "trial");
   const sorted = [...l.candidates].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
   const candidates = sorted.map((c): CandidateView => ({
-    id: c.id, state: c.state, state_say: accepted(c) ? "Accepted" : c.reason === REFUSED ? "Refused" : c.state === "kept" && productionConcern(c) ? "Production evidence needs review" : STATE_PLAIN[c.state], kind: c.kind, kind_say: KIND_PLAIN[c.kind], text: c.text, evidence: evidenceOf(c, env), observe: c.observe, trial: c.trial,
-    can: mode === "off" ? [] : c.state === "trial" || c.state === "kept" ? ["take_back"] : c.state === "observe" || c.state === "ready"
-      ? [...(c.advise_only ? ["accept" as const] : c.state === "ready" && !onTrial && !blocked ? ["try" as const] : []), "refuse" as const] : [],
+    id: c.id, state: c.state, state_say: personRun(c) && c.state === "trial" && c.trial.n >= improveMinTrial(env) ? "Waiting for your decision" : accepted(c) ? "Accepted" : c.reason === REFUSED ? "Refused" : c.state === "kept" && productionConcern(c) ? "Production evidence needs review" : STATE_PLAIN[c.state], kind: c.kind, kind_say: c.kind === "route_raise" && !c.advise_only ? TRIAL_ROUTE : KIND_PLAIN[c.kind], text: c.text, evidence: evidenceOf(c, env), observe: c.observe, trial: c.trial,
+    can: mode === "off" ? [] : c.state === "trial" || c.state === "kept" ? [...(personRun(c) && c.state === "trial" && c.trial.n >= improveMinTrial(env) ? ["keep" as const] : []), "take_back" as const] : c.state === "observe" || c.state === "ready"
+      ? [...(c.state === "observe" && (c.kind === "prompt_pack" || (c.kind === "route_raise" && c.advise_only)) ? ["replay" as const] : []),
+        ...(c.advise_only ? ["accept" as const] : c.state === "ready" && !onTrial && (c.kind !== "lesson" || !blocked) ? ["try" as const] : []), "refuse" as const] : [],
     why: !LIVE.has(c.state) && c.reason ? `${c.reason}.` : null, created_at: c.created_at,
   }));
   const waiting = l.waiting ?? 0, read = l.recent.length, counted = l.recent.filter((r) => r.status !== "skipped").length;
@@ -522,7 +659,8 @@ export function loopView(repoDir: string, env: NodeJS.ProcessEnv = process.env):
   try { return look(repoDir, env).view; } catch { return { mode: "off", mode_say: "The improvement loop could not be read here.", runs_read: 0, candidates: [], waiting: 0, say: "", note: NOTE }; }
 }
 
-/** A person accepts advice, tries a ready note (accept does the same for a note), refuses a proposal, or takes one back. Refused in an agent session; `by` is kept on the history line. */
+/** A person replays a model raise or a pack, accepts advice, tries a ready candidate (accept does the same for a note), keeps a finished trial of a
+ *  model raise or pack, refuses a proposal, or takes one back. Refused in an agent session; `by` is kept on the history line. */
 export function decide(repoDir: string, id: string, what: LoopAct, by: string, env: NodeJS.ProcessEnv = process.env): { ok: boolean; say: string } {
   const no = (say: string): { ok: boolean; say: string } => ({ ok: false, say });
   try {
@@ -536,7 +674,33 @@ export function decide(repoDir: string, id: string, what: LoopAct, by: string, e
       const ctx: Ctx = { now: loopIo.now().toISOString(), mode, wrong: new Set(), results: { pull: new Map(), production: () => undefined }, blocked: lessonsBlocked(env), minObserve: improveMinObserve(env), minTrial: improveMinTrial(env), maxOpen: improveMaxOpen(env), repoDir };
       const moves: Move[] = [];
       let say: string;
-      if (what === "refuse") {
+      if (what === "replay") {
+        if (c.kind !== "route_raise" && c.kind !== "prompt_pack") return no(`${c.id} is not a model change or a prompt pack, so there is nothing to replay`);
+        moves.push(...stepLedger(l, repoDir, env, mode, improveWindow(env)).moves); // read the runs not read yet
+        if (c.state !== "observe") return no(`${c.id} is ${STATE_PLAIN[c.state].toLowerCase()}; only one still being watched is replayed`);
+        if (c.kind === "route_raise") {
+          const p = policyInForce("claude", c.target, env), next = nextAllowed(p, c.target);
+          // a model that checks a run never builds it: such a raise would not be applied, so it is not offered
+          if (next && !Object.values(p.checker).some((x) => x.model !== "" && sameModel(x.model, next))) c.to = next; else delete c.to;
+        }
+        const wrong = wrongBlameRuns(repoDir, new Map(l.recent.flatMap((r) => (r.key ? [[r.run_id, r.key] as const] : []))));
+        const got = replayOver(c, l, wrong, ctx.now);
+        c.replay = got.out;
+        const enough = got.out.back >= MIN_BACK && (c.kind === "prompt_pack" || !!c.to);
+        if (enough) { // only then do the replayed runs become its counts: advice that stays advice keeps the counts it had
+          c.advise_only = false;
+          c.rows = got.rows.slice(-ROWS_MAX);
+          c.seen_tasks = [...new Set([...c.seen_tasks, ...got.tasks])].slice(-TASKS_MAX);
+          c.observe = tallyOf(c.rows, "observe", wrong, resultsOf(repoDir, env, Date.parse(ctx.now)));
+          move(c, "ready", `replayed by a person: ${got.out.back} of ${got.out.reach} recorded runs had the problem`, ctx, moves, "person");
+        }
+        say = `${c.kind === "route_raise" && !c.to ? "No stronger model is allowed here. " : replaySay(c, c.replay)} ${enough ? `Try it: loki improve loop promote ${c.id}` : `There is nothing to try yet: it takes ${MIN_BACK} recorded runs with the problem.`}`;
+      } else if (what === "keep") {
+        if (!personRun(c) || c.state !== "trial") return no(`${c.id} is not a model change or prompt pack on trial, so there is nothing to keep`);
+        if (c.trial.n < ctx.minTrial) return no(`${c.id} has ${c.trial.n} of the ${ctx.minTrial} trial runs a decision needs`);
+        move(c, "kept", "kept by a person", ctx, moves, "person");
+        say = `${c.id} is kept. Take it back any time: loki improve loop rollback ${c.id}`;
+      } else if (what === "refuse") {
         if (c.state !== "observe" && c.state !== "ready") return no(`${c.id} is ${STATE_PLAIN[c.state].toLowerCase()}, so there is nothing to refuse. What was accepted or is on trial is undone with: loki improve loop rollback ${c.id}`);
         move(c, "rolled_back", REFUSED, ctx, moves, "person");
         say = `${c.id} is refused: it is not proposed again here.`;
@@ -546,19 +710,20 @@ export function decide(repoDir: string, id: string, what: LoopAct, by: string, e
         say = `${c.id} is accepted. Loki changes nothing itself: do what it says. Later runs that hit the same problem are counted under: loki improve loop`;
       } else if (what === "try" || what === "accept") {
         if (c.advise_only) return no(`${c.id} is advice only: Loki never applies it to a run. Act on it yourself: ${c.text} Then record it with: loki improve loop accept ${c.id}`);
-        if (ctx.blocked === "none") return no("LOKI_NO_PR_LESSONS=1 is set, so no lesson reaches a brief; unset it to try one");
-        if (ctx.blocked === "user") return no("LOKI_PR_LESSONS=1 is set, so every matching lesson is already in every brief; there is nothing to promote");
-        if (c.state !== "ready") return no(`${c.id} is ${STATE_PLAIN[c.state].toLowerCase()}. Only a ready candidate can be tried: it needs ${ctx.minObserve} later runs it would have applied to, and its target back in ${MIN_BACK} of them`);
+        if (ctx.blocked === "none" && c.kind === "lesson") return no("LOKI_NO_PR_LESSONS=1 is set, so no lesson reaches a brief; unset it to try one");
+        if (ctx.blocked === "user" && c.kind === "lesson") return no("LOKI_PR_LESSONS=1 is set, so every matching lesson is already in every brief; there is nothing to promote");
+        if (c.state !== "ready") return no(`${c.id} is ${STATE_PLAIN[c.state].toLowerCase()}. Only a ready candidate can be tried: ${c.kind === "lesson" ? `it needs ${ctx.minObserve} later runs it would have applied to, and its target back in ${MIN_BACK} of them` : `replay it first with: loki improve loop replay ${c.id}`}`);
         const other = l.candidates.find((x) => x.state === "trial");
         if (other) return no(`${other.id} is already on trial; with two notes in one brief neither count could be read. Take it back first: loki improve loop rollback ${other.id}`);
         move(c, "trial", "promoted by a person", ctx, moves, "person");
-        say = `${c.id} is on trial: from the next run on, a brief it matches carries "${c.text}". Loki decides after ${ctx.minTrial} runs with it, and takes it back by itself if the target does not come back less often.`;
+        if (personRun(c)) c.trial_at = ctx.now;
+        say = personRun(c) ? `${c.id} is on trial for the next ${ctx.minTrial} runs it reaches. Then it waits for you: loki improve loop keep ${c.id}, or rollback ${c.id}.` : `${c.id} is on trial: from the next run on, a brief it matches carries "${c.text}". Loki decides after ${ctx.minTrial} runs with it, and takes it back by itself if the target does not come back less often.`;
       } else {
         if (c.state !== "trial" && c.state !== "kept") return no(`${c.id} is ${STATE_PLAIN[c.state].toLowerCase()}, not on trial or kept, so there is nothing to take back`);
         move(c, "rolled_back", "taken back by a person", ctx, moves, "person");
-        say = c.advise_only ? `${c.id} is taken back: its runs are no longer counted. Loki changed nothing, so undo your own change if you made one.` : `${c.id} is taken back: no brief carries it from the next run on.`;
+        say = personRun(c) ? `${c.id} is taken back: no run gets it from the next one on.` : c.advise_only ? `${c.id} is taken back: its runs are no longer counted. Loki changed nothing, so undo your own change if you made one.` : `${c.id} is taken back: no brief carries it from the next run on.`;
       }
-      for (const m of moves) m.who = cleanQuoted(by, 80);
+      for (const m of moves) if (m.by === "person") m.who = cleanQuoted(by, 80);
       writeOut(repoDir, l, moves, mode, ctx.now);
       return { ok: true, say };
     }, { timeoutMs: 10_000 });
@@ -578,7 +743,9 @@ export function renderLoop(v: LoopView, o: { detail: boolean; ledger: LoopLedger
   const live = v.candidates.filter((c) => LIVE.has(c.state)), closed = v.candidates.filter((c) => !LIVE.has(c.state));
   const block = (c: CandidateView, i: number): string[] => {
     const lines = [`  ${i}. ${c.state_say}: ${c.kind_say}.`, `     "${c.text}"`, `     ${c.evidence}`];
+    if (c.can.includes("replay")) lines.push(`     Replay it against the recorded runs: loki improve loop replay ${c.id}`);
     if (c.can.includes("try")) lines.push(`     Try it: loki improve loop promote ${c.id}`);
+    if (c.can.includes("keep")) lines.push(`     Keep it: loki improve loop keep ${c.id}`);
     if (c.can.includes("accept")) lines.push(`     Accept it once you have done it: loki improve loop accept ${c.id}`);
     if (c.can.includes("refuse")) lines.push(`     Refuse it: loki improve loop refuse ${c.id}`);
     if (c.can.includes("take_back")) lines.push(`     Take it back any time: loki improve loop rollback ${c.id}`);
@@ -601,8 +768,8 @@ export function renderLoop(v: LoopView, o: { detail: boolean; ledger: LoopLedger
   return out.join("\n") + "\n";
 }
 
-const ACTS: Readonly<Record<string, LoopAct>> = { promote: "try", accept: "accept", refuse: "refuse", rollback: "take_back" };
-const SUBS = new Set([...Object.keys(ACTS), "off", "observe", "enforce"]);
+const ACTS: Readonly<Record<string, LoopAct>> = { promote: "try", accept: "accept", refuse: "refuse", rollback: "take_back", replay: "replay", keep: "keep" };
+const SUBS = new Set([...Object.keys(ACTS), "propose", "off", "observe", "enforce"]);
 const say = (s: string): string => cleanQuoted(s, 120);
 
 export const runLoop: LaneMain = async (argv) => {
@@ -618,7 +785,7 @@ export const runLoop: LaneMain = async (argv) => {
   const sub = pos[0];
   if (sub !== undefined && !SUBS.has(sub)) { process.stderr.write(`loki improve loop: unknown subcommand '${say(sub)}'. Run 'loki improve --help'.\n`); return 2; }
   const act = sub === undefined ? undefined : ACTS[sub];
-  if (act ? pos.length !== 2 : pos.length > 1) { process.stderr.write(`loki improve loop: usage: loki improve loop [promote|accept|refuse|rollback <id>] [off|observe|enforce] [--json] [--detail]\n`); return 2; }
+  if (act || sub === "propose" ? pos.length !== 2 : pos.length > 1) { process.stderr.write(`loki improve loop: usage: loki improve loop [replay|promote|keep|accept|refuse|rollback <id>] [propose <pack.json>] [off|observe|enforce] [--json] [--detail]\n`); return 2; }
 
   if (sub === "off" || sub === "observe" || sub === "enforce") {
     try { mkdirSync(join(homeLokiDir(), "improve"), { recursive: true }); atomicWriteJson(switchPath(), { mode: sub, at: loopIo.now().toISOString() }); }
@@ -629,9 +796,9 @@ export const runLoop: LaneMain = async (argv) => {
     if (sub === "off") return 0;
   }
 
-  if (act) {
+  if (act || sub === "propose") {
     const by = (env["LOKI_ACTOR"] ?? env["USER"] ?? "").trim() || "a person at the command line";
-    const r = decide(repoDir, pos[1]!, act, by, env);
+    const r = act ? decide(repoDir, pos[1]!, act, by, env) : proposePack(repoDir, pos[1]!, by, env);
     (r.ok ? process.stdout : process.stderr).write(`${r.ok ? "" : "loki improve loop: "}${r.say}\n`);
     return r.ok ? 0 : 2;
   }

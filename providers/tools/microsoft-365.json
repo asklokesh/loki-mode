@@ -1,0 +1,27 @@
+{
+  "id": "microsoft-365",
+  "title": "Microsoft 365",
+  "address": "https://workiq.svc.cloud.microsoft/mcp",
+  "fields": [
+    {
+      "name": "tenant",
+      "label": "Microsoft Entra tenant ID"
+    }
+  ],
+  "client": [
+    "pasted"
+  ],
+  "issuer": "https://login.microsoftonline.com/{tenant}/v2.0",
+  "key": null,
+  "read_only": null,
+  "unattended": {
+    "how": "as_person",
+    "say": "Runs act as the person who signed in, while that sign-in lasts."
+  },
+  "approve": "A Global Administrator registers a client in your Microsoft Entra tenant and grants it WorkIQAgent.Ask.",
+  "notes": [
+    "There is no application-only access.",
+    "A Global Administrator grants WorkIQAgent.Ask.",
+    "Not checked against the vendor's own service."
+  ]
+}

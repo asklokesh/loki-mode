@@ -44,6 +44,7 @@ interface State {
   facts: EstateFacts;
   units: Map<string, EstateUnit>;
   columns: Map<string, Set<string>>;
+  listed: Set<string>; // tables a CREATE TABLE gave a column list; ALTER alone never lists all
   cols: ColumnRef[];
   writes: WriteRef[];
   calls: CallRef[];
@@ -269,6 +270,21 @@ function lex(src: string, dialect: Dialect, firstLine: number, bad: (line: numbe
       continue;
     }
     const punct = sticky(/:=|::|\|\||<>|<=|>=|!=|=>|<<|>>|\.\./y) || c;
+    // pg_dump: the lines after COPY ... FROM stdin; up to \. are data, not SQL.
+    if (punct === ";" && depth === 0) {
+      let k = out.length;
+      while (k > 0 && out[k - 1]?.u !== ";" && out[k - 1]?.k !== "t" && out[k - 1]?.k !== "d") k--;
+      if (out[k]?.u === "COPY" && out.some((t, x) => x > k && t.u === "STDIN" && out[x - 1]?.u === "FROM")) {
+        const done = /^\\\.[ \t\r]*$/gm;
+        done.lastIndex = eol(i);
+        if (done.exec(src)) {
+          push("p", punct, line); // the statement still ends here, so the next one is not read as this COPY
+          count(i, done.lastIndex);
+          i = done.lastIndex;
+          continue;
+        }
+      }
+    }
     if (punct === "(") depth++;
     if (punct === ")" && depth > 0) depth--;
     push("p", punct, line);
@@ -701,7 +717,10 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
     if (type === "TABLE") {
       if (temporary || isTemp(nm)) return U(j) === "(" ? after(j) : j;
       unit(nm.id, "table", nm.text, nm.line, true);
-      if (U(j) === "(") return tableDefinition(nm, j);
+      if (U(j) === "(") {
+        st.listed.add(nm.id);
+        return tableDefinition(nm, j);
+      }
       while (j < toks.length && at(j).k !== "t" && U(j) !== ";" && U(j) !== "AS") j++;
       if (U(j) === "AS") newFrame(nm.id, "stmt");
       return U(j) === "AS" ? j + 1 : j;
@@ -923,15 +942,22 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
           if (U(i + 1) === "TABLE") {
             const nm = readName(i + 2);
             if (nm && U(nm.end) === "ADD" && !isTemp(nm)) {
-              let j = nm.end + 1;
-              if (U(j) === "COLUMN") j++;
               let columns = st.columns.get(nm.id);
               if (!columns) st.columns.set(nm.id, (columns = new Set()));
-              if (U(j) === "(") tableDefinition(nm, j);
-              else {
+              const stop = skipStatement(i);
+              // One column or (list) after each ADD or comma, until another verb.
+              for (let j = nm.end + 1; j < stop; j++) {
+                if (U(j) === "COLUMN") j++;
                 let k = j;
-                while (k < toks.length && at(k).k !== "t" && U(k) !== ";" && U(k) !== ",") k = U(k) === "(" ? after(k) : k + 1;
-                column(nm, columns, j, k);
+                if (U(j) === "(") k = tableDefinition(nm, j);
+                else {
+                  while (k < stop && U(k) !== ",") k = U(k) === "(" ? after(k) : k + 1;
+                  column(nm, columns, j, k);
+                }
+                if (U(k) !== ",") break;
+                if (U(k + 1) === "ADD") k++;
+                else if (U(k + 2) === "=" || /^(ENGINE|AUTO_INCREMENT|DEFAULT|CHARSET|CHARACTER|COLLATE|ROW_FORMAT|CONVERT|ORDER|DROP|ALTER|MODIFY|CHANGE|RENAME|ENABLE|DISABLE|OWNER|SET|RESET|VALIDATE|ATTACH|DETACH|INHERIT|NO|CLUSTER|REPLICA|FORCE|ALGORITHM|LOCK)$/.test(U(k + 1))) break;
+                j = k;
               }
             }
           }
@@ -1286,7 +1312,7 @@ function resolve(st: State): void {
       const has = new Set(tables.filter((tb) => st.columns.get(known(tb))?.has(col)));
       if (has.size === 1) add(r.from, `${known([...has][0] as string)}.${col}`, "reads", r.file, r.line, r.certain);
       // Stop unless every table here is known not to have the column.
-      if (has.size > 0 || tables.some((tb) => !st.columns.has(known(tb)))) break;
+      if (has.size > 0 || tables.some((tb) => !st.listed.has(known(tb)))) break;
     }
   }
 
@@ -1327,7 +1353,7 @@ export const reader: EstateReader = {
   claims: (file) => EXTENSIONS.test(file),
   read(root, files) {
     const facts: EstateFacts = { units: [], links: [], fields: [], unread: [] };
-    const st: State = { facts, units: new Map(), columns: new Map(), cols: [], writes: [], calls: [], links: [] };
+    const st: State = { facts, units: new Map(), columns: new Map(), listed: new Set(), cols: [], writes: [], calls: [], links: [] };
     for (const file of files) {
       if (!EXTENSIONS.test(file)) continue;
       try {

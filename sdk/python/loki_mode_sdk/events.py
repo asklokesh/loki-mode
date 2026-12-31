@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import urllib.parse
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
 from .client import event_from_control_plane
@@ -13,6 +14,20 @@ if TYPE_CHECKING:
 
 # Pages read per poll at most (500 events each; the Control Plane allows up to 1000 a page).
 _MAX_PAGES = 20
+
+
+def _instant(text: str) -> Optional[datetime]:
+    try:
+        when = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _not_after(ts: str, since: str) -> bool:
+    """Compared as instants: as strings, "10:00:01.500Z" sorts before "10:00:01Z"."""
+    a, b = _instant(ts), _instant(since)
+    return ts <= since if a is None or b is None else a <= b
 
 
 class EventStream:
@@ -48,7 +63,7 @@ class EventStream:
             page = self._client._get(path, params=params) or {}
             items = page.get("events", []) if isinstance(page, dict) else []
             for e in items:
-                if ts_since is not None and str(e.get("ts", "")) <= ts_since:
+                if ts_since is not None and _not_after(str(e.get("ts", "")), ts_since):
                     continue
                 out.append(event_from_control_plane(key, e))
             nxt = page.get("next_after") if isinstance(page, dict) else None

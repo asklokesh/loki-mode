@@ -37,14 +37,6 @@ export function SetupView({ address, name, email, youDone, addressDone, busy, in
             ? <p className="lk-f2">The Hub confirmed the administrator profile. Open People as the machine owner to confirm how this person signs in.</p>
             : <p className="lk-f2">The Hub confirmed the administrator profile.</p>}
           <Button kind="main" onClick={onOpen}>{recovered && fixed ? "Open People" : "Open the Hub"}</Button>
-          {!(recovered && fixed) ? <details>
-            <summary>Get to your first result</summary>
-            <ul>
-              <li><code>loki tour</code> checks a bundled sample receipt without a model account.</li>
-              <li><code>loki onboard --preflight</code> checks local prerequisites for pull request verification. Run it from an authorized checkout on the machine where you use Loki.</li>
-              <li>On Home, choose a repository and open Checks to review the result for the current pull request revision or see what is needed to run a check.</li>
-            </ul>
-          </details> : null}
         </> : (
           <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (okYou && !busy && profileError !== "unconfirmed") onSaveYou(); }}>
             <TextField kind="name" label="Your name" value={name} autoComplete="name" required pattern=".*[^ ].*" disabled={busy} onChange={(e) => onName(e.target.value)} />

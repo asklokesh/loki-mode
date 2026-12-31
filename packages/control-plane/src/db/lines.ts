@@ -103,6 +103,17 @@ export function runOfFiring(sqlite: Database, f: Pick<FiringRow, "trace_id" | "i
   return null;
 }
 
+/** Every start of a line with each run it led to: its cost when measured, and how its pull request ended. accepted_elsewhere: another attempt of the same
+ *  change was merged. A start with no run read here comes back with nulls, which is not known. */
+export function startValuesOf(sqlite: Database, lineId: string, org: string | null): { cost_usd: number | null; ended_at: string | null; verdict: string | null; tampered: number | null; pr_url: string | null; pr_state: string | null; accepted_elsewhere: number }[] {
+  const h = held(org, "f.org_id"), hr = held(org, "r.org_id");
+  return sqlite.query(`select case when r.measured_sessions > 0 then r.cost_usd end cost_usd, r.ended_at, r.verdict, r.tampered, r.pr_url, p.state pr_state,
+      case when exists (select 1 from runs o join pr_state q on q.pr_url = o.pr_url where r.change_id is not null and o.change_id = r.change_id and coalesce(o.org_id, '') = coalesce(r.org_id, '') and q.state = 'merged') then 1 else 0 end accepted_elsewhere
+    from line_firings f left join runs r on (r.trace_id = f.trace_id or (r.source_id = f.source_id and r.run_id = f.run_id)) ${hr.sql}
+      left join pr_state p on p.pr_url = r.pr_url
+    where f.line_id = ? and f.state in ('starting', 'fired')${h.sql}`).all(...hr.args, lineId, ...h.args) as ReturnType<typeof startValuesOf>;
+}
+
 /** A run's cost counts when at least one of its sessions reported a price: with none, the 0 that is stored says nothing. */
 const PRICED = "r.cost_usd is not null and r.measured_sessions > 0";
 /** The last runs of a line that ended and have a measured cost, newest first. */

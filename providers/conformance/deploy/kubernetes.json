@@ -27,5 +27,17 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": true,
-  "remove_instead": null
+  "remove_instead": null,
+  "permissions": [
+    "A kubectl login that may read and patch the named deployment and watch its rollout."
+  ],
+  "on_failure": [
+    {
+      "when": "The update or the rollout is not confirmed: it is reported as unsure and not sent again.",
+      "then": "held"
+    }
+  ],
+  "stops": [
+    "It stops when the deployment changed since it was read, or is not the one the approval names."
+  ]
 }

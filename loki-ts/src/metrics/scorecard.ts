@@ -459,11 +459,11 @@ const secondsWords = (v: CheckValue): string => (v.untimed === v.runs ? "no time
 function sayOf(v: CheckValue): string {
   if (v.changes < KEPT_MIN) return `Not enough yet: ${v.changes} of ${KEPT_MIN} changes`;
   if (didNotHold(v)) return `A pass did not hold on ${v.taken_back + v.repaired} of ${v.changes} merged changes (${v.kinds.map((k) => (k === "unknown" ? "kind not read" : k)).join(", ")}).`;
-  if (neverTold(v)) return `Passed on all ${v.changes} changes it ran on, ${secondsWords(v)}. It has never told two changes apart here. A person decides whether to keep it.`;
+  if (neverTold(v)) return `Passed on all ${v.changes} merged changes it was counted on; ${secondsWords(v)} over ${v.runs} runs. No failure in the final receipt of any pull request run; failures repaired inside a run are not counted.`;
   return `Failed in ${v.failed} of ${v.runs} runs and told changes apart on ${v.told_apart} pull requests.`;
 }
 
-/** For each check name: how often it ran, whether it ever told two changes apart, and what became of the merged changes it passed. It retires nothing. */
+/** For each check name: how often it ran, whether a final receipt shows it told two changes apart, and what became of the merged changes it passed. It retires nothing. */
 export function checkValues(rows: readonly CardRow[], runs: readonly CheckRun[]): CheckValue[] {
   const byName = new Map<string, Map<string, CheckRun & { untimed: boolean }>>();
   for (const r of runs) {
@@ -512,7 +512,7 @@ export async function checksPart(repoDir: string, rows: readonly CardRow[], env:
   return got && { rows: checkValues(rows, got.runs), receipts_read: got.read, receipts_not_read: got.not_read, complete: got.complete };
 }
 
-/** The part of the printed card and of the page: what did not hold, what never told two changes apart, and a count of the rest. */
+/** The part of the printed card and of the page: what did not hold, what failed in no final receipt, and a count of the rest. */
 function checkLines(c: ChecksPart | undefined, name: (s: string) => string): string[] {
   if (!c || (!c.rows.length && !c.receipts_not_read && c.complete)) return [];
   const out = ["Checks, by what became of the changes they passed"];
@@ -574,7 +574,7 @@ export function renderScorecard(c: Scorecard): string {
 const codeName = (s: string): string => `\`${clean(s).replace(/`/g, "?")}\``;
 const kindWords = (k: CardLine["category"]): string => (k === "all" ? "All changes" : k === "unknown" ? "Kind not read" : k);
 
-/** One markdown page from the cards --json prints: nothing is counted again here. No link, run id or issue text goes in, and no path but what a check is named by. */
+/** One markdown page from the cards --json prints: nothing is counted again here. No path, link, run id or issue text goes in, so no check is named: a test check's name is its file. */
 export function scorecardPage(cards: readonly (Scorecard & { rows: readonly CardRow[] })[], notRefreshed = 0): string {
   const out = ["# What stayed and what it cost", "", "Changes that Loki, an automated coding tool, opened as pull requests and that have since closed."];
   const short: string[] = [];
@@ -604,7 +604,7 @@ export function scorecardPage(cards: readonly (Scorecard & { rows: readonly Card
       }
       if (people.length) out.push("", "Beside the changes people made in this repository over the same time:", "", ...people);
     }
-    const [head, ...checks] = checkLines(c.checks, codeName);
+    const [head, ...checks] = checkLines(c.checks, () => "One check");
     if (head) out.push("", `${head}:`, "", ...checks.map((x) => `- ${x.trim()}`));
     if (c.outcomes_read.n < c.outcomes_read.of) short.push(`${name}: what became of ${c.outcomes_read.of - c.outcomes_read.n} of ${c.outcomes_read.of} pull requests could not be read.`);
     if (c.open) short.push(`${name}: pull requests still open, so in no figure: ${c.open}.`);
