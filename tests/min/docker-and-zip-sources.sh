@@ -4744,7 +4744,7 @@ import json, re, shlex
 def res(name, bad): print("OK " + name if not bad else "NO %s: %s" % (name, " ".join(bad)))
 def final(df): return re.split(r"(?m)^FROM\s", open(df).read())[-1]
 def copied(df): return [a for l in final(df).split("\n") if re.match(r"\s*COPY\s", l) and "--from" not in l for a in shlex.split(l)[1:-1] if not a.startswith("--")]
-need = ["src/policies/", "src/audit/", "schemas/*.json", "scripts/usage-governor.py", "scripts/vpr-pytest-boot/", "scripts/verify-pr-sandbox.sh", "tests/detect-*.sh"]
+need = ["src/policies/", "src/audit/", "schemas/*.json", "scripts/usage-governor.py", "scripts/vpr-pytest-boot/", "scripts/verify-pr-sandbox.sh", "scripts/sync-to-vibe-kanban.sh", "tests/detect-*.sh"]
 for df in ("docker/Dockerfile", "docker/Dockerfile.sandbox"):
     res("%s copies what is loaded by path" % df, [n for n in need if n not in copied(df)])
 d = final("docker/Dockerfile")
@@ -4760,5 +4760,14 @@ PY
 )"
 [ "$(grep -c '^OK ' <<< "$dep_out")" = 7 ] || bad "image and deploy checks did not all pass: $dep_out"
 while IFS= read -r l; do case "$l" in "OK "*) ok "${l#OK }" ;; "NO "*) bad "${l#NO }" ;; esac; done <<< "$dep_out"
+
+# `loki sandbox start` prints an address only for an image that answers it. Plant: print the Access lines unconditionally.
+sa() { # what the container answers
+    SA="$1" bash -c 'log_info() { echo "$*"; }; docker() { [ -z "$SA" ] && return 1; echo "$SA"; }; CONTAINER_NAME=c API_PORT=1 DASHBOARD_PORT=1
+eval "$(sed -n "/^_sandbox_access_lines() {/,/^}/p" "$1/autonomy/sandbox.sh")"; _sandbox_access_lines' _ "$ROOT" 2>&1
+}
+o="$(sa no)"; case "$o" in *http://*) bad "sandbox prints an address for an image with no Control Plane: $o" ;; *"not available"*) ok "sandbox says an image with no Control Plane has no dashboard" ;; *) bad "sandbox access lines: $o" ;; esac
+o="$(sa yes)"; case "$o" in *unknown*) bad "sandbox access lines, image with it: $o" ;; *http://localhost:1/*) ok "sandbox prints the addresses for an image with the Control Plane" ;; *) bad "sandbox access lines: $o" ;; esac
+o="$(sa "")"; case "$o" in *unknown*http://*) ok "sandbox says unknown when the container cannot be asked" ;; *) bad "sandbox access lines, no answer: $o" ;; esac
 
 finish

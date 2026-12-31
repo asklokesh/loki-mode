@@ -166,6 +166,8 @@ RUN node -e "require('/opt/loki-mode/src/policies/claude_permissions.js')"
 COPY --chown=loki:loki src/audit/ ./src/audit/
 COPY --chown=loki:loki schemas/*.json ./schemas/
 COPY --chown=loki:loki scripts/usage-governor.py ./scripts/usage-governor.py
+# `loki export vibe-kanban` runs it by path.
+COPY --chown=loki:loki scripts/sync-to-vibe-kanban.sh ./scripts/sync-to-vibe-kanban.sh
 
 # Control Plane (packages/control-plane), built in the cp-build stage above.
 # Only the bundle, the built UI and the migrations ship: no src, tests or bun

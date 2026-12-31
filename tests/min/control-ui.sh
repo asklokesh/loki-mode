@@ -322,6 +322,10 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "people driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# Plant: drop `check` from the export|stream arm of cmd_audit; this leg fails.
+ac="$(bash "$ROOT/autonomy/loki" audit check 2>&1 </dev/null)"
+case "$ac" in *"Usage: loki audit check FILE"*) ok "loki audit check reaches the access statement check" ;; *) bad "loki audit check gave: $ac" ;; esac
+
 # ---- The audit export, its stream to a security team's system and spend caps (#850, #861, #862): driver tests/min/fixtures/control-audit.ts, in-process ----
 echo "TEST: audit export, audit streams and spend caps"
 mkdir -p "$T/audit"

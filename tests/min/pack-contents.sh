@@ -80,7 +80,7 @@ required = [
     "skills/fixtures/demo-receipt/receipt.json", "skills/fixtures/demo-receipt/events.jsonl",
     "skills/fixtures/demo-receipt/pubkey.jwk",
     "benchmarks/seeded-defects/manifest.json",
-    "scripts/verify-pr-sandbox.sh",
+    "scripts/verify-pr-sandbox.sh", "scripts/sync-to-vibe-kanban.sh",
     "tests/detect-mock-problems.sh", "tests/detect-test-mutations.sh",
     "tests/detect-semantic-test-problems.sh", "tests/detect-invariant-violations.sh",
     "tests/detect-hallucinated-deps.sh",

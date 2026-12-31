@@ -1563,6 +1563,28 @@ _session_egress() {
     _sandbox_egress_container_args "$net"
 }
 
+# The addresses are printed only for an image that holds the Control Plane; a container that
+# cannot be asked leaves that unknown, and says so.
+_sandbox_access_lines() {
+    local cp
+    cp="$(docker exec "$CONTAINER_NAME" sh -c '[ -f /opt/loki-mode/packages/control-plane/dist/server.js ] && echo yes || echo no' 2>/dev/null)" || cp=""
+    if [[ "$cp" == no ]]; then
+        log_info "Dashboard and API: not available, this sandbox image has no Control Plane at /opt/loki-mode/packages/control-plane"
+        return 0
+    fi
+    if [[ "$cp" != yes ]]; then
+        log_info "Dashboard and API: unknown, the container did not say whether its image has the Control Plane"
+    fi
+    log_info "Access:"
+    log_info "  Dashboard: http://localhost:$DASHBOARD_PORT/ (append #token=<token>)"
+    log_info "  API:       http://localhost:$API_PORT/v1 (Authorization: Bearer <token>)"
+    if [[ -n "${LOKI_CONTROL_TOKEN:-}" ]]; then
+        log_info "  Token:     your LOKI_CONTROL_TOKEN"
+    else
+        log_info "  Token:     docker exec $CONTAINER_NAME cat /workspace/.loki/dashboard/control-token (written when the dashboard starts)"
+    fi
+}
+
 start_sandbox() {
     # Parse arguments: extract flags before positional args
     local prd_path=""
@@ -1894,14 +1916,7 @@ start_sandbox() {
 
     log_success "Sandbox started: ${container_id:0:12}"
     log_info ""
-    log_info "Access:"
-    log_info "  Dashboard: http://localhost:$DASHBOARD_PORT/ (append #token=<token>)"
-    log_info "  API:       http://localhost:$API_PORT/v1 (Authorization: Bearer <token>)"
-    if [[ -n "${LOKI_CONTROL_TOKEN:-}" ]]; then
-        log_info "  Token:     your LOKI_CONTROL_TOKEN"
-    else
-        log_info "  Token:     docker exec $CONTAINER_NAME cat /workspace/.loki/dashboard/control-token (written when the dashboard starts)"
-    fi
+    _sandbox_access_lines
     if [[ -n "${LOKI_EXTRA_PORTS:-}" ]]; then
         log_info "  Extra:     $LOKI_EXTRA_PORTS"
     fi

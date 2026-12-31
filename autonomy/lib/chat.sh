@@ -248,9 +248,13 @@ _chat_load_fail() {
 # Run a delegate without letting a non-zero exit end the session (autonomy/loki runs under set -e).
 _chat_do() { local _rc=0; "$@" || _rc=$?; [ "$_rc" -eq 0 ] || echo "(exit $_rc)"; return 0; }
 
-# Newest loki start run under this folder's .loki: engine10 run dir first, then legacy session state.
+# Newest loki start run of this repository (engine10 run dir first, then legacy session state). `internal run-dirs`
+# also names the runs that worked in a worktree of their own; without it, only the runs under this folder's .loki are seen.
 _chat_local_run_dir() {
     local root="${LOKI_DIR:-.loki}" d newest=""
+    newest="$(LOKI_USAGE_REPORTED=1 "${loki:-$(_chat_loki_bin)}" internal run-dirs </dev/null 2>/dev/null | awk '/\/runs\/e10-[^\/]*$/ { last = $0 } END { print last }')" || newest=""
+    if [ -n "$newest" ] && [ -d "$newest" ]; then echo "${newest#"$PWD"/}"; return 0; fi
+    newest=""
     for d in "$root"/runs/e10-*/; do [ -d "$d" ] && newest="${d%/}"; done
     echo "$newest"
 }
