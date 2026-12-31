@@ -960,7 +960,7 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
   const agree = async (goal: string): Promise<boolean> => {
     const ag = await import("../plan/agreement.ts"), route = ag.startRoute(process.env);
     const made = ag.makeAgreement({ goal, requester: ag.requesterOf(process.env, repoDir, route) });
-    const under = await ag.approveStart(made, { env: process.env, route, ask: json ? null : ag.terminalAsk(process.env), out: (s) => void (json ? process.stderr : process.stdout).write(s) });
+    const under = await ag.approveStart(made, { env: process.env, route, ask: json || !ag.statesTerms(made) ? null : ag.terminalAsk(process.env), out: (s) => void (json ? process.stderr : process.stdout).write(s) });
     if (!under) { process.stdout.write("loki: the agreement was not approved; nothing was run\n"); noteRefusal("other"); return false; }
     agreement = under; return true;
   };

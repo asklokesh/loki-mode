@@ -64,6 +64,10 @@ export function agreementText(a: Agreement): string {
   ].join("\n");
 }
 
+/** The request states a term that is more than the work itself. A single run without one starts with no question. */
+export const statesTerms = (a: Agreement): boolean =>
+  !!(a.deadline || a.deadline_unread || a.baseline || a.constraints?.length || a.exceptions?.length || a.customers?.length);
+
 /** The person at this terminal, or null when nobody is there. An answer of null means the input ended first. */
 export function terminalAsk(env: NodeJS.ProcessEnv): ((text: string) => Promise<string | null>) | null {
   if (!process.stdin.isTTY || !process.stdout.isTTY || env.LOKI_NONINTERACTIVE || env.LOKI_E10_INTAKE_ASK === "0" || env.LOKI_E10_ASSUME === "1") return null;
