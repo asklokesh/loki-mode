@@ -7,7 +7,7 @@ import { createWatchdog, sessionKillsS, stallThresholdS } from "../runner/watchd
 import { classifyExitCause, hangGuard, SAFE_BUN_FLAGS, setWatchSink } from "../runner/worker_proc.ts"; export { classifyExitCause }; // exit-code table lives with MAX_TURNS_EXIT in worker_proc.ts
 import { limitMarkerTail, neutralizeEngineMarkers, sdkAuthCause } from "../runner/retry_class.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { diffShortstat, diffSignature, untrackedList } from "../util/anti_loop.ts"; export { diffShortstat, diffSignature, untrackedList }; // watchdog diff signature lives with the other tree-change detectors
+import { diffShortstat, diffSignature, untrackedList } from "../util/anti_loop.ts"; // watchdog diff signature lives with the other tree-change detectors
 import { cancelSessions, sessionsCancelled, trackSession } from "../util/run_pid.ts"; export { cancelSessions }; // one registry covers every provider child (docs/cost-controls.md)
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { CLOSED_PATHS_ENV, closedBy, closedToSessions, OWN_FOLDER_ENV, setAside, transcriptsOf, withheldPath } from "../util/withheld.ts";
@@ -60,7 +60,6 @@ export interface SessionRunnerConfig {
   lokiRoot?: string; remaining?: () => number | null; // lokiRoot: where efficiency records and result-cost files live (the repo's .loki); remaining: dollars left under the run cap, null or absent = no cap
 }
 /** Recorded when a claude run has no configured model: the provider CLI runs its own default, exactly like raw `claude -p` (L1). */
-export { PROVIDER_DEFAULT_MODEL }; // label lives in util/claude_model.ts (a leaf the runner can import without a cycle)
 /** The model a session really runs: the override, else the session pin, else a configured pin, else the provider's own default (no --model flag, L1 never below raw). */
 export function resolveModel(provider: string, e: NodeJS.ProcessEnv = process.env): string {
   if (e.LOKI_MODEL_OVERRIDE) return e.LOKI_MODEL_OVERRIDE;
@@ -635,6 +634,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       if (fenceOn) { env["LOKI_E10_FENCE_TASK"] = fenceTaskText; env["LOKI_E10_FENCE_ALLOW"] = JSON.stringify([...allowOnce, ...fenceCreated]); env["LOKI_E10_FENCE_DENYLOG"] = fenceDenyLog; } else { for (const k of ["LOKI_E10_FENCE_TASK", "LOKI_E10_FENCE_ALLOW", "LOKI_E10_FENCE_DENYLOG"]) delete env[k]; }
       if (fenceSnap?.error && fenceRunDir) appendFence(fenceRunDir, { k: "failure", text: `config fence inactive for this session: ${fenceSnap.error}` });
       archivePriorCosts(cfg.lokiRoot, opts.cwd, opts.iterationId);
+      rmSync(join(opts.cwd ?? process.cwd(), ".loki", `iteration-${opts.iterationId}.log`), { force: true }); // an earlier attempt under this id: its markers and errors are not this session's
       const workRun = workRunOf(cfg, fenceCwd); // WORK-RECOVERY: the stash list at run start is recorded once; what an earlier, killed process of this run left set aside is restored before this session reads the tree
       if (workRun) { recordStashBaseline(workRun.repoDir, workRun.runDir); recoverSessionWork(cfg, workRun, opts.stage, opts.iterationId, "start"); liveInRepo.set(workRun.runDir, (liveInRepo.get(workRun.runDir) ?? 0) + 1); }
       if (seatRunId) { // KNOWLEDGE FOLDER: laid into the run's checkout before the session reads it; a failure here never fails a session
