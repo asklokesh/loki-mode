@@ -1775,9 +1775,9 @@ function addressReply(c: Pick<OpenComment, "kind" | "id" | "url"> & { key?: stri
   const files = r.files.slice(0, 5).map((f) => `\`${fence(f)}\``).join(", ") + (r.files.length > 5 ? ` and ${r.files.length - 5} more` : "");
   return `${lead}Done in ${r.head.slice(0, 12)}: ${r.stat || "changed"}${files ? ` (${files})` : ""}. The checks Loki ran on it pass.${mark}`;
 }
-/** The reply to a question. The answer is a model's words from untrusted text: it keeps no mark of its own, mentions nobody and starts no line with a command. */
-export function answeredReply(c: Pick<OpenComment, "kind" | "url" | "key" | "read">, runId: string, answer: string, filesHere: boolean): string {
-  const said = maskOutbound(answer).replace(/<!/g, "<\u200b!").replace(/-->/g, "--\u200b>").replace(/@(?=[A-Za-z0-9])/g, "@\u200b").replace(/^([ \t]*)\//gm, "$1\u200b/").trim();
+/** The reply to a question. The answer is a model's words from untrusted text: it keeps no mark of its own, names no path of this machine, mentions nobody and starts no line with a command. */
+export function answeredReply(c: Pick<OpenComment, "kind" | "url" | "key" | "read">, runId: string, answer: string, filesHere: boolean, repoDir: string): string {
+  const said = noLocalPaths(answer, repoDir).replace(/<!/g, "<\u200b!").replace(/-->/g, "--\u200b>").replace(/@(?=[A-Za-z0-9])/g, "@\u200b").replace(/^([ \t]*)\//gm, "$1\u200b/").trim();
   const link = c.key !== undefined && /^https:\/\/github\.com\//.test(c.url) ? `\n\nRe: ${c.url}` : "";
   return `From the record of run ${runId}. Nothing was checked again for this answer.${filesHere ? "" : " The run's own files were not here, so this rests on the receipt comment and the diff."}\n\n${said}${link}\n${c.key !== undefined ? itemMark(c.key) : ANSWERED_MARK}${c.read ? readMark(c.read) : ""}\n`;
 }
@@ -1949,7 +1949,7 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
           said = await (deps.answer ?? answerFrom)(question, recordOf({ runDir: folder, receiptComment, files: prFiles, path: c.path }));
         } catch { said = null; }
         if (!said) { unjudged++; continue; } // not remembered, so the next pass asks again
-        entries.push({ kind: c.kind, id: c.id, url: c.url, path: c.path, ...(c.key ? { key: c.key } : {}), ...(c.title ? { title: c.title } : {}), ...(c.read ? { read: c.read } : {}), status: "answered", reason: "", sha: null, run_id: null, receipt_sha256: null, posted: false, reply: answeredReply(c, runId, said, folder !== null) });
+        entries.push({ kind: c.kind, id: c.id, url: c.url, path: c.path, ...(c.key ? { key: c.key } : {}), ...(c.title ? { title: c.title } : {}), ...(c.read ? { read: c.read } : {}), status: "answered", reason: "", sha: null, run_id: null, receipt_sha256: null, posted: false, reply: answeredReply(c, runId, said, folder !== null, repoDir) });
         await save();
         continue;
       }

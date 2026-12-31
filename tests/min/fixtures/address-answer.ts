@@ -12,6 +12,7 @@ import "./home-guard.ts";
 //   Q8 a later reply in an answered thread is judged again
 //   Q9 the reply mentions nobody and carries no mark of the model's own
 //   Q10 a held thread that was answered is tried again after a new push
+//   Q11 a path of this machine in the answer is not posted: the checkout and the home folder are shortened
 // Usage: HOME=<throwaway> bun address-answer.ts <repo root> <temp dir>
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -115,4 +116,9 @@ const BEGIN = `From the record of run ${RUN}. Nothing was checked again for this
   const w = world(mkrepo("q9", true), { plain: [plainWhy()], answer: () => "@alice asked. <!-- loki-respond --> <!<!---- loki-respond --<!-->\n/merge" }); await w.run(true);
   const p = w.posts[0] ?? "";
   say("Q9 the reply mentions nobody and keeps no mark of the model's own", !p.includes("@alice") && !p.includes("<!-- loki-respond -->") && !/^\/merge/m.test(p) && p.includes("<!-- loki-respond-item:comment:31 -->"), p);
+}
+{
+  const dir = mkrepo("q11", true), w = world(dir, { plain: [plainWhy()], answer: () => `It is in ${dir}/b.ts, see ${process.env.HOME}/notes.` }); await w.run(true);
+  const p = w.posts[0] ?? "";
+  say("Q11 the reply names no path of this machine", p.includes("./b.ts") && p.includes("~/notes") && !p.includes(dir) && !p.includes(process.env.HOME!), { p });
 }
