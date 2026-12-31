@@ -162,4 +162,39 @@ await leg("an include change gives a shared row", async () => {
   return Array.isArray(got.m.needs_yes) && got.m.needs_yes.some((row: { why: string }) => row.why === "shared") &&
     got.m.lists.some((l: { path: string }) => l.path === "reach.json");
 });
+
+// ---------- the change package for a mainframe change ----------
+
+const source = (name: string, body = ""): string => `       IDENTIFICATION DIVISION.\n       PROGRAM-ID. ${name}.\n       DATA DIVISION.\n       WORKING-STORAGE SECTION.\n       COPY FEES.\n       PROCEDURE DIVISION.\n${body}           GOBACK.\n`;
+/** The package of one change, made after the package of the commit before it. */
+const changed = async (before: Record<string, string>, after: Record<string, string>) => {
+  const from = commit(before), to = commit(after), dir = fresh();
+  await p.deploy(request(dir, from));
+  const got = await deployed(dir, to);
+  const members = existsSync(join(got.ref, "members.txt")) ? readFileSync(join(got.ref, "members.txt"), "utf8").split("\n") : [];
+  return { ...got, members, dir, from, to, said: (re: RegExp): boolean => got.m.not_done.some((w: string) => re.test(w)) };
+};
+
+await leg("members are classified as the reader reads them", async () => {
+  const got = await changed({ "cpy/fees.cpy": "       01 FEE PIC 9.\n" }, { "cobsrc/LEDGER": source("LEDGER"), "src/audit.cobol": source("AUDIT"), "asm/fast.asm": "X CSECT\n" });
+  return got.members.includes("PROGRAM LEDGER") && got.members.includes("PROGRAM AUDIT") && got.said(/asm\/fast\.asm is not in members\.txt: assembler/);
+});
+await leg("a copybook change names the programs to recompile and what was not done", async () => {
+  const got = await changed({ "cbl/invoice.cbl": source("INVOICE", "           EXEC SQL COMMIT END-EXEC.\n"), "cpy/fees.cpy": "       01 FEE PIC 99.\n" }, { "cpy/fees.cpy": "       01 FEE PIC 999.\n" });
+  return got.members.includes("COPYBOOK FEES") && got.members.includes("PROGRAM INVOICE recompile") && got.said(/compiled or link-edited/) && got.said(/marks "recompile" only/) &&
+    got.said(/bound a DB2 .*PROGRAM INVOICE/) && !got.said(/ran or validated the JCL/);
+});
+await leg("an unreadable unchanged file is said in not_done and the note", async () => {
+  const got = await changed({ "cbl/broken.cbl": "\0\n" }, { "jcl/weekly.jcl": "//W JOB\n" });
+  return got.said(/unchanged files were not read.*cbl\/broken\.cbl/) && got.note.includes("unchanged files not read)") && got.said(/ran or validated the JCL/);
+});
+await leg("a take-back says the database is not undone", async () => {
+  const got = await changed({ "ddl/fee.sql": "CREATE TABLE FEE (A INT);\n" }, { "ddl/fee.sql": "CREATE TABLE FEE (A INT, B INT);\n", "ddl/rate.sql": "CREATE TABLE RATE (A INT);\n" });
+  const back = await p.rollback(request(got.dir, got.from));
+  return got.said(/database script.*ddl\/fee\.sql/) && manifest(back.ref).not_done.some((w: string) => /not undone.*only missing from it, not reversed: ddl\/rate\.sql/.test(w));
+});
+await leg("with no receipt the run is unknown", async () => {
+  const got = await deployed(fresh(), A);
+  return got.m.run === "unknown" && got.m.not_done.some((w: string) => w.startsWith("no VERIFIED run receipt for this commit"));
+});
 rmSync(T, { recursive: true, force: true });
