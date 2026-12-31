@@ -456,6 +456,13 @@
       "when": 1799852612206,
       "tag": "0064_tool_effects",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "6",
+      "when": 1800025412206,
+      "tag": "0066_knowledge_terms",
+      "breakpoints": true
     }
   ]
 }
