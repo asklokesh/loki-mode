@@ -1679,5 +1679,21 @@ await leg("a handed goal shows its words and who had it before, and a team's spe
   eq((teamRuns as (...a: string[]) => string)("core", "2026-12", "2026-12-30", "acme"), "#montrics?period=dates&from=2026-12-01&to=2026-12-30&team=core&org=acme", "the rows of the team's month");
 });
 
+await leg("925: the public page says what the change reaches in counts, with no name or path, and unknown as unknown", async () => {
+  const { publicProof, proofHtml } = await import(join(CP, "server/routes/proof_page.ts"));
+  const proof: any = { run_id: "e10-r1", head_sha: null, url_live: null, lines: [], safety: null, label: "NOT_PROVEN", made_at: "2026-12-20T12:00:00Z" };
+  const reach: any = { systems: null, counts: { units: 3, dependents: null, unread: 1, elsewhere: 2 }, needs_yes: [], unread: [{ kind: "abap", file: "src/secret_name.abap", line: 1, why: "not parsed" }], elsewhere: [], removed: [], units: [], left_out: 0 };
+  const view = publicProof(proof, { label: null, label_version: null }, { app: "acme/shop", folders: [], videos: false, transcript: () => null, reach });
+  const t = text(proofHtml(view, () => null));
+  for (const w of ["Systems: unknown.", "Units the change touches: 3.", "Dependents: unknown.", "Needs a person's yes: unknown.", "Not read", "In what the change reaches: 1."]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  ok(!t.includes("secret_name"), "no path of the repository");
+});
+await leg("versions page: a repository with no version says so, and a person's Start that failed is said", async () => {
+  const { readSay, startSay } = (await view("Estate.tsx")) as any;
+  eq(readSay({ repo: "a/b", facts: [], at: "", failed: true, not_read: "x" }), ["no version read", "The last reading of this repository failed.", "Not read: x"], "the row");
+  eq(startSay({ started: { state: "failed", by: "ada", note: "no room." }, alone: null }), "The last start, by ada, failed: no room.", "a failed start");
+  eq(startSay({ started: { state: "started", by: "ada", note: null } }), null, "a start that opened says nothing");
+});
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

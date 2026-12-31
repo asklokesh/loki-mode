@@ -1,12 +1,13 @@
 // What a change reaches in the systems Loki reads (estate/index.ts): the units in the changed files, what uses them, what was not read, and what a
 // person should agree to. It reports only: no label, hold or verdict reads it. New file: estate/ reads a tree and ship/change.ts a diff; neither joins them.
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
+import { listRepoFiles } from "../engine10/repomap.ts";
 import { claimedIn, linksTo, type Estate, readEstate, unitsIn, unreadIn } from "../estate/index.ts";
 import type { EstateUnit } from "../estate/types.ts";
 import { quoteSafe } from "../engine10/hold_labels.ts";
 import type { PrBodySection } from "../engine10/pr_body.ts";
-import { type ChangedFile, isDocument } from "./change.ts";
+import { type ChangedFile, changeOf, isDocument } from "./change.ts";
 
 /** `through` names the dependent this one was reached by, when it does not name the changed unit itself. */
 export interface Dependent { id: string; via: string; file: string; line: number; certain: boolean; through?: string }
@@ -250,4 +251,21 @@ export function reachSection(r: Reach): PrBodySection | null {
   while (kept < out.length && (size += out[kept]!.length + 1) <= 15_000) kept++;
   const text = [...out.slice(0, kept), ...(kept < out.length ? [`(and ${out.length - kept} more entries)`] : [])].join("\n").trim();
   return { name, text };
+}
+
+/** The reach of the run's change from `base` to `head`: handed to `record` as the run event and kept as <run>/estate-reach.json. Display only: a failure
+ *  is said and never stops the run. Null when there is no system to speak of. */
+export function recordReach(repoDir: string, runDir: string, base: string, head: string, record: (data: Record<string, unknown>) => void): PrBodySection | null {
+  const why = (e: unknown): void => { process.stderr.write(`loki: what this change reaches could not be worked out (${e instanceof Error ? e.message.split("\n")[0] : String(e)})\n`); };
+  let r = unknownReach(); // stays unknown when anything below fails, so a failure never reads as "nothing reached"
+  try { r = reachOfRun(repoDir, listRepoFiles(repoDir, Number.MAX_SAFE_INTEGER), changeOf(repoDir, base, head).files); } catch (e) { why(e); }
+  rmSync(join(runDir, "estate-reach.json"), { force: true }); // an earlier attempt's reach is never read as this one's
+  if (r.systems !== null && !r.systems.length) return null;
+  let section: PrBodySection | null = null;
+  try {
+    section = reachSection(r);
+    record(reachEvent(r));
+    writeFileSync(join(runDir, "estate-reach.json"), `${JSON.stringify(r, null, 2)}\n`, "utf8");
+  } catch (e) { why(e); }
+  return section;
 }

@@ -509,3 +509,57 @@ try {
 } catch (e) {
   console.log(`FAIL what was run: ${e instanceof Error ? e.message.slice(0, 600) : String(e)}`);
 }
+
+// Delivery: who is told that a change waits for a yes, what the card says once somebody said it or when nothing can be approved, and the count of Work after a restart.
+const WAIT_LEG = "A change that waits for a yes is told once per commit, its card says who said yes or what is missing, and Work counts it after a restart";
+try {
+  const [root, dir] = [process.argv[2]!, process.argv[3]!], server = join(root, "packages/control-plane/src/server");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { createApp } = await import(join(server, "app.ts"));
+  const { needsOfDelivery } = await import(join(server, "routes/needs.ts"));
+  const { tellDelivery } = await import(join(server, "notices.ts"));
+  const { shipRecordDir } = await import(join(root, "loki-ts/src/ship/ledger.ts"));
+  const must = (v: unknown, w: string) => { if (!v) throw new Error(w); };
+  const change = (id: string) => ({ change: id, title: `Change ${id}`, state: "waiting_for_yes", pr_url: `https://github.com/o/r/pull/${id}`, steps: [], waits: null });
+  const view = { changes: [change("7"), change("8")], failing: [], taken_back: [], can: [], waiting: [{ change: "8", why: "Staging is not healthy." }],
+    batches: [{ target: "web", commit: "3".repeat(40), changes: ["7"], approvers: ["ana"], yes_by: "ana", say: "" }] } as never;
+  const cards = needsOfDelivery("o/r", view, "bob");
+  const [put, stuck] = [cards.find((n: { id: string }) => n.id.startsWith("delivery:o/r:web:"))!, cards.find((n: { id: string }) => n.id === "delivery:waiting:o/r:8")!];
+  must(put.why.startsWith("ana said yes; the next delivery pass puts it live.") && !put.why.includes("Put it live?") && put.actions[0]!.id === "put_batch_live", `a recorded yes: ${put.why}`);
+  must(put.actions[0]!.instead === "The yes to production comes from ana. You are signed in as bob.", `refused name: ${put.actions[0]!.instead}`);
+  must(stuck?.why === "Staging is not healthy." && stuck.kind === "hold" && stuck.actions.length === 0 && cards.length === 2, `waiting: ${JSON.stringify(cards)}`);
+
+  process.env["LOKI_CONTROL_ALLOW_TMP"] = "1";
+  const checkout = join(dir, "waits");
+  Bun.spawnSync(["git", "init", "-q", checkout]);
+  Bun.spawnSync(["git", "-C", checkout, "remote", "add", "origin", "https://github.com/o/r.git"]);
+  mkdirSync(join(shipRecordDir(checkout), "deliver"), { recursive: true });
+  writeFileSync(join(shipRecordDir(checkout), "deliver", "1.json"), "not a record");
+  const { app, db, close } = createApp({ dbPath: join(dir, "waits.db"), token: "owner-token-for-the-wait-leg", owner: "owner", repoDir: checkout });
+  const { syncLocalRepos } = await import(join(server, "repos.ts"));
+  syncLocalRepos(db, checkout);
+  const headers = { authorization: "Bearer owner-token-for-the-wait-leg", host: "localhost" };
+  const counted = async () => (await (await app.request("/v1/work", { headers })).json()).counts.needs;
+  const before = await counted();
+  await app.request("/v1/needs", { headers });
+  must(before > 0 && before === await counted(), `Work before Needs you was read: ${before}`);
+
+  const got: string[] = [];
+  const hook = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => { got.push(await req.text()); return new Response("ok"); } });
+  const env = { LOKI_NOTIFY_ORDER: "webhook", LOKI_WEBHOOK_URL: `http://127.0.0.1:${hook.port}/x`, LOKI_WEBHOOK_SECRET: "stand-in-secret", LOKI_CONTROL_PUBLIC_URL: "http://127.0.0.1:1" };
+  const step = { repo: "o/r", change: "7", state: "waiting_for_yes", say: "The change waits for a person to say yes before it goes live.", by: null, approvers: ["ana", "bo"] };
+  await tellDelivery(db, "", step, env);
+  await tellDelivery(db, "", { ...step, commit: "a".repeat(40) }, {});
+  must(got.length === 0, "told with no commit or no channel");
+  await tellDelivery(db, "", { ...step, commit: "a".repeat(40) }, env);
+  await tellDelivery(db, "", { ...step, commit: "a".repeat(40), say: "Said another way." }, env);
+  await tellDelivery(db, "another-organisation", { ...step, commit: "b".repeat(40) }, env);
+  must(got.length === 1 && got[0]!.includes("A change waits for a yes") && got[0]!.includes("ana or bo") && got[0]!.includes("#needs"), `once per commit: ${JSON.stringify(got)}`);
+  await tellDelivery(db, "", { ...step, commit: "b".repeat(40) }, env);
+  must(got.length === 2, "a new commit is told again");
+  hook.stop(true);
+  close();
+  console.log(`PASS ${WAIT_LEG}`);
+} catch (e) {
+  console.log(`FAIL ${WAIT_LEG}: ${e instanceof Error ? e.message : String(e)}`);
+}

@@ -962,9 +962,6 @@ cmd_start() {
                 echo "Preview without spending (any input mode):"
                 echo "  loki start <input> --dry-run"
                 echo "                        Check the flags and the preflight, print the provider, model and cap."
-                echo "  LOKI_CONFIG_DUMP=1 loki start"
-                echo "                        Print the resolved LOKI_* configuration and exit"
-                echo "                        without starting a run or spending anything."
                 echo ""
                 echo "Environment Variables:"
                 echo "  LOKI_PRD_FILE         Path to PRD file (alternative to positional arg)"
@@ -2997,15 +2994,6 @@ cmd_github() {
                 echo -e "  Repository:   ${YELLOW}not detected${NC}"
             fi
 
-            # Config flags
-            echo ""
-            echo -e "${BOLD}Configuration${NC}"
-            echo -e "  LOKI_GITHUB_IMPORT:  ${LOKI_GITHUB_IMPORT:-false}"
-            echo -e "  LOKI_GITHUB_SYNC:    ${LOKI_GITHUB_SYNC:-false}"
-            echo -e "  LOKI_GITHUB_PR:      ${LOKI_GITHUB_PR:-false}"
-            echo -e "  LOKI_GITHUB_LABELS:  ${LOKI_GITHUB_LABELS:-(all)}"
-            echo -e "  LOKI_GITHUB_LIMIT:   ${LOKI_GITHUB_LIMIT:-100}"
-
             # Sync log
             if [ -f "$LOKI_DIR/github/synced.log" ]; then
                 echo ""
@@ -3461,23 +3449,12 @@ print("true" if v is True else "false" if v is False else "")' 2>/dev/null || tr
             echo "  protect [--dry-run] [--off]  Require loki/receipt on the default branch (--off restores)"
             echo "  setup [--dry-run] [--repo o/r] [--label L]  Label an issue, get a pull request: write the workflow, create the label, set the key and the Actions setting"
             echo ""
-            echo "Environment Variables:"
-            echo "  LOKI_GITHUB_IMPORT=true    Import open issues as tasks on start"
-            echo "  LOKI_GITHUB_SYNC=true      Sync status back to issues during session"
-            echo "  LOKI_GITHUB_PR=true        Create PR when session completes successfully"
-            echo "  LOKI_GITHUB_LABELS=bug     Filter issues by label (comma-separated)"
-            echo "  LOKI_GITHUB_MILESTONE=v2   Filter by milestone"
-            echo "  LOKI_GITHUB_ASSIGNEE=me    Filter by assignee"
-            echo "  LOKI_GITHUB_LIMIT=50       Max issues to import (default: 100)"
-            echo "  LOKI_GITHUB_PR_LABEL=loki  Label to add to created PRs"
-            echo ""
             echo "Examples:"
             echo "  loki github status"
             echo "  loki github setup --dry-run"
             echo "  loki github sync"
             echo "  loki github export"
             echo "  loki github pr \"Add user authentication\""
-            echo "  LOKI_GITHUB_SYNC=true loki start --github ./prd.md"
             ;;
     esac
 }
@@ -8185,9 +8162,10 @@ _plan_fast() {
     local p1="PLAN-FAST. $common Write a plan for this task in at most 30 short lines: numbered steps, then a line 'Acceptance:' followed by one clause per line, each a checkable statement.
 Task: $task"
     provider_invoke_argv fast "$p1"
+    local rc=0
     "${tcmd[@]+"${tcmd[@]}"}" env CAVEMAN_DEFAULT_MODE=off "${_LOKI_INVOKE_ARGV[@]}" 2>/dev/null </dev/null \
-        | sed '/^[[:space:]]*$/d' | sed -n '1,40p' > "$tmp/plan1.txt"
-    if [ ! -s "$tmp/plan1.txt" ]; then
+        | sed '/^[[:space:]]*$/d' | sed -n '1,40p' > "$tmp/plan1.txt" || rc=$?
+    if [ "$rc" -ne 0 ] || [ ! -s "$tmp/plan1.txt" ]; then
         echo "loki plan --fast: the small-tier model returned no plan" >&2
         rm -rf -- "$tmp"; return 1
     fi
@@ -8198,10 +8176,10 @@ Plan:
 $(cat "$tmp/plan1.txt")"
     provider_invoke_argv development "$p2"
     "${tcmd[@]+"${tcmd[@]}"}" env CAVEMAN_DEFAULT_MODE=off "${_LOKI_INVOKE_ARGV[@]}" 2>/dev/null </dev/null \
-        | sed '/^[[:space:]]*$/d' | sed -n '1,40p' > "$tmp/plan2.txt"
+        | sed '/^[[:space:]]*$/d' | sed -n '1,40p' > "$tmp/plan2.txt" || rc=$?
     echo ""
     echo "Refined:"
-    if [ ! -s "$tmp/plan2.txt" ]; then
+    if [ "$rc" -ne 0 ] || [ ! -s "$tmp/plan2.txt" ]; then
         echo "refine unavailable (kept the plan above)"
     elif diff "$tmp/plan1.txt" "$tmp/plan2.txt" >/dev/null 2>&1; then
         echo "unchanged"
@@ -9449,7 +9427,7 @@ process.exit(0);
 cmd_audit() {
     local subcommand="${1:-help}"
     case "$subcommand" in
-        export|stream)
+        export|stream|check)
             _loki_control_cli audit "$@"
             return $?
             ;;
@@ -9588,6 +9566,7 @@ cmd_audit() {
             echo "                     [--since ISO_DATE] [--format jsonl|csv] [--org ID]"
             echo "  stream             Send the same records to a webhook or a syslog collector as they"
             echo "                     come: stream add NAME --to URL, stream list, stream remove NAME"
+            echo "  check FILE         Check the signature of a saved access statement [--pubkey PEM]"
             echo "  help               Show this help"
             echo ""
             echo "A run's record is .loki/runs/<run id>/events.jsonl and its sealed receipt"
@@ -12019,6 +11998,7 @@ _magic_generate() {
         # #747: file paths reach python through the environment, never the
         # -c source (a quote in a path would otherwise run as code).
         LOKI_MAGIC_FROM_SPEC="$from_spec" LOKI_MAGIC_FROM_SCREENSHOT="$from_screenshot" \
+        LOKI_MAGIC_DESC="$description" \
         PYTHONPATH="$(_magic_pypath)" "$py" -c "
 import os, sys
 try:
@@ -12031,6 +12011,7 @@ generate_spec(
     out_path='$spec_path',
     from_spec=os.environ.get('LOKI_MAGIC_FROM_SPEC', '') or None,
     from_screenshot=os.environ.get('LOKI_MAGIC_FROM_SCREENSHOT', '') or None,
+    description=os.environ.get('LOKI_MAGIC_DESC', '').strip(),
 )
 " || {
             log_error "Spec generation failed (module magic.core.spec missing or errored)"
@@ -12306,18 +12287,10 @@ _magic_remove() {
 
     local py
     py=$(_magic_python)
-    PYTHONPATH="$(_magic_pypath)" "$py" -c "
-import json, sys
-try:
-    with open('.loki/magic/registry.json') as fh:
-        data = json.load(fh)
-except Exception:
-    data = {'components': {}, 'version': 1}
-components = data.setdefault('components', {})
-if '$name' in components:
-    del components['$name']
-with open('.loki/magic/registry.json', 'w') as fh:
-    json.dump(data, fh, indent=2, sort_keys=True)
+    LOKI_MAGIC_NAME="$name" PYTHONPATH="$(_magic_pypath)" "$py" -c "
+import os
+from magic.core.registry import ComponentRegistry
+ComponentRegistry('.').remove(os.environ['LOKI_MAGIC_NAME'])
 " || log_warn "Could not update registry.json"
 
     log_info "Removed component '$name'"
@@ -12674,7 +12647,7 @@ _wiki_ask() {
         log_error "python3 is required for 'loki wiki ask'"
         return 1
     fi
-    python3 "$lib_dir/wiki-ask.py" --question "$question" "${extra[@]}"
+    python3 "$lib_dir/wiki-ask.py" --question "$question" ${extra[@]+"${extra[@]}"}
 }
 
 cmd_magic() {

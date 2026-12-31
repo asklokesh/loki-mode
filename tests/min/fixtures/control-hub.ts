@@ -4249,6 +4249,39 @@ await leg("SPEED budget: a warm GET walks no record, computes no line, starts no
   ok(!bad.length, bad.join("; "));
 });
 
+await leg("versions: a repository with none read is listed, counts as not read and meets no rule; a failed reading and parts not read are said", async () => {
+  const { estateTick } = await import(join(CP, "server/routes/estate.ts")), { estateOf } = await import(join(ROOT, "loki-ts/src/wide/estate.ts"));
+  const dir = join(T, "estate-bare"), was = process.env.LOKI_CONTROL_ALLOW_TMP;
+  mkdirSync(dir, { recursive: true });
+  execFileSync("git", ["init", "-q", dir]);
+  writeFileSync(join(dir, "sfdx-project.json"), '{"sourceApiVersion":"61.0"}');
+  execFileSync("git", ["-C", dir, "add", "sfdx-project.json"]);
+  eq(estateOf(dir).find((f: { key: string }) => f.key === "runtime:salesforce-api")?.value, "61.0", "the Salesforce API version");
+  const t = mk(), sql = t.db.$client;
+  await send(t, "PUT", "/v1/estate", { repo: "acme/sap", facts: [{ key: "repo:not-read", value: "1", evidence: "abap: src/x.xml: not parsed" }] });
+  await send(t, "PUT", "/v1/estate/rules", { key: "runtime:node", version: "20" });
+  let got = (await call(t, "/v1/estate")).json;
+  eq(got.rows.map((r: { repo: string; facts: unknown[]; not_read?: string }) => [r.repo, r.facts.length, r.not_read]), [["acme/sap", 0, "abap: src/x.xml: not parsed"]], "kept with no version");
+  eq([got.rules[0].yes, got.rules[0].no, got.rules[0].not_read], [0, 0, 1], "unknown never passes");
+  sql.query("delete from local_repos").run();
+  sql.query("insert into local_repos (source_id, realpath, name, discovered_at) values ('src-bare', ?, 'gone', ?)").run(join(T, "no-such-folder"), ts());
+  await put(t, "src-bare", "e10-bare", {}); // a source with a run that names no repository stays listed when its folder cannot be opened
+  try {
+    process.env.LOKI_CONTROL_ALLOW_TMP = "1";
+    estateTick(sql);
+    got = (await call(t, "/v1/estate")).json;
+    const failed = got.rows.filter((r: { failed?: boolean }) => r.failed);
+    eq([failed.length, got.rules[0].not_read, got.say.includes("1 could not be read.")], [1, 2, true], "the folder that could not be read is listed");
+    sql.query("update estate_rows set evidence = 'abap: a part' where repo = ? and key = 'repo:read'").run(failed[0].repo);
+    estateTick(sql, new Date(Date.now() + 7 * 3_600_000));
+    got = (await call(t, "/v1/estate")).json;
+    eq(got.rows.find((r: { repo: string }) => r.repo === failed[0].repo)?.not_read, "abap: a part", "a later failed reading keeps what was not read");
+  } finally {
+    if (was === undefined) delete process.env.LOKI_CONTROL_ALLOW_TMP; else process.env.LOKI_CONTROL_ALLOW_TMP = was;
+  }
+  t.close();
+});
+
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
 
 for (const l of out) process.stdout.write(`${l}\n`);

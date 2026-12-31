@@ -3411,7 +3411,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await box.fill("production");
           approver = "other";
           await refresh();
-          await panel.getByText("The yes to production comes from ana.", { exact: true }).waitFor();
+          await panel.getByText("The yes to production comes from ana. You are signed in as other.", { exact: true }).waitFor();
           eq(await box.count(), 0, "a changed sign-in cannot submit a previous approval");
           denied = true;
           await refresh();
@@ -5499,6 +5499,15 @@ await leg("delivers V2: the switch is drawn only when the server offers it, and 
   ok0(staged(["ana", "bo"], waits).includes(`${waits} The yes to production comes from ana or bo.`), "a staged build names who says yes");
   ok0(staged([], waits).includes(`${waits} Nobody is named to say yes to production yet. Add a person under production.approvers in .loki/policies.json.`), "a staged build with nobody named says so, and where to name one");
   ok0(staged(["ana"], rehearsed, true).includes(`${rehearsed} The yes to production comes from ana.`), "a rehearsal batch says both");
+  const named = view({ ...active, repo: "code.test/acme/api", can: [], batches: [{ target: "web", commit: "3".repeat(40), changes: ["7"], approvers: ["ana"], you: true, say: waits }] });
+  ok0(named.includes("Say yes or look first") && named.includes(encodeURIComponent("delivery:acme/api:web:")), "a named approver is linked to the card, which drops any code host");
+  const said = view({ ...active, batches: [{ target: "web", commit: "3".repeat(40), changes: ["7"], approvers: ["ana"], yes_by: "ana", say: waits }] });
+  ok0(said.includes("Target web: ana said yes; the next delivery pass puts it live.") && !said.includes(waits), "a recorded yes is not asked for again");
+  const W = await import(join(ui, "components/WorkDetail.tsx"));
+  const step = (b: object) => renderToStaticMarkup(createElement(W.DeliveryStepsView, { change: (deliveryFixed() as any).changes[0], repo: "acme/api", batches: [{ target: "web", commit: "3".repeat(40), changes: ["7"], approvers: ["ana", "bo"], say: waits, ...b }], onRetry: noop, onUndo: noop }));
+  ok0(step({}).includes("The yes to production comes from ana or bo.") && !step({}).includes("Review this build"), "the person waiting is told whom to ask");
+  ok0(step({ approvers: [] }).includes("Nobody is named to say yes to production yet."), "or that nobody is named");
+  ok0(step({ you: true }).includes("Review this build for production") && step({ yes_by: "ana" }).includes("ana said yes; the next delivery pass puts it live."), "the approver's link, and a recorded yes");
 });
 await leg("delivers V3: one line a step with who did it, and Undo only where can_undo is true", async () => {
   const W = await import(join(ui, "components/WorkDetail.tsx"));

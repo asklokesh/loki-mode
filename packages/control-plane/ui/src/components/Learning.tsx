@@ -9,7 +9,7 @@ import type { CheckValue, ChecksAnswer, ChecksPart } from "../lib/learning";
 import { useAct, type Said as SaidLine } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
 import { href, useRoute, withQuery } from "../lib/router";
-import { deliveryHold, deliveryLine } from "../lib/ship";
+import { cardRepo, deliveryHold, deliveryLine } from "../lib/ship";
 import { shortSha } from "../lib/detail";
 import { Button, Checkbox, ConfirmDialog, CopyButton, Switch, TextField } from "./Controls";
 import { Icon } from "./Icon";
@@ -715,7 +715,7 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff,
   const now = data.changes.filter((c) => !over(c)), past = data.changes.filter(over);
   const work = (
     <>
-      {!hold && data.batches.map((b) => <Note key={`${b.target} ${b.commit}`}>{b.say}{" "}{b.approvers.length ? `The yes to production comes from ${b.approvers.join(" or ")}.` : "Nobody is named to say yes to production yet. Add a person under production.approvers in .loki/policies.json."}{data.can.includes("off") ? <>{" "}<a className="lk-link" href={`#home?open=${encodeURIComponent(`delivery:${data.repo.replace(/^github\.com\//, "")}:${b.target}:${b.commit}`)}`}>{b.rehearsal ? "Review this rehearsal" : "Say yes or look first"}</a></> : null}</Note>)}
+      {!hold && data.batches.map((b) => <Note key={`${b.target} ${b.commit}`}>{b.yes_by ? `Target ${b.target}: ${b.yes_by} said yes; the next delivery pass ${b.rehearsal ? "runs the production rehearsal" : b.changes.length === 1 ? "puts it live" : "puts them live"}.` : b.say}{" "}{b.yes_by ? "" : b.approvers.length ? `The yes to production comes from ${b.approvers.join(" or ")}.` : "Nobody is named to say yes to production yet. Add a person under production.approvers in .loki/policies.json. Where the target lists its own approvers, add one of those names."}{data.can.includes("off") || b.you ? <>{" "}<a className="lk-link" href={`#home?open=${encodeURIComponent(`delivery:${cardRepo(data.repo)}:${b.target}:${b.commit}`)}`}>{b.rehearsal ? "Review this rehearsal" : b.yes_by ? "Open the card" : "Say yes or look first"}</a></> : null}</Note>)}
       {now.length ? <><h3 className="lk-h2">Changes</h3><ChangeLines held={!!hold} rows={now} reverts={reverts} repairs={repairs} can={can} busy={busy} onRepair={onRepair} /></> : on && !hold ? <Empty small title="No change is being delivered now" action={<Button onClick={onRetry}>Read again</Button>}>The next pull request Loki opens here shows up in this place.</Empty> : null}
       {past.length ? <details><summary className="lk-tap">Finished ({past.length})</summary><ChangeLines rows={past} reverts={reverts} repairs={repairs} can={can} busy={busy} onRepair={onRepair} /></details> : null}
     </>

@@ -908,10 +908,10 @@ export function changedSince(p: Place, latest: readonly ReadLine[], target: stri
 }
 /** The yes that counts now: to this target as it is set up, for this build (null: for the target itself, so its database), and not from before the build
  *  was taken back: going there again is a new decision. */
-export function yesLine(lines: readonly ReadLine[], target: TargetSpec, environment: Environment, commit: string | null, previewWrites = false): ReadLine | null {
+export function yesLine(lines: readonly ReadLine[], target: TargetSpec, environment: Environment, commit: string | null, previewWrites = false, only?: readonly string[]): ReadLine | null {
   const here = (l: ReadLine): boolean => l.trusted && l.target === target.name && l.environment === environment && l.commit === commit;
   const setup = yesTo(target).setup;
-  const at = lines.findLastIndex((l) => l.kind === "yes" && here(l) && !!l.by?.trim() && (l.data["preview_writes"] === true) === previewWrites);
+  const at = lines.findLastIndex((l) => l.kind === "yes" && here(l) && !!l.by?.trim() && (!only || only.includes(l.by)) && (l.data["preview_writes"] === true) === previewWrites);
   if (at < 0 || lines[at]!.data["setup"] !== setup) return null;
   const takenBack = commit !== null && lines.slice(at + 1).some((l) => here(l) && !!(l.data["rolled_back"] as { to?: string | null } | null | undefined)?.to);
   return takenBack ? null : lines[at]!;
@@ -1290,7 +1290,12 @@ async function prepareBuild(p: Place, a: Destination & { commit: string }, decid
     else if (got.gitops_source_sha256 && completed(lines, there.deploy)?.data["gitops_source_sha256"] !== got.gitops_source_sha256)
       no("The prior environment was not confirmed from this GitOps checkout. Repeat the preceding stage with the original source.");
     else if (got.image_digest && there.image_digest !== got.image_digest) no("The previous environment did not run this signed image. Repeat the preceding deployment before promotion.");
-    else if (there.state !== "live" || !there.healthy) no(`this build is on ${before} but ${there.state === "live" ? "nobody saw it answer there" : `it is ${there.state === "held" ? "held" : "in an unknown state"} there`}`);
+    else if (there.state !== "live" || !there.healthy) {
+      const open = there.state === "unknown" ? openMove(lines, target, before) : null;
+      const next = there.state === "held" ? acceptCommand(target.name, before, there.deploy) :
+        open?.reconcile ? reconcileRunCommand(target.name, before, open.move.id) : deployAgain(target.name, before, a.commit);
+      no(`this build is on ${before} but ${there.state === "live" ? "nobody saw it answer there" : `it is ${there.state === "held" ? "held" : "in an unknown state"} there`}: ${next}`);
+    }
     else if (got.gitops_source_sha256 && !gitopsReadback(lines, got.gitops_source_sha256).current(there))
       no("The prior GitOps stage needs one signed operator confirmation for its original configuration.");
     else if (target.provider === "gitops" && !controllerObservation(p, target, there)) no(CONTROLLER_HOLD);
@@ -1302,7 +1307,11 @@ async function prepareBuild(p: Place, a: Destination & { commit: string }, decid
   if (a.environment === "production") {
     const there = standing(lines, target.name, "production");
     const stage = limitedStage(target, PROVIDERS[target.provider], a.commit, there?.state === "live" ? there.commit : null, p.env);
-    if (stage && "refused" in stage) no(stage.refused);
+    if (stage && "refused" in stage) {
+      no(stage.refused);
+      const next = noControl(lines, target, there);
+      if (next) no(next);
+    }
   }
   if (dataWaits(lines, target, a.environment).length) no(`the last rollback of ${a.environment} still has data to take back: when the earlier build runs there, ${acceptCommand(target.name, a.environment, standing(lines, target.name, a.environment)?.deploy)}`);
   const db = databaseLine(p.lines, target.name, a.environment);
@@ -1346,10 +1355,11 @@ async function prepareBuild(p: Place, a: Destination & { commit: string }, decid
       !await migrationReady(p, target, a.environment, got.plan.migrations)) no(DRAIN_HOLD);
   if (target.provider === "rehearsal" && !got.refused.length &&
       (!moveJournal(p.recordDir, a.target, true) || !rehearsalReady({ ...p, lines }, a))) no(REHEARSAL_CHANGED);
-  if (a.environment === "production" || target.approvers) got.yes = yesLine(p.lines, target, a.environment, a.commit);
+  // A later yes by somebody who is not an approver does not hide an approver's: only theirs count where a list is set.
+  if (a.environment === "production" || target.approvers) got.yes = yesLine(p.lines, target, a.environment, a.commit, false, target.approvers);
   if (target.approvers && (!got.yes?.by || !target.approvers.includes(got.yes.by))) {
     got.next = "yes";
-    no(`A service owner must approve this build for ${target.name} in ${a.environment}.`);
+    no(`A service owner must approve this build for ${target.name} in ${a.environment}. ${target.approvers.join(" or ")} can: loki deploy yes --target ${target.name} --environment ${a.environment} --commit ${a.commit.slice(0, 12)} --by "<name>"`);
   }
   if (a.environment !== "production") return got;
   if (p.merged && got.yes) {
@@ -1402,8 +1412,59 @@ function cutOff(lines: readonly ReadLine[], target: TargetSpec, environment: Env
   const last = settled(lines).findLast((l) => isMove(l) && l.target === target.name && l.environment === environment);
   return last && last.data["end"] === "started" && !alive(last.data["pid"]) && !runClosed(lines, last.id) ? last : null;
 }
-const reconcileRunCommand = (target: string, environment: Environment, move: string): string =>
+export const reconcileRunCommand = (target: string, environment: Environment, move: string): string =>
   `loki deploy reconcile-data --target ${target} --environment ${environment} --move ${move}`;
+const rollbackCommand = (target: string, environment: Environment, id: string): string =>
+  `loki deploy rollback --target ${target} --environment ${environment} --expected-deploy ${id} --by "<name>" --reason "<why>"`;
+const deployAgain = (target: string, environment: Environment, commit: string): string =>
+  `loki deploy to ${environment} --target ${target} --commit ${commit.slice(0, 12)}`;
+/** The newest move of an environment when a person still has to know about it: it has no recorded result, or one was recorded for it by hand.
+ *  `reconcile` is true while `loki deploy reconcile-data --move` can still close it. */
+export function openMove(lines: readonly ReadLine[], target: TargetSpec, environment: Environment): { move: ReadLine; closed: ReadLine | null; reconcile: boolean } | null {
+  const move = settled(lines).findLast((l) => isMove(l) && l.target === target.name && l.environment === environment);
+  if (!move || (move.data["end"] === "started" && alive(move.data["pid"]))) return null;
+  const closed = lines.findLast((l) => l.kind === "run_close" && l.trusted && l.data["move"] === move.id) ?? null;
+  const reconcile = [pendingPipeline(lines, target.name, environment), cutOff(lines, target, environment)].some((l) => l?.id === move.id);
+  return closed || reconcile || move.data["end"] === "started" ? { move, closed, reconcile } : null;
+}
+/** A limited run that was started and recorded no result. The share is unknown, never zero. */
+export function unrecordedShare(move: ReadLine): string | null {
+  if (typeof move.data["limit_id"] !== "string" || move.data["limited"]) return null;
+  const percent = typeof move.data["limit_percent"] === "number" ? `up to ${move.data["limit_percent"]}% of users` : "some users";
+  return `A limited run was started (${move.data["limit_id"]}) and its result was not recorded: ${percent} may still be on ${String(move.commit).slice(0, 12)}. Check the share in your pipeline.`;
+}
+/** A limited release that stopped part way and still stands: who may be on it, and how to take it back. */
+export function limitedShare(lines: readonly ReadLine[], target: TargetSpec, there: Standing | null | undefined): { up_to_percent: number; commit: string; take_back: string | null; say: string } | null {
+  if (!there) return null;
+  let row = completed(lines, there.deploy);
+  if (row?.kind === "rollback" && row.data["end"] !== "rolled back") row = completed(lines, String(row.data["rolled_back_deploy"]));
+  const x = row?.data["limited"] as LimitedRecord | undefined;
+  if (!row?.commit || !x?.partial) return null;
+  const open = openMove(lines, target, there.environment);
+  const take_back = goesBackTo(lines, target, there.environment) ? rollbackCommand(target.name, there.environment, there.deploy!) : null;
+  const first = open?.reconcile ? `${reconcileRunCommand(target.name, there.environment, open.move.id)}, then ` : "";
+  return { up_to_percent: x.limit_percent, commit: row.commit, take_back,
+    say: `Up to ${x.limit_percent}% of users may still be on ${row.commit.slice(0, 12)}. ${take_back ? `Take it back: ${first}${take_back}` : `Loki cannot take it back from here: put ${x.prior.slice(0, 12)} back in your pipeline.`}` };
+}
+/** Why production has no live build to compare a limited run with, and what to do about it; null when it has one or nothing at all. */
+function noControl(lines: readonly ReadLine[], target: TargetSpec, there: Standing | null): string | null {
+  if (!there || there.state === "live") return null;
+  const limited = limitedShare(lines, target, there);
+  if (limited) return limited.say;
+  const open = openMove(lines, target, "production");
+  if (open) {
+    const share = unrecordedShare(open.move);
+    const next = open.reconcile ? `Check production, then confirm that move: ${reconcileRunCommand(target.name, "production", open.move.id)}` : null;
+    return [share, next].filter(Boolean).join(" ") || null;
+  }
+  return there.state === "held" ? `Production is held: ${acceptCommand(target.name, "production", there.deploy)}, or ${rollbackCommand(target.name, "production", there.deploy!)}` : null;
+}
+/** Said before a limited run, never a gate: a run that fails could not be taken back by Loki. */
+export function noWayBack(lines: readonly ReadLine[], target: TargetSpec, commit: string): string | null {
+  const there = standing(lines, target.name, "production");
+  if (!target.exposure || there?.state !== "live" || !there.commit || there.commit === commit || earlier(lines, target, "production", commit).to) return null;
+  return `Warning: the build live in production (${there.commit.slice(0, 12)}) was recorded under a different target configuration. If this limited run fails, Loki cannot take it back: be ready to put ${there.commit.slice(0, 12)} back in your pipeline.`;
+}
 const cutOffSay = (l: ReadLine): string => `An earlier ${l.kind} ${l.id} has no recorded result: it may or may not have run. Check ${l.environment}, then confirm that move: ${reconcileRunCommand(l.target!, l.environment!, l.id)}`;
 
 export type RunClose = Destination & { move: string; observed?: string; by?: string; reason?: string };
@@ -1437,15 +1498,18 @@ export async function reconcileRun(p: Place, a: RunClose): Promise<RunCloseResul
         secrets: stepSecrets({ recordDir: p.recordDir, target: target.name, environment: a.environment }, target, "deploy", p.env, p.now()) }, move.data["pipeline_pending"]);
     } catch { /* unreadable: the statement of a person is what is left */ }
   }
+  let share = "";
   if (target.provider === "pipeline" && typeof move.data["limit_id"] === "string") {
     // The limited run has an id of its own, and it can still be moving its share.
     const limited = await readPipelineRun({ target, repoDir: p.repoDir,
       secrets: stepSecrets({ recordDir: p.recordDir, target: target.name, environment: a.environment }, target, "deploy", p.env, p.now()) }, move.data["limit_id"]).catch(() => null);
     if (limited && limited.status !== "completed") return refused(`The limited run is not over (${limited.status}): ${limited.url}. It may still write, so nothing is closed.`);
+    const note = unrecordedShare(move);
+    if (note) share = ` ${limited ? `The limited run ended ${limited.conclusion ?? "with no result"}: ${limited.url}.` : "The limited run could not be read."} ${note}`;
   }
   if (run && run.status !== "completed") return refused(`The original run is not over (${run.status}): ${run.url}. It may still write, so nothing is closed.`);
-  const read = run ? `The original run ended ${run.conclusion ?? "with no result"}: ${run.url}.` :
-    target.provider === "pipeline" ? "The original run could not be read." : "This provider keeps no run Loki can read.";
+  const read = (run ? `The original run ended ${run.conclusion ?? "with no result"}: ${run.url}.` :
+    target.provider === "pipeline" ? "The original run could not be read." : "This provider keeps no run Loki can read.") + share;
   if (a.observed === undefined) return { run, say: `${read} Nothing was changed. After checking ${a.environment}: ${reconcileRunCommand(target.name, a.environment, a.move)} --observed deployed|not-deployed --by NAME --reason TEXT` };
   return withGate(`${shipFile(p.recordDir)}.gate`, (): RunCloseResult => {
     const latest = readShipJournal(p.recordDir);
@@ -1763,13 +1827,14 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   const invocation = pending?.data["pipeline_pending"] ?? id;
   if (typeof invocation !== "string" || (pending && (!signedPipeline || pending.commit !== a.commit ||
       pending.data["target_sha256"] !== yesTo(target).setup || pending.data["pipeline_digest"] !== got.image_digest)))
-    return refusedMove([`Reconcile the pending pipeline on its original target and image before another dispatch, or close it after checking the run: ${reconcileRunCommand(target.name, a.environment, pending!.id)}`]);
+    return refusedMove([`Reconcile the pending pipeline on its original target and image before another dispatch, or close it after checking the run: ${reconcileRunCommand(target.name, a.environment, pending!.id)}`,
+      ...(pending && unrecordedShare(pending) ? [unrecordedShare(pending)!] : [])]);
   const priorRun = pending?.data["pipeline_run"];
   const pipelineRun = typeof priorRun === "string" ? priorRun : undefined;
   // The limited run of a declared exposure has an id of its own, recorded before anything is dispatched.
   const limitId = a.environment === "production" && target.exposure ? newShipId(p.now()) : null;
   const identity = target.provider === "pipeline" ? { pipeline_pending: invocation,
-    ...(signedPipeline ? { pipeline_digest: got.image_digest } : {}), ...(pipelineRun ? { pipeline_run: pipelineRun } : {}), ...(limitId ? { limit_id: limitId } : {}) } : {};
+    ...(signedPipeline ? { pipeline_digest: got.image_digest } : {}), ...(pipelineRun ? { pipeline_run: pipelineRun } : {}), ...(limitId ? { limit_id: limitId, limit_percent: target.exposure!.limit_percent } : {}) } : {};
   const started = stamp(p.now());
   const attempt = { ...(a.deliveryAttempt ? { delivery_attempt: a.deliveryAttempt } : {}),
     ...(got.gitops_source_sha256 && got.image_digest && got.receipt ? { image_receipt_sha256: got.receipt.sha256 } : {}),
@@ -1779,19 +1844,27 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   const was = standing(p.lines, target.name, a.environment);
   // A declared exposure limit: the production move goes through a limited run first, under the same yes and every check above, or not at all.
   const stage = a.environment === "production" ? limitedStage(target, provider, a.commit, was?.state === "live" ? was.commit : null, p.env) : null;
-  if (stage && "refused" in stage) return refusedMove([stage.refused]);
+  if (stage && "refused" in stage) {
+    const next = noControl(p.lines, target, was);
+    return refusedMove([stage.refused, ...(next ? [next] : [])]);
+  }
   const prior = before && standing(p.lines, target.name, before);
   const imageCurrent = () => (!got.image_digest || imagePin(p, target, a.commit, got.receipt) === got.image_digest) &&
     (target.provider !== "gitops" || !before || (!!prior && prior.state === "live" && prior.healthy &&
       prior.commit === a.commit && prior.image_digest === got.image_digest && !!controllerObservation(p, target, prior)));
   if (provider.owns) {
     if (before && (!prior?.commit || !await providerMatches(p, target, before, prior.commit, prior.provider_id ?? prior.deploy, prior))) return refusedMove([OWNER_CHANGED]);
-    if (was?.commit && (!atSetup(p.lines, target, was) || !await providerMatches(p, target, a.environment, was.commit, was.provider_id ?? was.deploy, was)))
-      return refusedMove([OWNER_CHANGED]);
+    if (was?.commit && (!atSetup(p.lines, target, was) || !await providerMatches(p, target, a.environment, was.commit, was.provider_id ?? was.deploy, was))) {
+      const open = openMove(p.lines, target, a.environment);
+      return refusedMove([OWNER_CHANGED, ...(open?.move.id === was.deploy && open.move.data["end"] === "started" ?
+        [`Deploy ${was.deploy} of build ${was.commit.slice(0, 12)} to ${a.environment} was interrupted and recorded no result, and that installation is not confirmed. If the change reached the target, run ${deployAgain(target.name, a.environment, a.commit)} again once it is rolled out and healthy. If it never reached the target, no Loki command clears this today.`] : [])]);
+    }
   }
   let limited: LimitedRecord | null = null;
   const say: string[] = got.hold_review_unavailable ? [HOLD_REVIEW_UNAVAILABLE] : [];
   if (stage) say.push(exposureWords(target, provider)!);
+  const oneWay = stage ? noWayBack(p.lines, target, a.commit) : null;
+  if (oneWay) say.push(oneWay);
   const checksSecrets = secretsFor(place, "checks", p.env, p.now());
   let deploySecrets: Record<string, string>;
   try { // read before anything is written: a Secret that cannot be read refuses the move, it never leaves a started line behind
@@ -1843,6 +1916,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     return null;
   });
   if (overtaken) return refusedMove([overtaken]);
+  if (oneWay) p.tell(oneWay); // before anything is dispatched
   const owns = () => reserved(p, target, a.environment, id, a.commit, "deploy");
 
   if (got.plan.migrations.length) {
@@ -2048,6 +2122,9 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       if (served) say.push(`read back: ${served.note}`);
       if (notThisBuild(served) && decision.action === "accept") decision = { action: "hold", reason: served!.note, by: "rule" };
       say.push(`${decision.action === "accept" ? "accepted" : decision.action === "hold" ? "held for you" : earlier(p.lines, target, a.environment, a.commit).to ? "taking it back" : "this build should not stay"}: ${decision.reason}`);
+      // What was not measured is said too: a pass says nothing about what nobody watched.
+      for (const note of [checks.errors.state === "watched" ? null : checks.errors.note, ...(checks.numbers ?? []).map((n) => n.note), checks.availability?.note])
+        if (note && !decision.reason.includes(note)) say.push(note);
       now = lost ? { commit: a.commit, state: "unknown", healthy: false, url: null } : { commit: a.commit, state: decision.action === "accept" ? "live" : "held", healthy: checks.health.status === "healthy" && !deployed.unseen, url: live };
       end = decision.action === "accept" ? "accepted" : "held";
     }
@@ -2145,6 +2222,9 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       say.push(`Loki cannot tell whether ${invocation} or the limited run's ${run.loki_id} is installed. The rollback names ${invocation}; if your pipeline refuses it, roll back to ${run.prior.slice(0, 12)} in the pipeline yourself.`);
   }
   else if (now.state === "held" && now.commit) say.push(`it waits for a named person: ${acceptCommand(target.name, a.environment, id)}`);
+  if (deployed.ok && !provider.rehearsal && a.environment !== "preview")
+    say.push(got.image_digest ? `image ${got.image_digest}` : "Image bytes were not compared between environments: this environment was deployed from the commit.");
+  if (end === "accepted" && !a.program_move && !a.deliveryOn && !p.merged && !p.phaseBuild) say.push(...nextStage(target, a.environment, a.commit));
   // Last, so no decision or way back waits for it. It reports only.
   if (checks && checks.health.status === "healthy" && end !== "rolled back") {
     try {
@@ -2157,6 +2237,10 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   const uncertain = deployed.unsure && (end === "failed" || target.provider === "gitops");
   return { ok: end === "accepted", refused: [], id, end, statement, say, ...(deployed.exit === undefined ? {} : { exit: deployed.exit }), ...(rollbackUnconfirmed || step?.left || uncertain || back?.code.unsure ? { unsure: true as const } : {}) };
 }
+
+/** The command that takes an accepted build one environment further; none past production. */
+const nextStage = (target: TargetSpec, environment: Environment, commit: string): string[] =>
+  target.environments.filter((e) => NEEDS[e] === environment).map((e) => `next: ${deployAgain(target.name, e, commit)}`);
 
 /** Puts the statement on its Change in the Hub when delivery recording is on (integrations/delivery.ts), and the act in its trace when traces are sent anywhere
  *  (trace/send.ts); it says nothing and stops nothing otherwise. */
@@ -2616,7 +2700,7 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
     return refusedMove(["Name the original held deployment with --expected-deploy before accepting the reviewed application."]);
   if ((completed(lines, cur.deploy)?.data["limited"] as LimitedRecord | undefined)?.partial)
     return refusedMove(["This build was confirmed for a limited share of users at most, so it cannot be accepted as live for everyone. Take it back with loki deploy rollback."]);
-  if (cur.state !== "held") return refusedMove([cur.state === "live" ? `build ${cur.commit.slice(0, 12)} in ${a.environment} of ${a.target} is not held` : `what is in ${a.environment} of ${a.target} is not known, so there is nothing to accept: deploy it again`]);
+  if (cur.state !== "held") return refusedMove([cur.state === "live" ? `build ${cur.commit.slice(0, 12)} in ${a.environment} of ${a.target} is not held` : `what is in ${a.environment} of ${a.target} is not known, so there is nothing to accept: deploy it again: ${deployAgain(a.target, a.environment, cur.commit)}`]);
   if (!atSetup(lines, target, cur)) return refusedMove(["The held deployment's target changed or its configuration is unknown. Restore the original configuration or deploy again before accepting."]);
   if (!rehearsalMatches(asked, a, cur, false)) return refusedMove([REHEARSAL_CHANGED]);
   let reportedConfiguration: string | undefined;
@@ -2871,7 +2955,7 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
       ...(served ? [`read back: ${served.note}`] : []),
       ...(observable || provider.rehearsal || served?.confirmed ? [] : [`${provider.name} cannot be read back, so what is installed rests on the ship record. Check ${a.environment} of ${a.target}`])];
     if (!held) return { ok: true, refused: [], id, end: "accepted", statement,
-      say: [`${a.by} accepted build ${cur.commit!.slice(0, 12)}, which was held: ${heldFor}`, ...details] };
+      say: [`${a.by} accepted build ${cur.commit!.slice(0, 12)}, which was held: ${heldFor}`, ...details, ...nextStage(target, a.environment, cur.commit!)] };
     const message = dataBack?.ok
       ? `Migration reversal finished. The application stays held because ${notThisBuild(served) ? "another build is what serves" : unhealthy ? "it did not answer" : "acceptance authority changed"}. Review it before accepting again. The completed migrations will not be repeated.`
       : dataBack?.blocked_before_write
@@ -2888,7 +2972,8 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
   const target = asked.policy.targets.find((t) => t.name === a.target);
   if (!target) return refusedMove([`no target ${a.target} is set up in .loki/policies.json`]);
   const waiting = pendingPipeline(asked.lines, target.name, a.environment);
-  if (waiting) return refusedMove([`Reconcile the pending pipeline before rollback: ${reconcileRunCommand(target.name, a.environment, waiting.id)}`]);
+  if (waiting) return refusedMove([`Reconcile the pending pipeline before rollback: ${reconcileRunCommand(target.name, a.environment, waiting.id)}`,
+    ...(unrecordedShare(waiting) ? [unrecordedShare(waiting)!] : [])]);
   const lost = cutOff(asked.lines, target, a.environment);
   if (lost) return refusedMove([cutOffSay(lost)]);
   const unusable = adapterRefusal("deploy", target.provider, asked.env);
@@ -2904,8 +2989,17 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
   if (busy) return refusedMove([busyReason(busy)]);
   const cur = standing(p.lines, a.target, a.environment);
   if (!cur?.commit) return refusedMove([`nothing Loki put there is in ${a.environment} of ${a.target}`]);
-  if (a.expectedDeploy !== undefined && (cur.deploy !== a.expectedDeploy || !completed(asked.lines, cur.deploy)))
-    return refusedMove(["The deployment changed since you reviewed it. Reopen the current deployment."]);
+  if (a.expectedDeploy !== undefined && (cur.deploy !== a.expectedDeploy || !completed(asked.lines, cur.deploy))) {
+    const open = openMove(p.lines, target, a.environment);
+    if (cur.deploy !== a.expectedDeploy || open?.move.id !== cur.deploy || open.move.data["end"] !== "started")
+      return refusedMove(["The deployment changed since you reviewed it. Reopen the current deployment."]);
+    const to = earlier(p.lines, target, a.environment, cur.commit).to?.commit, share = unrecordedShare(open.move);
+    return refusedMove([`Deployment ${cur.deploy} was interrupted and has no recorded result, so it cannot be rolled back by that ID. Nothing was changed.`,
+      ...(share ? [share] : []),
+      !to ? `There is no earlier healthy version of ${target.name} in ${a.environment} with this configuration to go back to.` :
+        target.exposure && a.environment === "production" ? `Put ${to.slice(0, 12)} back in your pipeline.` :
+        `To put the earlier build back, deploy it again: ${deployAgain(target.name, a.environment, to)}. It passes the same checks as any deploy and says what is missing.`]);
+  }
   if (completed(p.lines, cur.deploy)?.data["writer_protected"])
     return refusedMove(["A protected writer rollback needs authority for the exact previous archive. Review the original Hub assignment."]);
   if (!atSetup(p.lines, target, cur)) return refusedMove(["The deployment target changed or its configuration is unknown. Review the earlier target before rolling back."]);
