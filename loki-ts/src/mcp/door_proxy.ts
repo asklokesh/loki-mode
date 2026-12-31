@@ -71,14 +71,15 @@ export async function startToolDoor(o: { hubUrl: string; runToken: string; itemI
   return { url: `http://127.0.0.1:${server.port}${path}`, stop: async () => { await server.stop(true); } };
 }
 
-/** The queue worker's one call: starts the door when the Hub allows this run at least one tool and puts only its address in the run's env. A run
- *  with no run token, a switch that is off or a Hub that does not answer gets no door and runs as before. */
+/** The queue worker's one call: starts the door when the Hub lists this run's tools and puts only its address in the run's env. A run allowed no tool
+ *  gets one too: it offers nothing, and a link the brief cannot read is named there instead of being skipped. A run with no run token, a switch that is
+ *  off or a Hub that does not answer gets no door and runs as before. */
 export async function toolDoorFor(runEnv: NodeJS.ProcessEnv, hubUrl: string, itemId: string): Promise<{ stop(): Promise<void> }> {
   delete runEnv[TOOL_DOOR_ENV]; // never inherited: only this run's own door
   const none = { stop: async (): Promise<void> => {} }, runToken = runEnv["LOKI_CONTROL_TOKEN"];
   if (!runToken) return none;
   try {
-    if (!(await allowedTools(hubUrl, runToken, true)).length) return none;
+    await allowedTools(hubUrl, runToken, true); // throws when tools are off or the Hub does not answer
     const door = await startToolDoor({ hubUrl, runToken, itemId });
     runEnv[TOOL_DOOR_ENV] = door.url;
     return door;

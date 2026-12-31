@@ -107,6 +107,8 @@ const rowOf = (id: string | null) => (id ? catalog().find((r) => r.id === id) : 
 const listedOf = (s: Server): Map<string, ServerTool> => new Map((testOf(s.last_test)?.tools ?? []).map((t) => [t.name, t]));
 const approvedOf = (t: ServerTool): string => JSON.stringify({ mark: toolMark(t), description: t.description, inputSchema: t.inputSchema } satisfies Approved);
 const held = (r: Rule | undefined, t: ServerTool | undefined): boolean => !!r?.seen && !!t && toolMark(t) !== r.seen.mark;
+// a tool that left the list cannot be compared with what was allowed, so leaving the list does not end a hold
+const gone = (r: Rule | undefined, t: ServerTool | undefined): boolean => !!r?.seen && !t;
 
 /** The server's rules, each with the description it was allowed with. A rule without one takes the kept list's, once. */
 function rulesOf(sqlite: Database, s: Server): Map<string, Rule> {
@@ -178,6 +180,7 @@ export async function callFor(ctx: RouteCtx, org: string, serverId: string, tool
   const id = randomBytes(8).toString("hex"), trace = traceOfAct(traceId, id);
   const rule = rulesOf(sqlite, s).get(tool), listed = listedOf(s).get(tool);
   const why = rule?.rule !== "allow" ? "no rule allows it"
+    : gone(rule, listed) ? "the server no longer lists it"
     : held(rule, listed) ? "its description changed since it was allowed, and a person has to look at it again"
     : !s.writes && listed?.readOnly !== true ? "it is not known to be read-only, and writes are off for this server"
     : "";
@@ -260,7 +263,7 @@ export function mount(ctx: RouteCtx): void {
     if (c.req.query("fresh") === "1") for (const s of servers()) refreshing.set(s.id, relist(sqlite(), org, s, false).catch(() => null));
     const tools = servers().flatMap((s) => {
       const listed = listedOf(s);
-      return [...rulesOf(sqlite(), s)].filter(([name, r]) => r.rule === "allow" && !held(r, listed.get(name)) && (!!s.writes || listed.get(name)?.readOnly === true)).map(([name, r]) => {
+      return [...rulesOf(sqlite(), s)].filter(([name, r]) => r.rule === "allow" && !gone(r, listed.get(name)) && !held(r, listed.get(name)) && (!!s.writes || listed.get(name)?.readOnly === true)).map(([name, r]) => {
         const t = r.seen ?? listed.get(name);
         // a server's words and its schema are data that leaves for a model
         let schema: unknown;
@@ -347,7 +350,8 @@ export function mount(ctx: RouteCtx): void {
     const notKept = () => no(c, "The key could not be kept. Save the server again with its key.", "not_kept", 409);
     const lost = !!have && moved && !doc && signedIn(org, sid);
     // the old sealed sign-in goes before the row names another address
-    if (have && replaced) { try { dropToken(sqlite(), org, sid); } catch { return notKept(); } }
+    // a sign-in still waiting was begun for the earlier settings
+    if (have && replaced) { try { dropToken(sqlite(), org, sid); sqlite().query("delete from tool_sign_ins where org_id = ? and server_id = ?").run(org, sid); } catch { return notKept(); } }
     if (have) {
       if (moved) sqlite().query("delete from tool_rules where server_id = ?").run(sid);
       sqlite().query("update tool_servers set address = ?, key_ref = ?, removed_at = null, last_test = ?, real_at = ?, catalog = ?, fields = ?, writes = ?, state = ? where id = ?")
@@ -372,7 +376,8 @@ export function mount(ctx: RouteCtx): void {
       // a sign-in still waiting for its answer goes too, so it cannot put a token back
       try { dropToken(sqlite(), org, s.id); sqlite().query("delete from tool_sign_ins where org_id = ? and server_id = ?").run(org, s.id); }
       catch { return no(c, "The sign-in could not be forgotten.", "not_kept", 409); }
-      sqlite().query("update tool_servers set key_ref = ?, state = ? where id = ?").run(s.key_ref && MADE.test(s.key_ref) ? null : s.key_ref, had ? "not_signed_in" : null, s.id);
+      // the name of a secret goes too, or the next call would send it
+      sqlite().query("update tool_servers set key_ref = null, state = ? where id = ?").run(had ? "not_signed_in" : null, s.id);
       record("tool.key.forget", s.name, "ok", org);
       return answer(c, `What the Hub kept to sign in to ${s.name} is deleted. Runs cannot use its tools and no note is written to it until someone signs in or adds a key again. The service itself may still list Loki as allowed.`);
     }

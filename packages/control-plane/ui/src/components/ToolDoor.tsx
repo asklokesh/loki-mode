@@ -76,7 +76,7 @@ export function ToolDoor() {
   const change = data.can.change;
   const act = (s: ToolServerRow): ReactNode => {
     if (!change) return null;
-    const what = s.removed ? "Restore" : s.state === "not_signed_in" ? "Sign in" : "Test";
+    const what = s.removed ? "Restore" : s.state === "not_signed_in" && s.catalog ? "Sign in" : "Test";
     return <Button small busy={busy} aria-label={`${what} ${s.name}`} onClick={() => (what === "Sign in" ? void signIn(s.id, tab()) : void run(() => (what === "Test" ? testTool(s.id) : restoreTool(s.id))))}>{what}</Button>;
   };
   const shown = data.servers.find((s) => s.id === open) ?? null;
@@ -214,7 +214,7 @@ function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServer
         <div className="lk-acts">
           {act}
           {/* the row offers Sign in there, and a server with a corrected key still has to be tested */}
-          {!s.removed && s.state === "not_signed_in" ? <Button busy={busy} aria-label={`Test ${s.name}`} onClick={() => void run(() => testTool(s.id))}>Test</Button> : null}
+          {!s.removed && s.state === "not_signed_in" && s.catalog ? <Button busy={busy} aria-label={`Test ${s.name}`} onClick={() => void run(() => testTool(s.id))}>Test</Button> : null}
           {s.removed ? null : <>{s.key_kept || s.signed_in ? <Button busy={busy} onClick={() => void run(() => forgetToolKey(s.id))}>{s.key_kept ? "Forget the key" : "Forget the sign-in"}</Button> : null}<Button kind="harm" busy={busy} onClick={() => void run(() => removeTool(s.id))}>Remove</Button></>}
         </div>
       ) : null}
