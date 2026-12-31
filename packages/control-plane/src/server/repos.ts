@@ -822,7 +822,7 @@ const GH_AT_ONCE = 4, MEMO_MAX = 50, FAIL_MS = 5_000, REFRESH_MIN_MS = 2_000;
 const lokiBin = ["../../../bin/loki", "../../../../bin/loki"].map((p) => join(import.meta.dir, p)).find((p) => existsSync(p)) ?? "loki"; // as serve.ts
 export const plantedCli = {
   run: (argv: string[], cwd: string): Promise<{ exit: number | null; out: string }> => new Promise((done) => {
-    execFile(lokiBin, argv, { cwd, env: childEnv(), encoding: "utf8", shell: false, maxBuffer: 64 * 1024 * 1024 }, (e, stdout, stderr) => {
+    execFile(lokiBin, argv, { cwd, env: { ...childEnv(), GH_HOST: "github.com" }, encoding: "utf8", shell: false, maxBuffer: 64 * 1024 * 1024 }, (e, stdout, stderr) => {
       if (!e) return done({ exit: 0, out: String(stdout) });
       const code: unknown = e.code;
       if (typeof code === "number") return done({ exit: code, out: `${stdout}${stderr}` });
