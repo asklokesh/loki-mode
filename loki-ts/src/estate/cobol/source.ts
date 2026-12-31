@@ -76,7 +76,7 @@ function rowsOf(file: string, lines: readonly string[], miss: Miss): { rows: Row
   const rows: Row[] = [];
   const padded = new Set<Row>();
   let format = formatOf(lines);
-  let options = "", inId = true, inRemarks = false, conditional = false;
+  let options = "", inId = false, inRemarks = false, conditional = false;
   const debug = { n: 0, first: 0 }, wide = { n: 0, first: 0 };
   const count = (c: { n: number; first: number }, line: number): void => {
     if (c.n++ === 0) c.first = line;
@@ -128,7 +128,7 @@ function rowsOf(file: string, lines: readonly string[], miss: Miss): { rows: Row
         if (/^\s*(?:ENVIRONMENT|DATA|PROCEDURE)\s/i.test(body)) inId = false;
       } else if (PARAGRAPH.test(body)) inRemarks = true;
       if (inRemarks) continue;
-    } else if (/^\s*(?:ID|IDENTIFICATION)\s+DIVISION\b/i.test(body)) inId = true;
+    } else if (/^\s*(?:(?:ID|IDENTIFICATION)\s+DIVISION|PROGRAM-ID)(?![\w-])/i.test(body)) inId = true; // only a program opens here: a copybook paragraph may be named SECURITY
     const row = { line, body, joined };
     rows.push(row);
     if (format === "fixed") padded.add(row);
@@ -219,6 +219,7 @@ export function wordsOf(file: string, lines: readonly string[], miss: Miss): Sou
         continue;
       }
       const glued = i === end || (join && i === lead);
+      if (c === "*" && s[i + 1] === ">") break; // a comment to the end of the line, inside EXEC too
       if (exec) {
         if (c === "/" && s[i + 1] === "*") {
           comment = true;
@@ -227,7 +228,6 @@ export function wordsOf(file: string, lines: readonly string[], miss: Miss): Sou
         }
         if (sql && c === "-" && s[i + 1] === "-") break;
       } else {
-        if (c === "*" && s[i + 1] === ">") break;
         if (c === "," || c === ";") {
           i++;
           continue;

@@ -317,12 +317,13 @@ export function Dialog({ title, onClose, held = false, slim, full, foot, childre
     </dialog>
   );
 }
-export function ConfirmDialog({ title, say, verb, onConfirm, onClose, typeName, busy }: { title: string; say: string; verb: string; onConfirm: () => void; onClose: () => void; typeName?: string; busy?: boolean }) {
+export function ConfirmDialog({ title, say, verb, onConfirm, onClose, typeName, busy, children }: { title: string; say: string; verb: string; onConfirm: () => void; onClose: () => void; typeName?: string; busy?: boolean; children?: ReactNode }) {
   const [typed, setTyped] = useState("");
   const locked = !!typeName && typed !== typeName;
   return (
     <Dialog title={title} slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" full busy={busy} disabled={locked} reason={locked ? `Type ${typeName} to go on` : undefined} onClick={onConfirm}>{verb}</Button></>}>
       <p>{say}</p>
+      {children}
       {typeName ? <TextField autoFocus kind="code" label={`Type ${typeName} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
     </Dialog>
   );

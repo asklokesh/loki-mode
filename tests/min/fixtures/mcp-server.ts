@@ -949,12 +949,24 @@ await leg("magic: list, get and stats read the registry; tokens are observed fro
     ok((await t.loki_magic_generate({ name: "Foo", target: "react", placement: "src/components/Foo.tsx", description: "d", tags: ["a", "b"] })).ok === true, "a good placement was refused");
     ok(JSON.stringify(calls[0]) === JSON.stringify(["magic", "generate", "Foo", "--target", "react", "--description", "d", "--placement", "src/components/Foo.tsx", "--tags", "a,b"]), `generate argv: ${JSON.stringify(calls[0])}`);
     ok((await t.loki_magic_generate({ name: "Foo", target: "vue", placement: "" })).ok === false, "a bad target was accepted");
+    ok((await t.loki_magic_update({ name: "Foo" })).ok === false && calls.length === 1, "update without a spec reached loki");
+    mkdirSync(join(d, ".loki/magic/specs"), { recursive: true });
+    writeFileSync(join(d, ".loki/magic/specs/Foo.md"), "# Foo\n");
     await t.loki_magic_update({ name: "Foo", force: true, spec_update: "" });
     await t.loki_magic_debate({ name: "Foo", rounds: 2, personas: null });
     ok(JSON.stringify(calls[1]) === JSON.stringify(["magic", "update", "--name", "Foo", "--force"]) && JSON.stringify(calls[2]) === JSON.stringify(["magic", "debate", "Foo", "--rounds", "2"]), `update and debate argv: ${JSON.stringify(calls.slice(1))}`);
     ok((await t.loki_magic_update({ name: "Foo", spec_update: "new" })).ok === false && (await t.loki_magic_debate({ name: "Foo", rounds: 0 })).ok === false && (await t.loki_magic_debate({ name: "Foo", rounds: 1, personas: ["x"] })).ok === false, "an unsupported option was passed on");
     mg.setLokiRunner(() => ({ status: 3, stdout: "", stderr: "boom" }));
     ok((await t.loki_magic_update({ name: "Foo" })).returncode === 3, "a failing loki was not reported");
+    const registry = join(d, ".loki/magic/registry.json");
+    for (const bad of ["{", "[]", '{"components":{}}']) {
+      writeFileSync(registry, bad);
+      for (const r of [t.loki_magic_list({}), t.loki_magic_get({ name: "Card" }), t.loki_magic_stats()])
+        ok(r.ok === false && r.error.includes("registry unreadable"), `a bad registry read as empty: ${JSON.stringify(r)}`);
+      ok(readFileSync(registry, "utf8") === bad, "a read tool changed the registry");
+    }
+    rmSync(registry);
+    ok(t.loki_magic_list({}).count === 0 && t.loki_magic_stats().total === 0, "a missing registry is an empty one");
   }
   finally {
     process.chdir(here);
@@ -983,6 +995,9 @@ await leg("graph query asks graphify from the repo root and says so when there i
     ok(a.ok === true && a.answer.startsWith("answer to: who calls f (budget 100) in p") && a.tokens_estimate === Math.floor(a.answer.length / 4) && a.budget === 100 && a.source.includes("graphify"), `graph answer: ${JSON.stringify(a)}`);
     writeFileSync(join(bin, "graphify"), "#!/bin/sh\nexit 0\n");
     ok((await t.loki_graph_query({ question: "q", budget: 1, path: d })).ok === false, "an empty answer was a success");
+    writeFileSync(join(bin, "graphify"), "#!/bin/sh\necho boom >&2\nexit 3\n");
+    const crashed = await t.loki_graph_query({ question: "q", budget: 1, path: d });
+    ok(crashed.ok === false && String(crashed.error).includes("boom"), `a graphify crash was not an error: ${JSON.stringify(crashed)}`);
     process.chdir(start);
   }
   finally {
