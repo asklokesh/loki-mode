@@ -35,7 +35,7 @@ import { askedSha, CONTINUE_HEAD, editedSince, emptyWork, leaseClaim, isUnrun, L
 import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, localLeaseHost, otherLiveRuns, parseRemote, readLease, recordDir, releaseLease, repoId, repoRecord, sameWorker, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
 import { rawHostId } from "../util/outbox.ts"; import { readRunPid, writeRunPid } from "../util/run_pid.ts";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
-import { answered, PASS_STOPPED, credArgs, ensureMirror, gitSh, originDefault } from "./issues_watch.ts";
+import { answered, asideLine, PASS_STOPPED, credArgs, ensureMirror, gitSh, originDefault } from "./issues_watch.ts";
 import { ghHost, GITHUB, hostUrl, pageRe, slugOnHost } from "../util/code_host.ts";
 import { carriedFindings, type Defect, type ProofBlock, readProof, readVerdict } from "../util/label_gate.ts"; import { REPO_ROOT } from "../util/paths.ts"; import { EARLY_DRAFT_MARK, receiptOfComment, trustedKeys } from "../util/receipt_record.ts"; import { runIdOfComment } from "../util/receipt_surface.ts";
 
@@ -257,7 +257,7 @@ const githubSlug = (url: string): string | null => (/^https:\/\/[^/]*@/.test(url
 /** The open Loki pull request of an issue and what its latest attempt left open, read with the user's gh before any spend. The decision over it is
  *  util/work_record.ts nextStep. */
 export interface OpenLokiPr { url: string; branch: string; runId: string | null; draft: boolean; headSha: string | null; baseRef: string | null; fixed?: true; body: string }
-export interface OpenPrRead { pr: OpenLokiPr; holds: string[]; from: string; verdict: string | null; runId: string | null; continues?: ContinuesAttempt; context?: string; defects?: Defect[] /* the reviewer findings its last receipt leaves open: the next run starts its ledger from them */; empty: boolean /* opened by an older Loki before any work: holds nothing */; notes: string[]; whole?: boolean /* a fix for a review moved the head after the last check of the whole request (WHOLE_CHECK) */ }
+export interface OpenPrRead { pr: OpenLokiPr; holds: string[]; from: string; verdict: string | null; runId: string | null; continues?: ContinuesAttempt; context?: string; defects?: Defect[] /* the reviewer findings its last receipt leaves open: the next run starts its ledger from them */; empty: boolean /* opened by an older Loki before any work: holds nothing */; notes: string[]; whole?: boolean /* a fix for a review moved the head after the last check of the whole request (WHOLE_CHECK) */; aside?: string /* a step-aside label is on it: the line to say, and nothing is started there */ }
 const HELD_HEADS = /^## (What is open|Not proven|Failing checks)\s*$/i; // CONTINUE-ANYWHERE: the body writes "## NOT PROVEN" (stages/pr.ts); a case-sensitive match read no hold from it
 /** Whether a receipt's not proven line holds its label: a disclosed note (what the cost was not measured by, one reviewer) is never a next run's task. */
 const holding = (line: string): boolean => plainHold(line, { verdict: null, heldByKinds: [] }).holds !== "no";
@@ -427,7 +427,7 @@ function prFailure(r: GhResult): string {
   return `GitHub CLI lookup failed with exit ${r.rc}`;
 }
 export const OPEN_PR_LIMIT = 500;
-const PR_FIELDS = "number,headRefName,body,url,headRepositoryOwner,isDraft,headRefOid,baseRefName,title";
+const PR_FIELDS = "number,headRefName,body,url,headRepositoryOwner,isDraft,headRefOid,baseRefName,title,labels";
 type OpenRow = ListedPr & { url?: string; isDraft?: boolean; baseRefName?: string; state?: string };
 // A start can continue only a known URL or a PR from a loki/* branch of the origin owner. On a large
 // repository enumerate those refs directly, never a search index. GitHub does not allow a branch with
@@ -533,6 +533,8 @@ export function readOpenPr(o: { repoDir: string; slug: string; number: number; k
   // The run to continue: the branch name, else the tip's Loki-Run trailer, else the newest receipt comment, else the body
   const branch = hit.headRefName ?? "", runId = /^loki\/(e10-[A-Za-z0-9-]+)$/.exec(branch)?.[1] ?? tipRunId(o.repoDir, headSha) ?? newestCommentRunId(comments()) ?? bodyRunId(hit.body ?? "");
   const pr: OpenLokiPr = { url: hit.url ?? branch, branch, runId, draft: hit.isDraft === true, headSha, ...(o.fixed ? { fixed: true as const } : {}), baseRef: typeof hit.baseRefName === "string" && hit.baseRefName !== "" ? hit.baseRefName : null, body: hit.body ?? "" };
+  const aside = asideLine(hit.number!, hit.labels);
+  if (aside) return { pr, holds: [], from: "", verdict: null, runId, empty: true, notes, aside };
   if (pr.body.includes(EARLY_DRAFT_MARK)) return { pr, holds: [], from: "", verdict: null, runId, empty: true, notes };
   const h = draftHolds(o.repoDir, pr, undefined, comments), verdict = h.verdict ?? newestOutcome(comments()) ?? statedVerdict(hit.title ?? "", pr.body), base = { pr, verdict, runId: h.runId ?? runId, ...(h.defects?.length ? { defects: h.defects } : {}), empty: false, notes: [...new Set(notes)] };
   const holds = DONE.has(verdict ?? "") ? [] : h.dir || h.receipt ? h.holds.filter(holding) : h.holds, cs = continuesOf(h);
@@ -1132,7 +1134,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   const taken = await othersReviewed(slug, issues.filter((i) => !held.has(i.number)), prList, d.gh); // an issue a person names (loki start) is always built: there the list is empty
   const todo = free.filter((i) => !taken.has(i.number));
   // An issue with an open Loki pull request goes on in it (the run's own takeStep), unless nothing moved there since Loki's last try or it is not this start's to go on with
-  const { STEWARD_LABEL } = await import("./issues_watch.ts"), { linkedIssue } = await import("../util/pr_lessons.ts");
+  const { STEP_ASIDE } = await import("./issues_watch.ts"), { linkedIssue } = await import("../util/pr_lessons.ts");
   // covering is wide (any "#N" in the text) so nothing is doubled; going on needs the pull request to be this issue's own, for its text can quote other issues
   const isOf = (n: number, p: ListedPr): boolean => p.headRefName === `loki/issue-${n}` || linkedIssue(slug, p.body ?? "") === n || (p.title ?? "").trim().endsWith(`(#${n})`);
   const seen = new Map<number, LastTry>(), onward: GhIssue[] = [], stay = new Map<number, string>();
@@ -1140,7 +1142,8 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
     if (a.noPr) return "this start opens no pull request";
     if (p && fromFork(p)) return "it came from a fork";
     if (p && !isOf(n, p)) return "it names this issue and was opened for something else";
-    if (p?.labels?.some((l) => l.name === STEWARD_LABEL)) return `it carries the label ${STEWARD_LABEL}`;
+    const aside = STEP_ASIDE.find((x) => p?.labels?.some((l) => l.name === x));
+    if (aside) return `it carries the label ${aside}`;
     if (new RegExp(`^Refs ${escapeRegex(slug)}#${n} \\(part \\d+ of \\d+\\)\\s*$`, "im").test(p?.body ?? "")) return "the issue was split and its parts have their own pull requests";
     const last = tries[`${slug}#${n}`];
     if (last && lastTryHolds({ ...last, updated: null }, now) && (lastTryHolds(last, now) || !personWrote(d.gh, slug, now.pr, last.updated!))) return "nothing moved there since Loki's last try";
@@ -2223,6 +2226,7 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
     const r = forge.slug ? readOpenPr({ repoDir: o.repoDir, slug: slugHere!, number: m ? Number(m[2]) : 0, known: w.pr?.url ?? null, ...(o.gh ? { gh: o.gh } : {}), ...(o.fixed ? { fixed: o.fixed } : {}) }) : null;
     if (r && "error" in r) { say(r.error); return 2; }
     for (const n of r?.notes ?? []) say(n);
+    if (r?.aside) { if (o.json) process.stdout.write(`${JSON.stringify({ ok: false, step: "aside", say: r.aside, next: "remove the label, then start again", pr_url: r.pr.url })}\n`); else say(r.aside); return 2; }
     if (r && !r.empty) { open = r; w = withOpenPr(w, r); only((a) => worksOn(a, r.pr)); if (o.fixed) w = { ...w, items: w.items.filter((i) => i.raw === WHOLE_CHECK || asksPerson(i)) }; } // what a person was asked is carried; what else came in on it is for the next start
     else if (w.pr && !readNow(w.pr)) { say(`could not read what became of ${w.pr.url}, so nothing was started. Next: gh auth status, then start again`); return 2; } // not among the open ones and not read just now: merged work is never built again on a guess
     if (r?.empty) none.closes = r.pr.url;
@@ -2271,6 +2275,7 @@ export async function followed(repoDir: string, issue: string, runId: string): P
   if (w && a && w.pr?.state === "merged" && movedOn(a, w.pr) && !w.items.some((i) => i.kind === "reverted")) return { code: 0, say: `${w.pr.url} was merged${w.pr.merged_at ? ` on ${w.pr.merged_at.slice(0, 10)}` : ""} while this run waited, so nothing is left to go on with. Next: loki start ${key} --fresh to build it again` };
   const open = readOpenPr({ repoDir, slug: m[1]!, number: Number(m[2]), known: w?.pr?.url ?? null }); if (!open) return null;
   if ("error" in open) return { code: 2, say: open.error };
+  if (open.aside) return { code: 2, say: open.aside };
   return open.empty || worksOn({ run_id: runId, checkout: repoDir, folder: null }, open.pr) ? null : { code: 2, say: `${open.pr.url} is already open for this issue, so run ${runId} does not open a second one; its work stays on loki/${runId}. Next: loki start ${key} goes on with that pull request` };
 }
 /** What a start that answers a pull request works on, in one phrase: whose comments, which checks, a conflict. */
