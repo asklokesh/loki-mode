@@ -6,7 +6,7 @@ import { type ProjectModel } from "../../project_model/schema.ts";
 import { loadCached, loadCommitted } from "../../project_model/discover.ts";
 import { computeKey, shallowDirs } from "../../project_model/gather.ts";
 
-export { HISTORY_FILE, WALL_KIND, appendRunOutcome, readRunHistory, receiptSealIntact, sealedOutcomesByTier, tierOfModel, type SealedTierRecord, type ShapedReceipt, type TierOutcomeCount, type RunExecutor, type RunOutcome, type RunOwner, type RunVerdict } from "./history_store.ts";
+export { HISTORY_FILE, WALL_KIND, appendRunOutcome, readRunHistory, receiptSealIntact, type RunExecutor, type RunOutcome, type RunOwner, type RunVerdict } from "./history_store.ts";
 
 /** `<workspaceKind>:<runner>+<runner>`; runners lowercased, de-duplicated, sorted; no runner = "none". Null when unknown. */
 export function shapeKey(model: ProjectModel | null): string | null {
