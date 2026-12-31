@@ -355,6 +355,11 @@ const f = mk(); go(f, "stage.started", "intake"); go(f, ...inst("web")); out.pus
 const con = new LiveConsole({ write: () => {}, hookStd: false, stdin: null, columns: 160, rows: 60, env: { NO_COLOR: "1" }, now: () => 1000, spend: () => "", repoDir: "/nonexistent-repo" });
 const now = (...x) => { con.onEvent(ev(...x)); return con.frame().find((l) => l.startsWith("Now:")); };
 out.push("W7 " + [now("stage.started", "intake"), now(...inst("web")), now(...inst("web", { result: "pass" }))].join(" / ")); con.clear?.();
+const { holdConsoles } = await import("./src/e10ext/console.ts"); let said = "";
+const g = new LiveLine({ tty: true, write: (s) => { said += s; }, now: () => 1000, columns: 200, graceS: 0, repoDir: "/nonexistent-repo", env: {}, spend: () => "" });
+g.onEvent(ev("stage.started", "intake")); said = ""; holdConsoles(true); const wiped = said === "\r\x1b[2K"; said = ""; g.tick(); const still = said === "";
+holdConsoles(false); const back = said.includes("[intake]"); g.clear(); said = ""; holdConsoles(true); holdConsoles(false);
+out.push("W8 " + [wiped, still, back, said === ""].join(" "));
 console.log(out.join("\n"));' 2>&1)"
 WT_WANT="W1 [intake] installing what web needs / [intake] installing what 2 packages need / [intake] installing what api needs / [intake] reading the task / [intake] installing what the repository needs
 W2 [plan] checking whether this is already there / [plan] reading what the task asks / [plan] planning
@@ -362,7 +367,8 @@ W3 [implement] a separate session writes Loki's proof / [implement] implementing
 W4 [intake] reading the task / [intake] reading the task / [plan] reading what the task asks / [plan] reading what the task asks / [implement] implementing / [implement] implementing
 W5 false 60
 W6 [plan] reading what the task asks
-W7 Now: reading the task / Now: installing what web needs / Now: reading the task"
+W7 Now: reading the task / Now: installing what web needs / Now: reading the task
+W8 true true true true"
 [ "$WT" = "$WT_WANT" ] && ok "waits: the status line and the panel name an install, the already-there read, the task being read and the proof session; an event stream without them reads as before" || bad "waits gave: $WT"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # ONE-PROOF-LINE (receipt_surface.ts proofCardOf): an own proof is a green card naming the step; a failed own proof is not;

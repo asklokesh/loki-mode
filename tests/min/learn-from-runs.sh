@@ -525,6 +525,9 @@ fs.writeFileSync(path.join(rm.cardDir(R), "card.json"), JSON.stringify({ ...kept
 const c3 = await rm.settleSetupCheck(R, rd("rd3"), run); out.two = c3 && { result: c3.result, trials: c3.trials, patch: c3.patch ?? null }; out.two_tree = st();
 w("other.conf", "dirty\n"); const c4 = await rm.settleSetupCheck(R, rd("rd4"), run); out.dirty = c4; git("checkout", "-q", "--", "other.conf");
 let ran = 0; const c5 = await rm.settleSetupCheck(R, rd("rd5"), (s) => { ran++; return run(s); }, { ...process.env, LOKI_REPO_CARD: "0" }); out.off = { check: c5, ran };
+const left = rd("rd6"), note = path.join(left, "setup-trial.patch"); fs.writeFileSync(note, c1.patch); git("apply", path.join(R, "..", "sc1", rm.SETUP_FIX_FILE));
+await rm.settleSetupCheck(R, left, run, { ...process.env, LOKI_REPO_CARD: "0" }); out.killed = { tree: st(), note: fs.existsSync(note) }; git("checkout", "-q", "--", ".");
+const d7 = rd("rd7"), noted = []; await rm.settleSetupCheck(R, d7, (s) => { if (st()) noted.push(fs.existsSync(path.join(d7, "setup-trial.patch"))); return run(s); }); out.noted = { during: noted.length > 0 && noted.every(Boolean), after: fs.existsSync(path.join(d7, "setup-trial.patch")) };
 const wr = rm.extractSetup(["set -u", "D=\"$1\"", "mkdir -p \"$D\"", "chk() { loki_cmd \"$@\" || FAIL=1; }", "printf a > \"$D/x\"", "printf b > \"$D/y\"", "chk 1 \"it runs\" true", "chk 2 \"again\" true", ""].join("\n"), R); out.wrapped = "text" in wr ? { keeps_setup: wr.text.includes("printf b"), drops_checks: !wr.text.includes("it runs") } : wr.refused;
 const sd = rd("sd"), kd = rd("kd"); fs.writeFileSync(path.join(sd, "loki-setup.sh"), "true\n"); fs.writeFileSync(path.join(sd, rm.SETUP_FIX_FILE), c1.patch);
 fs.writeFileSync(path.join(sd, "loki-proof.sh"), ["#!/bin/bash", ". \"$LOKI_SCRATCH/loki-check.sh\"", ". \"$LOKI_SCRATCH/loki-setup.sh\" || exit 9", "loki_cmd 1 \"the handed fix is here and applies\" git apply --check \"$LOKI_SCRATCH/" + rm.SETUP_FIX_FILE + "\"", ""].join("\n"));
@@ -544,6 +547,8 @@ print(json.dumps(d,sort_keys=True))' "$1" 2>/dev/null; }
 [ "$(sj two)" = '{"patch": null, "result": "stopped", "trials": 2}' ] && [ "$(sj two_tree)" = '""' ] && ok "setup: two edits that only work together give no patch, and the tree is clean" || bad "setup: two-edit case gave $(sj two) tree $(sj two_tree)"
 [ "$(sj dirty)" = "null" ] && ok "setup: a checkout with uncommitted edits is not checked" || bad "setup: dirty checkout gave $(sj dirty)"
 [ "$(sj off)" = '{"check": null, "ran": 0}' ] && ok "setup: LOKI_REPO_CARD=0 runs nothing" || bad "setup: off gave $(sj off)"
+[ "$(sj killed)" = '{"note": false, "tree": ""}' ] && ok "setup: a trial edit a killed run left in the tree is taken out at the next check" || bad "setup: left-over trial edit gave $(sj killed)"
+[ "$(sj noted)" = '{"after": false, "during": true}' ] && ok "setup: a trial edit is noted in the run folder while it is in the tree, and the note goes with it" || bad "setup: trial note was $(sj noted)"
 [ "$(sj wrapped)" = '{"drops_checks": true, "keeps_setup": true}' ] && ok "setup: a script that calls the checks only through its own one-line wrapper still gives a setup, cut at the first wrapped check" || bad "setup: wrapped checks gave $(sj wrapped)"
 [ "$(sj rerun)" = '{"exit": 0, "failed": 0, "proved": 1}' ] && ok "setup: a proof script that names the handed setup and fix files still runs in Loki's own re-run (both are put back in its new scratch)" || bad "setup: Loki's re-run of a script that names the handed files gave $(sj rerun)"
 

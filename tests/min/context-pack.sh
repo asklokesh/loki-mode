@@ -491,6 +491,15 @@ const tw = (repo: string, task: string, files = ["pkg/mod.py"]) => wf(repo, file
     out.tg_none = String(await sr.guardReviewTurn(tb.d, tb.base, ts.snapshotDiff(tb.d, tb.base), () => [{ path: "tests/t_a.txt" }], runT(tb.d)));
     out.tg_note = sr.turnGuardNote(g1 ?? undefined).join("").startsWith("review turn reverted: tests/t_a.txt passed before the turn and failed after it") && sr.turnGuardNote(g2 ?? undefined).length === 0 ? "yes" : "no";
     out.tg_knob = [sr.reviewTurnGuardOn({}), sr.reviewTurnGuardOn({ LOKI_E10_REVIEW_TURN_GUARD: "1" })].join(",");
+    // a nested repository is its own entry (not a crash): a change in it is seen, and a restore that would have to write it throws
+    try { const tn = repo("ts-nested", { "lib.txt": "1\n" }), nest = join(tn.d, "vendor"); mkdirSync(nest);
+      const gn = (...a: string[]) => ex2("git", ["-C", nest, "-c", "user.name=n", "-c", "user.email=n@example.invalid", ...a], { stdio: "pipe" });
+      const clean = ts.snapshotDiff(tn.d, tn.base); gn("init", "-q"); writeFileSync(join(nest, "a.txt"), "a\n"); gn("add", "-A"); gn("commit", "-q", "-m", "n");
+      const one = ts.snapshotDiff(tn.d, tn.base); ts.applyDiff(tn.d, one); writeFileSync(join(nest, "a.txt"), "b\n"); const two = ts.snapshotDiff(tn.d, tn.base);
+      ts.applyDiff(tn.d, [{ path: "vendor/", kind: "delete" }]); // git's listing of it: left in place
+      let kept = "restored"; try { sr.restoreTurnPaths(tn.d, tn.base, clean, sr.turnChangedPaths(clean, two)); } catch { kept = "threw"; }
+      out.ts_nested = `${one.map((e: { kind: string; path: string }) => `${e.kind}:${e.path}`)}|${sr.turnChangedPaths(one, two)}|${kept}|${rd(nest, "a.txt").trim()}`;
+    } catch (e) { out.ts_nested = (e as Error).message; }
   }
   const src = (f: string) => rf(join(SRC, f), "utf8");
   out.sr_wired = src("engine10/stages/implement.ts").includes("if (selfReviewWanted(before, mode)) { const fin = verifiedFinishOn() ? verifiedFinishBrief(ctx.repoDir, ctx.baseSha, before, task) : null, preTurn = fin || reviewTurnGuardOn() ? snapshotDiff(ctx.repoDir, ctx.baseSha) : null; const r = fin ? await runVerifiedFinish(") && src("engine10/stages/implement.ts").includes(": await resumeForSelfReview(") && src("engine10/stages/implement.ts").includes("guard = preTurn && !signal.aborted ? await reviewTurnGuard(ctx, preTurn,") && src("engine10/stages/implement.ts").includes("if (!guard?.reverted && !r.session.killed") && src("engine10/stages/seal.ts").includes("for (const n of turnGuardNote(") && src("engine10/stages/implement.ts").includes("...(selfReview ? { self_review: selfReview } : {}),") && src("util/conflict_resume.ts").includes('resumeWith(ctx, { ...first, maxTurns }, firstSession, brief, "-rv")') && src("engine10/stages/seal.ts").includes("...selfReviewReceiptBlock(o.implement)") ? "yes" : "no"; }
@@ -888,6 +897,7 @@ eqv tg_both "false|bad after" "TG a test that also fails without the turn keeps 
 eqv tg_none null "TG a turn that changed nothing runs no test"
 eqv tg_note yes "TG the receipt line names the test and that the pre-turn diff was kept; a kept turn adds no line"
 eqv tg_knob "false,true" "TG knob: off by default until measured, LOKI_E10_REVIEW_TURN_GUARD=1 on"
+eqv ts_nested "dir:vendor|vendor|threw|b" "treeswap: a nested repository is compared as an entry, a change in it is seen, and it is never written or deleted"
 eqv sr_wired yes "SR wiring: implement runs the bounded -rv resume only when wanted and records self_review; seal puts it on the receipt; TG snapshots before the turn, guards it, keeps the pre-turn result on a revert and names it on the receipt"
 eqv tr_wired yes "TR wiring: the scaffold hook returns the record, the machine keeps the skip, seal puts it on the receipt"
 eqv sn_pick "The loader now skips unreadable files instead of aborting the whole scan" "FW summary: the maintainer-style sentence is picked over narration and markers"

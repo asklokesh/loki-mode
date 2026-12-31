@@ -226,7 +226,10 @@ async function startTry(rec: WideRecord, deps: WideDeps, item: WideItem, existin
     deps.save(rec);
     return "started";
   }
-  if (res.busy === true || isMachineTrouble(res.refused)) {
+  // The repository's own name and folder are in the sentence and say nothing about the machine: one called "login-credentials" is not trouble.
+  // Only the folder and the phrases that name the repository are taken out: a short name like "auth" or "space" must not eat the trouble itself.
+  const said = [item.folder, `in ${item.repo}`, `${item.repo} is not connected`].reduce<string>((s, own) => (own ? s.replaceAll(own, "") : s), res.refused);
+  if (res.busy === true || isMachineTrouble(said)) {
     // Nothing began and nothing is lost: the try is taken back and the item waits. A machine trouble (sign-in lost, disk full) uses up no try and is held once.
     item.tries.splice(item.tries.indexOf(t), 1);
     if (!isAnswer) item.state = "waiting";
