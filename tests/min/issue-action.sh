@@ -333,7 +333,10 @@ cp -R "$W/runner-a/loki-out" "$W/loki-out.keep"
 git clone -q "$W/origin.git" "$W/action"
 mkdir -p "$W/runner-c"
 printf '# PRD: add a multiply(a, b) function to calc.ts\n\ncalc.ts needs multiply(a, b).\n' > "$W/prd.md"
+# No inherited LOKI_ISOLATION (lib.sh exports "none"): the step itself must keep the run in this checkout.
+_iso="${LOKI_ISOLATION-none}"; unset LOKI_ISOLATION
 step action-run "$W/action" ISSUE_REF=acme/calc#7 PRD_FILE="$W/prd.md" GITHUB_ACTOR=tester RUNNER_TEMP="$W/runner-c" GITHUB_OUTPUT="$W/action.out"
+export LOKI_ISOLATION="$_iso"
 [ "$RC" = 0 ] && grep -q '^+export function multiply' "$W/runner-c/loki-out/loki.patch" 2>/dev/null && grep -q "^patch=$W/runner-c/loki-out/loki.patch$" "$W/action.out" && grep -q "^receipt=" "$W/action.out" \
     && ok "action: the issue-to-pr action's patch output holds the change (cut from the receipt's head_sha, not HEAD)" || { bad "action: exit $RC, patch $(wc -c < "$W/runner-c/loki-out/loki.patch" 2>/dev/null | tr -d ' ') bytes"; dump "$T/action-run.out"; }
 
