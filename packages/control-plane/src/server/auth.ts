@@ -405,6 +405,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/programs/:id/plan", "machine"],
   ["POST", "/v1/programs/:id/plan", "machine"],
   ["GET", "/v1/programs/:id/plan-delivery", "machine"],
+  // people only, agents refused: the Hub owner turns the switch on; a signed-in administrator approves and may turn it off
+  ["GET", "/v1/programs/:id/recovery", "runs:read"], ["POST", "/v1/programs/:id/recovery", "work:start"],
   ["POST", "/v1/programs/:id/rehearse", "machine"],
   ["POST", "/v1/programs/:id/observation", "machine"],
   ["POST", "/v1/programs/:id/local-correction", "machine"],

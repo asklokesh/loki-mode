@@ -1442,6 +1442,42 @@ const stamp = (d: Date): string => d.toISOString().replace(/\.\d+Z$/, "Z");
 export interface TakenBack { provider_id?: string; automatic_previous_deploy?: string; ok: boolean; commit: string | null; code: DeployResult; data: DataBack; health: AfterDeploy["health"] | null }
 const NO_DATA: DataBack = { ok: true, how: "none", note: NO_MIGRATION };
 
+const recoveryCommand = (target: string, environment: Environment): string =>
+  `loki deploy recovery --target ${target} --environment ${environment} --on --by "<name>"`;
+const targetNames = (policy: ProductionPolicy, target: TargetSpec): string[] => target.approvers ?? policy.approvers.map((x) => x.name);
+/** A take-back also reverses the release's applied migrations, so on a production target with a database only a production-data approver turns it on. */
+const reversesProductionData = (target: TargetSpec, environment: Environment): boolean => environment === "production" && !!target.database;
+const recoveryNames = (policy: ProductionPolicy, target: TargetSpec, environment: Environment): string[] => targetNames(policy, target)
+  .filter((name) => !reversesProductionData(target, environment) || approversOf(policy, "production-data").includes(name));
+/** On only by the latest signed statement of a person who may still say it, about the target as it is set up now. */
+export function recoveryOn(p: Pick<Place, "recordDir" | "policy">, target: TargetSpec, environment: Environment): boolean {
+  if (!PROVIDERS[target.provider]?.recovers?.(target)) return false;
+  const said = moveJournal(p.recordDir, target.name, true)?.findLast((l) => l.kind === "recovery" && l.target === target.name && l.environment === environment);
+  return !!said?.trusted && said.data["on"] === true && said.data["target_sha256"] === yesTo(target).setup && recoveryNames(p.policy, target, environment).includes(said.by ?? "");
+}
+/** `loki deploy recovery`: a named person turns automatic take-back on or off for a target whose adapter can check what it replaces. */
+export function setRecovery(p: Place, a: { target: string; environment: Environment; on: boolean; by: string }): { refused: string } | { say: string } {
+  const refused = (why: string) => ({ refused: why });
+  const session = sessionProblem(p.env);
+  if (session) return refused(session);
+  const target = p.policy.targets.find((t) => t.name === a.target);
+  if (!target || !target.environments.includes(a.environment)) return refused(`${a.target} in ${a.environment} is not on the allow list in .loki/policies.json`);
+  if (a.on && !PROVIDERS[target.provider]?.recovers?.(target)) return refused(canGuardRollback(target)
+    ? `${target.name} already takes back a failed release through its provider. There is nothing to turn on.`
+    : `${target.provider} cannot check what it replaces on this target, so it stays manual.${target.provider === "command" ? " Name a serving command in the target's command block." : ""}`);
+  if (!a.by.trim() || personOf(a.by, p.env) !== a.by) return refused("Name the person who decides: --by NAME.");
+  const data = a.on && reversesProductionData(target, a.environment);
+  const may = a.on ? recoveryNames(p.policy, target, a.environment) : targetNames(p.policy, target);
+  const why = data ? " Turning it on also lets migrations on the production database be reversed, so it takes a production-data approver." : "";
+  if (!may.includes(a.by)) return refused(may.length ? `${a.by} may not decide this. ${may.join(" or ")} may.${why}`
+    : data ? `Nobody is named both for ${target.name} and for production data. Name one person in the target's approvers and under the production-data class in production.approvers in .loki/policies.json.`
+    : `Nobody is named for ${target.name}. Add "approvers" to the target or production.approvers in .loki/policies.json.`);
+  const word = `automatic recovery turned ${a.on ? "on" : "off"}`;
+  withGate(`${shipFile(p.recordDir)}.gate`, () => void appendShip(p.recordDir, { id: newShipId(p.now()), kind: "recovery", at: stamp(p.now()), target: target.name,
+    environment: a.environment, commit: null, by: a.by, data: { on: a.on, target_sha256: yesTo(target).setup, reason: word } }));
+  return { say: `${word} for ${target.name} in ${a.environment} by ${a.by}.${a.on ? " A release the checks say should not stay is replaced by the earlier build, after the adapter confirms what it replaces." : ""}${a.on && target.database ? " That also reverses the release's applied migrations on the database, by down migration or snapshot restore, without asking again." : ""}` };
+}
+
 /** Puts the earlier version back, then the data: the old code first, so new code never runs on an old schema. When the code cannot go back the data
  *  stays as it is, because the code that is still there needs it. The same when nobody sees the earlier version run (unseen): that data waits for the person
  *  who accepts the rollback. A build that never arrived needs none of its own data. */
@@ -1483,7 +1519,9 @@ async function takeBack(p: Place, target: TargetSpec, environment: Environment, 
   const current = standing(p.lines, target.name, environment);
   const source = bad.owner === "current" ? current?.provider_id ?? current?.deploy : id;
   // A provider failure is not proof that our candidate ever owned the target.
-  if (bad.owner !== "current" && !canGuardRollback(target)) return noWay(unguarded(target));
+  const recovery = bad.owner !== "current" && !canGuardRollback(target) && recoveryOn(p, target, environment);
+  if (bad.owner !== "current" && !canGuardRollback(target) && !recovery) return noWay(provider.recovers?.(target)
+    ? `${unguarded(target)} A named person can turn automatic recovery on for later moves: ${recoveryCommand(target.name, environment)}` : unguarded(target));
   if (!source || (bad.owner === "absent" && !provider.rehearsal) || !owns()) return noWay(OWNER_CHANGED);
   // An immediate rollback must never watch the successful deploy's workflow as its own.
   const immediate = bad.owner === "new" && !provider.rehearsal;
@@ -1497,7 +1535,7 @@ async function takeBack(p: Place, target: TargetSpec, environment: Environment, 
   const gitopsGuard = target.provider === "gitops"
     ? gitopsIntent(p, target, environment, id, bad.commit, "rollback", () => bad.owner === "current" &&
       imageCurrent() && permitted() && imageCurrent()) : {};
-  const code = await provider.rollback({ ...guard, ...kubernetesGuard, id: operation, repoDir: p.repoDir, recordDir: p.recordDir, target, environment,
+  const code = await provider.rollback({ ...guard, ...kubernetesGuard, ...(recovery ? { recovery: true as const } : {}), id: operation, repoDir: p.repoDir, recordDir: p.recordDir, target, environment,
     ...gitopsGuard,
     ...admissionRecord(p, target, environment, id, bad.commit, bad.owner === "current" ? "rollback" : "deploy", to.commit, operation),
     expectedDeployment: { commit: bad.commit, deploy: bad.owner === "new" && bad.invocation ? bad.invocation : source, ...templateOf(bad.owner === "current" ? current ?? undefined : bad) }, commit: to.commit, image_digest: to.image_digest, secrets, env: p.env });
@@ -1507,15 +1545,20 @@ async function takeBack(p: Place, target: TargetSpec, environment: Environment, 
   if (!code.ok) return { ...noWay(code.note), ...(code.unsure ? admitted : {}), code };
   if (provider.owns && (!await providerMatches(p, target, environment, to.commit, operation, code) || !owns()))
     return { ...noWay(OWNER_CHANGED), ...admitted, code: { ...code, ok: false, unsure: true, note: OWNER_CHANGED } };
+  // Automatic recovery turned off while the code went back holds the data for a person.
+  const switchedOff = (): string | null => recovery && !recoveryOn(p, target, environment)
+    ? "Automatic recovery was turned off during the rollback, so no migration reversal ran." : null;
   if (code.unseen) { // what answers now may still be the build that was taken back, so it waits for a person
     const free = bad.owner !== "absent" ? [] : all.filter((s) => s.id === id), waits = all.filter((s) => !free.includes(s)).map((s) => s.id);
-    const done = free.length ? await reverseAll(p, target, environment, free.map((s) => s.step), undefined, undefined, { id, commit: bad.commit }) : NO_DATA;
+    const done = free.length ? await reverseAll(p, target, environment, free.map((s) => s.step), undefined, switchedOff, { id, commit: bad.commit }) : NO_DATA;
     const data: DataBack = waits.length && done.ok ? { ok: false, how: done.how, note: `${free.length ? `${done.note}. For earlier builds, ` : ""}no migration reversal ran because the new build may still be running. Accepting the rollback will try to reverse the pending migrations`, waits } : done;
     return { ok: false, commit: to.commit,
       code: target.provider === "gitops" && to.image_digest ? { ...code, image_digest: to.image_digest } : code, data, health: null };
   }
   const reversalCurrent = (): string | null => {
     if (!permitted()) return OWNER_CHANGED;
+    const off = switchedOff();
+    if (off) return off;
     if (target.provider === "rehearsal" && !siteMatches(p, dest, id, to.commit)) return REHEARSAL_CHANGED;
     return null;
   };

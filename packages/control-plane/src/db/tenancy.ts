@@ -148,6 +148,9 @@ export function setMembership(db: Db, o: { orgId: string; userId: string; role: 
     const was = tx.select({ r: memberships.role }).from(memberships).where(and(eq(memberships.orgId, o.orgId), eq(memberships.userId, o.userId))).get()?.r;
     tx.insert(memberships).values({ orgId: o.orgId, userId: o.userId, role: o.role, createdAt: now(o.at) })
       .onConflictDoUpdate({ target: [memberships.orgId, memberships.userId], set: { role: o.role } }).run();
+    // every way a member is raised to admin leaves this row, which audit retention keeps: a production approval refuses a role newer than its request
+    if (was && was !== o.role && o.role === "admin") tx.insert(actions).values({ ts: now(o.at), actor: AUTHORITY_ACTOR, kind: "recovery.role", target: o.userId, result: "ok", orgId: o.orgId,
+      detail: `role ${was} became ${o.role}` }).run();
     // the same role, or one that keeps every scope of the old one, takes nothing away
     if (was && isRole(was) && ROLE_SCOPES[was].some((s) => !ROLE_SCOPES[o.role as Role].includes(s))) withdrawConsent(tx, o.orgId, o.userId, `role ${was} became ${o.role}`, o.at);
   });

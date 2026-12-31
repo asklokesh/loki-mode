@@ -57,7 +57,7 @@ interface OutcomeIncident {
   effect?: GoalCorrectionEffect;
 }
 interface OutcomeReplacement extends OutcomePins {
-  scope: "rehearsal"; goal_sha256: string; expectation_sha256: string;
+  scope: "rehearsal" | "deployment"; goal_sha256: string; expectation_sha256: string;
   source: OutcomePins & Pick<OutcomeIncident, "miss" | "miss_sha256" | "opened_at">;
   target: string; environment: OutcomeEnvironment; deployed_at: string;
   state: "awaiting_reference" | "awaiting_observation" | "missed_again" | "restored";
@@ -140,7 +140,7 @@ const repairValid = (repair: OutcomeRepair): boolean => outcomeId(repair.record)
 
 function replacementOf(outcome: ProgramOutcome, now: number) {
   const r = outcome.replacement, o = outcome.observer;
-  if (!r || !o || !r.source || r.scope !== "rehearsal" || r.environment === "production" ||
+  if (!r || !o || !r.source || r.scope !== (r.environment === "production" ? "deployment" : "rehearsal") ||
       r.goal_sha256 !== outcome.goal_sha256 || r.expectation_sha256 !== outcome.id ||
       r.target !== o.target || r.environment !== o.environment || !pinsValid(r) || !pinsValid(r.source) ||
       pinFields.some((field) => r[field] === r.source[field]) ||
@@ -282,7 +282,7 @@ function CustomerOutcome({ goal, current, now, refresh, assignmentOwner, canRevi
     : replacement
     ? !replacementCurrent ? "Refresh goal evidence before using the replacement instructions. Then review the original miss and the exact replacement move with the owner."
         : !replacement.repair ? "Record the repair against the original miss for this replacement, then ask the independent observer for a new window."
-        : active && reading?.meets ? "Review the first recovery receipt and the latest window. This rehearsal does not establish a production outcome."
+        : active && reading?.meets ? `Review the first recovery receipt and the latest window.${replacement.scope === "rehearsal" ? " This rehearsal does not establish a production outcome." : ""}`
           : "Ask the independent observer for a complete new window on this replacement, then submit the signed report and refresh."
     : incident && incidentCurrent && !restored
     ? incident.repair
@@ -311,10 +311,10 @@ function CustomerOutcome({ goal, current, now, refresh, assignmentOwner, canRevi
       ...(history ? [["Evidence scope", history.scope === "rehearsal" ? "Local rehearsal" : "Configured deployment"]] as [string, string][] : []),
     ]} />
     {replacement ? <div aria-label="Outcome replacement">
-      <p className="lk-name">Replacement rehearsal</p>
+      <p className="lk-name">{replacement.scope === "rehearsal" ? "Replacement rehearsal" : "Production replacement"}</p>
       <p>{!replacementCurrent ? "Replacement history. Current evidence is unconfirmed."
-        : active && reading?.meets ? "The latest replacement window met the rehearsal target."
-        : replacement.first_window?.state === "missed" ? "The first replacement window missed the rehearsal target."
+        : active && reading?.meets ? "The latest replacement window met the target."
+        : replacement.first_window?.state === "missed" ? "The first replacement window missed the target."
         : replacement.repair ? "Repair reference recorded. Awaiting independent observation."
         : "Awaiting a repair reference tied to the original miss."}</p>
       <FactList items={[
