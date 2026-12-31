@@ -17,7 +17,7 @@ import { deliveryReview, ended, needsCancellation, owesAnEnd, readRecords, step,
 import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
-import { completed, controllerEvidence, controllerObservation, imageEvidence, interruptedReversal, canObserveOwner, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, reconcileWrite, reconcileWriteCommand, reconcileRun, readbackSay, servingNow, type WriteClose, type WritePreview, reviewedReversal, rollBack, signedReconciledAcceptance, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
+import { completed, controllerEvidence, controllerObservation, imageEvidence, interruptedReversal, canObserveOwner, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, reconcileWrite, reconcileWriteCommand, reconcileRun, readbackSay, servingNow, setRecovery, type WriteClose, type WritePreview, reviewedReversal, rollBack, signedReconciledAcceptance, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, SHIP_ID, gitopsReadback, gitopsSource, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
@@ -91,6 +91,7 @@ const HELP = `loki deploy: moving a proven build to production
       On Postgres or Neon, a move that recorded its result as unknown is closed the same way: give the move ID as --intent.
       repaired-applied and repaired-removed are for a database repaired by hand, when the recorded facts can no longer tell.
   loki deploy serving --target T --environment E          Ask the target what serves real requests now. Read only
+  loki deploy recovery --target T --environment E --on|--off --by NAME
       Automatic take-back for a local target, or a command target with a serving command. Off until a named approver turns it on.
       With a database, a take-back also reverses the release's applied migrations (down migration or snapshot restore) without asking again,
       and turning it on for production takes a production-data approver.
@@ -737,7 +738,7 @@ async function watchCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numb
 
 const MONITOR_FLAGS = ["--monitor", "--samples", "--interval", "--auto-rollback"];
 const FLAGS = [...MONITOR_FLAGS, "--plan", "--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir", "--sha256", "--require-workspace-digest", "--preview-writes", "--classification", "--id", "--deploy", "--expected-deploy"];
-export const DEPLOY_WORDS = ["image", "controller", "expectations", "payments", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "reconcile-data", "incident", "history", "program", "watch", "outcome", "serving"] as const;
+export const DEPLOY_WORDS = ["image", "controller", "expectations", "payments", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "reconcile-data", "incident", "history", "program", "watch", "outcome", "serving", "recovery"] as const;
 
 async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
   if (argv.length === 1 && ["-h", "--help"].includes(argv[0]!)) { out(HELP); return 0; }
@@ -890,18 +891,25 @@ async function reconcileRunCmd(options: readonly string[], env: NodeJS.ProcessEn
   }
 }
 
-/** `serving` asks the adapter what answers real requests. */
-async function servingCmd(options: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
+/** `serving` asks the adapter what answers real requests; `recovery` turns automatic take-back on or off. */
+async function targetCmd(word: "serving" | "recovery", options: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
   if (options.length === 1 && ["-h", "--help"].includes(options[0]!)) { out(HELP); return 0; }
-  const flags = ["--target", "--environment", "--dir"];
-  const a = argsOf(options, flags);
+  const flags = ["--target", "--environment", "--dir", ...(word === "recovery" ? ["--by"] : [])];
+  const switches = ["--json", ...(word === "recovery" ? ["--on", "--off"] : [])];
+  const on = options.includes("--on"), off = options.includes("--off");
+  const a = argsOf(options.filter(x => x !== "--on" && x !== "--off"), flags);
   const names = options.filter(x => x.startsWith("-")).map(x => x.split("=", 1)[0]!);
-  const target = a.get("--target"), where = a.get("--environment");
-  if (a.bad || a.words.length || names.some(n => !flags.includes(n) && n !== "--json") || new Set(names).size !== names.length || !target || !isEnvironment(where))
-    return usage("use serving --target T --environment E [--dir PATH] [--json]");
+  const target = a.get("--target"), where = a.get("--environment"), by = a.get("--by");
+  if (a.bad || a.words.length || names.some(n => !flags.includes(n) && !switches.includes(n)) || new Set(names).size !== names.length ||
+      !target || !isEnvironment(where) || (word === "recovery" && (on === off || !by)))
+    return usage(word === "serving" ? "use serving --target T --environment E [--dir PATH] [--json]" : "use recovery --target T --environment E --on|--off --by NAME [--dir PATH] [--json]");
   try {
     byPerson(env);
     const p = placeOf(a.get("--dir") ?? process.cwd(), env);
+    if (word === "recovery") {
+      const got = setRecovery(p, { target, environment: where, on, by: by! });
+      return "refused" in got ? answerWith(a, false, got.refused, { refused: [got.refused] }) : answerWith(a, true, got.say, { on });
+    }
     const t = p.policy.targets.find(x => x.name === target && x.environments.includes(where));
     if (!t) return answerWith(a, false, `${target} in ${where} is not on the allow list in .loki/policies.json`);
     const now = standings(linesFor(p.lines, t)).find(s => s.target === t.name && s.environment === where);
@@ -963,7 +971,7 @@ async function reconcileDataCmd(options: readonly string[], env: NodeJS.ProcessE
 export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   if (argv[0] === "reconcile-data") return await reconcileDataCmd(argv.slice(1), env);
   if (argv[0] === "outcome") return await outcomeCmd(argv.slice(1), env);
-  if (argv[0] === "serving") return await servingCmd(argv.slice(1), env);
+  if (argv[0] === "serving" || argv[0] === "recovery") return await targetCmd(argv[0], argv.slice(1), env);
   if (argv[0] === "controller") {
     if (argv.length === 2 && ["-h", "--help"].includes(argv[1]!)) { out(HELP); return 0; }
     const importing = argv[1] === "import", file = importing ? argv[2] : undefined;

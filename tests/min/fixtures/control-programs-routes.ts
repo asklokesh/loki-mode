@@ -436,6 +436,82 @@ await leg("P6d an overdue reading waits for a new one without reading as missed,
   eq([rehearsal.reading_due_at, rehearsal.last.rehearsal], [undefined, true], "a rehearsal is labelled and never due");
 });
 
+await leg("P7m a production replacement needs a one-use permit digest in its boundary", async () => {
+  const { outcomeBoundary, outcomeId } = await import("../../../loki-ts/src/ship/business_outcome.ts");
+  const h = (c: string) => c.repeat(64), observer = { public_key: h("e"), target: "web", environment: "production", max_age_s: 3600 };
+  const agreement = { metric: "errors", target: 0, direction: "decrease", window_seconds: 60, owner: "ann", goal_sha256: h("1"), observer } as any;
+  const prior = { move: "ship-old", boundary_sha256: h("2"), installation_sha256: h("3"), composite_sha256: h("4"), release_sha256: h("5"), miss: "ship-miss",
+    miss_sha256: h("6"), opened_at: "2026-01-01T00:00:00.000Z" };
+  const site = (predecessor: unknown) => ({ scope: "deployment", repository: "github.com/o/r", goal_sha256: h("1"), expectation_sha256: outcomeId(agreement),
+    composite_sha256: h("7"), release_sha256: h("8"), installation_sha256: h("9"), move: "ship-new", target: "web", environment: "production",
+    deployed_at: "2026-01-02T00:00:00.000Z", observer: h("e"), max_age_s: 3600, predecessor }) as any;
+  let refused = false;
+  try { outcomeBoundary(site(prior), agreement); } catch { refused = true; }
+  eq(refused, true, "no permit, no production predecessor");
+  eq(outcomeBoundary(site({ ...prior, recovery_sha256: h("a") }), agreement).predecessor?.recovery_sha256, h("a"), "the permit is bound into the boundary");
+});
+
+await leg("P7n a recovery switch needs the Hub owner, approval a signed-in administrator older than the request, and a waiting approval survives", async () => {
+  const d = folder("recovery"), p = goalIn(d); register([d]);
+  execFileSync("git", ["-C", d, "remote", "add", "origin", "https://github.com/acme/recovery.git"]);
+  writeFileSync(p.path, JSON.stringify({ ...JSON.parse(readFileSync(p.path, "utf8")), complete: true }));
+  const t = mk({ tenancy: true, queue: true, token: "owner-secret" });
+  try {
+    const people = await import(join(CP, "db/people.ts"));
+    ten.createOrg(t.db, { id: "acme", name: "Acme" }); ten.addProjectRepos(t.db, { orgId: "acme", repos: ["acme/recovery"] });
+    const long = new Date(Date.now() - 86_400_000);
+    for (const id of ["ada", "bea", "cy"]) { ten.createUser(t.db, { id }); ten.setMembership(t.db, { orgId: "acme", userId: id, role: "admin", at: long }); }
+    const signIn = (id: string) => {
+      sq(t).query("insert into identities (org_id, user_id, subject, active, created_at, updated_at) values ('acme', ?, ?, 1, ?, ?) on conflict do nothing")
+        .run(id, "idp|" + id, long.toISOString(), long.toISOString());
+      return people.openSession(t.db, "acme", id, "sso").token as string;
+    };
+    const route = "/v1/programs/" + p.id + "/recovery", ada = signIn("ada"), bea = signIn("bea");
+    const post = (tok: string, body: unknown) => call(t, "POST", route, { tok, body });
+    const computer = ten.createToken(t.db, { orgId: "acme", userId: "bea", name: "computer-bea" }).token;
+    // 1: off until the Hub owner switches it on; neither a computer token nor an administrator can
+    eq((await call(t, "GET", route, { tok: ada })).json.on, false, "off when absent");
+    eq([(await post(computer, { act: "switch", on: true })).status, (await post(ada, { act: "switch", on: true })).status], [403, 403], "the Hub owner only");
+    eq((await post("owner-secret", { act: "switch", on: true })).status, 200, "the Hub owner");
+    eq((await post("owner-secret", { act: "allow", digest: "x" })).status, 403, "the Hub owner token never approves");
+    const who = { org: "acme", repo: "acme/recovery", program: p.id, user: "ada", label: "user:ada@acme" };
+    const pin = (commit: string) => ({ program: p.id, target: "web", environment: "production", composite_sha256: "a".repeat(64), expectation_sha256: "b".repeat(64),
+      miss: "ship-miss", miss_sha256: "c".repeat(64), builds: [{ step: ".", commit, setup: "s" }] }) as any;
+    const first = P.recoveryAuthority(t.db, who);
+    eq(first.authority(pin("one"), "check"), null, "no permit yet");
+    const digest = first.asked()!;
+    eq((await post(ada, { act: "allow", digest })).status, 403, "not the requester");
+    eq((await post(computer, { act: "allow", digest })).status, 403, "1: a computer token cannot approve");
+    for (const how of ["setup", "invite", "link"])
+      eq((await post(people.openSession(t.db, "acme", "bea", how).token, { act: "allow", digest })).status, 403, how + " sign-in cannot approve");
+    // 2: an administrator made after the request, and one whose link the requester issued
+    ten.createUser(t.db, { id: "dot" }); ten.setMembership(t.db, { orgId: "acme", userId: "dot", role: "admin" });
+    eq((await post(signIn("dot"), { act: "allow", digest })).status, 403, "2: newer than the request");
+    sq(t).query("insert into org_invites (id, org_id, role, invited_by, created_at, expires_at, secret_sha256, used_by) values ('i1','acme','admin',?,?,?,'x','cy')")
+      .run(who.label, long.toISOString(), long.toISOString());
+    eq((await post(signIn("cy"), { act: "allow", digest })).status, 403, "2: signed in by the requester's link");
+    eq((await post(bea, { act: "allow", digest })).status, 200, "another administrator approves");
+    // the approver pressing release, or a releaser who issued the approver's link, spends nothing and leaves the approval
+    eq(P.recoveryAuthority(t.db, { ...who, user: "bea", label: "user:bea@acme" }).authority(pin("one"), "check"), null, "not the approver");
+    sq(t).query("insert into org_invites (id, org_id, role, invited_by, created_at, expires_at, secret_sha256, used_by) values ('i2','acme','admin','user:cy@acme',?,?,'y','bea')")
+      .run(long.toISOString(), long.toISOString());
+    eq(P.recoveryAuthority(t.db, { ...who, user: "cy", label: "user:cy@acme" }).authority(pin("one"), "spend"), null, "not who issued the approver's link");
+    sq(t).query("delete from org_invites where id = 'i2'").run();
+    // 5: another build's request leaves the approval in place
+    P.recoveryAuthority(t.db, who).authority(pin("two"), "check");
+    const permit = P.recoveryAuthority(t.db, who).authority(pin("one"), "check");
+    ok(permit, "5: the approval still stands");
+    // 4: spending removes it, and it is not usable twice
+    eq(P.recoveryAuthority(t.db, who).authority(pin("one"), "spend"), permit, "4: spent once");
+    eq([(await call(t, "GET", route, { tok: ada })).json.approval, P.recoveryAuthority(t.db, who).authority(pin("one"), "spend")], [null, null], "4: gone");
+    // 3: the spend row names the approver and outlives audit retention
+    const { setRetention, applyRetention } = await import(join(CP, "db/prune.ts"));
+    setRetention(sq(t), "acme", { audit: 1 }, "test"); applyRetention(sq(t), new Date(Date.now() + 3 * 86_400_000));
+    const spent = sq(t).query("select detail from actions where kind = 'recovery.spend'").all() as { detail: string }[];
+    eq(spent.map((r) => JSON.parse(r.detail).approver), ["bea"], "3: kept, with the approver");
+  } finally { t.close(); }
+});
+
 await leg("P7l production learning holds without scope or a decision and writes nothing", async () => {
   const tok = "owner-secret", d = folder("learning-hold"), p = goalIn(d); register([d]);
   const t = mk({ tenancy: true, queue: true, token: tok });

@@ -23,7 +23,7 @@ import { approvedSlugOnHost, ghHost } from "../util/code_host.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { healthUrl, probeHealth } from "./after_deploy.ts";
 import { paymentFinding, paymentWatchAdmission } from "./after_ship.ts";
-import { applyWriterAdjustment, outcomePredecessor, type AppliedOutcomeEffect, type LocalOutcomeAdapter,
+import { applyWriterAdjustment, outcomePredecessor, withoutPermit, type AppliedOutcomeEffect, type LocalOutcomeAdapter,
   type OutcomePredecessor, type ProgramAdjustmentRequest } from "./business_outcome.ts";
 export type { ProgramAdjustmentRequest } from "./business_outcome.ts";
 import { admitReport, paymentJournalLines, readJourneyReport, type JourneyMonitor, type CustomerCheck, type CustomerSample } from "./journeys.ts";
@@ -76,7 +76,16 @@ export function writerTerminalDigest(pin: Readonly<WriterTerminalPin>, item: str
     : { assignment_sha256, workspace_sha256: pin.workspace_sha256, heads_sha256: pin.heads_sha256, composite_sha256 };
   return sha256(JSON.stringify(["loki.goal.writer-terminal/1", scope, item, result]));
 }
+/** Everything one production replacement is: a change to any of it is a different permit. */
+export interface RecoveryPin {
+  program: string; target: string; environment: Environment; composite_sha256: string; expectation_sha256: string;
+  miss: string; miss_sha256: string; builds: { step: string; commit: string; setup: string }[];
+}
+/** Held by the Hub. check: the digest of a permit that allows exactly this, or null. spend: use it up, once. */
+export type RecoveryAuthority = (pin: RecoveryPin, act: "check" | "spend" | "on") => string | null;
+
 interface Walk {
+  recovery?: RecoveryAuthority;
   filesCurrent?: () => boolean;
   observedAgreement?: OutcomeExpectation;
   predecessor?: OutcomePredecessor;
@@ -812,6 +821,10 @@ function begin(home: string, a: Ask, walk: Walk, order: string[], reverse: boole
     if (!reverse && walk.observedAgreement) {
       try {
         if (!isDeepStrictEqual(walk.predecessor, priorMiss(home, a, walk, env, walk.observedAgreement))) return changedOutcome;
+        // Used up before anything is written or deployed, whether or not the deployment then succeeds.
+        const permit = walk.predecessor?.recovery_sha256;
+        if (permit && walk.recovery?.(recoveryPin(a, walk, walk.statement.expectation_sha256!, walk.predecessor!), "spend") !== permit)
+          return "The approval for this build was used or withdrawn.";
       } catch { return changedOutcome; }
     }
     write(result(a, walk, { ok: false, order }), true);
@@ -1429,8 +1442,11 @@ function signedHandoff(lines: readonly ReadLine[], expected: ReadLine, reverseHe
     first.data["program_move"] === data["program_move"] && first.data["rolled_back_deploy"] === data["rolled_back_deploy"] &&
     first.data["target_sha256"] === data["target_sha256"];
   if (expected.kind === "deploy") {
+    // A real provider also signs each admitted write (Kubernetes, GitOps); those rows are not starts.
+    const starts = data["rehearsal"] ? pending
+      : pending.filter(l => l.data["admission"] !== "deploy" && l.data["configuration_sequence"] === undefined);
     return data["end"] === "accepted" && !first.data["data"] &&
-      (data["data"] ? pending.length === 2 && isDeepStrictEqual(pending[1]?.data["data"], data["data"]) : pending.length === 1) &&
+      (data["data"] ? starts.length === 2 && isDeepStrictEqual(starts[1]?.data["data"], data["data"]) : starts.length === 1) &&
       pending.every(l => l.data["program_move"] === data["program_move"] && l.data["target_sha256"] === data["target_sha256"] &&
         isDeepStrictEqual(l.data["program_expectation"], data["program_expectation"]) &&
         isDeepStrictEqual(l.data["program_source"], data["program_source"]) &&
@@ -1897,7 +1913,28 @@ function installationPins(a: Ask, move: string, composite: string, cohort: Insta
 
 /** Read the incident as it stood at reservation. Its former installation is
  * historical. Requiring it to still serve would make a replacement impossible. */
-function priorMiss(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, agreement: OutcomeExpectation, before_move?: string) {
+function recoveryPin(a: Ask, walk: Walk, expectation: string, miss: { miss: string; miss_sha256: string }): RecoveryPin {
+  const builds = programSteps(walk).map(step => {
+    const dir = walk.dirs.get(step.name), target = dir ? productionPolicy(dir).targets.find(t => t.name === a.target) : undefined;
+    if (!target || !step.head) throw new Error(changedOutcome);
+    return { step: step.name, commit: step.head, setup: yesTo(target).setup };
+  });
+  if (!walk.digest) throw new Error(changedOutcome);
+  return { program: a.program, target: a.target, environment: a.environment, composite_sha256: walk.digest,
+    expectation_sha256: expectation, miss: miss.miss, miss_sha256: miss.miss_sha256, builds };
+}
+
+const RECOVERY_OFF = "Production recovery is off, or this goal or the queue is stopped. The replacement deploys and takes back nothing more. Review each service's signed history.";
+/** True once a running replacement lost its switch: nothing further is deployed or taken back. */
+function recoveryOff(a: Ask, walk: Walk): boolean {
+  const miss = walk.predecessor;
+  if (!miss?.recovery_sha256) return false;
+  try { return walk.recovery?.(recoveryPin(a, walk, walk.statement.expectation_sha256!, miss), "on") !== "on"; }
+  catch { return true; }
+}
+
+/** permit: the digest a signed move already carries, when an earlier installation is read back. */
+function priorMiss(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, agreement: OutcomeExpectation, before_move?: string, permit?: string) {
   const observer = agreement.observer, expected = walk.statement.expectation_sha256;
   if (!observer || !expected || observer.target !== a.target || observer.environment !== a.environment ||
       walk.statement.goal_sha256 !== agreement.goal_sha256) throw new Error(changedOutcome);
@@ -1910,11 +1947,18 @@ function priorMiss(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, agr
   if (!pin) return;
   // Cross-release recovery is limited to a new local rehearsal of the same
   // services and policy. A new signature on an unchanged build is insufficient.
-  if (!walk.rehearsal || a.environment === "production" || pin.composite_sha256 === walk.digest ||
+  // Outside a rehearsal, only a permit for this exact build, targets and miss allows it.
+  const allowed = walk.rehearsal ? undefined : permit ?? walk.recovery?.(recoveryPin(a, walk, expected, pin), "check") ?? undefined;
+  if ((walk.rehearsal ? a.environment === "production" : !allowed) || pin.composite_sha256 === walk.digest ||
       pin.release_sha256 === walk.merged?.release || pin.move === before_move) throw new Error(changedOutcome);
   const journal = readShipJournal(root), parent = completed(journal.lines, pin.move);
+  const handoff = (lines: readonly ReadLine[], line: ReadLine) => walk.rehearsal ? completeHandoff(lines, line)
+    : line.data.rehearsal === false && signedHandoff(lines, line);
+  // A permit a signed move already carries was used, even if the Hub's database was put back from before it was.
+  if (!permit && allowed && journal.lines.some(l => (l.data.outcome_predecessor as { recovery_sha256?: unknown } | undefined)?.recovery_sha256 === allowed))
+    throw new Error(changedOutcome);
   if (!journal.complete || !parent || parent.kind !== "program" || parent.target !== a.target ||
-      parent.environment !== a.environment || !completeHandoff(journal.lines, parent) ||
+      parent.environment !== a.environment || !handoff(journal.lines, parent) ||
       parent.data.program !== a.program || parent.data.goal_sha256 !== agreement.goal_sha256 ||
       parent.data.expectation_sha256 !== expected || parent.data.composite_sha256 !== pin.composite_sha256 ||
       parent.data["writer_terminal_sha256"] !== walk.writers?.receipt_sha256 ||
@@ -1927,22 +1971,31 @@ function priorMiss(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, agr
   if (!Array.isArray(moved) || moved.length !== steps.length ||
       !isDeepStrictEqual(parent.data.order, steps.map(s => s.name))) throw new Error(changedOutcome);
   const prior = new Map<string, InstalledMember>(), changed = new Set<string>();
+  const installed = new Map<string, { lines: ReadLine[]; target: Parameters<typeof linesFor>[1]; commit: string }>();
   for (const [i, step] of steps.entries()) {
     const row = moved[i], dir = walk.dirs.get(step.name);
     if (!dir || row?.step !== step.name || row.end !== "accepted" || typeof row.ship !== "string") throw new Error(changedOutcome);
     const old = readShipJournal(recordDir(repoId(dir), env)), child = completed(old.lines, row.ship);
     const target = productionPolicy(dir).targets.find(t => t.name === a.target);
     if (!old.complete || !child || child.kind !== "deploy" || child.target !== a.target || child.environment !== a.environment ||
-        !completeHandoff(old.lines, child) || !child.commit || child.data.program_move !== pin.move || child.data.verified !== true ||
-        !target || target.provider !== "rehearsal" || child.data.target_sha256 !== yesTo(target).setup ||
+        !handoff(old.lines, child) || !child.commit || child.data.program_move !== pin.move || child.data.verified !== true ||
+        !target || (walk.rehearsal && target.provider !== "rehearsal") || child.data.target_sha256 !== yesTo(target).setup ||
         !isDeepStrictEqual(child.data.program_expectation, { goal_sha256: agreement.goal_sha256,
           expectation_sha256: expected, composite_sha256: pin.composite_sha256 })) throw new Error(changedOutcome);
     const name = repoOf(step);
     prior.set(name, installedMember(name, dir, child.commit, child, target));
+    installed.set(name, { lines: old.lines, target, commit: child.commit });
     if (safeGit(dir, ["rev-parse", "--verify", child.commit + "^{tree}"]) !== safeGit(dir, ["rev-parse", "--verify", step.head + "^{tree}"])) changed.add(name);
     else changed.delete(name); // the final serving version matters for a two-step migration
   }
   if (!changed.size) throw new Error(changedOutcome);
+  // Before a production replacement, each moved service must still serve what the missed move installed, or the approved
+  // build: a later release is never overwritten. A signed move that is only read back (permit) is history.
+  if (!walk.rehearsal && !permit) for (const [name, was] of installed) {
+    const now = standings(linesFor(was.lines, was.target)).find(s => s.target === a.target && s.environment === a.environment);
+    // An unfinished, unknown or held release waits for a person before anything goes over it.
+    if (!now || now.state !== "live" || (now.commit !== was.commit && !steps.some(s => repoOf(s) === name && s.head === now.commit))) throw new Error(changedOutcome);
+  }
   // A participating receiver absent from the moved steps must retain the very
   // same installation. Recompute the prior observer's entire installation pin.
   for (const member of walk.statement.workspace?.members ?? []) {
@@ -1951,7 +2004,7 @@ function priorMiss(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, agr
     if (!dir || member.base !== member.head) throw new Error(changedOutcome);
     const log = readShipJournal(recordDir(repoId(dir), env));
     const target = productionPolicy(dir).targets.find(t => t.name === a.target);
-    if (!log.complete || !target || target.provider !== "rehearsal") throw new Error(changedOutcome);
+    if (!log.complete || !target || (walk.rehearsal && target.provider !== "rehearsal")) throw new Error(changedOutcome);
     const still = standings(linesFor(log.lines, target)).find(s => s.target === a.target && s.environment === a.environment);
     const child = still && completed(log.lines, still.deploy);
     if (!child || still?.commit !== member.head || !still.healthy || still.state !== "live") throw new Error(changedOutcome);
@@ -1960,7 +2013,7 @@ function priorMiss(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, agr
   const old = installationPins(a, pin.move, pin.composite_sha256, [...prior.values()],
     typeof parent.data.release_sha256 === "string" ? parent.data.release_sha256 : undefined);
   if (pin.release_sha256 !== old.release_sha256 || pin.installation_sha256 !== old.installation_sha256) throw new Error(changedOutcome);
-  return pin;
+  return allowed ? { ...pin, recovery_sha256: allowed } : pin;
 }
 
 /** A read of a goal must not register a checkout, run a probe or open a
@@ -2087,7 +2140,8 @@ async function measurementContext(home: string, ask: MeasurementAsk, env: NodeJS
     throw new Error(changedOutcome);
   const { id, observation: _state, measurement: _prior, ...agreement } = expected;
   const cohort = measurementInstallation(home, a, walk, env, parent);
-  const previous = () => priorMiss(home, a, walk, env, agreement, a.move);
+  const carried = (parent.data.outcome_predecessor as { recovery_sha256?: unknown } | undefined)?.recovery_sha256;
+  const previous = () => priorMiss(home, a, walk, env, agreement, a.move, typeof carried === "string" ? carried : undefined);
   const predecessor = previous();
   if (!isDeepStrictEqual(parent.data.outcome_predecessor, predecessor)) throw new Error(changedOutcome);
   const { outcomeBoundary } = await import("./business_outcome.ts");
@@ -2167,7 +2221,8 @@ export async function historicalProgramMeasurement(home: string, ask: Measuremen
         (data.release_sha256 !== undefined && boundary.release_sha256 !== data.release_sha256) ||
         notes.some(l => l.data.boundary_sha256 !== boundary.boundary_sha256)) throw unavailable;
     const predecessor = outcomePredecessor(root, { ...boundary, agreement, before_move: ask.move });
-    if (!isDeepStrictEqual(predecessor, data.outcome_predecessor) || !isDeepStrictEqual(predecessor, boundary.predecessor))
+    if (!isDeepStrictEqual(predecessor, withoutPermit(data.outcome_predecessor as OutcomePredecessor | undefined)) ||
+        !isDeepStrictEqual(data.outcome_predecessor, boundary.predecessor))
       throw unavailable;
     // A later reservation may commit to the last miss. Dropping that signed
     // tail must not make this archive appear to end at an earlier success.
@@ -2608,8 +2663,10 @@ export async function planProgram(home: string, request: Omit<Ask, "by">, env: N
 /** Moves every step to the environment in the order of the statement; a step whose build is live there already is left as it is. The first step that does not end
  *  accepted stops the walk. With its new build there, or perhaps there, the steps before it stay; else they are taken back in reverse. */
 export async function deployProgram(homeDir: string, a: Ask, env: NodeJS.ProcessEnv = process.env,
-    writerAuthority?: WriterTerminalAuthority): Promise<ProgramMove> {
-  return forward(homeDir, a, env, await readProgramBuilds(homeDir, a, env, undefined, writerAuthority));
+    writerAuthority?: WriterTerminalAuthority, recovery?: RecoveryAuthority): Promise<ProgramMove> {
+  const walk = await readProgramBuilds(homeDir, a, env, undefined, writerAuthority);
+  walk.recovery = recovery;
+  return forward(homeDir, a, env, walk);
 }
 /** Only an explicitly configured independent observer changes the promotion
  * policy. A target can still be installed to collect its first measurement.
@@ -2783,6 +2840,7 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
   const own = new Map<string, string>(), confirmed = new Map<string, { step: ProgramStep; commit: string }>();
   const applied: ProgramStep[] = [];
   const ready = (reserved?: string): string | null => {
+    if (recoveryOff(a, walk)) return RECOVERY_OFF;
     const writerHold = writerModeHold(a, walk, env);
     if (writerHold) return writerHold;
     const outcome = agreement();
@@ -2872,6 +2930,11 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
       return result(a, walk, { ok: false });
     }
   }
+  // A caller that brings a permit source may only replace a missed outcome with the approved build: never an ordinary release.
+  if (walk.recovery && !walk.predecessor?.recovery_sha256) {
+    walk.refused.push("This release only replaces a missed outcome with an approved build, and no such approval applies.");
+    return result(a, walk, { ok: false });
+  }
   return { steps, own, confirmed, applied, ready, retryPlace };
 }
 
@@ -2960,9 +3023,16 @@ async function forward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, walk: Wa
     }
   }
   const back: ProgramStepMove[] = [];
+  const switchedOff = (): boolean => {
+    if (!recoveryOff(a, walk)) return false;
+    if (!walk.refused.includes(RECOVERY_OFF)) walk.refused.push(RECOVERY_OFF);
+    return true;
+  };
+  if (stopped && switchedOff()) stay = true;
   if (stopped && !stay) {
     const restored = new Map<string, ProgramStep>();
     for (const s of applied.reverse()) {
+      if (switchedOff()) break;
       const r = await undo(s, a, walk, env, own, log, `${stopped.name} did not deploy`);
       back.push(r);
       const denied = log.write(result(a, walk, { ok: false, moved, rolled_back: back }), true);

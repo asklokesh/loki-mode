@@ -201,7 +201,7 @@ const OPEN_OWNER = `kind='goal.owner_attribution' and exists (
     and q.state in ('queued','leased'))`;
 /** Rows that are settings or marks kept as audit rows, and the record of the retention itself: never pruned. */
 // Withdrawals (db/tenancy.ts withdrawConsent) outlive every retention rule: pruning one must never give an earlier consent back.
-const KEPT_ACTIONS = "kind not in ('hub.queue_settings', 'switch.repair_by', 'run.publish_operation', 'authority.boundary', 'tenancy.org.deleted', 'tenancy.history_unreadable', 'queue.goal_closed_unknown', 'tenancy.history_left', 'delivery.merge_asked', 'delivery.merge_withdrawn', 'tenancy.history_moved') and kind not like 'retention.%' and kind not like 'learning.production%' and actor <> 'service:authority'", KEPT_AUDIT = "action not like 'fixture.cleanup%'";
+const KEPT_ACTIONS = "kind not in ('hub.queue_settings', 'switch.repair_by', 'run.publish_operation', 'authority.boundary', 'tenancy.org.deleted', 'tenancy.history_unreadable', 'queue.goal_closed_unknown', 'tenancy.history_left', 'delivery.merge_asked', 'delivery.merge_withdrawn', 'tenancy.history_moved') and kind not like 'retention.%' and kind not like 'learning.production%' and kind not like 'recovery.%' and actor <> 'service:authority'", KEPT_AUDIT = "action not like 'fixture.cleanup%'";
 
 export function getRetention(sqlite: Database, org: string): Retention {
   const rows = sqlite.query("select kind, days from retention where org_id = ?").all(org) as { kind: RetentionKind; days: number }[];

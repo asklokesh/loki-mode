@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 // GOALS: the Hub reads a long goal (a program, `loki start --program`) and acts on it.
 // New file: no route file owns a program. routes/steer.ts owns a direction to one run, routes/control.ts a run's stop and resume. routes/index.ts lists registerPrograms.
 //
@@ -42,7 +43,7 @@ import { completed } from "../../../../../loki-ts/src/ship/environments.ts";
 import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
 import type { localItemPin } from "./queue.ts";
 import { historicalRehearsalWindow, measurementView, outcomeHistory, outcomePredecessor, type OutcomeBoundary, type OutcomeMeasurement, type OutcomeSample, type OutcomeIncident, type AppliedOutcomeEffect, type LocalOutcomeAdapter, type OutcomeRepairEffect, type RehearsalAdjustment } from "../../../../../loki-ts/src/ship/business_outcome.ts";
-import { writerTerminalDigest, type PairedReceiverRead, type WriterTerminalAuthority } from "../../../../../loki-ts/src/ship/program_deploy.ts";
+import { writerTerminalDigest, type PairedReceiverRead, type RecoveryAuthority, type RecoveryPin, type WriterTerminalAuthority } from "../../../../../loki-ts/src/ship/program_deploy.ts";
 import { contractOf } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { PROGRAM_COMPOSITE_SCHEMA, programHolds, workspaceHold, type WorkspaceEvidence } from "../../../../../loki-ts/src/util/composite_seal.ts";
 import { repeatedName } from "../../../../../loki-ts/src/util/receipt_signer.ts";
@@ -50,7 +51,9 @@ import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/red
 import { parseRemote, recordDir, registeredCheckouts, repoId, withGate } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { liveRuns } from "../../../../../loki-ts/src/util/run_control.ts";
 import { readIntentRevisions } from "../../../../../loki-ts/src/util/steer.ts";
-import { consentWithdrawn, startRight, tenantOf } from "../../db/tenancy.ts";
+import { consentWithdrawn, standingNow, startRight, tenantOf } from "../../db/tenancy.ts";
+import { isAgentActor } from "../agent_actor.ts";
+import { deliveryRole, signsAs } from "./ship.ts";
 import { stoppedFor } from "../stopper.ts";
 import type { Db } from "../../db/migrate.ts";
 import { localRepos, queueItems, runs } from "../../db/schema.ts";
@@ -304,8 +307,9 @@ function outcomeRepair(raw: unknown, opened: number, now: number): Rec | null {
 
 function outcomeReplacement(raw: unknown, goal: string, expectation: string, service: string, where: string, now: number): Rec | null {
   const r = object(raw), source = object(r?.source);
-  if (!r || !source || r.scope !== "rehearsal" || r.goal_sha256 !== goal || r.expectation_sha256 !== expectation ||
-      r.target !== service || r.environment !== where || (where !== "preview" && where !== "staging") ||
+  // A rehearsal replaces in preview or staging; a permitted deployment replaces in production.
+  if (!r || !source || r.scope !== (where === "production" ? "deployment" : "rehearsal") || r.goal_sha256 !== goal || r.expectation_sha256 !== expectation ||
+      r.target !== service || r.environment !== where ||
       !shipId(r.move) || !shipId(source.move) || source.move === r.move || !shipId(source.miss) || !digest(source.miss_sha256) ||
       !isoTime(r.deployed_at) || !isoTime(source.opened_at) || r.deployed_at < source.opened_at || Date.parse(r.deployed_at) > now ||
       ![r.composite_sha256, r.release_sha256, r.installation_sha256, r.boundary_sha256,
@@ -454,7 +458,7 @@ export function goalOutcomeView(raw: unknown, goal: string, now = Date.now()): R
         (typeof timing.first_met_at !== "string" || timing.first_met_at > timing.first_restored_at)) return view;
   }
   if (replacement) {
-    if (!timing || source !== "rehearsal" || !["missed_again", "restored"].includes(String(replacement.state)) ||
+    if (!timing || source !== replacement.scope || !["missed_again", "restored"].includes(String(replacement.state)) ||
         replacement.move !== move ||
         replacement.composite_sha256 !== composite_sha256 || replacement.release_sha256 !== release_sha256 ||
         replacement.installation_sha256 !== installation_sha256 || replacement.boundary_sha256 !== boundary_sha256 ||
@@ -2143,6 +2147,171 @@ function productionScope(db: Db, dir: string) {
   const repo = originSlug(dir), org = repo ? tenantOf(db, repo) : null;
   return repo && org ? { repo, org } : undefined;
 }
+// One production replacement after a missed outcome: off per repository until the Hub owner turns it on, one permit for one exact build, target and miss.
+type RecoveryRequest = { pin: RecoveryPin; by: { user: string; label: string }[]; at: string };
+type RecoveryState = { on?: boolean; off?: string; requests?: Record<string, RecoveryRequest>;
+  approval?: { id: string; digest: string; approver: string; at: string } };
+export const recoveryKeys = (org: string, repo: string, program: string) => ({
+  switchKey: historyHash(["loki.production.recovery/1", org, repo]), key: historyHash(["loki.production.recovery/1", org, repo, program]) });
+function recoveryStore(sqlite: Database, key: string) {
+  const raw = retainedText(sqlite, key);
+  if (raw === undefined) return { raw, value: {} as RecoveryState };
+  if (!raw || repeatedName(raw) !== null) return undefined;
+  try { return { raw, value: JSON.parse(raw) as RecoveryState }; } catch { return undefined; }
+}
+function writeRecovery(sqlite: Database, key: string, before: string | undefined, value: RecoveryState) {
+  const next = JSON.stringify(value);
+  return !!(before === undefined
+    ? sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?) on conflict do nothing").run(key, next)
+    : sqlite.query("update queue_operation_keys set start_receipt=? where digest=? and start_receipt=?").run(next, key, before)).changes;
+}
+/** An administrator of the organisation, still of this repository, with nothing withdrawn since. */
+function mayStillApprove(db: Db, org: string, user: string, repo: string, since: string) {
+  const sqlite = db.$client, role = (sqlite.query("select role from memberships where org_id = ? and user_id = ?").get(org, user) as { role: string } | null)?.role;
+  return role === "admin" && !consentWithdrawn(sqlite, org, user, since) && (standingNow(db, org, user).repos?.includes(repo.toLowerCase()) ?? true) &&
+    startRight(db, org, user, [repo]) === "ok";
+}
+/** A person who signed in, never a computer or service token: the rule approveLocalRecovery (ship.ts) uses. */
+function signedInAdmin(db: Db, actor: ReturnType<typeof currentActor>, org: string, repo: string) {
+  if (actor?.kind !== "user" || !actor.userId || actor.role !== "admin" || actor.orgId !== org || !actor.scopes.includes("org:admin") ||
+      !(standingNow(db, org, actor.userId).repos?.includes(repo.toLowerCase()) ?? true)) return false;
+  const signIn = db.$client.query("select name from api_tokens where id = ? and user_id = ? and org_id = ? and revoked_at is null")
+    .get(actor.tokenId, actor.userId, org) as { name: string } | null;
+  return !!signIn && /^signin-(?:(?:invite|link|setup)-)?[a-f0-9]{16}$/.test(signIn.name);
+}
+/** This request comes from the person's own company sign-in. Setup, invite and link sign-ins can be made by whoever holds the owner token. */
+function companySignedIn(db: Db, actor: ReturnType<typeof currentActor>, org: string): boolean {
+  if (actor?.kind !== "user" || !actor.userId || actor.orgId !== org) return false;
+  const signIn = db.$client.query("select name from api_tokens where id = ? and user_id = ? and org_id = ? and revoked_at is null")
+    .get(actor.tokenId, actor.userId, org) as { name: string } | null;
+  return !!signIn && /^signin-[a-f0-9]{16}$/.test(signIn.name) &&
+    !!db.$client.query("select 1 from identities where org_id = ? and user_id = ? and active = 1 and subject is not null").get(org, actor.userId);
+}
+const COMPANY_ONLY = "Sign in through your company's sign-in to approve or start a production release. Setup, invite and sign-in links do not count. " +
+  "If nobody here can, an administrator sets up the company sign-in in the access settings first.";
+/** Why this administrator may not approve this request, or null. An account made or raised for the approval is refused as far as the Hub recorded it.
+ * The route also requires a company sign-in; a Hub owner who controls that provider or the database can still act for both people. */
+function approverRefusal(db: Db, org: string, user: string, request: RecoveryRequest): string | null {
+  const sqlite = db.$client;
+  if (request.by.some((r) => r.user === user)) return "The person who asked for the release cannot approve it.";
+  const member = sqlite.query("select created_at from memberships where org_id = ? and user_id = ?").get(org, user) as { created_at: string } | null;
+  if (!member || !(member.created_at < request.at) ||
+      sqlite.query("select 1 from actions where org_id = ? and target = ? and kind in ('member.set', 'recovery.role') and result = 'ok' and ts >= ? limit 1").get(org, user, request.at))
+    return "Your membership or role is newer than this request.";
+  const linked = (used: string, by: string) => sqlite.query("select 1 from org_invites where org_id = ? and used_by = ? and invited_by = ? limit 1").get(org, used, by);
+  if (request.by.some((r) => linked(user, r.label) || linked(r.user, `user:${user}@${org}`)))
+    return "A sign-in link connects you with the person asking for the release: one of you issued the link the other used.";
+  return null;
+}
+/** What the delivery engine asks. asked() is the digest of a request this call recorded because no permit covers it. */
+export function recoveryAuthority(db: Db, o: { org: string; repo: string; program: string; user: string; label: string }) {
+  const sqlite = db.$client, { key, switchKey } = recoveryKeys(o.org, o.repo, o.program);
+  let asked: string | undefined, held = false;
+  const authority: RecoveryAuthority = (pin, step) => sqlite.transaction(() => {
+    const now = recoveryStore(sqlite, key), on = recoveryStore(sqlite, switchKey);
+    // A stopped goal or a halted queue releases nothing, and keeps the permit unused.
+    if (!now || !on?.value.on || stoppedFor(sqlite, { org: o.org, goal: o.program }) || queueSettings(sqlite).halted) return null;
+    if (step === "on") return "on"; // asked while a replacement runs, after its permit is spent
+    const digest = historyHash(pin), permit = now.value.approval, request = now.value.requests?.[digest];
+    // An approval given before the switch was last turned off is void.
+    const standing = !!permit && !!request && permit.digest === digest && permit.at > (on.value.off ?? "") &&
+      !retainedText(sqlite, historyHash(["loki.production.recovery.spent/1", permit.id])) &&
+      mayStillApprove(db, o.org, permit.approver, o.repo, permit.at) && !approverRefusal(db, o.org, permit.approver, request);
+    // Whoever releases is held to the same separation from the approver as whoever asked.
+    const usable = standing && permit!.approver !== o.user &&
+      !approverRefusal(db, o.org, permit!.approver, { ...request!, by: [...request!.by, { user: o.user, label: o.label }] });
+    if (!usable) {
+      // This caller alone cannot use a standing approval: they are not recorded as asking, so another person still can.
+      if (standing) held = true;
+      // Remembered per build, so another request never erases a waiting approval or an earlier requester.
+      else if (step === "check") {
+        const by = request?.by ?? [];
+        const next = { pin, at: request?.at ?? new Date().toISOString(),
+          by: by.some((r) => r.user === o.user) ? by : [...by, { user: o.user, label: o.label }] };
+        if (writeRecovery(sqlite, key, now.raw, { ...now.value, requests: { ...now.value.requests, [digest]: next } })) asked = digest;
+      }
+      return null;
+    }
+    const value = historyHash([permit.id, digest, permit.approver]);
+    if (step === "spend") {
+      const { approval: _used, ...rest } = now.value;
+      if (!sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?) on conflict do nothing")
+          .run(historyHash(["loki.production.recovery.spent/1", permit.id]), value).changes || !writeRecovery(sqlite, key, now.raw, rest)) return null;
+      recordAction(sqlite, { org: o.org, kind: "recovery.spend", target: "program-" + o.program, result: digest,
+        detail: JSON.stringify({ permit: permit.id, approver: permit.approver, requester: o.user }) });
+    }
+    return value;
+  }).immediate();
+  return { authority, asked: () => asked, held: () => held };
+}
+
+async function productionRecovery(ctx: RouteCtx, sqlite: Database, c: Context, input: Rec | null | undefined) {
+  c.header("Cache-Control", "no-store");
+  const no = (error: string, status: 400 | 403 | 409 = 409) => c.json({ code: "production_recovery_unavailable", error }, status);
+  const actor = currentActor(), may = deliveryRole();
+  const owner = actor?.kind === "owner", act = input === null ? null : input?.act;
+  // A person only. The Hub owner reads and sets the switch; the machine account cannot be told apart from a requester, so it never approves or releases.
+  if (!ctx.tenancy || !ctx.queue || ctx.far || process.env.LOKI_E10_STAGE || !actor || !(owner ? act === null || act === "switch" : actor.kind === "user" && !!actor.userId) ||
+      isAgentActor(actor) || !may.person || !ctx.peerIsLoopback(c) || !isLoopbackHost(c.req.header("host")) || !sameOrigin(c) || (input !== null && !ctx.local(c)))
+    return no("A signed-in person on this Hub's machine can do this.", 403);
+  const user = actor.kind === "user" ? actor.userId! : "owner", program = c.req.param("id") ?? "";
+  if (!ID.test(program) || act === undefined || (act !== null && act !== "switch" && act !== "allow" && act !== "deploy"))
+    return no("Name one recovery decision.", 400);
+  try {
+    const found = locate(ctx.db, ctx.repoDir, program, c.req.query("repo") || undefined);
+    if ("error" in found || !found.complete) return no("The original goal could not be confirmed.");
+    const dir = realpathSync(found.dir), scope = productionScope(ctx.db, dir);
+    if (!scope || (actor.kind !== "owner" && (scope.org !== (actor as { orgId: string }).orgId ||
+        ((actor as { repos: string[] | null }).repos?.includes(scope.repo.toLowerCase()) === false))))
+      return no("This repository is not in your organisation or your access.", 403);
+    const { switchKey, key } = recoveryKeys(scope.org, scope.repo, program);
+    const toggle = recoveryStore(sqlite, switchKey), store = recoveryStore(sqlite, key);
+    if (!toggle || !store) return no("The saved recovery record could not be read.");
+    const record = (kind: string, result: string) => recordAction(sqlite, { org: scope.org, kind, target: "program-" + program, result });
+    if (act === null) return c.json({ program, environment: "production", on: !!toggle.value.on,
+      requests: Object.entries(store.value.requests ?? {}).map(([digest, r]) => ({ digest, ...r })),
+      approval: store.value.approval && store.value.approval.at > (toggle.value.off ?? "") ? store.value.approval : null });
+    if (act === "switch" && input!.on === true && !owner) return no("Only the Hub owner can turn production recovery on.", 403);
+    if (((act === "switch" && !owner) || act === "allow") && (!may.admin || !signedInAdmin(ctx.db, actor, scope.org, scope.repo)))
+      return no("Only an administrator who signed in can decide this. A computer or service token cannot.", 403);
+    if (act === "switch") {
+      if (typeof input!.on !== "boolean") return no("Say on or off.", 400);
+      return sqlite.transaction(() => {
+        const off = input!.on ? toggle.value.off : new Date().toISOString();
+        if (!writeRecovery(sqlite, switchKey, toggle.raw, { on: input!.on as boolean, ...(off ? { off } : {}) })) return no("The setting changed. Review it again.");
+        record("recovery.switch", input!.on ? "on" : "off");
+        return c.json({ on: input!.on });
+      }).immediate();
+    }
+    if (!toggle.value.on) return no("Production recovery is off for this repository. The Hub owner can turn it on.");
+    if (act === "allow") {
+      const digest = String(input!.digest), request = store.value.requests?.[digest];
+      if (!request) return no("The request changed. Review the build again.");
+      if (!companySignedIn(ctx.db, actor, scope.org)) return no(COMPANY_ONLY, 403);
+      return sqlite.transaction(() => {
+        if (!recoveryStore(sqlite, switchKey)?.value.on) return no("Production recovery was turned off. Nothing was approved.");
+        const at = new Date().toISOString();
+        const refused = approverRefusal(ctx.db, scope.org, user, request);
+        if (refused || !mayStillApprove(ctx.db, scope.org, user, scope.repo, at)) return no(refused ?? "Approving needs an administrator of this repository's organisation.", 403);
+        if (!writeRecovery(sqlite, key, store.raw, { ...store.value, approval: { id: randomUUID(), digest, approver: user, at } }))
+          return no("The request changed. Review the build again.");
+        record("recovery.allow", digest);
+        return c.json({ approved: digest });
+      }).immediate();
+    }
+    const by = signsAs();
+    const { composite_sha256, target } = input!;
+    if (!may.act || !by || typeof composite_sha256 !== "string" || typeof target !== "string") return no("Starting a release needs the right to start work here.", 403);
+    if (!companySignedIn(ctx.db, actor, scope.org)) return no(COMPANY_ONLY, 403);
+    const { authority, asked, held } = recoveryAuthority(ctx.db, { org: scope.org, repo: scope.repo, program, user, label: actorLabel() });
+    const { deployProgram } = await import("../../../../../loki-ts/src/ship/program_deploy.ts");
+    const moved = await deployProgram(dir, { program, composite_sha256, target, environment: "production", by }, childEnv(), undefined, authority);
+    if (held()) return no("You cannot start this release under the waiting approval. Another person must start it.");
+    if (asked()) return c.json({ waiting: "approval", digest: asked(), refused: moved.refused }, 409);
+    return c.json({ ok: moved.ok, move_id: moved.move_id ?? null, refused: moved.refused }, moved.ok ? 200 : 409);
+  } catch { return no("The release could not be confirmed. Read the signed history before trying again."); }
+}
+
 function productionStore(sqlite: Database, key: string) {
   const raw = retainedText(sqlite, key);
   if (raw === undefined) return { raw, value: { authorized: [], examples: [] } as ProductionLearning };
@@ -2421,6 +2590,11 @@ function mountWriterDelivery(ctx: RouteCtx) {
         "The local rehearsal policy or its signed history could not be confirmed.");
     }
   };
+  act.get("/v1/programs/:id/recovery", c => productionRecovery(ctx, sqlite, c, null));
+  act.post("/v1/programs/:id/recovery", async c => {
+    const body = await c.req.json().catch(() => undefined) as Rec | undefined;
+    return productionRecovery(ctx, sqlite, c, body && typeof body === "object" && !Array.isArray(body) ? body : undefined);
+  });
   act.get("/v1/programs/:id/plan-delivery", c => c.req.query("environment") === "production"
     ? productionLearning(ctx, sqlite, c, null) : route(c, "plan"));
   act.post("/v1/programs/:id/rehearse", c => route(c, "rehearse"));

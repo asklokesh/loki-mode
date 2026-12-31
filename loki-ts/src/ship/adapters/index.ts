@@ -56,7 +56,8 @@ export function providerLimits(cwd: string): string[] {
     const limits = [
       signs?.image_signer ? "" : "no one signed image moves through the environments",
       t.provider === "rehearsal" ? "it is a simulation" : "Loki does not read the bytes that serve a request",
-      undoes ? "" : "a failed deploy is not taken back by itself",
+      undoes ? "" : t.provider === "local" || (t.provider === "command" && t.command?.serving?.length)
+        ? "a failed deploy is not taken back by itself until a named person runs loki deploy recovery --on" : "a failed deploy is not taken back by itself",
       t.database && t.database.provider !== "rehearsal" ? "a schema write with an unknown outcome is held for a person" : "",
     ].filter(Boolean);
     return `${t.name} (${t.provider}${t.database ? `, database ${t.database.provider}` : ""}): ${limits.join("; ")}`;

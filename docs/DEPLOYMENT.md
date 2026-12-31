@@ -567,6 +567,33 @@ A signed receipt can close only its matching item. The Hub reserves the
 account and receipt digest in the same transaction. The exporter must report
 actual settled funds. This check cannot detect omissions by that trusted source.
 
+**Replacing a missed production release**
+
+This is off for each repository until the Hub owner turns it on. No Hub screen offers it: use the API, from the Hub's
+own machine. `<id>` is the goal's program id; add `?repo=<path>` when the Hub serves more than one repository. Send
+`Authorization: Bearer <token>` and `Content-Type: application/json`. A person's token is the one their browser keeps
+after the company sign-in (local storage, `loki-control-token`). The owner's is the Hub's own token.
+
+| Who | Request | Body |
+| --- | --- | --- |
+| Hub owner | `POST /v1/programs/<id>/recovery` | `{"act":"switch","on":true}` |
+| Person who releases | `POST /v1/programs/<id>/recovery` | `{"act":"deploy","composite_sha256":"<digest>","target":"<name>"}` |
+| Administrator | `GET /v1/programs/<id>/recovery` | none: lists the waiting requests and their builds |
+| Administrator | `POST /v1/programs/<id>/recovery` | `{"act":"allow","digest":"<request digest>"}` |
+
+The first `deploy` answers 409 with `"waiting":"approval"` and the request digest. After the approval, a person who is
+not the approver sends the same `deploy` again. The approval is for that exact build, target and missed outcome, is used
+once, and is refused when a moved service is not live on the missed release or on the approved build. A result that is
+unknown stops there; nothing is retried. `{"act":"switch","on":false}` (the owner or an administrator) voids a waiting
+approval. A replacement that is already running then deploys and takes back nothing more; a service step that is already
+under way still follows that target's ordinary failed-release handling. Releases from merged pull requests and protected
+writer groups run as rehearsals only, so neither can replace a production release.
+
+Both the person who releases and the approver must be signed in through the company's sign-in. Setup, invite and
+sign-in links and connected computers are refused, so a Hub without company sign-in cannot use this. The separation is
+between Hub accounts. The Hub owner controls the sign-in settings and the database, so a determined owner can still act
+for both people: treat the owner as able to release to production.
+
 **Automatic recovery after a lost reply**
 
 If the adapter records a charge but the worker never gets the reply, do not
@@ -2124,18 +2151,23 @@ Read this before choosing a `provider`. No provider reads the bytes that serve a
 | `kubernetes` | with `image_signer` | the admitted pod template, image reference and rollout | yes |
 | `gitops` | with `image_signer` | the configuration commit in Git, not what the controller applied | no |
 | `pipeline` | with `image_signer` | the workflow run and its jobs | only with `guarded_rollback: true` |
-| `command` | no | the commit its `serving` command prints; without one, only whether a health command or the address answers | no |
+| `command` | no | the commit its `serving` command prints; without one, only whether a health command or the address answers | with a `serving` command, once a named person turns recovery on |
 | `cli` | no | the signed build record at the target's address, when it serves one; else only whether the address answers | no |
-| `local` | no | the process it recorded, whether that process holds the port, and the health address | no |
+| `local` | no | the process it recorded, whether that process holds the port, and the health address | once a named person turns recovery on |
 | `rehearsal` | no | its own simulated files | yes, in the simulation |
 
 Where the last column says no, Loki records the environment as held or unconfirmed and a person decides whether to run `loki deploy rollback`. With a `database` of `postgres` or `neon`, a schema write whose outcome is unknown is held and never run again. A write with no recorded result can be closed by a named approver (see Schema changes).
 
-**See what serves.** `serving` asks the target and changes nothing:
+**See what serves, and turn automatic recovery on.** `serving` asks the target and changes nothing. `recovery` is off until a named approver turns it on:
 
 ```bash
 loki deploy serving --target web --environment staging
+loki deploy recovery --target web --environment staging --on --by Dana
 ```
+
+It is for a `local` target, or a `command` target with a `serving` command. Before a take-back the target must confirm the build it replaces. With a
+database, the take-back also reverses the release's applied migrations, by down migration or snapshot restore, without asking again. So on a production
+target with a database, the person must be an approver of the target and of `production-data`. Changing the target's settings ends the permission.
 
 **One approval for a deployment with multiple database changes**
 

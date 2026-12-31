@@ -9,6 +9,7 @@ import { parseRemote, withGate } from "../util/repo_record.ts";
 import { appendShip, isEnvironment, newShipId, personOf, readShipJournal, sessionProblem, shipFile, type Environment, type ReadLine } from "./ledger.ts";
 
 export interface OutcomePredecessor {
+  recovery_sha256?: string;
   move: string; boundary_sha256: string; installation_sha256: string;
   composite_sha256: string; release_sha256: string; miss: string; miss_sha256: string; opened_at: string;
 }
@@ -20,6 +21,12 @@ interface OutcomeSite {
   observer: string; max_age_s: number;
   predecessor?: OutcomePredecessor;
 }
+/** A predecessor as the journal gives it, without the one-use permit a production replacement adds. */
+export const withoutPermit = (p: OutcomePredecessor | undefined): OutcomePredecessor | undefined => {
+  if (!p) return p;
+  const { recovery_sha256: _permit, ...rest } = p;
+  return rest;
+};
 export interface OutcomeBoundary extends OutcomeSite {
   expectation: OutcomeExpectation;
   boundary_sha256: string;
@@ -58,8 +65,10 @@ export function outcomeBoundary(site: OutcomeSite, input: OutcomeExpectation): O
     throw new Error("The observer or destination differs from the agreement.");
   const deployed = instant(site.deployed_at);
   const prior = site.predecessor;
-  if (prior !== undefined && (!prior || site.scope !== "rehearsal" || site.environment === "production" ||
-      Object.keys(prior).length !== 8 || !id(prior.move) || prior.move === site.move || !id(prior.miss) ||
+  // A replacement outside a rehearsal carries the digest of the one-use permit that allowed it.
+  const permitted = !!prior && site.scope === "deployment" && digest(prior.recovery_sha256);
+  if (prior !== undefined && (!prior || !(permitted || (site.scope === "rehearsal" && site.environment !== "production" && prior.recovery_sha256 === undefined)) ||
+      Object.keys(prior).length !== (permitted ? 9 : 8) || !id(prior.move) || prior.move === site.move || !id(prior.miss) ||
       ![prior.boundary_sha256, prior.installation_sha256, prior.composite_sha256, prior.release_sha256, prior.miss_sha256].every(digest) ||
       prior.installation_sha256 === site.installation_sha256 || instant(prior.opened_at) > deployed))
     throw new Error("The preceding incident does not match this installation.");
@@ -69,7 +78,7 @@ export function outcomeBoundary(site: OutcomeSite, input: OutcomeExpectation): O
     site.goal_sha256, site.expectation_sha256, site.composite_sha256, site.release_sha256,
     site.installation_sha256, site.move, site.target, site.environment, site.deployed_at, site.observer, site.max_age_s,
     ...(prior ? [prior.move, prior.boundary_sha256, prior.installation_sha256, prior.composite_sha256,
-      prior.release_sha256, prior.miss, prior.miss_sha256, prior.opened_at] : [])]));
+      prior.release_sha256, prior.miss, prior.miss_sha256, prior.opened_at, ...(prior.recovery_sha256 ? [prior.recovery_sha256] : [])] : [])]));
   return { scope: site.scope, repository: site.repository, goal_sha256: site.goal_sha256,
     expectation_sha256: site.expectation_sha256, composite_sha256: site.composite_sha256,
     release_sha256: site.release_sha256, installation_sha256: site.installation_sha256, move: site.move,
@@ -176,7 +185,7 @@ export interface OutcomeIncident {
 }
 export interface OutcomeReplacement {
   source: OutcomePredecessor;
-  scope: "rehearsal"; goal_sha256: string; expectation_sha256: string;
+  scope: "rehearsal" | "deployment"; goal_sha256: string; expectation_sha256: string;
   move: string; composite_sha256: string; release_sha256: string; installation_sha256: string; boundary_sha256: string;
   target: string; environment: Environment; deployed_at: string;
   state: "awaiting_reference" | "awaiting_observation" | "missed_again" | "restored";
@@ -444,7 +453,7 @@ export function outcomePredecessor(root: string, site: Pick<OutcomeSite, "scope"
   // Window and note rows alone cannot establish an authorized adjustment.
   const prefix = all.slice(0, stop);
   for (const boundary of groups.values()) {
-    if (!isDeepStrictEqual(boundary.predecessor, unresolved))
+    if (!isDeepStrictEqual(withoutPermit(boundary.predecessor), unresolved))
       throw new Error("The replacement history lost a missed outcome.");
     const { rows, hold, effect } = timeline(root, boundary, prefix);
     if (hold && !effect) throw new Error("Reconcile the original adjustment before replacing the installation.");
@@ -782,7 +791,7 @@ export function measurementView(root: string, boundary: OutcomeBoundary, goalOpe
     ({ record, reported_at, reference, by, ...(allowed_by ? { allowed_by } : {}) });
   const source = boundary.predecessor;
   const replacement: OutcomeReplacement | undefined = source && {
-    source, scope: "rehearsal", goal_sha256: boundary.goal_sha256, expectation_sha256: boundary.expectation_sha256,
+    source, scope: boundary.scope === "deployment" ? "deployment" : "rehearsal", goal_sha256: boundary.goal_sha256, expectation_sha256: boundary.expectation_sha256,
     move: boundary.move, composite_sha256: boundary.composite_sha256, release_sha256: boundary.release_sha256,
     target: boundary.target, environment: boundary.environment, deployed_at: boundary.deployed_at,
     installation_sha256: boundary.installation_sha256, boundary_sha256: boundary.boundary_sha256,
