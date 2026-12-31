@@ -20,7 +20,7 @@ import type { Db } from "../db/migrate.ts";
 import { holdsOf, tenantOf } from "../db/tenancy.ts";
 import { currentActor } from "./actor.ts";
 import { changes, events, localRepos, orgs, projectRepos, runs, scorecards, teamRepos, teams } from "../db/schema.ts";
-import { readResult } from "./integrity.ts";
+import { endSealSeq, readResult, SEAL_TYPES } from "./integrity.ts";
 import { ruleOf, type Rule } from "./routes/stats.ts";
 import { titleOf } from "./runs.ts";
 import { shownOf } from "./result_lines.ts";
@@ -125,6 +125,36 @@ const standingOf = (g: GoalView): Standing => ({
 function titlesOf(db: Db, want: ReadonlySet<string>): Map<string, string | null> {
   const out = new Map<string, string | null>();
   for (const x of db.select({ s: events.sourceId, r: events.runId, d: events.data }).from(events).where(and(eq(events.type, "stage.completed"), eq(events.stage, "intake"))).all()) { const k = `${x.s}/${x.r}`; if (want.has(k) && !out.has(k)) out.set(k, titleOf(x.d as Record<string, unknown>)); }
+  return out;
+}
+
+/** The checks each of these runs executed, by run key: for every check name the folders it ran in. A check recorded not_run did not execute. Lines after the run's
+ *  end seal are not read. A run with no recorded check list is absent from the answer: its set is unknown, not empty. */
+export function checkSetsOf(db: Db, keys: readonly { source: string; run: string }[]): Map<string, Map<string, Set<string>>> {
+  const want = new Set(keys.map((k) => `${k.source}/${k.run}`)), ids = [...new Set(keys.map((k) => k.run))];
+  const lines = new Map<string, { seq: number; type: string; stage: string | null; data: Record<string, unknown> }[]>();
+  for (const part of chunk(ids)) {
+    const found = db.select({ s: events.sourceId, r: events.runId, seq: events.seq, type: events.type, stage: events.stage, data: events.data }).from(events)
+      .where(and(inArray(events.runId, part), inArray(events.type, [...SEAL_TYPES, "stage.completed", "stage.failed"]))).orderBy(events.seq).all();
+    for (const e of found) {
+      const k = `${e.s}/${e.r}`;
+      if (want.has(k)) (lines.get(k) ?? lines.set(k, []).get(k)!).push({ seq: e.seq, type: e.type, stage: e.stage, data: (e.data ?? {}) as Record<string, unknown> });
+    }
+  }
+  const out = new Map<string, Map<string, Set<string>>>();
+  for (const [k, evs] of lines) {
+    const seals = evs.filter((e) => (SEAL_TYPES as readonly string[]).includes(e.type)).map((e) => ({ v: 1 as const, ts: "", run: "", ...e }));
+    const upTo = endSealSeq(seals as Parameters<typeof endSealSeq>[0]);
+    for (const e of evs) {
+      const checks = e.data["checks"];
+      if ((e.stage !== "verify" && e.stage !== "deep") || (upTo !== null && e.seq > upTo) || !Array.isArray(checks)) continue;
+      const set = out.get(k) ?? out.set(k, new Map()).get(k)!;
+      for (const c of checks as { name?: unknown; cwd?: unknown; result?: unknown }[]) {
+        if (typeof c?.name !== "string" || c.result === "not_run") continue;
+        (set.get(c.name) ?? set.set(c.name, new Set()).get(c.name)!).add(typeof c.cwd === "string" ? c.cwd : "");
+      }
+    }
+  }
   return out;
 }
 

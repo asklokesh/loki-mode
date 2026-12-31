@@ -1,0 +1,20 @@
+{
+  "id": "google-calendar",
+  "title": "Google Calendar",
+  "address": "https://calendarmcp.googleapis.com/mcp/v1",
+  "fields": [],
+  "client": [
+    "pasted"
+  ],
+  "issuer": "https://accounts.google.com",
+  "key": null,
+  "read_only": null,
+  "unattended": {
+    "how": "as_person",
+    "say": "Runs act as the person who signed in, while that sign-in lasts."
+  },
+  "approve": "A Google Workspace administrator registers an OAuth client for your organization and allows it to use Google Calendar.",
+  "notes": [
+    "Not checked against the vendor's own service."
+  ]
+}

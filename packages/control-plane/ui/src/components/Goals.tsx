@@ -13,6 +13,9 @@ import { withWorkReturn } from "../lib/nav";
 import { href, useHash, useRoute, withQuery } from "../lib/router";
 import { LocalLearningLink, ProductionLearning, protectedLearningPin, receiverLearningPin, SavedExamples } from "./Learning";
 import { GitHubCard } from "./GitHubCard";
+import { GoalAgreement } from "./Agreement";
+import { StopEffects } from "./StopEffects";
+import type { Agreement as StartAgreement } from "../../../../../loki-ts/src/plan/agreement_standing";
 import { CloseWithoutReplay } from "./Home";
 import { RepoDoor } from "./AppDoor";
 import { ActionHold, Button, Checkbox, ConfirmDialog, CopyButton, Dialog, Fold, PageHead, Radio, Select, TextArea, TextField } from "./Controls";
@@ -89,6 +92,7 @@ type WorkspaceChecks = { checked: false; held: string } | {
     service?: string; change?: "expand" | "update" | "retire"; without?: string; exit: number; result: "assertion" | "pass" | "unknown"; commits: Record<string, string> }[];
 };
 export interface Goal {
+  start_agreement?: StartAgreement | null; start_agreement_state?: "recorded" | "none" | "unavailable";
   outcome_required?: GoalRow["outcome_required"];
   outcome_finish?: GoalRow["outcome_finish"];
   saved_examples?: LearningExample[] | null;
@@ -1132,7 +1136,7 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
           error={over ? `That is ${n} characters. Shorten it to ${STEER_MAX} to send it.` : undefined} help="Read before the next round of parts." />
         <div className="lk-line"><Button type="submit" disabled={busy || over || !text.trim()}>Send</Button><Button kind="harm" icon="pause" disabled={busy} onClick={() => { setMsg(null); setAsking(true); }}>Stop</Button>{mayStop && g.parts.some((q) => q.where) ? <Button kind="harm" icon="stop" disabled={busy} onClick={() => setStopping(true)}>Stop on every runner</Button> : null}</div>
       </form>
-      {asking ? <ConfirmDialog title="Stop this goal?" say="No new part starts. A part that is running finishes its own work first." verb="Stop the goal" busy={busy} onClose={() => setAsking(false)} onConfirm={() => void act(async () => { onStop((await post(g, "stop", {})).effect ?? ""); return null; })} /> : null}
+      {asking ? <ConfirmDialog title="Stop this goal?" say="No new part starts. A part that is running finishes its own work first." verb="Stop the goal" busy={busy} onClose={() => setAsking(false)} onConfirm={() => void act(async () => { onStop((await post(g, "stop", {})).effect ?? ""); return null; })}><StopEffects programId={g.program_id} repo={g.repo} /></ConfirmDialog> : null}
       {stopping ? <Suspense fallback={null}><StopDialog scope={{ kind: "goal", target: g.program_id, name: g.goal }} onClose={() => setStopping(false)} /></Suspense> : null}
       {msg ? <Told t={msg.t} bad={msg.bad} /> : null}
     </Sect>
@@ -2216,6 +2220,7 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
         {!rest ? null : rest.length > 700 ? <details><summary className="lk-tap">The whole goal</summary><p className="lk-text">{whole}</p></details> : <Sect title="The goal" id="goal-text"><p className="lk-text">{rest}</p></Sect>}
         <Sect title="Result" id="goal-result"><p role="status">{refreshing ? "The current worker result is unconfirmed." : sentenceOf(g)}</p></Sect>
         <Sect title="What to do now" id="goal-next">{next}</Sect>
+        <GoalAgreement agreement={g.start_agreement} status={g.start_agreement_state} now={outcomeNow ?? Date.now()} />
         {g.ledger || sections.length > 3 ? <GoalEvidence sections={sections} /> : null}
         <CustomerOutcome goal={g} current={outcomeCurrent} now={outcomeNow} refresh={acts.onActed} assignmentOwner={assignmentOwner} canReviewLocal={!!rehearsal && outcomeCurrent} />
         {g.outcome_finish?.last ? <p className="lk-f2 lk-long" data-testid="goal-last-reading">{outcomeReading(g.outcome_finish)}</p> : null}

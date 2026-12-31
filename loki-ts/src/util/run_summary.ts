@@ -69,10 +69,16 @@ export async function dashboardLink(repoDir: string, runId: string, env: NodeJS.
   } catch { return null; }
 }
 
-/** The run's own head: its kept loki/<runId> branch (the checkout is back on the start branch), else HEAD. */
+/** The run's own head: its kept loki/<runId> branch (the checkout is back on the start branch), else the head its
+ *  branch.json recorded (the branch is deleted once pushed), else HEAD. */
 export function runHead(repoDir: string, runId: string): string {
+  if (!/^e10-[A-Za-z0-9-]+$/.test(runId)) return "HEAD";
+  const has = (r: string): boolean => { try { return !!safeGit(repoDir, ["rev-parse", "--verify", "-q", `${r}^{commit}`]).trim(); } catch { return false; } };
   const ref = `refs/heads/loki/${runId}`;
-  try { return /^e10-[A-Za-z0-9-]+$/.test(runId) && safeGit(repoDir, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]).trim() ? ref : "HEAD"; } catch { return "HEAD"; }
+  if (has(ref)) return ref;
+  const rec = readJson(join(repoDir, ".loki", "runs", runId, "branch.json")) as { branch?: unknown; head_sha?: unknown } | null;
+  const sha = rec?.branch === `loki/${runId}` ? String(rec.head_sha ?? "") : "";
+  return /^[0-9a-f]{40,64}$/.test(sha) && has(sha) ? sha : "HEAD";
 }
 
 /** Best-effort diff stat of the run range; null when git cannot answer. */
@@ -252,9 +258,11 @@ export function renderHandoff(i: HandoffInput): string {
   return `${L.join("\n")}\n`;
 }
 const hunkSummary = (diff: string): HandoffHunk[] => {
-  const out: HandoffHunk[] = []; let file = "", cur: HandoffHunk | null = null;
+  const out: HandoffHunk[] = []; let file = "", old = "", cur: HandoffHunk | null = null;
   for (const l of diff.split("\n")) {
-    if (l.startsWith("+++ b/")) file = l.slice(6);
+    if (l.startsWith("--- a/")) old = l.slice(6).replace(/\t$/, "");
+    else if (l === "+++ /dev/null") file = old; // a deleted file has no "+++ b/" line
+    else if (l.startsWith("+++ b/")) file = l.slice(6).replace(/\t$/, "");
     else if (l.startsWith("@@")) { const m = /\+(\d+)/.exec(l); cur = { file, line: Number(m?.[1] ?? 0), added: 0, removed: 0, summary: clip(l.replace(/^@@[^@]*@@\s*/, ""), 60) }; out.push(cur); }
     else if (cur && l.startsWith("+") && !l.startsWith("+++")) { cur.added++; if (!cur.summary) cur.summary = clip(l.slice(1), 60); }
     else if (cur && l.startsWith("-") && !l.startsWith("---")) cur.removed++;
@@ -297,7 +305,7 @@ export function composeHandoff(f: HandoffFacts): HandoffInput {
     } catch { /* absent or unreadable stays not recorded */ }
   }
   let hunks: HandoffHunk[] = [];
-  if (f.baseSha) { try { hunks = hunkSummary(safeGit(f.repoDir, ["diff", "--unified=0", `${f.baseSha}..HEAD`, "--", ".", ":(exclude).loki"], { maxBuffer: 8 << 20 })); } catch { /* diff unavailable */ } }
+  if (f.baseSha) { try { hunks = hunkSummary(safeGit(f.repoDir, ["diff", "--unified=0", `${f.baseSha}..${runHead(f.repoDir, f.runId)}`, "--", ".", ":(exclude).loki"], { maxBuffer: 8 << 20 })); } catch { /* diff unavailable */ } }
   const failed = f.events.filter((e) => e.type === "stage.failed").map((e) => `${e.stage} failed: ${String(e.data.reason ?? "no reason recorded")}`);
   return {
     task: f.task ?? String(done("intake").task ?? "").split("\n").find((l) => l.trim()) ?? "", outcome: f.outcome, reason: f.reason, runId: f.runId, branch: typeof started.branch === "string" && !(f.stats?.files === 0 && !branchExists(f.repoDir, started.branch)) ? started.branch : null,

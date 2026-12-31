@@ -89,4 +89,96 @@ gone="$(cd "$ROOT" && git ls-files tools/index-codebase.py tools/token-guard.py 
 first_bad=""; for f in ship/pipeline.ts ship/adapters/host_cli.ts; do bun -e 'await import(process.argv[1])' "$ROOT/loki-ts/src/$f" >/dev/null 2>&1 </dev/null || first_bad="$first_bad $f"; done
 [ -z "$first_bad" ] && ok "the deploy pipeline and the host tools each load on their own" || bad "cannot be loaded first (an import circle):$first_bad"
 
+# ---- The Magic Modules Python package behind `loki magic` (stand-in model, no model runs) ----
+echo "TEST: magic generate, update, spec and debate"
+mkdir -p "$T/magic-py/bin" "$T/magic-py/proj"
+printf '#!/bin/sh\necho "quota exceeded"\nexit 1\n' > "$T/magic-py/bin/claude"; chmod +x "$T/magic-py/bin/claude"
+cat > "$T/magic-py/drive.py" <<'PY'
+import os, sys
+from pathlib import Path
+root, work = sys.argv[1], Path(sys.argv[2])
+sys.path.insert(0, root)
+os.environ.pop("LOKI_PROVIDER", None)
+from magic.core import generator as G, spec as S, debate as D
+from magic.core.freshness import needs_regen
+
+def leg(label, fn):
+    try:
+        print(("PASS " if fn() else "FAIL ") + label)
+    except Exception as exc:
+        print(f"FAIL {label}: {type(exc).__name__}: {exc}"[:300])
+
+def raises(kind, fn):
+    try:
+        fn()
+    except kind:
+        return True
+    return False
+
+proj = work / "proj"
+specs, gen = proj / ".loki/magic/specs", proj / ".loki/magic/generated"
+specs.mkdir(parents=True)
+card, react, wc = specs / "Card.md", gen / "react/Card.tsx", gen / "webcomponent/Card.js"
+card.write_text("# Card\nfirst\n")
+real = G.ComponentGenerator._invoke_provider
+G.ComponentGenerator._invoke_provider = lambda self, prompt: "export const Card = 1;"
+update = lambda **kw: G.update_components(project_dir=str(proj), **kw)
+
+def fresh():
+    G.generate_component("Card", str(card), target="react", react_out=str(react), project_dir=str(proj))
+    return not needs_regen(card, react) and update() == [] and not wc.exists()
+leg("a generated component carries the spec hash, so update leaves it alone", fresh)
+
+def stale():
+    card.write_text("# Card\nsecond\n")
+    return update() == ["Card"] and not needs_regen(card, react) and not wc.exists()
+leg("update regenerates a changed spec for the existing target only", stale)
+leg("update of an unknown name fails", lambda: raises(ValueError, lambda: update(name="Nope")))
+
+def keep():
+    before = card.read_text()
+    S.generate_spec("Card", str(card))
+    S.generate_spec("Card", str(card), description="other")
+    return card.read_text() == before
+leg("generate keeps an existing spec", keep)
+
+G.ComponentGenerator._invoke_provider = real
+G._model_command = lambda argv, prompt, project_dir: [*argv, prompt]
+path0 = os.environ["PATH"]
+os.environ["PATH"] = f"{work / 'bin'}:{path0}"
+leg("a model CLI that exits non-zero fails generate", lambda: raises(RuntimeError, lambda: G.generate_component("Bad", str(card), react_out=str(work / "Bad.tsx"), project_dir=str(proj))) and not (work / "Bad.tsx").exists())
+shot = work / "shot.png"
+shot.write_bytes(b"png")
+leg("a model CLI that exits non-zero fails the screenshot spec", lambda: raises(RuntimeError, lambda: S.generate_spec("Shot", str(work / "Shot.md"), from_screenshot=str(shot))) and not (work / "Shot.md").exists())
+
+os.environ["PATH"] = str(work / "empty")
+def template():
+    G.generate_component("Tpl", str(card), react_out=str(work / "Tpl.tsx"), project_dir=str(proj))
+    return "LOKI-MAGIC-HASH" in react.read_text() and "LOKI-MAGIC-HASH" not in (work / "Tpl.tsx").read_text()
+leg("only a model-written component carries the spec hash, not a template", template)
+os.environ["PATH"] = path0
+
+def debate(answer):
+    D.DebateRunner._invoke_provider = lambda self, prompt: answer(self)
+    return D.run_debate("Card", spec_path=str(card), rounds=1, project_dir=str(proj))
+
+def prose():
+    r = debate(lambda self: "I cannot review this.")
+    return r["consensus"] is False and bool(r.get("error"))
+leg("a debate with no readable review is an error, not consensus", prose)
+leg("a review with neither approves nor severity does not approve", lambda: debate(lambda self: '{"issues": []}')["consensus"] is False)
+
+def provider():
+    os.environ["LOKI_PROVIDER"] = "opencode"
+    seen = []
+    debate(lambda self: seen.append(self.provider) or '{"severity": "info", "approves": true}')
+    return set(seen) == {"opencode"}
+leg("the debate asks the provider of LOKI_PROVIDER", provider)
+PY
+res="$(HOME="$T/home" python3 -I -B "$T/magic-py/drive.py" "$ROOT" "$T/magic-py" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "magic: ${l#PASS }" ;; FAIL\ *) bad "magic: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS\ *) ;; *) bad "the magic driver printed no result: ${res:0:400}" ;; esac
+
 finish

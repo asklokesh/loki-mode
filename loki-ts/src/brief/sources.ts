@@ -2,6 +2,7 @@
 // New file: engine10/stages/plan.ts owns the understand call and features/issue_preflight.ts owns one issue's prior art; nothing gathered these places into one
 // list whose entries a claim can be checked against. Each entry has an id (src-1, src-2 ...) the model cites; brief.ts looks the cited words up in the entry's text.
 // Everything here is outside text: secrets are taken out, it is cut, and it is only ever shown as data. Nothing here throws, calls a model or writes a file.
+// With a Hub and its token in the environment, a link in the request is read through the Hub's connected tools (routes/tool_items.ts there).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { filesAtRef, instructionRef, readKnowledge } from "../e10ext/knowledge_facts.ts";
@@ -82,6 +83,26 @@ function linkedTickets(runDir: string, env: NodeJS.ProcessEnv): { key: string; r
   }
 }
 
+/** The items the request links to, as the Hub's connected tools give them through this run's tool door (mcp/door_proxy.ts), which holds the run's token;
+ *  text is null when a link was to be read and was not. No door, or an answer that no connected tool reads the link or that tools are off: nothing. */
+async function linkedItems(request: string, env: NodeJS.ProcessEnv): Promise<{ link: string; text: string | null }[]> {
+  const links = new Set((request.match(/https:\/\/[^\s<>()"'`\[\]]+/g) ?? []).map((l) => l.replace(/[.,;:!?]+$/, "")));
+  const door = env["LOKI_TOOL_DOOR_URL"];
+  if (!links.size || !door) return [];
+  const out: { link: string; text: string | null }[] = [];
+  for (const link of links) {
+    try {
+      const r = await fetch(`${door}/linked`, { method: "POST", redirect: "manual", headers: { "content-type": "application/json" }, body: JSON.stringify({ link }) });
+      if (r.status !== 200) continue;
+      const j = (await r.json()) as { outcome?: unknown; text?: unknown };
+      out.push({ link, text: j.outcome === "allowed" && typeof j.text === "string" ? j.text : null });
+    } catch {
+      out.push({ link, text: null });
+    }
+  }
+  return out;
+}
+
 export interface GatherIn {
   repoDir: string; runDir: string; baseSha?: string;
   /** The requester's own words, and the comments intake trusted. */
@@ -121,6 +142,7 @@ export async function gatherSources(o: GatherIn, env: NodeJS.ProcessEnv = proces
     }
   }
   for (const l of o.linked) add(l.kind === "pr" ? "pull_request" : "ticket", `${l.kind === "pr" ? "pull request" : "issue"} #${l.number}`, clean(`${l.title}\n${l.body}`), false);
+  for (const i of await linkedItems(o.request, env)) add("ticket", `the linked item ${clean(i.link)}`, i.text === null ? `The linked item ${clean(i.link)} could not be read.` : clean(i.text), true, TICKET_SAY);
   for (const t of linkedTickets(o.runDir, env)) add("ticket", `ticket ${line(t.key, 40)}${t.relation ? ` (${line(t.relation, 60)})` : ""}`, line(t.title, 300), true, TICKET_SAY);
   if (knowledgeOn(env)) {
     try {

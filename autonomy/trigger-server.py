@@ -584,6 +584,7 @@ def _scoped_child_env(extra_env=None):
     env = {k: v for k, v in os.environ.items() if k not in CHILD_ENV_DENYLIST}
     # Caller values override inherited ones but can never restore a denied secret.
     env.update({k: v for k, v in (extra_env or {}).items() if k not in CHILD_ENV_DENYLIST})
+    env["LOKI_START_ROUTE"] = "webhook"
     return env
 
 
@@ -1945,6 +1946,9 @@ def _remove_review_clone(path):
 # would spend and keep nothing. One review fires one review event plus one comment event per inline
 # comment: one address per PR runs at a time (it answers every open comment), and Loki's own replies are never items.
 ADDRESS_POST_ENV = "LOKI_TRIGGER_ADDRESS_POST"
+# The step-aside labels, from loki-ts/src/commands/issues_watch.ts (STEWARD_LABEL, HANDS_OFF_LABEL). Read only: never added, removed or created.
+STEWARD_LABEL = "claude-pr-steward-watching"
+HANDS_OFF_LABEL = "loki-hands-off"
 LOKI_RUN_BRANCH_RE = re.compile(r"^loki/e10-[A-Za-z0-9-]+$")
 # A Loki pull request's head: a run branch, or an issue claim branch loki/issue-<n> (ADR-0007; the local run branch keeps loki/e10-<run>).
 LOKI_PR_BRANCH_RE = re.compile(r"^loki/(e10-[A-Za-z0-9-]+|issue-[0-9]+)$")
@@ -2067,11 +2071,20 @@ def _address_on_clone(payload, summary, dry_run=False):
     sha = str(head.get("sha") or "")
     if not FULL_SHA_RE.match(sha):
         return None, "rejected (invalid head sha)"
+    labels = pr.get("labels")
+    checked = isinstance(labels, list)
+    names = [l["name"] for l in labels if isinstance(l, dict) and isinstance(l.get("name"), str)] if checked else []
+    if STEWARD_LABEL in names:
+        return None, "skipped (carries the label %s: PR Steward owns the fixes there)" % STEWARD_LABEL
+    if HANDS_OFF_LABEL in names:
+        return None, "skipped (carries the label %s: a person is working on it; remove the label to give it back)" % HANDS_OFF_LABEL
     if not _address_post_on():
         return None, "skipped (%s is not 1: the review loop pushes and replies only when the server opts in)" % ADDRESS_POST_ENV
     pr_ref = "%s#%s" % (repo_full_name, number)
     args = ["address", pr_ref, "--post"]
     summary = "%s on %s" % (summary, pr_ref)
+    if not checked:
+        summary += ", labels not in the event: step-aside not checked"
     if dry_run:
         run_loki_command(args, dry_run=True)
         return summary, "fired"

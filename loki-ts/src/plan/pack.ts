@@ -73,7 +73,7 @@ export async function buildPack(o: PackAsk): Promise<{ pack: OrderPack; sha256: 
   const x = o.order, own = x.repo ?? ".", refused: string[] = [];
   const task = [x.title, ...o.lines.map((l) => l.text), ...o.inputs.map((i) => i.what), ...(x.write_scope ?? [])].join("\n");
   const maps = new Map<string, RepoMap>();
-  const files: { repo: string; path: string; why: string }[] = [];
+  const files: { repo: string; path: string; why: string; at: number }[] = []; // at: the file's place among its own repository's, -1 for one the order writes
   for (const s of o.sources) {
     let map: RepoMap;
     try { map = buildRepoMap(s.dir); } catch (e) { refused.push(`${s.name}: ${(e as Error).message}`); continue; }
@@ -84,10 +84,12 @@ export async function buildPack(o: PackAsk): Promise<{ pack: OrderPack; sha256: 
     const named = s.name === own ? (x.write_scope ?? []).filter((f) => shown.files.includes(f)) : [];
     const handed = o.inputs.filter((i) => i.files.length).flatMap((i) => i.files).filter((f) => shown.files.includes(f));
     const ranked = rankRelevant(task, shown, CANDIDATES, s.dir, contentSearch(s.dir, task, shown.files.length));
-    for (const f of new Set([...named, ...handed, ...ranked.map((r) => r.path)])) if (mayShow(f)) files.push({ repo: s.name, path: f, why: named.includes(f) ? "the order writes it" : handed.includes(f) ? "an order it takes from changed it" : ranked.find((r) => r.path === f)?.reason ?? "" });
+    let at = 0;
+    for (const f of new Set([...named, ...handed, ...ranked.map((r) => r.path)])) if (mayShow(f)) files.push({ repo: s.name, path: f, at: named.includes(f) ? -1 : at++, why: named.includes(f) ? "the order writes it" : handed.includes(f) ? "an order it takes from changed it" : ranked.find((r) => r.path === f)?.reason ?? "" });
   }
   const facts = o.sources.flatMap((s) => factsOf(s, s.name === own, refused));
-  const list = files.slice(0, CANDIDATES);
+  // The files the order writes first, then each repository's first files before any one's later ones, so a large repository never takes every place (the sort keeps the order of the sources).
+  const list = files.sort((a, b) => a.at - b.at).slice(0, CANDIDATES);
   const picked = list.length + facts.length === 0 ? null : await judge({ runDir: o.judgeDir, repoDir: o.repoDir, stage: "plan" }, {
     key: "order-pack", schema: (v) => pickOf(v, list.length, facts.length), question: PACK_ASK,
     evidence: [`The order (${x.id}, in ${own === "." ? "the home repository" : own}): ${x.title}\nIts lines:\n${o.lines.map((l) => `${l.id} ${l.text}`).join("\n")}\nIt takes: ${o.inputs.map((i) => `${i.what} from ${i.from}`).join("; ") || "nothing from other orders"}`,
@@ -109,7 +111,6 @@ export async function buildPack(o: PackAsk): Promise<{ pack: OrderPack; sha256: 
   writeFileSync(o.file, text);
   return { pack, sha256: createHash("sha256").update(text).digest("hex") };
 }
-export { PACK_HEAD } from "../util/context_pack.ts";
 /** Reference material for the planner and the builder, kept out of the issue's body. */
 export function packText(p: OrderPack, sha256: string): string {
   const L = [

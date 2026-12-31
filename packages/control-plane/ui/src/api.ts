@@ -781,6 +781,9 @@ export const removeTenantRepo = (id: string, repo: string): Promise<{ orgs: Tena
 /** Never a token value or its hash: the server stores only the hash and returns neither. */
 export interface TokenRow { id: string; name: string; org_id: string; user_id: string | null; role: string | null; scopes: string[]; created_at: string; expires_at: string | null; revoked_at: string | null; last_used_at: string | null }
 export const getTokens = (org?: InOrg): Promise<{ org: string; tokens: TokenRow[] }> => get(`/v1/org/tokens${filterQs({}, { org })}`);
+/** Revokes a key, or ends a sign-in; answers the organisation's rows as they are now. */
+export const revokeKey = (org: string | undefined, id: string): Promise<{ org: string; tokens: TokenRow[] }> =>
+  sendJson("POST", `/v1/org/tokens/${encodeURIComponent(id)}/revoke${filterQs({}, { org })}`, {});
 /** One record of the audit export (server audit_export.ts FIELDS): the same rows `loki audit export` writes. */
 export interface AuditRecord {
   type: string; ts: string; id: string | null; actor: string | null; action: string | null; target: string | null; result: string | null; detail: string | null; repo: string | null; issue: string | null; started_by: string | null; session: string | null;
@@ -1158,7 +1161,7 @@ export interface AppRef { name: string; folder: string }
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string; record?: "edited" | "unsigned"; places?: string[] }
 export interface HostAsk { host: string; name: string; said: boolean; say: string; actions: NeedAction[] }
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "put_batch_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair" | "yes_host" | "no_host" | "back_host"; label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string;
+  id: "narrow" | "first_a" | "first_b" | "keep_both" | "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "put_batch_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair" | "yes_host" | "no_host" | "back_host"; label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string;
   body: Record<string, unknown> | null; ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
 /** The four lines, the odd thing and the actions the server sent for one run; lines is null for a run that has not ended. */
@@ -1294,8 +1297,14 @@ export const syncKnowledge = (source: string | null): Promise<{ results: unknown
 // ---- What was put where, and how it held (server routes/ship.ts, #1016; the records of this machine, so the owner's). ----
 export type ShipEnvironment = "preview" | "staging" | "production";
 export const deploymentId = /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/;
-export interface Standing { target: string; environment: ShipEnvironment; commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null; at: string; verified: boolean; rehearsal: boolean; database: string | null; deploy?: string; gitops?: true; controller_required?: boolean; controller_verified?: boolean; controller_observed_at?: string; controller_valid_until?: string; reversal_unconfirmed?: true; reversal_review_id?: string; reversal_blocked_before_write?: true; application_hold?: "authority_changed" | "application_unhealthy" | "reversal_reconciled"; pending_reversal?: { automatic?: true; deployment: string; acceptance: string | null; migration: string }; interrupted_reversal?: { automatic?: true; deployment: string; acceptance: string; migration: string } }
-export interface DeployChecks { health: { status: string; url: string | null; note: string }; /** the app proof's own lines on the live address */ lines?: { run_id: string | null; note: string; lines: { n: number; line: string; state: LineState | "not_run"; reason: string }[] }; scripts: { script: string; ok: boolean; note: string }[]; errors: { state: string; note: string; new_errors?: number | null; allowed?: number | null } }
+export interface Standing { target: string; environment: ShipEnvironment; commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null; at: string; verified: boolean; rehearsal: boolean; database: string | null; deploy?: string; gitops?: true; controller_required?: boolean; controller_verified?: boolean; controller_observed_at?: string; controller_valid_until?: string; reversal_unconfirmed?: true; reversal_review_id?: string; reversal_blocked_before_write?: true; application_hold?: "authority_changed" | "application_unhealthy" | "reversal_reconciled"; pending_reversal?: { automatic?: true; deployment: string; acceptance: string | null; migration: string }; interrupted_reversal?: { automatic?: true; deployment: string; acceptance: string; migration: string }; accessibility?: KeptAccessibility | null }
+// What was watched after a deploy: declared numbers, availability and the kept accessibility reading of one place.
+export interface WatchedNumber { name: string; unit: string | null; direction: "max" | "min"; limit: number; value: number | null; state: "within" | "over" | "unknown"; note: string }
+export interface Availability { target: number; ratio: number | null; samples: number; window_s: number; state: "met" | "not met" | "unknown"; note: string }
+export interface AccessPageFinding { page: string; rule: string; element: string; detail: string }
+export interface AccessReading { build: string | null; at: string; pages: { page: string; state: "read" | "not_a_page" | "not_read"; note: string }[]; findings: AccessPageFinding[] }
+export interface KeptAccessibility { last: AccessReading; before: AccessReading | null; compared: { build: string | null; new: AccessPageFinding[]; not_compared: string[] } | null; cannot_judge: readonly string[] }
+export interface DeployChecks { health: { status: string; url: string | null; note: string }; /** the app proof's own lines on the live address */ lines?: { run_id: string | null; note: string; lines: { n: number; line: string; state: LineState | "not_run"; reason: string }[] }; scripts: { script: string; ok: boolean; note: string }[]; errors: { state: string; note: string; new_errors?: number | null; allowed?: number | null }; numbers?: WatchedNumber[]; availability?: Availability }
 /** One line of the ship record. data depends on the kind; every field may be missing on an older line. */
 export interface ShipLine {
   /** Exact enrolled repository authority for this signed deployment, including a nondefault port. */

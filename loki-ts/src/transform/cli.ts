@@ -5,16 +5,18 @@ import { join, resolve } from "node:path";
 import { resolveRunProvider } from "../runner/state.ts";
 import { unsupportedProviderMessage, VALID_PROVIDERS } from "../runner/types.ts";
 import { originSlug } from "../features/speed/run_group.ts";
+import { recordDir, repoId, writeAtomic } from "../util/repo_record.ts";
 import { sessionProblem } from "../ship/ledger.ts";
 import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
 import { assess, assessmentText } from "./assess.ts";
-import { caseLines, compareInRegion, regionConformance, standInRegion } from "./region.ts";
+import { caseLines, compareInRegion, regionConformance, regionProof, standInRegion } from "./region.ts";
 import type { CaseInput } from "./replay.ts";
 import { type EdgeResult, recordEdge, replayEdge } from "./edge.ts";
 import { type CutoverInput, switchSlice, TARGETS, type Target } from "./cutover.ts";
 import { isTransformId, makeTransformId, newestTransform, readPlan, readStatus, sha256, type Side, TransformLog } from "./record.ts";
 import { type Deps, type RunOptions, runTransform, checkSlice, statusText } from "./run.ts";
 import { inventoryText, takeInventory } from "./inventory.ts";
+import { retireCommand } from "./retire.ts";
 import { commitOf, fetchRepoRef, repoProblem, withCheckout } from "./tree.ts";
 
 export const USAGE = `Usage:
@@ -33,9 +35,16 @@ export const USAGE = `Usage:
                                                                  --header goes with every request, for a sign-in, and is kept nowhere; give it more than once for more
   loki modernize edge show                                       the recording of this folder and its last replay
   loki modernize region check --stand-in DIR                     does the region runner keep its contract
-  loki modernize region compare --cases FILE --stand-in DIR [--json]
+  loki modernize region compare --cases FILE --stand-in DIR [--commit SHA [--repo DIR]] [--json]
                                                                  compare recorded cases on the old and new code of a test region; exit 0 only when equal.
-                                                                 Only a stand-in exists: files in DIR (region.json, old.jsonl, new.jsonl), no real region is called
+                                                                 Only a stand-in exists: files in DIR (region.json, old.jsonl, new.jsonl), no real region is called.
+                                                                 With --commit, region.json must name that commit as "commit".
+                                                                 --commit, a full commit of --repo (default: this folder): also run each wrong version in
+                                                                 DIR/planted/<name>.jsonl, keep the proof for that commit, and exit 0 only when equal and each is caught
+  loki modernize retire plan <plan.json>                         a plan to retire a system: the users to move, the data kept and removed. Nothing is torn down or deleted
+  loki modernize retire users --new FILE [--old FILE] [--id <id>]    count the planned users against lists exported from the new and old system
+  loki modernize retire cost before|after --source FILE [--id <id>]  record one reading of the cost, from a file
+  loki modernize retire status [--id <id>] [--json]
 
 <target> is what the new code should be, in your words: "python3", "a Go service", "TypeScript on Node 22".
 Targets of a cut-over: ${TARGETS.join(", ")}. Each one needs its own yes. --deploy-target: which target of .loki/policies.json, when it lists several. status, prove, cutover and rollback run in the repository's folder.
@@ -46,7 +55,7 @@ const REMOVED: Readonly<Record<string, string>> = {
   "--workers": "slices are built one after another on one branch, so each commit that is deployed has its own receipt",
   "--remote": "it was read and never used. Loki's workers take whole runs: loki queue work",
 };
-const VALUES = new Set(["--to", "--budget", "--provider", "--resume", "--cases", "--id", "--from", "--target", "--yes", "--health-url", "--health-match", "--env-file", "--deploy-target", "--repo", "--ref", "--unit", "--mid", "--old", "--new", "--port", "--header", "--stand-in"]);
+const VALUES = new Set(["--to", "--budget", "--provider", "--resume", "--cases", "--id", "--from", "--target", "--yes", "--health-url", "--health-match", "--env-file", "--deploy-target", "--repo", "--ref", "--unit", "--mid", "--old", "--new", "--port", "--header", "--stand-in", "--source", "--commit"]);
 const SWITCHES = new Set(["--assess", "--dry-run", "--no-pr", "--json"]);
 
 export interface Parsed { words: string[]; values: Record<string, string>; on: Set<string> }
@@ -246,13 +255,18 @@ async function region(args: readonly string[]): Promise<number> {
   const [word, extra] = p.words;
   if (word !== "check" && word !== "compare") return fail(`region: check or compare\n${USAGE}`);
   if (extra !== undefined) return fail(`unexpected: ${extra}\n${USAGE}`);
-  const takes = word === "check" ? ["--stand-in"] : ["--stand-in", "--cases", "--json"];
+  const takes = word === "check" ? ["--stand-in"] : ["--stand-in", "--cases", "--json", "--commit", "--repo"];
   const other = [...Object.keys(p.values), ...p.on].filter((f) => !takes.includes(f));
   if (other.length > 0) return fail(`region ${word}: ${other.join(", ")} is not used here`);
   const dir = p.values["--stand-in"];
   if (dir === undefined) return fail(`region ${word}: missing --stand-in DIR; there is no runner for a real region`);
   const file = p.values["--cases"];
   if (word === "compare" && file === undefined) return fail("region compare: missing --cases FILE");
+  const commit = p.values["--commit"];
+  if (commit === undefined && p.values["--repo"] !== undefined) return fail("region compare: --repo is used only with --commit");
+  const repo = resolve(p.values["--repo"] ?? process.cwd());
+  // The full id only: a short name, a branch or a tag can come to mean another commit.
+  if (commit !== undefined && commitOf(repo, commit) !== commit) return fail(`region compare: --commit must be the full id of a commit in ${repo}`, 1);
   const runner = standInRegion(resolve(dir));
   const note = "Ran on a stand-in: no real region was called.";
   if (word === "check") {
@@ -260,7 +274,18 @@ async function region(args: readonly string[]): Promise<number> {
     process.stdout.write(`${faults.length ? faults.join("\n") : "The runner keeps the contract."}\n${note}\n`);
     return faults.length ? 1 : 0;
   }
-  const r = await compareInRegion(runner, caseLines<CaseInput>(resolve(file!)));
+  const cases = caseLines<CaseInput>(resolve(file!));
+  if (commit !== undefined) {
+    const proof = await regionProof(runner, cases, commit);
+    const kept = join(recordDir(repoId(repo)), "region");
+    mkdirSync(kept, { recursive: true, mode: 0o700 });
+    writeAtomic(join(kept, `${commit}.json`), `${JSON.stringify(proof, null, 2)}\n`);
+    const caught = proof.planted.filter((x) => x.caught === true).length;
+    if (p.on.has("--json")) process.stdout.write(`${JSON.stringify(proof, null, 2)}\n`);
+    else process.stdout.write(`${proof.unchanged ? `Behaviour unchanged in ${proof.region}: ${proof.comparison.compared} compared, ${caught} of ${proof.planted.length} planted versions caught` : `Not shown unchanged\n${proof.reasons.map((x) => `  ${x}`).join("\n")}`}\n${note}\n`);
+    return proof.unchanged ? 0 : 1;
+  }
+  const r = await compareInRegion(runner, cases);
   if (p.on.has("--json")) process.stdout.write(`${JSON.stringify({ stand_in: runner.stand_in, ...r }, null, 2)}\n`);
   else process.stdout.write(`${r.equal ? "Equal" : "Not equal"} in ${r.region}: ${r.compared} compared, ${r.differ.length} differ, ${r.not_run.length} not run\n${r.reasons.map((x) => `  ${x}\n`).join("")}${note}\n`);
   return r.equal ? 0 : 1;
@@ -299,6 +324,10 @@ async function command(args: readonly string[], deps: Deps): Promise<number> {
   }
   if (args[0] === "edge") return edge(args.slice(1));
   if (args[0] === "region") return region(args.slice(1));
+  if (args[0] === "retire") {
+    const r = parse(args.slice(1));
+    return typeof r === "string" ? fail(`${r}\n${USAGE}`) : retireCommand(process.cwd(), r.words, r.values, r.on);
+  }
   const word = ["capture", "status", "prove", "cutover", "rollback", "unit"].find((c) => c === args[0]) ?? null;
   const p = parse(word ? args.slice(1) : args);
   if (typeof p === "string") return fail(`${p}\n${USAGE}`);
