@@ -1192,7 +1192,8 @@ await leg("Ship decisions pin the displayed move and confirm the action-specific
         image: "registry.example.test/web:{commit}", port: 80, namespace: "web-{environment}" } } : {}) }],
   } }));
   try {
-    mkdirSync(journal, { recursive: true });
+    // 0700, as the product makes its record folders (util/repo_record.ts): a site record under a folder others can write to is not read, whatever the umask
+    mkdirSync(journal, { recursive: true, mode: 0o700 });
     const quote = (s: string) => "'" + s.replaceAll("'", "'\"'\"'") + "'";
     writeFileSync(shim, `#!/bin/sh\nprintf invoked > ${quote(marker)}\nexit 42\n`, { mode: 0o700 });
     setProvider("rehearsal");
@@ -1312,7 +1313,7 @@ if (held) process.exitCode = 1;
             review: app.history.find((l: { kind: string }) => l.kind === "migration_review") };
         };
         const pointer = join(journal, "rehearsal", "web.staging.json");
-        mkdirSync(join(journal, "rehearsal"), { recursive: true });
+        mkdirSync(join(journal, "rehearsal"), { recursive: true, mode: 0o700 });
         writeFileSync(pointer, JSON.stringify({ commit: destinationCommit, id: result }), { mode: 0o600 });
         const { state } = await history();
         if (variant === "before-write") {
