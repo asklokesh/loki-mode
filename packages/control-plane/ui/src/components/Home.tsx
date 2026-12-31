@@ -1,7 +1,7 @@
 // Overview uses the same needs queue and work indexes as the detail pages. Counts never come from a page of rows.
 // HomeView is pure in its props; Home asks for each list itself and shows the rows this browser saw last, marked with their age, until the answer is in.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { authToken, base, closeGoalWithoutReplay, getHandedGoals, getMe, getOpenGoalItems, previewGoalClose, type GoalCloseReview, type OwnGoalItem, getQuestionState, HttpError, type Need, type PieceState, type QuestionState, type WorkIndexResponse, type WorkItem } from "../api";
+import { authToken, base, closeGoalWithoutReplay, getHandedGoals, getMe, getOpenGoalItems, previewGoalClose, type GoalCloseReview, type OwnGoalItem, getQuestionState, HttpError, type Need, type PieceState, type QuestionState, type Viewer, type WorkIndexResponse, type WorkItem } from "../api";
 import { getBacklog } from "../lib/backlog";
 import { actionFailure, inFolder, outcomeUnknown, useGoals, useKept, useNeeds, useWorkIndex } from "../lib/data";
 import { hubGet, missingFrom, type DoctorCheck, type FirstWork, type Missing } from "../lib/pages";
@@ -251,6 +251,7 @@ export interface HomeViewProps {
   needs: NeedsViewProps; running: HomeList; done: HomeList; /** every piece of work the server counts; null: not answered yet */ total: number | null;
   canStart: boolean; repos: string[]; repo?: string | null; onStarted: () => void; onMore: () => void;
   missing?: Missing | null; checkFailed?: boolean; onCheck?: () => void; /** the first piece of work the backlog proposes */ first?: FirstWork | null;
+  /** GET /v1/me: false only when this person has not asked for work yet; null: it cannot be told */ started?: boolean | null;
 }
 
 const firstRepoName = /^(?:(?:[a-z0-9][a-z0-9.-]*(?::[1-9][0-9]{0,4})?)\/)?[a-z0-9][a-z0-9_.-]*\/[a-z0-9_][a-z0-9_.-]*$/i;
@@ -264,7 +265,7 @@ function matchesFirst(work: FirstWork, slug: string | undefined): boolean {
     /^[1-9]\d{0,15}$/.test(issue ?? "");
 }
 
-export function HomeView({ stuck, goals, index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first }: HomeViewProps) {
+export function HomeView({ stuck, goals, index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first, started = null }: HomeViewProps) {
   const [fill, setFill] = useState<{ text: string; repo?: string } | null>(null);
   const token = authToken(), hub = base();
   const [choice, setChoice] = useState<{ repo: string; token: string | null; hub: string }>();
@@ -273,6 +274,7 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
   const [proposalTurn, setProposalTurn] = useState(0);
   const composerHeading = useRef<HTMLHeadingElement>(null);
   const overviewHeading = useRef<HTMLHeadingElement>(null);
+  const focusComposer = useRef(false);
   const a = needs.a;
   const noWork = total === 0 && !running.error && running.asOf === null;
   const empty = noWork && !!a && !needs.stale && !needs.error && !done.error && done.asOf === null && !!done.rows &&
@@ -290,7 +292,9 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
   const tabs = [tab("recent", "Recent"), tab("running", "In progress", counts?.running), tab("needs", "Needs you", owed), tab("merged", "Merged", counts?.merged)];
   const recent = flow === "recent" || !tabs.some((t) => t.id === flow);
   const firstCheck = query["first-check"];
-  const showFirstWork = fresh && recent && !missing;
+  // a person who has asked for nothing yet, on a Hub that has work: the same first task, with the start box left closed
+  const newcomer = canStart && started === false && !fresh && !missing && !checkFailed;
+  const showFirstWork = ((fresh && !missing) || newcomer) && recent;
   // the first task names its repository's checks itself; the guide stands alone for a viewer who cannot start work, or when its address asks for it
   const showFirstCheck = recent && (firstCheck === "1" || (noWork && firstCheck !== "0" && !showFirstWork));
   const composer = query.compose === "1" || (fresh && !missing);
@@ -306,7 +310,7 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
   // can still be opened when an offer cannot be safely attached to that slug.
   const offerRepo = firstRepo && slug && (firstRepo === slug || firstRepo === `github.com/${slug}`) &&
     offeredRepos.filter(name => firstRepoSlug(name).toLowerCase() === slug.toLowerCase()).length === 1 ? firstRepo : undefined;
-  const readOffer = fresh && recent && !missing && !checkFailed && first === undefined ? offerRepo : undefined;
+  const readOffer = showFirstWork && !checkFailed && first === undefined ? offerRepo : undefined;
   useEffect(() => {
     if (!readOffer || !slug) return;
     let live = true;
@@ -327,6 +331,12 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
   const suggestion = first === undefined ? proposal : first;
   const useFirst = offerRepo && !missing && !checkFailed && suggestion && suggestion !== "unavailable" &&
     matchesFirst(suggestion, slug) ? suggestion : undefined;
+  // the newcomer's task leads only when no decision waits, nothing stops Loki (newcomer) and it has a button to press
+  const taskLeads = newcomer && recent && !composing && !guideLeads && !owed && (!!firstRepo || offeredRepos.length < 2 || !!repo);
+  const lead = taskLeads ? "main" as const : undefined;
+  useEffect(() => {
+    if (composer && focusComposer.current) { focusComposer.current = false; composerHeading.current?.focus(); }
+  }, [composer]);
   const stopped = a && !needs.stale && !needs.error ? a.groups?.stopped : undefined;
   const layout = (label: string, to: string | null): MenuItem => ({ label, checked: metrics === (to !== null), onSelect: () => setQuery({ ...query, layout: to }) });
   const more: MenuItem[] = [
@@ -402,16 +412,17 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
             </div>
             <footer className="lk-line">
               {useFirst?.kind === "issue" && firstRepo ? (
-                <Button onClick={() => {
+                <Button kind={lead} onClick={() => {
                   setFill({ text: useFirst.ref, repo: firstRepo });
-                  composerHeading.current?.focus();
+                  if (composer) composerHeading.current?.focus();
+                  else { focusComposer.current = true; setQuery({ ...query, compose: "1" }); }
                 }}>Prepare {useFirst.ref}</Button>
               ) : useFirst?.kind === "hole" && firstRepo ? (
-                <Button href={href.repo(firstRepo, "holes")}>Review proposed fixes</Button>
+                <Button kind={lead} href={href.repo(firstRepo, "holes")}>Review proposed fixes</Button>
               ) : firstRepo ? (
-                <Button href={href.repo(firstRepo, "issues")}>Review issues in {firstRepo}</Button>
+                <Button kind={lead} href={href.repo(firstRepo, "issues")}>Review issues in {firstRepo}</Button>
               ) : pickRepo ? null : (
-                <Button href={href.hub("repos")}>Browse repositories</Button>
+                <Button kind={lead} href={href.hub("repos")}>Browse repositories</Button>
               )}
               {firstRepo && !showFirstCheck ? <Button kind="plain" href={href.repo(firstRepo, "checks")}>Open repository checks</Button> : null}
               {readOffer && previous?.work === "unavailable" ?
@@ -429,7 +440,7 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
         {fresh && !needs.told ? <Proposals /> : (
           <div className="lk-split">
             <div className="lk-blocks">
-              {!metrics || !counts?.all ? <Focus needs={needs} running={running} done={done} query={query} said={recent || flow === "needs"} quiet={composing || !!missing || guideLeads} onNew={canStart ? onMore : undefined} /> : null}
+              {!metrics || !counts?.all ? <Focus needs={needs} running={running} done={done} query={query} said={recent || flow === "needs"} quiet={composing || !!missing || guideLeads || taskLeads} onNew={canStart ? onMore : undefined} /> : null}
               {stuck}
               {goals ? <Measured goals={goals} /> : null}
               <section className="lk-block" aria-label="Workstream">
@@ -460,7 +471,9 @@ export function Home({ tick, repos, folders, canStart, me, user = null, onStarte
   const keptRun = useKept("home.running", run.data ? run.rows : null), keptFin = useKept("home.done", fin.data ? fin.rows : null);
   const needs = filtered ? { shown: n.a, asOf: null } : keptNeeds;
   const q = questionOf(route), key = q ? `${q.source}/${q.run}` : "", [told, setTold] = useState<QuestionState | null>(null), [name, setName] = useState<string | null>(null);
-  useEffect(() => { let live = true; getMe().then((v) => { if (live && v.kind !== "service") setName(v.name); }, () => undefined); return () => { live = false; }; }, []);
+  // an older Hub sends no `started`, and a failed read leaves it null: today's page
+  const [started, setStarted] = useState<boolean | null>(null);
+  useEffect(() => { let live = true; getMe().then((v: Viewer & { started?: boolean | null }) => { if (!live) return; setStarted(v.started ?? null); if (v.kind !== "service") setName(v.name); }, () => undefined); return () => { live = false; }; }, []);
   useEffect(() => {
     setTold(null);
     if (!q) return;
@@ -485,6 +498,6 @@ export function Home({ tick, repos, folders, canStart, me, user = null, onStarte
     needs={{ readAt: needs.asOf ?? n.readAt, a: needs.shown, denied: n.denied, error: n.error, loading: n.loading, onRetry: n.retry, onDone: n.retry, onMore: n.more, told, me: me ?? name, stale: needs.asOf !== null, top: <AsOf at={needs.asOf} /> }}
     running={{ rows: run.denied ? null : named(keptRun.shown), asOf: run.denied ? null : keptRun.asOf, readAt: run.readAt, error: run.error, onRetry: run.retry }}
     done={{ rows: fin.denied ? null : named(keptFin.shown), asOf: fin.denied ? null : keptFin.asOf, readAt: fin.readAt, error: fin.error, onRetry: fin.retry }}
-    total={total} canStart={canStart} repos={repos} repo={repo} onStarted={onStarted} onMore={onMore}
+    total={total} canStart={canStart} repos={repos} repo={repo} started={started} onStarted={() => { setStarted(true); onStarted(); }} onMore={onMore}
     missing={missing} checkFailed={checkFailed} onCheck={() => setAgain((k) => k + 1)} />;
 }
