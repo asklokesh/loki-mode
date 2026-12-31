@@ -275,8 +275,9 @@ export class Entry {
       await say([`Loki needs a decision: ${plain(d.question.summary)}`, ...d.question.choices.map((c, i) => `${i + 1}. ${plain(c)}`), `Reply here with ${d.question.choices.length ? "a number or " : ""}your own words${d.question.decidable ? ", or say decide and Loki picks the safest" : ""}.`, this.waiting()].join("\n"));
       return;
     }
-    const held = await this.call("GET", `/v1/runs/${t.source}/${t.run}/decisions`), items = held?.status === 200 && held.body["decidable"] === true ? (held.body["items"] as { id: string; plain: string; decision: string | null }[]).filter((i) => i.decision !== "fair").map((i) => ({ id: i.id, plain: plain(i.plain) })) : [];
-    if (!this.current(t)) return;
+    const held = await this.call("GET", `/v1/runs/${t.source}/${t.run}/decisions`);
+    if (held?.status !== 200 || !this.current(t)) return; // not read is not "nothing waits": told and over stay unset, so the next look asks again
+    const items = held.body["decidable"] === true ? (held.body["items"] as { id: string; plain: string; decision: string | null }[]).filter((i) => i.decision !== "fair").map((i) => ({ id: i.id, plain: plain(i.plain) })) : [];
     t.told = d.ended_at;
     t.waiting = items.length ? { for: "approval", items } : null;
     t.over = items.length === 0;

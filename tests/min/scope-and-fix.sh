@@ -1969,6 +1969,8 @@ res("maintainer comment beats the sibling vote: no call, basis stays maintainer"
 process.env.LOKI_E10_PRECEDENT = "0";
 const vO = await voteOpenChoices(Q, { repoDir: PR }, stub("OPTION 2")), rO = one(Q, { repoDir: PR, votes: [1] })!;
 res("knob off: LOKI_E10_PRECEDENT=0 makes no call and adds no precedent even with a vote", calls === 0 && vO.length === 0 && rO.basis === "none" && !rO.precedent);
+process.env.LOKI_E10_PRECEDENT = " Off ";
+res("knob off: off, false and no opt out too, trimmed and in any case", (await voteOpenChoices(Q, { repoDir: PR }, stub("OPTION 2"))).length === 0 && !one(Q, { repoDir: PR, votes: [1] })!.precedent && ["FALSE", "no"].every((v) => { process.env.LOKI_E10_PRECEDENT = v; return !one(Q, { repoDir: PR, votes: [1] })!.precedent; }));
 delete process.env.LOKI_E10_PRECEDENT;
 const vF = await voteOpenChoices(Q, { repoDir: PR }, stub(null)), rF = one(Q, { repoDir: PR, votes: vF })!;
 res("failed or capped call: no vote, no precedent hint is emitted without a vote", calls === 1 && vF[0] === undefined && rF.basis === "none" && !rF.precedent && emitChoiceLines([rF]).length === 0);
@@ -2438,6 +2440,11 @@ writeFileSync(join(r, "go.mod"), "module example.com/app\n\ngo 1.21\n"); writeFi
 writeFileSync(join(r, "api/api_test.go"), "package api\n\nimport (\n\t\"encoding/json\"\n\t\"testing\"\n)\n"); writeFileSync(join(r, "tests/x_test.go"), "package tests\n\nimport \"example.com/app/pkg/util\"\n");
 const m = await tm.buildTestMap(r); console.log(["internal/json/enc.go", "pkg/util/u.go"].map((f) => f + "=" + (tm.impactedRefs(m, [f]).map((t) => t.path).join(",") || "-")).join(" "));' "$T" 2>&1)"
 [ "$GJ" = "internal/json/enc.go=- pkg/util/u.go=tests/x_test.go" ] && ok "go map: imports are keyed on the module import path (internal/json is not encoding/json)" || bad "go map (module path) gave: $GJ"
+PI="$(cd "$ROOT/loki-ts" && bun -e '
+const { importTargets } = await import("./src/features/dependents.ts");
+const t = importTargets("t.py", "from pkg import (\n    a,  # first (old)\n    b,\n)\nfrom pkg import \\\n    c\n");
+console.log(["pkg/a.py", "pkg/b.py", "pkg/c.py"].filter((f) => t.includes(f)).join(","));' 2>&1)"
+[ "$PI" = "pkg/a.py,pkg/b.py,pkg/c.py" ] && ok "python imports: a comment inside the parentheses and a backslash continuation hide no imported name" || bad "python imports gave: $PI"
 # EVIDENCE-PER-PACKAGE: a multi-module repo whose nested _examples/rest/go.mod sorts before every root file, with a Project Model naming both
 # packages (runner null, as discovery writes it): the root module keeps its go runner and its tests (go-chi/chi: the map read 0 tests).
 GE="$(cd "$ROOT/loki-ts" && bun -e '
