@@ -884,8 +884,6 @@ R="$(mkapp d17)"; run "$R" DEST=preview "${HE[@]}"; d17="$OUT$ERR"; PV="$(sed -n
     && ok "D17 a build with no receipt gets a live preview; the statement says it is a preview of an unproven build and names the host, the address and the health result" || bad "D17 unproven preview: rc $RC $(mask "$OUT") $ERR"
 has "D17 the link page served with the preview carries the label" "$(cat "$STUB_SITE/public/.well-known/loki-preview.html" 2>&1)" "preview of an unproven build"
 has "D17 a preview with no target has its pages read for accessibility" "$d17" "accessibility"
-R2="$(mkrepo d17a)"; sealrun "$R2" chg-d17a; run "$R2" STUB_LIVE="$STUB_LINK" "${HE[@]}"
-has "D17 a deploy with no target has its live pages read for accessibility" "$OUT" "accessibility"
 grep -q "Link page to share: $STUB_LINK/.well-known/loki-preview.html" <<< "$OUT" && ok "D17 the link page to share is the one the preview serves" || bad "D17 link page: $OUT"
 [ "$(sed -n 1p "$STUB_NEON_LOG")" = "projects create --name loki-preview-$PV --output json" ] && grep -q 'args=--yes -e DATABASE_URL=postgresql://app:pw-of-this-preview@' "$STUB_ARGS_LOG" && ok "D17 the preview gets a database of its own, given to the app as DATABASE_URL" || bad "D17 database: $(cat "$STUB_NEON_LOG") $(cat "$STUB_ARGS_LOG")"
 [ -n "$PV" ] && ! grep -q 'pw-of-this-preview' <<< "$d17" && ! grep -rq 'pw-of-this-preview' "$R/.loki" && ok "D17 the database address and password are in no output, state or record" || bad "D17 the database address leaked"
@@ -896,6 +894,8 @@ v="$(cd "$R" && bun "$LOKI_TS_ENTRY" engine10 verify "$(ls "$R"/.loki/deploys/*.
 o="$(cd "$R" && bun "$LOKI_TS_ENTRY" deploy down "$PV" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && grep -q "projects delete quiet-moon-1" "$STUB_NEON_LOG" && grep -q "remove=remove ${STUB_LINK#http://} --yes" "$STUB_ARGS_LOG" && ok "D17 loki deploy down removes the preview and its database, by the names the signed state holds" || bad "D17 down: rc $rc $o"
 has "D17 loki deploy previews lists it as removed" "$(cd "$R" && bun "$LOKI_TS_ENTRY" deploy previews 2>&1)" "$PV  removed"
+R2="$(mkrepo d17a)"; sealrun "$R2" chg-d17a; run "$R2" STUB_LIVE="$STUB_LINK" "${HE[@]}"
+has "D17 a deploy with no target has its live pages read for accessibility" "$OUT" "accessibility"
 R="$(mkapp d17v)"; sealrun "$R" chg-d17v; run "$R" DEST=preview "${HE[@]}"
 [ "$RC" = 0 ] && grep -q "Label: preview of a VERIFIED build" <<< "$OUT" && [ "$(cd "$R" && bun "$LOKI_TS_ENTRY" engine10 verify "$(ls "$R"/.loki/deploys/*.json | sed -n 1p)" 2>&1 | sed -n 2p)" = "verdict: VERIFIED" ] && ok "D17 a preview of a VERIFIED build says that, and its record verifies" || bad "D17 proven: rc $RC $(mask "$OUT") $ERR"
 R="$(mkapp d17h)"; run "$R" DEST=preview "${HE[@]}" H_URL=http://127.0.0.1:1/

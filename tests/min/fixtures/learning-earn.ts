@@ -135,7 +135,7 @@ await row("E2 allow under the bar is refused and says the count", async () => {
   eq(JSON.parse(readFileSync(join(dir, ".loki/policies.json"), "utf8")).production.merge_without_review, [], "the file is untouched");
 });
 await row("E2b the help states the planted rule with the settled one", async () => {
-  const r = spawnSync("bun", [src("cli.ts"), "merge", "policy", "--help"], { cwd: T, encoding: "utf8" });
+  const r = spawnSync("bun", [src("cli.ts"), "internal", "merge-policy", "--help"], { cwd: T, encoding: "utf8" });
   eq([r.status, r.stdout.includes("wrong versions planted here")], [0, true], `help: ${r.stdout}${r.stderr}`);
 });
 

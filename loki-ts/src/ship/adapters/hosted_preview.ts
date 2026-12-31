@@ -409,11 +409,6 @@ export async function createPreview(dir: string, type: string, o: DeployOpts, en
       }
     }
   }
-  // A preview for a target is read by that target's move. A report only; it changes neither the label nor the state.
-  if (!to && state.health.status === "answers") {
-    const { untargetedPages } = await import("../after_deploy.ts");
-    for (const l of await untargetedPages({ repoDir: dir, where: `${HOST.name} preview`, live: url, proof: appProof ? { runDir, head } : null, build: head, env })) out(l);
-  }
   const shipped = `${url.replace(/\/$/, "")}/.well-known/${PREVIEW_PAGE}`;
   const local = join(previewsDir(dir, env), `${id}.html`);
   let served = false;
@@ -421,6 +416,11 @@ export async function createPreview(dir: string, type: string, o: DeployOpts, en
   state.link_page = served ? shipped : local;
   let binding = "unchecked";
   if (bound && state.health.status === "answers") binding = ({ 0: "VERIFIED", 1: "FAILED", 2: "unchecked" } as const)[await probeLiveBinding(dir, url, head, env)];
+  // A preview for a target is read by that target's move. A report only; it changes neither the label nor the state.
+  if (!to && state.health.status === "answers" && binding !== "FAILED") { // an older build's pages are not filed under this commit
+    const { untargetedPages } = await import("../after_deploy.ts");
+    for (const l of await untargetedPages({ repoDir: dir, where: `${HOST.name} preview`, live: url, proof: appProof ? { runDir, head } : null, build: head, env })) out(l);
+  }
   state.binding = binding as NonNullable<PreviewState["binding"]>;
   writeState(dir, state, env);
   writeFileSync(local, linkPage(state, url));
