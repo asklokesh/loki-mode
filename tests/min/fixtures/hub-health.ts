@@ -1,7 +1,7 @@
 import "./home-guard.ts";
 // The Hub's own health (server/hub_health.ts): `bun hub-health.ts <repo root> <work dir>` prints "PASS <leg>" or "FAIL <leg>". A real store in a throwaway
 // folder. The disk's look and failing states need a nearly full disk and have no leg.
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!), CP = join(ROOT, "packages/control-plane");
@@ -10,7 +10,7 @@ const { hubReading } = await import(join(CP, "src/server/hub_health.ts"));
 const { buildMetricsText } = await import(join(CP, "src/server/routes/metrics.ts"));
 const { background } = await import(join(CP, "src/server/error_words.ts"));
 const { PgDatabase } = await import(join(CP, "src/db/pg.ts"));
-const { healthRows } = await import(join(CP, "ui/src/client/service.ts"));
+const { healthRows, queueWorkers } = await import(join(CP, "ui/src/lib/hubHealth.ts"));
 process.stderr.write = (() => true) as typeof process.stderr.write;
 
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
@@ -70,15 +70,60 @@ await leg("a copy, another installed version and a failure of background work", 
   const b = facts()["background"]!;
   eq([b.state, b.value, b.say.includes("filling a list")], ["look", 2, true], "counted while the log line is held back");
 });
+await leg("a lease that ran out is a look, a stopped queue keeps its own words", () => {
+  sql.query("update queue_items set lease_expires_at = ? where id = 'q3'").run(ago(60));
+  const q = facts()["queue"] as F & { do: string };
+  eq([q.state, q.say.startsWith("1 item taken by a worker that stopped"), q.do], ["look", true, "Start a worker with: loki queue work"], "lapsed");
+  sql.query("update queue_items set lease_expires_at = null where id = 'q3'").run();
+});
+await leg("with nothing waiting, a worker that went quiet is a look, and an older live one too", () => {
+  sql.query("update queue_items set state = 'done' where id = 'q1'").run();
+  sql.query("update runners set last_heard_at = ?").run(ago(3600));
+  eq([facts()["workers"]!.state, facts()["workers"]!.say.includes("No queue worker is live")], ["look", true], "quiet");
+  sql.query("update runners set last_heard_at = ?").run(ago(172_800));
+  eq(facts()["workers"]!.state, "look", "gone");
+  sql.query("update runners set last_heard_at = ?, version = '0.0.1'").run(now.toISOString());
+  eq([facts()["workers"]!.state, facts()["workers"]!.say.includes("older version than the Hub")], ["look", true], "behind");
+  sql.query("update runners set version = null").run();
+});
+await leg("a copy that failed since, or whose file is gone, is a look", () => {
+  const file = join(T, "copy.db");
+  writeFileSync(file, "x");
+  sql.query("update backups set file = ?").run(file);
+  eq(facts()["copy"]!.state, "ok", "there");
+  sql.query("insert into actions (ts, actor, kind, target, result) values (?, 'owner', 'backup.copy', 't', 'failed')").run(ago(60));
+  eq([facts()["copy"]!.state, facts()["copy"]!.say.includes("failed")], ["look", true], "failed since");
+  sql.query("update backups set file = ?, at = ?").run(join(T, "gone.db"), ago(30));
+  eq([facts()["copy"]!.state, facts()["copy"]!.value], ["look", null], "gone");
+  sql.query("update backups set file = 'f', at = ?").run(ago(7200));
+});
 await leg("the Hub's gauges follow the run gauges, and a server without health draws no rows", () => {
   const text = buildMetricsText(join(T, "repo"), hubReading(ctx(), now).gauges);
   eq([text.startsWith("# loki_up 0\n"), /^loki_hub_store_up 1$/m.test(text)], [true, true], "gauges");
   eq(healthRows({}), [], "no health");
   eq(healthRows({ health: [{ id: "store", state: "ok", say: "The database answers.", value: 1, do: null }] }), [["Database", "Fine. The database answers."]], "a row");
 });
+await leg("health rows are drawn problems first", () => {
+  const f = (id: string, state: string) => ({ id, state, say: "s.", value: null, do: state === "ok" ? null : "Do it." });
+  const rows = healthRows({ health: [f("store", "ok"), f("disk", "unknown"), f("queue", "look"), f("workers", "failing")] as never });
+  eq(rows.map((r: [string, string]) => r[0]), ["Workers", "Queue", "Disk", "Database"], "failing, look, unknown, fine");
+  eq(rows[0][1], "Failing. s. Do it.", "the action beside the problem");
+});
+await leg("a worker that waits for a sign-in takes no work, so it is not counted as live", () => {
+  eq(queueWorkers([{ kind: "queue", state: "live", waits: "sign_in" }, { kind: "queue", state: "gone" }, { kind: "cli", state: "live" }]), { live: 0, signIn: 1 }, "queue workers");
+});
 await leg("GET /v1/service carries the health list", async () => {
   const r = await app.app.request("/v1/service", { headers: { host: "127.0.0.1" } });
   const got = (await r.json()) as { health?: { id: string }[] };
   eq((got.health ?? []).map((f) => f.id), ["store", "disk", "queue", "workers", "background", "copy", "version"], "seven facts");
+});
+await leg("a receipt's VERIFIED that the run lowered later is not counted as verified", async () => {
+  const repo = join(T, "lowered"), id = "e10-20261201T000000Z-aaaa", run = join(repo, ".loki", "runs", id);
+  mkdirSync(run, { recursive: true });
+  const { PROOF } = await import(join(ROOT, "tests/min/fixtures/proof.ts"));
+  writeFileSync(join(run, "receipt.json"), JSON.stringify({ verdict: "VERIFIED", proof: PROOF }));
+  writeFileSync(join(run, "events.jsonl"), [["run.started", {}], ["run.completed", { verdict: "FAILED" }]].map(([type, data], seq) => JSON.stringify({ v: 1, seq, ts: ago(60 - seq), run: id, type, stage: null, data })).join("\n") + "\n");
+  const text = buildMetricsText(repo);
+  eq([/loki_runs_by_verdict\{verdict="verified"\}/.test(text), /^loki_runs_by_verdict\{verdict="failed"\} 1$/m.test(text)], [false, true], "lowered");
 });
 process.exit(failed ? 1 : 0);

@@ -29,9 +29,8 @@ const TAIL: readonly StageName[] = ["commit", "seal", "pr"];
 /** Local extension of RunContext (not in types.ts): lets seal and pr see that the cap fired. */
 export interface MachineRunContext extends RunContext { capHit(): boolean; verifyDeadlineMs?: number /* RW-01: when the running verify stage will be stopped (its limit or the run cap, whichever is first), so it can size its suites to finish before that */; lookUntilMs?: number /* under a time limit: when a look at the pages has to be over, so that what comes after it still has its time */; proveBudgetS?: number /* Q1 PROVE: the stage budget the machine sized from the run time left */; }
 export interface MachineOptions {
-  /** Resolves a stage; default imports <stagesDir>/<name>.ts and takes its `stage` (or default) export. */
+  /** Resolves a stage; default imports stages/<name>.ts and takes its `stage` (or default) export. */
   load?: (name: StageName) => Promise<Stage | null>;
-  stagesDir?: string;
   /** Run order override; the worker passes FLOW without "pr" (Rule of Two: pr runs in the supervisor). */
   flow?: typeof FLOW;
   /** FC-21b: called once after plan||wall (or wall alone); returns the sized cap in seconds. */
@@ -123,7 +122,6 @@ export function freshBaseCheckout(repoDir: string, baseSha: string): string | nu
 }
 export { haikuIndepFixOn } from "./stages/verify.ts"; import { fixGateOf } from "./stages/verify.ts"; // FIX-GATE: the gate predicate lives beside the independent set it reads, and verify records its reading
 export const suiteFixSkipEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_SUITE_FIX_SKIP"] ?? "").trim());
-export { SUITE_FIX_SKIP_NOTE } from "../util/check_result.ts"; // one owner: check_result.ts (seal reads it)
 export const suiteOnlyRed = (d: Obj | undefined): boolean => {
   const checks = Array.isArray(d?.checks) ? (d.checks as Obj[]) : [], changed = (Array.isArray(d?.changed_files) ? d.changed_files : []).map(String).filter((f) => f && !f.startsWith(".loki/"));
   const namesChanged = checks.some((c) => c?.result === "fail" && String(c.name ?? "").startsWith("full suite") && (Array.isArray(c.ids) ? c.ids : []).some((i) => changed.some((f) => String(i).includes(f)))); // a failing id in a file the change edited is the change's own failure: the round runs
@@ -176,10 +174,17 @@ export function softCapS(capS: number): number { const plain = (capS * 14) / 15,
 const TREE_STAGES: ReadonlySet<string> = new Set(["wall", "implement", "prove", "fix"]); // prove: its repair resumes edit the tree
 
 export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Promise<MachineResult> {
-  const load = opts.load ?? defaultLoader(opts.stagesDir ?? join(import.meta.dir, "stages"));
+  const load = opts.load ?? defaultLoader(join(import.meta.dir, "stages"));
   const outputs: Partial<Record<StageName, Obj>> = {};
   const partials: Partial<Record<StageName, Obj>> = {}; // latest evidence a running stage published (verify), kept if the stage is stopped
   let capHit = false, fatal: string | null = null; if (opts.restored) Object.assign(outputs, opts.restored);
+  const logged = opts.restored ? readEvents(join(ctx.runDir, "events.jsonl")) : []; // a run that goes on: what the stopped run wrote
+  const inFlow = new Set((opts.flow ?? FLOW).flat());
+  for (const stage of ["plan", "wall"] as const) { // a skipped stage keeps its NOT PROVEN lines: it is not run again, and seal reads them from its output
+    const d = inFlow.has(stage) || outputs[stage] ? undefined : logged.findLast((e) => e.type === "stage.skipped" && e.stage === stage)?.data;
+    if (d && Array.isArray(d["not_proven"])) outputs[stage] = d;
+  }
+  const dirty = logged.some((e) => e.type === "stage.started" && e.stage === "implement"); // the tree may be half built: no base reading is taken from it
   const toLog = ctx.emit;
   ctx.emit = (type, stage, data) => toLog(type, stage, eventForLog(type, stage, data, outputs as Parameters<typeof eventForLog>[3]));
   if (opts.restored?.wall && !opts.restored.commit) restoreReadOnly((opts.restored.wall.readOnlyFiles as ReadOnlyFile[] | undefined) ?? []); // a run stopped inside a fix round left its blind tests out of the tree (stages/fix.ts hideBlindTests): they are back before anything is checked
@@ -466,7 +471,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const aborted = new Promise<null>((res) => ctl.signal.addEventListener("abort", () => res(null)));
     ctx.emit("stage.started", "wall", { target_s: st.targetS, limit_s: st.limitS, start_ms: ctx.clock.now() });
     const promise = st.split.author(sctx, ctl.signal); promise.catch(() => {});
-    wallJob = { snap: hooks.wall!.snapshotTree(ctx.repoDir, ctl.signal), split: st.split, promise, ctl, aborted, t0: ctx.clock.now(), timer, why: () => why, onCap }; timeline.push({ stage: "wall", startMs: wallJob.t0, endMs: wallJob.t0 });
+    wallJob = { snap: dirty ? Promise.resolve(null) : hooks.wall!.snapshotTree(ctx.repoDir, ctl.signal), fresh: dirty, split: st.split, promise, ctl, aborted, t0: ctx.clock.now(), timer, why: () => why, onCap }; timeline.push({ stage: "wall", startMs: wallJob.t0, endMs: wallJob.t0 });
     return true;
   };
   /** Awaits the author, then installs once against a pre-implement tree snapshot. Returns the wall result (also recorded in outputs/events). */
@@ -772,9 +777,9 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       await hostsNow(); // before each stage, tail stages too: what a person allows or takes back holds from here
       if (!isTail && capReached()) markCap(todo[0] as StageName);
       if (capHit && !isTail) { jumped = true; continue; }
-      if (wallConcurrent() && wallEnabled() && todo.includes("plan") && todo.includes("wall") && !wallJob && await startWallAuthor()) todo = todo.filter((n) => n !== "wall"); // the Wall is now a background job, joined before verify
+      if ((wallConcurrent() || dirty) && wallEnabled() && todo.includes("wall") && (todo.includes("plan") || dirty) && !wallJob && await startWallAuthor()) todo = todo.filter((n) => n !== "wall"); // the Wall is now a background job, joined before verify
       if (wallJob && todo.includes("implement") && !(await (wallJob as WallJob).snap) && cascadeV0On()) (wallJob as WallJob).fresh = true; // CASCADE-V0: the oracle still runs, on a fresh base checkout at install
-      else if (wallJob && todo.includes("implement") && !(await (wallJob as WallJob).snap)) { const j = wallJob as WallJob, t0 = j.t0; abortWall(); ctx.emit("stage.failed", "wall", { duration_s: (ctx.clock.now() - t0) / 1000, reason: "wall base snapshot unavailable: nothing installed" }); } // the base copy must be complete before implement edits the tree; no copy means no Wall
+      else if (wallJob && todo.includes("implement") && !(wallJob as WallJob).fresh && !(await (wallJob as WallJob).snap)) { const j = wallJob as WallJob, t0 = j.t0; abortWall(); ctx.emit("stage.failed", "wall", { duration_s: (ctx.clock.now() - t0) / 1000, reason: "wall base snapshot unavailable: nothing installed" }); } // the base copy must be complete before implement edits the tree; no copy means no Wall
       if (wallJob && todo[0] === "verify") await installWallJob(); // FC-VACUOUS-WALL-GREEN: a Wall green on base no longer ends the run here
       if (todo[0] === "verify" && !outputs.verify && !jumped) scaffoldNow(); // LOKI_E10_SCAFFOLD: the deterministic release-note fragment, before the first verify so verify and the commit see it
       if (todo[0] === "verify" && !outputs.verify && !jumped) await outsideNow();
@@ -802,7 +807,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
           return { outputs, capHit, stopped: "commit failed" };
         }
       }
-      if (opts.resize && !resized && (todo.includes("plan") || todo.includes("wall"))) { resized = true; try { const sized = opts.resize(), add = Number(process.env["LOKI_E10_CAP_FIXED_S"]) > 0 ? 0 : proveReserveS(); applyResize(add > 0 ? Math.max(sized, Math.min(sized + add, capCeilingS(!(Number(parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"])) > 0)))) : sized); } catch { /* an unreadable plan scope keeps the current cap */ } } // Q1 PROVE: a sized cap grows by the stage budget, never past the cap ceiling; an explicit cap does not grow
+      if (opts.resize && !resized && (todo.includes("plan") || group.includes("wall"))) { resized = true; try { const sized = opts.resize(), add = Number(process.env["LOKI_E10_CAP_FIXED_S"]) > 0 ? 0 : proveReserveS(); applyResize(add > 0 ? Math.max(sized, Math.min(sized + add, capCeilingS(!(Number(parseCapUsd(process.env["LOKI_E10_MAX_COST_USD"])) > 0)))) : sized); } catch { /* an unreadable plan scope keeps the current cap */ } } // Q1 PROVE: a sized cap grows by the stage budget, never past the cap ceiling; an explicit cap does not grow
       if (fatal) { stopped = fatal; jumped = true; continue; }
       if ((outputs.plan?.out_of_repo === true || outputs.plan?.question_blocked === true) && !jumped) { // FC-OUT-OF-REPO and RELEASE A ASK ONCE: seal reads implement.exit, so BLOCKED (not in this repository, or a question no default settles) reuses the spec-conflict path and `loki answer` resumes it
         outputs.implement = { exit: "spec_conflict", spec_conflict_reason: outputs.plan.spec_conflict_reason ?? (outputs.plan.out_of_repo === true ? "out-of-repo" : "a question before the build"), changed_files: [] };

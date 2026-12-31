@@ -1,13 +1,13 @@
 // `loki metrics`: the numbers of Montrics from the command line. With a Hub set it prints what GET /v1/montrics answers; with none it prints the same
-// figures from this checkout's own runs (measures/local.ts) and says which numbers need the Hub. It adds nothing up itself: every line is a Figure's text
-// and note, made by measures/compute.ts from the one table in measures/defs.ts.
+// figures from this checkout's own runs (measures/local.ts) and says which numbers need the Hub. Every figure line is a Figure's text
+// and note, made by measures/compute.ts from the one table in measures/defs.ts; the stands of Asked are counts of its rows, as the Hub counts them.
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { originRepo } from "../integrations/delivery.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
 import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, type LevelsAnswer } from "../measures/compute.ts";
-import { SIX } from "../measures/defs.ts";
+import { SIX, STANDS } from "../measures/defs.ts";
 import { KEPT_MIN } from "../measures/kept.ts";
 import { localFacts } from "../measures/local.ts";
 import { lastDays, type Figure, type MeasureId, type Period, type Scope } from "../measures/types.ts";
@@ -17,6 +17,7 @@ const HELP = [
   "Usage: loki metrics [--from <day>] [--to <day>] [--days <n>] [--repo <owner/name>] [--json] [--csv] [--by model [--kind <kind>] [--agents [--write]]]",
   "",
   "The six numbers of Montrics: delivered, kept (reviewed or checked, and still standing), waiting on people, not delivered, time to delivered and spent.",
+  "The text report then says what was asked, where each of those pieces stands, and what came back.",
   "Times are UTC. With a Hub set (LOKI_CONTROL_URL) they are the Hub's; with none they are counted from this checkout's own runs and",
   "what its repository record last read of their pull requests; what only the Hub can answer is said to need it.",
   "  --days <n>      The last n days, today included (default 30)",
@@ -30,11 +31,12 @@ const HELP = [
   "  --agents        With --by model: one Claude Code agent for each kind of change where the record chose a model, printed",
   "  --write         With --agents: write them as .claude/agents/loki-<kind>.md; a file Loki did not write is left as it is",
   "",
+  "A weekly report: loki metrics --days 7",
   "loki metrics prometheus prints the Hub's Prometheus text (GET /v1/metrics).",
 ].join("\n");
-const NEEDS_HUB: readonly MeasureId[] = ["delivered", "kept", "time_to_delivered"];
+const NEEDS_HUB: readonly MeasureId[] = ["delivered", "kept", "time_to_delivered", "came_back"];
 /** What the repository record can answer once it has read the outcome of a pull request. */
-const FROM_RECORD: ReadonlySet<MeasureId> = new Set(["delivered", "kept"]);
+const FROM_RECORD: ReadonlySet<MeasureId> = new Set(["delivered", "kept", "came_back"]);
 const isDay = (v: string | undefined): v is string => v !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(`${v}T00:00:00Z`));
 
 interface Opts { period: Period; scope: Scope; json: boolean; csv: boolean; byModel: boolean; kind?: string; agents?: boolean; write?: boolean }
@@ -95,7 +97,11 @@ async function agentsOf(a: LevelsAnswer, write: boolean, repoDir: string, env: N
   return 0;
 }
 
-const lines = (figs: readonly Figure[]): string[] => figs.flatMap((g) => [`${g.name}: ${g.text}`, ...(g.note ? [`  ${g.note}`] : [])]);
+const lines = (figs: readonly Figure[]): string[] => figs.flatMap((g) => [`${g.name}: ${g.text || "not measured"}`, ...(g.note ? [`  ${g.note}`] : [])]);
+
+/** What was asked, where each of those pieces stands, and what came back, as GET /v1/montrics sends it. */
+interface Account { asked: Figure; stands: readonly { stand: string; n: number }[]; came_back: Figure }
+const accountLines = (a: Account): string[] => [...lines([a.asked]), ...a.stands.map((s) => `  ${s.n} ${s.stand}`), ...lines([a.came_back])];
 
 /** Filtered here too, so a Hub that does not know ?kind= still answers only what was asked. */
 const ofKind = (a: LevelsAnswer, kind: string | undefined): LevelsAnswer => (kind ? { ...a, rows: a.rows.filter((r) => kindName(r.kind) === kindName(kind)) } : a);
@@ -156,13 +162,15 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
       const r = await fetchImpl(`${base}/v1/montrics${o.csv ? ".csv" : ""}?${q}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(15000) });
       if (!r.ok) { err(`loki metrics: the Hub answered ${r.status}${connectAgain(env, url, r.status)}`); return 1; }
       if (o.csv) { process.stdout.write(await r.text()); return 0; }
-      const page = (await r.json()) as { say: string; six: Figure[]; cost_per_delivered: string; cost_per_kept?: string; outside?: { decisions?: { wrong_approvals: { n: number; of: number }; wrong_holds: { n: number; of: number }; undecided: number } } };
+      const page = (await r.json()) as { say: string; six: Figure[]; scorecard?: Figure[]; cost_per_delivered: string; cost_per_kept?: string; account?: Account; outside?: { decisions?: { wrong_approvals: { n: number; of: number }; wrong_holds: { n: number; of: number }; undecided: number } } };
       if (o.json) { out(JSON.stringify(page, null, 2)); return 0; }
       out(page.say);
       out("");
       lines(page.six).forEach(out);
+      lines(page.scorecard ?? []).forEach(out); // an older Hub sends none
       out(`Cost per delivered piece: ${page.cost_per_delivered}`);
       if (page.cost_per_kept) out(`Cost per such change: ${page.cost_per_kept}`); // an older Hub sends none
+      if (page.account) accountLines(page.account).forEach(out); // an older Hub sends none
       const d = page.outside?.decisions, share = (x: { n: number; of: number }): string => (x.of ? `${x.n} of ${x.of}` : "not known");
       if (d) out(`Wrong approvals: ${share(d.wrong_approvals)} merged changes later taken back or repaired. Wrong holds: ${share(d.wrong_holds)} merged changes that stood as delivered. Outcome not decided: ${d.undecided}.`);
       out("");
@@ -188,7 +196,7 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
   const needs = new Set(NEEDS_HUB.filter((id) => !(answers && FROM_RECORD.has(id)))), shown = six.filter((g) => !needs.has(g.id)), perKept = needs.has("kept") ? null : costPerKeptText(facts, o.scope, o.period);
   const say = "Counted from this checkout's own runs and what its repository record last read of their pull requests. The work queue, what a person marked as seen, teams and goals are read by the Hub.";
   if (o.csv) { process.stdout.write(csvOf(shown, o.period)); return 0; }
-  if (o.json) { out(JSON.stringify({ say, six: shown, ...(perKept === null ? {} : { cost_per_kept: perKept }), needs_hub: [...needs] }, null, 2)); return 0; }
+  if (o.json) { out(JSON.stringify({ say, six: shown, ...(perKept === null ? {} : { cost_per_kept: perKept }), needs_hub: [...needs].filter((id) => SIX.includes(id)) }, null, 2)); return 0; }
   out(say);
   out("");
   for (const g of six) {
@@ -196,6 +204,15 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
     else lines([g]).forEach(out);
   }
   if (perKept !== null) out(`Cost per such change: ${perKept}`);
+  const rows = rowsOf("asked", facts, o.scope, o.period), back = figure("came_back", facts, o.scope, o.period, address);
+  const asked = figure("asked", facts, o.scope, o.period, address), queued = new Set(rows.filter((r) => r.result === "waiting on people").map((r) => r.piece_id));
+  const maybe = facts.pieces.filter((x) => queued.has(x.id) && x.pr?.state === null).length; // the same warning the Waiting line carries
+  if (maybe) asked.note = [asked.note, `${maybe} of those waiting on people opened a pull request whose outcome was not read here, so it may be merged already`].filter(Boolean).join("; ");
+  accountLines({
+    asked,
+    stands: STANDS.flatMap((stand) => { const n = rows.filter((r) => r.result === stand).length; return n ? [{ stand, n }] : []; }),
+    came_back: needs.has("came_back") ? { ...back, value: null, text: "Not measured" } : back, // with no outcome read, never 0
+  }).forEach(out);
   out("");
   out("Set LOKI_CONTROL_URL or run loki control serve to see all six. Times are UTC.");
   return 0;

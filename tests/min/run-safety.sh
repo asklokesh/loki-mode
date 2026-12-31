@@ -1977,6 +1977,14 @@ console.log([names, r.checks.every((c) => c.carried === CARRIED_FROM_COMPLETE), 
 [ "$CU" = "full suite: web,vitest:old.test.ts,full suite: api|true|s1|vitest:old.test.ts|o1|full suite: web|full suite: web|true|0" ] \
     && ok "carry unit: a check the quick verify reran to a pass is cleared, one it reran to a fail is its own, every other fail or not_run of the earlier verify is carried with its ids, base-red status and attribution, marked carried from the complete verify (kept on a second carry); with no earlier verify nothing is carried" \
     || bad "carry unit gave: $CU"
+# A quick verify's brief pairs each carried check with its own group by name: the previous groups can be shorter than the names (a filtered red).
+BG="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const { briefGroups } = await import("./src/util/check_result.ts");
+const g = (name) => ({ signature: name + " boom", count: 1, sample: "cmd-" + name + "\nout-" + name });
+const r = briefGroups([], () => "", () => false, 100, { prev: { blocking_checks: ["a", "b", "b c"], failures_grouped: [g("b c"), g("b")] }, ran: new Set() });
+const w = briefGroups([], () => "", () => false, 100, { prev: { blocking_checks: ["full suite: api"], failures_grouped: [{ signature: "full", count: 1, sample: "withheld" }] }, ran: new Set() });
+console.log(r.names.join(",") + "|" + r.groups.map((x) => x.sample.split("\n")[0]).join(",") + "|" + w.names.join(","));' 2>&1)"
+[ "$BG" = "b,b c|cmd-b,cmd-b c|full suite: api" ] && ok "carried brief groups: each carried check keeps its own output, matched by name, and a group whose signature names no check keeps its place" || bad "carried brief groups gave: $BG"
 }
 unit_envchg() {
 # ---- 6b: envChangedSince on a real directory tree: a runner adding its cache is no change, a deleted or renamed package is -------------------------
@@ -3087,11 +3095,15 @@ const hb = (r: Awaited<ReturnType<typeof one>>) => r.ev.filter((e) => e.type ===
 const stall = (r: Awaited<ReturnType<typeof one>>) => r.ev.filter((e) => e.type === "session.stalled").map((e) => Math.floor(Number(e.data["idle_s"])));
 const out: string[] = [];
 const q = await one("q", quiet, base), f = await one("f", frames, base);
+// an earlier attempt under the same id left its log: this session, which writes none, reads nothing from it
+mkdirSync(`${process.env.RD}-old/.loki`, { recursive: true }); writeFileSync(`${process.env.RD}-old/.loki/iteration-itold.log`, "LOKI_ALREADY_DONE: the attempt before\n");
+const old = await one("old", "true", base);
 const strip = (d: Record<string, unknown>) => { const { elapsed_s: _e, ...rest } = d; return JSON.stringify(rest); };
 out.push(`quiet:${hb(q).every((d) => !("running" in d))}:${strip(hb(q)[0]!)}`);
 out.push(`frames:${hb(f).some((d) => (d["running"] as { tool?: string; what?: string } | undefined)?.tool === "Bash" && (d["running"] as { what?: string }).what === "npm test")}`);
 out.push(`stall:${q.res.killed}/${f.res.killed}:${stall(q).join(",")}/${stall(f).join(",")}:${q.res.durationS < 3.5}/${f.res.durationS < 3.5}`);
 out.push(`cmds:${JSON.stringify(f.ev.filter((e) => e.type === "session.commands").map((e) => e.data["commands"]))}:${q.ev.filter((e) => e.type === "session.commands").map((e) => e.data["total"]).join()}`);
+out.push(`old:${old.res.markers.alreadyDone}`);
 console.log(out.join("|"));' 2>&1)"
 IFS='|' read -r -a RM5A <<<"$RM5P"; IFS='|' read -r -a RM5B <<<"$RM5S"
 [ "${RM5A[0]}" = "Bash/true/npm test with [REDACTED:ANTHROPIC_KEY] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx none Bash/false/-" ] \
@@ -3107,6 +3119,7 @@ IFS='|' read -r -a RM5A <<<"$RM5P"; IFS='|' read -r -a RM5B <<<"$RM5S"
     && ok "RM5: a session with no frame emits today's heartbeat (no running key); one with a fresh frame emits running with tool and what" || bad "RM5 heartbeat gave: ${RM5B[0]} ${RM5B[1]}"
 [ "${RM5B[2]}" = "stall:true/true:1/1:true/true" ] && ok "RM5: the stall flag and the silence stop fire at the same second with and without frames (a running tool never counts as output)" || bad "RM5 stall gave: ${RM5B[2]}"
 [ "${RM5B[3]}" = 'cmds:[[{"tool":"Bash","seconds":120,"what":"npm test"}]]:0' ] && ok "RM5: the session records its longest commands once at its end, and a total of 0 when it ran no command" || bad "RM5 commands event gave: ${RM5B[3]}"
+[ "${RM5B[4]}" = "old:null" ] && ok "a session does not read the log an earlier attempt left under its id" || bad "stale iteration log gave: ${RM5B[4]}"
 # A command that runs is not a stall. Edits that turn these red: watchdog.ts tick, drop the `working` return (first row); set lastChange = t under `working` (second row);
 # session.ts, stop passing `running !== null && treeOn && !idleFresh()` to tick (third row).
 WRK="$(cd "$ROOT/loki-ts" && bun -e '
@@ -3542,6 +3555,18 @@ out.idle = await watch(["sh", "-c", `exec "${bun}" -e "${idle}"`], 5000);
 out.cpu = await watch([bun, "-e", "const e = Date.now() + 9000; while (Date.now() < e) {}"], 5000);
 out.sleep = await watch(["sh", "-c", "sleep 30"], 5000);
 out.watcher = await watch(["sh", "-c", `exec "${bun}" -e "${idle}" x --watch`], 5000);
+// The same guard over a file system without /proc/net/tcp6 (Linux with IPv6 off), then one that cannot read /proc/net/tcp.
+if (process.platform === "linux") {
+  const realFs = await import("node:fs"), cp = await import("node:child_process");
+  const deny = (p) => { throw new Error(`ENOENT ${p}`); };
+  const without = (gone) => (0, eval)(wp.HANG_KIT_SRC)((m) => m !== "node:fs" ? cp : { ...realFs, existsSync: (p) => p !== gone && realFs.existsSync(p), readFileSync: (p, e) => p === gone ? deny(p) : realFs.readFileSync(p, e) });
+  const over = (kit) => new Promise((done) => {
+    const c = spawn(bun, ["-e", idle], { detached: true, stdio: "ignore" }); let r = "working";
+    const stop = kit.guard({ pgid: c.pid, bytes: () => 0, stretchS: 2, sampleS: 0.25, onHung: (v) => { r = "hung:" + (v.waiting_on ?? ""); }, onUnsure: (w) => { r = "unsure:" + w; }, onWatchUnsure: () => {} });
+    setTimeout(() => { stop(); try { process.kill(-c.pid, "SIGKILL"); } catch {} done(r); }, 5000);
+  });
+  out.noipv6 = `${await over(without("/proc/net/tcp6"))} | ${await over(without("/proc/net/tcp"))}`;
+} else out.noipv6 = "hung: | unsure:what it waits on could not be read";
 const lan = Object.values(networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address;
 if (lan) {
   const srv = spawn(bun, ["-e", `console.log(Bun.listen({ hostname: "0.0.0.0", port: 0, socket: { data() {} } }).port); ${idle}`], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
@@ -3562,6 +3587,7 @@ case "$(hgf idle)" in hung:) ok "hung command: a tree that sleeps with no output
 [ "$(hgf sleep)" = working ] && ok "working command: a finite sleep is left alone until its own time has passed" || bad "working command: a finite sleep read '$(hgf sleep)'"
 case "$(hgf net)" in unsure:the\ network:*|unsure:no\ network\ interface) ok "unsure command: a tree with a connected socket to an address that is not loopback is left alone and the network is named ($(hgf net))" ;; *) bad "unsure command: a socket to a non loopback address read '$(hgf net)'" ;; esac
 case "$(hgf watcher)" in "hung:it is a watcher and waits for file changes") ok "hung command: a watcher run as a check (idle, kqueue or inotify watches, --watch) is hung and named" ;; *) bad "hung command: a watcher read '$(hgf watcher)'" ;; esac
+[ "$(hgf noipv6)" = "hung: | unsure:what it waits on could not be read" ] && ok "hung command: with no /proc/net/tcp6 (IPv6 off) an idle tree is still judged hung, and an unreadable /proc/net/tcp is still unsure" || bad "hung command: without the proc net tables it read '$(hgf noipv6)'"
 [ "$(hgf run)" = "hung true true bystander=true" ] && ok "hung command: run() stops only the recorded group, sets hung with silent and timedOut, and an idle process of another group lives on" || bad "hung command: run() read '$(hgf run)'"
 [ "$(hgf nogroup)" = "true true" ] && ok "unsure command: with no recorded group the old silence limit stops it, as before, and no hung verdict is made" || bad "unsure command: no-group leg read '$(hgf nogroup)'"
 # start --attempts (runner/attempts.ts): the winner's patch keeps the bytes and reaches every folder, also from a subfolder and

@@ -194,8 +194,11 @@ function evidenceSources(runDir: string, repoDir: string, task: string, baseSha:
   const ref = ((): string | null => { try { return instructionRef(repoDir, { ...process.env, ...(baseSha ? { LOKI_E10_BASE_SHA: baseSha } : {}) }); } catch { return null; } })();
   return { task: splitComments(task).text, comments, isTest: isTestSidePath, fileAtBase: (p) => (ref && !p.includes("..") ? filesAtRef(repoDir, ref, [p])[0]?.text ?? null : null) };
 }
+const SUMMARY_MAX = 240;
+/** The card's line. Where it has to be clipped, the system readers' file path goes behind their counts, so the counts are what stays. */
+export const questionSummary = (q: string): string => cleanLine(q.length > SUMMARY_MAX ? q.replace(/( The list: .*?estate-list\.txt\.)(.*)$/, "$2$1") : q, SUMMARY_MAX);
 /** The stage data that stops the run on the questions a person has to settle; `q` is the one the card offers. */
-const blockedData = (blocked: Understanding["questions"]): Record<string, unknown> => ({ question_blocked: true, spec_conflict_reason: `question before the build: ${blocked.map((b) => `${b.question} Choices: ${b.choices.map((c, k) => `${k + 1}. ${c}`).join("; ")}`).join(" | ")}`, spec_conflict_question: { summary: cleanLine(blocked[0]!.question, 240), choices: blocked[0]!.choices.filter((c) => c.length <= 80).slice(0, 4) } });
+const blockedData = (blocked: Understanding["questions"]): Record<string, unknown> => ({ question_blocked: true, spec_conflict_reason: `question before the build: ${blocked.map((b) => `${b.question} Choices: ${b.choices.map((c, k) => `${k + 1}. ${c}`).join("; ")}`).join(" | ")}`, spec_conflict_question: { summary: questionSummary(blocked[0]!.question), choices: blocked[0]!.choices.filter((c) => c.length <= 80).slice(0, 4) } });
 type AskCtx = Pick<RunContext, "runDir" | "emit" | "holdClock">;
 /** The files are searched for the task only where a file name says a system may be there; what was found is handed on to the understand call. */
 function readersFeed(runDir: string, repoDir: string, task: string, map: RepoMap | null): { feed: EstateFeed; pointed?: Pointed } {
@@ -231,7 +234,7 @@ export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" |
     const stated = own.length ? [] : u.acceptance.filter((a) => a.source === "stated"), shown = u.acceptance.filter((a) => (own.length ? !own.some((l) => l.toLowerCase() === a.line.toLowerCase()) : a.source !== "stated"));
     const unread = own.length ? 0 : Math.max(0, fullSpecText(task).length - UNDERSTAND_TASK_MAX); // NO-LIMITS (#827): a task longer than the call reads gets a line no check can meet, so the run cannot read VERIFIED over text the call never saw
     const plines = [...stated.map((a) => ({ line: promiseLineOf(a.line).line, check: "unclassified" as const })).filter((l) => l.line), ...(unread ? [{ line: `the last ${unread} characters of the task were not read by the understand call, so no line covers them`, check: "none" as const }] : [])];
-    for (const a of u.brief ? stated : []) if (a.line.length > LINE_MAX) plines.push({ line: `the end of a long sentence of the task is past the ${LINE_MAX} character line limit, so no line covers it: ${cleanLine(a.line.slice(LINE_MAX), 200)}`, check: "none" as const });
+    for (const a of stated) if (a.line.length > LINE_MAX) plines.push({ line: `the end of a long sentence of the task is past the ${LINE_MAX} character line limit, so no line covers it: ${cleanLine(a.line.slice(LINE_MAX), 200)}`, check: "none" as const });
     const promise: PromiseList | null = plines.length ? { source: "judge", lines: plines } : null;
     const judged = judgedSizeOf({ size: u.size, plan_or_skip: u.size === "large" ? "plan" : "skip", reason: u.job?.reason ?? `the understand call read the request as ${u.size}`, title: u.title, ...(u.job ? { job: u.job, program: u.job.size === "XL" } : {}) })!; // CLEAN-TITLE: judgedSizeOf keeps a short plain title and drops anything else
     try { mkdirSync(ctx.runDir, { recursive: true }); if (promise) writeFileSync(join(ctx.runDir, PROMISE_FILE), JSON.stringify({ ...promise, also: shown, task_sha256: rec.task_sha256 }), "utf8"); writeFileSync(join(ctx.runDir, JUDGED_SIZE_FILE), JSON.stringify({ ...judged, task_sha256: rec.task_sha256 }), "utf8"); } catch { /* the stage event still carries both */ }

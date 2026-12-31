@@ -7,6 +7,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { dropToken, get, getHealth, getProviders, getService, HttpError, restartService, sendJson, signOut, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
 import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
 import { actionFailure, outcomeUnknown } from "../lib/data";
+import { healthRows, type HubFact } from "../lib/hubHealth";
 import { href, setQuery, useRoute, withQuery, type SettingsPart, type SettingsTab } from "../lib/router";
 import { Connect, ConnectNotAllowed } from "./Connect";
 import { Button, ConfirmDialog, Fold, MenuButton, PageHead, SidePanel, Switch, Tabs, TextField, type TabItem, CopyButton } from "./Controls";
@@ -44,9 +45,11 @@ export function atLoginLine(at: ServiceInfo["at_login"]): ReactNode {
 /** The service's facts, pure: what a person wants first (version, since when), then the process ids under Details. */
 export function ServiceFacts({ info }: { info: ServiceInfo }) {
   const line = restartsLine(info.restarts), newer = releaseLine(info), atLogin = atLoginLine(info.at_login);
+  const health = healthRows(info as ServiceInfo & { health?: HubFact[] | null }); // an older Hub sends none
   return (
     <>
-      {newer ? <Note tone="warn" icon="alert">{newer}. To update, run <code>npm i -g loki-mode</code> (or <code>bun install -g loki-mode</code>), then restart this Hub.</Note> : null}
+      {newer ? <Note tone="warn" icon="alert">{newer}. Copy the database first with <code>loki control backup &lt;file&gt;</code> (a Hub on Postgres is copied with Postgres's own tools). To update, run <code>npm i -g loki-mode</code> (or <code>bun install -g loki-mode</code>), then restart this Hub.</Note> : null}
+      {health.length ? <><p className="lk-f2">Health, problems first</p><FactList rail items={health} /></> : null}
       <FactList rail items={[
         ["Version", `${info.version === "unknown" ? "Not known, because this Hub was not started by the loki command" : info.version}${info.installed_version !== "unknown" && info.installed_version !== info.version ? ` (installed: ${info.installed_version})` : ""}`],
         ["Running since", info.started_at ? <Fragment key="t"><Time at={info.started_at} />{info.updated_from && info.updated_from !== info.version ? `, updated from ${info.updated_from} to ${info.version}` : null}</Fragment> : "Not known"],
@@ -706,8 +709,8 @@ function TeamResult({ query }: { query: string }) {
  *  accepted, so /v1/audit/records answers the owner alone. */
 export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" ? tenancy && mayAdminister(who) : k === "audit" ? (tenancy ? mayAdminister(who) : who === null || who.kind === "owner") : k === "connections" ? (!tenancy && who === null) || mayAdminister(who) : true)) as [SettingsTab, string][];
 
-/** tenancyState: whether the read of organisations has finished (cards-ui passes it from useTenancy); without it the answer is taken as read. error is its sentence, onRetry reads again. */
-export function Settings({ tab, part = null, tick = 0, who, tenancy, tenancyState = "ready", tenancyError = null, onRetry = () => location.reload() }: { tab: SettingsTab; part?: SettingsPart | null; tick?: number; who: WhoAmI | null; tenancy: boolean; tenancyState?: "loading" | "ready" | "error"; tenancyError?: string | null; onRetry?: () => void }) {
+/** tenancyState: whether the read of organisations has finished (cards-ui passes it from useTenancy); without it the answer is taken as read. onRetry reads again. */
+export function Settings({ tab, part = null, tick = 0, who, tenancy, tenancyState = "ready", onRetry = () => location.reload() }: { tab: SettingsTab; part?: SettingsPart | null; tick?: number; who: WhoAmI | null; tenancy: boolean; tenancyState?: "loading" | "ready" | "error"; onRetry?: () => void }) {
   const phone = usePhone();
   const selectedOrg = useRoute().query?.["org"];
   // until it is known whether there are organisations, the Audit log of a Hub without them is not offered
@@ -747,7 +750,7 @@ export function Settings({ tab, part = null, tick = 0, who, tenancy, tenancyStat
   const org = who?.org && (who.kind === "owner" || who.scopes?.includes("fleet:stop")) ? { id: who.org, name: who.org } : undefined;
   let body: ReactNode;
   if (away && tenancyState === "loading") body = <Loading what="Reading who may use this Hub" />;
-  else if (away && tenancyState === "error") body = <ErrorNote what="Who may use this Hub could not be read." who={plainScope(tenancyError ?? "")} action={<Button onClick={onRetry}>Try again</Button>} />;
+  else if (away && tenancyState === "error") body = <ErrorNote what="Who may use this Hub could not be read." action={<Button onClick={onRetry}>Try again</Button>} />;
   else if (runnersAlone) body = <Runners tick={tick} org={org} />;
   else if (noConnections) body = <ConnectNotAllowed />;
   else if (away) body = <Empty icon="lock" title="These pages are for admins" action={<Button href={href.settings("hub")}>Go to This Hub</Button>}>{tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."}</Empty>;

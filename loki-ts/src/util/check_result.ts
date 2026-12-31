@@ -180,7 +180,7 @@ function perFileRunnerCount(out: string): number | null {
   return m ? +m[1]! + +m[2]! + +(m[3] ?? 0) : null;
 }
 /** FC-69: the ONE ANSI stripper every tool-output parser reads through (CSI, 8-bit CSI, OSC; CRLF folded to LF). */
-export const stripAnsi = (s: string): string => s.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/(?:\u001b\[|\u009b)[0-9;?]*[ -\/]*[@-~]/g, "").replace(/\r\n?/g, "\n");
+export const stripAnsi = (s: string): string => s.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/(?:\u001b\[|\u009b)[0-9;?]*[ -\/]*[@-~]/g, "").replace(/\u001b[()][0-9A-Za-z]/g, "" /* the character set half of a terminfo reset, which older rustup prints between "error:" and its words */).replace(/\r\n?/g, "\n");
 /** The runner's own trailer: the last 12 non-empty lines. Earlier lines are test output and never a summary (forged-summary guard, M1). */
 const tailLines = (out: string): string[] => out.split("\n").filter((x) => x.trim()).slice(-12);
 /** A line shaped like a summary that testCount reads, wherever it stands. A stream holding one is never ignored beside the other stream's count. */
@@ -193,6 +193,7 @@ const SUMMARY_LINE = [
   /^\s*Test (?:Files|Suites):?\s+\d|^\s*No test files found/,
   /^Ran \d+ tests? (?:across|in) |^\s*\d+ (?:pass|fail)\s*$/, // bun, unittest
   /^\s*\d+ (?:passed|failed|flaky|passing|failing)\b|^\s*\d+ tests? (?:passed|failed)\s*$/, // playwright, mocha, ava
+  /^\d+% tests passed\b|^\s*Executed \d+ (?:tests?, with|out of \d+ tests?:)|\bTest run with \d+ tests?\b/, // ctest, XCTest, bazel, Swift Testing
 ];
 export const summaryLine = (line: string): boolean => SUMMARY_LINE.some((re) => re.test(line));
 /** The count of one stream alone, for a joined text that gave none: the other stream must hold no summary line. Two summaries are never added or chosen between. */
@@ -367,7 +368,7 @@ export const goPackageBrief = (repoDir: string, targetDir: string, runners: read
 };
 /** One shared Go-runner detection for every caller (verify, deep, per-package suites): a shell command line or an argv. Chosen from the command, never from output. The answer is tri-state (see runsTool): a command word in command position is the tool, or the command is fully resolved and does not run it, or some word could not be resolved and the old any-word rule decides. Detecting go too often only fails closed (exit 0 is not_run, and corroboratePass accepts only a plain `go test` line). */
 /** The ONE command-shape test for every runner we corroborate (go, cargo), tri-state. The narrow command-position answer is final only when every command word resolved to the tool itself, a known wrapper walked through, or a KNOWN non-tool runner (KNOWN_RUNNERS). An unknown command word, a variable command word ($GO) or a shell whose flags did not parse to -c leaves the command unresolved, and mentionsTool then falls back to the old any-word basename rule over the whole command, which fails closed. */
-const KNOWN_RUNNERS = new Set(["pytest", "python", "python3", "node", "npm", "yarn", "pnpm", "bun", "deno", "jest", "vitest", "mocha", "make", "cd", "echo", "true", "ruby", "rspec", "bundle", "mvn", "gradle", "dotnet", "php", "phpunit", "mix", "swift", "ctest", "tox"]);
+const KNOWN_RUNNERS = new Set(["pytest", "python", "python3", "node", "npm", "yarn", "pnpm", "bun", "deno", "jest", "vitest", "mocha", "make", "cd", "echo", "true", "ruby", "rspec", "bundle", "mvn", "gradle", "dotnet", "php", "phpunit", "mix", "swift", "ctest", "tox", "xcodebuild", "bazel"]);
 const SHELL_WORDS = new Set(["sh", "bash", "zsh", "dash", "ksh"]), RESERVED_WORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"]);
 // wrapper -> its flags that take a separate value (a value-less flag is skipped alone)
 const WRAPPERS: Record<string, readonly string[]> = { env: ["-u", "-C", "--unset", "--chdir"], nice: ["-n"], timeout: ["-s", "-k", "--signal", "--kill-after"], xargs: ["-n", "-L", "-P", "-I", "-s", "-d", "-E", "-a"], sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"], doas: ["-u", "-C"], stdbuf: ["-i", "-o", "-e"], ionice: ["-c", "-n", "-p"], npx: ["-p", "--package"], bunx: [], pnpx: [], arch: [], taskset: ["-c"], chrt: [], time: ["-f", "-o"], command: [], exec: [], builtin: [], nohup: [], setsid: [], unbuffer: [], caffeinate: [], echo: [], printf: [] }; // echo and printf are doubtful wrappers on purpose: `echo go` stays a hit
@@ -430,7 +431,7 @@ function runsTool(tool: string, words: readonly string[], depth: number): Tri {
     if (name === "rustup" && words[i + 1] === "run") { i += 3; continue; }
     if (["pnpm", "yarn", "bun", "npm"].includes(name) && ["exec", "x", "dlx"].includes(words[i + 1] ?? "")) { i += 2; continue; }
     const vf = WRAPPERS[name];
-    if (!vf) return KNOWN_RUNNERS.has(name) ? assigned || ((name === "make" || INTERPRETERS.has(name)) && argsRunTool(tool, words.slice(i + 1))) ? YES : NO : UNKNOWN;
+    if (!vf) return KNOWN_RUNNERS.has(name) && !(name === "bazel" && words[i + 1] !== "test") ? assigned || ((name === "make" || INTERPRETERS.has(name)) && argsRunTool(tool, words.slice(i + 1))) ? YES : NO : UNKNOWN;
     i++;
     for (; i < words.length; i++) {
       const a = words[i]!;
@@ -801,7 +802,7 @@ export function skipped(raw: string): number {
 /** HV1-03b: the executed/failed counts and failing ids of a Java run, from the build tool's own final report only. maven: the "Tests run:" aggregate that follows each "Results:" header, vouched by a closing BUILD line.
  *  gradle (-i): the "Class > method() PASSED|FAILED|SKIPPED" lines, vouched by BUILD SUCCESSFUL|FAILED. javac wrapper: the "LOKI_JAVA_TESTS: N run, M failed" line the wrapper prints last. A verdict that contradicts the
  *  counts, no vouching line, or no tests seen is null (unmeasured, never a pass). Skipped tests did not execute. */
-export interface JavaSummary { executed: number; failed: number; ids: string[]; }
+export interface JavaSummary { executed: number; failed: number; ids: string[]; cached?: number; }
 export function javaSummary(raw: string): JavaSummary | null {
   const ls = stripAnsi(raw).split("\n").map((l) => l.trimEnd()), tail = ls.filter((l) => l.trim()).slice(-40), ok = (re: RegExp): boolean | null => { const m = tail.map((l) => re.exec(l)).filter(Boolean).pop(); return m ? m[1] === "SUCCESS" || m[1] === "SUCCESSFUL" : null; };
   const wrap = ls.filter((l) => l.trim()).slice(-1)[0]?.match(/^LOKI_JAVA_TESTS: (\d+) run, (\d+) failed$/);
@@ -818,7 +819,112 @@ export function javaSummary(raw: string): JavaSummary | null {
     const executed = ev.filter((e) => e.s !== "SKIPPED").length;
     return executed > 0 && (gr ? bad.length === 0 : bad.length > 0) ? { executed, failed: bad.length, ids: [...new Set(bad.map((e) => e.id))] } : null;
   }
-  return null;
+  return dotnetSummary(raw) ? null : toolSummary(ls); // returned from here so testCount and failIds read these tools through the same path; a dotnet report owns its output
+}
+/** A later trailer of another runner: the report above it was printed by a test of that runner, so it is not a closing report. */
+const OTHER_TRAILER = /^(?:=+ )?\d+ (?:passed|failed)\b.* in [\d.]+s|^\s*Tests?:?\s+\d|^(?:#|\u2139) (?:pass|fail) \d|^test result: |^Ran \d+ tests? (?:across|in) |^\s*\d+ passing \(|^(?:Passed|Failed)!\s+-\s+Failed:|^Total tests: \d+$|^Test run summary: |^\s*\d+ passed \([\d.]+(?:ms|s|m|h)\)|^\s*\d+ tests? (?:passed|failed)\s*$|^\s*\d+ failing\b/;
+const closes = (ls: readonly string[], i: number): boolean => !ls.slice(i + 1).some((l) => OTHER_TRAILER.test(l));
+const agree = (r: readonly JavaSummary[]): boolean => r.every((x) => x.executed === r[0]!.executed && x.failed === r[0]!.failed);
+/** A run where every test counted as failed also did not execute stays unread, so its failure is never turned into "ran 0 tests". */
+const readable = (r: JavaSummary): JavaSummary | null => (r.executed === 0 && r.failed > 0 ? null : r);
+/** CTest, XCTest and Swift Testing, bazel test: the counts of the tool's own closing report. null = none, an unclosed or contradicted one, or two that disagree
+ *  (also two tools in one output, one of them unread): unmeasured, never a pass. */
+function toolSummary(ls: readonly string[]): JavaSummary | null {
+  const found = toolReports(ls);
+  return found.length === 1 && found[0] !== "unread" ? readable(found[0]!) : null;
+}
+const toolReports = (ls: readonly string[]) => [ctestReport(ls), swiftReport(ls), bazelReport(ls)].flatMap((r) => r ?? []);
+/** A tool's report: null when the output holds none, "unread" when it holds one that cannot be read. */
+type ToolReport = JavaSummary | "unread" | null;
+/** ctest: "N% tests passed, F tests failed out of T", closed by "Total Test time" with only label timings between. Not Run, Skipped and Disabled tests did not execute. */
+function ctestReport(ls: readonly string[]): ToolReport {
+  const SUM = /^\d+% tests passed, (\d+) tests? failed out of (\d+)$/;
+  const all = ls.flatMap((l, i) => (SUM.test(l) ? [i] : [])), closed = all.filter((i) => {
+    const next = ls.slice(i + 1).find((l) => l.trim() && !/^(?:Label|Subproject) Time Summary:$|=\s+[\d.]+ sec\*proc\b/.test(l));
+    return next?.startsWith("Total Test time (real) =") === true;
+  });
+  const last = closed[closed.length - 1];
+  if (!all.length) return null;
+  if (last === undefined || !closes(ls, last) || ls.slice(last + 1).some((l) => /^\s*\d+\/\d+ Test\s+#\d+:/.test(l))) return "unread";
+  const reports = closed.map((i) => {
+    const m = SUM.exec(ls[i]!)!, didNot = new Set<string>(), bad: string[] = [];
+    let part = "";
+    for (const l of ls.slice(i + 1, all.find((j) => j > i) ?? ls.length)) {
+      const h = /^The following tests (did not run|FAILED):$/.exec(l);
+      if (h) { part = h[1]!; continue; }
+      const e = part ? /^\s*(\d+) - (.+) \(([^()]+)\)(?:\s+[^()]*)?$/.exec(l) : null;
+      if (!e) { part = ""; continue; }
+      if (/^(?:Not Run|Skipped|Disabled)$/.test(e[3]!)) didNot.add(e[1]!);
+      if (part === "FAILED") bad.push(e[2]!);
+    }
+    return { executed: Math.max(0, +m[2]! - didNot.size), failed: +m[1]!, ids: [...new Set(bad)] };
+  });
+  if (!agree(reports)) return "unread";
+  // equal counts may name different tests: every name is kept, and none when a report names fewer than it counts (a short list could excuse a new failure)
+  const ids = reports.every((r) => r.ids.length >= r.failed) ? [...new Set(reports.flatMap((r) => r.ids))] : [];
+  return { ...reports[reports.length - 1]!, ids };
+}
+const XCTEST_SUM = /^\s*Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures? \(\d+ unexpected\)/;
+const SWIFT_TESTING_SUM = /^\s*(?:\S{1,4}\s+)?Test run with (\d+) tests?(?: in \d+ suites?)? (passed|failed) after [\d.]+ seconds(?: with (\d+) (?:known )?(?:issues?|warnings?)(?: \(including (\d+) known issues?\))?)?\.$/;
+/** Text only xcodebuild prints: an output holding any of it counts only with its closing "** TEST SUCCEEDED|FAILED **" line, so a cut log is never read. */
+const XCODEBUILD_MARK = /^Command line invocation:$|^Testing started|\bxcodebuild\b|\/DerivedData\/|\.xcresult\b|^\*\* BUILD |^=== BUILD TARGET /;
+/** swift test and xcodebuild test: XCTest's "Executed" line under its root suite ("All tests" or "Selected tests") plus Swift Testing's "Test run with" line,
+ *  since one run prints both. Skipped tests did not execute. */
+function swiftReport(ls: readonly string[]): ToolReport {
+  const xc: JavaSummary[] = [], st: JavaSummary[] = [], at: number[] = [], errors: string[] = [];
+  let prev = "", sawXc = false, sawSt = false, earlierFailed = false;
+  const skippedSt = ls.filter((l) => /^\s*(?:\S{1,4}\s+)?Test (?!run with )(?!Case ).+ skipped(?:\.|: .*)?$/.test(l)).length;
+  for (const [i, l] of ls.entries()) {
+    const e = /(?:^|: )error: (?:-\[([^\]]+)\]|([\w.]+\.test\w*)) : /.exec(l);
+    if (e) errors.push(e[1] ?? e[2]!);
+    const x = XCTEST_SUM.exec(l), s = SWIFT_TESTING_SUM.exec(l);
+    if (x || /^Test Suite '/.test(l)) sawXc = true;
+    if (/\bTest run (?:started\.|with \d+ tests?\b)/.test(l)) sawSt = true;
+    if (x && +x[3]! > 0) earlierFailed = true;
+    if (x && /^Test Suite '(?:All tests|Selected tests)' (?:passed|failed) at /.test(prev)) {
+      const failed = +x[3]!, names = [...new Set(errors)];
+      // XCTest counts failed assertions: when an error line stands for each, the failed tests are the names those lines carry
+      xc.push({ executed: +x[1]! - +(x[2] ?? 0), failed: failed > 0 && errors.length >= failed ? Math.min(failed, names.length) : failed, ids: failed > 0 ? names : [] });
+      at.push(i);
+    }
+    if (s) {
+      const issues = s[3] === undefined ? null : Math.max(0, +s[3] - +(s[4] ?? 0));
+      if (s[2] === "failed" && !issues) return "unread";
+      st.push({ executed: Math.max(0, +s[1]! - skippedSt), failed: s[2] === "failed" ? issues! : 0, ids: [] });
+      at.push(i);
+    }
+    if (l.trim()) prev = l;
+  }
+  if (!sawXc && !sawSt) return null;
+  // swift test --parallel prints no XCTest "Executed" line for what passed, so a Swift Testing line alone is not the whole run
+  if (!xc.length && ls.some((l) => /^\[\d+\/\d+\] Testing /.test(l))) return "unread";
+  if (!at.length || (sawXc && !xc.length) || (sawSt && !st.length) || !agree(xc) || !agree(st) || !closes(ls, at[at.length - 1]!)) return "unread";
+  const x = xc[xc.length - 1], s = st[st.length - 1], failed = (x?.failed ?? 0) + (s?.failed ?? 0);
+  if (earlierFailed && failed === 0) return "unread";
+  const verdicts = new Set(ls.flatMap((l) => /^\*\* TEST (SUCCEEDED|FAILED) \*\*$/.exec(l)?.[1] ?? []));
+  if ((verdicts.size || ls.some((l) => XCODEBUILD_MARK.test(l))) && (verdicts.size !== 1 || (verdicts.has("FAILED") && failed === 0))) return "unread";
+  return { executed: (x?.executed ?? 0) + (s?.executed ?? 0), failed, ids: x?.ids ?? [] };
+}
+/** bazel test: "Executed X out of Y tests: P tests pass, ..." with its fail parts. X counts what ran now; a result above that came from the cache. A part not known here
+ *  leaves the run unread, and so does a green run that ran nothing now: cached results alone are no executed proof. */
+function bazelReport(ls: readonly string[]): ToolReport {
+  const all = ls.flatMap((l, i) => { const m = /^(?:INFO: )?Executed (\d+) out of \d+ tests?: (.+)\.$/.exec(l); return m ? [{ i, ran: +m[1]!, parts: m[2]!.split(/, | and /) }] : []; });
+  if (!all.length) return null;
+  if (!closes(ls, all[all.length - 1]!.i)) return "unread";
+  const ids = [...new Set(ls.flatMap((l) => /^((?:\/\/|@)\S+)\s+(?:\(cached\) )?(?:FAILED|TIMEOUT)\b/.exec(l)?.[1] ?? []))];
+  const reports: JavaSummary[] = [];
+  for (const { ran: now, parts } of all) {
+    let ok = 0, bad = 0, unbuilt = 0;
+    for (const p of parts) {
+      const m = /^(\d+) (?:tests? )?(?:(pass(?:es)?|(?:(?:is|are) )?flaky)|(fails? to (?:build|analyze))|(fails?(?: locally| remotely)?)|(?:was|were) skipped)$/.exec(p);
+      if (!m) return "unread";
+      if (m[2]) ok += +m[1]!; else if (m[3]) unbuilt += +m[1]!; else if (m[4]) bad += +m[1]!;
+    }
+    const executed = ok + bad;
+    if (now === 0 && bad + unbuilt === 0 && executed > 0) return "unread";
+    reports.push({ executed, failed: bad + unbuilt, ids, cached: Math.max(0, executed - now) });
+  }
+  return agree(reports) ? reports[reports.length - 1]! : "unread";
 }
 /** HV1-03b: the plain-javac runner for a Java repo with no build tool. It compiles src/main/java plus the one test file, runs the test class, and counts the "PASS <name>" / "FAIL <name>" lines the test printed, ending with the summary line javaSummary reads. The test's own exit status is kept, and the wrapper exits 1 when it counted any FAIL line (a test that printed FAIL but exited 0 is still red). */
 const JAVAC_WRAPPER = `set -u
@@ -872,10 +978,10 @@ export function testCount(raw: string, path?: string, ok?: boolean): number | nu
   }
   return tapCount(out, ok);
 }
-/** The failed count in a runner's own last summary line, 0 when it prints none (failCount: pytest, jest, vitest, node; here mocha, bun, playwright, ava, unittest, cargo). */
+/** The failed count in a runner's own last summary line, 0 when it prints none (failCount: pytest, jest, vitest, node; here mocha, bun, playwright, ava, unittest, cargo, ctest, XCTest, Swift Testing, bazel). */
 function summaryFailed(out: string): number {
   const last = (re: RegExp): number => +([...out.matchAll(re)].pop()?.[1] ?? 0);
-  return (failCount(out) ?? 0) || last(/^\s*(\d+) (?:failing|fail|failed|tests? failed)\s*$/gm) || last(/^FAILED \((?:failures|errors)=(\d+)/gm) || last(/^test result: FAILED\. \d+ passed; (\d+) failed/gm);
+  return (failCount(out) ?? 0) || last(/^\s*(\d+) (?:failing|fail|failed|tests? failed)\s*$/gm) || last(/^FAILED \((?:failures|errors)=(\d+)/gm) || last(/^test result: FAILED\. \d+ passed; (\d+) failed/gm) || Math.max(0, ...toolReports(out.split("\n").map((l) => l.trimEnd())).map((r) => (r === "unread" ? 0 : r.failed))); // a counted failure stands beside an unread report
 }
 /** SUITE-NOTICES: the first line of a suite's output that says a test or a check failed, whatever the exit code; null when none does. */
 export function saysFailure(raw: string): string | null {
@@ -920,7 +1026,7 @@ function tapCount(out: string, ok?: boolean): number | null {
 /** FC-FULL-SUITE-EXIT-CODED-SCRIPT: the receipt count text of a full-suite command that is a plain script (a CI checker), not a test runner. */
 export const EXIT_CODED_COUNT = "n/a (exit-coded check, not a test runner)";
 /** Any recognized test framework or test-script wrapper anywhere in the command. Conservative: a match means "framework". */
-const FRAMEWORK_RE = /\b(?:pytest|py\.test|unittest|nose2?|tox|nox|jest|vitest|mocha|jasmine|ava|tap|playwright|cypress|karma|rspec|minitest|phpunit|pest|codeception|ctest|busted|prove)\b|\b(?:bun|deno|node|go|cargo|dotnet|swift|mix|dart|flutter|zig)\s+(?:[\w:.=-]+\s+)*test\b|\b(?:npm|pnpm|yarn|bun|npx)\b.*\btest|\b(?:mvn|mvnw|gradle|gradlew|ant|sbt|make|cmake|bazel|rake|composer|lein)\b|test/i;
+const FRAMEWORK_RE = /\b(?:pytest|py\.test|unittest|nose2?|tox|nox|jest|vitest|mocha|jasmine|ava|tap|playwright|cypress|karma|rspec|minitest|phpunit|pest|codeception|ctest|xcodebuild|busted|prove)\b|\b(?:bun|deno|node|go|cargo|dotnet|swift|mix|dart|flutter|zig)\s+(?:[\w:.=-]+\s+)*test\b|\b(?:npm|pnpm|yarn|bun|npx)\b.*\btest|\b(?:mvn|mvnw|gradle|gradlew|ant|sbt|make|cmake|bazel|rake|composer|lein)\b|test/i;
 // `--?[\w-]+` and `-[\w-]+` accept the same strings (a dash, then one or more of [\w-]); the second has one way to match "---", so a long run of dashes cannot backtrack exponentially.
 const SCRIPT_RE = /^(?:python[\d.]*|node|bash|sh|ruby|perl)\s+(?:-[\w-]+\s+)*([^\s-][^\s]*\.(?:py|js|mjs|cjs|sh|rb|pl))(?:\s|$)/;
 /** True only when EVERY segment of the command is a plain interpreter-plus-script run (or a cd) and nothing in it names a test framework.
@@ -1004,12 +1110,15 @@ export function lineVerdict(out: string, ok: boolean, file: string, runner: stri
   if (fails) return { result: "fail", count: LINE_FALLBACK_COUNT };
   return ok && passes > 0 ? { result: "pass", n: passes, count: LINE_FALLBACK_COUNT } : null;
 }
+/** True when rustup's error is all that ran: nothing on stdout, its "error:" line comes first, and no line is cargo's own report of a target that ran. A failing test can print rustup's words. */
+const rustupSpokeAlone = (text: string, stdout = ""): boolean => { const l = text.split("\n").filter((x) => x.trim() && !/^(?:info|warning): /.test(x)); return !stdout.trim() && /^error: /.test(l[0] ?? "") && !l.some((x) => /^error: (?:(?:test|doctest|bench) failed|\d+ targets? failed)|^running \d+ tests?\b/.test(x)); };
 /** One attempt of one check. static = lint/typecheck/scan (exit code decides, no count). test = a test runner: pass needs n>0. */
 export function classifyCheck(i: ClassifyInput): Classified {
   if (i.missing) return { result: "not_run", reason: "tool not found on PATH" };
   if (i.cut) return { result: "not_run", reason: "timed out or aborted" };
   if (i.kind === "static") return { result: i.ok ? "pass" : "fail" };
   const text = stripAnsi(i.out);
+  if (!i.ok && spawnFailedTool(text, 1) === "cargo" && rustupSpokeAlone(text, i.streams?.stdout)) return { result: "not_run", reason: `cargo could not be started${installHint("cargo", text)}` }; // rustup had no toolchain to start: the full suite names the command that fixes it and never reads as a failed test
   // Go: the count comes from text a test can forge, so it is never trusted. Exit 0 is never a pass from parsing; a failed run is a
   // fail only when the output shows real failure evidence, else unconfirmed. A parse problem never fails the code and never passes.
   if (i.runner === "go") { // chosen from the command, never from output text a test can print
@@ -1029,8 +1138,8 @@ export function classifyCheck(i: ClassifyInput): Classified {
   if (!i.ok) return { result: "fail", ...(n !== null ? { n } : {}) };
   if (n === null) return { result: "not_run", reason: UNMEASURED_REASON };
   const own = summaryFailed(text); if (own > 0) return { result: "not_run", reason: `the runner counts ${own} failed and exits 0` }; // the output says a test failed: never a pass, whatever the exit code
-  const jv = javaSummary(text) ?? dotnetSummary(text); if (jv && jv.failed > 0) return { result: "fail", n }; // HV1-03b: exit 0 with a Java report that counts failures contradicts itself; never a pass
-  return { result: "pass", n };
+  const jv: { failed: number; cached?: number } | null = javaSummary(text) ?? dotnetSummary(text); if (jv && jv.failed > 0) return { result: "fail", n }; // HV1-03b: exit 0 with a Java report that counts failures contradicts itself; never a pass
+  return { result: "pass", n, ...(jv?.cached ? { count: `${jv.cached} of ${n} results came from the cache` } : {}) };
 }
 /** True when a check is Loki-executed proof: a pass with n>0. */
 export const isExecutedProof = (c: { result?: unknown; n?: unknown }): boolean => c.result === "pass" && typeof c.n === "number" && c.n > 0;
@@ -2521,9 +2630,10 @@ export function spawnFailedTool(out: string, exitCode: number | null): string | 
   if (sandboxRefused(out, exitCode)) return SANDBOX_HOLD; // the command never began: never a code failure
   const t = stripAnsi(out), lines = t.split("\n").filter((l) => l.trim() !== "" && !UV_PROGRESS.test(l)); // uv's own setup lines are not the tool's output
   if (lines.length > 6) return null;
-  if (/^error: (?:rustup could not choose a version of cargo|no override and no default toolchain|toolchain '[^'\n]+' is not installed|'cargo' is not installed for the toolchain)/m.test(t)) return "cargo"; // rustup's cargo is on PATH and has no toolchain to start
+  if (/^error: (?:rustup could not choose a version of cargo|no override and no default toolchain|toolchain '[^'\n]+' is not installed|custom toolchain '[^\n]+' specified in override file '[^\n]+' is not installed|'cargo' is not installed for the toolchain)/m.test(t)) return "cargo"; // rustup's cargo is on PATH and has no toolchain to start
+  if (/^info: syncing channel updates for /.test(lines.find((l) => !l.startsWith("warning: ")) ?? "") && lines.every((l) => /^(?:info|warning|error|help|note): /.test(l)) && /^error: (?:could not download |no release found for )/m.test(t)) return "cargo"; // rustup tried to fetch the named toolchain first and could not: cargo never ran
   const uv = /^\s*error: Failed to spawn: `([^`]+)`/m.exec(t); if (uv) return uv[1]!;
-  const sh = exitCode === 127 ? /^(?:\S*sh: (?:line \d+: )?)?([\w.+-]+): (?:command )?not found\s*$/m.exec(t) : null; if (sh) return sh[1]!;
+  const sh = exitCode === 127 ? /^(?:(?:\S*sh|loki-check): (?:line \d+: )?)?([\w.+-]+): (?:command )?not found\s*$/m.exec(t) ?? /^timeout: failed to run command ['\u2018]([\w.+-]+)['\u2019]: No such file or directory\s*$/m.exec(t) : null; if (sh) return sh[1]!; // loki-check and timeout: a container check whose tool is not in the image
   const en = /\bspawn ([\w./+-]+) ENOENT\b/.exec(t); return en ? en[1]! : null;
 }
 /** NOT-STARTED: true when `out`, printed by a tool that ran in `cwd`, names a file of the repository (`files`: its paths, relative to `repoDir`) or gives a line and column in a
@@ -3056,7 +3166,9 @@ export function briefGroups<C extends { name: string; cmd: string; first_error?:
     return failureGroup(c, x, isSuite(c));
   });
   const prevNames = (quick?.prev?.blocking_checks as string[] | undefined) ?? [], prevGroups = (quick?.prev?.failures_grouped as FailureGroup[] | undefined) ?? [];
-  prevNames.forEach((n, i) => { const g = prevGroups[i]; if (g && quick && !quick.ran.has(n)) { names.push(n); groups.push({ ...g, carried: true, sample: `${g.sample.split("\n")[0]}\n(not rerun since the fix; it runs again once the checks above pass)` }); } });
+  // by name, never by position: a filtered list of groups no longer lines up with the names (failureSignature puts the name first; the longest name wins); a signature that names no check (a withheld group's first word) keeps its place
+  const owner = (sig: string): string | undefined => prevNames.filter((n) => sig === n || sig.startsWith(`${n} `)).sort((a, b) => b.length - a.length)[0];
+  prevNames.forEach((n, i) => { const at = prevGroups[i], g = prevGroups.find((x) => owner(x.signature) === n) ?? (at && owner(at.signature) === undefined ? at : undefined); if (g && quick && !quick.ran.has(n)) { names.push(n); groups.push({ ...g, carried: true, sample: `${g.sample.split("\n")[0]}\n(not rerun since the fix; it runs again once the checks above pass)` }); } });
   return { groups, names };
 }
 /** WALL-FAILOUT: the run-dir file holding the last Wall run's failing output (verify.ts writeWallFailureTail; a failed Wall-only delivery puts it back). */

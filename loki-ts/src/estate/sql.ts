@@ -72,6 +72,10 @@ const NOT_CALL = words(
 const KNOWN = words(
   "CREATE ALTER DROP SELECT INSERT UPDATE DELETE MERGE WITH TRUNCATE GRANT REVOKE DENY COMMENT LABEL SET USE COMMIT ROLLBACK SAVEPOINT DECLARE BEGIN END IF ELSE WHILE PRINT RAISERROR THROW RETURN EXEC EXECUTE CALL PRAGMA LOCK ANALYZE VACUUM CONNECT DISCONNECT EXIT QUIT FOR FETCH OPEN CLOSE DEALLOCATE DO NULL PERFORM RAISE EXCEPTION CASE PREPARE VALUES",
 );
+// After ADD and a comma: words that start another action but can also be a column's name, and the types that show it is one.
+const ACTION_OR_COLUMN = /^(ENGINE|AUTO_INCREMENT|CHARSET|ROW_FORMAT|MODIFY|CHANGE|RENAME|ENABLE|DISABLE|OWNER|RESET|VALIDATE|ATTACH|DETACH|INHERIT|NO|CLUSTER|REPLICA|FORCE|ALGORITHM|LOCK)$/;
+const COLUMN_TYPE = /^(TINYINT|SMALLINT|MEDIUMINT|INT|INTEGER|BIGINT|SERIAL|BIGSERIAL|DECIMAL|NUMERIC|NUMBER|FLOAT|REAL|DOUBLE|MONEY|BIT|BOOL|BOOLEAN|CHAR|NCHAR|VARCHAR|VARCHAR2|NVARCHAR|NVARCHAR2|CHARACTER|TEXT|NTEXT|TINYTEXT|MEDIUMTEXT|LONGTEXT|CLOB|NCLOB|BLOB|BYTEA|BINARY|VARBINARY|DATE|TIME|DATETIME|DATETIME2|TIMESTAMP|TIMESTAMPTZ|INTERVAL|UUID|UNIQUEIDENTIFIER|JSON|JSONB|XML|ENUM)$/;
+const AFTER_TYPE = /^([(,;]|NOT|NULL|DEFAULT|CONSTRAINT|PRIMARY|REFERENCES|UNIQUE|CHECK|COLLATE|COMMENT|IDENTITY|GENERATED|UNSIGNED|PRECISION|VARYING|WITH|WITHOUT)$/;
 // T-SQL needs no semicolons, so one of these opening a line ends a skipped statement,
 // unless the word before shows it belongs to a clause (ON DELETE, FOR UPDATE, GRANT SELECT).
 const TSQL_VERBS = words("SELECT INSERT UPDATE DELETE MERGE EXEC EXECUTE TRUNCATE BEGIN IF WHILE DECLARE SET PRINT ALTER DROP");
@@ -565,6 +569,10 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
   };
   const column = (table: Name, columns: Set<string>, i: number, end: number): void => {
     if (/^(CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|KEY|INDEX|PERIOD|LIKE|EXCLUDE|SUPPLEMENTAL)$/.test(U(i))) return;
+    // MySQL index and table-comment clauses share the comma list with columns.
+    // KEY and INDEX are optional in MySQL: a name and then "(" is an index too, unless the word between is a column type
+    if (/^(FULLTEXT|SPATIAL)$/.test(U(i)) && (/^(KEY|INDEX|\()$/.test(U(i + 1)) || (U(i + 2) === "(" && !COLUMN_TYPE.test(U(i + 1)) && !/^(GEOMETRY|GEOGRAPHY)$/.test(U(i + 1))))) return;
+    if (U(i) === "COMMENT" && at(i + 1).k === "s") return;
     const t = at(i);
     if (i >= end || (t.k !== "w" && t.k !== "q")) return;
     let type = "";
@@ -956,7 +964,12 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
                 }
                 if (U(k) !== ",") break;
                 if (U(k + 1) === "ADD") k++;
-                else if (U(k + 2) === "=" || /^(ENGINE|AUTO_INCREMENT|DEFAULT|CHARSET|CHARACTER|COLLATE|ROW_FORMAT|CONVERT|ORDER|DROP|ALTER|MODIFY|CHANGE|RENAME|ENABLE|DISABLE|OWNER|SET|RESET|VALIDATE|ATTACH|DETACH|INHERIT|NO|CLUSTER|REPLICA|FORCE|ALGORITHM|LOCK)$/.test(U(k + 1))) break;
+                else if (U(k + 2) === "=" || /^(DEFAULT|CHARACTER|COLLATE|CONVERT|ORDER|DROP|ALTER|SET)$/.test(U(k + 1))) break;
+                else if (ACTION_OR_COLUMN.test(U(k + 1)) && !(COLUMN_TYPE.test(U(k + 2)) && (k + 3 >= stop || AFTER_TYPE.test(U(k + 3))))) {
+                  // These words also name columns. Without a type after it, it is taken as an action, and said so.
+                  if (!(U(k + 1) === "OWNER" && U(k + 2) === "TO")) unread(at(k + 1).line, `${U(k + 1)} after an added column was read as another action, so the rest of this ALTER TABLE was not read`);
+                  break;
+                }
                 j = k;
               }
             }

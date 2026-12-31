@@ -74,4 +74,10 @@ put(swap.before, { "config/a.js": "export default 1;\n" });
 put(swap.after, { config: "1\n" });
 const swapped = await withPlantCopies({ ...swap, changed: ["config", "config/a.js"], max: 10, passing }, (r: any) => r.copies.map((x: any) => `${x.kind}:${x.leftOut.length}`).join());
 expect("plant: a folder turned into a file is restored together only", swapped === "without_change:2", swapped);
+// a test file the change edited keeps its earlier cases where its new ones fail
+const OLD_TEST = "// total(0, 0) is 0\n";
+const edited = fixture("edited-test", { "src/math.js": WRONG, "test/math.test.js": OLD_TEST }, { "src/math.js": RIGHT, ...TEST });
+const onlyOld = async (dir: string, tests: readonly string[]) => (readFileSync(join(dir, "test/math.test.js"), "utf8") === OLD_TEST ? tests : []);
+const back = await withPlantCopies({ ...edited, max: 10, passing: onlyOld }, (r: any) => r.copies.map((x: any) => existsSync(join(x.dir, "test/math.test.js")) && readFileSync(join(x.dir, "test/math.test.js"), "utf8") === OLD_TEST));
+expect("plant: an edited test file goes back as it was, not away", back.length === 1 && back[0] === true, JSON.stringify(back));
 console.log("PLANT-DONE");

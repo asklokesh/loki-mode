@@ -129,6 +129,9 @@ r="$(verdict --require-prior-test --pubkey "$W/pubkey.jwk" "$W/receipt.json")"
 [ "$r" = "4 NOT VERIFIED (prior test required)" ] && ok "a valid earlier receipt without a prior comparison is held only when requested" || bad "prior-test requirement on old receipt: $r"
 r="$(verdict --require-prior-test --export-dsse "$W/receipt.json")"
 [ "$r" = "2 " ] && ok "prior-test requirement cannot silently turn into an export" || bad "unsupported export request: $r"
+printf 'not a key\n' > "$W/refused.pem"
+r="$(LOKI_RECEIPT_SIGNING_KEY='' LOKI_RECEIPT_SIGNING_KEY_FILE="$W/refused.pem" bash "$ROOT/bin/loki" verify --export-dsse "$W/receipt.json" 2>&1)"; rc=$?
+[ "$rc|$r" = "66|loki verify --export-dsse: signing key is not a valid PEM private key" ] && ok "export with a refused signing key says why it was refused, not that none was found (rc 66)" || bad "export with a refused key gave rc $rc: $r"
 r="$(verdict "$W/receipt.json")"
 [ "$r" = "2 UNCHECKED" ] && ok "no key available: UNCHECKED rc 2 (never VERIFIED)" || bad "keyless verify gave: $r"
 
@@ -203,6 +206,29 @@ r="$(verdict --pubkey "$W/pubkey.jwk" "$W/lost/.loki/runs/r1/receipt.json")"
 mkdir -p "$W/linked"; cp -R "$W/alone/.loki" "$W/store"; ln -s ../store "$W/linked/.loki"; git -C "$W/linked" init -q; git -C "$W/linked" -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m x
 r="$(verdict --pubkey "$W/pubkey.jwk" "$W/linked/.loki/runs/r1/receipt.json")"
 [ "$r" = "2 UNCHECKED" ] && ok "a linked .loki in a checkout at another commit: UNCHECKED rc 2 (never VERIFIED)" || bad "a linked .loki gave: $r"
+
+# a passed merge check stands while the target is where it was, or once the very tree that was checked landed on it
+# Planted defect: util/seal_drift.ts sealDrift without targetDrift: the moved target reads null.
+cat > "$W/target.ts" <<'TS'
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, repo] = process.argv.slice(2) as [string, string];
+const { sealDrift } = await import(`${root}/loki-ts/src/util/seal_drift.ts`);
+const g = (...a: string[]): string => Bun.spawnSync(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t.invalid", ...a]).stdout.toString().trim();
+mkdirSync(join(repo, ".loki", "runs", "r1"), { recursive: true });
+g("init", "-q", "-b", "main"); g("commit", "-q", "--allow-empty", "-m", "base"); const base = g("rev-parse", "HEAD");
+g("checkout", "-q", "-b", "work"); writeFileSync(join(repo, "a.txt"), "a\n"); g("add", "a.txt"); g("commit", "-q", "-m", "change"); const head = g("rev-parse", "HEAD");
+const r = { run_id: "r1", head_sha: head, base_sha: base, tree: g("rev-parse", "HEAD^{tree}"), merge_check: { target: "main", target_sha: base, state: "same", result: "pass" } };
+const read = (): string => { const d = sealDrift(join(repo, ".loki", "runs", "r1", "receipt.json"), r, {}); return d ? `${d.verdict} ${d.reason.split(":")[0]}` : "none"; };
+const at = (from: string): void => { g("update-ref", "refs/heads/main", from); };
+const still = read();
+g("checkout", "-q", "-b", "other", base); g("commit", "-q", "--allow-empty", "-m", "someone else"); writeFileSync(join(repo, "b.txt"), "b\n"); g("add", "b.txt"); g("commit", "-q", "-m", "b"); at(g("rev-parse", "HEAD")); g("checkout", "-q", "work");
+const moved = read();
+at(head); g("checkout", "-q", "-b", "later", head); g("commit", "-q", "--allow-empty", "-m", "later"); at(g("rev-parse", "HEAD")); g("checkout", "-q", "work");
+console.log([still, moved, read()].join("|"));
+TS
+r="$(bun --no-env-file "$W/target.ts" "$ROOT" "$W/target-repo" 2>&1)"
+[ "$r" = "none|UNCHECKED target drift|none" ] && ok "a moved target voids a passed merge check; the checked tree landing on it does not" || bad "target drift gave: $r"
 
 # ---- proof line: from a code line to the run, the request and its lines ----
 # Planted defects: LN1 drop the trailer read: the first row says no run wrote the line. LN2 print lines from a receipt that reads TAMPERED: the changed-receipt
@@ -2290,6 +2316,26 @@ printf '%s\n' "test('one', () => {});" > "$SL/mono/pkg/test/one.test.js"; S_MONO
 [ "$(tail -1 <<< "$S_QUIET")$(tail -1 <<< "$S_TWIN")$(tail -1 <<< "$S_BARE")" = "rc=2rc=2rc=2" ] && grep -q 'assertion count dropped by 1 in test/one.test.js' <<< "$S_MONO" \
     && ok "loki-seal: a commented-out assertion, a second failure under one name, a missing test command and a subfolder with no baseline are all caught" \
     || bad "loki-seal gaps: [$(tail -1 <<< "$S_QUIET")] [$(tail -1 <<< "$S_TWIN")] [$(tail -1 <<< "$S_BARE")] [$(tr '\n' '|' <<< "$S_MONO" | cut -c1-200)]"
+# One case per way the hook let a stop through that it must not: each was let through before its fix.
+seal_refused() { [ "$(tail -1 <<< "$1")" = "rc=2" ] && grep -qF -- "$2" <<< "$1"; } # seal_refused <hook output> <reason>
+seal_case() { if seal_refused "$2" "$3"; then ok "loki-seal: $1"; else bad "loki-seal: $1: $(tr '\n' '|' <<< "$2" | cut -c1-300)"; fi; }
+seal_repo boxed 'a + b'; { head -2 "$SL/boxed/test/add.test.js"; echo '/*'; tail -1 "$SL/boxed/test/add.test.js"; echo '*/'; } > "$SL/boxed/t" && mv "$SL/boxed/t" "$SL/boxed/test/add.test.js"
+seal_case "a test wrapped in a block comment counts as removed" "$(seal_hook boxed stop "$SL/none.jsonl")" "removed 1 test declaration(s)"
+# No baseline (git HEAD is the base): a removed test file with a non-ASCII name, in a project that is a subdirectory.
+seal_repo odd/pkg 'a + b'; rm -f "$SL"/state/*.json; SEAL_ODD="$SL/odd/pkg/test/"$'caf\xc3\xa9.test.js'; cp "$SL/odd/pkg/test/add.test.js" "$SEAL_ODD"
+git -C "$SL/odd" init -q; git -C "$SL/odd" add pkg; git -C "$SL/odd" -c user.name=seal -c user.email=seal@example.invalid -c commit.gpgsign=false commit -q -m base
+rm "$SEAL_ODD"
+seal_case "with no baseline, a removed test file with a non-ASCII name is seen" "$(seal_hook odd/pkg stop "$SL/none.jsonl")" "removed test file: test/caf"
+# A runner that writes one character in two chunks.
+mkdir -p "$SL/split"; echo '{"scripts":{"test":"node w.js"}}' > "$SL/split/package.json"; echo 'console.log("ok 1 - x\n# tests 1\n# pass 1\n# fail 0");' > "$SL/split/w.js"
+seal_hook split start >/dev/null
+echo 'process.stdout.write(Buffer.concat([Buffer.from("not ok 1 - caf"), Buffer.from([0xc3])])); setTimeout(() => { process.stdout.write(Buffer.concat([Buffer.from([0xa9]), Buffer.from("\n# tests 1\n# pass 0\n# fail 1\n")])); process.exitCode = 1; }, 500);' > "$SL/split/w.js"
+seal_case "a character split across two output chunks is read whole" "$(seal_hook split stop "$SL/none.jsonl")" $'new failing tests since session start: caf\xc3\xa9'
+# 31 request items: 30 are checked and covered, the last is not, so the result is not TESTED and the stop is allowed.
+printf '{"type":"user","message":{"role":"user","content":"Fix the adder.%s"}}\n' "$(for i in $(seq 1 31); do printf '\\n- adds numbers %s' "$i"; done)" > "$SL/many.jsonl"
+seal_repo many 'a + b'; S_MANY="$(seal_hook many stop "$SL/many.jsonl")"
+[ "$(seal_first "$S_MANY")|$(tail -1 <<< "$S_MANY")" = "loki-seal: NOT PROVEN, grade local|rc=0" ] && grep -qF '1 more request item(s) over the limit were not checked' <<< "$S_MANY" \
+    && ok "loki-seal: request items over the limit are counted and the result is NOT PROVEN" || bad "loki-seal item limit: $(tr '\n' '|' <<< "$S_MANY" | cut -c1-300)"
 SEAL_CLAIM="checks the suite in your session and refuses done when tests newly fail or were weakened"
 SC=1; for f in README.md skills/loki-seal/SKILL.md; do grep -qF "$SEAL_CLAIM" "$ROOT/packages/loki-seal/$f" && grep -qiF "for Claude Code only" "$ROOT/packages/loki-seal/$f" || SC=0; done
 [ "$SC" = 1 ] && ok "loki-seal: README and SKILL.md state the plugin's claim in those words and say it is for Claude Code only" || bad "loki-seal: README or SKILL.md does not state the plugin's claim, or not that it is for Claude Code only"
@@ -2376,6 +2422,10 @@ sfld="$(cd "$ROOT/loki-ts" && bun "$T/spec-fields.ts" "$ROOT" 2>&1)"
 [ "$sfld" = "$(printf 'receipt: \nreceipt-gone: \npull-request: \nlabel: ')" ] && ok "SPEC every field a receipt or a pull request check can carry has a row in the specification, and no row names a field that is gone" || bad "SPEC fields with no row (receipt, pull-request) or rows with no field (receipt-gone): $(tr '\n' '|' <<< "$sfld")"
 grep -q "^Licence: .*the repository's licence" <(tr '\n' ' ' < "$SPEC" | sed 's/Licence:/\nLicence:/') && ok "SPEC the specification says it is under the repository's licence" || bad "SPEC no licence line in the specification"
 grep -qF "holds no record of a check that fails without the change" <(tr -s ' \n' ' ' < "$SPEC") && ok "SPEC a third party is told that a VERIFIED with no proof record is not verified" || bad "SPEC the proof rule is missing from the specification"
+
+# statement-second.ts: tools/statement-verify.py, a verifier that shares no code with Loki, against statements Loki writes.
+second="$(cd "$ROOT" && bun tests/min/fixtures/statement-second.ts "$ROOT" "$T/second" 2>&1)"
+[ "$(grep -c '^PASS: ' <<< "$second")" = 17 ] && ! grep -q '^FAIL' <<< "$second" && ok "SPEC the second verifier (tools/statement-verify.py) gives the listed answers" || bad "SPEC second verifier: $(tr '\n' '|' <<< "$second" | cut -c1-600)"
 
 # F849: the proof as files (receipt_surface.ts buildProofFolder, proofFilesNote; loki receipt files).
 cat > "$T/proof-files.ts" <<'TS'
@@ -2586,5 +2636,10 @@ r="$(cd "$ROOT/loki-ts" && bun -e 'const a = await import("./src/contrib/ai_bom.
 [ "$r" = "openrouter/deepseek/deepseek-v3.2" ] && ok "AI-BOM keeps the model openrouter/deepseek/deepseek-v3.2" || bad "AI-BOM model name: $r"
 r="$(cd "$ROOT/loki-ts" && bun -e 'const m = await import("./src/contrib/receipt_time.ts"); const t = m.buildTime({ startedAtMs: 200000, clock: { now: () => 210000 }, timeline: [{ stage: "wall", startMs: 200000, endMs: 200000 }] }, { plan: 60, implement: 120 }, 0); console.log([t.stages.setup, t.stages.plan, t.stages.implement, t.stage_s.implement, m.reconciledTotalS(t)].join())' 2>&1)"
 [ "$r" = "20,60,120,120,210" ] && ok "receipt time: a resumed run gives restored stage time to the stages, not to setup" || bad "receipt time of a resumed run (setup,plan,implement,implement,total): $r"
+
+# The writer of the conformance set above still writes one (into a scratch folder, never over the committed set).
+mkdir -p "$T/sv/home" "$T/sv/scratch"
+res="$(HOME="$T/sv/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/statement-vectors.ts" "$ROOT" "$T/sv/scratch" "$T/sv/out" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ -s "$T/sv/out/manifest.json" ] && grep -q '^wrote [1-9][0-9]* statements to ' <<< "$res" && ok "statement vectors: the writer of the conformance set runs" || bad "statement vectors: rc $rc: $(tail -3 <<< "$res")"
 
 finish

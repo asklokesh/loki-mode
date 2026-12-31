@@ -98,7 +98,8 @@ function pruneEmptied(root: string, gone: string): void {
 const badSegment = (s: string): boolean => s === "" || s === "." || s === ".." || s.toLowerCase().replace(/[ .]+$/, "") === ".git" || /^git~\d+$/i.test(s);
 /** The folder's files become the commit's tree. With from (the snapshot the work started at) only what changed between the two is written, so work done here in
  *  the meantime stays. keep: absolute paths that are never written or removed. HEAD, the branch and the index do not move. A .git path, a path that leaves the folder or a changed submodule pointer refuses the whole commit before anything is written. */
-export function applyCommit(workDir: string, bareDir: string, commit: string, o: { from?: string; keep?: readonly string[] } = {}): { ok: true } | { ok: false; why: string } {
+export function applyCommit(workDir: string, bareDir: string, commit: string, o: { from?: string; keep?: readonly string[] } = {}): { ok: true } | { ok: false; why: string; partial?: true } {
+  let started = false;
   try {
     addAlternate(bareDir, workDir);
     const now = g(workDir, ["rev-parse", `${o.from ?? snapshotCommit(workDir, "before restore")}^{tree}`]).trim(), want = g(bareDir, ["rev-parse", `${commit}^{tree}`]).trim();
@@ -137,9 +138,10 @@ export function applyCommit(workDir: string, bareDir: string, commit: string, o:
         else writeFileSync(to, data, { mode: c.mode === "100755" ? 0o755 : 0o644 });
       });
     }
+    started = true; // from here a failure leaves some of the changes in the folder
     for (const p of [...removals, ...plan]) p(); // removals first: a folder may turn into a file of the same name
     return { ok: true };
-  } catch (e) { return { ok: false, why: `the checkpoint could not be applied: ${String((e as Error).message).split("\n")[0]}` }; }
+  } catch (e) { return { ok: false, ...(started ? { partial: true } : {}), why: `the checkpoint could not be applied: ${String((e as Error).message).split("\n")[0]}` }; }
 }
 
 /** The file name of a hit that means the scan itself did not finish. */

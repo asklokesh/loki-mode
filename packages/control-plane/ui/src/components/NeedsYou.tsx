@@ -31,6 +31,9 @@ const keyOf = (n: Need): string => `${n.id} ${n.goal?.repo ?? ""}`.trim();
 const repoName = (r: string | null): string => (r ?? "").replace(/^github\.com\//, "");
 const Said = ({ said }: { said: { t: string; bad: boolean } | null }) => (said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null);
 
+/** A small form that closes gives the focus back to the button that opened it, which stays on the page. */
+const backToOpener = (e?: React.MouseEvent): void => e?.currentTarget?.closest("form")?.parentElement?.querySelector<HTMLElement>("[aria-expanded=true]")?.focus();
+
 /** Items of a finished run that wait for a yes. The same yes as "approve 1" in chat; a no is given on the work's own page, where the edit can be read. */
 function Items({ n, onDone }: { n: Need; onDone: () => void }) {
   const [given, setGiven] = useState<ReadonlySet<string>>(new Set());
@@ -179,7 +182,7 @@ export function ActionButtons({ actions, onDone, main = false, need }: { actions
         <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (!busy && !merge.busy && ready(cur)) go(cur); }}>
           {cur.confirm ? <p className="lk-text">{cur.confirm}</p> : null}
           {cur.ask.map((f) => <TextField key={f.name} label={f.label} kind={f.name === "confirm" ? "code" : "text"} value={asked[f.name] ?? ""} required={f.required} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} />)}
-          <div className="lk-line"><Button kind="main" type="submit" disabled={busy || merge.busy || !ready(cur)}>{cur.label}</Button><Button kind="plain" onClick={() => setOpen(null)}>Cancel</Button></div>
+          <div className="lk-line"><Button kind="main" type="submit" disabled={busy || merge.busy || !ready(cur)}>{cur.label}</Button><Button kind="plain" onClick={(e) => { backToOpener(e); setOpen(null); }}>Cancel</Button></div>
         </form>
       ) : null}
       <Said said={merge.said} />
@@ -255,7 +258,7 @@ function WrongCall({ a, mine, onDone }: { a: NeedAction; mine: RiskView["mine"];
         <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (said) void act(() => doAction(a, { said, ...(note.trim() ? { note: note.trim() } : {}) })).then((ok) => { if (ok) setOpen(false); }); }}>
           <Field label="Too high or too low">{(f) => <Select id={f.id} label="Too high or too low" value={said || null} placeholder="Choose one" options={[{ value: "too_high", label: "Too high" }, { value: "too_low", label: "Too low" }]} onChange={(v) => setSaid(v as "too_high" | "too_low")} />}</Field>
           <TextField label="Why (optional)" kind="text" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} autoComplete="off" />
-          <div className="lk-line"><Button kind="main" type="submit" disabled={busy || !said}>Send</Button><Button kind="plain" onClick={() => setOpen(false)}>Cancel</Button></div>
+          <div className="lk-line"><Button kind="main" type="submit" disabled={busy || !said}>Send</Button><Button kind="plain" onClick={(e) => { backToOpener(e); setOpen(false); }}>Cancel</Button></div>
         </form>
       ) : null}
       <Said said={msg} />

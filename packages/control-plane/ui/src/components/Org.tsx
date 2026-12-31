@@ -10,9 +10,11 @@ import {
 import { accessText, goalTitle, mayAdminister, AT_HUB_STORE, ORG_CLI, safeHttpsHref } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
 import { useFrame } from "./Shell";
+import { draftFields, useDraft } from "../lib/started";
 import { Audit, auditKey, CopyRow, givenRole, RetentionForm, RolesTable, roleOptions, Tenants, Tokens, useDo } from "./Admin";
 import { Button, Checkbox, ConfirmDialog, Dialog, PageHead, Segmented, Select, SidePanel, Switch, TextArea, TextField, CopyButton } from "./Controls";
 import { DataPlaces } from "./DataPlaces";
+import { AccessStatement } from "./AccessStatement";
 import { Icon } from "./Icon";
 import { OrgReady } from "./OrgReady";
 import { Playbooks } from "./Playbooks";
@@ -44,7 +46,7 @@ export function NotAdmin({ who }: { who: WhoAmI | null }) {
   return <Empty icon="lock" title="These pages are for admins">{`Ask an admin of your organisation if you need them.${who?.role ? ` Your role here is ${who.role}.` : ""}`}</Empty>;
 }
 /** Why a part is not shown to this sign-in, and the command that does the same. */
-function Refused({ what, err, cli, retry }: { what: string; err: Err; cli?: string; retry: () => void }) {
+export function Refused({ what, err, cli, retry }: { what: string; err: Err; cli?: string; retry: () => void }) {
   const denied = err.status === 401 || err.status === 403 || err.status === 404 || err.code === "owner_no_org";
   return denied
     ? <NotAllowed>{accessText(what, ADMINS, err)}{cli ? ` Run this ${AT_HUB_STORE}: ${cli}` : ""}</NotAllowed>
@@ -212,33 +214,36 @@ export function PersonPanel({ month, m, cap, each, leave, onClose, acts, company
       <section className="lk-sect"><h2>Access</h2>
         {kept ? <p className="lk-f2">Kept on the command line.</p> : <div><Button kind="harm" onClick={() => setAsk(true)}>Remove {nameOf(m)}</Button></div>}
       </section>
-      {ask ? <ConfirmDialog title={`Remove ${nameOf(m)}?`} say={`${nameOf(m)} loses access to this organisation. Their past work stays.`} verb="Remove" busy={busy} onClose={() => setAsk(false)} onConfirm={() => void run(async () => { await acts.onRemove(m.user_id); setAsk(false); onClose(); return `${nameOf(m)} is not in this organisation any more.`; })} /> : null}
+      {ask ? <ConfirmDialog title={`Remove ${nameOf(m)}?`} say={`${nameOf(m)} loses access to this organisation. Work they asked for or are running that has not finished is cancelled, and what cannot be cancelled is held for a person to check. Their past work stays.`} verb="Remove" busy={busy} onClose={() => setAsk(false)} onConfirm={() => void run(async () => { await acts.onRemove(m.user_id); setAsk(false); onClose(); return `${nameOf(m)} is not in this organisation any more.`; })} /> : null}
     </SidePanel>
   );
 }
 
 export interface PeopleActs { onRole: (user: string, role: string) => Promise<void>; onRemove: (user: string) => Promise<void>; onCap: (user: string, usd: number | null) => Promise<void>; onTakeBack: (id: string) => Promise<void>; onHold: (user: string, teams: string[], repos: string[], expected?: { teams: string[]; repos: string[] }) => Promise<Hold | null | undefined | void> }
 
+// the page is not told whether the organisation is provisioned, so the condition is said (db/people.ts signIn refuses a hand-added person there)
+const NEEDS_PROVIDER = " Where your identity provider adds people here, they are refused until it gives them access too.";
 /** Invite: a role and, with a company sign-in, the name or email that comes in through it; without one, a link the server made and the person copies. */
 export function InviteDialog({ org, company, onClose, onDone }: { org: string | undefined; company: boolean | null; onClose: () => void; onDone: () => void }) {
-  const [user, setUser] = useState(""), [role, setRoleOf] = useState("member"), [url, setUrl] = useState<string | null>(null), [here, setHere] = useState(false);
+  const [user, setUser] = useDraft(`invite.${org ?? ""}`), [role, setRoleOf] = useState("member"), [url, setUrl] = useState<string | null>(null), [here, setHere] = useState(false);
+  const close = (): void => { setUser(""); onClose(); };
   const { busy, run } = useDo();
   const go = (): void => void run(async () => {
-    if (company) { const u = user.trim(); await setRole(org, u, role, true); onDone(); onClose(); return `${u} is ${role} now. They come in through the company sign-in, with this name.`; }
+    if (company) { const u = user.trim(); await setRole(org, u, role, true); onDone(); close(); return `${u} is ${role} now. They come in through the company sign-in, with this name.${NEEDS_PROVIDER}`; }
     const made = await makeInvite(org, role); setUrl(made.url); setHere(made.only_here === true); onDone(); return "The link is made. It works once.";
   });
   return (
-    <Dialog title="Invite" slim onClose={onClose} foot={url ? <Button kind="main" onClick={onClose}>Done</Button> : <><Button onClick={onClose}>Cancel</Button><Button kind="main" busy={busy} disabled={company === null || (company && !user.trim())} onClick={go}>{company ? "Invite" : "Make a link"}</Button></>}>
+    <Dialog title="Invite" slim onClose={close} foot={url ? <Button kind="main" onClick={close}>Done</Button> : <><Button onClick={close}>Cancel</Button><Button kind="main" busy={busy} disabled={company === null || (company && !user.trim())} onClick={go}>{company ? "Invite" : "Make a link"}</Button></>}>
       {url ? (
         <>
           <p>Send this link to the person. It works once and ends on its own date. This Hub keeps only a hash, so it is not shown again.</p>
-          <TextField kind="url" label="Invite link" readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
+          <TextField kind="url" label="Invite link" autoFocus readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
           {here ? <Note tone="warn" icon="alert">Only this computer can open this link now. Let people on your network open this Hub first (Settings, This Hub), then make a new link.</Note> : null}
           <CopyButton text={url} label="Copy the link" />
         </>
       ) : (
         <>
-          {company ? <TextField kind="code" label="Name or email" value={user} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setUser(e.target.value)} placeholder="sam@example.com" help="They come in through the company sign-in, with this name." /> : <p className="lk-f2">{company === null ? "How people sign in here is not read, so nobody can be invited yet." : "This Hub has no company sign-in, so Loki makes a link for the person to open."}</p>}
+          {company ? <TextField kind="code" label="Name or email" value={user} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setUser(e.target.value)} placeholder="sam@example.com" help={`They come in through the company sign-in, with this name.${NEEDS_PROVIDER}`} /> : <p className="lk-f2">{company === null ? "How people sign in here is not read, so nobody can be invited yet." : "This Hub has no company sign-in, so Loki makes a link for the person to open."}</p>}
           <div className="lk-field"><span className="lk-label">Role</span><Select label="Role" value={role} options={roleOptions} onChange={setRoleOf} /></div>
         </>
       )}
@@ -280,13 +285,14 @@ function PersonGoals({ user, name, others }: { user: string; name: string; other
     </section>
   );
 }
-function PersonGoal({ item, name, others, busy, onPriority, onHandOver }: { item: OwnGoalItem; name: string; others: Person[]; busy: boolean; onPriority: (n: number) => void; onHandOver: (to: string, reason: string) => void }) {
+export function PersonGoal({ item, name, others, busy, onPriority, onHandOver }: { item: OwnGoalItem; name: string; others: Person[]; busy: boolean; onPriority: (n: number) => void; onHandOver: (to: string, reason: string) => void }) {
   const [priority, setPriority] = useState(String(item.priority ?? 0)), [to, setTo] = useState<string | null>(null), [reason, setReason] = useState(""), [ask, setAsk] = useState(false);
-  const what = (item.repo ?? item.id).replace(/^github\.com\//, ""), n = Number(priority), ok = priority.trim() !== "" && Number.isInteger(n) && n >= -100 && n <= 100;
-  const next = others.find((p) => p.user_id === to);
+  const where = (item.repo ?? item.id).replace(/^github\.com\//, ""), brief = typeof item.request?.brief === "string" ? item.request.brief.trim().split("\n")[0]! : "", n = Number(priority), ok = priority.trim() !== "" && Number.isInteger(n) && n >= -100 && n <= 100;
+  const next = others.find((p) => p.user_id === to), what = brief ? `${where}: ${brief.length > 60 ? `${brief.slice(0, 60)}...` : brief}` : where;
   return (
-    <div className="lk-field">
-      <p className="lk-long"><b>{what}</b>, {item.state}, updated <Time at={item.updated_at} /></p>
+    <div className="lk-field" role="group" aria-label={what}>
+      <p className="lk-long"><b>{where}</b>, {item.state}, updated <Time at={item.updated_at} /></p>
+      {brief ? <p className="lk-long lk-f2">{brief}</p> : null}
       <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (ok && !busy) onPriority(n); }}>
         <TextField kind="number" label="Priority, -100 to 100, higher first" type="number" min="-100" max="100" step="1" value={priority} onChange={(e) => setPriority(e.target.value)} width="s" />
         <Button type="submit" disabled={busy || !ok}>Save priority</Button>
@@ -356,7 +362,7 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
     },
   };
   const cols: Column<Person>[] = [
-    { key: "who", label: "Person", cell: (m) => <span className="lk-line"><span className="lk-face" aria-hidden="true">{nameOf(m).slice(0, 1).toUpperCase()}</span><b className="lk-name lk-cut">{nameOf(m)}</b>{m.email && m.email !== nameOf(m) ? <span className="lk-f3 lk-cut">{m.email}</span> : null}</span> },
+    { key: "who", label: "Person", cell: (m) => <span className="lk-line"><span className="lk-face" aria-hidden="true">{nameOf(m).slice(0, 1).toUpperCase()}</span>{m.user_id ? <button type="button" className="lk-name lk-cut" onClick={() => setQuery({ org, open: m.user_id })}>{nameOf(m)}</button> : <b className="lk-name lk-cut">{nameOf(m)}</b>}{m.email && m.email !== nameOf(m) ? <span className="lk-f3 lk-cut">{m.email}</span> : null}</span> },
     { key: "role", label: "Role", w: 120, cell: (m) => m.role },
     { key: "spent", label: `Spent, ${monthWords(held?.month)}`, w: 190, num: true, cell: (m) => (m.spent_usd !== null && m.unpriced_runs > 0 ? spentText(m.spent_usd, m.unpriced_runs) : <Money usd={m.spent_usd} missing="Not measured" />) },
     { key: "cap", label: "Monthly cap", w: 170, num: true, cell: (m) => { if (!m.user_id) return null; const c = capOf(m, capRows ?? []), shown = c ?? each; const state = capState(heldCap(m, capRows ?? [], each), m.spent_usd); return <span>{!caps.data ? <span className="lk-f3">{caps.err ? "Not read" : "Reading"}</span> : shown ? `${cap$(shown.usd)}${c ? "" : " each"}` : <span className="lk-f3">No cap</span>}{state ? <> <b>{state === "reached" ? "Reached" : "Near the limit"}</b></> : null}</span>; } },
@@ -426,6 +432,7 @@ export function Access({ who, tick = 0 }: { who: WhoAmI | null; tick?: number })
       <section className="lk-sect" aria-label="Roles"><h2>What each role may do</h2><RolesTable /></section>
       <CompanySignIn key={org ?? ""} org={org} mayChange={owner} />
       <DataPlaces key={org ?? ""} org={org} owner={owner} tick={tick} />
+      <AccessStatement key={`statement ${org ?? ""}`} org={owner ? org : undefined} name={(owner ? org : who?.org) || ""} />
       {load(keep, "how long records are kept", (d) => <RetentionForm key={JSON.stringify([org, d])} retention={d} onSet={async (r) => { keep.set((await setRetention(org, r)).retention); }} />)}
       {load(tens, "the organisations", (d) => <Tenants tenants={d} onAdd={owner ? async (id, name) => { tens.set((await addTenant(id, name)).orgs); } : null} onRepo={owner ? async (id, repo) => { tens.set((await addTenantRepo(id, repo)).orgs); } : null}
         onRemove={owner ? async (id, repo) => { const r = await removeTenantRepo(id, repo); tens.set(r.orgs); return [...r.stopped, ...r.not_reached, ...r.remains]; } : null} />)}
@@ -600,6 +607,17 @@ export function CompanyView({ read, form, dirty, busy, saved = false, confirm, o
   );
 }
 
+/** The fields that differ from what the Hub holds, as a draft, each with what the Hub held then; never the client secret's place, where a secret may be pasted by mistake. "" when nothing differs. */
+export function unsaved(form: SignInForm, start: SignInForm): string {
+  const changed = (Object.keys(form) as (keyof SignInForm)[]).filter((k) => k !== "client_secret" && JSON.stringify(form[k]) !== JSON.stringify(start[k]));
+  return changed.length ? JSON.stringify({ ...Object.fromEntries(changed.map((k) => [k, form[k]])), was: Object.fromEntries(changed.map((k) => [k, start[k]])) }) : "";
+}
+/** The draft's fields that still apply: one the Hub changed since it was typed is left as the Hub has it, so a removed group mapping never comes back from a draft. */
+export function stillUnsaved(kept: string, now: SignInForm): Partial<SignInForm> {
+  const d = draftFields(kept), was = (d.was ?? {}) as Record<string, unknown>;
+  return Object.fromEntries(Object.entries(d).filter(([k]) => k !== "client_secret" && k in was && JSON.stringify(was[k]) === JSON.stringify(now[k as keyof SignInForm]))) as Partial<SignInForm>;
+}
+
 /** Company sign-in, loaded for one organisation. The test goes to the provider and comes back to Access, where the answer is read again. */
 export function CompanySignIn({ org, mayChange = true }: { org: string | undefined; /** only the person who runs the Hub changes it; others see how it stands */ mayChange?: boolean }) {
   const qs = org ? `?org=${encodeURIComponent(org)}` : "";
@@ -617,6 +635,13 @@ export function CompanySignIn({ org, mayChange = true }: { org: string | undefin
     setForm((was) => (merge && was ? merge(was, fresh) : domains === null ? fresh : { ...fresh, domains }));
     if (!merge) setSaved(false);
   }, [r.data]);
+  // what the person changed and did not save, kept per organisation. The secret's place is never stored.
+  const [kept, setKept] = useDraft(`sign-in.${org ?? ""}`), restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || !form || !kept) return;
+    restored.current = true;
+    setForm({ ...form, ...stillUnsaved(kept, form) });
+  }, [kept, form]);
   if (r.err) return <section className="lk-sect"><Refused what="the company sign-in" err={r.err} retry={r.again} /></section>;
   if (!r.data || !form) return <section className="lk-sect"><Loading what="Reading the company sign-in" rows={3} /></section>;
   if (!mayChange) {
@@ -628,12 +653,13 @@ export function CompanySignIn({ org, mayChange = true }: { org: string | undefin
     );
   }
   const start = formOf(r.data), dirty = JSON.stringify(bodyOf(form)) !== JSON.stringify(bodyOf(start)) || form.client_secret !== start.client_secret || form.idp_cert !== start.idp_cert;
-  const save = async (): Promise<void> => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { ...bodyOf(form), wait: true }); setSaved(true); typed.current = typedDomains(form, start); r.again(); };
-  return <CompanyView read={r.data} form={form} dirty={dirty} busy={busy} saved={saved} confirm={confirm} onForm={setForm} onConfirm={setConfirm}
+  const edit = (f: SignInForm): void => { restored.current = true; setForm(f); setKept(unsaved(f, start)); };
+  const save = async (): Promise<void> => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { ...bodyOf(form), wait: true }); setSaved(true); typed.current = typedDomains(form, start); setKept(typed.current === null ? "" : unsaved({ ...start, domains: typed.current }, start)); r.again(); };
+  return <CompanyView read={r.data} form={form} dirty={dirty} busy={busy} saved={saved} confirm={confirm} onForm={edit} onConfirm={setConfirm}
     onSave={() => void run(async () => { await save(); return r.data?.unreadable ? "Saved." : "Saved. Test it, then switch it on."; })}
     onTest={() => void run(async () => { if (dirty) await save(); const t = await sendJson<{ url: string }>("POST", `/v1/org/sign-in/test${qs}`, {}); location.assign(t.url); return "Opening the provider. Sign in with your own account."; })}
     onOn={() => void run(async () => { await sendJson("POST", `/v1/org/sign-in/on${qs}`, {}); typed.current = typedDomains(form, start); r.again(); return "Company sign-in is on."; })}
-    onDomains={() => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { domains: domainsOf(form.domains) }); keep.current = (was, fresh) => ({ ...was, domains: fresh.domains }); r.again(); return "Domains saved."; })}
+    onDomains={() => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { domains: domainsOf(form.domains) }); setKept(unsaved({ ...form, domains: start.domains }, start)); keep.current = (was, fresh) => ({ ...was, domains: fresh.domains }); r.again(); return "Domains saved."; })}
     onRequire={(to) => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { required: to }); setConfirm(false); keep.current = (was) => was; r.again(); return to ? "Everyone signs in through the company sign-in now." : "Other sign-ins work again."; })} />;
 }
 

@@ -6,7 +6,7 @@ import type { AllowedEndpoint, AuditFilter, AuditPage, AuditRecord, Retention, T
 import { pulse } from "../lib/pulse";
 import { actionFailure, outcomeUnknown } from "../lib/data";
 import { useRoute } from "../lib/router";
-import { revokeKey } from "../client/org";
+import { revokeKey } from "../api";
 import { ago, AT_HUB_STORE, day, ORG_CLI, tokenState } from "../lib/model";
 import { Button, ConfirmDialog, TextField, toast, CopyButton } from "./Controls";
 import { DataTable, FilterBar, type Column, usePhone } from "./Table";
@@ -70,7 +70,7 @@ export function Endpoints({ endpoints, onSet }: { endpoints: readonly AllowedEnd
   ];
   return (
     <section className="lk-sect" aria-label="Places Loki may reach">
-      <h2>Places Loki may reach</h2>
+      <h3>Places Loki may reach</h3>
       <p className="lk-f2">{endpoints.length ? "Endpoint restrictions are active. If a run is blocked, check its model host against this list before retrying." : "Endpoint restrictions are off. Add a model host to restrict where runs can send code."}</p>
       {endpoints.length === 0 ? null : <DataTable label="Allowed endpoints" columns={cols} rows={[...endpoints]} rowId={(e) => e.host} flush summary={(e) => ({ title: e.host, facts: "", right: cols.length > 1 ? cols[cols.length - 1]!.cell(e, { selected: false, slot: (i) => i }) : undefined })} />}
       <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (host.trim() && !busy) void run(async () => { await onSet(hostText(host), true); setHost(""); return "Saved. Runs that start from now on are held to this list."; }); }}>

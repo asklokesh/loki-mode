@@ -555,7 +555,7 @@ cat > "$T/bin-cont/gh" <<GH
 [ "\${1:-}" = "--version" ] && { echo "gh version 2.80.0 (stub)"; exit 0; }
 all="\$*"
 case "\$all" in
-  "pr list --repo acme/search --state open --json number,headRefName,body,url,headRepositoryOwner,isDraft,headRefOid,baseRefName,title --limit 500") # title: CONTINUE-ANYWHERE (issues_run.ts rerunDecision) reads it
+  "pr list --repo acme/search --state open --json number,headRefName,body,url,headRepositoryOwner,isDraft,headRefOid,baseRefName,title,labels --limit 500") # title: CONTINUE-ANYWHERE (issues_run.ts rerunDecision) reads it
     printf '[{"number":7,"title":"loki: search","headRefName":"%s","body":"Closes acme/search#24","url":"https://github.com/acme/search/pull/7","headRepositoryOwner":{"login":"acme"},"isDraft":true,"headRefOid":"%s","baseRefName":"main"}]\n' "$CB" "$CHEAD"; exit 0 ;;
   "pr view 7 --repo acme/search --json author,comments") echo '{"author":{"login":"acme"},"comments":[]}'; exit 0 ;; # no receipt comment: the draft's holds come from the local receipt
   "pr list --repo acme/search --head $CB "*) echo "OPEN https://github.com/acme/search/pull/7"; exit 0 ;; # what the push script's --jq makes of gh's list: the state, then the address
@@ -1049,6 +1049,12 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
     && !se.runPickedChoice(a[0]!) && lines === 1 && titleOnly === 0 && cx.thinRoute("claude", "text", lines, null, "sonnet", { LOKI_E10_WORK_ROAD: "1" }) && !cx.thinRoute("claude", "text", titleOnly, null, "sonnet", { LOKI_E10_WORK_ROAD: "1" }) && !cx.thinRoute("claude", "text", lines, null, "haiku", { LOKI_E10_WORK_ROAD: "1" }),
     { a, sec, lines, titleOnly });
 }
+// Leg 16: a stated line past the line limit, in a reading with no brief, gets a line no check can meet for its end. Plant: plan.ts adds it only with a brief.
+{ reply = { ...base, assumptions: [], questions: [], acceptance: [{ line: "the export keeps " + "every column, ".repeat(25) + "and TAILWORD", source: "stated", from: "" }] };
+  const ctx = mk("long-line"); await pl.understandFor(ctx, { source: "text" }, "fix the export", null, null);
+  const f = join(ctx.runDir, "promise.json"), lines = existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")).lines as { line: string; check: string }[]) : [];
+  res("ASK16 long stated line, no brief: its end is held as a line with no check", lines.some((l) => l.check === "none" && l.line.includes("TAILWORD")), lines);
+}
 // Leg 2: an attended question: the worker emits the numbered choices and waits; the person's pick (choice 2, not the default) is recorded as answered and
 // does not hold the label.
 { reply = { ...base, assumptions: [], questions: [q({ default_reason: "the request does not say" })] }; process.env["LOKI_INTENT_TTY"] = "1";
@@ -1242,7 +1248,7 @@ ASKTS
 ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"; ASKRC=$?
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
 ASKMISS=""; ASKLAST="no leg"
-for n in 1 2 3 4 6 7 8 9 10 11 12 13 14 15; do
+for n in 1 2 3 4 6 7 8 9 10 11 12 13 14 15 16; do
     case "$ASK" in *"PASS ASK$n "*|*"FAIL ASK$n "*) ASKLAST="ASK$n" ;; *) ASKMISS="$ASKMISS ASK$n" ;; esac
 done
 [ -z "$ASKMISS" ] && [ "$ASKRC" = 0 ] || bad "RELEASE A ask-once driver stopped (exit $ASKRC) after $ASKLAST; legs with no result:${ASKMISS:- none}; $(grep -m1 -A1 -E '^[A-Za-z]*Error|^error' <<< "$ASK" | tr '\n' ' ' | cut -c1-300)"
@@ -1448,6 +1454,25 @@ const at = (p, s, env = {}) => [m.proveApplies(p, o(s), env), m.proveNotes(p, o(
 console.log([at("claude", "issue", { LOKI_E10_PROVE: "1" }), at("claude", "text", { LOKI_E10_PROVE: "1" }), at("opencode", "issue", { LOKI_E10_PROVE: "1" }), at("claude", "issue", { LOKI_E10_PROVE: "0" }), at("claude", "issue", {})].join(" "));' 2>&1)"
 [ "$pvsc" = "true/1/0 false/0/0 false/0/0 false/0/0 false/0/0" ] \
     && ok "prove scope: off by default; with LOKI_E10_PROVE=1 an issue run on claude needs the stage's record (no record caps it); a text goal, opencode, =0 and unset get no stage, no note and no receipt key" || bad "prove scope: $pvsc"
+# The base commit still counts after the first pass: an ask that passes there stays unproved when a later run passes on head again, an ask first proved by a
+# later run is run on base then, and a resumed run keeps the notes of the run that listed the asks. Plants: recheckProve reads a.reason again; drops
+# againstBase; prover.done written without notes.
+PVB="$T/pv-base"; mkdir -p "$PVB/repo" "$PVB/run" "$PVB/run2"
+(cd "$PVB/repo" && git init -q && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base && : > fixed)
+pvb="$(ROOT="$ROOT" PVB="$PVB" bun --no-env-file --config=/dev/null -e '
+const R = process.env.ROOT, B = process.env.PVB, m = await import(R + "/loki-ts/src/engine10/stages/prove.ts"), w = await import(R + "/loki-ts/src/util/withheld.ts");
+const fs = await import("node:fs"), repo = B + "/repo", sha = (await import("node:child_process")).execFileSync("git", ["-C", repo, "rev-parse", "HEAD"]).toString().trim();
+const scripts = (runDir) => { const d = w.withheldPath(runDir, "prove"); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(d + "/setup.sh", "exit 0\n"); fs.writeFileSync(d + "/teardown.sh", "exit 0\n"); fs.writeFileSync(d + "/ask-1.sh", "exit 0\n"); fs.writeFileSync(d + "/ask-2.sh", "test -f fixed\n"); fs.writeFileSync(d + "/ask-3.sh", "exit 0\n"); return d; };
+const ctx = (runDir) => ({ runDir, repoDir: repo, baseSha: sha, runId: "r", clock: { now: () => Date.now() }, emit: () => {}, outputs: () => ({ intake: { task: "x" } }) });
+scripts(B + "/run");
+const ask = (id, base) => ({ id, text: "ask " + id, command: "", cmd_line: "", head: { exit: 1, tail: "" }, base, result: "not proved", reason: "exit 1" });
+const rec = { status: "ran", asks: [ask("1", { exit: 0, tail: "" }), ask("2", "base not run"), ask("3", "base not run")], rounds: [], notes: [], leftovers: [], endpoints: [], tree_restored: [], iteration_ids: [], tree_fp: "old", base: "run", dir: "" };
+const out = await m.recheckProve(ctx(B + "/run"), rec, 120, new AbortController().signal);
+const d = scripts(B + "/run2"); fs.writeFileSync(d + "/prover.done", JSON.stringify({ asks: [{ id: "2", text: "ask 2" }], notes: ["not proved: more than 1 asks"], iteration_ids: ["r-prove"] }) + "\n");
+const again = await m.proveStage.run(ctx(B + "/run2"), new AbortController().signal);
+console.log(out.asks.map((a) => a.result).join(","), out.base, again.data.notes.includes("not proved: more than 1 asks"), again.data.iteration_ids.join(","));' 2>&1)"
+[ "$pvb" = "not proved,proved,not proved run true r-prove" ] \
+    && ok "prove base: a later head run keeps the base result, runs base for an ask it proves first, and a resume keeps the notes" || bad "prove base and resume: $pvb"
 # The pull request body's prove table (stages/prove.ts proveTable, written into the "What was asked, and what proved it" section by pr.ts resultBody): ask, command, result.
 pvpr="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const m = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/prove.ts");
@@ -2024,6 +2049,8 @@ git config --global user.useConfigOnly true
 cat > "$T/one.mjs" <<'JS'
 const ir = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts");
 const { receiptSha256 } = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/seal.ts");
+const { sealedWallCopy, sealedWallDir } = await import(process.env.ROOT + "/loki-ts/src/util/check_result.ts");
+const { createHash } = await import("node:crypto");
 const { mkdirSync, writeFileSync, readFileSync, appendFileSync, unlinkSync } = await import("node:fs");
 const { spawnSync } = await import("node:child_process");
 const g = (dir, ...a) => { const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgSign=false", ...a], { cwd: dir, encoding: "utf8" }); return r.stdout.trim(); };
@@ -2049,6 +2076,15 @@ const scen = async (tag, slices, edit, opt = {}) => {
     g(wt, "add", "-A", "--", "."); g(wt, "commit", "-q", "-m", "slice " + id); // .loki/ is ignored by the fixture's .gitignore
     const rd = wt + "/.loki/runs/" + runId; mkdirSync(rd, { recursive: true });
     const body = { schema: "loki.v10.receipt/1", run_id: runId, verdict: "VERIFIED", not_proven: [], proof: JSON.parse(process.env.SHOWN_PROOF) };
+    if (!opt.noWall) { // each slice seals one Wall, which the combine reruns
+      const rel = "wall_" + id + ".test.ts", text = "// wall " + id + "\n";
+      mkdirSync(sealedWallDir(rd), { recursive: true }); writeFileSync(sealedWallCopy(rd, rel), text);
+      body.wall = { files: [{ path: wt + "/" + rel, sha256: createHash("sha256").update(text).digest("hex"), runner: "bun" }] };
+    }
+    if (opt.move && n === 1) { // the pull request target moves on while the slices run
+      const other = base + "/other";
+      g(base, "clone", "-q", origin, other); appendFileSync(other + "/" + opt.move, "export const theirs = 1;\n"); g(other, "add", "-A"); g(other, "commit", "-q", "-m", "target moved"); g(other, "push", "-q", "origin", "main");
+    }
     writeFileSync(rd + "/receipt.json", JSON.stringify({ ...body, receipt_sha256: receiptSha256(body) }, null, 2));
     const pr = o.pr ? "PR: https://github.com/acme/search/pull/" + (40 + n) : opt.earlyPr === id ? "PR: https://github.com/acme/search/pull/39" : "";
     return { rc: 0, output: pr, verdict: "VERIFIED", costUsd: 0.1, runId };
@@ -2061,7 +2097,7 @@ const scen = async (tag, slices, edit, opt = {}) => {
       resolve: async ({ cwd, files }) => { if (opt.fix) for (const f of files) writeFileSync(cwd + "/" + f, readFileSync(cwd + "/" + f, "utf8").split("\n").filter((l) => !/^(<{7}|={7}|>{7})/.test(l)).join("\n")); return { usd: 0.05 }; },
       gh: (a) => { gh.push(a.join(" ")); return { rc: 0, stdout: opt.ghOut?.(a) ?? "", stderr: "" }; },
       ...(opt.push ? { push: opt.push } : {}),
-      runTests: async (d, refs) => refs.map(() => ({ pass: 1, fail: opt.red && !d.endsWith("/base") ? 1 : 0, not_run: 0 })), // G: red on the combined tree only
+      runTests: async (d, refs) => refs.map((x) => ({ pass: 1, fail: (opt.red && !d.endsWith("/base") && !x.path.startsWith("wall_")) || (opt.mergeRed && d.endsWith("/merge")) ? 1 : 0, not_run: 0 })), // G: red on the combined tree only; V: red on the merge only
       impacted: () => (opt.red ? [{ runner: "bun", path: "calc.test.ts" }] : []),
     },
   } });
@@ -2074,6 +2110,7 @@ const scen = async (tag, slices, edit, opt = {}) => {
   try { const r = JSON.parse(readFileSync(runDir + "/combined/seal/receipt.json", "utf8")); rec = r.verdict + " " + r.group.units.map((u) => u.unit_id + "=" + u.verdict).join(","); } catch {}
   try { const b = readFileSync(runDir + "/combined/pr-body.md", "utf8"); bodyS = [...b.matchAll(/^### (s\d+):/gm)].map((m) => m[1]).join(",") + (/^## Combined proof$/m.test(b) ? " proof" : "") + (/^Cost: /m.test(b) ? " cost" : "") + (/^Not proven: nothing\.$/m.test(b) ? " np" : "") + (/^Closes acme\/search#24$/m.test(b) ? " closes" : "") + (/^## Earlier pull requests$/m.test(b) ? " earlier[" + [...b.slice(b.indexOf("## Earlier pull requests")).matchAll(/\/pull\/(\d+)/g)].map((m) => m[1]).join(",") + (/please close them yourself\.$/m.test(b) ? "] ask" : "]") : ""); } catch {}
   console.log(tag + "  receipt " + rec + " | body " + bodyS);
+  try { const m = JSON.parse(readFileSync(runDir + "/combined/seal/receipt.json", "utf8")).merge_check; console.log(tag + "  merge " + m.state + " " + m.result + " " + (m.target_sha === g(origin, "rev-parse", "main")) + " " + m.head.length); } catch {}
   for (const l of block) console.log(tag + "  " + l);
   for (const l of L.filter((l) => /resolve session|opens its own PR|already exists on the origin/.test(l))) console.log(tag + "  say " + l);
   if (opt.refs) console.log(tag + "  refs origin[" + g(origin, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").join(",") + "] local[" + g(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/loki/24-combined*").split("\n").join(",") + "] head=" + g(repo, "rev-parse", "--abbrev-ref", "HEAD") + " subj[" + g(repo, "log", "--reverse", "--format=%s", "main..loki/24-combined").split("\n").join("|") + "]");
@@ -2128,6 +2165,11 @@ await scen("Q", two, ab, {
 });
 console.log("Q  pushes " + pushesQ.join(","));
 await scen("N", two, ab, { noPr: true, refs: true });
+// S: no slice sealed a Wall and no test is impacted, so nothing ran on the combined tree. T, U, V: the target moved: a conflict, a sound merge, a Wall red on it.
+await scen("S", two, ab, { noWall: true });
+await scen("T", two, ab, { move: "a.ts" });
+await scen("U", two, ab, { move: "calc.ts" });
+await scen("V", two, ab, { move: "calc.ts", mergeRed: true });
 const ep = await import(process.env.ROOT + "/loki-ts/src/commands/issues_epic.ts");
 const nine = JSON.stringify({ slices: Array.from({ length: 9 }, (_, i) => sl("s" + (i + 1), [], [])) });
 console.log("M " + [ep.maxSlices({}), ep.maxSlices({ LOKI_SPLIT_MAX_SLICES: "12" }), ep.maxSlices({ LOKI_SPLIT_MAX_SLICES: "1" }), ep.maxSlices({ LOKI_SPLIT_MAX_SLICES: "x" }), ep.maxSlices({ LOKI_SPLIT_MAX_SLICES: "99" })].join(" ")
@@ -2166,6 +2208,12 @@ oneh H | grep -q '^H rc0 prs1 lines[1-8] commits\[s1: part s1|s2: part s2|s3: pa
     && ok "one pr: an 8-slice split (LOKI_SPLIT_MAX_SLICES default 8: two 3-deep chains and two roots) runs and ends in 1 PR with 8 commits" || bad "one pr: case H wrong: $(oneh H)"
 oneh I | grep -q '^I rc0 prs5 lines8 ' && oneb I | grep -Eq '^I  PR: +\(\+4 more, one per slice; listed in the epic tree above\)$' \
     && ok "one pr: 8 slices all falling back print 4 PR URLs and a count line, so the block stays at 8 lines" || bad "one pr: case I wrong: $(oneh I)"
+oneb S | grep -q '^S  receipt NOT_PROVEN ' && grep -q 'combined: slice s1 has no sealed Wall rerun on the combined tree' "$T/one/S/repo/.loki/runs/e10-epic/combined/pr-body.md" && grep -q '^- combined: no test ran on the combined tree$' "$T/one/S/repo/.loki/runs/e10-epic/combined/pr-body.md" \
+    && ok "one pr: a combined tree on which nothing ran reads NOT PROVEN and says which slice had no Wall" || bad "one pr: case S wrong: $(oneb S)"
+oneb T | grep -q '^T  receipt NOT_PROVEN ' && oneb T | grep -q '^T  merge conflict not_run true 40$' && grep -q '^- combined: does not merge into main: conflicts in a.ts$' "$T/one/T/repo/.loki/runs/e10-epic/combined/pr-body.md" \
+    && oneb U | grep -q '^U  receipt VERIFIED ' && oneb U | grep -q '^U  merge clean pass true 40$' \
+    && oneb V | grep -q '^V  receipt NOT_PROVEN ' && oneb V | grep -q '^V  merge clean fail true 40$' \
+    && ok "one pr: a moved target is merged before the label: a conflict or a red merge holds it, a sound merge is recorded with both commits" || bad "one pr: cases T U V wrong: $(oneb T); $(oneb U); $(oneb V)"
 grep -q '^M 8 12 8 8 99 p9=false/true brief=true note=true$' <<< "$ONE" \
     && ok "split cap: LOKI_SPLIT_MAX_SLICES defaults to 8 (12 and 99 honored as given, 1 and x ignored; no 32 clamp, #827); 9 slices are refused by default and accepted at 9; the brief and re-ask name 8" || bad "split cap wrong: $(printf '%s\n' "$ONE" | grep '^M ')"
 oneh J | grep -q '^J rc0 prs1 lines[1-8] commits\[earlier run\] ' && oneb J | grep -Eq '^J  PR: +local:///.+#loki/24-combined-epic$' && oneb J | grep -Eq '^J  Combined: +2 slices in one PR on loki/24-combined-epic$' \
@@ -2382,10 +2430,11 @@ const heading = ic.issueAcceptance("Fix search\n\n**Acceptance criteria**\n- res
 const plainHead = ic.issueAcceptance("Fix\n\nAcceptance criteria:\n1. one works\n2) two works\n- [x] already done\n## Other\n- not an ask");
 const none = ic.issueAcceptance("Fix the off-by-one in paginate()\n\n- it drops the last item\n- see #12");
 const attest = ic.issueAcceptance("Fix\n- [ ] alpha works\n- [x] beta\n- [ ] I have searched existing issues");
-console.log([fl.length, JSON.stringify(fl), JSON.stringify(heading), JSON.stringify(plainHead), JSON.stringify(none), JSON.stringify(attest)].join(" | "));
+const nested = ic.issueAcceptance("Fix\n\n## Acceptance criteria\n### Backend\n- ranks results\n  across every field\n\n  trailing prose\n### Out of scope\n- not this\n### Future work\n- nor this\n### Frontend\n- shows the rank\n## Notes\n- not an ask");
+console.log([fl.length, JSON.stringify(fl), JSON.stringify(heading), JSON.stringify(plainHead), JSON.stringify(none), JSON.stringify(attest), JSON.stringify(nested)].join(" | "));
 ' 2>&1)"
-WIA='9 | ["Implement PostgreSQL full-text search with ranking","Create advanced filter query builder","Add filter template save/load functionality","Implement search history tracking","Build faceted search UI","Create search analytics dashboard","Add comprehensive search tests","Document search query syntax","Optimize search performance for large datasets"] | ["results are ranked","an empty query returns nothing"] | ["one works","two works"] | [] | ["alpha works"]'
-[ "$IA" = "$WIA" ] && ok "issue acceptance: FireLater#24 gives its nine lines verbatim, in order; a bold or plain Acceptance criteria heading without checkboxes is read; no list gives none; checked boxes and attestations are left out" \
+WIA='9 | ["Implement PostgreSQL full-text search with ranking","Create advanced filter query builder","Add filter template save/load functionality","Implement search history tracking","Build faceted search UI","Create search analytics dashboard","Add comprehensive search tests","Document search query syntax","Optimize search performance for large datasets"] | ["results are ranked","an empty query returns nothing"] | ["one works","two works"] | [] | ["alpha works"] | ["ranks results across every field","shows the rank"]'
+[ "$IA" = "$WIA" ] && ok "issue acceptance: FireLater#24 gives its nine lines verbatim, in order; a bold or plain Acceptance criteria heading without checkboxes is read; no list gives none; checked boxes and attestations are left out; a subsection of the list is read, a wrapped item stays whole, an out of scope subsection and the next section are not" \
     || bad "issue acceptance gave: $IA"
 
 # #688 PLAN-SCOPE: with the issue's own acceptance lines the plan may not scope any of them out. The brief swaps the optional "Out of scope:"
@@ -2754,6 +2803,11 @@ console.log([rp.isPackagingSetupPy(g, "cli/setup.py"), rp.isPackagingSetupPy(g, 
 XSPY='false | true | false | .=python3 -m pip install -e .;legacy=python3 -m pip install -e .'
 [ "$ASPY" = "$XSPY" ] && ok "setup-py: a module that is only named setup.py makes no package and plans no install; a setup.py that imports setuptools still does" \
     || bad "setup-py gave: $ASPY (want: $XSPY)"
+
+# --- build-packages: Maven, Gradle, .NET and Swift packages in the package model (tests/min/fixtures/build-packages.ts) ----------------------------
+BPL="$(ROOT="$ROOT" HOME="$T/bp-home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/build-packages.ts" "$ROOT" "$T/bp" 2>&1)"; BPRC=$?
+[ "$BPRC" = 0 ] || bad "build-packages did not finish: $(printf '%s' "$BPL" | tail -3 | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in "OK "*) ok "${l#OK }" ;; "NO "*) bad "${l#NO }" ;; esac; done <<< "$BPL"
 
 # --- #751 seal-no-group: a run with --seal-existing never splits into group units ----------------------------------------------------------------
 # A github.com origin and a text task with a list used to send `loki start "<task>" --seal-existing p.patch` down the LOKI_SPEED group route
@@ -4431,6 +4485,13 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const one = ok.cdir + "/receipts/w.json", kept = fs.readFileSync(one); fs.writeFileSync(one, kept + " "); const swapped = await vc.verifyReceipt(ok.cdir + "/composite.json"); fs.writeFileSync(one, kept);
   const pr = fs.readFileSync(rg.programRecordPath(ok.A, "replace the old lookup 71").replace(/\.json$/, ".pr-body-web71.md"), "utf8");
   f.push("CHO3 " + [v.verdict, (await vc.verifyReceipt(again)).verdict, swapped.verdict, /^- Composite statement: VERIFIED over 4 changes, in merge and deploy order$/m.test(pr) && pr.includes(ok.st.composite_sha256) && !pr.includes(D)].join(" "));
+  { const cs = await import(ROOT + "/loki-ts/src/util/composite_seal.ts"), rs = await import(ROOT + "/loki-ts/src/util/receipt_signer.ts");
+    // The same change as an older writer signed it: no proof blocks, no label version, no expectation, and no contract step.
+    const kept = (n) => !n.endsWith("~contract"), { composite_sha256: _h, verification: _v, label_definition_version: _l, expectation_sha256: _e, goal_context: _g, ...now } = ok.st;
+    const body = { ...now, steps: now.steps.filter((s) => kept(s.name)).map((s) => ({ ...s, proofs: s.proofs.map(({ proof: _p, ...p }) => p) })), calls: now.calls.filter((e) => kept(e.from) && kept(e.to)), rollback_order: now.rollback_order.filter(kept) };
+    const hash = cs.compositeHash(body), sig = rs.signReceipt(body.run_id, hash), older = ok.cdir + "/older.json"; fs.writeFileSync(older, JSON.stringify({ ...body, composite_sha256: hash, verification: { jwt: sig.jwt, kid: sig.kid } }));
+    const o = await vc.verifyReceipt(older);
+    f.push("CHO12 " + [typeof sig.jwt, o.verdict, o.programOutcome, o.reasons.length].join(" ")); }
   const bad = await run3("72", (lib) => ["the new lookup is there", "web still needs the old one without c.txt in " + lib, "app uses it needs x.txt in " + lib, "the old lookup is gone"]);
   f.push("CHO4 " + [bad.r.rc, bad.st.verdict, bad.st.steps.map((s) => s.name + "=" + s.label).join(","), /^  Held: L2 did not pass with lib72 and web72 side by side$/m.test(bad.r.out), /^Outcome: +NOT PROVEN/m.test(bad.r.out)].join(" "));
   const left = await run3("73", (lib) => ["the new lookup is there", "nobody migrates web", "app uses it needs x.txt in " + lib, "the old lookup is gone"], { noweb: true });
@@ -4525,6 +4586,7 @@ mp2is 'CHO2 VERIFIED true L2:true,L3:true,L4:true,L5:true,L6:true,L7:true true 4
 mp2is 'WS14 false true true' "workspace: a local statement counts changes without claiming any pull requests"
 mp2is 'CHO10 0 1 true true true' "change order: two changes and one local pull request, with the other explicitly unopened"
 mp2is 'CHO3 VERIFIED TAMPERED TAMPERED true' "change order CHO3: one signed statement covers every pull request and is in each body; a changed label or a swapped receipt is found"
+mp2is 'CHO12 string VERIFIED NOT_PROVEN 0' "change order CHO12: a statement as an older writer signed it, with no proof records, still verifies, and its outcome stays NOT PROVEN"
 mp2is 'CHO4 6 NOT_PROVEN lib72=VERIFIED,web72=NOT_PROVEN,.=VERIFIED,lib72~contract=VERIFIED true true' "change order CHO4: one caller that breaks once the old interface is gone holds the statement"
 mp2is 'CHO5 x+m held true NOT_PROVEN true' "change order CHO5: the old interface is not removed while a repository that uses it has not migrated"
 mp2is 'CHO6 NOT_PROVEN VERIFIED VERIFIED NOT_PROVEN' "change order CHO6: a call between two changed repositories that no check covers holds the statement, and so does a proof that is not VERIFIED"
@@ -4542,7 +4604,7 @@ mkdir -p "$T/ps/home"
 PSO="$(cd "$T/ps" && env -u LOKI_DIR -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_RECEIPT_SIGNING_KEY_FILE -u LOKI_RECEIPT_RETIRED_PUBKEYS GIT_CONFIG_GLOBAL=/dev/null HOME="$T/ps/home" \
     ROOT="$ROOT" PS_T="$T/ps" ${TO[@]+"${TO[@]}"} bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/program-status.ts" 2>&1)"; PSRC=$?
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$PSO"
-[ "$PSRC" -eq 0 ] && [ "$(grep -c '^  PASS: ' <<< "$PSO")" -eq 14 ] || bad "program status: the fixture did not finish its 14 legs (exit $PSRC): $(tail -5 <<< "$PSO")"
+[ "$PSRC" -eq 0 ] && [ "$(grep -c '^  PASS: ' <<< "$PSO")" -eq 26 ] || bad "program status: the fixture did not finish its 26 legs (exit $PSRC): $(tail -5 <<< "$PSO")"
 
 # The pull request stage and the code hosts (tests/min/fixtures/pr-host.ts): GitHub keeps its road, an origin on another host goes through its adapter.
 echo "TEST: the pull request stage on another code host (pr-host.ts)"

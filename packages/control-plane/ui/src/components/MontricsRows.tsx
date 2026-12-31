@@ -75,7 +75,7 @@ function RowsDialog({ address, onClose }: { address: string; onClose: () => void
   const deployment = shown && deploymentHref(shown);
   const pr = safeHttpsHref(shown?.pr_url);
   const cols: Column<RowView>[] = [
-    { key: "title", label: "Record", cell: (r) => r.title },
+    { key: "title", label: "Record", cell: (r) => <button type="button" className="lk-long" aria-expanded={open === key(r)} onClick={() => setOpen(key(r) === open ? null : key(r))}>{r.title}</button> },
     { key: "repo", label: "Repository", from: 1280, cell: (r) => r.repo ?? "not known" },
     { key: "result", label: "Result", cell: (r) => r.result },
     { key: "tries", label: "Tries", num: true, from: 1280, cell: (r) => r.tries },

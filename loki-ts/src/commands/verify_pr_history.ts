@@ -17,11 +17,12 @@ import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
-import { parseOnce } from "../util/receipt_signer.ts";
+import { canonicalJson, parseOnce } from "../util/receipt_signer.ts";
 import { tokenFreeEnv } from "../util/safe_git.ts";
-import { byOthers } from "../util/pr_lessons.ts";
-import { dockerBin, ghText, parsePrRef, prRoute, type PrRef, type VerifyPrResult, type VprKind } from "./verify_pr.ts";
-import type { PlantedJob as PlantedRunJob, PlantedPr, PlantedRow } from "./verify_pr_planted.ts";
+import { processStartTime } from "../util/run_pid.ts";
+import { byOthers, parsePages } from "../util/pr_lessons.ts";
+import { checkLine, dockerBin, ghText, parsePrRef, prRoute, type PrRef, type VerifyPrResult, type VprKind } from "./verify_pr.ts";
+import { PLANTED_STATEMENT, type PlantedJob as PlantedRunJob, type PlantedPr, type PlantedRow } from "./verify_pr_planted.ts";
 
 /** The time one pull request takes: the mean of R1 (#870, 40 public pull requests, 2026-12-25, 13.92.1; median 107 seconds, longest stopped at 5400). The mean, because
  *  it is multiplied into a total and a few long ones hold most of the time. A repository that has been replayed before uses its own mean instead. */
@@ -31,7 +32,7 @@ export const DEFAULT_BUDGET_S = 3600;
 export const HISTORY_MAX = 200;
 
 export interface MergedPr { number: number; title: string; body: string; mergedAt: string; /** reviews by somebody else; null: not read */ others: number | null }
-export interface HistoryJob { schema: "loki.verify-pr-history/1"; repo: string; host?: string; pid: number; started_at: string; ended_at: string | null; prs: number[]; reverted: number[]; not_judged?: number[]; expected_s: number }
+export interface HistoryJob { schema: "loki.verify-pr-history/1"; repo: string; host?: string; pid: number; started_at: string; ended_at: string | null; prs: number[]; reverted: number[]; not_judged?: number[]; expected_s: number; /** when process `pid` began: a number the system gave out again is not this job */ pid_start?: string | null }
 export type HistoryLabel = "VERIFIED" | "TESTED" | "NOT PROVEN" | "FAILED" | "BLOCKED";
 export interface HistoryRow { number: number; label: HistoryLabel; no_proof: boolean; reason: string; seconds: number; label_definition_version: number; result: VerifyPrResult }
 export interface HistorySummary {
@@ -60,7 +61,7 @@ export function reviewsByOthers(repo: string, number: number, { author, reviews 
   if (!byOthers((reviews ?? []).map((r) => ({ user: r.author, body: r.body })), prAuthor).length) return 0;
   // the list does not say which review author is a bot, so the reviews themselves are read
   try {
-    const rows = JSON.parse(ghText(["api", "--paginate", `repos/${repo}/pulls/${number}/reviews`], env, host).trim().replace(/\]\s*\[/g, ",") || "[]") as { user?: { login?: string; type?: string }; body?: string }[];
+    const rows = parsePages(ghText(["api", "--paginate", `repos/${repo}/pulls/${number}/reviews`], env, host));
     return byOthers(rows, prAuthor).length;
   } catch { return null; }
 }
@@ -130,7 +131,7 @@ export function summaryLines(s: HistorySummary, running: boolean): string[] {
     `${s.repo}: ${done} of ${s.asked} merged pull requests accounted for${running ? ", still running" : ""}`,
     ...(s.pending ? [`  Awaiting a result for ${s.pending}.`] : []),
     ...s.by_runner.map(r => `  ${r.runner}: ${r.attempted} attempted, ${r.blocked} blocked, ${r.no_proof} without runnable proof. ${Object.entries(r.by_basis).map(([k, v]) => k.replace(/_/g, " ") + " " + v).join(", ")}.`),
-    ...(s.not_judged.count ? [`  ${s.judged} judged, ${s.not_judged.count} merged without review, not judged.`] : []),
+    ...(s.not_judged.count ? [`  ${s.judged} judged, ${s.not_judged.count} with no review by somebody else that could be read, not judged.`] : []),
     `  Labels: ${(["VERIFIED", "TESTED", "NOT PROVEN", "FAILED"] as const).map((l) => `${l} ${s.counts[l]}`).join(", ")}`,
     `  Historical wrong-hold proxy: ${share(s.wrong_holds.count, s.wrong_holds.of)}${s.wrong_holds.prs.length ? `: ${s.wrong_holds.prs.map((n) => `#${n}`).join(", ")}` : ""}. The denominator includes all judged, reviewed merges without a recorded revert. Review and merge status do not establish correctness.`,
     `  NOT PROVEN: ${share(s.not_proven.count, s.not_proven.of)}, ${s.not_proven.nothing_to_run} of them without runnable proof.`,
@@ -501,7 +502,7 @@ writes one result for each. With no N, as many as fit in an hour. Needs Docker a
 export async function runHistoryJob(dir: string, judge: (ref: PrRef) => VerifyPrResult | Promise<VerifyPrResult>, out: (s: string) => void): Promise<number> {
   const job = readJson<HistoryJob>(join(dir, "job.json"));
   if (!job) return 2;
-  const mine = { ...job, pid: process.pid };
+  const mine = { ...job, pid: process.pid, pid_start: processStartTime(process.pid, "UTC") };
   writeWhole(join(dir, "job.json"), `${JSON.stringify(mine, null, 2)}\n`);
   if ((job.schema as string) === PLANTED_SCHEMA) {
     const planted = await import("./verify_pr_planted.ts");
@@ -542,9 +543,12 @@ export function productionHistoryDeps(env: NodeJS.ProcessEnv, host: string): His
 }
 
 /** A job that has not ended and whose process is there, or was asked to start less than 30 seconds ago. */
-function isRunning(job: { pid: number; started_at: string; ended_at: string | null } | null): boolean {
+function isRunning(job: { pid: number; pid_start?: string | null; started_at: string; ended_at: string | null } | null): boolean {
   if (job === null || job.ended_at !== null) return false;
-  return job.pid > 0 ? alive(job.pid) : Date.now() - Date.parse(job.started_at) < 30_000;
+  if (!(job.pid > 0)) return Date.now() - Date.parse(job.started_at) < 30_000;
+  if (!alive(job.pid)) return false;
+  const began = job.pid_start ? processStartTime(job.pid, "UTC") : null; // unread stays running
+  return began === null || began === job.pid_start;
 }
 
 /** Runs `start` while holding the folder, so two commands cannot both start a job while the pull requests are still being listed. */
@@ -575,7 +579,7 @@ function pickRecent(repo: string, n: number, deps: HistoryDeps, err: (s: string)
   try { picked = pickMerged(deps.list(repo, Math.max(100, n * 2), n), n, repo); } catch (e) { return (err(`loki verify-pr: could not list the merged pull requests of ${clean(repo)}: ${clean(String((e as { stderr?: unknown }).stderr || (e as Error).message)).slice(0, 200)}\n`), 2); }
   const window = picked.prs.length + picked.not_judged.length;
   if (!window) return (err(`loki verify-pr: ${clean(repo)} has no merged pull request\n`), 1);
-  if (!picked.prs.length) return (err(`loki verify-pr: none of the last ${window} merged pull requests of ${clean(repo)} was reviewed by somebody else, so there is nothing to judge\n`), 1);
+  if (!picked.prs.length) return (err(`loki verify-pr: none of the last ${window} merged pull requests of ${clean(repo)} has a review by somebody else that could be read, so there is nothing to judge\n`), 1);
   return picked;
 }
 
@@ -597,6 +601,15 @@ function perVersionSeconds(dir: string): number | null {
     return n ? (plantedFile(dir, Number(n))?.rows ?? []).map((r) => r.seconds).filter((t): t is number => typeof t === "number" && Number.isFinite(t)) : [];
   });
   return times.length ? times.reduce((a, b) => a + b, 0) / times.length : null;
+}
+
+/** Whether the signed statement in `dir` is over exactly these rows; null when there is none that can be read. */
+function signedOver(dir: string, rows: readonly PlantedRow[]): boolean | null {
+  try {
+    const envelope = readJson<{ payload: string }>(join(dir, PLANTED_STATEMENT));
+    const signed = (JSON.parse(Buffer.from(envelope!.payload, "base64").toString("utf8")) as { subject: { digest: { sha256?: unknown } }[] }).subject[0]!.digest.sha256;
+    return typeof signed !== "string" ? null : signed === createHash("sha256").update(canonicalJson(rows.map(({ reason: _reason, seconds: _seconds, ...row }) => row))).digest("hex");
+  } catch { return null; }
 }
 
 const notJudged = (r: PlantedRow): boolean => r.check == null || r.check === "blocked" || r.check === "stalled" || r.check === "stale";
@@ -650,7 +663,8 @@ function plantedRun(rest: string[], cwd: string, host: string, deps: HistoryDeps
     const state = !job ? "none" : running ? (existsSync(stopFile) ? "stopping" : "running") : done === prs.length ? "done" : "stopped";
     const c = plantedCounts(rows);
     const sentence = job ? c.sentence : `No planted run of ${clean(repo)} here.`;
-    if (json) return (out(`${JSON.stringify({ repo: job?.repo ?? repo, state, sentence, prs: prs.length, prs_done: done, not_made: notMade, rows, per_version_s: perVersionSeconds(dir) })}\n`), 0);
+    const over = job && !running ? signedOver(dir, rows) : null, statement = over ? join(dir, PLANTED_STATEMENT) : null;
+    if (json) return (out(`${JSON.stringify({ repo: job?.repo ?? repo, state, sentence, prs: prs.length, prs_done: done, not_made: notMade, rows, per_version_s: perVersionSeconds(dir), statement })}\n`), 0);
     const lines = [sentence, `${clean(job!.repo)}: ${state}, ${done} of ${prs.length} pull requests done.`];
     for (const [title, list] of [["Wrong versions", c.wrong], ["Let through by the repository's tests", c.suitePass], ["Let through by the Loki check", c.verified], ["Not judged by the Loki check", c.unjudged]] as const) {
       if (list.length) lines.push(`  ${title}:`, ...list.map(rowLine));
@@ -661,6 +675,8 @@ function plantedRun(rest: string[], cwd: string, host: string, deps: HistoryDeps
     lines.push(`  Apart, versions not made: ${notMade ?? "unknown"}.`);
     if (state === "stopped") lines.push("  The run stopped before its end. Start it again with loki verify-pr --history planted.");
     lines.push("These versions were planted on purpose. These counts are not an accuracy rate.");
+    if (statement) lines.push(`Signed record: ${statement}`, checkLine(statement));
+    else if (over === false) lines.push("The signed record is older than these rows.");
     out(`${lines.join("\n")}\n`);
     if (verb !== "status") out("A planted run of this repository is already running, so no second one was started.\n");
     return 0;
@@ -675,6 +691,7 @@ function plantedRun(rest: string[], cwd: string, host: string, deps: HistoryDeps
     out(`Time for each version: ${per === null ? "not measured here yet" : `about ${words(per)}, the mean of the versions tried here before`}. How many versions there will be is not known yet.\n`);
     mkdirSync(dir, { recursive: true });
     rmSync(stopFile, { force: true });
+    rmSync(join(dir, PLANTED_STATEMENT), { force: true }); // the last run's signed record does not stand for this one, however it ends
     const next: PlantedJob = { schema: PLANTED_SCHEMA, repo, ...(ref?.host ? { host: ref.host } : {}), pid: 0, started_at: new Date().toISOString(), ended_at: null, prs: picked.prs, reverted: picked.reverted, not_judged: picked.not_judged, versions: null, expected_s: null };
     writeWhole(join(dir, "job.json"), `${JSON.stringify(next, null, 2)}\n`);
     const pid = deps.start(dir);

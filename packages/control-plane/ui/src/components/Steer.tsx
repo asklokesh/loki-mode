@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { getSteer, notServed, postSteer, sendJson, steerLength, stopAfterStep, STEER_MAX, type SteerState } from "../api";
 import { clock, type RunEvent } from "../lib/detail";
 import { actionFailure } from "../lib/data";
+import { useDraft } from "../lib/started";
 
 const LATE = "The run is past the point where it reads a direction. Write it anyway: Loki keeps it and offers it as the next change when this run ends.";
 const KEPT = "Kept. It is offered here when this run ends.";
@@ -97,7 +98,7 @@ export function Steer(props: SteerProps) {
 
 function CurrentSteer({ source, run, events }: SteerProps) {
   const [st, setSt] = useState<SteerState | null>(null);
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(`steer.${JSON.stringify([source, run])}`);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
   const [readError, setReadError] = useState<string | null>(null), [retry, setRetry] = useState(0);

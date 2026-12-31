@@ -684,8 +684,85 @@ has "the refusal says why" "$planted" "test driver refused: HOME is the person's
 found="$(bun --no-env-file --config=/dev/null -e 'console.log((await import(process.argv[1])).accountHome())' "$ROOT/tests/min/fixtures/home-guard.ts" 2>&1)"
 [ "$found" = "$(eval "printf %s ~$(id -un)")" ] && [ "$found" != "$HOME" ] && ok "the guard reads the account's home, not HOME" || bad "account home under a throwaway HOME: $found"
 
+# scripts/select-tests.sh --run: every global guard row and the R0 "run everything" script must exist, or every run fails.
+gone="$(awk -F'\t' '!/^#/ && NF > 1 {print $2}' "$ROOT/scripts/global-guards.tsv" | while IFS= read -r p; do [ -e "$ROOT/$p" ] || printf '%s ' "$p"; done)"
+r0="$(sed -n '/^ *R0:ALL)/,/;;/s/^ *bash \([^ ]*\).*/\1/p' "$ROOT/scripts/select-tests.sh")"
+rows="$(grep -c '^[a-z]' "$ROOT/scripts/global-guards.tsv")"
+[ "$rows" -gt 0 ] && [ -z "$gone" ] && [ -n "$r0" ] && [ -f "$ROOT/$r0" ] && ok "select-tests: every global guard target and the R0 script exist" || bad "select-tests: rows=$rows missing='$gone' R0='$r0'"
+
 # The replaced opening line stays gone, case ignored; CHANGELOG.md is history. The bracket keeps this file out of its own match.
 opening="$(git -C "$ROOT" grep -n -i 'verifiable software [f]actory' -- . ':!CHANGELOG.md' 2>&1)"
 [ -z "$opening" ] && ok "the replaced opening line is in no tracked file but CHANGELOG.md" || bad "replaced opening line: $opening"
+
+# Every fixture driver is run: by a suite or a workflow (by name, or through a loop or glob), or by a driver that is itself run. A module that drivers only
+# import counts as run through them. Told apart by who names or imports it, never by a list of names.
+cat > "$T/unrun.py" <<'PY'
+import glob, os, re, sys
+root = sys.argv[1]; base = os.path.join(root, "tests/min/fixtures")
+def lines(p):  # logical lines: comments left out, shell continuations joined
+    text = open(p, encoding="utf-8", errors="replace").read()
+    if p.endswith(".sh"): text = text.replace("\\\n", " ")
+    ls = [l for l in text.split("\n") if not l.lstrip().startswith(("#", "//", "/*", "* "))]
+    if p.endswith((".sh", ".yml")):  # naming a file is not running it: a comment, a message, a search, an existence test, a path filter
+        ls = [re.sub(r"""(^|\s)#[^'"]*$""", "", l) for l in ls]
+        ls = [re.sub(r'''(&&|\|\||;|^)\s*(ok|bad|echo|printf) "[^"$]*"''', r"\1", l) for l in ls]
+        ls = [re.sub(r"\[ !?-[a-z] [^]]*\]", "", l) for l in ls if not re.match(r"\s*(echo |printf |grep |- ['\"]?[\w./*-]+['\"]?\s*$)", l)]
+    return ls
+# A driver: a fixture script that imports the home guard, or a shell or Python script. context/, e2e/repo/, fn-steps-smoke/ and stacks/ are sample repositories.
+drivers = []
+for at, dirs, names in os.walk(base):
+    dirs[:] = [d for d in dirs if d != "node_modules"]
+    for n in names:
+        rel = os.path.relpath(os.path.join(at, n), base)
+        if not n.endswith((".ts", ".js", ".mjs", ".cjs", ".py", ".sh")): continue
+        if rel.startswith(("context/", "e2e/repo/", "fn-steps-smoke/", "stacks/")) and "home-guard.ts" not in open(os.path.join(base, rel), errors="replace").read(600): continue
+        drivers.append(rel)
+suites = {p: "\n".join(lines(p)) for p in glob.glob(os.path.join(root, "tests/min/*.sh")) + glob.glob(os.path.join(root, ".github/workflows/*.yml"))}
+supplemented = {w for t in suites.values() for w in re.findall(r"_min_supplement_case ([\w-]+)", t)}  # lib.sh runs these by name
+def by_suite(p, text):
+    listed = set()  # the words a suite loops over, or hands to a helper that runs one driver each
+    for l in text.split("\n"):
+        if re.match(r"\s*(for \w+ in .*; do|_min_parts )|.*_min_supplement_case ", l): listed.update(re.findall(r"[\w.-]+", re.sub(r"[=:;]", " ", l)))
+    if p.endswith("/lib.sh"): listed |= supplemented
+    shapes = re.findall(r"fixtures/([\w./-]*?)(\$\{?\w+\}?|\*)([\w.-]*?\.(?:ts|js|py|sh))", text)
+    skipped = set(re.findall(r'!= ([\w.-]+) \] \|\| continue', text))  # a glob loop that passes over one
+    found = set()
+    for d in drivers:
+        sub, name = os.path.split(d)
+        if re.search(r"(?:fixtures|\$\{?\w*FIX\w*\}?)/%s(?![\w.])" % re.escape(d), text): found.add(d); continue
+        if sub and re.search(r"fixtures/%s(?![\w.-])" % re.escape(sub), text) and re.search(r"/%s(?![\w.])" % re.escape(name), text): found.add(d); continue  # H=".../fixtures/holes", then "$H/check.ts"
+        for pre, var, post in shapes:
+            if not (d.startswith(pre) and d.endswith(post)): continue
+            part = d[len(pre):len(d) - len(post)]
+            if "/" not in part and ((var == "*" and os.path.splitext(name)[0] not in skipped) or (var != "*" and part in listed)): found.add(d)
+    return found
+def by_fixture(p):  # the drivers one driver imports or starts
+    text = "\n".join(lines(p)); found = set()
+    for d in drivers:
+        near = os.path.relpath(os.path.join(base, d), os.path.dirname(p))
+        stem = near.rsplit(".", 1)[0]  # "./stem" is an import without its ending; a bare name only counts with one
+        if re.search(r"""["'`](?:\./)?%s["'`]|["'`]\.{1,2}/%s["'`]""" % (re.escape(near), re.escape(stem.lstrip("./"))), text) or re.search(r"""fixtures[^\n]*(?<![\w.-])%s(?![\w.])""" % re.escape(os.path.basename(d)), text): found.add(d)
+    return found
+todo = [d for p, t in suites.items() for d in by_suite(p, t)]
+gate = os.path.join(root, "scripts/local-ci.sh")  # its header tells a person how to set a machine up
+if os.path.isfile(gate): todo += [d for d in drivers if re.search(r"bash tests/min/fixtures/%s(?![\w.])" % re.escape(d), open(gate).read())]
+seen = set()
+while todo:
+    d = todo.pop()
+    if d in seen: continue
+    seen.add(d)
+    todo += [e for e in by_fixture(os.path.join(base, d)) if e not in seen]
+print(" ".join(sorted(set(drivers) - seen)))
+PY
+unrun="$(python3 -I "$T/unrun.py" "$ROOT")"; unrun_rc=$?
+[ "$unrun_rc" = 0 ] && [ -z "$unrun" ] && ok "every fixture driver is run by a suite" || bad "fixture drivers that nothing runs (rc $unrun_rc): $unrun"
+# Planted: one driver nothing runs, beside a copy of the real suites and fixtures.
+mkdir -p "$T/unrun-tree/tests" "$T/unrun-tree/scripts" "$T/unrun-tree/.github"
+cp -R "$ROOT/tests/min" "$T/unrun-tree/tests/min"; cp -R "$ROOT/.github/workflows" "$T/unrun-tree/.github/workflows"; cp "$ROOT/scripts/local-ci.sh" "$T/unrun-tree/scripts/"
+stray=zz-planted-stray.ts # named through a variable: written out here, this suite would count as running it
+printf 'import "./home-guard.ts";\n' > "$T/unrun-tree/tests/min/fixtures/$stray"
+printf 'true # see tests/min/fixtures/%s\n[ 1 = 1 ] && echo "tests/min/fixtures/%s"\n' "$stray" "$stray" >> "$T/unrun-tree/tests/min/estate.sh" # named, never run
+found="$(python3 -I "$T/unrun.py" "$T/unrun-tree")"
+[ "$found" = "$stray" ] && ok "a driver nothing runs is named" || bad "planted stray driver: named '$found'"
 
 finish

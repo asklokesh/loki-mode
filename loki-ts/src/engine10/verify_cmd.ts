@@ -13,7 +13,7 @@ import { isExecutedProof, printable, sealedWallCopy, sealedWallDir, withExplain,
 import { kidOf, loadSigningKey, priorCase, receiptSha256, signReceipt } from "./stages/seal.ts";
 import { ATTEST_FILE, exportDsseReceipt, isAttestationFile, isEnvelope, outcomeOf, runIdGuard, verifyAttestation, verifyDsseReceipt } from "../features/receipt_dsse.ts";
 import { DEFECT_OPEN_LEAD, readVerdict } from "../util/label_gate.ts";
-import { verifyGroup } from "../features/speed/seal_group.ts"; import { composeComposite, compositeHash, compositeLines, isComposite, PROGRAM_COMPOSITE_SCHEMA, verifyComposite } from "../util/composite_seal.ts"; import { takePubkey } from "./keys_cmd.ts"; import { receiptScreensProblem } from "../features/visual_evidence.ts";
+import { verifyGroup } from "../features/speed/seal_group.ts"; import { composeComposite, compositeHash, compositeLines, isComposite, PROGRAM_COMPOSITE_SCHEMA, verifyComposite } from "../util/composite_seal.ts"; import { takePubkey } from "./keys_cmd.ts"; import { checkScreens, receiptScreensProblem } from "../features/visual_evidence.ts";
 export type Verdict = "VERIFIED" | "UNSIGNED" | "TAMPERED" | "UNCHECKED";
 /** Keep receipt consumers on the same outcome rules as the CLI. ALREADY_SATISFIED is distinct from a verified change. */
 const acceptsOutcome = (word: string): boolean => word === "VERIFIED" || word === "ALREADY_SATISFIED";
@@ -206,6 +206,47 @@ export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}):
     ...(intake ? { intake: [intake["title"], intake["task"]].filter((x) => typeof x === "string").join("\n") } : {}),
     ...(deps.readPriorTest && !seal ? { priorTest: qualifyingPriorTest(receipt) } : {}) };
 }
+/** An excused finding ends the check early: the signature and the pictures that are here are still held to the receipt. */
+function stillChecked(receiptPath: string, keys: Map<string, KeyObject>, here: (name: string) => boolean): string | null {
+  const doc = JSON.parse(readFileSync(receiptPath, "utf8")) as { receipt_sha256?: unknown; verification?: { jwt?: unknown } | null; evidence_screens?: unknown };
+  const jwt = doc.verification?.jwt;
+  const signed = typeof jwt === "string" ? checkAttestation(jwt, String(doc.receipt_sha256), undefined, keys) : null;
+  if (signed?.status === "tampered") return signed.reason ?? "attestation invalid";
+  const screens = Array.isArray(doc.evidence_screens) ? (doc.evidence_screens as { path?: unknown }[]) : [];
+  return checkScreens(dirname(receiptPath), screens.filter((x) => typeof x?.path === "string" && here(x.path)));
+}
+/** Every receipt of the folder against the public keys that travel with it and no other, as they read on any computer. No Hub is asked. */
+export async function checkReceipts(folder: string, keysFolder: string, paths: readonly string[], leftOut: readonly string[]): Promise<{ said: string; tampered: string[]; unchecked: boolean }> {
+  const keys = new Map<string, KeyObject>();
+  for (const p of paths.filter((x) => x.startsWith(`${keysFolder}/`))) {
+    try { const k = createPublicKey(readFileSync(join(folder, p))); keys.set(kidOf(k), k); } catch { /* its receipts read as not checked */ }
+  }
+  let good = 0;
+  const tampered: string[] = [], other: string[] = [];
+  for (const p of paths.filter((x) => x === "receipt.json" || x.endsWith("/receipt.json"))) {
+    const r = await verifyReceipt(join(folder, p), { trustedKids: keys });
+    // a log this copy left out is missing from the folder without anybody having changed the record
+    const dir = p.slice(0, -"receipt.json".length), log = `${dir}events.jsonl`, reason = r.reasons[0] ?? "";
+    // a screenshot or recording the receipt names may never have been copied or sent here
+    const named = /^evidence [a-z]+ is missing: (.+)$/.exec(reason)?.[1];
+    const absent = named && !paths.includes(`${dir}${named}`) ? named : null;
+    // a copy takes no group/ folder, so the parts of a combined receipt are not here to check
+    const parts = reason.startsWith("group: unit directories do not match") && !paths.some((x) => x.startsWith(`${dir}group/`));
+    const noLog = leftOut.includes(log);
+    // only the finding that the missing part itself causes is excused: any other one still says the record was changed
+    const excused = (noLog && reason === "events.jsonl is missing") || !!absent || parts;
+    const also = r.verdict === "TAMPERED" && excused ? stillChecked(join(folder, p), keys, (name) => paths.includes(`${dir}${name}`)) : null;
+    if (r.verdict === "VERIFIED") good++;
+    else if (r.verdict === "TAMPERED" && (!excused || also)) tampered.push(`${p}: ${also ?? (reason || "TAMPERED")}`);
+    else other.push(`  ${p}: ${noLog ? "its events.jsonl was left out of this copy" : parts ? "the receipts of its parts are not in this copy" : absent ? `${absent} is not in this copy` : `${r.verdict}: ${reason}`}`);
+  }
+  // a receipt that could not be copied is not one that verified
+  other.push(...leftOut.filter((x) => x.endsWith("/receipt.json") && !paths.includes(x)).map((x) => `  ${x}: left out of this copy`));
+  const all = good + tampered.length + other.length;
+  const said = !all ? "This copy holds no receipt." : `Receipts: ${good} of ${all} verify. The keys in the copy are not signed, so this does not show who signed them.${other.length ? `\nNot verified:\n${other.join("\n")}` : ""}`;
+  return { said, tampered, unchecked: other.length > 0 };
+}
+
 /** composite.json: recompute composite_sha256, check every child against disk (TAMPERED first), then the composite signature. Unsigned or unchecked children under a signed composite make it UNCHECKED. */
 async function verifyCompositeFile(receiptPath: string, receipt: Record<string, unknown>, deps: VerifyDeps): Promise<VerifyResult> {
   const computed = compositeHash(receipt);
@@ -317,8 +358,8 @@ function signedRunIdProblem(receiptPath: string, runId: string): string | null {
 export const RECEIPT_EXIT = {
   VERIFIED: 0, TAMPERED: 1, UNCHECKED: 2, UNSIGNED: 3, NOT_VERIFIED: 4, NO_RUNS: 66,
 } as const satisfies Record<Verdict | "NOT_VERIFIED" | "NO_RUNS", number>;
-export const main = async (args: readonly string[], deps: VerifyDeps = {}): Promise<number> => !args.includes("--require-prior-test") && args.some((a) => /^--label-version(?:=|$)/.test(a)) ? (await import("./label_v2.ts")).labelV2Cmd(args) /* #939: version 2 is measured only when asked for */ : withExplain(args, (a, rec) => verifyMain(a, deps, rec)); // TEN-GATES-14: --explain / --json, read-only (util/check_result.ts)
-async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: ExplainRec): Promise<number> {
+export const main = async (args: readonly string[], deps: VerifyDeps = {}): Promise<number> => !args.includes("--require-prior-test") && args.some((a) => /^--label-version(?:=|$)/.test(a)) ? (await import("./label_v2.ts")).labelV2Cmd(args) /* #939: version 2 is measured only when asked for */ : withExplain(args, (a, rec) => verifyMain(a, deps, rec, args)); // TEN-GATES-14: --explain / --json, read-only (util/check_result.ts)
+async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: ExplainRec, typed: readonly string[]): Promise<number> {
   const requirePrior = args.includes("--require-prior-test");
   if (requirePrior && args.some((a) => a.startsWith("--") && !/^--(?:(?:pubkey|max-age)(?:=|$)|(?:require-prior-test|require-exogenous|help)$)/.test(a)))
     return (process.stderr.write("loki verify: --require-prior-test is for a signed run receipt only\n"), 2);
@@ -332,6 +373,10 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
     process.stdout.write("Usage: loki verify [run-id] [--require-prior-test]\nVerify .loki/runs/<run-id>/receipt.json (default: latest run).\nExit: 0 verified, 1 tampered, 2 unchecked, 3 unsigned (refused), 4 run outcome not verified, 66 no runs.\nOptions: --require-prior-test needs a signed comparison of a pre-existing case failing on base and passing on the change (LOKI_RECORD_PRIOR_TEST=1 at start).\n         --allow-unsigned (or LOKI_VERIFY_ALLOW_UNSIGNED=1) accepts an UNSIGNED receipt; never changes tampered/unchecked.\n         --pubkey FILE (or --pubkey=FILE, once) checks the signature against that Ed25519 JWK/PEM public key only, never the local JWKS.\n         --seal-composite RUN_DIR signs <RUN_DIR>/composite.json over every child repo receipt of a workspace run (refuses unless each has one); verify RUN_DIR/composite.json re-checks it offline.\n         --max-age DUR (or --max-age=DUR; Ns, Nm, Nh, Nd or seconds) rejects a receipt whose signed JWT iat is older than DUR, in the future, or absent: UNCHECKED, exit 2. Checked after integrity; tampered stays tampered.\n         --export-dsse prints a VERIFIED or ALREADY_SATISFIED run receipt as an in-toto Statement v1 in a DSSE envelope (Ed25519 over PAE); verify accepts that file too.\n         --sign-deploy FILE signs a loki.deploy/1 deploy record in place; verify FILE (add --receipt FILE when the cited receipt is not beside it) re-checks it offline and is VERIFIED only when the signature and the cited receipt both are.\n         --sign-provenance FILE signs a loki.provenance/1 doc (head_sha, tree_sha, receipt_sha256, run_id, built_at) in place; --url https://host [--expect-sha SHA] [--receipt FILE] [--pubkey FILE] fetches <host>/.well-known/loki-provenance.json (5s timeout, 64KB cap) and is VERIFIED only when the signature and any cited receipt both are; fetch failure or unknown kid is UNCHECKED. With --url, --max-age checks the signed built_at (stale, future, missing or unparseable: UNCHECKED, exit 2); --seal-composite and --export-dsse refuse --max-age (exit 2).\n         --require-exogenous (or LOKI_VERIFY_REQUIRE_EXOGENOUS=1) exits 4 when a VERIFIED receipt has no agent-independent passing check (see the agent-independent line) or no recorded provenance.\n         --explain lists each gate after the verdict as exogenous, agent-influenced or unrecorded, with its provenance, result and the evidence command it read; --json prints {run_id, run, verdict, exit_code, receipt_sha256, reasons, agent_independent:{k,of}, gates, signing_kid, key_kid, head_sha, receipt_verdict, signed_run_id, signed_sha256} on stdout (human lines on stderr; agent_independent and gates are null when TAMPERED; signing_kid is the JWT header kid of a VERIFIED receipt, key_kid the --pubkey thumbprint, signed_run_id the run_id inside the receipt, signed_sha256 its recomputed hash). Neither changes the verdict or exit code.\n         An attestation.dsse.json beside the receipt (written with LOKI_ATTEST=1 or loki proof bundle --attest) is verified too, and verify attestation.dsse.json checks it as the file: TAMPERED (1) when it or a file it references was altered, UNCHECKED (2) when its control mapping is unknown to this Loki.\nUnknown flags and more than one run-id exit 2.\n");
     return 0;
   }
+  // The two key-signed statements (check_statement.ts), given the arguments as typed (--json and --explain too): an option they cannot answer is said as not
+  // checked. Asked before the Sigstore reader, which would call one of these files a bundle that does not hold.
+  const keyed = await (await import("./check_statement.ts")).checkStatementCmd(typed, rec);
+  if (keyed !== null) return keyed;
   // A prior test belongs to a signed run. Other document readers may accept their own record without checking that comparison.
   const statement = requirePrior ? null : await (await import("../features/pr_statement.ts")).statementCmd(args, rec); // #993: a Sigstore bundle, pinned to a repository, its default branch and a commit
   if (statement !== null) return statement;
