@@ -189,6 +189,13 @@ try {
       return { rc: 1, output: "1 test failed: expected authentication_error", verdict: "FAILED" };
     });
     say(printed.runs === 2 && printed.asked === 0, "what a check printed does not stop the worker", JSON.stringify(printed));
+    // the run's agent is the project's saved choice: claude is never asked about another agent's sign-in
+    const saved = await drive("v", "work", (dir) => {
+      mkdirSync(join(dir, ".loki", "state"), { recursive: true });
+      writeFileSync(join(dir, ".loki", "state", "provider"), "opencode\n");
+      return { rc: 1, output: "Failed to authenticate. API Error: 401 authentication_error: OAuth token has expired" };
+    });
+    say(saved.runs === 1 && saved.asked === 0 && saved.holds === 1, "a saved agent's lost sign-in is not asked of claude, and ends the worker", JSON.stringify(saved));
     const drained = await drive("u", "run", () => ({ rc: 1, output: "Failed to authenticate. API Error: 401 authentication_error: OAuth token has expired" }));
     say(drained.runs === 1 && drained.asked === 0 && drained.holds === 1, "queue run ends at a lost sign-in", JSON.stringify(drained));
   }

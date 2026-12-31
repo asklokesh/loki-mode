@@ -41,7 +41,7 @@ function Table({ rec, busy, done, onAnyway }: { rec: ManyRecord; busy: boolean; 
   ];
   return (
     <div className="lk-sect">
-      <div className="lk-scroll" tabIndex={0} aria-label="The repositories listed, and what Loki will do with each">
+      <div className="lk-scroll" tabIndex={0} role="region" aria-label="The repositories listed, and what Loki will do with each">
         <DataTable<ManyRecord["rows"][number]> label="The repositories listed, and what Loki will do with each" columns={columns} rows={shown} rowId={(r) => r.name} wrap
           summary={(r) => ({ title: r.name, facts: [DOES[r.state], r.why, r.address].filter(Boolean).join(" · "), right: action(r) })} />
       </div>

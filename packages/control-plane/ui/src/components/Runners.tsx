@@ -122,7 +122,7 @@ function StopNotes({ stops, busy, onLift, onRetry, canAct }: { stops: StopView[]
       {s.reached.still_alive.length ? <span><br />Still active: {s.reached.still_alive.join(". ")}.</span> : null}
       {canAct(s) ? <>
         {onRetry && s.id && s.reached.not_reached.length ? <>{" "}<Button small disabled={busy} onClick={() => onRetry(s)}>Retry stop</Button></> : null}
-        {" "}<Button small disabled={busy} onClick={() => onLift(s.id)}>Lift</Button>
+        {" "}<Button small aria-label={`Lift: ${where(s)}`} disabled={busy} onClick={() => onLift(s.id)}>Lift</Button>
       </> : null}
     </Note>))}</>;
 }

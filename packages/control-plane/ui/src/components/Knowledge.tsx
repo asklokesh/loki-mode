@@ -151,11 +151,11 @@ export function KnowledgeView({ sources, map, scope, facts, err, loading, busy, 
         <div><Button small busy={busy === "all"} disabled={busy !== null} onClick={() => onSync(null)}>Read all again</Button></div></> : null}
       </div>
       {bar}
-      <div className="lk-scroll lk-pad" tabIndex={0} aria-label="What is known">
+      <div className="lk-scroll lk-pad" tabIndex={0} role="group" aria-label="What is known">
         <DataTable label="What is known" flush columns={factColumns(onRetry)} rows={facts.facts} rowId={(f) => f.id} wrap onNeedMore={facts.next_cursor && !loading ? onMore : undefined}
           empty={<Empty icon="book" title={filtered ? "No fact matches" : "Nothing was learned yet"} action={filtered ? <Button href="#knowledge">Clear the filters</Button> : <Button busy={busy !== null} onClick={() => onSync(null)}>Read the sources again</Button>}>{filtered ? "Clear a filter to see more." : "Nothing was learned from these sources yet."}</Empty>}
           summary={(f) => ({ title: firstSentence(f.title, 160), facts: f.source, right: <StateWord word={STATE[f.state].word} weight={STATE[f.state].weight} /> })} />
-        {facts.next_cursor ? <p className="lk-f3 lk-xs">{loading ? "Loading more" : `Showing ${facts.facts.length} of ${facts.total}. Scroll for more.`}</p> : <p className="lk-f3 lk-xs">{facts.total} fact{s(facts.total)}. Fresh: nothing it is about has changed. Stale: it has. Retired: its check failed, so it is not used.</p>}
+        {facts.next_cursor ? <p className="lk-f3 lk-xs" role="status">{loading ? "Loading more" : `Showing ${facts.facts.length} of ${facts.total}. Scroll for more.`}</p> : <p className="lk-f3 lk-xs">{facts.total} fact{s(facts.total)}. Fresh: nothing it is about has changed. Stale: it has. Retired: its check failed, so it is not used.</p>}
       </div>
       {err ? <ErrorNote title="Could not refresh" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} /> : null}
     </>

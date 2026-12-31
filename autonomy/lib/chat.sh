@@ -268,8 +268,9 @@ _chat_local_run_dir() { # [pid of a start]
     echo "$newest"
 }
 
-# The run to talk about: the folder of the receipt `loki status --json` names (it follows a run
-# kept in a managed worktree), when that folder exists; otherwise the local lookup above.
+# The run to talk about: the run folder `loki status --json` names, else the folder of the receipt
+# it names (it follows a run kept in a managed worktree), when that folder exists; otherwise the
+# local lookup above.
 _chat_run_dir() {
     local d
     d="$("${loki:-$(_chat_loki_bin)}" status --json </dev/null 2>/dev/null | python3 -I -c '
@@ -278,8 +279,10 @@ for line in reversed(sys.stdin.read().splitlines()):
     if not line.startswith("{"):
         continue
     status = json.loads(line)
-    path, run = status.get("receipt_path"), status.get("run_id")
-    if isinstance(path, str) and isinstance(run, str) and os.path.basename(path) == "receipt.json" and os.path.basename(os.path.dirname(path)) == run:
+    folder, path, run = status.get("run_dir"), status.get("receipt_path"), status.get("run_id")
+    if isinstance(folder, str) and isinstance(run, str) and os.path.basename(folder) == run:
+        print(folder)
+    elif isinstance(path, str) and isinstance(run, str) and os.path.basename(path) == "receipt.json" and os.path.basename(os.path.dirname(path)) == run:
         print(os.path.dirname(path))
     break
 ' 2>/dev/null)" || d=""
