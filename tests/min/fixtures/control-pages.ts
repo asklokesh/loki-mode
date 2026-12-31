@@ -525,6 +525,7 @@ await leg("987 states: the page draws a fresh, a stale and a retired fact with w
   ok(say({ map, scope: "stock/api" }).includes("1 to review Ambiguous trace service name") && !say({ map, scope: "price/api" }).includes(review.name), "unresolved evidence is distinct and scoped");
   ok(!say({ map: { sources } }).includes("Service dependencies"), "a server with no map is not an empty graph");
   ok(say({ facts: { ...facts, measured: null } }).startsWith("Stale facts given as true not measured The check has not run on this computer."), `never measured: ${say({ facts: { ...facts, measured: null } }).slice(0, 300)}`);
+  ok(say({ sources: [], facts: { ...facts, facts: [], total: 0 } }).includes("Add a repository"), "an empty Knowledge page leads to where a repository is added");
   eq([say({ sources: null, facts: null }), say({ err: { status: 403, message: "x" } }), say({ sources: [], facts: { ...facts, facts: [], total: 0 } }), say({ err: { status: 409, message: "x" } })].map((x) => x.split(". ")[0]!.slice(0, 60)),
     ["Reading what is known", "Not shown from here What Loki knows is read from the compute", "Nothing to learn from yet Loki has not been connected to a f", "Checked too long ago Who may read these sources was checked "], "loading, not allowed, empty, too old");
 });
@@ -834,8 +835,8 @@ await leg("1003 audit: the page and the export hold the same records; a person, 
   h.close();
 });
 await leg("1003 pages: each admin page draws what it changes in plain words; an organisation's admin is offered no new organisation; the audit page names each record's person and action and offers the export", async () => {
-  const { PersonPanel, Access } = await view("Org.tsx");
-  const { RolesTable, Endpoints, RetentionForm, Tenants, Audit, auditFilters, moreOf } = await view("Admin.tsx");
+  const { PersonPanel, Access, Refused } = await view("Org.tsx");
+  const { RolesTable, Endpoints, RetentionForm, Tenants, Tokens, Audit, auditFilters, moreOf } = await view("Admin.tsx");
   const { RunnersView } = await view("Runners.tsx");
   const nothing = async () => undefined, none = () => undefined;
   const admin = { kind: "user", actor: "user:ada@acme", role: "admin", scopes: ["org:admin"] };
@@ -845,7 +846,16 @@ await leg("1003 pages: each admin page draws what it changes in plain words; an 
   const mia = person({});
   has(text(mia), ["Mia", "mia@example.com", "Remove Mia"]);
   ok(/<button[^>]*aria-label="Role of Mia"[^>]*><span[^>]*>Member[:<]/.test(mia), `a role to choose, the one the person has chosen: ${mia.slice(0, 1500)}`);
-  has(text(person({ user_id: "ana", role: "owner", name: null, email: null })), ["ana", "owner. A role like this is kept on the command line"]);
+  // a command a page gives says which store it must run against, or it would read the default file
+  const atStore = "on the Hub's machine, with the same LOKI_CONTROL_DB (or --db) the Hub runs with";
+  has(text(person({ user_id: "ana", role: "owner", name: null, email: null })), ["ana", "owner. A role like this is kept on the command line", `Run this ${atStore}: loki control tenancy member add`]);
+  // the key page's replace sentence; a key is revoked by its button, so no revoke command is written
+  const keys = text(draw(Tokens, { tokens: [] }));
+  ok(/create a replacement with loki control tenancy token create [^.]* on the Hub's machine, with the same LOKI_CONTROL_DB \(or --db\) the Hub runs with\./.test(keys), keys);
+  const { ORG_CLI } = await import(join(UI, "src/lib/model.ts"));
+  for (const [cli, command] of [[ORG_CLI.members, "member add"], [ORG_CLI.tokens, "token create"]]) has(text(draw(Refused, { what: "the list", err: { status: 403 }, cli, retry: none })), ["may not see the list", `Run this ${atStore}: loki control tenancy ${command}`]);
+  const orgSrc = readFileSync(join(ROOT, "packages/control-plane/ui/src/components/Org.tsx"), "utf8");
+  ok(orgSrc.includes('what="the list of people" err={people.err} cli={ORG_CLI.members}') && orgSrc.includes("(d) => <Tokens tokens={d} />, ORG_CLI.tokens)") && orgSrc.includes("<Refused what={what} err={r.err} cli={cli}"), "a refused member list or key list is not given its command");
   // a hold that gives nothing says so, also from a Hub that sends no `waiting`; emptying a hold gives the whole organisation, so it is asked first (red: the form saves at once)
   ok(text(person({ held_to: { teams: ["gone"], named: [], repos: [] } })).includes("so Mia sees no repository.") && !text(mia).includes("sees no repository"), "a hold that gives nothing");
   ok(/if \(widens\) setWiden\(true\);\s+else save\(\);/.test(readFileSync(join(ROOT, "packages/control-plane/ui/src/components/Org.tsx"), "utf8")), "an emptied hold is asked about before it is saved");
@@ -872,6 +882,23 @@ await leg("1003 pages: each admin page draws what it changes in plain words; an 
   ok(moreOf(record).some(([k, v]: string[]) => k === "Repository" && v === "acme/shop"), "the repository of a record");
   has(audit({ records: [record], next_cursor: "x", facets }, { person: "mia" }), ["mia", "run.start", "s/e10-1", "Show older records", "Save as a table"]);
   has(audit({ records: [], next_cursor: null, facets: { people: [], actions: [] } }), ["Nothing has been recorded yet", "Changes made here and by the command line show up in this list."]);
+});
+await leg("organisations: the owner and an organisation's admin are both told the command that takes a repository out, and the store to run it with, on a desk and on a phone", async () => {
+  const { Tenants } = await view("Admin.tsx");
+  const { MEDIA } = await import(join(UI, "src/lib/touch.ts"));
+  const tenants = [{ id: "acme", name: "Acme", owner: false, people: 3, repos: ["acme/shop"] }];
+  const g = globalThis as any, before = g.matchMedia;
+  try {
+    for (const phone of [false, true]) {
+      g.matchMedia = (q: string) => ({ matches: phone && q === MEDIA.phone, addEventListener: () => undefined, removeEventListener: () => undefined });
+      for (const [who, act, lead] of [["owner", async () => [], "From a terminal, run"], ["admin", null, "To take a repository out of an organisation, run"]] as const) {
+        const html = draw(Tenants, { tenants, onAdd: act, onRepo: act, onRemove: act }), said = text(html), at = `${who}, ${phone ? "phone" : "desk"}: ${said}`;
+        eq(html.includes("lk-cards"), phone, `the width drawn, ${at}`);
+        ok(said.includes(`${lead} loki control tenancy org repos &lt;org&gt; --remove owner/name on the Hub's machine, with the same LOKI_CONTROL_DB (or --db) the Hub runs with`), at);
+        ok(said.includes("The command says what stays."), at);
+      }
+    }
+  } finally { g.matchMedia = before; }
 });
 await leg("1003 viewer: a person who is no admin is shown one sentence instead of these pages, and no way to them in the sidebar", async () => {
   const { NotAdmin } = await view("Org.tsx");
@@ -1630,6 +1657,15 @@ await leg("hands check card: no button when nothing can be started, and no word 
   eq(card([]), "", "a check nobody here can start and that never ran draws nothing"); // plant: AppProof.tsx draws the line of a check with an empty `can`
   ok(text(card(["start"])).includes("Check it in the running app"), "the button");
   ok(!readFileSync(join(CP, "server/routes/proof_page.ts"), "utf8").includes("in its folder"), "no road to a terminal");
+});
+
+await leg("a handed goal shows its words and who had it before, and a team's spend links to its runs", async () => {
+  const { HandedGoalRow } = await view("Home.tsx"), { teamRuns } = await view("TeamPools.tsx");
+  const goal = { id: "g", repo: "github.com/acme/api", request: { brief: "Ship the export" }, handover: { from: "bo", by: "ada", at: "2026-12-02T00:00:00Z" } };
+  const shown = text(draw(HandedGoalRow, { goal, passed: [{ from: "al", to: "bo", at: "2026-12-01T00:00:00Z" }, { from: "bo", to: "cy", at: "2026-12-02T00:00:00Z" }, { from: "dee", to: "eve", at: "2026-12-03T00:00:00Z" }] }));
+  ok(shown.includes("Ship the export") && shown.includes("Before that: from al to bo") && !shown.includes("from bo to cy") && !shown.includes("from dee to eve"), shown);
+  ok(text(draw(HandedGoalRow, { goal, passed: "unread" })).includes("Earlier handovers could not be read."), "an unread history says so");
+  eq((teamRuns as (...a: string[]) => string)("core", "2026-12", "2026-12-30", "acme"), "#montrics?period=dates&from=2026-12-01&to=2026-12-30&team=core&org=acme", "the rows of the team's month");
 });
 
 console.log(out.join("\n"));

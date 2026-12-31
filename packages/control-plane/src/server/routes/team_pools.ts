@@ -56,7 +56,7 @@ export function mount(ctx: RouteCtx): void {
     });
     const set = teams.filter((t) => t.pool_usd !== null).length;
     const say = teams.length === 0 ? "No teams yet." : set === 0 ? "No team has a shared budget yet." : `${set} of ${teams.length} team${teams.length === 1 ? "" : "s"} ${set === 1 ? "has" : "have"} a shared budget.`;
-    return { teams, month, say, can: { set: maySet() } };
+    return { org, teams, month, say, can: { set: maySet() } };
   };
   /** Written down first, then done, then written down again with how it ended. */
   const written = (kind: string, team: string, org: string, extra: Record<string, unknown>, write: () => void): void => {
