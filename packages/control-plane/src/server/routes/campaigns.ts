@@ -252,6 +252,22 @@ function tick(sqlite: Database, id: string, now: string, lim: QueueLimits): void
   }
 }
 
+/** A stopped campaign's item that was handed back is never leased again, so it is cancelled here, or it would stay open and answer every later
+ *  add of its work. An item held as unknown_act stays for the person who has to check what was sent. True when it was cancelled. */
+export function dropStopped(sqlite: Database, itemId: string, now: string): boolean {
+  try {
+    return sqlite.transaction(() => {
+      const r = sqlite.query(`select ci.campaign_id id, ci.seq from campaign_items ci join campaigns c on c.id = ci.campaign_id join queue_items q on q.id = ci.queue_item_id
+        where ci.queue_item_id = ? and ci.state = 'queued' and c.state = 'stopped' and q.state = 'queued'${hasEndings(sqlite) ? " and coalesce(q.held_cause, '') <> 'unknown_act'" : ""}`).get(itemId) as { id: string; seq: number } | null;
+      if (!r || cancel(sqlite, itemId, { now: new Date(now) }).status !== 200) return false;
+      sqlite.query("update campaign_items set state = 'cancelled', last_error = 'campaign stopped before it ran', finished_at = ?, updated_at = ? where campaign_id = ? and seq = ?").run(now, now, r.id, r.seq);
+      return true;
+    })();
+  } catch {
+    return false; // a store without campaigns
+  }
+}
+
 let warned = false;
 /** The hook routes/queue.ts calls inside lease (itemId null: every running campaign), finish and cancel (that item's campaign). A failure rolls
  *  back only the pump's own savepoint and prints one stderr line per process; the queue call carries on as it would without campaigns. */

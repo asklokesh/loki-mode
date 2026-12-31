@@ -1074,7 +1074,8 @@ export function mount(ctx: RouteCtx): void {
     const b = (await c.req.json().catch(() => null)) as { ids?: unknown; yes?: unknown; shown?: unknown; seen?: unknown } | null;
     const words = (x: unknown): x is string[] => Array.isArray(x) && x.length > 0 && x.every((v) => typeof v === "string" && v.length > 0 && v.length <= 4000);
     if (!b || b.yes !== true || !words(b.ids) || !words(b.shown) || b.ids.length !== b.shown.length) return c.json({ error: "Send ids, the titles that were shown, and yes.", code: "bad_group" }, 400);
-    if (!words(b.seen) || b.seen.length !== b.ids.length) return c.json({ error: "Reload the page: send the attempt that was shown for each id.", code: "bad_group" }, 400);
+    // no length cap on seen: a mark grows with its items and is only ever compared
+    if (!Array.isArray(b.seen) || b.seen.length !== b.ids.length || !b.seen.every((v) => typeof v === "string")) return c.json({ error: "Reload the page: send the attempt that was shown for each id.", code: "bad_group" }, 400);
     const org = orgNow(ctx), view = ownView(), accepted: string[] = [], left: { id: string; title: string; why: string }[] = [];
     const headers = new Headers(c.req.raw.headers);
     headers.delete("content-length");
