@@ -511,7 +511,8 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   if ("error" in route) {
     // exit 2, not 4: nothing is wrong with the run, so a start with the same words stops here instead of beginning again from the base
     // `loki answer` has no --provider, and a blocked run is not one --resume can take
-    if (route.recorded) { const by = plainLine(route.recorded, 40); out(`resume: run ${it.runId} was not resumed (${plainLine(route.error, 400)}). Nothing was started. Go on with it: ${answer === undefined ? `loki start --resume ${it.runId} --provider ${by}` : `LOKI_PROVIDER=${by} loki answer ${it.runId}`} with the model settings it started with. Start over instead: loki start <task> --fresh\n`); return 2; }
+    // a run in a linked worktree (Loki's own, by default) is found only from there, so the folder is named
+    if (route.recorded) { const by = plainLine(route.recorded, 40), at = existsSync(join(repoDir, ".git")) && statSync(join(repoDir, ".git")).isFile() ? `, in ${plainLine(repoDir, 400)}` : ""; out(`resume: run ${it.runId} was not resumed (${plainLine(route.error, 400)}). Nothing was started. Go on with it${at}: ${answer === undefined ? `loki start --resume ${it.runId} --provider ${by}` : `LOKI_PROVIDER=${by} loki answer ${it.runId}`} with the model settings it started with. Start over instead: loki start <task> --fresh\n`); return 2; }
     return cannotResume(out, it.runId, route.error, keptWork(repoDir, it.runId, it.events));
   }
   if (rp.skip.length === 0) return cannotResume(out, it.runId, "no stage had settled, so there is nothing to resume from", keptWork(repoDir, it.runId, it.events));
@@ -569,7 +570,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   const { PreflightError } = await import("../engine10/preflight.ts");
   const res = await supervise({ runId: it.runId, repoDir, env, resume: true, capS: capS === undefined ? undefined : Math.floor(capS), capCeilingS: ceilS === undefined ? undefined : Math.floor(ceilS), restoreBranch: origBranch, workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1] ?? ""), "engine10", "worker", it.runId, provider, model, deep ? "deep" : "fast"], started: { ...st, resumed_from: rp.stage, ...(outside ? { stopped_edits: outside } : {}), ...await movedHere(repoDir, it.runId, it.events), ...(answer !== undefined ? { answered: true, answer: redactSecrets(answer), answer_sha256: createHash("sha256").update(redactSecrets(answer)).digest("hex"), question: clipWords(String(conflictReasonOf(it.events) ?? "the run is blocked on a spec conflict").replace(/[\x00-\x1f\x7f]+/g, " ").trim(), 500), ...(ao.card ? { question_summary: ao.card.summary, question_choices: ao.card.choices } : {}), ...(ao.decide ? { decide: true } : {}), ...answeredBy(env) } : {}) }, pr }).catch((e) => { if (!(e instanceof PreflightError)) throw e; out(`${e.message}\n`); return null; });
   if (!res) { // the agent is not usable here: the folder goes back to where the person had it
-    if (curBranch && curBranch !== br) { try { safeGit(repoDir, ["checkout", "-q", curBranch]); } catch { out(`loki: the folder is left on ${br}\n`); } }
+    if (curBranch !== br && currentBranch(repoDir) === br) { try { if (!curBranch) throw new Error("no branch to go back to"); safeGit(repoDir, ["checkout", "-q", curBranch]); } catch { out(`loki: the folder is left on ${br}\n`); } } // a detached HEAD has no name to return to
     return 2;
   }
   return exitCodeOf(res.outcome);
