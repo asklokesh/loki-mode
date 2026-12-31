@@ -5,6 +5,75 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.122.0 - Keep access, spending and history with the right people
+
+### Before you upgrade
+
+- Copy the Hub first (`loki control backup`). For a Hub on a database server, take the copy with that server's own dump tool. From this version a Hub refuses to start on a store whose layout a later version has migrated. Earlier versions do not check, so go back only by restoring a copy made before the upgrade.
+- Hubs run by the Helm chart or Docker Compose: copy the keys you handed to the Hub out of the old pod or container before you upgrade, and put them back after. They now stay on a volume, but the new pod cannot read the old one's disk. The commands are at the top of `values.yaml` and `docker-compose.yml`. Without this, paste the keys again in Settings.
+- At the first start, permissions agreed before the upgrade are withdrawn for every member except the Hub owner. Work those members had queued is held and has to be asked for again. An admin saves the access of a member's local goals again under People. An automatic repair switch turned on before the upgrade starts no repairs until it is turned on again.
+- Only an organisation admin or the Hub owner can set a queue priority other than 0.
+- Deployments to Postgres or Neon made before this version carry no record of the database's views, functions and grants. Their data is not reversed automatically; a person decides.
+
+### Access and organisations
+
+- Removing a member cancels their open queue work, or holds what cannot be cancelled, removes their devices and chat link, and lists what stays.
+- A permission taken away is not restored by giving it back. Work and approvals that rested on it must be asked for again.
+- Assigning a repository to an organisation brings along the history the Hub owner had for it, and Loki now records exactly what moved. Removing the repository, or deleting the organisation, gives that history back to the owner. What the organisation made itself stays with it.
+- History that was assigned before this version has no such record. Removing the repository does not return it, and deleting the organisation deletes it, as before. Take a backup before you delete an older organisation.
+- On a Hub that stores its data in Postgres, the Needs you list opens again and connected runners can report. Estate rules, change previews, chat, the project book and the comparison of outbound traffic answer there too.
+- `loki control tenancy org delete` removes one organisation: a dry run first, then `--confirm`. It names what it cannot remove.
+- An organisation's copy now carries its queue, grants and knowledge, with its spend caps, pools, model endpoints and stops. Restored work comes back held and restored grants come back ended.
+
+### Spending
+
+- Under a company cap or a team budget, a run with its own limit (`--max-cost`) has that amount set aside before it spends, so two such runs are not promised the same money. A run with no limit of its own sets nothing aside.
+- An amount held by a run that never reports its cost stays until the month ends or an admin releases it.
+- Parts of one goal wait for each other when the cap is short, instead of stopping. Goal planning counts too.
+
+### Queue and recovery
+
+- A restarted runner reports a run that already ended instead of running it again, and keeps a result the Hub did not yet accept. When it cannot read that result, the item is held for a person.
+- An item whose lost run may have pushed or opened a pull request is held for a person, when the Hub received the record of it.
+- An admin can set a goal's priority and hand a goal to another member before its planning begins. The earlier approval ends and the new person approves again.
+- Stopping a goal that spans several parts cancels its parts on the Hub. It does not restart while a part may still be running.
+- Two processes that open an older Hub store together no longer race to upgrade it.
+- A ServiceNow update whose first lookup failed keeps its state change and is sent on the next try. Before, only the note was sent.
+- The webhook receiver always answers an oversized request with 413. Before, the connection could close without an answer.
+
+### Onboarding
+
+- A repository you disconnect stays disconnected until you add it again by name.
+- A readiness scan that fails or stops early says why, and still counts every repository it listed.
+- `loki onboard` and `loki onboard org` end with the next command to run.
+
+### Delivery
+
+- Each database change is recorded before it starts. If it ends with no recorded result, the environment is held. A named approver can review and close that hold with `loki deploy reconcile-data`, which runs no SQL.
+- When Postgres or Neon does not answer after a change, Loki asks the server what happened to it and does not send it again.
+- A `command`, `cli` or pipeline deployment that failed or was cut off is treated as possibly written. Later moves wait until a named person confirms it.
+- A `command` target may name a `serving` command that prints the commit in service. Without a reading of the target, Loki says that what serves is not confirmed.
+- Turning delivery off takes back the merge approval Loki posted on an unmerged commit, and retries when the code host did not answer.
+- In a merge queue, a group is judged with every entry ahead of it. A group whose members' checks do not cover each other is refused, with advice to queue them one at a time.
+
+### Hub, figures and agents
+
+- Home shows a finished goal's last outcome reading and any missed target that is still open. Work shows open goals that change one repository.
+- An overdue payment incident raises a Need with acknowledge and escalate. When an incident returns after its repair ended, a person can start another repair.
+- The Hub owner can save, review and erase a regression example from a recovered production outcome. Nothing is queued until a person accepts the proposal.
+- One damaged record no longer takes the Metrics page down.
+- Unconfirmed, unread or withheld information is shown as such rather than as current or empty.
+- Montrics and `loki metrics` report wrong approvals and wrong holds from the merge record. Cost per kept change includes work that delivered nothing.
+- Cost per accepted change counts every recorded attempt of the change, each once. Before, an earlier attempt with a disputed record was left out and the rest was shown as the full cost. Now the full cost is not given until that attempt is settled.
+- Agents connected through MCP and the Python SDK see the Hub's label, holds and reason for a refusal, and check the spend cap before they start a run.
+
+### Installation
+
+- The npm package is smaller: it no longer holds the Hub's TypeScript source, which an installed copy does not run.
+- The control-plane Helm chart keeps the Hub's data claim on uninstall (`persistence.retainOnUninstall`), and the autonomi chart keeps a namespace it created. Delete them by hand when you want them gone.
+- `persistence.hubFiles.existingClaim` names a shared claim for the files and keys of several Hubs on one database. Without it, each Hub keeps only its own and loses them when its pod is replaced.
+- With network policy on, the webhook receiver has its own policy that allows DNS and the Hub only. If you set `security.networkPolicy.receiverEgress`, include both.
+
 ## v13.121.1 - Align the Hub package and release source
 
 ### Installation
