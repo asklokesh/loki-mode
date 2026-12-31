@@ -33,8 +33,8 @@ leg("MW1 the Hub's account follows the six figures, as sent and in its order", h
 const old = await said(DIR!, withHub, page);
 leg("MW2 a Hub that sends no account prints none of the three and no error", old.code === 0 && old.err === "" && !old.out.some((l) => /^(Asked|Came back):/.test(l)), old);
 
-const bare = await said(DIR!, withHub, { ...page, account: { asked: fig("Asked", "", null), stands: [], came_back: fig("Came back", "0", 0, "1 merge not read in full") } }), b = at(bare, "Asked: not measured");
-leg("MW3 no stands print no lines, an empty text is not measured, and a note stays with its figure", bare.code === 0 && b >= 0 && bare.out.slice(b, b + 3).join("|") === "Asked: not measured|Came back: 0|  1 merge not read in full", bare);
+const bare = await said(DIR!, withHub, { ...page, account: { asked: fig("Asked", "", null), stands: [], came_back: fig("Came back", "1", 1, "1 merge not read in full") } }), b = at(bare, "Asked: not measured");
+leg("MW3 no stands print no lines, an empty text is not measured, and a note stays with its figure", bare.code === 0 && b >= 0 && bare.out.slice(b, b + 3).join("|") === "Asked: not measured|Came back: 1|  1 merge not read in full", bare);
 
 for (const status of [401, 403]) {
   const no = await said(DIR!, withHub, undefined, status);
