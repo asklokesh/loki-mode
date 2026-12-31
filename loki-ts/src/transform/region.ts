@@ -42,7 +42,7 @@ function byCase(results: readonly CaseResult[]): Map<string, CaseResult | null> 
 function missing(r: CaseResult | null | undefined): string | null {
   if (r === null) return "answered more than once";
   if (!r) return "no result";
-  if (r.error !== undefined || !r.got) return r.error || "no result";
+  if (r.error !== undefined || !r.got) return r.error ? "the side returned an error" : "no result"; // never its text: it may hold data
   // A result of another shape has no parts for difference() to compare, so it would pass as equal.
   const parts = typeof r.got === "object" && !Array.isArray(r.got) ? Object.keys(r.got).length : 0;
   return parts === 0 || (r.unsupported !== undefined && !Array.isArray(r.unsupported)) ? "the result cannot be read" : null;
@@ -88,7 +88,7 @@ export async function compareInRegion(runner: RegionRunner, cases: readonly Case
     const diff = difference(a!.got!, b!);
     if (diff !== null) {
       out.differ.push(id);
-      out.reasons.push(`${id}: ${diff}`);
+      out.reasons.push(`${id}: ${diff.split(":")[0]} differs`); // the part only, never the recorded values
     }
   }
   out.equal = out.compared === cases.length && out.differ.length === 0;

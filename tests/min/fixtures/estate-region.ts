@@ -1,5 +1,5 @@
 // Guard cases for loki-ts/src/transform/region.ts: a region that is or may be production is never run in, and a case that differs or did not run is
-// never "equal". Run as: bun tests/min/fixtures/estate-region.ts <repo root> <work dir>. It prints "OK <leg>" or "NO <leg>".
+// never "equal", and the reasons hold no recorded value or error text. Run as: bun tests/min/fixtures/estate-region.ts <repo root> <work dir>. It prints "OK <leg>" or "NO <leg>".
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { RegionRunner } from "../../../loki-ts/src/transform/region.ts";
@@ -50,5 +50,8 @@ for (const side of ["old", "new"] as const) {
 
 const none = await compareInRegion(region("none", false, [], []).runner, []);
 leg(!none.equal && none.compared === 0 && none.reasons.length > 0, "zero cases are not equal");
+
+const told = await compareInRegion(region("told", false, [line("a", "old-secret"), line("b", "2")], [line("a", "new-secret"), JSON.stringify({ case: "b", error: "error-secret" })]).runner, cases);
+leg(told.differ.join() === "a" && told.not_run.join() === "b" && !JSON.stringify(told).includes("secret"), "a difference and an error are named without their text");
 
 process.exit(failed ? 1 : 0);
