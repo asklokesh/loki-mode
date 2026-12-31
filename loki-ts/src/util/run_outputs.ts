@@ -507,6 +507,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   if (it.phase === "publish") return resumePublish(repoDir, it, deps);
   const starts = tl.events.filter((e) => e.type === "run.started");
   if (starts.length !== 1) return cannotResume(out, it.runId, "the run has no unique start", keptWork(repoDir, it.runId, it.events));
+  if (rp.skip.length === 0) return cannotResume(out, it.runId, "no stage had settled, so there is nothing to resume from", keptWork(repoDir, it.runId, it.events));
   const st = starts[0]!.data as Record<string, unknown>, route = await resumeModelEnv(st, process.env);
   if ("error" in route) {
     // exit 2, not 4: nothing is wrong with the run, so a start with the same words stops here instead of beginning again from the base
@@ -515,7 +516,6 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
     if (route.recorded) { const by = plainLine(route.recorded, 40), at = existsSync(join(repoDir, ".git")) && statSync(join(repoDir, ".git")).isFile() ? `, in ${plainLine(repoDir, 400)}` : ""; out(`resume: run ${it.runId} was not resumed (${plainLine(route.error, 400)}). Nothing was started. Go on with it${at}: ${answer === undefined ? `loki start --resume ${it.runId} --provider ${by}` : `LOKI_PROVIDER=${by} loki answer ${it.runId}`} with the model settings it started with. Start over instead: loki start <task> --fresh\n`); return 2; }
     return cannotResume(out, it.runId, route.error, keptWork(repoDir, it.runId, it.events));
   }
-  if (rp.skip.length === 0) return cannotResume(out, it.runId, "no stage had settled, so there is nothing to resume from", keptWork(repoDir, it.runId, it.events));
   const runDir = join(repoDir, ".loki", "runs", it.runId);
   const intake = tl.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data;
   if (!restoreSpecEnv(runDir, st.road, intake, route.env))
@@ -525,7 +525,6 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   out(`loki: resume from stage ${rp.stage} (settled: ${rp.skip.join(", ") || "none"})\n`);
   const fc = claimFolder(repoDir, it.runId); // ONE RUN PER FOLDER: before the branch is switched and before any spend, as a start does
   if (!fc.ok) { out(`loki: ${folderBusyLine(repoDir, fc.owner, (await import("./base_guard.ts")).worktreeCommand(repoDir))}\n`); return 2; }
-  if (fc.mode === "taken") process.env[RUN_OWNER_ENV] = it.runId;
   const br = `loki/${it.runId}`, curBranch = currentBranch(repoDir), origBranch = resumeOrigBranch(repoDir, br, tl.events), pc = partialCost(it.events, false, join(repoDir, ".loki")), st0 = (it.events.find((e) => e.type === "run.started")?.data ?? {}) as Record<string, unknown>;
   const capHit = it.events.findLast((e) => e.type === "cap.hit");
   if (capHit) {
@@ -539,6 +538,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   // The adapter preflight needs the restored model to check its allowed endpoint. Do this only after log and budget checks, before checkout.
   const refusal = await deps.prepareAgent?.(route.provider, route.env);
   if (typeof refusal === "number") return refusal;
+  if (fc.mode === "taken") process.env[RUN_OWNER_ENV] = route.env[RUN_OWNER_ENV] = it.runId; // only now: preparing the agent reads an owner as a run inside a run
   if (rp.skip.includes("intake") && curBranch !== br) {
     const dirty = safeGit(repoDir, ["status", "--porcelain", "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
     if (dirty.length) { out(`loki: --resume refused: ${dirty.length} uncommitted or untracked file(s) in your working tree would ride onto ${br}; commit or stash them first\n`); return 2; }
