@@ -92,4 +92,6 @@ say("O4 a rerun starts no run for an answered item", again.code === 0 && runs() 
 
 pr({ head: { ref: "loki/e10-orig", sha: head, repo: { full_name: "acme/calc" } } });
 const old = loki(["acme/calc#5"]);
-say("O8 a Loki pull request takes the old path", old.code === 1 && /carries no Loki receipt for e10-orig/.test(old.text) && runs() === 2, old);
+pr({ head: { ref: "loki/issue-3", sha: head, repo: { full_name: "acme/calc" } } });
+const claim = loki(["acme/calc#5", "--post"]); // Loki's claim branch with no run in its body
+say("O8 a Loki pull request takes the old path", old.code === 1 && /carries no Loki receipt for e10-orig/.test(old.text) && claim.code === 1 && /names no run/.test(claim.text) && runs() === 2 && posts().length === 2, [old, claim]);

@@ -1905,7 +1905,7 @@ export async function notLokiPr(ref: string, gh: GhClient = defaultGh): Promise<
   if (!pr) return false;
   try {
     const j = JSON.parse(await ghText(gh, ["api", `repos/${pr.repo}/pulls/${pr.num}`])) as { head?: { ref?: unknown }; body?: unknown; state?: unknown };
-    return typeof j?.head?.ref === "string" && j.head.ref !== "" && j.state === "open" && lokiRunOfPr(j.head.ref, String(j.body ?? "")) === null;
+    return typeof j?.head?.ref === "string" && j.head.ref !== "" && j.state === "open" && !isLokiPrBranch(j.head.ref) && lokiRunOfPr(j.head.ref, String(j.body ?? "")) === null;
   } catch { return false; }
 }
 /** `loki address` on a pull request Loki did not open: the head branch is the person's and is never pushed to, merged or updated. Each open item
@@ -1940,8 +1940,10 @@ async function proposeFixes(repoDir: string, o: OwnPr, deps: RespondDeps): Promi
   // A reply that did not go out last time goes out now; its item gets no second run.
   for (const e of readAddressState(dir)?.entries ?? []) if (!e.posted) entries.push({ ...e });
   for (const e of entries) { await postReply(gh, repoDir, pr, e); save(); }
-  const answered = new Set(entries.map((e) => `${e.kind}:${e.id}:${e.key ?? ""}`));
-  const todo = items.filter((c) => !answered.has(`${c.kind}:${c.id}:${c.key ?? ""}`));
+  // a keyed item is one item under any id: a check that ran again has a new id and the same key
+  const itemOf = (x: { kind: string; id: number; key?: string }): string => x.key ?? `${x.kind}:${x.id}`;
+  const answered = new Set(entries.map(itemOf));
+  const todo = items.filter((c) => !answered.has(itemOf(c)));
   const base = (c: OpenComment) => ({ kind: c.kind, id: c.id, url: c.url, path: c.path, ...(c.key !== undefined ? { key: c.key } : {}), ...(c.title !== undefined ? { title: c.title } : {}), ...(c.read !== undefined ? { read: c.read } : {}), sha: null, receipt_sha256: null, posted: false });
   let started = 0, judged = 0, last: string | null = null; // judged: items that got no run
   for (const c of todo) {
@@ -1965,7 +1967,7 @@ async function proposeFixes(repoDir: string, o: OwnPr, deps: RespondDeps): Promi
     await postReply(gh, repoDir, pr, e); save();
   }
   own.waiting = todo.length - started - judged;
-  for (const c of more.stopped.filter((c) => !answered.has(`${c.kind}:${c.id}:${c.key ?? ""}`))) {
+  for (const c of more.stopped.filter((c) => !answered.has(itemOf(c)))) {
     const e: AddressEntry = { ...base(c), status: "held", reason: `still failing after ${CHECK_ATTEMPTS} fixes Loki proposed; it needs a person`, run_id: null, reply: `${fence(c.title ?? "check")}\n\nThis check still fails after ${CHECK_ATTEMPTS} fixes Loki proposed. Loki stops here; it needs a person.\n${stoppedItemMark(c.key!)}\n` };
     entries.push(e); save();
     await postReply(gh, repoDir, pr, e); save();
@@ -1998,6 +2000,8 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
   if (prJson.head?.repo !== undefined && String(prJson.head.repo?.full_name ?? "").toLowerCase() !== pr.repo.toLowerCase()) throw new GhError(`the branch of ${ref} is in another repository (${fence(String(prJson.head.repo?.full_name ?? "one that is gone")).slice(0, 100)}), a fork; refusing to push`);
   if (state !== "open") throw new GhError(`${ref} is not open (state '${state || "unknown"}'); refusing to push.`);
   const runId = lokiRunOfPr(headRef, String(prJson["body"] ?? ""));
+  // a Loki branch whose run cannot be read is not somebody else's pull request: nothing starts there
+  if (!runId && isLokiPrBranch(headRef)) throw new GhError(`${ref} is on the Loki branch '${headRef}' and names no run, so loki address cannot answer it`);
   if (!runId) return proposeFixes(repoDir, { pr, ref, headRef, head: proofHead, prJson }, deps);
   const issueComments = parsePages(await ghText(gh, ["api", "--paginate", `repos/${pr.repo}/issues/${pr.num}/comments`]));
   if (!hasLokiReceipt(repoDir, runId, prAuthor, issueComments) && (await runFolder(repoDir, runId)) === null) throw new GhError(`${ref} carries no Loki receipt for ${runId} (no .loki/runs/${runId}/receipt.json here and no receipt comment from the PR author ${prAuthor || "(unknown)"}); refusing.`);
