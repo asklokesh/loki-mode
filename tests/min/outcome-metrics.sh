@@ -864,7 +864,7 @@ put(join(repo, ".loki/practice/other__repo/1.json"), row(1, "m-other", "built"))
 
 // review eval: m-ten 10 reviews, m-nine 9, 2 with no model, and one reading of people's comments, which is no model's
 const sha = (c: string): string => c.repeat(40);
-const cases = [{ format: "loki-review-eval-case/1", id: "c1", repository: "acme/api", base: sha("a"), head: sha("b"), kind: "bug", bug: "x", fix: { commit: sha("c"), files: [{ path: "a.ts", lines: [[3, 3]] }] }, source: "s", held_back: false, date: "2026-01-01", confirmed: false, method: "git-blame" }];
+const cases = [{ format: "loki-review-eval-case/1", id: "c1", repository: "acme/api", base: sha("a"), head: sha("b"), kind: "bug", bug: "x", fix: { commit: sha("c"), files: [{ path: "a.ts", lines: [[3, 3]] }] }, source: "s", held_back: false, date: "2026-01-01", confirmed: false, method: "git-blame", permission: "granted" }];
 const rec = (model: string | null, run: number, arm = "A") => ({ case: "c1", kind: "bug", arm, run, ok: true, findings: [{ text: "f", severity: "important", files: ["a.ts"], lines: [3] }], usd: model === "m-nine" ? null : 0.5, seconds: 1, model });
 const recs = [...Array.from({ length: 10 }, (_, i) => rec("m-ten", i + 1)), ...Array.from({ length: 9 }, (_, i) => rec("m-nine", i + 1)), rec(null, 1), rec(null, 2), rec(null, 1, "H")];
 const res = join(evalHome(repo), "results/20260101T000000Z-armA");

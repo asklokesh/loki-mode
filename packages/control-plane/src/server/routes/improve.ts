@@ -31,7 +31,7 @@ import { cardParts, peopleRecord, type CardParts } from "../../../../../loki-ts/
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { allowAlone, aloneState, takeBackAlone } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
-import { caseOf, type EvalCase } from "../../../../../loki-ts/src/commands/review_eval.ts";
+import { caseOf, mayUse, type EvalCase } from "../../../../../loki-ts/src/commands/review_eval.ts";
 import { missRows } from "../../../../../loki-ts/src/commands/review_misses.ts";
 import { recordDir, repoId, writeAtomic } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { approvalOn, approvedOnBase, approveLesson, END_HELP, learnFromPr, lessonStanding, parseEnd, loadDropped, loadDroppedNotes, loadLessons, removeLesson, restoreLesson, takeBackApproval, textSha, type ApprovalSaid, type LearnResult } from "../../../../../loki-ts/src/util/pr_lessons.ts";
@@ -749,7 +749,7 @@ function mountLearning(ctx: RouteCtx): void {
     return act(c, "learning.review.case", (body) => { shown = typeof body["shown"] === "string" ? body["shown"] : ""; return c.req.param("id") ?? ""; }, async (dir, id) => {
       const f = caseFile(dir, id);
       if (!f) return { ok: false, say: "This case is not here any more. Read the page again." };
-      const kept = { ok: true, say: "Kept as a test for the reviewer. It counts the next time the reviewer is scored." };
+      const kept = { ok: true, say: mayUse(f.c) ? "Kept as a test for the reviewer. It counts the next time the reviewer is scored." : `Kept as a test for the reviewer. It is not used until a person runs loki review eval permit ${id} in the repository.` };
       if (f.c.confirmed) return kept;
       if (shown !== caseShown(f.c)) return { ok: false, say: "This case changed since you read it. Read it again." };
       writeAtomic(f.path, `${JSON.stringify({ ...f.raw, confirmed: true, confirmed_at: new Date().toISOString() }, null, 2)}\n`);
