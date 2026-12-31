@@ -6817,4 +6817,10 @@ console.log([builder(said) === "", builder(plain).includes("item 1: the line"), 
 ' 2>&1 | tail -1)"
 [ "$r" = 'true|true|true|true|true|true' ] && ok "misread check: the builder is not asked about it, the prover is told once, an ordinary failing check goes to the builder as before" || bad "misread check gave: $r"
 
+# Checks by kind of file, migration rules, and the pytest batch of the verify stage: their drivers.
+if kc="$(bun "$ROOT/tests/min/fixtures/kind-checks.ts" 2>&1)"; then ok "kind checks: which check runs for which changed file, and what is said to be unchecked"; else bad "kind checks: $(grep -v '^PASS' <<< "$kc" | head -5 | tr '\n' ' ' | cut -c1-600)"; fi
+if mr="$(bun "$ROOT/tests/min/fixtures/migration-rules.ts" 2>&1)"; then ok "migration rules at verify time"; else bad "migration rules: $(grep -v '^ok' <<< "$mr" | head -5 | tr '\n' ' ' | cut -c1-600)"; fi
+PB="$(mktemp -d "$T/pytest-batch.XXXXXX")"; mkdir -p "$PB/home"
+if pb="$(HOME="$PB/home" bun "$ROOT/tests/min/fixtures/verify-pytest-batch.ts" "$ROOT" "$PB" 2>&1)" && grep -q '^PASS ' <<< "$pb"; then ok "pytest batch of the verify stage"; else bad "pytest batch: $(grep -v '^PASS' <<< "$pb" | head -5 | tr '\n' ' ' | cut -c1-600)"; fi
+
 finish
