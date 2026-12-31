@@ -50,6 +50,8 @@ COPY --from=build /src/packages/control-plane/drizzle ./packages/control-plane/d
 COPY --from=build /src/packages/control-plane/ui/dist ./packages/control-plane/ui/dist
 COPY --from=build /src/loki-ts/data ./loki-ts/data
 COPY autonomy/lib/setup-requirements.json ./autonomy/lib/setup-requirements.json
+# The outside-tool catalog, read by path at run time (integrations/tool_catalog.ts). Without it Settings, Connections offers no tool.
+COPY providers/tools ./providers/tools
 # /health reports version and installed_version from this file (the server's default lookup, four levels
 # above dist/, is outside /app). Read from the build context, so the release bump needs no edit here.
 COPY VERSION /app/VERSION

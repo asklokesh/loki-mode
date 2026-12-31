@@ -34,9 +34,11 @@ export function readEstate(root: string, files: readonly string[]): Estate {
 /** Whether a reader of one of the systems in `e` would open this file. */
 export const claimedIn = (e: Estate, file: string): boolean => READERS.some((r) => e.systems.some((s) => s.kind === r.kind) && r.claims(file));
 
+/** A Salesforce component is more than the file its unit is read from: its -meta.xml and every file of its lwc or aura bundle are it too. */
 export function unitsIn(e: Estate, files: readonly string[]): EstateUnit[] {
-  const wanted = new Set(files);
-  return e.systems.flatMap((s) => s.facts.units.filter((u) => wanted.has(u.file)));
+  const wanted = new Set(files.flatMap((f) => [f, f.replace(/\.(cls|trigger|page|component)-meta\.xml$/, ".$1")]));
+  const bundles = files.flatMap((f) => /^(?:.*\/)?(?:lwc|aura)\/[^/]+\//.exec(f)?.[0] ?? []);
+  return e.systems.flatMap((s) => s.facts.units.filter((u) => wanted.has(u.file) || (s.kind === "salesforce" && bundles.some((b) => u.file.startsWith(b)))));
 }
 
 /** What links straight to one of `ids`, or to a part of it (`<id>.<part>`), by file and line. */

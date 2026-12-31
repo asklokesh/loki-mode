@@ -40,7 +40,7 @@ bash scripts/local-ci.sh                      # every test under tests/min/, che
 LOCAL_CI_ONLY=hygiene,syntax bash scripts/local-ci.sh   # a subset
 ```
 
-The tests are hermetic and offline, call no model, and finish in under two minutes. GitHub runs no test workflow, so run it yourself: it must be green before submitting. See [docs/TESTING.md](../docs/TESTING.md) for what each test guards.
+The tests are hermetic and offline, call no model, and finish in under two minutes. No test workflow runs on a push or a pull request (the "Full test round" workflow is started by hand), so run it yourself: it must be green before submitting. See [docs/TESTING.md](../docs/TESTING.md) for what each test guards.
 
 ## Adding a new ported command
 

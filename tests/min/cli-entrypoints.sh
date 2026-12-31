@@ -622,6 +622,15 @@ for (const test of ["node empty.cjs", "node --test --version", "npm run unit"]) 
 }
 console.log(readFileSync(tree + "/calls", "utf8") + ranNoTests("vitest", "No test files found, exiting with code 0", tree));' "$T" 2>&1)"
 [ "$vc_script" = "vitest jest mocha true" ] && ok "VC5d the configured test setup runs for all three JS tools and an empty Vitest run is inconclusive" || bad "VC5d project script: $vc_script"
+# A Rust repository with no cargo on PATH is not run, and says how to get one. Plant: gates.ts cargo-test without installHint("cargo").
+vc_rust="$(cd "$ROOT/loki-ts" && bun -e '
+const { Findings, testsGate } = await import("./src/verify/gates.ts");
+const { mkdirSync, writeFileSync } = require("node:fs"), tree = process.argv[1] + "/nocargo";
+mkdirSync(tree); writeFileSync(tree + "/Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.1.0\"\n"); process.env.PATH = tree;
+const f = new Findings(); await testsGate({ tree }, f);
+const r = f.rows[0];
+console.log(r?.status, /rustup/.test(r?.summary), r?.summary.includes("rustup default stable"));' "$T" 2>&1)"
+[ "$vc_rust" = "inconclusive true true" ] && ok "VC5e a Rust repository with no cargo on PATH is not run and names rustup and 'rustup default stable'" || bad "VC5e gave: $vc_rust"
 # Two edits can make the old test green while the arithmetic is still wrong.
 # An unchanged expectation through the same launcher can establish a real repair.
 vc_oracle="$(
@@ -2350,9 +2359,31 @@ docs/v10/GUIDE.md|renderReviewerBody
 docs/v10/GUIDE.md|README.md's Loki 10 section
 docs/alternative-installations.md|The API-key path is unavailable
 docs/INSTALLATION.md|**Montrics**
+docs/PRIVACY.md|The optional profile form
+docs/spec-first-intent.md|| Bun runner (`loki start`, default)
+.github/CONTRIBUTING.md|GitHub runs no test workflow, so
+docs/TESTING.md|GitHub Actions runs no test workflow; this
 STALE
 grep -Fq 'Splunk <token>' "$ROOT/docs/siem-integration.md" || stale="$stale [docs/siem-integration.md: the Splunk secret form is not said]"
 [ -z "$stale" ] && ok "corrected doc statements stay corrected" || bad "a doc says again what the code does not support:$stale"
+# Behaviour a person meets in a deploy or a review is written where they look. Each row fails when its page loses the statement.
+unsaid=""
+while IFS='|' read -r f want; do grep -Fq -- "$want" "$ROOT/$f" || unsaid="$unsaid [$f: $want]"; done <<'SAID'
+docs/DEPLOYMENT.md|**When an unattended move waits.**
+docs/DEPLOYMENT.md|| `package` | Writes a change package
+docs/DEPLOYMENT.md|| `package` | no | nothing
+docs/DEPLOYMENT.md|<record>/packages/<target>/<environment>/<commit>/
+docs/DEPLOYMENT.md|#### Fields that watch a service
+docs/DEPLOYMENT.md|| `numbers` |
+docs/DEPLOYMENT.md|| `availability` |
+docs/DEPLOYMENT.md|| `exposure` |
+docs/DEPLOYMENT.md|| `service` |
+docs/DEPLOYMENT.md|| `traces` |
+docs/DEPLOYMENT.md|reports accessibility findings
+docs/DEPLOYMENT.md|LOKI_GUARD_NUMBERS
+wiki/CLI-Reference.md|propose\|confirm\|permit`
+SAID
+[ -z "$unsaid" ] && ok "the deploy guide and the CLI reference state the holds, the package target, the watch fields, the guard numbers and permit" || bad "a page lacks:$unsaid"
 
 
 # scripts/sync-to-vibe-kanban.sh on a temp database, sqlite3 stood in by python's sqlite3 module (stops at the first error, so an

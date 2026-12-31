@@ -21,7 +21,7 @@ Reference for Loki Mode environment variables. The supported settings are listed
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `LOKI_DASHBOARD` | unset | `true` asks for the dashboard in a container, which then binds where the published port reaches it. `LOKI_CONTROL=0` is what turns the dashboard off |
-| `LOKI_DASHBOARD_PORT` | `57374` | Port of the removed classic FastAPI server; `loki sandbox` and `loki docker` use it as the host port for a container's dashboard. The Control Plane uses `--port` (default 47821) |
+| `LOKI_DASHBOARD_PORT` | `57374` | Port of the removed classic FastAPI server; `loki docker` uses it as the host port for a container's dashboard. The Control Plane uses `--port` (default 47821) |
 | `LOKI_DASHBOARD_HOST` | - | Not read: the Control Plane's bind address is `LOKI_CONTROL_HOST` (loopback unless set) |
 | `LOKI_DASHBOARD_CORS` | - | Not read: it belonged to the removed classic server; the Control Plane sets no CORS headers |
 | `LOKI_TLS_CERT` | - | Not read: use `LOKI_CONTROL_TLS_CERT` and `LOKI_CONTROL_TLS_KEY` on a non-loopback bind, or put a TLS proxy in front |
