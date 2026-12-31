@@ -214,8 +214,7 @@ hook_capture_behavioral_baseline() {
         # stdout is the compared channel; stderr is diverted to $errf (recorded
         # separately, never compared).
         # stdin is /dev/null: a command that reads it would eat the boundary list.
-        out=$(cd "$codebase_path" && eval "$cmd" 2>"$errf" </dev/null)
-        rc=$?
+        out=$(cd "$codebase_path" && eval "$cmd" 2>"$errf" </dev/null) && rc=0 || rc=$?
         art="$baseline_dir/$(_heal_boundary_artifact_name "$bid")"
         # Write a self-describing artifact: id + reproduction command + observed
         # stdout (compared) + stderr (recorded, not compared) + observed exit.
@@ -298,13 +297,12 @@ hook_compare_behavioral_baseline() {
             report+="  [CHANGED] ${art}: unreadable golden-master artifact"$'\n'
             continue
         fi
-        base_rc=$(ART="$art" python3 -c "import json,os;print(json.load(open(os.environ['ART']))['exit_code'])" 2>/dev/null)
+        base_rc=$(ART="$art" python3 -c "import json,os;print(json.load(open(os.environ['ART']))['exit_code'])" 2>/dev/null) || base_rc=""
 
         # Re-run the boundary NOW. stderr diverted (not compared), matching the
         # capture channel; only stdout + exit are compared.
         local cur_out cur_rc curf same
-        cur_out=$(cd "$codebase_path" && eval "$cmd" 2>/dev/null </dev/null)
-        cur_rc=$?
+        cur_out=$(cd "$codebase_path" && eval "$cmd" 2>/dev/null </dev/null) && cur_rc=0 || cur_rc=$?
 
         # Byte-exact stdout comparison via python (handles trailing newlines /
         # binary-ish content that shell string compare would mangle).
@@ -324,7 +322,7 @@ with open(os.environ['CURF'], encoding='utf-8', errors='surrogateescape', newlin
         fi
         # Recover baseline stdout for the report (may be multi-line).
         local base_out
-        base_out=$(ART="$art" python3 -c "import json,os,sys;sys.stdout.write(json.load(open(os.environ['ART']))['stdout'])" 2>/dev/null)
+        base_out=$(ART="$art" python3 -c "import json,os,sys;sys.stdout.write(json.load(open(os.environ['ART']))['stdout'])" 2>/dev/null) || base_out=""
 
         # Boundary changed. Is it documented-intentional for THIS boundary id?
         local is_doc="false"
