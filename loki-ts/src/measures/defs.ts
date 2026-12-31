@@ -222,7 +222,41 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
     rule: "Delivered pieces whose result is taken back, or repaired later on the same lines, by the day they were merged.",
     unmeasured: "Merges whose outcome or later repair was not read. The day a change came back is not recorded, so it counts on the merge day.",
     rows: (f, _s, p) => f.pieces.filter((x) => mergedIn(x, p) && cameBack(x)).map((x) => workRow(x, RESULT_SAY[resultOf(settledPiece(x)!)], x.pr!.merged_at)).sort(byAtDesc) }),
+  first_useful: def({ id: "first_useful", name: "Time to the first useful result", say: "For a repository whose first delivered change was merged in the period: from the first work asked for there to that merge. The middle repository.", event: "pull request merged", unit: "ms",
+    rule: "One row a repository, by the work this Hub holds; merge time of its first merged pull request minus the earliest time work was asked for there; the value is the median.", unmeasured: "Repositories with an earlier pull request that was not read, and history this Hub does not hold.",
+    rows: (f, _s, p) => firstUseful(f, p).rows }),
+  approved_waiting: def({ id: "approved_waiting", name: "Approved, still waiting", say: "Changes Loki approved whose pull request is open now: nobody has merged them or said no.", event: "pull request open", now: true,
+    rule: "Pieces whose newest try Loki labelled Verified or already satisfied and whose pull request is open, as it stands now.", unmeasured: "Approved pieces whose pull request was not read.",
+    rows: (f) => f.pieces.filter((x) => x.pr?.state === "open" && !x.elsewhere && !x.distrusted && !x.pr_unapproved && approved(newestTry(x)?.label ?? "")).map((x) => workRow(x, "approved, not merged", whenAsked(x))).sort(byAtDesc) }),
+  unattended: def({ id: "unattended", name: "Finished without a person", say: "Of the changes that went live in the period and were not taken back, the ones with no act by a person on their delivery record.", event: "change live",
+    rule: "Delivered changes that went live in the period and were not taken back, with no act by a person recorded; n of all such changes.", unmeasured: "Changes that are not live, and repositories where delivery is off.",
+    rows: (f, _s, p) => liveRows(f, p).filter((r) => r.n === 0) }),
+  recovery_in_policy: def({ id: "recovery_in_policy", name: "Recovery within policy", say: "Of the deploys in the period that failed or were taken back, the ones recovered within the time the team set.", event: "deploy failed", kind: "deploy",
+    rule: "No team has a way to set a recovery time yet, so this is not known; the rows are the deploys it would be judged over.", unmeasured: "Every one: there is no recovery time to judge against.",
+    rows: (f, _s, p) => f.deploys.filter((d) => (d.status === "failed" || d.status === "taken_back") && inPeriod(d.at, p)).map((d) => deployRow(d, f)).sort(byAtDesc) }),
 };
+/** The labels that are Loki's approval of a change. */
+export const approved = (label: string): boolean => label === "VERIFIED" || label === "ALREADY_SATISFIED";
+/** For each repository whose first delivered change was merged in the period: that piece, with the time from the first work asked for there. A repository
+ *  with a pull request nothing has read, asked for before that merge, is left out and counted: that one may have been first. */
+export function firstUseful(f: Facts, p: Period): { rows: Row[]; unread: number } {
+  const repos = new Map<string, Piece[]>();
+  for (const x of f.pieces) if (x.repo) repos.set(x.repo, [...(repos.get(x.repo) ?? []), x]);
+  const rows: Row[] = [];
+  let unread = 0;
+  for (const pieces of repos.values()) {
+    const first = pieces.filter((x) => x.pr?.state === "merged" && x.pr.merged_at).sort((a, b) => Date.parse(a.pr!.merged_at!) - Date.parse(b.pr!.merged_at!))[0];
+    const asked = pieces.flatMap((x) => { const t = whenAsked(x); return t === null ? [] : [Date.parse(t)]; });
+    if (!first || !inPeriod(first.pr!.merged_at, p) || !asked.length) continue;
+    const merged = Date.parse(first.pr!.merged_at!);
+    // with no time it was asked, or one after its merge, there is no time to measure
+    if (!(Date.parse(whenAsked(first) ?? "") <= merged)) continue;
+    // a pull request not read, or merged at a time nothing recorded, may have been first
+    if (pieces.some((x) => (x.pr?.state === null && Date.parse(whenAsked(x) ?? "") < merged) || (x.pr?.state === "merged" && !x.pr.merged_at))) { unread++; continue; }
+    rows.push(workRow(first, "first delivered", first.pr!.merged_at, merged - Math.min(...asked)));
+  }
+  return { rows: rows.sort((a, b) => b.ms! - a.ms! || a.id.localeCompare(b.id)), unread };
+}
 /** period null: as it stands now. Callers narrow f.journey to the scope first (compute.ts scoped). */
 function journeyRows(f: Facts, what: string, p: Period | null): Row[] {
   return (f.journey ?? []).filter((x) => x.what === what && (p === null || inPeriod(x.at, p)))

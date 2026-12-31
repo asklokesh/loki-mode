@@ -22,6 +22,8 @@ import { hostname } from "node:os";
 
 const ROOT = process.argv[2]!, T = process.argv[3]!;
 const CP = join(ROOT, "packages/control-plane/src");
+// the Hub's own version counts as a candidate newest; 0.0.0 keeps the legs below about what runners report
+const hubFile = join(T, "HUB_VERSION"); writeFileSync(hubFile, "0.0.0\n"); process.env.LOKI_VERSION_FILE = hubFile;
 const { createApp } = await import(join(CP, "server/app.ts"));
 const { routeModules } = await import(join(CP, "server/routes/index.ts"));
 const R = await import(join(CP, "server/routes/runners.ts"));
@@ -177,6 +179,10 @@ await leg("RN8 version_behind: a runner older than the newest reported version i
   for (const [id, v] of [["rn_CCCCCCCCCCCCCCCCCCCCCC", "11.211.2"], ["rn_DDDDDDDDDDDDDDDDDDDDDD", "11.99.0"], ["rn_EEEEEEEEEEEEEEEEEEEEEE", "11.211.2"]] as const) eq((await call(a, "POST", "/v1/runners/report", { body: { runner: ident({ id, version: v }) } })).status, 200, id);
   const rows = await list(a);
   eq(rows.map((r) => [r.id, r.version_behind]).sort(), [["rn_CCCCCCCCCCCCCCCCCCCCCC", false], ["rn_DDDDDDDDDDDDDDDDDDDDDD", true], ["rn_EEEEEEEEEEEEEEEEEEEEEE", false]], "behind");
+  // planted defect: runners are compared with each other only
+  writeFileSync(hubFile, "11.300.0\n");
+  eq((await list(a)).map((r) => r.version_behind), [true, true, true], "behind the Hub");
+  writeFileSync(hubFile, "0.0.0\n");
   a.close();
 });
 

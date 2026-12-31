@@ -317,6 +317,7 @@ await row("H18 a kind is offered to merge alone only when it earned it and nobod
   const kind = (category: string, more: Record<string, unknown> = {}) => ({ category, allowed: false, taken_back: null, record: { meets: true, say: "earned" }, ...more });
   const cards = needsOfAlone("acme/api", [kind("docs"), kind("tests", { allowed: true }), kind("code", { taken_back: { at: "", why: "" } }), kind("schema"), kind("user-interface", { record: { meets: false, say: "" } })]);
   eq(cards.map((n: any) => [n.id, n.link]), [["alone:acme/api:docs", "#repo/acme%2Fapi/knowledge"]], "cards");
+  eq(cards[0].actions[0].confirm.includes("merge policy allow docs --by NAME --github-app-id"), true, "the question says what unattended merging still needs");
 });
 await row("H14 a viewer's GET of delivery and of journeys carries no act", async () => { // plant: answer the view as read
   const wi = person("acme", "wi", "viewer");

@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { DEFAULT_SECRET_SCAN_SH } from "../engine10/stages/deep.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { classifyCheck, packageTestEntry } from "../util/check_result.ts";
+import { installHint } from "../util/stack_tools.ts";
 import { findIsolatedPython3 } from "../util/python.ts";
 import { gateTimeoutS, lastLines, onPath, runGate, type GateRun } from "./gate_run.ts";
 import { holeProof } from "../supply/hole_proof.ts";
@@ -82,8 +83,10 @@ export async function buildGate(c: Change, f: Findings): Promise<void> {
   if (!b) return f.gate("build", "skipped", "", "no detectable build command");
   const r = await runGate(b.argv, c.tree, gateTimeoutS());
   if (r.code === 0) return f.gate("build", "pass", b.runner, `${b.said} succeeded`);
-  f.gate("build", "fail", b.runner, `${b.said} failed (rc=${r.code})`);
-  f.finding("Critical", "build", `deterministic:${b.runner}-build`, b.file, `Build failed: ${b.short} exited ${r.code}. ${lastLines(r.out)}`);
+  // a build stopped by the time limit still holds the change, but it is not called a failed build
+  const how = r.timedOut ? `Build did not finish: ${b.short} ran past ${gateTimeoutS()}s` : `Build failed: ${b.short} exited ${r.code}`;
+  f.gate("build", "fail", b.runner, r.timedOut ? `${b.said} did not finish (timed out)` : `${b.said} failed (rc=${r.code})`);
+  f.finding("Critical", "build", `deterministic:${b.runner}-build`, b.file, `${how}. ${lastLines(r.out)}`);
 }
 
 // ---- tests ----
@@ -173,7 +176,7 @@ function suiteOf(tree: string): Suite | null {
     return { runner: "pytest", missing: "python project detected but no pytest/python3 on PATH" };
   }
   if (existsSync(join(tree, "go.mod"))) return onPath("go") ? { runner: "go-test", argv: ["go", "test", "./..."] } : { runner: "go-test", missing: "go project detected but go not on PATH" };
-  if (existsSync(join(tree, "Cargo.toml"))) return onPath("cargo") ? { runner: "cargo-test", argv: ["cargo", "test"] } : { runner: "cargo-test", missing: "rust project detected but cargo not on PATH" };
+  if (existsSync(join(tree, "Cargo.toml"))) return onPath("cargo") ? { runner: "cargo-test", argv: ["cargo", "test"] } : { runner: "cargo-test", missing: `rust project detected but cargo not on PATH${installHint("cargo")}` };
   const files = [...filesNamed(tree, 1, NODE_TEST), ...["test", "tests"].flatMap((d) => filesNamed(join(tree, d), 3, NODE_TEST, NOT_SOURCE))];
   return files.length > 0 && onPath("node") ? { runner: "node-test", argv: ["node", "--test", "--test-reporter=tap", ...files] } : null;
 }
@@ -196,8 +199,10 @@ export async function testsGate(c: Change, f: Findings): Promise<void> {
     if (measured.result !== "pass") return f.gate("tests", "inconclusive", s.runner, measured.reason ?? "No passing test result could be confirmed");
   }
   if (r.code === 0) return f.gate("tests", "pass", s.runner, "tests passed");
-  f.gate("tests", "fail", s.runner, `tests failed (rc=${r.code})`);
-  f.finding("High", "tests", `deterministic:${s.runner}`, "", `Tests failed under ${s.runner} (exit ${r.code}). ${lastLines(r.out)}`);
+  // 126 and 127 are the shell's words for a command it could not start: no test ran, and the change stays held
+  const unstarted = r.code === 126 || r.code === 127;
+  f.gate("tests", "fail", s.runner, unstarted ? `a command of the test run could not be started (rc=${r.code})` : `tests failed (rc=${r.code})`);
+  f.finding("High", "tests", `deterministic:${s.runner}`, "", `${unstarted ? `A command of the test run under ${s.runner} could not be started` : `Tests failed under ${s.runner}`} (exit ${r.code}). ${lastLines(r.out)}`);
 }
 
 // ---- syntax of the changed files ----
@@ -274,10 +279,12 @@ function secretFiles(top: string, names: readonly string[]): string[] | null {
 export function secretGate(c: Change, f: Findings): void {
   const files = c.names.filter((n) => isFile(join(c.top, n)));
   if (onPath("gitleaks")) {
-    const hits = files.filter((n) => !quiet("gitleaks", ["detect", "--no-banner", "--redact", "--no-git", "--source", at(c.top, n)]));
-    for (const n of hits) f.finding("Critical", "security", "deterministic:gitleaks", n, `gitleaks detected a secret in ${n}.`);
+    // --exit-code tells a found secret from a scan that broke; both hold the change, and each is called what it is
+    const ran = files.map((n) => ({ n, status: spawnSync("gitleaks", ["detect", "--no-banner", "--redact", "--no-git", "--exit-code", "42", "--source", at(c.top, n)], { stdio: "ignore" }).status })).filter((x) => x.status !== 0);
+    const hits = ran.map((x) => x.n);
+    for (const x of ran) f.finding("Critical", "security", "deterministic:gitleaks", x.n, x.status === 42 ? `gitleaks detected a secret in ${x.n}.` : `gitleaks could not scan ${x.n} (exit ${x.status ?? "none"}), so it is held as if it held a secret.`);
     if (hits.length === 0) f.gate("secret_scan", "pass", "gitleaks", "no secrets in changed files");
-    else f.gate("secret_scan", "fail", "gitleaks", `${hits.length} changed file(s) with secrets: ${hits.join(" ")}`);
+    else f.gate("secret_scan", "fail", "gitleaks", `${hits.length} changed file(s) with secrets or not scanned: ${hits.join(" ")}`);
     return;
   }
   const hits = secretFiles(c.top, files.filter((n) => !MADE_UP_KEYS.test(n)));
