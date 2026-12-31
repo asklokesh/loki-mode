@@ -31,6 +31,26 @@ for k in netlog watch grants identity trust; do # safe-trace runs in traces.sh, 
         bad "safe-$k"
     fi
 done
+# The many-organisation rehearsal (tests/night/enterprise.ts), small: 4 organisations, 16 people, 16 repositories, in-process. One organisation
+# each has a region, loses a person, loses a repository and lowers a role, so 5 requests never run. With no worker, 0 ran and it says so.
+if [ "${1:-}" != --enterprise-supplement ]; then
+    mkdir -p "$T/home-sim"
+    sim='const [root, scratch] = process.argv.slice(1), { rehearse } = await import(`${root}/tests/night/enterprise.ts`);
+const small = { orgs: 4, users: 16, repos: 16 }, at = { scratch, postgres: null }, a = await rehearse(at, small), b = await rehearse(at, small, { workers: false });
+const n = (o) => Object.values(o.repositories).join(",");
+console.log(`full=${n(a)} failures=${a.failures} unchecked=${a.not_checked.length} kept=${Object.values(a.kept_from_running).join(",")} refused=${a.changes.conflicting_writes_refused}`);
+console.log(`idle=${n(b)} said=${b.first_failures.includes("no repository ran")}`);
+if (a.failures) console.log(a.first_failures.slice(0, 8).join(" | "));'
+    res="$(HOME="$T/home-sim" bun --no-env-file -e "$sim" "$ROOT" "$T/home-sim" 2>&1)"
+    case "$res" in
+        *'full=16,16,11,11,0 failures=0 unchecked=0 kept=2,2,1 refused=4'*) ok "rehearsal: discovered, attempted, executed and completed are counted apart, and 0 ran for real" ;;
+        *) bad "rehearsal: $(tail -5 <<< "$res" | tr '\n' ' ')" ;;
+    esac
+    case "$res" in
+        *'idle=16,16,0,0,0 said=true'*) ok "rehearsal: with no worker it reports that no repository ran" ;;
+        *) bad "rehearsal with no worker: $(tail -5 <<< "$res" | tr '\n' ' ')" ;;
+    esac
+fi
 # The Hub's "this check was wrong" on the trust route. Not part of the enterprise supplement.
 if [ "${1:-}" != --enterprise-supplement ]; then
     if HOME="$T/home-hub-recall" bun "$ROOT/tests/min/fixtures/hub-recall.ts" "$ROOT" >"$T/out-hub-recall.txt" 2>&1; then

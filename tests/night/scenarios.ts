@@ -151,9 +151,10 @@ export async function standInHub(args: { scratch: string; postgres: string | nul
       await worker.report(org, l, ["pr.opened"]);
       return worker.act(org, l, "complete", { result: { rc: 0 } });
     },
-    async drain(org: Org, repo?: string): Promise<number> {
+    async drain(org: Org, repo?: string, leased?: (repo: string) => void): Promise<number> {
       let done = 0;
       for (let l = await worker.lease(org, { repo }); l; l = await worker.lease(org, { repo })) {
+        leased?.(l.item.repo);
         const r = await worker.deliver(org, l);
         if (r.status !== 200) throw new Error(`completion answered ${r.status}: ${r.text.slice(0, 200)}`);
         done++;
@@ -163,7 +164,7 @@ export async function standInHub(args: { scratch: string; postgres: string | nul
   };
 
   return {
-    dir, orgs, host, worker, call, must, outbound, owner: OWNER,
+    dir, orgs, host, worker, call, must, outbound, owner: OWNER, ten, get db() { return hub.db; },
     /** the same store behind a new app, as after a restart of the Hub */
     restart() { hub.close(); hub = start(); },
     close() { hub.close(); },
