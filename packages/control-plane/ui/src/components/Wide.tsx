@@ -622,7 +622,10 @@ function TakeBack({ id, v }: { id: string; v: WideView }): ReactElement | null {
               const shown = repoNames(plan.filter((l) => l.can)), r = await undoWide(id, { apply: true, repos: shown });
               const all = [...r.plan, ...plan.filter((l) => !shown.includes(l.repo))];
               setPlan(all); setApplied(true);
-              return `Taken back in ${repoNames(r.plan.filter((l) => l.can)).length} of ${plural(repoNames(all).length, "repository", "repositories")}. The pull requests are still open.`;
+              // a repository with one failed line (it still has a command to run) is not taken back, whatever its other lines say
+              const failed = repoNames(r.plan.filter((l) => !l.can && l.command !== null));
+              const back = repoNames(r.plan.filter((l) => l.can)).filter((x) => !failed.includes(x));
+              return `Taken back in ${back.length} of ${plural(repoNames(all).length, "repository", "repositories")}. The pull requests are still open.`;
             })}>{`Take back ${plural(repoNames(plan.filter((l) => l.can)).length, "repository", "repositories")}`}</Button></div>
           ) : null}
           <Said said={said} />
