@@ -98,11 +98,19 @@ export async function programCalls(home: string, others: readonly { name: string
 /** The calls read before the work together with those the final trees declare: a dependency the program itself added counts too. */
 export function joinCalls(before: readonly Edge[], after: readonly Edge[]): Edge[] {
   const key = (e: Edge): string => `${e.from}\0${e.to}\0${e.kind}\0${e.name}\0${e.path}\0${JSON.stringify(e.incompleteFor)}`;
-  const known = new Set(before.map(key));
-  // Whether a call would fail is true of the latest trees only, unless they could not be read.
+  // Whether a call would fail is true of the latest trees only, unless they could not be read: all of them, or one end of the call.
   const read = !after.some((e) => e.path === "knowledge");
-  const kept = read ? before.filter((e) => e.kind !== "workflow_break") : before;
+  const unread = new Set(after.filter((e) => e.kind === "unresolved" && e.path === "git" && e.name === "Cannot read the checkout's tracked files").map((e) => e.from));
+  const kept = before.filter((e) => e.kind !== "workflow_break" || !read || unread.has(e.from) || unread.has(e.to));
+  const known = new Set(kept.map(key)); // of what stays: a break dropped above and read again is put back
   return [...kept, ...after.filter((e) => !known.has(key(e)))];
+}
+
+/** The calls after a planning read. It sees the checkouts and not the program's own branches, so a break found on finished trees stays
+ *  until joinCalls reads finished trees again. `keep`: the earlier edges stay too (a workspace). */
+export function replanCalls(before: readonly Edge[], planned: readonly Edge[], keep: boolean): Edge[] {
+  const broke = before.filter((e) => e.kind === "workflow_break");
+  return [...(keep ? joinCalls(before, planned).filter((e) => e.kind !== "workflow_break") : planned), ...broke];
 }
 
 export interface OrderedPart {

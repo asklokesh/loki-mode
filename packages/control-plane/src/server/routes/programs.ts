@@ -33,12 +33,14 @@ import { openProgramRecords, setProgramFields } from "../../../../../loki-ts/src
 import { DECIDE_ANSWER } from "../../../../../loki-ts/src/engine10/events.ts";
 import { recordProgramAnswer } from "../../../../../loki-ts/src/features/blocked_answer.ts";
 import { goalLines, lineChanges } from "../../../../../loki-ts/src/plan/ledger.ts";
+import { edgeAnswer } from "../../../../../loki-ts/src/plan/edge_rules.ts";
 import { agreementOwner, agreementTerms, captureWorkspaceApproval, delegatedWorkspaceMatches, hubGoalMatches, hubGoalRequest, hubPlanConsent, outcomeId, outcomeInput, planOutcomeState, programKey, programOutcomePresent, programRecordPath, programRunIds, readGoalResume, recordPlanAnswer, type PlanOutcomeState, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
 import type { HubGoalRequest } from "../../../../../loki-ts/src/plan/record.ts";
 import { acceptedGoalStart, assignedGoalOutcome, goalAssignmentProgress, goalPlanCandidate, liveGoalAssignment, localCheckoutMatches, localGoalClaimCurrent, pairedGoalPins, queueSettings, retainedOwnerGoal, reviewedDependency, savedReceiver, terminalWriterResult, type GoalAssignment } from "./queue.ts";
 import { inspectRetainedGoalOutput, receiverReviewCurrent, retainedGoalCheckouts, retainedDeliveryAuthority, writerReviewCurrent } from "./start.ts";
 import { isLoopbackHost } from "../auth.ts";
 import { actIds, personOf, readShipJournal, shipFile } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { switchOn } from "./switches.ts";
 import { completed } from "../../../../../loki-ts/src/ship/environments.ts";
 import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
 import type { localItemPin } from "./queue.ts";
@@ -485,7 +487,8 @@ export function goalOutcomeView(raw: unknown, goal: string, now = Date.now()): R
 }
 
 export type GoalBucket = "needs" | "running" | "delivered" | "history";
-type GoalFinishInput = { state?: unknown; outcome_required?: unknown; ledger?: unknown; outcome_breach?: { miss: unknown; opened_at: string; environment: string } };
+type OpenBreach = { miss: unknown; opened_at: string; environment: string; unread?: true; /** a repair of it waits in Proposals */ proposed?: true };
+type GoalFinishInput = { state?: unknown; outcome_required?: unknown; ledger?: unknown; outcome_breach?: OpenBreach };
 export function goalOutcomeFinish(g: GoalFinishInput, now = Date.now()) {
   const outcome = object(object(g.ledger)?.outcome);
   if (g.state !== "finished" || (!g.outcome_required && !outcome)) return null;
@@ -515,6 +518,8 @@ export function goalOutcomeFinish(g: GoalFinishInput, now = Date.now()) {
   if (meet && outcome!.observation === "met") return { state: m.scope === "rehearsal" ? "rehearsal" as const : "met" as const, environment, expires_at, ...read };
   return { state: "unavailable" as const, environment: null };
 }
+/** An expired rehearsal miss: nothing later measures it on its own, so it keeps waiting on a person. */
+export const rehearsalStillMissed = (o: ReturnType<typeof goalOutcomeFinish>): boolean => o?.state === "stale_missed" && !!(o as { last?: { rehearsal?: true } }).last?.rehearsal;
 /** The one rule for which list a goal is on, by the same names as a piece of work (work.ts waitingOf). It waits on a person whether or not its process is still alive:
  *  an open question of a part or about the goal, a line Loki wants to leave out, a hold (sign-in, credit, the spending cap), an answer it waits for, or a plan it shows before it builds (while its process counts the time). A usage limit is the provider's wait, so the goal is still running.
  *  Finished measured goals depend on their current evidence. */
@@ -524,7 +529,7 @@ export function goalBucket(g: GoalFinishInput & { wanted?: unknown; questions?: 
   if (g.state === "finished") {
     if (g.outcome_breach) return "needs";
     const outcome = goalOutcomeFinish(g);
-    return !outcome || outcome.state === "met" ? "delivered" : outcome.state === "missed" || ("reading_due_at" in outcome && outcome.reading_due_at) ? "needs" : "history";
+    return !outcome || outcome.state === "met" ? "delivered" : outcome.state === "missed" || rehearsalStillMissed(outcome) || ("reading_due_at" in outcome && outcome.reading_due_at) ? "needs" : "history";
   }
   if (g.wanted === "stopped") return "history";
   if ((Array.isArray(g.questions) && g.questions.length > 0) || asked || g.wanted === "held" || why === "login" || why === "an answer") return "needs";
@@ -867,17 +872,25 @@ function bucketedGoal(goal: GoalFinishInput & { program_id: string; goal: string
 
 /** A signed deployment miss with no later passing window is still open, whether the last
  * reading is old or a rollback or new install has taken that reading off the page. */
-function openBreach(dir: string, path: string, rec: ProgramRecord) {
+/** null: the signed history was read and holds no open miss. undefined: nothing to watch, or not known. */
+function openBreach(dir: string, path: string, rec: ProgramRecord): OpenBreach | null | undefined {
+  let watched: { environment: string; key: ReturnType<typeof repoId> } | undefined;
   try {
     const state = planOutcomeState({ path, rec });
     if (state.state !== "confirmed" || !state.outcome.observer) return;
     const { id, observation: _state, measurement: _reading, ...agreement } = state.outcome, observer = state.outcome.observer;
     const repo = repoId(dir);
+    watched = { environment: observer.environment, key: repo };
     const open = outcomePredecessor(recordDir(repo, childEnv()), { scope: "deployment", repository: repo.key,
       target: observer.target, environment: observer.environment, goal_sha256: agreement.goal_sha256,
       expectation_sha256: id, observer: observer.public_key, agreement });
-    return open && { miss: open.miss, opened_at: open.opened_at, environment: observer.environment };
-  } catch { return; }
+    return open ? { miss: open.miss, opened_at: open.opened_at, environment: observer.environment } : null;
+  } catch {
+    // the history also refuses an adjustment still to be reconciled, which was read: only a record that cannot be read is unread
+    if (!watched) return;
+    try { if (readShipJournal(recordDir(watched.key, childEnv())).complete) return; } catch { /* unreadable */ }
+    return { miss: null, opened_at: "", environment: watched.environment, unread: true };
+  }
 }
 
 function withoutCurrentOutcome(goal: GoalView): GoalView {
@@ -2329,17 +2342,65 @@ function writeProductionStore(sqlite: Database, key: string, before: string | un
     : sqlite.query("update queue_operation_keys set start_receipt=? where digest=? and start_receipt=?").run(next, key, before)).changes;
 }
 
+function insertProposal(sqlite: Database, p: { id: string; org: string; repo: string; now: string; title: string; why: string; source: string; example: string; text: string; key: string }): void {
+  sqlite.query(`insert into proposals (id, org_id, repo, title, why, state, at, updated_at) values (?, ?, ?, ?, ?, 'proposed', ?, ?)
+    on conflict(id) do nothing`).run(p.id, p.org, p.repo, p.title, p.why, p.now, p.now);
+  sqlite.query(`insert into signals (id, org_id, source, text, count, proposal_id, stand_in, at, key) values (?, ?, ?, ?, 1, ?, 0, ?, ?)
+    on conflict(id) do nothing`).run(`${p.org}|${p.source}|${p.example}`, p.org, p.source, p.text, p.id, p.now, p.key);
+}
+
 /** One proposal on the ordinary proposals list. It queues nothing until a person accepts it there. */
 function proposeRegression(sqlite: Database, org: string, repo: string, example: string,
     from: { metric: string; environment: string; miss: string; missed_at: unknown }) {
   const id = "p-" + example.slice(0, 16), now = new Date().toISOString();
   const text = maskForModel(`Add one regression check for the missed outcome ${from.metric} in ${from.environment}. ` +
     `Original miss ${from.miss} of ${String(from.missed_at)}, saved example ${example}. Change no policy and deploy nothing.`);
-  sqlite.query(`insert into proposals (id, org_id, repo, title, why, state, at, updated_at) values (?, ?, ?, ?, ?, 'proposed', ?, ?)
-    on conflict(id) do nothing`).run(id, org, repo, "Regression check for a missed outcome", "A saved outcome example proposes it", now, now);
-  sqlite.query(`insert into signals (id, org_id, source, text, count, proposal_id, stand_in, at, key) values (?, ?, 'saved outcome', ?, 1, ?, 0, ?, ?)
-    on conflict(id) do nothing`).run(`${org}|saved outcome|${example}`, org, text, id, now, "saved-outcome:" + example);
+  insertProposal(sqlite, { id, org, repo, now, title: "Regression check for a missed outcome", why: "A saved outcome example proposes it", source: "saved outcome", example, text, key: "saved-outcome:" + example });
   return id;
+}
+
+const outcomeRepairKey = (repo: string, goal: string): string => `outcome-repair:${repo.toLowerCase()}/${goal}`;
+/** A repair of this goal's open miss waits for a person in Proposals. */
+export function repairWaiting(sqlite: Database, org: string, repo: string, goal: string): boolean {
+  return !!sqlite.query("select 1 from signals s join proposals p on p.id = s.proposal_id and p.org_id = s.org_id where s.org_id = ? and s.key = ? and p.state = 'proposed'")
+    .get(org, outcomeRepairKey(repo, goal));
+}
+/** A window passed: the goal's next miss is a new one. A repair that still waits for a person stays, and covers it. */
+function closeRepair(sqlite: Database, org: string, key: string): void {
+  sqlite.query("update signals set key = ? where org_id = ? and key = ? and proposal_id not in (select id from proposals where state = 'proposed')").run(`${key}:closed`, org, key);
+}
+/** One proposal for a miss that stays open: each later missed window is the same miss, so a proposal that waits, was accepted or was rejected is not raised
+ *  again until a window passes (no breach). Accepting it starts the repair and the check, so nobody types the miss again. It starts nothing by itself. */
+export function proposeOutcomeRepair(sqlite: Database, org: string, repo: string, goal: string, breach: OpenBreach | null | undefined): boolean {
+  const key = outcomeRepairKey(repo, goal);
+  if (breach === null) closeRepair(sqlite, org, key);
+  if (!breach || breach.unread || typeof breach.miss !== "string") return false;
+  if (!sqlite.query("select 1 from signals where org_id = ? and key = ?").get(org, key)) {
+    const example = createHash("sha256").update(`loki.outcome-repair/1 ${breach.miss}`).digest("hex"), id = "p-" + example.slice(0, 16), now = new Date().toISOString();
+    const text = maskForModel(`Repair the measured outcome that was missed in ${breach.environment} and add a check that fails without the repair. ` +
+      `Goal ${goal}, miss ${breach.miss} of ${breach.opened_at}. Change no policy and deploy nothing.`);
+    insertProposal(sqlite, { id, org, repo, now, title: "Repair a missed outcome", why: "A signed reading missed its target", source: "measured outcome", example, text, key });
+  }
+  return repairWaiting(sqlite, org, repo, goal);
+}
+/** A window can pass with no report to the collector (`loki deploy outcome`, or Proposals off): a goal with a repair on record is checked for that. */
+export function closeRepairOf(sqlite: Database, db: Db, dir: string, program: string): void {
+  try {
+    const repo = originSlug(dir), org = repo ? tenantOf(db, repo) : null;
+    if (!repo || !org || !sqlite.query("select 1 from signals where org_id = ? and key = ?").get(org, outcomeRepairKey(repo, program))) return;
+    const path = join(dir, ".loki", "milestones", program + ".json");
+    if (openBreach(dir, path, JSON.parse(readFileSync(path, "utf8")) as ProgramRecord) === null) closeRepair(sqlite, org, outcomeRepairKey(repo, program));
+  } catch { /* not known: the record stays */ }
+}
+/** The open miss of one goal in a checkout on this machine, proposed as a repair. False when there is none, or it cannot be read. */
+export function proposeRepairOf(sqlite: Database, db: Db, dir: string, program: string): boolean {
+  try {
+    // accepting a proposal starts work in owner/name, and only where proposals are on
+    const repo = originSlug(dir), org = repo ? tenantOf(db, repo) : null;
+    if (!repo || !org || !switchOn(sqlite, org, "signals")) return false;
+    const path = join(dir, ".loki", "milestones", program + ".json"), rec = JSON.parse(readFileSync(path, "utf8")) as ProgramRecord;
+    return proposeOutcomeRepair(sqlite, org, repo, program, openBreach(dir, path, rec));
+  } catch { return false; }
 }
 
 /** Every saved example is history. None of these rows is proof about what runs now. */
@@ -2609,13 +2670,16 @@ function mountWriterDelivery(ctx: RouteCtx) {
   });
 }
 
+/** What a person wrote that the planner carries out: a change to a line, or an answer to an edge case. */
+const readAsAnswer = (words: string): boolean => lineChanges(words).length > 0 || edgeAnswer(words);
+
 /** Same displayed revision for consent and the independent planning-only close. */
 export function displayedGoalPlan(path: string, rec: ProgramRecord, text: string, outcomeState: PlanOutcomeState["state"],
     outcomeId: string | null, request: ProgramRecord["hub_request"] | null, roster?: ProgramRecord["workspace_approval"] | null) {
   const lines = goalLines(rec).map(({ id, text, state }) => ({ id, text, state }));
   const revision = createHash("sha256").update(JSON.stringify([
     path, rec.spec_sha256, rec.plan?.sha256, rec.plan?.shown ?? null, lines, text, outcomeState, outcomeId, rec.asks?.findLast(a => a.kind === "plan")?.id ?? null,
-    rec.answers?.filter(a => lineChanges(a.text).length > 0).map(a => [a.at, a.text, a.applied, a.plan_revision]),
+    rec.answers?.filter(a => readAsAnswer(a.text)).map(a => [a.at, a.text, a.applied, a.plan_revision]),
     ...(request ? [request] : []),
     ...(roster ? [roster] : []),
   ])).digest("hex");
@@ -2708,6 +2772,9 @@ export function registerPrograms(ctx: RouteCtx): void {
     const changes_repos = [...new Set([...Object.values(record.repos ?? {}).map((r) => originSlug(r.path)), ...approved.map((m) => m.repo)])]
       .filter((r): r is string => typeof r === "string" && !read_only_repos.includes(r));
     const outcome_breach = currentGoal ? openBreach(c.dir, path, record) : undefined;
+    // read from the proposal each time: the card stops saying "accept it" once someone has decided, and a restart changes nothing
+    const slug = outcome_breach && !outcome_breach.unread ? originSlug(c.dir) : null, org = slug ? tenantOf(db, slug) : null;
+    if (outcome_breach && slug && org && ctx.sqlite && repairWaiting(ctx.sqlite, org, slug, String(p.program_id))) outcome_breach.proposed = true;
     // Every declared member, before any signed record exists. A part that never started a run is no work yet.
     const declared: [string, string][] = record.workspace_approval ? approved.map((m) => [m.alias, m.repo])
       : record.workspace ? [[".", record.workspace.home], ...Object.entries(record.workspace.members)] : [];
@@ -2885,7 +2952,7 @@ export function registerPrograms(ctx: RouteCtx): void {
     let text = "";
     try { text = readFileSync(path.replace(/\.json$/, ".plan.md"), "utf8"); } catch { /* the record can still display its goal lines */ }
     const deadline = shown?.until ? Date.parse(shown.until) : Infinity;
-    const pending = rec.answers?.some(a => !a.applied && lineChanges(a.text).length > 0);
+    const pending = rec.answers?.some(a => !a.applied && readAsAnswer(a.text));
     const decided = !!request?.assignment && agreement.state === "confirmed" &&
       hubPlanConsent(rec, agreement.outcome.id) !== "awaiting";
     const reviewable = request !== null && !decided && planWaits(rec) && Date.now() < deadline && !pending;
@@ -2933,7 +3000,7 @@ export function registerPrograms(ctx: RouteCtx): void {
     const words = body.go === true ? "go" : typeof body.change === "string" ? body.change.trim() : "";
     const whose = actIds({}, { goal: id, work: `program-${id}`, run: `prog-${id}` }), ids = JSON.stringify({ ids: whose });
     if (body.go === true && body.change !== undefined) return done(400, "refused", { error: "Send either an edit or Go.", code: "ambiguous_plan_decision" }, ids);
-    if (!lineChanges(words).length) return done(400, "refused", { error: `Loki did not read a change in that. Write one of: ${PLAN_HOW.join(" | ")}`, code: "not_a_change" }, ids);
+    if (!readAsAnswer(words)) return done(400, "refused", { error: `Loki did not read a change in that. Write one of: ${PLAN_HOW.join(" | ")}`, code: "not_a_change" }, ids);
     if (!digest(body.revision)) return done(409, "refused", { error: "Refresh the plan before sending a decision.", code: "plan_revision_required" }, ids);
     const goal = f.rec.spec_sha256;
     if (!digest(goal)) return done(409, "refused", { error: "The goal record could not be confirmed.", code: "plan_changed" }, ids);

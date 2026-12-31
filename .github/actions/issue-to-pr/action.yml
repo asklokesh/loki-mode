@@ -269,7 +269,7 @@ runs:
             SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("receipt_sha256",""))' "$RUN_DIR/receipt.json" 2>/dev/null || true)"
             echo ""
             echo "Receipt digest (sha256): ${SHA:-unavailable}"
-            echo "Check it: download the loki-patch artifact of this run and run \`loki verify receipt.json\`."
+            echo "Check it: download the loki-run artifact of this run and run \`loki verify ${RUN_DIR##*/}/receipt.json\`. The artifact's name ends with the issue number."
           else
             echo "Evidence Receipt: unavailable for this run (no receipt under .loki/runs/)."
           fi

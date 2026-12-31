@@ -14,11 +14,13 @@ import { openBrowser } from "../commands/control.ts";
 import { judgeModel, judgeOff } from "../features/opus_consult.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
 import type { AfterDeploy } from "./after_deploy.ts";
-import { claimPass, deliveryOf, headChecks, localDeps, targetJourneys, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmAllByPerson, disarmByPerson } from "./deliver_local.ts";
+import { claimPass, deliveryOf, fetched, headChecks, localDeps, targetJourneys, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmAllByPerson, disarmByPerson } from "./deliver_local.ts";
 import { deliveryReview, ended, needsCancellation, owesAnEnd, readRecords, step, UNREADABLE_DELIVERIES } from "./deliver.ts";
 import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
+import { healthUrl, installedUrl, liveUrl } from "./after_deploy.ts";
+import { seriesOf, watchAvailability, watchNumbers, type AvailabilityResult, type NumberResult } from "./watched_numbers.ts";
 import { completed, controllerEvidence, controllerObservation, imageEvidence, interruptedReversal, canObserveOwner, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, reconcileWrite, reconcileWriteCommand, reconcileRun, readbackSay, servingNow, setRecovery, type WriteClose, type WritePreview, reviewedReversal, rollBack, signedReconciledAcceptance, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
 import { exposureWords } from "./deploy.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
@@ -96,7 +98,8 @@ const HELP = `loki deploy: moving a proven build to production
       A schema write with no recorded result. Without a digest it previews and changes nothing. With one, a named approver records what they saw. No SQL runs.
       On Postgres or Neon, a move that recorded its result as unknown is closed the same way: give the move ID as --intent.
       repaired-applied and repaired-removed are for a database repaired by hand, when the recorded facts can no longer tell.
-  loki deploy serving --target T --environment E          Ask the target what serves real requests now. Read only
+  loki deploy serving --target T --environment E          Ask the target what serves real requests now. For a production target
+      with numbers or availability, also read each once and keep the reading. Nothing is held or changed on the target
   loki deploy recovery --target T --environment E --on|--off --by NAME
       Automatic take-back for a local target, or a command target with a serving command. Off until a named approver turns it on.
       With a database, a take-back also reverses the release's applied migrations (down migration or snapshot restore) without asking again,
@@ -629,7 +632,7 @@ function historyCmd(place: Place, a: Args): number {
   // Keep observations in journal order here, separate from the moves that establish ownership.
   const moves = new Set(settled(p.lines));
   const lines = p.lines.filter(l => (moves.has(l) || l.kind === "program_check" || l.kind === "migration_review" ||
-    (json && l.kind === "migration_effect")) && (!only || l.target === only));
+    (l.kind === "journey" && l.data.act === "traffic_contain") || (json && l.kind === "migration_effect")) && (!only || l.target === only));
   if (json) {
     out(JSON.stringify(lines));
     return 0;
@@ -673,6 +676,11 @@ function historyCmd(place: Place, a: Args): number {
       const scope = !linked ? "Review IDs unconfirmed" : automatic ? `automatic reversal of deployment ${expected_deploy}` : [`${direct ? "direct " : ""}rollback ${expected_deploy}`,
         ...(!direct ? [`acceptance ${acceptance}`] : []), `migration ${migration_deploy}`].join(", ");
       out(`${l.at}  migration_review  ${l.target} ${l.environment}  ${l.id}  ${scope}. ${observed}`);
+      continue;
+    }
+    if (l.kind === "journey") {
+      // A started line with no later done or unknown line means the command's result was never recorded.
+      out(`${l.at}  traffic   ${l.target} ${l.environment}  ${short(l.commit)}  by ${l.by}  ${l.data.reason}${l.trusted ? "" : "  (untrusted record)"}`);
       continue;
     }
     if (l.kind === "program_check") {
@@ -908,6 +916,18 @@ async function reconcileRunCmd(options: readonly string[], env: NodeJS.ProcessEn
   }
 }
 
+/** Each declared number read once and one health sample, kept in the series the deploys keep. A key that cannot be opened leaves that number unread. */
+async function readBetween(p: Place, t: TargetSpec, live: string | null, env: NodeJS.ProcessEnv): Promise<{ numbers?: NumberResult[]; availability?: AvailabilityResult }> {
+  let secrets: Record<string, string> = {};
+  try { secrets = secretsFor({ recordDir: p.recordDir, target: t.name, environment: "production" }, "checks", env, p.now()); } catch { /* read with no token */ }
+  const series = seriesOf(p.recordDir, t.name, live);
+  const [numbers, availability] = await Promise.all([
+    t.numbers ? watchNumbers(t.numbers.map((n) => ({ ...n, window_s: undefined })), { errors: t.errors, secrets, series, after: Promise.resolve() }) : undefined,
+    t.availability ? watchAvailability(t.availability, { url: healthUrl(t, live), window_s: 0, series, env, once: true }) : undefined,
+  ]);
+  return { ...(numbers ? { numbers } : {}), ...(availability ? { availability } : {}) };
+}
+
 /** `serving` asks the adapter what answers real requests; `recovery` turns automatic take-back on or off. */
 async function targetCmd(word: "serving" | "recovery", options: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
   if (options.length === 1 && ["-h", "--help"].includes(options[0]!)) { out(HELP); return 0; }
@@ -930,10 +950,17 @@ async function targetCmd(word: "serving" | "recovery", options: readonly string[
     const t = p.policy.targets.find(x => x.name === target && x.environments.includes(where));
     if (!t) return answerWith(a, false, `${target} in ${where} is not on the allow list in .loki/policies.json`);
     const now = standings(linesFor(p.lines, t)).find(s => s.target === t.name && s.environment === where);
-    if (!now?.commit) return answerWith(a, false, `nothing Loki put there is in ${where} of ${target}`);
+    // the answer first, then the declared numbers: a reading changes neither the answer nor the exit code
+    const answer = async (ok: boolean, say: string, more: object = {}): Promise<number> => {
+      const got = where === "production" && (t.numbers || t.availability) ? await readBetween(p, t, liveUrl(t, where, installedUrl(t, now?.url ?? null)), env) : null;
+      const code = answerWith(a, ok, say, { ...more, ...(got ?? {}) });
+      if (got && !a.has("--json")) for (const x of [...(got.numbers ?? []), ...(got.availability ? [got.availability] : [])]) out(x.note);
+      return code;
+    };
+    if (!now?.commit) return await answer(false, `nothing Loki put there is in ${where} of ${target}`);
     const read = await servingNow(p, t, where, now.commit, now.provider_id ?? now.deploy, now);
-    if (!read) return answerWith(a, false, `${t.provider} has no way to read what serves ${where} on this target`, { recorded: now.commit });
-    return answerWith(a, read.confirmed, `recorded build ${now.commit.slice(0, 12)}: ${read.note}`, { recorded: now.commit, ...read });
+    if (!read) return await answer(false, `${t.provider} has no way to read what serves ${where} on this target`, { recorded: now.commit });
+    return await answer(read.confirmed, `recorded build ${now.commit.slice(0, 12)}: ${read.note}`, { recorded: now.commit, ...read });
   } catch (e) {
     return answerWith(a, false, redactSecrets((e as Error).message.split("\n", 1)[0]!));
   }
@@ -1263,7 +1290,12 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
           code = 1;
         }
       }
-      if (code === 0 && app && !queue) out(`Preview the required branch rule with loki merge policy rule --github-app-id ${app}. This command does not configure GitHub.`);
+      if (code === 0 && app && !queue) {
+        const { safeGit } = await import("../util/safe_git.ts");
+        let branch = "BRANCH";
+        try { branch = safeGit(dir, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]).trim().replace(/^origin\//, "") || branch; } catch { /* not known here: the person names it */ }
+        out(`Preview the required branch rule with loki merge policy rule --branch ${branch} --github-app-id ${app}. This command does not configure GitHub.`);
+      }
       return code;
     }
     if (verb === "rule") {
@@ -1283,6 +1315,8 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
     const pr = a.get("--pr") ? (JSON.parse(gh(["pr", "view", a.get("--pr")!, "--json", "headRefOid,baseRefOid,number"], env)) as { headRefOid: string; baseRefOid: string; number?: number }) : null;
     const checks = pr ? await headChecks(dir, String(pr.number ?? a.get("--pr")), env) : null;
     if (checks && !checks.ok) throw new Error(checks.reason);
+    // the pull request's commits may not be in this clone yet
+    for (const oid of pr ? [pr.baseRefOid, pr.headRefOid] : []) if (!commitOf(p.repoDir, oid)) fetched(p.repoDir, oid);
     const answer = await mergeAnswer(p, commit(p, pr?.baseRefOid ?? a.get("--base") ?? "origin/HEAD"), commit(p, pr?.headRefOid ?? a.get("--head")), checks?.value);
     if (a.has("--json")) out(JSON.stringify(answer));
     else out(answer.may ? `May merge without a reviewer: a VERIFIED ${answer.category} change, and your policy allows it.` : `Needs a reviewer:\n${answer.reasons.map((r) => `  - ${r}`).join("\n")}`);

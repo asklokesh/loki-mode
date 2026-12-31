@@ -13,6 +13,7 @@ import { useFrame } from "./Shell";
 import { Audit, auditKey, CopyRow, givenRole, RetentionForm, RolesTable, roleOptions, Tenants, Tokens, useDo } from "./Admin";
 import { Button, Checkbox, ConfirmDialog, Dialog, PageHead, Segmented, Select, SidePanel, Switch, TextArea, TextField, CopyButton } from "./Controls";
 import { DataPlaces } from "./DataPlaces";
+import { AccessStatement } from "./AccessStatement";
 import { Icon } from "./Icon";
 import { OrgReady } from "./OrgReady";
 import { Playbooks } from "./Playbooks";
@@ -44,7 +45,7 @@ export function NotAdmin({ who }: { who: WhoAmI | null }) {
   return <Empty icon="lock" title="These pages are for admins">{`Ask an admin of your organisation if you need them.${who?.role ? ` Your role here is ${who.role}.` : ""}`}</Empty>;
 }
 /** Why a part is not shown to this sign-in, and the command that does the same. */
-function Refused({ what, err, cli, retry }: { what: string; err: Err; cli?: string; retry: () => void }) {
+export function Refused({ what, err, cli, retry }: { what: string; err: Err; cli?: string; retry: () => void }) {
   const denied = err.status === 401 || err.status === 403 || err.status === 404 || err.code === "owner_no_org";
   return denied
     ? <NotAllowed>{accessText(what, ADMINS, err)}{cli ? ` Run this ${AT_HUB_STORE}: ${cli}` : ""}</NotAllowed>
@@ -426,6 +427,7 @@ export function Access({ who, tick = 0 }: { who: WhoAmI | null; tick?: number })
       <section className="lk-sect" aria-label="Roles"><h2>What each role may do</h2><RolesTable /></section>
       <CompanySignIn key={org ?? ""} org={org} mayChange={owner} />
       <DataPlaces key={org ?? ""} org={org} owner={owner} tick={tick} />
+      <AccessStatement key={`statement ${org ?? ""}`} org={owner ? org : undefined} name={(owner ? org : who?.org) || ""} />
       {load(keep, "how long records are kept", (d) => <RetentionForm key={JSON.stringify([org, d])} retention={d} onSet={async (r) => { keep.set((await setRetention(org, r)).retention); }} />)}
       {load(tens, "the organisations", (d) => <Tenants tenants={d} onAdd={owner ? async (id, name) => { tens.set((await addTenant(id, name)).orgs); } : null} onRepo={owner ? async (id, repo) => { tens.set((await addTenantRepo(id, repo)).orgs); } : null}
         onRemove={owner ? async (id, repo) => { const r = await removeTenantRepo(id, repo); tens.set(r.orgs); return [...r.stopped, ...r.not_reached, ...r.remains]; } : null} />)}

@@ -471,6 +471,10 @@ case "$bo" in *untrusted-org-knowledge*) bad "org: a block appeared with nothing
 [ -e "$HOME/.loki/knowledge" ] && bad "org: a plain brief made a knowledge folder" || ok "org: a plain brief makes no knowledge folder"
 ing="$(lk "$T" knowledge add "$ORGWEB" && lk "$T" knowledge add "$ORGCALC")"; irc=$?
 [ "$irc" = 0 ] && ok "org: loki knowledge add connects two repositories" || bad "org: add exit $irc: $ing"
+# Plants: knowledge.ts add without its next line; ask.ts saying "no passage" where nothing was read.
+has "org: loki knowledge add says how to ask" "$ing" "Next: loki knowledge find text <words> --source"
+mkdir -p "$T/nodocs" && git -C "$T/nodocs" init -q -b main
+has "ask: a folder with no document says none was read, and what reads code" "$(lk "$T/nodocs" ask "where is the total rounded")" "No document was found here to read"
 b1="$(lk "$ORGCALC" memory brief --task "store cents in calc.ts")"
 has "org: the brief names the caller and the line that declares it" "$b1" "caller: web uses @acme/calc of this repository [web package.json:5]"
 has "org: the brief carries the decision that matches the task" "$b1" "3. Use integer cents for money (Accepted)"
@@ -1125,6 +1129,12 @@ res="$(HOME="$T/update-head/home" bun "$ROOT/tests/min/fixtures/update-head.ts" 
 while IFS= read -r l; do case "$l" in PASS\ *) ok "update: ${l#PASS }" ;; FAIL\ *) bad "update: ${l#FAIL }" ;; esac; done <<< "$res"
 [ "$(grep -c '^PASS ' <<< "$res")" = 25 ] || bad "update: expected 25 legs: $(tail -5 <<< "$res")"
 
+# Why and how questions (fixtures/address-answer.ts): answered from the run's record, with no run.
+mkdir -p "$T/address-answer/home"
+res="$(HOME="$T/address-answer/home" bun "$ROOT/tests/min/fixtures/address-answer.ts" "$ROOT" "$T/address-answer" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "answer: ${l#PASS }" ;; FAIL\ *) bad "answer: ${l#FAIL }" ;; esac; done <<< "$res"
+[ "$(grep -c '^PASS ' <<< "$res")" = 11 ] || bad "answer: expected 11 legs: $(tail -5 <<< "$res")"
+
 # MERGED-IN (util/base_guard.ts mergedIn): the real engine on a pull request branch, started as `loki address` starts it. The branch adds multiply() with a test. Main
 # gains a file with a test, a CI file, a test setting and a dropped assertion, all of them holds when they are read as the run's own. mi <name> <main also changes calc.ts: 1 or 0>
 # <what the session does after its git merge> -> the receipt's verdict | own files | what holds it; MI_REC is the receipt.
@@ -1205,5 +1215,14 @@ MI_BRANCH='sed -i.bak -e "s/a + b/a - b/" -e "s:^}\$:} // done:" calc.ts; rm -f 
 mkdir -p "$T/home-held" "$T/held"
 res="$(HOME="$T/home-held" bun "$ROOT/tests/min/fixtures/contradicted-holds.ts" "$T/held" 2>&1)"
 [ "$(grep -c '^PASS ' <<<"$res")" = 3 ] && ! grep -q '^FAIL ' <<<"$res" && ok "contradicted holds: ranking follows the outside results, events give the receipt's kinds, a forged, swapped or broken record reads broken" || bad "contradicted holds: $res"
+
+# Connect many repositories at once (loki knowledge add on a company): the command's stand-in cases and the Hub routes behind it.
+mkdir -p "$T/connect-many/home" "$T/connect-hub/home"
+res="$(HOME="$T/connect-many/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/connect-many.ts" "$T/connect-many" 2>&1)"; rc=$?
+while IFS= read -r l; do case "$l" in OK\ *) ok "connect many: ${l#OK }" ;; NO\ *) bad "connect many: ${l#NO }" ;; esac; done <<< "$res"
+{ [ "$rc" = 0 ] && grep -q '^OK ' <<< "$res"; } || bad "connect many: the driver did not finish (rc $rc): $(tail -3 <<< "$res")"
+res="$(HOME="$T/connect-hub/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/connect-hub.ts" "$ROOT" "$T/connect-hub" 2>&1)"; rc=$?
+while IFS= read -r l; do case "$l" in PASS\ *) ok "connect on the Hub: ${l#PASS }" ;; FAIL\ *) bad "connect on the Hub: ${l#FAIL }" ;; esac; done <<< "$res"
+{ [ "$rc" = 0 ] && grep -q '^PASS ' <<< "$res"; } || bad "connect on the Hub: the driver did not finish (rc $rc): $(tail -3 <<< "$res")"
 
 finish
