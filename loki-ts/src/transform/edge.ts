@@ -96,17 +96,22 @@ export async function recordEdge(o: { old: string; port: number; out: string; si
   return recorded;
 }
 
+/** JSON.parse that does not round a large integer: two ids must not become one. A string is marked "s" and such a number "n", so neither is taken for the other. */
+const parse = (s: string): unknown =>
+  JSON.parse(s, ((_k: string, v: unknown, c?: { source?: string }) =>
+    typeof v === "string" ? `s${v}` : typeof v === "number" && !Number.isSafeInteger(v) && /^-?\d+$/.test(c?.source ?? "") ? `n${c!.source}` : v) as Parameters<typeof JSON.parse>[1]);
+
 /** The same value: JSON by its content (key order aside), everything else byte for byte. */
 function content(s: string): string {
   try {
-    return canonicalJson(JSON.parse(s));
+    return canonicalJson(parse(s));
   } catch {
     return s;
   }
 }
 
 const plain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const kind = (v: unknown): string => (v === null ? "null" : Array.isArray(v) ? "list" : typeof v);
+const kind = (v: unknown): string => (v === null ? "null" : Array.isArray(v) ? "list" : typeof v === "string" && v.startsWith("n") ? "number" : typeof v);
 
 /** Whether the new answer is the old one, given two answers of the old service. Where those two agree, the new one must agree with them. Where they do not, the
  *  field is still there with the same kind of value, and its name goes to `varied`. */
@@ -134,7 +139,7 @@ function sameAnswer(c: EdgeCase, answer: string): string[] | null {
   if (c.again === undefined) return null;
   try {
     const varied = new Set<string>();
-    return sameValue(JSON.parse(c.answer), JSON.parse(c.again), JSON.parse(answer), "", varied) ? [...varied] : null;
+    return sameValue(parse(c.answer), parse(c.again), parse(answer), "", varied) ? [...varied] : null;
   } catch {
     return null; // not JSON: there is no field to leave out
   }
