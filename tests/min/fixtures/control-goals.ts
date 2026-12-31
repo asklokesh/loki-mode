@@ -288,9 +288,11 @@ await leg("customer outcome uses exact goal identity and only renders a current 
   eq(early?.observation, "unavailable", "a window started before the reported repair cannot restore the target");
   const unconfirmed = withIncident({ ...miss, state: "awaiting_observation", repair });
   eq(unconfirmed?.observation, "unavailable", "a passing value cannot use an unresolved incident");
-  const waiting = goalOutcomeView({ ...raw, observation: "missed", measurement: { ...measurement, value: 1,
+  const missedRaw = { ...raw, observation: "missed", measurement: { ...measurement, value: 1,
     incident: { miss: measurement.record, miss_sha256: measurement.sha256, opened_at: at(1),
-      state: "awaiting_observation", repair: { ...repair, reported_at: at(0) } } } }, goal_sha256, NOW);
+      state: "awaiting_observation", repair: { ...repair, reported_at: at(0) } } } };
+  const waiting = goalOutcomeView(missedRaw, goal_sha256, NOW);
+  eq(goalOutcomeView(missedRaw, goal_sha256, NOW + 60_000)?.observation, "missed", "a miss at its expiry still reads missed");
   hasNot(one(incidentGoal(waiting)), "Target met in this window");
   has(one(incidentGoal(waiting)), "Operator repair reference recorded. Awaiting a qualifying independent window.");
   const priorRestored = { record: "ship-20261219T115540Z-000005", sha256: "7".repeat(64),
@@ -842,6 +844,9 @@ await leg("G8recovery dates the correction and holds until a fresh, exact signed
   has(met, "Independent observation confirmed local recovery");
   has(met, recovered.observation.measurement.incident.restored.admitted_at);
   has(met, "evidence applies to the rehearsal only");
+  const oldMiss = { ...missed, observation: { ...missed.observation, promotion_hold: "missed" as const } };
+  eq(gp.currentObservation(oldMiss, agreement, Date.parse(missed.observation.measurement.expires_at))?.observation, "missed",
+    "the owner view accepts an expired miss with its missed hold");
   const expired = summary(recovered, Date.parse(recovered.observation.measurement.expires_at));
   has(expired, "Current recovery is unconfirmed"); hasNot(expired, "Independent observation confirmed local recovery");
   const v = pending.observation, receipt = pending.receipt;
@@ -2687,12 +2692,20 @@ try {
       let stage: O = { ...missed, observation: { ...missed.observation, catalog_enrollment_org: "acme", correction: offer } };
       programs = [assigned]; writerRole = "owner";
       rehearsalRead = query => query.get("environment") === "staging" ? stage : writerFixture.terminal;
+      const current = stage, past = writerObservation(Date.now() - 3_600_000, true).missed;
+      stage = { ...past, observation: { ...past.observation, promotion_hold: "missed", catalog_enrollment_org: "acme",
+        correction: { ...offer, miss: past.observation.measurement.record } } };
       const { page, close } = await open("phone", "light", route, 'button:text-is("Review local targets")');
       try {
         const button = (name: string) => page.getByRole("button", { name, exact: true });
         const evidence = page.getByRole("region", { name: "Independent observation" });
         await button("Review local targets").press("Enter");
         await button("Review staging").press("Enter");
+        await evidence.getByText("The last window missed the target.").first().waitFor();
+        eq([await button("Review local correction").count(), await button("Download catalog enrollment").count()], [0, 0],
+          "an expired miss offers neither a correction nor a catalog enrollment");
+        stage = current;
+        await button("Refresh evidence").press("Enter");
         const download = async (name: string) => {
           const saving = page.waitForEvent("download");
           await button(name).press("Enter");
