@@ -353,7 +353,7 @@ type Alike = Need & { alike?: { key: string; label: string; size: number } };
 function AcceptGroup({ rows, onDone }: { rows: Alike[]; onDone: () => void }) {
   const [list, setList] = useState<Alike[] | null>(null), touch = useTouch();
   const { busy, said: msg, act } = useAct(onDone);
-  const yes = (): void => void act(async () => (await sendJson<{ say: string }>("POST", "/v1/needs/accept-group", { ids: list!.map((n) => n.id), shown: list!.map((n) => n.title), yes: true })).say).then((ok) => { if (ok) setList(null); });
+  const yes = (): void => void act(async () => (await sendJson<{ say: string }>("POST", "/v1/needs/accept-group", { ids: list!.map((n) => n.id), shown: list!.map((n) => n.title), seen: list!.map((n) => JSON.stringify([n.run?.source_id, n.run?.run_id, n.items.map((i) => [i.id, i.receipt_sha256 ?? ""]).sort()])), yes: true })).say).then((ok) => { if (ok) setList(null); });
   return (
     <>
       <Button small={!touch} onClick={() => setList(rows)}>Accept these {rows.length}</Button>

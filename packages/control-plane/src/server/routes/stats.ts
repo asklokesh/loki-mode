@@ -117,7 +117,7 @@ export function computeStats(db: Db, since: string | null, keep: (r: { sourceId:
   const all = db.select().from(runs).all().filter((r) => (!since || (r.startedAt !== null && r.startedAt >= since)) && keep(r)); // HUB FILTERS R2: keep is the view's repository, runner, person and model filter
   const by: Record<string, number> = {};
   let finished = 0, verified = 0, unchecked = 0, failed = 0, satisfied = 0, other = 0;
-  let mUsd = 0, mRuns = 0, pUsd = 0, pRuns = 0;
+  let mUsd = 0, mRuns = 0, pUsd = 0, pRuns = 0, pKnown = 0;
   for (const r of all) {
     if (r.endedAt) finished++;
     const verdict = r.verdict ? rowOf(r).word : null;
@@ -131,7 +131,7 @@ export function computeStats(db: Db, since: string | null, keep: (r: { sourceId:
       else if (k === "other") other++;
     }
     if (r.costUsd !== null) { mUsd += r.costUsd; mRuns++; }
-    else if (r.totalSessions > 0) { pUsd += r.partialUsd; pRuns++; }
+    else if (r.totalSessions > 0) { pRuns++; if (r.measuredSessions > 0) { pUsd += r.partialUsd; pKnown++; } }
   }
   // running now and waiting on a person are the Montrics measures of those names, over the runs this count keeps
   const mine = new Set(all.map((r) => `${r.sourceId}/${r.runId}`)), facts = factsOf(db, undefined, undefined, goals), always = { from: "1970-01-01T00:00:00.000Z", to: new Date(Date.parse(facts.now) + 1).toISOString() };
@@ -152,8 +152,8 @@ export function computeStats(db: Db, since: string | null, keep: (r: { sourceId:
     ...(versions.length > 1 ? { verified_rate_by_label_version: Object.fromEntries(versions.map((g) => [String(g.version), { finished: g.rows.length, verified_rate: rateOf(g.rows) }])) } : {}),
     breakdown: { verified, failed, already_satisfied: satisfied, other }, verified_unchecked: unchecked, keys_configured: receiptKeys.configured === true, ...(receiptKeys.reason ? { keys_reason: receiptKeys.reason } : {}),
     cost: {
-      measured_usd: mRuns ? r6(mUsd) : null, measured_runs: mRuns, partial_usd: pRuns ? r6(pUsd) : null, partial_runs: pRuns,
-      label: pRuns ? "partial" : mRuns ? "measured" : "not measured",
+      measured_usd: mRuns ? r6(mUsd) : null, measured_runs: mRuns, partial_usd: pKnown ? r6(pUsd) : null, partial_runs: pRuns,
+      label: pKnown || (pRuns && mRuns) ? "partial" : mRuns ? "measured" : "not measured",
     },
     receipts: { total, signed },
     rule: ruleOf(db, all),

@@ -228,6 +228,8 @@ export function runFilterQuery(q: Record<string, string | undefined>): RunFilter
   const since = v("since"), runner = v("runner");
   return { ...(q["full"] === "1" ? { full: true } : {}), ...(runner ? { runner, localId: readRunnerBaseId(process.env) } : {}), ...(v("actor") ? { actor: v("actor") } : {}), ...(v("model") ? { model: v("model") } : {}), ...(since && Number.isFinite(Date.parse(since)) ? { since: new Date(since).toISOString() } : {}) };
 }
+/** A time bound in the form stored times have (UTC, ISO), since they are compared as text. What does not parse stays as it was. */
+export const utcText = (t: string): string => (Number.isFinite(Date.parse(t)) ? new Date(t).toISOString() : t);
 /** HUB FILTERS R2: the runs a filter keeps, as "source\0run" keys, for a route that filters rows in memory (stats, outcomes, causes); null when no
  *  filter is set (keep every row). The same rule as the run and work lists (runFilterSql), so every view filters a runner or a person the same way. */
 export function runKeysMatching(db: Db, f: RunFilter): Set<string> | null {
@@ -395,8 +397,8 @@ export function listRuns(db: Db, q: ListQuery) {
     verdictFilter(q.verdict),
     q.repo ? eq(runs.originRepo, q.repo) : undefined,
     q.group_id ? eq(runs.groupId, q.group_id) : undefined,
-    q.since ? gte(runs.startedAt, q.since) : undefined,
-    q.until ? lt(runs.startedAt, q.until) : undefined,
+    q.since ? gte(runs.startedAt, utcText(q.since)) : undefined,
+    q.until ? lt(runs.startedAt, utcText(q.until)) : undefined,
     q.view ? within(q.view, runs.orgId, runs.originRepo) : undefined,
     runFilterSql({ runner: q.runner, actor: q.actor, model: q.model, localId: q.localId }),
     readableRuns(db.$client, runs.sourceId, runs.runId),

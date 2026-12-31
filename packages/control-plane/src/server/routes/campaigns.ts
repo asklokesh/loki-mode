@@ -180,11 +180,12 @@ function reconcile(sqlite: Database, c: Camp, now: string): void {
 /** Cancel the campaign's queue items that are queued and not leased. back: return them to pending (pause); else cancelled (stop). running: also
  *  cancel leased ones (stop --cancel-running); their workers learn at the next heartbeat (409) and stop the run. Returns how many were cancelled. */
 function pull(sqlite: Database, c: Camp, now: string, how: { back: boolean; running: boolean }): number {
-  const rows = sqlite.query(`select ci.seq, ci.queue_item_id, q.state qstate from campaign_items ci join queue_items q on q.id = ci.queue_item_id
-    where ci.campaign_id = ? and ci.state = 'queued' limit 1000`).all(c.id) as { seq: number; queue_item_id: string; qstate: string }[];
+  const rows = sqlite.query(`select ci.seq, ci.queue_item_id, q.state qstate, q.held_reason held from campaign_items ci join queue_items q on q.id = ci.queue_item_id
+    where ci.campaign_id = ? and ci.state = 'queued' limit 1000`).all(c.id) as { seq: number; queue_item_id: string; qstate: string; held: string | null }[];
   let n = 0;
   for (const r of rows) {
     if (r.qstate !== "queued" && !(how.running && r.qstate === "leased")) continue;
+    if (how.back && r.held !== null) continue; // a pause keeps a held item held: a fresh one after resume would run without the hold
     if (cancel(sqlite, r.queue_item_id, { now: new Date(now) }).status !== 200) continue;
     n++;
     if (how.back && r.qstate === "queued") sqlite.query("update campaign_items set state = 'pending', queue_item_id = null, updated_at = ? where campaign_id = ? and seq = ?").run(now, c.id, r.seq);
@@ -321,7 +322,7 @@ export function campaignStatus(sqlite: Database, id: string, q: { failed_cursor?
     where ci.campaign_id = ? and ci.state in ('done', 'failed') and ch.verdict in (${wIn}) order by ci.seq limit 20 offset ?`).all(id, ...WAITING_VERDICTS, wOff);
   const roll = sqlite.query(`select count(*) finished, count(ch.change_id) known, sum(case when ch.change_id is not null and ch.cost_usd is null then 1 else 0 end) unpriced,
     sum(ch.cost_usd) usd, sum(coalesce(ch.partial_usd, 0)) partial, sum(coalesce(ch.tampered, 0)) tampered, count(ch.pr_url) prs,
-    sum(coalesce(ch.input_tokens, 0) + coalesce(ch.output_tokens, 0)) tokens
+    sum(coalesce(ch.input_tokens, 0) + coalesce(ch.output_tokens, 0) + coalesce(ch.cache_read_tokens, 0) + coalesce(ch.cache_creation_tokens, 0)) tokens
     from campaign_items ci left join changes ch on ch.change_id = ci.change_id where ci.campaign_id = ? and ci.state in ('done', 'failed')`).get(id) as
     { finished: number; known: number; unpriced: number | null; usd: number | null; partial: number | null; tampered: number | null; prs: number; tokens: number | null };
   const verdicts: Record<string, number> = {};

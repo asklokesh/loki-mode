@@ -2098,6 +2098,8 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
       ...(o.org !== undefined ? ["org_id = ?"] : []),
       ...(hasTable(sqlite, "stops") ? [NOT_STOPPED] : []), // a stopped scope hands out nothing, also what is queued after the stop
       ...(hasEndings(sqlite) ? ["held_reason is null"] : []), // a held item waits for a person and is never leased
+      // an item handed back after its campaign was stopped or paused does not run again while the campaign is
+      ...(hasTable(sqlite, "campaign_items") ? ["not exists (select 1 from campaign_items ci join campaigns c on c.id = ci.campaign_id where ci.queue_item_id = queue_items.id and ci.state = 'queued' and c.state in ('stopped', 'paused'))"] : []),
       ...(scoped ? ["id = ? and ref = ? and trace_id = ? and attempts = 0 and lease_epoch = 0 and lease_owner is null and lease_actor is null and leased_at is null and lease_token_sha256 is null and lease_expires_at is null and held_cause is null and result is null and finished_at is null and last_error is null",
         "not exists (select 1 from actions where org_id=queue_items.org_id and target=queue_items.id and (kind in ('queue.lease','queue.hold','queue.complete') or (kind like 'goal.%' and kind not in ('goal.paired_reserved','goal.receiver_scope'))))"] :
         [`not ${RETAINED_GOAL}`]),

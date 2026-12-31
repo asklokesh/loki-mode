@@ -955,6 +955,8 @@ export function mount(ctx: RouteCtx): void {
     return c.json({ ...result, proposal_id: p.id, work_id: p.item_id, card_sha256: feedbackCard(p, org) });
   });
 
+  // With the queue off a start takes a while and the proposal reads as proposed until it has begun, so it takes one decision at a time.
+  const deciding = new Set<string>();
   ctx.app.post("/v1/proposals/:id/decide", async (c) => {
     const org = orgNow(), no = off(c, org);
     if (no) return no;
@@ -967,6 +969,7 @@ export function mount(ctx: RouteCtx): void {
     const id = c.req.param("id");
     const p = sqlite.query("select * from proposals where id = ? and org_id = ?").get(id, org) as PRow | null;
     if (!p) return c.json({ error: "No such proposal.", code: "not_found" }, 404);
+    if (deciding.has(id)) return c.json({ error: "This proposal is being decided now. Read it again in a moment.", code: "changed" }, 409);
     if (p.kind === "feedback" && repeatedName(text) !== null)
       return c.json({ error: "Use each proposal decision field only once.", code: "bad_body" }, 400);
     if (p.kind === "feedback" && (!a || isAgentActor(a) || !deliveryRole().act || !p.repo || tenantOf(db, p.repo) !== org ||
@@ -1115,35 +1118,38 @@ export function mount(ctx: RouteCtx): void {
     if (b.yes !== true) return answer(c, org, "Nothing was started. Read the text and the expected cost, then confirm.", { brief, seen, expected: expectedFor(db, org, repo, brief).text,
       ...(p.kind === "feedback" ? { feedback_card_sha256: feedbackCard(p, org) } : {}) });
     if (b.seen !== seen) return wrong("The text of this proposal is not the one you were shown. Read it again, then confirm.", "changed");
-    if (repair && one && p.repo) {
-      const done = startRepair(db, { dir: repair.dir, org, repo: p.repo, change: one.change, live: repair.live, extra: repair.extra, by: { key: personKey(a), label: actorLabel() }, env: process.env, queue: !!ctx.queue });
-      const late = await done.begun;
-      if (!done.ok || late) return wrong(late?.say ?? done.say, "not_started");
-      const last = sqlite.query("select detail from actions where kind = 'delivery.repair' and result = 'ok' and lower(target) = lower(?) and org_id = ? order by id desc limit 1").get(`${p.repo}#${one.change}`, org) as { detail: string | null } | null;
-      let item: string | null = null;
-      try { item = (JSON.parse(last?.detail ?? "{}") as { item?: string | null }).item ?? null; } catch { /* a cut row names no item */ }
-      set("accepted", p.repo, item);
-      act("proposal.accept", id, org, { work: item });
-      const by = signsAs();
-      const not = by === null ? "The incident line was not written: your sign-in name cannot be written in the signed record." : await incidentLine(ctx, { org, repo: p.repo, change: one.change, by, dir: repair.dir, origin: new URL(c.req.url).origin });
-      return answer(c, org, [done.say, not].filter(Boolean).join(" "));
-    }
-    const claim = p.kind === "feedback" ? { current: () => current() && feedbackCurrent(), accept: (item: string) => {
-      set("accepted", repo, item);
-      const queued = sqlite.query("select trace_id, change_id from queue_items where id=? and org_id=? and lower(repo)=lower(?)").get(item, org, repo) as { trace_id: string | null; change_id: string | null } | null;
-      if (!queued?.trace_id || !queued.change_id || !/^[a-f0-9]{32}$/.test(queued.trace_id)) throw new Error("Feedback queue trace is unavailable");
-      recordAction(sqlite, { kind: "proposal.accept", target: id, result: "ok", org,
-        detail: JSON.stringify({ work: item, seen, repo: repo.toLowerCase(), brief_sha256: hash(brief), queue_trace: queued.trace_id, change_id: queued.change_id, trace_id: traceOfAct(undefined, id) }) });
-    } } : undefined;
-    const q = startBrief(sqlite, !!ctx.queue, { brief, repo, via: `signal:${id}` }, claim);
-    if (q.status >= 300) return c.json(q.body, q.status as 400);
-    const late = await q.begun;
-    if (late) return wrong(late, "not_started");
-    if (!claim) {
-      const item = (q.body as { item?: { id?: string } }).item?.id ?? null;
-      set("accepted", repo, item);
-      act("proposal.accept", id, org, { work: item });
-    }
-    return answer(c, org, ctx.queue ? "Accepted. The work is queued." : "Accepted. The work runs on the computer that runs this Hub.");
+    deciding.add(id);
+    try {
+      if (repair && one && p.repo) {
+        const done = startRepair(db, { dir: repair.dir, org, repo: p.repo, change: one.change, live: repair.live, extra: repair.extra, by: { key: personKey(a), label: actorLabel() }, env: process.env, queue: !!ctx.queue });
+        const late = await done.begun;
+        if (!done.ok || late) return wrong(late?.say ?? done.say, "not_started");
+        const last = sqlite.query("select detail from actions where kind = 'delivery.repair' and result = 'ok' and lower(target) = lower(?) and org_id = ? order by id desc limit 1").get(`${p.repo}#${one.change}`, org) as { detail: string | null } | null;
+        let item: string | null = null;
+        try { item = (JSON.parse(last?.detail ?? "{}") as { item?: string | null }).item ?? null; } catch { /* a cut row names no item */ }
+        set("accepted", p.repo, item);
+        act("proposal.accept", id, org, { work: item });
+        const by = signsAs();
+        const not = by === null ? "The incident line was not written: your sign-in name cannot be written in the signed record." : await incidentLine(ctx, { org, repo: p.repo, change: one.change, by, dir: repair.dir, origin: new URL(c.req.url).origin });
+        return answer(c, org, [done.say, not].filter(Boolean).join(" "));
+      }
+      const claim = p.kind === "feedback" ? { current: () => current() && feedbackCurrent(), accept: (item: string) => {
+        set("accepted", repo, item);
+        const queued = sqlite.query("select trace_id, change_id from queue_items where id=? and org_id=? and lower(repo)=lower(?)").get(item, org, repo) as { trace_id: string | null; change_id: string | null } | null;
+        if (!queued?.trace_id || !queued.change_id || !/^[a-f0-9]{32}$/.test(queued.trace_id)) throw new Error("Feedback queue trace is unavailable");
+        recordAction(sqlite, { kind: "proposal.accept", target: id, result: "ok", org,
+          detail: JSON.stringify({ work: item, seen, repo: repo.toLowerCase(), brief_sha256: hash(brief), queue_trace: queued.trace_id, change_id: queued.change_id, trace_id: traceOfAct(undefined, id) }) });
+      } } : undefined;
+      const q = startBrief(sqlite, !!ctx.queue, { brief, repo, via: `signal:${id}` }, claim);
+      if (q.status >= 300) return c.json(q.body, q.status as 400);
+      const late = await q.begun;
+      if (late) return wrong(late, "not_started");
+      if (!claim) {
+        const item = (q.body as { item?: { id?: string } }).item?.id ?? null;
+        set("accepted", repo, item);
+        act("proposal.accept", id, org, { work: item });
+      }
+      return answer(c, org, ctx.queue ? "Accepted. The work is queued." : "Accepted. The work runs on the computer that runs this Hub.");
+    } finally { deciding.delete(id); }
   });
 }
