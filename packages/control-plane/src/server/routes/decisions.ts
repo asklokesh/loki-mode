@@ -14,8 +14,15 @@
 // ready acts only on the commit the receipt sealed: the pull request head must be the receipt's head_sha, or this run's own Wall child of it (the
 // commit seal publishes after it computes head_sha, checked by the engine's own wallChild rule against the receipt's wall.files). A later push by
 // anyone else emits no receipt.sealed, so without this check the decisions would stay current and be applied to code the receipt never covered.
+// Challenges of a goal's outcome readings (same access as the goal's page: this machine, its owner):
+//   GET  /v1/goals/:id/challenges             the readings that can be challenged, each challenge with its state, and the proposals from misses
+//   POST /v1/goals/:id/challenges             { record, sha256, reason, resolver }: that reading is disputed until resolver settles it
+//   POST /v1/goals/:id/challenges/:n/resolve  { resolution: "upheld" | "rejected" | "withdrawn", reason }
+//   POST /v1/goals/:id/runbook-proposals/:miss/decide  { decision: "accept" | "decline", note? } (runbook_proposals.ts)
+// A challenge never alters a reading, its verdict or anything that reads them: it is a separate row beside it (actions table).
 // Storage: tables run_decisions and run_ready (migration 0015, declared in schema.ts too), read and written through the raw SQLite handle.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -49,6 +56,8 @@ import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
 import { runHold } from "./stations.ts";
 import { pieceFor } from "./work.ts";
+import { askStatus, goalCheckouts, goalOutcomeView, statusReader, type Answer } from "./programs.ts";
+import { decideProposal, missOf, noteMiss, proposalsOf } from "../runbook_proposals.ts";
 
 export { headCovered, sealedHeadOf };
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -121,6 +130,8 @@ export interface DecisionDeps {
   /** The loki binary the publish route runs (default ctx.startBin, else "loki" on PATH). */
   bin?: string;
   now?: () => Date;
+  /** Reads a goal folder's status for the challenge routes (default: askStatus with ctx.startBin). */
+  goalStatus?: (dir: string) => Promise<Answer>;
   /** The publish route's runner: argv in the run's checkout, exit code and output back. Absent: runCollect (spawn.ts), which runs the real binary. */
   publish?: (argv: string[], cwd: string) => Promise<{ exit: number | null; stdout: string; stderr: string }>;
 }
@@ -275,6 +286,41 @@ function keptSealedHead(db: Db, source: string, run: string, receiptSha: string)
     if (file) writeFileSync(join(dir, "receipt.json"), readFileSync(file));
     return sealedHeadOf(tmp, run, receiptSha);
   } catch { return { error: "the run's receipt.json cannot be read" }; } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
+export const RESOLUTIONS = ["upheld", "rejected", "withdrawn"] as const;
+export type Resolution = (typeof RESOLUTIONS)[number];
+const CHALLENGE = "goal.challenge", RESOLVED = "goal.challenge_resolved", DETAIL_MAX = 1_900; // the actions writer clips at 2,000
+/** One reading a person can dispute: the current window, the window that opened the miss, or the first window after a replacement. */
+export interface ReadingRef { record: string; sha256: string; which: "current" | "miss" | "first_after_replacement" }
+export function readingsOf(view: Record<string, unknown> | null): ReadingRef[] {
+  const obj = (v: unknown) => (v && typeof v === "object" ? v as Record<string, unknown> : null);
+  const m = obj(view?.measurement), incident = obj(m?.incident), first = obj(obj(view?.replacement)?.first_window);
+  const out: ReadingRef[] = [];
+  const add = (record: unknown, sha: unknown, which: ReadingRef["which"]) => {
+    if (typeof record === "string" && typeof sha === "string" && !out.some(r => r.record === record && r.sha256 === sha)) out.push({ record, sha256: sha, which });
+  };
+  add(m?.record, m?.sha256, "current");
+  add(incident?.miss, incident?.miss_sha256, "miss");
+  add(first?.record, first?.sha256, "first_after_replacement");
+  return out;
+}
+
+export interface Challenge {
+  id: number; record: string; sha256: string; reason: string; by: string; at: string; resolver: string;
+  state: "open" | Resolution; resolved_by: string | null; resolved_at: string | null; resolution_reason: string | null;
+}
+export function challengesOf(sql: Database, target: string): Challenge[] {
+  const read = (kind: string) => sql.query("select id, ts, result, detail from actions where kind = ? and target = ? order by id")
+    .all(kind, target) as { id: number; ts: string; result: string; detail: string | null }[];
+  const parse = (d: string | null): Record<string, string> => { try { return JSON.parse(d ?? "") as Record<string, string>; } catch { return {}; } };
+  const resolved = read(RESOLVED);
+  return read(CHALLENGE).map((r) => {
+    const c = parse(r.detail), done = resolved.find(x => x.result === String(r.id)), said = done ? parse(done.detail) : null;
+    const state = !done ? "open" as const : (RESOLUTIONS as readonly string[]).includes(said?.resolution ?? "") ? said!.resolution as Resolution : "open" as const;
+    return { id: Number(r.id), record: c.record ?? "", sha256: c.sha256 ?? "", reason: c.reason ?? "not known", by: c.by ?? "not known", at: r.ts, resolver: c.resolver ?? "not known",
+      state, resolved_by: said?.by ?? null, resolved_at: done?.ts ?? null, resolution_reason: said?.reason ?? null };
+  });
 }
 
 export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void {
@@ -475,6 +521,103 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
       if (row.decision === "not_fair" && (!existing || (row.actor === who && row.note === note))) Object.assign(body, noSendBack ? { no_send_back: `${noSendBack}.` } : { retry: retryPayload(k.source, k.run, it, row.note) });
       return done(200, existing ? "unchanged" : "ok", body, `${decision} item ${it.id} (${it.kind.slice(0, 80)}) receipt ${v.receipt.slice(0, 12)}`);
     }).immediate();
+  });
+
+  // Challenges. A goal's readings come from its own folder on this machine, never from the caller.
+  const goals = statusReader(deps.goalStatus ?? ((dir) => askStatus(ctx.startBin ?? "loki", dir)));
+  /** The goal page's own access: this machine, this Hub's origin, the owner. */
+  const goalRefusal = (c: Context): Response | null => {
+    if (!ctx.peerIsLoopback(c)) return c.json({ error: "Goals are read from the folders on the machine that serves the Hub, so open the Hub there.", code: "loopback_only" }, 403);
+    if (!sameOrigin(c)) return c.json({ error: "origin not allowed", code: "origin_not_allowed" }, 403);
+    const a = currentActor();
+    return a && a.kind !== "owner" ? c.json({ error: "Only the owner of this machine may open a goal here.", code: "owner_only" }, 403) : null;
+  };
+  /** Where the goal is kept, and the key its rows are kept under. The folder is part of the key: two checkouts can hold the same goal text. */
+  const goalHome = (c: Context): { id: string; dir: string; target: string } | Response => {
+    const id = c.req.param("id") ?? "", repo = c.req.query("repo");
+    const hits = /^[0-9a-f]{16}$/.test(id) ? goalCheckouts(db, ctx.repoDir).filter(x => (!repo || x.name === repo || x.own === repo) && existsSync(join(x.dir, ".loki", "milestones", `${id}.json`))) : [];
+    if (!hits.length) return c.json({ error: "goal not found", code: "goal_not_found" }, 404);
+    if (hits.length > 1) return c.json({ error: "More than one repository holds this goal. Name one.", code: "repo_needed" }, 409);
+    return { id, dir: hits[0]!.dir, target: `goal:${id}:${createHash("sha256").update(hits[0]!.dir).digest("hex").slice(0, 16)}` };
+  };
+  /** The goal's outcome as its folder reports it now; null when it cannot be read. */
+  const goalReading = async (home: { id: string; dir: string }): Promise<Record<string, unknown> | null> => {
+    const a = await goals.read(home.dir);
+    if (!a || !("program" in a) || a.program?.program_id !== home.id) return null;
+    const p = a.program as { goal_sha256?: unknown; ledger?: { outcome?: unknown } };
+    return typeof p.goal_sha256 === "string" ? goalOutcomeView(p.ledger?.outcome, p.goal_sha256) : null;
+  };
+  const goalBody = (target: string, view: Record<string, unknown> | null) => {
+    const readings = view ? readingsOf(view) : [];
+    // reading_shown null: the goal could not be read, so whether that reading is still shown is not known
+    const challenges = challengesOf(sql, target).map(x => ({ ...x, reading_shown: view ? readings.some(r => r.record === x.record && r.sha256 === x.sha256) : null }));
+    return { outcome_read: view ? "read" : "not available", readings, disputed: challenges.some(x => x.state === "open"), challenges, proposals: proposalsOf(sql, target) };
+  };
+  act.get("/v1/goals/:id/challenges", async (c) => {
+    const no = goalRefusal(c); if (no) return no;
+    const home = goalHome(c); if (home instanceof Response) return home;
+    const view = await goalReading(home);
+    noteMiss(sql, home.target, missOf(view));
+    c.header("Cache-Control", "no-store");
+    return c.json(goalBody(home.target, view));
+  });
+  /** A write by a person on a goal: the page's access, the write guard, then the right to decide. */
+  const goalWrite = async (c: Context): Promise<{ home: { id: string; dir: string; target: string }; b: Record<string, unknown>; who: string } | Response> => {
+    const no = goalRefusal(c) ?? writeRefusal(c); if (no) return no;
+    const home = goalHome(c); if (home instanceof Response) return home;
+    const right = actRefusal(db, "approve", home.target); if (right) return c.json(right.body, right.status);
+    const b = await readBody(c); if (b instanceof Response) return b;
+    const caller = currentActor(), named = !caller || caller.kind === "owner" ? stopOrderOf(b) : null;
+    return { home, b, who: named ? `${named.by} (${named.from})` : actorLabel() };
+  };
+  const words = (v: unknown): string | null => (typeof v === "string" && v.length <= MAX_NOTE && clean(v, MAX_NOTE) ? clean(v, MAX_NOTE) : null);
+
+  act.post("/v1/goals/:id/challenges", async (c) => {
+    const w = await goalWrite(c); if (w instanceof Response) return w;
+    const { home, b, who } = w, reason = words(b.reason), resolver = words(b.resolver);
+    if (!reason || !resolver || typeof b.record !== "string" || typeof b.sha256 !== "string")
+      return c.json({ error: `record, sha256, reason and resolver are needed; reason and resolver are at most ${MAX_NOTE} characters`, code: "invalid_challenge" }, 400);
+    const view = await goalReading(home);
+    if (!view) return c.json({ error: "This goal's outcome cannot be read now, so nothing was recorded.", code: "reading_unavailable" }, 503);
+    noteMiss(sql, home.target, missOf(view));
+    if (!readingsOf(view).some(r => r.record === b.record && r.sha256 === b.sha256))
+      return c.json({ error: "That reading is not one this goal shows now. Refresh and challenge again.", code: "reading_changed" }, 409);
+    const detail = JSON.stringify({ record: b.record, sha256: b.sha256, reason, resolver, by: who });
+    if (detail.length > DETAIL_MAX) return c.json({ error: "The reason is too long to keep whole. Shorten it.", code: "body_too_large" }, 413);
+    return sql.transaction(() => {
+      const open = challengesOf(sql, home.target).find(x => x.state === "open" && x.record === b.record && x.sha256 === b.sha256);
+      if (open && !(open.by === who && open.reason === reason && open.resolver === resolver))
+        return c.json({ error: "That reading already has an open challenge.", code: "already_open", challenge: open.id }, 409);
+      if (!open) recordAction(sql, { kind: CHALLENGE, target: home.target, result: "open", detail });
+      return c.json({ ok: true, existing: !!open, ...goalBody(home.target, view) });
+    }).immediate();
+  });
+
+  act.post("/v1/goals/:id/challenges/:challenge/resolve", async (c) => {
+    const w = await goalWrite(c); if (w instanceof Response) return w;
+    const { home, b, who } = w, reason = words(b.reason), resolution = b.resolution;
+    if (!reason || typeof resolution !== "string" || !(RESOLUTIONS as readonly string[]).includes(resolution))
+      return c.json({ error: `resolution must be one of ${RESOLUTIONS.join(", ")}, with a reason of at most ${MAX_NOTE} characters`, code: "invalid_resolution" }, 400);
+    const detail = JSON.stringify({ resolution, reason, by: who });
+    if (detail.length > DETAIL_MAX) return c.json({ error: "The reason is too long to keep whole. Shorten it.", code: "body_too_large" }, 413);
+    return sql.transaction(() => {
+      const found = challengesOf(sql, home.target).find(x => String(x.id) === c.req.param("challenge"));
+      if (!found) return c.json({ error: "challenge not found", code: "challenge_not_found" }, 404);
+      if (found.state !== "open") return found.state === resolution ? c.json({ ok: true, existing: true, challenge: found }) : c.json({ error: "That challenge is already resolved.", code: "already_resolved", challenge: found }, 409);
+      recordAction(sql, { kind: RESOLVED, target: home.target, result: String(found.id), detail });
+      return c.json({ ok: true, existing: false, challenge: challengesOf(sql, home.target).find(x => x.id === found.id) });
+    }).immediate();
+  });
+
+  act.post("/v1/goals/:id/runbook-proposals/:miss/decide", async (c) => {
+    const w = await goalWrite(c); if (w instanceof Response) return w;
+    const { home, b, who } = w, decision = b.decision, note = b.note === undefined || b.note === null ? null : words(b.note);
+    if ((decision !== "accept" && decision !== "decline") || (b.note && !note) || JSON.stringify({ decision, note, by: who }).length > DETAIL_MAX)
+      return c.json({ error: `decision must be accept or decline; a note is at most ${MAX_NOTE} characters`, code: "invalid_decision" }, 400);
+    const r = decideProposal(sql, home.target, c.req.param("miss") ?? "", decision, note, who);
+    if (!r) return c.json({ error: "proposal not found", code: "proposal_not_found" }, 404);
+    if (r.conflict) return c.json({ error: "That proposal is already decided.", code: "already_decided", proposal: r.proposal }, 409);
+    return c.json({ ok: true, proposal: r.proposal, say: "Recorded. No file or system was changed." });
   });
 
   // publish: a finished, sealed run whose pull request was not opened is published by the installed loki (PUBLISH_ARGV in spawn.ts, the one
