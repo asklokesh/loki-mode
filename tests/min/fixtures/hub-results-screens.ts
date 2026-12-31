@@ -37,12 +37,15 @@ const ask = async (path: string, tok: string, method = "GET"): Promise<{ status:
   return { status: r.status, text: await r.text() };
 };
 
+// closed to every token on purpose by #1266, whatever their rights row says (auth.ts)
+const OWNER_ONLY = ["POST /v1/learning/lessons/:id/replay", "POST /v1/learning/lessons/:id/keep", "PUT /v1/montrics/cost-limit", "DELETE /v1/montrics/cost-limit", "GET /v1/holes/drift"];
 await leg("each new rights row is declared with its scope or closed to tokens, and refuses a narrower token", async () => {
   for (const [method, pattern, scope] of RIGHTS.flatMap((r) => r.routes)) {
     const path = pattern.replace(/:[a-z]+/g, "x");
     const need = requiredScope(method, path);
-    eq([scope, null, "machine"].includes(need), true, `${method} ${pattern}`); // null or "machine": no token reaches it, whatever the row says (auth.ts)
-    if (need !== scope) eq((await ask(path, admin, method)).status, 403, `${method} ${pattern} closed to an admin's token too`);
+    const closed = OWNER_ONLY.includes(`${method} ${pattern}`);
+    eq(closed ? need === "machine" : [scope, null].includes(need), true, `${method} ${pattern}`); // null: auth.ts does not gather this row yet, so no token reaches it
+    if (closed) eq((await ask(path, admin, method)).status, 403, `${method} ${pattern} closed to an admin's token too`);
     eq((await ask(path, scope === "runs:read" ? noRead : readOnly, method)).status, 403, `${method} ${pattern} narrower`);
   }
 });

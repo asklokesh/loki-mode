@@ -1,9 +1,9 @@
 // The service record: for each deploy target, who owns it, what it may cost and what it costs now, its availability target, its recovery plan, its
 // review date, from the repository's own policy file, and the last reading of each declared number from this machine's ship record. serviceReviewNeeds gives the Needs you card for a review that is due. Nothing here writes anywhere.
 // New file: routes/service.ts is the Hub's own service and no module answers for the services an organisation runs.
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
 import { recordDir } from "../../../../loki-ts/src/util/repo_record.ts";
 import { healthUrl, installedUrl, liveUrl } from "../../../../loki-ts/src/ship/after_deploy.ts";
@@ -53,18 +53,21 @@ export function reposSeen<R extends Repo>(db: Db, repos: readonly R[], reader: A
 }
 
 /** Reading a policy starts git, and Needs you and Work ask on every load: a main checkout's targets are kept while its git config and every file that
- *  may be its policy are the same; so is a folder in no repository at all. A linked worktree, or a folder below a checkout's root, is asked every time. */
+ *  may be its policy are the same; so is a folder in no repository at all. A linked worktree, a folder below a checkout's root, or a read that failed,
+ *  is asked again every time. */
 const inGit = (dir: string): boolean => existsSync(join(dir, ".git")) || (dirname(dir) !== dir && inGit(dirname(dir)));
 const targetsHeld = new Map<string, { mark: string; targets: TargetSpec[] | null }>();
-function targetsOf(dir: string): TargetSpec[] | null {
+function targetsOf(folder: string): TargetSpec[] | null {
+  let dir = folder;
+  try { dir = realpathSync(folder); } catch { /* a folder that is gone is asked as named */ }
   const stamp = (file: string): string => { try { const s = statSync(file); return `${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return ""; } };
   const global = process.env.LOKI_DATA_DIR || join(homedir(), ".loki"), config = stamp(join(dir, ".git", "config"));
-  const keep = !!config || !inGit(resolve(dir));
+  const keep = !!config || !inGit(dir);
   const mark = [config, global, ...[join(dir, ".loki"), global].flatMap((d) => [stamp(join(d, "policies.json")), stamp(join(d, "policies.yaml"))])].join(" ");
   const held = targetsHeld.get(dir);
   if (keep && held?.mark === mark) return held.targets;
   let targets: TargetSpec[] | null;
-  try { targets = productionPolicy(dir).targets; } catch { targets = null; }
+  try { targets = productionPolicy(dir).targets; } catch { return null; }
   if (keep) targetsHeld.set(dir, { mark, targets });
   return targets;
 }
