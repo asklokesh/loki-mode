@@ -26,7 +26,7 @@ import { covers, heldTo, within, type View } from "../../db/company.ts";
 import { AUTHORITY_ACTOR, orgRepos, ownerOrg, startRight, tenantOf, type ScopedActor } from "../../db/tenancy.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
-import { displayLabel, holdClassOf, WORDS_PR_NEXT } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
+import { displayLabel, holdClassOf, isSignIn, WORDS_PR_NEXT } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { readResult } from "../integrity.ts";
 import { answerStands } from "../answers.ts";
 import { appsDir, childEnv } from "../spawn.ts";
@@ -144,11 +144,11 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
   if (v.startsWith("SPEC_CONFLICT")) return { bucket: "needs", waiting: { on: "answer", why: "Loki has one question for you." } };
   if (a.hasPr && a.pr === "merged") return { bucket: "delivered", waiting: null };
   if (a.hasPr && a.pr === "closed") return { bucket: "history", waiting: null };
-  if (a.distrusted && who === "you" && a.outcome?.command !== SIGN_IN_COMMAND) return { bucket: "needs", waiting: { on: "check", why: DISTRUSTED_SAY } };
+  if (a.distrusted && who === "you" && !isSignIn(a.outcome?.command)) return { bucket: "needs", waiting: { on: "check", why: DISTRUSTED_SAY } };
   if (who === "you" && a.hasPr) return { bucket: "needs", waiting: { on: "review", why: a.pr ? (a.checks && (a.checks.red.length || a.checks.running.length) ? checkSay(a.checks) : "Review and merge the pull request.") : "The Hub has not read its pull request from GitHub yet. Look at it there to see whether it still needs you." } };
   const asks = a.outcome?.asks_host as { name?: unknown; host?: unknown } | undefined;
   if (typeof asks?.host === "string") return { bucket: "needs", waiting: { on: "start_again", why: `${String(asks.name)} can go on with it once a person says yes to sending the code to ${asks.host}.` } };
-  if (a.outcome?.command === SIGN_IN_COMMAND) return { bucket: "needs", waiting: { on: "start_again", why: "Your AI provider did not take the sign-in. Sign in again or add credit, then start it again." } };
+  if (isSignIn(a.outcome?.command)) return { bucket: "needs", waiting: { on: "start_again", why: "Your AI provider did not take the sign-in. Sign in again or add credit, then start it again." } };
   if (who === "you") return { bucket: "needs", waiting: { on: "decide", why: "The run left items that need a decision." } };
   if (who === "loki" && a.words && a.hasPr && !String(a.outcome?.command ?? "").startsWith("loki start --resume")) return { bucket: "needs", waiting: a.distrusted ? { on: "check", why: DISTRUSTED_SAY } : { on: "start_again", why: `${WORDS_PR_NEXT}.` } };
   if (who === "loki") return { bucket: "needs", waiting: { on: "start_again", why: LOKIS_TURN } };
@@ -162,8 +162,6 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
 
 /** Said of work Loki can go on with. A run whose own next step says another run would not help is told by that step instead (listWork). */
 const LOKIS_TURN = "Loki's turn. Start it again; it works on what is left.";
-/** The command the engine names when the AI provider refused the sign-in (hold_labels.ts nextOfRun): only a person can take it. */
-export const SIGN_IN_COMMAND = "claude auth login";
 /** One thing a goal waits for. kind question: asked in words (a part's question carries its run); approval: lines Loki proposes to drop; hold: a stop that needs a person elsewhere. */
 export interface GoalWait { id: string; kind: "question" | "approval" | "hold" | "plan" | "outcome"; why: string; asked: string | null; run_id: string | null; lines: string[]; /** when it asked; null when only the run it belongs to can say, or nothing does */ since: string | null }
 const goalText = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);
@@ -226,7 +224,7 @@ export function afterQueue(lines: ResultLines | null, q: QueueEnd | null): Resul
 
 /** The run's own lines once a person marked it as not trusted: written before that, they may still say to merge it. The turn of a run Loki starts again stays Loki's. Pure. */
 export const afterMark = (lines: ResultLines | null, distrusted: boolean): ResultLines | null =>
-  !lines || !distrusted || lines.who !== "you" || lines.command === SIGN_IN_COMMAND ? lines : { ...lines, next: DISTRUSTED_SAY.replace(/\.$/, ""), command: null, nothing: false };
+  !lines || !distrusted || lines.who !== "you" || isSignIn(lines.command) ? lines : { ...lines, next: DISTRUSTED_SAY.replace(/\.$/, ""), command: null, nothing: false };
 
 /** What can work when nobody can start the run again from this Hub (gone: cannotStartAgain), with no final full stop. Pure. */
 export const goneNext = (gone: string): string =>

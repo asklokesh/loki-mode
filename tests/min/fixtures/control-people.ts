@@ -329,12 +329,18 @@ await leg("every failure a browser meets is a redirect into the app: /#signin?wh
   const replay = await s.browser.go(s.back); eq([replay.status, why(replay.headers.get("location")!).get("why")], [302, "sso_old"], "an answer used before");
   const bad = await oidcIn(h, { sub: "u-2", email: "x@acme.example", nonce: "of-another-sign-in" }, { to: "#runs" }), q = why(bad.where);
   eq([bad.status, q.get("why"), q.get("to"), (q.get("detail") ?? "").length > 0], [302, "sso_failed", "#runs", true], `a provider answer that is not accepted: ${bad.where}`);
+  // the return address is kept as long as the page keeps it (ui lib/router.ts, 1500)
+  const long = `#work?q=${"a".repeat(1200)}`, far = await oidcIn(h, { sub: "u-3", email: "y@acme.example", nonce: "of-another-sign-in" }, { to: long }); eq(why(far.where).get("to"), long, "a long return address is not cut");
   eq((await api(h, "DELETE", "/v1/org/members/mia@acme.example?org=acme", OWNER)).status, 200, "removed"); const out = await oidcIn(h, { sub: "u-1", email: "mia@acme.example" });
   eq([out.status, why(out.where).get("why"), (why(out.where).get("detail") ?? "").includes("no longer has access")], [302, "not_allowed", true], "a person an admin removed");
   const bogus = await fetch(`${h.url}/link/aaaaaaaaaaaa.${"A".repeat(43)}`, { redirect: "manual" }); eq(why(bogus.headers.get("location")!).get("why"), "invite_used", "a link that opens nothing");
   ten.createUser(h.db, { id: "gus@acme.example" }); ten.setMembership(h.db, { orgId: "acme", userId: "gus@acme.example", role: "viewer" });
   const l = await api(h, "POST", "/v1/org/members/gus@acme.example/link?org=acme", OWNER, {}); ten.removeMembership(h.db, { orgId: "acme", userId: "gus@acme.example" });
   eq((await press(l.json.url)).status, 400, "a link for a person who no longer has access");
+  // two admins: a save that names what it read is refused once another has saved since
+  const read = await SIGN(h), expected = { provider: read.provider, draft: read.draft, domains: read.domains, required: read.required }, put = (body: object) => api(h, "PUT", "/v1/org/sign-in?org=acme", OWNER, body);
+  eq((await put({ domains: ["acme.example", "two.example"], expected })).status, 200, "what was read still stands");
+  const stale = await put({ domains: ["three.example"], expected }); eq([stale.status, stale.json.code, (await SIGN(h)).domains.includes("three.example")], [409, "changed", false], "changed since: nothing saved");
   h.stop();
 });
 await leg("a draft does not change the live sign-in; turning it on is refused without a good test of this very draft, and the test makes no session", async () => {

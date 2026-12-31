@@ -62,7 +62,8 @@ export function mount(ctx: RouteCtx): void {
     if (!REPO_NAME.test(repo)) return c.json({ error: "name the repository as owner/name", code: "repo_required" }, 400);
     if (!mayRead(ctx, repo)) return c.json({ error: "repository not found", code: "repo_not_found" }, 404);
     const at = slugDir(ctx, repo);
-    if (!at) return c.json({ error: "No copy of this repository is on this machine, so its links are not available.", code: "repo_not_local" }, 409);
+    // Loki's own mirror has no working tree: it holds no journeys file to read, which is not the same as no links.
+    if (!at || at.copy) return c.json({ error: "No copy of this repository is on this machine, so its links are not available.", code: "repo_not_local" }, 409);
     try {
       return c.json(linksFor(journeyLinks(at.dir), deliveryRole()), 200, { "Cache-Control": "private, no-store" });
     } catch {
@@ -90,8 +91,17 @@ export function mount(ctx: RouteCtx): void {
     const by = signsAs();
     if (by === null) return no(409, "name_unusable", "Your sign-in name cannot be written in the signed record, so nothing was done.", org);
     const corrects = str("corrects");
-    // A row this caller is not shown cannot be named by them either.
-    if (corrects && !may.admin && corrects.startsWith("d:person:") && corrects.includes(":depends_on:artifact:")) return no(403, "role_missing", "An administrator corrects that link.", org);
+    // A row this caller is not shown (a covered file, or a correction of one) cannot be named by them either.
+    if (corrects && !may.admin) {
+      let shown: boolean;
+      try {
+        const all = journeyLinks(at.dir);
+        shown = !all.links.some((l) => l.id === corrects) || linksFor(all, may).links.some((l) => l.id === corrects);
+      } catch {
+        return no(409, "unreadable", "The links of this repository could not be read.", org);
+      }
+      if (!shown) return no(403, "role_missing", "An administrator corrects that link.", org);
+    }
     const done = stateJourneyLink(at.dir, { journey: str("journey"), type: str("type"), id: str("id"), kind: str("kind"), corrects: corrects || null, withdrawn: b["withdrawn"] === true }, by);
     if (!done.ok) return no(409, "refused", done.say, org);
     row("ok", done.say, org);

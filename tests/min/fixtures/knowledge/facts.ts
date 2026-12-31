@@ -490,4 +490,17 @@ await leg("folder: no file that gives a label, checks a proof or grants a permis
   }
 });
 
+await leg("store: a fact written down keeps its owner, review date and last day, and each can be changed (plant: 0066_knowledge_terms left out of the migration journal)", async () => {
+  const { openDb } = await import(join(ROOT, "packages/control-plane/src/db/migrate.ts"));
+  const { KnowledgeStore } = await import(join(ROOT, "loki-ts/src/knowledge/store.ts"));
+  const F = await import(join(ROOT, "loki-ts/src/knowledge/facts.ts"));
+  const [d] = repo(), { sqlite } = openDb(":memory:"), store = new KnowledgeStore(sqlite, join(TMP, `kstore-${++n}`), "", () => NOW);
+  const s = store.addSource({ kind: "code", name: "calc", location: d });
+  const id = F.addCodeFact(store, s, { text: "add is pure", path: "calc.ts", symbol: "export const add", owner: "Ana", review_by: "2027-01-01", expires: "2027-06-01" });
+  eq(F.termsOf(store.item(id)), { owner: "Ana", review_by: "2027-01-01", expires: "2027-06-01" }, "kept");
+  eq(F.setTerms(store, id, { owner: "Bo", expires: null }), null, "changed");
+  eq(F.termsOf(store.item(id)), { owner: "Bo", review_by: "2027-01-01", expires: null }, "after the change");
+  sqlite.close();
+});
+
 console.log(out.join("\n"));

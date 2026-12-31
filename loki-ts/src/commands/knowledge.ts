@@ -26,7 +26,7 @@ export const LAYER_USAGE = `Across repositories, trackers and documents:
        loki knowledge sources                  what is connected, how fresh it is, who owns it, which repository calls which
        loki knowledge find <${FIND.join("|")}> <words> [--source <name>] [--limit <n>] [--all] [--as <account>] [--run-as <account>]
        loki knowledge fact <text> --at <path>#<symbol> [--source <name>] [--check <command>]   write down a fact, or a rule with a command that shows it holds
-                   [--owner <name>] [--review-by <YYYY-MM-DD>] [--expires <YYYY-MM-DD>]   who answers for it, and the last day a run is given it (refused until the store has these columns)
+                   [--owner <name>] [--review-by <YYYY-MM-DD>] [--expires <YYYY-MM-DD>]   who answers for it, and the last day a run is given it
        loki knowledge confirm <id>             say that a stale fact is still true of the code as it is now
        loki knowledge drift                    documents that no longer match the code
        loki knowledge report [<name>]          what the last sync found different in who can read what

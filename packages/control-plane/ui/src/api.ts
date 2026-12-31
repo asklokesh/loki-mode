@@ -771,7 +771,8 @@ export const setEndpoint = (org: InOrg, host: string, allowed: boolean): Promise
 /** Days each kind of record is kept; null: until somebody sets it. */
 export type Retention = Record<"runs" | "events" | "audit" | "facts", number | null>;
 export const getRetention = (org?: InOrg): Promise<{ org: string; retention: Retention }> => get(`/v1/org/retention${filterQs({}, { org })}`);
-export const setRetention = (org: InOrg, r: Partial<Retention>): Promise<{ retention: Retention }> => sendJson("PUT", `/v1/org/retention${filterQs({}, { org })}`, r);
+/** expected: the retention that was read; the Hub refuses (409) when it has changed since. */
+export const setRetention = (org: InOrg, r: Partial<Retention>, expected: Retention): Promise<{ retention: Retention }> => sendJson("PUT", `/v1/org/retention${filterQs({}, { org })}`, { ...r, expected });
 export interface Tenant { id: string; name: string; owner: boolean; people: number; repos: string[] }
 export const getTenants = (): Promise<{ orgs: Tenant[] }> => get("/v1/orgs");
 export const addTenant = (id: string, name: string): Promise<{ orgs: Tenant[] }> => sendJson("POST", "/v1/orgs", { id, name });
