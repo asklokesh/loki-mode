@@ -5,16 +5,18 @@
   </picture>
 </p>
 
-<h1 align="center">Loki Mode</h1>
+<h1 align="center">The software factory you own</h1>
 
-<p align="center">by <a href="https://www.autonomi.dev/">Autonomi</a></p>
+<p align="center"><b>Issue in, pull request out, with a signed record of every check that ran.</b></p>
 
-<p align="center"><b>Issue in, pull request out. Give it an issue. Get back a pull request, with a signed record of what was checked.</b></p>
+<p align="center">Loki Mode, by <a href="https://www.autonomi.dev/">Autonomi</a></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/loki-mode"><img src="https://img.shields.io/npm/v/loki-mode?style=flat-square&color=6D3AE8&labelColor=0E0E0E&label=npm" alt="npm version"></a>
   <a href="https://github.com/asklokesh/loki-mode/stargazers"><img src="https://img.shields.io/github/stars/asklokesh/loki-mode?style=flat-square&color=6D3AE8&labelColor=0E0E0E" alt="GitHub stars"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/free_for-personal_and_internal_use-6D3AE8?style=flat-square&labelColor=0E0E0E" alt="Free for personal and internal use"></a>
+  <a href="docs/SIGNED-RECEIPTS.md"><img src="https://img.shields.io/badge/evidence-signed_and_checkable_offline-6D3AE8?style=flat-square&labelColor=0E0E0E" alt="Evidence: signed and checkable offline"></a>
+  <a href="docs/deployment-modes.md"><img src="https://img.shields.io/badge/runs_on-your_machine_or_servers-6D3AE8?style=flat-square&labelColor=0E0E0E" alt="Runs on your machine or servers"></a>
 </p>
 
 <p align="center">
@@ -23,6 +25,19 @@
   <a href="docs/CLI-REFERENCE.md">Commands</a> &nbsp;/&nbsp;
   <a href="https://www.autonomi.dev/">autonomi.dev</a>
 </p>
+
+Writing code has become cheap. Knowing whether to trust it has not. An agent says the work is finished, and you spend the afternoon finding out if that is true.
+
+**Loki Mode treats "done" as a hypothesis and tests it.** Give it an issue, a spec or one sentence. The coding agent you already use builds the change on a separate branch. Loki then runs the checks itself and opens a pull request with the evidence attached.
+
+| Principle | In practice |
+|---|---|
+| **Separate the builder from the judge** | One session writes the change and another writes the proof. Loki sets the result from checks it ran, never from what the agent said. |
+| **Report the negative result** | A claim without evidence reads NOT PROVEN. The pull request stays a draft and names what is missing. |
+| **Keep the evidence** | A finished run leaves a receipt that you can check offline, months later, without asking us. |
+| **Own the lab** | It runs on your computer or [your own servers](docs/deployment-modes.md), with your model account and your rules. |
+
+We think every company will own a software factory like this, one that takes an outcome and carries it through to working software. The road from issue to pull request is open today.
 
 ## Try it
 
@@ -76,7 +91,7 @@ Each run ends with one block: what is done, what is left, whose turn it is and t
 ## Watch it work
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/hub.gif" alt="An idea typed into the Loki Hub becomes a checked pull request, ready to merge" width="860">
+  <img src="https://raw.githubusercontent.com/asklokesh/loki-mode/main/docs/images/hub.gif" alt="An idea typed into the Loki Hub becomes a pull request with its checks shown" width="860">
   <br><sub>The Hub, sped up, with example data.</sub>
 </p>
 
@@ -92,14 +107,16 @@ Use **Work** to read a change alongside the workstream. Open **Live** to check w
 
 **A pull request that is easy to review.** What was asked, what changed, how it was checked, and what is still open.
 
-**An honest answer.** Loki never says "done" and leaves you to find out.
+**A result with a defined meaning.** A run that builds a change ends in one of four, and each says how strong the evidence is.
 
-| Loki says | It means |
+| Result | What the evidence shows |
 |---|---|
-| **VERIFIED** | What you asked for is proven by checks that Loki ran itself. |
-| **TESTED** | The change's own tests pass. Nothing independent proves it yet. |
-| **NOT PROVEN** | Something is still open. The pull request stays a draft and says what. |
-| **FAILED** | A check fails, and Loki names it. |
+| **VERIFIED** | Every line you asked for has a check that Loki ran, and those checks passed. |
+| **TESTED** | The change's own tests pass. No separate check has confirmed it yet. |
+| **NOT PROVEN** | The evidence is incomplete. The change may be right; the pull request stays a draft and says what is missing. |
+| **FAILED** | A check contradicts the claim, and Loki names it. |
+
+No set of checks is complete. A VERIFIED change can still be wrong, so read it before you merge.
 
 **A result you can check.** Use `loki verify` to check the saved receipt offline. A missing or unreadable signing key can leave a receipt `UNSIGNED`. A valid signature authenticates the record. Read the outcome separately to see what passed. Use `loki receipt card` to share a picture or PDF.
 
