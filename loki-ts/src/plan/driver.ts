@@ -39,6 +39,7 @@ import { actIds } from "../ship/ledger.ts";
 import { exampleHash, applyAnswers, applyChanges, ask, freezeLines, frozenProblem, goalFinished, goalLedger, recordedPartSpend, goalLines, judgedCosts, ledgerText, lineChanges, lineProven, programOutcome, waitingDrops, type OracleState, type ProgramState } from "./ledger.ts";
 import { inScope, scopesOverlap, workspaceOf, workspaceOrders, type Workspace, type WorkOrder } from "./orders.ts";
 import { validOrderContext } from "../util/context_pack.ts";
+import { applyEdgeAnswers, edgeText } from "./edge_rules.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
 import { pinnedScript, checkEnv, checkOrders, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, verifyWorkspace, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
 import { draftExamples, planDepth, planRound, readGoal, type GoalRead, type PlanRoundOpts, type RoundPlan } from "./planner.ts";
@@ -965,6 +966,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (agreementHold) { wantedNow("held", agreementHold); return false; }
       for (const t of got.said) say(t);
       if (got.changed) planAgain();
+      else if (got.edges) try { writeFileSync(p!.path.replace(/\.json$/, ".plan.md"), `${planText(p!.rec)}\n`); } catch { say("the plan file could not be rewritten with the edge case answer"); }
       return got.changed;
     };
     /** #964: the person sees the plan once, before the build. At a terminal they can change lines there. With nobody at a terminal the plan is in the output and
@@ -1000,6 +1002,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           rec.workspace_advances = [];
         }
       }
+      rec.edge_rulings ??= [];
       const text = planText(rec), md = p!.path.replace(/\.json$/, ".plan.md");
       try { writeFileSync(md, `${text}\n`); } catch { if (linked) return hold("the reviewed plan could not be written for the local Hub"); }
       d.out(`\n${text}\n\n`);
@@ -1033,21 +1036,29 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         }
       }
       const changes: ReturnType<typeof lineChanges> = [];
+      let ruled = false;
       for (;;) {
         let reply: string;
         try { reply = (await reviewer(`${changes.length ? "Another change, or Enter" : "Enter"} to build this plan. To change a line: ${how}. Type stop to stop.\n> `)).trim(); }
         catch (e) { if (plan) plan.shown = null; throw e; } // they left without an answer: the next start shows it again
         if (!reply) break;
         if (/^(stop|no)$/i.test(reply)) { wantedNow("stopped", "stopped by the person at the plan"); say("stopped before the build; nothing was built"); return EXIT_WAIT; }
+        const edge = applyEdgeAnswers(p!.rec, reply, "the person at the terminal");
+        if (edge.matched) {
+          for (const t of edge.said) say(t);
+          ruled ||= edge.rules;
+          if (edge.changed) { rg.writeProgram(p!.path, p!.rec); try { writeFileSync(md, `${planText(p!.rec)}\n`); } catch { say("the plan file could not be rewritten with the edge case answer"); } }
+          continue;
+        }
         const got = lineChanges(reply);
         if (!got.length) { d.out(`Loki did not read a change in that. Write one of: ${how}\n`); continue; }
         if (got.every((c) => c.kind === "go")) break;
         changes.push(...got);
       }
-      if (!changes.length) return null;
+      if (!changes.length) return ruled ? "again" : null;
       const r = applyChanges(p!, changes, "the person at the terminal");
       for (const t of r.said) say(t);
-      return r.changed ? "again" : null;
+      return r.changed || ruled ? "again" : null;
     };
     /** A closing check or a base-merge round that follows no landed part is a round without progress: a planner that keeps answering complete on lines
      *  nothing proves, or a base that never merges, ends with the no-progress stop instead of paying for planner sessions without end. */
@@ -1897,6 +1908,7 @@ export function planText(rec: R.ProgramRecord): string {
     "## The goal's lines", ...goalLines(rec).map((l) => `- ${l.id} ${l.text}${l.drop ? ` (Loki proposes to drop it: ${l.drop.reason})` : ""}`), "",
     ...(rec.examples ? ["## Customer examples", JSON.stringify(rec.examples, null, 2), ""] : []),
     ...(rec.reading?.assumptions.length ? ["## Taken as true, because the goal does not say", ...rec.reading.assumptions.map((a) => `- ${a}`), ""] : []),
+    ...(rec.edge_rulings ? [...edgeText(rec), ""] : []),
     ...(plan ? [
       "## Product plan", `For: ${plan.product.for_whom}`, ...plan.product.parts.map((x) => `- ${x.name} (${x.lines.join(", ") || "no line"}): ${x.must_do.join("; ")}`), ...(plan.product.not_included.length ? [`Left out on purpose: ${plan.product.not_included.join("; ")}`] : []), "",
       "## Technical plan", `Structure: ${plan.technical.structure}`, ...plan.technical.interfaces.map((i) => `- Interface ${i.name}, between ${i.between.join(" and ")}: ${i.contract}`), `Data: ${plan.technical.data}`, ...plan.technical.risks.map((r) => `- Risk: ${r.risk}. ${r.answer}`), `Depth: ${plan.depth.level} (${plan.depth.reason})`, "",

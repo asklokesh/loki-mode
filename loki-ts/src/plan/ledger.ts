@@ -1,6 +1,7 @@
 // The goal ledger (#966, #827): for every line of a goal, whether it is shown, still open, or dropped with a person's agreement; what each order did; what was
 // asked of a person; days and dollars. New file: commands/issues_epic.ts labelled a program, and nothing owned which line is finished or what a person agreed to.
 // Everything here is read from the goal record (record.ts), so a restarted runner reads the same ledger; the label (programOutcome) is read from the same record.
+import { applyEdgeAnswers } from "./edge_rules.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -158,16 +159,20 @@ export function applyChanges(p: Program, changes: readonly LineChange[], by: str
   return { said, changed };
 }
 /** The answers a person gave through `loki answer` or the Hub since the last round, carried out once each; an answer also closes the questions open when it came. */
-export function applyAnswers(p: Program): { said: string[]; changed: boolean; go: boolean; agreement_hold?: string } {
+export function applyAnswers(p: Program): { said: string[]; changed: boolean; go: boolean; edges?: boolean; agreement_hold?: string } {
   const agreement_hold = outcomeAgreementProblem(p);
   if (agreement_hold) return { said: [], changed: false, go: false, agreement_hold };
-  const out = { said: [] as string[], changed: false, go: false };
+  const out = { said: [] as string[], changed: false, go: false, edges: false };
   for (const a of p.rec.answers) {
     if (a.applied) continue;
     const changes = lineChanges(a.text);
     const r = applyChanges(p, changes, a.source);
     out.said.push(...r.said);
     out.changed ||= r.changed;
+    const edge = applyEdgeAnswers(p.rec, a.text, a.source);
+    out.said.push(...edge.said);
+    out.changed ||= edge.rules;
+    out.edges ||= edge.changed;
     a.applied = true;
     const go = changes.some(c => c.kind === "go") && (!p.rec.hub_request || (!!a.hub_plan_sha256 && hubPlanApproved(p.rec)));
     out.go ||= go;
