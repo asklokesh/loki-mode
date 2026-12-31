@@ -3219,7 +3219,7 @@ function writeStatement(outDir: string, result: VerifyPrResult, record: string, 
     const key = loadSigningKey();
     if (!key) return none(signingKeyProblem() ?? "there is no signing key");
     const statement = keyCheckStatement(result, record);
-    if (!statement) return none(signingKeyProblem() ?? "the head or base commit is not known");
+    if (!statement) return none(signingKeyProblem() ?? (result.blocked ? "the check could not run, so there is no label to sign" : "the head or base commit is not known"));
     const kid = kidOf(createPublicKey(key));
     writeFileSync(`${path}.tmp`, `${JSON.stringify(signStatement(statement, key, kid))}\n`);
     renameSync(`${path}.tmp`, path);

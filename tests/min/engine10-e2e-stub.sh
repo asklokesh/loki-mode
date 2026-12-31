@@ -1726,10 +1726,10 @@ console.log([n("line-check", true), n("review", false), n("follow", false), n("r
 # Plants: closure.ts reviewHolds returns [] always (cells 7 and 8 go red); implement.ts mayHandBack returns true always (cell 4 goes red); implement.ts needsClosingRead returns false always (cell 5 goes red).
 RH1="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/xreview.ts"), s = x.stillOpen;
-console.log([JSON.stringify(s("x\nSTILL OPEN: 2, 4", 5)), JSON.stringify(s("STILL OPEN: none", 5)), JSON.stringify(s("no such line", 5)), JSON.stringify(s("- **STILL OPEN:** 3, 9", 5)), JSON.stringify(s("STILL OPEN: 1\nthen more\nSTILL OPEN: 2, 2, 3", 5))].join(" | "));
+console.log([JSON.stringify(s("x\nSTILL OPEN: 2, 4", 5)), JSON.stringify(s("STILL OPEN: none", 5)), JSON.stringify(s("no such line", 5)), JSON.stringify(s("- **STILL OPEN:** 3, 9", 5)), JSON.stringify(s("STILL OPEN: 1\nthen more\nSTILL OPEN: 2, 2, 3", 5)), JSON.stringify(s("STILL OPEN: all of them", 5)), JSON.stringify(s("STILL OPEN: 1-3", 5)), JSON.stringify(s("STILL OPEN: all 3 are still open", 3)), JSON.stringify(s("STILL OPEN: 1..3", 5))].join(" | "));
 ' 2>&1)"
-[ "$RH1" = '[2,4] | [] | null | [3] | [2,3]' ] \
-    && ok "REVIEW-HOLDS unit 1: stillOpen reads the numbers up to the earlier count, none as [], a missing line as null, a marked line, and the last line wins" || bad "REVIEW-HOLDS unit 1 gave: $RH1"
+[ "$RH1" = '[2,4] | [] | null | [3] | [2,3] | null | null | null | null' ] \
+    && ok "REVIEW-HOLDS unit 1: stillOpen reads the numbers up to the earlier count, none as [], a missing line, a range or 'all' as null, a marked line, and the last line wins" || bad "REVIEW-HOLDS unit 1 gave: $RH1"
 RH2="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/xreview.ts");
 const b = x.followBlock(["a".repeat(500), "b"]), last = b[b.length - 1];
@@ -2533,6 +2533,8 @@ line = [n for n in np if n.startswith("checklist item no-multiply failed:")]
 print(r["verdict"], "entry=" + (e[0] if e else "none"), ("line-observe" if line[0].endswith("(observe mode: disclosed, does not cap)") else "line-enforce") if line else "no-line", "checkfail" if any(c["name"] == "checklist" and c["result"] == "fail" for c in r["checks"]) else "nocheck")' "$RUNDIR/receipt.json" 2>&1; }
 E2E_PREP=k_prep run_engine done; k="$(k_facts)"
 [ "$k" = "FAILED entry=none line-enforce checkfail" ] && ok "checklist K4: a failing item of the committed checklist is a failing check, with no setting" || bad "checklist K4 gave: $k"
+# Plant: verify.ts: drop the test.result emit for a failed checklist item.
+grep '"type":"test.result"' "$RUNDIR/events.jsonl" | grep -q '"name":"checklist"' && ok "checklist K4: the failing item is in the run's record of checks that ran" || bad "checklist K4: no test.result for the failing item"
 KG="$(mktemp -d "$T/k3.XXXXXX")"; git -C "$KG" init -q -b main; git -C "$KG" config user.name t; git -C "$KG" config user.email t@example.invalid
 printf '{"version": 1, "items": [{"id": "base-item", "trigger": {}, "check": {"forbid_added": "x"}, "why": "w", "taught_by": "t"}]}\n' > "$KG/.loki-checklist.json"; printf 'a\n' > "$KG/f.txt"
 git -C "$KG" add -A; git -C "$KG" commit -q -m base; KB="$(git -C "$KG" rev-parse HEAD)"
@@ -2579,6 +2581,14 @@ const go = async (line: string) => (await runChecklist([both], () => [line], { c
 const miss = await go("echo ok"), hit = await go("grep -q x");
 console.log("K8", miss.result, miss.detail.includes("fails on the change"), hit.result, hit.detail.startsWith("an added line matches"));' 2>&1)"
 has "V10 K8 an item with forbid_added and cmd: no forbidden line still runs the cmd, a forbidden line fails without it" "$KCM" "K8 fail true fail true"
+# K9 a cmd cut for stale dependencies keeps its forbid_added rule. Plant: verify.ts cutChecklist: `const go = fired.filter((it) => !isCut(it.id));` reads "K9 not_run ...".
+KCC="$(cd "$ROOT/loki-ts" && bun -e '
+import { runChecklist } from "./src/features/checklist.ts";
+import { cutChecklist } from "./src/engine10/stages/verify.ts";
+const both = { id: "both", trigger: {}, check: { forbid_added: "grep -q", cmd: "npm test" }, why: "w", taught_by: "t" } as never;
+const go = async (line: string) => { const c = cutChecklist([both], () => "deps stale"); let ran = 0; const r = c.settle(await runChecklist(c.go, () => [line], { changed: ["a.sh"], run: async () => { ran++; return { ok: true, cut: false, missing: false, out: "" }; }, runBase: async () => null })); return `${r.map((x) => x.result).join("+")} ${ran}`; };
+console.log("K9", await go("grep -q x"), await go("echo ok"));' 2>&1)"
+has "V10 K9 a cut cmd item: a forbidden line still fails it, no forbidden line reads not run, and the cmd never runs" "$KCC" "K9 fail 0 not_run 0"
 has "V10 K6 addedLines (real git): a modified tracked file fails at its diff line; an untracked file the change creates counts every line as added (fails at new.sh:3, a trigger.added item fires on it, lines numbered 1-3 with no phantom trailing line); an untracked symlink is never read" "$KU" 'K6 fail true {"lines":["grep -q x"],"nos":[4]} fail true trig-new [1,2,3] 0 end'
 # K7 one reader: the -U0 hunk numbering and the per-file added-lines read live only in features/self_review.ts (cold review of V10). Plant (reverted): a hunk
 # loop copied back into checklist.ts, or addedLineNumbers defined again in deep.ts, reads "K7 dup".

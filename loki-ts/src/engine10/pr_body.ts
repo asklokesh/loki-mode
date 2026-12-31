@@ -13,8 +13,8 @@ import { closedFindings, openFindings } from "../util/label_gate.ts";
 import { maskOutbound } from "../util/redact.ts";
 import type { ClosedRow, FindingRow } from "../integrations/adapter.ts";
 import { faultDetails, faultDid, faultOf } from "./receipt_story.ts";
-// MARK-1 AI marking helpers (clean, cleanMarked, aiTrailers, aiMarkerLine) live in util/reviewer_brief.ts, outside the engine10 line budget (D29, D33).
-export { clean, cleanMarked, aiTrailers, aiMarkerLine, type AiMarkInput, applyPrTemplate, readPrTemplate, receiptProof, type ReceiptProof } from "../util/reviewer_brief.ts";
+// MARK-1 AI marking helpers (aiTrailers, aiMarkerLine) live in util/reviewer_brief.ts, outside the engine10 line budget (D29, D33).
+export { aiTrailers, aiMarkerLine, applyPrTemplate, readPrTemplate, receiptProof } from "../util/reviewer_brief.ts";
 /** Section 4 PR: "DRAFT when the verdict is not VERIFIED, or when the cap fired." */
 export function isDraft(verdict: Verdict, capHit: boolean): boolean { return verdict !== "VERIFIED" || capHit; }
 /** One line naming why the PR is a draft; null when it is not a draft. */
@@ -136,7 +136,7 @@ function publishedAs(path: string, text: string | null): { name: string; version
     return { name: word("name"), version: word("version") };
   } catch { return undefined; }
 }
-const DELETES_ROWS = /\bDELETE\s+FROM\s+[\w."`[]|\bdelete\s+from\s+[\w."`[\]]+\s+where\b|\bTRUNCATE\s+TABLE\s+\w/;
+const DELETES_ROWS = /\bDELETE\s+FROM\s+[\w."`[]|\bdelete\s+from\s+[\w."`[\]]+\s+where\b|(?:^\s*|["'`;]\s*)delete\s+from\s+[\w."`[\]]+\s*(?=;|["'`]|$)|\bTRUNCATE\s+TABLE\s+\w/;
 /** Whether a plain revert takes the change back, or what it leaves behind: read from the changed lines and the manifests before and after, each point with its
  *  file. It says what was looked for and never that a merge is safe. */
 export function undoText(files: readonly DiffFile[], manifest: (path: string, side: "before" | "after") => string | null): string {
@@ -191,11 +191,12 @@ export function noteLines(rest: readonly string[], more: readonly string[] = [])
     const note = /^reviewer (?:note|finding)[^:]*: (?:[A-Z]+: )?(.+)$/.exec(l), p = note ? null : plainHold(l, { verdict: null, heldByKinds: [] });
     if (note) out.push(`The reviewer noted: ${clipWords(note[1]!, 200)}`); else if (p && p.kind !== "other" && p.kind !== "disclosure" && p.plain !== p.raw) out.push(p.plain); else technical++;
   }
-  return [...more, ...new Set(out), ...(outside.length ? [`${outside.length} changed file${outside.length === 1 ? "" : "s"} the request does not name: ${namesAndMore(outside, 4)}`] : []), ...(technical ? [`${technical} technical note${technical === 1 ? " is" : "s are"} in the signed record`] : [])].slice(0, 12);
+  const tail = [...(outside.length ? [`${outside.length} changed file${outside.length === 1 ? "" : "s"} the request does not name: ${namesAndMore(outside, 4)}`] : []), ...(technical ? [`${technical} technical note${technical === 1 ? " is" : "s are"} in the signed record`] : [])], body = [...more, ...new Set(out)], room = 12 - tail.length; // the section holds 12 lines: the counts are kept, and what is left out is said
+  return [...(body.length > room ? [...body.slice(0, room - 1), `and ${body.length - room + 1} more in the signed record`] : body), ...tail];
 }
 /** The part of the reviewer section for a receipt that a reviewer's finding holds: what Loki did with each open finding, and the whole finding with its id in a details block. "" when no finding is open. */
 export function faultSection(receipt: Record<string, unknown> | null): string {
-  return !receipt ? "" : openFindings(receipt).map((d) => ({ ...d, text: quoteSafe(d.text), by: quoteSafe(d.by) })).map((d) => [`A reviewer found a fault and it is still open: ${(() => { const f = faultOf(d.text); return `${f.place ? `${f.place}: ` : ""}${f.first}`; })()}`, faultDid(d), faultDetails(d)].filter(Boolean).join("\n\n")).join("\n\n");
+  return !receipt ? "" : openFindings(receipt).map((d) => [`A reviewer found a fault and it is still open: ${(() => { const f = faultOf(d.text); return quoteSafe(`${f.place ? `${f.place}: ` : ""}${f.first}`); })()}`, faultDid(d), faultDetails({ ...d, text: quoteSafe(d.text), by: quoteSafe(d.by) })].filter(Boolean).join("\n\n")).join("\n\n");
 }
 /** The open findings of a receipt that name a file and a line, as rows the code host puts at that line. One with no line stays in the pull request text only.
  *  A finding carries no replacement text, so no row offers a fix to apply. Pure; reads the ledger and writes nothing. */
