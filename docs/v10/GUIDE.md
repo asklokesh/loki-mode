@@ -223,7 +223,7 @@ The free-text and issue-ref run itself (the supervisor that plans, builds
 and verifies) is wired into the CLI on main: `loki "<task>"` and `loki
 <issue-ref>` run the full worker flow (intake, plan, wall, implement,
 verify, seal) and then, in the supervisor, the pr stage, ending in the
-5-line summary below.
+summary described under The summary.
 
 Slack is not part of the v10 engine surface (no command, no notification
 hook) and is in progress, tracked with the other wave 3 items.
@@ -602,6 +602,8 @@ A finished engine10 run prints the rows `Outcome` (the label), `Done`, `Left`,
 `Who`, `Next`, then `PR` when one was opened (with `(draft)` for a draft) and
 `Cost`. Other rows, such as `Signed`, `Merge` and `Details`, appear when they
 apply. `loki edit` instead ends with a block that starts with `Result:`.
+`--quiet` leaves out the one-time hints and the size quote; `NO_COLOR=1` turns
+color off.
 
 The pull request body puts warnings a person must see first, then the result
 (`## Loki: <label>` with Done, Left, Who, Next), the links, and one folded
