@@ -10,8 +10,8 @@ import { EXIT } from "../engine10/output.ts";
 import { makeEvent } from "../engine10/events.ts";
 import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash, createPublicKey, randomBytes } from "node:crypto";
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, normalize, posix, relative, resolve } from "node:path";
 import { escapeRegex } from "../util/regex_escape.ts";
@@ -41,7 +41,9 @@ import { flakeAdd, flakeLine, type FlakeRow, flakeSeen, jestOtherOrder } from ".
 import type { WorkflowView } from "../knowledge/knowledge.ts";
 import { breaks, callsIn, fixedRef, isActionFile, isWorkflowFile, promisedBy, targetOf, warns } from "../knowledge/workflows.ts";
 import { serviceNotes, type ServiceSpec, servicesOf, type Started, startServices, stopServices, systemPackagesOf } from "./verify_pr_services.ts";
-import { attestedWorkflow, queueJob, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest, type OpenOnPr, trustedKeysFrom } from "../util/receipt_record.ts"; import { parseOnce, pubFor } from "../util/receipt_signer.ts";
+import { attestedWorkflow, queueJob, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest, type OpenOnPr, trustedKeysFrom } from "../util/receipt_record.ts"; import { kidOf, loadSigningKey, parseOnce, pubFor, signingKeyProblem } from "../util/receipt_signer.ts";
+import { keyCheckStatement } from "../engine10/check_statement.ts";
+import { signStatement } from "../features/receipt_dsse.ts";
 
 /** Reads `path` and applies `test` to its text; an unreadable file counts as a hit (fail closed). */
 function textMatchesOrUnreadable(path: string, test: (txt: string) => boolean): boolean {
@@ -3168,6 +3170,29 @@ export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pi
   } catch { return mergedAhead() ? restart() : reject("could not confirm the group or complete its checks"); }
 }
 
+/** How a signed statement is checked, away from this machine or on it. */
+export const checkLine = (path: string): string => `Check it anywhere: loki verify --pubkey KEY ${path}. loki receipt key prints the key.`;
+export const PR_STATEMENT = "verify-pr-statement.dsse.json";
+
+/** The check's statement, signed with this machine's receipt key, beside the result and from its bytes. Null, with one line saying why, when there is none; the verdict stands either way. */
+function writeStatement(outDir: string, result: VerifyPrResult, record: string, err: (s: string) => void): { path: string; kid: string } | null {
+  const path = join(outDir, PR_STATEMENT);
+  const none = (why: string): null => (err(`loki verify-pr: no signed record was written: ${why}\n`), null);
+  try {
+    const key = loadSigningKey();
+    if (!key) return none(signingKeyProblem() ?? "there is no signing key");
+    const statement = keyCheckStatement(result, record);
+    if (!statement) return none(signingKeyProblem() ?? "the head or base commit is not known");
+    const kid = kidOf(createPublicKey(key));
+    writeFileSync(`${path}.tmp`, `${JSON.stringify(signStatement(statement, key, kid))}\n`);
+    renameSync(`${path}.tmp`, path);
+    return { path, kid };
+  } catch (e) {
+    try { rmSync(`${path}.tmp`, { force: true }); } catch { /* nothing to remove */ }
+    return none(signingKeyProblem() ?? (e instanceof Error ? e.message : String(e)).slice(0, 200));
+  }
+}
+
 export async function runVerifyPr(args: readonly string[], inject: Partial<VerifyPrDeps> = {}): Promise<number> {
   const env = inject.env ?? process.env;
   const out = inject.out ?? ((s: string) => void process.stdout.write(s));
@@ -3245,6 +3270,8 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   if (!ref) return (err(`loki verify-pr: not a PR url or owner/repo#N: ${rest[0]}${/^https?:/.test(rest[0]!) ? ` (servers accepted: ${host === GITHUB ? "github.com; for a GitHub Enterprise Server set GH_HOST to its host name" : `github.com and ${host} (GH_HOST)`})` : ""}\n`), 2);
   let seen: { base: LockText[]; head: LockText[]; changed: readonly string[] } | null = null;
   const deps = realDeps(ref, { outDir, env, out, err }, { depFiles: (base, head, changed) => { seen = { base, head, changed }; }, ...(asked ? { ...inject, labelV2: true } : inject) });
+  // an earlier run's statement must not stand beside this run's result, however this run ends
+  try { rmSync(join(deps.outDir, PR_STATEMENT), { force: true }); } catch { /* what cannot be removed cannot be written over either, and the write below says so */ }
   const started = Date.now();
   const result = await judgeOnce(ref, deps);
   const seconds = Math.round((Date.now() - started) / 1000);
@@ -3257,6 +3284,7 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   mkdirSync(deps.outDir, { recursive: true });
   const record = resultRecord(result);
   writeFileSync(join(deps.outDir, "verify-pr-result.json"), record);
+  const signed = writeStatement(deps.outDir, result, record, err);
   // One line per use (autonomy/loki writes the same for review and heal). 0 dollars: the check makes no model call.
   const own = join(process.cwd(), ".loki");
   try { appendFileSync(join(existsSync(own) ? own : deps.outDir, "uses.jsonl"), `${JSON.stringify({ v: 1, at: new Date().toISOString(), use: "verify-pr", loki_version: lokiVersion(), seconds, usd: 0 })}\n`); } catch { /* the result above stands without it */ }
@@ -3273,5 +3301,6 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
     if (result.label_v2) out(`label definition version 2: ${result.label_v2.label} (report only: the verdict above is version 1's, and nothing here changes it)\n${result.label_v2.reasons.map((r) => `  ${r}\n`).join("")}`);
     if (result.verdict === "TESTED" && result.suggestedTest && result.suggestedCheck) out(`\n${LINE_RULE} For the next one, read this pull request's test and put it in the issue, as this:\n\n${pasteLines(result.suggestedTest, result.suggestedCheck).join("\n")}\n`);
   }
+  if (signed && !asJson) out(`Signed record: ${signed.path} (key ${signed.kid})\n${checkLine(signed.path)}\n`);
   return exitCodeFor(result);
 }
