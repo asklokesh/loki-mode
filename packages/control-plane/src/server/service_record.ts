@@ -1,7 +1,12 @@
-// The service record: for each deploy target, who owns it, what it may cost and what it costs now, its availability target, its recovery plan and its
-// review date, from the repository's own policy file. serviceReviewNeeds gives the Needs you card for a review that is due. Nothing here writes anywhere.
+// The service record: for each deploy target, who owns it, what it may cost and what it costs now, its availability target, its recovery plan, its
+// review date, from the repository's own policy file, and the last reading of each declared number from this machine's ship record. serviceReviewNeeds gives the Needs you card for a review that is due. Nothing here writes anywhere.
 // New file: routes/service.ts is the Hub's own service and no module answers for the services an organisation runs.
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
+import { recordDir } from "../../../../loki-ts/src/util/repo_record.ts";
+import { healthUrl, installedUrl, liveUrl } from "../../../../loki-ts/src/ship/after_deploy.ts";
+import { linesFor } from "../../../../loki-ts/src/ship/environments.ts";
+import { readShip, standings } from "../../../../loki-ts/src/ship/ledger.ts";
+import { keptReadings, numberSource, seriesOf } from "../../../../loki-ts/src/ship/watched_numbers.ts";
 import { productionPolicy, serviceReading, type ServiceReading, type ServiceSpec, type TargetSpec } from "../../../../loki-ts/src/ship/targets.ts";
 import { tenantOf } from "../db/tenancy.ts";
 import type { Db } from "../db/migrate.ts";
@@ -15,7 +20,16 @@ export interface CostReading {
   at: string | null;
   source: string | null;
 }
+/** The last kept reading of one declared number, or of availability. Nothing here reads the address: a deploy and `loki deploy serving` do. */
+export interface LastReading {
+  name: string; unit: string | null; value: number | null; at: string | null;
+  state: "within" | "over" | "met" | "not met" | "unknown" | "not read yet";
+  /** set when the reading was one health sample */ answered?: boolean;
+  previous: { at: string; value: number | null } | null;
+}
 export interface ServiceRow extends ServiceReading {
+  numbers: LastReading[];
+  availability: LastReading | null;
   repo: string;
   service: string;
   availability_target: number | null;
@@ -59,6 +73,30 @@ async function readCost(budget: NonNullable<ServiceSpec["budget"]>): Promise<Cos
   }
 }
 
+/** The readings of one production installation. A record that cannot be read gives unknown, never "within". */
+function readingsOf(key: string, t: TargetSpec): Pick<ServiceRow, "numbers" | "availability"> {
+  const declared = [
+    ...(t.numbers ?? []).map((n) => ({ name: n.name, filed: n.name, unit: n.unit ?? null, source: (_: string | null) => numberSource(n), judge: (v: number) => ((n.direction === "max" ? v <= n.limit : v >= n.limit) ? "within" as const : "over" as const) })),
+    ...(t.availability ? [{ name: "availability", filed: "availability", unit: null, source: (live: string | null) => healthUrl(t, live) ?? "", judge: (v: number) => (v >= t.availability!.target ? "met" as const : "not met" as const) }] : []),
+  ];
+  let at: { live: string | null; dir: string } | null = null;
+  if (declared.length) try {
+    const dir = recordDir(key), here = standings(linesFor(readShip(dir), t)).find((s) => s.target === t.name && s.environment === "production");
+    at = { dir, live: liveUrl(t, "production", installedUrl(t, here?.url ?? null)) };
+  } catch { /* unknown below */ }
+  const read = declared.map((d): LastReading => {
+    const kept = at ? keptReadings(seriesOf(at.dir, t.name, at.live), d.filed, d.source(at.live)) : null;
+    const last = kept?.at(-1), before = kept?.at(-2);
+    return {
+      name: d.name, unit: d.unit, value: last?.value ?? null, at: last?.at ?? null,
+      state: kept && !last ? "not read yet" : typeof last?.value === "number" ? d.judge(last.value) : "unknown",
+      ...(last?.answered === undefined ? {} : { answered: last.answered }),
+      previous: before ? { at: before.at, value: before.value } : null,
+    };
+  });
+  return { numbers: t.availability ? read.slice(0, -1) : read, availability: t.availability ? read.at(-1)! : null };
+}
+
 /** The record of every target of the given repositories. The caller passes only the repositories its reader may see (reposSeen). */
 export async function serviceRecord(repos: readonly Repo[]): Promise<ServiceRecordAnswer> {
   const unread: string[] = [], rows: Promise<ServiceRow>[] = [];
@@ -70,7 +108,7 @@ export async function serviceRecord(repos: readonly Repo[]): Promise<ServiceReco
         const b = t.service?.budget;
         const cost = b ? await readCost(b) : null;
         return {
-          ...serviceReading(t), repo: key, service: t.name, availability_target: t.availability?.target ?? null,
+          ...serviceReading(t), ...readingsOf(key, t), repo: key, service: t.name, availability_target: t.availability?.target ?? null,
           budget: b && cost ? { amount: b.amount, currency: b.currency, period: b.period ?? null, cost, over: cost.value === null ? null : cost.value > b.amount } : null,
         };
       })());

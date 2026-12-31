@@ -3901,8 +3901,8 @@ cmd_config() {
             echo "  model.fast           Model for fast tier"
             echo "  provider             Default AI provider: $(loki_supported_providers_joined)"
             echo "  issue.provider       Default issue provider: github, gitlab, jira, azure_devops"
-            echo "  blind_validation     Blind validation mode: true, false (default: true)"
-            echo "  adversarial_testing  Adversarial testing: true, false (default: true)"
+            echo "  blind_validation     [DEPRECATED] No effect (nothing reads it); accepted for back-compat"
+            echo "  adversarial_testing  [DEPRECATED] No effect (nothing reads it); accepted for back-compat"
             echo "  spawn_timeout        [DEPRECATED] No effect since WAVE9 (no consumer); accepted for back-compat"
             echo "  spawn_retries        [DEPRECATED] No effect since WAVE9 (no consumer); accepted for back-compat"
             echo "  budget               Cost budget limit in USD"
@@ -3988,6 +3988,7 @@ cmd_config_set() {
                 true|false) ;;
                 *) echo -e "${RED}Invalid $key: $value (expected: true, false)${NC}"; return 1 ;;
             esac
+            echo -e "${YELLOW}Note: '$key' is deprecated and has no effect (no consumer in the runtime). Accepted for back-compat only.${NC}" >&2
             ;;
         spawn_timeout|spawn_retries)
             if ! echo "$value" | grep -qE '^[0-9]+$'; then
@@ -4089,10 +4090,8 @@ SET_CONFIG
     case "$key" in
         maxTier)          export LOKI_MAX_TIER="$value" ;;
         provider)         export LOKI_PROVIDER="$value" ;;
-        blind_validation) export LOKI_BLIND_VALIDATION="$value" ;;
-        adversarial_testing) export LOKI_ADVERSARIAL_TESTING="$value" ;;
-        # spawn_timeout / spawn_retries: deprecated, no runtime consumer (WAVE9);
-        # intentionally not exported.
+        # blind_validation, adversarial_testing, spawn_timeout, spawn_retries:
+        # deprecated, no runtime consumer; intentionally not exported.
         budget)           export LOKI_BUDGET_LIMIT="$value" ;;
     esac
 }
@@ -4845,6 +4844,7 @@ _AIRGAP_FIXED=(
     "api.osv.dev|known-holes lookup: sends public package names and versions|LOKI_AIRGAP=true, LOKI_HOLE_SCANNER=none or command, or LOKI_OSV_URL for a mirror|LOKI_AIRGAP=true LOKI_HOLE_SCANNER=none LOKI_HOLE_SCANNER=command LOKI_HOLE_SCANNER=standin LOKI_OSV_URL"
     "www.cisa.gov|list of holes in active use, fetched whole|LOKI_AIRGAP=true, LOKI_EXPLOITED_LIST=none, or LOKI_EXPLOITED_URL for a mirror|LOKI_AIRGAP=true LOKI_EXPLOITED_LIST=none LOKI_EXPLOITED_LIST=standin LOKI_EXPLOITED_URL"
     "github.com,api.github.com|code host reads and writes through gh and git: issues, pull requests, checks, clones, gists|not blocked, a site may run its own code host (GH_HOST names it); LOKI_DELEGATE_PR=0 or --no-pr stops the pull request, not the reads|"
+    "api.bitbucket.org,dev.azure.com|code host reads and writes for a repository whose remote is on Bitbucket Cloud or Azure DevOps: pull requests, checks, comments|not blocked; only a repository with a remote there is asked|"
     "tuf-repo-cdn.sigstore.dev|Sigstore public keys and signing addresses, to check or sign a pull request statement|LOKI_AIRGAP=true, or --trusted-root FILE when checking|LOKI_AIRGAP=true"
     "fulcio.sigstore.dev,rekor.sigstore.dev|signing a pull request statement in a CI job (addresses come from Sigstore's signing config)|run no sign job, or LOKI_SIGSTORE_CONFIG for your own Sigstore|"
     "api.anthropic.com|loki doctor compares model capabilities when ANTHROPIC_API_KEY is set (ANTHROPIC_BASE_URL replaces it), and the default model address|unset ANTHROPIC_API_KEY for the doctor check; model calls are the model inference row|"
