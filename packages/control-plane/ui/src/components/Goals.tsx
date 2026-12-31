@@ -15,7 +15,7 @@ import { LocalLearningLink, ProductionLearning, protectedLearningPin, receiverLe
 import { GitHubCard } from "./GitHubCard";
 import { GoalAgreement } from "./Agreement";
 import { StopEffects } from "./StopEffects";
-import type { Agreement as StartAgreement } from "../lib/agreement";
+import type { Agreement as StartAgreement } from "../../../../../loki-ts/src/plan/agreement_standing";
 import { CloseWithoutReplay } from "./Home";
 import { RepoDoor } from "./AppDoor";
 import { ActionHold, Button, Checkbox, ConfirmDialog, CopyButton, Dialog, Fold, PageHead, Radio, Select, TextArea, TextField } from "./Controls";
