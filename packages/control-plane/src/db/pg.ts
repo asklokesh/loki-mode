@@ -157,6 +157,8 @@ export class PgDatabase {
   private asked = 0;
   /** The newest audit row this Hub has seen in the database; null until its tables are there. Every writer only adds newer ones. */
   private mark: number | null = null;
+  /** The Hub's own stops that were open at this Hub's last commit: with one of these still open, going back again is a new loss. */
+  private heard = new Set<string>();
 
   /** Connects, or throws one sentence that names the host and database and never the password. */
   constructor(url: string, o: { readonly?: boolean } = {}) {
@@ -226,7 +228,7 @@ export class PgDatabase {
       catch (e) { this.disconnect(); throw e; }
       this.depth++;
       try {
-        let seen: number | null = null;
+        let seen: number | null = null, open: string[] = [];
         if (!inner) {
           if (this.mark === null) this.raw(`select pg_advisory_xact_lock(${WRITER_LOCK})`, []);
           else {
@@ -237,8 +239,14 @@ export class PgDatabase {
         const out = f(...a);
         // read again before the commit, so the mark covers the rows this transaction writes: losing exactly those is seen too
         if (!inner && this.mark !== null) {
-          try { seen = Number(this.raw("select coalesce(max(id), 0) from actions", []).rows[0]?.[0] ?? 0); }
-          catch (e) { if ((e as { code?: string }).code !== "25P02") throw e; } // a statement failed earlier and was caught: the commit below undoes it all
+          try {
+            const now = this.raw("select coalesce(max(id), 0), (select string_agg(id, ',') from stops where lifted_at is null and stopped_by = 'service:hub') from actions", []).rows[0];
+            seen = Number(now?.[0] ?? 0); open = String(now?.[1] ?? "").split(",");
+          }
+          catch (e) { // a statement failed earlier and was caught: the commit below undoes it all, a stop for going back included, so the mark stays
+            if ((e as { code?: string }).code !== "25P02") throw e;
+            seen = null;
+          }
         }
         if (inner) this.raw(`release savepoint ${point}`, []);
         else {
@@ -247,7 +255,7 @@ export class PgDatabase {
             this.disconnect();
             throw Object.assign(new Error("Commit outcome unknown. Reconcile before retrying.", { cause }), { code: "commit_unknown" });
           }
-          if (seen !== null) this.mark = seen; // only what a committed transaction saw or wrote
+          if (seen !== null) { this.mark = seen; this.heard = new Set(open); } // only what a committed transaction saw or wrote
         }
         return out;
       } catch (e) {
@@ -266,14 +274,19 @@ export class PgDatabase {
   private stopBehind(): void {
     const why = "The database this Hub uses went back to an earlier state, as after a failover to a copy that was behind. Recorded work may be missing. Check what is queued and what ran, then lift this stop.";
     const at = new Date().toISOString();
-    const row = this.send("select detail from actions where kind = 'hub.queue_settings' and target = '*' order by id desc limit 1", []).rows[0]?.[0];
-    let held: { halted?: unknown; max_open?: unknown } = {};
-    try { held = JSON.parse(String(row ?? "{}")) as typeof held; } catch { /* an unreadable setting already reads as halted */ }
-    const ours = held.halted !== true; // lifting this stop never lifts a halt a person set
+    const row = this.send("select detail from actions where kind = 'hub.queue_settings' and target = '*' order by id desc limit 1", []).rows[0];
+    type Held = { halted?: unknown; reason?: unknown; max_open?: unknown } | null;
+    let held: Held = null;
+    try { held = JSON.parse(String(row?.[0])) as Held; } catch { /* an unreadable setting already reads as halted */ }
+    const ours = !row || held?.halted === false; // lifting this stop never lifts a halt a person set, or one that only reads as set
+    // one stop: another Hub on this database may have written it already, and it stands while the halt does
+    const open = this.send("select id from stops where lifted_at is null and kind = 'all' and stopped_by = 'service:hub' and reason = ?", [why]).rows.map((r) => String(r[0]));
+    if (!ours && open.some((id) => !this.heard.has(id))) return;
+    const mine = ours || (held?.halted === true && held.reason === why); // a halt these stops set goes with the last of them
     this.send("insert into stops (id, kind, target, org_id, reason, stopped_by, stopped_at, reached, lifted_at, lifted_by) values (?, 'all', '*', null, ?, 'service:hub', ?, ?, null, null)",
-      [randomUUID(), why, at, JSON.stringify({ gates: 0, boxes: 0, items: 0, not_reached: [], still_alive: [], halt_set: ours })]);
+      [randomUUID(), why, at, JSON.stringify({ gates: 0, boxes: 0, items: 0, not_reached: [], still_alive: [], halt_set: mine })]);
     if (ours) this.send("insert into actions (ts, actor, kind, target, result, detail, org_id) values (?, 'service:hub', 'hub.queue_settings', '*', 'ok', ?, null)",
-      [at, JSON.stringify({ halted: true, reason: why, max_open: held.max_open ?? null })]);
+      [at, JSON.stringify({ halted: true, reason: why, max_open: held?.max_open ?? null })]);
   }
   /** Applies the migrations this database has not had, each in the order of the journal. Two servers starting at once take turns. */
   migrate(entries: { tag: string; when: number; sql: string }[], once: readonly string[] = PG_LOCAL_REPOS): void {
