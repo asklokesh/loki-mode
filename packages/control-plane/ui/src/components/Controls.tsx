@@ -200,7 +200,7 @@ export function Field({ label, help, error, width, children }: { label: string; 
       <label className="lk-label" htmlFor={id}>{label}</label>
       {children({ id, "aria-describedby": d, "aria-invalid": error ? true : undefined })}
       {help ? <span className="lk-help" id={hid}>{help}</span> : null}
-      {error ? <span className="lk-error" id={eid}>{error}</span> : null}
+      {error ? <span className="lk-error" id={eid} role="alert">{error}</span> : null}
     </div>
   );
 }
@@ -456,8 +456,8 @@ export function PhoneBar({ entries, current, onNew, more }: { entries: readonly 
   );
 }
 /** A quiet pill with its words; a switch when `on` is given. */
-export function Chip({ label, on, onClick, icon }: { label: string; on?: boolean; onClick?: () => void; icon?: IconId }) {
-  return <button type="button" className="lk-chip" aria-pressed={on} onClick={onClick}>{icon ? <Icon id={icon} /> : null}{label}</button>;
+export function Chip({ label, on, expanded, onClick, icon }: { label: string; on?: boolean; expanded?: boolean; onClick?: () => void; icon?: IconId }) {
+  return <button type="button" className="lk-chip" aria-pressed={on} aria-expanded={expanded} onClick={onClick}>{icon ? <Icon id={icon} /> : null}{label}</button>;
 }
 /** What each line of a repository's About is given. */
 export interface AboutLineProps { repo: string; folder: boolean; open: boolean; onToggle: () => void }
