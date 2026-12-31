@@ -263,16 +263,6 @@ loki_setting_sources_args() {
     return 0
 }
 
-# loki_append_user_source <array-name> [old-value]: appends the pair to the named argv array (the name is always a
-# literal of the caller). Returns 0 when the user source only was appended, so the caller prepends the instruction
-# files; 1 when the site keeps its old argv (knob on, old CLI, no python3), where nothing is prepended.
-loki_append_user_source() {
-    local __arr="$1" __line
-    loki_user_source_only || { while IFS= read -r __line; do eval "$__arr+=(\"\$__line\")"; done < <(loki_setting_sources_args "${2-}"); return 1; }
-    while IFS= read -r __line; do eval "$__arr+=(\"\$__line\")"; done < <(loki_setting_sources_args "${2-}")
-    return 0
-}
-
 # loki_instruction_files_text <dir>: the repository's instruction files as one text block, byte for byte what
 # projectGuidance() (loki-ts/src/runner/providers.ts) returns with no LOKI_E10_GUIDANCE_PATHS set: root files only (CLAUDE.md, .claude/CLAUDE.md, .claude/rules, then AGENTS.md, one copy of the two when they are the same text or one only points to the other), a symlink never read, 20000
 # characters a file and 40000 in all (cut and said so), the closing tag escaped, Unicode format and bidirectional
@@ -494,8 +484,7 @@ loki_child_call_argv() {
 }
 
 # loki_child_ledger_append <phase> <claude --output-format json> appends one
-# line to .loki/metrics/child-sessions.jsonl in the format read by
-# autonomy/lib/efficiency_cost.py read_child_ledger: phase, model,
+# line to .loki/metrics/child-sessions.jsonl with these fields: phase, model,
 # input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, usd,
 # source. A missing usd is omitted, never written as 0. Returns 1 (writes
 # nothing) when the json is not a parseable result object.
@@ -643,7 +632,7 @@ loki_review_allowlist() {
 #     and emits nothing (verified: `CAVEMAN_DEFAULT_MODE=off node
 #     caveman-activate.js` prints "OK" with no ruleset).
 #
-# Suppression is UNCONDITIONAL and UNGATED (see loki_caveman_suppress_env): it is
+# Suppression is UNCONDITIONAL and UNGATED: it is
 # a harmless no-op env value when caveman is absent and the essential carve-out
 # when caveman is globally present (surface b, or a user's own install) even with
 # LOKI_CAVEMAN=0. NEVER gate suppression on supported/enabled -- that would leave
@@ -836,17 +825,6 @@ loki_caveman_activate_env() {
         fi
     fi
     printf '%s' "$level"
-}
-
-# The suppression env VALUE for a parsed-output subcall: ALWAYS "off",
-# UNCONDITIONALLY. Not gated on supported/enabled (see the design note above):
-# it must hard-disable caveman on a trust-gate subcall even when a user has
-# caveman globally on but LOKI_CAVEMAN=0, and it is a harmless no-op env value
-# when caveman is absent. Every parsed-output call site uses this ONE helper so
-# the carve-out is uniform:
-#   CAVEMAN_DEFAULT_MODE="$(loki_caveman_suppress_env)" claude ...
-loki_caveman_suppress_env() {
-    printf '%s' "off"
 }
 
 # ---------- v9.23.0 subagent fleet capacity (Claude Code 2.1.217 defaults) ----------
