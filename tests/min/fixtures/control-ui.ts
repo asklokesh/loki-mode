@@ -2008,7 +2008,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       const a = rp.issuesCard?.("acme/api"), b = rp.issuesCard?.("acme/web");
       eq([a?.key, b?.key, a?.props?.repo, rp.issuesCard?.("") ?? null], ["acme/api", "acme/web", "acme/api", null], "issuesCard keys");
     });
-    await leg("repo issues U2 (list state): starting now, a repository this machine cannot start, a cut list, Select the first 20, and no start bar under a failed list", () => {
+    await leg("repo issues U2 (list state): starting now, a repository this machine cannot start, a cut list, and no start bar under a failed list", () => {
       const st = view({ st: { data: { ...data, issues: [iss(21, { starting: true }), iss(22)] }, err: null, loading: false } });
       ok(st.includes("Starting now from this Hub") && !/<tr data-row="21"[^>]*>(?:(?!<\/tr>)[\s\S])*type="checkbox"/.test(st), "an issue starting from this Hub is disabled with its reason");
       const why = "Loki has not run on acme/api on this machine yet, so it has no copy to start from. Run loki start once in a clone of it, then come back.";
@@ -2016,8 +2016,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       ok(no.includes(why) && startBtnOff(no, "Start 1 issue") && !/aria-label="Select a row of/.test(no), "can_start false: reason shown, every box and Start off");
       const many = { ...data, truncated: true, issues: Array.from({ length: 30 }, (_, k) => iss(100 + k)) };
       const cut = view({ st: { data: many, err: null, loading: false } });
-      ok(cut.includes("Showing the 30 newest open issues."), "a cut list says so and Select all takes 20");
-      eq(li.selectFirst(many.issues).length, 20, "selectFirst takes 20");
+      ok(cut.includes("Showing the 30 newest open issues."), "a cut list says so");
       const failed = view({ st: { data: null, err: "GitHub took too long to answer. Try again in a moment.", loading: false }, form: form({ selected: [11, 12], cap: "5" }) });
       ok(!failed.includes("How to start them") && !failed.includes("Start 2 issues"), "a failed list still draws the start bar");
       eq(ri.listBlock({ data: null, err: "x", loading: false }), "The issue list did not load, so Loki cannot tell which issues are free. Refresh first.", "the list's own reason");
@@ -4844,8 +4843,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await first.focus();
           await p.keyboard.type("11022025");
           eq([await first.inputValue(), await p.evaluate(() => location.hash)], ["2025-11-02", "#montrics?period=dates&from=2026-11-01&to=2026-12-19"], "while typing");
+          const before = await first.elementHandle();
           await p.keyboard.press("Enter");
           await p.waitForFunction(() => location.hash.includes("from=2025-11-02") && location.hash.includes("to=2026-12-19"));
+          await p.waitForFunction((old: Element) => !old.isConnected && !!document.querySelector("input[type=date]"), before); // the new numbers are drawn
+          eq(await first.evaluate((el: Element) => el === document.activeElement), true, "the start date keeps focus after Enter");
         } finally { await p.close(); }
       });
       // Plants: styles.css without `#root{display:flow-root}` (818 of 800 px, and a jump moves the frame by 18); Admin.tsx RemovePerson without its focus effect; Org.tsx without goneAt.

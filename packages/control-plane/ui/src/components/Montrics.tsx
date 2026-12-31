@@ -469,14 +469,21 @@ function Limits({ who, org, team, orgs, names, readAt }: { who: WhoAmI | null; o
 }
 
 /** A date input gives a value at each key of the year, so the two dates are held here and asked for when both are left, or on Enter. */
+let refocus: { key: "from" | "to"; dates: string } | null = null; // the page draws "Reading the numbers" after Enter, so the new input takes focus back
 function DatePair({ from, to, onFilter }: { from: string; to: string; onFilter: (k: string, v: string) => void }) {
   const [draft, setDraft] = useState({ from, to });
-  const ask = (): void => {
+  const [was, setWas] = useState({ from, to });
+  if (was.from !== from || was.to !== to) { setWas({ from, to }); setDraft({ from, to }); } // reset in place, so the focused input stays
+  useEffect(() => { refocus = null; }, []);
+  const ask = (enter?: "from" | "to"): void => {
     if (draft.from.startsWith("0") || draft.to.startsWith("0")) return; // a year still being typed (0002), as when the window loses focus
-    if (draft.from !== from || draft.to !== to) onFilter("dates", `${draft.from} ${draft.to}`);
+    if (draft.from === from && draft.to === to) return;
+    const dates = `${draft.from} ${draft.to}`;
+    if (enter) refocus = { key: enter, dates };
+    onFilter("dates", dates);
   };
-  const field = (key: "from" | "to", label: string) => <TextField label={label} type="date" data-pair="dates" value={draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
-    onBlur={(e) => { if ((e.relatedTarget as HTMLElement | null)?.dataset["pair"] !== "dates") ask(); }} onKeyDown={(e) => { if (e.key === "Enter") ask(); }} />;
+  const field = (key: "from" | "to", label: string) => <TextField label={label} type="date" data-pair="dates" value={draft[key]} autoFocus={refocus?.key === key && refocus.dates === `${from} ${to}`} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+    onBlur={(e) => { if ((e.relatedTarget as HTMLElement | null)?.dataset["pair"] !== "dates") ask(); }} onKeyDown={(e) => { if (e.key === "Enter") ask(key); }} />;
   return <>{field("from", "Start date (UTC)")}{field("to", "End date (UTC, inclusive)")}</>;
 }
 
@@ -533,7 +540,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
         {asked.goal ? <Note tone="ok">Only the work of {asked.goal.startsWith("wc-") ? <a href={`#wide/${encodeURIComponent(asked.goal)}`}>one change in every repository</a> : "one long goal"} ({asked.goal}). <Button onClick={() => onFilter("goal", "")}>Show all work</Button></Note> : null}
         {asked.period === "dates" ? (
           <div className="lk-bar lk-even">
-            <DatePair key={`${asked.from} ${asked.to}`} from={asked.from || page.period.from.slice(0, 10)} to={asked.to || day(Date.parse(page.period.to) - 1)} onFilter={onFilter} />
+            <DatePair from={asked.from || page.period.from.slice(0, 10)} to={asked.to || day(Date.parse(page.period.to) - 1)} onFilter={onFilter} />
           </div>
         ) : null}
         {page.late.map((l) => <Note key={l.what}>{CAP(l.what)}: last read {ago(l.last) || l.last}.</Note>)}
@@ -732,7 +739,7 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   if (invalidDates) return <section className="lk-pad lk-sect">
     <h1>Metrics</h1>
     <Note tone="warn">Enter a valid UTC date range. The start date must be on or before the end date.</Note>
-    <DatePair key={`${asked.from} ${asked.to}`} from={asked.from} to={asked.to} onFilter={onFilter} />
+    <DatePair from={asked.from} to={asked.to} onFilter={onFilter} />
     <Button onClick={() => onFilter("period", "30")}>Use last 30 days</Button>
   </section>;
   if (err && (!page || err.status === 401 || err.status === 403)) {
