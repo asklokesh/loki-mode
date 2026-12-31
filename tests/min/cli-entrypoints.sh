@@ -1858,6 +1858,11 @@ pu="$(rb '
 import { resolveCap } from "./src/e10ext/budget_cap.ts"; import { mkdtempSync, writeFileSync, rmSync } from "node:fs"; import { join } from "node:path"; import { tmpdir } from "node:os";
 console.log(["per_run_usd: 7", "per_run: 3\n  per_run_usd: 7", "per_run_usd: lots"].map((b) => { const d = mkdtempSync(join(tmpdir(), "loki-pu-")); try { writeFileSync(join(d, "loki.yaml"), `budgets:\n  ${b}\n`); const r = resolveCap(null, d, {}) as { usd?: number; error?: string }; return r.error ?? String(r.usd); } finally { rmSync(d, { recursive: true, force: true }); } }).join("|"));')"
 [ "$pu" = '7|3|loki.yaml budgets.per_run_usd must be a positive number of US dollars (got "lots")' ] && ok "budgets.per_run_usd caps a run like per_run, which wins, and a bad value is refused" || bad "budgets.per_run_usd: $pu"
+# per_run in loki.yml beats the older name in loki.yaml: the older name never raises a cap. Plant: choose the name file by file in resolveCap.
+pu2="$(rb '
+import { resolveCap } from "./src/e10ext/budget_cap.ts"; import { mkdtempSync, writeFileSync, rmSync } from "node:fs"; import { join } from "node:path"; import { tmpdir } from "node:os";
+const d = mkdtempSync(join(tmpdir(), "loki-pu-")); try { writeFileSync(join(d, "loki.yaml"), "budgets:\n  per_run_usd: 50\n"); writeFileSync(join(d, "loki.yml"), "budgets:\n  per_run: 2\n"); console.log((resolveCap(null, d, {}) as { usd?: number }).usd); } finally { rmSync(d, { recursive: true, force: true }); }')"
+[ "$pu2" = 2 ] && ok "budgets.per_run in either file wins over per_run_usd" || bad "per_run over two files: $pu2"
 # The keys a run reads pass the schema. Plant: drop pr.author from schemas/loki-yaml.schema.json.
 mkdir -p "$T/read-keys"
 printf 'budgets:\n  run_cap_s: 60\npr:\n  author: bot\nverify:\n  install_deps: false\n' > "$T/read-keys/loki.yaml" # the loki.yaml schema is read by that file name

@@ -4183,7 +4183,7 @@ GET_CONFIG
     echo "$result"
     case "$key" in
         budget|maxTier|model|model.*|issue|issue.provider)
-            [ -z "$result" ] || echo "loki: no run reads this saved value (loki config set $key ${result%%$'\n'*} says what to use)" >&2 ;;
+            [ -z "$result" ] || echo "loki: no run reads this saved value (loki config set $key <value> says what to use)" >&2 ;;
     esac
 }
 

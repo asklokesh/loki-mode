@@ -73,7 +73,7 @@ LOKI_CONFIG_IGNORED=(
     "core.max_retries|LOKI_MAX_RETRIES|retry settings were read only by the removed legacy loop; nothing reads it"
     "core.base_wait|LOKI_BASE_WAIT|retry settings were read only by the removed legacy loop; nothing reads it"
     "core.max_wait|LOKI_MAX_WAIT|retry settings were read only by the removed legacy loop; nothing reads it"
-    "dashboard.enabled|LOKI_DASHBOARD|no config file turns the dashboard on or off; nothing reads it here"
+    "dashboard.enabled|LOKI_DASHBOARD|no config file turns the dashboard on or off; set LOKI_DASHBOARD=true in the environment"
     "notifications.sound|LOKI_NOTIFY_SOUND|an older config template wrote it; no sound setting is read"
     "completion.council|LOKI_COUNCIL_*|the completion council was removed with the legacy loop; nothing reads it"
     "completion|LOKI_COMPLETION_PROMISE*|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"

@@ -3687,6 +3687,13 @@ await leg("GET /v1/config says where each setting comes from and which a pull re
   const g = (await call(t, "/v1/config")).json;
   eq(g.sources.find((r: any) => r.key === "knowledge_sources"), { key: "knowledge_sources", from: "loki.yaml", set_by_repo: true }, "set by the repository");
   eq(g.host_only.includes("receipts.pr_comment"), true, "a pull request cannot set it");
+  // Plant: drop a row from ENV_OF: a key the environment overrides reads as default.
+  const set = { LOKI_E10_CAP_S: "600", LOKI_PR_AUTHOR: "bot", LOKI_E10_INSTALL: "0" }, was = Object.keys(set).map((k) => [k, process.env[k]] as const);
+  Object.assign(process.env, set);
+  try {
+    const rows = (await call(t, "/v1/config")).json.sources;
+    eq(["budgets.run_cap_s", "pr.author", "verify.install_deps"].map((k) => rows.find((r: any) => r.key === k)?.env), ["LOKI_E10_CAP_S", "LOKI_PR_AUTHOR", "LOKI_E10_INSTALL"], "the environment wins and is named");
+  } finally { for (const [k, v] of was) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   t.close();
 });
 

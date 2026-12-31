@@ -22,18 +22,16 @@ const isZeroCap = (raw: string): boolean => /^\$?(0+(\.0*)?|\.0+)$/.test(raw.tri
 // Keep the external CLI syntax unchanged and never discard a worker's reservation.
 const internalUsd = (raw: string | undefined) =>
   raw && /^\d(?:\.\d+)?e[+-]?\d+$/i.test(raw) ? parseCapUsd(Number(raw)) : parseCapUsd(raw);
-/** budgets.per_run from loki.yaml text (a two-level read; no YAML dependency). per_run_usd is the older name of the same cap. */
-const perRunEntry = (text: string): { key: string; raw: string | null } => { const raw = yamlKey(text, "budgets", "per_run"); return raw !== null ? { key: "per_run", raw } : { key: "per_run_usd", raw: yamlKey(text, "budgets", "per_run_usd") }; };
-export function yamlPerRun(text: string): number | null { return parseCapUsd(perRunEntry(text).raw); }
 /** usd 0 means no dollar cap (subscription run). */
 export function resolveCap(cli: string | null, repoDir: string, env: NodeJS.ProcessEnv = process.env): { usd: number; source: CapSource } | { error: string } {
   if (cli !== null) { const n = parseCapUsd(cli); return n === null ? { error: "--max-cost must be a positive number of US dollars" } : { usd: n, source: "--max-cost" }; }
   const envRaw = (env.LOKI_BUDGET_LIMIT ?? "").trim(), envCap = parseCapUsd(envRaw); if (envCap !== null) return { usd: envCap, source: "env" };
   if (envRaw !== "" && !isZeroCap(envRaw)) return { error: `LOKI_BUDGET_LIMIT must be a positive number of US dollars (got "${envRaw}")` }; // same variable the bash front end (autonomy/loki) sets for --budget; flag > env > loki.yaml > default
-  for (const text of lokiYamlTexts(repoDir)) {
-    const n = yamlPerRun(text);
+  // budgets.per_run (a two-level read; no YAML dependency). per_run_usd is the older name of the same cap, read only when neither file names per_run.
+  const texts = lokiYamlTexts(repoDir), key = texts.some((t) => yamlKey(t, "budgets", "per_run") !== null) ? "per_run" : "per_run_usd";
+  for (const text of texts) {
+    const raw = yamlKey(text, "budgets", key), n = parseCapUsd(raw);
     if (n !== null) return { usd: n, source: "loki.yaml" };
-    const { key, raw } = perRunEntry(text);
     if (raw !== null && !isZeroCap(raw)) return { error: `loki.yaml budgets.${key} must be a positive number of US dollars (got "${raw}")` };
   }
   return { usd: 0, source: hasApiKey(env) ? "default" : "subscription" }; // NO-DEFAULT-BUDGET: no default dollar cap (was $100 with an API key)

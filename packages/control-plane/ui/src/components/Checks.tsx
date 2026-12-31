@@ -529,7 +529,7 @@ function ChecksRead({ tick, repo }: { tick: number; repo?: string }) {
     getRepos().then((r) => { if (alive) setCloned(r.added ?? []); }, () => { if (alive) setCloned([]); });
     return () => { alive = false; };
   }, [tick, again, repo]);
-  const known = useMemo(() => { const all = [...new Set([...added, ...(worked ?? []), ...(repo ? [] : cloned)])]; return worked || all.length ? all : null; }, [worked, added, cloned, repo]);
+  const known = useMemo(() => { const all = [...added, ...(worked ?? []), ...(repo ? [] : cloned)].filter((r, i, a) => a.findIndex((x) => x.toLowerCase() === r.toLowerCase()) === i); /* one repository, whatever case each source spells it in */ return worked || all.length ? all : null; }, [worked, added, cloned, repo]);
   const picked = query["repo"], askKey = askFor(known ?? [], picked, query["pr"]).join(" ");
   useEffect(() => { for (const r of askKey.split(" ").filter(Boolean)) read(r, false); }, [askKey, tick]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t); }, []); // keeps "just now" true; it asks GitHub nothing

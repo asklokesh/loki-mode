@@ -5793,6 +5793,11 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
     ok0(box.includes("keepDraft({ text, pick })") && box.includes("setPick(d.pick)"), "the choice is left behind");
     ok0(box.includes('useEffect(() => { setPick(defaultRepo ?? ""); }, [defaultRepo]);') && !/setPick\(""\); void loadChoices/.test(box), "a new repository in the list leaves the choice intact");
   });
+  // Plant: drop cq from the typed keys in setQuery, or merge the repository names case by case in Checks.
+  await leg("typed searches replace the entry, and one repository is offered once", async () => {
+    ok0(src("lib/router.ts").includes('k === "q" || k === "cq"'), "a connections search does not add a step back per letter");
+    ok0(src("components/Checks.tsx").includes("x.toLowerCase() === r.toLowerCase()"), "names are compared without case");
+  });
   await leg("start handoff clears the old brief and repository on scope changes", async () => {
     const st = await import(join(ui, "lib/started.ts"));
     const { StartedLine } = await import(join(ui, "components/Started.tsx"));

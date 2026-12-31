@@ -230,6 +230,8 @@ const ENV_OF: Record<string, readonly string[]> = {
   "models.cheap": ["LOKI_MODEL_FAST"],
   "git.token_env": ["LOKI_GIT_TOKEN_ENV"],
   concurrency: ["LOKI_BACKLOG_CONCURRENCY"],
+  "budgets.run_cap_s": ["LOKI_E10_CAP_S"],
+  "pr.author": ["LOKI_PR_AUTHOR"],
   "budgets.per_run_usd": ["LOKI_BUDGET_LIMIT", "LOKI_BUDGET_PER_RUN_USD"],
   "budgets.per_run": ["LOKI_BUDGET_LIMIT"],
   "budgets.per_day_usd": ["LOKI_BUDGET_PER_DAY_USD"],
@@ -254,7 +256,8 @@ function settingSources(config: Json, env: Record<string, string | undefined>): 
     let at: Json = config;
     for (const k of key.split(".")) at = isObj(at) && Object.hasOwn(at, k) ? at[k] : undefined;
     const set_by_repo = at !== undefined;
-    const name = ENV_OF[key]?.find((n) => (env[n] ?? "") !== "");
+    // LOKI_E10_INSTALL overrides only as "0" (loki-ts/src/project_model/install.ts optedOut)
+    const name = key === "verify.install_deps" ? (env["LOKI_E10_INSTALL"] === "0" ? "LOKI_E10_INSTALL" : undefined) : ENV_OF[key]?.find((n) => (env[n] ?? "") !== "");
     if (name) return { key, from: "environment", set_by_repo, env: name };
     return { key, from: set_by_repo ? "loki.yaml" : "default", set_by_repo };
   });
