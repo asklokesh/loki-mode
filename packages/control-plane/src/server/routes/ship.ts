@@ -214,12 +214,12 @@ type Found = { key: string; dir: string; copy?: true };
 /** The one way these routes find a repository's folder: a checkout this machine has a record of, else a folder the Hub knows, else the record's own mirror.git.
  *  keep: which repositories the caller may reach. A folder found past the first step counts only when its key is the repository that was asked for, with its host
  *  when the host was named. A list: the names of the several repositories that were meant. */
-function folderOf(ctx: RouteCtx, repo: string | null, keep: (key: string) => boolean = () => true): Found | string[] | null {
+function folderOf(ctx: RouteCtx, repo: string | null, keep: (key: string) => boolean = () => true, all = repositories(ctx.repoDir, null)): Found | string[] | null {
   const want = repo?.toLowerCase() ?? null, parts = want?.split("/") ?? [];
   // A nested namespace that happens to end with a host and slug is not that host.
   const matches = (key: string): boolean => want === null || key === want ||
     (parts.length === 2 ? key.slice(key.indexOf("/") + 1) === want : parts.length === 1 && key.endsWith(`/${want}`));
-  const named = repositories(ctx.repoDir, want).filter((r) => matches(r.key) && keep(r.key)), exact = named.find((r) => r.key === want);
+  const named = all.filter((r) => matches(r.key) && keep(r.key)), exact = named.find((r) => r.key === want);
   if (!exact && named.length > 1) return named.map((r) => r.key);
   const first = exact ?? named[0];
   // Reading delivery can register a checkout. Registration must not hide a second host discovered by the Hub.
@@ -244,8 +244,8 @@ function folderOf(ctx: RouteCtx, repo: string | null, keep: (key: string) => boo
   return copy && { ...copy, copy: true };
 }
 /** The folder for an owner/name. Where two hosts have that name, github.com's is meant, as everywhere else an owner/name is read. */
-export function slugDir(ctx: RouteCtx, repo: string): Found | null {
-  const found = folderOf(ctx, `github.com/${repo}`) ?? folderOf(ctx, repo);
+export function slugDir(ctx: RouteCtx, repo: string, /** the repositories, when the caller has read them */ all = repositories(ctx.repoDir, null)): Found | null {
+  const found = folderOf(ctx, `github.com/${repo}`, undefined, all) ?? folderOf(ctx, repo, undefined, all);
   return Array.isArray(found) ? null : found;
 }
 

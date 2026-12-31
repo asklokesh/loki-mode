@@ -3425,7 +3425,7 @@ const ORD = (id, more = {}) => ({ id, title: "order " + id, acceptance: ["own ch
   const at = async (start, env = {}) => { await dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, ...start, env: { ...process.env, LOKI_CONFIRM: "1", LOKI_BUDGET_LIMIT: "", ...env },
     inject: { plan: planner([o1()]), runner: withProof(mkRunner()), out: (s) => out.push(s), askPerson: null, landDeps: async () => [], verifyReceipt: vr, runTests: () => 1, reprove: mkReprove(), runCheck: async () => ({ exitCode: 0 }) } }); seen.push(rec(R, goal).cap_usd ?? "none"); };
   await at({ capUsd: 5, capNamed: true }); await at({}); await at({ capUsd: 9 }); await at({ capUsd: 7, capNamed: true }); await at({}, { LOKI_BUDGET_LIMIT: "0" });
-  f.push("GLCAP " + seen.join(" ") + " " + /the cost limit of \$5 holds/.test(out.join(""))); }
+  f.push("GLCAP " + seen.join(" ") + " " + /the cost limit of \$5\.00 holds/.test(out.join(""))); }
 
 // GL9 what a person says while Loki is busy is never overtaken by VERIFIED: a line changed while a round is planned is
 // planned again before anything is built, and one changed during the closing check is shown on its new words first; an order that still waited is taken back and does not hold the label; their own start answers the plan they were shown

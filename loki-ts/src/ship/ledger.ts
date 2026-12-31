@@ -218,7 +218,7 @@ export function effectBytes(root: string, relativeFile: string, limit = EFFECT_B
 
 export { privateReport };
 
-function parsed(text: string): ReadLine | null {
+function parsed(text: string, keyFor: typeof pubFor): ReadLine | null {
   let j: unknown;
   try {
     j = JSON.parse(text);
@@ -228,7 +228,7 @@ function parsed(text: string): ReadLine | null {
   if (!isObj(j) || j["v"] !== 1 || typeof j["id"] !== "string" || !KINDS.includes(String(j["kind"])) || typeof j["at"] !== "string" || !isObj(j["data"])) return null;
   if (j["environment"] !== null && !isEnvironment(j["environment"])) return null;
   const { signature: _signature, ...body } = j;
-  return { ...(body as unknown as ShipLine), trusted: signatureHolds(j, (kid) => pubFor(kid)) };
+  return { ...(body as unknown as ShipLine), trusted: signatureHolds(j, (kid) => keyFor(kid)) };
 }
 
 /** wellFormed preserves structure separately from trust. A scoped reader must check each relevant signature. */
@@ -237,8 +237,11 @@ function journalOf(text: string): Journal {
   const lines: ReadLine[] = [], rows = text.split("\n");
   let wellFormed = text.endsWith("\n");
   if (wellFormed) rows.pop();
+  // the key files are read once for one reading of the journal, not once for each of its lines
+  const keys = new Map<unknown, ReturnType<typeof pubFor>>();
+  const keyFor = (kid: unknown) => { if (!keys.has(kid)) keys.set(kid, pubFor(kid)); return keys.get(kid); };
   for (const row of rows) {
-    const line = parsed(row);
+    const line = parsed(row, keyFor);
     if (line) lines.push(line);
     else wellFormed = false;
   }
