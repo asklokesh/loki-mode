@@ -130,7 +130,8 @@ function silent(path: string, text: string): string {
 const DOWN_START: Record<string, RegExp> = {
   ".py": /^\s*(async\s+)?def downgrade\b/,
   ".rb": /^\s*(def (self\.)?down\b|(\w+\.)?down do\b)/,
-  ".js": /^\s*((export\s+)?(default\s+)?(async\s+)?function\s+down\b|(export\s+const\s+|exports\.|module\.exports\.)down\b|(public\s+)?(async\s+)?down\s*[(:])/,
+  // a constant counts only at the top of the file and only when it holds a function: a local called down is no reversal
+  ".js": /^(export\s+)?(const|let|var)\s+down\s*(:[^=\n]+)?=\s*(async\s*)?(function\b|\(|[\w$]+\s*=>)|^\s*((export\s+)?(default\s+)?(async\s+)?function\s+down\b|(export\s+const\s+|exports\.|module\.exports\.)down\b|(public\s+)?(async\s+)?down\s*[(:])/,
 };
 DOWN_START[".ts"] = DOWN_START[".js"]!;
 
@@ -138,8 +139,10 @@ DOWN_START[".ts"] = DOWN_START[".js"]!;
 function upOnly(path: string, text: string): string {
   const ext = extname(path).toLowerCase();
   if (ext === ".sql") {
-    const up = sectionsOf(text)?.up;
-    return up ? "\n".repeat(text.slice(0, text.indexOf(up)).split("\n").length - 1) + up : text;
+    const s = sectionsOf(text);
+    if (!s) return text;
+    // an up section with nothing in it runs nothing: the reversal is still not what applying runs
+    return s.up ? "\n".repeat(text.slice(0, text.indexOf(s.up)).split("\n").length - 1) + s.up : "";
   }
   const start = DOWN_START[ext];
   if (!start) return text;
@@ -261,7 +264,7 @@ function parentOf(path: string, text: string): Parent {
 }
 
 /** What tells a numbered program file that is a migration from a numbered lesson or example. */
-const MIGRATES = /\bdef (self\.)?(up|down|upgrade|downgrade)\b|\b(exports\.|export (async )?(function|const) )(up|down)\b|\b(up|down)\s*\(\s*(knex|queryRunner|queryInterface|db|pgm)\b|\bclass Migration\b|ActiveRecord::Migration|\bdown_revision\b|\bknex\.schema\b|\bqueryRunner\.|\bgoose\.AddMigration/;
+const MIGRATES = /\bdef (self\.)?(up|down|upgrade|downgrade)\b|\b(exports\.|export (async )?(function|const) )(up|down)\b|\b(up|down)\s*\(\s*(knex|queryRunner|queryInterface|db|pgm)\b|\bclass Migration\b|ActiveRecord::Migration|\bdown_revision\b|\bknex\.schema\b|\bqueryRunner\.|\b(const|let|var) (up|down)\b|\b(up|down)\s*:\s*(async\s*)?(\(|function\b)|module\.exports\s*=\s*\{[^}]*\bup\b/;
 
 export function migrationFindings(repoDir: string, baseSha: string, changed: readonly string[]): MigrationFindings {
   const files: string[] = [], problems: string[] = [], notChecked: string[] = [];
@@ -292,7 +295,8 @@ export function migrationFindings(repoDir: string, baseSha: string, changed: rea
       continue;
     }
     if (!named && there.filter((p) => dirname(p) === dir && numbered(basename(p)) && !isDocument(p)).length < 3) continue;
-    if (!named && !/\.sql$/i.test(path)) {
+    // only a language these words are known for is left out by them: a numbered PHP, Java or XML migration is still judged
+    if (!named && /\.(py|rb|js|ts)$/i.test(path)) {
       let now = "";
       try { if (plain(path)) now = readFileSync(join(repoDir, path), "utf8"); } catch { /* a deleted file is read at the base commit */ }
       if (!MIGRATES.test(now) && !(there.includes(path) && MIGRATES.test(read(path) ?? ""))) continue;

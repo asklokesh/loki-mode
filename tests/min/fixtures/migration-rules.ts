@@ -84,6 +84,17 @@ try {
   put("fresh/alembic/versions/b1.py", revision("b1", "None"));
   r = run("fresh/alembic/versions/a1.py", "fresh/alembic/versions/b1.py");
   check("a first set with two heads", r.problems.some((p) => p.includes("2 heads")), r);
+  for (const n of ["1", "2", "3"]) put(`database/changes/${n}_t.php`, "<?php\nclass T extends Migration { public function up() {} }\n");
+  for (const n of ["1", "2", "3"]) put(`js/steps/${n}_t.js`, "exports.up = (k) => k.a();\nexports.down = (k) => k.b();\n");
+  git("add", "database", "js");
+  git("commit", "-q", "-m", "php and js");
+  const later = git("rev-parse", "HEAD");
+  put("database/changes/1_t.php", "<?php\n");
+  r = migrationFindings(root, later, ["database/changes/1_t.php"]);
+  check("an edited numbered migration in a language not read for words is still judged", one(r, "already ran it"), r);
+  put("js/steps/4_t.js", "const up = async (k) => k.a();\nconst down = async (k) => {\n  await k.b();\n};\nmodule.exports = { up, down };\n");
+  r = migrationFindings(root, later, ["js/steps/4_t.js"]);
+  check("a reversal written as a constant counts", r.files.length === 1 && r.problems.length === 0, r);
   const blob = git("rev-parse", `${base}:db/migrations/003_t.sql`);
   rmSync(join(root, ".git/objects", blob.slice(0, 2), blob.slice(2)));
   r = run("db/migrations/003_t.sql");
