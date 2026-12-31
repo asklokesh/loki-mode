@@ -6,7 +6,6 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
 
 export const RECONCILE = 0.01;
 import type { CostRecords, ModelRecord } from "../engine10/types.ts";
-export type { CostRecords, ModelRecord };
 type Rec = Record<string, unknown>;
 
 /** The IMMEDIATE predecessor of a resumed link. A resume chain can share one session id across several files, so the id alone does not name the parent.

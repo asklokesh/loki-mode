@@ -1364,6 +1364,14 @@ await leg("a preview is the commit itself: no secret, a loopback address, no dat
   const rows = (await conformance(localHost(async () => ({ ok: true, say: "" })))) as { id: number; name: string; result: string; why: string }[];
   eq([rows.map((r) => r.id).sort(), rows.filter((r) => r.result !== "pass").map((r) => `${r.name}: ${r.why}`)], [[1, 2, 3, 4, 5, 6, 7], []], "every check");
 });
+await leg("SARIF: a rule pack's security-severity is read, and a run that did not finish is not read whole", async () => {
+  const { fromSarif, toolsReadWhole } = await import(join(ROOT, "loki-ts/src/contrib/sarif.ts"));
+  const results = [{ ruleId: "r1", ruleIndex: 0, rule: { toolComponent: { index: 0 } }, message: { text: "a finding" }, locations: [{ physicalLocation: { artifactLocation: { uri: "a.js" }, region: { startLine: 1 } } }] }];
+  const log = (more = {}) => ({ version: "2.1.0", runs: [{ tool: { driver: { name: "scan" }, extensions: [{ name: "pack", rules: [{ id: "r1", properties: { "security-severity": "9.8" } }] }] }, results, ...more }] });
+  eq(fromSarif(log(), "acme/web").findings.map((f: { severity: string }) => f.severity), ["critical"], "severity from tool.extensions[].rules");
+  eq(toolsReadWhole(log()), ["scan"], "a finished run is read whole");
+  eq(toolsReadWhole(log({ invocations: [{ executionSuccessful: false }] })), [], "a run that did not finish");
+});
 q.stop();
 console.log(out.join("\n"));
 process.exit(0);

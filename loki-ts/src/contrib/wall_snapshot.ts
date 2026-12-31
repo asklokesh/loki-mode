@@ -10,9 +10,9 @@ export const MANIFESTS = /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap
  *  Bounded: the signal (wall limit or run cap) and a timeout kill the copy, and a size ceiling refuses it up front. Every failure is null, which means the Wall fails and nothing is installed. */
 const run = (cmd: string, args: string[], signal: AbortSignal, timeout: number): Promise<{ ok: boolean; out: string }> =>
   new Promise((res) => { try { execFile(cmd, args, { maxBuffer: 1 << 24, timeout, signal, env: tokenFreeEnv(process.env) }, (err, out) => res({ ok: !err, out: String(out ?? "") })); } catch { res({ ok: false, out: "" }); } });
-export async function snapshotTree(repoDir: string, signal: AbortSignal, o: { timeoutMs?: number; maxMb?: number } = {}): Promise<string | null> {
+export async function snapshotTree(repoDir: string, signal: AbortSignal): Promise<string | null> {
   const posEnv = (k: string, d: number): number => { const n = Number(process.env[k]); return Number.isFinite(n) && n > 0 ? n : d; };
-  const timeoutMs = o.timeoutMs ?? posEnv("LOKI_E10_WALL_SNAPSHOT_TIMEOUT_S", 120) * 1000, maxMb = o.maxMb ?? posEnv("LOKI_E10_WALL_SNAPSHOT_MAX_MB", 2048);
+  const timeoutMs = posEnv("LOKI_E10_WALL_SNAPSHOT_TIMEOUT_S", 120) * 1000, maxMb = posEnv("LOKI_E10_WALL_SNAPSHOT_MAX_MB", 2048);
   if (signal.aborted) return null;
   const dir = mkdtempSync(join(tmpdir(), "e10-wallbase-")), fail = (): null => { rmSync(dir, { recursive: true, force: true }); return null; };
   try {
@@ -34,7 +34,8 @@ export async function snapshotTree(repoDir: string, signal: AbortSignal, o: { ti
 /** BASE-SEES-HEAD: a copied tree still names the live repo in absolute symlinks (a preconstruct dev dist/ links each entry to <repo>/packages/x/src)
  *  and in a venv's editable install (.pth path lines, __editable__ finders, direct_url.json), so the Wall's "base" run imported the code implement had
  *  already changed and read green. Both are rewritten to the copy. node_modules and .git are not walked (their links are relative); best effort, bounded. */
-export function rebaseSnapshot(repoDir: string, dir: string, bound = 200_000): { links: number; files: number } {
+export function rebaseSnapshot(repoDir: string, dir: string): { links: number; files: number } {
+  const bound = 200_000; // entries walked at most
   const roots = new Set<string>([repoDir]); try { roots.add(realpathSync(repoDir)); } catch { /* as given */ }
   for (const r of [...roots]) roots.add(r.startsWith("/private/") ? r.slice("/private".length) : `/private${r}`);
   const rs = [...roots].sort((a, b) => b.length - a.length), under = (t: string): string | null => { for (const r of rs) if (t === r || t.startsWith(`${r}/`)) return join(dir, relative(r, t)); return null; };
