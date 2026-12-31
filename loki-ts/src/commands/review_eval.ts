@@ -400,7 +400,7 @@ export function renderReport(rs: readonly ArmReport[], cases: readonly EvalCase[
       `- Recall: ${r.caught.length} of ${r.bug_cases} bug cases (${pct(r.recall)}); naming the file only: ${r.caught_file.length} of ${r.bug_cases} (${pct(r.recall_file)})`,
       `- Noise on ${r.healthy_cases} healthy case(s): ${num(r.noise_findings)} findings, ${num(r.noise_important)} Important per review`,
       `- Run-to-run spread: recall ${r.recall_spread === null ? "not measured (fewer than 2 runs)" : pct(r.recall_spread)} (per run: ${r.recall_by_run.map(pct).join(", ") || "none"}); Important findings on healthy cases ${r.noise_spread === null ? "not measured" : num(r.noise_spread)}`,
-      `- Cost: ${r.usd_per_review === null ? "not measured" : `${usdText(r.usd_per_review)} per review`} (${r.priced} of ${r.reviews} priced); per caught bug ${r.usd_per_caught === null ? "not measured" : `$${num(r.usd_per_caught, 4)}`}`,
+      `- Cost: ${r.usd_per_review === null ? "not measured" : `${usdText(r.usd_per_review)} per review`} (${r.priced} of ${r.reviews} priced); per caught bug ${r.usd_per_caught === null ? "not measured" : usdText(r.usd_per_caught)}`,
       `- Time: ${num(r.seconds_per_review, 1)} s per review`, "");
   }
   return out.join("\n");

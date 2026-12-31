@@ -1039,12 +1039,12 @@ export interface Row {
 }
 
 /** The digest's last line: how many issues ended with checks passed (VERIFIED with a pull request), the dollars in all, and dollars per such pull
- *  request. A row's cost is "$1.23", "partial: $0.1234 for 1 of 2 sessions" or "NOT RECORDED" (commands/queue.ts:351): a partial figure counts as
+ *  request. A row's cost is "$1.23", "partial: $0.12 (or under $0.01) for 1 of 2 sessions" or "NOT RECORDED" (commands/queue.ts:351): a partial figure counts as
  *  a lower bound and a missing one is named, never counted as zero. */
 export function digestSummary(rows: readonly Row[]): string {
   const ready = rows.filter((r) => /^VERIFIED\b/.test(r.outcome) && r.pr !== "none").length;
   let usd = 0, full = 0, part = 0;
-  for (const r of rows) { const c = r.cost.trim(), f = /^\$(\d+(?:\.\d+)?)$/.exec(c), p = f ? null : /^partial: \$(\d+(?:\.\d+)?) /.exec(c); if (f) { usd += Number(f[1]); full++; } else if (p) { usd += Number(p[1]); part++; } }
+  for (const r of rows) { const c = r.cost.trim(), f = /^\$(\d+(?:\.\d+)?)$/.exec(c), p = f ? null : /^partial: (?:\$(\d+(?:\.\d+)?)|under \$0\.01) /.exec(c); if (f) { usd += Number(f[1]); full++; } else if (p) { usd += Number(p[1] ?? 0); part++; } } // a part too small to print adds nothing to the floor
   const none = rows.length - full - part, gaps = [part ? `${part} priced in part` : "", none ? `${none} reported no cost` : ""].filter(Boolean).join(", "), least = gaps ? "at least " : "";
   const cost = full + part === 0 ? "cost not reported" : `${least}$${usd.toFixed(2)} in all${gaps ? ` (${gaps})` : ""}${ready > 0 ? `, ${least}$${(usd / ready).toFixed(2)} per such pull request` : ""}`;
   return `Checks passed, please review (VERIFIED with a pull request): ${ready} of ${rows.length}. Cost: ${cost}.`;
@@ -1053,7 +1053,7 @@ export function digestSummary(rows: readonly Row[]): string {
 /** Two cost cells of one issue as one, in the forms digestSummary reads: exact, partial (a floor), or NOT RECORDED. "-": nothing ran. */
 function addCost(a: string, b: string): string {
   if (b === "-") return a;
-  const usd = [a, b].map((c) => /^(?:partial: |NOT RECORDED \(at least )?\$(\d+(?:\.\d+)?)/.exec(c)?.[1]);
+  const usd = [a, b].map((c) => { const m = /^(?:partial: |NOT RECORDED \(at least )?(?:\$(\d+(?:\.\d+)?)|under \$0\.01)/.exec(c); return m ? (m[1] ?? "0") : undefined; });
   if (usd.every((u) => u === undefined)) return "NOT RECORDED";
   const sum = `$${usd.reduce((t, u) => t + Number(u ?? 0), 0).toFixed(2)}`;
   return a.startsWith("$") && b.startsWith("$") ? sum : `partial: ${sum} for the whole run and its split`;

@@ -1,6 +1,7 @@
 // The options Loki works out from this folder, so nobody has to type them, each with the reason. Local reads only: no network, no model, nothing is written.
 // An option that spends, publishes or deploys is never chosen here: those stay with the person.
 import { usdText } from "../measures/compute.ts";
+import { parseCapUsd } from "../e10ext/budget_cap.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -41,11 +42,11 @@ export function hostFor(argv: readonly string[], o: Origin, env: Env = process.e
 export function choices(cwd: string, o: Origin, env: Env = process.env): { name: string; value: string; why: string }[] {
   let saved = "";
   try { saved = readFileSync(join(lokiDir(), "state", "provider"), "utf8").trim(); } catch { /* none saved */ }
-  const set = env["LOKI_PROVIDER"] || saved, found = inferProvider(env, set !== ""), host = hostFor(["start"], o, env), cap = env["LOKI_BUDGET_LIMIT"];
+  const set = env["LOKI_PROVIDER"] || saved, found = inferProvider(env, set !== ""), host = hostFor(["start"], o, env), cap = env["LOKI_BUDGET_LIMIT"], capUsd = parseCapUsd(cap); // "$5" is a limit too; anything else is shown as it was written
   return [
     { name: "provider", value: set || found?.provider || "claude", why: env["LOKI_PROVIDER"] ? "LOKI_PROVIDER names it" : saved ? "saved for this project" : found ? "claude is not installed and this is the first one that is" : "the default" },
     { name: "host", value: env["GH_HOST"] || (o.url ? o.host : "none"), why: env["GH_HOST"] ? "GH_HOST names it" : host ? "the origin of this checkout, and gh is signed in there" : o.url ? "the origin of this checkout" : "this folder has no origin" },
     { name: "result", value: o.url ? "a pull request when the code host lets Loki in, else a local branch" : "a local branch", why: o.url ? "the checkout has an origin; no pull request: --no-pr" : "there is no origin to open a pull request on" },
-    { name: "spend limit", value: cap ? usdText(Number(cap)) : existsSync(join(cwd, "loki.yaml")) ? "what loki.yaml sets, else none" : "none", why: cap ? "LOKI_BUDGET_LIMIT sets it" : "only you can decide this one: --max-cost USD" },
+    { name: "spend limit", value: cap ? (capUsd === null ? cap : usdText(capUsd)) : existsSync(join(cwd, "loki.yaml")) ? "what loki.yaml sets, else none" : "none", why: cap ? "LOKI_BUDGET_LIMIT sets it" : "only you can decide this one: --max-cost USD" },
   ];
 }
