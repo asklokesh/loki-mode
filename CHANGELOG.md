@@ -5,6 +5,12 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.140.0 - Repair the remaining control-ui rows for goals, programs, queue and Montrics
+
+### What changes for you
+
+- Repair the remaining control-ui rows for goals, programs, queue and Montrics.
+
 ## v13.139.0 - A worker's large upload holds the Hub for less time
 
 ### In the queue
