@@ -618,7 +618,7 @@ function rights(): Promise<Rights> {
       if (status !== 200 && status !== 403 && status !== 404 && signedAs === mine) signedAs = null;
       const b = (body ?? {}) as Partial<WhoAmI> & { code?: string };
       const owner = !(status === 200 && !!b.kind && b.kind !== "owner") && !(status === 403 && (b.code === "scope_missing" || b.code === "scope_undeclared"));
-      return { owner, held: status === 200 && Array.isArray(b.held_to), queueDepth: owner || b.scopes?.includes("queue:stats") === true, canReadAppChecks: b.can_read_app_checks, revision: revision(b) };
+      return { owner, held: status === 200 && Array.isArray(b.held_to), queueDepth: !(status === 200 && !!b.kind && b.kind !== "owner" && !b.scopes?.includes("queue:stats")), canReadAppChecks: b.can_read_app_checks, revision: revision(b) };
     }) };
     signedAs = mine;
   }
