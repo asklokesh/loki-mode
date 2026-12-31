@@ -90,6 +90,12 @@ const through = (dir: string, lib: string): string => testsThroughDependents({ p
 leg("dotnet: a library is tested by the test project that references it, through another library", through(chain, "Core") === "Api.Tests");
 const nested = repo("nested", { "Calc/Calc.csproj": lib, "Calc/Spec/Spec.csproj": '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /></ItemGroup></Project>' });
 leg("dotnet: a test project in a library's folder that does not reference it does not count as its tests", cmd(nested, "Calc") === null && !!cmd(nested, "Calc/Spec") && through(nested, "Calc") === "");
+// A module the root build lists is run from the root, scoped to that module.
+const { commandFor } = await import(src("util/check_result.ts"));
+const { projectApi } = await import(src("project_model/api.ts"));
+const listed = repo("listed", { "settings.gradle": "include 'a', 'b'\n", "a/build.gradle": "", "a/src/test/java/demo/CalcTest.java": "package demo;\nclass CalcTest {}\n", "b/build.gradle": "" });
+const one = commandFor({ runner: "gradle", path: "a/src/test/java/demo/CalcTest.java" }, listed, projectApi(manifestModel(listed)));
+leg("gradle: a listed module's test file runs only that module's test task", one.cwd === listed && one.args.slice(0, 2).join(" ") === ":a:cleanTest :a:test");
 const quoted = repo("quoted", { "Svc/Svc.csproj": lib, "Svc.Tests/Svc.Tests.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" /><ProjectReference Include='..\\Svc\\Svc.csproj' /></ItemGroup></Project>" });
 leg("dotnet: a reference this cannot read is unknown, so the test project still runs", runs(quoted, "Svc/S.cs") === "Svc.Tests");
 const partly = repo("partly", { "settings.gradle": "['a'].each { include it }\n", "a/build.gradle": "", "tools/Package.swift": "let package = Package(name: \"t\", targets: [.testTarget(name: \"T\")])\n", "tools/Tests/T.swift": "" });

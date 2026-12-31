@@ -3097,6 +3097,10 @@ export function commandFor(t: TestRef, repoDir: string, api?: ProjectApi | null,
   const found = rootBuild ? null : siteFor(api, repoDir, t.path) ?? (t.runner === "vitest" ? ownVitestSite(repoDir, t.path) : null), site = found && t.runner === "vitest" && rootProjectsBreakSite(repoDir, found) ? null : found;
   const base = site?.cwd ?? repoDir, rel = site?.file ?? t.path, mod = t.runner === "go" ? goModDir(base, rel) : base; // go resolves the module from the cwd: a go.mod below the base needs the run to start there
   const [cmd, args, interpreter] = runnerCmd(mod === base ? (site ? { runner: t.runner, path: site.file } : t) : { runner: t.runner, path: relative(mod, join(base, rel)) }, BUILD_TOOL_RUNNERS.has(t.runner) || t.runner === "go" ? mod : repoDir, repoDir); // a build tool and go read the files of the folder they run in; the root still says what was committed or declared
+  // A module run from the root stays scoped to that module: a same-named test class elsewhere must not stand in for it, nor a sibling with no match fail it.
+  const listed = rootBuild && t.runner !== "dotnet" && cmd !== "bash" ? siteFor(api, repoDir, t.path) : null;
+  if (listed && t.runner === "maven") args.push("-pl", listed.root, "-am");
+  if (listed && t.runner === "gradle") args.splice(0, 2, `:${listed.root.replaceAll("/", ":")}:cleanTest`, `:${listed.root.replaceAll("/", ":")}:test`);
   // REPO-GUIDES: the way this package's own guide says to run one test file (project_model/guides.ts); a build-tool stack keeps its committed verify.test_command.
   const generic = [cmd, ...args].join(" "), guided = mod === base && !BUILD_TOOL_RUNNERS.has(t.runner);
   const doc = guided ? guideFile(base, t.runner, rel, generic, repoDir) : null;
