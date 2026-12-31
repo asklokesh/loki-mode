@@ -299,7 +299,7 @@ export async function runAnswer(args: string[], d: AnswerDeps): Promise<number> 
     else if (reply) text = reply;
   }
   decide ||= file?.decide === true;
-  if (decide && b.card && !b.card.decidable) { d.err(`loki answer: Loki will not decide run ${id} by itself (${b.card.source === "harness" ? "this question is about work outside the repository" : "it already tried once and could not choose safely"}); answer it with --choice or --text`); return 2; }
+  if (decide && b.card && !b.card.decidable) { d.err(`loki answer: Loki will not decide run ${id} by itself (${b.card.source === "harness" ? "only a person can settle this question" : "it already tried once and could not choose safely"}); answer it with --choice or --text`); return 2; }
   const answer = decide ? DECIDE_ANSWER : (text ?? file?.text ?? "").trim().slice(0, MAX_ANSWER);
   if (!answer) { d.err(`loki answer: no answer for ${id}; pass the text (loki answer ${id} "..."), --choice <n> or --decide, or answer it in the Control Plane`); return 2; }
   d.out(decide ? `resuming ${id}: Loki decides` : `resuming ${id} with your answer`);

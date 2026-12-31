@@ -190,11 +190,6 @@ function FixButton({ n, fix, primaryFix, start }: { n: number; fix: FixAction | 
   );
 }
 
-/** The short list the Overview's lead card used before the Hub actions: kept for callers that draw items without controls. */
-export function CheckItems({ items, full }: { items: readonly CheckItem[]; full: boolean }) {
-  return <HoldList items={items} full={full} />;
-}
-
 /** Who decided, in words: the server records "local" for the owner of this Control Plane, as its ready route words it. */
 export const whoWord = (by: string | null): string => (!by ? "someone" : by === "local" ? "the owner of this Control Plane" : by);
 const when = (at: string | null): string => (at ? `${ago(at)} (${at.slice(0, 16).replace("T", " ")} UTC)` : "");

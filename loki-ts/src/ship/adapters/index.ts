@@ -9,6 +9,7 @@ import { namedSecretValues, secretStore, secretStoreConformance } from "../secre
 import { productionPolicy, type TargetSpec } from "../targets.ts";
 import { offSentence, partOff } from "../../util/parts_off.ts";
 import { hostTool } from "./host_cli.ts";
+import { packageDeploy } from "./change_package.ts";
 import { commandDeploy } from "./command.ts";
 import { gitopsDeploy } from "./gitops.ts";
 import { kubernetesDeploy } from "./kubernetes.ts";
@@ -16,7 +17,7 @@ import { localDeploy } from "./local.ts";
 import { neonDatabase } from "./neon.ts";
 import { postgresDatabase } from "./postgres.ts";
 
-export const DEPLOY_ADAPTERS: Record<string, DeployProvider> = { local: localDeploy, gitops: gitopsDeploy, kubernetes: kubernetesDeploy, command: commandDeploy, pipeline: pipelineDeploy, cli: hostTool, rehearsal: rehearsalDeploy };
+export const DEPLOY_ADAPTERS: Record<string, DeployProvider> = { local: localDeploy, gitops: gitopsDeploy, kubernetes: kubernetesDeploy, command: commandDeploy, pipeline: pipelineDeploy, package: packageDeploy, cli: hostTool, rehearsal: rehearsalDeploy };
 export const DATABASE_ADAPTERS: Record<string, DatabaseProvider> = { postgres: postgresDatabase(), neon: neonDatabase(), rehearsal: rehearsalDatabase };
 
 /** One sentence for a name Loki has no adapter for, listing the names it has. */
@@ -29,7 +30,7 @@ export function adapterRefusal(kind: "deploy" | "database", name: string, env: N
 }
 
 /** The program an adapter starts, by name, when it needs one on this machine. An adapter that is not listed needs none. */
-const TOOL_OF: Record<string, string> = { "deploy/kubernetes": "kubectl", "deploy/pipeline": "gh", "deploy/gitops": "git" };
+const TOOL_OF: Record<string, string> = { "deploy/kubernetes": "kubectl", "deploy/pipeline": "gh", "deploy/gitops": "git", "deploy/package": "git" };
 const onPath = (tool: string, env: NodeJS.ProcessEnv): boolean =>
   (env["PATH"] ?? "").split(delimiter).filter(Boolean).some((d) => { try { accessSync(join(d, tool), constants.X_OK); return true; } catch { return false; } });
 const said = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);

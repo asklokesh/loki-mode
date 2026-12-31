@@ -20,14 +20,14 @@ The groups follow the order an auditor of a service organisation asks in. "Evide
 | --- | --- | --- |
 | The session that writes code does not get the person's GitHub token | `loki-ts/src/runner/github_token.ts`, `loki-ts/src/util/credential_env.ts` | Test: `tests/min/run-safety.sh`. The file lists what this does not stop |
 | Every agent but Claude Code runs only in a container that reaches its own model and the package registries, nothing else | `loki-ts/src/engine10/session.ts`, `loki-ts/src/runner/container_network.ts` | [ARCHITECTURE.md](ARCHITECTURE.md) |
-| A run, `loki address` and `loki issues run` send code only to model endpoints an admin listed | `loki-ts/src/util/company_endpoints.ts` | [network-security.md](network-security.md); test: `tests/min/fixtures/control-scale.ts` |
+| Where an admin has listed model endpoints, a run, `loki address` and `loki issues run` send code only to those; with no list, any endpoint is allowed | `loki-ts/src/util/company_endpoints.ts` | [network-security.md](network-security.md); test: `tests/min/fixtures/control-scale.ts` |
 | Text for a model passes one place that masks secrets | `maskForModel` in `loki-ts/src/util/redact.ts` | Test: `tests/min/fixtures/model-gates.ts`, `tests/min/redaction.sh` |
 
 ## What is recorded
 
 | Control | Where it is | Evidence |
 | --- | --- | --- |
-| Every action in the Hub has a name, a time and a result | `packages/control-plane/src/server/audit.ts` | `loki audit export`; [audit-logging.md](audit-logging.md) |
+| Hub actions are recorded with a name, a time and a result; a row is missing if its write fails | `packages/control-plane/src/server/audit.ts` | `loki audit export`; [audit-logging.md](audit-logging.md) |
 | The records can be sent to the company's own system as they come | `packages/control-plane/src/server/audit_stream.ts` | [siem-integration.md](siem-integration.md); test: `tests/min/fixtures/control-audit.ts` |
 | Each run ends in a signed statement that anybody with the public key can check | `loki-ts/src/util/receipt_signer.ts` | [SIGNED-RECEIPTS.md](SIGNED-RECEIPTS.md), [STATEMENT-SPEC.md](STATEMENT-SPEC.md) |
 | An organisation decides how long each kind of record is kept | `packages/control-plane/src/db/prune.ts` | [authentication.md](authentication.md) |

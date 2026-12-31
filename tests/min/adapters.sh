@@ -666,13 +666,14 @@ const tracker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (r) => 
   if (v.body) { comments.push({ ticket: v.issueId, text: v.body }); return Response.json({ data: { commentCreate: { success: true } } }); }
   return Response.json({ data: { issue: { identifier: v.id, title: "Totals are wrong", description: EVIL, url: "", labels: { nodes: [] }, comments: { nodes: [] } } } });
 } });
-let run: any = null, held: any[] = [];
+let run: any = null, held: any[] = [], down = 0;
 const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (r) => {
   const path = new URL(r.url).pathname, body = r.method === "POST" ? await r.json() : null;
   if (body) calls.push({ path, body });
   if (path === "/v1/queue/stats") return Response.json({});
   if (path === "/v1/queue/items") return Response.json({ item: { id: "q-1" }, deduped: false }, { status: 201 });
   if (path === "/v1/queue/items/q-1") return Response.json({ item: { id: "q-1" }, view: { state: "leased", run_id: run ? "e10-1" : null, source_id: run ? "5".repeat(16) : null } });
+  if (path.endsWith("/decisions") && !body && down > 0) { down--; return Response.json({}, { status: 503 }); }
   if (path.endsWith("/decisions")) return Response.json({ decidable: held.length > 0, items: held });
   if (path.endsWith("/answer")) return Response.json({ ok: true, queued: { item_id: "q-2" } });
   return Response.json(run ?? {}, { status: run ? 200 : 404 });
@@ -733,6 +734,9 @@ held = [{ id: "i2", plain: "a test was changed", decision: null }]; run = { ende
 await send(ticket("ENG-10", "ada")); await wait(() => comments.some((c) => c.ticket === "ENG-10" && c.text.includes("has to say yes")));
 await send(word("ENG-10", "cyd", "approve all")); await wait(() => calls.some((c) => c.body?.item === "i2"));
 say(calls.some((c) => c.body?.item === "i2" && c.body.by === "linear:cyd"), `tracker approver: a person who may only approve gives the yes (${j(comments.at(-1))})`);
+held = [{ id: "i3", plain: "a check was skipped", decision: null }]; run = { ended_at: "u4", display_label: "TESTED", pr_url: null }; down = 1;
+await send(ticket("ENG-11", "ada")); await wait(() => comments.some((c) => c.ticket === "ENG-11" && c.text.includes("has to say yes")));
+say(down === 0 && comments.some((c) => c.ticket === "ENG-11" && c.text.includes("has to say yes")), `tracker unread decisions: a Hub that fails to list them is asked again, the run is not reported ended with nothing to approve (${j(comments.filter((c) => c.ticket === "ENG-11"))})`);
 door.stop(); await served; tracker.stop(true); hub.stop(true);
 console.log(out.join("\n"));
 process.exit(0);
@@ -741,7 +745,7 @@ te="$(cd "$ROOT/loki-ts" && T="$T" ROOT="$ROOT" bun "$T/tracker-entry.ts" 2>&1)"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$te"
-[ "$n" -eq 9 ] || bad "expected 9 tracker entry assertions, saw $n: $(tail -4 <<< "$te" | tr '\n' ' ')"
+[ "$n" -eq 10 ] || bad "expected 10 tracker entry assertions, saw $n: $(tail -4 <<< "$te" | tr '\n' ' ')"
 # ---- TRACKER ENTRY end ----
 
 # ---- HOLES SCAN begin: the scanners that ask which packages have known holes, and the list of holes in active use ---------------------------------------

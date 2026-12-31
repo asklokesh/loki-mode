@@ -3,7 +3,7 @@
 // branches and run the suite once (engine10/integrate.ts), then write group/manifest.json and seal one signed group receipt
 // (seal_group.ts composeGroupReceipt) and re-verify it. Moat: exit 0 only when the group receipt verifies VERIFIED, every unit
 // receipt is VERIFIED and the suite exited 0; otherwise NOT_PROVEN (4) or 1 on a failed unit. A launcher failure, an orphan
-// criterion or an unreadable result is never VERIFIED. Resume: the same spec (spec_sha256 in dag.json) reuses its group id, DAG,
+// criterion or an unreadable result is never VERIFIED. Resume: the same spec (spec_sha256 and milestone in dag.json) reuses its group id, DAG,
 // base and contract, and skips units whose harvested receipt still verifies at the unit branch tip.
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -25,7 +25,7 @@ import { atomicWriteJson } from "../../util/atomic.ts";
 import { slugOnHost } from "../../util/code_host.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
 import { discoverCommands } from "../../runner/repo_profile.ts";
-import { checkDecomposable } from "./decompose_check.ts";
+import { checkDag } from "./decompose_check.ts";
 import { buildRepoMap } from "../../engine10/repomap.ts";
 import { createGroupFeed, createGroupRenderer } from "./group_output.ts";
 import { findPart, finishPart, headSha, isProgram, milestoneRecordPath, partLanded, readJson, readMilestoneRecord, startPart, writeProgram, type MilestoneRecord, type MilestoneRun, type Program } from "../../plan/record.ts";
@@ -116,8 +116,10 @@ type StoredUnit = Unit & { spec?: string; done?: boolean; base?: string };
 /** Hash of one unit's contract slice (criterion texts only: ids shift when criteria are inserted). */
 const sliceSha = (criteria: { text: string }[]): string => sha256(JSON.stringify(criteria.map((c) => c.text)));
 
-/** Newest .loki/groups/<gid>/dag.json whose spec_sha256 equals specSha (or, with unitIds, whose non-fix unit ids equal unitIds: a revised spec), or null. */
-function findResumable(repoDir: string, specSha: string, unitIds?: string[]): { gid: string; stored: Record<string, unknown> } | null {
+/** Newest .loki/groups/<gid>/dag.json of this milestone whose spec_sha256 equals specSha, or null. With `rev` (a revised spec) it must instead carry the
+ *  same spec path and milestone, the same non-fix unit ids, and at least one unit with identical items: ids u1..uN alone are the same in every milestone.
+ *  The group whose loki/group-<gid> branch is checked out needs no identical item: a new group would take that unverified tip as its base. */
+function findResumable(repoDir: string, specSha: string, milestone: string | null, rev?: { specPath: string | null; units: Unit[] }): { gid: string; stored: Record<string, unknown> } | null {
   const root = join(repoDir, ".loki", "groups");
   let names: string[] = [];
   try { names = readdirSync(root); } catch { return null; }
@@ -125,7 +127,12 @@ function findResumable(repoDir: string, specSha: string, unitIds?: string[]): { 
   for (const gid of names) {
     if (!GID_RE.test(gid)) continue;
     const p = join(root, gid, "dag.json"), d = readJson(p);
-    if (!d || (unitIds ? JSON.stringify((Array.isArray(d["units"]) ? (d["units"] as Partial<FixUnit>[]) : []).filter((u) => !u.fixKind).map((u) => u.id)) !== JSON.stringify(unitIds) : d["spec_sha256"] !== specSha) || typeof d["base_ref"] !== "string" || !Array.isArray(d["units"])) continue;
+    if (!d || typeof d["base_ref"] !== "string" || !Array.isArray(d["units"])) continue;
+    if (rev) {
+      const own = (d["units"] as Partial<FixUnit>[]).filter((u) => !u.fixKind);
+      if (d["milestone"] !== milestone || d["spec_path"] !== rev.specPath || JSON.stringify(own.map((u) => u.id)) !== JSON.stringify(rev.units.map((u) => u.id))) continue;
+      if (!own.some((u, i) => JSON.stringify(u.items) === JSON.stringify(rev.units[i]!.items)) && git(repoDir, ["symbolic-ref", "--short", "-q", "HEAD"]) !== `loki/group-${gid}`) continue;
+    } else if (d["spec_sha256"] !== specSha || (d["milestone"] !== undefined && d["milestone"] !== milestone)) continue; // two milestones can share a body
     let at = 0; try { at = statSync(p).mtimeMs; } catch { continue; }
     if (!best || at > best.at || (at === best.at && gid > best.gid)) best = { gid, stored: d, at };
   }
@@ -187,10 +194,11 @@ async function runGroupCore(launcher: BacklogLauncher | undefined, dag: Dag, ctx
   const { receiptSha256, verifyReceipt } = ctx.seal;
   const run = launcher ?? defaultLauncher;
   const specSha = sha256(ctx.spec);
-  const exact = findResumable(repoDir, specSha);
-  const resumable = exact ?? findResumable(repoDir, specSha, dag.units.map((u) => u.id)); // revised spec: same decomposition, different spec
+  const milestone = ctx.milestone ?? null;
+  const exact = findResumable(repoDir, specSha, milestone);
+  const resumable = exact ?? findResumable(repoDir, specSha, milestone, { specPath: ctx.specPath, units: dag.units }); // revised spec: same milestone, different text
   const revised = resumable !== null && exact === null;
-  const changed = new Set<string>(); // revised spec: units whose contract slice hash changed (these rerun; the rest are skipped-unchanged)
+  const changed = new Set<string>(); // revised spec: units whose items or contract slice hash changed (these rerun; the rest are skipped-unchanged)
   const groupId = resumable?.gid ?? `g${Date.now().toString(36)}`;
   const groupDir = join(repoDir, ".loki", "groups", groupId);
   const receiptPath = join(groupDir, "receipt.json");
@@ -217,6 +225,7 @@ async function runGroupCore(launcher: BacklogLauncher | undefined, dag: Dag, ctx
     full = { units: resumable.stored["units"] as Unit[], sharedFiles: (resumable.stored["sharedFiles"] as string[] | undefined) ?? [], edges: (resumable.stored["edges"] as Dag["edges"] | undefined) ?? [] };
     units = full.units as StoredUnit[];
     if (revised) {
+      for (const u of units) { const nd = dag.units.find((x) => x.id === u.id); if (nd && JSON.stringify(nd.items) !== JSON.stringify(u.items)) { changed.add(u.id); u.items = nd.items; } } // before assignCriteria: criteria are owned by item text
       const next = assignCriteria(units, parseContract(ctx.spec, ctx.specPath ?? "").criteria).units;
       const oldUnits = readJson(groupContractPath(repoDir, groupId))?.["units"];
       const old = new Map<string, string>();
@@ -224,7 +233,7 @@ async function runGroupCore(launcher: BacklogLauncher | undefined, dag: Dag, ctx
       for (const nu of next) if (old.get(nu.id) !== sliceSha(nu.criteria)) changed.add(nu.id);
       const f = freezeGroupContract(repoDir, groupId, units, parseContract(ctx.spec, ctx.specPath ?? ""));
       if (!f.ok) { say(`loki: ${f.reason}\n`); return 1; }
-      for (const u of units) if (changed.has(u.id)) { const nd = dag.units.find((x) => x.id === u.id); if (nd) { u.items = nd.items; u.writeSet = nd.writeSet; } }
+      for (const u of units) if (changed.has(u.id)) { const nd = dag.units.find((x) => x.id === u.id); if (nd) { u.writeSet = nd.writeSet; } }
     } else if (!existsSync(groupContractPath(repoDir, groupId))) {
       const f = freezeGroupContract(repoDir, groupId, units, parseContract(ctx.spec, ctx.specPath ?? ""));
       if (!f.ok) { say(`loki: ${f.reason}\n`); return 1; }
@@ -278,10 +287,11 @@ async function runGroupCore(launcher: BacklogLauncher | undefined, dag: Dag, ctx
   if (cut >= 0) for (const u of units.splice(cut)) { if (u.done) doneCount--; rmSync(join(groupDir, "group", "units", u.id), { recursive: true, force: true }); }
   if (resumable) say(`loki: resuming group ${groupId}: ${doneCount} of ${units.length} units already VERIFIED\n`);
   const dagPath = join(groupDir, "dag.json");
-  atomicWriteJson(dagPath, { group: groupId, spec_sha256: specSha, base_ref: baseRef, start_branch: startBranch, ...full, units });
+  const dagHead = { group: groupId, spec_sha256: specSha, spec_path: ctx.specPath, milestone, base_ref: baseRef, start_branch: startBranch };
+  atomicWriteJson(dagPath, { ...dagHead, ...full, units });
   // D61-09: report a heavily coupled backlog. Advisory only: it never changes the DAG, the slots or the exit code.
   try {
-    const chk = await checkDecomposable(full, { map: (() => { try { return buildRepoMap(repoDir); } catch { return null; } })() });
+    const chk = checkDag(full, { map: (() => { try { return buildRepoMap(repoDir); } catch { return null; } })() });
     if (chk.mode === "sequential") say(`loki: warning: backlog is not decomposable into parallel units (${chk.reason}); units still run, but coupled work may conflict at integration\n`);
   } catch { /* advisory check failed: run unchanged */ }
 
@@ -297,7 +307,7 @@ async function runGroupCore(launcher: BacklogLauncher | undefined, dag: Dag, ctx
     const n = Math.min(slots, pending);
     say(`loki: group ${groupId}: ${units.length} units, ${n} parallel slot(s) (provider ${provider})\n`);
     const backlog = join(REPO_ROOT, "autonomy", "lib", "backlog.py");
-    const feed = createGroupFeed(groupId, units, createGroupRenderer({ write: say, isTTY: false })); // plain per-unit lines; a TTY repaint needs a raw stderr writer
+    const feed = createGroupFeed(groupId, units, createGroupRenderer({ write: say }));
     const res = await run([backlog, slug, "--dag", dagPath, "--group", groupId, "--slots", String(n), "--provider", provider], scopedEnv({ ...env, LOKI_PROVIDER: provider }), repoDir, (c) => feed.feed(c));
     launchCode = res.code;
     costs.push(parseGroupCost(res.stdout));
@@ -319,7 +329,7 @@ async function runGroupCore(launcher: BacklogLauncher | undefined, dag: Dag, ctx
   if (Object.keys(branches).length === 0) { say("loki: FAILED: no unit passed; nothing to integrate\n"); return 1; }
 
   const testCmd = testCommand(repoDir, env), fixes = units.filter((u) => (u as Partial<FixUnit>).fixKind) as FixUnit[];
-  const putDag = (us: StoredUnit[]): void => atomicWriteJson(dagPath, { group: groupId, spec_sha256: specSha, base_ref: baseRef, start_branch: startBranch, ...full, units: us });
+  const putDag = (us: StoredUnit[]): void => atomicWriteJson(dagPath, { ...dagHead, ...full, units: us });
   const launchFix = async (fix: FixUnit): Promise<string | null> => {
     const key = `unit-${groupId}-${units.length + 1}`, spec = join(specDir, `${fix.id}.json`), slug = slugOf();
     if (!slug) return null;

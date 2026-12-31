@@ -24,6 +24,9 @@ const RUNTIMES: readonly [RegExp, string, (text: string) => string][] = [
   [/^\.java-version$/, "java", line],
   [/^\.go-version$/, "go", line],
   [/^rust-toolchain(\.toml)?$/, "rust", (t) => first(/channel\s*=\s*["']([^"']+)/)(t) || line(t)],
+];
+// Read after .tool-versions: a manifest states a range that is allowed, not the version pinned.
+const MANIFEST_RUNTIMES: typeof RUNTIMES = [
   [/^package\.json$/, "node", (t) => jsonAt(t, "engines", "node")],
   [/^pyproject\.toml$/, "python", first(/^requires-python\s*=\s*["']([^"']+)/m)],
   [/^go\.mod$/, "go", first(/^go\s+(\d[\w.]*)/m)],
@@ -46,15 +49,19 @@ export function estateOf(repoDir: string): EstateFact[] {
       return statSync(join(repoDir, rel)).size > 2_000_000 ? "" : readFileSync(join(repoDir, rel), "utf8");
     } catch { return ""; }
   };
-  for (const [re, name, of] of RUNTIMES) {
-    for (const f of files.filter((x) => re.test(basename(x)))) {
-      const v = of(read(f));
-      if (v) add(`runtime:${name}`, v, f);
+  const runtimes = (table: typeof RUNTIMES): void => {
+    for (const [re, name, of] of table) {
+      for (const f of files.filter((x) => re.test(basename(x)))) {
+        const v = of(read(f));
+        if (v) add(`runtime:${name}`, v, f);
+      }
     }
-  }
+  };
+  runtimes(RUNTIMES);
   for (const f of files.filter((x) => basename(x) === ".tool-versions")) {
     for (const m of read(f).matchAll(/^([\w-]+)[ \t]+([^\s#]+)/gm)) add(`runtime:${TOOL_NAME[m[1]!] ?? m[1]!}`, m[2]!, f);
   }
+  runtimes(MANIFEST_RUNTIMES);
   for (const f of files.filter((x) => /^(Dockerfile([.-].*)?|.*\.Dockerfile)$/i.test(basename(x)))) {
     const stages = new Set<string>();
     for (const m of read(f).matchAll(/^FROM[ \t]+(?:--\S+[ \t]+)*(\S+)(?:[ \t]+AS[ \t]+(\S+))?/gim)) {

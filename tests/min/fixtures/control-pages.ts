@@ -183,6 +183,14 @@ const hub = (o: { loopback?: boolean; repoDir?: string; more?: Record<string, un
     for (const x of ["page.json", "..%2f..%2fcontrol.db", "line-1-here.webm"]) eq((await h.ask("GET", `${made.json.page.path}/${x}`, undefined, null)).status, 404, `not a file of the page: ${x}`);
     eq([(await h.ask("POST", `${at}/page`, {}, null)).status, (await h.ask("POST", `${at}/page`, {}, h.person("vic", "viewer"))).status], [401, 403], "no sign-in, and a viewer, make no page");
     eq(again.json.page.current, true, "the page says what the proof says");
+    h.db.$client.query("insert into run_trust (source_id, run_id, org_id, state, why, marked_by, marked_at) values (?, ?, ?, 'not_trusted', ?, ?, ?)").run("src-shop", "e10-p1", tenancy.ownerOrg(h.db), "bad", "owner", "2026-12-20T00:00:00Z");
+    eq([(await h.ask("GET", made.json.page.path, undefined, null)).status, (await h.ask("GET", `${made.json.page.path}/line-1-live.webm`, undefined, null)).status], [404, 404], "the page of a run marked not trusted is not shown");
+    eq((await h.ask("POST", `${at}/page`, {})).json.code, "proof_not_trusted", "and none is made of it");
+    h.db.$client.query("delete from run_trust").run();
+    rmSync(join(runDir, "app-proof", "line-1.live.webm"));
+    const gone = await h.ask("POST", `${at}/page`, { videos: true });
+    const said = text((await h.ask("GET", made.json.page.path, undefined, null)).text);
+    ok(said.includes("A video was recorded and is not shared here.") && !said.includes("Nothing was recorded.") && gone.json.page.current === true, "a video that is gone is not said never to have been recorded");
     writeRecord(runDir, proof([line(1, { live: seen("not_shown", "the button is missing", null), state: "not_shown" })]));
     eq((await h.ask("GET", at)).json.page.current, false, "the lines ran again on the live link, so the page is old");
     eq((await h.ask("DELETE", `${at}/page`, {})).status, 200, "taken down");
@@ -226,6 +234,8 @@ const hub = (o: { loopback?: boolean; repoDir?: string; more?: Record<string, un
     ok(bad.includes("cannot") && !bad.includes("Take it down"), "no page, nothing to take down");
     ok(text(draw(AppProofCard, { a: { ...a, problem: "it was edited", page }, ...props })).includes("Take it down"), "a page of a proof that no longer holds can be taken down");
     ok(text(draw(AppProofCard, { a: { ...a, proof: null, page }, ...props })).includes("Take it down"), "and one whose proof is gone");
+    const hid = draw(AppProofCard, { a: { ...a, page: { ...page, withheld: true } }, ...props });
+    ok(text(hid).includes("is not shown, because its run is marked as not trusted") && text(hid).includes("Take it down") && !hid.includes('href="/proof/x') && !text(hid).includes("can read it"), "a page of a run marked not trusted is not offered");
     const old = draw(AppProofCard, { a: { ...a, page }, ...props });
     ok(text(old).includes("an earlier result of this run") && text(old).includes("Put this run on the page") && !/checked=""/.test(old), "an old page can be made new, and newer videos are not put on it unasked");
   });

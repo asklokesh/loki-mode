@@ -12,11 +12,7 @@ import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import type { Unit } from "./decompose.ts";
 export interface Criterion { id: string; text: string; source_line: number }
-export interface Contract { source: string; criteria: Criterion[]; constraints?: Constraint[] }
-export const CONSTRAINT_KINDS = ["perf", "api", "security"] as const;
-export type ConstraintKind = (typeof CONSTRAINT_KINDS)[number];
-/** P12-43: a typed constraint, traced to the Wall case ids that prove it. */
-export interface Constraint { id: string; kind: ConstraintKind; text: string; wall_cases: string[] }
+export interface Contract { source: string; criteria: Criterion[] }
 export interface TracedCriterion { id: string; text: string; files: string[]; checks: string[]; status: "keyword_match" | "no_match" }
 export interface ContractTrace { criteria: TracedCriterion[]; sha256?: string }
 export const MAX_CRITERIA = 50;
@@ -269,23 +265,6 @@ export function mapRequirements(reqs: Requirement[], ran: RanCheck[], revision: 
     return { id: r.id, text: r.text, checks: hit, status: hit.length ? "covered" : "uncovered", method: "heuristic" };
   });
   return { version: 1, revision, requirements: out };
-}
-/** Checklist source: every item is an explicit requirement, every verification entry a check; only passed === true counts. */
-export function fromChecklist(lokiDir: string): { reqs: Requirement[]; ran: RanCheck[] } | null {
-  const p = join(lokiDir, "checklist", "checklist.json");
-  if (!existsSync(p)) return null;
-  let doc: { categories?: { items?: Record<string, unknown>[] }[] };
-  try { doc = JSON.parse(readFileSync(p, "utf8")); } catch { return null; }
-  const reqs: Requirement[] = [], ran: RanCheck[] = [];
-  for (const cat of doc.categories ?? []) for (const it of cat.items ?? []) {
-    const id = String(it.id ?? ""), title = String(it.title ?? "").trim();
-    if (!id || !title) continue;
-    const ver = Array.isArray(it.verification) ? (it.verification as Record<string, unknown>[]) : [];
-    const links = ver.map((v, i) => `${id}:${String(v.type ?? "check")}:${i + 1}`);
-    ver.forEach((v, i) => { if (v.passed === true || v.passed === false) ran.push({ id: links[i]!, label: title, passed: v.passed === true }); });
-    reqs.push({ id: `R${reqs.length + 1}`, text: title, links: links.length ? links : [`${id}:none`] });
-  }
-  return reqs.length ? { reqs, ran } : null;
 }
 export function currentRevision(repoDir: string): string {
   try { return safeGit(repoDir, ["rev-parse", "HEAD"]).trim(); } catch { return "unknown"; }

@@ -2,7 +2,7 @@
 
 Loki Mode, by [Autonomi](https://www.autonomi.dev/), turns a spec or an issue into a verified pull request with a receipt you can check. This page covers installing it, a first run, and the options around it.
 
-**Version:** v13.124.0
+**Version:** v13.125.0
 
 For a first look without an account, [review an archive offline](#review-an-archive-offline). Before upgrading a delivery target, [check its rollback baseline](DEPLOYMENT.md#recover-after-an-upgrade-or-target-change).
 
@@ -200,7 +200,7 @@ loki control open   # reuse a running Control Plane, or start one, and open it
 
 **Home** opens the Overview. If you can start work, enter a task in the empty Hub or select **Create** to open the task box. With work recorded, use **Focus** to review the next decision and **Metrics** to open the lists behind the counts. In **Workstream**, choose **Recent**, **In progress**, **Needs you** or **Merged**. **Pipeline** shows the distribution by state.
 
-On a wide screen, **Work**, **Repositories**, **Montrics**, **Live** and **Settings** are in the top bar. **More** offers recent work and compact navigation. On a phone, use **More** for repositories, metrics, deployments, settings and theme. Opening the Hub locally does not grant network access.
+On a wide screen, **Work**, **Repositories**, **Metrics**, **Live** and **Settings** are in the top bar. **More** offers recent work and compact navigation. On a phone, use **More** for repositories, metrics, deployments, settings and theme. Opening the Hub locally does not grant network access.
 
 See [control-plane-migration.md](control-plane-migration.md) and [control-plane-container.md](control-plane-container.md).
 

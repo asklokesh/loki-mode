@@ -123,7 +123,7 @@ export function runnerConfigNotes(repoDir: string, baseSha: string, head: string
   const notes = new Set<string>(), ch = new Set(changed.map((c) => normalize(c)));
   for (const c of ch) if (/(^|\/)__mocks__\//.test(c)) notes.add(`runner setup file changed: ${c} (jest/vitest manual mock)`);
   const trees = new Map<string, Map<string, string>>();
-  try { for (const rev of [baseSha, head]) trees.set(rev, new Map(gitOut(repoDir, ["ls-tree", "-r", rev], signal).split("\n").filter(Boolean).map((l): [string, string] => { const t = l.indexOf("\t"); return [l.slice(t + 1), l.slice(0, t).split(" ")[2] ?? ""]; }))); } catch { if (ch.size) notes.add("runner config not inspected: tree listing failed"); return [...notes]; }
+  try { for (const rev of [baseSha, head]) trees.set(rev, new Map(gitOut(repoDir, ["ls-tree", "-r", "-z", rev], signal).split("\0").filter(Boolean).map((l): [string, string] => { const t = l.indexOf("\t"); return [l.slice(t + 1), l.slice(0, t).split(" ")[2] ?? ""]; }))); } catch { if (ch.size) notes.add("runner config not inspected: tree listing failed"); return [...notes]; }
   const cfgs = new Set<string>();
   for (const tree of trees.values()) for (const f of tree.keys()) if (RUNNER_CONFIGS.some((s) => s.re.test(f))) cfgs.add(f);
   for (const cfg of [...cfgs].sort()) {

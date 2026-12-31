@@ -7,9 +7,9 @@
 //   <lokiDir>/runner/given/<run>/       the clone a run handed over by another machine goes on in
 import { createHash, createPublicKey } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { runSource, shipRun } from "../../../packages/control-plane/src/shipper/ship.ts";
-import { EventLog, parseEvents, readEvents } from "../engine10/events.ts";
+import { EventLog, endedCostUsd, parseEvents, readEvents } from "../engine10/events.ts";
 import { MODEL_PROVIDER_KEY_VARS, providerAuthName, registryCredentialName, secretShapedName, userKeepsName } from "./credential_env.ts";
 import { rawHostId } from "./outbox.ts";
 import { kidOf } from "./receipt_signer.ts";
@@ -150,7 +150,10 @@ export function endStopped(runDir: string, runId: string, stop: StopOrder): bool
   const last = events.findLast((e) => e.type === "run.started" || e.type === "run.resumed" || e.type === "run.completed");
   if (!last || last.type === "run.completed") return false;
   const wall = Math.max(0, (Date.parse(events.at(-1)!.ts) - Date.parse(events[0]!.ts)) / 1000);
-  new EventLog(path, runId).append("run.completed", null, { verdict: "FAILED", cancelled: true, signal: "request", outcome: "CANCELLED", stopped_by: stop.by, stopped_from: stop.from, pr_url: null, not_proven: [stopWords(stop)], cost_usd: null, wall_s: wall });
+  const open = new Map<unknown, number>(); // a session in flight when the runner died has no cost record: the total is then unknown, not the others' sum
+  for (const e of events) if (e.type === "session.started" || e.type === "cost") open.set(e.data["session_id"], (open.get(e.data["session_id"]) ?? 0) + (e.type === "cost" ? -1 : 1));
+  const cost = [...open.values()].some((n) => n > 0) ? null : endedCostUsd(events, false, dirname(dirname(runDir)));
+  new EventLog(path, runId).append("run.completed", null, { verdict: "FAILED", cancelled: true, signal: "request", outcome: "CANCELLED", stopped_by: stop.by, stopped_from: stop.from, pr_url: null, not_proven: [stopWords(stop)], cost_usd: cost, wall_s: wall });
   return true;
 }
 

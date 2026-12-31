@@ -65,7 +65,7 @@ export function addedLines(repoDir: string, baseSha: string, f: string): { lines
 export function firedItems(items: readonly ChecklistItem[], changed: readonly string[], addedLines: (f: string) => string[]): ChecklistItem[] {
   return items.filter((it) => { const files = matching(it, changed); if (!files.length) return false; if (it.trigger.added === undefined) return true; const re = new RegExp(it.trigger.added); return files.some((f) => addedLines(f).some((l) => re.test(l))); });
 }
-/** Runs each fired item. forbid_added fails on a matching added line (file:line named). A cmd item runs once; when it fails on the change it is run once in
+/** Runs each fired item. forbid_added fails on a matching added line (file:line named); on no match the item's cmd, if it has one, decides. A cmd item runs once; when it fails on the change it is run once in
  *  the base tree and fails only if base passes (fails there too: not run; no base run possible: not run). */
 export async function runChecklist(fired: readonly ChecklistItem[], addedLines: (f: string) => string[], opts: { changed: readonly string[]; lineNo?: (f: string, i: number) => number | undefined; run: (cmd: string) => Promise<Run>; runBase: (cmd: string) => Promise<Run | null> }): Promise<ChecklistResult[]> {
   const out: ChecklistResult[] = [];
@@ -74,8 +74,10 @@ export async function runChecklist(fired: readonly ChecklistItem[], addedLines: 
       const re = new RegExp(it.check.forbid_added), files = matching(it, opts.changed);
       let hit: string | null = null;
       for (const f of files) { const ls = addedLines(f); const i = ls.findIndex((l) => re.test(l)); if (i >= 0) { hit = `${f}:${opts.lineNo?.(f, i) ?? "?"}: ${ls[i]!.slice(0, 120)}`; break; } }
-      out.push(hit ? { id: it.id, result: "fail", detail: `an added line matches ${it.check.forbid_added} (${hit})` } : { id: it.id, result: "pass", detail: "no added line matches" });
-      continue;
+      if (hit || it.check.cmd === undefined) {
+        out.push(hit ? { id: it.id, result: "fail", detail: `an added line matches ${it.check.forbid_added} (${hit})` } : { id: it.id, result: "pass", detail: "no added line matches" });
+        continue;
+      }
     }
     const cmd = it.check.cmd!, a = await opts.run(cmd);
     if (a.cut || a.missing) { out.push({ id: it.id, result: "not_run", detail: a.cut ? "cut by its time limit" : "its tool is missing" }); continue; }

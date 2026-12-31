@@ -127,7 +127,7 @@ export function selfReviewChecks(repoDir: string, baseSha: string, staged: Stage
   // (b) stray, generated or unrelated files: build output (the commit filter drops it) and added files in a directory the repo has never tracked
   const added = live.filter(({ st }) => st === "A").map(({ f }) => f);
   const art = (() => { try { return [...new Set([...buildArtifacts(repoDir, added, baseSha, task), ...runOutputs(repoDir, added, baseSha, task)])]; } catch { return []; } })(); // the commit filter drops these (GB, RO)
-  const trackedDirs = (() => { try { return new Set(safeGit(repoDir, ["ls-tree", "-r", "--name-only", baseSha], { maxBuffer: 256 << 20 }).split("\n").filter(Boolean).map((f) => dirname(f))); } catch { return null; } })();
+  const trackedDirs = (() => { try { return new Set(safeGit(repoDir, ["ls-tree", "-r", "-z", "--name-only", baseSha], { maxBuffer: 256 << 20 }).split("\0").filter(Boolean).map((f) => dirname(f))); } catch { return null; } })();
   const fragDir = conv && conv.kind !== "changelog" ? `${conv.dir}/` : null;
   const stray = trackedDirs ? added.filter((f) => !art.includes(f) && !isTestFile(f) && !(fragDir && f.startsWith(fragDir)) && !trackedDirs.has(dirname(f)) && !task.includes(f) && !task.includes(basename(f))) : [];
   items.push(stray.length ? { item: "stray_files", status: "flagged", detail: `new files outside every directory the repo tracks: ${stray.slice(0, 8).join(", ")}` } : art.length ? { item: "stray_files", status: "auto", detail: `build output the commit leaves out: ${art.slice(0, 8).join(", ")}` } : { item: "stray_files", status: "ok", detail: "no generated or stray file" });
@@ -173,7 +173,7 @@ export const docEnumOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(
 const NAME_TOKENS = (text: string): Set<string> => new Set([...text.matchAll(/['"`]([A-Za-z][\w-]{2,39})['"`]|\b([A-Za-z_][\w]{2,39})\s*:/g)].map((m) => (m[1] ?? m[2])!).filter((t) => !/^(?:true|false|null|undefined|this|type|name|value|string|number|default|function|return|const|let|var|import|export|from|https?)$/i.test(t)));
 export function docEnumerations(repoDir: string, baseSha: string, live: Staged[]): string[] {
   const touched = new Set(live.map(({ f }) => f)), out: string[] = [];
-  let tracked: string[] = []; try { tracked = safeGit(repoDir, ["ls-tree", "-r", "--name-only", baseSha], { maxBuffer: 256 << 20 }).split("\n").filter(Boolean); } catch { return []; }
+  let tracked: string[] = []; try { tracked = safeGit(repoDir, ["ls-tree", "-r", "-z", "--name-only", baseSha], { maxBuffer: 256 << 20 }).split("\0").filter(Boolean); } catch { return []; }
   for (const { st, f } of live) {
     if (st !== "M" || !SRC_EXT.test(f) || isTestFile(f)) continue;
     let base = ""; try { base = safeGit(repoDir, ["show", `${baseSha}:./${f}`], { maxBuffer: 64 << 20 }); } catch { continue; }
@@ -268,7 +268,7 @@ export function siblingDefinitions(repoDir: string, baseSha: string, live: Stage
     for (const s of starts) for (let i = Math.min(s, head.length) - 1; i >= 0; i--) { const n = enclosingName(head[i]!); if (n !== null) { if (!SIB_SKIP.has(n)) names.add(n); break; } } // the nearest definition at or above the change
     for (const n of names) {
       let hits: string[] = [];
-      try { hits = safeGit(repoDir, ["grep", "-n", "-E", lang[1](n), baseSha, "--"]).split("\n").filter(Boolean).map((l) => l.replace(`${baseSha}:`, "")); } catch { hits = []; }
+      try { hits = safeGit(repoDir, ["-c", "core.quotePath=false", "grep", "-n", "-E", lang[1](n), baseSha, "--"]).split("\n").filter(Boolean).map((l) => l.replace(`${baseSha}:`, "")); } catch { hits = []; }
       const others = hits.map((l) => { const [p, ln] = l.split(":"); return { p: p!, ln: ln! }; }).filter(({ p }) => lang[0].test(p) && !changed.has(p) && !isTestFile(p) && !/(^|\/)(node_modules|vendor|dist|build|target|third_party)\//.test(p));
       if (others.length > 0 && others.length <= 5) for (const o of others) out.push(`${o.p}:${o.ln} (${n})`);
     }
