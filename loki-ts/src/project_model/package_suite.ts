@@ -11,7 +11,7 @@ import { vitestCount } from "../util/test_report.ts"; import { invocation, class
 import { run, shellWord } from "../util/shell.ts";
 import { maskValues } from "../ship/secrets.ts";
 import type { Given, ProfileCommand } from "../runner/repo_profile.ts"; // type-only: no import cycle
-import { STACK_TOOLS, repoScopeAll, repoTestCommand, toolOk } from "../util/stack_tools.ts";
+import { STACK_TOOLS, gradleInitScript, repoScopeAll, repoTestCommand, toolOk } from "../util/stack_tools.ts";
 import { changeLines, errorsById, failedCount, failIds, lineNamesChange, unhandledBlock } from "../engine10/failures.ts";
 import type { RunnerName } from "../engine10/types.ts";
 import type { ProjectApi } from "./api.ts";
@@ -56,7 +56,7 @@ export function scopedSuites<T extends { cwd: string }>(specs: T[], changed: rea
   if (wide) return { run: [...specs], skipped: [] };
   const ownerOf = (f: string): string | undefined => dirs.filter((d) => d === "." || f === d || f.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0];
   const owned = new Set(changed.map(ownerOf).filter((d): d is string => d !== undefined)), inScope = new Set(owned);
-  for (let grew = true; grew;) { grew = false; for (const s of specs) { const d = clean(s.cwd); if (!inScope.has(d) && dependsOn(d).some((x) => inScope.has(clean(x)))) { inScope.add(d); grew = true; } } }
+  for (let grew = true; grew;) { grew = false; for (const d of dirs) if (!inScope.has(d) && dependsOn(d).some((x) => inScope.has(clean(x)))) { inScope.add(d); grew = true; } } // through a package with no test command too (a library between a test project and what it tests)
   const run = specs.filter((s) => inScope.has(clean(s.cwd)));
   return { run: [...run.filter((s) => owned.has(clean(s.cwd))), ...run.filter((s) => !owned.has(clean(s.cwd)))], skipped: specs.filter((s) => !inScope.has(clean(s.cwd))) }; // the owners' suites first: a verify that runs out of time has run the tests of the package the change is in
 }
@@ -176,9 +176,11 @@ export const scopedOutNote = (s: { name: string; cmd: string }): string => `n/a:
 export const suiteName = (packages: readonly { name: string; root: string }[], p: { name: string; root: string }): string => `full suite: ${packages.some((o) => o.root !== p.root && o.name === p.name) ? `${p.name}@${p.root}` : p.name}`;
 /** The suite check name of the package that holds `path`, the name its base record is stored under; undefined with no package test command. */
 export const suiteOfPath = (api: ProjectApi | null | undefined, path: string): string | undefined => { const p = api?.packageOf(path); return p?.commands.test ? suiteName(api!.packages(), p) : undefined; };
+/** A stored model names the Gradle init script where it was when the model was made: the temporary folder may have been cleared, or be another one. */
+const withInitScript = (cmd: string): string => (cmd.includes("test-logging.init.gradle") ? cmd.replace(/(-I )(?:'[^']*test-logging\.init\.gradle'|[^\s']*test-logging\.init\.gradle)/g, (_m, flag: string) => flag + shellWord(gradleInitScript())) : cmd);
 export function packageSuiteSpecs(api: ProjectApi | null | undefined, repoDir?: string): SuiteSpec[] | null {
   if (!isMultiRoot(api)) return null;
-  const specs = api.packages().filter((p) => p.commands.test).map((p): SuiteSpec => { const tc = p.commands.test!, doc = repoDir !== undefined ? guideSuite(join(repoDir, tc.cwd), cmdRunners(tc.cmd), tc.cmd, repoDir) : null /* REPO-GUIDES: a stored model may still hold the discovered command */, g = repoDir !== undefined && !doc ? goMakeSuite(repoDir, tc.cwd, tc.cmd) : null, line = doc?.line ?? g?.run ?? tc.cmd; return { name: suiteName(api.packages(), p), cmd: `(cd ${tc.cwd} && ${line})`, cwd: tc.cwd, run: line, ...(g ? { go: g.go } : {}) }; });
+  const specs = api.packages().filter((p) => p.commands.test).map((p): SuiteSpec => { const tc = { ...p.commands.test!, cmd: withInitScript(p.commands.test!.cmd) }, doc = repoDir !== undefined ? guideSuite(join(repoDir, tc.cwd), cmdRunners(tc.cmd), tc.cmd, repoDir) : null /* REPO-GUIDES: a stored model may still hold the discovered command */, g = repoDir !== undefined && !doc ? goMakeSuite(repoDir, tc.cwd, tc.cmd) : null, line = doc?.line ?? g?.run ?? tc.cmd; return { name: suiteName(api.packages(), p), cmd: `(cd ${tc.cwd} && ${line})`, cwd: tc.cwd, run: line, ...(g ? { go: g.go } : {}) }; });
   return specs.length ? specs : null;
 }
 /** A Go module's (go.mod in `cwd`) full-suite command made countable WITHOUT changing what runs: plain go test output is never counted (GO_EXIT0_REASON), so a model command that is a plain

@@ -79,5 +79,15 @@ leg("gradle: edges wired from the root script are unknown, so a library change s
 const renamed = repo("renamed", { "settings.gradle": "include ':lib', ':app'\n", "lib/build.gradle": "", "app/app.gradle": "" });
 leg("gradle: an included project with no build file leaves no Gradle package", manifestModel(renamed) === null);
 
+const chain = repo("chain", {
+  "Three.sln": "", "Core/Core.csproj": lib, "Api/Api.csproj": `<Project Sdk="Microsoft.NET.Sdk">${ref("Core")}</Project>`,
+  "Api.Tests/Api.Tests.csproj": tests("Api"), "Other/Other.csproj": lib, "Other.Tests/Other.Tests.csproj": tests("Other"),
+});
+leg("dotnet: a change under a library with no tests reaches the tests two references up", runs(chain, "Core/C.cs") === "Api.Tests");
+const quoted = repo("quoted", { "Svc/Svc.csproj": lib, "Svc.Tests/Svc.Tests.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" /><ProjectReference Include='..\\Svc\\Svc.csproj' /></ItemGroup></Project>" });
+leg("dotnet: a reference this cannot read is unknown, so the test project still runs", runs(quoted, "Svc/S.cs") === "Svc.Tests");
+const partly = repo("partly", { "settings.gradle": "['a'].each { include it }\n", "a/build.gradle": "", "tools/Package.swift": "let package = Package(name: \"t\", targets: [.testTarget(name: \"T\")])\n", "tools/Tests/T.swift": "" });
+leg("a Gradle build that cannot be listed leaves no shorter list of the other packages", manifestModel(partly) === null);
+
 const single = repo("single", { "pom.xml": pom("only"), "src/main/java/O.java": "class O {}" });
 leg("one pom.xml reads as before", manifestModel(single) === null);
