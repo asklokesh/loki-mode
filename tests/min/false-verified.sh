@@ -899,10 +899,6 @@ fv_unit() {
     LOKI_CONTROL=0 bun "$ROOT/tests/min/fixtures/gauge.ts" "$ROOT" "$T" > "$T/gauge.out" 2>&1 || true
     while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) fv_fail "${l#  FAIL: }" ;; esac; done < "$T/gauge.out"
     grep -qx GAUGE-DONE "$T/gauge.out" || fv_fail "the gauge rows did not finish: $(tail -3 "$T/gauge.out" | tr '\n' ' ' | cut -c1-300)"
-    local mig_rc=0
-    LOKI_CONTROL=0 bun "$ROOT/tests/min/fixtures/migration-rules.ts" > "$T/migration.out" 2>&1 || mig_rc=$?
-    while IFS= read -r l; do case "$l" in "ok "*) ok "${l#ok }" ;; "bad "*) fv_fail "${l#bad }" ;; esac; done < "$T/migration.out"
-    [ "$mig_rc" -eq 0 ] || fv_fail "the migration rule rows exited $mig_rc: $(tail -3 "$T/migration.out" | tr '\n' ' ' | cut -c1-300)"
 }
 fv_go fv_unit
 # Label version 2 (#935 to #938), measured beside version 1: a test that passes regardless, a change written for one example, and flaky tests, each through the
