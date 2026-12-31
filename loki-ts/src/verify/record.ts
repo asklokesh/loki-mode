@@ -260,6 +260,7 @@ function labelOf(verdict: string, r: Omit<VerificationRecord, "label">): string 
   const notRun = named(r.checks, "not_run", "skipped", "stale");
   if (notRun.length > 0) parts.push(`${r.counts.ran} of ${r.counts.total} checks ran; not run: ${notRun.join(", ")}`);
   if (r.requirements.uncovered) parts.push(`${r.requirements.uncovered} requirement(s) uncovered`);
+  if (r.requirements.status === "other_revision") parts.push("requirement coverage unknown (map of another revision)");
   if (r.requirements.covered_but_check_not_passed.length > 0) parts.push(`covered by a check that did not pass: ${r.requirements.covered_but_check_not_passed.join(", ")}`);
   if (r.modified_tests.files.length > 0) parts.push(`${r.modified_tests.files.length} existing test file(s) modified`);
   if (r.execution.status === "unknown") parts.push("revision freshness unknown");
