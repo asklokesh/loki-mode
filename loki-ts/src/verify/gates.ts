@@ -242,6 +242,9 @@ export async function staticGate(c: Change, f: Findings): Promise<void> {
     const r = spawnSync("tsc", ["--noEmit", "--allowJs", "--jsx", "preserve", "--target", "esnext", at(".", rel)], { cwd: c.top, encoding: "utf8" });
     const out = r.stdout ?? "";
     if (r.status === 0 || (/\bTS5112\b/.test(out) && parses(rel))) return true;
+    // TS7026 says only that no JSX types are loaded, which without the project's tsconfig is every JSX file (tsc 6 is strict by default)
+    const codes = out.match(/\berror TS\d+/g) ?? [];
+    if (codes.length > 0 && codes.every((c) => c === "error TS7026") && parses(rel)) return true;
     if (/\berror TS\d+/.test(out) && !/\berror TS1\d{3}\b/.test(out) && parses(rel)) untyped.add(rel);
     return false;
   };

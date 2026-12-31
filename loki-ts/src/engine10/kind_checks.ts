@@ -238,7 +238,7 @@ async function notebook(e: Env, files: string[]): Promise<void> {
   if (empty.length) e.na.push(`not checked: no code cell holds Python to compile: ${empty.join(", ")}`);
   const py = python.map((n) => n.f).filter((f) => !empty.includes(f));
   if (!py.length) return;
-  await run(e, "lint:notebook", "python3", ["-I", "-c", NOTEBOOK_PY, ...py.map(arg)], { notStarted: notStartedCheck(e.ctx, e.changed, e.signal, e.opts)("python3", "python3", [], e.ctx.repoDir) });
+  await run(e, "lint:notebook", "python3", ["-I", "-c", NOTEBOOK_PY, ...py.map(arg)], { own: true, notStarted: notStartedCheck(e.ctx, e.changed, e.signal, e.opts)("python3", "python3", [], e.ctx.repoDir) });
   e.na.push("cells were not run");
 }
 

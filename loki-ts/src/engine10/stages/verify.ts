@@ -310,6 +310,7 @@ export interface RunOpts {
   protect?: boolean; // FC-02: Wall or task-relevant check, never harness-owned
   timeoutMs?: number; group?: boolean; // per-attempt timeout override; defaults to CHECK_TIMEOUT_MS. group: own process group, killed whole on abort, timeout and close (the in-session Stop hook)
   interpreter?: Interpreter; // E-98a: recorded on the resulting VerifyCheck as-is
+  own?: boolean; // the command is a script Loki wrote, so its text is not read for a test runner to corroborate
   cwd?: string; // FC-01: directory the check runs in (the owning package); defaults to ctx.repoDir
   wall?: ReadonlySet<string>; // FC-23: repo-relative Wall files; a static check failing only inside them is harness-owned
   opaque?: boolean; // C-C4b-c: held-out check, its event and public record carry no id, message or output
@@ -367,7 +368,8 @@ export async function runCheck(
   const stale = depsBlockOf(depsBlocks.get(ctx) ?? [], ctx.repoDir, { name, cwd, cmd: cmdStr });
   if (stale) { const k: VerifyCheck = { name, cmd: cmdStr, result: "not_run", duration_s: 0, reason: depsCheckReason(stale), owner: "harness" }; checks.push(k); ctx.emit("test.result", "verify", { ...(opts.opaque ? pubHold(k) : k) }); return k; }
   const one = async (a: Awaited<ReturnType<typeof runOnce>>) => {
-    let c: ReturnType<typeof classifyCheck> & { owner?: "harness"; load_external?: string[] } = await corroboratePass(classifyCheck({ kind, ok: a.ok, cut: a.cut, missing: a.missing, out: a.out, ...goRunner(cmd, args), path: /\.[cm]?[jt]s$/.test(args[args.length - 1] ?? "") ? args[args.length - 1] : undefined }), a.out, cmd, args, { cwd, env: opts.path ? { ...plainTestEnv(), PATH: opts.path } : plainTestEnv(), signal });
+    const read = classifyCheck({ kind, ok: a.ok, cut: a.cut, missing: a.missing, out: a.out, ...goRunner(cmd, args), path: /\.[cm]?[jt]s$/.test(args[args.length - 1] ?? "") ? args[args.length - 1] : undefined });
+    let c: ReturnType<typeof classifyCheck> & { owner?: "harness"; load_external?: string[] } = opts.own && kind === "static" ? read : await corroboratePass(read, a.out, cmd, args, { cwd, env: opts.path ? { ...plainTestEnv(), PATH: opts.path } : plainTestEnv(), signal });
     if (c.result === "not_run" && c.reason === UNMEASURED_REASON && opts.changedTest) { const fb = lineVerdict(a.out, a.ok, name.slice(name.indexOf(":") + 1), name.slice(0, Math.max(0, name.indexOf(":")))); if (fb) c = fb; } // G5 LINE-FALLBACK: never unmeasured on the change's own test file
     const hl = kind === "test" && !a.ok && !a.cut && !a.missing ? await harnessLoad({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, skip: installOwned(ctx.repoDir, ctx.outputs?.().intake?.install_created), out: a.out, cmd, args, signal, cwd, protect: opts.protect, ...(opts.path ? { env: { PATH: opts.path } } : {}) }) : undefined, lr = hl?.reason; // FC-02: only kind "test"; lint/tsc/selector (kind "static") never reach it
     if (lr) c = { result: "not_run", reason: lr, owner: "harness", ...(hl!.external.length ? { load_external: hl!.external } : {}) }; // UNRUNNABLE-EXTERNAL: the modules both sides miss
