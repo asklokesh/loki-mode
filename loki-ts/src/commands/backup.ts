@@ -1,7 +1,7 @@
 // loki control backup and loki control restore: the whole Hub in one file with its receipts, logs, pictures and proof pages in a folder beside it, and back.
 // New file: no command file owns a copy of the Hub's store.
 import { Database } from "bun:sqlite";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { hashOf, isPgUrl, openDb, openReadOnly } from "../../../packages/control-plane/src/db/migrate.ts";
@@ -332,7 +332,7 @@ function outsideRegions(store: string, env: NodeJS.ProcessEnv): string[] {
 /** The copy is of an earlier moment: its queue, its standing takes and its switches would start work a second time, and it still has sign-ins that were ended since.
  *  So it comes back stopped, with nobody signed in, and a person lifts the stop. */
 export function stopCopy(file: string): string {
-  const { sqlite } = openDb(file), id = randomUUID(), why = "This Hub was restored from a copy. Look at what is queued and what starts by itself, then lift this stop.";
+  const { sqlite } = openDb(file), id = `stp_${randomBytes(8).toString("hex")}`, why = "This Hub was restored from a copy. Look at what is queued and what starts by itself, then lift this stop.";
   try {
     endSignIns(sqlite);
     sqlite.query("insert into stops (id, kind, target, org_id, reason, stopped_by, stopped_at, reached, lifted_at, lifted_by) values (?, 'all', '*', null, ?, ?, ?, ?, null, null)")
