@@ -91,6 +91,15 @@ One way in (`transform/cli.ts`), one state (the event log under `.loki/transform
 | `loki-ts/src/transform/record.ts`, `tree.ts` | Paths, the log and the status read from it; the worktree and throwaway checkouts |
 | `autonomy/lib/transform/py_calls.py` | Calls Python functions with recorded inputs, on Python 2.7 and 3; copied into a repository beside a slice's tests |
 
+### The brief of a request
+
+Written before anything is built, from the plan stage's one understand call (`loki-ts/src/engine10/stages/plan.ts` understandAnswer, understandFor).
+
+| File | Role |
+|---|---|
+| `loki-ts/src/brief/sources.ts` | What a claim can be checked against, each with an id: code lines, commits, past pull requests, linked tickets, trusted comments, repository rules, knowledge |
+| `loki-ts/src/brief/brief.ts` | The question (BRIEF_ASK), the marks said, found and assumed, the check of the stated lines, the one question a person is asked, and the text for the card, `brief.md`, the sessions and the pull request |
+
 ### `loki improve` modules (why runs fail)
 
 Read and advise only; see `docs/dev/architecture-reference.md` "Why runs fail" for the rules.
