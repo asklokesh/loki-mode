@@ -56,6 +56,14 @@ const API = "export interface Customer {\n  id: string;\n  name: string;\n}\nexp
 const api = repo("api", { "package.json": "{\n  \"name\": \"@acme/api\",\n  \"version\": \"1.0.0\"\n}\n", "src/customer.ts": API, "CODEOWNERS": "* @acme/core\nsrc/ @acme/customers # the team\n", "docs/adr/0003-cents.md": "# 3. Money is integer cents\n\nStatus: Accepted\n\n## Decision\n\nAmounts are integer cents, never floats.\n" });
 const web = repo("web", { "package.json": "{\n  \"name\": \"web\",\n  \"dependencies\": {\n    \"@acme/api\": \"^1.0.0\"\n  }\n}\n", "src/view.ts": "import { findCustomer } from \"@acme/api\";\n\nexport function title(id: string): string {\n  return findCustomer(id).name;\n}\n" });
 
+// ---- a committed capability list is read although .loki/ is skipped elsewhere ----
+{
+  const { businessMap } = await at("knowledge/business_map.ts");
+  const d = repo("caps", { ".loki/capabilities.json": JSON.stringify({ v: 1, capabilities: [{ name: "Checkout" }] }) });
+  const map = businessMap([{ name: "caps", dir: d, identity: "caps" }], { records: false });
+  cell("a_committed_capability_list_is_read", map.nodes.some((x: any) => x.kind === "capability" && x.name === "Checkout") && !map.unread.some((x: any) => x.path === ".loki/capabilities.json"), map);
+}
+
 // ---- symbols and references across two repositories ----
 const bin = join(tmp, "kl", "bin");
 mkdirSync(bin, { recursive: true });

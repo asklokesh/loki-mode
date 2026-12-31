@@ -28,5 +28,37 @@
   "mark": "not run",
   "against": null,
   "checked_at": null,
-  "failed": []
+  "failed": [],
+  "permissions": [
+    "A gh sign-in or GH_TOKEN that may read issues and pull requests, open and update pull requests, post comments and set commit statuses.",
+    "Write access to push the branch to the repository, or a fork of it."
+  ],
+  "on_failure": [
+    {
+      "when": "The branch cannot be pushed or the change cannot be opened: the run ends as failed with the reason, and the work stays on its branch.",
+      "then": "held"
+    },
+    {
+      "when": "A comment or a finding cannot be posted: it is not sent again by this part.",
+      "then": "skipped"
+    },
+    {
+      "when": "The receipt status cannot be set: the run goes on without it.",
+      "then": "skipped"
+    },
+    {
+      "when": "Checks, reviews or the state of a change cannot be read: the answer is an error or unknown, never green, merged or approved.",
+      "then": "held"
+    }
+  ],
+  "resumes": [
+    "A change already open for the branch is reused, not opened twice.",
+    "A comment with the same mark is posted once.",
+    "A branch can be pushed again; a push never forces out commits that are there.",
+    "A finding already placed on a line is not placed again."
+  ],
+  "stops": [
+    "It never pushes main, master or the default branch, and never pushes to an address other than the one the run started with.",
+    "It does not reopen the work of a pull request a person closed."
+  ]
 }

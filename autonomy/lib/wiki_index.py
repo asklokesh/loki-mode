@@ -15,7 +15,6 @@ No third-party dependencies. CI-safe (no Docker, no network, no provider).
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import subprocess
@@ -58,12 +57,13 @@ def _git_tracked_files(root):
     """Return git-tracked file paths (repo-relative), or None if not a repo."""
     try:
         out = subprocess.run(
-            ["git", "-C", str(root), "ls-files"],
-            capture_output=True, text=True, timeout=30,
+            ["git", "-C", str(root), "ls-files", "-z"],
+            capture_output=True, timeout=30,
         )
         if out.returncode != 0:
             return None
-        files = [line.strip() for line in out.stdout.splitlines() if line.strip()]
+        # -z: names arrive unquoted (non-ASCII ones too) and unstripped.
+        files = [os.fsdecode(p) for p in out.stdout.split(b"\0") if p]
         return files or None
     except (OSError, subprocess.SubprocessError):
         return None

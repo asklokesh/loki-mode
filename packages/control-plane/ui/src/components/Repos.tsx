@@ -27,8 +27,8 @@ export const RepoSeal = ({ c, size }: { c: Omit<RepoCount, "repo" | "last">; siz
 
 /** One row per repository: the server's counts, then zeros for a repository this Hub knows that has no work yet. */
 export function countRepos(counts: readonly RepoCount[], repos: readonly string[]): RepoCount[] {
-  const by = new Map(counts.map((c) => [c.repo, c]));
-  for (const repo of repos) if (!by.has(repo)) by.set(repo, { repo, waiting: 0, ready: 0, running: 0, all: 0, proven: 0, last: null });
+  const by = new Map(counts.map((c) => [c.repo.toLowerCase(), c])); // one repository however it is spelled, as the server counts it
+  for (const repo of repos) if (!by.has(repo.toLowerCase())) by.set(repo.toLowerCase(), { repo, waiting: 0, ready: 0, running: 0, all: 0, proven: 0, last: null });
   return [...by.values()];
 }
 

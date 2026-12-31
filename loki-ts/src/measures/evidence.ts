@@ -3,7 +3,7 @@
 // neither record holds a date or a kind per row. A record with no model is counted apart and never given to one.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { armReports, evalHome, mergeResults, readCases } from "../commands/review_eval.ts";
+import { armReports, evalHome, mayUse, mergeResults, readCases } from "../commands/review_eval.ts";
 import { practiceDir, ROW_FILE, type PracticeJob, type PracticeRow } from "../commands/practice.ts";
 import { CATEGORIES } from "../ship/change.ts";
 import { catalogTierRank, resolveClaudeModel } from "../util/claude_model.ts";
@@ -38,9 +38,10 @@ function reviewSection(repoDir: string, repo: string | undefined): ReviewSection
   const merged = mergeResults(dirs);
   if (typeof merged === "string") return none(`The review eval results could not be read: ${clean(merged)}.`);
   const current = new Map((existsSync(join(home, "cases")) ? readCases(join(home, "cases")).cases : []).map((c) => [c.id, c]));
-  const cases = merged.cases.map((c) => { const k = current.get(c.id); return k && k.base === c.base && k.head === c.head ? k : c; });
-  const recs = merged.recs.filter((r) => r.arm !== "H").map((r) => ({ ...r, usd: price(r.usd) })); // arm H reads people's comments: no model
-  if (!recs.length) return none("No review eval with a model has been run here (loki review eval run --arm A).");
+  const cases = merged.cases.map((c) => { const k = current.get(c.id); return k && k.base === c.base && k.head === c.head ? k : c; }).filter(mayUse);
+  const allowed = new Set(cases.map((c) => c.id)), models = merged.recs.filter((r) => r.arm !== "H"); // arm H reads people's comments: no model
+  const recs = models.filter((r) => allowed.has(r.case)).map((r) => ({ ...r, usd: price(r.usd) }));
+  if (!recs.length) return none(models.length ? "No reviewed case has permission to be used (loki review eval permit)." : "No review eval with a model has been run here (loki review eval run --arm A).");
   const rows: ReviewRow[] = [];
   let unnamed = 0;
   for (const a of armReports(cases, recs)) {

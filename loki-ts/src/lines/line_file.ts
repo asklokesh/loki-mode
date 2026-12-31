@@ -20,6 +20,8 @@ export interface LineSpec {
   stand_in: string;
   tell?: string[];
   moved_from?: string;
+  /** why a person keeps this job on although nothing from it has been accepted; while it is written, turning it off is not proposed */
+  keep?: string;
 }
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -73,6 +75,7 @@ export function parseLine(text: string, fileName: string): { ok: true; line: Lin
   const line: LineSpec = { version: 1, name, when, what, where, leave, owner, stand_in: stand };
   if (j["tell"] !== undefined) { if (!isStrings(j["tell"])) return no("tell must be a list of text"); line.tell = j["tell"]; }
   if (moved) line.moved_from = moved;
+  if (j["keep"] !== undefined) { if (typeof j["keep"] !== "string") return no("keep must be text"); line.keep = j["keep"]; }
   return { ok: true, line };
 }
 
@@ -87,6 +90,24 @@ export function leaveEnded(leave: LineSpec["leave"], starts: number, now: Date):
   if (end !== null && now.getTime() >= end) return `Its leave ended on ${leave.until}, so it starts nothing. Change the date in its file to go on.`;
   if (leave.limit !== undefined && starts >= leave.limit) return `It has used the ${leave.limit} start${leave.limit === 1 ? "" : "s"} its file allows, so it starts nothing. Change the limit in its file to go on.`;
   return null;
+}
+/** What one start of a job is known to have cost and given. null: not known, which is never read as zero or as no result. */
+export interface StartValue { usd: number | null; result: "accepted" | "none" | null }
+/** Accepted: a person merged its pull request. None: a person closed it unmerged, or the run ended, failed and opened none. Everything else is not known yet. */
+export function startResult(r: { ended: boolean; failed: boolean; pr_url: string | null; pr_state: string | null }): StartValue["result"] {
+  if (r.pr_state === "merged") return "accepted";
+  if (!r.ended) return null;
+  if (r.pr_url !== null) return r.pr_state === "closed" ? "none" : null;
+  return r.failed ? "none" : null;
+}
+/** A job to propose turning off: it has a known cost, and every start is known to have given no accepted result. One accepted or unknown result, or no
+ *  measured cost at all, and nothing is proposed. Only a proposal: a person turns a job off. starts holds every start, not the newest few. */
+export function proposeOff(line: Pick<LineSpec, "keep">, starts: readonly StartValue[]): { say: string } | null {
+  if (line.keep?.trim() || starts.length === 0 || starts.some((s) => s.result !== "none")) return null;
+  const priced = starts.flatMap((s) => (s.usd === null ? [] : [s.usd]));
+  const usd = priced.reduce((a, b) => a + b, 0), unpriced = starts.length - priced.length;
+  if (!(usd > 0)) return null;
+  return { say: `${starts.length} start${starts.length === 1 ? "" : "s"}, $${usd.toFixed(2)} measured${unpriced ? ` (${unpriced} more with no measured cost)` : ""}, and nothing from ${starts.length === 1 ? "it" : "them"} was accepted. Turn it off, or write why it stays in "keep" in its file.` };
 }
 /** True when the file lets the line's work open a pull request that is ready to merge. Without it every pull request it opens is a draft. */
 export const mayOpenReady = (leave: LineSpec["leave"]): boolean => leave.actions.includes("pr.open");
