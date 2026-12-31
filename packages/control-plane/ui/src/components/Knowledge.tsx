@@ -259,5 +259,5 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
   };
   if (repo && mine && mine.length === 0 && !loading) return <Empty small icon="book" title="No facts have been read from its sources yet" action={<Button href={href.hub("repos")}>Open Repositories</Button>}>Add its repository, and Loki reads its facts from there.</Empty>;
   return <KnowledgeView sources={mine ?? sources} map={map} scope={scoped(sources ?? [])?.["source"]} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0} words={!!values["q"]?.trim()} onClear={() => setQuery(Object.fromEntries([...keys].map((k) => [k, null])))}
-    bar={<FilterBar filters={filtersOf(specs, route.query, setQuery)} search={{ value: values["q"] ?? "", onChange: (v) => setQuery({ q: v || null }), placeholder: "Search facts" }} />} />;
+    bar={<FilterBar filters={filtersOf(specs, route.query, set)} search={{ value: values["q"] ?? "", onChange: (v) => set({ q: v || null }), placeholder: "Search facts" }} />} />;
 }
