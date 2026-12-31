@@ -146,6 +146,13 @@ export function lineStates(lines: readonly string[], tests: readonly TestResult[
 /** Holds of version 1 that only say who wrote the proof. A blind test answers them; every other hold keeps version 2 where version 1 is. */
 export const WHO_PROVED: ReadonlySet<string> = new Set(["no agent-independent proof", "only agent-authored tests", "no fail-then-pass test"]);
 export type LabelWord = "VERIFIED" | "TESTED" | "NOT_PROVEN" | "FAILED";
+/** Holds found after the receipt was sealed (hold_labels.ts: the pull request, the merge, the last check, the scan before the push). They are only in result.json. */
+const LATE_HOLDS: ReadonlySet<string> = new Set(["pull request scope", "branch does not merge", "check fails", "check not compared", "secret match", "secret file name", "security scan"]);
+/** What holds version 1: the receipt's held_by and the late holds of the run's result. */
+export function v1Held(receipt: Record<string, unknown>, left: readonly { kind: string }[]): string[] {
+  const sealed = Array.isArray(receipt["held_by"]) ? (receipt["held_by"] as { kind?: unknown }[]).map((h) => String(h?.kind ?? "")) : [];
+  return [...sealed, ...left.map((i) => i.kind).filter((k) => LATE_HOLDS.has(k))];
+}
 /** Version 2's label. A line that is not shown gives TESTED at best and never FAILED: FAILED stays what version 1 measured. Pure. */
 export function labelV2(v1: { label: string; held: readonly string[] }, states: readonly LineState[]): LabelWord {
   const was = currentLabel(v1.label).replace("NOT PROVEN", "NOT_PROVEN");
@@ -560,8 +567,8 @@ export async function labelV2Cmd(args: readonly string[], inject: { sessions?: S
   (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] = true; // cli.ts leaves the stop to this command, so its two checkouts are removed
   for (const sig of ["SIGINT", "SIGTERM"] as const) process.once(sig, () => stop.abort());
   process.stderr.write(`loki: measuring run ${runId} by label definition version 2: ${asked.writers} blind test writer${asked.writers === 1 ? "" : "s"}, ${lines.length} line${lines.length === 1 ? "" : "s"}. Its label does not change.\n`);
-  const held = Array.isArray(receipt["held_by"]) ? (receipt["held_by"] as { kind?: unknown }[]).map((h) => String(h?.kind ?? "")) : [];
-  const v1 = { label: readRunResult(runDir, runId)?.label ?? currentLabel(String(receipt["verdict"] ?? "")), held };
+  const result = readRunResult(runDir, runId);
+  const v1 = { label: result?.label ?? currentLabel(String(receipt["verdict"] ?? "")), held: v1Held(receipt, result?.left ?? []) };
   let statement: LabelV2Statement;
   try {
     statement = await labelV2Statement({ runId, repoDir, baseSha, headSha, receiptSha256: typeof receipt["receipt_sha256"] === "string" ? receipt["receipt_sha256"] : null, v1, request: task, lines, writers: asked.writers, provider: rp.provider, sessions, signal: stop.signal, spent: () => (unpriced ? null : usd), dir, ...(inject.run ? { run: inject.run } : {}) });
