@@ -150,5 +150,7 @@ await leg("a Hub with no organisations raises the incident of its own repository
   await ask("POST", "/v1/signals", [{ id: "no-org-1", source: "desk", text: "Paging failed", repo: s.repo, kind: "error", at: new Date().toISOString() }]);
   const got = (await ask("GET", "/v1/proposals")) as { proposals: { repo: string | null; incident?: unknown }[] };
   eq(got.proposals.filter((p) => p.repo === s.repo && p.incident).length, 1, "the incident");
+  const raised = (got.proposals as { id?: string; repo: string | null }[]).find((p) => p.repo === s.repo)!;
+  await ask("GET", `/v1/proposals?timeline=${raised.id}`); // Plant: timeline.ts seeing a repository only for tenantOf(db, repo) === org
 });
 process.exit(failed ? 1 : 0);
