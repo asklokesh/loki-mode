@@ -2,7 +2,7 @@
 
 Specification version 2. This document says what a Loki statement is, what every field means and how to check one, so that a
 tool that shares no code with Loki can do it, and another tool can write statements Loki accepts. The files under
-`schemas/statement-conformance/` are the test: a correct verifier accepts every statement marked valid there and none of the
+`schemas/statement-conformance/` in the Loki source repository (the npm package does not carry them) are the test: a correct verifier accepts every statement marked valid there and none of the
 others.
 
 Licence: this document and the conformance set are part of Loki Mode and are under the repository's licence (`LICENSE`). There

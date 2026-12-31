@@ -237,7 +237,7 @@ export function InviteDialog({ org, company, onClose, onDone }: { org: string | 
       {url ? (
         <>
           <p>Send this link to the person. It works once and ends on its own date. This Hub keeps only a hash, so it is not shown again.</p>
-          <TextField kind="url" label="Invite link" readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
+          <TextField kind="url" label="Invite link" autoFocus readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
           {here ? <Note tone="warn" icon="alert">Only this computer can open this link now. Let people on your network open this Hub first (Settings, This Hub), then make a new link.</Note> : null}
           <CopyButton text={url} label="Copy the link" />
         </>
@@ -290,7 +290,7 @@ export function PersonGoal({ item, name, others, busy, onPriority, onHandOver }:
   const where = (item.repo ?? item.id).replace(/^github\.com\//, ""), brief = typeof item.request?.brief === "string" ? item.request.brief.trim().split("\n")[0]! : "", n = Number(priority), ok = priority.trim() !== "" && Number.isInteger(n) && n >= -100 && n <= 100;
   const next = others.find((p) => p.user_id === to), what = brief ? `${where}: ${brief.length > 60 ? `${brief.slice(0, 60)}...` : brief}` : where;
   return (
-    <div className="lk-field">
+    <div className="lk-field" role="group" aria-label={what}>
       <p className="lk-long"><b>{where}</b>, {item.state}, updated <Time at={item.updated_at} /></p>
       {brief ? <p className="lk-long lk-f2">{brief}</p> : null}
       <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (ok && !busy) onPriority(n); }}>
@@ -362,7 +362,7 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
     },
   };
   const cols: Column<Person>[] = [
-    { key: "who", label: "Person", cell: (m) => <span className="lk-line"><span className="lk-face" aria-hidden="true">{nameOf(m).slice(0, 1).toUpperCase()}</span><b className="lk-name lk-cut">{nameOf(m)}</b>{m.email && m.email !== nameOf(m) ? <span className="lk-f3 lk-cut">{m.email}</span> : null}</span> },
+    { key: "who", label: "Person", cell: (m) => <span className="lk-line"><span className="lk-face" aria-hidden="true">{nameOf(m).slice(0, 1).toUpperCase()}</span>{m.user_id ? <button type="button" className="lk-name lk-cut" onClick={() => setQuery({ org, open: m.user_id })}>{nameOf(m)}</button> : <b className="lk-name lk-cut">{nameOf(m)}</b>}{m.email && m.email !== nameOf(m) ? <span className="lk-f3 lk-cut">{m.email}</span> : null}</span> },
     { key: "role", label: "Role", w: 120, cell: (m) => m.role },
     { key: "spent", label: `Spent, ${monthWords(held?.month)}`, w: 190, num: true, cell: (m) => (m.spent_usd !== null && m.unpriced_runs > 0 ? spentText(m.spent_usd, m.unpriced_runs) : <Money usd={m.spent_usd} missing="Not measured" />) },
     { key: "cap", label: "Monthly cap", w: 170, num: true, cell: (m) => { if (!m.user_id) return null; const c = capOf(m, capRows ?? []), shown = c ?? each; const state = capState(heldCap(m, capRows ?? [], each), m.spent_usd); return <span>{!caps.data ? <span className="lk-f3">{caps.err ? "Not read" : "Reading"}</span> : shown ? `${cap$(shown.usd)}${c ? "" : " each"}` : <span className="lk-f3">No cap</span>}{state ? <> <b>{state === "reached" ? "Reached" : "Near the limit"}</b></> : null}</span>; } },

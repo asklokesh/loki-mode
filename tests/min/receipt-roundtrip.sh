@@ -129,6 +129,9 @@ r="$(verdict --require-prior-test --pubkey "$W/pubkey.jwk" "$W/receipt.json")"
 [ "$r" = "4 NOT VERIFIED (prior test required)" ] && ok "a valid earlier receipt without a prior comparison is held only when requested" || bad "prior-test requirement on old receipt: $r"
 r="$(verdict --require-prior-test --export-dsse "$W/receipt.json")"
 [ "$r" = "2 " ] && ok "prior-test requirement cannot silently turn into an export" || bad "unsupported export request: $r"
+printf 'not a key\n' > "$W/refused.pem"
+r="$(LOKI_RECEIPT_SIGNING_KEY='' LOKI_RECEIPT_SIGNING_KEY_FILE="$W/refused.pem" bash "$ROOT/bin/loki" verify --export-dsse "$W/receipt.json" 2>&1)"; rc=$?
+[ "$rc|$r" = "66|loki verify --export-dsse: signing key is not a valid PEM private key" ] && ok "export with a refused signing key says why it was refused, not that none was found (rc 66)" || bad "export with a refused key gave rc $rc: $r"
 r="$(verdict "$W/receipt.json")"
 [ "$r" = "2 UNCHECKED" ] && ok "no key available: UNCHECKED rc 2 (never VERIFIED)" || bad "keyless verify gave: $r"
 
