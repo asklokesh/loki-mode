@@ -664,6 +664,10 @@ if (process.env.FW_REAL_TC) { const r = wf(process.env.FW_REAL_TC, ["pkg/mod.py"
   const again = listRepoFiles(bad), quiet = listRepoFiles(none); process.stderr.write = realW;
   out.lg_broken = [threw, again.failed === true, again.files.length, seen.length === 1 && /could not read the file list/.test(seen[0] ?? ""), readRepoMapCache(cdir, "tree1") === null, !exs(cdir) || rdd(cdir).length === 0].join(",");
   out.lg_outside = [quiet.failed === undefined, quiet.files.length, seen.length].join(",");
+  const kdir = join(T, "lg-key"), fresh = () => ({ files: [], entries: [] }) as never; cachedRepoMap(kdir, "tree1", fresh);
+  const was = process.env.LOKI_E10_REPOMAP_MAX_FILES, hit = readRepoMapCache(kdir, "tree1") !== null; process.env.LOKI_E10_REPOMAP_MAX_FILES = "1";
+  out.lg_settings = [hit, readRepoMapCache(kdir, "tree1") === null].join(",");
+  if (was === undefined) delete process.env.LOKI_E10_REPOMAP_MAX_FILES; else process.env.LOKI_E10_REPOMAP_MAX_FILES = was;
 }
 console.log(JSON.stringify(out));
 TS
@@ -726,6 +730,7 @@ eqv lg_overflow "ENOBUFS,,ENOBUFS,0,true,1,true" "large repo: a call past its li
 eqv lg_second_repo "threw,threw,1,true,true,false" "large repo: the same overflow in a second repository of one process is announced again (the note is once per repository and command), says the output was cut, and never calls it unused; the first repository stays silent the second time"
 eqv lg_broken "repository map not built,true,0,true,true,true" "large repo: a repository git cannot list fails the map build (not an empty map), says so once on stderr, and the cache keeps nothing"
 eqv lg_outside "true,0,1" "large repo: outside a git repository the list is quietly empty (no failure, no further note)"
+eqv lg_settings "true,true" "a map cached under one builder setting is not used under another"
 
 cov_o="$(get cov_opus)"; cov_h="$(get cov_haiku)"
 echo "    coverage of the ts-invoice solution (files, function bodies): opus brief $cov_o, haiku brief $cov_h"

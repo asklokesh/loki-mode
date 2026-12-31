@@ -1420,4 +1420,34 @@ TS
 )" 2>&1 | tail -1)"
 case "$MKU" in "cells="*" fail=0") ok "capture mask: every reader of proof output answers on masked text as on raw text ($MKU)" ;; *) bad "capture mask table: $MKU" ;; esac
 
+
+# scripts/loki-wrapper.sh on stand-in CLIs (sleep stood in too, so no leg waits). Plants: start opencode by $PROVIDER_CLI again;
+# load_state restores retryCount for any status; the trap saves $RETRY_COUNT.
+WR="$T/wrap"; mkdir -p "$WR/bin"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$WR/bin/sleep"
+cat > "$WR/bin/opencode" <<'EOF'
+#!/usr/bin/env bash
+printf '%s %s\n' "${1:-}" "${2:-}" >> args; : > .loki/COMPLETED
+EOF
+# claude: with INT set, fails once, then sends TERM to the wrapper PID its own state file records; else succeeds.
+cat > "$WR/bin/claude" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${INT:-}" ]; then
+    [ -f seen ] || { : > seen; exit 1; }
+    kill -TERM "$(sed -n 's/.*"pid": \([0-9]*\).*/\1/p' .loki/wrapper-state.json)"; exit 0
+fi
+: > .loki/COMPLETED
+EOF
+chmod +x "$WR/bin/sleep" "$WR/bin/opencode" "$WR/bin/claude"
+wrap() { local d="$WR/$1"; shift; mkdir -p "$d/.loki"; (cd "$d" && env PATH="$WR/bin:$PATH" LOKI_MAX_RETRIES=5 LOKI_BASE_WAIT=0 LOKI_MAX_WAIT=0 "$@" bash "$ROOT/scripts/loki-wrapper.sh" </dev/null 2>&1); }
+out="$(wrap oc LOKI_PROVIDER=opencode LOKI_IN_CONTAINER=1 LOKI_MAX_RETRIES=1)"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$WR/oc/args" 2>/dev/null)" = "run --auto" ] && ok "wrapper starts opencode with run --auto" || bad "wrapper opencode: rc=$rc args=$(cat "$WR/oc/args" 2>/dev/null) out=$out"
+for st in completed failed; do
+    mkdir -p "$WR/$st/.loki"; printf '{"retryCount": 3, "status": "%s"}\n' "$st" > "$WR/$st/.loki/wrapper-state.json"
+    out="$(wrap "$st" LOKI_PROVIDER=claude)"
+    has "wrapper starts fresh after a $st run" "$out" "Attempt 1/5"
+done
+out="$(wrap int LOKI_PROVIDER=claude INT=1)"; rc=$?
+[ "$rc" = 130 ] && grep -q '"retryCount": 1,' "$WR/int/.loki/wrapper-state.json" && ok "an interrupted wrapper saves the current retry" || bad "wrapper interrupt: rc=$rc state=$(cat "$WR/int/.loki/wrapper-state.json" 2>/dev/null)"
+
 finish

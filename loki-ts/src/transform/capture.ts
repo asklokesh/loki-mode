@@ -46,7 +46,7 @@ export function oldRuntime(repoDir: string, tree: string, files: readonly string
   const reads = spawnSync("python3", ["-c", COMPILES, ...python], { env: tokenFreeEnv(), timeout: 60_000 });
   if (!asksForTwo && reads.status === 0) return { python: "python3", python2: false };
   for (const two of ["python2.7", "python2"]) if (onPath(two)) return { python: two, python2: true };
-  if (!asksForTwo && spawnSync("python3", ["-c", ""], { env: tokenFreeEnv(), timeout: 10_000 }).status !== 0) return { why: "python3 does not run on this machine, so the old code was not read: install it, or set LOKI_MOD_OLD_RUNTIME to the Python the old code runs on" };
+  if (!asksForTwo && spawnSync("python3", ["-c", ""], { env: tokenFreeEnv() }).status !== 0) return { why: "python3 does not run on this machine, so the old code was not read: install it, or set LOKI_MOD_OLD_RUNTIME to the Python the old code runs on" };
   return { why: "the old code is Python 2 and no Python 2 is on this machine: install python2.7, or set LOKI_MOD_OLD_RUNTIME to one" };
 }
 
