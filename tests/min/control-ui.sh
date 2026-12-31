@@ -829,6 +829,18 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "say driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# A run that is over with a stage that never ended: that step is not done and its time does not grow. A step the run went past stays done.
+CUT="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const d = await import(process.env.ROOT + "/packages/control-plane/ui/src/lib/detail.ts");
+const s = (stage, status, end) => ({ stage, started_at: "2026-12-10T00:00:00Z", ended_at: end, status, reason: null });
+const done = (stage) => s(stage, "completed", "2026-12-10T00:00:05Z");
+const say = (a) => d.foldStages(a, false, null, null, Date.parse("2026-12-13T00:00:00Z")).map((g) => g.status + ":" + g.seconds).join(",");
+console.log([say([done("verify"), s("review", "started", null)]), say([done("plan"), s("wall", "started", null), done("implement")])].join("|"));
+' 2>&1)"
+[ "$CUT" = 'waiting:null,waiting:null,waiting:null,waiting:5,waiting:null|waiting:null,done:5,done:5,waiting:null,waiting:null' ] \
+    && ok "a stage cut off in a finished run is not done and its time does not grow" \
+    || bad "cut stage gave: $CUT"
+
 # RELEASE B: the Hub shows what a run without its own acceptance list promised before the build (runs.ts promiseView, from the plan stage event, else the
 # judge event of a cut plan stage: intake-promise before Release A, understand after it), apart from acceptance; and a skipped stage on the strip says why (detail.ts skippedSay, the plan's reason
 # before the Wall's default one). Plants B-P1 to B-P4 are listed in the header.

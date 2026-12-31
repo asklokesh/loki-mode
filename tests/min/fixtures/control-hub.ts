@@ -2563,6 +2563,28 @@ await leg("work index: the six states add up to all, sort and cursor pages visit
   t.close();
 });
 
+await leg("work index: a run the Hub ended without an event, a run removed as another arrives, a name outside ASCII, a repository spelt two ways and a distrusted done piece are all read as they are now", async () => {
+  const t = mk(), idx = await import(join(CP, "server/work_index.ts"));
+  await put(t, "s1", "y-run", { repo: "acme/api", title: "Long one", running: true, started: { actor: "\u00c9mile" } });
+  await put(t, "s1", "y-done", { repo: "Acme/Api", title: "Finished", verdict: "VERIFIED", sealed: true });
+  attest(t, "y-done");
+  await put(t, "s1", "y-gone", { repo: "acme/web", title: "Removed", verdict: "FAILED" });
+  eq((await indexed(t, "state=all")).json.states.running, 1, "it runs");
+  eq((await indexed(t, `state=all&person=${encodeURIComponent("\u00c9mile")}`)).json.work.map((w: any) => w.title), ["Long one"], "a name outside ASCII finds its work");
+  eq((await indexed(t, "state=closed")).json.work.map((w: any) => w.closed_because), ["done"], "the finished one is done");
+  t.db.$client.query("update runs set ended_at = ? where run_id = ?").run("2026-12-20T00:00:00Z", "y-run"); // as reconcile.ts ends a dead run
+  eq((await indexed(t, "state=all")).json.states.running, 0, "an ended run is not running");
+  t.db.$client.query("insert into run_trust (source_id, run_id, org_id, state, why, marked_by, marked_at) values ('s1', 'y-done', null, 'not_trusted', 'wrong', 'ann', ?)").run("2026-12-20T00:00:01Z");
+  eq((await indexed(t, "state=closed")).json.work.some((w: any) => w.closed_because === "done"), false, "a distrusted piece is not done");
+  t.db.$client.query("delete from events where run_id = 'y-gone'").run();
+  t.db.$client.query("delete from runs where run_id = 'y-gone'").run();
+  await put(t, "s1", "y-new", { repo: "acme/api", title: "Arrived", verdict: "FAILED" });
+  const after = (await indexed(t, "state=all")).json;
+  eq([after.total, after.work.some((w: any) => w.title === "Removed")], [3, false], "the removed run's piece is gone");
+  eq([idx.repoCounts(t.db, {}).length, idx.indexFacets(t.db, undefined).repos.length], [1, 1], "one repository");
+  t.close();
+});
+
 await leg("needs: the queue is in six groups in one order over the whole queue, repeats are one row with a count, the groups add up to the count, and many are marked as seen and put back", async () => {
   const t = mk();
   const needs = await import(join(CP, "server/routes/needs.ts"));

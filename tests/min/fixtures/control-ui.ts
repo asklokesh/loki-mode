@@ -1050,6 +1050,13 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
 }
 
+await leg("Needs you: a refresh reads again every page Show more brought in, and keeps what only the first page sends", async () => {
+  const data = await import(join(ui, "lib/data.ts")), asked: (string | null)[] = [];
+  const page = (c: string | null) => { asked.push(c); return Promise.resolve({ items: [], queue: [{ id: c ?? "first" }], changes: c ? [] : [{ id: "read" }], next_cursor: c ? null : "p2", total: 2, can: { answer: true }, others: 0 }); };
+  const a = await data.readNeedPages(page, 2);
+  eq([asked, a.queue.map((n: { id: string }) => n.id), a.changes.length, a.next_cursor], [[null, "p2"], ["first", "p2"], 1, null], "both pages");
+});
+
 // Lane E1/E2: the signed record of a piece of work and the Organisation area (components/Record.tsx, components/Org.tsx), drawn from
 // props with no fetch, and the tenancy probe read against a real createApp with the switch off and on.
 {

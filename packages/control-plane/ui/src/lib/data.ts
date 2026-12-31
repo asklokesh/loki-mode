@@ -366,8 +366,6 @@ export function useStartWatch(): StartWatch {
   return { view, busy: view?.phase === "starting", run, clear: useCallback(() => { gen.current++; setView(null); }, []) };
 }
 
-/** The filter choices of a page that lists no work itself, from the facets GET /v1/work sends; empty until they load, never an error. */
-
 /** The one reader of goals (GET /v1/programs, read through the CLI's own status in each checkout this machine knows). Everything that shows a goal reads here:
  *  the sidebar count, the Needs you rows, the Goals page. One answer is kept for the page's life; it is read again at most once a minute while a page is open
  *  (a run's event stream asking sooner changes nothing), one read at a time, and never waited on: a slow or failed read leaves the last answer where it is
@@ -448,6 +446,18 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
 
 /** The Needs you page's reading of GET /v1/needs: loaded again when tick changes or retry is called, a page more on request. An answer is kept unless a newer one is already
  *  drawn or the filter changed: the ticks come faster than a slow answer, and dropping every overtaken one left the page on its loading bars. */
+/** One more page on what is already held. top gives the fields that are not rows: the server sends some of them, the changes among them, with the first page only. */
+const joinNeeds = (had: NeedsAnswer, next: NeedsAnswer, top: NeedsAnswer = next): NeedsAnswer => {
+  const add = (a: Need[], b: Need[]): Need[] => [...a, ...b.filter((i) => !a.some((o) => o.id === i.id))];
+  return { ...top, next_cursor: next.next_cursor, items: add(had.items, next.items), ...(next.queue ? { queue: add(had.queue ?? [], next.queue) } : {}) };
+};
+/** The first `pages` pages as one answer, so a refresh keeps what "Show more" brought in. */
+export async function readNeedPages(read: (cursor: string | null) => Promise<NeedsAnswer>, pages: number): Promise<NeedsAnswer> {
+  let out = await read(null);
+  for (let i = 1; i < pages && out.next_cursor; i++) out = joinNeeds(out, await read(out.next_cursor), out);
+  return out;
+}
+
 export function useNeeds(tick: unknown, f: { repo?: string | null; person?: string | null } = {}): { /** when the answer on screen was read */ readAt: number | null; a: NeedsAnswer | null; /** the Hub refused this sign-in the list: not the same as a failed read */ denied: boolean; error: string | null; loading: boolean; retry: () => void; more: () => void } {
   const [got, setGot] = useState<{ of: string; a: NeedsAnswer; at: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -455,6 +465,7 @@ export function useNeeds(tick: unknown, f: { repo?: string | null; person?: stri
   const [again, setAgain] = useState(0), [refused, setRefused] = useState<string | null>(null);
   const turn = useRef(0), drawn = useRef(0), of = `${f.repo ?? ""} ${f.person ?? ""}`, asked = useRef(of);
   asked.current = of;
+  const loaded = useRef({ of, pages: 1 });
   const a = got?.of === of ? got.a : null; // the answer to another filter is never shown, or kept, as the answer to this one
   const failed = (my: number, e: Error): void => {
     if (asked.current !== of || my < drawn.current) return;
@@ -469,15 +480,17 @@ export function useNeeds(tick: unknown, f: { repo?: string | null; person?: stri
   useEffect(() => {
     const my = ++turn.current;
     setLoading(true);
-    pageRead(() => { if (my === turn.current) getNeeds(null, f).then((x) => { if (asked.current === of && my > drawn.current) { drawn.current = my; setGot({ of, a: x, at: Date.now() }); setError(null); setRefused(null); } }).catch((e: Error) => failed(my, e)).finally(() => { if (my === turn.current) setLoading(false); }); });
+    pageRead(() => { if (my === turn.current) readNeedPages((c) => getNeeds(c, f), loaded.current.of === of ? loaded.current.pages : 1).then((x) => { if (asked.current === of && my > drawn.current) { drawn.current = my; setGot({ of, a: x, at: Date.now() }); setError(null); setRefused(null); } }).catch((e: Error) => failed(my, e)).finally(() => { if (my === turn.current) setLoading(false); }); });
   }, [tick, again, f.repo, f.person]); // eslint-disable-line react-hooks/exhaustive-deps -- f is read by its two values
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   const more = (): void => {
     const my = turn.current;
     setLoading(true);
     getNeeds(a?.next_cursor ?? null, f).then((x) => {
-      const add = (had: Need[], now: Need[]): Need[] => [...had, ...now.filter((i) => !had.some((o) => o.id === i.id))];
-      if (my === turn.current) setGot((was) => { const had = was?.of === of ? was.a : null; return { of, at: Date.now(), a: had ? { ...x, items: add(had.items, x.items), ...(x.queue ? { queue: add(had.queue ?? [], x.queue) } : {}) } : x }; });
+      if (my !== turn.current) return;
+      loaded.current = { of, pages: loaded.current.of === of ? loaded.current.pages + 1 : 2 };
+      drawn.current = my; // a read of this turn that was asked for fewer pages does not replace this
+      setGot((was) => { const had = was?.of === of ? was.a : null; return { of, at: Date.now(), a: had ? joinNeeds(had, x) : x }; });
     }).catch((e: Error) => { if (my === turn.current) failed(my, e); }).finally(() => { if (my === turn.current) setLoading(false); });
   };
   return { a, readAt: a ? got!.at : null, denied: refused === of, error, loading, retry, more };
@@ -493,15 +506,21 @@ export function useWorkIndex(q: WorkIndexQuery, refresh: unknown, enabled = true
   const [failure, setFailure] = useState<{ key: string; message: string; denied: boolean } | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [again, setAgain] = useState(0);
-  const turn = useRef(0), loaded = useRef({ key, pages: 0 }), paginating = useRef<number | null>(null);
+  const turn = useRef(0), drawn = useRef(0), dropped = useRef(0), loaded = useRef({ key, pages: 0 }), paginating = useRef<string | null>(null);
+  const asked = useRef<string | null>(null), gone = useRef(false);
+  asked.current = enabled ? key : null;
+  useEffect(() => { gone.current = false; return () => { gone.current = true; }; }, []);
   const current = enabled && snapshot?.key === key ? snapshot : null;
   const issue = enabled && failure?.key === key ? failure : null;
   useEffect(() => {
     if (!enabled) return;
     const my = ++turn.current, keep = loaded.current.key === key ? Math.max(loaded.current.pages, 1) : 1;
     setPending(key);
+    // A newer refresh does not drop this answer: reads slower than the changes would never be shown. An answer to another question, or older than the one on screen, is dropped.
+    const stale = (): boolean => gone.current || asked.current !== key || my < drawn.current || my <= dropped.current;
     const failed = (e: unknown) => {
-      if (my !== turn.current) return;
+      if (stale()) return;
+      drawn.current = my;
       const denied = e instanceof HttpError && [401, 403, 404].includes(e.status);
       if (denied) setSnapshot(null);
       setFailure({ key, message: (e as Error).message || "Could not load the work list.", denied });
@@ -511,36 +530,38 @@ export function useWorkIndex(q: WorkIndexQuery, refresh: unknown, enabled = true
       let first: WorkIndexResponse | null = null, cursor: string | null = null;
       for (let pages = 0; pages < keep; pages++) {
         const r: WorkIndexResponse = await getWorkIndex({ ...q, cursor });
-        if (my !== turn.current) return;
+        if (stale()) return;
         first ??= r;
         for (const w of r.work) out.set(w.id, w);
         cursor = r.next_cursor;
         if (!cursor) break;
       }
+      drawn.current = my;
       loaded.current = { key, pages: Math.max(1, pageCount(out.size, q.limit)) };
       setSnapshot({ key, data: { ...first!, next_cursor: cursor }, rows: [...out.values()], at: Date.now() });
       setFailure(null);
     })().catch(failed).finally(() => { if (my === turn.current) setPending(null); }); });
-    return () => { turn.current++; };
   }, [key, refresh, again, enabled]); // eslint-disable-line react-hooks/exhaustive-deps -- key holds q
   const cursor = current?.data.next_cursor;
   const more = useCallback((): void => {
     const my = turn.current;
-    if (!enabled || !cursor || pending === key || paginating.current === my) return;
-    paginating.current = my;
+    if (!enabled || !cursor || pending === key || paginating.current === key) return;
+    paginating.current = key;
     setPending(key);
+    const stale = (): boolean => gone.current || asked.current !== key || my < drawn.current;
     getWorkIndex({ ...q, cursor }).then((r) => {
-      if (my !== turn.current) return;
+      if (stale()) return;
+      if (turn.current > my) dropped.current = turn.current; // a read asked while this page was on its way holds fewer pages and does not replace it
       loaded.current = { key, pages: loaded.current.pages + 1 };
       setSnapshot((had) => had?.key === key ? { key, at: had.at, data: { ...had.data, states: r.states, total: r.total, next_cursor: r.next_cursor }, rows: [...had.rows, ...r.work.filter((w) => !had.rows.some((o) => o.id === w.id))] } : had);
       setFailure(null);
     }).catch((e: unknown) => {
-      if (my !== turn.current) return;
+      if (stale()) return;
       const denied = e instanceof HttpError && [401, 403, 404].includes(e.status);
       if (denied) setSnapshot(null);
       setFailure({ key, message: (e as Error).message || "Could not load more work.", denied });
     }).finally(() => {
-      if (paginating.current === my) paginating.current = null;
+      if (paginating.current === key) paginating.current = null;
       if (my === turn.current) setPending(null);
     });
   }, [cursor, key, pending, enabled]); // eslint-disable-line react-hooks/exhaustive-deps -- key holds q
