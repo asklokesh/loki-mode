@@ -106,12 +106,13 @@ async function rehearse(ROOT: string, T: string): Promise<void> {
     if (removed) return;
     removed = true;
     for (const c of children) c.kill();
-    if (pgStarted) pg(["pg_ctl", "-D", join(pgDir, "data"), "-m", "immediate", "-w", "stop"]);
+    const stopped = !pgStarted || pg(["pg_ctl", "-D", join(pgDir, "data"), "-m", "immediate", "-w", "stop"]).status === 0;
+    if (!stopped) { failures++; console.log(`FAIL cleanup: the database cluster on ${pgDir} did not stop`); }
     if (!pgDir) return;
     if (asRoot) spawnSync("runuser", ["-u", "postgres", "--", "find", pgDir, "-mindepth", "1", "-delete"], { cwd: "/" });
     try { if (asRoot) rmdirSync(pgDir); else rmSync(pgDir, { recursive: true, force: true }); } catch { /* Reported below. */ }
     if (existsSync(pgDir)) { failures++; console.log(`FAIL cleanup: ${pgDir} is still there`); }
-    else console.log("PASS the database cluster and both services are removed");
+    else if (stopped) console.log("PASS the database cluster is stopped and removed, and the services were told to stop");
   };
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => { cleanup(); process.exit(130); });
   try {
