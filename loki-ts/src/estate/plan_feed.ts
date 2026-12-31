@@ -79,10 +79,11 @@ function read(repoDir: string, all: readonly string[], touched: readonly string[
     const elsewhere = estate.systems.reduce((n, s) => n + s.facts.unread.length, 0) - rows.length;
     const unread = [...unreadLines(rows), ...(elsewhere ? [`${elsewhere} not read in systems the task does not point at`] : [])];
     const block = [HEAD, ...(lines.length ? lines : ["(no unit of a read system is in the files the task points at)"]), "Not read:", ...(unread.length ? unread : ["(nothing the readers reported)"])].join("\n");
-    const question = rows.length || shared || jobs.size ? ask(`Touched units: ${units.length}. Dependents: ${count}. Not read: ${rows.length}.${jobs.size ? ` Jobs: ${jobs.size}.` : ""}`) : null;
-    // readEstate (index.ts) names a reader that stopped in a row of its own: what a unit uses is then unknown, never zero
+    // readEstate (index.ts) names a reader that stopped in a row of its own: the units and links are then unknown, never zero
     const stopped = estate.systems.some((s) => s.facts.unread.some((r) => r.file === "." && r.why.startsWith(`the ${s.kind} reader stopped: `)));
-    return { block, question, data: { systems: estate.systems.length, touched: units.length, dependents: count, uses: stopped ? null : used, unread: rows.length } };
+    const known = (n: number): number | null => (stopped ? null : n), said = (n: number): string => String(known(n) ?? "unknown");
+    const question = rows.length || shared || jobs.size ? ask(`Touched units: ${said(units.length)}. Dependents: ${said(count)}. Not read: ${rows.length}.${jobs.size ? ` Jobs: ${jobs.size}.` : ""}`) : null;
+    return { block, question, data: { systems: estate.systems.length, touched: known(units.length), dependents: known(count), uses: known(used), unread: rows.length } };
   } catch (e) { return estateStopped(e); }
 }
 

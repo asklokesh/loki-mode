@@ -79,11 +79,11 @@ await leg("a touched job step asks and a default never goes on", async () => {
     return got.stop && got.data["question_blocked"] === true && String(got.data["spec_conflict_reason"]).includes("Jobs: 1.") && readFileSync(join(r.runDir, "estate-list.txt"), "utf8").includes("Loki starts, reorders or reruns no job");
   } finally { delete process.env["LOKI_E10_ASSUME"]; }
 });
-await leg("a reader that throws gives uses null", async () => {
+await leg("a reader that throws leaves the counts unknown, never zero", async () => {
   const real = cobol.reader.read;
   cobol.reader.read = () => { throw new Error("planted"); };
   try {
     const got = fed("throws", mainframe, ["src/CUSTUPD.cbl"]);
-    return got.data.uses === null && got.question !== null && feeds.estateStopped(new Error("planted")).data.uses === null;
+    return got.data.touched === null && got.data.dependents === null && got.data.uses === null && (got.question?.question ?? "").includes("Dependents: unknown.") && feeds.estateStopped(new Error("planted")).data.uses === null;
   } finally { cobol.reader.read = real; }
 });
