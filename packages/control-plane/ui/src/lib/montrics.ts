@@ -15,6 +15,13 @@ export const getTarget = (): Promise<TargetView> => get<TargetView>("/v1/montric
 export const setTarget = (speed: Speed, goal_ms: number): Promise<unknown> => sendJson("PUT", "/v1/montrics/target", { speed, goal_ms });
 export const removeTarget = (): Promise<unknown> => sendJson("DELETE", "/v1/montrics/target", {});
 
+/** Cost per accepted change over named windows against the organisation's limit (routes/targets.ts; the windows are drift_facts.ts CostWindow). */
+export interface CostWindow { from: string; to: string; accepted: number; per_accepted_usd: number | null; at_least_usd: number | null; missing: number; over: boolean | null; say: string }
+export interface CostAnswer { available: boolean; limit_usd: number | null; say: string; only_your_repositories: boolean; windows: CostWindow[]; can: { set: boolean } }
+export const getCostLimit = (): Promise<CostAnswer> => get<CostAnswer>("/v1/montrics/cost-limit");
+export const setCostLimit = (usd: number): Promise<CostAnswer> => sendJson<CostAnswer>("PUT", "/v1/montrics/cost-limit", { usd });
+export const removeCostLimit = (): Promise<CostAnswer> => sendJson<CostAnswer>("DELETE", "/v1/montrics/cost-limit", {});
+
 /** The sentence beside a number that moved; server/routes/stats.ts holds the same text (that module cannot be loaded in a browser). */
 export function ruleSay(rule: LabelRule): string {
   const from = rule.since ? `, a rule since ${rule.since}` : "";
