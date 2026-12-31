@@ -732,6 +732,13 @@ else
         bad "postgres, runtime-stop: $(tail -5 "$T/pg/stop.log" | tr '\n' ' ')"
         pg_ok=false
     fi
+    # The Needs you cards of unsure tool calls (tool-needs.ts), on the same server.
+    mkdir -p "$T/pg/tool-needs/home"
+    res="$("${pg_fixture_env[@]}" HOME="$T/pg/tool-needs/home" bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/tool-needs.ts" "$ROOT" "$T/pg/tool-needs" 2>&1)"; got=$?
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "postgres, tool needs: ${l#PASS }" ;; FAIL\ *) bad "postgres, tool needs: ${l#FAIL }"; pg_fail_count=$((pg_fail_count + 1)); pg_ok=false ;; esac
+    done <<< "$res"
+    { [ "$got" = 0 ] && grep -q '^PASS ' <<< "$res"; } || { bad "postgres, tool-needs: incomplete driver (exit $got): $(head -3 <<< "$res" | tr '\n' ' ')"; pg_ok=false; }
     # The level of a repository, lease credentials and the start revision, on the same server.
     mkdir -p "$T/pg/repo-level/home"
     res="$("${pg_fixture_env[@]}" HOME="$T/pg/repo-level/home" LOKI_CONTROL=0 bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/repo-level.ts" "$ROOT" "$T/pg/repo-level" 2>&1)"; got=$?
@@ -1229,6 +1236,11 @@ res="$(HOME="$T/tool-connect/home" bun "$ROOT/tests/min/fixtures/tool-connect.ts
 while IFS= read -r l; do case "$l" in PASS\ *) ok "tool sign-in: ${l#PASS }" ;; FAIL\ *) bad "tool sign-in: ${l#FAIL }" ;; esac; done <<< "$res"
 res="$(HOME="$T/tool-items/home" bun "$ROOT/tests/min/fixtures/tool-items.ts" 2>&1)" || bad "tool-items failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
 while IFS= read -r l; do case "$l" in ok\ *) ok "tool items: ${l#ok }" ;; bad\ *) bad "tool items: ${l#bad }" ;; esac; done <<< "$res"
+# An unsure tool call in Needs you (tool-needs.ts), on the file store; the Postgres run is with the other drivers above.
+mkdir -p "$T/tool-needs/home"
+res="$(HOME="$T/tool-needs/home" bun "$ROOT/tests/min/fixtures/tool-needs.ts" "$ROOT" "$T/tool-needs" 2>&1)" || bad "tool-needs failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "tool needs: ${l#PASS }" ;; FAIL\ *) bad "tool needs: ${l#FAIL }" ;; esac; done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "tool-needs driver printed no legs" ;; esac
 
 # ---- The system map screens: driver tests/min/fixtures/hub-system-map.ts, static markup and a throwaway store, nothing bound ----
 echo "TEST: the system map screens"
