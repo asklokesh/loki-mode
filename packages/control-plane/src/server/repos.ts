@@ -54,10 +54,11 @@ export function ownCheckout(dir: string): boolean {
 /** The one rule for which rows of local_repos are repositories of this computer to list: the folder is the top of a checkout of its own, is not the home folder and is
  *  not a throwaway path (LOKI_CONTROL_ALLOW_TMP=1 lifts that, as for discovery); or it has runs that name no origin_repo, whose folder name is the only name that work has
  *  (runs with an origin are listed by that origin, reposWithRuns). A throwaway path is never listed. */
-export function listedRepos(db: Db, env: NodeJS.ProcessEnv = process.env): RepoRow[] {
-  const unnamed = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
+export function listedRepos(db: Db, env: NodeJS.ProcessEnv = process.env, unnamed: ReadonlySet<string> = unnamedSources(db)): RepoRow[] {
   return db.select({ sourceId: localRepos.sourceId, realpath: localRepos.realpath, name: localRepos.name }).from(localRepos).all().filter((r) => isListed(r, unnamed, env));
 }
+/** The sources with a run that names no repository. */
+const unnamedSources = (db: Db): Set<string> => new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
 const isListed = (r: RepoRow, unnamed: ReadonlySet<string>, env: NodeJS.ProcessEnv): boolean => {
   if (env["LOKI_CONTROL_ALLOW_TMP"] !== "1" && isThrowawayPath(r.realpath)) return false;
   if (unnamed.has(r.sourceId)) return true;
@@ -157,7 +158,8 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
     try {
       if (onlyDisconnected && !layer.k.disconnected(real)) return null;
       layer.k.allowAgain(real);
-      return (await knownToKnowledge(db, layer.k, { only: [real] })).unread.length === 0;
+      const got = await knownToKnowledge(db, layer.k, { only: [real] });
+      return got.known > 0 && got.unread.length === 0; // nothing read (a clone with no commit) is not searchable
     } catch { return false; } finally { layer.close(); }
   };
   const busy = cloning.get(dest);
@@ -291,8 +293,8 @@ export function repoNames(db: Db, env: NodeJS.ProcessEnv = process.env): string[
   const store = sqlite && !off ? new KnowledgeStore(sqlite, knowledgeDir(env), ownerOrg(db) ?? "") : null;
   // what cannot be read is not taken as a disconnect: the folder stays listed
   const gone = (dir: string): boolean => { try { return !!store && disconnectedCheckout(store, dir); } catch { return false; } };
-  const unnamed = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
-  return [...new Set(listedRepos(db, env).filter((r) => unnamed.has(r.sourceId) || !gone(r.realpath)).map((r) => r.name))].sort();
+  const unnamed = unnamedSources(db);
+  return [...new Set(listedRepos(db, env, unnamed).filter((r) => unnamed.has(r.sourceId) || !gone(r.realpath)).map((r) => r.name))].sort();
 }
 
 /** GET /v1/repos. `act` is the loopback-only router; `peerIsLoopback` checks the real socket address. */

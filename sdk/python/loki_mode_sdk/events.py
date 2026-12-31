@@ -60,14 +60,13 @@ class EventStream:
             params: Dict[str, Any] = {"limit": 500}
             if after is not None:
                 params["after"] = after
-            page = self._client._get(path, params=params) or {}
-            items = page.get("events", []) if isinstance(page, dict) else []
-            for e in items:
+            page = self._client._read(path, "events", list, params=params)
+            for e in page["events"]:
                 if ts_since is not None and _not_after(str(e.get("ts", "")), ts_since):
                     continue
                 out.append(event_from_control_plane(key, e))
-            nxt = page.get("next_after") if isinstance(page, dict) else None
-            if not (isinstance(page, dict) and page.get("has_more")) or nxt is None:
+            nxt = page.get("next_after")
+            if not page.get("has_more") or nxt is None:
                 break
             after = str(nxt)
         return out

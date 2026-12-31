@@ -161,6 +161,26 @@ def decision():
         return
     return "forbidden accepted"
 leg("py: read pinned PR decision", decision)
+def not_a_hub():
+    bad = []
+    for u in os.environ["ODD"].split():
+        o = m.AutonomiClient(base_url=u, token="x")
+        for n, f in (("status", o.get_status), ("runs", o.list_runs), ("run", lambda: o.get_run("q:r1")), ("timeline", lambda: o.get_run_timeline("q:r1")), ("poll", lambda: m.EventStream(o).poll_events("q:r1")), ("audit", o.query_audit)):
+            try:
+                bad.append("%s %s answered %r" % (u, n, f()))
+            except m.AutonomiError:
+                pass
+            except Exception as e:
+                bad.append("%s %s raised %s" % (u, n, type(e).__name__))
+    return "; ".join(bad[:4]) or None
+leg("py: an answer that is not a Hub's (not JSON, cut short, not HTTP, no such field, bad address) is AutonomiError, never an empty list", not_a_hub)
+def promised():
+    import json
+    want = json.load(open(os.path.join(sys.argv[1], "sdk", "api-v1.json")))["routes"][0]["answer"]["runs"][0]
+    r = c.get_run("q:r1")
+    lack = [k for k in want if not hasattr(r, k)]
+    return "Run lacks %s" % lack if lack else None if (r.run_id, r.source_id, r.model, r.title, r.cost_usd) == ("r1", "q", "haiku", "add multiply", None) else "got %s" % r
+leg("py: a Run carries every promised field; a cost nobody measured is None", promised)
 `;
 
 const JS = String.raw`
@@ -201,11 +221,43 @@ await leg("ts: read pinned PR decision", async () => {
   catch (e) { return e instanceof sdk.ForbiddenError ? null : e.message; }
   return "forbidden accepted";
 });
+await leg("ts: an answer that is not a Hub's, or none, is AutonomiError naming the request", async () => {
+  const bad = [];
+  for (const baseUrl of [...process.env.ODD.split(" "), "http://127.0.0.1:1"]) {
+    const o = new sdk.AutonomiClient({ baseUrl, token: "x" });
+    for (const [n, f] of Object.entries({ status: () => o.getStatus(), runs: () => o.listRuns(), run: () => o.getRun("q:r1"), timeline: () => o.getRunTimeline("q:r1"), audit: () => o.queryAudit() })) {
+      try { bad.push(baseUrl + " " + n + " answered " + JSON.stringify(await f())); }
+      catch (e) { if (!(e instanceof sdk.AutonomiError && e.message.includes("GET /"))) bad.push(baseUrl + " " + n + " threw " + e.name + ": " + e.message); }
+    }
+  }
+  return bad.slice(0, 4).join("; ") || null;
+});
+await leg("ts: the Run type names every promised field", async () => {
+  const fs = await import("node:fs");
+  const want = Object.keys(JSON.parse(fs.readFileSync(root + "/sdk/api-v1.json", "utf8")).routes[0].answer.runs[0]);
+  const type = fs.readFileSync(root + "/sdk/typescript/dist/types.d.ts", "utf8").split("interface Run {")[1].split("\n}")[0];
+  const lack = want.filter((k) => !new RegExp("\\b" + k + "\\??:").test(type));
+  return lack.length ? "lacks " + lack : null;
+});
 console.log(out.join("\n"));
 `;
 
-await child(["python3", "-I", "-B", "-c", PY, ROOT], "python SDK");
-await child(["node", "--input-type=module", "-e", JS, ROOT], "TypeScript SDK");
+// Stand-ins for what else can be listening where a Hub was: a web page, a reply cut short, not HTTP at all, JSON of another program.
+const { createServer } = await import("node:net");
+const http = (body: string, length = body.length) => `HTTP/1.1 200 OK\r\nContent-Length: ${length}\r\nConnection: close\r\n\r\n${body}`;
+const odd = await Promise.all([http("<html>"), http('{"runs":', 60), "garbage\r\n\r\n", http("{}")].map((reply) => new Promise<{ url: string; close: () => void }>((done) => {
+  const s = createServer((c) => { c.on("error", () => {}); c.once("data", () => { c.end(reply); }); });
+  s.listen(0, "127.0.0.1", () => done({ url: `http://127.0.0.1:${(s.address() as { port: number }).port}`, close: () => s.close() }));
+})));
+const ODD = [...odd.map((o) => o.url), "127.0.0.1:1"].join(" ");
+
+await child(["python3", "-I", "-B", "-c", PY, ROOT], "python SDK", { ODD });
+await child(["node", "--input-type=module", "-e", JS, ROOT], "TypeScript SDK", { ODD });
+for (const o of odd) o.close();
+// A licence written as text ("BUSL-1.1") is refused by setuptools before 77: the floor pyproject asks for must build the package.
+const pyproject = await Bun.file(join(ROOT, "sdk/python/pyproject.toml")).text();
+if (/^license = "/m.test(pyproject) && Number(/"setuptools>=(\d+)/.exec(pyproject)?.[1] ?? 0) < 77) fail("pyproject's setuptools floor reads its licence line", "needs setuptools>=77");
+else pass("pyproject's setuptools floor reads its licence line");
 
 const path = "/v1/verify-pr/proof?" + new URLSearchParams({ repo, pr: "7", head, base, check, decision: "1" });
 const auth = { authorization: "Bearer " + TOKEN, host: new URL(url).host };

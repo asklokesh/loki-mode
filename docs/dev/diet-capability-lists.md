@@ -68,6 +68,7 @@ was not run for any row, and nothing was deleted for it. A row that reads remove
 | `issues` | FOLD | bun | Run every open issue in a repo and open PRs | kept; stored-run check not run, nothing deleted for it |
 | `claim` | HIDE | bun | List the issue claims on origin (loki/issue-N branches) or take a stopped holder's issue over | kept; stored-run check not run, nothing deleted for it |
 | `verify-pr` | HIDE | bun | Run a PR's checks on base and head in a container | kept; stored-run check not run, nothing deleted for it |
+| `compare-fixes` | HIDE | bun | Compare two or more fixes on one base commit with the same checks | kept; new, not run against a real repository yet |
 | `address` | HIDE | bun | Answer review comments on a Loki pull request | kept; stored-run check not run, nothing deleted for it |
 | `runner` | HIDE | bun | Run Loki on a machine that is always on: it takes work from the Hub and goes on after a restart | kept: new in 13.0 |
 | `app-proof` | HIDE | bun | Show that an app does what its acceptance lines say, by using the running app; the safety list before a publish | kept: new in 13.0 |

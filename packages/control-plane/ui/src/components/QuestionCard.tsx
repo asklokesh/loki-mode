@@ -79,7 +79,7 @@ export function QuestionCard(props: Parameters<typeof ScopedQuestionCard>[0]) {
   return <ScopedQuestionCard key={JSON.stringify([props.source, props.run, props.card.revision ?? props.card.summary])} {...props} />;
 }
 
-function ScopedQuestionCard({ card, source, run, sendTo, onSent }: { card: Card; source: string; run: string; sendTo?: Send; onSent?: () => void }) {
+function ScopedQuestionCard({ card, source, run, sendTo, onSent }: { card: Card; source: string; run: string; sendTo?: Send; onSent?: (said?: string) => void }) {
   const field = useId();
   // the typed words are kept per run, not per wording, so a question that changes under them does not throw them away
   const name = run ? `${source}/${run}` : card.summary;
@@ -123,7 +123,7 @@ function ScopedQuestionCard({ card, source, run, sendTo, onSent }: { card: Card;
       if (shown.current !== key) return;
       setSent(true);
       setMsg(taken);
-      if (!taken.stays) { pulse(); onSent?.(); }
+      if (!taken.stays) { pulse(); onSent?.(taken.t); }
     } catch (e) {
       if (shown.current !== key) return;
       const code = e instanceof HttpError ? e.code : undefined;
