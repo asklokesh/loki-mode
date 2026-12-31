@@ -5,6 +5,16 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.147.0 - Let the same signed report finish a receipt that a Hub restart interrupted
+
+### In the Hub
+
+- When the Hub stopped while it kept a signed observation, sending the same report again was refused. It now finishes that receipt. A different or expired report is refused as before.
+
+### Replaced
+
+- The check that only knew a confirmed receipt, or one that waits for its window, before a report was read again.
+
 ## v13.146.0 - Queue rows: a refused repair on a slow machine, gh stand-in and SQLite error codes
 
 ### What changes for you
