@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 const [ROOT, WORK] = process.argv.slice(2) as [string, string];
 const src = (p: string): string => join(ROOT, "loki-ts/src", p);
 const { DEPLOY_ADAPTERS, deployConformance } = await import(src("ship/adapters/index.ts"));
+const { appendShip, newShipId } = await import(src("ship/ledger.ts"));
 const p = DEPLOY_ADAPTERS["package"];
 mkdirSync(WORK, { recursive: true });
 const T = mkdtempSync(join(WORK, "package-"));
@@ -55,7 +56,7 @@ await leg("conforms", async () => {
 await leg("package holds the change and is unseen", async () => {
   const got = await p.deploy(request(fresh(), A));
   const m = manifest(got.ref);
-  return got.ok && got.unseen === true && got.note === `ready at ${got.ref}; Ada releases it` && m.base === null && m.release_by[0] === "Ada" &&
+  return got.ok && got.unseen === true && got.note.startsWith(`ready at ${got.ref}; `) && got.note.includes("; behaviour not shown unchanged; Ada releases it; then record it: loki deploy accept --target erp --environment staging --expected-deploy d1 --by NAME") && m.base === null && m.release_by[0] === "Ada" &&
     readFileSync(join(got.ref, "files/note.txt"), "utf8") === "n\n" && readFileSync(join(got.ref, "objects.txt"), "utf8") === "CLAS ZCL_A\n";
 });
 await leg("twice writes the same bytes", async () => {
@@ -92,5 +93,73 @@ await leg("take-back writes the earlier files and names the package it goes behi
   const m = manifest(got.ref);
   return got.ok && m.base === B && m.earlier.some((e: { commit: string; released: string }) => e.commit === B && e.released === "unknown") &&
     readFileSync(join(got.ref, "files/src/zcl_a.clas.abap"), "utf8") === "one\n";
+});
+// ---------- proof, release, mainframe members ----------
+
+const M = commit({ "cbl/payroll.cbl": "one\n", "cpy/rates.cpy": "r\n", "jcl/nightly.jcl": "//N JOB\n" });
+git("rm", "-q", "--", "jcl/nightly.jcl");
+const N = commit({ "cbl/payroll.cbl": "two\n" });
+const proof = (recordDir: string, at: string, body: Record<string, unknown>): void => {
+  mkdirSync(join(recordDir, "region"), { recursive: true });
+  writeFileSync(join(recordDir, "region", `${at}.json`), JSON.stringify({ schema: "loki.region_proof/1", commit: at, region: "TEST1", stand_in: true,
+    comparison: { equal: true, compared: 2, differ: [], not_run: [] }, planted: [{ name: "off-by-one", caught: true }], unchanged: true, reasons: [], ...body }));
+};
+const deployed = async (recordDir: string, at: string) => {
+  const got = await p.deploy(request(recordDir, at));
+  return { note: got.note as string, m: manifest(got.ref), ref: got.ref as string };
+};
+
+await leg("no proof file is not compared", async () => {
+  const got = await deployed(fresh(), A);
+  return got.m.proof === null && got.m.not_done.includes("behaviour was not compared in a test region") &&
+    !got.note.includes("unchanged in") && !existsSync(join(got.ref, "region-proof.json"));
+});
+await leg("a proof of this commit is carried", async () => {
+  const dir = fresh();
+  proof(dir, A, {});
+  const got = await deployed(dir, A);
+  return got.m.proof?.region === "TEST1" && got.note.includes("behaviour unchanged in TEST1, 1 of 1 planted versions caught (stand-in)") &&
+    got.m.lists.some((l: { path: string }) => l.path === "region-proof.json") && existsSync(join(got.ref, "region-proof.json"));
+});
+await leg("a proof of another commit is not used", async () => {
+  const dir = fresh();
+  proof(dir, A, { commit: B });
+  const got = await deployed(dir, A);
+  return got.m.proof === null && got.m.not_done.some((w: string) => w.includes("another commit")) && !got.note.includes("unchanged in");
+});
+await leg("unchanged false never says unchanged in", async () => {
+  const dir = fresh();
+  proof(dir, A, { unchanged: false });
+  const got = await deployed(dir, A);
+  return got.m.proof?.unchanged === false && got.note.includes("behaviour not shown unchanged") && !got.note.includes("unchanged in");
+});
+await leg("released is unknown without a signed acceptance of that commit", async () => {
+  const dir = fresh();
+  await p.deploy(request(dir, A));
+  const line = (commit: string, served: string, end: string) => appendShip(dir, { id: newShipId(new Date()), kind: "accept", at: new Date().toISOString(),
+    target: "erp", environment: "staging", commit, by: "Ada", data: { end, now: { commit: served }, rehearsal: false } });
+  line(A, B, "accepted");
+  line(A, A, "held");
+  const before = (await deployed(dir, B)).m.earlier[0].released;
+  line(A, A, "accepted");
+  const after = (await deployed(dir, B)).m.earlier[0].released;
+  return before === "unknown" && after.by === "Ada" && typeof after.at === "string";
+});
+await leg("mainframe members are listed, deleted ones marked", async () => {
+  const dir = fresh();
+  await p.deploy(request(dir, M));
+  const first = readFileSync(join(dir, "packages/erp/staging", M, "members.txt"), "utf8");
+  const got = await deployed(dir, N);
+  return first === "COPYBOOK RATES\nJOB NIGHTLY\nPROGRAM PAYROLL\n" && readFileSync(join(got.ref, "members.txt"), "utf8") === "JOB NIGHTLY deleted\nPROGRAM PAYROLL\n";
+});
+await leg("an include change gives a shared row", async () => {
+  const program = (name: string): string => `       IDENTIFICATION DIVISION.\n       PROGRAM-ID. ${name}.\n       DATA DIVISION.\n       WORKING-STORAGE SECTION.\n       COPY TAXES.\n`;
+  const before = commit({ "cpy/taxes.cpy": "       01 TAX PIC 9(3).\n", "cbl/billing.cbl": program("BILLING"), "cbl/refunds.cbl": program("REFUNDS") });
+  const after = commit({ "cpy/taxes.cpy": "       01 TAX PIC 9(5).\n" });
+  const dir = fresh();
+  await p.deploy(request(dir, before));
+  const got = await deployed(dir, after);
+  return Array.isArray(got.m.needs_yes) && got.m.needs_yes.some((row: unknown) => JSON.stringify(row).includes("shared")) &&
+    got.m.lists.some((l: { path: string }) => l.path === "reach.json");
 });
 rmSync(T, { recursive: true, force: true });
