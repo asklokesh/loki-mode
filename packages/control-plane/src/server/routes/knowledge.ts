@@ -27,6 +27,7 @@ import { holdsOf, ownerOrg, standingNow, tenantOf, tokenScopesNow } from "../../
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { audit, recordAction } from "../audit.ts";
+import { requiredScope } from "../auth.ts";
 import { rememberRepo } from "../repos.ts";
 import { childEnv } from "../spawn.ts";
 import { systemMap } from "../system_map.ts";
@@ -273,7 +274,7 @@ export function mount(ctx: RouteCtx): void {
     const words = (c.req.query("q") ?? "").trim().slice(0, 500);
     const got = k.facts(w, { limit: PAGE, offset, words, ...(c.req.query("source") ? { source: c.req.query("source")! } : {}), ...(state && STATES.includes(state) ? { states: [state as ItemState] } : {}) });
     const next = !words && offset + got.facts.length < got.total ? String(offset + got.facts.length) : null;
-    const may = termsBar(c) === null;
+    const may = termsBar(c) === null && (!network || requiredScope("POST", "/v1/knowledge/facts/x/terms", true) !== null); // no Edit while the guard keeps the route closed
     return { notice: DATA_NOTICE, ...got, facts: got.facts.map((f) => withTerms(k, may, f)), next_cursor: next, measured: network ? null : lastMeasured() };
   }));
   ctx.app.get("/v1/knowledge/report", (c) => answered(c, (k, w) => k.syncReport(w)));

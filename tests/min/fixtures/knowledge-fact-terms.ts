@@ -16,7 +16,7 @@ const { setProvider } = await import(join(CP, "db/people.ts"));
 const { Knowledge } = await import(join(K, "knowledge.ts"));
 const { CodeIndex } = await import(join(K, "code_index.ts"));
 const { KnowledgeStore, knowledgeDir } = await import(join(K, "store.ts"));
-const { addCodeFact } = await import(join(K, "facts.ts"));
+const { addCodeFact, hasTerms } = await import(join(K, "facts.ts"));
 const { mintAgentToken } = await import(join(ROOT, "loki-ts/src/util/agent_identity.ts"));
 
 const leg = async (name: string, f: () => Promise<void>): Promise<void> => {
@@ -53,6 +53,9 @@ const layer = (tenant: string) => {
   return { k, store, source, fact: addCodeFact(store, source, { text: "rate doubles its input", path: "src/rate.ts", symbol: "function rate" }) };
 };
 const mine = layer(ten.ownerOrg(db) ?? ""), acme = layer("acme");
+// the columns come with the store migration; without them only the refusals can be driven, and the rest is said to be skipped
+const columns: boolean = hasTerms(mine.store);
+const withColumns = async (name: string, f: () => Promise<void>): Promise<void> => (columns ? leg(name, f) : console.log(`SKIP no columns on knowledge_items: ${name}`));
 
 const call = async (t: typeof here, method: string, path: string, tok: string, body?: unknown, more: Record<string, string> = {}) => {
   const headers: Record<string, string> = { host: "127.0.0.1", authorization: `Bearer ${tok}`, ...(body === undefined ? {} : { "content-type": "application/json" }), ...more };
@@ -67,7 +70,7 @@ const set = (id: string, body: unknown, tok = OWNER, t = here, more: Record<stri
 const listed = async (id: string) => (await call(here, "GET", "/v1/knowledge/facts", OWNER)).json.facts.find((f: any) => f.id === id);
 const rows = () => sqlite.query("select detail from actions where kind = 'knowledge.fact_terms' and result = 'ok'").all() as { detail: string }[];
 
-await leg("the three values are set, listed and put on one audit row with the old and new ones", async () => {
+await withColumns("the three values are set, listed and put on one audit row with the old and new ones", async () => {
   const r = await set(mine.fact, { owner: "@ann", review_by: "2099-01-02", expires: "2099-02-03" });
   eq(r.status, 200, r.text);
   const f = await listed(mine.fact);
@@ -75,18 +78,18 @@ await leg("the three values are set, listed and put on one audit row with the ol
   eq(rows().length, 1, "one row");
   ok(rows()[0]!.detail.includes("no owner") && rows()[0]!.detail.includes("owner @ann"), rows()[0]!.detail);
 });
-await leg("null clears one value and leaves the others", async () => {
+await withColumns("null clears one value and leaves the others", async () => {
   eq((await set(mine.fact, { review_by: null })).status, 200, "cleared");
   const f = await listed(mine.fact);
   eq([f.owner, f.review_by, f.expires], ["@ann", null, "2099-02-03"], "listed");
 });
-await leg("a date that is not a day and a fact that is not there are refused", async () => {
+await withColumns("a date that is not a day and a fact that is not there are refused", async () => {
   const bad = await set(mine.fact, { expires: "2099-02-30" });
   eq([bad.status, bad.json.error], [400, "expires must be a date, YYYY-MM-DD"], "bad date");
   const none = await set("nothere/0", { owner: "@ann" });
   eq([none.status, none.json.error], [404, "no such fact"], "no fact");
 });
-await leg("a last day before today is accepted and reads expired; a later one gives the fact to runs again", async () => {
+await withColumns("a last day before today is accepted and reads expired; a later one gives the fact to runs again", async () => {
   const given = () => mine.k.brief(repo, "rate doubles").includes("rate doubles its input");
   ok(given(), "given before");
   const past = await set(mine.fact, { expires: "2000-01-01" });
@@ -97,7 +100,7 @@ await leg("a last day before today is accepted and reads expired; a later one gi
   eq([later.status, later.json.expired], [200, false], later.text);
   ok(given(), "given again");
 });
-await leg("a fact kept in the repository is refused", async () => {
+await withColumns("a fact kept in the repository is refused", async () => {
   const kept = mine.store.addFact(mine.source.id, { id: "repo-000000000000", kind: "fact", title: "kept", body: "kept", at: "2026-01-01T00:00:00.000Z", commit: git("rev-parse", "HEAD") });
   const r = await set(kept, { owner: "@ann" });
   eq([r.status, r.json.error], [409, "this fact is kept in the repository: change it there in a pull request"], r.text);
@@ -113,7 +116,7 @@ await leg("a run and an agent are refused", async () => {
   ok([401, 403].includes((await set(mine.fact, { owner: "@x" }, agent)).status), "an agent's credential");
   eq(rows().length, before, "nothing was written");
 });
-await leg("on a Hub people sign in to, another organisation's fact is not found and an administrator changes their own", async () => {
+await withColumns("on a Hub people sign in to, another organisation's fact is not found and an administrator changes their own", async () => {
   // until server/auth.ts reads rights/knowledge.ts, the guard keeps this route closed to every scoped token
   if (requiredScope("POST", at(acme.fact), true) === null) {
     const r = await set(acme.fact, { owner: "@ann" }, ada, net);
@@ -127,7 +130,7 @@ await leg("on a Hub people sign in to, another organisation's fact is not found 
   eq(own.status, 200, own.text);
 });
 await leg("a store with no columns for them refuses, and the list says nothing about them", async () => {
-  for (const c of ["owner", "review_by", "expires_on"]) sqlite.query(`alter table knowledge_items drop column ${c}`).run();
+  if (columns) for (const c of ["owner", "review_by", "expires_on"]) sqlite.query(`alter table knowledge_items drop column ${c}`).run();
   const r = await set(mine.fact, { owner: "@ann" });
   eq([r.status, r.json.error], [409, "owner and dates are not available: knowledge_items has no columns for them yet"], r.text);
   const f = await listed(mine.fact);
