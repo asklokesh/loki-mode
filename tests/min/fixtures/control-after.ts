@@ -72,7 +72,7 @@ await leg("U3: lost update and playbook acknowledgements have separate exact rec
   const loop = { requestIP: () => ({ address: "127.0.0.1" }) };
   const call = async (path: string, method = "GET", body?: unknown) => {
     const r = await h.app.fetch(new Request(`http://127.0.0.1${path}`, { method,
-      headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+      headers: { host: "127.0.0.1", authorization: `Bearer ${owner}`, "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), loop);
     return { status: r.status, json: await r.json() as any };
   };
