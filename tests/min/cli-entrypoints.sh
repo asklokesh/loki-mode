@@ -1038,6 +1038,28 @@ git -C "$VC" checkout -q -B feat main; printf '{"name":"a","lockfileVersion":3,"
 printf '{"mode":"fail","fail_kind":"network"}\n' > "$T/vc-bin/holes.json"
 LOKI_HOLE_SCANNER=standin LOKI_HOLE_STANDIN="$T/vc-bin/holes.json" vcv main --no-llm >/dev/null; vc_rc=$?
 [ "$vc_rc" = 1 ] && [ "$(vcf 'g["dependency_audit"]["status"]')" = inconclusive ] && ok "VC11 an audit that could not reach the registry is inconclusive: CONCERNS (1), never a pass" || bad "VC11 rc $vc_rc: $(vcf 'g["dependency_audit"]')"
+printf '{' > "$VC/package-lock.json"; vcc "cut lockfile"; printf '{"advisories":[]}\n' > "$T/vc-bin/holes.json"
+LOKI_HOLE_SCANNER=standin LOKI_HOLE_STANDIN="$T/vc-bin/holes.json" vcv main --no-llm >/dev/null
+[ "$(vcf 'g["dependency_audit"]["status"]')" = inconclusive ] && ok "VC11b a changed lockfile that cannot be parsed is never a passed audit" || bad "VC11b: $(vcf 'g["dependency_audit"]')"
+mkdir -p "$VC/.loki/state"; printf '{"version":1,"revision":"0000","requirements":[{"id":"R1","status":"covered"}]}\n' > "$VC/.loki/state/requirements-map.json"
+vcv main --no-llm >/dev/null
+[ "$(vcf 'd["verification"]["requirements"]["status"], d["verification"]["requirements"]["covered"]')" = "('other_revision', None)" ] && ok "VC11c a requirements map of another commit is not this change's coverage" || bad "VC11c: $(vcf 'd["verification"]["requirements"]')"
+vc_label="$(cd "$ROOT/loki-ts" && bun -e '
+const [repo, head] = process.argv.slice(1), r = await import(process.cwd() + "/src/verify/record.ts");
+console.log(r.verificationRecord("VERIFIED", { head_sha: head, merge_base_sha: head, worktree_clean_at_grade: true }, [{ gate: "tests", status: "pass" }], repo, repo + "/.loki").label);' "$VC" "$(git -C "$VC" rev-parse HEAD)" 2>&1 | tail -1)"
+case "$vc_label" in "VERIFIED (scoped: "*"requirement coverage unknown (map of another revision)"*) ok "VC11c the label says coverage is unknown for a map of another commit" ;; *) bad "VC11c label: $vc_label" ;; esac
+rm -f -- "$VC/.loki/state/requirements-map.json"
+# three readers: an apostrophe in page text, `.test("x")` in a test, and a tsc that refuses named files (TS5112)
+VC_R="$T/vc-readers"; mkdir -p "$VC_R/bin" "$VC_R/src"; printf '#!/bin/sh\necho "error TS5112: tsconfig.json is present"\nexit 1\n' > "$VC_R/bin/tsc"; chmod +x "$VC_R/bin/tsc"
+printf 'export const n: number = 1;\n' > "$VC_R/src/ok.ts"
+printf 'const orders = [{ id: 1, total: 5, customer: "a" }];\nexport const P = () => <div><p>Don\x27t wait</p><ul>{orders.map((o) => <li key={o.id}>{o.total}</li>)}</ul></div>;\n' > "$VC_R/src/p.tsx"
+printf 'it("matches", () => { expect(re.test("abc")).toBe(true); });\n' > "$VC_R/src/a.test.js"
+printf 'await t.test("doesn\x27t crash", () => { run(); });\n' > "$VC_R/src/b.test.js"
+vc_read="$(cd "$ROOT/loki-ts" && PATH="$VC_R/bin:$PATH" bun -e '
+const d = process.argv[1], root = process.cwd() + "/src/verify/", g = await import(root + "gates.ts"), m = await import(root + "mock_scan.ts"), q = await import(root + "fast.ts");
+const f = new g.Findings(); await g.staticGate({ tree: d, top: d, mergeBase: "", names: ["src/ok.ts"] }, f);
+console.log(f.rows[0].status, m.scanMockData(["src/p.tsx"], d).hit !== null, q.verifyFast(d, "", false).findings.filter((x) => x.rule === "assertionless_test").map((x) => x.path).join());' "$VC_R" 2>&1 | tail -1)"
+[ "$vc_read" = "pass true src/b.test.js" ] && ok "VC11d a tsc that checks nothing falls back to a real parse, an apostrophe hides no mock list, and a method named test is no test while a subtest with an apostrophe is one" || bad "VC11d gave: $vc_read"
 git -C "$VC" checkout -q -B feat main; printf '{"scripts":{"start":"node s.js","test":"node --test"}}\n' > "$VC/package.json"
 printf 'const http = require("http");\nhttp.createServer((q, r) => r.end("ok")).listen(process.env.PORT);\n' > "$VC/s.js"; vcc held
 python3 -I -c 'import http.server, sys; s = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler); open(sys.argv[1], "w").write(str(s.server_port)); s.serve_forever()' "$T/vc-held" >/dev/null 2>&1 & vc_pid=$!
