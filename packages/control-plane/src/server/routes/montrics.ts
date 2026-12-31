@@ -1,6 +1,7 @@
 // The Hub's one answer for every number (GET /v1/montrics and what hangs off it). Nothing here counts: the facts are read once (montrics_facts.ts) and every figure, row, list,
 // split and CSV below is the measures module's (loki-ts/src/measures), so the number on the page, the rows behind it, the CSV and the command line cannot disagree.
 // A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
+import { journeyFacts } from "../journey_links.ts";
 import { and, eq, gte, inArray, lt, ne } from "drizzle-orm";
 import type { Context } from "hono";
 import { readFileSync } from "node:fs";
@@ -23,7 +24,7 @@ import { actorLabel } from "../actor.ts";
 import { audit, recordAction } from "../audit.ts";
 import { askedView, currentActor, viewOf } from "../auth.ts";
 import { ACCEPTED_COST, acceptedCost } from "./cost_ledger.ts";
-import { address, deliveryBaseline, factsOf, ruleFor, removedRuns, type MontricsFacts } from "../montrics_facts.ts";
+import { address, checkSetsOf, deliveryBaseline, factsOf, ruleFor, removedRuns, type MontricsFacts } from "../montrics_facts.ts";
 import { lastCheck } from "./drift.ts";
 import { runFileOf } from "../repos.ts";
 import { byLokiVersion } from "./stats.ts";
@@ -114,7 +115,7 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
   const view = viewFor(), org = c.req.query("org") || undefined;
   if (org !== undefined && view !== undefined && !view.orgs.includes(org)) return err(c, 404, "no such organisation in your company", "org_not_found");
   const goals = goalsSeenBy(ctx, c);
-  const f = factsOf(db, view, c.req.query("team") ? Date.now() : undefined, goals, shipRecords);
+  const f = { ...factsOf(db, view, c.req.query("team") ? Date.now() : undefined, goals, shipRecords), journey: journeyFacts(ctx) };
   const inScope = org ? [org] : view ? [...view.orgs] : [...new Set(f.pieces.map((x) => x.org).filter((o): o is string => !!o))];
   const names = namesOn(db, inScope);
   const scope: Scope = {};
@@ -154,6 +155,26 @@ function heldByOf(db: Db, keys: readonly { source: string; run: string }[]): Map
   }));
 }
 
+/** One-sided 95% Wilson upper bound for a binomial proportion, the bound commands/verify_pr_history.ts puts on its calibration figures. No sample: no bound. */
+function upper95(count: number, of: number): number | null {
+  if (of === 0) return null;
+  const p = count / of, z = 1.6448536269514722, z2 = z * z;
+  return Math.min(1, (p + z2 / (2 * of) + z * Math.sqrt((p * (1 - p) + z2 / (4 * of)) / of)) / (1 + z2 / of));
+}
+const bounded = (n: number, of: number) => ({ n, of, upper_95: upper95(n, of) });
+
+/** Exactly what the decision figures were counted over: the period, the filters that apply to them, the organisations and repositories the caller is held to
+ *  (null: every one on this Hub), and the filters asked for that do not narrow them. */
+function decisionScope({ scope: s, p, view }: Asked) {
+  return {
+    from: p.from, to: p.to, tz: "UTC" as const,
+    org: s.org ?? null, team: s.team ?? null, repo: s.repo ?? null, goal: s.goal ?? null, model: s.model ?? null, person: s.person ?? null,
+    organisations: view ? [...view.orgs] : null, repositories: view?.repos ? [...view.repos] : null,
+    not_applied: (["cause", "wait"] as const).filter((k) => s[k] !== undefined),
+    sample: "changes merged in the period with a known outcome", undecided: "pieces of work with a try that ended in the period and no known outcome",
+  };
+}
+
 /** The changes merged in the period with a known outcome (defs.ts outsideOf), judged by Loki version and hold kind: the run is the one the piece is shown by. */
 function judged(db: Db, a: Asked, versionOf: (keys: readonly { source: string; run: string }[]) => Map<string, string | null>) {
   const { scope: s, p } = a;
@@ -191,39 +212,72 @@ function judged(db: Db, a: Asked, versionOf: (keys: readonly { source: string; r
   }
   const newest = (x: { version: string | null }, y: { version: string | null }): number => (y.version ?? "").localeCompare(x.version ?? "", "en", { numeric: true });
   // Each error over its own decided set. Work the outside record says nothing about is counted, never dropped.
-  const approved = (label: string): boolean => label === "VERIFIED" || label === "ALREADY_SATISFIED";
   const wrong = rows.filter((r) => r.outside === "wrong"), right = rows.filter((r) => r.outside === "right");
   const decided = new Set(rows.map((r) => r.run));
   const undecided = a.f.pieces.filter((x) => (!s.org || x.org === s.org) && (!s.repo || x.repo === s.repo) && (!s.team || x.teams.includes(s.team)) && (!s.goal || x.goal_id === s.goal) &&
     x.tries.some((t) => t.ended_at !== null && t.ended_at >= p.from && t.ended_at < p.to && (!s.model || t.model === s.model) && (!s.person || t.person === s.person)) &&
     !x.tries.some((t) => decided.has(`${t.source_id}/${t.run_id}`))).length;
   const decisions = {
-    wrong_approvals: { n: wrong.filter((r) => approved(r.label)).length, of: wrong.length },
-    wrong_holds: { n: right.filter((r) => !approved(r.label)).length, of: right.length },
+    wrong_approvals: bounded(wrong.filter((r) => approved(r.label)).length, wrong.length),
+    wrong_holds: bounded(right.filter((r) => !approved(r.label)).length, right.length),
     undecided,
+    scope: decisionScope(a),
   };
   return { holds: [...holds.values()].sort((x, y) => newest(x, y) || y.against - x.against || x.kind.localeCompare(y.kind)), verified_taken_back: [...back.values()].sort(newest), decisions, definitions: OUTSIDE_DEFINITIONS };
 }
 
-/** Two Loki versions over the same work: the pieces both finished, and of those the ones whose label differs. Asked for by name, else the two newest here. */
-function compared(pieces: readonly Piece[], tried: ReadonlySet<string>, versions: ReadonlyMap<string, string | null>, want: { a?: string; b?: string }) {
+const IMPROVED_RULE = "Said only of the later version (b) over the same work: every piece either version tried was finished by both, no run of b executed fewer checks than the run of a, both check lists are recorded, no piece lost an approval and at least one gained one. It does not say the new approvals were right.";
+
+/** Two Loki versions over the same work: the pieces both finished, of those the ones whose label differs, the pieces one version tried and the other has no finished run of,
+ *  and the runs of b that executed fewer checks than a's. Asked for by name, else the two newest here. */
+function compared(db: Db, pieces: readonly Piece[], tried: ReadonlySet<string>, versions: ReadonlyMap<string, string | null>, want: { a?: string; b?: string }) {
   const names = [...new Set([...versions.values()].filter((v): v is string => !!v))].sort((x, y) => y.localeCompare(x, "en", { numeric: true }));
   const b = want.b && names.includes(want.b) ? want.b : names.find((v) => v !== want.a) ?? null;
   const a = want.a && names.includes(want.a) ? want.a : names.find((v) => v !== b && (b === null || v.localeCompare(b, "en", { numeric: true }) < 0)) ?? names.find((v) => v !== b) ?? null;
-  const flipped: { title: string; a: RunRef & { label: string }; b: RunRef & { label: string } }[] = [];
-  let both = 0;
+  type Side = RunRef & { label: string };
+  const flipped: { title: string; a: Side; b: Side }[] = [], pairs: { title: string; a: Side; b: Side }[] = [];
+  const missing: { title: string; lacks: "a" | "b"; run: Side }[] = [];
   if (a !== null && b !== null && a !== b) {
     for (const x of pieces) {
-      const last = (version: string) => x.tries.filter((t) => t.ended_at !== null && tried.has(`${t.source_id}/${t.run_id}`) && versions.get(`${t.source_id}/${t.run_id}`) === version).sort((m, n) => n.ended_at!.localeCompare(m.ended_at!))[0];
-      const one = last(a), two = last(b);
-      if (!one || !two) continue;
-      both++;
-      const ref = (t: typeof one) => ({ source: t.source_id, run: t.run_id, title: x.title, label: t.label });
-      if (one.label !== two.label) flipped.push({ title: x.title, a: ref(one), b: ref(two) });
+      const of = (version: string) => x.tries.filter((t) => tried.has(`${t.source_id}/${t.run_id}`) && versions.get(`${t.source_id}/${t.run_id}`) === version);
+      const last = (ts: Piece["tries"]) => ts.filter((t) => t.ended_at !== null).sort((m, n) => n.ended_at!.localeCompare(m.ended_at!))[0];
+      const triedA = of(a), triedB = of(b), one = last(triedA), two = last(triedB);
+      const ref = (t: Piece["tries"][number]): Side => ({ source: t.source_id, run: t.run_id, title: x.title, label: t.label });
+      if (one && two) {
+        const pair = { title: x.title, a: ref(one), b: ref(two) };
+        pairs.push(pair);
+        if (one.label !== two.label) flipped.push(pair);
+      } else if (triedA.length || triedB.length) {
+        // the side that lacks a finished run; neither finished: b is the one the claim is about
+        const lacks = one ? "b" : two ? "a" : triedB.length ? (triedA.length ? "b" : "a") : "b";
+        const shown = one ?? two ?? (lacks === "b" ? triedA : triedB).at(-1) ?? triedB.at(-1)!;
+        missing.push({ title: x.title, lacks, run: ref(shown) });
+      }
     }
   }
-  return { versions: names, a, b, both, flipped };
+  const sets = checkSetsOf(db, pairs.flatMap((x) => [x.a, x.b]));
+  const shrunk: { title: string; a: Side; b: Side; lost: string[] }[] = [], unknown: { title: string; a: Side; b: Side }[] = [];
+  for (const pair of pairs) {
+    const [one, two] = [pair.a, pair.b].map((r) => (/^TAMPERED/i.test(r.label) ? undefined : sets.get(`${r.source}/${r.run}`)));
+    if (!one || !two) { unknown.push(pair); continue; }
+    const lost = [...one].filter(([name, folders]) => (two.get(name)?.size ?? 0) < folders.size).map(([name]) => name).sort();
+    if (lost.length) shrunk.push({ ...pair, lost });
+  }
+  const gained = flipped.filter((x) => !approved(x.a.label) && approved(x.b.label)).length;
+  const dropped = flipped.filter((x) => approved(x.a.label) && !approved(x.b.label)).length;
+  const refused = [
+    ...(pairs.length === 0 ? ["no piece of work was finished by both versions"] : []),
+    ...(missing.length ? [`${missing.length} ${missing.length === 1 ? "piece" : "pieces"} of work tried by one version has no finished run of the other`] : []),
+    ...(shrunk.length ? [`${shrunk.length} ${shrunk.length === 1 ? "run" : "runs"} executed fewer checks`] : []),
+    ...(unknown.length ? [`${unknown.length} ${unknown.length === 1 ? "pair has" : "pairs have"} no check list to compare`] : []),
+    ...(dropped ? [`${dropped} ${dropped === 1 ? "piece" : "pieces"} of work lost an approval`] : []),
+    ...(pairs.length && !gained ? ["no piece of work gained an approval"] : []),
+  ];
+  return { versions: names, a, b, both: pairs.length, flipped, missing, shrunk, checks_unknown: unknown, improved: refused.length === 0, refused, rule: IMPROVED_RULE };
 }
+
+/** The labels that let a change through. */
+const approved = (label: string): boolean => label === "VERIFIED" || label === "ALREADY_SATISFIED";
 
 const unclassifiedReason = "Legacy Change reports lack independently confirmed deployment scope or identity.";
 function deploymentCoverage(db: Db, { f, scope: s, p }: Asked) {
@@ -284,7 +338,7 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
     for (let i = 0; i < ids.length; i += 500) for (const r of db.select({ s: runs.sourceId, r: runs.runId, v: runs.lokiVersion }).from(runs).where(inArray(runs.runId, ids.slice(i, i + 500))).all()) out.set(`${r.s}/${r.r}`, r.v);
     return out;
   };
-  const outside = judged(db, a, versionOf), compare = compared(started, tried, new Map(mine.map((r) => [`${r.sourceId}/${r.runId}`, r.lokiVersion])), pick);
+  const outside = judged(db, a, versionOf), compare = compared(db, started, tried, new Map(mine.map((r) => [`${r.sourceId}/${r.runId}`, r.lokiVersion])), pick);
 
   const byId = piecesOf(a, rowsOf("not_delivered", f, s, p).map((r) => r.piece_id ?? ""));
   const causes = new Map<string, { cause: string; whose: Whose; n: number; rows: string }>();
@@ -560,6 +614,19 @@ const cell = (v: string | number | boolean | null): string => {
   return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
 };
 const ROW_COLUMNS: readonly (keyof Row)[] = ["kind", "id", "title", "org", "repo", "result", "tries", "n", "usd", "priced", "at", "source_id", "run_id", "trace_id", "pr_url", "ms"];
+/** The decision figures with their sample, bound and exact scope. An empty rate or bound cell is not known (no sample), never zero. */
+function decisionsCsv(db: Db, a: Asked): string {
+  const d = page(db, a).outside.decisions, s = d.scope, all = "all";
+  const where = [s.from, s.to, s.tz, s.org ?? all, s.team ?? all, s.repo ?? all, s.goal ?? all, s.model ?? all, s.person ?? all,
+    s.organisations ? s.organisations.join(" ") || "none" : all, s.repositories ? s.repositories.join(" ") || "none" : all, s.not_applied.join(" "), s.sample, a.f.read_at.runs, a.f.read_at.prs];
+  const head = "figure,name,count,sample_size,rate,upper_95,from,to,tz,org,team,repo,goal,model,person,held_to_organisations,held_to_repositories,filters_not_applied,sample,runs_read_at,pull_requests_read_at,rule";
+  const line = (id: string, name: string, n: number, of: number | null, upper: number | null, rule: string): string =>
+    [id, name, n, of, of ? n / of : null, upper, ...where, rule].map(cell).join(",");
+  const { wrong_approvals: wa, wrong_holds_of_correct: wh } = OUTSIDE_DEFINITIONS;
+  return [head, line("wrong_approvals", wa.name, d.wrong_approvals.n, d.wrong_approvals.of, d.wrong_approvals.upper_95, wa.rule),
+    line("wrong_holds", wh.name, d.wrong_holds.n, d.wrong_holds.of, d.wrong_holds.upper_95, wh.rule),
+    line("undecided", "Undecided", d.undecided, null, null, s.undecided)].join("\n") + "\n";
+}
 type Extra = readonly (readonly [string, string])[];
 const rowsCsv = (rows: readonly Row[], more: Extra): string => [[...ROW_COLUMNS, ...more.map(([k]) => k)].join(","), ...rows.map((r) => [...ROW_COLUMNS.map((k) => cell(r[k] as string | number | boolean | null)), ...more.map(([, v]) => cell(v))].join(","))].join("\n") + "\n";
 /** A value that goes into a CSV column of its own: a leading = + - or @ is defused as in cell(). */
@@ -612,8 +679,11 @@ export function mount(ctx: RouteCtx): void {
     return a instanceof Response ? a : c.json(stagesOf(db, a));
   });
   app.get("/v1/montrics.csv", (c) => {
+    const of = c.req.query("of");
+    if (of !== undefined && of !== "decisions") return err(c, 400, "of must be decisions", "bad_export");
     const a = ask(ctx, c);
     if (a instanceof Response) return a;
+    if (of === "decisions") return csv(c, decisionsCsv(db, a));
     const addr = address(a.scope, a.p);
     const coverage = deploymentCoverage(db, a);
     const figures = (Object.keys(MEASURES) as MeasureId[]).map(id => {
