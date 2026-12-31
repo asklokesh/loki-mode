@@ -50,6 +50,8 @@ async function once(h: ReturnType<typeof hub>, dir: string, runner: (ref: string
     control: { env: { PATH: process.env.PATH, HOME: process.env.HOME, LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_LEASE_SEC: "60" }, fetchImpl: h.fetchImpl, cwd: dir, owner: "w", sleep: (ms: number) => new Promise((r) => setTimeout(r, Math.min(ms, 5))) },
   });
 }
+/** The first line of a run log, in the shape a run writes it: the worker counts a run only when it can read that it started after the lease. */
+const started = (run: string): string => JSON.stringify({ v: 1, seq: 1, run, stage: null, type: "run.started", ts: new Date().toISOString(), data: { started_by: "queue:item-1" } });
 const after = (h: ReturnType<typeof hub>, tail: string) => h.calls.filter((c) => c.path.endsWith(tail));
 
 try {
@@ -100,7 +102,7 @@ try {
     const rc = await once(h, dir, async () => {
       const run = join(dir, ".loki", "runs", "e10-x1");
       mkdirSync(run, { recursive: true });
-      writeFileSync(join(run, "events.jsonl"), `${JSON.stringify({ type: "run.started", data: { started_by: "queue:item-1" } })}\n`);
+      writeFileSync(join(run, "events.jsonl"), `${started("e10-x1")}\n`);
       writeFileSync(join(run, "actions.jsonl"), `${JSON.stringify({ v: 1, key: "k1", step: "intent", act: "pr.comment", target: "acme/api#1" })}\n`);
       return { rc: 1, output: "stopped" };
     });
@@ -185,7 +187,7 @@ try {
     const printed = await drive("t", "work", (dir) => {
       const run = join(dir, ".loki", "runs", "e10-x2");
       mkdirSync(run, { recursive: true });
-      writeFileSync(join(run, "events.jsonl"), `${JSON.stringify({ type: "run.started", ts: new Date().toISOString(), data: { started_by: "queue:item-1" } })}\n`);
+      writeFileSync(join(run, "events.jsonl"), `${started("e10-x2")}\n`);
       return { rc: 1, output: "1 test failed: expected authentication_error", verdict: "FAILED" };
     });
     say(printed.runs === 2 && printed.asked === 0, "what a check printed does not stop the worker", JSON.stringify(printed));

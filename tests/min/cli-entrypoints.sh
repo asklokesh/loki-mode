@@ -259,7 +259,7 @@ st_exp="$(printf '%s\n' "$st_help" | sed -n '/^Experimental (not yet proven on a
 st_co="$(rb 'import { findCommand, evidenceOf } from "./src/cli/registry.ts"; console.log(findCommand("start").flags.filter((f) => evidenceOf(f).cls === "code-only").map((f) => f.name).join(" "))' | words)"
 st_bad=""; for f in $st_exp; do case " $st_co " in *" $f "*) ;; *) st_bad="$st_bad $f" ;; esac; done
 [ -n "$st_exp" ] && [ -z "$st_bad" ] && ok "loki start --help Experimental flags are all code-only in the registry" || bad "start help Experimental flags '$st_exp' not code-only:$st_bad"
-for c in chat undo deploy config claim knowledge; do
+for c in chat undo deploy config claim knowledge rollback; do
     run bin/loki "$c" --help >/dev/null; rc=$?
     [ "$rc" -eq 0 ] && ok "experimental loki $c --help still runs" || bad "experimental loki $c --help exited $rc"
 done
