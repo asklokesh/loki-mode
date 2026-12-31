@@ -48,6 +48,8 @@ try {
   is("tf without .terraform: the fmt command", r.ran, ["terraform fmt -check -diff infra/main.tf"]);
 
   r = await verify({ "infra/.terraform/keep": "" }, { "infra/main.tf": "locals {}\n" }, ["terraform"]);
+  is("a committed .terraform: validate is not run", r.names, ["lint:terraform-fmt pass"]);
+  r = await verify({ ".gitignore": ".terraform/\n", "infra/.terraform/keep": "" }, { "infra/main.tf": "locals {}\n" }, ["terraform"]);
   is("tf with .terraform: fmt and validate", r.names, ["lint:terraform-fmt pass", "lint:terraform-validate:infra pass"]);
   is("tf with .terraform: nothing but fmt and validate ran", r.ran, ["terraform fmt -check -diff infra/main.tf", "terraform validate -no-color"]);
   is("tf with .terraform: still no plan", r.na, [PLAN]);
@@ -69,7 +71,7 @@ try {
   is("kustomize: the build command", r.ran, ["kubectl kustomize k"]);
   r = await verify({ "k/kustomization.yaml": "resources:\n- https://example.invalid/d.yaml\n" }, { "k/x.yaml": "a: 1\n" }, ["kubectl"]);
   is("kustomize with a remote resource: nothing runs", [r.ran, r.names], [[], []]);
-  is("kustomize with a remote resource: says so", r.na, ["kustomize not run in k: it names a remote resource, and Loki reaches no network"]);
+  is("kustomize with a remote resource: says so", r.na, ["kustomize not run in k: it names a remote resource or holds more than one document, and Loki reaches no network"]);
 
   const nb = (...cells: string[]): string => JSON.stringify({ metadata: { language_info: { name: "python" } }, nbformat: 4, cells: cells.map((source) => ({ cell_type: "code", source })) });
   r = await verify({}, { "a.ipynb": nb("%matplotlib inline\nif True:\n    !ls\nfiles = !ls", "def broken(:\n    pass") });
@@ -78,6 +80,9 @@ try {
   is("notebook: cells were not run", r.na, ["cells were not run"]);
   r = await verify({}, { "a.ipynb": nb("%matplotlib inline\nimport os\nraise SystemExit(3)", "%%bash\necho (") });
   is("notebook with magic lines: compiles and runs nothing", r.names, ["lint:notebook pass"]);
+
+  r = await verify({}, { "kustomization.yaml": "resources:\n- https://example.invalid/a\n---\nk: 1\n" }, ["kubectl"]);
+  is("kustomization of two documents: not run", r.names, []);
 
   r = await verify({}, { "app.py": "x = 1\n" }, [], ["Dockerfile", "app.py"]);
   is("a round that lints only what changed since still names the unchecked file", r.na, ["not checked: Loki runs no check for a Dockerfile: Dockerfile"]);

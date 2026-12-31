@@ -5,6 +5,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { MIGRATION_FILE } from "../ship/change.ts";
 import { migrationFindings } from "./migration_rules.ts";
+import { safeGit } from "../util/safe_git.ts";
 import { notStartedCheck, runCheck, type RunOpts, type VerifyCheck } from "./stages/verify.ts";
 import type { RunContext } from "./types.ts";
 
@@ -46,6 +47,8 @@ async function terraform(all: Env, files: string[]): Promise<void> {
     const cwd = join(e.ctx.repoDir, dir);
     if (!existsSync(cwd)) continue;
     if (!existsSync(join(cwd, ".terraform"))) { e.na.push(`terraform validate not run in ${dir}: not initialised, and Loki downloads no providers`); continue; }
+    // validate starts the providers in .terraform: one the repository itself carries is its own program.
+    if (safeGit(e.ctx.repoDir, ["ls-files", "--", `:(icase,literal)${dir === "." ? "" : `${dir}/`}.terraform`]).trim() !== "") { e.na.push(`terraform validate not run in ${dir}: its .terraform directory is committed to the repository`); continue; }
     await run(e, `lint:terraform-validate:${dir}`, tool, ["validate", "-no-color"], { cwd, notStarted: hook(e, tool, cwd, ["-help"], { re: TF_NEEDS_INIT, why: `${tool} validate needs init, which Loki does not run` }) });
   }
   e.na.push("no plan was run: the effect on real infrastructure is unknown");
@@ -73,7 +76,11 @@ function fetches(dir: string, seen = new Set<string>()): boolean {
   seen.add(dir);
   const raw = read(KUSTOMIZATION.map((n) => join(dir, n)).find((p) => existsSync(p)) ?? "");
   let doc: Record<string, unknown>;
-  try { doc = (Bun.YAML.parse(raw) ?? {}) as Record<string, unknown>; } catch { return /:\/\/|git@|github\.com|\?ref=/.test(raw); }
+  try {
+    const parsed: unknown = Bun.YAML.parse(raw) ?? {};
+    if (Array.isArray(parsed)) return true; // more than one document: what a build would fetch cannot be told from here
+    doc = parsed as Record<string, unknown>;
+  } catch { return /:\/\/|git@|github\.com|\?ref=/.test(raw); }
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
   const field = (v: unknown, k: string): unknown => (v !== null && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined);
   const refs: { ref: unknown; plugin?: boolean }[] = [];
@@ -92,7 +99,7 @@ function fetches(dir: string, seen = new Set<string>()): boolean {
 }
 async function kustomize(e: Env): Promise<void> {
   for (const dir of owners(e, KUSTOMIZATION)) {
-    if (fetches(join(e.ctx.repoDir, dir))) { e.na.push(`kustomize not run in ${dir}: it names a remote resource, and Loki reaches no network`); continue; }
+    if (fetches(join(e.ctx.repoDir, dir))) { e.na.push(`kustomize not run in ${dir}: it names a remote resource or holds more than one document, and Loki reaches no network`); continue; }
     await run(e, `lint:kustomize:${dir}`, "kubectl", ["kustomize", arg(dir)], { notStarted: hook(e, "kubectl", e.ctx.repoDir, ["version", "--client"]) });
   }
 }
