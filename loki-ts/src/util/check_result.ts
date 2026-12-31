@@ -3165,7 +3165,9 @@ export function briefGroups<C extends { name: string; cmd: string; first_error?:
     return failureGroup(c, x, isSuite(c));
   });
   const prevNames = (quick?.prev?.blocking_checks as string[] | undefined) ?? [], prevGroups = (quick?.prev?.failures_grouped as FailureGroup[] | undefined) ?? [];
-  prevNames.forEach((n, i) => { const g = prevGroups[i]; if (g && quick && !quick.ran.has(n)) { names.push(n); groups.push({ ...g, carried: true, sample: `${g.sample.split("\n")[0]}\n(not rerun since the fix; it runs again once the checks above pass)` }); } });
+  // by name, never by position: a filtered list of groups no longer lines up with the names (failureSignature puts the name first; the longest name wins); a signature that names no check (a withheld group's first word) keeps its place
+  const owner = (sig: string): string | undefined => prevNames.filter((n) => sig === n || sig.startsWith(`${n} `)).sort((a, b) => b.length - a.length)[0];
+  prevNames.forEach((n, i) => { const at = prevGroups[i], g = prevGroups.find((x) => owner(x.signature) === n) ?? (at && owner(at.signature) === undefined ? at : undefined); if (g && quick && !quick.ran.has(n)) { names.push(n); groups.push({ ...g, carried: true, sample: `${g.sample.split("\n")[0]}\n(not rerun since the fix; it runs again once the checks above pass)` }); } });
   return { groups, names };
 }
 /** WALL-FAILOUT: the run-dir file holding the last Wall run's failing output (verify.ts writeWallFailureTail; a failed Wall-only delivery puts it back). */

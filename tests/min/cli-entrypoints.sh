@@ -1091,6 +1091,12 @@ printf 'x\n' > "$VC_R/src/locked.test.js"; chmod 000 "$VC_R/src/locked.test.js"
 vc_locked="$(cd "$ROOT/loki-ts" && bun -e 'const q = await import(process.cwd() + "/src/verify/fast.ts"), r = q.verifyFast(process.argv[1], "", false); console.log(r.verdict, r.files_unreadable);' "$VC_R" 2>&1 | tail -1)"
 chmod 644 "$VC_R/src/locked.test.js"; rm -f "$VC_R/src/locked.test.js"
 if [ "$(id -u)" != 0 ]; then case "$vc_locked" in *" 1") [ "${vc_locked%% *}" != PASS ] && ok "VC11f --fast never passes over a file it could not read" || bad "VC11f: $vc_locked" ;; *) bad "VC11f: $vc_locked" ;; esac; fi
+# a type or import error of a file read without its project is not called a syntax error. Plant: drop `untyped.add(rel)` in gates.ts: it says syntax error.
+mkdir -p "$VC_R/types"; printf '#!/bin/sh\necho "src/ok.ts(1,1): error TS2307: Cannot find module"\nexit 2\n' > "$VC_R/types/tsc"; chmod +x "$VC_R/types/tsc"
+vc_typed="$(cd "$ROOT/loki-ts" && PATH="$VC_R/types:$PATH" bun -e '
+const d = process.argv[1], g = await import(process.cwd() + "/src/verify/gates.ts"), f = new g.Findings();
+await g.staticGate({ tree: d, top: d, mergeBase: "", names: ["src/ok.ts"] }, f); console.log(JSON.stringify([f.rows, f.found]));' "$VC_R" 2>&1 | tail -1)"
+case "$vc_typed" in *"syntax error"*) bad "VC11e gave: $vc_typed" ;; *'"fail"'*"TypeScript type error in src/ok.ts, read without its project"*) ok "VC11e an import that does not resolve without the project's tsconfig still fails, as a type error" ;; *) bad "VC11e gave: $vc_typed" ;; esac
 git -C "$VC" checkout -q -B feat main; printf '{"scripts":{"start":"node s.js","test":"node --test"}}\n' > "$VC/package.json"
 printf 'const http = require("http");\nhttp.createServer((q, r) => r.end("ok")).listen(process.env.PORT);\n' > "$VC/s.js"; vcc held
 python3 -I -c 'import http.server, sys; s = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler); open(sys.argv[1], "w").write(str(s.server_port)); s.serve_forever()' "$T/vc-held" >/dev/null 2>&1 & vc_pid=$!
