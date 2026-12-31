@@ -115,7 +115,8 @@ await leg("--once: one SIGTERM completes the item, exit 0", async () => {
 
 await leg("an item that fails while leaving is failed as usual, and no other is leased", async () => {
   const r = await work(2, [], async (run) => { run.emit("SIGTERM"); return 1; });
-  eq([r.rc, r.ran.length, r.of(r.ran[0]).attempts], [0, 1, 1], "exit, runs, one attempt counted");
+  // a reported failure ends the item; `attempts` counts lost leases only (server/routes/queue.ts finish)
+  eq([r.rc, r.ran.length, r.of(r.ran[0]).state, r.of(r.ran[0]).attempts, r.items.filter((i) => i.state === "queued").length], [0, 1, "failed", 0, 1], "exit, runs, failed, no lost lease, the other still queued");
   eq(r.said.includes("stays leased"), false, "it was not left leased");
   eq(r.of(r.ran[0]).state === "leased", false, "its end was told");
 });
