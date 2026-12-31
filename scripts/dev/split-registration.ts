@@ -533,7 +533,7 @@ function inventory(target: Target, files: Map<string, string>): { declarations: 
         continue;
       }
       const name = namesOf(s)[0]?.text ?? "";
-      if (split && GATHERERS.has(name)) continue;
+      if (split && target.kind !== "client" && GATHERERS.has(name)) continue;
       if (arrays[name]) {
         // A monolith holds every element; a gathering file holds only those that name several features.
         const init = (s as TS.VariableStatement).declarationList.declarations[0]!.initializer!;
