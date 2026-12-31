@@ -181,7 +181,6 @@ function nextStep(v: View, items: readonly WideItem[]): string[] {
       if (v.held?.kind === "waits_merge") return [`Next: wait for the pull requests above to be merged, or let the others go now with: loki wide go ${id} --others [--use-version "<version>"]`];
       return v.held && v.held.repos.length === 0 ? [`Next: let it go on with loki wide go ${id}, or stop it with loki wide stop ${id}`] : [`Next: decide what happens to each that did not make it: loki wide again ${id} <repo> --note "<what to try>", or loki wide go ${id} --leave-out <repo> --stand <repo> --again <repo>, or --rest again|leave-out|stand for all of them.`];
     case "pilot": case "rolling": return [`It goes on as long as the command that carries it, or a Hub on this machine, is running. If that was stopped: loki wide run ${id}`, `Look again with: loki wide show ${id}   Stop it with: loki wide stop ${id}`];
-    case "stopped": return [`Next: to let it go on where it was: loki wide go ${id}`];
     default: return v.stage === "done" ? [`To search again for what is left: loki wide look ${id}`, `To take it back: loki wide undo ${id}`] : [];
   }
 }

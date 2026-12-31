@@ -364,7 +364,7 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
   const r = useItems(id, { place: "in", state: "ended" }, tick, Infinity);
   // after an owner's no, the ones to decide about have not started
   const ownerNo = v.held?.kind === "owner_no";
-  const none = useItems(id, { place: "in", state: "none" }, tick, Infinity), waiting = useItems(id, { place: "in", state: "waiting" }, tick, Infinity);
+  const none = useItems(id, { place: "in", state: "none" }, tick, ownerNo ? Infinity : 1), waiting = useItems(id, { place: "in", state: "waiting" }, tick, ownerNo ? Infinity : 1);
   const by = new Map([...r.items, ...(ownerNo ? [...none.items, ...waiting.items] : [])].map((i) => [i.repo, i]));
   // a reader held to some repositories is not told which owner; the owners of the held ones stand in
   const theirs = new Set(v.held?.owner !== undefined ? [v.held.owner] : repos.flatMap((x) => by.get(x)?.owners ?? []));
@@ -390,7 +390,7 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
           <Select label={`The same choice for the ${g.repos.length} that share this reason`} value="" options={ChoiceOptions(`Choose for all ${g.repos.length}`)} onChange={(d) => some(g.repos, d as AfterEnd | "")} />
         </div>
       )) : null}
-      {closed.map((i) => <p key={i.repo} className="lk-f2 lk-sm">The owner of {i.repo} said: {lastTry(i)?.owner_said ? <q>{lastTry(i)!.owner_said}</q> : "nothing, no comment was left."}</p>)}
+      {closed.map((i) => <p key={i.repo} className="lk-f2 lk-sm">The owner of {i.repo} said: {lastTry(i)?.owner_said ? <q>{lastTry(i)!.owner_said}</q> : "no words of theirs are on record."}</p>)}
       {repos.length ? <Grid label="Repositories that need a decision" columns={columns} rows={repos} rowId={(x) => x} /> : null}
       {can ? (
         <div className="lk-acts">
@@ -695,7 +695,7 @@ function One({ id }: { id: string }): ReactElement {
       {r.error ? <Note tone="bad">{r.error} Showing what was read last.</Note> : null}
       {waits && v.held?.kind !== "waits_merge" ? v.needs.filter((n) => !v.held?.why || n.why !== v.held.why).map((n) => <Note key={n.id} tone="warn" icon="ask">{n.title === v.text ? null : <b>{n.title} </b>}{n.why || (n.title === v.text ? "This waits for you." : "")}</Note>) : null}
       <Actions id={id} v={v} done={r.reload} />
-      {v.stage === "held" ? (v.held?.kind === "waits_merge" ? <MergeCard id={id} v={v} done={r.reload} /> : v.held?.kind === "machine" || v.held?.kind === "amount" ? <PlainHold id={id} v={v} done={r.reload} /> : <Held id={id} v={v} tick={r.at} done={r.reload} />) : null}
+      {v.stage === "held" ? (v.held?.kind === "waits_merge" ? <MergeCard id={id} v={v} done={r.reload} /> : v.held?.kind === "machine" || v.held?.kind === "amount" ? <PlainHold id={id} v={v} done={r.reload} /> : <Held key={v.held?.kind ?? ""} id={id} v={v} tick={r.at} done={r.reload} />) : null}
       {v.blockers?.length ? <Sect title={r.error ? "Last recorded wave dependencies" : "Wave dependencies"}>
         <ul>{v.blockers.map(b => <li key={b.repo}><strong>{b.repo}</strong> waits for {b.needs.join(", ")}.</li>)}</ul>
       </Sect> : null}

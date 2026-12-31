@@ -822,9 +822,10 @@ function actGo(w: WideRecord, a: Extract<WideAct, { act: "go" }>, by: Who, at: s
     if (!item || !heldNames.has(lower(item.repo))) return no(404, "no_repo", `${d.repo} is not part of this hold.`);
     chosen.set(lower(item.repo), { do: d.do, note: d.note ?? a.note ?? null });
   }
-  // The owner closed it: nobody sends it again by one decision for all. It stands as the owner's answer.
+  // The owner closed it: nobody sends it again by one decision for all. It stands as the owner's answer. Under an owner's no nothing can stand, and one still
+  // waiting here was already sent again by a person.
   const closed = (r: string): boolean => { const it = findItem(w, r); return it !== undefined && changeTry(it)?.pr_state === "closed"; };
-  if (a.all !== undefined) for (const r of held.repos) if (!chosen.has(lower(r))) chosen.set(lower(r), { do: a.all === "again" && closed(r) ? "stand" : a.all, note: a.note ?? null });
+  if (a.all !== undefined) for (const r of held.repos) if (!chosen.has(lower(r))) chosen.set(lower(r), { do: a.all === "again" && held.kind !== "owner_no" && closed(r) ? "stand" : a.all, note: a.note ?? null });
   // The others can go before the merge: what waits for a merge is let stand.
   if (a.others === true) for (const r of held.repos) if (!chosen.has(lower(r))) chosen.set(lower(r), { do: "stand", note: null });
   if (mine !== null && held.repos.length === 0) return no(403, "not_yours", "Letting the change go on is for the person who asked or an admin.");
