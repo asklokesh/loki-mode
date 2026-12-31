@@ -1,6 +1,7 @@
 // `loki wide`: one change, every repository. Say a change once; Loki finds the repositories it applies to, shows why for each, tries it on a few, lets a
 // person approve the way once, then carries it through the rest. With a Hub running the Hub's own routes are used and nothing else drives; with none, this
 // command drives the same record itself (wide/machine.ts), starting `loki start` in each folder.
+import { usdText } from "../measures/compute.ts";
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { discoverControlUrl } from "../../../packages/control-plane/src/shipper/discover.ts";
@@ -159,7 +160,7 @@ function boardWords(i: WideItem, stage: View["stage"]): string {
   return `${t.label ?? "ended with no label"}${pr}${t.said ? `; ${flat(t.said, 120)}` : ""}${t.n > 1 ? ` (try ${t.n})` : ""}${t.stood ? `; ${shortWho(t.stood)} let it stand` : ""}`;
 }
 
-const money = (n: number): string => `$${n.toFixed(2)}`;
+const money = usdText;
 const planLimits = (v: View): string[] => [
   ...(v.plan.stop_at_usd ? [`Stops starting runs at ${money(v.plan.stop_at_usd)}.`] : []),
   ...(v.plan.per_owner_open ? [`At most ${v.plan.per_owner_open} open pull requests for one owner.`] : []),

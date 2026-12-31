@@ -1,5 +1,6 @@
 // E-10: commit and Seal (docs/v10/ENGINE.md sections 4, 9). Writes receipt.json and receipt.md, computes receipt_sha256, and signs natively with node:crypto Ed25519 (A-121; no python, no
 // `cryptography`). The key is the A-120 local key, created on first use. An empty token means UNSIGNED, never presented as attested.
+import { usdText } from "../../measures/compute.ts";
 import { dependencyNote, missingDependency } from "../../util/stack_tools.ts";
 import { statementBlocks, statementLines } from "../../util/statement_blocks.ts";
 import { hostileFiles, hostileNote, unrunRows } from "../../features/hostile_input.ts";
@@ -1023,7 +1024,7 @@ export function renderReceiptMd(r: Receipt): string {
   const sig = r.verification.jwt ? `SIGNED (kid ${r.verification.kid})` : "UNSIGNED", ln = (c: ReceiptCheck): string => `- ${checkResultLabel(c.result, c.pre_red === true, c.repo_skipped === true)}: ${c.name} (\`${c.cmd}\`${typeof c.duration_s === "number" ? `, ${c.duration_s}s` : ""})`, sec = (h: string, cs: ReceiptCheck[]): string[] => [h, ...(cs.length ? cs.map(ln) : ["- none"])], indep = (c: ReceiptCheck): boolean => c.provenance === "exogenous" || c.provenance === "independent"; // TEN-GATES-02: a receipt without provenance keeps the single Checks section
   // E-69: never $0.00 for an unpriced run; "partial" when some but not all sessions were priced.
   const usd = r.cost.usd === 0 && r.cost.total_sessions === 0 ? NO_MODEL_COST : r.cost.usd !== null
-    ? `$${r.cost.usd.toFixed(4)}`
+    ? usdText(r.cost.usd)
     : r.cost.measured_sessions > 0
       ? partialCostText(r.cost.partial_usd, r.cost.measured_sessions, r.cost.total_sessions)
       : "not measured";

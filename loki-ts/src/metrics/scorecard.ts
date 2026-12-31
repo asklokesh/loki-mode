@@ -2,6 +2,7 @@
 // in the same repository over the same time. New file: it replaces four reports that counted runs, iterations, receipts and commits and never agreed on
 // how much was verified (docs/metrics.md names them). One unit here: a pull request that Loki opened and labelled, and that has closed.
 // Read only. Sources: the repository record (runs.jsonl, the run copies, outcomes.jsonl, ship.jsonl) and git. Nothing unread is counted as good.
+import { usdText } from "../measures/compute.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { readEvents } from "../engine10/events.ts";
@@ -551,7 +552,7 @@ async function sendParts(p: CardParts, env: NodeJS.ProcessEnv): Promise<string> 
 
 const clean = (s: string): string => s.replace(UNSAFE_TERMINAL_CHARS_RE, "?");
 const share = (n: number, of: number): string => (of ? `${n} of ${of} (${Math.round((n / of) * 100)}%)` : "none yet");
-const money = (x: number | null): string => (x === null ? "not measured" : `$${x.toFixed(2)}`);
+const money = (x: number | null): string => (x === null ? "not measured" : usdText(x));
 
 export function renderScorecard(c: Scorecard): string {
   const out = [`Scorecard for ${clean(c.repo)}: ${c.closed} closed changes with a label${c.since ? ` since ${c.since.slice(0, 10)}` : ""}, ${c.open} open`, `Outcomes read: ${share(c.outcomes_read.n, c.outcomes_read.of)}`];

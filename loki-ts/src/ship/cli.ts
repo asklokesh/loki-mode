@@ -1,6 +1,7 @@
 // The commands of the production release: `loki deploy environments | to | yes | approve | accept | holds | secrets | database | rollback | reconcile-data | history | incident` and
 // `loki merge policy`. runDeploy in deploy.ts hands the deploy words here; autonomy/loki hands over `merge policy` (loki internal merge-policy),
 // `journeys` and `deliver`.
+import { usdText } from "../measures/compute.ts";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -1547,7 +1548,7 @@ async function deliverOnCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Promi
   if (a.has("--merge-only") && view.available_targets.length) return answerWith(a, false, "This repository has deployment targets. Review them before enabling delivery.");
   const targets = names.length ? names : view.available_targets.map((t) => t.name);
   const target_sha256 = pins.length ? pins : targets.map((n) => view.available_targets!.find((t) => t.name === n)?.target_sha256 ?? "");
-  const limit_say = limit === null ? "not set" : `${limit} USD`;
+  const limit_say = limit === null ? "not set" : usdText(Number(limit));
   if (!a.has("--json")) {
     out(["Loki will:", ...WILL.map((w) => `  - ${w}`), "Still yours:", ...STILL_YOURS.map((w) => `  - ${w}`), `Price: ${view.price.say}`, `Money limit: ${limit_say}`].join("\n"));
   }

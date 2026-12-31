@@ -1,5 +1,6 @@
 // The tools that start, follow, verify and seal a Loki 10 run, and the deterministic fast check. They call the same bin/loki a person runs, with argument
 // lists only (never a shell); every path is checked to sit inside the project the server was started in.
+import { usdText } from "../measures/compute.ts";
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -409,10 +410,10 @@ async function answerRun(repo: string, id: string, runDir: string, text: string,
   // still spend (its limit less what it has spent) is more than what is left of the company's cap, or has no bound
   if (typeof rules.left === "number") {
     if (!(limit > 0))
-      return notStarted(`This run has no spend limit of its own and $${rules.left} is left of the company's cap.`);
+      return notStarted(`This run has no spend limit of its own and ${usdText(rules.left)} is left of the company's cap.`);
     const more = Math.round((limit - partialCost(readEnvelopes(join(runDir, "events.jsonl")), false, dirname(dirname(runDir))).usd) * 100) / 100;
     if (more > rules.left)
-      return notStarted(`This run may still spend $${more} and $${rules.left} is left of the company's cap.`);
+      return notStarted(`This run may still spend ${usdText(more)} and ${usdText(rules.left)} is left of the company's cap.`);
   }
   const resumes = (): number => runDirEvents(runDir).filter((e) => e.type === "run.resumed").length, before = resumes();
   mkdirSync(logDir, { recursive: true });

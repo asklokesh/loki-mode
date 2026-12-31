@@ -3,7 +3,7 @@
 // The other value a person sets is a limit on the cost of one accepted change (none by default): it is compared and shown, and holds nothing back.
 // The accepted and held rates per model are served here too, over the same windows.
 import type { Context } from "hono";
-import { durText, figure } from "../../../../../loki-ts/src/measures/compute.ts";
+import { usdText, durText, figure } from "../../../../../loki-ts/src/measures/compute.ts";
 import { lastDays, type Period, type Scope } from "../../../../../loki-ts/src/measures/types.ts";
 import type { View } from "../../db/company.ts";
 import { actorLabel } from "../actor.ts";
@@ -136,7 +136,7 @@ export function mount(ctx: RouteCtx): void {
     if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0) return c.json({ error: "usd must be a positive number", code: "bad_limit" }, 400);
     if (!hasTable(sqlite, "cost_limits")) return unavailable(c);
     const org = orgOfCaller();
-    const detail = `cost per accepted change ${limit} usd`;
+    const detail = `cost per accepted change ${usdText(Number(limit))}`;
     record("target.set", org, "intent", detail);
     try {
       sqlite.query('insert into cost_limits (org_id, usd, "by", at) values (?, ?, ?, ?) on conflict (org_id) do update set usd = excluded.usd, "by" = excluded."by", at = excluded.at')
