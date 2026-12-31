@@ -2251,4 +2251,44 @@ STALE
 grep -Fq 'Splunk <token>' "$ROOT/docs/siem-integration.md" || stale="$stale [docs/siem-integration.md: the Splunk secret form is not said]"
 [ -z "$stale" ] && ok "corrected doc statements stay corrected" || bad "a doc says again what the code does not support:$stale"
 
+
+# scripts/sync-to-vibe-kanban.sh on a temp database, sqlite3 stood in by python's sqlite3 module (stops at the first error, so an
+# open transaction is rolled back). Plants: drop the "tasks" unwrap; map_priority compares a string; drop the task title fallback; delete
+# outside the transaction.
+VK="$T/vk"; mkdir -p "$VK/bin" "$VK/work/.loki/queue"
+cat > "$VK/bin/sqlite3" <<'EOF'
+#!/usr/bin/env python3
+import sqlite3, sys
+a = [x for x in sys.argv[1:] if x != "-bail"]
+db = sqlite3.connect(a[0], isolation_level=None)
+try:
+    if len(a) > 1:
+        for row in db.execute(a[1]):
+            print("|".join(str(v) for v in row))
+    else:
+        db.executescript(sys.stdin.read())
+except sqlite3.Error as e:
+    sys.exit(str(e))
+EOF
+chmod +x "$VK/bin/sqlite3"
+python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); d.executescript("CREATE TABLE projects(id BLOB, name TEXT, default_agent_working_dir TEXT, created_at TEXT, updated_at TEXT); CREATE TABLE tasks(id BLOB, project_id BLOB, title TEXT, description TEXT, status TEXT, created_at TEXT, updated_at TEXT);"); d.commit()' "$VK/db.sqlite"
+printf '{"tasks":[{"id":"gh-1","title":"wrapped card"}]}\n' > "$VK/work/.loki/queue/pending.json"
+printf '[{"id":"todo-0","priority":"medium","payload":{"action":"string priority card"}}]\n' > "$VK/work/.loki/queue/in-progress.json"
+printf '[{"id":"t-2","title":"title only card"}]\n' > "$VK/work/.loki/queue/completed.json"
+vk_sync() { (cd "$VK/work" && PATH="$VK/bin:$PATH" VIBE_KANBAN_DB="$VK/db.sqlite" run bash "$ROOT/scripts/sync-to-vibe-kanban.sh"); }
+vk_cards() { python3 -c 'import sqlite3, sys; print(";".join(r[0] + "=" + r[1].replace("\n", " ") for r in sqlite3.connect(sys.argv[1]).execute("SELECT title, description FROM tasks ORDER BY title")))' "$VK/db.sqlite"; }
+vk_out="$(vk_sync)"; vk_all="$(vk_cards)"
+has "vibe sync reads a {\"tasks\":[...]} queue file" "$vk_all" "[Loki] wrapped card="
+has "vibe sync takes a string priority" "$vk_all" "Priority: MEDIUM Loki ID: todo-0"
+has "vibe sync names a card with no payload by its title" "$vk_all" "[Loki] title only card="
+printf '[{"id":"cut\n' > "$VK/work/.loki/queue/failed.json"
+vk_out="$(vk_sync)"; vk_rc=$?
+[ "$vk_rc" != 0 ] && [ "$(vk_cards)" = "$vk_all" ] && ! grep -q 'Synced' <<< "$vk_out" \
+    && ok "vibe sync on a cut queue file keeps the old cards and exits nonzero" || bad "vibe sync on a cut file: rc $vk_rc, cards $(vk_cards), $vk_out"
+rm -f "$VK/work/.loki/queue/failed.json"
+python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); d.execute("CREATE TRIGGER no_title_only BEFORE INSERT ON tasks WHEN NEW.title LIKE \x27%title only%\x27 BEGIN SELECT RAISE(ABORT, \x27refused\x27); END"); d.commit()' "$VK/db.sqlite"
+vk_out="$(vk_sync)"; vk_rc=$?
+[ "$vk_rc" != 0 ] && [ "$(vk_cards)" = "$vk_all" ] && ! grep -q 'Synced' <<< "$vk_out" \
+    && ok "vibe sync keeps the old cards when an insert fails" || bad "vibe sync on a refused insert: rc $vk_rc, cards $(vk_cards), $vk_out"
+
 finish

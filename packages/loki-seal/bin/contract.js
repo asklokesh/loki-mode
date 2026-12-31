@@ -15,7 +15,7 @@
 //    when a sentence contains must / shall / needs to / has to / required / cannot. Conversational
 //    should / make sure / never, pasted output and question-style requests are not requirements.
 //    Items need 2+ keywords. Under-derive: when in doubt, "no contract" (exit 0), never a block.
-//    Markers are stripped, duplicates dropped, at most 30 items. Contract blocks use their own
+//    Markers are stripped, duplicates dropped, at most 30 items (the number left over is reported). Contract blocks use their own
 //    release counter (cblocks) so they cannot drain the integrity valve.
 // 3. Keywords. Item text is lowercased and split on non-alphanumerics, camelCase and snake_case.
 //    Stopwords and modal words are dropped; a light stemmer folds plurals and -ing/-ed. An item
@@ -235,8 +235,9 @@ function deriveContract(input, root) {
       try { all = all.concat(extractItems(readCapped(f.real, MAX_SPEC_BYTES), filtered)); sources.push(f.rel); } catch { /* skip unreadable spec */ }
     }
     const seen = new Set();
-    const items = all.filter((i) => !seen.has(i.toLowerCase()) && seen.add(i.toLowerCase())).slice(0, MAX_ITEMS);
-    return { status: items.length ? 'ok' : 'none', items, sources, filtered };
+    const unique = all.filter((i) => !seen.has(i.toLowerCase()) && seen.add(i.toLowerCase()));
+    const items = unique.slice(0, MAX_ITEMS);
+    return { status: items.length ? 'ok' : 'none', items, sources, filtered, dropped: unique.length - items.length };
   } catch (e) {
     return { status: 'unreadable', reason: `contract derivation failed (${(e && e.message) || e})`, items: [] };
   }
@@ -301,20 +302,4 @@ function mapContract(items, files) {
   return { matched, unmatched };
 }
 
-// Test ids the runner reported as PASSED (never skipped, todo, ignored or failed): node TAP and spec,
-// pytest -rA, go -v, cargo, jest/vitest check marks. Coverage requires membership here.
-function passing(out) {
-  const ids = new Set();
-  const add = (x) => { if (x) ids.add(x.trim()); };
-  for (const m of out.matchAll(/^\s*ok \d+ - (.+?)\s*$/gm)) if (!/\s#\s*(?:SKIP|TODO)\b/i.test(m[1])) add(m[1].replace(/\s+#\s.*$/, ''));
-  for (const m of out.matchAll(/^\s*[\u2714\u2713\u221a] (.+?)\s*$/gm)) {
-    if (/\s#\s*(?:SKIP|TODO)\b/i.test(m[1])) continue;
-    add(m[1].replace(/\s+\(?\d[\d.]*\s?ms\)?$/, '').split(' > ').pop());
-  }
-  for (const m of out.matchAll(/^PASSED (\S+)/gm)) add(m[1]);
-  for (const m of out.matchAll(/^\s*--- PASS: (\S+)/gm)) add(m[1]);
-  for (const m of out.matchAll(/^test (\S+) \.\.\. ok$/gm)) add(m[1]);
-  return [...ids];
-}
-
-module.exports = { passing, deriveContract, mapContract, extractItems, keywords, testNames, ASSERT };
+module.exports = { deriveContract, mapContract, stripNoise, ASSERT };

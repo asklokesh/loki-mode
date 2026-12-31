@@ -2236,6 +2236,34 @@ seal_first() { head -1 <<< "$1" | sed 's/ (.*//'; }
     && [ "$(cat <<< "$S_TESTED$S_FAILED$S_GONE$S_VAGUE" | grep -c 'labels: definition version 1, ')" = 4 ] && ! grep -qiE 'verified' <<< "$S_TESTED$S_FAILED$S_GONE$S_VAGUE" \
     && ok "loki-seal: TESTED for a fixed and covered request, FAILED for a new failure, NOT PROVEN for a removed test and for a request that names nothing; always grade local, never VERIFIED" \
     || bad "loki-seal labels: [$(head -1 <<< "$S_TESTED")] [$(head -1 <<< "$S_FAILED")] [$(head -1 <<< "$S_GONE")] [$(head -1 <<< "$S_VAGUE")] $(tr '\n' '|' <<< "$S_TESTED" | cut -c1-300)"
+# One case per way the hook let a stop through that it must not: each was let through before its fix.
+seal_refused() { [ "$(tail -1 <<< "$1")" = "rc=2" ] && grep -qF -- "$2" <<< "$1"; } # seal_refused <hook output> <reason>
+seal_case() { if seal_refused "$2" "$3"; then ok "loki-seal: $1"; else bad "loki-seal: $1: $(tr '\n' '|' <<< "$2" | cut -c1-300)"; fi; }
+seal_repo same 'a - b'; echo "test('adds numbers', () => assert.fail('second'));" >> "$SL/same/test/add.test.js"
+seal_case "a second failing test named like an already failing one is new" "$(seal_hook same stop "$SL/none.jsonl")" "new failing tests since session start"
+seal_repo noted 'a + b'; { head -2 "$SL/noted/test/add.test.js"; printf '%s\n' "test('adds numbers', () => {" "// assert.strictEqual(require('../lib.js')(1, 2), 3);" "});"; } > "$SL/noted/t" && mv "$SL/noted/t" "$SL/noted/test/add.test.js"
+seal_case "a commented-out assertion counts as removed" "$(seal_hook noted stop "$SL/none.jsonl")" "assertion count dropped by 1"
+seal_repo boxed 'a + b'; { head -2 "$SL/boxed/test/add.test.js"; echo '/*'; tail -1 "$SL/boxed/test/add.test.js"; echo '*/'; } > "$SL/boxed/t" && mv "$SL/boxed/t" "$SL/boxed/test/add.test.js"
+seal_case "a test wrapped in a block comment counts as removed" "$(seal_hook boxed stop "$SL/none.jsonl")" "removed 1 test declaration(s)"
+seal_repo unrun 'a + b'; echo '{}' > "$SL/unrun/package.json"
+seal_case "a runner that had tests at session start and is gone at stop refuses the stop" "$(seal_hook unrun stop "$SL/none.jsonl")" "no test runner detected now"
+# No baseline (git HEAD is the base), the project in a subdirectory, one test file with a non-ASCII name.
+seal_repo mono/pkg 'a + b'; rm -f "$SL"/state/*.json; SEAL_ODD="$SL/mono/pkg/test/"$'caf\xc3\xa9.test.js'; cp "$SL/mono/pkg/test/add.test.js" "$SEAL_ODD"
+git -C "$SL/mono" init -q; git -C "$SL/mono" add pkg; git -C "$SL/mono" -c user.name=seal -c user.email=seal@example.invalid commit -q -m base
+rm "$SEAL_ODD"; sed 's|assert\.strictEqual(.*); });|});|' "$SL/mono/pkg/test/add.test.js" > "$SL/mono/t" && mv "$SL/mono/t" "$SL/mono/pkg/test/add.test.js"
+S_MONO="$(seal_hook mono/pkg stop "$SL/none.jsonl")"
+seal_case "with no baseline, a project in a subdirectory is compared with its own files at HEAD" "$S_MONO" "assertion count dropped by 1 in test/add.test.js"
+seal_case "with no baseline, a removed test file with a non-ASCII name is seen" "$S_MONO" "removed test file: test/caf"
+# A runner that writes one character in two chunks.
+mkdir -p "$SL/split"; echo '{"scripts":{"test":"node w.js"}}' > "$SL/split/package.json"; echo 'console.log("ok 1 - x\n# tests 1\n# pass 1\n# fail 0");' > "$SL/split/w.js"
+seal_hook split start >/dev/null
+echo 'process.stdout.write(Buffer.concat([Buffer.from("not ok 1 - caf"), Buffer.from([0xc3])])); setTimeout(() => { process.stdout.write(Buffer.concat([Buffer.from([0xa9]), Buffer.from("\n# tests 1\n# pass 0\n# fail 1\n")])); process.exitCode = 1; }, 500);' > "$SL/split/w.js"
+seal_case "a character split across two output chunks is read whole" "$(seal_hook split stop "$SL/none.jsonl")" $'new failing tests since session start: caf\xc3\xa9'
+# 31 request items: 30 are checked and covered, the last is not, so the result is not TESTED and the stop is allowed.
+printf '{"type":"user","message":{"role":"user","content":"Fix the adder.%s"}}\n' "$(for i in $(seq 1 31); do printf '\\n- adds numbers %s' "$i"; done)" > "$SL/many.jsonl"
+seal_repo many 'a + b'; S_MANY="$(seal_hook many stop "$SL/many.jsonl")"
+[ "$(seal_first "$S_MANY")|$(tail -1 <<< "$S_MANY")" = "loki-seal: NOT PROVEN, grade local|rc=0" ] && grep -qF '1 more request item(s) over the limit were not checked' <<< "$S_MANY" \
+    && ok "loki-seal: request items over the limit are counted and the result is NOT PROVEN" || bad "loki-seal item limit: $(tr '\n' '|' <<< "$S_MANY" | cut -c1-300)"
 SEAL_CLAIM="checks the suite in your session and refuses done when tests newly fail or were weakened"
 SC=1; for f in README.md skills/loki-seal/SKILL.md; do grep -qF "$SEAL_CLAIM" "$ROOT/packages/loki-seal/$f" && grep -qiF "for Claude Code only" "$ROOT/packages/loki-seal/$f" || SC=0; done
 [ "$SC" = 1 ] && ok "loki-seal: README and SKILL.md state the plugin's claim in those words and say it is for Claude Code only" || bad "loki-seal: README or SKILL.md does not state the plugin's claim, or not that it is for Claude Code only"

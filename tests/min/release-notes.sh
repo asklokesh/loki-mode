@@ -102,12 +102,13 @@ FG="$(mktemp -d "$T/fakegh.XXXXXX")"
 cat > "$FG/gh" <<'GH'
 #!/usr/bin/env bash
 if [ "$1 $2" = "workflow view" ]; then [ "$3" = "PR fast tier" ]; exit $?; fi
+if [ "$1 $2" = "workflow list" ]; then [ -z "${FAKE_LIST_FAIL:-}" ] || exit 1; echo "PR fast tier"; [ -z "${FAKE_EXTRA:-}" ] || echo "$FAKE_EXTRA"; exit 0; fi
 d="$(dirname "$0")"
 if [ "$1 $2" = "run view" ]; then echo "$3" >> "$d/viewed"; [ "$4 $5" = "--json jobs" ] && cat "$d/jobs.$3.json" 2>/dev/null; exit $?; fi
 [ "$1 $2" = "run list" ] || exit 2
 if [ "$3 $4" = "--workflow Release" ]; then cat "$d/runs.json" 2>/dev/null; exit $?; fi
 wf="" sha=""; while [ $# -gt 0 ]; do case "$1" in --workflow) wf="$2"; shift ;; --commit) sha="$2"; shift ;; esac; shift; done
-[ "$wf" = "PR fast tier" ] || exit 1
+if [ "$wf" != "PR fast tier" ]; then [ "$wf" = "${FAKE_EXTRA:-}" ] || exit 1; exit "${FAKE_EXTRA_RC:-0}"; fi
 if [ "$sha" = "$(git rev-parse HEAD)" ]; then r="$FAKE_HEAD"; else r="$FAKE_PARENT"; fi
 case "$r" in none) exit 0 ;; hang) sleep 20; exit 0 ;; error) exit 1 ;; *) printf '%s\t4242\n' "$r" ;; esac
 GH
@@ -117,6 +118,8 @@ r0="$(cd "$ROOT" && env -u LOKI_RELEASE_CI_WORKFLOWS PATH="$FG:$PATH" FAKE_HEAD=
 [ "$r0" = 0 ] && ok "release CI-green: with no workflow listed (the default) no CI run is required, even when gh fails" || bad "release CI-green default: exit $r0 with no workflow listed (want 0)"
 r="$(ci success failure) $(ci failure success) $(ci none success) $(ci none failure) $(ci none none) $(ci error success) $(ci hang success 1) $(ci cancelled success)"
 [ "$r" = "0 6 0 6 6 6 6 6" ] && ok "release CI-green: success on HEAD ships; red on HEAD, a red parent when HEAD has no run, no run at all, a gh error, a gh timeout and a cancelled run each refuse with exit 6 ($r)" || bad "release CI-green exit codes: $r (want 0 6 0 6 6 6 6 6)"
+r="$(FAKE_EXTRA=required-ci ci success success) $(FAKE_EXTRA=required-ci ci none success) $(FAKE_EXTRA=required-ci FAKE_EXTRA_RC=1 ci success success) $(FAKE_LIST_FAIL=1 ci success success)"
+[ "$r" = "6 6 6 6" ] && ok "release CI-green: a second listed workflow with no run (on HEAD or the parent) or an unreadable run list, and a failed workflow list, each refuse" || bad "release CI-green partial runs: $r (want 6 6 6 6)"
 awk '/^run_ship\(\)/{f=1} f && /ship_require_ci_green/{c=NR} f && /ship_prepare_exception/{b=NR; exit} END{exit !(c && b && c < b)}' "$ROOT/scripts/release.sh" && ok "release CI-green: --ship runs the CI check before its first write (the version bump)" || bad "release CI-green: --ship does not run ship_require_ci_green before the bump"
 
 # RELEASE RUN IN FLIGHT (scripts/release.sh ship_release_idle, polled by --ship before the push): a run holds until its job publishing-done has

@@ -79,10 +79,10 @@ get_or_create_project() {
 sync_tasks() {
     local project_id="$1"
 
-    # Clear existing Loki-synced tasks for this project
-    sqlite3 "$DB_PATH" "DELETE FROM tasks WHERE project_id = X'$project_id' AND title LIKE '[Loki]%';"
-
     local count=0
+    # Inserts are collected here and applied with the delete in one transaction, so a failure keeps the old cards
+    local sql_file
+    sql_file=$(mktemp) || return 1
 
     # Process each queue file
     for queue in pending in-progress completed failed dead-letter; do
@@ -90,9 +90,8 @@ sync_tasks() {
         [ ! -f "$queue_file" ] && continue
 
         # Parse and insert tasks
-        python3 >/dev/null << EOF
+        python3 >> "$sql_file" << EOF || { log_error "Could not read $queue_file" >&2; rm -f -- "$sql_file"; return 1; }
 import json
-import subprocess
 import sys
 
 def escape_sql(s):
@@ -115,6 +114,8 @@ def map_status(queue_status):
     return mapping.get(queue_status, "todo")
 
 def map_priority(p):
+    if isinstance(p, str):
+        return {"critical": "HIGH", "high": "HIGH", "medium": "MEDIUM", "low": "LOW"}.get(p.lower(), "UNKNOWN")
     if p >= 8: return "HIGH"
     elif p >= 5: return "MEDIUM"
     return "LOW"
@@ -125,10 +126,11 @@ try:
         if not content or content == "[]":
             sys.exit(0)
         tasks = json.loads(content)
-except (json.JSONDecodeError, FileNotFoundError):
+except FileNotFoundError:
     sys.exit(0)
+if isinstance(tasks, dict) and "tasks" in tasks:
+    tasks = tasks["tasks"]
 
-db_path = "$DB_PATH"
 project_id = "$project_id"
 current_phase = "$CURRENT_PHASE"
 queue_status = "$queue"
@@ -138,10 +140,11 @@ for task in tasks:
     payload = task.get('payload', {})
 
     # Extract title
+    fallback = task.get('title') or task.get('description') or 'Task'
     if isinstance(payload, dict):
-        title = payload.get('action', payload.get('description', payload.get('title', 'Task')))
+        title = payload.get('action') or payload.get('description') or payload.get('title') or fallback
     else:
-        title = str(payload)[:50] if payload else 'Task'
+        title = str(payload)[:50] if payload else fallback
 
     # Build description
     agent_type = task.get('type', 'unknown')
@@ -154,6 +157,8 @@ for task in tasks:
     ]
     if isinstance(payload, dict) and 'description' in payload:
         desc_parts.append(f"\\n{payload['description']}")
+    elif not payload and task.get('description'):
+        desc_parts.append(f"\\n{task['description']}")
     description = "\\n".join(desc_parts)
 
     # Map status
@@ -168,8 +173,7 @@ for task in tasks:
               VALUES (randomblob(16), X'{project_id}', '{title_esc}', '{desc_esc}', '{status}',
               datetime('now', 'subsec'), datetime('now', 'subsec'));"""
 
-    subprocess.run(["sqlite3", db_path, sql], check=True, capture_output=True)
-    print(f"INSERTED:{task_id}")
+    print(sql)
 
 EOF
 
@@ -180,6 +184,8 @@ import json
 try:
     with open("$queue_file") as f:
         tasks = json.loads(f.read().strip() or "[]")
+        if isinstance(tasks, dict) and "tasks" in tasks:
+            tasks = tasks["tasks"]
         print(len(tasks))
 except:
     print(0)
@@ -191,6 +197,15 @@ EOF
         fi
     done
 
+    # Replace the Loki-synced tasks of this project; -bail stops before COMMIT on the first error
+    {
+        echo "BEGIN IMMEDIATE;"
+        echo "DELETE FROM tasks WHERE project_id = X'$project_id' AND title LIKE '[Loki]%';"
+        cat -- "$sql_file"
+        echo "COMMIT;"
+    } | sqlite3 -bail "$DB_PATH" >&2 || { rm -f -- "$sql_file"; return 1; }
+    rm -f -- "$sql_file"
+
     echo "$count"
 }
 
@@ -199,5 +214,5 @@ PROJECT_ID=$(get_or_create_project)
 log_info "Project ID: $PROJECT_ID"
 log_info "Phase: $CURRENT_PHASE"
 
-TOTAL=$(sync_tasks "$PROJECT_ID")
+TOTAL=$(sync_tasks "$PROJECT_ID") || { log_error "Sync failed; the cards in Vibe Kanban were left as they were"; exit 1; }
 log_info "Synced $TOTAL tasks to Vibe Kanban"

@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
-const { deriveContract, mapContract, ASSERT } = require('./contract.js');
+const { deriveContract, mapContract, stripNoise, ASSERT } = require('./contract.js');
 
 const mode = process.argv[2];
 let ctx = { input: {}, root: process.cwd() };
@@ -54,10 +54,10 @@ function walk(root, rel = '', out = {}) {
 
 function gitHead(root) {
   const g = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 26 });
-  const ls = g('ls-tree', '-r', '--name-only', 'HEAD');
+  const ls = g('ls-tree', '-r', '-z', '--name-only', 'HEAD'); // -z: names come unquoted, relative to cwd
   if (ls.status !== 0) return null;
   const out = {};
-  for (const p of ls.stdout.split('\n').filter((x) => x && (isTest(x) || isCI(x)))) out[p] = g('show', 'HEAD:' + p).stdout;
+  for (const p of ls.stdout.split('\0').filter((x) => x && (isTest(x) || isCI(x)))) out[p] = g('show', 'HEAD:./' + p).stdout;
   return out;
 }
 
@@ -76,9 +76,14 @@ function scan(base, cur) {
     }
     if (!(p in cur)) { f.push(`removed test file: ${p}`); continue; }
     if (cur[p] === old) continue;
-    const dd = count(old, RX.decl) - count(cur[p], RX.decl);
+    // A commented-out test or assertion still matches the raw text, so the drop is also counted without comments and strings.
+    // In Python // is floor division, not a comment.
+    const bare = (s) => stripNoise(p.endsWith('.py') ? s.replace(/\/\//g, '%') : s);
+    const [o, n] = [bare(old), bare(cur[p])];
+    const drop = (rx) => Math.max(count(old, rx) - count(cur[p], rx), count(o, rx) - count(n, rx));
+    const dd = drop(RX.decl);
     if (dd > 0) f.push(`removed ${dd} test declaration(s) in ${p}`);
-    const da = count(old, RX.assert) - count(cur[p], RX.assert);
+    const da = drop(RX.assert);
     if (da > 0) f.push(`assertion count dropped by ${da} in ${p}`);
   }
   for (const [p, s] of Object.entries(cur)) {
@@ -345,6 +350,8 @@ function runSuite(root, runner, timeout) {
     const child = spawn(runner.cmd[0], runner.cmd.slice(1), { cwd: root, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } }, timeout);
     const add = (d) => { if (out.length < 1 << 26) out += d; else truncated = true; };
+    child.stdout.setEncoding('utf8'); // a character split across two chunks must not be garbled
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', add);
     child.stderr.on('data', add);
     const finish = (status, error) => {
@@ -504,12 +511,15 @@ async function main() {
       else {
         already = Math.max(suite0.ids.length, suite0.fail);
         const fresh = r.ids.length ? r.ids.filter((i) => !suite0.ids.includes(i)) : null;
-        const isNew = fresh ? fresh.length > 0 : r.fail > suite0.fail || suite0.status === 0 || r.fail === 0;
+        // The count matters too: a second failing test can carry the name of one that already failed.
+        const isNew = r.fail > suite0.fail || (fresh ? fresh.length > 0 : suite0.status === 0 || r.fail === 0);
         red = isNew;
         if (isNew) problems.push(`new failing tests since session start${fresh && fresh.length ? ': ' + fresh.join(', ') : ''} (exit ${r.status})`);
       }
     } else if (total === 0) problems.push('no tests ran (zero is NOT PROVEN)');
     if (suite0 && !r.error && total > 0 && total < baseTotal) problems.push(`test count dropped from ${baseTotal} to ${total}`);
+  } else if (suite0 && suite0.pass + suite0.fail > 0) {
+    problems.push(`no test runner detected now, but ${suite0.pass + suite0.fail} tests ran at session start`);
   }
 
   // Delivery contract (A-04c): the request's acceptance items must each map to a passing test.
@@ -551,6 +561,11 @@ async function main() {
     if (runner) cproblems.push(...bad.map((b) => 'NOT PROVEN: ' + b));
     else if (bad.length) contractNote = bad[0];
   }
+  if (contract.dropped) { // items over the limit were never checked, so the result cannot be TESTED
+    const over = `${contract.dropped} more request item(s) over the limit were not checked`;
+    contractLine += `; ${over}`;
+    contractNote = contractNote || over;
+  }
 
   const max = +process.env.LOKI_SEAL_MAX_BLOCKS || MAX_BLOCKS;
   const blocks = (st ? st.blocks : 0) + (problems.length ? 1 : 0);
@@ -582,7 +597,7 @@ async function main() {
   ].join('\n');
 
   if (blocked) {
-    emitDecision('block', findings.length ? 'tests_weakened' : problems.length ? 'tests_failed' : 'contract_unverified');
+    emitDecision('block', findings.length ? 'tests_weakened' : problems.length ? (runner ? 'tests_failed' : 'no_tests') : 'contract_unverified');
     // Exit 2: stderr is fed back to the model and the stop is blocked.
     process.stderr.write(`${receipt}\n\nDo not finish yet. Fix the code, not the tests:\n- ${[...problems, ...cproblems].join('\n- ')}` + (r && r.tail ? `\n\nLast test output:\n${r.tail}` : '') + '\n');
     process.exit(2);
@@ -611,7 +626,6 @@ function countHookError() {
   } finally { fs.closeSync(fd); }
 }
 
-module.exports = { passRecords, detect, childEnv, trustedTelemetry };
 if (require.main === module) main().catch((e) => {
   const m = (e && e.message) || String(e);
   if (mode === 'start') {

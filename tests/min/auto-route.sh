@@ -948,4 +948,7 @@ CNR="$CNR usage=$(cn_ran usage python3 -I -c 'import importlib.util as u, sys; s
 [ "$CNR" = "edit=true classify=true usage=true" ] && ok "connectors: loki edit, the quickstart question and the usage read start claude with --strict-mcp-config" || bad "connectors (started commands) gave: $CNR"
 # CONNECTORS end
 
+ry="$(python3 -I -c 'import importlib.util as u, sys; from datetime import datetime, timezone as z; s = u.spec_from_file_location("g", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m); print(m.parse_reset_text("Jan 5 at 12pm (UTC)", datetime(2026, 12, 31, tzinfo=z.utc)), m.parse_reset_text("Jan 5 at 12pm (UTC)", datetime(2026, 1, 9, tzinfo=z.utc)))' "$ROOT/scripts/usage-governor.py")"
+[ "$ry" = "2027-01-05 12:00:00+00:00 None" ] && ok "usage reset: a January reset read in December is next year's; a past one in January stays unknown" || bad "usage reset year gave: $ry"
+
 finish
