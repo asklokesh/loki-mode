@@ -2,7 +2,6 @@
 // ?only=marks|buttons|menu|fields|tabs|table|overlays|run|numbers|states|frame shows one section. ?view=frame shows the frame with the Work list, ?view=frame&page=needs&open=1 the Needs you list with its panel: these are the pictures compared with the draft.
 import { useEffect, useState, type ReactNode } from "react";
 import { Button, Checkbox, ConfirmDialog, CopyButton, Tip, ReorderList, Dialog, Field, Fold, Frame, IconButton, MenuButton, PageHead, PhoneBar, Radio, Segmented, Select, SideBar, SidePanel, Switch, Tabs, TextArea, TextField, ToastHost, TopBar, focusFirstInvalid, toast, type MenuItem, type NavEntry } from "../components/Controls";
-import type { RecentWork } from "../components/Shell";
 import { Columns, Bars, Tile, Tiles } from "../components/Chart";
 import { Icon, Sprite } from "../components/Icon";
 import { ChangeView, LogView, PromiseList, StageLine, type LogGroup } from "../components/Run";
@@ -36,10 +35,9 @@ const ENTRIES: NavEntry[] = [
 const PERSON_MENU = [{ group: "Theme" }, { label: "System", checked: true }, { label: "Light", checked: false }, { label: "Dark", checked: false }, { group: "Density" }, { label: "Comfortable", checked: true }, { label: "Compact", checked: false }, "line" as const, { label: "Keys", icon: "key" as const, hint: "?" }, { label: "Sign out", harm: true }];
 
 const MORE: MenuItem[] = [{ label: "Montrics", icon: "chart", href: "#montrics" }, { label: "Live", icon: "ship", href: "#live" }, { label: "Settings", icon: "gear", href: "#settings" }, { label: "Search", icon: "search", hint: "/" }];
-const RECENT: RecentWork[] = WORK.slice(0, 3).map((w) => ({ id: w.id, title: w.title, href: `#work/${w.id}` }));
-const Side = ({ current, onFold }: { current: string; onFold?: () => void }) => (
-  <SideBar entries={ENTRIES} current={current} onFold={onFold} onNew={() => undefined} recent={RECENT} onStop={() => undefined} more={MORE}
-    org={{ name: "Fennelwick", menu: [{ label: "Fennelwick", checked: true }, { label: "Another organisation", checked: false }] }} note={undefined} person={{ name: "Maren Voss", role: "Owner", menu: PERSON_MENU }} />
+const Side = ({ current }: { current: string }) => (
+  <SideBar entries={ENTRIES} current={current} onNew={() => undefined} onStop={() => undefined} more={MORE}
+    person={{ name: "Maren Voss", role: "Owner", menu: PERSON_MENU }} />
 );
 
 function workColumns(_select: boolean): Column<W>[] {
@@ -137,7 +135,7 @@ function FrameView({ page, open }: { page: string; open: boolean }) {
 }
 function NeedsOrWork({ page, open, folded, setFolded }: { page: string; open: boolean; folded: boolean; setFolded: (v: boolean) => void }) {
   const frame = (view: ReactNode, panel?: ReactNode): ReactNode => (
-      <Frame folded={folded} side={<Side current={page === "needs" ? "home" : "work"} onFold={() => setFolded(true)} />}
+      <Frame folded={folded} side={<Side current={page === "needs" ? "home" : "work"} />}
         top={<TopBar crumbs={[{ label: page === "needs" ? "Needs you" : "Work" }]} onSearch={() => undefined} unfold={folded ? () => setFolded(false) : undefined} />}
         phone={<PhoneBar current={page === "needs" ? "home" : "work"} entries={ENTRIES.slice(0, 2)} onNew={() => undefined} more={{ current: false, groups: [{ items: MORE }] }} />}>
         {view}{panel}
