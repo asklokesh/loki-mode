@@ -2652,6 +2652,9 @@ export async function runQueue(args: readonly string[], inject?: Partial<QueueDe
       return queueClear(d);
     case "run":
       return queueRun(rest, d);
+    case "unhold": // only the Hub's work queue holds an item; without it this was "unknown subcommand" for a command the help lists
+      d.err("loki queue unhold: only the Hub's work queue holds items. Set LOKI_QUEUE=control with a Control Plane running, then run it again. Nothing was released.\n");
+      return 2;
     default: {
       if (sub === undefined || sub === "--help" || sub === "-h" || sub === "help") {
         d.err(QUEUE_USAGE);

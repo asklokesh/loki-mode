@@ -12,8 +12,8 @@
 --s-0:2px;--s-1:4px;--s-2:8px;--s-3:12px;--s-4:16px;--s-5:24px;--s-6:32px;--s-7:48px;
 --r-2:8px;--r-3:14px;--edge:1px solid var(--line);--rule:2px;--mark-row:20px;--mark-page:56px;
 --shadow:0 8px 32px #1410201C,0 0 0 1px var(--line);--scrim:rgba(14,14,14,.5);
---side:216px;--side-min:56px;--top:64px;--bar:40px;--rail:320px;--panel:480px;--read:720px;
---row:52px;--row-2:72px;--ctl:40px;--th:40px;--icon:18px;
+--side-min:56px;--top:64px;--bar:40px;--rail:320px;--panel:480px;--read:720px;
+--side:216px;--row:52px;--row-2:72px;--ctl:40px;--th:40px;--icon:18px;
 --safe-t:env(safe-area-inset-top,0px);--safe-r:env(safe-area-inset-right,0px);--safe-b:env(safe-area-inset-bottom,0px);--safe-l:env(safe-area-inset-left,0px);
 --kb:0px;--tap:44px;--t-in:var(--t-md);
 --fast:120ms;--slow:200ms;--draw:1400ms;--turn:1500ms;--ease:cubic-bezier(.2,0,0,1);

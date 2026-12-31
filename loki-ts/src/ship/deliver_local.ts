@@ -2501,8 +2501,10 @@ export async function rehearseMergePass(home: string, ask: { program: string; co
       const check = async (act: "arm" | "post_answer", head: string): Promise<void> => {
         const fresh = await read(), p = fresh.pulls.find(x => x.pin.name === turn.name), row = p?.records[0];
         const key = (act === "arm" ? "arm:" + head : "post_answer:" + head + ":" + before.answers) + ":" + before.steps.length;
+        // The answer step writes the owners it asked about beside its intent: only the pin this head yields again may differ.
+        const pin = act === "post_answer" ? deps.ownersPin?.(structuredClone(before), head) : undefined;
         if (!row || !p || head !== turn.head || row.intent?.act !== act || row.intent.key !== key ||
-            !isDeepStrictEqual({ ...row, intent: null }, before)) throw new Error(SHARED_PASS);
+            !isDeepStrictEqual({ ...row, intent: null }, pin ? { ...before, owners_pin: pin } : before)) throw new Error(SHARED_PASS);
         if (act === "arm" && await historyHold(dir, before.category, env)) throw new Error(SHARED_PASS);
         p.records[0] = before;
         if (!fresh.pulls.every(fileOnly) || !isDeepStrictEqual(fresh.decide(), turn) || !fresh.current()) throw new Error(SHARED_PASS);

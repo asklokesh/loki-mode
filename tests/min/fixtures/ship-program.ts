@@ -1484,7 +1484,7 @@ await leg("P18s a single assigned repository needs its exact terminal receipt an
   const orders = [{ id: proof.part, title: "Order service", slice: goal }];
   rg.addProgramWave(p, orders);
   const { run_id } = childRec;
-  const builtPart = { state: "done", repo: ".", run_id, result: { verdict: "VERIFIED", head_sha: childRec.head_sha } };
+  const builtPart = { state: "done", run_id, result: { verdict: "VERIFIED", head_sha: childRec.head_sha } };
   const atTime = rg.nowIso(), product = { parts: [{ name: "Order", lines: ["L1"], must_do: [goal] }] }, technical = { orders };
   Object.assign(p.rec, { first_opened: atTime, branch, base_branch: "main", wanted: "held",
     plan: { at: atTime, product, technical, depth: { level: "light", reason: "single", by: "rule" },
@@ -3771,6 +3771,8 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
       environment: scope?.environment ?? r.environment, deploy: scope?.deploy ?? r.deploy, setup: r.setup,
       monitor: m, observations: new Map(), currentDeployment: m.current });
   };
+  yes((await journeys.checkJourneys(dir, { at: before, url: GOOD, prove: true })).may,
+    "the customer check is seen to fail without the feature before a watch of it can count");
   eq((await watchPreview(previewSender, sender, { environment: "preview", deploy: left.request.deploy })).passing, 0,
     "a preview observation cannot stand for the staging deployment");
   eq((await watchPreview(previewSender, sender, { environment: "staging", deploy: left.request.deploy })).passing, 0,
@@ -4207,6 +4209,9 @@ await leg("IC1 loki deploy outcome refuses a bad or unpaired --allowed-by, and -
   const repair = ["--repair-ref", "fix-1", "--miss", "miss-1"];
   for (const more of [[...repair, "--allowed-by", "bad;name"], ["--allowed-by", "Sam"], ["--isolate", "--allowed-by", "Sam"], ["--isolate", "--restore"],
     ["--isolate", "--report", "report.json"], ["--isolate", ...repair]]) eq((await said(() => runDeployCli([...base, ...more]))).code, 2, more.join(" "));
+  for (const act of ["--isolate", "--restore"]) eq((await said(() => runDeployCli([...base.slice(0, -2), act]))).code, 2, act + " with no --by");
+  const help = await said(() => runDeployCli(["outcome", "--help"]));
+  yes(help.out.includes("| --isolate --by NAME | --restore --by NAME]"), "outcome help names both acts");
 });
 
 await leg("IC2 isolate and restore run the target's own command only for a permitted person on the latest move, once, and history shows it", async () => {
@@ -4252,6 +4257,12 @@ await leg("IC2 isolate and restore run the target's own command only for a permi
   const history = (await said(() => runDeployCli(["history", "--dir", m.home]))).out;
   yes(history.includes("The isolate command finished") && history.includes("The restore command ended with exit 3"), "history shows both: " + history);
   eq(at(lib.dir), lib.heads[1], "a traffic line does not move what is deployed");
+  const later = new Date();
+  ledger.appendShip(record, { id: ledger.newShipId(later), at: later.toISOString(), kind: "rollback", target: "web", environment: "preview", commit: lib.heads[0], by: "Dana",
+    data: { end: "rolled back", rehearsal: false, now: { commit: lib.heads[0], state: "live", healthy: true, url: null } } });
+  const again = await containProgram(m.home, one, process.env);
+  yes(again.ok, again.say);
+  eq(ran().slice(2), [`${lib.heads[0]} preview web`], "after a take-back the command is given the build that is running");
   const at_ = new Date();
   const append = (environment: string): void => { ledger.appendShip(record, { id: ledger.newShipId(at_), at: at_.toISOString(), kind: "program", target: "web",
     environment, commit: null, by: "Dana", data: { program: m.program, composite_sha256 } }); };
@@ -4262,7 +4273,7 @@ await leg("IC2 isolate and restore run the target's own command only for a permi
   await refused(production, /Dana may not do this\. Sam may/);
   append("preview");
   await refused({}, /not the latest move/);
-  eq(ran().length, 2, "no later refusal ran a command");
+  eq(ran().length, 3, "no later refusal ran a command");
 });
 
 good.stop(true);
