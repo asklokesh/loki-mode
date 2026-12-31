@@ -9,10 +9,11 @@
 //   PUT    /v1/views        { id?, page, name, query, shared? }   a new view, or one of yours changed
 //   DELETE /v1/views/:id    one of yours
 import { randomBytes } from "node:crypto";
-import { and, eq, inArray, like, or } from "drizzle-orm";
+import { and, eq, inArray, like, or, sql } from "drizzle-orm";
 import type { Context } from "hono";
+import { memberNames } from "../../db/caps.ts";
 import { orgs, personPrefs, queueItems, runs, savedViews } from "../../db/schema.ts";
-import { ownerOrg } from "../../db/tenancy.ts";
+import { listMembers, ownerOrg } from "../../db/tenancy.ts";
 import { audit } from "../audit.ts";
 import { currentActor, personKey, viewerName } from "../auth.ts";
 import { masked } from "../error_words.ts";
@@ -41,7 +42,10 @@ export function mount(ctx: RouteCtx): void {
     const a = currentActor();
     if (a?.kind !== "user" || !a.userId) return null;
     const who = a.userId;
-    if (db.select({ r: runs.runId }).from(runs).where(and(eq(runs.orgId, a.orgId), eq(runs.actor, who))).limit(1).get()) return true;
+    // A run may also name them by e-mail address or code host login, as the spend caps count it. A name that is another member's id in another case is left to that member.
+    const others = new Set(listMembers(db, a.orgId).filter((m) => m.user_id !== who).map((m) => m.user_id.toLowerCase()));
+    const names = (memberNames(db, a.orgId).get(who) ?? []).filter((n) => !others.has(n));
+    if (db.select({ r: runs.runId }).from(runs).where(and(eq(runs.orgId, a.orgId), or(eq(runs.actor, who), inArray(sql`lower(${runs.actor})`, names)))).limit(1).get()) return true;
     return db.select({ q: queueItems.request }).from(queueItems).where(and(eq(queueItems.orgId, a.orgId), inArray(queueItems.kind, ["start", "goal"]), like(queueItems.request, `%"by":${JSON.stringify(who)}%`))).all()
       .some((r) => { try { return (JSON.parse(r.q) as { by?: unknown }).by === who; } catch { return false; } });
   };

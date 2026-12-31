@@ -79,6 +79,16 @@ await leg("started is true after a first start that is only a queue item, and wi
   t.db.insert(schema.queueItems).values({ id: "q-goal", kind: "goal", repo: "acme/api", ref: "goal", request: JSON.stringify({ by: "casey" }), state: "queued", createdAt: now, updatedAt: now, orgId: "acme" }).run();
   eq(await started(t, casey), true, "after a goal start");
 });
+await leg("a run under the member's e-mail address counts, and casey and Casey stay separate", async () => {
+  const t = hub();
+  ten.createUser(t.db, { id: "jane", email: "jane@acme.com" }); ten.setMembership(t.db, { orgId: "acme", userId: "jane", role: "member" });
+  const jane = t.token("acme", "jane");
+  eq(await started(t, jane), false, "jane before");
+  run(t, "acme", "Jane@Acme.com");
+  eq(await started(t, jane), true, "jane by e-mail address");
+  run(t, "acme", "Casey");
+  eq([await started(t, t.token("acme", "casey")), await started(t, t.token("acme", "Casey"))], [false, true], "a run by Casey");
+});
 await leg("started is null for the owner of the Hub and for a service token", async () => {
   const t = hub(); run(t, "acme", "amy"); run(t, "acme", "owner");
   eq(await started(t, OWNER), null, "owner");
