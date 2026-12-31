@@ -54,8 +54,11 @@ function handle(msg) {
     docs.set(params.textDocument.uri, params.contentChanges[0].text);
     return setTimeout(() => publish(params.textDocument.uri), 30);
   }
-  if (method === "textDocument/didClose")
-    return docs.delete(params.textDocument.uri);
+  // as real servers do, a closed file is answered with an empty set
+  if (method === "textDocument/didClose") {
+    docs.delete(params.textDocument.uri);
+    return out({ jsonrpc: "2.0", method: "textDocument/publishDiagnostics", params: { uri: params.textDocument.uri, diagnostics: [] } });
+  }
   if (method === "shutdown")
     return out({ jsonrpc: "2.0", id, result: null });
   if (method === "exit")

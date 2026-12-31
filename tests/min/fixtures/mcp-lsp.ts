@@ -177,6 +177,9 @@ await leg("every open document is re-synced before a request: an edit is sent, a
     rmSync(dep);
     const removed = await held();
     ok(!removed.includes("dep.ts"), `after a delete the server holds: ${removed}`);
+    f("dep.ts", "SILENT\n");
+    const again = (await call(c, "lsp_get_diagnostics", { file: dep })).obj;
+    ok(again.error && again.count_errors === undefined, `the answer to the close stood for the new file: ${JSON.stringify(again)}`);
   }
   finally {
     await c.close();
@@ -310,6 +313,13 @@ await leg("--write-diagnostics writes the gate artifact for the changed files, a
   ok(r.measured === true && r.wrote_artifact === true && r.files_queried === 1 && r.count_errors === 1 && r.count_warnings === 1, `status: ${JSON.stringify(r)}`);
   const art = JSON.parse(readFileSync(join(project, ".loki/quality/lsp-diagnostics.json"), "utf8"));
   ok(art.count_errors === 1 && art.diagnostics.length === 2 && art.diagnostics[0].file.endsWith("bad.ts") && art.diagnostics[0].severity === 1 && Object.keys(art.diagnostics[0]).sort().join() === "file,message,severity", `artifact: ${JSON.stringify(art)}`);
+  f("fine.ts", "fine\n");
+  f("mute.ts", "SILENT\n");
+  g("add", "-A");
+  g("commit", "-qm", "three");
+  const part = oneShot(PATH_WITH, ["--write-diagnostics", "--root", project]);
+  ok(part.measured === false && part.reason === "some-files-yielded-no-diagnostics" && !existsSync(join(project, ".loki/quality/lsp-diagnostics.json")), `partial: ${JSON.stringify(part)}`);
+  writeFileSync(join(project, ".loki/quality/lsp-diagnostics.json"), "{}");
   const none = oneShot(PATH_WITHOUT, ["--write-diagnostics", "--root", project]);
   ok(none.measured === false && none.reason === "no-language-server-on-path" && !existsSync(join(project, ".loki/quality/lsp-diagnostics.json")), `no server: ${JSON.stringify(none)}`);
 });

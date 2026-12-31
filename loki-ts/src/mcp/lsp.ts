@@ -128,6 +128,7 @@ export class LSPClient {
   private docMtimes = new Map<string, number>();
   private waiters = new Map<number, (m: Rec) => void>();
   pendingDiagnostics = new Map<string, Rec[]>();
+  private closing = new Set<string>(); // closed, and the server's empty answer to that not yet seen
   private initialized = false;
   private deframer = new Deframer();
   constructor(readonly language: string, readonly binaryPath: string, readonly extraArgs: readonly string[]) { }
@@ -141,6 +142,7 @@ export class LSPClient {
       w({ error: { message: "LSP restarted; request abandoned" } });
     this.waiters.clear();
     this.pendingDiagnostics.clear();
+    this.closing.clear();
     this.docVersions.clear();
     this.docMtimes.clear();
     this.initialized = false;
@@ -172,7 +174,11 @@ export class LSPClient {
       }
       else if (msg["method"] === "textDocument/publishDiagnostics") {
         const p = msg["params"] ?? {};
-        if (p["uri"])
+        // the empty set that answers a close, even when it arrives after the file was opened again
+        if (p["uri"] && !p["diagnostics"]?.length && this.closing.delete(p["uri"]))
+          continue;
+        // a publish that names another version is about content the server no longer holds
+        if (p["uri"] && (p["version"] === undefined || p["version"] === null || p["version"] === this.docVersions.get(p["uri"])))
           this.pendingDiagnostics.set(p["uri"], p["diagnostics"] ?? []);
       }
     }
@@ -187,22 +193,25 @@ export class LSPClient {
      *  Synchronous, so it is on the wire before the request that needs it, and requests of many callers may wait for their answers side by side. */
   didOpen(file: string): void {
     const uri = pathToUri(file);
-    let mtime: number;
+    let m: number;
     let text: string;
     try {
-      mtime = statSync(file, { bigint: true }).mtimeNs as unknown as number;
+      m = Number(statSync(file, { bigint: true }).mtimeNs);
+      if (this.docVersions.has(uri) && this.docMtimes.get(uri) === m)
+        return;
       text = readFileSync(file, "utf8");
     }
     catch {
+      // what was said about the earlier content is no answer for a file that cannot be read now
+      this.pendingDiagnostics.delete(uri);
+      this.docMtimes.delete(uri);
       return;
     }
-    const m = Number(mtime);
-    if (this.docVersions.has(uri) && this.docMtimes.get(uri) === m)
-      return;
     const prev = this.docVersions.get(uri);
     if (prev === undefined) {
       this.write({ jsonrpc: "2.0", method: "textDocument/didOpen", params: { textDocument: { uri, languageId: LANG_MAP[this.language]!.id, version: 1, text } } });
       this.docVersions.set(uri, 1);
+      this.pendingDiagnostics.delete(uri); // a server answers a close with an empty set, which must not stand for the file opened again
     }
     else {
       this.write({ jsonrpc: "2.0", method: "textDocument/didChange", params: { textDocument: { uri, version: prev + 1 }, contentChanges: [{ text }] } });
@@ -220,6 +229,7 @@ export class LSPClient {
         continue;
       }
       this.write({ jsonrpc: "2.0", method: "textDocument/didClose", params: { textDocument: { uri } } });
+      this.closing.add(uri);
       this.docVersions.delete(uri);
       this.docMtimes.delete(uri);
       this.pendingDiagnostics.delete(uri);
@@ -530,11 +540,13 @@ export async function writeDiagnosticsArtifact(root: string = process.cwd(), lok
     return { measured: false, reason: "no-changed-file-with-detected-server", wrote_artifact: false, detected: Object.keys(have).sort() };
   }
   const all: Rec[] = [];
-  let queried = 0;
+  let queried = 0, unanswered = 0;
   for (const p of targets) {
     const r = await getDiagnostics(p);
-    if ("error" in r)
+    if ("error" in r) {
+      unanswered += 1;
       continue; // a server that failed on this file is skipped, never counted clean
+    }
     queried += 1;
     for (const d of r["diagnostics"] ?? [])
       if (Number.isInteger(d["severity"]))
@@ -547,6 +559,10 @@ export async function writeDiagnosticsArtifact(root: string = process.cwd(), lok
   all.sort((a, b) => (a["file"] < b["file"] ? -1 : a["file"] > b["file"] ? 1 : a["severity"] - b["severity"] || (a["message"] < b["message"] ? -1 : a["message"] > b["message"] ? 1 : 0)));
   const countErrors = all.filter((d) => d["severity"] === 1).length;
   const countWarnings = all.filter((d) => d["severity"] === 2).length;
+  if (unanswered && !countErrors) {
+    stale(); // no error among the files that answered says nothing about the ones that did not
+    return { measured: false, reason: "some-files-yielded-no-diagnostics", wrote_artifact: false, detected: Object.keys(have).sort() };
+  }
   mkdirSync(dirname(artifact), { recursive: true });
   const tmp = `${artifact}.tmp.${process.pid}`;
   writeFileSync(tmp, `${JSON.stringify({ count_errors: countErrors, count_warnings: countWarnings, diagnostics: all }, null, 2)}\n`);
