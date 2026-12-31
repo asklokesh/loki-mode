@@ -5,6 +5,93 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.139.0 - A worker's large upload holds the Hub for less time
+
+### In the queue
+
+- A worker and `loki issues` find the commit identity of a run through the same step, signed in the way the queue says. A machine without `gh` still works without that identity.
+
+### In the Hub
+
+- The events of one upload are looked up and stored together, not one by one. With 500 events in one upload the Hub took 85 ms, before 310 ms, on Postgres (65 and 114 ms on SQLite, one machine, median of nine). Small uploads take about as long as before.
+- The list of work and the list of what needs you no longer start git for every registered repository on each read. What a repository's policy file says is kept until that file changes.
+- Montrics names cards about delivery or a service as that. Before, it called them cards about a change in every repository.
+
+## v13.138.0 - Traffic commands name the build that runs now
+
+### Delivery
+
+- `loki deploy program ID --isolate` and `--restore` give your command the build that is running now, also after a take-back or a later deploy. Before, they named the build the move had put in.
+- After a named approver closes a reversal of a database step that did not run in full, the steps still in the database are not run a second time.
+
+### In the Hub
+
+- `loki control tenancy` refuses an option it does not know and changes nothing. Before, a mistyped option was ignored and the command went on.
+- The reason a reading was refused goes away once that file is gone and the reading was recorded another way.
+- Live updates go on when a Hub answers the list of what needs you without saying what you may do. Before, the page stopped updating itself.
+
+### Checks
+
+- A change to a Python notebook whose cells compile is reported as checked again. Before, the check was listed as not run.
+- On a Linux machine without `ss` or `netstat`, a proof that starts a server can run. Loki reads the listening ports from the system itself. A port held by a process that is not yours is still refused.
+
+## v13.137.0 - The delivery tour runs to its end, and onboarding names your test command
+
+### First use
+
+- `loki tour --delivery` goes through the merges, the release and the rollback of its local shop again. Before, it stopped before its first merge. It no longer needs Python 3.
+- `loki onboard` names a test command for Maven, Gradle, .NET, Swift, Elixir, Ruby, PHP, CMake and bats projects too. It reads files only and runs nothing.
+
+### Delivery
+
+- A rollback in phases goes on past its first service.
+
+## v13.136.0 - Every command starts, and says what is wrong when it cannot
+
+### Commands
+
+- An option given without its value now says so. Before, many commands ended with nothing said.
+- Loki finds the bun that npm installs beside it, so npx and an install in a project folder start without a bun of your own.
+- `loki edit` shows its message and summary when a change fails, `loki config init` says when no choice was read, and `loki diff` names arguments git refused.
+- `loki start --deploy` and the options like it, given without a goal, say that they go with one.
+
+### Repaired
+
+- Reading the config as root could remove `/dev/null` from the machine. It no longer touches it.
+- A React file is no longer called untyped only because the JSX types of its project are not loaded.
+
+### In the Hub
+
+- The Hub's style sheets are smaller, and buttons, tables and cards share one look. The buttons of a goal's evidence are the standard ones now, and keep two columns on a phone.
+
+## v13.135.0 - Everyone who may read a repository sees what changed for customers
+
+### In the Hub
+
+- What changed for customers and the links of a journey are open to everyone who may read the repository, not only to the owner of the Hub. Each person sees their own repositories only, and the page says which. Adding a link stays the owner's.
+- Starting a playbook with a request id shows and records the work item it started. Before, the item was left without its id.
+
+### Goals
+
+- The account of a goal that has just finished counts the days up to its end. Before, it had no end date at that moment.
+
+## v13.134.0 - Long changes are read in parts, and pods ask only your cluster's DNS
+
+### Security
+
+- With network policies on, some pods of the chart could reach any address on port 53. In `values-enterprise.yaml` and `values-airgap.yaml` that was every destination. Every rule the chart writes for names now reaches the cluster's DNS pods only.
+- **Before you upgrade:** on OpenShift, with a node-local DNS cache, or where nodes give pods a cloud address to ask, set `security.networkPolicy.dns` first, or names stop resolving. `deploy/helm/cluster.py check` says STOP when the rule does not reach your DNS. An egress list you wrote yourself is used as written; put `- clusterDNS: true` in it to use the same rule. See "Cluster DNS" in `deploy/helm/README.md`.
+
+### Reviews
+
+- With a review size limit set, a long change is cut to that limit and then read in parts. Before, it went as one argument, which Linux refuses over 128 KiB, and the change was not reviewed. When a change was cut, the answer says so.
+- `loki review eval` sends a prompt over that size on standard input.
+
+### In the Hub
+
+- A Hub that is closing no longer writes a failure on a change across repositories. The next Hub goes on with it.
+- With Signals on, a payment that does not match its order is told to the channels you chose, once, and once more each time it comes back. No order number and no amount is sent.
+
 ## v13.133.0 - Maven, Gradle and .NET suites run in loki verify, and deleting an organisation works on Postgres
 
 ### Security

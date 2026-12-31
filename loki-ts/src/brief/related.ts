@@ -2,6 +2,7 @@
 // (committed files only, read with git), the contracts between the repositories of a workspace (knowledge/edges.ts) and the ticket texts. No model
 // call. New file: plan/orders.ts orders the parts of one request and knowledge/edges.ts reads repositories; neither compares tickets.
 // What is certain is used: the order is followed, an exact copy is not run twice. What is likely is only shown. A contradiction is a guess from the words, so it is shown and both run.
+import { escapeRegex } from "../util/regex_escape.ts";
 import { join } from "node:path";
 import { dependencyEvidence, type Edge, type RepoRef } from "../knowledge/edges.ts";
 import { workspaceOf } from "../plan/orders.ts";
@@ -26,7 +27,6 @@ export type Finding =
 
 const MAX_SUBJECTS = 16, MAX_HITS = 8, MAX_FILE_BYTES = 262_144;
 const clip = (s: string, n = 200): string => { const one = redactSecrets(s.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").replace(/[\x00-\x1f\x7f]+/g, " ")).replace(/\s+/g, " ").trim(); return one.length > n ? `${one.slice(0, n - 3)}...` : one; };
-const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // ---------- the ticket text ----------
 /** The ticket's own lines: fenced blocks and quoted lines are examples or someone else's words, and HTML comments are not seen on the tracker. */
@@ -52,7 +52,7 @@ function subjectsOf(lines: readonly string[]): Map<string, { quoted: boolean }> 
 }
 
 const FILLER = "(?:(?:a|an|the|this|new|our|existing)\\s+){0,2}(?:(?!(?:to|in|for|on|from|of|into|with)\\b)[\\w-]+\\s+)?";
-const governs = (verbs: string, subject: string): RegExp => new RegExp(`\\b(?:${verbs})\\s+${FILLER}\`?${esc(subject)}(?:\\(\\))?(?![\\w/-]|\\.\\w)`, "i");
+const governs = (verbs: string, subject: string): RegExp => new RegExp(`\\b(?:${verbs})\\s+${FILLER}\`?${escapeRegex(subject)}(?:\\(\\))?(?![\\w/-]|\\.\\w)`, "i");
 const CREATE = "add|adds|adding|create|creates|introduce|introduces|implement|implements|expose|exposes|define|defines|new";
 const KEEP = `${CREATE}|enable|enables|keep|keeps|show|shows|require|requires|allow|allows|restore|restores`;
 const DROP = "remove|removes|delete|deletes|disable|disables|drop|drops|hide|hides|forbid|forbids|deprecate|deprecates";
@@ -70,7 +70,7 @@ const UNIT_MS: Record<string, number> = { ms: 1, s: 1000, sec: 1000, secs: 1000,
 function valueFor(sentence: string, subject: string): string | null {
   const asks = /\b(?:set|sets|change|changes|raise|lower|increase|decrease|reduce|bump|make)\b/i.test(sentence);
   const link = asks ? "(?:\\bto\\b|=|\\bshould be\\b|\\bmust be\\b)" : "(?:=|\\bshould be\\b|\\bmust be\\b|\\bdefaults? to\\b)";
-  const m = new RegExp(`${esc(subject)}(?![\\w])[^\\n]{0,40}?${link}\\s*[\`"']?(-?\\d+(?:\\.\\d+)?(?:\\s*(?:ms|secs?|seconds?|mins?|minutes?|hours?|days?|[smh]|KB|MB|GB)\\b|\\s*%)?|true\\b|false\\b|on\\b|off\\b)`, "i").exec(sentence);
+  const m = new RegExp(`${escapeRegex(subject)}(?![\\w])[^\\n]{0,40}?${link}\\s*[\`"']?(-?\\d+(?:\\.\\d+)?(?:\\s*(?:ms|secs?|seconds?|mins?|minutes?|hours?|days?|[smh]|KB|MB|GB)\\b|\\s*%)?|true\\b|false\\b|on\\b|off\\b)`, "i").exec(sentence);
   if (!m) return null;
   const v = m[1]!.toLowerCase().replace(/\s+/g, ""), n = /^(-?[\d.]+)([a-z]+)$/.exec(v);
   return n && UNIT_MS[n[2]!] !== undefined ? `${Number(n[1]) * UNIT_MS[n[2]!]!}ms` : v;

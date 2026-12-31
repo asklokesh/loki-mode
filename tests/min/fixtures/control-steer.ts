@@ -339,10 +339,10 @@ function farRun(events: [string, string | null][]) {
   mkdirSync(dir, { recursive: true });
   const { db } = openDb(join(dir, "control.db"));
   const send = (seq: number, type: string, stage: string | null, data: Record<string, unknown> = {}) => eq(ingest(db, { source: "far", run_id: run, events: [env(run, seq, type, stage, data)] }).status, 200, "ingest");
-  send(0, "run.started", null, { task_source: "text", change_id: "c1" });
+  send(0, "run.started", null, { task_source: "text", change_id: `chg-${run}` }); // the item's change id, which its worker hands the run
   events.forEach(([t, s], i) => send(i + 1, t, s));
   const at = new Date().toISOString();
-  db.$client.query("insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at) values ('q1', 'start', 'acme/api', 'acme/api#1', '{}', 'c1', null, 'leased', 0, 1, 3, ?, ?)").run(at, at);
+  db.$client.query("insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at) values ('q1', 'start', 'acme/api', 'acme/api#1', '{}', ?, null, 'leased', 0, 1, 3, ?, ?)").run(`chg-${run}`, at, at);
   const app = mkApp(db, dir, { queue: true });
   const path = (x = "steer") => `/v1/runs/far/${run}/${x}`;
   const count = (q: string) => (db.$client.query(q).get() as { n: number }).n;

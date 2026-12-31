@@ -1,13 +1,16 @@
 // The service record: for each deploy target, who owns it, what it may cost and what it costs now, its availability target, its recovery plan, its
 // review date, from the repository's own policy file, and the last reading of each declared number from this machine's ship record. serviceReviewNeeds gives the Needs you card for a review that is due. Nothing here writes anywhere.
 // New file: routes/service.ts is the Hub's own service and no module answers for the services an organisation runs.
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
 import { recordDir } from "../../../../loki-ts/src/util/repo_record.ts";
 import { healthUrl, installedUrl, liveUrl } from "../../../../loki-ts/src/ship/after_deploy.ts";
 import { linesFor } from "../../../../loki-ts/src/ship/environments.ts";
 import { readShip, standings } from "../../../../loki-ts/src/ship/ledger.ts";
 import { keptReadings, numberSource, seriesOf } from "../../../../loki-ts/src/ship/watched_numbers.ts";
-import { productionPolicy, serviceReading, type ServiceReading, type ServiceSpec, type TargetSpec } from "../../../../loki-ts/src/ship/targets.ts";
+import { policyRoot, productionPolicy, serviceReading, type ServiceReading, type ServiceSpec, type TargetSpec } from "../../../../loki-ts/src/ship/targets.ts";
 import { tenantOf } from "../db/tenancy.ts";
 import type { Db } from "../db/migrate.ts";
 import type { Actor } from "./actor.ts";
@@ -49,8 +52,23 @@ export function reposSeen<R extends Repo>(db: Db, repos: readonly R[], reader: A
   });
 }
 
+// A warm read starts no program: the policy engine asks git where a checkout's policy lives, so its answer is kept until a file it reads changes.
+const roots = new Map<string, { mark: string; root: string }>(), read = new Map<string, { mark: string; targets: TargetSpec[] | null }>();
+const stampOf = (file: string): string => { try { const s = statSync(file); return s.isDirectory() ? `d${s.ino}` : `${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}`; } catch { return ""; } };
 function targetsOf(dir: string): TargetSpec[] | null {
-  try { return productionPolicy(dir).targets; } catch { return null; }
+  try {
+    const git = stampOf(join(dir, ".git"));
+    let at = roots.get(dir);
+    if (at?.mark !== git) roots.set(dir, at = { mark: git, root: policyRoot(dir) });
+    const folders = [join(dir, ".loki"), join(at.root, ".loki"), process.env["LOKI_DATA_DIR"] || join(homedir(), ".loki")];
+    const mark = [at.root, ...folders.flatMap((f) => ["policies.json", "policies.yaml"].map((n) => `${f}:${stampOf(join(f, n))}`))].join("|");
+    const held = read.get(dir);
+    if (held?.mark === mark) return held.targets;
+    let targets: TargetSpec[] | null;
+    try { targets = productionPolicy(dir).targets; } catch { targets = null; }
+    read.set(dir, { mark, targets });
+    return targets;
+  } catch { return null; }
 }
 
 /** The address without its query, which may hold a key. */

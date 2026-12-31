@@ -333,11 +333,13 @@ await leg("P7 only this machine's owner: every goal route refuses another machin
   const t = mk(), declared = (auth.ROUTE_SCOPES as [string, string, string][]).filter(([, x]) => x.startsWith("/v1/programs"));
   const mounted = (app: App) => (app.app.routes as { method: string; path: string }[]).filter(x => x.path.startsWith("/v1/programs"))
     .map(x => `${x.method} ${x.path}`).sort();
-  const writers = declared.filter(([, path]) => /\/(plan-delivery|recovery|rehearse|observation|local-correction|regression-example)$/.test(path));
-  const regular = declared.filter(x => !writers.includes(x)), routes = regular.filter(([, path]) => !path.startsWith("/v1/programs/assignments"));
+  const writers = declared.filter(([, path]) => /\/(plan-delivery|rehearse|observation|local-correction|regression-example)$/.test(path));
+  // production recovery is mounted with the writer routes; people with a sign-in decide it, so it is scoped and not the owner's alone
+  const recovery = declared.filter(([, path]) => path.endsWith("/recovery"));
+  eq(recovery.map(([m, , x]) => `${m} ${x}`), ["GET runs:read", "POST work:start"], "the recovery scopes");
+  const regular = declared.filter(x => !writers.includes(x) && !recovery.includes(x)), routes = regular.filter(([, path]) => !path.startsWith("/v1/programs/assignments"));
   eq(mounted(t), regular.map(([m, x]) => `${m} ${x}`).sort(), "writer delivery is absent on an ordinary Hub");
-  ok(routes.length === 9 && regular.length === 15 && writers.length === 7, "every current goal route is listed");
-  eq(declared.filter(x => x[2] !== "machine"), [["GET", "/v1/programs/:id/recovery", "runs:read"], ["POST", "/v1/programs/:id/recovery", "work:start"]], "every goal route is the owner's but the recovery pair, which a signed-in administrator uses too");
+  ok(routes.length === 9 && regular.length === 15 && writers.length === 5 && declared.every(x => recovery.includes(x) || x[2] === "machine"), "every current goal route is the owner's");
   const before = onDisk(p), far = asked().length;
   for (const [m, x] of routes) {
     const at = x.replace(":id", p.id), body = { text: "hello", run_id: "e10-a3" };
@@ -349,12 +351,7 @@ await leg("P7 only this machine's owner: every goal route refuses another machin
   const open = mk({ loopback: false, token: "owner-secret" }); for (const [m, x] of declared) eq((await call(open, m, x.replace(":id", p.id), { tok: "owner-secret", peer: "10.0.0.7" })).status, 404, `${m} ${x} on an open Hub`);
   const tn = mk({ tenancy: true, queue: true, token: "owner-secret" }); ten.createOrg(tn.db, { id: "acme", name: "Acme" }); ten.createUser(tn.db, { id: "ada" }); ten.setMembership(tn.db, { orgId: "acme", userId: "ada", role: "admin" });
   eq(mounted(tn), declared.map(([m, x]) => `${m} ${x}`).sort(), "every owner, assignment and writer route is declared");
-  const tok = ten.createToken(tn.db, { orgId: "acme", name: "ada", userId: "ada" }).token; for (const [m, x] of declared) {
-    const r = await call(tn, m, x.replace(":id", p.id), { tok });
-    // the recovery pair takes a person's scopes, so its own handler refuses a token there: nothing is read of an unfinished goal, and no decision is named
-    if (x.endsWith("/recovery")) eq([r.status, r.json.code], [m === "GET" ? 409 : 400, "production_recovery_unavailable"], `${m} ${x} with an API token`);
-    else eq(r.json.code, "scope_missing", `${m} ${x} with an API token`);
-  }
+  const tok = ten.createToken(tn.db, { orgId: "acme", name: "ada", userId: "ada" }).token; for (const [m, x] of declared) eq((await call(tn, m, x.replace(":id", p.id), { tok })).json.code, x.endsWith("/recovery") ? "production_recovery_unavailable" : "scope_missing", `${m} ${x} with an API token`);
   for (const [method, route] of declared.filter(x => !routes.includes(x))) {
     const path = route.replace(":id", p.id), owner = { tok: "owner-secret" };
     const denied = async (opts: Parameters<typeof call>[3]) => {
@@ -481,18 +478,24 @@ await leg("P6g the card of an overdue reading claims a miss only when the last v
   eq(card(1), ["A new outcome reading is due. The last one missed the target and no longer counts."], "missed: the card says so");
 });
 
+/** Records that a finished goal's last production reading, a met one, ended `ago` ms ago. */
+const saysReading = (d: string, p: Prog & { id: string }, ago: number): string => {
+  const goal_sha256 = p.rec.spec_sha256, h = (c: string) => c.repeat(64), ship = "ship-20261230T000001Z-bbbbbb", end = Date.now() - ago, at = (ms: number) => new Date(end + ms).toISOString();
+  const agreement = { goal_sha256, request_ref: "cut-errors", owner: "checkout", metric: "errors", baseline: 1, direction: "decrease", target: 0, window_seconds: 60,
+    observer: { public_key: h("e"), target: "web", environment: "production", min_samples: 1, max_age_s: 600 } };
+  const id = rg.outcomeId(rg.outcomeInput(agreement, goal_sha256));
+  says(d, p, { state: "finished", goal_sha256, ledger: { outcome: { ...agreement, id, observation: "stale",
+    measurement: { scope: "deployment", move: ship, target: "web", environment: "production", record: ship, value: 0, samples: 1, generation: 1, sha256: h("a"),
+      started_at: at(-60_000), ended_at: at(0), observed_at: at(0), expires_at: at(600_000), prior_misses: 0, expectation_sha256: id,
+      goal_sha256, composite_sha256: h("b"), release_sha256: h("c"), installation_sha256: h("d"), boundary_sha256: h("f") } } } });
+  return ship;
+};
+
 await leg("P6e Needs you holds one reading card for an overdue production reading and counts it; with an open miss the miss card alone", async () => {
   const W = await import(join(CP, "server/routes/work.ts"));
-  const d = folder("due/shop"), p = goalIn(d, "Cut order errors."), goal_sha256 = p.rec.spec_sha256; edit(p, { complete: true }); register([d]);
-  const agreement = { goal_sha256, request_ref: "cut-errors", owner: "checkout", metric: "errors", baseline: 1, direction: "decrease", target: 0, window_seconds: 60,
-    observer: { public_key: "e".repeat(64), target: "web", environment: "production", min_samples: 1, max_age_s: 600 } };
-  const h = (c: string) => c.repeat(64), ship = "ship-20261230T000001Z-bbbbbb";
+  const d = folder("due/shop"), p = goalIn(d, "Cut order errors."); edit(p, { complete: true }); register([d]);
   const read = async (ago: number) => {
-    const end = Date.now() - ago, at = (ms: number) => new Date(end + ms).toISOString();
-    says(d, p, { state: "finished", goal_sha256, ledger: { outcome: { ...agreement, id: rg.outcomeId(rg.outcomeInput(agreement, goal_sha256)), observation: "stale",
-      measurement: { scope: "deployment", move: ship, target: "web", environment: "production", record: ship, value: 0, samples: 1, generation: 1, sha256: h("a"),
-        started_at: at(-60_000), ended_at: at(0), observed_at: at(0), expires_at: at(600_000), prior_misses: 0, expectation_sha256: rg.outcomeId(rg.outcomeInput(agreement, goal_sha256)),
-        goal_sha256, composite_sha256: h("b"), release_sha256: h("c"), installation_sha256: h("d"), boundary_sha256: h("f") } } } });
+    const ship = saysReading(d, p, ago);
     const t = mk(), goals = await call(t, "GET", "/v1/programs"), goal = goals.json.programs.find((g: any) => g.program_id === p.id);
     const needs = await call(t, "GET", `/v1/needs?repo=${encodeURIComponent(goal.repo)}`);
     t.close();
@@ -502,7 +505,7 @@ await leg("P6e Needs you holds one reading card for an overdue production readin
   const fresh = await read(30_000), due = await read(7_200_000);
   eq(fresh.cards, [], "a reading that still counts asks nothing");
   eq([fresh.count, due.cards, due.count], [0, [`goal:${p.id}:reading`], 1], "one reading card, counted by the badge");
-  const open = { ...due.goal, outcome_breach: { miss: ship, opened_at: "2026-12-30T00:00:01.000Z", environment: "production" } };
+  const ship = "ship-20261230T000001Z-bbbbbb", open = { ...due.goal, outcome_breach: { miss: ship, opened_at: "2026-12-30T00:00:01.000Z", environment: "production" } };
   eq(W.goalWaits(open).map((w: { id: string }) => w.id), [`goal:${p.id}:outcome`], "an open miss shows the miss card only");
 });
 
@@ -518,6 +521,9 @@ await leg("P6f the outcome collector runs only on the Hub of this machine, says 
     const away = mk({ loopback: false, token: "owner-secret" });
     eq(ticks.length, 0, "an app other machines reach runs no collector");
     away.close();
+    const far = createApp({ dbPath: join(T, "far-collector.db"), repoDir: d, loopbackOnly: true, far: { names: [], public_url: null } });
+    eq(ticks.length, 0, "the second app of a process, the one for other machines, runs no collector of its own");
+    far.close();
     const t = mk();
     eq(ticks.length, 1, "the app of this machine runs one");
     process.stdout.write = ((s: string) => { said.push(String(s)); return true; }) as typeof process.stdout.write;
@@ -529,13 +535,51 @@ await leg("P6f the outcome collector runs only on the Hub of this machine, says 
   } finally { globalThis.setInterval = realSet; globalThis.clearInterval = realClear; process.stdout.write = write; rmSync(file, { force: true }); }
 });
 
+await leg("P6h two repositories with one goal id: a refusal stays on its own card and is logged for each, and goes with the file", async () => {
+  const { outcomeInbox } = await import(join(LK, "ship/program_deploy.ts"));
+  const two = ["twin-a/cart", "twin-b/cart"].map((path) => { const d = folder(path), p = goalIn(d, "Cut cart errors."); edit(p, { complete: true }); saysReading(d, p, 7_200_000); return { d, p, repo: path }; });
+  const [a, b] = two as [(typeof two)[0], (typeof two)[0]];
+  eq(a.p.id, b.p.id, "one goal id in both repositories");
+  register([a.d, b.d]);
+  const drop = (d: string) => { const file = outcomeInbox(d, a.p.id, process.env).path; mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 }); writeFileSync(file, "{}"); chmodSync(file, 0o620); return file; };
+  const realSet = globalThis.setInterval, write = process.stdout.write, ticks: (() => void)[] = [], said: string[] = [];
+  globalThis.setInterval = ((f: () => void, ms?: number) => { if (String(f).includes("collecting outcomes failed")) ticks.push(f); return realSet(f, ms); }) as typeof setInterval;
+  let t: App | undefined;
+  const why = async (checkout: string): Promise<string> => {
+    const goals = await call(t!, "GET", "/v1/programs"), repos = goals.json.programs.filter((g: any) => g.program_id === a.p.id).map((g: any) => g.repo as string);
+    const repo = repos.find((r: string) => r.endsWith(checkout));
+    ok(repo, `the goal of ${checkout} is listed: ${JSON.stringify(goals.json.programs.map((g: any) => [g.program_id, g.repo]))}`);
+    const needs = await call(t!, "GET", `/v1/needs?repo=${encodeURIComponent(repo)}`);
+    return JSON.stringify((needs.json.queue as { id: string }[]).filter((n) => n.id === `goal:${a.p.id}:reading`));
+  };
+  const pass = async () => { process.stdout.write = ((s: string) => { said.push(String(s)); return true; }) as typeof process.stdout.write; ticks[0]!(); await Bun.sleep(3000); process.stdout.write = write; };
+  const files: string[] = [];
+  try {
+    t = mk();
+    files.push(drop(a.d));
+    await pass();
+    const [mine, theirs] = [await why(a.repo), await why(b.repo)];
+    ok(mine.includes("The observer's last file was refused: Unsafe observation file."), `the refused repository says why: ${mine}`);
+    ok(theirs.includes("A new outcome reading is due.") && !theirs.includes("refused"), `the other repository's card has no refusal: ${theirs}`);
+    files.push(drop(b.d));
+    await pass();
+    eq(said.filter((s) => s.includes(`outcome of goal ${a.p.id}:`)).map((s) => s.slice(s.indexOf("(repository "))),
+      [`(repository ${a.repo})\n`, `(repository ${b.repo})\n`], "each repository's refused file is said once");
+    for (const file of files) rmSync(file);
+    await pass();
+    const gone = await why(a.repo);
+    ok(gone.includes("A new outcome reading is due.") && !gone.includes("refused"), `no file, no reason: ${gone}`);
+  } finally { globalThis.setInterval = realSet; process.stdout.write = write; t?.close(); for (const file of files) rmSync(file, { force: true }); }
+});
+
 await leg("P7m a production replacement needs a one-use permit digest in its boundary", async () => {
-  const { outcomeBoundary } = await import("../../../loki-ts/src/ship/business_outcome.ts"), { outcomeId, outcomeInput } = await import("../../../loki-ts/src/plan/record.ts");
-  const h = (c: string) => c.repeat(64), observer = { public_key: h("e"), target: "web", environment: "production", max_age_s: 3600, min_samples: 1 };
-  const agreement = { request_ref: "req-1", metric: "errors", baseline: 5, target: 0, direction: "decrease", window_seconds: 60, owner: "ann", goal_sha256: h("1"), observer } as any;
+  const { outcomeBoundary } = await import("../../../loki-ts/src/ship/business_outcome.ts"), { outcomeId } = rg;
+  const h = (c: string) => c.repeat(64), observer = { public_key: h("e"), max_age_s: 3600, min_samples: 1, target: "web", environment: "production" };
+  // the key order outcomeInput returns: the id is taken over the agreement as written
+  const agreement = { goal_sha256: h("1"), request_ref: "req-1", owner: "ann", metric: "errors", baseline: 5, direction: "decrease", target: 0, window_seconds: 60, observer } as any;
   const prior = { move: "ship-old", boundary_sha256: h("2"), installation_sha256: h("3"), composite_sha256: h("4"), release_sha256: h("5"), miss: "ship-miss",
     miss_sha256: h("6"), opened_at: "2026-01-01T00:00:00.000Z" };
-  const site = (predecessor: unknown) => ({ scope: "deployment", repository: "github.com/o/r", goal_sha256: h("1"), expectation_sha256: outcomeId(outcomeInput(agreement, h("1"))!),
+  const site = (predecessor: unknown) => ({ scope: "deployment", repository: "github.com/o/r", goal_sha256: h("1"), expectation_sha256: outcomeId(agreement),
     composite_sha256: h("7"), release_sha256: h("8"), installation_sha256: h("9"), move: "ship-new", target: "web", environment: "production",
     deployed_at: "2026-01-02T00:00:00.000Z", observer: h("e"), max_age_s: 3600, predecessor }) as any;
   let refused = "";
@@ -1076,7 +1120,7 @@ await leg("P10c machine owner reviews the exact workspace commits and cannot app
     eq([visible.status, visible.json.waiting, visible.json.workspace_approval], [200, true, roster], "the owner sees the actual signed-in workspace scope");
     ok(/^[a-f0-9]{64}$/.test(revision) && !visible.text.includes(home) && !visible.text.includes(peer),
       "the plan binds real checkouts without exposing local paths");
-    const outcome = { goal_sha256: link.goal_sha256, owner: "owner", request_ref: requestId, metric: "order_errors",
+    const outcome = { goal_sha256: link.goal_sha256, request_ref: requestId, owner: "owner", metric: "order_errors",
       baseline: 2, direction: "decrease", target: 0, window_seconds: 60 };
     const go = () => call(t, "POST", path, { tok: token, body: { go: true, revision, outcome } });
     const stale = async (why: string) => {
@@ -1102,7 +1146,7 @@ await leg("P10c machine owner reviews the exact workspace commits and cannot app
     await stale("a stored subset cannot authorize two repositories");
     edit(p, { workspace_approval: roster });
     eq((await read()).json.revision, revision, "restoring exactly the original workspace restores the reviewed revision");
-    const accepted = await go(), outcomeId = rg.outcomeId(rg.outcomeInput(outcome, link.goal_sha256));
+    const accepted = await go(), outcomeId = rg.outcomeId(outcome);
     eq([accepted.status, accepted.json.outcome_id, onDisk(p).answers.length], [200, outcomeId, 1], "one owner approval binds the exact agreement");
     git(peer, "update-ref", "refs/heads/" + branch, client.base_sha, client.start_sha);
     eq((await go()).status, 409, "a moved peer head prevents replay before the decision is consumed");

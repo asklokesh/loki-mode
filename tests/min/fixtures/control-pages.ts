@@ -262,12 +262,12 @@ await leg("949 rounds: a run with two rounds and one escalation shows who built 
   eq(rs.map((r: any) => [r.n, r.model, r.sent_back, r.withheld, r.moves.length, r.usd, r.unpriced]), [[1, "small-model", [], 0, 0, 1.25, 0], [2, "strong-model", [{ name: "vitest:tests/total.test.ts", count: 2 }], 2, 1, 0.8, 1]], "the two rounds");
   eq(roundTotal(rs), { usd: 2.05, unpriced: 1, sessions: 4 }, "in total");
   const d = finished();
-  const html = draw(RunPage, { r: d, d, err: null, section: "rounds", back: null, onGone: () => undefined, events: TWO_ROUNDS });
+  const html = draw(RunPage, { r: d, d, err: null, section: "rounds", onGone: () => undefined, events: TWO_ROUNDS });
   const t = text(html);
   ok(/<button[^>]*aria-expanded="true"[^>]*>(?:(?!<\/button>).)*Rounds/.test(html), "the old address of Rounds opens it");
   for (const w of ["Why it took what it took Work went back to the builder once. It changed models once.", "Built with claude-code 2.1.0", "Model small-model", "Built at not recorded", "Label rules not recorded", "Spent $2.05 and 1 session not measured", "Round 1: the build $1.25", "Then: moved to a stronger model. The same test failed twice.", "Round 2: sent back to the builder $0.80 and 1 session not measured", "Changed model from small-model to strong-model. The same test failed twice. A model decided this.", "vitest:tests/total.test.ts (2 times)", "2 independent checks did not pass.", "Then: stopped working on it. Nothing in this run can fix it. Loki's own rule decided this."]) ok(t.includes(w), `missing: ${w} in ${t.slice(t.indexOf("Why it took"))}`);
   for (const no of ["SAMPLE-A", "SAMPLE-B", "pay.test.ts", "tests/wall"]) ok(!html.includes(no), `the page shows ${no}`);
-  const named = finished({ endpoint: "api.example.test", label_version: "2" }), nt = text(draw(RunPage, { r: named, d: named, err: null, section: "rounds", back: null, onGone: () => undefined, events: TWO_ROUNDS }));
+  const named = finished({ endpoint: "api.example.test", label_version: "2" }), nt = text(draw(RunPage, { r: named, d: named, err: null, section: "rounds", onGone: () => undefined, events: TWO_ROUNDS }));
   for (const w of ["Built at api.example.test", "Label rules 2"]) ok(nt.includes(w), `missing: ${w}`);
 });
 await leg("949: an older run with one round says so; a run whose events name no round has no Rounds tab; a round that started and handed nothing back is not one", async () => {
@@ -278,7 +278,7 @@ await leg("949: an older run with one round says so; a run whose events name no 
   eq(roundsOf([ev(0, "run.started")]), [], "nothing built");
   const { RunPage } = await view("WorkDetail.tsx");
   const d = finished();
-  ok(!text(draw(RunPage, { r: d, d, err: null, section: "rounds", back: null, onGone: () => undefined, events: null })).includes("Rounds"), "a tab with nothing in it");
+  ok(!text(draw(RunPage, { r: d, d, err: null, section: "rounds", onGone: () => undefined, events: null })).includes("Rounds"), "a tab with nothing in it");
 });
 
 await leg("949 long run: a run of many hours keeps its first round, its dollars and its sealed tests; the oldest heartbeats go first, and a blind test is known by its name as well", async () => {
@@ -327,7 +327,7 @@ await leg("spec acceptance: the Hub, live console and pull request retain the so
     await h.ship("src-p", id, [{ type: "run.started", data: { task_source: "text" } }, ...events]);
     const d = (await h.ask("GET", `/v1/runs/src-p/${id}`)).json;
     eq(d.acceptance_source, "spec", id);
-    const page = text(draw(RunPage, { r: d, d, err: null, section: "promised", back: null, onGone: () => undefined, events: [] }));
+    const page = text(draw(RunPage, { r: d, d, err: null, section: "promised", onGone: () => undefined, events: [] }));
     ok(page.includes(from) && page.includes(line), `Hub: ${id}`);
     const con = new LiveConsole({ hookStd: false, stdin: null, write: () => {} });
     for (const event of events) con.onEvent(event);
@@ -545,7 +545,7 @@ await leg("1016 words: a deploy command that ends with an exit code and speaks o
 // Plant: drop the unconfirmed() line from wordOf, or put "Failed" back for an unknown standing in cellOf.
 await leg("an unknown move reads as unknown and a withdrawn one as not started", async () => {
   const { DeploysView } = await view("Deploys.tsx");
-  const on = { tab: "now", repos: null, cards: null, err: null, onRetry: () => undefined };
+  const on = { tab: "now", repos: null, err: null, onRetry: () => undefined };
   const now = { target: "web", environment: "production", commit: "a".repeat(40), state: "unknown", healthy: true, url: null, at: "2026-12-20T10:00:00Z", verified: true, rehearsal: false, database: null, deploy: "ship-u" };
   const line = (id: string, kind: string, data: Record<string, unknown>) => ({ id, kind, at: "2026-12-20T10:00:00Z", target: "web", environment: "production", commit: "1234567890", by: null, trusted: true, data });
   for (const [kind, data] of [["deploy", { end: "failed", now: { state: "unknown" } }], ["deploy", { end: "held", now: { state: "unknown" } }], ["rollback", { end: "held", now: { state: "unknown" } }]] as const) {
@@ -559,7 +559,7 @@ await leg("an unknown move reads as unknown and a withdrawn one as not started",
 });
 await leg("1016 history: a deploy and a rollback are listed under their environment with their checks, statement and what is there now; an unsigned line says nothing relies on it", async () => {
   const { DeploysView, incidentReadback, originalIncidentDeployment } = await view("Deploys.tsx");
-  const on = { tab: "now", repos: null, cards: null, err: null, onRetry: () => undefined };
+  const on = { tab: "now", repos: null, err: null, onRetry: () => undefined };
   const checks = (o: Record<string, unknown> = {}) => ({ health: { status: "healthy", url: "https://shop.example.com", note: "answered 200" }, scripts: [{ script: "checks/pay.sh", ok: true, note: "passed" }], errors: { state: "watched", note: "0 new errors in 300 seconds (2 allowed)" }, ...o });
   const line = (id: string, kind: string, data: Record<string, unknown>, o: Record<string, unknown> = {}) => ({ id, kind, at: "2026-12-20T10:00:00Z", target: "web", environment: "production", commit: "1234567890", by: null, trusted: true, data, ...o });
   const history = [
@@ -658,7 +658,7 @@ await leg("1016 scorecard: Montrics, where the scorecard is since 13.8.0, shows 
     const f = { now: "2026-12-21T12:00:00.000Z", pieces, deploys: [], read_at: { runs: "2026-12-21T12:00:00.000Z", prs: null }, late: [], removed_runs: 0 }, fig = (id: string) => figure(id, f, {}, p, () => `/v1/montrics/rows?measure=${id}`);
     const page = { period: p, before: p, days: 51, scope: {}, tz: "UTC", read_at: f.read_at, late: [], say: "", six: SIX.map(fig), cost_per_delivered: costPerDelivered(f, {}, p), cost_per_kept: "Not enough yet", activity: { sessions: fig("sessions"), pieces: pieces.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: 1, people: 0 },
       weeks: weeks(f, {}), causes: [], waits: [], deploys: { made: fig("deploys"), taken_back: fig("rollbacks"), held: fig("deploys_held") }, time_buckets: [], removed: null, check: { checked_at: null, differences: null, say: "" }, filters: { orgs: [], teams: [], repos: [] }, people_names: false, definitions: [] };
-    return { t: text(draw(MontricsView, { page, cost, asked: askedOf({}), q: questionOf(askedOf({})), onOpen: () => undefined, onBy: () => undefined, onFilter: () => undefined, said: null, share: () => undefined, csv: () => undefined })), f };
+    return { t: text(draw(MontricsView, { page, cost, asked: askedOf({}), q: questionOf(askedOf({})), here: {}, onOpen: () => undefined, onFilter: () => undefined, said: null, share: () => undefined, csv: () => undefined })), f };
   };
   // the cost tile is read apart from the page: every attempt is in it, and a price that is missing keeps the whole cost unsaid
   const { t } = draws([piece("a", true, 2), piece("b", true, 2), piece("c", false, 5)], { accepted: 2, tries: 3, per_accepted_usd: null, known_usd: 0, missing: 3, stages: [{ stage: "build", known_usd: 0, missing: 3 }] });

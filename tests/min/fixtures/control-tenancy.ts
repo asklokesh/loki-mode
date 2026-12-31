@@ -21,7 +21,7 @@ import "./home-guard.ts";
 // Review 3 (lead decision): scoped ingest was removed, so P9, P19, P20 and the review-2 source-claim plants targeted code that no longer
 //   exists. Planted (run 2026-12-09, all red): P25 auth.ts: POST /v1/ingest back to runs:write; P26 db/tenancy.ts: ingest back in SCOPES;
 //   P27 app.ts: the answer guard without the local-repository check.
-import { closeSync, cpSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
@@ -2589,16 +2589,17 @@ await leg("every /v1 route this server registers declares a scope (ROUTE_SCOPES)
   eq([["POST", "/v1/sessions"], ["GET", "/v1/share"], ["PUT", "/v1/share"], ["POST", "/v1/share/link"], ["POST", "/v1/jobs"], ["GET", "/v1/open/asks"], ["POST", "/v1/open/asks/x"]].map(([m, p]) => auth.requiredScope(m, p)), Array(7).fill("machine"), "the owner's alone on a loopback Hub");
   eq([auth.requiredScope("GET", "/v1/open/asks", true), auth.requiredScope("POST", "/v1/open/asks/x", true), auth.requiredScope("PUT", "/v1/connections/a/b/key"), auth.requiredScope("DELETE", "/v1/connections/a/b/key")], ["org:read", "org:read", "org:admin", "org:admin"], "a person answers on a shared Hub; keys are an admin's");
 });
-await leg("routes declared for the owner alone open nothing to a token, and the journey links and customer effect routes answer the owner (plant: a row given org:admin or runs:read; journeyLinks or customerEffect left out of routeModules)", async () => {
+await leg("routes declared for the owner alone open nothing to a token, and the journey links and customer effect reads are open to a reader of runs (plant: a row given org:admin or runs:read; journeyLinks or customerEffect left out of routeModules)", async () => {
   const rows = [["POST", "/v1/learning/lessons/c-1/replay"], ["POST", "/v1/learning/lessons/c-1/keep"], ["PUT", "/v1/montrics/cost-limit"], ["DELETE", "/v1/montrics/cost-limit"], ["GET", "/v1/holes/drift"],
     ["GET", "/v1/goals/g/challenges"], ["POST", "/v1/goals/g/challenges"], ["POST", "/v1/goals/g/challenges/1/resolve"], ["POST", "/v1/goals/g/runbook-proposals/m/decide"],
-    ["GET", "/v1/journey-links"], ["POST", "/v1/journey-links"], ["GET", "/v1/customer-effect"]] as const;
+    ["POST", "/v1/journey-links"]] as const;
   eq(rows.map(([m, p]) => auth.requiredScope(m, p)), Array(rows.length).fill("machine"), "scopes");
   const v = mk({ token: OWNER, tenancy: true }), k = tenants(v.db);
   for (const who of [k.ada, k.alice, k.vic]) for (const [m, p] of rows) eq((await call(v, m, p, { tok: who.token, body: m === "GET" ? undefined : {} })).status, 403, `${m} ${p}`);
   // Plant: routes/targets.ts offering can.set to whoever administers the organisation, while the write is the owner's alone.
   for (const who of [k.ada, k.alice, k.vic]) eq((await call(v, "GET", "/v1/montrics/cost-limit", { tok: who.token })).json.can?.set ?? false, false, "nobody is offered a limit the Hub refuses");
   eq((await call(v, "GET", "/v1/montrics/cost-limit", { tok: OWNER })).json.can.set, true, "the owner is offered it");
+  eq(["/v1/journey-links", "/v1/customer-effect"].map((p) => auth.requiredScope("GET", p)), ["runs:read", "runs:read"], "the two reads");
   eq((await call(v, "GET", "/v1/journey-links", { tok: OWNER })).json.code, "repo_required", "journey links are mounted");
   const effect = await call(v, "GET", "/v1/customer-effect", { tok: OWNER });
   eq([effect.status, effect.json.lines, effect.json.total], [200, [], 0], "customer effect is mounted");
@@ -3524,6 +3525,43 @@ await leg("disconnecting: a removed person's devices and chat link go, a removed
   const off = mk({ token: OWNER, tenancy: true }), none = await call(off, "POST", "/v1/queue/items/q-b/unhold", { tok: OWNER, body: {} });
   eq([none.status, none.json?.code], [404, "route_not_served"], "with the queue off the answer is still JSON with a reason");
   off.close();
+});
+
+await leg("disconnecting: the command the Organisations page shows, run as written, takes the repository out of the Hub's store and prints what stays", async () => {
+  const ui = join(ROOT, "packages/control-plane/ui");
+  const { Tenants } = await import(join(ui, "src/components/Admin.tsx"));
+  const { renderToStaticMarkup } = await import(join(ui, "node_modules/react-dom/server.js")), { createElement } = await import(join(ui, "node_modules/react/index.js"));
+  const html = renderToStaticMarkup(createElement(Tenants, { tenants: [{ id: "acme", name: "Acme", owner: false, people: 3, repos: ["acme/api"] }], onAdd: null, onRepo: null }));
+  const shown = [...html.matchAll(/<code>([^<]*)<\/code>/g)].map((m) => m[1]!.replace(/&lt;/g, "<").replace(/&gt;/g, ">")).find((c) => c.includes("--remove"));
+  ok(shown?.startsWith("loki control tenancy org repos <org> --remove owner/name"), `the page shows no removal command: ${shown}`);
+
+  const u = mk({ token: OWNER, tenancy: true, queue: true }), db = u.db, sq = db.$client, path = join(T, `app-${n}`, "control.db");
+  // the Hub's store as the person names it: the file, or on Postgres its address
+  const store = (globalThis as { lokiTestStore?: (p: string) => string }).lokiTestStore?.(path) ?? path;
+  tenants(db);
+  ten.addProjectRepos(db, { orgId: "acme", repos: ["acme/two"] });
+  const at = new Date().toISOString();
+  for (const [id, repo] of [["q-api", "acme/api"], ["q-two", "acme/two"]]) sq.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, created_at, updated_at, org_id) values (?, 'start', ?, ?, ?, ?, 'queued', ?, ?, 'acme')").run(id, repo, `${repo}#1`, JSON.stringify({ by: "vic" }), id, at, at);
+  const bin = join(T, "as-written"); mkdirSync(bin, { recursive: true });
+  symlinkSync(join(ROOT, "bin/loki"), join(bin, "loki"));
+  const { LOKI_CONTROL_DB: _inherited, ...bare } = process.env;
+  const typed = (repo: string, flag: boolean) => {
+    const command = shown!.replace("<org>", "acme").replace("owner/name", repo) + (flag ? ' --db "$STORE"' : "");
+    const r = Bun.spawnSync(["bash", "-c", command], { env: { ...bare, PATH: `${bin}:${bare.PATH}`, STORE: store, ...(flag ? {} : { LOKI_CONTROL_DB: store }) } });
+    return { code: r.exitCode, said: r.stdout.toString() + r.stderr.toString() };
+  };
+  const mistyped = Bun.spawnSync(["bash", "-c", `${shown!.replace("<org>", "acme").replace("owner/name", "acme/api")} --dry-run`], { env: { ...bare, PATH: `${bin}:${bare.PATH}`, LOKI_CONTROL_DB: store } });
+  eq(mistyped.exitCode, 2, `an option the command does not have is refused: ${mistyped.stdout}${mistyped.stderr}`);
+  ok(mistyped.stderr.toString().includes("unknown option --dry-run"), `the refusal names the option: ${mistyped.stderr}`);
+  eq(sq.query("select count(*) n from project_repos where repo in ('acme/api', 'acme/two')").get(), { n: 2 }, "a refused command removed nothing");
+  for (const [repo, flag] of [["acme/api", false], ["acme/two", true]] as const) {
+    const r = typed(repo, flag), how = flag ? "with --db" : "with LOKI_CONTROL_DB";
+    eq(r.code, 0, `${how}: ${r.said}`);
+    ok(r.said.includes("1 open item(s) for them are held"), `${how}, it does not print what stays: ${r.said}`);
+  }
+  eq(sq.query("select count(*) n from project_repos where repo in ('acme/api', 'acme/two')").get(), { n: 0 }, "both repositories left the Hub's own store");
+  eq(sq.query("select id, held_cause from queue_items order by id").all(), [{ id: "q-api", held_cause: "access_refused" }, { id: "q-two", held_cause: "access_refused" }], "their open work is held");
+  u.close();
 });
 
 await leg("a hold that stops a lease says when the lease was to end, a queued one does not, and both can still be released or cancelled", async () => {

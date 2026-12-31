@@ -114,13 +114,19 @@ export function ingest(db: Db, body: unknown, localOwnerStart = false): IngestRe
     const source = tx.insert(sources).values({ id: sourceId, firstSeen: now, lastSeen: now });
     if (tenancy === "absent") source.onConflictDoNothing({ target: sources.id }).run();
     else source.onConflictDoUpdate({ target: sources.id, set: { lastSeen: now } }).run();
+    // one look-up and one insert for the whole body (at most MAX_EVENTS), not two round trips for each event
+    const held = new Map(rows.length === 0 ? [] : tx.select({ seq: events.seq, sha: events.lineSha256 }).from(events)
+      .where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), inArray(events.seq, rows.map((x) => x.e.seq)))).all().map((r) => [r.seq, r.sha] as const));
+    const fresh: (typeof events.$inferInsert)[] = [];
     for (const { e, sha } of rows) {
-      const prior = tx.select({ sha: events.lineSha256 }).from(events)
-        .where(and(eq(events.sourceId, sourceId), eq(events.runId, runId), eq(events.seq, e.seq))).get();
-      if (prior) { if (prior.sha === sha) duplicate++; else conflict++; continue; }
-      tx.insert(events).values({ sourceId, runId, seq: e.seq, ts: e.ts, type: e.type, stage: e.stage, data: e.data, lineSha256: sha, receivedAt: now }).run();
-      accepted++;
+      // a number the same body named already counts as stored: the first one is kept
+      const prior = held.get(e.seq);
+      if (prior !== undefined) { if (prior === sha) duplicate++; else conflict++; continue; }
+      held.set(e.seq, sha);
+      fresh.push({ sourceId, runId, seq: e.seq, ts: e.ts, type: e.type, stage: e.stage, data: e.data, lineSha256: sha, receivedAt: now });
     }
+    if (fresh.length > 0) tx.insert(events).values(fresh).run();
+    accepted = fresh.length;
     if (accepted > 0 && !queue) rebuildRun(tx as unknown as Db, sourceId, runId, tenancy);
     if (conflict > 0) tx.update(runs).set({ conflict: 1 }).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).run();
   });

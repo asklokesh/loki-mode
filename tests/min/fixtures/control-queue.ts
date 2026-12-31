@@ -3151,24 +3151,20 @@ fi
       pauseAfter = point;
       const rc = await run();
       eq([rc, interruptedAt, finishCalls], [130, point, 0], "lost CLI and Hub before finish at " + point);
-      // The Hub stopped between the round's hold and its wait record. The record is taken out while that Hub is stopping: a running Hub on Postgres
-      // that sees rows it has read disappear stops everything, as after a failover to a copy that was behind (db/pg.ts stopBehind).
-      const waits = () => db.query("select id,detail from actions where target=? and kind='goal.plan_wait' order by id").all(item) as { id: number; detail: string }[];
-      const written = point === "round-two" ? waits() : [];
-      if (point === "round-two") {
-        eq(written.length, 2, "one wait for each round");
-        db.query("delete from actions where id=?").run(written[1]!.id);
-      }
       hub.close();
       hub = openOwner();
       db = hub.db.$client;
       interrupt = new AbortController();
       if (point === "round-two") {
-        // Only the exact held plan writes the record again.
+        // The Hub stopped between the round's hold and its wait record. Only the exact held plan writes it again.
+        const waits = () => db.query("select id,detail from actions where target=? and kind='goal.plan_wait' order by id").all(item) as { id: number; detail: string }[];
         const ask = () => call(hub, "POST", status, { tok: worker, body: {
           repo, lease_operation_id: digest(JSON.stringify(["loki.local-goal/1", "lease", repo, item])),
           finish_operation_id: digest(JSON.stringify(["loki.local-goal/1", "finish", repo, item])),
         } });
+        const written = waits();
+        eq(written.length, 2, "one wait for each round");
+        db.query("delete from actions where id=?").run(written[1]!.id);
         const markdown = join(d, ".loki", "milestones", key.slice(0, 16) + ".plan.md"), shownPlan = readFileSync(markdown);
         writeFileSync(markdown, "Replaced plan\n");
         try { eq([(await ask()).body.state, waits().length], ["reconcile", 1], "a changed held plan writes no wait"); }
@@ -3188,12 +3184,12 @@ fi
         // A later round is a newly reviewed revision with its own Go. One decision per assignment made this conflict.
         const { retainedGoalDecision } = await import(join(CP, "server/routes/programs.ts"));
         const { actorStore } = await import(join(CP, "server/actor.ts"));
-        const undo_planted_rounds = db instanceof PgDatabase ? queueProbe(db) : () => {}; // the file store has no such guard; its rows are deleted below
-        try {
         const first = db.query("select id,org_id,target,detail from actions where kind='goal.plan' and result='ok' and json_extract(detail,'$.item')=?")
           .get(item) as { id: number; org_id: string; target: string; detail: string };
         const prior = JSON.parse(first.detail), revision = digest("second round plan");
         const request = Q.retainedOwnerGoal(db, invocation).goal_request, outcome = prior.decision.outcome_id;
+        // Rolled back, never deleted: on Postgres a Hub that has read a row and then finds it gone takes the database to have gone back, and stops.
+        const undo_second_decision = queueProbe(db);
         db.query("insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,'owner','goal.plan',?,'ok',?)")
           .run(new Date().toISOString(), first.org_id, first.target, JSON.stringify({ ...prior, decision: { ...prior.decision, revision } }));
         const second = (db.query("select max(id) id from actions").get() as { id: number }).id;
@@ -3203,9 +3199,9 @@ fi
         const progress = actorStore.run({ kind: "owner", label: "owner" }, () => Q.goalAssignmentProgress(db, item)) as
           { phase?: string; plan_revision?: string } | undefined;
         eq([progress?.phase, progress?.plan_revision], ["approved", revision], "the latest decision is the one in force");
-        db.query("delete from actions where id=?").run(second);
+        undo_second_decision();
         // Round one runs, the resumed drive records a wait for round two, and only a new Go moves it on. Read from rows alone, as after a restart.
-        const before = (db.query("select max(id) id from actions").get() as { id: number }).id;
+        const undo_second_round = queueProbe(db);
         const saved = (kind: string) => db.query("select actor,detail from actions where target=? and kind=? order by id desc limit 1")
           .get(item, kind) as { actor: string; detail: string };
         // The id comes back from the insert itself: the Postgres store reports no lastInsertRowid.
@@ -3227,8 +3223,7 @@ fi
         write("owner", "goal.plan", first.target, "ok", prior);
         eq(read()?.phase, "reconcile", "an earlier revision cannot be approved a second time");
         eq(retainedGoalDecision(db, request, prior.decision.revision, outcome), null, "two decisions for one revision answer for neither");
-        db.query("delete from actions where id>?").run(before);
-        } finally { undo_planted_rounds(); }
+        undo_second_round();
       }
       if (twoRounds && point === "output") {
         // A third round, written as rows alone: the output is read from the last drive, however many rounds there were.
@@ -4127,7 +4122,7 @@ fi
             };
             const runOrderChild = (mode: "cancel" | "replay", exit: number) => {
               const child = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", join(ROOT, "tests/min/fixtures/writer-order.ts"), mode, orderDir], {
-                timeout: 10_000, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LOKI_WRITER_FIXTURE_CHILD: "1" }, // its home guard refuses a child with no HOME
+                timeout: 10_000, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LOKI_WRITER_FIXTURE_CHILD: "1" },
                 stdin: Buffer.from(JSON.stringify(identity)), stdout: "pipe", stderr: "pipe",
               });
               eq(child.exitCode, exit, "the isolated order process records its expected exit");
