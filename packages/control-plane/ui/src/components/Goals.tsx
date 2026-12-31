@@ -1124,8 +1124,6 @@ const StopDialog = lazy(() => import("./Runners").then((m) => ({ default: m.Stop
 function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => void } & Acts) {
   const [text, setText] = useState(""), [busy, setBusy] = useState(false), [asking, setAsking] = useState(false), [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
   const [stopping, setStopping] = useState(false), { mayStop } = useStops(0);
-  // the sentence of what a stop would leave, once read for the dialog that is open; kept with its goal, so another goal never shows it
-  const [leaves, setLeaves] = useState<{ of: string; say: string } | null>(null);
   const n = steerLength(text), over = n > STEER_MAX;
   const act = async (f: () => Promise<string | null>): Promise<void> => {
     setBusy(true); setMsg(null);
@@ -1136,10 +1134,9 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
       <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (text.trim() && !over && !busy) void act(async () => { const { applies } = await post(g, "steer", { text: text.trim() }); setText(""); onActed?.(); return `Sent. ${applies ?? "Read before the next round of parts."}`; }); }}>
         <TextArea label="Tell it something" kind="text" value={text} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two"
           error={over ? `That is ${n} characters. Shorten it to ${STEER_MAX} to send it.` : undefined} help="Read before the next round of parts." />
-        <div className="lk-line"><Button type="submit" disabled={busy || over || !text.trim()}>Send</Button><Button kind="harm" icon="pause" disabled={busy} onClick={() => { setMsg(null); setLeaves(null); setAsking(true); }}>Stop</Button>{mayStop && g.parts.some((q) => q.where) ? <Button kind="harm" icon="stop" disabled={busy} onClick={() => setStopping(true)}>Stop on every runner</Button> : null}</div>
+        <div className="lk-line"><Button type="submit" disabled={busy || over || !text.trim()}>Send</Button><Button kind="harm" icon="pause" disabled={busy} onClick={() => { setMsg(null); setAsking(true); }}>Stop</Button>{mayStop && g.parts.some((q) => q.where) ? <Button kind="harm" icon="stop" disabled={busy} onClick={() => setStopping(true)}>Stop on every runner</Button> : null}</div>
       </form>
-      {asking ? <StopEffects programId={g.program_id} repo={g.repo} onSay={(say) => setLeaves({ of: keyOf(g), say })} /> : null}
-      {asking ? <ConfirmDialog title="Stop this goal?" say={leaves?.of === keyOf(g) ? leaves.say : "No new part starts. A part that is running finishes its own work first."} verb="Stop the goal" busy={busy} onClose={() => setAsking(false)} onConfirm={() => void act(async () => { onStop((await post(g, "stop", {})).effect ?? ""); return null; })} /> : null}
+      {asking ? <ConfirmDialog title="Stop this goal?" say="No new part starts. A part that is running finishes its own work first." verb="Stop the goal" busy={busy} onClose={() => setAsking(false)} onConfirm={() => void act(async () => { onStop((await post(g, "stop", {})).effect ?? ""); return null; })}><StopEffects programId={g.program_id} repo={g.repo} /></ConfirmDialog> : null}
       {stopping ? <Suspense fallback={null}><StopDialog scope={{ kind: "goal", target: g.program_id, name: g.goal }} onClose={() => setStopping(false)} /></Suspense> : null}
       {msg ? <Told t={msg.t} bad={msg.bad} /> : null}
     </Sect>

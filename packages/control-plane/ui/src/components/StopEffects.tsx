@@ -24,8 +24,10 @@ export function StopEffectsView({ a }: { a: IfStopped | null | undefined }) {
       <ul>{a.what_stop_does.map((s) => <li key={s}>{s}</li>)}</ul>
       <h3>Work a stop would leave</h3>
       {a.effects.length ? <ul>{a.effects.map((p) => <li key={p.part}><b>{p.title}</b> in {p.repo ?? "an unknown repository"}: {p.say}. Branch: <span className="lk-mono">{p.branch ?? "unknown"}</span></li>)}</ul> : <p className="lk-f2">No part has work under way.</p>}
+      <p className="lk-f2">{a.effects_outside.say}</p>
       <h3>Parts that will not start</h3>
       {a.dependants.parts.length ? <ul>{a.dependants.parts.map((p) => <li key={p.part}><b>{p.title}</b>{p.waits_on.length ? `, waits on ${p.waits_on.map((w) => titles.get(w) ?? w).join(", ")}` : ", waits on no other part"}</li>)}</ul> : <p className="lk-f2">No planned part is left to start.</p>}
+      <p className="lk-f2">{a.dependants.other_goals.say}</p>
       <h3>Pull requests</h3>
       {a.pull_requests.length ? <ul>{a.pull_requests.map((p) => {
         const to = safeHttpsHref(p.url), name = p.repo ?? "an unknown repository";
@@ -44,14 +46,14 @@ export function StopEffectsView({ a }: { a: IfStopped | null | undefined }) {
   );
 }
 
-/** Reads once when it is drawn, and again for another goal. `onSay` gets the answer's sentence; it is not called when the read fails. */
-export function StopEffects({ programId, repo, onSay }: { programId: string; repo?: string; onSay?: (say: string) => void }) {
+/** Reads once when it is drawn, and again for another goal. */
+export function StopEffects({ programId, repo }: { programId: string; repo?: string }) {
   const key = `${programId} ${repo ?? ""}`;
   const [read, setRead] = useState<{ key: string; a: IfStopped | null } | null>(null);
   useEffect(() => {
     let on = true;
     getIfStopped(programId, repo).then(
-      (a) => { if (on) { setRead({ key, a }); onSay?.(a.say); } },
+      (a) => { if (on) setRead({ key, a }); },
       () => { if (on) setRead({ key, a: null }); });
     return () => { on = false; };
   }, [programId, repo]);

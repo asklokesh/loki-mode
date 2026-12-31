@@ -24,11 +24,11 @@ const money = (o: Record<string, unknown> = {}) => ({ cap_usd: 5, spent_usd: 1.5
 const answer = (o: Record<string, unknown> = {}) => ({
   program_id: "g1", complete: false, finished: false, stopped: false, say: "GOAL-SAY.", what_stop_does: ["DOES-ONE."],
   effects: [{ part: "a", title: "Part A", repo: "acme/api", state: "started", run_id: "r1", branch: "loki/a", say: "PART-SAY" }],
-  effects_outside: { state: "unknown", say: "outside" },
+  effects_outside: { state: "unknown", say: "OUTSIDE-SAY." },
   pull_requests: [{ repo: "acme/api", url: "https://github.com/acme/api/pull/7", draft: true }],
   queued: [{ item: "q-1", repo: "acme/api", state: "leased" }],
   dependants: { parts: [{ part: "b", title: "Part B", waits_on: ["a"] }], lines_open: [],
-    repositories: [{ of: "acme/api", state: "known", list: [{ repo: "acme/web", via: "VIA", possible: false }], say: "USERS-SAY." }], other_goals: { state: "unknown", say: "x" } },
+    repositories: [{ of: "acme/api", state: "known", list: [{ repo: "acme/web", via: "VIA", possible: false }], say: "USERS-SAY." }], other_goals: { state: "unknown", say: "OTHERS-SAY." } },
   money: money(), reversal: "not given", owner: "not given", ...o,
 });
 const empty = (o: Record<string, unknown> = {}) => answer({ effects: [], pull_requests: [], queued: [], dependants: { parts: [], lines_open: [], repositories: [], other_goals: { state: "unknown", say: "x" } }, ...o });
@@ -66,17 +66,17 @@ function mount() {
 const settle = async (done: () => boolean): Promise<void> => { for (let i = 0; i < 200 && !done(); i++) await new Promise((r) => setTimeout(r, 5)); };
 
 // Plants: drop the reject handler of the read (R1); drop the effects === null branch (N1); drop the finished branch (F1); drop the stopped line (S1); draw null money with usd (M1);
-// drop one empty-list line, or read a null queue as empty (E1); link p.url without safeHttpsHref (L1); call onSay or keep the old answer for another goal (W1); disable Stop on the read (D1).
+// drop one empty-list line, or read a null queue as empty (E1); link p.url without safeHttpsHref (L1); keep the old answer for another goal (W1); disable Stop on the read, or draw the list outside the dialog (D1).
 for (const [status, code] of [[403, "loopback_only"], [404, "goal_not_found"]] as const) {
-  await leg(`R1: a ${status} on the read is said as unread, and no sentence is handed to the dialog`, () => stubbed(() => reply(status, { error: "refused", code }), async (asked) => {
+  await leg(`R1: a ${status} on the read is said as unread`, () => stubbed(() => reply(status, { error: "refused", code }), async (asked) => {
     const failed = await getIfStopped(`g-${status}`, "acme/api").then(() => null, (e: { status?: number }) => e);
     ok(failed?.status === status, `the read did not fail with ${status}: ${JSON.stringify(failed)}`);
     ok(asked[0]?.endsWith(`/v1/programs/g-${status}/if-stopped?repo=acme%2Fapi`), "asked: " + asked[0]);
-    const render = mount(), said: string[] = [], props = { programId: `g-${status}-part`, onSay: (s: string) => said.push(s) };
+    const render = mount(), props = { programId: `g-${status}-part` };
     ok(render(props) === undefined, "it is not reading at first");
     let a: unknown;
     await settle(() => (a = render(props)) !== undefined);
-    ok(a === null && said.length === 0, `after the refusal: ${JSON.stringify(a)}, said ${said.join()}`);
+    ok(a === null, `after the refusal: ${JSON.stringify(a)}`);
     ok(draw(a).includes("What a stop would leave could not be read here."), draw(a));
   }));
 }
@@ -94,7 +94,7 @@ await leg("S1: a goal already stopped says so, and one at work does not", () => 
 });
 await leg("A1: the answer is drawn whole and in order", () => {
   const t = draw(answer());
-  const order = ["GOAL-SAY.", "DOES-ONE.", "Part A", "acme/api", "PART-SAY", "loki/a", "Part B", "waits on Part A", "Pull requests", "q-1", "leased", "USERS-SAY.", "acme/web", "VIA", "Spent: $1.50", "Still reserved: $2.00", "MONEY-SAY."];
+  const order = ["GOAL-SAY.", "DOES-ONE.", "Part A", "acme/api", "PART-SAY", "loki/a", "OUTSIDE-SAY.", "Part B", "waits on Part A", "OTHERS-SAY.", "Pull requests", "q-1", "leased", "USERS-SAY.", "acme/web", "VIA", "Spent: $1.50", "Still reserved: $2.00", "MONEY-SAY."];
   let at = 0;
   for (const w of order) { const i = t.indexOf(w, at); ok(i >= 0, `"${w}" is missing or out of order: ${t}`); at = i + w.length; }
 });
@@ -123,25 +123,27 @@ await leg("L1: only an https address without a sign-in in it is a link, and draf
 await leg("W1: a read slower than the click shows reading until it answers, and never another goal's answer", async () => {
   let release: (r: Response) => void = () => undefined;
   await stubbed(() => new Promise<Response>((r) => { release = r; }), async (asked) => {
-    const render = mount(), said: string[] = [], onSay = (s: string) => said.push(s), first = { programId: "g-slow", onSay };
+    const render = mount(), first = { programId: "g-slow" };
     ok(render(first) === undefined && draw(undefined).includes("Reading what a stop would leave"), "reading at first");
     await settle(() => asked.length > 0);
-    ok(render(first) === undefined && said.length === 0, "something was said before the answer");
+    ok(render(first) === undefined, "something was shown before the answer");
     release(reply(200, answer({ say: "LATE-SAY." })));
     let a: { say?: string } | undefined;
     await settle(() => (a = render(first) as typeof a) !== undefined);
-    ok(a?.say === "LATE-SAY." && said.join() === "LATE-SAY.", `answer ${a?.say}, said ${said.join()}`);
-    ok(render({ programId: "g-other", onSay }) === undefined, "the answer of one goal is shown for another");
+    ok(a?.say === "LATE-SAY.", `answer ${a?.say}`);
+    ok(render({ programId: "g-other" }) === undefined, "the answer of one goal is shown for another");
     await settle(() => asked.length > 1); // its own read is asked while fetch is still the stub
   });
 });
-await leg("D1 (source text): the read starts with the dialog, its sentence replaces the old one once read, and Stop never waits for it", () => {
+await leg("D1 (source text): the list is inside the dialog, the dialog keeps its warning, and Stop never waits for the read", () => {
   const src = readFileSync(join(ui, "src/components/Goals.tsx"), "utf8");
   const from = src.indexOf("function StepIn("), step = src.slice(from, src.indexOf("\n}\n", from));
-  ok(from >= 0 && /\{asking \? <StopEffects [^\n]*onSay=/.test(step), "the part is not drawn with the dialog");
-  const dialog = step.split("\n").find((l) => l.includes('<ConfirmDialog title="Stop this goal?"')) ?? "";
-  ok(dialog.includes('leaves.say : "No new part starts. A part that is running finishes its own work first."'), "the old sentence is not kept until the read: " + dialog);
-  ok(dialog.includes("busy={busy}") && !/disabled=|busy=\{[^}]*leaves/.test(dialog), "Stop waits for the read: " + dialog);
+  const open = step.indexOf('<ConfirmDialog title="Stop this goal?"'), dialog = step.slice(open, step.indexOf("</ConfirmDialog>", open));
+  ok(from >= 0 && open >= 0 && /<StopEffects programId=\{g\.program_id\} repo=\{g\.repo\} \/>/.test(dialog), "the list is not inside the dialog: " + dialog);
+  ok(dialog.includes('say="No new part starts. A part that is running finishes its own work first."'), "the warning is gone: " + dialog);
+  ok(dialog.includes("busy={busy}") && !/disabled=|busy=\{[^}]*read/.test(dialog), "Stop waits for the read: " + dialog);
+  const controls = readFileSync(join(ui, "src/components/Controls.tsx"), "utf8");
+  ok(/<p>\{say\}<\/p>\s*\{children\}/.test(controls), "the dialog does not draw what it is given");
 });
 
 console.log(out.join("\n"));
