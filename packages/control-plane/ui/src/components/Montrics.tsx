@@ -550,7 +550,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
         {nothing ? <><Empty title="No work activity in this period" action={<Button href="#work">See all work</Button>}>Choose a wider period or change the repository, team or organisation filter.</Empty>{company?.rows.length ? byGoal : null}</> : <>
           <Tiles>
             {delivered ? <Tile label="Delivered" value={delivered.text} href={rowsHref(delivered.rows)} change={delivered.change ?? undefined} /> : null}
-            {kept ? <Tile label={kept.name} state="said" value={kept.text} href={rowsHref(kept.rows)} change={kept.change ?? undefined} sample={[kept.note, page.scorecard ? "" : `Cost per such change: ${page.cost_per_kept}`].filter(Boolean).join(" · ")} /> : null}
+            {kept ? <Tile label={kept.name} state="said" value={kept.text} href={rowsHref(kept.rows)} change={kept.change ?? undefined} sample={[kept.note, `Cost per such change: ${page.cost_per_kept}`].filter(Boolean).join(" · ")} /> : null}
             {needs === undefined ? <Tile label="Needs you" state="loading" /> : needs === null || needCount === undefined ? <Tile label="Needs you" state="error" /> : <Tile label={q["org"] || q["team"] || q["repo"] || q["goal"] ? "Needs you, whole Hub" : "Needs you"} value={needCount} href={href.home()} sample={groups && groups.harm > 0 ? `${groups.harm} could cause harm` : undefined} />}
             {time ? <Tile label="Time to delivered" value={time.value === null && delivered?.n ? "Time not measured" : time.text}
               state={few(time) ? "few" : time.value === null ? "missing" : "value"} href={rowsHref(time.rows)}
