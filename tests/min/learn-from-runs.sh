@@ -1212,4 +1212,13 @@ mkdir -p "$T/home-held" "$T/held"
 res="$(HOME="$T/home-held" bun "$ROOT/tests/min/fixtures/contradicted-holds.ts" "$T/held" 2>&1)"
 [ "$(grep -c '^PASS ' <<<"$res")" = 3 ] && ! grep -q '^FAIL ' <<<"$res" && ok "contradicted holds: ranking follows the outside results, events give the receipt's kinds, a forged, swapped or broken record reads broken" || bad "contradicted holds: $res"
 
+# Connect many repositories at once (loki knowledge add on a company): the command's stand-in cases and the Hub routes behind it.
+mkdir -p "$T/connect-many/home" "$T/connect-hub/home"
+res="$(HOME="$T/connect-many/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/connect-many.ts" "$T/connect-many" 2>&1)"; rc=$?
+while IFS= read -r l; do case "$l" in OK\ *) ok "connect many: ${l#OK }" ;; NO\ *) bad "connect many: ${l#NO }" ;; esac; done <<< "$res"
+{ [ "$rc" = 0 ] && grep -q '^OK ' <<< "$res"; } || bad "connect many: the driver did not finish (rc $rc): $(tail -3 <<< "$res")"
+res="$(HOME="$T/connect-hub/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/connect-hub.ts" "$ROOT" "$T/connect-hub" 2>&1)"; rc=$?
+while IFS= read -r l; do case "$l" in PASS\ *) ok "connect on the Hub: ${l#PASS }" ;; FAIL\ *) bad "connect on the Hub: ${l#FAIL }" ;; esac; done <<< "$res"
+{ [ "$rc" = 0 ] && grep -q '^PASS ' <<< "$res"; } || bad "connect on the Hub: the driver did not finish (rc $rc): $(tail -3 <<< "$res")"
+
 finish
