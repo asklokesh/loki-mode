@@ -3078,11 +3078,12 @@ console.log(out.join("|"));' 2>&1)"
 RM5S="$(cd "$ROOT/loki-ts" && RD="$T/rm5s" bun -e '
 import { createSessionRunner } from "./src/engine10/session.ts";
 import { mkdirSync, writeFileSync } from "node:fs"; import { execSync } from "node:child_process"; import { join } from "node:path";
-const framesJs = `${process.env.RD}-frames.js`; writeFileSync(framesJs, `const f = require("fs"), w = () => f.writeFileSync(".loki/sessions/e10-running-" + process.env.LOKI_ITERATION + ".json", JSON.stringify({ running: { tool: "Bash", elapsed_s: 30, what: "npm test", at: Math.floor(Date.now() / 1000) * 1000 }, commands: [{ tool: "Bash", seconds: 120, what: "npm test" }] })); w(); setInterval(w, 100); setTimeout(() => process.exit(0), 5000);`);
+const framesJs = `${process.env.RD}-frames.js`; writeFileSync(framesJs, `const f = require("fs"), w = () => f.writeFileSync(".loki/sessions/e10-running-" + process.env.LOKI_ITERATION + ".json", JSON.stringify({ running: { tool: "Bash", elapsed_s: 30, what: "npm test", at: Math.floor(Date.now() / 1000) * 1000 }, commands: [{ tool: "Bash", seconds: 120, what: "npm test" }] })); w(); setInterval(w, 100); setTimeout(() => process.exit(0), 20000);`);
 const frames = `mkdir -p .loki/sessions; exec bun ${framesJs}`;
 // The hung session is one idle process, not `sleep` (which the hang judge knows to be waiting on purpose); the frames are written by the same idle process.
 const idle = (ms: number) => `exec bun -e "setTimeout(() => {}, ${ms})"`;
-const quiet = idle(5000);
+// Neither session ends by itself inside the row: a child that exits at 5 s of wall time can be gone, on a busy machine, before the watch has counted 2 s of silence.
+const quiet = idle(20000);
 const one = async (name: string, script: string, env: Record<string, string | undefined>) => {
   const d = `${process.env.RD}-${name}`; mkdirSync(join(d, ".loki"), { recursive: true }); execSync("git init -q", { cwd: d });
   for (const [k, v] of Object.entries(env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -3093,7 +3094,16 @@ const one = async (name: string, script: string, env: Record<string, string | un
 };
 const base = { LOKI_E10_STALL_S: "1", LOKI_E10_STALL_KILL_S: "2", LOKI_E10_HANG_WATCH_S: "1", LOKI_E10_HANG_SAMPLE_S: "0.25" };
 const hb = (r: Awaited<ReturnType<typeof one>>) => r.ev.filter((e) => e.type === "heartbeat").map((e) => e.data);
-const stall = (r: Awaited<ReturnType<typeof one>>) => r.ev.filter((e) => e.type === "session.stalled").map((e) => Math.floor(Number(e.data["idle_s"])));
+// One stall flag, never under 1 s of silence, and soon in looks of the watch itself: looks are 0.2 s apart or more, so the 6th reaches 1 s however busy the machine is,
+// while one late look may first read well past 1.
+const stall = (r: Awaited<ReturnType<typeof one>>) => r.ev.flatMap((e, i) => {
+  if (e.type !== "session.stalled") return [];
+  const n = r.ev.slice(0, i).filter((x) => x.type === "heartbeat").length, idle = Number(e.data["idle_s"]);
+  return [idle >= 1 && n <= 7 ? "1" : `look ${n} at ${idle.toFixed(2)}`];
+});
+// How soon the stop came, in looks of the watch itself and not in wall seconds (a loaded machine stretches both alike): heartbeats after the stall flag. About 5 reach the 2 s stop.
+const looks = (r: Awaited<ReturnType<typeof one>>) => { const at = r.ev.findIndex((e) => e.type === "session.stalled"); return at < 0 ? -1 : r.ev.slice(at + 1).filter((e) => e.type === "heartbeat").length; };
+const soon = (r: Awaited<ReturnType<typeof one>>) => looks(r) >= 0 && looks(r) <= 12;
 const out: string[] = [];
 const q = await one("q", quiet, base), f = await one("f", frames, base);
 // an earlier attempt under the same id left its log: this session, which writes none, reads nothing from it
@@ -3102,7 +3112,8 @@ const old = await one("old", "true", base);
 const strip = (d: Record<string, unknown>) => { const { elapsed_s: _e, ...rest } = d; return JSON.stringify(rest); };
 out.push(`quiet:${hb(q).every((d) => !("running" in d))}:${strip(hb(q)[0]!)}`);
 out.push(`frames:${hb(f).some((d) => (d["running"] as { tool?: string; what?: string } | undefined)?.tool === "Bash" && (d["running"] as { what?: string }).what === "npm test")}`);
-out.push(`stall:${q.res.killed}/${f.res.killed}:${stall(q).join(",")}/${stall(f).join(",")}:${q.res.durationS < 3.5}/${f.res.durationS < 3.5}`);
+out.push(`stall:${q.res.killed}/${f.res.killed}:${stall(q).join(",")}/${stall(f).join(",")}:${soon(q)}/${soon(f)}`);
+out.push(`looks:${looks(q)}/${looks(f)}`);
 out.push(`cmds:${JSON.stringify(f.ev.filter((e) => e.type === "session.commands").map((e) => e.data["commands"]))}:${q.ev.filter((e) => e.type === "session.commands").map((e) => e.data["total"]).join()}`);
 out.push(`old:${old.res.markers.alreadyDone}`);
 console.log(out.join("|"));' 2>&1)"
@@ -3118,9 +3129,9 @@ IFS='|' read -r -a RM5A <<<"$RM5P"; IFS='|' read -r -a RM5B <<<"$RM5S"
     && ok "RM5: the heartbeat line says what it waits on in plain words, and is the old line byte for byte when nothing runs" || bad "RM5 lines gave: ${RM5A[5]} / ${RM5A[6]} / ${RM5A[7]}"
 [ "${RM5B[0]}" = 'quiet:true:{"waiting_on":"implement","diff":{"files":0,"insertions":0,"deletions":0},"progress":"progressing"}' ] && [ "${RM5B[1]}" = "frames:true" ] \
     && ok "RM5: a session with no frame emits today's heartbeat (no running key); one with a fresh frame emits running with tool and what" || bad "RM5 heartbeat gave: ${RM5B[0]} ${RM5B[1]}"
-[ "${RM5B[2]}" = "stall:true/true:1/1:true/true" ] && ok "RM5: the stall flag and the silence stop fire at the same second with and without frames (a running tool never counts as output)" || bad "RM5 stall gave: ${RM5B[2]}"
-[ "${RM5B[3]}" = 'cmds:[[{"tool":"Bash","seconds":120,"what":"npm test"}]]:0' ] && ok "RM5: the session records its longest commands once at its end, and a total of 0 when it ran no command" || bad "RM5 commands event gave: ${RM5B[3]}"
-[ "${RM5B[4]}" = "old:null" ] && ok "a session does not read the log an earlier attempt left under its id" || bad "stale iteration log gave: ${RM5B[4]}"
+[ "${RM5B[2]}" = "stall:true/true:1/1:true/true" ] && ok "RM5: the stall flag and the silence stop fire at the same second with and without frames (a running tool never counts as output)" || bad "RM5 stall gave: ${RM5B[2]} (${RM5B[3]})"
+[ "${RM5B[4]}" = 'cmds:[[{"tool":"Bash","seconds":120,"what":"npm test"}]]:0' ] && ok "RM5: the session records its longest commands once at its end, and a total of 0 when it ran no command" || bad "RM5 commands event gave: ${RM5B[4]}"
+[ "${RM5B[5]}" = "old:null" ] && ok "a session does not read the log an earlier attempt left under its id" || bad "stale iteration log gave: ${RM5B[5]}"
 # A command that runs is not a stall. Edits that turn these red: watchdog.ts tick, drop the `working` return (first row); set lastChange = t under `working` (second row);
 # session.ts, stop passing `running !== null && treeOn && !idleFresh()` to tick (third row).
 WRK="$(cd "$ROOT/loki-ts" && bun -e '
