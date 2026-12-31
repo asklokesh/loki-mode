@@ -15,6 +15,7 @@ import { LocalLearningLink, ProductionLearning, protectedLearningPin, receiverLe
 import { GitHubCard } from "./GitHubCard";
 import { GoalAgreement } from "./Agreement";
 import { GoalChallenges } from "./GoalChallenges";
+import { StopEffects } from "./StopEffects";
 import type { Agreement as StartAgreement } from "../../../../../loki-ts/src/plan/agreement_standing";
 import { CloseWithoutReplay } from "./Home";
 import { RepoDoor } from "./AppDoor";
@@ -1136,7 +1137,7 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
           error={over ? `That is ${n} characters. Shorten it to ${STEER_MAX} to send it.` : undefined} help="Read before the next round of parts." />
         <div className="lk-line"><Button type="submit" disabled={busy || over || !text.trim()}>Send</Button><Button kind="harm" icon="pause" disabled={busy} onClick={() => { setMsg(null); setAsking(true); }}>Stop</Button>{mayStop && g.parts.some((q) => q.where) ? <Button kind="harm" icon="stop" disabled={busy} onClick={() => setStopping(true)}>Stop on every runner</Button> : null}</div>
       </form>
-      {asking ? <ConfirmDialog title="Stop this goal?" say="No new part starts. A part that is running finishes its own work first." verb="Stop the goal" busy={busy} onClose={() => setAsking(false)} onConfirm={() => void act(async () => { onStop((await post(g, "stop", {})).effect ?? ""); return null; })} /> : null}
+      {asking ? <ConfirmDialog title="Stop this goal?" say="No new part starts. A part that is running finishes its own work first." verb="Stop the goal" busy={busy} onClose={() => setAsking(false)} onConfirm={() => void act(async () => { onStop((await post(g, "stop", {})).effect ?? ""); return null; })}><StopEffects programId={g.program_id} repo={g.repo} /></ConfirmDialog> : null}
       {stopping ? <Suspense fallback={null}><StopDialog scope={{ kind: "goal", target: g.program_id, name: g.goal }} onClose={() => setStopping(false)} /></Suspense> : null}
       {msg ? <Told t={msg.t} bad={msg.bad} /> : null}
     </Sect>
