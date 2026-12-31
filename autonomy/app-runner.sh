@@ -504,7 +504,8 @@ _parse_listen_port() {
     # DB-connection and outbound-URL noise before any port extraction.
     local serving
     # A metrics endpoint answers HTTP too and is never the page a person previews.
-    serving=$(printf '%s\n' "$clean" | grep -iE "$_SERVING_KEYWORDS" | grep -ivE 'metrics|prometheus')
+    # Only a line about that endpoint is left out; one that names metrics in passing is still the app's.
+    serving=$(printf '%s\n' "$clean" | grep -iE "$_SERVING_KEYWORDS" | grep -ivE '(metrics|prometheus)([ _]+(server|endpoint|exporter))?[]):]* +(is +)?(listening|running|ready|started|serving|available|on|at)($| +[^/ ])')
 
     local candidate=""
     # 1) Explicit URL with a port: http://host:PORT  (most reliable).

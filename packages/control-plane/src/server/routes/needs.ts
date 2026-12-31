@@ -440,7 +440,8 @@ export function deliveryNeeds(ctx: RouteCtx): Need[] {
   // a named approver who may write runs but not start work gets the card their yes is taken from, and no other
   if (!may.act && (!may.write || as === null || held)) return alone;
   const cards = (deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || (tenantOf(ctx.db, d.repo) === a!.orgId && (a!.repos === null || a!.repos.includes(d.repo.toLowerCase())))).flatMap((d) => {
-    if (may.act) return otherHostCards(needsOfDelivery(d.repo, withRepairs(ctx.db, deliveryFor(d.view, may), d.repo, canStart(ctx.db.$client, !!ctx.queue)), as), d.other);
+    // a repair is recorded by owner/name alone, so a second host's card claims none
+    if (may.act) return otherHostCards(needsOfDelivery(d.repo, d.other ? deliveryFor(d.view, may) : withRepairs(ctx.db, deliveryFor(d.view, may), d.repo, canStart(ctx.db.$client, !!ctx.queue)), as), d.other);
     const view = deliveryFor(d.view, may);
     return otherHostCards(needsOfDelivery(d.repo, { ...view, batches: view.batches.filter((b) => b.approvers.includes(as!)) }, as).filter((n) => n.actions.some((x) => x.id === "put_batch_live")), d.other);
   });
