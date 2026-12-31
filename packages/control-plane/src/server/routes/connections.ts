@@ -357,7 +357,7 @@ export function mount(ctx: RouteCtx): void {
     if ((kind === "pr_opened" || kind === "finished") && have.found && ids.source_id && ids.run_id && org
       && (!a || a.kind === "owner" || (!!a.item && !!ctx.db.$client.query("select run_id from runs where source_id = ? and run_id = ? and started_by = ?").get(ids.source_id, ids.run_id, `queue:${a.item}`)))) {
       const url = (extra && obj(extra.webhook)?.pr_url) ?? lines.find(([name]) => name === "Pull request")?.[1];
-      await noteItems(ctx, { org, source_id: ids.source_id, run_id: ids.run_id, text: prOf(url, have.repo) ? `${notice.title}\n${String(url)}` : notice.title });
+      void noteItems(ctx, { org, source_id: ids.source_id, run_id: ids.run_id, text: prOf(url, have.repo) ? `${notice.title}\n${String(url)}` : notice.title });
     }
     return "records" in sent ? c.json({ records: sent.records }) : c.json({ error: sent.error, code: sent.code }, sent.status);
   });

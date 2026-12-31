@@ -28,7 +28,8 @@ function httpsUrl(v: unknown): URL | null {
     return u.protocol === "https:" && !u.username && !u.password && !/%2f|%5c/i.test(u.pathname) ? u : null;
   } catch { return null; }
 }
-const under = (link: URL, prefix: URL): boolean => link.origin === prefix.origin && link.pathname.startsWith(prefix.pathname);
+// whole path segments only: /acme does not start /acme-evil
+const under = (link: URL, prefix: URL): boolean => link.origin === prefix.origin && (link.pathname === prefix.pathname || link.pathname.startsWith(prefix.pathname.replace(/\/?$/, "/")));
 /** The stored uses of a server, or null when none is kept or it is not whole. */
 function usesOf(s: Server): (Uses & { url: URL }) | null {
   const u = json(s.uses) as Uses | null, url = httpsUrl(u?.prefix);
