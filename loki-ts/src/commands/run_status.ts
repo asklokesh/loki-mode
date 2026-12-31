@@ -14,7 +14,8 @@ import { liveRun, liveRuns, readRunControl, stopRunNow, writeRunControl, type Ru
 import { readAliveBeat, readRunPid, runOwnerAlive } from "../util/run_pid.ts";
 import { isRunId } from "./undo.ts";
 import { usedWithdrawn, withdrawnNote } from "../util/provenance.ts";
-import { recordDir, registeredCheckouts, repoId, runsOfFolders } from "../util/repo_record.ts";
+import { recordDir, registeredCheckouts, repoId, runsOfFolders, worktreeRuns } from "../util/repo_record.ts";
+import { runSource } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { cardWithIssueLines, INTENT_ANSWER_FILE, issueAcceptanceOf, renderIntent } from "../util/intent_card.ts";
 
 export const NO_RUN_HINT = "No Loki 10 runs here yet. Start one with: loki \"<task>\" or loki owner/repo#N";
@@ -323,6 +324,11 @@ export async function followRun(path: string, json: boolean, signal: AbortSignal
 
 /** The repository record's live runs of this repository in other folders (commands/status.ts otherFoldersLine), one line, or "" when none. */
 const otherFolders = async (repoDir: string): Promise<string> => { try { const l = (await import("./status.ts")).otherFoldersLine(repoDir); return l ? `${l}\n` : ""; } catch { return ""; } };
+/** The source the Hub holds this run under: a run's own worktree (also one that is gone) or a handover keeps another than this folder's, and a link under this folder's opens nothing. */
+function hubSource(repoDir: string, root: string, id: string, env: NodeJS.ProcessEnv): string {
+  const dir = join(root, id);
+  return (existsSync(join(dir, "events.jsonl")) ? worktreeRuns(repoDir, env).find((r) => r.dir === dir)?.source : undefined) ?? runSource(dir, repoDir);
+}
 export async function runModernStatus(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   if (argv.includes("--compare")) return compareStatus(argv, runsRoot(env, env.LOKI_E10_REPO_DIR ?? process.cwd()));
   if (argv.includes("--badge")) return (await import("./status.ts")).runStatus(["--badge"]);
@@ -362,10 +368,10 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
   if (!hit) {
     process.stdout.write(json
       ? `${JSON.stringify(withProg({ engine: "loki10", run_id: null, run_dir: null, ref: null, state: null, stage: null, elapsed_s: null, cost_usd: null, usd_so_far: null, usd_projected: null, outcome: null, pr_url: null, receipt_path: null, control_plane_url: cp, last_event_ago_s: null, last_event_seq: null, control_plane_run_url: null, hint: NO_RUN_HINT }))}\n`
-      : `${progText || `${NO_RUN_HINT}\n`}${cp ? `  Control Plane: ${cp}\n` : ""}${await otherFolders(repoDir)}`);
+      : `${progText || `${NO_RUN_HINT}\n`}${cp ? `  Control Plane: ${cp}\n` : ""}${[...runsOfFolders(knownFolders(env).map((p) => p.path).filter((p) => realDir(p) !== realDir(repoDir)), env).values()].some((l) => l.length) ? "Work in other folders of this machine: loki runs\n" : ""}${await otherFolders(repoDir)}`);
     return 0;
   }
-  const s: ModernStatus = { ...summarize(hit.id, hit.events, root, now), control_plane_url: cp, control_plane_run_url: controlRunLink(cp, repoDir, hit.id) };
+  const s: ModernStatus = { ...summarize(hit.id, hit.events, root, now), control_plane_url: cp, control_plane_run_url: controlRunLink(cp, repoDir, hit.id, hubSource(repoDir, root, hit.id, env)) };
   const result = runFinished(hit.events) && !runOwnerAlive(join(root, hit.id)) ? resultOfRun(join(root, hit.id), hit.id) : null; // how it ended, as every surface says it
   if (result && s.state !== "cancelled") s.outcome = result.label; // the events' verdict may have been lowered since: it is not repeated
   const next = json || result ? null : statusNextStep(repoDir, root, hit.id, hit.events); // SB-12: says what the next `loki start` will do with an interrupted or cancelled run
@@ -380,6 +386,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
     } catch { return []; }
   })();
   const withDeploys = deploys.length === 0 ? null : json ? { ...s, deploys: deploys.map((l) => l.trim()) } : `\n  Deploys:\n${deploys.map((l) => `  ${l}`).join("\n")}`;
+  const answered = json ? null : await answeredNote(env, join(root, hit.id), hit.id, result);
   const ck = json ? null : await (await import("./status.ts")).checkpointStatusLine(join(root, hit.id), env); // the run's newest checkpoint, when it has one
   // The agreement the run was started under, read from its folder so it is there after a restart. Shown when the request stated a term.
   const agreed = await (async (): Promise<{ terms: unknown; lines: string[] } | null> => {
@@ -389,9 +396,20 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
       return { terms: a, lines: (await import("../plan/record.ts")).agreementLines(a) };
     } catch { return null; }
   })();
-  process.stdout.write(json ? `${JSON.stringify(withProg({ ...((withDeploys ?? s) as object), ...(result ? { result } : {}), ...(agreed ? { agreement: agreed.terms } : {}) }))}\n` : `${progText}${render(s, result, result?.label === "UNCHECKED" ? [] : toProveOf(hit.events), decisionsOf(hit.events), result ? withdrawnNote(usedWithdrawn(repoDir, hit.id).length) : null)}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${ck ? `  ${ck}\n` : ""}${await otherFolders(repoDir)}`);
+  process.stdout.write(json ? `${JSON.stringify(withProg({ ...((withDeploys ?? s) as object), ...(result ? { result } : {}), ...(agreed ? { agreement: agreed.terms } : {}) }))}\n` : `${progText}${render(s, result, result?.label === "UNCHECKED" ? [] : toProveOf(hit.events), decisionsOf(hit.events), [result ? withdrawnNote(usedWithdrawn(repoDir, hit.id).length) : null, answered].filter(Boolean).join("\n  ") || null)}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${ck ? `  ${ck}\n` : ""}${await otherFolders(repoDir)}`);
   if (agreed && !json) process.stdout.write(`Agreement of run ${hit.id}:\n${agreed.lines.map((l) => `  ${plainLine(l, 300)}`).join("\n")}\n`);
   return 0;
+}
+
+/** What a person already answered about this run (on the Hub or here), so status does not read as still waiting for it. */
+async function answeredNote(env: NodeJS.ProcessEnv, runDir: string, runId: string, result: RunResult | null): Promise<string | null> {
+  if (!result) return null;
+  try {
+    const b = await import("../features/blocked_answer.ts");
+    if (result.verdict === "SPEC_CONFLICT") return b.answerWaits(env, resolve(runDir, "../../.."), runId) ? `An answer to this was already given on the Hub. To go on with it: loki answer ${runId}` : null;
+    const a = await b.reviewAnswered(runId, runDir, result.left);
+    return a ? (a.said ? `Already answered: ${plainLine(a.said, 240)}. The next start works on that.` : "Already answered: what was asked is accepted.") : null;
+  } catch { return null; }
 }
 
 /** `loki intent show <run>`: read-only view of a past run's intent card and the user's answer. */
@@ -510,10 +528,20 @@ export function registeredProjects(env: NodeJS.ProcessEnv): Array<{ name: string
   return out;
 }
 
-/** One row per run in every registered project, those that worked in a worktree of their own included, newest first (run ids embed a sortable UTC timestamp). */
+const realDir = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
+/** Every folder with work on this machine: the registered projects, and the checkouts Loki recorded when it ran in them. A run's own worktree is not one: its run counts with its repository. */
+export function knownFolders(env: NodeJS.ProcessEnv): Array<{ name: string; path: string }> {
+  const out = registeredProjects(env), seen = new Set(out.map((p) => realDir(p.path)));
+  if (!env.HOME) return out;
+  const trees = `${realDir(join(env.HOME, ".loki", "repos"))}/`;
+  for (const path of registeredCheckouts(env)) if (!seen.has(path) && !path.startsWith(trees)) { seen.add(path); out.push({ name: basename(path), path }); }
+  return out;
+}
+
+/** One row per run in every known folder, those that worked in a worktree of their own included, newest first (run ids embed a sortable UTC timestamp). */
 export function collectRuns(env: NodeJS.ProcessEnv, nowMs: number): RunRow[] {
   const rows: RunRow[] = [];
-  const projects = registeredProjects(env);
+  const projects = knownFolders(env);
   const found = runsOfFolders(projects.map((p) => p.path), env); // never LOKI_DIR: one env path cannot name N projects
   for (const proj of projects) {
     for (const { id, dir } of found.get(proj.path) ?? []) {
@@ -528,7 +556,7 @@ export function collectRuns(env: NodeJS.ProcessEnv, nowMs: number): RunRow[] {
   return rows.sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
 }
 
-/** `loki runs [--json]`: every run across the registered projects (`loki projects`). */
+/** `loki runs [--json]`: every run across this machine's known folders. */
 export function runRunsList(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): number | Promise<number> {
   const usage = "Usage: loki runs [--json] [--remote | --outcomes [--no-refresh] | --compare knowledge|outcomes|lessons]\n       loki runs --export <file> | --import <file> [--pubkey <file>] | --imported [--pubkey <file>] [--json]\n";
   let json = false, remote = false, outcomes = false, refresh = true, compareArg: string | null = null;
@@ -539,7 +567,7 @@ export function runRunsList(argv: readonly string[], env: NodeJS.ProcessEnv = pr
     else if (a === "--outcomes") outcomes = true; // #772: what happened to this repository's Loki pull requests after delivery
     else if (a === "--no-refresh") refresh = false;
     else if (a === "--remote") remote = true; // ADR-0007: this repository's Loki pull requests and their receipts, read from GitHub
-    else if (a === "--help" || a === "-h") { process.stdout.write(`${usage}  Lists runs across the projects registered with: loki projects add <path>\n  --remote lists this repository's Loki pull requests on GitHub with each receipt's verdict and whether it is verified, unchecked or unverified, and adds them to this machine's run record\n  --outcomes shows what happened to this repository's Loki pull requests after delivery: merged as delivered or edited (files and line counts), closed, reverted, check results; it reads GitHub first (reads only, only when gh is signed in) unless --no-refresh\n  --compare knowledge|outcomes|lessons compares this repository's recorded runs with and without shared knowledge (.loki-knowledge/), the earlier-outcomes block or lessons in the brief: finish rate, cost, time, fix rounds, merged as delivered; it says plainly when there are too few runs (LOKI_COMPARE_ID pairs two runs of one issue)\n  --export <file> writes this repository's record (runs, results, reasons, cost, signed receipts) to one new file; secrets and home folder paths never leave\n  --import <file> loads such a file inside a checkout of the same repository on another machine; a changed or cut file is refused whole\n  --imported lists what was imported; a signature reads as checked only against --pubkey <file>, loki.yaml receipts.trusted_keys or this machine's own key\n`); return 0; }
+    else if (a === "--help" || a === "-h") { process.stdout.write(`${usage}  Lists runs across the folders Loki worked in on this machine and those registered with: loki projects add <path>\n  --remote lists this repository's Loki pull requests on GitHub with each receipt's verdict and whether it is verified, unchecked or unverified, and adds them to this machine's run record\n  --outcomes shows what happened to this repository's Loki pull requests after delivery: merged as delivered or edited (files and line counts), closed, reverted, check results; it reads GitHub first (reads only, only when gh is signed in) unless --no-refresh\n  --compare knowledge|outcomes|lessons compares this repository's recorded runs with and without shared knowledge (.loki-knowledge/), the earlier-outcomes block or lessons in the brief: finish rate, cost, time, fix rounds, merged as delivered; it says plainly when there are too few runs (LOKI_COMPARE_ID pairs two runs of one issue)\n  --export <file> writes this repository's record (runs, results, reasons, cost, signed receipts) to one new file; secrets and home folder paths never leave\n  --import <file> loads such a file inside a checkout of the same repository on another machine; a changed or cut file is refused whole\n  --imported lists what was imported; a signature reads as checked only against --pubkey <file>, loki.yaml receipts.trusted_keys or this machine's own key\n`); return 0; }
     else { process.stderr.write(`loki runs: unknown argument ${a}\n${usage}`); return 1; }
   }
   if (compareArg !== null) { if (outcomes || remote) { process.stderr.write(`loki runs: --compare is its own view\n${usage}`); return 1; } return import("../metrics/compare_arms.ts").then((m) => m.runCompare(compareArg!, json, { env })); }
@@ -548,7 +576,7 @@ export function runRunsList(argv: readonly string[], env: NodeJS.ProcessEnv = pr
   if (remote) return import("../util/receipt_record.ts").then((m) => m.runRemoteRuns(json, { env }));
   const rows = collectRuns(env, Date.now());
   if (json) { process.stdout.write(`${JSON.stringify(rows)}\n`); return 0; }
-  if (rows.length === 0) process.stdout.write("No runs in registered projects. Register one with: loki projects add <path>\n");
+  if (rows.length === 0) process.stdout.write("No runs found in the folders known on this machine. Add one with: loki projects add <path>\n");
   for (const r of rows) process.stdout.write(`${r.id}  ${r.repo}  ${r.state}  ${r.usd === null ? "cost not recorded" : `$${r.usd.toFixed(2)}`}  ${r.verdict ?? "-"}\n`);
   const imported = countImported(env);
   if (imported) process.stdout.write(`${imported} imported run record${imported === 1 ? "" : "s"} in this repository, not counted above: loki runs --imported\n`);

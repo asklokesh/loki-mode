@@ -83,6 +83,11 @@ export function readAnswerFile(answerDir: string, runId: string, ownSource?: str
   }
   return null;
 }
+/** True when an answer given on the Hub waits for `loki answer <run>` to go on with it: the same files that command reads. */
+export function answerWaits(env: NodeJS.ProcessEnv, repoDir: string, runId: string): boolean {
+  const dir = env.LOKI_CONTROL_ANSWER_DIR || join(env.HOME || homedir(), ".loki", "control", "answers"), own = answerOwnSource(env, repoDir);
+  try { return (readAnswerFile(dir, runId, own ?? sourceId(repoDir)) ?? (own === undefined ? readAnswerFile(dir, runId) : null)) !== null; } catch { return false; }
+}
 /** After a resume ran, the answer files are set aside as *.used so a later block never resumes on this answer. */
 export function consumeAnswerFiles(files: readonly string[]): void {
   for (const f of files) { try { renameSync(f, `${f}.used`); } catch { /* already gone */ } }
@@ -155,6 +160,12 @@ export async function withAnswers<T extends LeftItem & { run_id: string }>(items
   }
   const text = typeof said === "string" ? said.trim() : "", open = items.filter((i) => !asksPerson(i) || (!text && !fair.has(i.id))), raw = `the person answered the review question: ${text}`;
   return text ? [{ ...asked[0]!, id: holdItemId(raw), kind: "answer", cause: "change" as const, what: `you answered: ${text}`, raw }, ...open] : open;
+}
+/** What a finished run's review questions already got from a person (`loki answer`, or "It is fair" on the Hub); null while one is still open, or when none was asked. */
+export async function reviewAnswered(runId: string, runDir: string, left: readonly LeftItem[]): Promise<{ said: string | null } | null> {
+  if (!left.some(asksPerson)) return null;
+  const after = await withAnswers(left.map((i) => ({ ...i, run_id: runId })), () => runDir);
+  return after.some(asksPerson) ? null : { said: after.find((i) => i.kind === "answer")?.what ?? null };
 }
 /** `loki answer <run> --accept | --text "..."` for a run held by a review question. Never resumes the run. */
 async function answerReview(r: ReviewRun, o: { accept: boolean; text?: string }, d: AnswerDeps): Promise<number> {
@@ -312,8 +323,10 @@ export async function runAnswer(args: string[], d: AnswerDeps): Promise<number> 
   const answer = decide ? DECIDE_ANSWER : (text ?? file?.text ?? "").trim().slice(0, MAX_ANSWER);
   if (!answer) { d.err(`loki answer: no answer for ${id}; pass the text (loki answer ${id} "..."), --choice <n> or --decide, or answer it in the Control Plane`); return 2; }
   d.out(decide ? `resuming ${id}: Loki decides` : `resuming ${id} with your answer`);
+  // an answer waiting from the Hub belongs to this block, also when the person answered it here; read before the resume, which may block again
+  const waiting = file ?? readAnswerFile(d.answerDir, id, own ?? sourceId(d.repoDir)) ?? (own === undefined ? readAnswerFile(d.answerDir, id) : null);
   const rc = await d.resume(id, answer, { decide, card: b.card });
-  if (file && rc !== 2 && rc !== 3) consumeAnswerFiles(file.files); // the resume ran: a later block never reuses this answer; a refused resume keeps it
+  if (waiting && rc !== 2 && rc !== 3) consumeAnswerFiles(waiting.files); // the resume ran: a later block never reuses this answer; a refused resume keeps it
   return rc;
 }
 const USAGE = 'usage: loki answer [<run-id>] ["<text>" | --text "..." | --choice <n> | --decide]\n       loki answer <run-id> --accept | --text "<what you want>"   (a NOT PROVEN run held by a review question)\n       loki answer --outcome FILE   (record an expectation before approving or dispatching the open program)\n       Outcome JSON: goal_sha256 from status, request_ref, owner, metric, baseline, direction (increase or decrease), target, window_seconds. Use opaque IDs for request_ref, owner and metric.\n       Optional observer: public_key (64 lowercase hex), target, environment, min_samples and max_age_s.';
