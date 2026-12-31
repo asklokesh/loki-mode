@@ -241,7 +241,7 @@ function reviewsOf(sqlite: Database, org: string, repo: string, dir: string | nu
   const review_notes = dir ? waitingIn(dir, repo).map(({ repo: _, ...note }) => (note.from === "taken_back" ? { ...note, case: noteCase(dir, note.id) } : note)) : [];
   const reviewer_scores = dir ? scoresOf(readJson(join(evalDir(dir), "scores.json"))) : null;
   const n = review_notes.length;
-  const waits = `${n} ${n === 1 ? "note waits" : "notes wait"} for you.`;
+  const waits = dir ? `${n} ${n === 1 ? "note waits" : "notes wait"} for you.` : "Whether a note waits for you cannot be read without the checkout.";
   const counted = changes ? `Read ${changes} pull ${changes === 1 ? "request" : "requests"}: ${changes - closed} merged, ${closed} closed without merging. ${waits}` : n ? waits : "Loki has read no review yet.";
   const say = approvalOn() ? counted : "Loki does not read reviews by itself here: LOKI_PR_LESSONS_APPROVAL is off, so a run would read a note nobody approved.";
   return { read: { changes, notes_waiting: n, last_at, say }, review_notes, reviewer_scores, dropped: dir ? droppedIn(dir, repo) : [], ...(dir ? { approved: approvedIn(dir, repo) } : {}) };

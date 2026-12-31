@@ -13,7 +13,7 @@ import type { Context } from "hono";
 import { z } from "zod";
 import { KnowledgeRefusal, signedIn, type Who } from "../../../../../loki-ts/src/knowledge/access.ts";
 import { CodeIndex } from "../../../../../loki-ts/src/knowledge/code_index.ts";
-import { addListed, listPlace, placeKind, relist, type ManyDeps, type ManyRecord, type ManyRow } from "../../../../../loki-ts/src/knowledge/connect_many.ts";
+import { addListed, listPlace, placeKind, relist, type ManyRecord, type ManyRow } from "../../../../../loki-ts/src/knowledge/connect_many.ts";
 import { DATA_NOTICE, FIND, Knowledge, type Find } from "../../../../../loki-ts/src/knowledge/knowledge.ts";
 import { readIncidents } from "../../../../../loki-ts/src/integrations/incidents_read.ts";
 import { correctFolderFile, deleteFolderFile, listFolder, readFolderFile, relOk } from "../../../../../loki-ts/src/e10ext/knowledge_facts.ts";
@@ -98,8 +98,6 @@ function syncApart(bin: string, source: string | null, db: string, org: string |
   });
 }
 
-/** Tests set the stand-in host here; a Hub never does. */
-export const connectSeam: { deps?: ManyDeps } = {};
 const MANY_ID = /^km-[0-9a-f]{12}$/;
 const MANY_PLACE_MAX = 2000;
 const WITH_SECRET = /^https?:\/\/[^/]*@/i; // the check keepClone makes: a user name or a token in an address
@@ -333,7 +331,7 @@ export function mount(ctx: RouteCtx): void {
     const index = new CodeIndex(dir), k = new Knowledge(store, index, { env: childEnv() });
     void (async () => {
       try {
-        const rec = await addListed(k, id, () => undefined, connectSeam.deps, {
+        const rec = await addListed(k, id, () => undefined, undefined, {
           check(current) {
             if (org !== null && (!actor || actor.kind !== "user" || !actor.userId ||
                 !tokenScopesNow(ctx.db, actor.tokenId)?.includes("org:admin") || standingNow(ctx.db, org, actor.userId).repos !== null)) {
@@ -399,7 +397,7 @@ export function mount(ctx: RouteCtx): void {
     if (network && kind !== "owner" && !(kind === "one" && isAddress(place))) return c.json({ error: "On a Hub people sign in to, add repositories by the address of your organisation on your code host. Folders on this Hub's machine are for the person who runs it.", code: "owner_address_only" }, 403);
     const index = new CodeIndex(dir);
     try {
-      const rec = await listPlace(new Knowledge(g.store, index, { env: childEnv() }), place, { addAnyway: anyway as string[], deps: connectSeam.deps });
+      const rec = await listPlace(new Knowledge(g.store, index, { env: childEnv() }), place, { addAnyway: anyway as string[] });
       audit(ctx.db, { kind: "knowledge.connect.list", target: rec.id, result: "ok", detail: `${rec.listed} listed` });
       return c.json(clean(rec));
     } catch (e) {
@@ -423,7 +421,7 @@ export function mount(ctx: RouteCtx): void {
       mem.asking = true;
       void (async () => {
         try {
-          mem.found = await relist(layer(g.store), connectSeam.deps);
+          mem.found = await relist(layer(g.store));
         } catch {
           mem.found = [];
         } finally {
