@@ -807,7 +807,9 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
     task = specTaskText(abs, text).trim();
   }
   if (resume && specFile !== null) { process.stderr.write("loki: resume uses the frozen specification. Start a new run to supply --spec.\n"); return 2; }
-  if (resume) { if (providerNamed) process.env.LOKI_PROVIDER = provider; return goOnHere(words[0], { isolation: isoFlag, noPr, json, verbose, quiet }); }
+  // a resume, and a start that goes on with a stopped run, ask for this one: the run's own record is held against it. A name no start knows keeps its own refusal.
+  if (providerNamed && (resume || VALID_PROVIDERS.has(provider))) process.env.LOKI_PROVIDER = provider;
+  if (resume) return goOnHere(words[0], { isolation: isoFlag, noPr, json, verbose, quiet });
   delete process.env.LOKI_E10_SPEC_PATH;
   delete process.env.LOKI_E10_SPEC_SHA256;
   let spec: LoadedSpec | null = null;
