@@ -1699,6 +1699,9 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       if (!itemArgv && item.kind !== "part" && (brief !== null || anyRepo) && item.repo && item.repo !== repo && !isLocalRepo(item.repo)) {
         // GAP-PODS: another repository's item runs from a folder of its own under this worker's .loki
         const place = itemPlace(d.lokiDir, item, brief, gitEnv);
+        // A worker pod has no git identity, so a brief's new clone takes the account its git credential belongs to (the issue path's rule)
+        if (brief !== null && "cwd" in place) (await import("./issues_run.ts")).managedIdentity({ kind: "mirror", git: place.cwd, record: "" },
+          (a) => { const r = Bun.spawnSync(["gh", ...a], { env: gitEnv, stdout: "pipe", stderr: "ignore", timeout: 15_000 }); return { code: r.exitCode, out: String(r.stdout ?? "").trim() }; });
         if ("fail" in place) {
           d.err(`loki queue ${name}: ${item.id} (${item.repo}): ${place.fail}\n`);
           try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/fail`, leased(token, epoch, { error: place.fail })); } catch { /* the lease expires */ }
