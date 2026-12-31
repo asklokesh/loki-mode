@@ -92,14 +92,28 @@ const gitlab: RestDialect = {
     const r = await w.send("POST", `/statuses/${sha}`, { state: state === "success" ? "success" : "failed", name: "loki/receipt", description });
     return r.ok ? { ok: true, value: undefined } : r;
   },
-  async checks(w, id) {
+  async checks(w, id, ignore) {
     const r = await w.get(`/merge_requests/${id}`); if (!r.ok) return r;
     const change = obj(r.json), p = obj(change["head_pipeline"]), s = p["status"];
     if (typeof s !== "string") return { ok: true, value: { state: "none" } };
     // A pipeline returned for an earlier head cannot describe this revision.
     const head = change["sha"], piped = p["sha"];
     if (typeof head === "string" && typeof piped === "string" && head !== piped) return { ok: true, value: { state: "pending" } };
-    return { ok: true, value: { state: s === "success" ? "green" : s === "failed" || s === "canceled" ? "red" : "pending" } };
+    const whole = { ok: true as const, value: { state: s === "success" ? "green" as const : s === "failed" || s === "canceled" ? "red" as const : "pending" as const } };
+    const at = typeof piped === "string" ? piped : head;
+    if (!ignore?.length || typeof at !== "string" || !/^[0-9a-f]{40}$/.test(at)) return whole;
+    const all = await pages(w, `/repository/commits/${at}/statuses`); if (!all.ok) return all;
+    const own = all.value.filter((x) => ignore.includes(String(x["name"])));
+    if (!own.length) return whole;
+    // Trigger jobs are not commit statuses: without them a failed one would be taken for Loki's own.
+    const bridges = typeof p["id"] === "number" ? await pages(w, `/pipelines/${p["id"]}/bridges`) : null; if (bridges && !bridges.ok) return bridges;
+    const rest = [...all.value.filter((x) => !ignore.includes(String(x["name"]))), ...(bridges?.value ?? [])]
+      .filter((x) => x["status"] !== "skipped" && !(x["allow_failure"] === true && (x["status"] === "failed" || x["status"] === "canceled" || x["status"] === "manual")));
+    const red = (x: unknown): boolean => x === "failed" || x === "canceled";
+    // A red or unfinished pipeline stays so unless one of the ignored statuses is what makes it that.
+    if (rest.some((x) => red(x["status"])) || (red(s) && !own.some((x) => red(x["status"])))) return { ok: true, value: { state: "red" } };
+    const running = rest.some((x) => x["status"] !== "success") || (whole.value.state === "pending" && !own.some((x) => x["status"] !== "success" && !red(x["status"])));
+    return { ok: true, value: { state: running ? "pending" : rest.length ? "green" : "none" } };
   },
   async reviews(w, id) {
     const ap = await w.get(`/merge_requests/${id}/approvals`); if (!ap.ok) return ap;

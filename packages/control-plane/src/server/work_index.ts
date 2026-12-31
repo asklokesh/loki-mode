@@ -19,7 +19,7 @@ import { riskOf } from "./risk_reading.ts";
 import { hubVersion } from "./repos.ts";
 import { HOLD_LABELS, plainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { dirHeld, resultLines, shownOf, type ResultLines } from "./result_lines.ts";
-import { DISPLAY_TYPES, displayFor, readReceipts, rereadOf, titleOf, underReceipt } from "./runs.ts";
+import { DISPLAY_TYPES, displayFor, readReceipts, rereadOf, titleOf, underReceipt, utcText } from "./runs.ts";
 import { goalOfChange } from "./routes/programs.ts";
 import { folderSources, unnamedFolders } from "./routes/workspace.ts";
 import { addressBase, addressPiece, derive, eventsOf, groupOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
@@ -343,7 +343,7 @@ function where(db: Db, q: IndexQuery, withState: boolean): SQL | undefined {
     repo ? (repo.includes("/") ? sql`lower(${workIndex.originRepo}) = ${repo}` : sql`(lower(${workIndex.originRepo}) = ${repo} or lower(${workIndex.originRepo}) like ${`%/${repo.replace(/[\\%_]/g, (c) => `\\${c}`)}`} escape '\\' or ${inFolder})`) : undefined,
     q.person ? sql`lower(${workIndex.askedBy}) = ${q.person.toLowerCase()}` : undefined,
     q.proof ? eq(workIndex.proofLabel, q.proof) : undefined,
-    q.since ? sql`${workIndex.startedAt} >= ${q.since}` : undefined,
+    q.since ? sql`${workIndex.startedAt} >= ${utcText(q.since)}` : undefined,
     q.q?.trim() ? sql`${workIndex.search} like ${like(q.q.trim())} escape '\\'` : undefined,
     q.ids ? (q.ids.length ? inArray(workIndex.id, [...q.ids]) : sql`1 = 0`) : undefined,
     q.waiting ? inArray(workIndex.waitingOn, [...q.waiting]) : undefined,

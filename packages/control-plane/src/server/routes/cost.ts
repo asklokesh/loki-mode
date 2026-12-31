@@ -10,6 +10,7 @@ import { askedView, currentActor } from "../auth.ts";
 import { meterPeriod, USAGE_COLS, usageOf, ZERO, type UsageAgg } from "../../db/usage.ts";
 export { meterPeriod };
 import type { RouteCtx } from "./index.ts";
+import { utcText } from "../runs.ts";
 import { costPerVerified, labelVersions } from "./stats.ts";
 
 // B3 BUDGETS AND METERING. Period usage for a budget check (GET /v1/cost/usage) and a metering statement (GET /v1/cost/metering), both from the
@@ -169,7 +170,7 @@ export function mount(ctx: RouteCtx): void {
     const rows = [...g.entries()].sort((x, y) => x[0].localeCompare(y[0])).map(([repo, rs]) => {
       const priced = rs.filter((r) => r.costUsd !== null), usd = priced.reduce((t, r) => t + r.costUsd!, 0), cpv = costPerVerified(rs);
       return {
-        repo, runs: rs.length, total_usd: round(usd), avg_usd: priced.length ? round(usd / priced.length) : null,
+        repo, runs: rs.length, total_usd: priced.length ? round(usd) : null, avg_usd: priced.length ? round(usd / priced.length) : null,
         verified_runs: cpv.verified_runs, usd_per_verified: cpv.value, usd_per_verified_n: cpv.n,
       };
     });
@@ -184,7 +185,7 @@ export function mount(ctx: RouteCtx): void {
     if (since !== undefined && Number.isNaN(Date.parse(since))) return c.json({ error: "since must be an ISO date" }, 400);
     const asked = askedView(c, ctx.db);
     if (asked instanceof Response) return asked;
-    const all = ctx.db.select().from(runs).where(and(since ? gte(runs.startedAt, since) : undefined, asked.view ? mine(asked.view) : undefined)).all();
+    const all = ctx.db.select().from(runs).where(and(since ? gte(runs.startedAt, utcText(since)) : undefined, asked.view ? mine(asked.view) : undefined)).all();
 
     const groups = new Map<string, Acc>();
     const total = mk({});

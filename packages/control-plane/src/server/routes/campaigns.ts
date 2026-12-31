@@ -180,11 +180,12 @@ function reconcile(sqlite: Database, c: Camp, now: string): void {
 /** Cancel the campaign's queue items that are queued and not leased. back: return them to pending (pause); else cancelled (stop). running: also
  *  cancel leased ones (stop --cancel-running); their workers learn at the next heartbeat (409) and stop the run. Returns how many were cancelled. */
 function pull(sqlite: Database, c: Camp, now: string, how: { back: boolean; running: boolean }): number {
-  const rows = sqlite.query(`select ci.seq, ci.queue_item_id, q.state qstate from campaign_items ci join queue_items q on q.id = ci.queue_item_id
-    where ci.campaign_id = ? and ci.state = 'queued' limit 1000`).all(c.id) as { seq: number; queue_item_id: string; qstate: string }[];
+  const rows = sqlite.query(`select ci.seq, ci.queue_item_id, q.state qstate, q.held_reason held from campaign_items ci join queue_items q on q.id = ci.queue_item_id
+    where ci.campaign_id = ? and ci.state = 'queued' limit 1000`).all(c.id) as { seq: number; queue_item_id: string; qstate: string; held: string | null }[];
   let n = 0;
   for (const r of rows) {
     if (r.qstate !== "queued" && !(how.running && r.qstate === "leased")) continue;
+    if (how.back && r.held !== null) continue; // a pause keeps a held item held: a fresh one after resume would run without the hold
     if (cancel(sqlite, r.queue_item_id, { now: new Date(now) }).status !== 200) continue;
     n++;
     if (how.back && r.qstate === "queued") sqlite.query("update campaign_items set state = 'pending', queue_item_id = null, updated_at = ? where campaign_id = ? and seq = ?").run(now, c.id, r.seq);
@@ -249,6 +250,22 @@ function tick(sqlite: Database, id: string, now: string, lim: QueueLimits): void
     }
     sqlite.query("update campaign_items set state = 'failed', last_error = ?, finished_at = ?, updated_at = ? where campaign_id = ? and seq = ?")
       .run(oneLine(`not queued: HTTP ${r.status} ${String(r.body.error ?? "")}`), now, now, c.id, it.seq);
+  }
+}
+
+/** A stopped campaign's item that was handed back is never leased again, so it is cancelled here, or it would stay open and answer every later
+ *  add of its work. An item held as unknown_act stays for the person who has to check what was sent. True when it was cancelled. */
+export function dropStopped(sqlite: Database, itemId: string, now: string): boolean {
+  try {
+    return sqlite.transaction(() => {
+      const r = sqlite.query(`select ci.campaign_id id, ci.seq from campaign_items ci join campaigns c on c.id = ci.campaign_id join queue_items q on q.id = ci.queue_item_id
+        where ci.queue_item_id = ? and ci.state = 'queued' and c.state = 'stopped' and q.state = 'queued'${hasEndings(sqlite) ? " and coalesce(q.held_cause, '') <> 'unknown_act'" : ""}`).get(itemId) as { id: string; seq: number } | null;
+      if (!r || cancel(sqlite, itemId, { now: new Date(now) }).status !== 200) return false;
+      sqlite.query("update campaign_items set state = 'cancelled', last_error = 'campaign stopped before it ran', finished_at = ?, updated_at = ? where campaign_id = ? and seq = ?").run(now, now, r.id, r.seq);
+      return true;
+    })();
+  } catch {
+    return false; // a store without campaigns
   }
 }
 
@@ -322,7 +339,7 @@ export function campaignStatus(sqlite: Database, id: string, q: { failed_cursor?
     where ci.campaign_id = ? and ci.state in ('done', 'failed') and ch.verdict in (${wIn}) order by ci.seq limit 20 offset ?`).all(id, ...WAITING_VERDICTS, wOff);
   const roll = sqlite.query(`select count(*) finished, count(ch.change_id) known, sum(case when ch.change_id is not null and ch.cost_usd is null then 1 else 0 end) unpriced,
     sum(ch.cost_usd) usd, sum(coalesce(ch.partial_usd, 0)) partial, sum(coalesce(ch.tampered, 0)) tampered, count(ch.pr_url) prs,
-    sum(coalesce(ch.input_tokens, 0) + coalesce(ch.output_tokens, 0)) tokens
+    sum(coalesce(ch.input_tokens, 0) + coalesce(ch.output_tokens, 0) + coalesce(ch.cache_read_tokens, 0) + coalesce(ch.cache_creation_tokens, 0)) tokens
     from campaign_items ci left join changes ch on ch.change_id = ci.change_id where ci.campaign_id = ? and ci.state in ('done', 'failed')`).get(id) as
     { finished: number; known: number; unpriced: number | null; usd: number | null; partial: number | null; tampered: number | null; prs: number; tokens: number | null };
   const verdicts: Record<string, number> = {};
