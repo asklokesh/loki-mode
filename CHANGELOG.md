@@ -5,6 +5,62 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.124.0 - Say what you want in plain words, simpler Hub pages, and a safe way back from a failed release
+
+### Before you upgrade
+
+- Copy the Hub first (`loki control backup`, or your database server's own dump tool).
+- `loki` alone at a terminal now shows what needs you and the one next step. It no longer opens the Hub: use `loki dashboard`.
+- `loki provider show`, `loki provider list` and `loki provider help` now need the Bun engine, which the npm install includes. On a machine with no working bun they exit 1 and say how to fix it.
+- A script that calls `POST /v1/needs/accept-group` must now send `seen`, the items it was shown.
+
+### Plain words at the terminal
+
+- `loki fix the login bug` starts work, `loki check my changes` checks them, `loki stop the run` stops it. Loki says in one line what it will do, then does it. A sentence that is not clear gets one short question, and an empty reply starts nothing.
+- A release sentence only prints the release advice, an undo sentence only prints the plan, and merging by sentence asks first.
+- `loki --why <words>` says how the words were read and which command would run. It starts nothing.
+- `loki help` shows the few things most people need. Everything else is in `loki help all`.
+- Scripts and CI are not affected: without a terminal, commands work as before.
+
+### Vague requests
+
+- Before it builds, Loki reads the code a request points at, its history, related pull requests, linked tickets and the repository's rules, and writes a short brief. Each line is marked as said by the requester, found in a source, or assumed by Loki.
+- Something the requester did not say no longer counts as said. It is listed as an assumption in the pull request.
+- Loki asks at most one question, and only when no safe default exists. Before, it could ask up to three. An unattended run stops with that question.
+
+### Hub
+
+- Home, Work, the run page and Repositories each show one main button, chosen by what is on the screen. Rare actions are in one More menu. Every action that spends, merges, deploys or deletes keeps its confirmation.
+- Undo shows its plan at once. Applying it is still a press of its own.
+
+### Delivery
+
+- `loki deploy recovery` lets a named approver turn on the automatic take-back of a failed deploy, for a `local` target or a `command` target with a `serving` command. It is off until then. With a database, the take-back also reverses the migrations that release applied.
+- The Hub API can replace a production release that missed its outcome, after a second person approves that exact build. It is off for each repository until the Hub owner turns it on, both people must use the company's sign-in, and no Hub screen offers it yet. `docs/DEPLOYMENT.md` shows the requests and says what the Hub owner can still do alone.
+
+### Older business systems
+
+- `loki modernize inventory` and `loki modernize assess` name SAP ABAP (abapGit layout), Salesforce and SQL code found in a repository, with what depends on what, and list what was not read. Loki reads these systems here. It changes nothing in them.
+
+### When a check turns out to be wrong
+
+- `loki undo --distrust --check <text>` lists the merged changes whose label rested on that check: still held up by another check, resting on nothing, or not possible to tell. It reads signed records only and changes nothing.
+
+### Fixed
+
+- Run retention keeps this month's runs for an organisation with a spending cap or a team budget, so the month's spend stays counted.
+- A run without a known price no longer reads as a cost of zero.
+- Time filters compare in the same time zone as the stored times.
+- Work handed back by a stopped or paused campaign is not started again.
+- Accepting a group of items covers only the items that were shown.
+- `loki control copy` refuses a target that is already set up.
+
+### Replaced
+
+- The theme button in the Hub's header is now in your own menu. Saved views and columns are in the More menu on Work.
+- Export in the bar for selected rows is gone. It exported the whole list, not the selection. Export is in the More menu on Work.
+- The bash copies of `loki provider show`, `list` and `help` are gone, and so is a second copy of the setup check in `loki doctor`.
+
 ## v13.123.0 - Your own numbers beside Loki's, and clearer control of access, regions, deploys and handovers
 
 ### Before you upgrade
