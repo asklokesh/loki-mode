@@ -34,7 +34,8 @@ repos:                     # owner/repo
 concurrency: 2             # parallel backlog runs     (env: LOKI_BACKLOG_CONCURRENCY)
 
 budgets:                   # USD
-  per_run_usd: 5           # forwarded to each run    (env: LOKI_BUDGET_PER_RUN_USD)
+  # per_run: 5             # cap of one run, none unless set (env: LOKI_BUDGET_LIMIT, flag: --max-cost)
+  # run_cap_s: 3600        # wall-clock cap of one run, seconds (env: LOKI_E10_CAP_S)
   per_day_usd: 50          # backlog stops launching new runs at this daily spend
                            #                          (env: LOKI_BUDGET_PER_DAY_USD)
 
@@ -43,8 +44,12 @@ knowledge_sources:         # paths, globs or workspace owner/repo names read as 
   - docs/adr/*.md
 
 verify:
+  # install_deps: false    # do not install dependencies before the tests run
   scope: touched           # touched: test the packages a change is in and the ones that depend on them; all: every package, every time
   start_app: false         # true: Loki may start this app to take pictures of changed pages; read from the default branch, not needed inside a container
+
+pr:
+  author: me               # me | bot: who opens the pull request  (env: LOKI_PR_AUTHOR)
 
 notifications:
   # NAME of the env var holding the Slack webhook URL  (env: LOKI_SLACK_WEBHOOK_ENV)

@@ -568,6 +568,7 @@ jobs:
           mkdir -p release/loki-mode/tests release/loki-mode/scripts
           cp tests/detect-*.sh release/loki-mode/tests/
           cp -r scripts/vpr-pytest-boot scripts/verify-pr-sandbox.sh scripts/usage-governor.py scripts/sync-to-vibe-kanban.sh release/loki-mode/scripts/
+          mkdir -p release/loki-mode/docs && cp docs/loki.yaml.example release/loki-mode/docs/
           test -f release/loki-mode/tests/detect-mock-problems.sh
           (cd release && zip -qr "loki-mode-claude-code-${V}.zip" loki-mode && tar -czf "loki-mode-claude-code-${V}.tar.gz" loki-mode)
           # The loki-seal plugin alone, attached at creation for the same reason as the brew asset below.

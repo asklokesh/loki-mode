@@ -401,7 +401,7 @@ export function HomeView({ stuck, customers, goals, index, needs, running, done,
     <div className="lk-scroll" tabIndex={0} aria-label="Home">
       <div className="lk-home" data-overview="">
         <header className="lk-head">
-          <h1 ref={overviewHeading} tabIndex={-1}>Overview</h1>
+          <h1 ref={overviewHeading} tabIndex={-1}>Home</h1>
           <div className="lk-acts">
             {composing && !fresh ? <Button icon="x" onClick={() => setQuery({ ...query, compose: null })}>Close</Button> : null}
             {more.length ? <MenuButton align="end" ariaLabel="More on Home" items={more} /> : null}
@@ -432,11 +432,11 @@ export function HomeView({ stuck, customers, goals, index, needs, running, done,
         {showFirstCheck ? <section data-focus="" aria-labelledby="home-first-check">
           <div className="lk-notes lk-long">
             <h2 id="home-first-check">Find your first verification result</h2>
-            <p>Open a repository’s Checks to review evidence for the exact pull request revision or see what is needed to run a check. Opening Checks is read-only.</p>
+            <p>Open a repository’s Safety checks to review evidence for the exact pull request revision or see what is needed to run a check. Opening Safety checks is read-only.</p>
             {pickRepo}
           </div>
           <footer className="lk-line">
-            {firstRepo ? <Button kind={guideLeads ? "main" : "quiet"} href={href.repo(firstRepo, "checks")}>Open repository checks</Button> :
+            {firstRepo ? <Button kind={guideLeads ? "main" : "quiet"} href={href.repo(firstRepo, "checks")}>Open safety checks</Button> :
               offeredRepos.length > 1 && !repo ? null : <Button kind={guideLeads ? "main" : "quiet"} href={href.hub("repos")}>Browse repositories</Button>}
             {firstRepo ? <span className="lk-long">{firstRepo}</span> : null}
             {firstCheck === "1" ? <Button kind="plain" onClick={() => {
@@ -468,7 +468,7 @@ export function HomeView({ stuck, customers, goals, index, needs, running, done,
               ) : pickRepo ? null : (
                 <Button kind={lead} href={href.hub("repos")}>Browse repositories</Button>
               )}
-              {firstRepo && !showFirstCheck ? <Button kind="plain" href={href.repo(firstRepo, "checks")}>Open repository checks</Button> : null}
+              {firstRepo && !showFirstCheck ? <Button kind="plain" href={href.repo(firstRepo, "checks")}>Open safety checks</Button> : null}
               {readOffer && previous?.work === "unavailable" ?
                 <Button small busy={proposal === undefined} onClick={() => setProposalTurn(n => n + 1)}>Try again</Button> : null}
             </footer>
