@@ -291,8 +291,8 @@ export function mount(ctx: RouteCtx): void {
     const well = wellOf(p, org, gone ? (rec?.ended_at ?? null) : null, mine, firing, end, chain.fix);
     // recovery nobody measured: a person may confirm it, once the change is off or the fix is on, and only while the delivery records can be read
     const liveAt = chain.steps.some((s) => s.id === "live" && s.state === "done") && chain.fix.live.state === "yes" ? chain.fix.live.at : null;
-    if (well.state === "not measured" && (gone || liveAt) && p.repo && tenantOf(db, p.repo) === org && !(records(p.repo) as { unreadable?: number }).unreadable) {
-      choices.push({ id: "confirm_well", label: "Confirm it is well", does: "Records that you checked and it is well. A later signal opens the incident again.", path: `/v1/proposals/${p.id}/decide`, body: { act: "confirm_well" }, confirm: "This records recovery under your name.", instead: null });
+    if (well.state === "not measured" && p.state !== "rejected" && (gone || liveAt) && p.repo && tenantOf(db, p.repo) === org && !(records(p.repo) as { unreadable?: number }).unreadable) {
+      choices.push({ id: "confirm_well", label: "Confirm it is well", does: "Records that you checked and it is well. A later signal reads as not well again.", path: `/v1/proposals/${p.id}/decide`, body: { act: "confirm_well" }, confirm: "This records recovery under your name.", instead: null });
       unmeasured?.([liveAt, gone ? rec!.ended_at : null].filter((t): t is string => !!t).sort().pop() ?? null);
     }
     return { kind, first_at, story, cause, choices, ...(journeys.length ? { journeys } : {}),
@@ -783,8 +783,10 @@ export function mount(ctx: RouteCtx): void {
             sqlite.query("update proposals set repo = null where id = ?").run(pid); // two signals disagree: a person chooses
           } else cameBack(have, s.at);
         }
-        sqlite.query("insert into signals (id, org_id, source, customer, text, count, proposal_id, stand_in, at, kind, key, release, state, measure) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-          .run(id, org, source, s.customer ? short(s.customer, 120) : null, text, s.count, pid, standIn(source) ? 1 : 0, s.at, s.kind ?? null, key, s.release ? short(s.release, 80) : null, s.state ?? null, s.measure ? JSON.stringify({ ...s.measure, name: short(s.measure.name, 80), unit: s.measure.unit ? short(s.measure.unit, 40) : null }) : null);
+        // one that arrives after a person confirmed it well is not one they saw, whatever time it carries: it is heard now
+        const unseen = !resolved && !!sqlite.query("select 1 from actions where kind = 'proposal.well' and target = ? and org_id is ? and ts >= ?").get(pid, org || null, s.at);
+        sqlite.query("insert into signals (id, org_id, source, customer, text, count, proposal_id, stand_in, at, kind, key, release, state, measure, last_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+          .run(id, org, source, s.customer ? short(s.customer, 120) : null, text, s.count, pid, standIn(source) ? 1 : 0, s.at, s.kind ?? null, key, s.release ? short(s.release, 80) : null, s.state ?? null, s.measure ? JSON.stringify({ ...s.measure, name: short(s.measure.name, 80), unit: s.measure.unit ? short(s.measure.unit, 40) : null }) : null, unseen ? now : null);
         if (!resolved && isIncident(s) && !repo && have?.kind !== "incident") unplaced++; // one that joined an incident by its key or words is not lost
         touched.add(pid);
         added++;
