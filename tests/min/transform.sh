@@ -371,7 +371,7 @@ has "TF15 no secret is in the cases file" "$out" "no secret"
 # TF16: the old service is asked twice. Plants: pass() without the second fetch (the first row); sameValue returning true for a field both old answers agree on (the second);
 # the second ask for a POST too (the count); a plain text body left out as a whole (the text row).
 out="$(cd "$ROOT" && bun -e '
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { recordEdge, replayEdge } from "./loki-ts/src/transform/edge.ts";
 let n = 0, posts = 0;
 const row = (o) => Response.json({ id: 7, at: `t${++n}`, items: [{ sku: "a", seen: n }], ...o });
@@ -400,12 +400,17 @@ const t = await play(`${dir}/text`);
 console.log("text", t.differ, t.first_diff);
 await serve(`${dir}/post`, (u) => fetch(`${u}/orders`, { method: "POST", body: "{}" }));
 console.log("posts", posts, (await play(`${dir}/post`)).differ);
+const wide = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("{\"id\":90071992547409930001}") });
+writeFileSync(`${dir}/wide`, JSON.stringify({ method: "GET", path: "/", body: "", status: 200, answer: "{\"id\":90071992547409930002}" }));
+console.log("wide", (await replayEdge({ cases: `${dir}/wide`, next: `http://127.0.0.1:${wide.port}` })).differ);
+wide.stop(true);
 old.stop(true);
 next.stop(true);
 ' "$(mktemp -d "$T/edge.XXXXXX")" 2>&1)"
 has "TF16 a field the old service changes by itself is named and not counted as a difference; a header is sent and not kept" "$out" "volatile 1 0 GET /orders/7 at; GET /orders/7 items[].seen true"
 has "TF16 every other change is still a difference: a value, a field gone, another kind, a field added, a shorter list, a value beside a changing one" "$out" "real 111111"
 has "TF16 a text that changes each time is never called the same" "$out" "text 1 GET /text"
+has "TF16 two large integers that round to one number are still a difference" "$out" "wide 1"
 has "TF16 a request that is not a read is sent to the old service once" "$out" "posts 1 1"
 E16="$(cd "$(mktemp -d "$T/edge.XXXXXX")" && pwd -P)"
 edge16() { (cd "$E16" && HOME="$E16" LOKI_DATA_DIR="$E16/data" bash "$ROOT/bin/loki" modernize edge "$@" 2>&1 < /dev/null); }

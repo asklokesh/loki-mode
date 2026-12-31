@@ -323,7 +323,9 @@ function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly 
   let money_say = "Dollars were not measured for these runs.";
   if (usd_total !== null && top) {
     money_say = `$${usd_total.toFixed(2)} went to work that was delivered, ${top.usd_share_pct ?? 0} percent of it to ${top.name}.`;
-    if (usd_not_delivered !== null && usd_not_delivered > 0) money_say += ` $${usd_not_delivered.toFixed(2)} more went to runs of work that is not merged.`;
+    if (usd_not_delivered !== null && usd_not_delivered > 0) money_say += ` $${usd_not_delivered.toFixed(2)} more went to runs of work not known to be merged.`;
+    const unpriced = count(own.filter((c) => c.usd === null));
+    if (unpriced) money_say += ` ${unpriced} ${unpriced === 1 ? "session" : "sessions"} of delivered work had no measured cost and ${unpriced === 1 ? "is" : "are"} not in that sum.`;
     if (tries !== null && tries > 1.5) money_say += ` A delivered piece took ${tries} runs.`;
     if (own_agents) money_say += ` ${own_agents.sessions} first ${own_agents.sessions === 1 ? "build started its" : "builds started their"} own agents and cost $${own_agents.usd.toFixed(2)}; the other ${own_agents.other_sessions} cost $${own_agents.other_usd.toFixed(2)}.`;
   }

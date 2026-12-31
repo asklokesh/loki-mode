@@ -30,5 +30,8 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": false,
-  "remove_instead": "Nothing to remove: it is always there so a deploy can be tried safely."
+  "remove_instead": "Nothing to remove: it is always there so a deploy can be tried safely.",
+  "permissions": [
+    "Write access to this repository's record on this machine."
+  ]
 }

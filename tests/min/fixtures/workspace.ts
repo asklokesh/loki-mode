@@ -638,7 +638,9 @@ if (on("events")) {
     renamed.includes("now sends cancel.v2") && renamed.includes("no matching sender found") && !renamed.includes("example.invalid"), renamed);
   const dirty = join(repos[0]!.path, file);
   writeFileSync(dirty, contract("send", "cancel.v3"));
-  chk("a dirty sender is never attributed", !inspect().includes("shop/checkout@"));
+  const skipped = inspect();
+  chk("a dirty sender is never attributed", !skipped.includes("shop/checkout@"));
+  chk("a dirty sender is reported as not read", skipped.includes("shop/checkout: checkout not read (uncommitted changes or unreadable)"), skipped);
   save(other, contract("send", "cancel.v1").replace('"action":', '"action":"receive","action":'));
   chk("a duplicate JSON key cannot supply a sender", !inspect().includes("shop/other@"));
   unlinkSync(join(other, file)); symlinkSync(join(repos[1]!.path, file), join(other, file));

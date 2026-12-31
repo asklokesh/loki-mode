@@ -31,26 +31,53 @@ import { holdsOf, holdStates, moreHolds, waitingFor } from "./holds.ts";
 import { judgeOff } from "../features/opus_consult.ts";
 import { POLICY_FILE, productionPolicy, distinctRehearsals } from "./targets.ts";
 import { customerProof, journeysAnswer } from "./journeys.ts";
+import type { PlantedRecord } from "../commands/verify_pr_planted.ts";
 
 export const STATUS_NAME = "Loki merge policy";
 export interface MergeAnswer { hold_review_unavailable?: true; receipt_pin?: string; customer_pin?: string; may: boolean; category: Category; head: string; reasons: string[] }
 
 export const EARN_BAR = { window: 10, kept: 9, taken_back: 0 } as const; // of the newest 10 settled changes of the kind by Loki here
+/** And of the wrong versions planted in this repository (loki verify-pr --history planted): this many judged, and none let through. */
+export const PLANT_BAR = { judged: 10, let_through: 0 } as const;
 export const NEVER_ALONE: readonly Category[] = ["schema"];
 const NEVER_SAY = "A change to data always needs a person.";
-export interface EarnRecord { category: Category; settled: number; kept: number; taken_back: number; meets: boolean; say: string }
+export interface PlantedCount { judged: number; let_through: number; not_judged: number; /** false: no wrong version is in a file of this kind, so every one of the repository counts */ own: boolean }
+export interface EarnRecord { category: Category; settled: number; kept: number; taken_back: number; meets: boolean; say: string; planted?: PlantedCount | null }
 export interface AloneKind { category: Category; queue?: QueueGrant; github_app_id?: number | null; allowed: boolean; by: string | null; at: string | null; taken_back: { at: string; why: string; pr_url: string | null; by: string | null } | null; record: EarnRecord; can: ("allow" | "take_back")[]; say: string }
 export interface AloneLine { at: string; github_app_id?: number | null; act: "allow" | "take_back"; category: string; by: string | null; why: string | null; pr_url: string | null; record: EarnRecord | null }
 export interface AloneState { repo: string; kinds: AloneKind[]; say: string; log: AloneLine[] }
 
-interface History { rows: CardRow[]; complete: boolean }
+interface History { rows: CardRow[]; complete: boolean; planted: PlantedRecord | null }
 const rowsOf = async (repoDir: string, env: NodeJS.ProcessEnv, now = new Date()): Promise<History> => {
   const { cardRows } = await import("../metrics/scorecard.ts");
-  return (await cardRows(repoDir, env, now)) ?? { rows: [], complete: true };
+  const { plantedRecord } = await import("../commands/verify_pr_planted.ts");
+  return { ...((await cardRows(repoDir, env, now)) ?? { rows: [], complete: true }), planted: plantedRecord(repoDir) };
 };
 
+const UNJUDGED: readonly unknown[] = [null, "blocked", "stalled", "stale"];
+/** The planted versions that count for one kind, and what they say about it. */
+function plantedOf(category: Category, planted: PlantedRecord | null): { count: PlantedCount | null; meets: boolean; say: string; passed: PlantedRecord["rows"][number] | null } {
+  if (!planted) return { count: null, meets: false, say: "No wrong versions are planted here yet (`loki verify-pr --history planted`).", passed: null };
+  const wrong = [...planted.rows, ...planted.earlier].filter((r) => r.wrong === true), mine = wrong.filter((r) => r.file !== null && categoryOf([r.file]) === category);
+  const own = mine.length > 0, rows = own ? [...mine, ...wrong.filter((r) => r.file === null)] : wrong;
+  const judged = rows.filter((r) => !planted.earlier.includes(r) && !UNJUDGED.includes(r.check ?? null)).length;
+  const through = rows.filter((r) => r.check === "verified").sort((a, b) => a.pr - b.pr);
+  const count = { judged, let_through: through.length, not_judged: rows.filter((r) => UNJUDGED.includes(r.check ?? null)).length, own };
+  const passed = through[0] ?? null;
+  const every = own ? "" : ` No wrong version is in a ${category} file, so every one of this repository counts.`;
+  const meets = !planted.unreadable.length && judged >= PLANT_BAR.judged && through.length <= PLANT_BAR.let_through;
+  const say = passed
+    ? `A planted wrong version of pull request #${passed.pr} passed the check (${passed.file === null ? "several files" : `${passed.file}, lines ${passed.lines ?? "unknown"}`}).`
+    : planted.unreadable.length
+      ? `The planted record does not count: ${planted.unreadable.join(", ")} could not be read.`
+      : judged < PLANT_BAR.judged
+        ? `${judged} of the ${PLANT_BAR.judged} planted wrong versions that are needed were judged.`
+        : `${judged} planted wrong versions were judged and none passed.`;
+  return { count, meets, say: say.replace(/[\r\n]+/g, " ") + every, passed };
+}
+
 /** The record of one kind: the newest EARN_BAR.window settled changes of it that Loki made here. */
-function earnRecord(category: Category, { rows, complete }: History): EarnRecord {
+function earnRecord(category: Category, { rows, complete, planted }: History): EarnRecord {
   const when = (r: CardRow): string => r.outcome.merged_at ?? r.outcome.read_at;
   const newest = rows
     .filter((r) => r.category === category)
@@ -61,12 +88,13 @@ function earnRecord(category: Category, { rows, complete }: History): EarnRecord
   const settled = newest.length;
   const stood = newest.filter(kept).length;
   const back = newest.filter(takenBack).length;
-  const meets = complete && settled >= EARN_BAR.window && stood >= EARN_BAR.kept && back <= EARN_BAR.taken_back;
+  const stands = complete && settled >= EARN_BAR.window && stood >= EARN_BAR.kept && back <= EARN_BAR.taken_back;
+  const plant = plantedOf(category, planted), meets = stands && plant.meets;
   const counts = `${stood} reviewed or checked and stood, ${back || "none"} taken back`;
   const say = !complete ? `${category}: the pull request history is incomplete or inconsistent. Check the run and outcome records before merging without a reviewer.` : settled < EARN_BAR.window
     ? `${category}: ${settled} of the ${EARN_BAR.window} settled changes that are needed; ${counts}. Not enough yet.`
-    : `${category}: ${stood} of the newest ${settled} were reviewed or checked and stood, ${back || "none"} taken back.${meets ? "" : ` Under the bar: ${EARN_BAR.kept} are needed and none taken back.`}`;
-  return { category, settled, kept: stood, taken_back: back, meets, say };
+    : `${category}: ${stood} of the newest ${settled} were reviewed or checked and stood, ${back || "none"} taken back.${stands ? "" : ` Under the bar: ${EARN_BAR.kept} are needed and none taken back.`}`;
+  return { category, settled, kept: stood, taken_back: back, meets, say: `${say} ${plant.say}`, planted: plant.count };
 }
 
 /** Authority can change during a host read or status write. Check the same history as the initial grant. */
@@ -262,6 +290,23 @@ export async function takeBackOnBad(repoDir: string, o: RunOutcome, env: NodeJS.
   // a person who allowed the kind again after this result already answered it
   if (aloneLines(lines, category).some((l) => pullIdentity(String(l.data["pr_url"])) === key && l.data["why"] === why)) return [];
   return (await takeBackAlone(repoDir, category, { by: null, why, pr_url: o.pr_url }, env)).ok ? [category] : [];
+}
+
+/** A planted wrong version that passed the check ends the allow of every kind it counts for. Nothing gives it back: a person allows the kind again. */
+export async function takeBackOnPlanted(repoDir: string, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  const named = namedIn(repoDir), lines = named.length ? linesOf(repoDir, env) : [];
+  const allowed = CATEGORIES.filter((c) => allowedNow(named, lines, c));
+  if (!allowed.length) return [];
+  const { plantedRecord } = await import("../commands/verify_pr_planted.ts");
+  const planted = plantedRecord(repoDir), taken: string[] = [];
+  for (const category of allowed) {
+    const passed = plantedOf(category, planted).passed;
+    if (!passed) continue;
+    const why = `a planted wrong version of pull request #${passed.pr} passed the check (run of ${planted!.started_at?.slice(0, 10) ?? "unknown date"})`;
+    if (aloneLines(linesOf(repoDir, env), category).some((l) => l.data["act"] === "take_back" && l.data["why"] === why)) continue;
+    if ((await takeBackAlone(repoDir, category, { by: null, why }, env)).ok) taken.push(category);
+  }
+  return taken;
 }
 
 // Files that decide what may merge, run or be read: a person always looks at a change to one, whatever its kind and record.

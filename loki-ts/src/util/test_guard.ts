@@ -27,9 +27,15 @@ const EXIT_RE = /\b(?:process\.exit|process\.exitCode|os\._exit|sys\.exit|os\.Ex
 const LOCAL_SETUP_RE = /\b(?:vi\.(?:spyOn|stubGlobal|stubEnv)|jest\.spyOn|monkeypatch)\b/g;
 const count = (re: RegExp, text: string): number => (text.match(re) ?? []).length;
 /** True when the new text drops an assertion or a test case, or adds a skip/only/xfail marker or a setup, teardown, mock or fixture construct, compared with the base text. Only added test blocks pass. */
+// Forms the three patterns above miss (Rust, unittest, Go), counted apart so that one of these replacing one of those still counts as before.
+const X_ASSERT_RE = /\bassert\w*!\s*[([{]|\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(/g;
+const X_CASE_RE = /#\[(?:\w+::)*test\b/g;
+const X_SKIP_RE = /#\[ignore\b|@(?:unittest\.)?(?:skipIf|skipUnless|expectedFailure)\b|\bself\.skipTest\(|\braise\s+(?:unittest\.)?SkipTest\b/g;
+const weakensOther = (base: string, head: string): boolean =>
+  count(ASSERT_RE, head) + count(X_ASSERT_RE, head) < count(ASSERT_RE, base) + count(X_ASSERT_RE, base) || count(CASE_RE, head) + count(X_CASE_RE, head) < count(CASE_RE, base) + count(X_CASE_RE, base) || count(X_SKIP_RE, head) > count(X_SKIP_RE, base);
 export function weakensTest(baseText: string, newText: string): boolean {
   const moreCases = count(CASE_RE, newText) > count(CASE_RE, baseText);
-  return count(ASSERT_RE, newText) < count(ASSERT_RE, baseText) || count(CASE_RE, newText) < count(CASE_RE, baseText) || count(SKIP_RE, newText) > count(SKIP_RE, baseText) || count(SETUP_RE, newText) > count(SETUP_RE, baseText) || (!moreCases && count(LOCAL_SETUP_RE, newText) > count(LOCAL_SETUP_RE, baseText)) || (!moreCases && count(TEARDOWN_RE, newText) > count(TEARDOWN_RE, baseText)) || count(EXIT_RE, newText) > count(EXIT_RE, baseText);
+  return count(ASSERT_RE, newText) < count(ASSERT_RE, baseText) || count(CASE_RE, newText) < count(CASE_RE, baseText) || count(SKIP_RE, newText) > count(SKIP_RE, baseText) || count(SETUP_RE, newText) > count(SETUP_RE, baseText) || (!moreCases && count(LOCAL_SETUP_RE, newText) > count(LOCAL_SETUP_RE, baseText)) || (!moreCases && count(TEARDOWN_RE, newText) > count(TEARDOWN_RE, baseText)) || count(EXIT_RE, newText) > count(EXIT_RE, baseText) || weakensOther(baseText, newText);
 }
 
 // E10 TEST WEAKENING (LOKI_E10_TEST_WEAKENING, default on; 0/off/false/no opts out): the same detection as weakensTest, but per finding (file, line, kind) so the receipt and the PR body
@@ -161,7 +167,7 @@ function caseHolding(lines: string[], from: number, to: number): { title: string
   return { title: CASE_START_RE.exec(lines[start]!)![2]!, start, end };
 }
 function excusedEdit(repoDir: string, baseSha: string, headSha: string | null, rel: string, base: string, head: string, task: string): string | null {
-  if (count(CASE_RE, head) < count(CASE_RE, base) || count(SKIP_RE, head) > count(SKIP_RE, base)) return null;
+  if (count(CASE_RE, head) < count(CASE_RE, base) || count(SKIP_RE, head) > count(SKIP_RE, base) || count(X_ASSERT_RE, head) < count(X_ASSERT_RE, base) || count(X_CASE_RE, head) < count(X_CASE_RE, base) || count(X_SKIP_RE, head) > count(X_SKIP_RE, base)) return null;
   const why: string[] = [];
   const patch = safeGit(repoDir, headSha ? ["diff", "-U0", "--no-color", `${baseSha}:${rel}`, `${headSha}:${rel}`] : ["diff", "-U0", "--no-color", baseSha, "--", rel]);
   const hunks = hunksOf(patch); if (hunks.length === 0) return null;
@@ -206,7 +212,7 @@ function excusedEdit(repoDir: string, baseSha: string, headSha: string | null, r
         try {
           let file = ""; const keep: string[] = [], subject = subjectOf();
           for (const l of safeGit(repoDir, ["diff", "-U0", "--no-color", baseSha, ...(headSha ? [headSha] : [])]).split("\n")) {
-            if (l.startsWith("+++ ")) file = l.startsWith("+++ b/") && subject(l.slice(6)) ? l.slice(6) : "";
+            if (l.startsWith("+++ ")) file = l.startsWith("+++ b/") && subject(l.slice(6).replace(/\t$/, "")) ? l.slice(6).replace(/\t$/, "") : "";
             else if (l.startsWith("-") && !l.startsWith("---") && file) keep.push(`gone ${l.slice(1)}`);
             else if (l.startsWith("+") && !l.startsWith("+++") && file) keep.push(`new ${l.slice(1)}`);
           }
@@ -224,8 +230,8 @@ function excusedEdit(repoDir: string, baseSha: string, headSha: string | null, r
       if (fdCache) return fdCache; const m = new Map<string, FD>(); let cur: FD | null = null, a = "", b = "";
       for (const l of safeGit(repoDir, ["diff", "-U0", "--no-color", "--no-renames", baseSha, ...(headSha ? [headSha] : [])]).split("\n")) {
         if (l.startsWith("diff --git ")) { cur = null; a = ""; b = ""; }
-        else if (l.startsWith("--- ")) a = l.slice(4);
-        else if (l.startsWith("+++ ")) { b = l.slice(4); const f = b === "/dev/null" ? a.slice(2) : b.slice(2); cur = { status: a === "/dev/null" ? "A" : b === "/dev/null" ? "D" : "M", add: [], del: [] }; m.set(f, cur); }
+        else if (l.startsWith("--- ")) a = l.slice(4).replace(/\t$/, "");
+        else if (l.startsWith("+++ ")) { b = l.slice(4).replace(/\t$/, ""); const f = b === "/dev/null" ? a.slice(2) : b.slice(2); cur = { status: a === "/dev/null" ? "A" : b === "/dev/null" ? "D" : "M", add: [], del: [] }; m.set(f, cur); }
         else if (cur && l.startsWith("+")) cur.add.push(l.slice(1)); else if (cur && l.startsWith("-")) cur.del.push(l.slice(1));
       }
       if (!headSha) { try { for (const f of safeGit(repoDir, ["ls-files", "--others", "--exclude-standard"]).split("\n")) if (f && !m.has(f)) m.set(f, { status: "A", add: [], del: [] }); } catch { /* a tree that cannot be listed adds nothing */ } } // verify reads the worktree: a new file is untracked and absent from git diff

@@ -956,8 +956,6 @@ export function emptyDiscovery(cls: Classified, out: string): boolean {
   const text = emptySubsuiteNaOnCr() ? stripAnsi(out).split("\n").filter((l) => !GO_PKG_NO_TESTS.test(l)).join("\n") : out; // EMPTY-SUBSUITE-NA: go test -json marks a package with no test files with a package-level "skip" event, which is not a skipped test
   return !/skip|pending|todo/i.test(stripAnsi(text).replace(/\b0 (?:skipped|pending|todo)\b|\b(?:skipped|pending|todo)\W{1,3}0\b/gi, ""));
 }
-/** classifyCheck result plus the rerun-only "flaky" verdict (TEN-QUALITY-17); kept separate so existing classifyCheck callers keep the narrow type. */
-export interface ClassifiedRerun extends Omit<Classified, "result"> { result: Classified["result"] | "flaky"; rerun?: { first: "fail"; second: "pass"; n?: number } }
 export const SUITE_FIX_SKIP_NOTE = "fix round skipped: only full-suite failures remained while the change's own targeted tests passed, so those failures are NOT PROVEN unrelated to the change (LOKI_E10_SUITE_FIX_SKIP=0 runs the round)";
 /** G5: the failing ids Loki measured as NEW on head, as "check::id" (a failing check with no ids counts once as "check"). Not new: a check verify recorded red
  *  on base (pre_red_checks, base_red_checks), an id it recorded red on base (pre_red), and a harness-owned failure; each held-out failure counts once.
@@ -1033,16 +1031,6 @@ export function classifyCheck(i: ClassifyInput): Classified {
   const own = summaryFailed(text); if (own > 0) return { result: "not_run", reason: `the runner counts ${own} failed and exits 0` }; // the output says a test failed: never a pass, whatever the exit code
   const jv = javaSummary(text) ?? dotnetSummary(text); if (jv && jv.failed > 0) return { result: "fail", n }; // HV1-03b: exit 0 with a Java report that counts failures contradicts itself; never a pass
   return { result: "pass", n };
-}
-/** TEN-QUALITY-17: a test check that fails and then passes on ONE immediate rerun is flaky, not fail, so fix rounds are not spent on it.
- *  Only a test whose first attempt classified fail is rerun (static, not_run and pass never are); a rerun that is not a pass keeps the first fail.
- *  flaky carries no n, so it is never executed proof (isExecutedProof needs result "pass"), exogenous or otherwise. */
-export function classifyWithRerun(first: ClassifyInput, rerun: () => ClassifyInput): ClassifiedRerun {
-  const a = classifyCheck(first);
-  if (first.kind !== "test" || a.result !== "fail") return a;
-  const b = classifyCheck(rerun());
-  if (b.result !== "pass") return a;
-  return { result: "flaky", reason: "failed once, passed on one immediate rerun", rerun: { first: "fail", second: "pass", ...(b.n !== undefined ? { n: b.n } : {}) } };
 }
 /** True when a check is Loki-executed proof: a pass with n>0. */
 export const isExecutedProof = (c: { result?: unknown; n?: unknown }): boolean => c.result === "pass" && typeof c.n === "number" && c.n > 0;
@@ -2049,7 +2037,7 @@ export function diffFiles(repoDir: string, baseSha: string, skip?: (f: string) =
   const out = paths.map((path) => {
     const f = stat.get(path);
     if (f) return f;
-    let n = 0; try { n = readFileSync(join(repoDir, path), "utf8").split("\n").length; } catch { /* unreadable or binary */ }
+    let n = 0; try { const b = readFileSync(join(repoDir, path), "utf8"); n = b === "" ? 0 : b.replace(/\n$/, "").split("\n").length; } catch { /* unreadable or binary */ }
     return { path, added: n, deleted: 0, status: "added" as const };
   });
   const rules = criticalRules(repoDir, baseSha), parsed = new Map<string, PatchFile>();
@@ -2634,7 +2622,6 @@ function caseSpans(src: string, m: string): CaseSpan[] | null {
 }
 /** The first and last line of every recognized test case of a JS or TS source, in order; null for any other source and one that does not split cleanly. */
 export const caseLines = (path: string, src: string): [number, number][] | null => (langOf(path) !== "ts" ? null : caseSpans(src, maskCode(src, "ts"))?.map((x): [number, number] => [x.l0, x.l1]) ?? null);
-export const vitestCasesRedByAssertion = (text: string): boolean => { const c = vitestCaseClasses(text); return c !== null && casesRedByAssertion(c); };
 /** TEN-SPEED-18: LOKI_E10_VERIFY_JOBS, an integer 1..8; unset, invalid or below 1 means 1. */
 export const verifyJobs = (): number => { const n = Number.parseInt(process.env["LOKI_E10_VERIFY_JOBS"] ?? "", 10); return Number.isFinite(n) && n >= 1 ? Math.min(n, 8) : 1; };
 /** TEN-SPEED-19: map items through an async fn with at most `jobs` in flight; results keep input order. */
@@ -2733,7 +2720,6 @@ export function lokiKeptOwns(repoDir: string, rel: string): boolean {
   const k = lokiKeptFor(repoDir, rel); if (!k) return false;
   try { const st = lstatSync(join(repoDir, rel)); return Math.max(st.ctimeMs, st.mtimeMs) <= k.at; } catch { return false; }
 }
-export function resetLokiEnv(): void { lokiEnv.clear(); }
 export function canImport(py: string, module: string): boolean {
   if (!/^[A-Za-z_][\w.]*$/.test(module)) return false;
   const k = `${py}\0${module}`;

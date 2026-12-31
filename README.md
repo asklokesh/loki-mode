@@ -9,7 +9,7 @@
 
 <p align="center">by <a href="https://www.autonomi.dev/">Autonomi</a></p>
 
-<p align="center"><b>The verifiable software factory. Give it an issue. Get back a pull request, with a signed record of what was checked.</b></p>
+<p align="center"><b>Issue in, pull request out. Give it an issue. Get back a pull request, with a signed record of what was checked.</b></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/loki-mode"><img src="https://img.shields.io/npm/v/loki-mode?style=flat-square&color=6D3AE8&labelColor=0E0E0E&label=npm" alt="npm version"></a>
