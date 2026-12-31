@@ -310,7 +310,7 @@ export function transition(sqlite: Database, id: string, how: "start" | "pause" 
   return out;
 }
 
-const WAITING_VERDICTS = ["BLOCKED", "SPEC_CONFLICT"];
+const WAITING_VERDICTS = ["BLOCKED", "SPEC_CONFLICT"].flatMap((v) => [v, `${v} (unattested)`]); // a Change carries the mark when its run is not attested
 /** The status of one campaign, every number from bounded queries: counts by item state (one indexed group by), what is running and waiting in
  *  the queue (at most concurrency rows), the failed items one plain line each and the items waiting on a person (a BLOCKED or SPEC_CONFLICT
  *  verdict: a run waiting on an answer), both paged (20, cursor), and the roll-up of the finished items' Changes: verdicts, pull requests, and the

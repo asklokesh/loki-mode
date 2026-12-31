@@ -36,10 +36,18 @@ function whileOn(name: string, db: DatabaseProvider): DatabaseProvider {
   return guarded as unknown as DatabaseProvider;
 }
 
-// Getters: these modules import each other in a circle, so a plain object read one before it existed and `loki deploy` died when run from source.
-export const DEPLOY_ADAPTERS: Record<string, DeployProvider> = { get local() { return localDeploy; }, get gitops() { return gitopsDeploy; }, get kubernetes() { return kubernetesDeploy; }, get command() { return commandDeploy; }, get pipeline() { return pipelineDeploy; }, get package() { return packageDeploy; }, get cli() { return hostTool; }, get rehearsal() { return rehearsalDeploy; } };
-const made: Record<string, DatabaseProvider> = {};
-export const DATABASE_ADAPTERS: Record<string, DatabaseProvider> = { get postgres() { return made["postgres"] ??= whileOn("postgres", postgresDatabase()); }, get neon() { return made["neon"] ??= whileOn("neon", neonDatabase()); }, get rehearsal() { return rehearsalDatabase; } };
+/** A table whose entries are read at first use: the adapters import files that lead back here, so a command that loads one of them first would
+ *  otherwise find it not made yet and end before it starts. An entry can still be replaced. */
+function atFirstUse<T>(made: Record<string, () => T>): Record<string, T> {
+  const table: Record<string, T> = {};
+  const hold = (name: string, value: T): void => { Object.defineProperty(table, name, { value, writable: true, enumerable: true, configurable: true }); };
+  for (const [name, make] of Object.entries(made))
+    Object.defineProperty(table, name, { enumerable: true, configurable: true, get: () => { hold(name, make()); return table[name]; }, set: (v: T) => hold(name, v) });
+  return table;
+}
+
+export const DEPLOY_ADAPTERS = atFirstUse<DeployProvider>({ local: () => localDeploy, gitops: () => gitopsDeploy, kubernetes: () => kubernetesDeploy, command: () => commandDeploy, pipeline: () => pipelineDeploy, package: () => packageDeploy, cli: () => hostTool, rehearsal: () => rehearsalDeploy });
+export const DATABASE_ADAPTERS = atFirstUse<DatabaseProvider>({ postgres: () => whileOn("postgres", postgresDatabase()), neon: () => whileOn("neon", neonDatabase()), rehearsal: () => rehearsalDatabase });
 
 /** One sentence for a name Loki has no adapter for, listing the names it has. */
 const unknownSentence = (kind: "deploy" | "database", name: string): string => `Loki has no ${kind} provider ${name} (it has ${Object.keys(kind === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS).join(", ")})`;

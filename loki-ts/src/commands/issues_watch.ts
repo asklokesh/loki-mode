@@ -20,6 +20,8 @@ import { holderLive, listRuns, recordDir, repoId, withMirrorLock } from "../util
 import { readEvents } from "../engine10/events.ts"; import { EXIT } from "../engine10/output.ts";
 import { workRefOfRun } from "../util/work_record.ts";
 import { deliverState } from "../ship/merge_policy.ts";
+import { PR_LABELS } from "../engine10/stages/pr.ts";
+import { classifyReceiptComment } from "../util/receipt_record.ts";
 
 const USAGE = "usage: loki issues watch owner/repo [--label L] [--interval SECONDS] [--parallel K] [--limit N] [--dir DIR] [--draft] [--no-follow-up] [--once]\n";
 const SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, MARK = ".loki-watch-owned";
@@ -152,7 +154,7 @@ export function asideNow(slug: string, number: number, env: NodeJS.ProcessEnv): 
   if (r.code !== 0) return { why: r.out.slice(-200) || `gh exit ${r.code}` };
   try { return { line: asideLine(number, (JSON.parse(r.out) as { labels?: { name?: unknown }[] }).labels) }; } catch { return { why: "gh printed no JSON" }; }
 }
-interface FollowPr { number: number; head: string; oid: string; print: string; base?: string /* the branch it goes into, as gh gave it */ }
+interface FollowPr { number: number; head: string; oid: string; print: string; base?: string /* the branch it goes into, as gh gave it */; unstamped?: string[] /* green labels on a head with no successful loki/receipt status */ }
 /** The open Loki pull requests of the repository (head branch loki/<run id>, not from a fork), split into the ones to answer and the ones a
  *  step-aside label sets aside. `print` changes when the head, the conversation, the mergeable state or any check changes. Null when gh could not list them. */
 export function followUpTargets(a: Pick<WatchArgs, "slug">, run: Sh = sh): { work: FollowPr[]; aside: Aside[] } | null {
@@ -172,9 +174,28 @@ function followUpRows(rows: readonly unknown[]): { work: FollowPr[]; aside: Asid
     const label = STEP_ASIDE.find((l) => labels.includes(l));
     if (label) { aside.push({ number: n as number, label }); continue; }
     const checks = Array.isArray(x["statusCheckRollup"]) ? (x["statusCheckRollup"] as Record<string, unknown>[]).map((c) => `${String(c["name"] ?? c["context"] ?? "")}=${String(c["conclusion"] ?? c["state"] ?? c["status"] ?? "")}`).sort().join(";") : "";
-    work.push({ number: n as number, head, oid, ...(typeof x["baseRefName"] === "string" ? { base: x["baseRefName"] } : {}), print: createHash("sha256").update(`${oid}|${String(x["updatedAt"] ?? "")}|${String(x["mergeable"] ?? "")}|${checks}`).digest("hex") });
+    const stamped = Array.isArray(x["statusCheckRollup"]) && (x["statusCheckRollup"] as Record<string, unknown>[]).some((c) => c["context"] === "loki/receipt" && c["state"] === "SUCCESS");
+    const green = stamped ? [] : labels.filter((l) => l === PR_LABELS.safe.name || l === "loki: safe to merge");
+    work.push({ number: n as number, head, oid, ...(green.length ? { unstamped: green } : {}), ...(typeof x["baseRefName"] === "string" ? { base: x["baseRefName"] } : {}), print: createHash("sha256").update(`${oid}|${String(x["updatedAt"] ?? "")}|${String(x["mergeable"] ?? "")}|${checks}`).digest("hex") });
   }
   return { work, aside };
+}
+/** A green label speaks for the commit the receipt sealed. It is taken off, and only it, when the pull request's receipt comments name other commits than its head
+ *  (this run's one Wall commit on the sealed one aside). With no receipt comment to read, nothing is known about the head and the label stays. */
+export function dropStaleGreen(slug: string, p: FollowPr, say: (s: string) => void, run: Sh = sh): void {
+  if (!p.unstamped) return;
+  const c = run("gh", ["api", `repos/${slug}/issues/${p.number}/comments?per_page=100`, "--paginate", "--jq", '.[] | select(.body | contains("<!-- loki-receipt -->")) | .body | @json']);
+  if (c.code !== 0) return;
+  const receipts = c.out.split("\n").filter(Boolean).flatMap((l) => { try { const k = classifyReceiptComment(String(JSON.parse(l)), new Map()); return k.head ? [k] : []; } catch { return []; } });
+  if (!receipts.length || receipts.some((k) => k.head === p.oid)) return;
+  const at = run("gh", ["api", `repos/${slug}/commits/${p.oid}`]);
+  if (at.code !== 0) return;
+  try {
+    const j = JSON.parse(at.out) as { commit?: { message?: unknown }; parents?: { sha?: unknown }[] }, said = String(j.commit?.message ?? "").split("\n");
+    if (j.parents?.length === 1 && receipts.some((k) => k.head === j.parents![0]!.sha && said.includes(`Loki-Wall-Publish: ${k.runId}`))) return;
+  } catch { return; }
+  const r = run("gh", ["pr", "edit", String(p.number), "--repo", slug, ...p.unstamped.flatMap((l) => ["--remove-label", l.includes(",") ? `"${l}"` : l])]); // gh reads the value as a comma list
+  say(r.code === 0 ? `#${p.number}: its head ${p.oid.slice(0, 12)} is not the commit its receipt is for, so the label "${p.unstamped.join('", "')}" was removed` : `#${p.number}: its head ${p.oid.slice(0, 12)} is not the commit its receipt is for, and its label could not be removed: ${r.out.slice(-200)}`);
 }
 /** STACK-BASE: a stacked pull request whose parent has merged goes into what the parent went into. GitHub does that itself only when the parent's branch is deleted. Only for a
  *  pull request whose body still holds Loki's own result mark and the base Loki opened it on, with that base unchanged; one whose base was ever changed, or whose
@@ -311,6 +332,7 @@ export async function followUpPass(a: Pick<WatchArgs, "slug" | "dir">, work: rea
     if (ctl.stopping) break;
     if (await endLeftClones(root, p.number)) { say(`follow-up #${p.number} skipped: an earlier answer to it is still being worked on`); continue; }
     if (lastPrint.get(p.number) === p.print) continue; // nothing changed since Loki last looked
+    if (post) dropStaleGreen(a.slug, p, say);
     await noteFate(a.slug, p.number);
     mkdirSync(root, { recursive: true, mode: 0o700 });
     const clone = join(root, `pr-${p.number}-${randomBytes(4).toString("hex")}`);

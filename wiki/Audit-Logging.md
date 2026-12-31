@@ -1,7 +1,6 @@
 # Audit Logging
 
-What Loki records about what it did, how to read and export each record, and
-what is missing. The full reference is
+What Loki records, how to export it, and what is missing. Full reference:
 [docs/audit-logging.md](../docs/audit-logging.md).
 
 ---
@@ -14,11 +13,10 @@ what is missing. The full reference is
 | Receipt | `<repo>/.loki/runs/<run id>/receipt.json` | the run's outcome, sealed at the end of the run, bound to the event log and signed |
 | Hub actions | the Control Plane's SQLite table `actions`, read with `GET /v1/audit` | actions taken through the Hub |
 
-A `loki start` run on a laptop writes the first two only. The Hub table exists
-only where `loki control serve` runs, and only for actions sent through it.
+A `loki start` run on a laptop writes the first two only.
 
-> Removed: the dashboard audit log (`~/.loki/dashboard/audit/`), its syslog
-> forwarding, `loki enterprise audit`, `loki audit log`, `loki audit count`,
+> Removed: the dashboard audit log (`~/.loki/dashboard/audit/`) and its syslog
+> forwarding, with `loki enterprise audit`, `loki audit log`, `loki audit count`,
 > `loki audit link-manifest`, `loki audit verify-manifest`, and the settings
 > `LOKI_AUDIT_DISABLED`, `LOKI_ENTERPRISE_AUDIT`, `LOKI_AUDIT_SYSLOG_HOST`,
 > `LOKI_AUDIT_SYSLOG_PORT`, `LOKI_AUDIT_SYSLOG_PROTO`, `LOKI_AUDIT_MAX_SIZE_MB`,
@@ -98,9 +96,7 @@ curl -s -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
 # -> {"actions": [...], "total": N, "next_cursor": "50" or null}
 ```
 
-A second table, `audit`, records run removals (`loki control prune`,
-`DELETE /v1/runs/<source>/<run>`); `GET /v1/audit/summary?days=N` returns its
-counts.
+`GET /v1/audit/summary?days=N` counts run removals.
 
 ---
 
@@ -113,15 +109,15 @@ syslog collector as they come. See [docs/siem-integration.md](../docs/siem-integ
 
 ## Gaps
 
-- Rows are kept until an organisation's admin sets a retention (`loki enterprise retention <org> --audit DAYS`).
+- Rows are kept until an organisation's admin sets a retention (`loki enterprise retention <org> --audit DAYS`), which also removes old business numbers.
+- `loki control tenancy org history <org>` shows an unreadable record of history moved to an organisation; `--leave RECORD` leaves what it names in place.
+- `loki undo --distrust --check <text>` lists merged changes whose label rested on a check, from signed records only. It changes nothing.
 - Actions outside the Hub (a `loki start` on a laptop) are not in the `actions`
   table; their record is the run's event log and receipt.
 - The receipt key lives on the machine that ran the run, so a receipt does not
   protect against someone who controls that machine.
 
-OpenTelemetry export (`LOKI_TRACE_ENDPOINT`, see
-[docs/environment-variables.md](../docs/environment-variables.md)) is for tracing, not an
-audit log.
+OpenTelemetry export (`LOKI_TRACE_ENDPOINT`) is tracing, not an audit log.
 
 ---
 
@@ -130,4 +126,3 @@ audit log.
 - [[Enterprise Features]] - All enterprise features
 - [[Security]] - Security best practices
 - [[API Reference]] - API endpoints
-- [[Network Security]] - Network egress control

@@ -709,8 +709,8 @@ function TeamResult({ query }: { query: string }) {
  *  accepted, so /v1/audit/records answers the owner alone. */
 export const settingsTabsOf = (tenancy: boolean, who: WhoAmI | null): [SettingsTab, string][] => SETTINGS_TABS.filter(([k]) => (k === "people" ? tenancy && mayAdminister(who) : k === "audit" ? (tenancy ? mayAdminister(who) : who === null || who.kind === "owner") : k === "connections" ? (!tenancy && who === null) || mayAdminister(who) : true)) as [SettingsTab, string][];
 
-/** tenancyState: whether the read of organisations has finished (cards-ui passes it from useTenancy); without it the answer is taken as read. error is its sentence, onRetry reads again. */
-export function Settings({ tab, part = null, tick = 0, who, tenancy, tenancyState = "ready", tenancyError = null, onRetry = () => location.reload() }: { tab: SettingsTab; part?: SettingsPart | null; tick?: number; who: WhoAmI | null; tenancy: boolean; tenancyState?: "loading" | "ready" | "error"; tenancyError?: string | null; onRetry?: () => void }) {
+/** tenancyState: whether the read of organisations has finished (cards-ui passes it from useTenancy); without it the answer is taken as read. onRetry reads again. */
+export function Settings({ tab, part = null, tick = 0, who, tenancy, tenancyState = "ready", onRetry = () => location.reload() }: { tab: SettingsTab; part?: SettingsPart | null; tick?: number; who: WhoAmI | null; tenancy: boolean; tenancyState?: "loading" | "ready" | "error"; onRetry?: () => void }) {
   const phone = usePhone();
   const selectedOrg = useRoute().query?.["org"];
   // until it is known whether there are organisations, the Audit log of a Hub without them is not offered
@@ -750,7 +750,7 @@ export function Settings({ tab, part = null, tick = 0, who, tenancy, tenancyStat
   const org = who?.org && (who.kind === "owner" || who.scopes?.includes("fleet:stop")) ? { id: who.org, name: who.org } : undefined;
   let body: ReactNode;
   if (away && tenancyState === "loading") body = <Loading what="Reading who may use this Hub" />;
-  else if (away && tenancyState === "error") body = <ErrorNote what="Who may use this Hub could not be read." who={plainScope(tenancyError ?? "")} action={<Button onClick={onRetry}>Try again</Button>} />;
+  else if (away && tenancyState === "error") body = <ErrorNote what="Who may use this Hub could not be read." action={<Button onClick={onRetry}>Try again</Button>} />;
   else if (runnersAlone) body = <Runners tick={tick} org={org} />;
   else if (noConnections) body = <ConnectNotAllowed />;
   else if (away) body = <Empty icon="lock" title="These pages are for admins" action={<Button href={href.settings("hub")}>Go to This Hub</Button>}>{tenancy ? "These pages are for admins of the organisation and the owner of this Hub." : "Organisations are not turned on for this Hub, so there are no people or limits to set here."}</Empty>;

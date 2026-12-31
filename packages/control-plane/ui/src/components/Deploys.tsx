@@ -605,7 +605,8 @@ export function Recovery({ now, lines }: { now: Standing & { deploy?: string }; 
 }
 
 function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fence }: { a: App; env: ShipEnvironment; canDecide: boolean; onDecided: () => void; first: boolean; historical: boolean; fence: DecisionFence; onReceipt?: OnDecisionReceipt }) {
-  const [all, setAll] = useState(false), phone = usePhone();
+  const [all, setAll] = useState(false), phone = usePhone(), record = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (all) record.current?.focus(); }, [all]); // "Show all" goes away once pressed
   const c = a.cells[env], lines = [...placeLines(a.repo, a.name, env)].reverse(), url = appHref(c.url);
   const current = !historical && c.mark === "Live" ? currentPaymentDeployment(c.now, lines) : null;
   const moves = lines.filter(l => l.trusted && (l.kind === "deploy" || l.kind === "rollback") && l.id === c.now?.deploy);
@@ -669,7 +670,7 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
       {c.mark === "Rehearsal" ? <p className="lk-f2">Build {short(c.commit)} was rehearsed on this computer. This does not confirm a deployment.</p> :
         c.now ? <p className="lk-f2">{standingLine(c.now)}{!isGitOps && c.now.commit && (c.now.state === "live" || c.now.state === "held") ? <> Build <span className="lk-mono" title={c.now.commit}>{short(c.now.commit)}</span> {c.now.verified ? "had a VERIFIED receipt" : "had no VERIFIED receipt"} on {day(c.now.at)}.</> : null}</p> :
         <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The current build could not be confirmed."}</p>}
-      {c.mark === "Live" && c.now?.accessibility ? <Accessibility kept={c.now.accessibility} build={c.now.commit} at={c.now.at} /> : null}
+      {(c.mark === "Live" || c.mark === "Held" || c.mark === "Taken back") && c.now?.accessibility ? <Accessibility kept={c.now.accessibility} build={c.now.commit} at={c.now.at} /> : null}
       {c.now?.deploy && deploymentId.test(c.now.deploy) && c.now.state !== "empty" ?
         <p className="lk-long">Deployment <code>{c.now.deploy}</code> <CopyButton small text={c.now.deploy} what="deployment ID" /></p> : null}
       {typeof image === "string" && image ? <p className="lk-long">Recorded image <code>{image}</code> <CopyButton small text={image} what="image digest" />. The Hub has not read the image that is serving.</p> : null}
@@ -735,7 +736,7 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
       {url ? <div className={phone ? "lk-field" : "lk-line"}><Button small={!phone} full={phone} className="lk-tap" icon="ext" href={url} target="_blank" rel="noopener noreferrer">Open {a.name} in {env}</Button></div> : null}
       {lines.length ? (
         <details><summary>Record of this place ({lines.length})</summary>
-          <div role="list">{(all ? lines : lines.slice(0, SHOWN)).map((l, i) => <Line key={`${l.id}-${i}`} l={l} />)}</div>
+          <div role="list" ref={record} tabIndex={-1}>{(all ? lines : lines.slice(0, SHOWN)).map((l, i) => <Line key={`${l.id}-${i}`} l={l} />)}</div>
           {lines.length > SHOWN && !all ? <Button small onClick={() => setAll(true)}>Show all {lines.length}</Button> : null}
         </details>
       ) : null}
@@ -912,7 +913,7 @@ function PaymentIncidents({ repo, record, selected }: { repo: string; record: Sh
   </section>;
 }
 
-function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, onReceipt, onClose, onAllPlaces, lead }: { lead?: ReactNode; a: App; at: ShipEnvironment | null; record?: ShipLine; incident: string | null; historical: boolean; canDecide: boolean; onDecided: () => void; onReceipt?: OnDecisionReceipt; onClose: () => void; onAllPlaces: () => void }) {
+function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, onReceipt, onClose, onAllPlaces, lead, turn, off }: { turn: number; off: boolean; lead?: ReactNode; a: App; at: ShipEnvironment | null; record?: ShipLine; incident: string | null; historical: boolean; canDecide: boolean; onDecided: () => void; onReceipt?: OnDecisionReceipt; onClose: () => void; onAllPlaces: () => void }) {
   const appDoor = onlyMatch(a.repo.door ?? [], (d) => d.target === a.name);
   const fenceFor = useDecisionFences(a, canDecide);
   const actions = appDoor?.actions.filter(act => {
@@ -946,6 +947,7 @@ function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, o
     <SidePanel held title={a.name} onClose={onClose} label={record ? `${a.name}: rollout history and current status` : `${a.name}: what is live`}>
       <div className="lk-pad">
         {lead}
+        <Hold turn={turn} off={off}>
         <p className="lk-f3 lk-sm">{nameOf(a.repo)}</p>
         {at && !historical ? <Button small onClick={onAllPlaces}>See every environment for this app</Button> : null}
         {record ? (
@@ -981,6 +983,7 @@ function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, o
         {appDoor && !historical && (!at || at === "production") ? <section className="lk-sect" aria-label="Look after this app"><h2>Look after this app</h2><LookAfter key={a.id} target={a.name} repo={a.repo.repo} /></section> : null}
         {!historical && (!at || at === "production") && a.repo.repo.startsWith("github.com/") ? <section className="lk-sect" aria-label="Who was affected"><h2>Who was affected</h2><Affected key={a.repo.repo} repo={repoName(a.repo.repo)} /></section> : null}
         {elsewhere.length ? <details><summary>Approvals and notes ({elsewhere.length})</summary><div role="list">{[...elsewhere].reverse().map((l) => <Line key={l.id} l={l} />)}</div></details> : null}
+        </Hold>
       </div>
     </SidePanel>
   );
@@ -1098,9 +1101,17 @@ export interface DeploysViewProps {
   filter?: string;
   /** drawn under the deploys */ after?: ReactNode; tab?: "now" | "history"; open?: string | null; at?: string | null; incident?: string | null; incidentRepo?: string | null;
   commitPin?: string; targetPin?: string; onOpen?: (id: string | null, at?: ShipEnvironment | null) => void;
+  /** the rows are from an earlier answer: `turn` counts the reads, `failed` says why the last one did not answer */ earlier?: { turn: number; off: boolean; failed: string | null };
+}
+/** Every control that decides stands in one of these. It is off while the rows are from an earlier answer, and starts over with each new read. */
+function Hold({ turn, off, children }: { turn: number; off: boolean; children: ReactNode }) {
+  return <fieldset key={turn} disabled={off} style={{ display: "contents" }}>{children}</fieldset>;
 }
 /** The page, pure in its props. */
-export function DeploysView({ repos, filter, err, onRetry, canDecide = false, onDecided = () => undefined, onReceipt, after = null, tab = "now", open = null, at = null, incident = null, incidentRepo = null, commitPin, targetPin, onOpen = () => undefined, noPlace = [], lead = null }: DeploysViewProps) {
+export function DeploysView({ repos, filter, err, onRetry, canDecide = false, onDecided = () => undefined, onReceipt, after = null, tab = "now", open = null, at = null, incident = null, incidentRepo = null, commitPin, targetPin, onOpen = () => undefined, noPlace = [], lead: given = null, earlier }: DeploysViewProps) {
+  const turn = earlier?.turn ?? 0, off = earlier?.off ?? false;
+  const old = earlier?.failed ? <div className="lk-pad"><Note tone="warn">Could not read again: {/[.!?]$/.test(earlier.failed) ? earlier.failed : `${earlier.failed}.`} What is shown was read earlier and may be old, so nothing can be decided from it. <Button small onClick={onRetry}>Try again</Button></Note></div> : null;
+  const lead = old || given ? <>{old}{given}</> : null;
   const [placed, setPlaced] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "when", dir: "desc" });
   const [q, setQ] = useState(""), [result, setResult] = useState<string[]>([]), [env, setEnv] = useState<string[]>([]);
@@ -1121,7 +1132,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
   const past = useMemo(() => (repos ? pastOf(repos) : []), [repos]);
   const mergedWork = <Button kind="main" icon="work" href={href.state("delivered", filter ? { repo: filter } : undefined)}>Review merged work</Button>;
   const scope = filter ? `?repo=${encodeURIComponent(filter)}` : "";
-  const tabs = <Tabs label="Live" current={tab} tabs={[{ id: "now", label: "Now", href: href.hub("deploys") + scope }, { id: "history", label: "History", href: "#live/history" + scope, count: past.length }]} />;
+  const tabs = <>{open ? null : old}<Tabs label="Live" current={tab} tabs={[{ id: "now", label: "Now", href: href.hub("deploys") + scope }, { id: "history", label: "History", href: "#live/history" + scope, count: past.length }]} /></>;
   const routeEnv = ENVS.find((env) => env === at) ?? null, validEnv = at == null || routeEnv !== null;
   const selected = tab === "history" && validEnv ? onlyMatch(past, p => p.id === open && (!routeEnv || p.env === routeEnv) &&
     (commitPin === undefined || (!!routeEnv && filter === p.repoKey && "commit" in p.line &&
@@ -1144,7 +1155,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
   if (err) return <div className="lk-scroll">{early}<ErrorNote what={err.message} who="Reading what was deployed failed." action={<Button onClick={onRetry}>Try again</Button>} /></div>;
   if (!repos) return <><div className="lk-scroll lk-pad">{early}<Loading what="Reading what was deployed" rows={5} /></div></>;
   const places = noPlace.length || placed ? (
-    <section className="lk-sect lk-pad" aria-label="Apps with no place yet" data-testid="no-place">
+    <Hold turn={turn} off={off}><section className="lk-sect lk-pad" aria-label="Apps with no place yet" data-testid="no-place">
       {noPlace.length ? <h2>Apps with no place yet</h2> : null}
       {placed ? <Note tone="ok">{placed}</Note> : null}
       {noPlace.map((n) => (
@@ -1153,16 +1164,17 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
           {canDecide ? <SetUpPlace repo={n.repo} name={nameOf(n)} onDone={(say) => { setPlaced(say); onDecided(); }} /> : <p className="lk-f2 lk-sm">Ask the Hub owner to set up a place on the Hub computer.</p>}
         </div>
       ))}
-    </section>
+    </section></Hold>
   ) : null;
-  if (!open && tab !== "history" && apps.length === 0 && past.length === 0 && changes.length === 0) return <div className="lk-scroll"><div className="lk-pad lk-nobot">{tabs}</div>{places}{noPlace.length ? null : <Empty icon="ship" title={filter ? "No deployments for this repository" : "No deployments recorded"} action={filter ? <Button href={href.repo(filter)}>Open repository</Button> : mergedWork} center>Set up a place for an app before deploying its first build.</Empty>}{after}</div>;
+  const under = <Hold turn={turn} off={off}>{after}</Hold>;
+  if (!open && tab !== "history" && apps.length === 0 && past.length === 0 && changes.length === 0) return <div className="lk-scroll"><div className="lk-pad lk-nobot">{tabs}</div>{places}{noPlace.length ? null : <Empty icon="ship" title={filter ? "No deployments for this repository" : "No deployments recorded"} action={filter ? <Button href={href.repo(filter)}>Open repository</Button> : mergedWork} center>Set up a place for an app before deploying its first build.</Empty>}{under}</div>;
 
   const held = apps.flatMap((a) => ENVS.filter((e) => a.cells[e].mark === "Held").map((e) => ({ id: `${a.id}|${e}`, a, env: e }))), waiting = changes.filter(({ c }) => standingOf(c.latest) === "waiting");
   const heldGroups: Group<{ id: string; a?: App; env?: ShipEnvironment; change?: Change }>[] = held.length + waiting.length ? [{ id: "held", label: "Held", count: held.length + waiting.length, rows: [...held.map((h) => ({ id: h.id, a: h.a, env: h.env })), ...waiting.map(({ repo, c }) => ({ id: programId(repo, c.program), change: c }))] }] : [];
   const heldCols: Column<{ id: string; a?: App; env?: ShipEnvironment; change?: Change }>[] = [
     { key: "what", label: "Held", cell: (h) => <span className="lk-line"><span className="lk-cut"><b className="lk-name">{h.a ? `${h.a.name} to ${h.env}` : changeName(h.change!.latest)}</b> <span className="lk-f2">{h.a ? "held, waiting for a yes" : "waits for a yes at one of its steps"}</span></span></span> },
     { key: "age", label: "Held since", w: 124, num: true, cell: (h) => <Time at={h.a ? h.a.cells[h.env!].at : h.change!.latest.at} /> },
-    { key: "go", label: "", w: 96, num: true, cell: (h) => <Button small onClick={() => (h.a ? openCell(h.a.id, h.env!) : onOpen(h.id))}>Open</Button> },
+    { key: "go", label: "", w: 96, num: true, cell: (h) => <Button small aria-label={`Open ${h.a ? `${h.a.name} to ${h.env}` : changeName(h.change!.latest)}`} onClick={() => (h.a ? openCell(h.a.id, h.env!) : onOpen(h.id))}>Open</Button> },
   ];
 
   const matrixCols: Column<App>[] = [
@@ -1198,9 +1210,9 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
   const histSummary = (p: Past): Summary => ({ title: p.app, facts: `${cap(p.env)}, ${p.repo}, ${ago(p.line.at)}`, right: p.mark ? <PlaceWord word={p.mark} /> : <StateWord word={p.word} weight={p.weight} /> });
 
   const panelEnv = record?.environment ?? routeEnv;
-  const panel = selected?.move ? <SidePanel held title={selected.app} onClose={close} label="Recorded change across repositories">{lead}<RecordedMove p={selected.move} repo={selected.repoKey} /></SidePanel>
-    : openApp && (incident === null || selected) ? <AppPanel key={JSON.stringify([selected?.id ?? openApp.id, panelEnv, tab, incident])} a={openApp} record={record} incident={incident} at={panelEnv} historical={tab === "history"} canDecide={canDecide && tab !== "history"} onDecided={onDecided} onReceipt={onReceipt} onClose={close} onAllPlaces={() => onOpen(openApp.id)} lead={lead} />
-    : openChange ? <SidePanel held title={changeName(openChange.c.latest)} onClose={close} label="A change across repositories">{lead}<ChangeView key={programId(openChange.repo, openChange.c.program)} repo={openChange.repo} c={openChange.c} canDecide={canDecide} onDone={onDecided} /></SidePanel> : open ? <SidePanel held title="Record unavailable" onClose={close}>{lead}<p>The requested identity does not match a single record in this repository and environment. Choose the entry directly from Live.</p></SidePanel> : null;
+  const panel = selected?.move ? <SidePanel held title={selected.app} onClose={close} label="Recorded change across repositories">{lead}<Hold turn={turn} off={off}><RecordedMove p={selected.move} repo={selected.repoKey} /></Hold></SidePanel>
+    : openApp && (incident === null || selected) ? <AppPanel key={JSON.stringify([selected?.id ?? openApp.id, panelEnv, tab, incident])} a={openApp} record={record} incident={incident} at={panelEnv} historical={tab === "history"} canDecide={canDecide && tab !== "history"} onDecided={onDecided} onReceipt={onReceipt} onClose={close} onAllPlaces={() => onOpen(openApp.id)} lead={lead} turn={turn} off={off} />
+    : openChange ? <SidePanel held title={changeName(openChange.c.latest)} onClose={close} label="A change across repositories">{lead}<Hold turn={turn} off={off}><ChangeView key={programId(openChange.repo, openChange.c.program)} repo={openChange.repo} c={openChange.c} canDecide={canDecide} onDone={onDecided} /></Hold></SidePanel> : open ? <SidePanel held title="Record unavailable" onClose={close}>{lead}<p>The requested identity does not match a single record in this repository and environment. Choose the entry directly from Live.</p></SidePanel> : null;
 
   if (tab === "history") {
     return (
@@ -1231,7 +1243,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
         <DataTable<App> label="What is live where" columns={matrixCols} rows={apps} rowId={(a) => a.id} openId={openApp?.id ?? null} panel={!!panel} onPeek={(a) => onOpen(a.id)} summary={sumry}
           empty={<Empty icon="ship" title="No app has a place yet." center />} />
         {changes.length ? <DataTable<{ repo: string; c: Change }> label="Changes across repositories" columns={changeCols} rows={changes} rowId={({ repo, c }) => programId(repo, c.program)} openId={openChange ? programId(openChange.repo, openChange.c.program) : null} panel={!!panel} onPeek={({ repo, c }) => onOpen(programId(repo, c.program))} summary={({ c }) => ({ title: changeName(c.latest), facts: `${cap(c.latest.environment)} of ${c.latest.target}, ${ago(c.latest.at)}`, right: <StandWord p={c.latest} /> })} /> : null}
-        {after}
+        {under}
       </div>
       {panel}
     </>
@@ -1253,11 +1265,12 @@ export function Deploys() {
   const selectors = new URLSearchParams((globalThis.location?.hash ?? "").split("?").slice(1).join("?"));
   const review = selectors.has("expected_deploy") ? selectors.toString() : null;
   type HistoryRead = { token: typeof token; hub: string; request: number; review: string | null };
-  const [read, setRead] = useState<(HistoryRead & { history: Awaited<ReturnType<typeof getShipHistory>> }) |
-    (HistoryRead & { error: NonNullable<DeploysViewProps["err"]> })>();
-  const fresh = read?.request === again && read.token === token && read.hub === hub && read.review === review ? read : undefined;
-  const history = fresh && "history" in fresh ? fresh.history : null;
-  const err = fresh && "error" in fresh ? fresh.error : null;
+  const [read, setRead] = useState<HistoryRead & { history?: Awaited<ReturnType<typeof getShipHistory>>; error?: NonNullable<DeploysViewProps["err"]> }>();
+  // the rows of the same view (this sign-in, Hub and link) stay while it is read again, with every decision off
+  const same = read && read.token === token && read.hub === hub && read.review === review ? read : undefined;
+  const history = same?.history ?? null, pending = same?.request !== again;
+  const err = !pending && !history ? same?.error ?? null : null;
+  const earlier = { turn: again, off: pending || !!same?.error, failed: history ? same?.error?.message ?? null : null };
   const repos = history?.repos ?? null, noPlace = history?.no_place ?? [];
   const filter = route.query?.["repo"], app = route.query?.["app"];
   useFrame({ title: "Live", repo: filter ?? null, ownMain: !!repos });
@@ -1283,7 +1296,11 @@ export function Deploys() {
     get<Awaited<ReturnType<typeof getShipHistory>>>("/v1/ship/history", { fresh: true }).then(value => {
       if (current()) setRead({ ...scope, history: value });
     }, (e: unknown) => {
-      if (current()) setRead({ ...scope, error: { status: e instanceof HttpError ? e.status : 0, message: (e as Error).message } });
+      if (!current()) return;
+      const status = e instanceof HttpError ? e.status : 0;
+      // a refusal or a record that is not there drops the rows; any other failure leaves them, said to be old
+      setRead(had => ({ ...scope, error: { status, message: (e as Error).message },
+        history: ![401, 403, 404].includes(status) && had?.token === token && had.hub === hub && had.review === review ? had.history : undefined }));
     });
     return () => { live = false; };
   }, [again, token, hub, review]);
@@ -1294,7 +1311,8 @@ export function Deploys() {
     ? ack.receipt : null;
   // after the panel's own focus, on the first draw and again when the reload after a decision has drawn the page
   const ackNode = useRef<HTMLDivElement>(null), loaded = !!repos;
-  useEffect(() => { if (acknowledged) ackNode.current?.focus(); }, [acknowledged, loaded]);
+  const answered = pending ? null : again;
+  useEffect(() => { if (acknowledged && answered !== null) ackNode.current?.focus(); }, [acknowledged, loaded, answered]);
   const onReceipt: OnDecisionReceipt = receipt => setAck({ receipt, token, hub, address: location.hash });
   const resultRepo = history?.can_decide === true && acknowledged ? onlyMatch(history.repos, r => r.repo === acknowledged.repo) : null;
   const resultLine = acknowledged && resultRepo && onlyMatch(resultRepo.history, l => l.id === acknowledged.result_deploy);
@@ -1343,7 +1361,7 @@ export function Deploys() {
   const open = conflictingIncident || conflictingDeployment ? "unavailable-record" :
     app ? appScope && (!selected || selected === appScope) ? appScope : "unavailable-app" : selected ?? null;
   const lead = acknowledgment || null;
-  return <><div className="lk-pad lk-nobot" ref={pageHeading} tabIndex={-1} aria-label="Live"><PageHead title="Live" />{open ? null : lead}{open ? null : <Services />}</div><DeploysView key={filter ?? ""} lead={lead} filter={filter} repos={scoped} err={err} onRetry={() => { pageHeading.current?.focus(); retry(); }} noPlace={filter ? noPlace.filter(n => repoMatches(n.repo, filter)) : noPlace} canDecide={history?.can_decide === true} onDecided={decided} onReceipt={onReceipt} after={<Moved repo={filter ? repoName(filter) : undefined} />}
+  return <><div className="lk-pad lk-nobot" ref={pageHeading} tabIndex={-1} aria-label="Live"><PageHead title="Live" />{open ? null : lead}{open ? null : <Services />}</div><DeploysView key={filter ?? ""} lead={lead} filter={filter} repos={scoped} err={err} onRetry={() => { pageHeading.current?.focus(); retry(); }} noPlace={filter ? noPlace.filter(n => repoMatches(n.repo, filter)) : noPlace} canDecide={history?.can_decide === true} onDecided={decided} onReceipt={onReceipt} earlier={earlier} after={<Moved repo={filter ? repoName(filter) : undefined} />}
     tab={route.tab === "history" ? "history" : "now"} open={open} at={route.query?.["at"] ?? null} incident={route.query?.["incident"] ?? null} incidentRepo={route.query?.["incident_repo"] ?? null}
     commitPin={pinnedHistory ? commitPin : undefined} targetPin={pinnedHistory ? targetPin : undefined} onOpen={onOpen} /></>;
 }

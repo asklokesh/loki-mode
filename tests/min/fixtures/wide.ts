@@ -467,6 +467,7 @@ const { hubDeps } = await import(`${cp}/server/wide_deps.ts`);
 const hubTry = (agoS: number) => hubDeps({ db: hub.db } as any).follow(lost, { ...lostItem, tries: [] }, { n: 1, request_id: "req-lost", started_at: new Date(Date.now() - agoS * 1000).toISOString() } as any);
 const hubYoung = await hubTry(10), hubOld = await hubTry(120);
 say("M7 the Hub keeps a start that left no trace as on its way, then ends it with the same sentence", hubYoung.ended === false && hubOld.ended === true && hubOld.waits === old.waits, [hubYoung, hubOld]);
+for (const h of [hub, unconnected, reached]) h.close(); // a Hub moves every open record of this machine; from here this file moves them alone
 
 // A change on another code host: the checkout's origin says which host, its adapter says the state, and the wire is a stub.
 {
@@ -510,6 +511,22 @@ say("M7 the Hub keeps a start that left no trace as on its way, then ends it wit
   const deadTry = { n: 1, request_id: null, started_at: new Date(Date.now() - 600000).toISOString(), pr_state: null, label: null } as any;
   const dead = await local.localDeps(awayEnv).follow(lost, { repo: "svc", folder: away } as any, deadTry);
   say("W1 a run gone after it opened its pull request reads that pull request and keeps no label", dead.ended && dead.waits === local.GONE && dead.label === null && dead.pr_url === mr(7) && dead.pr_state === "open", dead);
+  // the Hub reads the same dead run: its pull request state and the closing words stay with it
+  const { rememberRepo } = await import(`${cp}/server/repos.ts`);
+  const deadHub = createApp({ dbPath: join(scratch, "dead.db"), token: "owner-token", loopbackOnly: true, owner: "me", repoDir: away, answerDir: join(scratch, "answers") }) as any;
+  rememberRepo(deadHub.db, away);
+  const hubDead = (seen: Record<string, unknown>, t: Record<string, unknown> = {}) => hubDeps({ db: deadHub.db, prs: { read: () => ({ states: { [mr(7)]: seen } }) } } as any)
+    .follow(lost, { repo: "svc", folder: away, tries: [] } as any, { ...deadTry, ...t });
+  await hubDead({ state: "open" });                          // the first look takes the run's lines in
+  deadHub.db.$client.query("update events set received_at = ?").run(new Date(Date.now() - 300000).toISOString());
+  const hubOpen = await hubDead({ state: "open", draft: true }), hubUnread = await hubDead({}), hubFinal = await hubDead({ state: "open" }, { pr_state: "merged" });
+  say("W2 the Hub keeps the pull request state of a run whose owner died, and unread is null", hubOpen.ended && hubOpen.waits === local.GONE && hubOpen.pr_url === mr(7) && hubOpen.pr_state === "open" && hubOpen.pr_draft === true && hubUnread.pr_state === null && hubFinal.pr_state === "merged", [hubOpen, hubUnread, hubFinal]);
+  notes.push({ system: false, body: "Not this way.", author: { username: "owner" } });
+  process.env["LOKI_GITLAB_TOKEN"] = "stub";
+  const hubClosed = await hubDead({ state: "closed" });
+  delete process.env["LOKI_GITLAB_TOKEN"];
+  say("W2 a closed one keeps the owner's words", hubClosed.ended && hubClosed.pr_state === "closed" && hubClosed.owner_said === "Not this way.", hubClosed);
+  deadHub.close();
   const wayMod = await import(`${src}/wide/way.ts`);
   const noProof = wayMod.ownerText(rec, item(rec, "svc-01"), deadTry), proved = wayMod.ownerText(rec, item(rec, "svc-01"), { ...deadTry, label: "VERIFIED" });
   say("W1 with no label the owners are not pointed to a receipt comment", !noProof.includes("receipt comment") && proved.includes("receipt comment"), noProof);
@@ -522,6 +539,7 @@ say("M7 the Hub keeps a start that left no trace as on its way, then ends it wit
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, ".tool-versions"), "nodejs 20.11.1\n");
   writeFileSync(join(dir, "package.json"), JSON.stringify({ engines: { node: ">=18" } }));
+  for (const a of [["init", "-q"], ["add", "."]]) Bun.spawnSync(["git", "-C", dir, ...a]); // only files git knows are read
   const { estateOf } = await import(`${src}/wide/estate.ts`);
   const node = estateOf(dir).find((x: { key: string }) => x.key === "runtime:node");
   say("W2 .tool-versions is read before the manifests", node?.value === "20.11.1", node);

@@ -7,11 +7,11 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 ## Counts
 
 - KEEP: 13
-- HIDE: 54
+- HIDE: 55
 - FOLD: 32
 - REMOVED: 61
-- Total rows: 160
-- Registry paths (commands and nested subcommands): 390
+- Total rows: 161
+- Registry paths (commands and nested subcommands): 395
 
 ## Commands
 
@@ -51,9 +51,10 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | issues | loki-ts/src/cli.ts | FOLD | test suite | Mass issue pickup on the T7 queue | loki start owner/repo --label L --limit N --parallel K |
 | claim | loki-ts/src/cli.ts | HIDE | code only | ADR-0007 branch claim and fence |  |
 | undo | loki-ts/src/cli.ts | KEEP | code only | UNDO-1/2: --plan is read-only, apply behind LOKI_UNDO=1 |  |
+| compare-fixes | loki-ts/src/cli.ts | HIDE | code only | No existing command compares fixes made outside one run |  |
 | verify-pr | loki-ts/src/cli.ts | FOLD | real run | VPR-2: fail-to-pass check (VERIFIED from the issue, TESTED from the PR's own tests) | loki verify <PR url> |
 | practice | loki-ts/src/cli.ts | KEEP | code only | The building half beside verify-pr --history; started only by a person |  |
-| address | loki-ts/src/cli.ts | HIDE | code only | R1 PR review loop: one verified run per comment; --post pushes and replies |  |
+| address | loki-ts/src/cli.ts | HIDE | code only | R1 PR review loop: one run per comment; --post pushes and replies on a Loki pull request, and elsewhere opens a pull request per fix |  |
 | app-proof | loki-ts/src/cli.ts | HIDE | code only | #910: one script per line from a session that did not build the app, with a recording and a stub-out run; the label follows the lines only |  |
 | answer | loki-ts/src/cli.ts | FOLD | code only | v10 blocked-run flow; review questions on NOT PROVEN runs | loki start --answer "<text>" |
 | engine10 | loki-ts/src/cli.ts | HIDE | code only | The v10 engine |  |

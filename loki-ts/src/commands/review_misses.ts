@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { evalHomeRead, readCases, type EvalCase } from "./review_eval.ts";
-import { outcomeRows } from "../util/receipt_record.ts";
+import { labelToday, outcomeRows } from "../util/receipt_record.ts";
 import { readProof, type Candidate, type ProofBlock } from "../util/label_gate.ts";
 import { safeGit } from "../util/safe_git.ts";
 
@@ -82,7 +82,7 @@ function blockedBy(repoDir: string, ran: Ran, change: string, fix: Fix): string 
 
 function rowOf(base: { fix: string; change: string; case_id: string | null; confirmed: boolean }, ran: Ran | null, fix: Fix | null, blocked: string | null): MissRow {
   const checks = ran?.receipt ? checksOf(ran.receipt, fix, blocked) : [];
-  const verdict = plain(ran?.verdict) || null; // as the run record holds it: no result is worked out here
+  const verdict = ran ? labelToday(plain(ran.verdict), ran.receipt) || null : null;
   // The checks ran on the delivered commit. A match through another commit of the pull request does not show they passed this change.
   const onChange = !ran || ran.delivered === base.change || (base.change === ran.merge && (fix ? blocked === null : ran.asDelivered));
   const count = `${checks.length} recorded check${checks.length === 1 ? "" : "s"}`;

@@ -116,7 +116,9 @@ institutional-knowledge.md, passing tests).
 - **Implemented, not measured here:** the five mutating phases need a provider
   and real spend; this page does not claim an end-to-end benchmark we have not
   published.
-- **We do not do COBOL.** If your problem is a mainframe, we are not your
-  answer today.
+- **COBOL is read, not run.** Loki reads COBOL, copybooks, JCL and embedded DB2
+  to show what a change reaches and to list the members in a change package.
+  Nothing here compiles, link-edits, binds or runs them, and nothing connects to
+  a mainframe.
 - **Your code stays put.** Nothing is uploaded to us -- there is no "us" in the
   data path. See [cost controls](./cost-controls.md) for how spend is bounded.

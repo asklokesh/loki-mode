@@ -596,7 +596,8 @@ _help_verify_pr() {
     echo "                                        how many good ones the check would have held, and how many it"
     echo "                                        could not prove (--history status shows how far it is)"
     echo "       loki verify-pr respond <o/r#N> [--post]   same as loki address: answer review comments on a"
-    echo "                                        Loki PR, one verified run per comment; --post pushes and replies"
+    echo "                                        Loki PR, one verified run per comment; --post pushes and replies."
+    echo "                                        On another PR, each fix is proposed as its own pull request"
     echo "       loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified]"
     echo "                                        turn a saved result into the check; --post posts it"
     echo ""
@@ -965,9 +966,6 @@ cmd_start() {
                 echo "  loki plan <PRD>       Analyze a spec WITHOUT executing: complexity,"
                 echo "                        estimated iterations, tokens, and cost. Add --json"
                 echo "                        for machine-readable output."
-                echo "  LOKI_CONFIG_DUMP=1 loki start"
-                echo "                        Print the resolved LOKI_* configuration and exit"
-                echo "                        without starting a run or spending anything."
                 echo ""
                 echo "Environment Variables:"
                 echo "  LOKI_PRD_FILE         Path to PRD file (alternative to positional arg)"
@@ -2999,15 +2997,6 @@ cmd_github() {
             else
                 echo -e "  Repository:   ${YELLOW}not detected${NC}"
             fi
-
-            # Config flags
-            echo ""
-            echo -e "${BOLD}Configuration${NC}"
-            echo -e "  LOKI_GITHUB_IMPORT:  ${LOKI_GITHUB_IMPORT:-false}"
-            echo -e "  LOKI_GITHUB_SYNC:    ${LOKI_GITHUB_SYNC:-false}"
-            echo -e "  LOKI_GITHUB_PR:      ${LOKI_GITHUB_PR:-false}"
-            echo -e "  LOKI_GITHUB_LABELS:  ${LOKI_GITHUB_LABELS:-(all)}"
-            echo -e "  LOKI_GITHUB_LIMIT:   ${LOKI_GITHUB_LIMIT:-100}"
 
             # Sync log
             if [ -f "$LOKI_DIR/github/synced.log" ]; then
@@ -6201,6 +6190,10 @@ cmd_modernize() {
             echo "  cutover <slice>         Switch a proven slice over on one deploy target (--target T)"
             echo "  rollback <slice>        The old code runs again on that target (--target T)"
             echo "  unit --repo <owner/name> --ref <ref> --unit <slice>   One slice of a GitHub repository"
+            echo "  <repo> --assess         What is there, what stands in the way and a rough order (read only)"
+            echo "  edge                    Record what an old service answers and compare the new one"
+            echo "  region                  Compare recorded cases on the old and new code of a test region"
+            echo "  retire                  Plan and record retiring an old system; nothing is torn down"
             echo ""
             echo "Run 'loki modernize <subcommand> --help' for each."
             return 0
@@ -8181,9 +8174,10 @@ _plan_fast() {
     local p1="PLAN-FAST. $common Write a plan for this task in at most 30 short lines: numbered steps, then a line 'Acceptance:' followed by one clause per line, each a checkable statement.
 Task: $task"
     provider_invoke_argv fast "$p1"
+    local rc=0
     "${tcmd[@]+"${tcmd[@]}"}" env CAVEMAN_DEFAULT_MODE=off "${_LOKI_INVOKE_ARGV[@]}" 2>/dev/null </dev/null \
-        | sed '/^[[:space:]]*$/d' | sed -n '1,40p' > "$tmp/plan1.txt"
-    if [ ! -s "$tmp/plan1.txt" ]; then
+        | sed '/^[[:space:]]*$/d' | sed -n '1,40p' > "$tmp/plan1.txt" || rc=$?
+    if [ "$rc" -ne 0 ] || [ ! -s "$tmp/plan1.txt" ]; then
         echo "loki plan --fast: the small-tier model returned no plan" >&2
         rm -rf -- "$tmp"; return 1
     fi
@@ -8194,10 +8188,10 @@ Plan:
 $(cat "$tmp/plan1.txt")"
     provider_invoke_argv development "$p2"
     "${tcmd[@]+"${tcmd[@]}"}" env CAVEMAN_DEFAULT_MODE=off "${_LOKI_INVOKE_ARGV[@]}" 2>/dev/null </dev/null \
-        | sed '/^[[:space:]]*$/d' | sed -n '1,40p' > "$tmp/plan2.txt"
+        | sed '/^[[:space:]]*$/d' | sed -n '1,40p' > "$tmp/plan2.txt" || rc=$?
     echo ""
     echo "Refined:"
-    if [ ! -s "$tmp/plan2.txt" ]; then
+    if [ "$rc" -ne 0 ] || [ ! -s "$tmp/plan2.txt" ]; then
         echo "refine unavailable (kept the plan above)"
     elif diff "$tmp/plan1.txt" "$tmp/plan2.txt" >/dev/null 2>&1; then
         echo "unchanged"
@@ -8707,6 +8701,9 @@ main() {
             ;;
         practice)
             _loki_needs_bun practice "$@"
+            ;;
+        compare-fixes)
+            _loki_needs_bun compare-fixes "$@"
             ;;
         verify-pr)
             # Bun-only (loki-ts). bin/loki routes it to Bun when Bun is on PATH; this arm is the no-Bun path.
@@ -9447,7 +9444,7 @@ process.exit(0);
 cmd_audit() {
     local subcommand="${1:-help}"
     case "$subcommand" in
-        export|stream)
+        export|stream|check)
             _loki_control_cli audit "$@"
             return $?
             ;;
@@ -9586,6 +9583,7 @@ cmd_audit() {
             echo "                     [--since ISO_DATE] [--format jsonl|csv] [--org ID]"
             echo "  stream             Send the same records to a webhook or a syslog collector as they"
             echo "                     come: stream add NAME --to URL, stream list, stream remove NAME"
+            echo "  check FILE         Check the signature of a saved access statement [--pubkey PEM]"
             echo "  help               Show this help"
             echo ""
             echo "A run's record is .loki/runs/<run id>/events.jsonl and its sealed receipt"
@@ -12017,6 +12015,7 @@ _magic_generate() {
         # #747: file paths reach python through the environment, never the
         # -c source (a quote in a path would otherwise run as code).
         LOKI_MAGIC_FROM_SPEC="$from_spec" LOKI_MAGIC_FROM_SCREENSHOT="$from_screenshot" \
+        LOKI_MAGIC_DESC="$description" \
         PYTHONPATH="$(_magic_pypath)" "$py" -c "
 import os, sys
 try:
@@ -12029,6 +12028,7 @@ generate_spec(
     out_path='$spec_path',
     from_spec=os.environ.get('LOKI_MAGIC_FROM_SPEC', '') or None,
     from_screenshot=os.environ.get('LOKI_MAGIC_FROM_SCREENSHOT', '') or None,
+    description=os.environ.get('LOKI_MAGIC_DESC', '').strip(),
 )
 " || {
             log_error "Spec generation failed (module magic.core.spec missing or errored)"
@@ -12304,18 +12304,10 @@ _magic_remove() {
 
     local py
     py=$(_magic_python)
-    PYTHONPATH="$(_magic_pypath)" "$py" -c "
-import json, sys
-try:
-    with open('.loki/magic/registry.json') as fh:
-        data = json.load(fh)
-except Exception:
-    data = {'components': {}, 'version': 1}
-components = data.setdefault('components', {})
-if '$name' in components:
-    del components['$name']
-with open('.loki/magic/registry.json', 'w') as fh:
-    json.dump(data, fh, indent=2, sort_keys=True)
+    LOKI_MAGIC_NAME="$name" PYTHONPATH="$(_magic_pypath)" "$py" -c "
+import os
+from magic.core.registry import ComponentRegistry
+ComponentRegistry('.').remove(os.environ['LOKI_MAGIC_NAME'])
 " || log_warn "Could not update registry.json"
 
     log_info "Removed component '$name'"
@@ -12672,7 +12664,7 @@ _wiki_ask() {
         log_error "python3 is required for 'loki wiki ask'"
         return 1
     fi
-    python3 "$lib_dir/wiki-ask.py" --question "$question" "${extra[@]}"
+    python3 "$lib_dir/wiki-ask.py" --question "$question" ${extra[@]+"${extra[@]}"}
 }
 
 cmd_magic() {

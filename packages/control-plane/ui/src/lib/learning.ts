@@ -1,4 +1,11 @@
-// The checks part of GET /v1/learning, as loki-ts/src/metrics/scorecard.ts answers it (checksPart).
+// The checks part of GET /v1/learning, as loki-ts/src/metrics/scorecard.ts answers it (checksPart), and the replay and keep actions on a candidate.
+import { sendJson, type LearningDone } from "../api";
+
+/** What a candidate's `can` may name (loki-ts/src/metrics/improve_loop.ts LoopAct). */
+export type CandidateCan = "try" | "accept" | "refuse" | "replay" | "keep" | "take_back";
+const act = (what: "replay" | "keep") => (repo: string, id: string): Promise<LearningDone> => sendJson<LearningDone>("POST", `/v1/learning/lessons/${encodeURIComponent(id)}/${what}`, { repo });
+export const replayChange = act("replay");
+export const keepChange = act("keep");
 
 export interface CheckValue {
   /** text from a repository */

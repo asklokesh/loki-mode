@@ -1978,6 +1978,14 @@ console.log([names, r.checks.every((c) => c.carried === CARRIED_FROM_COMPLETE), 
 [ "$CU" = "full suite: web,vitest:old.test.ts,full suite: api|true|s1|vitest:old.test.ts|o1|full suite: web|full suite: web|true|0" ] \
     && ok "carry unit: a check the quick verify reran to a pass is cleared, one it reran to a fail is its own, every other fail or not_run of the earlier verify is carried with its ids, base-red status and attribution, marked carried from the complete verify (kept on a second carry); with no earlier verify nothing is carried" \
     || bad "carry unit gave: $CU"
+# A quick verify's brief pairs each carried check with its own group by name: the previous groups can be shorter than the names (a filtered red).
+BG="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const { briefGroups } = await import("./src/util/check_result.ts");
+const g = (name) => ({ signature: name + " boom", count: 1, sample: "cmd-" + name + "\nout-" + name });
+const r = briefGroups([], () => "", () => false, 100, { prev: { blocking_checks: ["a", "b", "b c"], failures_grouped: [g("b c"), g("b")] }, ran: new Set() });
+const w = briefGroups([], () => "", () => false, 100, { prev: { blocking_checks: ["full suite: api"], failures_grouped: [{ signature: "full", count: 1, sample: "withheld" }] }, ran: new Set() });
+console.log(r.names.join(",") + "|" + r.groups.map((x) => x.sample.split("\n")[0]).join(",") + "|" + w.names.join(","));' 2>&1)"
+[ "$BG" = "b,b c|cmd-b,cmd-b c|full suite: api" ] && ok "carried brief groups: each carried check keeps its own output, matched by name, and a group whose signature names no check keeps its place" || bad "carried brief groups gave: $BG"
 }
 unit_envchg() {
 # ---- 6b: envChangedSince on a real directory tree: a runner adding its cache is no change, a deleted or renamed package is -------------------------

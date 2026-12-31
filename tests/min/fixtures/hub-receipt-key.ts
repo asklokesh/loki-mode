@@ -90,12 +90,33 @@ try {
   check("the own key to a loopback peer", near.status === 200 && near.json.x === mine.publicKey.export({ format: "jwk" }).x, JSON.stringify(near));
   check("the own key to a non-loopback peer is 403", far.status === 403 && !("x" in far.json) && String(far.json.error).includes("loki receipt key"), JSON.stringify(far));
 
+  /** A key the owner listed by file; `asRunner` also stores it as a runner's key in that state. */
+  const listedFiles: string[] = [];
+  const listed = (id: string, asRunner?: string): Signer & { x: string } => {
+    const pair = generateKeyPairSync("ed25519"), { kty, crv, x } = pair.publicKey.export({ format: "jwk" }), s = signer(pair);
+    const file = join(root, `${id}.pem`);
+    writeFileSync(file, pair.publicKey.export({ type: "spki", format: "pem" }));
+    listedFiles.push(file);
+    process.env["LOKI_CP_RECEIPT_PUBKEYS"] = listedFiles.join(":");
+    if (asRunner) sql.query("insert into runners (org_id, id, name, kind, key_kid, key_jwk, key_state, first_seen, last_heard_at) values ('', ?, ?, 'worker', ?, ?, ?, ?, ?)").run(id, id, s.kid, JSON.stringify({ kty, crv, x }), asRunner, now, now);
+    return { ...s, x: x! };
+  };
+  const byFile = listed("listed");
+  run("r-listed", byFile);
+  const listedNear = await get("r-listed"), listedFar = await get("r-listed", viewer, "10.0.0.9");
+  check("a listed key to a loopback peer", listedNear.status === 200 && listedNear.json.x === byFile.x && listedNear.json.say === "The owner of this Hub listed this key.", JSON.stringify(listedNear));
+  check("a listed key to a non-loopback peer is 403", listedFar.status === 403 && !("x" in listedFar.json) && listedFar.json.error === "Ask the owner of this Hub for this key.", JSON.stringify(listedFar));
+  run("r-listed-revoked", listed("listed-revoked", "revoked"));
+  const gone = await get("r-listed-revoked");
+  check("a listed key that was revoked still says revoked", gone.status === 200 && gone.json.state === "revoked", JSON.stringify(gone));
+
+  delete process.env["LOKI_CP_RECEIPT_PUBKEYS"]; // a listed set makes unknown keys count as tampered; the legs below run without one
   run("r-differs", runner("box-differs", "trusted"), { sealed: "hash-sealed" });
   const held = await get("r-differs", viewer);
   check("a receipt that is not the sealed one is refused for a member", held.status === 404 && held.json.code === "receipt_differs", JSON.stringify(held));
 
   const rows = sql.query("select count(*) as n from actions where kind = 'receipt.key'").get() as { n: number };
-  check("one audit row for each request", rows.n === 11, String(rows.n));
+  check("one audit row for each request", rows.n === 14, String(rows.n));
   hub.close();
 } finally {
   rmSync(root, { recursive: true, force: true });
