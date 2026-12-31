@@ -81,6 +81,7 @@ required = [
     "skills/fixtures/demo-receipt/pubkey.jwk",
     "benchmarks/seeded-defects/manifest.json",
     "scripts/verify-pr-sandbox.sh",
+    "docs/loki.yaml.example",  # printed by `loki config example`
     "scripts/sync-to-vibe-kanban.sh",  # run by path by `loki export vibe-kanban`
     "tests/detect-mock-problems.sh", "tests/detect-test-mutations.sh",
     "tests/detect-semantic-test-problems.sh", "tests/detect-invariant-violations.sh",

@@ -31,94 +31,17 @@ gh auth login
 
 ---
 
-## Converting Issues to Specs (PRD markdown)
-
-### From URL
+## Run an Issue
 
 ```bash
-loki issue https://github.com/owner/repo/issues/123
+loki start owner/repo#123
+loki start https://github.com/owner/repo/issues/123
+loki start 123                       # an issue of this checkout's GitHub repository
+loki start owner/repo#123 --dry-run  # preview; nothing runs
+loki start owner/repo --label bug    # every open issue with the label
 ```
 
-### From Issue Number
-
-```bash
-# Auto-detects repo from current directory
-loki issue 123
-```
-
-### With Options
-
-```bash
-# Specify repository
-loki issue 123 --repo owner/repo
-
-# Generate and start immediately
-loki issue 123 --start
-
-# Preview without saving
-loki issue 123 --dry-run
-
-# Custom output path
-loki issue 123 --output ./prds/issue-123.md
-```
-
----
-
-## Generated Spec Format
-
-Loki Mode converts issues to this PRD markdown format:
-
-```markdown
-# Issue #123: Feature Title
-
-## Overview
-[Issue body content]
-
-## Requirements
-- [ ] Requirement from issue body
-- [ ] Additional acceptance criteria
-
-## Labels
-- enhancement
-- high-priority
-
-## References
-- Original: https://github.com/owner/repo/issues/123
-- Author: @username
-- Created: 2026-02-01
-
-## Tech Stack
-[Inferred from repository or specified in issue]
-```
-
----
-
-## Additional Commands
-
-### Parse Issue
-
-Parse without starting a session:
-
-```bash
-loki issue parse 123
-loki issue parse 123 --output parsed.md
-```
-
-### View Issue
-
-View issue details in terminal:
-
-```bash
-loki issue view 123
-```
-
-### Import Multiple Issues
-
-Import issues as tasks:
-
-```bash
-loki import
-```
+The pull request that comes out of the run links the issue.
 
 ---
 
@@ -213,8 +136,8 @@ gh auth status
 ### Repository Not Found
 
 ```bash
-# Specify repository explicitly
-loki issue 123 --repo owner/repo
+# Name the repository explicitly
+loki start owner/repo#123
 
 # Or set remote
 git remote set-url origin https://github.com/owner/repo.git
@@ -236,6 +159,6 @@ export GITHUB_TOKEN=ghp_xxx
 
 ## See Also
 
-- [[CLI Reference]] - Issue CLI commands
+- [[CLI Reference]] - GitHub commands
 - [[Notifications]] - Notification setup
 - [[Use Cases]] - GitHub workflow examples

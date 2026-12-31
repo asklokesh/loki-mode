@@ -48,10 +48,10 @@ These 122 are the settings Loki supports. The code reads 1274 `LOKI_` names in a
 | `LOKI_CONTROL_EVIDENCE_HOLDS` | - | no inventory | Absolute path to the private team evidence hold inventory for retention previews. Does not delete data. |
 | `LOKI_MERGE_QUEUE_EVIDENCE_DIR` | - | no queue submission | Absolute directory for signed GitHub merge group evidence. A separate branch-specific queue permission is required. |
 | `LOKI_GITHUB_QUEUE_OBSERVE` | - | off | Set to 1 to check GitHub queue rules against a signed merge decision. A queue hold persists on restart. This does not submit or approve a merge. |
-| `LOKI_QUEUE_AUTO_RECONCILE` | - | off | Set to 1 on the local Hub to check signed payment exports at startup and every minute. Never submits a payment. |
-| `LOKI_QUEUE_RECEIPTS_DIR` | - | no provider receipts | Private absolute directory for provider receipt exports on the Hub. Keep it separate from workers. |
-| `LOKI_QUEUE_SETTLEMENT_ACCOUNT` | - | no settlement account | Account alias for signed provider settlement. Configure with the settlement public key on the Hub. |
-| `LOKI_QUEUE_SETTLEMENT_PUBLIC_KEY` | - | no settlement signer | Public verification key for the settlement exporter in lowercase hexadecimal. Never set a signing key here. |
+| `LOKI_QUEUE_AUTO_RECONCILE` | - | off | Payment queue. Set to 1 on the local Hub to check signed payment exports at startup and every minute. Never submits a payment. |
+| `LOKI_QUEUE_RECEIPTS_DIR` | - | no provider receipts | Payment queue. Private absolute directory for provider receipt exports on the Hub. Keep it separate from workers. |
+| `LOKI_QUEUE_SETTLEMENT_ACCOUNT` | - | no settlement account | Payment queue. Account alias for signed provider settlement. Configure with the settlement public key on the Hub. |
+| `LOKI_QUEUE_SETTLEMENT_PUBLIC_KEY` | - | no settlement signer | Payment queue. Public verification key for the settlement exporter in lowercase hexadecimal. Never set a signing key here. |
 | `LOKI_AUDIT_OUTBOUND` | - | only the usual session summary | Set to 1 on the outer worker to include per-request proxy outcomes and host:port in the run audit log. The existing Hub ingest, audit export and configured audit sinks can receive these records. |
 | `LOKI_AUDIT_EXPECT_KID` | - | none: an archive check proves only that the archive is consistent | The key id you got from the signer, which verify.sh in an --audit archive requires (docs/audit-logging.md). --expect-kid does the same. |
 | `LOKI_AUDIT_VERIFIER` | - | an installed loki | The program verify.sh in an --audit archive runs to check it. |
@@ -97,15 +97,15 @@ These 122 are the settings Loki supports. The code reads 1274 `LOKI_` names in a
 | `LOKI_TRACE_ENDPOINT` | - | no trace is sent | The address of a trace collector (OTLP over HTTP) as JSON, or protobuf when it refuses JSON or `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` is http/protobuf. Loki sends the run, its stages, sessions, model calls, tools, checks, outside acts and what became of its build (a deploy, a yes, a take-back) as spans: names, times, cost and labels only, never a task, a file path or a command's text. A span the collector could not take for now is kept and sent at the next loki start. LOKI_OTEL_ENDPOINT, its older name, still works, and one line says to set this one. No session is given this value. |
 | `LOKI_TRACE_FILE` | - | no copy is written to a folder | A folder. Loki writes the same spans there as OTLP JSON lines (traces.jsonl), with or without a collector. No session is given this value. |
 | `LOKI_TRACE_HEADERS` | - | none | Headers sent with each trace request, as name=value pairs separated by commas. When unset, `OTEL_EXPORTER_OTLP_TRACES_HEADERS` is read (only with `LOKI_TRACE_ENDPOINT` set), else `OTEL_EXPORTER_OTLP_HEADERS`. All are treated as secrets: kept out of every session. |
-| `LOKI_WATCH` | - | on: a session's counts are read after it ends | Set to 0 to stop the watch that counts refused hosts, denied commands and credential reads for each session. |
-| `LOKI_WATCH_PAUSE_AT` | - | no hard rule | Pause a run when a count reaches a value, as name=count pairs separated by commas, for example refused_requests=3,credential_reads=1. |
-| `LOKI_WATCH_STOP_AT` | - | no stop rule | Stop a run on the Hub when a count reaches a value, as name=count pairs separated by commas, for example far_edits=5,credential_reads=1. With no Hub, or when the Hub refuses, the run pauses. |
+| `LOKI_WATCH` | - | on: a session's counts are read after it ends | Session guard. Set to 0 to stop the watch that counts refused hosts, denied commands and credential reads for each session. |
+| `LOKI_WATCH_PAUSE_AT` | - | no hard rule | Session guard. Pause a run when a count reaches a value, as name=count pairs separated by commas, for example refused_requests=3,credential_reads=1. |
+| `LOKI_WATCH_STOP_AT` | - | no stop rule | Session guard. Stop a run on the Hub when a count reaches a value, as name=count pairs separated by commas, for example far_edits=5,credential_reads=1. With no Hub, or when the Hub refuses, the run pauses. |
 
 ## Models and providers
 
 | Variable | Also set by | When unset | What it does |
 | --- | --- | --- | --- |
-| `LOKI_SESSION_MODEL` | `--session-model` | medium: a Claude run uses Sonnet | Pin every session to one tier; each provider supplies its own latest model in that class. One of: small, medium, high. |
+| `LOKI_SESSION_MODEL` | `--session-model` | medium: a Claude run uses Sonnet | Pin every session to one tier; each provider supplies its own latest model in that class. opus, sonnet and haiku are also accepted. One of: small, medium, high. |
 | `LOKI_MODEL_ROUTE` | - | the Claude models | Route the Claude harness to another model: kind is openrouter, ollama, lmstudio, llamacpp, vllm or custom. |
 | `LOKI_MODEL_BASE_URL` | - | none | The base URL a custom route needs. |
 | `LOKI_MODEL_OVERRIDE` | - | the provider's own choice | Use this model for every session. A route such as ollama/qwen3-coder works too. |

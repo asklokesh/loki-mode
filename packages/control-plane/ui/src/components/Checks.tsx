@@ -4,7 +4,7 @@
 // ChecksView is pure in its props, so tests/min/fixtures/control-checks.ts draws every state from fixed data; Checks loads, and owns the keys.
 // The address holds the state: #checks?repo=owner/name&show=tested&pr=owner/name#12.
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { getJourneys, getWork, HttpError, type JourneysState } from "../api";
+import { getJourneys, getRepos, getWork, HttpError, type JourneysState } from "../api";
 import { ago, plainScope } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
@@ -449,7 +449,7 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
             {ORDER.filter((s) => !RARE.includes(s) || all.some((r) => r.state === s)).map((s) => <section key={s} className="lk-field"><Result state={s} /><p className="lk-text lk-f2">{STATES[s].means}</p></section>)}
             <p className="lk-text">Verified and Tested show that tests went from failing to passing. They do not show that the change is complete.</p>
           </details>
-          <details><summary className="lk-tap">Add a repository</summary><AddRepo added={added} onAdd={onAdd} onRemove={onRemove} /></details>
+          <details><summary className="lk-tap">Read another repository here</summary><AddRepo added={added} onAdd={onAdd} onRemove={onRemove} /></details>
         </div>
       )}
       {open ? <Detail key={open.key} r={open} fresh={!reads[open.repo]?.loading && !reads[open.repo]?.error} checked={all.some((x) => x.repo === open.repo && x.pr.check)} now={now} onClose={close} />
@@ -521,7 +521,15 @@ function ChecksRead({ tick, repo }: { tick: number; repo?: string }) {
       .catch((e: unknown) => { if (alive) setKnownError((e as Error).message || "Could not load the repositories."); });
     return () => { alive = false; };
   }, [tick, again, repo]);
-  const known = useMemo(() => (worked ? [...new Set([...added, ...worked])] : added.length ? added : null), [worked, added]);
+  // the ones added under Repositories are offered too, so they are not typed again; a Hub elsewhere answers none
+  const [cloned, setCloned] = useState<string[]>([]);
+  useEffect(() => {
+    if (repo) return;
+    let alive = true;
+    getRepos().then((r) => { if (alive) setCloned(r.added ?? []); }, () => { if (alive) setCloned([]); });
+    return () => { alive = false; };
+  }, [tick, again, repo]);
+  const known = useMemo(() => { const all = [...new Set([...added, ...(worked ?? []), ...(repo ? [] : cloned)])]; return worked || all.length ? all : null; }, [worked, added, cloned, repo]);
   const picked = query["repo"], askKey = askFor(known ?? [], picked, query["pr"]).join(" ");
   useEffect(() => { for (const r of askKey.split(" ").filter(Boolean)) read(r, false); }, [askKey, tick]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t); }, []); // keeps "just now" true; it asks GitHub nothing

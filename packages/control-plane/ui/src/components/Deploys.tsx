@@ -1098,12 +1098,14 @@ export interface DeploysViewProps {
   filter?: string;
   /** drawn under the deploys */ after?: ReactNode; tab?: "now" | "history"; open?: string | null; at?: string | null; incident?: string | null; incidentRepo?: string | null;
   commitPin?: string; targetPin?: string; onOpen?: (id: string | null, at?: ShipEnvironment | null) => void;
+  /** History's search, filters and sort, as the address holds them */ query?: Readonly<Record<string, string>>; onFilter?: (q: Record<string, string | null>) => void;
 }
 /** The page, pure in its props. */
-export function DeploysView({ repos, filter, err, onRetry, canDecide = false, onDecided = () => undefined, onReceipt, after = null, tab = "now", open = null, at = null, incident = null, incidentRepo = null, commitPin, targetPin, onOpen = () => undefined, noPlace = [], lead = null }: DeploysViewProps) {
+export function DeploysView({ repos, filter, err, onRetry, canDecide = false, onDecided = () => undefined, onReceipt, after = null, tab = "now", open = null, at = null, incident = null, incidentRepo = null, commitPin, targetPin, onOpen = () => undefined, noPlace = [], lead = null, query = {}, onFilter = () => undefined }: DeploysViewProps) {
   const [placed, setPlaced] = useState("");
-  const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "when", dir: "desc" });
-  const [q, setQ] = useState(""), [result, setResult] = useState<string[]>([]), [env, setEnv] = useState<string[]>([]);
+  const sort: { key: SortKey; dir: "asc" | "desc" } = { key: query["sort"] === "result" || query["sort"] === "app" ? query["sort"] : "when", dir: query["dir"] === "asc" ? "asc" : "desc" };
+  const q = query["q"] ?? "", result = query["result"] ? [query["result"]] : [], env = query["env"] ? [query["env"]] : [];
+  const setQ = (v: string): void => onFilter({ q: v || null }), setResult = (v: string[]): void => onFilter({ result: v[0] ?? null }), setEnv = (v: string[]): void => onFilter({ env: v[0] ?? null });
   const [expired, setExpired] = useState(0);
   const apps = useMemo(() => (repos ? appsOf(repos) : []), [repos, expired]);
   useEffect(() => {
@@ -1185,7 +1187,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
   const cmp = (a: Past, b: Past): number => (sort.key === "app" ? a.app.localeCompare(b.app) : sort.key === "result" ? a.word.localeCompare(b.word) : Date.parse(a.line.at) - Date.parse(b.line.at)) * (sort.dir === "asc" ? 1 : -1);
   // The ledger appends later events after earlier ones. For equal times, newest-first reverses that order too.
   const sorted = (sort.key === "when" && sort.dir === "desc" ? [...rows].reverse() : [...rows]).sort(cmp);
-  const onSort = (key: string): void => setSort((x) => ({ key: key as SortKey, dir: x.key === key && x.dir === "desc" ? "asc" : "desc" }));
+  const onSort = (key: string): void => onFilter({ sort: key, dir: sort.key === key && sort.dir === "desc" ? "asc" : "desc" });
   const histCols: Column<Past>[] = [
     { key: "result", label: "Result", w: 190, sortable: true, cell: (p) => (p.mark ? <PlaceWord word={p.mark} /> : <StateWord word={p.word} weight={p.weight} />) },
     { key: "app", label: "App or change", sortable: true, cell: (p) => <div className="lk-cut"><b className="lk-name lk-fg">{p.app}</b> <span className="lk-sm lk-f3">{p.repo}</span></div> },
@@ -1215,7 +1217,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
           {changes.length ? <p className="lk-pad lk-f2 lk-sm">Recorded moves and their individual steps. A request blocked before it starts may have no entry.</p> : null}
           <DataTable<Past> label="Deploy history" columns={histCols} rows={sorted} rowId={(p) => p.id} sort={sort} onSort={onSort} openId={selected?.id ?? null} panel={!!panel}
             onPeek={readEntry} onOpen={readEntry} summary={histSummary}
-            empty={!past.length ? <Empty icon="ship" title="No rollout history yet" center>Deployments, rehearsals and rollbacks appear here once recorded.</Empty> : <Empty icon="search" title="Nothing in the record matches" action={<Button onClick={() => { setQ(""); setResult([]); setEnv([]); }}>Clear filters</Button>} center>Try fewer filters.</Empty>} />
+            empty={!past.length ? <Empty icon="ship" title="No rollout history yet" center>Deployments, rehearsals and rollbacks appear here once recorded.</Empty> : <Empty icon="search" title="Nothing in the record matches" action={<Button onClick={() => onFilter({ q: null, result: null, env: null })}>Clear filters</Button>} center>Try fewer filters.</Empty>} />
         </div>
         {panel}
       </>
@@ -1345,5 +1347,5 @@ export function Deploys() {
   const lead = acknowledgment || null;
   return <><div className="lk-pad lk-nobot" ref={pageHeading} tabIndex={-1} aria-label="Live"><PageHead title="Live" />{open ? null : lead}{open ? null : <Services />}</div><DeploysView key={filter ?? ""} lead={lead} filter={filter} repos={scoped} err={err} onRetry={() => { pageHeading.current?.focus(); retry(); }} noPlace={filter ? noPlace.filter(n => repoMatches(n.repo, filter)) : noPlace} canDecide={history?.can_decide === true} onDecided={decided} onReceipt={onReceipt} after={<Moved repo={filter ? repoName(filter) : undefined} />}
     tab={route.tab === "history" ? "history" : "now"} open={open} at={route.query?.["at"] ?? null} incident={route.query?.["incident"] ?? null} incidentRepo={route.query?.["incident_repo"] ?? null}
-    commitPin={pinnedHistory ? commitPin : undefined} targetPin={pinnedHistory ? targetPin : undefined} onOpen={onOpen} /></>;
+    commitPin={pinnedHistory ? commitPin : undefined} targetPin={pinnedHistory ? targetPin : undefined} onOpen={onOpen} query={route.query} onFilter={(q) => setQuery({ ...route.query, ...q })} /></>;
 }

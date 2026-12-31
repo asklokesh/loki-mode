@@ -896,6 +896,8 @@ fi
 case "v10" in
     v10)
         _e10=0
+        # `export` answers with `report export`, so the new name takes --sarif too.
+        [ "${1:-} ${2:-}" != "report export" ] || case " $* " in *" --sarif "*) set -- export "${@:3}" ;; esac
         _e10_args=("$@")
         case "${1:-}" in
             keys) _e10=1 ;;

@@ -319,6 +319,18 @@ export const defaultGh: GhRunner = ghRunner();
 export const cloneGh: GhRunner = ghRunner("gh", 180_000);
 const OWNER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}$/;
 
+/** owner/name of the repositories Add a repository copied into Loki's apps folder, so Pull request checks can offer one before its first run. */
+export function addedRepos(db: Db, env: NodeJS.ProcessEnv = process.env): string[] {
+  const apps = realDir(appsDir(env)), host = `${env["GH_HOST"]?.trim() || "github.com"}/`.toLowerCase(), out = new Set<string>();
+  if (!apps) return [];
+  const listed = new Set(repoNames(db, env));
+  for (const r of db.select().from(localRepos).all()) {
+    if (!listed.has(r.name) || !r.realpath.startsWith(apps + sep) || !existsSync(r.realpath)) continue;
+    try { const k = repoId(r.realpath).key; if (k.toLowerCase().startsWith(host) && OWNER_NAME.test(k.slice(host.length))) out.add(k.slice(host.length)); } catch { /* no origin: nothing to name it by */ }
+  }
+  return [...out].sort();
+}
+
 /** owner/name of a registered repo (by display name), from the origin_repo its runs recorded. Null when the name is not registered or has no known origin. */
 export function registeredOwnerName(db: Db, name: string): string | null {
   for (const r of db.select().from(localRepos).where(eq(localRepos.name, name)).all()) {
@@ -1288,7 +1300,7 @@ export function mountRepos(act: Hono, db: Db, peerIsLoopback: (c: Context) => bo
   });
   // default_repo is the folder name of the directory the service was launched from (what a run with no repo chip uses); the path itself is never sent.
   const defaultRepo = repoDir ? basename(resolve(repoDir)) || null : null;
-  act.get("/v1/repos", (c) => peerIsLoopback(c) ? c.json({ repos: repoNames(db), default_repo: defaultRepo }) : c.json({ error: "loopback only" }, 403));
+  act.get("/v1/repos", (c) => { if (!peerIsLoopback(c)) return c.json({ error: "loopback only" }, 403); const added = addedRepos(db); return c.json({ repos: repoNames(db), default_repo: defaultRepo, ...(added.length ? { added } : {}) }); });
 }
 
 // ---- D3 accuracy ledger: what later happened to each pull request a Change opened (pr_outcomes, migration 0013) ----

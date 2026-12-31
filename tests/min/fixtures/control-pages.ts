@@ -511,6 +511,8 @@ await leg("987 states: the page draws a fresh, a stale and a retired fact with w
   const on = { sources, facts, err: null, loading: false, busy: null, msg: null, filtered: false, onSync: () => undefined, onRetry: () => undefined, onMore: () => undefined };
   const html = draw(KnowledgeView, on);
   const t = text(html);
+  const none = draw(KnowledgeView, { ...on, facts: { ...facts, facts: [], total: 0 }, filtered: true });
+  ok(none.includes("Clear the filters") && !none.includes('href="#knowledge"'), "clearing the filters leaves the page the list is drawn on");
   for (const w of ["Stale facts given as true 0 of 9 planted cases", "Facts shown to someone who may not read them 2 of 12 planted cases", "Where it comes from 1", "Fact one acme/shop 2026-12-01 abcdef1 Fresh", "Fact two src/a.ts changed acme/shop 2026-12-01 abcdef1 Stale", "Fact three its check failed acme/shop 2026-12-01 abcdef1 Retired"]) ok(t.includes(w), `missing: ${w} in ${t}`);
   // the sources are folded away until asked for: their rows are drawn here as the unfolded table draws them
   const rows = text(draw(DataTable, { label: "Sources", columns: sourceColumns(() => undefined, null), rows: sources, rowId: (x: any) => x.id }));
@@ -548,6 +550,8 @@ await leg("an unknown move reads as unknown and a withdrawn one as not started",
     ok(h.includes('data-mark="Unknown"') && !h.includes('data-mark="Failed"') && !/>(Failed|Taken back|Take-back failed|Take-back on hold)</.test(h) && text(h).includes("Check what is serving before another move."), `an unknown move reads as settled: ${text(h)}`);
   }
   const withdrawn = draw(DeploysView, { ...on, tab: "history", open: "app:r|ship-w", at: "production", repos: [{ repo: "r", environments: [], history: [line("ship-w", "deploy", { end: "withdrawn", reason: "the data step was blocked" })] }] });
+  const past = { ...on, tab: "history", repos: [{ repo: "r", environments: [], history: [line("ship-w", "deploy", { end: "withdrawn" })] }] };
+  ok(text(draw(DeploysView, { ...past, query: { q: "no-such-app" } })).includes("Nothing in the record matches") && !text(draw(DeploysView, past)).includes("Nothing in the record matches"), "History does not read its search from the address");
   ok(text(withdrawn).includes("Not started") && text(withdrawn).includes("The new build was not put there.") && !withdrawn.includes('data-mark="Failed"'), "a withdrawn move reads as failed");
 });
 await leg("1016 history: a deploy and a rollback are listed under their environment with their checks, statement and what is there now; an unsigned line says nothing relies on it", async () => {

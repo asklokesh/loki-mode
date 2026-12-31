@@ -58,6 +58,8 @@ export function PromiseList({ items }: { items: { text: string; state: PromiseSt
   );
 }
 
+const DIFF_LAYOUT = "loki-control-diff-layout";
+
 /* ---------- log ---------- */
 export interface LogLine { text: string; time?: string; tone?: "bad" | "ok" | "warn" }
 export interface LogGroup { id: string; step: string; state: StepState; seconds?: number | null; lines: LogLine[] }
@@ -211,7 +213,8 @@ function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewP
   const [boxHost] = useState(() => (typeof document === "undefined" ? null : document.createElement("div")));
   const boxSlot = (el: HTMLDivElement | null): void => { if (el && boxHost && boxHost.parentNode !== el) el.appendChild(boxHost); };
   const [open, setOpen] = useState<Record<string, Opened>>({});
-  const [mode, setMode] = useState("unified");
+  const [mode, setLayout] = useState(() => { try { return localStorage.getItem(DIFF_LAYOUT) === "side" ? "side" : "unified"; } catch { return "unified"; } });
+  const setMode = (v: string): void => { setLayout(v); try { localStorage.setItem(DIFF_LAYOUT, v); } catch { /* storage blocked: kept until the page closes */ } };
   const [onlySince, setOnlySince] = useState(false);
   const [showFold, setShowFold] = useState<Record<"generated" | "moved", boolean>>({ generated: false, moved: false });
   const [pick, setPick] = useState<Pick | null>(null);

@@ -457,8 +457,9 @@ export async function listAllRuns(f: RunFilters = {}, maxPages = 10): Promise<Ru
   return { runs: all, total, next_cursor: cursor };
 }
 
-/** GET /v1/repos (loopback): the discovered checkouts' folder names and the folder name of the directory the service runs in. */
-export interface ReposResponse { repos: string[]; default_repo: string | null }
+/** GET /v1/repos (loopback): the discovered checkouts' folder names and the folder name of the directory the service runs in. added:
+ *  owner/name of the ones copied in by Add a repository; absent when there are none. */
+export interface ReposResponse { repos: string[]; default_repo: string | null; added?: string[] }
 export const getRepos = (): Promise<ReposResponse> => get<ReposResponse>("/v1/repos");
 /** folders: source id to folder name, for runs that name no repository. recorded: owner/name of every repository this machine has a Loki record of. Both
  *  absent on an older server. */

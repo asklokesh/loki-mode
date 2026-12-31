@@ -1469,6 +1469,7 @@ while IFS= read -r t; do
         "loki control open") ht_probe "$t" '"$L" control open --help' ;;
         "loki deploy") ht_probe "$t" '"$L" deploy --help' ;;
         "loki help") ht_probe "$t" '"$L" help' ;;
+        "loki report export") ht_probe "$t" '"$L" report export --help' "export" ;;
         "loki report scorecard") ht_probe "$t" '"$L" report scorecard --help' "report scorecard" ;;
         "loki receipt key") ht_probe "$t" '"$L" receipt key --help' "loki receipt key" ;;
         "loki receipt share") ht_probe "$t" '"$L" receipt share --help' "receipt share" ;;
@@ -1506,7 +1507,7 @@ ht_flag() { # FLAG PLACEHOLDER
         --worktree) ht_probe "$1" "\"\$L\" start -w $G --explain-route" "engine10" ;;
         --dry-run) ht_probe "$1" "\"\$L\" start $G --dry-run" "dry-run" ;;
         --deploy) ht_probe "$1" "\"\$L\" start --deploy $G --explain-route" "engine10" ;;
-        --provider|--model|--no-pr|--budget|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard|--no-follow)
+        --provider|--model|--no-pr|--budget|--max-cost|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard|--no-follow)
             ht_probe "$1" "\"\$L\" start $1 $(ht_val "$2") $G --explain-route" "engine10" ;;
         --allow-unpinned-agent) ht_probe "$1" "\"\$L\" start --allow-unpinned-agent $G --explain-route" "engine10" ;; # #945
         --host) ht_probe "$1" "\"\$L\" start --host ghe.example.com $G --explain-route" "engine10" ;; # #996
@@ -1852,6 +1853,25 @@ for (const s of SETTINGS.filter((x) => x.config)) {
 }
 console.log(out.join(" "));')"
 [ "$ck" = "budgets.per_run=7 budgets.run_cap_s=7" ] && ok "every config key on the settings page is read back from loki.yaml ($ck)" || bad "a config key on the settings page is not read from loki.yaml: $ck"
+# One cap, one name: budgets.per_run; the older per_run_usd still caps, and a bad value of it stops the run. Plant: read per_run only in budget_cap.ts.
+pu="$(rb '
+import { resolveCap } from "./src/e10ext/budget_cap.ts"; import { mkdtempSync, writeFileSync, rmSync } from "node:fs"; import { join } from "node:path"; import { tmpdir } from "node:os";
+console.log(["per_run_usd: 7", "per_run: 3\n  per_run_usd: 7", "per_run_usd: lots"].map((b) => { const d = mkdtempSync(join(tmpdir(), "loki-pu-")); try { writeFileSync(join(d, "loki.yaml"), `budgets:\n  ${b}\n`); const r = resolveCap(null, d, {}) as { usd?: number; error?: string }; return r.error ?? String(r.usd); } finally { rmSync(d, { recursive: true, force: true }); } }).join("|"));')"
+[ "$pu" = '7|3|loki.yaml budgets.per_run_usd must be a positive number of US dollars (got "lots")' ] && ok "budgets.per_run_usd caps a run like per_run, which wins, and a bad value is refused" || bad "budgets.per_run_usd: $pu"
+# The keys a run reads pass the schema. Plant: drop pr.author from schemas/loki-yaml.schema.json.
+printf 'budgets:\n  run_cap_s: 60\npr:\n  author: bot\nverify:\n  install_deps: false\n' > "$T/read-keys.yaml"
+rk="$(run bin/loki config validate "$T/read-keys.yaml")"; rk_rc=$?
+[ "$rk_rc" = 0 ] && ok "config validate accepts budgets.run_cap_s, pr.author and verify.install_deps" || bad "config validate refuses a key a run reads: rc $rk_rc: $rk"
+# --max-cost is the shown name of the cap; the start preview takes it. Plant: drop "--max-cost" from VALUE_FLAGS in start.ts.
+mc="$(ht "$HT/repo" '"$L" start "add a hello function" --max-cost 5 --dry-run')"
+[[ "$mc" == *'cap $5.00 (--max-cost)'*$'\nrc=0' ]] && ok "start --dry-run takes --max-cost and names it" || bad "start --dry-run --max-cost: $mc"
+# Completions offer the start, status and doctor options that do something. Plant: put --no-dashboard back in startFlags.
+co="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; const f = (n: string) => (REGISTRY.find((c) => c.name === n)!.flags ?? []).map((x) => x.name); const s = f("start");
+console.log([...["--no-pr", "--dry-run", "--max-cost", "--max-time", "--max-duration", "--isolation", "--resume", "--model", "--session-model", "--detach", "--spec"].filter((x) => !s.includes(x)), ...["--no-dashboard", "--bg", "--budget"].filter((x) => s.includes(x)), ...(f("status").includes("--follow") ? [] : ["status --follow"]), ...(f("doctor").includes("--numbers") ? [] : ["doctor --numbers"])].join(" "));')"
+[ -z "$co" ] && ok "completions list the options of start, status and doctor that act, and no ignored one" || bad "completion options wrong: $co"
+# A command with no full replacement is not announced as renamed. Plant: make answer FOLD again.
+nr="$(run bin/loki help renamed | awk '$1 ~ /^(answer|runs|steer|verify-pr|pause)$/ { print $1 }' | words)"
+[ -z "$nr" ] && ok "answer, runs, steer, verify-pr and pause are not listed as renamed" || bad "listed as renamed with no command that does the job: $nr"
 grep -q 'config.yaml' "$ROOT/docs/environment-variables.md" && bad "the settings page names .loki/config.yaml, which Loki does not read for these keys" || ok "the settings page names no config.yaml"
 # Every LOKI_ name the first-hour pages, the README and the printed help tell a person to set is a supported setting, or is on this short list of values that are refused or only described.
 # Plant: add LOKI_NOTHING_LISTED to README.md.
@@ -2548,5 +2568,31 @@ for f in loki-ts/data loki-ts/node_modules loki-ts/package.json loki-ts/tsconfig
 printf '#!/usr/bin/env bash\necho "STAND-IN $*"\nexit 7\n' > "$SP/autonomy/loki"
 sp_o="$(cd "$T" && LOKI_CONTROL=0 timeout 60 bun --no-env-file "$SP/loki-ts/src/cli.ts" receipt chain </dev/null 2>&1)"; sp_c=$?
 [ "$sp_c" = 7 ] && [[ "$sp_o" == *"STAND-IN proof chain"* ]] && ok "receipt chain reaches the bash CLI from an install path with a space" || bad "receipt chain from a path with a space: rc=$sp_c $sp_o"
+
+echo "TEST: one way to each setting: config set answers with what a run reads"
+# Plant: in autonomy/loki let cmd_config_set save provider or budget to settings.json again; the first two legs fail.
+OS="$T/one-setting"; mkdir -p "$OS/p" "$OS/home"
+os_run() { (cd "$OS/p" && env -u LOKI_PROVIDER -u LOKI_DIR HOME="$OS/home" LOKI_CONTROL=0 timeout 60 bash "$ROOT/bin/loki" "$@" </dev/null 2>&1; echo "rc=$?"); }
+o="$(os_run config set provider opencode)"; g="$(os_run config get provider)"; sh_o="$(os_run config show)"
+[[ "$o" == *"Provider set to: opencode"*rc=0 ]] && [ "$(cat "$OS/p/.loki/state/provider")" = opencode ] && [ ! -e "$OS/p/.loki/config/settings.json" ] \
+    && [[ "$g" == *opencode*"loki provider set"* && "$sh_o" == *"opencode (saved by loki provider set"* ]] \
+    && ok "config set provider is loki provider set; get and show name the saved provider and its source" || bad "config set provider: $o | $g"
+os_bad=""
+for kv in "budget 5:--max-cost 5" "maxTier haiku:LOKI_MAX_TIER=haiku" "model.fast haiku:LOKI_MODEL_FAST=haiku" "issue.provider jira:jira:KEY-N"; do
+    # shellcheck disable=SC2086
+    o="$(os_run config set ${kv%%:*})"; [[ "$o" == *"nothing was saved"*"${kv#*:}"*rc=2 ]] || os_bad="$os_bad [${kv%%:*}: $o]"
+done
+o="$(os_run config set --global provider claude)"; [[ "$o" == *"loki provider set claude"*rc=2 ]] || os_bad="$os_bad [global provider: $o]"
+[ -z "$os_bad" ] && [ ! -e "$OS/p/.loki/config/settings.json" ] && [ ! -e "$OS/home/.config/loki-mode/settings.json" ] \
+    && ok "config set of a setting no run reads saves nothing and names the line that works" || bad "unread settings:$os_bad"
+(cd "$OS/p" && HOME="$OS/home" LOKI_CONTROL=0 bash "$ROOT/bin/loki" config example </dev/null >"$OS/p/loki.yaml" 2>/dev/null)
+o="$(os_run config validate loki.yaml)"
+cmp -s "$OS/p/loki.yaml" "$ROOT/docs/loki.yaml.example" && [[ "$o" == *rc=0 ]] && ok "config example prints a loki.yaml that config validate accepts" || bad "config example: $o"
+o="$(os_run cost)"; h="$(os_run start --help)"
+ch="$(bash -c '. "$1/autonomy/lib/chat.sh"; _chat_help' _ "$ROOT" 2>&1)"
+[[ "$o" != *"is now 'loki report cost'"* && "$h" != *"loki plan <PRD>"* && "$h" != *"--config <path>"* && "$ch" != *"/quick"* && "$ch" != *"/start"* ]] \
+    && [ "$(grep -c '^  /answer ' <<<"$ch")" = 1 ] && ok "no cost note, no dead start hint, chat help lists each command once" || bad "hints: $o | $ch"
+o="$(os_run report export --sarif)"
+[[ "$o" != *"needs bun"* && "$o" != *"Unknown format"* ]] && ok "report export --sarif answers like export --sarif" || bad "report export --sarif: $o"
 
 finish
