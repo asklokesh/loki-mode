@@ -231,9 +231,15 @@ export function mount(ctx: RouteCtx): void {
   // belong to no organisation, so only this machine's own person gets them.
   ctx.app.get("/v1/knowledge", (c) => {
     const view = c.req.query("view");
-    if ((view === "people" || view === "incidents") && network) return c.json({ error: "This is read with this machine's own sign-in and is shown only on the machine itself.", code: "local_only" }, 403);
-    if (view === "incidents") return answered(c, () => readIncidents(Number(c.req.query("days"))));
-    return answered(c, (k, w) => (view === "system" ? systemMap(k, w) : view === "people" ? k.people(w) : k.map(w)));
+    // a run is limited to what one person may read, and these two reads are not, so no run is given them either
+    if ((view === "people" || view === "incidents") && (network || c.req.header(RUN_HEADER))) return c.json({ error: "This is read with this machine's own sign-in and is shown only to the person on the machine itself.", code: "local_only" }, 403);
+    return answered(c, (k, w) => {
+      if (view === "incidents") {
+        k.overCode("incidents", w, () => ({ value: null, rows: 0 })); // put on record like every other read
+        return readIncidents(Number(c.req.query("days")));
+      }
+      return view === "system" ? systemMap(k, w) : view === "people" ? k.people(w) : k.map(w);
+    });
   });
   // #987: the facts themselves, retired ones too, a page at a time, and the two counts `loki knowledge check` measured last on this machine (null: never, or
   // the reader is not at this machine)
