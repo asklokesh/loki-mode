@@ -107,11 +107,14 @@ export function runOfFiring(sqlite: Database, f: Pick<FiringRow, "trace_id" | "i
  *  change was merged. A start with no run read here comes back with nulls, which is not known. */
 export function startValuesOf(sqlite: Database, lineId: string, org: string | null): { cost_usd: number | null; ended_at: string | null; verdict: string | null; tampered: number | null; pr_url: string | null; pr_state: string | null; accepted_elsewhere: number }[] {
   const h = held(org, "f.org_id"), hr = held(org, "r.org_id");
-  return sqlite.query(`select case when r.measured_sessions > 0 then r.cost_usd end cost_usd, r.ended_at, r.verdict, r.tampered, r.pr_url, p.state pr_state,
+  const rows = sqlite.query(`select r.source_id, r.run_id, case when r.measured_sessions > 0 then r.cost_usd end cost_usd, r.ended_at, r.verdict, r.tampered, r.pr_url, p.state pr_state,
       case when exists (select 1 from runs o join pr_state q on q.pr_url = o.pr_url where r.change_id is not null and o.change_id = r.change_id and coalesce(o.org_id, '') = coalesce(r.org_id, '') and q.state = 'merged') then 1 else 0 end accepted_elsewhere
     from line_firings f left join runs r on (r.trace_id = f.trace_id or (r.source_id = f.source_id and r.run_id = f.run_id)) ${hr.sql}
       left join pr_state p on p.pr_url = r.pr_url
-    where f.line_id = ? and f.state in ('starting', 'fired')${h.sql}`).all(...hr.args, lineId, ...h.args) as ReturnType<typeof startValuesOf>;
+    where f.line_id = ? and f.state in ('starting', 'fired')${h.sql}`).all(...hr.args, lineId, ...h.args) as (ReturnType<typeof startValuesOf>[number] & { source_id: string | null; run_id: string | null })[];
+  // firings that joined the same queued work share its run: it, and its cost, count once
+  const seen = new Set<string>();
+  return rows.filter((r) => { if (r.run_id === null) return true; const k = JSON.stringify([r.source_id, r.run_id]); return !seen.has(k) && !!seen.add(k); });
 }
 
 /** A run's cost counts when at least one of its sessions reported a price: with none, the 0 that is stored says nothing. */
@@ -119,12 +122,13 @@ const PRICED = "r.cost_usd is not null and r.measured_sessions > 0";
 /** The last runs of a line that ended and have a measured cost, newest first. */
 export function costedRuns(sqlite: Database, lineId: string, org: string | null, limit = 10): number[] {
   const h = held(org, "f.org_id");
-  return (sqlite.query(`select r.cost_usd c from line_firings f join runs r on r.trace_id = f.trace_id where f.line_id = ?${h.sql} and r.ended_at is not null and ${PRICED} order by f.due_at desc limit ?`).all(lineId, ...h.args, limit) as { c: number }[]).map((x) => x.c);
+  return (sqlite.query(`select r.cost_usd c from line_firings f join runs r on r.trace_id = f.trace_id where f.line_id = ?${h.sql} and r.ended_at is not null and ${PRICED} group by r.source_id, r.run_id, r.cost_usd order by max(f.due_at) desc limit ?`).all(lineId, ...h.args, limit) as { c: number }[]).map((x) => x.c);
 }
 
 /** The cost of every run of a line that has one: the sum and how many runs had one. */
 export function usdOf(sqlite: Database, lineId: string, org: string | null): { sum: number; n: number } {
   const h = held(org, "f.org_id");
-  const r = sqlite.query(`select coalesce(sum(r.cost_usd), 0) s, count(*) n from line_firings f join runs r on r.trace_id = f.trace_id where f.line_id = ? and ${PRICED}${h.sql}`).get(lineId, ...h.args) as { s: number; n: number };
+  // over runs, not firings: several firings can share one run's trace
+  const r = sqlite.query(`select coalesce(sum(r.cost_usd), 0) s, count(*) n from runs r where ${PRICED} and r.trace_id in (select f.trace_id from line_firings f where f.line_id = ?${h.sql})`).get(lineId, ...h.args) as { s: number; n: number };
   return { sum: r.s, n: r.n };
 }
