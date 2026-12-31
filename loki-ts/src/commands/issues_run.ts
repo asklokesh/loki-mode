@@ -31,7 +31,7 @@ import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { asksPerson, causeOfLine, checkCommand, DISPLAY_READY, holdItemId, LABELS, plainHold, readReceiptJson } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
 import { findInterrupted, readPublished, resumePoint } from "../util/run_outputs.ts"; import { stopRunNow, writeRunControl } from "../util/run_control.ts";
-import { askedSha, CONTINUE_HEAD, editedSince, emptyWork, leaseClaim, isUnrun, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, codeItems, workItems, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkPr, type WorkRecord, type WorkRef } from "../util/work_record.ts"; import type { GhClient } from "../util/pr_lessons.ts";
+import { byStart, askedSha, CONTINUE_HEAD, editedSince, emptyWork, leaseClaim, isUnrun, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, codeItems, workItems, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkPr, type WorkRecord, type WorkRef } from "../util/work_record.ts"; import type { GhClient } from "../util/pr_lessons.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, localLeaseHost, otherLiveRuns, parseRemote, readLease, recordDir, releaseLease, repoId, repoRecord, sameWorker, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
 import { rawHostId } from "../util/outbox.ts"; import { readRunPid, writeRunPid } from "../util/run_pid.ts";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
@@ -2181,7 +2181,7 @@ function unpublished(a: WorkAttempt | undefined): a is WorkAttempt {
 function withLocalRuns(w: WorkRecord, ref: WorkRef, repoDir: string): WorkRecord {
   const root = join(repoDir, ".loki", "runs"), known = new Set(w.attempts.map((a) => a.run_id)); let ids: string[] = []; try { ids = readdirSync(root).filter((d) => ATTEMPT_ID.test(d) && !known.has(d)); } catch { return w; }
   const here = ids.length ? workOf(ref, ids.map((d) => ({ folder: join(root, d), checkout: repoDir }))) : null; if (!here?.attempts.length) return w;
-  const all = [...w.attempts, ...here.attempts].sort((a, b) => (a.started_at < b.started_at ? -1 : 1)), newest = all.at(-1), from = here.attempts.includes(newest!) ? here : w;
+  const all = [...w.attempts, ...here.attempts].sort((a, b) => byStart(a.started_at, a.run_id, b.started_at, b.run_id)), newest = all.at(-1), from = here.attempts.includes(newest!) ? here : w;
   return { ...from, pr: from.pr ?? w.pr ?? here.pr, attempts: all, cost: { usd: w.cost.usd + here.cost.usd, unmeasured: w.cost.unmeasured + here.cost.unmeasured } };
 }
 /** What a new run starts from, when there has to be one. */
