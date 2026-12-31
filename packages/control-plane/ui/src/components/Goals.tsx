@@ -2226,7 +2226,7 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
         <CustomerOutcome goal={g} current={outcomeCurrent} now={outcomeNow} refresh={acts.onActed} assignmentOwner={assignmentOwner} canReviewLocal={!!rehearsal && outcomeCurrent} />
         {g.outcome_finish?.last ? <p className="lk-f2 lk-long" data-testid="goal-last-reading">{outcomeReading(g.outcome_finish)}</p> : null}
         <ActionHold.Provider value={actionHold}>
-        <GoalChallenges key={`${g.repo} ${g.program_id}`} id={g.program_id} repo={g.repo} stamp={JSON.stringify([g.ledger?.outcome?.measurement?.sha256, g.ledger?.outcome?.measurement?.incident?.miss_sha256, g.ledger?.outcome?.replacement?.first_window?.sha256])} />
+        <GoalChallenges key={`${g.repo} ${g.program_id}`} id={g.program_id} repo={g.repo} noOutcome={g.outcome_required === false && !!g.ledger && !g.ledger.outcome} stamp={JSON.stringify([g.ledger?.outcome?.measurement?.sha256, g.ledger?.outcome?.measurement?.incident?.miss_sha256, g.ledger?.outcome?.replacement?.first_window?.sha256])} />
         </ActionHold.Provider>
         {g.outcome_breach?.unread ? <p className="lk-long" data-testid="goal-open-miss">Whether a signed miss is still open in {g.outcome_breach.environment} could not be read.</p> : null}
         {g.outcome_breach && !g.outcome_breach.unread ? <p className="lk-long" data-testid="goal-open-miss">The {g.outcome_breach.environment} target was missed on {timeOfOutcome(g.outcome_breach.opened_at)}. This stays open until a later window passes.

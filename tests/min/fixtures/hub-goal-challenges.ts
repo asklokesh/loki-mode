@@ -41,6 +41,8 @@ const taken = draw(body({ proposals: [proposal({ state: "accepted", decided_by: 
 ok(taken.includes(no.say) && taken.includes("Accepted by ana") && taken.includes("Recorded. No file or system was changed.") && !taken.includes(">Accept<") && !taken.includes(">Decline<"), `accepted then 409: ${taken}`);
 const away = draw(body({ outcome_read: "not available", readings: [], challenges: [challenge({ reading_shown: null })], proposals: [proposal()] }));
 ok(away.includes("The outcome reading is not available.") && away.includes("Disputed by ana") && !away.includes("<form") && !away.includes("<button"), `not available: ${away}`);
+const bare = body({ outcome_read: "not available", readings: [] });
+ok(draw(bare, { noOutcome: true }) === "" && draw(bare).includes("The outcome reading is not available."), "no agreement draws nothing; an unreadable one still says so");
 const refused = refusalOf(new HttpError(403, "Only the owner of this machine may open a goal here.", "owner_only"));
 ok(refused.denied && !refused.reread, `403: ${JSON.stringify(refused)}`);
 for (const data of [null, body({ challenges: [challenge()], proposals: [proposal()] })]) {

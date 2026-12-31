@@ -83,10 +83,11 @@ function ProposalRow({ p, forms, busy, act }: { p: Proposal; forms: boolean; bus
   );
 }
 
-/** The record as last read. say: what the last call was refused with. denied: a 403, so no form is drawn. */
-export function ChallengeRecord({ data, say, denied, busy, act }: { data: Challenges | null; say: string | null; denied: boolean; busy: boolean; act: Acts }) {
+/** The record as last read. say: what the last call was refused with. denied: a 403, so no form is drawn. noOutcome: the goal is known to have no outcome
+ *  agreement, so there is no reading to call unavailable. */
+export function ChallengeRecord({ data, say, denied, busy, act, noOutcome }: { data: Challenges | null; say: string | null; denied: boolean; busy: boolean; act: Acts; noOutcome?: boolean }) {
   const read = data?.outcome_read === "read", forms = read && !denied;
-  if (!say && (!data || (read && !data.readings.length && !data.challenges.length && !data.proposals.length))) return null;
+  if (!say && (!data || (!data.challenges.length && !data.proposals.length && (read ? !data.readings.length : noOutcome)))) return null;
   const open = (r: ReadingRef): boolean => !!data?.challenges.some((c) => c.state === "open" && c.record === r.record && c.sha256 === r.sha256);
   return (
     <section className="lk-sect" aria-label="Challenges and runbook proposals" data-testid="goal-challenges">
@@ -107,7 +108,7 @@ export function ChallengeRecord({ data, say, denied, busy, act }: { data: Challe
 }
 
 /** `stamp` names the readings the page shows: when it changes the record is read again, so a form never points at an older window. */
-export function GoalChallenges({ id, repo, stamp }: { id: string; repo: string; stamp: string }) {
+export function GoalChallenges({ id, repo, stamp, noOutcome }: { id: string; repo: string; stamp: string; noOutcome?: boolean }) {
   const [data, setData] = useState<Challenges | null>(null), [say, setSay] = useState<string | null>(null);
   const [denied, setDenied] = useState(false), [busy, setBusy] = useState(false), writing = useRef(false);
   const asked = useRef(0);
@@ -130,5 +131,5 @@ export function GoalChallenges({ id, repo, stamp }: { id: string; repo: string; 
     resolve: (n, resolution, reason) => void write(() => resolveChallenge(id, repo, n, { resolution, reason })),
     decide: (miss, decision, note) => void write(() => decideProposal(id, repo, miss, { decision, ...(note.trim() ? { note } : {}) })),
   };
-  return <ChallengeRecord data={data} say={say} denied={denied} busy={busy} act={act} />;
+  return <ChallengeRecord data={data} say={say} denied={denied} busy={busy} act={act} noOutcome={noOutcome} />;
 }
