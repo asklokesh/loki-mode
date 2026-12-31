@@ -822,7 +822,7 @@ app_runner_init() {
             _APP_RUNNER_URL="http://localhost:${_APP_RUNNER_PORT}"
             return 0
         else
-            log_warn "App Runner: docker-compose.yml found but Docker is not running"
+            log_warn "App Runner: docker-compose.yml found but Docker is $(command -v docker >/dev/null 2>&1 && echo "not running" || echo "not installed")"
         fi
     fi
 
@@ -846,7 +846,7 @@ app_runner_init() {
             _APP_RUNNER_URL="http://localhost:${_APP_RUNNER_PORT}"
             return 0
         else
-            log_warn "App Runner: Dockerfile found but Docker is not running"
+            log_warn "App Runner: Dockerfile found but Docker is $(command -v docker >/dev/null 2>&1 && echo "not running" || echo "not installed")"
         fi
     fi
 

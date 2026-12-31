@@ -690,7 +690,7 @@ _loki_control_ui() {
     local -a open_args=()
     for arg in "$@"; do [ "$arg" = "--no-open" ] && open_args=(--no-open); done
     if [ "${LOKI_HEADLESS:-0}" = "1" ] || [ "${LOKI_NO_BROWSER:-0}" = "1" ]; then open_args=(--no-open); fi
-    command -v python3 >/dev/null 2>&1 || return 1
+    command -v python3 >/dev/null 2>&1 || { echo "loki: the dashboard (the Control Plane) needs python3, which is not on PATH. Install it, then check with: loki doctor" >&2; return 1; }
     # LOKI_CONTROL=0 is the test off switch (supervisor, run-all-tests, local-ci);
     # it must never start a detached `control serve` that writes ~/.loki/control.
     # With it, or with no bun, only a Control Plane that is already running is used,
@@ -701,7 +701,7 @@ _loki_control_ui() {
             if [ "${LOKI_CONTROL:-}" = "0" ]; then
                 echo "loki: the Control Plane is off (LOKI_CONTROL=0) and none is running. Unset LOKI_CONTROL to start it." >&2
             else
-                echo "loki: the dashboard (the Control Plane) needs bun (https://bun.sh)." >&2
+                echo "loki: the dashboard (the Control Plane) needs bun (https://bun.sh). Fix: npm install -g bun, or reinstall loki-mode without --omit=optional. Check: loki doctor" >&2
             fi
             return 1
         fi

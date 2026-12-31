@@ -6,6 +6,7 @@
 // the host only fetches with safe_git and reads files. No model call. Docs: docs/verify-pr.md.
 // Exit codes align with `loki verify`: 0 VERIFIED, 5 TESTED, 2 NOT PROVEN because the sandbox was blocked/usage, 3 NOT PROVEN
 // because no proof exists to run, 4 NOT PROVEN because the proof ran and failed.
+import { maskOutbound } from "../util/redact.ts";
 import { EXIT } from "../engine10/output.ts";
 import { makeEvent } from "../engine10/events.ts";
 import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
@@ -802,9 +803,12 @@ export const dockerBin = (env: NodeJS.ProcessEnv): string => env["LOKI_VPR_DOCKE
 /** Makes sure the image is present: an image Loki pinned is pulled once, explicitly, if missing; an image named in LOKI_VPR_IMAGE must already be there. The sandbox itself never pulls (--pull never). */
 export function ensureImage(image: string, pinned: boolean, env: NodeJS.ProcessEnv = process.env): { ok: true } | { blocked: string } {
   const docker = dockerBin(env), e = tokenFreeEnv(env);
-  const have = spawnSync(docker, ["image", "inspect", image], { env: e, stdio: "ignore", timeout: 60_000 });
+  const have = spawnSync(docker, ["image", "inspect", image], { env: e, encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 60_000 });
   if (have.error) return { blocked: `docker not found (${docker})` };
   if (have.status === 0) return { ok: true };
+  // A daemon that does not answer also fails `image inspect`: that is not a missing image.
+  const said = String(have.stderr ?? "").trim();
+  if (/cannot connect|failed to connect|error during connect|permission denied|daemon running|WSL (2|integration)/i.test(said)) return { blocked: `docker does not answer: ${maskOutbound(said.split("\n").pop()!).slice(0, 160)}` };
   if (!pinned) return { blocked: `image not present locally: ${image} (Loki pulls only its own pinned images; pull it or unset LOKI_VPR_IMAGE)` };
   // Twice: a registry that drops one download of a large image is common, and nothing about the pull request.
   const once = (): ReturnType<typeof spawnSync> => spawnSync(docker, ["pull", "--quiet", image], { env: e, encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 900_000, killSignal: "SIGKILL" });

@@ -43,6 +43,7 @@ import { loopAdapter, loopModel } from "../runner/agent_loop.ts";
 import { opencodeAdapter } from "../runner/provider_opencode.ts";
 import { PROTOCOL_AGENTS, protocolAdapter } from "../runner/provider_acp.ts";
 import { IMAGE_PROVIDERS, isProtocolProvider, LOOP_PROVIDER, loopTarget, PROTOCOL_KEYS, protocolKeyName, PROVIDERS, type ProviderName } from "../runner/types.ts";
+import { containerRuntimeProblem } from "../runner/providers.ts";
 
 // ---------- Setup requirements per execution path -----------------------------
 // The table lives in autonomy/lib/setup-requirements.json (one source for doctor, loki setup,
@@ -742,7 +743,7 @@ type ToolSpec = {
 };
 
 const NODE_MIN = (requirementMin("node") ?? "20.0").split(".")[0];
-export const BUN_FIX = "curl -fsSL https://bun.sh/install | bash (Homebrew: brew install oven-sh/bun/bun; npm: reinstall without --omit=optional)";
+export const BUN_FIX = "npm install -g bun (or: curl -fsSL https://bun.sh/install | bash; Homebrew: brew install oven-sh/bun/bun; or reinstall Loki without --omit=optional)";
 const TOOL_SPECS: readonly ToolSpec[] = [
   { displayName: `Node.js (>= ${NODE_MIN})`, jsonName: "Node.js", cmd: "node", required: "required", min: `${NODE_MIN}.0` },
   // L050: measured optional for loki "<goal>" (tests/min/newcomer-path.sh runs it with neither on PATH and gets the control outcome).
@@ -1126,6 +1127,16 @@ export function imageAgentCheck(env: NodeJS.ProcessEnv = process.env): { ok: boo
   return key ? { ok: true, detail: `${provider} runs in Loki's sandbox image, with the key in ${key}` } : { ok: false, detail: `No API key for ${provider}. Fix: export ${PROTOCOL_KEYS[provider][0]}` };
 }
 
+/** The "Container runtime" failure when the agent a run would use works only in a container and none can start here, else null. That agent is the one
+ *  LOKI_PROVIDER names, or opencode when it is the only one found. */
+export function containerRuntimeRow(rows: readonly ToolCheck[], env: NodeJS.ProcessEnv = process.env, problem: (e: NodeJS.ProcessEnv) => string | null = containerRuntimeProblem): string | null {
+  const has = (cmd: string): boolean => rows.some((c) => c.command === cmd && c.found && c.problem !== "failed");
+  const provider = env["LOKI_PROVIDER"] || (has("opencode") && !has("claude") && !claudeSdkReady(env) ? "opencode" : "claude");
+  if (provider !== "opencode" && provider !== LOOP_PROVIDER && !isProtocolProvider(provider)) return null;
+  const why = problem(env);
+  return why === null ? null : `${provider} sessions run only in a container, but ${why}`;
+}
+
 /** The one check "Numbers agree": this machine's runs against the Hub's (loki-ts/src/drift/check.ts). Null when no Hub is set or reachable, so a person with no Hub sees no row. A difference is a warning, never a failure. */
 export const NUMBERS_CAP_MS = 8000;
 export async function numbersCheck(env: NodeJS.ProcessEnv = process.env, repoDir: string = process.cwd()): Promise<{ status: Status; say: string; report: import("../drift/check.ts").DriftReport } | null> {
@@ -1312,6 +1323,8 @@ export async function buildDoctorJson(fixes?: FixResult): Promise<DoctorJson> {
     const login = claudeLoginRow();
     if (login.status !== "pass") addRow("Claude sign-in", "claude-auth", login.status, login.line);
   }
+  const noRuntime = containerRuntimeRow(checks);
+  if (noRuntime) addRow("Container runtime", "docker", "fail", noRuntime);
   if (missingDetectors().length > 0) addRow("Quality-gate detectors", "detectors", "fail", null);
   const installs = lokiInstalls();
   if (installs && installs.others.length > 0) addRow("loki installs", "loki", "fail", `Multiple loki installs on PATH: ${installs.others.join(", ")}`);
@@ -1777,6 +1790,12 @@ async function runText(fixes?: FixResult): Promise<number> {
     process.stdout.write(`  ${badge(inImage.ok ? "pass" : "fail")}  ${inImage.detail}\n`);
     bump(tally, inImage.ok ? "pass" : "fail");
     if (!inImage.ok) tally.blockers.push(inImage.detail);
+  }
+  const noRuntime = containerRuntimeRow(allChecks);
+  if (noRuntime) {
+    process.stdout.write(`  ${badge("fail")}  ${noRuntime}\n`);
+    bump(tally, "fail");
+    tally.blockers.push(noRuntime);
   }
   if (!anyProvider && !inImage) {
     // The bundled Claude Agent SDK runs the main loop with no separate CLI, but

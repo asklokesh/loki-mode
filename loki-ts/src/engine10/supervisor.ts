@@ -837,7 +837,7 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
       if (g.startPlace(slug, remotes) === "clone") {
         // Builder 2: the repository's record and its Loki-owned bare base mirror.git (fetched under mirror.lock); the run works in a worktree of it
         const ir = await import("../commands/issues_run.ts"), mb = ir.mirrorBase(slug);
-        if (!mb.ok) { process.stderr.write(`loki: this folder is not a checkout of ${slug} and Loki could not prepare its own copy: ${mb.error}. Fix: ${loginCommand(ghHost())}, or cd into a checkout of ${slug}\n`); noteRefusal("other"); return 2; }
+        if (!mb.ok) { process.stderr.write(`loki: this folder is not a checkout of ${slug} and Loki could not prepare its own copy: ${mb.error}. Fix: check the network and HTTPS_PROXY and that gh can read ${slug} (${loginCommand(ghHost())}), or cd into a checkout of ${slug}\n`); noteRefusal("other"); return 2; }
         const refs = ir.manyIssueRefs(task, label);
         if (typeof refs === "string") { process.stderr.write(`loki: ${refs}\n`); noteRefusal("unsupported_flag"); return 2; }
         const iso = await settleIsolation(isoFlag, provider, null); if (typeof iso === "number") return iso;
@@ -982,7 +982,8 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
   if (isIssue) {
     mkdirSync(runDir, { recursive: true }); // runDir must exist before the fetch child writes issue.json
     try { if (trackerRef) await fetchTrackerIssueToFile(trackerRef, join(runDir, "issue.json")); else fetchIssueToFile(task, join(runDir, "issue.json")); } catch (err) { // P1: deterministic, before any LLM
-      process.stderr.write(`loki: issue fetch failed: ${(err as Error).message.split("\n")[0]}\n`);
+      const said = !trackerRef && (err as Error).message.startsWith("Command failed: ") && String((err as { stderr?: unknown }).stderr ?? "").trim() !== ""; // the child's stderr was already printed
+      process.stderr.write(`loki: issue fetch failed: ${said ? "the issue could not be read; the reason is above" : (err as Error).message.split("\n")[0]}\n`);
       return 2;
     }
     if (sealPatch === null) { const j = JSON.parse(readFileSync(join(runDir, "issue.json"), "utf8")) as { title?: unknown; body?: unknown }; if (!(await agree([j.title, j.body].filter((x) => typeof x === "string").join("\n\n") || task))) return 2; }

@@ -48,7 +48,7 @@ import { CHILD_TOOLS, childSessionCap, createChildCapHook, createConfigFenceHook
 import { credentialStorePaths, secretShapedName, untrackedSecretFiles } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { getVersion } from "../version.ts";
-import { sessionBinaryVersion } from "../commands/doctor.ts";
+import { claudeSdkReady, sessionBinaryVersion } from "../commands/doctor.ts";
 import { fenceEnabled, fencedDenyRules, harnessOutputs, stateDenyRules } from "../util/config_fence.ts";
 import { createStopChecksHook, parseStopChecks, STOP_HOOK_MARGIN_S } from "./stop_checks.ts";
 import { compactCardOn, createCompactCardHook, createPostCompactRecordHook, TASK_CARD_ENV } from "./compact_card.ts";
@@ -72,7 +72,7 @@ import { AGENT_SEEN_ENV, type AgentSeen, type PinState } from "../supply/supply_
 import { LOGIN_OUTSIDE, standInLogin, type ModelAccess } from "./container_network.ts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import { cacheTtlFor } from "../util/cost_breakdown.ts";
-import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; import { maskForModel, stripInvisible } from "../util/redact.ts";
+import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts"; import { maskForModel, maskOutbound, stripInvisible } from "../util/redact.ts";
 
 // Q18-04: the stage deny list (LOKI_E10_DISALLOWED_TOOLS) is added to the policy deny list, never replaces it.
 /** ULTRACODE: a session asks Claude Code for ultracode (xhigh effort, and the session may plan its own dynamic workflows of nested agents). An engine10
@@ -515,16 +515,28 @@ export function sessionBoundary(env: Readonly<Record<string, string | undefined>
 export const HOST_REASON_ENV = "LOKI_ISOLATION_REASON";
 /** Set by the container executor on the session process inside, and on no other (engine10/session.ts containerRunArgv; childEnv drops an inherited one). */
 export const IN_SESSION_CONTAINER_ENV = "LOKI_IN_SESSION_CONTAINER";
-export type ContainerProbe = (image: string) => { ok: true; runtime: string; imageVersion: string } | { ok: false; why: string; imageMissing?: boolean };
+export type ContainerProbe = (image: string) => { ok: true; runtime: string; imageVersion: string } | { ok: false; why: string; fix?: string; imageMissing?: boolean };
+type DockerRun = (argv: string[]) => { status: number | null; out: string; err?: string; code?: string };
+/** Why `docker info` gave no daemon, and what to do about it. docker's own last line is quoted, masked, when it says more than that it cannot connect. */
+function dockerDown(info: ReturnType<DockerRun>): { ok: false; why: string; fix?: string } {
+  if (info.status === null) {
+    if (info.code === "ENOENT") return { ok: false, why: "no container runtime answered (the docker command was not found)", fix: "install Docker" };
+    return { ok: false, why: `no container runtime answered (${info.code === "ETIMEDOUT" ? "docker info timed out" : "the docker command was not found or timed out"})`, fix: "check that `docker info` answers" };
+  }
+  const said = `${info.err ?? ""}\n${info.status === 0 ? "" : info.out}`, line = maskOutbound(said.trim().split("\n").pop()?.trim() ?? "").slice(0, 200);
+  if (/WSL 2 distro|WSL integration/i.test(said)) return { ok: false, why: "Docker Desktop's WSL integration is off for this distro", fix: "turn it on in Docker Desktop, Settings > Resources > WSL integration" };
+  if (/permission denied/i.test(said)) return { ok: false, why: "Docker is installed but this user may not use it (permission denied on the Docker socket)", fix: "add your user to the docker group (sudo usermod -aG docker $USER), log in again" };
+  const quoted = line === "" || /^cannot connect to the docker daemon\.?$/i.test(line) ? "" : `; docker said: ${line}`;
+  return { ok: false, why: `Docker is installed but its daemon is not running (docker info failed${quoted})` };
+}
 /** Whether a container runtime answers here and the image is on this machine: `docker info` (the daemon, not only the client) and `docker image
  *  inspect` (the Loki version the image was built from, its org.opencontainers.image.version label). run: the docker call (tests replace it). */
-export function containerAvailable(image: string, run: (argv: string[]) => { status: number | null; out: string } = (argv) => {
-  const r = spawnSync("docker", argv, { encoding: "utf8", timeout: 20000, stdio: ["ignore", "pipe", "ignore"] });
-  return { status: r.error ? null : r.status, out: (r.stdout ?? "").trim() };
+export function containerAvailable(image: string, run: DockerRun = (argv) => {
+  const r = spawnSync("docker", argv, { encoding: "utf8", timeout: 20000, stdio: ["ignore", "pipe", "pipe"] });
+  return { status: r.error ? null : r.status, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim(), code: (r.error as NodeJS.ErrnoException | undefined)?.code };
 }): ReturnType<ContainerProbe> {
   const info = run(["info", "--format", "{{.ServerVersion}}"]);
-  if (info.status === null) return { ok: false, why: "no container runtime answered (the docker command was not found or timed out)" };
-  if (info.status !== 0 || info.out === "") return { ok: false, why: "Docker is installed but its daemon is not running (docker info failed)" };
+  if (info.status !== 0 || info.out === "") return dockerDown(info);
   const img = run(["image", "inspect", "--format", "{{index .Config.Labels \"org.opencontainers.image.version\"}}", image]);
   if (img.status !== 0) return { ok: false, why: `the image ${image} is not on this machine`, imageMissing: true };
   return { ok: true, runtime: `docker ${info.out}`, imageVersion: img.out === "<no value>" ? "" : img.out };
@@ -570,8 +582,10 @@ export function containerLogin(env: Readonly<Record<string, string | undefined>>
 /** What stops a container session of this provider here, or null. missing: the image is not on this machine or is another Loki's, so building it is the fix. */
 function containerProblem(provider: string, env: Readonly<Record<string, string | undefined>>, ctr: ContainerProbe, flags: () => string[] | string = () => sandboxHardeningFlags()): { text: string; missing?: boolean } | null {
   const image = sandboxImage(env), claude = provider === "claude", asked = containerAsked(env);
-  const c = ctr(image), other = claude ? (asked ? "drop container" : "use --isolation worktree,host") : "use --provider claude";
-  if (!c.ok && !c.imageMissing) return { text: `${c.why}; start Docker and run again, or ${other}` };
+  // Only a PATH that was given and holds no claude says it is missing; with none to look in, nothing is claimed.
+  const noClaude = env["PATH"] !== undefined && !env["LOKI_CLAUDE_CLI"] && Bun.which("claude", { PATH: env["PATH"] }) === null && !claudeSdkReady({ ...env }); // a key and the bundled SDK run claude with no CLI
+  const c = ctr(image), other = claude ? (asked ? "drop container" : "use --isolation worktree,host") : noClaude ? "install Claude Code (npm install -g @anthropic-ai/claude-code) and use --provider claude" : "use --provider claude";
+  if (!c.ok && !c.imageMissing) return { text: `${c.why}; ${c.fix ?? "start Docker"} and run again, or ${other}` };
   // The login before the image: a build of some minutes is never started for a session that could not sign in.
   if (claude && !containerLogin(env)) return { text: "no Claude login reaches a container: the CLI keeps its login in the macOS Keychain or ~/.claude, which the container cannot read. Run `claude setup-token` and export CLAUDE_CODE_OAUTH_TOKEN, or export ANTHROPIC_API_KEY, then run again" };
   const access = containerAccess(provider, env as NodeJS.ProcessEnv);
@@ -581,6 +595,11 @@ function containerProblem(provider: string, env: Readonly<Record<string, string 
   if (c.imageVersion !== want) return { text: `the image ${image} was built for Loki ${c.imageVersion || "(no version label)"} and this is Loki ${want}; rebuild it with \`loki sandbox build\``, missing: true };
   const h = flags();
   return typeof h === "string" ? { text: `${h}; reinstall Loki so autonomy/sandbox.sh and autonomy/seccomp-sandbox.json are whole` } : null;
+}
+/** Why no container session can start on this machine, or null: no usable runtime. A missing image is not one: a run builds it. */
+export function containerRuntimeProblem(env: Readonly<Record<string, string | undefined>>, ctr: ContainerProbe = containerAvailableOnce): string | null {
+  const c = ctr(sandboxImage(env));
+  return c.ok || c.imageMissing ? null : `${c.why}; ${c.fix ?? "start Docker"} and run again`;
 }
 /** What a container session of this provider is given to reach its model, or why it cannot be given it. */
 export const containerAccess = (provider: string, env: NodeJS.ProcessEnv): ModelAccess | { why: string } => provider === "claude" ? claudeAccess(env) : agentAccess(provider, env);
