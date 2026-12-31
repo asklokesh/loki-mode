@@ -28,6 +28,7 @@ import { containProgram, deployProgram, historicalProgramMeasurement, hostedPaym
 import { repeatedName } from "../util/receipt_signer.ts";
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import { recordDir, repoId } from "../util/repo_record.ts";
+import { guardLines, guardsClear, guardWindow } from "./business_outcome.ts";
 import { adapterRefusal, DEPLOY_ADAPTERS } from "./adapters/index.ts";
 import { namedSecretValues } from "./secret_stores.ts";
 import { isStep, lifetimeS, listSecrets, openForm, putSecret, removeSecret, runStep, secretsFor, stepSecrets, storeFile, STEPS, type Step } from "./secrets.ts";
@@ -69,6 +70,8 @@ const HELP = `loki deploy: moving a proven build to production
     Read the current outcome, admit one signed observation or record a repair reference.
     Reporting a repair leaves promotion on hold until an independent window meets the target.
     --isolate and --restore run the command of that name in the target's command block. Loki does not read the traffic back.
+    For a deployment, the guard numbers declared in the file LOKI_GUARD_NUMBERS names are read for the same window.
+    A guard that is past its limit or unknown is raised to its owner, and --report then exits non-zero.
   loki deploy holds [--target T | --base B] [--commit C]  What a named person must answer for in a change
   loki deploy approve <class> [--commit C] --by NAME      Answer a hold, as the approver named for it
   loki deploy accept --target T --environment E --by NAME --reason TEXT --expected-deploy ID
@@ -832,8 +835,12 @@ async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Prom
       times.goal_opened_at ? `\nFrom goal open: ${elapsed(times.goal_opened_at, first)}` : "",
       times.first_restored_at && incident ? `\nFrom last miss to first accepted recovery: ${elapsed(incident.opened_at, times.first_restored_at)}` : "",
     ].join("") : "";
-    const say = status + detail + (a.has("--json") ? "" : `${replacement}${timing}\nA Hub running on this machine at a loopback address collects the observer's next signed window from ${outcomeInbox(process.cwd(), program, env).path}\nWithout such a Hub, submit each window with --report.\nNext generation: ${view.next_generation}\n${JSON.stringify(view.boundary, null, 2)}`);
-    return answerWith(a, requestFile === null || view.observation === "met", say, view);
+    const guards = view.measurement
+      ? await guardWindow(recordDir(repoId(process.cwd()), env), view.boundary, view.measurement, env) : null;
+    const guardText = guards ? `\n${guardLines(guards).join("\n")}` : "";
+    const say = status + detail + guardText + (a.has("--json") ? "" : `${replacement}${timing}\nA Hub running on this machine at a loopback address collects the observer's next signed window from ${outcomeInbox(process.cwd(), program, env).path}\nWithout such a Hub, submit each window with --report.\nNext generation: ${view.next_generation}\n${JSON.stringify(view.boundary, null, 2)}`);
+    return answerWith(a, requestFile === null || (view.observation === "met" && guardsClear(guards)), say,
+      guards ? { ...view, guards } : view);
   } catch (e) {
     return answerWith(a, false, e instanceof Error ? redactSecrets(e.message.split("\n", 1)[0]!) : "The measurement boundary could not be confirmed.");
   }
