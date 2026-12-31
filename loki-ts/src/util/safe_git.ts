@@ -9,7 +9,7 @@
 // Always returns stdout as a utf8 string.
 import { hardenCredentialEnv } from "./credential_env.ts";
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFileSync, spawnSync, type ExecFileSyncOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
 
 export const SAFE_GIT_CONFIG: readonly string[] = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.sshCommand=", "-c", "protocol.ext.allow=never", "-c", "credential.helper=", "-c", "core.trustctime=true", "-c", "core.checkStat=default"];
@@ -84,7 +84,91 @@ export const safeGitEnv = (base: NodeJS.ProcessEnv = process.env, allowToken = f
  *  (the global-scope residual is FC-25c). Enumeration runs hardened and token-free. Fails closed: an unreadable config throws. */
 const configEnumTimeoutMs = (): number => { const n = Number(process.env.LOKI_SAFE_GIT_CONFIG_TIMEOUT_MS); return Number.isFinite(n) && n > 0 ? n : 30_000; };
 export const driverKeys = (repoDir: string): string[] => repoKeysMatching(repoDir, DRIVER_KEY_RE);
+
+/** One look: a synchronous check asks git the same question of the same checkout several times over, each time as a new program. Inside sameLook a read
+ *  is asked once and its answer handed on; the next look asks again, so nothing is remembered past the check that asked. A command that may write drops
+ *  every answer. The repeated asking also noticed a checkout that moved during the check, so a look that would say yes reads each checkout it asked once
+ *  more (HEAD, refs, porcelain status) and says no if it differs from what it was before the first question. The check returns at once: an async
+ *  function does not type check here, and a promise returned all the same is refused by a throw, so no answer crosses an await. */
+let look: Map<string, unknown> | null = null;
+let asked: Map<string, string> | null = null;
+export function sameLook(check: () => boolean): boolean {
+  if (look) return check(); // a look inside a look: the outermost one compares
+  look = new Map(); asked = new Map();
+  try {
+    const yes = check();
+    if (typeof (yes as unknown as { then?: unknown } | null)?.then === "function") throw new Error("sameLook: the check must return at once, not a promise");
+    const before = asked;
+    look = null; asked = null; // the comparison reads fresh
+    return yes && [...before].every(([dir, was]) => checkoutState(dir) === was);
+  } finally { look = null; asked = null; }
+}
+/** What a look compares for one checkout: porcelain status (one git program), and HEAD, the refs and the configuration (a remote's address decides
+ *  where a push goes) read as bytes from the files git keeps them in, so a look costs no more programs than that. Where the files are not the whole
+ *  truth (no git folder here, reftable, a config that includes another) git is asked for them. Read outside any look and outside its own list of
+ *  checkouts, or the first question would ask for this again without end. */
+function checkoutState(repoDir: string): string {
+  const held = look, list = asked; look = null; asked = null;
+  try {
+    const say = (args: string[]): string => { const r = safeGitSpawn(repoDir, args, { encoding: "utf8" }); return `${r.status}\0${r.stdout ?? ""}`; };
+    const bytes = (file: string): string => { try { return `+${readFileSync(file, "latin1")}`; } catch { return "-"; } };
+    const found = gitFolders(repoDir), status = found?.bare ? "" : say(["--no-optional-locks", "status", "--porcelain=v2", "--branch"]);
+    if (!found) return [status, say(["symbolic-ref", "-q", "HEAD"]), say(["for-each-ref", "--format=%(objectname) %(refname)"]), say(["config", "--list", "--show-scope", "-z"])].join("\0");
+    const { own, common } = found, home = process.env["HOME"] ?? "";
+    // each ref's value, packed and loose merged, so packing them (as git gc does) moves none
+    const refs = new Map<string, string>();
+    for (const m of bytes(join(common, "packed-refs")).matchAll(/^([0-9a-f]{40,64}) (\S+)$/gm)) refs.set(m[2]!, m[1]!);
+    const loose = (root: string, name: string): void => {
+      let names: string[];
+      try { names = readdirSync(join(root, name)); } catch { return; }
+      for (const n of names) { const at = `${name}/${n}`; try { if (lstatSync(join(root, at)).isDirectory()) loose(root, at); else refs.set(at, bytes(join(root, at)).slice(1).trim()); } catch { refs.set(at, "?"); } }
+    };
+    for (const root of new Set([common, own])) loose(root, "refs");
+    const config = [join(common, "config"), join(own, "config.worktree"), ...(process.env["GIT_CONFIG_GLOBAL"] ? [process.env["GIT_CONFIG_GLOBAL"]!]
+      : [join(process.env["XDG_CONFIG_HOME"] || join(home, ".config"), "git", "config"), join(home, ".gitconfig")])].map(bytes);
+    const whole = config.some((c) => /^\s*\[\s*include/im.test(c)) ? [say(["config", "--list", "--show-scope", "-z"])] : config;
+    return [status, bytes(join(own, "HEAD")), ...[...refs].sort(([a], [b]) => (a < b ? -1 : 1)).flat(), ...whole].join("\0");
+  } finally { look = held; asked = list; }
+}
+/** The git folders of a checkout or a bare repository, read from disk; null where that reading would not be the whole truth. */
+function gitFolders(dir: string): { own: string; common: string; bare: boolean } | null {
+  try {
+    const dot = join(dir, ".git");
+    let own = dot, bare = false;
+    let st: ReturnType<typeof lstatSync> | null = null;
+    try { st = lstatSync(dot); } catch { /* no .git here: a bare repository, or not the top of one */ }
+    if (!st) { readFileSync(join(dir, "HEAD")); readdirSync(join(dir, "objects")); own = dir; bare = true; }
+    else if (st.isFile()) { const to = /^gitdir:\s*(.+)$/m.exec(readFileSync(dot, "utf8")); if (!to) return null; own = resolve(dir, to[1]!.trim()); }
+    else if (!st.isDirectory()) return null;
+    let common = own;
+    try { common = resolve(own, readFileSync(join(own, "commondir"), "utf8").trim()); } catch { /* not a linked worktree */ }
+    try { lstatSync(join(common, "reftable")); return null; } catch { /* refs are files */ }
+    return { own, common, bare };
+  } catch { return null; }
+}
+const seeFirst = (repoDir: string): void => { if (asked && !asked.has(repoDir)) asked.set(repoDir, checkoutState(repoDir)); };
+const PURE_READS: ReadonlySet<string> = new Set(["rev-parse", "check-ref-format", "merge-base", "show-ref", "for-each-ref", "cat-file", "ls-tree", "status"]);
+/** The key an answer is kept under, or null when this call is not remembered. Every git call passes here: any command but a plain read (diff,
+ *  diff-tree, hash-object, one not listed) forgets what was kept, also when its own answer would not be kept. */
+function lookKey(how: string, repoDir: string, args: readonly string[], env: NodeJS.ProcessEnv, extra: unknown, keep = true): string | null {
+  if (!look) return null;
+  seeFirst(repoDir);
+  const i = cmdIndex(args), verb = args[i] ?? "", rest = args.slice(i + 1);
+  const read = PURE_READS.has(verb) || (verb === "config" && rest.some((a) => a === "--get" || a === "--get-regexp" || a === "--list")) ||
+    (verb === "symbolic-ref" && rest.filter((a) => !a.startsWith("-")).length === 1 && !rest.includes("--delete") && !rest.includes("-d"));
+  if (!read) { look.clear(); return null; }
+  return keep ? JSON.stringify([how, repoDir, args, extra, Object.entries(env).filter(([k]) => k === "HOME" || k.startsWith("GIT_")).sort()]) : null;
+}
+
 export function repoKeysMatching(repoDir: string, keyRe: string): string[] {
+  seeFirst(repoDir);
+  const key = look ? JSON.stringify(["keys", repoDir, keyRe]) : null, held = key === null ? undefined : look!.get(key) as string[] | undefined;
+  if (held) return [...held];
+  const found = readKeys(repoDir, keyRe);
+  if (key !== null) look?.set(key, found);
+  return [...found];
+}
+function readKeys(repoDir: string, keyRe: string): string[] {
   const r = spawnSync("git", [...SAFE_GIT_CONFIG, "config", "--includes", "--show-scope", "-z", "--get-regexp", keyRe], { cwd: repoDir, env: safeGitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: configEnumTimeoutMs(), killSignal: "SIGKILL" });
   if (r.error) throw r.error; // a timeout surfaces as ETIMEDOUT here, so a hung git config fails closed // a timeout surfaces as ETIMEDOUT here, so a hung git config fails closed
   if (r.status === 1) return []; // no match
@@ -205,12 +289,17 @@ function noteOverflow(repoDir: string, args: readonly string[], limit: number): 
 /** git run in repoDir, hardened, token-free unless allowToken. Returns stdout. Throws like execFileSync: a call that overflows maxBuffer (default SAFE_GIT_MAX_BUFFER) says so on stderr and throws ENOBUFS, never returns a cut or empty string. */
 export function safeGit(repoDir: string, args: readonly string[], opts: SafeGitOpts = {}): string {
   const { env, allowToken, repoDrivers, userHooks, ...rest } = opts, maxBuffer = rest.maxBuffer ?? SAFE_GIT_MAX_BUFFER;
+  const key = lookKey("text", repoDir, args, env ?? process.env, [maxBuffer, repoDrivers, userHooks], !allowToken && Object.keys(rest).every((k) => k === "maxBuffer" || k === "timeout"));
+  const held = key === null ? undefined : look!.get(key) as string | undefined;
+  if (held !== undefined) return held;
   let out: string | Buffer;
   try { out = execFileSync("git", safeGitArgs(args, allowToken, repoDir, { repoDrivers, userHooks }, env ?? process.env), { stdio: ["ignore", "pipe", "ignore"], ...rest, maxBuffer, cwd: repoDir, env: safeGitEnv(env ?? process.env, allowToken), encoding: "utf8" }); } catch (e) {
     if ((e as { code?: string }).code === "ENOBUFS") noteOverflow(repoDir, args, maxBuffer);
     throw e;
   }
-  return typeof out === "string" ? out : "";
+  const text = typeof out === "string" ? out : "";
+  if (key !== null) look?.set(key, text);
+  return text;
 }
 
 export interface SafeGitSpawnOpts extends Omit<SpawnSyncOptions, "cwd" | "env">, SafeGitKeep {
@@ -224,12 +313,17 @@ export function safeGitSpawn(repoDir: string, args: readonly string[], opts: Saf
 export function safeGitSpawn(repoDir: string, args: readonly string[], opts?: SafeGitSpawnOpts): SpawnSyncReturns<Buffer>;
 export function safeGitSpawn(repoDir: string, args: readonly string[], opts: SafeGitSpawnOpts = {}): SpawnSyncReturns<string | Buffer> {
   const { env, allowToken, repoDrivers, userHooks, ...rest } = opts;
+  const key = lookKey("spawn", repoDir, args, env ?? process.env, [rest.maxBuffer, rest.encoding, repoDrivers, userHooks],
+    !allowToken && Object.keys(rest).every((k) => k === "maxBuffer" || k === "timeout" || k === "encoding"));
+  const held = key === null ? undefined : look!.get(key) as SpawnSyncReturns<string | Buffer> | undefined;
+  if (held) return held;
   let argv: string[];
   try { argv = safeGitArgs(args, allowToken, repoDir, { repoDrivers, userHooks }, env ?? process.env); } catch (e) {
     return { pid: 0, output: [], stdout: "", stderr: "", status: null, signal: null, error: e as Error };
   }
   const maxBuffer = rest.maxBuffer ?? SAFE_GIT_MAX_BUFFER, r = spawnSync("git", argv, { ...rest, maxBuffer, cwd: repoDir, env: safeGitEnv(env ?? process.env, allowToken) });
   if ((r.error as { code?: string } | undefined)?.code === "ENOBUFS") noteOverflow(repoDir, args, maxBuffer);
+  if (key !== null && !r.error && r.status !== null) look?.set(key, r);
   return r;
 }
 
@@ -240,6 +334,7 @@ export interface SafeGitRunOpts extends SafeGitKeep {
 /** Async form (Bun.spawn) with the same hardening. The env is passed exactly, never merged over process.env: util/shell.ts run()
  *  overlays its env on process.env, so handing it safeGitEnv() kept the token. Never throws; a spawn failure is exitCode 127. */
 export async function safeGitRun(repoDir: string, args: readonly string[], opts: SafeGitRunOpts = {}): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  lookKey("run", repoDir, args, opts.env ?? process.env, null, false);
   let argv: string[];
   try { argv = safeGitArgs(args, opts.allowToken, repoDir, { repoDrivers: opts.repoDrivers, userHooks: opts.userHooks }, opts.env ?? process.env); } catch (e) { return { stdout: "", stderr: String(e), exitCode: 128 }; }
   let proc: ReturnType<typeof Bun.spawn>;

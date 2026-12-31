@@ -42,7 +42,9 @@ if (a1 === "--child-append") {
 
 const T = a2!, HOME = process.env["HOME"]!;
 const out: string[] = [];
-const leg = async (name: string, f: () => void | Promise<void>) => { try { await f(); out.push(`PASS ${name}`); } catch (e) { out.push(`FAIL ${name}: ${(e as Error).message}`); } };
+// LOKI_LEG runs only the legs whose name matches it (a regular expression), to work on one; unset, every leg runs.
+const ONLY = new RegExp(process.env.LOKI_LEG ?? "");
+const leg = async (name: string, f: () => void | Promise<void>) => { if (!ONLY.test(name)) return; try { await f(); out.push(`PASS ${name}`); } catch (e) { out.push(`FAIL ${name}: ${(e as Error).message}`); } };
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const yes = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 const throws = (f: () => unknown, w: string) => { try { f(); } catch { return; } throw new Error(`${w}: did not throw`); };
@@ -1430,6 +1432,41 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
   await leg("TR1 the tree of a result is the tree the commit records, with .loki files the repository tracks and Loki's own run files beside them", () => {
     const d = mkRepo("tr1"); mkdirSync(join(d, ".loki", "runs"), { recursive: true }); writeFileSync(join(d, ".loki", "STATUS.txt"), "s"); g(d, "add", "-A"); g(d, "commit", "-qm", "tracked"); writeFileSync(join(d, "new.txt"), "n"); writeFileSync(join(d, ".loki", "runs", "x"), "r"); writeFileSync(join(d, ".loki", "STATUS.txt"), "changed");
     const before = sg.resultTree(d), old = sg.treeSnapshot(d); g(d, "add", "new.txt"); g(d, "commit", "-qm", "work"); eq([before, sg.resultTree(d)], [g(d, "rev-parse", "HEAD^{tree}"), before], "same id before and after the commit"); yes(old !== before, "treeSnapshot is another id here"); yes(g(d, "status", "--porcelain").includes(".loki/STATUS.txt"), "the folder is untouched");
+  });
+  await leg("TR3 one look asks git once, says no when a ref, a file or HEAD moved in the middle of it, drops what it kept on a write and takes no promise", () => {
+    const d = mkRepo("tr3"), head = () => sg.safeGit(d, ["rev-parse", "HEAD"]).trim(), first = head();
+    eq(sg.sameLook(() => head() === first && head() === first), true, "nothing moved");
+    const moved = (change: () => void) => sg.sameLook(() => { head(); change(); head(); return true; });
+    eq(moved(() => g(d, "update-ref", "refs/heads/moved", "HEAD")), false, "a ref moved");
+    eq(moved(() => writeFileSync(join(d, "a.txt"), "changed\n")), false, "a file changed");
+    g(d, "checkout", "-q", "--", "a.txt");
+    g(d, "remote", "add", "origin", "https://github.com/acme/app.git");
+    eq(moved(() => g(d, "remote", "set-url", "origin", "https://github.com/other/app.git")), false, "where a push goes changed");
+    const included = join(T, "tr3.include"); writeFileSync(included, "[core]\n\tabbrev = 9\n"); g(d, "config", "include.path", included);
+    eq(moved(() => writeFileSync(included, "[core]\n\tabbrev = 10\n")), false, "an included config changed");
+    eq(moved(() => g(d, "pack-refs", "--all")), true, "packing the refs moves none");
+    eq(moved(() => g(d, "symbolic-ref", "HEAD", "refs/heads/moved")), false, "HEAD moved to another branch at the same commit");
+    eq(sg.sameLook(() => false), false, "a no stays a no");
+    for (const write of [["hash-object", "-w", "--stdin"], ["diff", "HEAD"], ["diff-tree", "HEAD"], ["no-such-command"]]) {
+      let asked = "", again = "";
+      sg.sameLook(() => { asked = head(); g(d, "commit", "-q", "--allow-empty", "-m", "moved"); eq(head(), asked, "kept inside a look");
+        sg.safeGitSpawn(d, write, write[0] === "hash-object" ? { input: "x" } : {}); again = head(); return false; });
+      eq(again === asked, false, `${write.join(" ")} drops the kept answers`);
+    }
+    let held = "", now = "";
+    sg.sameLook(() => { held = head(); g(d, "commit", "-q", "--allow-empty", "-m", "moved");
+      sg.safeGit(d, ["hash-object", "-w", "--stdin"], { input: "x", stdio: ["pipe", "pipe", "ignore"] }); now = head(); return false; });
+    eq(now === held, false, "a write through safeGit with its input drops them too");
+    const bin = join(T, "tr3-bin"), count = join(bin, "count"), real = String(Bun.which("git")), path = process.env["PATH"];
+    mkdirSync(bin, { recursive: true }); writeFileSync(join(bin, "git"), `#!/bin/sh\necho x >> '${count}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    process.env["PATH"] = `${bin}:${path}`;
+    try { sg.sameLook(() => head().length > 0); } finally { process.env["PATH"] = path; }
+    const started = readFileSync(count, "utf8").split("\n").length - 1;
+    eq([started > 0, started < 40], [true, true], `one look over one checkout started ${started} git programs`);
+    let refused = "";
+    try { sg.sameLook((async () => true) as unknown as () => boolean); } catch (e) { refused = (e as Error).message; }
+    eq(refused, "sameLook: the check must return at once, not a promise", "no answer crosses an await");
+    eq(head(), g(d, "rev-parse", "HEAD"), "nothing is kept past a look");
   });
   await leg("TR2 a linked worker sees its own changes on every read without writing either real index", async () => {
     const { worktreeTree } = await import(join(ROOT, "loki-ts/src/engine10/proof_rerun.ts"));

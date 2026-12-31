@@ -36,7 +36,7 @@
 #   contracts W1-W12 (util/work_record.ts): one key per change, a stopped, crashed, older or behind-a-refusal run continued, an open pull request continued
 #             ready or draft, merged with items, closed, --fresh, a person's items, a live and a dead claim, stored 0600 and rebuilt; W9 W10 a crash
 #             after it was stored is seen, the same request reads as the same text; TR1 (safe_git.ts
-#             resultTree) one tree id before and after the commit; CK1 (check_result.ts findCheck) a result by tree and command, no value stored; RR1
+#             resultTree) one tree id before and after the commit; TR3 (safe_git.ts sameLook) a ref, file or HEAD moved in the middle of a look makes it say no; CK1 (check_result.ts findCheck) a result by tree and command, no value stored; RR1
 #             (hold_labels.ts runResultOf) how a run ended and the cause of each item; RP1 loki-ts/scripts/replay.ts (no network, key or write)
 #
 # Planted defects used to prove this suite can fail (2026-12-09, each planted alone in repo_record.ts, run, restored, rerun green):
