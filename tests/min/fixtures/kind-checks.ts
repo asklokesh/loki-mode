@@ -97,6 +97,10 @@ try {
   is("a generator folder whose configuration names an address: not run", r.names, []);
   r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": "{\"$ref\": \"https://example.invalid/s\"}" }, ["helm"]);
   is("a values schema that refers elsewhere: helm is not run", [r.names, r.ran.filter((l) => !l.startsWith("helm version"))], [[], []]);
+  r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": "\uFEFF{\"$dynamicRef\": \"https://example.invalid/s\"}" }, ["helm"]);
+  is("a schema behind a byte order mark is read: helm is not run", r.names, []);
+  r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/charts/d-1.0.0.tgz": "x" }, ["helm"]);
+  is("a packaged subchart: helm is not run", r.names, []);
   r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": "{\"properties\": {\"a\": {\"$ref\": \"#/definitions/a\"}}}" }, ["helm"]);
   is("a schema that refers only inside itself: helm runs", r.names, ["lint:helm:c pass"]);
 

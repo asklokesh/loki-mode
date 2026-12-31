@@ -62,6 +62,8 @@ async function terraform(all: Env, files: string[]): Promise<void> {
   e.na.push("no plan was run: the effect on real infrastructure is unknown");
 }
 
+/** The meta-schemas helm carries with it. */
+const DRAFT = /^https?:\/\/json-schema\.org\/(?:draft-0[467]\/schema|draft\/(?:2019-09|2020-12)\/schema)#?$/;
 /** True when rendering `dir` could make helm load a schema from somewhere else: a reference in a values.schema.json that does not point inside
  *  that file, or a packaged subchart whose schema cannot be read here. */
 function schemaFetches(dir: string, seen = new Set<string>()): boolean {
@@ -71,8 +73,9 @@ function schemaFetches(dir: string, seen = new Set<string>()): boolean {
   const raw = read(join(dir, "values.schema.json"));
   const outside = (v: unknown): boolean => v !== null && typeof v === "object" && Object.entries(v).some(([k, x]) =>
     (typeof x === "string" && /^\$(?:ref|dynamicRef|recursiveRef)$/.test(k) && !x.startsWith("#")) ||
-    (typeof x === "string" && k === "$schema" && !/^https?:\/\/json-schema\.org\//.test(x)) || outside(x));
-  if (raw) { try { if (outside(JSON.parse(raw))) return true; } catch { if (/\$(?:ref|schema)|\\u0024/.test(raw)) return true; } }
+    (typeof x === "string" && k === "$schema" && !DRAFT.test(x)) || outside(x));
+  // helm drops a byte order mark; a schema that still cannot be read here is not handed to it
+  if (raw) { try { if (outside(JSON.parse(raw.replace(/^\uFEFF/, "")))) return true; } catch { return true; } }
   const charts = join(dir, "charts");
   let names: string[] = [];
   try { names = readdirSync(charts); } catch { /* no subcharts */ }
@@ -100,7 +103,14 @@ const URL_REF = /:\/\/|\?ref=|^[\w.-]+@[\w.-]+:|^github\.com[/:]/i;
 /** True when a configuration names an address, in its text or once its YAML escapes are read. */
 function holdsUrl(text: string): boolean {
   if (text.includes("://")) return true;
-  try { return JSON.stringify(Bun.YAML.parse(text) ?? "").includes("://"); } catch { return false; }
+  const seen = new Set<unknown>(); // an alias is the same value again: each is looked at once
+  const has = (v: unknown): boolean => {
+    if (typeof v === "string") return v.includes("://");
+    if (v === null || typeof v !== "object" || seen.has(v)) return false;
+    seen.add(v);
+    return Object.values(v).some(has);
+  };
+  try { return has(Bun.YAML.parse(text)); } catch { return false; }
 }
 /** True when building `dir` would fetch something: kubectl kustomize downloads a URL or a git repository it is pointed at. Local bases are followed. */
 function fetches(dir: string, seen = new Set<string>(), inPlugin = false): boolean {
@@ -114,6 +124,7 @@ function fetches(dir: string, seen = new Set<string>(), inPlugin = false): boole
     if (Array.isArray(parsed)) return true; // more than one document: what a build would fetch cannot be told from here
     doc = parsed as Record<string, unknown>;
   } catch { return /:\/\/|git@|github\.com|\?ref=/.test(raw); }
+  if (inPlugin && holdsUrl(raw)) return true; // an inline patch here is part of the configuration too
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
   // kustomize reads field names whatever their case
   const field = (v: unknown, k: string): unknown[] => (v !== null && typeof v === "object" ? Object.entries(v).filter(([n]) => n.toLowerCase().replace(/\u017f/g, "s") === k.toLowerCase()).flatMap(([, x]) => list(x)) : []);
