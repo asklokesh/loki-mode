@@ -32,9 +32,15 @@ const beforeHtml = draw(before);
 check("plan counts only: before_build, a null count is unknown", JSON.stringify(before) === JSON.stringify({ before_build: { systems: 2, touched: null, dependents: 3, unread: null } })
   && beforeHtml.includes("Touched: unknown.") && beforeHtml.includes("read before the build"));
 
-const unit = { system: "sql", id: "dbo.orders", kind: "table", file: "db/orders.sql", line: 3, change: "changed", dependents: [{ id: "dbo.report", via: "select", file: "db/report.sql", line: 9, certain: false }], more: 2 };
+const unit = { system: "sql", id: "dbo.orders", kind: "table", file: "db/orders.sql", line: 3, change: "modified", dependents: [{ id: "dbo.report", via: "select", file: "db/report.sql", line: 9, certain: false }], more: 2 };
 const malformed = reachView([reachEvent(full({ units: [unit, { id: 7 }, { ...unit, change: "moved" }], needs_yes: ["x"], removed: [4] }))]);
 check("a row of another shape is counted, not shown", malformed?.units.length === 1 && malformed.left_out === 4 && draw(malformed).includes("4 rows not shown"));
+
+const gone = { ...unit, id: "dbo.old", change: "deleted", dependents: [] };
+const mapped = reachView([reachEvent(full({ units: [unit, gone, { ...unit, change: "added" }] }))]);
+const mappedHtml = draw(mapped);
+check("the producer's modified and deleted units are shown as changed and removed", mapped?.units.map((u: { change: string }) => u.change).join() === "changed,removed,added" && mapped.left_out === 0
+  && mappedHtml.includes(", changed") && mappedHtml.includes(", removed") && mappedHtml.includes("dbo.old"));
 
 const secret = `ghp_${"a1B2".repeat(9)}`;
 const redacted = JSON.stringify(reachView([reachEvent(full({ units: [{ ...unit, id: secret }], needs_yes: [{ why: "access", what: secret, detail: secret }], unread: [{ kind: "file", file: "a", line: 1, why: secret }], removed: [secret] }))]));

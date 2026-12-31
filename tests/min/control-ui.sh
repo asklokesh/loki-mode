@@ -363,6 +363,14 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "hub driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+echo "TEST: what a change reaches on the work page"
+mkdir -p "$T/reach"
+res="$(env HOME="$T/reach" bun "$ROOT/tests/min/fixtures/hub-reach.ts" 2>&1)"; rc=$?
+while IFS= read -r l; do
+    case "$l" in ok\ *) ok "reach: ${l#ok }" ;; bad\ *) bad "reach: ${l#bad }" ;; esac
+done <<< "$res"
+[ "$rc" = 0 ] || bad "reach driver exit $rc: $(head -3 <<< "$res" | tr '\n' ' ')"
+
 # ---- Hub decisions on a finished run (lane DECISIONS): driver tests/min/fixtures/control-decisions.ts, in-process, gh and push script stubbed ----
 echo "TEST: control plane decisions (fair / not fair per holding item, mark ready)"
 mkdir -p "$T/decisions/home"

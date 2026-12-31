@@ -515,10 +515,12 @@ export function reachView(evs: Parameters<typeof promiseView>[0]) {
     const r = shaped(x, ["id", "via", "file"]);
     return r && typeof r.raw["certain"] === "boolean" ? { id: r.id, via: r.via, file: r.file, line: r.line, certain: r.raw["certain"] } : null;
   };
+  // the producer's words (loki-ts ship/change_reach.ts) as the page says them
+  const CHANGES: Record<string, string> = { added: "added", modified: "changed", deleted: "removed" };
   const unit = (x: unknown) => {
     const r = shaped(x, ["system", "id", "kind", "file", "change"]), more = n(r?.raw["more"]);
-    if (!r || more === null || !["added", "changed", "removed"].includes(r.change) || !Array.isArray(r.raw["dependents"])) return null;
-    return { system: r.system, id: r.id, kind: r.kind, file: r.file, line: r.line, change: r.change, dependents: rows(r.raw["dependents"], dependent), more };
+    if (!r || more === null || !Object.hasOwn(CHANGES, r.change) || !Array.isArray(r.raw["dependents"])) return null;
+    return { system: r.system, id: r.id, kind: r.kind, file: r.file, line: r.line, change: CHANGES[r.change]!, dependents: rows(r.raw["dependents"], dependent), more };
   };
   // no list, or a list with no name left in it, is unknown: only a list the run sent empty says nothing was reached
   const named = Array.isArray(d["systems"]) ? rows(d["systems"], text) : null;
