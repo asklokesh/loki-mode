@@ -920,7 +920,7 @@ await leg("a database that goes back under a running Hub gives one stop and halt
     } finally { sqlite.close(); other.close(); }
   }
 });
-await leg("removing audit rows is not a database that went back: an organisation deleted, old records pruned, a copy into an empty database, a second Hub writing", async () => {
+await leg("removing audit rows is not a database that went back: an organisation deleted, old records pruned, a queue sweep, a second Hub writing at the same moment, a copy into an empty database", async () => {
   const ten = await import(join(CP, "db/tenancy.ts"));
   const { applyRetention, setRetention } = await import(join(CP, "db/prune.ts"));
   const { openStops } = await import(join(CP, "server/stopper.ts"));
@@ -937,6 +937,24 @@ await leg("removing audit rows is not a database that went back: an organisation
     rows("old"); b.sqlite.transaction(() => {})();
     eq(applyRetention(a.sqlite).map((p: { removed: { actions?: number } }) => p.removed.actions), [3], "pruned");
     both("after retention");
+    // a queue sweep: an expired lease goes back to queued at the next lease
+    const hub = createApp({ dbPath: url, token: TOKEN, repoDir: T, loopbackOnly: true, queue: true }), post = async (path: string, body: unknown) => (await hub.app.request(`http://127.0.0.1${path}`, { method: "POST", headers: { ...J, host: "127.0.0.1" }, body: JSON.stringify(body) }, { requestIP: () => ({ address: "127.0.0.1" }) })).json() as Promise<any>;
+    try {
+      await post("/v1/queue/items", { kind: "start", ref: "acme/api#1", repo: "acme/api" });
+      const put = await post("/v1/queue/items", { kind: "start", ref: "acme/api#2", repo: "acme/api" }), first = await post("/v1/queue/lease", { owner: "w1" }), held = first.item;
+      ok(held, `nothing leased: ${JSON.stringify([put, first])}`);
+      a.sqlite.query("update queue_items set lease_expires_at = ? where id = ?").run("2020-01-01T00:00:00.000Z", held.id);
+      eq((await post("/v1/queue/lease", { owner: "w2" })).item?.id, held.id, "swept and leased again");
+      eq(Number((a.sqlite.query("select count(*) n from actions where kind = 'queue.expire'").get() as { n: number }).n), 1, "the sweep ran");
+      both("after a queue sweep");
+    } finally { hub.close(); }
+    // a second Hub in its own process, writing at the same moment
+    const code = `const { openDb } = await import(process.argv[1]); const { recordAction } = await import(process.argv[2]); const { sqlite } = openDb(process.argv[3]); console.log("up"); for (let i = 0; i < 200; i++) sqlite.transaction(() => recordAction(sqlite, { kind: "suite.write", target: null, result: "ok" }))(); sqlite.close();`;
+    const child = Bun.spawn(["bun", "-e", code, join(CP, "db/migrate.ts"), join(CP, "server/audit.ts"), url], { env: { PATH: process.env.PATH ?? "", HOME: T }, stdout: "pipe", stderr: "pipe" });
+    const up = child.stdout.getReader(); await up.read();
+    for (let i = 0; i < 200; i++) a.sqlite.transaction(() => recordAction(a.sqlite, { kind: "suite.write", target: null, result: "ok" }))();
+    eq([await child.exited, await new Response(child.stderr).text()], [0, ""], "the second writer");
+    both("after a second Hub wrote at the same moment");
     openDb(file).sqlite.close();
     const from = openReadOnly(file), empty = openDb(database()).sqlite;
     try { copyStore(from, empty); empty.transaction(() => {})(); eq(openStops(empty), [], "after a copy"); } finally { from.close(); empty.close(); }

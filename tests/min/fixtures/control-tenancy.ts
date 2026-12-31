@@ -2028,6 +2028,8 @@ await leg("switch on with no organisation, user or token: every route answers as
   const off = mk({ token: OWNER }), on = mk({ token: OWNER, tenancy: true });
   // switching on writes one row of the Hub's own, which the audit list shows; it is set aside so the rest compares
   eq(on.db.$client.query("delete from actions where kind = 'authority.boundary' returning actor").all(), [{ actor: ten.AUTHORITY_ACTOR }], "the one row switching on writes");
+  // on Postgres a Hub that sees rows gone reads it as a database gone back and stops everything (db/pg.ts stopBehind): this delete was the fixture's own
+  if (process.env.LOKI_TEST_PG) Reflect.set(on.db.$client, "mark", 0);
   await seed(off, OWNER); await seed(on, OWNER);
   const H = [undefined, OWNER, "wrong", "lkt_000000000000_" + "a".repeat(43)];
   eq(diff(await sweep(off, H), await sweep(on, H)), [], "on-empty vs off");
@@ -2506,6 +2508,7 @@ await leg("a company's own numbers: an org:admin token and a signed-in admin sen
     }
     eq(await send("PUT", admin, numberBody("g1")), [200, null], "acme's own");
     eq(await send("PUT", k.bob.token, numberBody("g2")), [200, null], "beta's own");
+    eq([await send("PUT", OWNER, numberBody("g3", { org: "nope" })), await send("DELETE", OWNER, numberKey("g1", { org: "nope" }))], [[404, "org_not_found"], [404, "org_not_found"]], "an unknown organisation");
     const reader = made("reader", ["runs:read"]);
     eq([await send("PUT", reader, numberBody("g3")), await send("DELETE", reader, numberKey("g1"))], [[403, "scope_missing"], [403, "scope_missing"]], "a runs:read token");
     // the same company, and a company role that reads beta, gives no write there
@@ -3735,6 +3738,126 @@ await leg("only the Hub's owner disconnects a repository, and with nothing retur
   u.close();
 });
 
+// An organisation with everything a disconnect touches: a queued and a leased item, a team and two held people, and a past run.
+const working = async () => {
+  const u = mk({ token: OWNER, tenancy: true, queue: true }), db = u.db, sq = db.$client, k = tenants(db), at = new Date().toISOString();
+  const Q = await import(join(CP, "server/routes/queue.ts"));
+  eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: "srcD", run_id: "d1", events: [
+    ev("d1", 0, "run.started", { provider: "claude", task_source: "issue", origin_repo: "acme/api", issue_ref: "acme/api#7" }), ev("d1", 1, "run.completed", { cost_usd: 1 })] } })).status, 200, "past run");
+  const add = (id: string) => sq.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, created_at, updated_at, org_id) values (?, 'start', 'acme/api', 'acme/api#1', '{}', ?, 'queued', ?, ?, 'acme')").run(id, id, at, at);
+  add("q-run");
+  const leased = Q.lease(sq, { owner: "box" }, { org: "acme" }).body;
+  eq(leased.item?.id, "q-run", "a worker has one");
+  add("q-wait");
+  ten.createTeam(db, { orgId: "acme", id: "core" }); ten.addTeamRepos(db, { orgId: "acme", teamId: "core", repos: ["acme/api"] });
+  for (const [user, body] of [["alice", { repos: ["acme/api"], teams: [] }], ["vic", { repos: [], teams: ["core"] }]] as const)
+    eq((await call(u, "PUT", `/v1/org/members/${user}/scope`, { tok: k.ada.token, body })).status, 200, `${user} is held`);
+  const items = () => sq.query("select id, org_id, state, held_cause, lease_token_sha256 is null as fenced from queue_items order by id").all();
+  return { u, db, sq, k, Q, leased, items };
+};
+
+await leg("disconnecting a repository holds its queued item, ends a lease, empties its teams and withdraws consent; after another organisation adds it, nothing of the first moves", async () => {
+  const { u, db, sq, Q, leased, items } = await working();
+  const mark = Number((sq.query("select max(id) as n from actions").get() as { n: number }).n);
+  eq(["alice", "vic"].map((p) => ten.consentWithdrawn(sq, "acme", p, mark)), [false, false], "consent stands before");
+  const r = await disconnect(u, "acme", "acme/api");
+  eq(r.status, 200, r.text);
+  const held = [{ id: "q-run", org_id: "acme", state: "queued", held_cause: "unknown_act", fenced: 1 }, { id: "q-wait", org_id: "acme", state: "queued", held_cause: "access_refused", fenced: 1 }];
+  eq((items() as { fenced: unknown }[]).map((x) => ({ ...x, fenced: Number(x.fenced) })), held, "both held, neither leased");
+  eq(Q.heartbeat(sq, "q-run", { lease_token: leased.lease_token, lease_epoch: leased.lease_epoch }).status, 409, "the worker is refused");
+  eq(sq.query("select count(*) as n from team_repos where org_id = 'acme'").get(), { n: 0 }, "the team no longer names it");
+  eq(["alice", "vic"].map((p) => ten.consentWithdrawn(sq, "acme", p, mark)), [true, true], "the held person's and the team member's consent");
+  eq([r.json.stopped, r.json.not_reached], [["1 running item(s) lost their lease: a runner that can reach this Hub stops its run at its next check-in."], []], "what was stopped");
+  ok(r.remains.some((l) => l.startsWith("2 open item(s) for them are held.")) && r.remains.at(-1)!.startsWith("The runs, changes and figures this organisation made"), JSON.stringify(r.remains));
+  const past = () => sq.query("select run_id, org_id from runs order by run_id").all();
+  eq(past(), [{ run_id: "d1", org_id: "acme" }], "the past run stays");
+  const before = items();
+  ten.addProjectRepos(db, { orgId: "beta", repos: ["acme/api"] });
+  eq([items(), past()], [before, [{ run_id: "d1", org_id: "acme" }]], "another organisation takes neither the held items nor the past run");
+  u.close();
+});
+
+await leg("a disconnect is the Hub owner's alone, and one that cannot be done is refused and changes nothing", async () => {
+  const { u, db, sq, k, items } = await working(), own = ten.ownerOrg(db)!, before = items();
+  const service = ten.createToken(db, { orgId: "acme", name: "svc", role: "admin" }).token;
+  const state = () => [ten.orgRepos(db, "acme"), items(), sq.query("select count(*) as n from team_repos").get()];
+  const was = state();
+  for (const [who, tok] of [["a service token", service], ["that organisation's admin", k.ada.token], ["another organisation's admin", k.bob.token]] as const) {
+    const r = await disconnect(u, "acme", "acme/api", tok);
+    eq([r.status, r.json.code], [403, "scope_missing"], who);
+  }
+  const owner = await disconnect(u, own, "acme/api");
+  ok(owner.status === 400 && String(owner.json.error).includes("holds every repository no other organisation has"), owner.text);
+  const other = await disconnect(u, "acme", "beta/web");
+  eq([other.status, other.json.error], [400, "beta/web is not a repository of acme"], "not this organisation's");
+  eq([state(), before], [was, before], "nothing changed");
+  eq((await disconnect(u, "acme", "acme/api")).status, 200, "the Hub owner");
+  const after = state(), again = await disconnect(u, "acme", "acme/api");
+  eq([again.status, again.json.error, state()], [400, "acme/api is not a repository of acme", after], "a second identical request");
+  u.close();
+});
+
+await leg("a disconnect ends the scan reading that repository, and names one it cannot reach", async () => {
+  const dir = join(T, "disconnect-scan");
+  mkdirSync(join(dir, "repo"), { recursive: true });
+  // the stand-in carries the words a scan's command line has, so the Hub signals it; only these two are started and ended here
+  const scan = () => Bun.spawn(["bash", "-c", "exec -a 'loki onboard org stand-in' sleep 60"]);
+  const whole = scan(), scoped = scan(), priorHost = process.env.GH_HOST;
+  delete process.env.GH_HOST;
+  const u = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true,
+    token: OWNER, tenancy: true, spawnImpl: async () => ({ pid: scoped.pid }) });
+  try {
+    tenants(u.db);
+    ten.addProjectRepos(u.db, { orgId: "acme", repos: ["acme/web", "acme/cli"] });
+    const sq = u.db.$client, running = () => sq.query("select repo, state from org_scans where state = 'running' and repo <> '' order by repo").all();
+    const put = (body: object) => call(u, "PUT", "/v1/org/ready", { tok: OWNER, body: { owner: "acme", partial: true, rows: [], ...body } });
+    const step = (repo: string, host: string) => ({ repo, step: "clone", pid: whole.pid, host });
+    eq((await put({ scan: step("acme/api", hostname()) })).status, 200, "a scan of this machine");
+    eq((await put({ scan: step("acme/web", "elsewhere") })).status, 200, "a scan of another machine");
+    const far = await disconnect(u, "acme", "acme/web");
+    eq([far.status, far.json.stopped, far.json.not_reached], [200, [], ["the scan reading acme/web runs on another machine, or has only just started: stop it there"]], "named, not claimed");
+    eq(running(), [{ repo: "acme/api", state: "running" }, { repo: "acme/web", state: "running" }], "neither is recorded as stopped");
+    const near = await disconnect(u, "acme", "acme/api");
+    eq([near.status, near.json.stopped, near.json.not_reached], [200, ["The scan reading it was stopped."], []], near.text);
+    await whole.exited;
+    eq(sq.query("select state from org_scans where repo = 'acme/api'").get(), { state: "stopped" }, "recorded");
+    const selector = (await call(u, "GET", "/v1/org/ready?org=acme&repo=acme%2Fcli", { tok: OWNER })).json.scan_scope;
+    const generation = (await call(u, "POST", "/v1/org/ready/scan", { tok: OWNER, body: { only: selector } })).json.generation;
+    eq((await put({ generation, begin: true, scan: { repo: "", step: null, pid: scoped.pid, host: hostname() } })).status, 200, "the one-repository scan is bound");
+    const one = await disconnect(u, "acme", "acme/cli");
+    eq([one.status, one.json.stopped, one.json.not_reached], [200, ["The scan reading it was stopped."], []], one.text);
+    await scoped.exited;
+    eq(sq.query("select state from org_scans where id = ?").get(generation), { state: "stopped" }, "recorded");
+    eq((await put({ generation, rows: [{ repo: "acme/cli", state: "ready", commit: "a".repeat(40) }] })).status, 409, "and its late result is refused");
+  } finally {
+    whole.kill(); scoped.kill();
+    if (priorHost !== undefined) process.env.GH_HOST = priorHost;
+    u.close();
+  }
+});
+
+await leg("a scan try a retry replaced is counted only for who may see that repository", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), sq = u.db.$client, k = tenants(u.db);
+  ten.addProjectRepos(u.db, { orgId: "acme", repos: ["acme/other"] });
+  ten.addProjectRepos(u.db, { orgId: "beta", repos: ["acme/web"] });
+  eq((await call(u, "PUT", "/v1/org/members/alice/scope", { tok: k.ada.token, body: { repos: ["acme/other"], teams: [] } })).status, 200, "held elsewhere");
+  const alice = ten.createToken(u.db, { orgId: "acme", name: "alice-held", userId: "alice" }).token;
+  for (const [id, org, repo, state] of [["sc-1", "acme", "acme/api", "stopped"], ["sc-2", "beta", "acme/web", "closed"]] as const) {
+    sq.query("insert into org_scans (id, org_id, owner, repo, state, pid, started_at) values (?, ?, 'acme', ?, ?, 4194000, '2026-12-01T00:00:00Z')").run(id, org, repo, state);
+    eq((await call(u, "PUT", "/v1/org/ready", { tok: OWNER, body: { owner: "acme", partial: true, rows: [], scan: { repo, step: "clone", host: "elsewhere" } } })).status, 200, `retried ${repo}`);
+  }
+  const earlier = async (tok: string, q = "owner=acme") => { const r = await call(u, "GET", `/v1/org/ready?${q}`, { tok }); return r.json?.attempts?.earlier ?? r.text; };
+  const n = (stopped: number, closed: number) => ({ total: stopped + closed, finished: 0, stopped, closed_without_result: closed });
+  eq(await earlier(OWNER), n(1, 1), "the owner");
+  eq(await earlier(k.ada.token), n(1, 0), "an organisation admin");
+  const held = await call(u, "GET", "/v1/org/ready?owner=acme", { tok: alice });
+  eq([held.status, held.json.code, held.json.attempts], [403, "whole_organisation", undefined], "a member held to another repository is shown no count");
+  const own = await call(u, "GET", "/v1/org/ready?org=acme&repo=acme%2Fother", { tok: alice });
+  eq([own.status, own.json.code], [403, "whole_organisation"], "nor one repository at a time");
+  eq(await earlier(OWNER, "org=acme&repo=acme%2Fapi"), n(1, 0), "one repository");
+  u.close();
+});
+
 await leg("a large move is recorded in pieces, and a piece that cannot be read is said and costs no other piece", async () => {
   const { u, db, sq, own, cli } = await solo(), at = new Date().toISOString();
   const add = sq.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, created_at, updated_at, org_id) values (?, 'start', 'me/solo', 'me/solo#4', '{}', ?, 'queued', ?, ?, ?)");
@@ -3851,7 +3974,7 @@ await leg("forgetting a readiness row does not lower the count of attempts", asy
   const u = mk({ token: OWNER, tenancy: true }), sq = u.db.$client;
   for (const [id, repo, state] of [["sc-1", "solo/a", "stopped"], ["sc-2", "solo/b", "done"], ["sc-3", "solo/c", "closed"]]) sq.query("insert into org_scans (id, org_id, owner, repo, state, started_at) values (?, '', 'solo', ?, ?, '2026-12-01T00:00:00Z')").run(id, repo, state);
   sq.query("insert into org_ready (org_id, owner, repo, state, scan_id, at) values ('', 'solo', 'solo/b', 'ready', 'sc-2', '2026-12-01T00:01:00Z')").run();
-  const want = { total: 3, running: 0, finished: 1, stopped: 1, closed_without_result: 1 };
+  const want = { total: 3, running: 0, finished: 1, stopped: 1, closed_without_result: 1, earlier: { total: 0, finished: 0, stopped: 0, closed_without_result: 0 } };
   eq((await call(u, "GET", "/v1/org/ready?owner=solo", { tok: OWNER })).json.attempts, want, "counted");
   eq((await call(u, "DELETE", "/v1/org/ready?repo=solo%2Fb", { tok: OWNER })).json.attempts, want, "still counted after the row is forgotten");
   u.close();
