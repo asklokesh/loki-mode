@@ -21,8 +21,9 @@ function mayRead(ctx: RouteCtx, repo: string): boolean {
   return a.repos === null || a.repos.includes(repo.toLowerCase());
 }
 
-/** The covered files of a journey are part of its customer examples, which only an administrator reads (journeysFor, routes/ship.ts). */
-function linksFor(v: JourneyLinksState, may: { act: boolean; admin: boolean }): JourneyLinksState & { can: ("state")[] } {
+/** The covered files of a journey are part of its customer examples, which only an administrator reads (journeysFor, routes/ship.ts). A row left out is left out
+ *  of the findings and the count too. can: the POST is the owner's (auth.ts), so nobody else is offered it. */
+export function linksFor(v: JourneyLinksState, may: { act: boolean; admin: boolean }, owner: boolean): JourneyLinksState & { can: ("state")[] } {
   const hidden = may.admin && may.act ? () => false : (id: string): boolean => id.startsWith("d:person:") && id.includes(":depends_on:artifact:");
   // a row that corrects a hidden one names the same file, and so does the next correction of it
   const out = new Set(v.links.filter((l) => hidden(l.id)).map((l) => l.id));
@@ -30,7 +31,12 @@ function linksFor(v: JourneyLinksState, may: { act: boolean; admin: boolean }): 
     grew = false;
     for (const l of v.links) if (!out.has(l.id) && l.corrects !== null && (out.has(l.corrects) || hidden(l.corrects))) { out.add(l.id); grew = true; }
   }
-  return { ...v, links: v.links.filter((l) => !out.has(l.id)), stale: v.stale.filter((id) => !out.has(id) && !hidden(id)), can: may.act ? ["state"] : [] };
+  const links = v.links.filter((l) => !out.has(l.id)), stale = v.stale.filter((id) => !out.has(id) && !hidden(id));
+  // a stale finding is named after its link, and a hidden link's name carries the file
+  const findings = v.findings.filter((f) => ![...out].some((id) => f.id === `${v.repo}:stale_link:${f.journey}:${id}`));
+  // the Hub's own count sentence covers every row; over fewer rows it is counted again, and never says nothing is linked when something is
+  const say = links.length === v.links.length || !v.complete ? v.say : `Links shown to you: ${links.filter((l) => l.corrected_by === null && !l.withdrawn).length} standing, ${stale.length} stale.`;
+  return { ...v, links, stale, findings, say, can: may.act && owner ? ["state"] : [] };
 }
 
 /** What the journey measures count, over the repositories this caller may read. undefined: not known, because no repository here has journeys or one could
@@ -66,7 +72,8 @@ export function mount(ctx: RouteCtx): void {
     // Loki's own copy holds no journeys, so there every link would read as gone without having been checked
     if (at.copy) return c.json({ error: "Only Loki's own copy of this repository is on this machine, so its links are not checked here.", code: "repo_not_local" }, 409);
     try {
-      return c.json(linksFor(journeyLinks(at.dir), deliveryRole()), 200, { "Cache-Control": "private, no-store" });
+      const a = currentActor();
+      return c.json(linksFor(journeyLinks(at.dir), deliveryRole(), !a || a.kind === "owner"), 200, { "Cache-Control": "private, no-store" });
     } catch {
       return c.json({ error: "The links of this repository could not be read.", code: "unreadable" }, 409);
     }
