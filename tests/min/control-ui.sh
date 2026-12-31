@@ -376,6 +376,10 @@ case "$res" in *PASS*) ;; *) bad "hub health driver printed no legs: $(head -3 <
 mkdir -p "$T/incident-card"
 res="$(env HOME="$T/incident-card" bun "$ROOT/tests/min/fixtures/hub-incident-card.ts" "$ROOT" 2>&1)" && ok "hub: the incident card draws the server's steps as one list" || bad "hub: incident card steps: $(head -3 <<< "$res" | tr '\n' ' ')"
 
+# ---- Challenged readings and runbook proposals on the goal page: driver tests/min/fixtures/hub-goal-challenges.ts, static markup ----
+mkdir -p "$T/goal-challenges"
+res="$(env HOME="$T/goal-challenges" bun "$ROOT/tests/min/fixtures/hub-goal-challenges.ts" "$ROOT" 2>&1)" && ok "hub: the goal page draws challenges and runbook proposals, and a refused call offers no form" || bad "hub: goal challenges: $(head -3 <<< "$res" | tr '\n' ' ')"
+
 # ---- Hub decisions on a finished run (lane DECISIONS): driver tests/min/fixtures/control-decisions.ts, in-process, gh and push script stubbed ----
 echo "TEST: control plane decisions (fair / not fair per holding item, mark ready)"
 mkdir -p "$T/decisions/home"
