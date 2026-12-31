@@ -4,8 +4,8 @@
 import { useEffect, useRef, useState } from "react";
 import { distrustRun, get, getRunSafety, probeWhoami, sendJson, type Grant, type RunSafety, type WhoAmI } from "../api";
 import { useAct } from "../lib/data";
-import { ago } from "../lib/model";
-import { Button, Field, Select, TextArea, TextField } from "./Controls";
+import { ago, safeHttpsHref } from "../lib/model";
+import { Button, CopyButton, Field, Fold, Select, TextArea, TextField } from "./Controls";
 import { ErrorNote, Loading, Note } from "./Status";
 
 const s = (n: number): string => (n === 1 ? "" : "s");
@@ -198,6 +198,99 @@ function Withdrawn({ a }: { a: { withdrawn: string[]; used_by: string[] } }) {
   );
 }
 
+interface RecallRow { run_id: string; pr_url: string | null; signature: string; held_by?: string; why?: string }
+export type Recall = { held: RecallRow[]; nothing: RecallRow[]; unknown: RecallRow[]; complete: boolean } | { local: false } | { error: string };
+
+function NotHere({ check }: { check: string | null }) {
+  const command = `loki undo --distrust --check ${check === null ? "<text>" : `'${check.replaceAll("'", "'\\''")}'`}`;
+  return (
+    <>
+      <p className="lk-text">The record of this run's checks is not on the Hub's machine. On the machine that ran it, use this command:</p>
+      <p className="lk-text"><span className="lk-mono lk-long">{command}</span></p>
+      {check === null ? null : <div className="lk-line"><CopyButton small text={command} what="the command" /></div>}
+    </>
+  );
+}
+
+function RecallList({ title, about, rows, note }: { title: string; about?: string; rows: RecallRow[]; note: (r: RecallRow) => string | undefined }) {
+  return (
+    <div className="lk-sect">
+      <h3>{title} <span className="lk-f3">{rows.length}</span></h3>
+      {about && rows.length > 0 ? <p className="lk-f3 lk-sm">{about}</p> : null}
+      {rows.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : (
+        <ul className="lk-text">{rows.map((r) => {
+          const href = safeHttpsHref(r.pr_url), why = note(r);
+          return (
+            <li key={r.run_id}>
+              {href ? <a className="lk-link lk-long" href={href} target="_blank" rel="noopener noreferrer">{href}</a> : <span>No pull request link on record for run <span className="lk-mono lk-long">{r.run_id}</span></span>}
+              {why ? <span className="lk-long">: {why}</span> : null}
+              <p className="lk-f3 lk-sm lk-long">Signature: {r.signature}</p>
+            </li>
+          );
+        })}</ul>
+      )}
+    </div>
+  );
+}
+
+/** What stands on one check found wrong. Pure in its props. */
+export function RecallView({ check, x }: { check: string; x: Recall }) {
+  if ("error" in x) return <Note tone="bad">{x.error}</Note>;
+  if ("local" in x) return <NotHere check={check} />;
+  if (x.held.length + x.nothing.length + x.unknown.length === 0) {
+    return <p className="lk-text">{x.complete ? "No merged change rested on it." : "No merged change that rested on it can be shown here. The list may be short."}</p>;
+  }
+  return (
+    <>
+      {x.complete ? null : <p className="lk-text">The list may be short: not every record could be read or shown.</p>}
+      <RecallList title="Still held up by another check" rows={x.held} note={(r) => r.held_by} />
+      <RecallList title="Resting on nothing now" rows={x.nothing} note={(r) => r.why} />
+      <RecallList title="Could not be told" about="These runs are not all merged, and not all are known to have rested on this check. Each says why." rows={x.unknown} note={(r) => r.why} />
+    </>
+  );
+}
+
+/** The run's checks, read when the fold is opened; one press asks what stands on a check found wrong. Reads only. */
+function RestedOn({ source, run }: { source: string; run: string }) {
+  const [open, setOpen] = useState(false), [checks, setChecks] = useState<{ list: string[] | null; why?: string } | null>(null);
+  const [error, setError] = useState<string | null>(null), [again, setAgain] = useState(0);
+  const [asked, setAsked] = useState<{ check: string; x: Recall | null } | null>(null);
+  const latest = useRef(0);
+  const path = `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/trust`;
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    setError(null);
+    get<{ checks: string[] | null; checks_error?: string }>(path).then((r) => { if (live) setChecks({ list: r.checks, why: r.checks_error }); }).catch((e: Error) => { if (live) setError(e.message); });
+    return () => { live = false; };
+  }, [open, path, again]);
+  const ask = (check: string): void => {
+    const n = ++latest.current;
+    if (check.length > 300) return setAsked({ check, x: { error: "This check is too long to ask about here. Ask on the Hub's machine with: loki undo --distrust --check, followed by the check in quotes." } });
+    setAsked({ check, x: null });
+    const put = (x: Recall): void => { if (latest.current === n) setAsked({ check, x }); };
+    get<{ recall: Recall }>(`${path}?check=${encodeURIComponent(check)}`).then((r) => put(r.recall)).catch((e: Error) => put({ error: e.message }));
+  };
+  return (
+    <div className="lk-sect">
+      <Fold label="Checks this run rested on" open={open} onToggle={() => setOpen(!open)} />
+      {!open ? null : error ? <ErrorNote title="Could not read the checks of this run" what={error} action={<Button onClick={() => setAgain((n) => n + 1)}>Try again</Button>} />
+        : !checks ? <Loading what="Reading the checks of this run" />
+        : checks.why ? <ErrorNote title="Could not read the checks of this run" what={checks.why} action={<Button onClick={() => setAgain((n) => n + 1)}>Try again</Button>} />
+        : checks.list === null ? <NotHere check={null} />
+        : checks.list.length === 0 ? <p className="lk-f3 lk-sm">No check is on record for this run.</p> : (
+          <ul className="lk-text">{checks.list.map((c) => (
+            <li key={c}>
+              <span className="lk-mono lk-long">{c}</span>
+              <div className="lk-line"><Button small aria-label={`This check was wrong: ${c}`} onClick={() => ask(c)}>This check was wrong</Button></div>
+              {asked?.check !== c ? null : asked.x ? <RecallView check={c} x={asked.x} /> : <Loading what="Looking for merged changes that rested on it" />}
+            </li>
+          ))}</ul>
+        )}
+    </div>
+  );
+}
+
 /** How many commands ran, and each one on expand. The text is an agent's: shown as text. */
 function CommandList({ run, x }: { run: string; x: NonNullable<RunSafety["commands"]> | null }) {
   if (!x) return <p className="lk-f3 lk-sm">The commands of this run were not recorded.</p>;
@@ -259,6 +352,7 @@ export function SafetyView({ x, error, source, run, onChanged, mayGrant = true, 
         <p className="lk-text">The trace of this run, with its path and timeline, is on <a className="lk-link" href={`#run/${encodeURIComponent(source)}/${encodeURIComponent(run)}/overview`}>the run's Overview</a>.</p>
         {x.network.log_sha256 ? <p className="lk-f3 lk-sm">Network log fingerprint <span className="lk-mono">{x.network.log_sha256.slice(0, 16)}</span></p> : null}
         <Trust source={source} run={run} x={x.trust} onDone={onChanged} mayDistrust={mayDistrust} />
+        <RestedOn source={source} run={run} />
       </details>
     </div>
   );

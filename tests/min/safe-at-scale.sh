@@ -33,4 +33,13 @@ for k in netlog watch grants identity trust trace hub; do
         bad "safe-$k"
     fi
 done
+# The Hub's "this check was wrong" on the trust route. Not part of the enterprise supplement.
+if [ "${1:-}" != --enterprise-supplement ]; then
+    if HOME="$T/home-hub-recall" bun "$ROOT/tests/min/fixtures/hub-recall.ts" "$ROOT" >"$T/out-hub-recall.txt" 2>&1; then
+        ok "hub-recall"
+    else
+        sed 's/^/    /' "$T/out-hub-recall.txt" | tail -20
+        bad "hub-recall"
+    fi
+fi
 finish
