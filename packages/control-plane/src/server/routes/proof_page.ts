@@ -335,7 +335,7 @@ export function mount(ctx: RouteCtx): void {
     return { proof, problem: distrusted(source, run) ? "a person marked this run as not trusted" : recordProblem(at.runDir, run, proof), runDir: at.runDir, app: publicText(name), key, view };
   };
   // current: the page says what this run's proof says now; false for another run's, and once the lines ran again on the live link
-  const pageLink = (k: Kept | null, f: Found | null) => k && { id: k.id, path: `/proof/${k.id}`, run_id: k.proof.run_id, videos: k.videos, shared_at: k.shared_at, current: !!f && saidOn(f.view(k.videos)) === saidOn(k.proof) };
+  const pageLink = (k: Kept | null, f: Found | null) => k && { id: k.id, path: `/proof/${k.id}`, run_id: k.proof.run_id, videos: k.videos, shared_at: k.shared_at, current: !!f && saidOn(f.view(k.videos)) === saidOn(k.proof), withheld: distrusted(k.source, k.proof.run_id) };
   const answer = (source: string, run: string, f: Found | null, videos = false) => ({
     proof: f && f.view(videos),
     problem: f?.problem ?? null,

@@ -234,6 +234,8 @@ const hub = (o: { loopback?: boolean; repoDir?: string; more?: Record<string, un
     ok(bad.includes("cannot") && !bad.includes("Take it down"), "no page, nothing to take down");
     ok(text(draw(AppProofCard, { a: { ...a, problem: "it was edited", page }, ...props })).includes("Take it down"), "a page of a proof that no longer holds can be taken down");
     ok(text(draw(AppProofCard, { a: { ...a, proof: null, page }, ...props })).includes("Take it down"), "and one whose proof is gone");
+    const hid = draw(AppProofCard, { a: { ...a, page: { ...page, withheld: true } }, ...props });
+    ok(text(hid).includes("is not shown, because its run is marked as not trusted") && text(hid).includes("Take it down") && !hid.includes('href="/proof/x') && !text(hid).includes("can read it"), "a page of a run marked not trusted is not offered");
     const old = draw(AppProofCard, { a: { ...a, page }, ...props });
     ok(text(old).includes("an earlier result of this run") && text(old).includes("Put this run on the page") && !/checked=""/.test(old), "an old page can be made new, and newer videos are not put on it unasked");
   });
