@@ -3,7 +3,7 @@
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isPgUrl, openReadOnly, postgresRefusal, previewMigrations, storeLabel, storeRefusal, tableNames, type MigrationPreview } from "../../../packages/control-plane/src/db/migrate.ts";
 import { instancePath, isLoopbackHttp } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { lokiHome } from "../ship/secret_stores.ts";
@@ -141,7 +141,11 @@ function deleteChecks(store: string, env: NodeJS.ProcessEnv): Check[] {
     finally { db?.close(); }
   } else {
     const left = ["", "-wal", "-shm", "-journal"].map((t) => store + t).filter((f) => existsSync(f));
-    out.push(one(data, left.length ? "not done" : "done", left.length ? `still there: ${left.join(", ")}` : `nothing at ${store}`));
+    try { // the copies an upgrade keeps beside the store (db/migrate.ts) hold what it held
+      const name = basename(store), folder = dirname(store);
+      if (existsSync(folder)) left.push(...readdirSync(folder).filter((n) => n.startsWith(`${name}.before-upgrade-`) || n.startsWith(`.${name}.upgrade-temp-`)).map((n) => join(folder, n)));
+      out.push(one(data, left.length ? "not done" : "done", left.length ? `still there: ${left.join(", ")}` : `nothing at ${store}`));
+    } catch (e) { out.push(one(data, left.length ? "not done" : "unknown", left.length ? `still there: ${left.join(", ")}` : why(e))); }
   }
 
   const dir = dirname(instancePath(env)), kept = "the Hub's own folder is empty or gone";
