@@ -41,6 +41,46 @@ if [ "${1:-}" = "--reopen-linked" ]; then
     exit $?
 fi
 
+# bash tests/min/workspace.sh --cancellation --containers: the same subject against a real Postgres and a real broker in
+# containers this run starts and removes. Needs Docker; REHEARSAL_RUNS sets the runs per configuration (10).
+if [ "${1:-}" = "--cancellation" ] && [ "${2:-}" = "--containers" ]; then
+    need git
+    need bun
+    need docker
+    started=()
+    _rehearsal_down() {
+        local id
+        for id in ${started[@]+"${started[@]}"}; do docker rm -f -v "$id" >/dev/null || echo "workspace: could not remove container $id" >&2; done
+    }
+    trap '_rehearsal_down; _min_cleanup' EXIT
+    secret="synthetic$RANDOM$RANDOM"
+    pg="$(docker create -e POSTGRES_PASSWORD="$secret" -p 127.0.0.1::5432 postgres:17-alpine)" || { echo "workspace: Postgres did not start" >&2; exit 2; }
+    started+=("$pg")
+    docker start "$pg" >/dev/null || { echo "workspace: Postgres did not start" >&2; exit 2; }
+    mq="$(docker create -p 127.0.0.1::6379 redis:7-alpine redis-server --appendonly yes)" || { echo "workspace: Redis did not start" >&2; exit 2; }
+    started+=("$mq")
+    docker start "$mq" >/dev/null || { echo "workspace: Redis did not start" >&2; exit 2; }
+    up=""
+    for _ in $(seq 1 120); do
+        # -h: the server that first creates the database listens on its socket only.
+        if docker exec "$pg" pg_isready -q -h 127.0.0.1 && [ "$(docker exec "$mq" redis-cli ping 2>/dev/null)" = PONG ]; then up=1; break; fi
+        sleep 0.5
+    done
+    [ -n "$up" ] || { echo "workspace: the containers were not ready in 60 s" >&2; exit 2; }
+    pg_at="$(docker port "$pg" 5432/tcp | head -n 1)"
+    mq_at="$(docker port "$mq" 6379/tcp | head -n 1)"
+    echo "  $(docker exec "$pg" postgres --version); $(docker exec "$mq" redis-server --version | cut -d' ' -f1-3)"
+    if env -i HOME="$HOME" TMPDIR="$T" PATH="$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+        GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t \
+        REHEARSAL_PG="postgres://postgres:$secret@$pg_at/postgres" REHEARSAL_REDIS="redis://$mq_at" REHEARSAL_RUNS="${REHEARSAL_RUNS:-}" \
+        bun --no-install --no-env-file "$ROOT/tests/min/fixtures/workspace-cancellation.ts" "$T" --containers; then
+        ok "cancellation rehearsal on Postgres and Redis: one refund and no shipment, one ordinary shipment, each missing change fails"
+    else
+        bad "cancellation rehearsal on Postgres and Redis"
+    fi
+    finish; exit $?
+fi
+
 if [ "${1:-}" = "--cancellation" ]; then
     need git
     need bun

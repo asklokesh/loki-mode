@@ -43,7 +43,7 @@ const onServer = (s: unknown): boolean => s instanceof PgDatabase;
 
 // ---- receipts, logs, pictures and proof pages ----
 export const KEYS_FOLDER = "receipt-keys";
-export const ORG_SETTINGS = ["org_switches", "org_ready", "standing_rules", "targets", "playbooks"];
+export const ORG_SETTINGS = ["org_switches", "org_ready", "standing_rules", "targets", "playbooks", "cost_limits"];
 export const NEVER_COPIED = "Never in a copy of the files: kept keys, the keys of connections and of alert senders, the sealing key and every other kept secret, the knowledge index, and files that are only on other computers.";
 const SENT_NAME = /^(?:receipt\.json|events\.jsonl|app-proof\.json|seen\.json|[0-9a-f]{64}\.png|line-[0-9]{1,6}\.(?:local|base)\.sha)$/;
 const RUN_PICTURE = /^(?:(?:before_after\/(?:before|after)\/)?evidence\/[0-9a-f]{12}\/[A-Za-z0-9._-]{1,100}\.png|app-proof\/line-[0-9]{1,6}\.(?:local|base)\.png|before_after\/seen\.json)$/;
