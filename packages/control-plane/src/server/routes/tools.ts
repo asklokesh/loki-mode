@@ -8,7 +8,8 @@
 //   PUT    /v1/tools/:id/rules     allow or refuse one tool
 //   POST   /v1/tools/:id/test      list the server's tools and keep the result
 //   DELETE /v1/tools/:id           remove (with ?forget=1 only the kept key is forgotten); POST /v1/tools/:id/restore brings it back
-//   POST   /v1/tools/:id/call      a run token only (:id is the id or the name): the rule decides
+//   POST   /v1/tools/:id/call      a run token only (:id is the id or the name): the rule decides; a writing call is sent once (../tool_effects.ts)
+//   POST   /v1/tools/calls/:id/decide  a person says whether an unsure call happened: { verdict: "done" | "not_done" }
 //   GET    /v1/tools/calls?run=    the calls
 import { createHash, randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
@@ -23,6 +24,7 @@ import { readSecret, secretPlaceRefusal } from "../../db/people.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
+import { effectOf, forgetStatusTools, hasStatusReads, isOperation, keepResult, keepsResults, keptResult, operationId, release, setStatusTool, settle, statusSaid, statusTool, type Effect } from "../tool_effects.ts";
 import { hubAddress } from "./door.ts";
 import type { RouteCtx } from "./index.ts";
 import { sameOrigin } from "./session_control.ts";
@@ -89,6 +91,9 @@ export function keyGate(ctx: RouteCtx, c: Context): Response | null {
   return null;
 }
 
+/** The operations this process is sending now: no status read and no person settles one of these as not done. */
+const sending = new Set<string>();
+
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
   const sqlite = (): Database => ctx.sqlite!;
@@ -129,7 +134,7 @@ export function mount(ctx: RouteCtx): void {
       for (const tool of Object.keys(rules)) if (!known.has(tool)) known.set(tool, "");
       return {
         id: s.id, name: s.name, address: s.address, key_ref: s.key_ref, key_kept: !!s.key_ref && keyKept(s.key_ref.slice(4)), removed: s.removed_at !== null, last_test: t?.say ?? null, mark: s.real_at ? `real, tested ${s.real_at.slice(0, 10)}` : "not connected yet",
-        tools: [...known].map(([name, description]) => ({ name, description, rule: decide(rules, name) })),
+        tools: [...known].map(([name, description]) => ({ name, description, rule: decide(rules, name), status_tool: statusTool(sqlite(), s.id, name) })),
         calls_7d: sqlite().query("select id from tool_calls where server_id = ? and at >= ?").all(s.id, since).length,
       };
     });
@@ -189,7 +194,7 @@ export function mount(ctx: RouteCtx): void {
     if (have) {
       // rules and the kept test belong to the server they were made for
       const moved = have.address !== url.href;
-      if (moved) sqlite().query("delete from tool_rules where server_id = ?").run(have.id);
+      if (moved) { sqlite().query("delete from tool_rules where server_id = ?").run(have.id); forgetStatusTools(sqlite(), have.id); }
       sqlite().query("update tool_servers set address = ?, key_ref = ?, removed_at = null, last_test = ?, real_at = ? where id = ?").run(url.href, k.ref, moved ? null : have.last_test, moved ? null : have.real_at, have.id);
     } else sqlite().query("insert into tool_servers (id, org_id, name, address, key_ref, added_by, at, removed_at, last_test) values (?, ?, ?, ?, ?, ?, ?, null, null)").run(randomBytes(8).toString("hex"), org, name, url.href, k.ref, actorLabel(), at);
     record("tool.add", name, "ok", org);
@@ -230,6 +235,13 @@ export function mount(ctx: RouteCtx): void {
     if (typeof tool !== "string" || !tool || tool.length > 200 || (rule !== "allow" && rule !== "refuse")) return no(c, "send tool and rule (allow or refuse)", "bad_body", 400);
     const org = orgNow(), s = serverOf(org, c.req.param("id"));
     if (!s || s.removed_at) return no(c, "no such tool server", "not_found", 404);
+    // status_tool: the tool that says what happened to an operation of this one; null takes it away, leaving it out keeps it
+    const status = b?.["status_tool"];
+    if (status !== undefined) {
+      if (status !== null && (typeof status !== "string" || !status || status.length > 200 || status === tool)) return no(c, "status_tool is the name of another tool, or null", "bad_body", 400);
+      if (!hasStatusReads(sqlite())) return no(c, "A status read is not available on this Hub yet.", "not_available", 409);
+      setStatusTool(sqlite(), s.id, tool, status, actorLabel());
+    }
     sqlite().query("insert into tool_rules (server_id, tool, rule, by, at) values (?, ?, ?, ?, ?) on conflict (server_id, tool) do update set rule = excluded.rule, by = excluded.by, at = excluded.at").run(s.id, tool, rule, actorLabel(), new Date().toISOString());
     record("tool.rule", `${s.name}/${tool}`, rule, org);
     return answer(c, `${tool} on ${s.name} is now ${rule === "allow" ? "allowed" : "refused"}.`);
@@ -267,25 +279,90 @@ export function mount(ctx: RouteCtx): void {
     if (!s) return no(c, "no such tool server", "not_found", 404);
     const run = sqlite().query("select source_id, run_id, goal_id from runs where started_by = ? and coalesce(org_id, ?) = ? order by started_at desc limit 1").get(`queue:${item}`, org, org) as { source_id: string; run_id: string; goal_id: string | null } | null;
     const work = run ? (sqlite().query("select work_id from work_runs where source_id = ? and run_id = ?").get(run.source_id, run.run_id) as { work_id: string } | null)?.work_id ?? null : null;
-    const id = randomBytes(8).toString("hex"), trace = traceOfAct(b["trace_id"], id);
-    let outcome: "allowed" | "refused" | "failed" = "refused", ms: number | null = null, text = "", say = `${tool} on ${s.name} is refused: no rule allows it.`;
-    const allowed = decide(rulesOf(s.id), tool) === "allow";
-    // the row is written before the call, so a Hub that stops halfway still shows that the tool was called
-    sqlite().query("insert into tool_calls (id, org_id, server_id, tool, outcome, ms, source_id, run_id, session, work, goal, trace_id, at) values (?, ?, ?, ?, ?, null, ?, ?, null, ?, ?, ?, ?)")
-      .run(id, org, s.id, tool, allowed ? "failed" : "refused", run?.source_id ?? null, run?.run_id ?? null, work, run?.goal_id ?? null, trace, new Date().toISOString());
-    if (allowed) {
-      const k = keyOf(s);
-      if ("no" in k) { outcome = "failed"; say = k.no; }
-      else {
-        const t0 = Date.now(), r = await mcpClient().call(s.address, k.key, tool, b["args"] ?? {});
-        ms = Date.now() - t0;
-        const clean = (v: string): string => maskForModel(k.key ? v.split(k.key).join("[hidden]") : v);
-        if (r.ok) { outcome = "allowed"; text = clean(r.value.text); say = `${tool} on ${s.name} answered.`; }
-        else { outcome = "failed"; say = `${tool} on ${s.name} failed: ${clean(r.reason).slice(0, 500)}`; }
-      }
+    const trace = traceOfAct(b["trace_id"], randomBytes(8).toString("hex")), args = b["args"] ?? {};
+    const note = (result: string, more: Record<string, unknown> = {}): void => { audit(db, { kind: "tool.call", target: `${s.name}/${tool}`, result, org, detail: JSON.stringify({ goal: run?.goal_id ?? null, work, run: run?.run_id ?? null, session: null, trace_id: trace, ...more }) }); };
+    const add = (id: string, outcome: string, at: string): boolean => !!sqlite().query("insert into tool_calls (id, org_id, server_id, tool, outcome, ms, source_id, run_id, session, work, goal, trace_id, at) values (?, ?, ?, ?, ?, null, ?, ?, null, ?, ?, ?, ?) on conflict (id) do nothing")
+      .run(id, org, s.id, tool, outcome, run?.source_id ?? null, run?.run_id ?? null, work, run?.goal_id ?? null, trace, at).changes;
+    const reply = (outcome: string, text: string, say: string) => c.json({ outcome, text, say, can: {} });
+
+    if (decide(rulesOf(s.id), tool) !== "allow") {
+      add(randomBytes(8).toString("hex"), "refused", new Date().toISOString());
+      note("refused");
+      return reply("refused", "", `${tool} on ${s.name} is refused: no rule allows it.`);
     }
-    if (allowed) sqlite().query("update tool_calls set outcome = ?, ms = ? where id = ?").run(outcome, ms, id);
-    audit(db, { kind: "tool.call", target: `${s.name}/${tool}`, result: outcome, org, detail: JSON.stringify({ goal: run?.goal_id ?? null, work, run: run?.run_id ?? null, session: null, trace_id: trace }) });
-    return c.json({ outcome, text, say, can: {} });
+    const k = keyOf(s);
+    if ("no" in k) {
+      add(randomBytes(8).toString("hex"), "failed", new Date().toISOString());
+      note("failed");
+      return reply("failed", "", k.no);
+    }
+    const clean = (v: string): string => maskForModel(k.key ? v.split(k.key).join("[hidden]") : v);
+    // a tool the server does not mark as read only is taken to write
+    const writes = testOf(s.last_test)?.tools.find((t) => t.name === tool)?.readOnly !== true;
+    const id = writes ? operationId(org, s.id, tool, item, args) : randomBytes(8).toString("hex");
+
+    let had: Effect | null = writes ? effectOf(sqlite(), org, id) : null;
+    // the status read, before anything is sent again
+    const status = had?.outcome === "unsure" && !sending.has(id) ? statusTool(sqlite(), s.id, tool) : null;
+    if (had && status && decide(rulesOf(s.id), status) === "allow") {
+      const r = await mcpClient().call(s.address, k.key, status, { operation_id: id, tool, arguments: args });
+      const said = r.ok ? statusSaid(r.value.text) : null;
+      audit(db, { kind: "tool.status_read", target: `${s.name}/${tool}`, result: said ?? "unknown", org, detail: JSON.stringify({ goal: run?.goal_id ?? null, work, run: run?.run_id ?? null, session: null, trace_id: trace, operation: id, status_tool: status }) });
+      // "not done" frees the call only once its send is over (ms is set): an unfinished send on another Hub could still arrive
+      if (said === "done") settle(sqlite(), had, "allowed", had.ms);
+      else if (said === "not_done" && had.ms !== null) release(sqlite(), had, had.ms);
+      had = effectOf(sqlite(), org, id);
+    }
+
+    const at = new Date().toISOString();
+    // the row is written before the call, so a Hub that stops halfway still shows that the tool was called; for a writing tool it stays unsure
+    if (had || !add(id, writes ? "unsure" : "failed", at)) {
+      const e = had ?? effectOf(sqlite(), org, id);
+      if (!e || e.outcome === "unsure") {
+        note("unsure", { operation: id, sent: false });
+        return reply("unsure", "", `${tool} on ${s.name} was not sent: an earlier call with the same arguments may or may not have happened. A person decides it (call ${id}).`);
+      }
+      const kept = keptResult(sqlite(), org, id);
+      note("replayed", { operation: id, outcome: e.outcome });
+      const missing = kept !== null ? "" : keepsResults(sqlite()) ? " Its answer was not kept." : " Its answer is not available: this Hub does not keep tool answers yet.";
+      const done = `${tool} on ${s.name} was already done with the same arguments; it was not sent again.${missing}`;
+      // the agent reads only the text of a done call, so a missing answer is said there and never shown as an empty success
+      if (e.outcome === "allowed") return reply("allowed", kept ?? done, done);
+      return reply("failed", "", `${tool} on ${s.name} already failed with the same arguments; it was not sent again. ${kept ?? missing.trim()}`);
+    }
+
+    const row: Effect = { id, outcome: "unsure", ms: null, at };
+    if (writes) sending.add(id);
+    try {
+      const t0 = Date.now(), r = await mcpClient().call(s.address, k.key, tool, args, writes ? id : undefined);
+      const ms = Date.now() - t0;
+      const why = r.ok ? "" : clean(r.reason).slice(0, 500);
+      const outcome = r.ok ? "allowed" : writes && r.unsure ? "unsure" : "failed";
+      if (!writes || r.ok || r.settled || r.unsure) {
+        settle(sqlite(), row, outcome, ms);
+        if (writes && outcome !== "unsure") keepResult(sqlite(), org, id, r.ok ? clean(r.value.text) : why);
+      } else release(sqlite(), row, ms); // it did not reach the tool: the same call may be sent again
+      note(outcome, writes ? { operation: id } : {});
+      if (r.ok) return reply(outcome, clean(r.value.text), `${tool} on ${s.name} answered.`);
+      return reply(outcome, "", outcome === "unsure"
+        ? `${tool} on ${s.name} may or may not have happened: ${why} It is not sent again until a status read or a person says what happened (call ${id}).`
+        : `${tool} on ${s.name} failed: ${why}`);
+    } finally { sending.delete(id); }
+  });
+
+  // what happened to an unsure call, said by a person: never by a run, a worker, a service or an agent
+  app.post("/v1/tools/calls/:id/decide", async (c) => {
+    const x = off(c) ?? personOnly(c);
+    if (x) return x;
+    const b = await body(c), verdict = b?.["verdict"];
+    if (verdict !== "done" && verdict !== "not_done") return no(c, "send verdict (done or not_done)", "bad_body", 400);
+    const org = orgNow(), id = c.req.param("id"), e = isOperation(id) ? effectOf(sqlite(), org, id) : null;
+    if (!e) return no(c, "no such call", "not_found", 404);
+    if (e.outcome !== "unsure") return no(c, "This call is not waiting for a decision.", "not_unsure", 409);
+    if (sending.has(id)) return no(c, "This call is still being sent.", "still_sending", 409);
+    if (verdict === "done") settle(sqlite(), e, "allowed", e.ms);
+    else if (!release(sqlite(), e, e.ms)) return no(c, "This call changed while you decided. Read it again.", "not_unsure", 409);
+    record("tool.decide", id, verdict, org);
+    return c.json({ outcome: verdict === "done" ? "allowed" : "failed", say: verdict === "done" ? "Recorded as done. It is not sent again." : "Recorded as not done. The same call may be sent again.", can: {} });
   });
 }

@@ -1,9 +1,10 @@
 // Which driver a run's boxes use, and the least isolation it will accept. LOKI_BOX_DRIVER unset or unknown is the host: today's folder and today's
-// container path decide as before, and this file opens nothing.
-import { readFileSync } from "node:fs";
+// container path decide as before, and this file opens nothing. A runner or queue worker asks for more: workerBoxDefault.
+import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { parseIsolation } from "../providers.ts";
+import type { Isolation as RanIn } from "../lease_identity.ts";
+import { containerAvailable, parseIsolation, sessionBoundary, type ContainerProbe } from "../providers.ts";
 import { containerDriver, isolationOf, type BoxLimits } from "./container.ts";
 import { boxNamespace, kubeFetch } from "./cluster_view.ts";
 import { kubernetesDriver } from "./kubernetes.ts";
@@ -53,4 +54,42 @@ export function boxEndMinutes(env: NodeJS.ProcessEnv = process.env): number {
   const v = (env["LOKI_BOX_END_MINUTES"] ?? "").trim();
   const n = /^\d{1,4}$/.test(v) ? Number(v) : NaN;
   return Number.isInteger(n) && n >= 1 && n <= 1440 ? n : 15;
+}
+
+/** Set by a worker on the runs it starts: the container is their default place (providers.ts isolationTier). Not a person's choice, so a repository the
+ *  image cannot work on still runs on this machine and says so. */
+export const WORKER_BOX_ENV = "LOKI_BOX_DEFAULT";
+/** What a runner or queue worker adds to the environment of one job, and the line it says. It adds the container default only when nobody chose a
+ *  place (LOKI_BOX_DRIVER, LOKI_ISOLATION naming container or host, LOKI_OS_SANDBOX) and a container session can start here now; else it adds nothing. */
+export function workerBoxDefault(env: NodeJS.ProcessEnv, ctr: ContainerProbe = containerAvailable): { env: Record<string, string>; line: string } {
+  const asSet = (what: string): { env: Record<string, string>; line: string } => ({ env: {}, line: `isolation: as set (${what})` });
+  const driver = (env["LOKI_BOX_DRIVER"] ?? "").trim(), iso = parseIsolation((env["LOKI_ISOLATION"] ?? "").trim());
+  if (driver) return asSet(`LOKI_BOX_DRIVER=${driver}`);
+  if ("error" in iso || iso.container || iso.host) return asSet(`LOKI_ISOLATION=${env["LOKI_ISOLATION"]}`);
+  if ((env["LOKI_PROVIDER"] || "claude") !== "claude") return { env: {}, line: "isolation: this provider's sessions run only in a container" };
+  const b = sessionBoundary(env, ctr, "container");
+  if (b.container) return { env: { [WORKER_BOX_ENV]: "container" }, line: "isolation: a container box by default" };
+  return { env: {}, line: `isolation: no container box, the job runs as before${b.why ? ` (${b.why})` : ""}` };
+}
+/** The isolation each part of a job ran in, from the run's own events. A part the record says nothing about is left out, never assumed. */
+export function jobIsolation(events: readonly { type: string; stage?: string | null; data: Record<string, unknown> }[], env: NodeJS.ProcessEnv = process.env): RanIn[] {
+  const out: RanIn[] = [env["KUBERNETES_SERVICE_HOST"] ? { part: "worker", kind: "kubernetes" } : { part: "worker", kind: "host" }];
+  const seen = new Set<string>();
+  for (const e of events) {
+    const tier = e.type === "session.started" ? e.data["isolation"] : undefined;
+    if (typeof tier !== "string") continue;
+    const part = `session:${e.stage || "unknown"}`, kind = tier.startsWith("container") ? "container" : "host";
+    if (seen.has(`${part} ${kind}`)) continue;
+    seen.add(`${part} ${kind}`);
+    out.push(kind === "container" ? { part, kind } : { part, kind, why: `a process beside the worker: ${tier}` });
+  }
+  return out;
+}
+/** Writes job-isolation.json into the run's folder and returns the worker's line. A write that fails is said in the line. */
+export function recordJobIsolation(runDir: string, events: Parameters<typeof jobIsolation>[0], env: NodeJS.ProcessEnv = process.env): string {
+  const parts = jobIsolation(events, env);
+  const line = `isolation ran: ${parts.map((p) => `${p.part} ${p.kind}`).join(", ")}${parts.length === 1 ? "; sessions not recorded" : ""}; checks not recorded`;
+  try { writeFileSync(join(runDir, "job-isolation.json"), `${JSON.stringify({ parts }, null, 2)}\n`, { mode: 0o600 }); }
+  catch (e) { return `${line} (not saved: ${e instanceof Error ? e.message : String(e)})`; }
+  return line;
 }

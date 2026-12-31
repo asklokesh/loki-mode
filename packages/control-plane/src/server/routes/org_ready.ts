@@ -1,6 +1,6 @@
 // Which repositories of an owner build and start their tests. New file: nothing on the Hub kept readiness per repository.
 //
-//   GET    /v1/org/ready          rows, counts, whether a scan is running, and what this viewer may do
+//   GET    /v1/org/ready          rows, counts, whether a scan is running, what this viewer may do, and how many repositories ran and delivered
 //   PUT    /v1/org/ready          the command's rows replace that owner's rows (partial: only the repositories sent); `scan` reports a step
 //   POST   /v1/org/ready/stop     { repo }: ends the recorded scan process of that repository
 //   POST   /v1/org/ready/scan     { owner }: starts `loki onboard org <owner>` on this machine
@@ -153,6 +153,38 @@ export function companyReadiness(sqlite: Database, company: string) {
     return { repos: inventory.length, ...counts, teams: allTeams.size, incomplete_teams: incompleteTeams.size,
       ...(inspected ? { static_manifest_observed: inspected, static_manifest_unread: inventory.length - inspected } : {}) };
   })();
+}
+export interface RepositoryCounts { ran: number | null; delivered: number | null; delivery_unread: number | null; say: string }
+const UNKNOWN_COUNTS: RepositoryCounts = { ran: null, delivered: null, delivery_unread: null, say: "How many repositories ran or delivered is not known." };
+
+/** Distinct repositories in the run records this caller may read: with a run, and with a merged pull request. A repository whose pull request state was
+ *  never read, and has no other merged one, is counted apart: it is neither delivered nor known not to be. Null when the records cannot be read. */
+function repositoryCounts(sqlite: Database, view: View | undefined, owner: string | null, only?: { repo: string; org?: string }): RepositoryCounts {
+  const a = currentActor();
+  if (a && a.kind !== "owner" && !a.scopes.includes("runs:read")) return UNKNOWN_COUNTS;
+  if (view && view.orgs.length === 0) return UNKNOWN_COUNTS;
+  try {
+    if (!["runs", "pr_state", "pr_outcomes"].every(table => hasTable(sqlite, table))) return UNKNOWN_COUNTS;
+    const rows = sqlite.query(`select r.org_id org, lower(r.origin_repo) repo,
+        max(case when p.state = 'merged' or o.state = 'merged' then 1 else 0 end) merged,
+        max(case when r.pr_url is not null and p.state is null and o.state is null then 1 else 0 end) unread
+      from runs r left join pr_state p on p.pr_url = r.pr_url left join pr_outcomes o on o.pr_url = r.pr_url
+      where r.origin_repo is not null and r.origin_repo <> '' group by r.org_id, lower(r.origin_repo)`)
+      .all() as { org: string | null; repo: string; merged: number; unread: number }[];
+    const prefix = owner ? `${owner.toLowerCase()}/` : "";
+    const ran = new Set<string>(), delivered = new Set<string>(), unread = new Set<string>();
+    for (const r of rows) {
+      if (only ? r.repo !== only.repo || (only.org !== undefined && r.org !== only.org) : !r.repo.startsWith(prefix)) continue;
+      if (view && !covers(view, r.org, r.repo)) continue;
+      ran.add(r.repo);
+      if (Number(r.merged)) delivered.add(r.repo);
+      else if (Number(r.unread)) unread.add(r.repo);
+    }
+    for (const repo of delivered) unread.delete(repo);
+    const say = `Run records: ${ran.size} ${ran.size === 1 ? "repository" : "repositories"} ran, ${delivered.size} delivered a merged pull request${
+      unread.size ? `, ${unread.size} with a pull request whose state has not been read` : ""}.`;
+    return { ran: ran.size, delivered: delivered.size, delivery_unread: unread.size, say };
+  } catch { return UNKNOWN_COUNTS; }
 }
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };
 /** A recorded pid may have been handed to another program since: only a process that is still an onboard scan is signalled. */
@@ -337,7 +369,8 @@ export function mount(ctx: RouteCtx): void {
       : busy ? only ? `Scanning ${only.repo}.` : `Scanning repositories for ${owner}.`
       : note ? `${note}${/[.!?]$/.test(note) ? "" : "."} ${summary}` : summary;
     const scanHost = offerScopes ? ghHost() : broadHost;
-    return { owner, rows, counts, attempts, scanning: busy, say, ...(only && offerScopes ? { scan_scope: only } : {}),
+    const repositories = repositoryCounts(sqlite(), view, owner, only ? { repo: only.repo, org: only.org } : soloRepo ? { repo: soloRepo } : undefined);
+    return { owner, rows, counts, attempts, repositories, scanning: busy, say, ...(only && offerScopes ? { scan_scope: only } : {}),
       ...(only ? { read_host: only.host } : {}), ...(soloRepo ? { retained_only: true } : {}),
       ...(scanHost ? { scan_host: scanHost } : {}),
       can: { scan: !soloRepo && mayScan() && !busy, forget: !soloRepo && mayAdmin(), ...(offerScopes && scanHost ? { scan_repo: true } : {}) } };
