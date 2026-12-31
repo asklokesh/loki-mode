@@ -27,6 +27,16 @@ _min_postgres_bin() {
 }
 if [ "${1:-}" = --postgres-resolver-only ]; then return 0; fi
 
+# Root reads and writes past mode bits, so a leg that takes a permission away would test nothing (or fail) in a
+# container that runs as root. Start the suite again without that bypass. Not in the enterprise exercise, which
+# does its own staging above the source line.
+_min_dac=(--bounding-set=-dac_override,-dac_read_search --inh-caps=-all)
+if [ "$(id -u)" = 0 ] && [ -z "${_MIN_NO_DAC:-}" ] && [ "${LOKI_ENTERPRISE_SIMULATION:-0}" != 1 ] &&
+    [ "${BASH_SOURCE[1]:-}" = "$0" ] && setpriv "${_min_dac[@]}" -- true 2>/dev/null; then
+    export _MIN_NO_DAC=1
+    exec setpriv "${_min_dac[@]}" -- bash "$0" "$@"
+fi
+
 set -uo pipefail
 export LC_ALL=C
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -285,6 +295,65 @@ _min_supplement_case() {
     _min_enterprise_gate "SUPPLEMENTAL_$name" "$rc" "$log" "$@"
     if [ "$_min_fail" = "$before" ]; then ok "$id"
     else tail -20 "$file" | sed 's/^/    /'; fi
+}
+
+# Whether mode bits bind this process: false only for root that kept its bypass.
+_min_modes_bind() {
+    local f="$T/.mode-probe"
+    [ -e "$f" ] || { : >"$f" && chmod 000 "$f"; } || return 1
+    ! cat "$f" >/dev/null 2>&1
+}
+
+# Side by side parts, as workspace.sh does it: _min_parts <function> "<leg> ..." ... Each argument after the function
+# is one part; its legs run one after another and the parts run side by side. <function> <leg> runs one leg; its
+# output and exit status are kept, and the suite reports them afterwards with _min_part_out.
+# An async part ignores SIGINT, so an interrupted suite stops each one and what it started. Each process is held
+# before its children are listed, so it cannot start another meanwhile.
+_min_stop_tree() {
+    local child
+    kill -STOP "$1" 2>/dev/null || return 0
+    for child in $(pgrep -P "$1" 2>/dev/null); do _min_stop_tree "$child"; done
+    kill -TERM "$1" 2>/dev/null
+    kill -CONT "$1" 2>/dev/null
+}
+_min_stop_parts() { # _min_stop_parts <exit status> <part pid>...
+    local status="$1" p
+    shift
+    for p in "$@"; do
+        if jobs -rp | grep -qx "$p"; then _min_stop_tree "$p"; wait "$p" 2>/dev/null; fi
+    done
+    exit "$status"
+}
+_min_parts() {
+    local run="$1" part leg p
+    shift
+    local -a part_pids=()
+    mkdir -p "$T/parts"
+    local traps
+    traps="$(trap -p INT TERM)"
+    trap '_min_stop_parts 130 ${part_pids[@]+"${part_pids[@]}"}' INT
+    trap '_min_stop_parts 143 ${part_pids[@]+"${part_pids[@]}"}' TERM
+    for part in "$@"; do
+        (
+            for leg in $part; do
+                rc=0
+                "$run" "$leg" >"$T/parts/$leg.log" 2>&1 || rc=$?
+                printf '%s\n' "$rc" >"$T/parts/$leg.rc"
+            done
+        ) &
+        part_pids+=("$!")
+    done
+    for p in "${part_pids[@]}"; do wait "$p" || true; done
+    trap - INT TERM
+    eval "$traps"
+}
+# _min_part_out <leg>: sets part_out and part_rc. A leg with no exit status never ended, and is named.
+_min_part_out() {
+    part_out="$(cat "$T/parts/$1.log" 2>/dev/null)"
+    if ! IFS= read -r part_rc 2>/dev/null <"$T/parts/$1.rc"; then
+        part_rc=125
+        bad "its part stopped early: leg $1 was not reported"
+    fi
 }
 
 # check "description" <command...>: pass when the command exits 0.

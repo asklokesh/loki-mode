@@ -4736,7 +4736,7 @@ PY
 [ "$(cut -d' ' -f2- <<< "$NBF")" = "True 1 True" ] && [ "${NBF%% *}" != VERIFIED ] && ok "NO-DEFAULT-BUDGET a user time limit that is hit ends the run with cap.hit and a draft PR of what was done ($NBF)" || { bad "NO-DEFAULT-BUDGET user-limit run: $NBF"; printf '%s\n' "$OUT" | tail -8 | sed 's/^/    | /'; }
 TO=(${NBTO[@]+"${NBTO[@]}"})
 # --max-time is the opt-in outer limit (LOKI_RUN_DEADLINE_S); with neither it nor --max-duration the dry run names no time limit.
-NBD="$(mktemp -d "$T/nbdry.XXXXXX")"; git -C "$NBD" init -q -b main; git -C "$NBD" commit -q --allow-empty -m base
+NBD="$(mktemp -d "$T/nbdry.XXXXXX")"; git -C "$NBD" init -q -b main; git -C "$NBD" -c user.name=e2e -c user.email=e2e@example.invalid commit -q --allow-empty -m base
 NBO="$(cd "$ROOT/loki-ts" && bun -e '
 const st = await import("./src/commands/start.ts"), rc = await import("./src/util/run_cap.ts");
 const env = {}, set = (k, v) => { env[k] = v; }, errs = [];
@@ -4777,7 +4777,7 @@ cp_wait; CPP2="$(cp_pid)"
 cp_stop
 cp_on; export LOKI_CONTROL_AUTOSTART=0; run_engine done; cp_off; sleep 2
 [ ! -e "$CPREC" ] && [ "$RC" = 0 ] && ok "#743 LOKI_CONTROL_AUTOSTART=0: loki start leaves the dashboard alone" || { bad "#743 LOKI_CONTROL_AUTOSTART=0 started one (rc $RC)"; cp_stop; }
-CPD="$(mktemp -d "$T/cpdry.XXXXXX")"; git -C "$CPD" init -q -b main; git -C "$CPD" commit -q --allow-empty -m base
+CPD="$(mktemp -d "$T/cpdry.XXXXXX")"; git -C "$CPD" init -q -b main; git -C "$CPD" -c user.name=e2e -c user.email=e2e@example.invalid commit -q --allow-empty -m base
 cp_on; (cd "$CPD" && ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" start "add a multiply function" --dry-run </dev/null >/dev/null 2>&1); cp_off; sleep 2
 [ ! -e "$CPREC" ] && ok "#743 loki start --dry-run starts no dashboard" || { bad "#743 --dry-run started one"; cp_stop; }
 rm -rf "$HOME/.loki/control/serve.pid"
