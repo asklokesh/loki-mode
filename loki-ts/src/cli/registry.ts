@@ -1245,6 +1245,27 @@ export function renderHelp(version: string, topic = ""): string | null {
   return TOPICS[topic] ? `${TOPICS[topic]}\n` : null;
 }
 
+/** `loki <path> --help` for a command whose own code takes no help flag (bin/loki _loki_registry_help). Null when the registry has no such path. */
+export function renderCommandHelp(path: readonly string[]): string | null {
+  let c = findCommand(path[0] ?? "");
+  if (!c) return null;
+  // Words past the last registered subcommand are arguments (`rollback to <id>`): the page is the command's.
+  let used = 1;
+  for (const word of path.slice(1)) {
+    const next: CmdSpec | undefined = c.subcommands?.find((x) => x.name === word);
+    if (!next) break;
+    c = next; used++;
+  }
+  path = path.slice(0, used);
+  const subs = c.subcommands ?? [];
+  const flags = [...(c.flags ?? []), ...GLOBAL_FLAGS];
+  const list = (title: string, items: [string, string][]): string[] => (items.length ? ["", title, ...items.map(([n, d]) => `  ${n.padEnd(22)} ${d}`)] : []);
+  return [`loki ${path.join(" ")} - ${c.desc}`, "", `Usage: loki ${path.join(" ")}${subs.length ? " <subcommand>" : ""} [options]`,
+    ...list("Subcommands:", subs.map((s) => [s.name, blurb(s.desc)])),
+    ...list("Options:", flags.map((f) => [f.placeholder ? `${f.name} ${f.placeholder}` : f.name, f.desc])),
+    ...(c.example ? ["", `Example: ${c.example}`] : [])].join("\n") + "\n";
+}
+
 export function allNames(c: CmdSpec): string[] {
   return [c.name, ...(c.aliases ?? [])];
 }

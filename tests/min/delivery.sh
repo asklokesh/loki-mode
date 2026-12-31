@@ -651,6 +651,8 @@ _min_parts delivery_leg "tour" "ship" "ship-program" "ship-adapters ship-open-ta
 _min_part_out tour
 printf '%s\n' "$part_out"
 if [ "$part_rc" = 0 ]; then ok "tour: three services through rollback with clean cancellation"; else bad "tour: local delivery rehearsal"; fi
+# Planted defect: cli.ts naming only runDeliveryTour, which lets the build drop the export the tour's worker calls.
+grep -qE 'export\{[^}]*runStore' "$ROOT"/loki-ts/dist/loki-*.js && ok "tour: the built chunk keeps the export its worker calls" || bad "tour: the build dropped the tour worker's export"
 for f in ship ship-program ship-adapters ship-open-targets deliver-line; do
     _min_part_out "$f"
     res="$part_out" rc="$part_rc"
