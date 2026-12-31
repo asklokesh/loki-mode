@@ -2444,6 +2444,11 @@ o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_run_dir)"
 # Plant: in _chat_local_run_dir, look under this folder's .loki only; this leg fails.
 o="$(CHAT_RUN_DIRS="$CRUN" chat_fn "$CR/here" "" _chat_local_run_dir)"
 [ "$o" = "$CRUN" ] && ok "chat: a run with no receipt yet is found where it works" || bad "chat local run dir: $o"
+# Plant: drop the descent check from _chat_run_is_ours; another session's run then counts as this start's.
+o="$(bash -c '. "$1/autonomy/lib/chat.sh"; sleep 30 & a=$!; sleep 30 & b=$!; echo "$a" > "$2/run.pid"
+for s in "$a" "$$" "$b"; do _chat_run_is_ours "$2" "$s" && printf y || printf n; done; kill "$a" "$b"' _ "$ROOT" "$CRUN" 2>/dev/null)"
+[ "$o" = yyn ] && ok "chat: a run elsewhere is this start's only when it descends from it" || bad "chat run ownership: $o"
+rm -f "$CRUN/run.pid"
 seq 1 10000 > "$CRUN/plan.json"; printf 'token=ghp_%s\n' aaaaaaaaaaaaaaaaaaaaaaaa > "$CRUN/receipt.md"
 o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_attach_context)"
 case "$o" in *"=== plan.json ==="*"[cut: first 80 of 10000 lines]"*"=== receipt.md ==="*) ok "chat: a file of 10000 lines is cut, under a heading naming it" ;; *) bad "chat record cut: $o" ;; esac

@@ -140,7 +140,7 @@ _chat_run_launch() {
         iter=$(( iter + 1 ))
         local nd ns
         nd="$(_chat_local_run_dir)"; ns="$(_chat_run_state "$nd")"
-        if [ "$ns" = "running" ] && { { [ "$nd" != "$before_dir" ] && _chat_pidfile_live "$nd/run.pid"; } || { [ "$nd" = "$before_dir" ] && [ "$before_state" != "running" ]; }; }; then
+        if [ "$ns" = "running" ] && _chat_run_is_ours "$nd" "$pid" && { { [ "$nd" != "$before_dir" ] && _chat_pidfile_live "$nd/run.pid"; } || { [ "$nd" = "$before_dir" ] && [ "$before_state" != "running" ]; }; }; then
             echo "Run started in the background (pid $pid). Output: $log"
             return 0
         fi
@@ -294,6 +294,22 @@ _chat_short_path() {
 }
 
 # True when the pid file at $1 holds a live pid (plain number or run.pid JSON).
+# A run under this folder's .loki is taken as before. One found elsewhere (another worktree of the repository) is
+# this start's only when its run.pid descends from the start, so another session's run is not reported as this one.
+_chat_run_is_ours() { # <run dir> <pid of the start>
+    local p i=0
+    case "$1" in "${LOKI_DIR:-.loki}"/runs/*) return 0 ;; esac
+    p="$(head -n1 "$1/run.pid" 2>/dev/null | tr -d '[:space:]')" || return 1
+    case "$p" in '{'*) p="$(printf '%s' "$p" | sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p')" ;; esac
+    while [ "$i" -lt 32 ]; do
+        case "$p" in ''|*[!0-9]*|0|1) return 1 ;; esac
+        [ "$p" = "$2" ] && return 0
+        p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d '[:space:]')" || return 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
 _chat_pidfile_live() {
     local f="$1" pid
     [ -f "$f" ] || return 1

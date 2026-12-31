@@ -22,7 +22,7 @@
 #                                  returns 0.
 #   loki_mcp_config_argv        -- emit the paths, one per line
 #                                  (Loki bundle first, optional user overlay
-#                                  second). Caller MUST split on whitespace
+#                                  second). Caller MUST read one path per line
 #                                  and pass each path as a separate argv
 #                                  element to satisfy Claude's variadic flag.
 #                                  Returns 0 on success, 1 if the bundle
