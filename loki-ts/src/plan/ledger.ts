@@ -158,6 +158,7 @@ export function applyChanges(p: Program, changes: readonly LineChange[], by: str
     }
     if (c.kind === "accept" && !l.drop) { said.push(`nobody proposed to drop ${c.id}; to drop it yourself, write: drop ${c.id}: <why>`); continue; }
     if (c.kind === "change") {
+      if (l.state !== "dropped" && !l.drop && oneLine(l.text) === oneLine(c.text)) { said.push(`${c.id} already says that; nothing was changed`); continue; } // nothing rested on other words
       Object.assign(l, { text: c.text, state: "open", proven_by: null, proven_on: null, proven_across: null, reason: null, drop: null, accepted: null });
       refreeze(p, by, `${c.id} changed`);
       said.push(`${c.id} is now: ${c.text}`);
