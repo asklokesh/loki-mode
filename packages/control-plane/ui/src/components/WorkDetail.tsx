@@ -1091,7 +1091,7 @@ function useDelivery(repo: string, prUrl: string | null, runId: string, head: st
       const conflict = matches.length > 1 || !!picked && ((!!picked.run_id && picked.run_id !== runId) ||
         (!!head && !!picked.head && picked.head !== head));
       const change = conflict ? null : picked ?? null;
-      const hold = conflict ? "Delivery could not be matched to this exact attempt and revision. Refresh delivery before taking action." :
+      const hold = conflict ? "Delivery could not be matched to this exact attempt and revision. Try again before taking action." :
         deliveryHold(v)?.say ?? null;
       setGot({ of, change, hold, back: v.taken_back?.find((t) => t.change === change?.change) ?? null,
         failure: v.failing?.find((t) => t.change === change?.change)?.say ?? null,
