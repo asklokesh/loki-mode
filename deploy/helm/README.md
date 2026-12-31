@@ -911,6 +911,26 @@ backup restoration time. This does not measure cross-region availability.
 The last JSON line reports results on success.
 A failure exits nonzero. All database processes and Hubs are temporary.
 
+### Rehearse a lost node on a cluster
+
+The same command with `--kind` runs on real clusters that it makes and removes: the Hub image from `deploy/hub/Dockerfile`, the chart in
+`deploy/helm/control-plane` with two Hubs, a PostgreSQL writer with a synchronous standby, and four regional clients in pods.
+
+```bash
+(cd packages/control-plane && bun install --frozen-lockfile) && (cd loki-ts && bun install --frozen-lockfile)
+bash deploy/helm/exercise.sh --local-failover --kind
+```
+
+It needs Docker, kind, kubectl, helm and Bun, and takes a few minutes. It stops the node that holds one Hub and the writer while
+assignments are active, promotes the standby, moves the `pg-writer` Service to it (the operator's two steps), takes a dump while work is under
+way, loads it into a second cluster, runs `loki control restore --loaded`, lifts the stop and finishes the queue there. The limits are printed
+before anything starts and the run ends with a table of what was measured against them. `--recovery-seconds` sets the downtime limit (120),
+which is measured as the longest gap any one client saw between acknowledged writes.
+
+The clients speak the worker protocol and run no model and no repository work. Regions are labels on one machine, so nothing here measures
+availability across regions. The dump is taken after the failover, so the run says nothing about the age of a scheduled backup. Jobs that were
+queued or leased in the dump run again in the second installation, which is not told what the first one finished later.
+
 ### Rehearse a company installation locally
 
 Use a clean checkout with the CLI and Hub already built, the GitHub App and UI

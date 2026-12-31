@@ -24,6 +24,8 @@ import { liftStop, listStops, openStopOf, StopConflict, stopNow, type StopDriver
 
 const MAX_BODY = 4_000;
 const ID_RE = /^stp_[0-9a-f]{16}$/;
+// The lift route alone also takes the UUID form: `loki control restore` and the failed-over-database stop wrote it, and a Hub holding one must still be able to lift it.
+const LIFT_ID_RE = /^(stp_[0-9a-f]{16}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 const TARGET_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 /** The box driver of this Hub, or null. A test sets one with setStopDriver; otherwise the box lane's openDriver reads the environment. */
@@ -173,7 +175,7 @@ export function mount(ctx: RouteCtx): void {
     const person = !a || a.kind === "owner" || (a.kind === "user" && !isAgentActor(a) && a.scopes.includes("org:admin"));
     if (!person) return c.json({ error: "only a person lifts a stop", code: "person_only" }, 403);
     const id = c.req.param("id");
-    if (!ID_RE.test(id)) return refuse(c, 404, "no such stop", "not_found");
+    if (!LIFT_ID_RE.test(id)) return refuse(c, 404, "no such stop", "not_found");
     const row = sqlite.query("select org_id o, kind k from stops where id = ?").get(id) as { o: string | null; k: string } | null;
     if (!row) return refuse(c, 404, "no such stop", "not_found");
     const own = a && a.kind !== "owner" ? a.orgId : null;
