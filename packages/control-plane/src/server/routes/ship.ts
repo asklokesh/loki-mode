@@ -37,6 +37,7 @@ import { detectType, digest } from "../../../../../loki-ts/src/ship/providers.ts
 import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts";
 import type { NeedAction } from "./needs.ts";
+import { settlementAnswer } from "../settlement.ts";
 import { alive, decisionStatement, effectBytes, heldMigrationDecision, isMove, moveStatement, SHIP_ID, ENVIRONMENTS as PLACES, gitopsReadback, gitopsSource, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { parseOnce } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
@@ -799,9 +800,19 @@ export async function withEnterpriseIncidentJournal(ctx: RouteCtx, c: Context, n
     })();
   } catch { return missing(); }
 }
+/** The settlement of one incident the reader was already allowed to see. Amounts also need the right to write runs. */
+function settlementRead(c: Context, rows: ReturnType<typeof paymentIncidents>, recordDir: string, repoKey: string, id: string, scope?: PaymentIncidentScope): Response {
+  const incident = rows.find(x => x.id === id);
+  if (!incident) return c.json({ error: "That incident is not in this history." }, 404, { "Cache-Control": "private, no-store" });
+  return c.json(settlementAnswer({ recordDir, repoKey, incident, scope, amounts: deliveryRole().write, caseOnly: c.req.query("case") === "1" }),
+    200, { "Cache-Control": "private, no-store" });
+}
 function enterpriseIncidentRead(ctx: RouteCtx, c: Context, name: { host: string; repo: string }): Promise<Response> {
-  return withEnterpriseIncidentJournal(ctx, c, name, ({ scope, key, root }) =>
-    c.json({ repo: key, incidents: paymentIncidents(root, key, scope) }, 200, { "Cache-Control": "private, no-store" }));
+  return withEnterpriseIncidentJournal(ctx, c, name, ({ scope, key, root }) => {
+    const rows = paymentIncidents(root, key, scope), one = c.req.query("settlement");
+    return one !== undefined ? settlementRead(c, rows, root, key, one, scope) :
+      c.json({ repo: key, incidents: rows }, 200, { "Cache-Control": "private, no-store" });
+  });
 }
 const CHANGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** The id of a piece of work; it may hold a colon. It is looked up, never passed to a command. */
@@ -1089,6 +1100,11 @@ function mountDelivery(ctx: RouteCtx): void {
             escalated_at: escalation?.ts ?? null, overdue: !row.recovered_at && !ack && Date.now() >= Date.parse(row.deadline) };
         };
         if (!action) {
+          const one = c.req.query("settlement");
+          if (one !== undefined) {
+            const answer = settlementRead(c, rows, recordDir(found.key), found.key, one);
+            return repoId(found.dir).key !== exactKey || !publicShipOrigin(found.dir, repo.toLowerCase()) ? deny() : answer;
+          }
           const history = rows.map(status);
           if (repoId(found.dir).key !== exactKey || !publicShipOrigin(found.dir, repo.toLowerCase())) return deny();
           // An incident of an earlier team stays with that team. The owner is told how many there are.
