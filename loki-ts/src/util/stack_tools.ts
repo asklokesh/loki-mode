@@ -85,6 +85,18 @@ export function dotnetProjectOf(repoDir: string, testRel: string): string | null
   }
 }
 
+/** A module or package a tool's own error line says it could not find, so an answer can name it instead of only "tests failed". The line is test output, so
+ *  only a plain package name is repeated: no control character, no path or alias into the repo. null when no such line is there. */
+const NOT_FOUND: readonly RegExp[] = [/ModuleNotFoundError: No module named '([^']+)'/, /Cannot find (?:module|package) '([^'./][^']*)'/, /Failed to (?:load url|resolve import) "?([^\s"'./][^\s"']*)/,
+  /no required module provides package ([^\s;:]+)/, /missing go\.sum entry for module providing package ([^\s;]+)/, /^\S+\.go:\d+:\d+: ([\w-]+\.[\w.-]+\/[^\s:@]+)@[^:\s]+: /m, /no matching package (?:named )?`([^`]+)` found/,
+  /Could not find artifact ([\w.-]+:[\w.-]+(?::[\w.-]+)*)/,
+  /([\w.-]+:[\w.-]+:[\w.-]+:[\w.-]+) was not found in /, /Could not find ([\w-]+\.[\w.-]+:[\w.-]+:\d[\w.-]*\w)/, /No cached version of ([\w.-]+:[\w.-]+:[\w.-]*\w)/, /error: package ([\w.]+) does not exist/, /error NU1101: Unable to find package (\S+?)\.(?:\s|$)/];
+export function missingDependency(output: string): string | null {
+  for (const re of NOT_FOUND) { const m = re.exec(output); if (m && /^(?!@\/|[#~.\/])[\w@.:\/+-]{1,120}$/.test(m[1]!)) return m[1]!; }
+  return null;
+}
+export const dependencyNote = (name: string): string => `a module or package was not found: ${name}. Install it or fix the import, then run this again`;
+
 /** The repo's own committed test command: `verify.test_command` in loki.yaml (loki.yml), no environment variable. It replaces the per-runner command for the build-tool stacks (maven, gradle, dotnet, javac), where the build tool owns test discovery, so a multi-module or custom invocation (`./mvnw -B -pl app test`, `dotnet test src/App.sln -c Release`) is what verify runs. The output still goes through the same summary parsers: a command whose output carries no readable test count is not_run, never a pass. A change to loki.yaml caps the verdict (features/runner_config.ts). One line, at most 500 characters, else ignored. */
 export function repoTestCommand(repoDir: string): string | null {
   for (const t of lokiYamlTexts(repoDir)) { const v = yamlKey(t, "verify", "test_command"); if (v && v.length <= 500 && !/[\0\r\n]/.test(v)) return v; }
