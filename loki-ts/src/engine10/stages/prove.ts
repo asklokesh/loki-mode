@@ -123,6 +123,14 @@ export function repairBrief(round: number, failing: ProveAsk[]): string {
 // ---- machine facts, read with the platform's own tools (darwin: netstat, lsof, ps; linux: ss or netstat, /proc, ps) --------------------------------
 const sh = (cmd: string[], timeoutMs = 3000): string | null => { try { const r = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "ignore", stdin: "ignore", timeout: timeoutMs, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin" } }); return r.exitCode === 0 || r.stdout.length ? r.stdout.toString() : null; } catch { return null; } };
 const portOf = (addr: string): number | null => { const m = /[.:](\d+)$/.exec(addr); return m ? Number(m[1]) : null; };
+/** Every user's listening sockets from Linux's /proc/net; null elsewhere, or when it cannot be read. Without it a machine with no ss or netstat had no
+ *  port list whenever this user listened on nothing (lsof then exits 1 and prints nothing), and every endpoint was refused. */
+function procListeners(): { port: number; inode: string }[] | null {
+  if (process.platform !== "linux") return null;
+  const out: { port: number; inode: string }[] = []; let read = false;
+  for (const f of ["/proc/net/tcp", "/proc/net/tcp6"]) try { for (const x of readFileSync(f, "utf8").split("\n").slice(1)) { const c = x.trim().split(/\s+/); if (c[3] === "0A") out.push({ port: parseInt(c[1]!.split(":").pop()!, 16), inode: c[9]! }); } read = true; } catch { /* no such table here */ }
+  return read ? out : null;
+}
 /** TCP ports listening before setup: this user's listeners from lsof (macOS: `netstat` prints nothing when run from inside a Loki worker, measured
  *  2026-11-16, while lsof works), joined with every user's from `ss -Hltn` on linux or `netstat -an` where they answer. Null when no tool answers. */
 export function listeningPorts(): Set<number> | null {
@@ -130,9 +138,7 @@ export function listeningPorts(): Set<number> | null {
   const l = sh(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"]); if (l !== null) { any = true; for (const x of l.split("\n")) if (x.startsWith("n")) { const p = portOf(x.slice(1)); if (p) ports.add(p); } }
   const ss = process.platform === "darwin" ? null : sh(["ss", "-Hltn"]); if (ss !== null) { any = true; for (const x of ss.split("\n")) { const p = portOf(x.trim().split(/\s+/)[3] ?? ""); if (p) ports.add(p); } }
   const ns = sh(process.platform === "darwin" ? ["netstat", "-an", "-p", "tcp"] : ["netstat", "-ltn"]); if (ns !== null && ns.trim()) { any = true; for (const x of ns.split("\n")) if (/LISTEN/.test(x)) { const p = portOf(x.trim().split(/\s+/)[3] ?? ""); if (p) ports.add(p); } }
-  // Linux keeps every user's listeners in /proc/net. Without it a machine with no ss or netstat had no list whenever this user listened on nothing
-  // (lsof then exits 1 and prints nothing), and every endpoint was refused.
-  if (process.platform === "linux") for (const f of ["/proc/net/tcp", "/proc/net/tcp6"]) { try { for (const x of readFileSync(f, "utf8").split("\n").slice(1)) { const c = x.trim().split(/\s+/); if (c[3] === "0A") ports.add(parseInt(c[1]!.split(":").pop()!, 16)); } any = true; } catch { /* no such table here */ } }
+  const proc = procListeners(); if (proc) { any = true; for (const x of proc) ports.add(x.port); }
   return any ? ports : null;
 }
 /** The process ids listening on a port that this user can see (lsof, else `ss -Hltnp`); null when neither tool runs. */
@@ -140,7 +146,12 @@ function listenerPids(port: number): number[] | null {
   const l = sh(["lsof", "-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"]);
   if (l !== null) return [...new Set(l.split("\n").filter((x) => /^p\d+$/.test(x)).map((x) => Number(x.slice(1))))];
   if (process.platform === "darwin") return null;
-  const s = sh(["ss", "-Hltnp", `sport = :${port}`]); if (s === null) return null;
+  const s = sh(["ss", "-Hltnp", `sport = :${port}`]);
+  if (s === null) { // which of this user's processes holds that socket; none found means none this user owns, never "cannot tell"
+    const proc = procListeners(); if (!proc) return null;
+    const mine = new Set(proc.filter((x) => x.port === port).map((x) => `socket:[${x.inode}]`));
+    return mine.size ? readdirSync("/proc").filter((d) => /^\d+$/.test(d)).map(Number).filter((pid) => pathsOf(pid).some((f) => mine.has(f))) : [];
+  }
   return [...new Set([...s.matchAll(/pid=(\d+)/g)].map((m) => Number(m[1])))];
 }
 /** The working directory and open files of a process (linux /proc, else lsof); [] when unreadable. */
