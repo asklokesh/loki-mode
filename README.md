@@ -118,6 +118,8 @@ Use **Work** to read a change alongside the workstream. Open **Live** to check w
 
 ## Everyday commands
 
+In a terminal you only need `loki` and your own words: `loki fix the login bug`, `loki "how do refunds work?"`, `loki check my changes`. `loki` alone says what needs you now and the next step. `loki --why fix the login bug` says what it would do and why, and starts nothing.
+
 | Command | What it does |
 |---|---|
 | `loki start` | Start work |
@@ -129,7 +131,7 @@ Use **Work** to read a change alongside the workstream. Open **Live** to check w
 | `loki verify` | Check a result again |
 | `loki start --answer "..."` | Answer a question Loki asked |
 
-`loki help` shows the rest, and every command is in the [reference](docs/CLI-REFERENCE.md).
+`loki help all` shows the rest, and every command is in the [reference](docs/CLI-REFERENCE.md).
 
 With `loki start`, `--no-pr` leaves pull requests unopened. The run can still use a model provider. With `--max-cost 5`, Loki stops starting more work once it detects five dollars of reported spend. In-flight charges can take the bill above that amount. See [cost controls](docs/cost-controls.md).
 

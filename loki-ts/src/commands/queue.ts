@@ -23,7 +23,7 @@ import { hostname } from "node:os";
 import { pidGone, processStartTime } from "../util/run_pid.ts";
 import { rawHostId, takeLockFile } from "../util/outbox.ts";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { atomicWriteText } from "../util/atomic.ts";
+import { atomicWriteText, withFileLockSync } from "../util/atomic.ts";
 import { envCredential, ghHost, GITHUB, hostUrl, pageRe, tokenVars } from "../util/code_host.ts";
 import { HANDED_FD_ENV, hubHeaders, namedHub, splitForHandOver } from "../util/credential_env.ts";
 import { withheldKey } from "../util/withheld.ts";
@@ -147,6 +147,23 @@ function writeQueue(lokiDir: string, items: QueueItem[]): void {
   atomicWriteText(p, JSON.stringify({ version: 1, items }, null, 2) + "\n");
 }
 
+/** Every read, change, write of the queue file: `queue run`, add, remove and clear can run at the same time. Never held across an await. */
+function lockedQueue<T>(lokiDir: string, fn: () => T): T {
+  mkdirSync(lokiDir, { recursive: true });
+  return withFileLockSync(queuePath(lokiDir), fn);
+}
+
+/** Take exactly these entries (ref and the moment each was added) out of the queue file as it is now. */
+function dropQueued(d: QueueDeps, gone: readonly QueueItem[]): number {
+  return lockedQueue(d.lokiDir, () => {
+    quarantineCorruptQueue(d.lokiDir, d.now(), d.err);
+    const items = readQueue(d.lokiDir);
+    const left = items.filter((i) => !gone.some((g) => g.ref === i.ref && g.added_at === i.added_at));
+    if (left.length !== items.length) writeQueue(d.lokiDir, left);
+    return left.length;
+  });
+}
+
 export function queueAdd(refs: readonly string[], d: QueueDeps): number {
   if (refs.length === 0) {
     d.err("usage: loki queue add <issue...>   (owner/repo#N, #N, N or a GitHub issue URL)\n");
@@ -161,6 +178,7 @@ export function queueAdd(refs: readonly string[], d: QueueDeps): number {
     }
     norm.push(n);
   }
+  return lockedQueue(d.lokiDir, () => {
   quarantineCorruptQueue(d.lokiDir, d.now(), d.err);
   const items = readQueue(d.lokiDir);
   const have = new Set(items.map((i) => i.ref));
@@ -178,6 +196,7 @@ export function queueAdd(refs: readonly string[], d: QueueDeps): number {
   writeQueue(d.lokiDir, items);
   d.out(`${added} added, ${items.length} in queue\n`);
   return 0;
+  });
 }
 
 export function queueRemove(refs: readonly string[], d: QueueDeps): number {
@@ -194,6 +213,7 @@ export function queueRemove(refs: readonly string[], d: QueueDeps): number {
     }
     norm.push(n);
   }
+  return lockedQueue(d.lokiDir, () => {
   quarantineCorruptQueue(d.lokiDir, d.now(), d.err);
   let items = readQueue(d.lokiDir);
   let removed = 0;
@@ -209,14 +229,17 @@ export function queueRemove(refs: readonly string[], d: QueueDeps): number {
   if (removed > 0) writeQueue(d.lokiDir, items);
   d.out(`${removed} removed, ${items.length} left\n`);
   return 0;
+  });
 }
 
 export function queueClear(d: QueueDeps): number {
-  quarantineCorruptQueue(d.lokiDir, d.now(), d.err);
-  const n = readQueue(d.lokiDir).length;
-  if (n > 0) writeQueue(d.lokiDir, []);
-  d.out(`${n} removed, 0 left\n`);
-  return 0;
+  return lockedQueue(d.lokiDir, () => {
+    quarantineCorruptQueue(d.lokiDir, d.now(), d.err);
+    const n = readQueue(d.lokiDir).length;
+    if (n > 0) writeQueue(d.lokiDir, []);
+    d.out(`${n} removed, 0 left\n`);
+    return 0;
+  });
 }
 
 export function formatAge(addedAt: string, now: Date): string {
@@ -396,7 +419,7 @@ export async function queueRun(args: readonly string[], d: QueueDeps): Promise<n
       }
       // Processed items leave the queue whether they passed or failed; the digest keeps the record.
       remaining = remaining.filter((r) => r.ref !== item.ref);
-      writeQueue(d.lokiDir, remaining);
+      dropQueued(d, [item]); // the file as it is now, so an add, remove or clear made during the run stands
       d.onResult?.({ ref: item.ref, res, row, seconds: (Date.now() - t0) / 1000 });
     }
   };
@@ -862,19 +885,20 @@ async function enqueueRef(cp: Cp, q: { ref: string; repo: string | null }, added
 async function moveFileItems(cp: Cp, d: QueueDeps, repo: string | null): Promise<void> {
   const items = readQueue(d.lokiDir);
   if (items.length === 0) return;
-  let left = [...items], moved = 0, foreign = 0;
+  const gone: QueueItem[] = [];
+  let foreign = 0;
   for (const it of items) {
     if (foreignRepo(it.ref, repo)) { foreign++; continue; } // review S1: never moved where no worker of this checkout would see it
     try {
       const r = await enqueueRef(cp, qualify(it.ref, repo), it.added_at);
       if (r.status !== 200 && r.status !== 201) continue;
     } catch { continue; }
-    left = left.filter((x) => x.ref !== it.ref);
-    moved++;
+    gone.push(it);
   }
+  const moved = gone.length;
   if (moved > 0) {
-    writeQueue(d.lokiDir, left);
-    d.err(`loki queue: moved ${moved} item${moved === 1 ? "" : "s"} from ${queuePath(d.lokiDir)} into the Control Plane work queue${left.length ? ` (${left.length} left in the file)` : ""}\n`);
+    const left = dropQueued(d, gone);
+    d.err(`loki queue: moved ${moved} item${moved === 1 ? "" : "s"} from ${queuePath(d.lokiDir)} into the Control Plane work queue${left ? ` (${left} left in the file)` : ""}\n`);
   }
   if (foreign > 0) d.err(`loki queue: ${foreign} item${foreign === 1 ? "" : "s"} in ${queuePath(d.lokiDir)} belong to another repository than this checkout's (${isLocalRepo(repo) ? "none: no GitHub origin" : repo}); left in the file\n`);
 }
@@ -889,6 +913,10 @@ function readOffline(lokiDir: string): OfflineRun[] {
 }
 function writeOffline(lokiDir: string, items: OfflineRun[]): void {
   try { mkdirSync(lokiDir, { recursive: true }); atomicWriteText(offlinePath(lokiDir), JSON.stringify({ version: 1, items: items.slice(-1000) }, null, 2) + "\n"); } catch { /* best effort: the store may run the item again */ }
+}
+/** Read, change, write of the ran-offline record under its lock. Best effort, as the write is. */
+function updateOffline(lokiDir: string, change: (items: OfflineRun[]) => OfflineRun[]): void {
+  try { mkdirSync(lokiDir, { recursive: true }); withFileLockSync(offlinePath(lokiDir), () => writeOffline(lokiDir, change(readOffline(lokiDir)))); } catch { /* best effort: the store may run the item again */ }
 }
 async function cancelRanOffline(cp: Cp, d: QueueDeps): Promise<void> {
   const items = readOffline(d.lokiDir);
@@ -909,7 +937,9 @@ async function cancelRanOffline(cp: Cp, d: QueueDeps): Promise<void> {
       }
     } catch { keep.push(it); }
   }
-  writeOffline(d.lokiDir, keep);
+  // only the entries dealt with here leave; one recorded while the store was being asked stays
+  const id = (x: OfflineRun): string => `${x.key}\n${x.ran_at}`, kept = new Set(keep.map(id)), done = new Set(items.map(id).filter((k) => !kept.has(k)));
+  updateOffline(d.lokiDir, (now) => now.filter((x) => !done.has(id(x))));
 }
 
 /** Every open item of this repository, oldest first. One page is 200; the store holds at most LOKI_QUEUE_MAX_OPEN open items. */
@@ -959,10 +989,13 @@ async function controlAdd(cp: Cp, refs: readonly string[], d: QueueDeps, repo: s
     // review M3: 429, 5xx or no answer. Only the refs the store did not take go to the file queue, each with the moment used in its key, so if the
     // store did take one (it committed, then the answer was lost) the next command's move is answered with that item and nothing runs twice.
     const rest = qs.slice(i);
-    quarantineCorruptQueue(d.lokiDir, d.now(), d.err);
-    const items = readQueue(d.lokiDir), have = new Set(items.map((x) => x.ref));
-    for (const x of rest) if (!have.has(x.raw)) { items.push({ ref: x.raw, added_at: x.at }); have.add(x.raw); d.out(`queued: ${x.raw}\n`); }
-    writeQueue(d.lokiDir, items);
+    const items = lockedQueue(d.lokiDir, () => {
+      quarantineCorruptQueue(d.lokiDir, d.now(), d.err);
+      const items = readQueue(d.lokiDir), have = new Set(items.map((x) => x.ref));
+      for (const x of rest) if (!have.has(x.raw)) { items.push({ ref: x.raw, added_at: x.at }); have.add(x.raw); d.out(`queued: ${x.raw}\n`); }
+      writeQueue(d.lokiDir, items);
+      return items;
+    });
     d.err(`loki queue: the Control Plane work queue did not take ${rest.map((x) => x.ref).join(", ")} (${r.status === 0 ? `no answer: ${String(r.body.error)}` : `HTTP ${r.status}${typeof r.body.error === "string" ? ` ${r.body.error}` : ""}`}); added to the file queue (${queuePath(d.lokiDir)})\n`);
     d.out(`${added + rest.length} added, ${items.length} in the file queue\n`);
     return 0;
@@ -2257,7 +2290,7 @@ async function controlQueue(sub: string | undefined, rest: readonly string[], d:
       d.onResult = (r) => {
         prev?.(r);
         const added = at.get(r.ref);
-        if (added) { const q = qualify(r.ref, repo); writeOffline(d.lokiDir, [...readOffline(d.lokiDir), { key: itemKey(q, added), ref: q.ref, ran_at: d.now().toISOString() }]); }
+        if (added) { const q = qualify(r.ref, repo); updateOffline(d.lokiDir, (now) => [...now, { key: itemKey(q, added), ref: q.ref, ran_at: d.now().toISOString() }]); }
       };
     }
     return null;

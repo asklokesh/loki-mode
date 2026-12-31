@@ -28,6 +28,10 @@ import {
   readdirSync,
   statSync,
   renameSync,
+  openSync,
+  fstatSync,
+  readSync,
+  closeSync,
   appendFileSync,
   rmSync,
 } from "node:fs";
@@ -73,6 +77,8 @@ export type CreateCheckpointOpts = {
   forceCreate?: boolean;
   // Test seam: override the epoch used in the id (for deterministic tests).
   epochOverride?: number;
+  // A checkpoint retention must not prune now (the target of a rollback).
+  keepId?: string;
 };
 
 export type CreateCheckpointResult =
@@ -208,6 +214,21 @@ function serializeIndexLine(e: CheckpointIndexEntry): string {
   return `{${parts.join(", ")}}`;
 }
 
+// Append one JSONL line. A last line torn by a crash is ended first, so the new one is not glued onto it.
+function appendLine(path: string, line: string): void {
+  let torn = false;
+  if (existsSync(path)) {
+    const fd = openSync(path, "r");
+    try {
+      const size = fstatSync(fd).size, last = Buffer.alloc(1);
+      torn = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+    } finally {
+      closeSync(fd);
+    }
+  }
+  appendFileSync(path, `${torn ? "\n" : ""}${line}\n`);
+}
+
 // Public: create a checkpoint. Mirrors create_checkpoint() in bash.
 export async function createCheckpoint(
   opts: CreateCheckpointOpts,
@@ -279,12 +300,10 @@ async function _createCheckpointImpl(
     sha: metadata.git_sha,
   };
   const idxPath = indexPath(base);
-  withFileLockSync(idxPath, () => {
-    appendFileSync(idxPath, `${serializeIndexLine(idxLine)}\n`);
-  });
+  withFileLockSync(idxPath, () => appendLine(idxPath, serializeIndexLine(idxLine)));
 
   // Retention: prune oldest above RETENTION_LIMIT, then rebuild index atomically.
-  enforceRetention(base);
+  enforceRetention(base, opts.keepId);
 
   return { created: true, id, metadata, dir: cpDir };
 }
@@ -322,12 +341,12 @@ function parseEpoch(id: string): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function enforceRetention(base: string): void {
+function enforceRetention(base: string, keepId?: string): void {
   const dirs = listCheckpointDirs(base);
   if (dirs.length <= RETENTION_LIMIT) return;
 
   const sorted = sortByEpoch(dirs);
-  const toRemove = sorted.slice(0, sorted.length - RETENTION_LIMIT);
+  const toRemove = sorted.filter((d) => d !== keepId).slice(0, sorted.length - RETENTION_LIMIT);
   for (const oldId of toRemove) {
     try {
       rmSync(join(checkpointsRoot(base), oldId), { recursive: true, force: true });
@@ -402,9 +421,7 @@ function emitMetadataDroppedEvent(
   // honor it). Lock target = events.jsonl itself; sentinel at .lock.
   try {
     mkdirSync(dirname(eventsPath), { recursive: true });
-    withFileLockSync(eventsPath, () => {
-      appendFileSync(eventsPath, `${JSON.stringify(event)}\n`);
-    });
+    withFileLockSync(eventsPath, () => appendLine(eventsPath, JSON.stringify(event)));
   } catch {
     // Swallow -- event emission is observability, never load-bearing.
   }
@@ -705,6 +722,7 @@ export async function executeRollbackWithSnapshot(
       taskId: "rollback",
       forceCreate: true,
       lokiDirOverride,
+      keepId: plan.id,
     });
     if (snap.created) preRollbackSnapshotId = snap.id;
   } catch (err) {

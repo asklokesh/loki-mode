@@ -151,7 +151,10 @@ function parseEnvFile(path: string, label: string): Map<string, string> {
     const k = line.slice(0, eq).trim();
     let v = line.slice(eq + 1).trim();
     if (!ENV_KEY.test(k)) throw new Error(`${label} line ${i + 1} has an invalid key name`);
-    if (v.length >= 2 && v[0] === v[v.length - 1] && (v[0] === '"' || v[0] === "'")) v = v.slice(1, -1);
+    const quoted = /^(["'])((?:(?!\1).)*)\1\s+#/.exec(v); // a quoted value with a comment after it
+    if (quoted) v = quoted[2]!;
+    else if (v.length >= 2 && v[0] === v[v.length - 1] && (v[0] === '"' || v[0] === "'")) v = v.slice(1, -1);
+    else if (v.startsWith("#") && /^\s/.test(line.slice(eq + 1))) v = ""; // `KEY=#x` is a value; only `KEY= #x` is a comment
     else if (v.includes(" #")) v = v.slice(0, v.indexOf(" #")).trimEnd();
     if (v.includes("\0")) throw new Error(`${label} key ${k} has a NUL byte in its value`);
     found.set(k, v);

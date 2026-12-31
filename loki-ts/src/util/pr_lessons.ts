@@ -3,7 +3,7 @@
 // the comment body verbatim; nothing is paraphrased. Each lesson carries its source (PR + comment URL)
 // and use tags (run id + that run's final verdict) so the list can show whether a lesson helps.
 import { cleanQuoted, maskForModel, maskOutbound, redactSecrets } from "./redact.ts";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -150,9 +150,23 @@ export function loadDroppedNotes(repoDir: string): DroppedNote[] {
   }
   return [...byId.values()].sort((a, b) => b.dropped_at.localeCompare(a.dropped_at));
 }
+/** A store that exists but does not parse must not be overwritten by the next save: move it aside and warn. A missing file is just empty. */
+function setAsideCorrupt(p: string): void {
+  if (!existsSync(p)) return;
+  try {
+    const j = JSON.parse(readFileSync(p, "utf-8")) as { lessons?: unknown } | null;
+    if (Array.isArray(j?.lessons)) return;
+  } catch { /* fall through to quarantine */ }
+  const q = `${p}.corrupt-${Date.now()}`;
+  try {
+    renameSync(p, q);
+    process.stderr.write(`warn: lesson store ${p} is corrupt; quarantined as ${q}\n`);
+  } catch { /* best effort */ }
+}
 function save(repoDir: string, lessons: Lesson[], dropped: readonly string[] = loadDropped(repoDir), notes: readonly DroppedNote[] = loadDroppedNotes(repoDir), merges: Record<string, GuideMerge> | undefined = readStore(repoDir).guide_merges): void {
   const p = lessonsPath(repoDir);
   mkdirSync(dirname(p), { recursive: true });
+  setAsideCorrupt(p);
   atomicWriteJson(p, { version: 2, lessons, ...(dropped.length ? { dropped: [...new Set(dropped)].sort() } : {}), ...(notes.length ? { dropped_notes: [...notes] } : {}), ...(merges ? { guide_merges: merges } : {}) } satisfies LessonFile);
 }
 
@@ -166,12 +180,20 @@ function loadPromoted(): Lesson[] {
 }
 function savePromoted(lessons: Lesson[]): void {
   mkdirSync(dirname(promotedPath()), { recursive: true });
+  setAsideCorrupt(promotedPath());
   atomicWriteJson(promotedPath(), { version: 2, lessons } satisfies LessonFile);
+}
+/** Every load, change, save of the user-wide store: every repository shares it. Not reentrant. */
+function lockedPromoted<T>(fn: () => T): T {
+  const p = promotedPath();
+  mkdirSync(dirname(p), { recursive: true });
+  return withFileLockSync(p, fn);
 }
 /** Each promoted copy of a lesson of this repository says whether it is replaced here; called after every change that can alter it. */
 function markPromoted(repoDir: string): void {
+  if (loadPromoted().length === 0) return;
+  lockedPromoted(() => {
   const promoted = loadPromoted();
-  if (promoted.length === 0) return;
   const local = loadLessons(repoDir), here = new Set(local.map((l) => l.id)), by = replacedIn(local);
   let dirty = false;
   for (const p of promoted) {
@@ -181,13 +203,16 @@ function markPromoted(repoDir: string): void {
     dirty = true;
   }
   if (dirty) savePromoted(promoted);
+  });
 }
 /** Copy one repo lesson into the user-level store so briefs in every repo can retrieve it. Null when the id is unknown here; promoting twice is a no-op. */
 export function promoteLesson(repoDir: string, id: string): Lesson | null {
   const l = loadLessons(repoDir).find((x) => x.id === id);
   if (!l) return null;
-  const all = loadPromoted();
-  if (!all.some((x) => x.id === id)) savePromoted([...all, { ...l, uses: [] }]);
+  lockedPromoted(() => {
+    const all = loadPromoted();
+    if (!all.some((x) => x.id === id)) savePromoted([...all, { ...l, uses: [] }]);
+  });
   markPromoted(repoDir);
   return l;
 }
@@ -443,11 +468,16 @@ export function approveLesson(repoDir: string, id: string, now: () => Date = () 
     save(repoDir, lessons);
     return lessons[i]!;
   });
-  const promoted = loadPromoted(), j = promoted.findIndex((x) => x.id === id);
-  if (!mine && said.replaces?.length) { if (j < 0) return null; throw new Error(`${id} is not a lesson of this repository; say what it replaces where it was learned`); }
-  if (j >= 0) { promoted[j] = stamp(promoted[j]!); savePromoted(promoted); }
+  const theirs = !existsSync(promotedPath()) ? null : lockedPromoted(() => {
+    const promoted = loadPromoted(), j = promoted.findIndex((x) => x.id === id);
+    if (j < 0) return null;
+    if (!mine && said.replaces?.length) throw new Error(`${id} is not a lesson of this repository; say what it replaces where it was learned`);
+    promoted[j] = stamp(promoted[j]!);
+    savePromoted(promoted);
+    return promoted[j]!;
+  });
   markPromoted(repoDir);
-  return mine ?? (j >= 0 ? promoted[j]! : null);
+  return mine ?? theirs;
 }
 /** `loki lessons take-back <id>`: a yes is taken back. The lesson waits again, and what a person said with that yes is gone: `back` are the older lessons
  *  nothing replaces any more. Null when no yes stands for the id here. */
@@ -462,8 +492,10 @@ export function takeBackApproval(repoDir: string, id: string): { lesson: Lesson;
     return { lesson: lessons[i]!, back: (was.approval.replaces ?? []).filter((o) => !by.has(o) && lessons.some((l) => l.id === o)) };
   });
   if (!got) return null;
-  const promoted = loadPromoted(), j = promoted.findIndex((x) => x.id === id);
-  if (j >= 0) { promoted[j] = undo(promoted[j]!); savePromoted(promoted); }
+  if (existsSync(promotedPath())) lockedPromoted(() => {
+    const promoted = loadPromoted(), j = promoted.findIndex((x) => x.id === id);
+    if (j >= 0) { promoted[j] = undo(promoted[j]!); savePromoted(promoted); }
+  });
   markPromoted(repoDir);
   return got;
 }
@@ -1105,8 +1137,10 @@ export function recordRunVerdict(repoDir: string, runId: string, verdict: string
 /** Drop exactly one lesson by id, keep its id among `dropped` so a later read of its pull request does not bring it back; null (file untouched) when the id is unknown.
  *  The note itself is kept among `dropped_notes` for restoreLesson. */
 export function removeLesson(repoDir: string, id: string, now: () => Date = () => new Date()): Lesson | null {
-  const promoted = loadPromoted();
-  if (promoted.some((l) => l.id === id)) savePromoted(promoted.filter((l) => l.id !== id));
+  if (existsSync(promotedPath())) lockedPromoted(() => {
+    const promoted = loadPromoted();
+    if (promoted.some((l) => l.id === id)) savePromoted(promoted.filter((l) => l.id !== id));
+  });
   const dropped = locked(repoDir, () => {
     const lessons = loadLessons(repoDir), idx = lessons.findIndex((l) => l.id === id);
     if (idx < 0) return null;

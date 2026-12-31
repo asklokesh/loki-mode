@@ -332,6 +332,8 @@ export function mount(ctx: RouteCtx): void {
         if (wait(key, why)) record("failed");
         return note(why);
       }
+      // the work was queued already (another Hub's tick, or a person): this take used none of the day's places
+      if (q.status === 200) { giveBackTake(sqlite, org, repo, day); record("already queued"); continue; }
       record("ok");
       started = true;
       if (parts) inParts = `Started issue ${p.issue} in parts.`;

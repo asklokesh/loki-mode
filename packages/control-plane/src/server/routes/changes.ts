@@ -13,7 +13,7 @@ import { changes, prState, runs } from "../../db/schema.ts";
 import { askedView, personKey } from "../auth.ts";
 import { within, type View } from "../../db/company.ts";
 import { changeFacts, changeLowered, type ChangeFact } from "../changes.ts";
-import { loadEvents, parseRun, promiseView, readingOrderView, runFilterQuery, runFilterSql } from "../runs.ts";
+import { loadEvents, parseRun, promiseView, readingOrderView, runFilterQuery, runFilterSql, utcText } from "../runs.ts";
 import { blobsAt, diffGap, diffStatFor, filePatchFor, gitDirFor, runDirFor, sinceLinesFor, type DiffStat } from "../diffstat.ts";
 import { namesPath, readingInputs, readingRows, type FileKind } from "../../../../../loki-ts/src/engine10/pr_body.ts";
 import { listWork, ownView } from "./work.ts";
@@ -61,7 +61,7 @@ export function listChanges(db: Db, q: ChangeQuery) {
   // a Change with a run of another organisation (two forks, one issue) adds up both, so neither is shown it, as changeDetail
   const own = q.view ? onlyOf(q.view) : undefined;
   const where = and(own, q.repo ? eq(changes.repo, q.repo) : undefined, q.status ? eq(changes.status, q.status) : undefined,
-    q.since ? gte(changes.lastSeen, q.since) : undefined, q.until ? lt(changes.lastSeen, q.until) : undefined, changeRunsMatch(q));
+    q.since ? gte(changes.lastSeen, utcText(q.since)) : undefined, q.until ? lt(changes.lastSeen, utcText(q.until)) : undefined, changeRunsMatch(q));
   const total = db.select({ n: sql<number>`count(*)` }).from(changes).where(where).get()?.n ?? 0;
   const rows = db.select().from(changes).where(where).orderBy(desc(changes.lastSeen), asc(changes.changeId)).limit(limit).offset(offset).all();
   const pr = prStates(db, rows.map((r) => r.prUrl));

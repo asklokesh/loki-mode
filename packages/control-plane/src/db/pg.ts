@@ -320,6 +320,10 @@ export class PgDatabase {
 export function copyStore(from: Database, to: Database): Record<string, number> {
   const count = (h: Database, t: string): number => Number((h.query(`select count(*) n from ${t}`).get() as { n: number }).n);
   if (count(to, "runs") > 0 || count(to, "events") > 0) throw new Error("the target already holds runs; copy into an empty database");
+  // Opening a store writes none of these rows; a team that set the target up does, and the copy deletes what is there.
+  const setUp = ["api_tokens", "queue_items", "spend_caps", "team_pools", "sso_providers", "identities"].find((t) => count(to, t) > 0) ??
+    (count(to, "orgs where owner = 0") > 0 ? "orgs" : undefined);
+  if (setUp) throw new Error(`the target is already set up (it holds rows in ${setUp}); copy into an empty database`);
   const all = from.query("select name, sql from sqlite_master where type = 'table' and name not like 'sqlite%' and name != '__drizzle_migrations' order by name").all() as { name: string; sql: string }[];
   const search = all.filter((t) => /^create virtual/i.test(t.sql)).map((t) => t.name); // a full-text table, and the tables it keeps for itself, follow from the rows they index
   const tables = all.map((t) => t.name).filter((t) => !search.some((v) => t === v || t.startsWith(`${v}_`)));
