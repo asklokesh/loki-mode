@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { get, sendJson } from "../api";
 import { useAct } from "../lib/data";
 import { href } from "../lib/router";
-import { Button, Select, TextField } from "./Controls";
+import { Button, Field, Select, TextField } from "./Controls";
 import { Said } from "./Shell";
 import { Loading, Note, Unread } from "./Status";
 
@@ -31,7 +31,7 @@ function ExpectForm({ p, done }: { p: Line["proposals"][number]; done: () => voi
     <TextField label="Expected benefit" value={benefit} maxLength={400} onChange={(e) => setBenefit(e.target.value)} />
     <TextField label="Measure" value={measure} maxLength={80} onChange={(e) => setMeasure(e.target.value)} />
     <TextField label="Unit, if it has one" value={unit} maxLength={40} onChange={(e) => setUnit(e.target.value)} />
-    <Select label="Better is" value={better} options={[{ value: "lower", label: "Lower" }, { value: "higher", label: "Higher" }]} onChange={(v) => setBetter(v === "higher" ? "higher" : "lower")} />
+    <Field label="Better is">{(f) => <Select id={f.id} label="Better is" value={better} options={[{ value: "lower", label: "Lower" }, { value: "higher", label: "Higher" }]} onChange={(v) => setBetter(v === "higher" ? "higher" : "lower")} />}</Field>
     <Button type="submit" busy={busy} disabled={!benefit.trim() || !measure.trim()}>Record what is expected</Button>
     <Said said={said} />
   </form>;

@@ -316,6 +316,14 @@ o="$(cd "$T/plain" && bash "$ROOT/bin/loki" modernize . --to x 2>&1)"; r=$?
 [ "$r" = 2 ] && has "TF11 a folder outside git is refused, with the reason" "$o" "the inventory is tied to a commit" || bad "TF11 outside git: rc $r: $o"
 o="$(loki modernize --help)"
 has "TF11 --help lists the new words" "$o" "cutover <slice>"
+# Every word the command's own usage names must reach it through bin/loki: the launcher keeps its own list of them.
+words="$(sed -n 's/^  loki modernize \([a-z][a-z]*\) .*/\1/p' "$ROOT/loki-ts/src/transform/cli.ts" | sort -u)"
+[ "$(grep -c . <<< "$words")" -ge 9 ] && ok "TF11 the usage names its words" || bad "TF11 words read from the usage: $words"
+for w in $words; do
+    has "TF11 $w reaches the command" "$(loki modernize "$w" --help)" "loki modernize <repo> --assess"
+    has "TF11 --help lists $w" "$o" "  $w "
+done
+no "TF11 --assess reaches the command" "--assess takes only --json" modernize . --assess --no-pr
 has "TF11 and still heal and migrate" "$o" "heal <path>"
 has "TF11 heal still reaches the bash command" "$(loki modernize heal --help)" "loki heal"
 o="$(loki modernize bogus)"; r=$?
