@@ -1144,8 +1144,8 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
     if (why === null) onward.push(i);
     else stay.set(i.number, why);
   }
-  // several issues named to `loki start`, or a dry run: what they say about each other (brief/related.ts). Certain order is followed, a contradiction is held.
-  const rel = a.fromStart || a.dryRun ? (await import("../brief/related.ts")).relateRun({ tickets: issues, run: [...todo, ...onward], continuing: new Set(onward.map((i) => i.number)), repoDir: d.repoDir, ...(d.managed ? { code: ((f) => ({ dir: d.managed!.base.git, ...(f.ok ? { ref: f.sha } : {}) }))(freshStart(d.managed.base)) } : {}) }) : null;
+  // several issues named to `loki start`: what they say about each other (brief/related.ts). Certain order is followed, an exact copy is not run.
+  const rel = a.fromStart ? (await import("../brief/related.ts")).relateRun({ tickets: issues, run: [...todo, ...onward], continuing: new Set(onward.map((i) => i.number)), repoDir: d.repoDir, ...(d.managed ? { code: ((f) => ({ dir: d.managed!.base.git, ...(f.ok ? { ref: f.sha } : {}) }))(freshStart(d.managed.base)) } : {}) }) : null;
   const run = rel ? rel.run : [...todo, ...onward];
   const par = Math.max(1, Math.min(a.parallel, run.length));
 
@@ -1171,14 +1171,13 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
       : stay.has(i.number) ? { number: i.number, decision: "skip", reason: `stays in #${covered.get(i.number)}: ${stay.get(i.number)}`, covered_by_pr: true, pr: covered.get(i.number) }
       : taken.has(i.number) ? { number: i.number, decision: "skip", reason: `#${taken.get(i.number)} is open and reviewed by somebody else`, covered_by_pr: true }
       : covered.has(i.number) ? { number: i.number, decision: "skip", reason: heldWhy(i.number), covered_by_pr: true, pr: covered.get(i.number) }
-      : rel?.skipped.some((s) => s.ticket === i) ? { number: i.number, decision: "skip", reason: rel.skipped.find((s) => s.ticket === i)!.why, covered_by_pr: false }
       : { number: i.number, decision: "pending", reason: "not triaged (dry run makes no model calls)", covered_by_pr: false }));
     realOut(JSON.stringify(plan) + "\n");
   };
   if (run.length === 0) {
     if (a.json) planJson();
     d.out("nothing to run\n");
-    return a.fromStart && rel?.skipped.some((s) => s.held) ? 1 : 0;
+    return 0;
   }
   if (a.dryRun) {
     if (a.json) planJson();
@@ -1209,8 +1208,8 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   const actionable: GhIssue[] = [];
   const epics: { issue: GhIssue; reason: string; plan: Extract<Decomposition, { ok: true }> }[] = [];
   // LEAN-7: triage is opt-in; by default every issue is one whole-issue attempt and a failed or cap-hit run is split once afterwards
-  if (!a.triage) actionable.push(...(rel ? run.filter((i) => todo.includes(i)) : todo));
-  actionable.push(...(rel ? run.filter((i) => onward.includes(i)) : onward)); // triaged when its pull request was opened
+  // queued in the order of `run`, so a ticket is never taken before one it waits for; with triage, todo ones are added below
+  actionable.push(...(a.triage ? onward : run)); // onward was triaged when its pull request was opened
   for (const i of a.triage ? todo : []) {
     let t: Triage;
     try {
@@ -1270,7 +1269,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   mkdirSync(runDir, { recursive: true });
   const byRef = new Map(actionable.map((i) => [`${slug}#${i.number}`, i]));
   const sink = (): void => {};
-  let notSafe = rel?.skipped.filter((s) => s.held).length ?? 0, opened = 0;
+  let notSafe = 0, opened = 0;
   for (const s of rel?.skipped ?? []) rows.set(s.ticket.number, { issue: s.ticket.number, title: s.ticket.title, triage: "not triaged", outcome: s.why, pr: "none", cost: "-", time: "-" });
   if (actionable.length > 0) {
     queueAdd([...byRef.keys()], { lokiDir: runDir, runner: d.runner, governor: noGovernor, now: d.now, out: sink, err: d.err });

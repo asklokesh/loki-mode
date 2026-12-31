@@ -1,7 +1,7 @@
 // How a set of open tickets depend on, repeat or contradict each other, worked out before any of them is run: from the code each one would touch
 // (committed files only, read with git), the contracts between the repositories of a workspace (knowledge/edges.ts) and the ticket texts. No model
 // call. New file: plan/orders.ts orders the parts of one request and knowledge/edges.ts reads repositories; neither compares tickets.
-// What is certain is used: the order is followed, an exact copy is not run twice. What is likely is only shown. A contradiction is held for a person.
+// What is certain is used: the order is followed, an exact copy is not run twice. What is likely is only shown. A contradiction is a guess from the words, so it is shown and both run.
 import { join } from "node:path";
 import { dependencyEvidence, type Edge, type RepoRef } from "../knowledge/edges.ts";
 import { workspaceOf } from "../plan/orders.ts";
@@ -29,11 +29,14 @@ const clip = (s: string, n = 200): string => { const one = redactSecrets(s.repla
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // ---------- the ticket text ----------
-/** The ticket's own sentences: fenced blocks and quoted lines are examples or someone else's words. */
-function sentences(t: Ticket): string[] {
-  const own = `${t.title}\n${t.body}`.replace(/```[\s\S]*?(?:```|$)/g, "\n").split("\n").filter((l) => !/^\s*>/.test(l));
-  return own.flatMap((l) => l.split(/(?<=[.!?;])\s+/)).map((s) => s.trim()).filter(Boolean);
+/** The ticket's own lines: fenced blocks and quoted lines are examples or someone else's words, and HTML comments are not seen on the tracker. */
+function ownLines(t: Ticket): string[] {
+  const own = `${t.title}\n${t.body}`.replace(/```[\s\S]*?(?:```|$)|(`[^`\n]*`)|<!--[\s\S]*?(?:-->|$)/g, (m, code: string | undefined) => code ?? (m.startsWith("```") ? "\n" : " "));
+  return own.split("\n").filter((l) => !/^\s*>/.test(l));
 }
+const inSentences = (l: string): string[] => l.split(/(?<=[.!?;])\s+/).map((s) => s.trim()).filter(Boolean);
+/** A line that only states a relation of this ticket. Anything more (a question, a hedge, a negation) makes it likely at most. */
+const DECLARED = /^\s*(?:[-*+]\s+)?(?:this(?:\s+(?:issue|ticket|one))?(?:\s+is)?(?:\s+a)?\s+)?(?:depends on|blocked by|requires|blocks|duplicate of|duplicates)\s+#\d+(?:\s*(?:,|and|&)\s*#\d+)*\s*[.!]?\s*$/i;
 const CODE_SHAPE = /(?<![\w./-])(?:[\w.-]+\/)+[\w.-]+\.[A-Za-z]{1,8}\b|(?<![\w/])\/(?:[\w.{}:-]+\/)*[\w{}:-]{2,}|\b[a-z]+(?:[A-Z][a-z0-9]+)+\b|\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b/g;
 /** The names a ticket writes that look like code: whatever is in backticks, and paths, routes, camelCase and snake_case words. */
 function subjectsOf(lines: readonly string[]): Map<string, { quoted: boolean }> {
@@ -77,18 +80,18 @@ function valueFor(sentence: string, subject: string): string | null {
 interface Tree { repo: CodeRepo; files: string[] }
 /** Committed files and searches, at the repository's ref. Null: it could not be read, so nothing may be called absent. */
 function treeOf(repo: CodeRepo): Tree | null {
-  const r = safeGitSpawn(repo.dir, ["ls-tree", "-r", "-z", "--name-only", repo.ref ?? "HEAD"], { encoding: "utf8", timeout: 15_000 });
+  const r = safeGitSpawn(repo.dir, ["ls-tree", "-r", "-z", "--name-only", repo.ref ?? "HEAD"], { encoding: "utf8" });
   return r.status === 0 ? { repo, files: r.stdout.split("\0").filter(Boolean) } : null;
 }
 function grep(t: Tree, needle: string): { path: string; line: number }[] | null {
   const word = /^\w+$/.test(needle) ? ["-w"] : [];
-  const r = safeGitSpawn(t.repo.dir, ["grep", "-n", "-I", "-F", ...word, "-e", needle, t.repo.ref ?? "HEAD"], { encoding: "utf8", timeout: 15_000 });
+  const r = safeGitSpawn(t.repo.dir, ["grep", "-n", "-I", "-F", ...word, "-e", needle, t.repo.ref ?? "HEAD"], { encoding: "utf8" });
   if (r.status === 1) return [];
   if (r.status !== 0) return null;
   return r.stdout.split("\n").flatMap((l) => { const m = /^[^:]+:(.*?):(\d+):/.exec(l); return m ? [{ path: m[1]!, line: Number(m[2]) }] : []; });
 }
 const blob = (t: Tree, path: string): string => {
-  const r = safeGitSpawn(t.repo.dir, ["cat-file", "blob", `${t.repo.ref ?? "HEAD"}:${path}`], { encoding: "utf8", timeout: 10_000, maxBuffer: MAX_FILE_BYTES });
+  const r = safeGitSpawn(t.repo.dir, ["cat-file", "blob", `${t.repo.ref ?? "HEAD"}:${path}`], { encoding: "utf8", maxBuffer: MAX_FILE_BYTES });
   return r.status === 0 ? r.stdout : "";
 };
 interface Looked { sites: Site[]; absent: boolean }
@@ -138,7 +141,7 @@ export function relateTickets(tickets: readonly Ticket[], repos: readonly CodeRe
   const known = new Map<string, Looked>();
   const looked = (s: string): Looked => { let v = known.get(s); if (!v) known.set(s, (v = look(trees, readAll, s))); return v; };
   const reads: Read[] = [...tickets].sort((a, b) => a.number - b.number).map((t) => {
-    const lines = sentences(t), subjects = subjectsOf(lines), sites = new Map<string, Site>();
+    const lines = ownLines(t).flatMap(inSentences), subjects = subjectsOf(lines), sites = new Map<string, Site>();
     for (const s of subjects.keys()) for (const site of looked(s).sites) sites.set(`${site.repo}\0${site.path}`, site);
     const text = `${t.title} ${t.body}`.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     return { t, lines, subjects, sites, text, words: new Set(text.split(" ").filter((w) => w.length > 2 && !STOP.has(w))) };
@@ -149,18 +152,20 @@ export function relateTickets(tickets: readonly Ticket[], repos: readonly CodeRe
     out.push({ kind: "order", certainty, first, then, why });
   };
   const duplicate = (keep: number, copy: number, certainty: Certainty, why: string): void => {
-    if (!out.some((f) => f.kind === "duplicate" && f.keep === keep && f.copy === copy)) out.push({ kind: "duplicate", certainty, keep, copy, why });
+    if (!out.some((f) => f.kind === "duplicate" && f.keep === keep && f.copy === copy && (f.certainty === "certain" || certainty === "likely"))) out.push({ kind: "duplicate", certainty, keep, copy, why });
   };
 
-  // what a person wrote down outright
-  for (const r of reads) for (const l of r.lines) {
-    for (const m of l.matchAll(/\b(depends on|blocked by|requires|blocks|duplicate of|duplicates)\s+#(\d+)\b/gi)) {
+  // what a person wrote down: certain only when a line states it and nothing else
+  for (const r of reads) for (const line of ownLines(r.t)) {
+    const certainty: Certainty = DECLARED.test(line) ? "certain" : "likely";
+    for (const l of inSentences(line.replace(/`[^`]*`/g, " "))) for (const m of l.matchAll(/\b(depends on|blocked by|requires|blocks|duplicate of|duplicates)\s+#(\d+)\b/gi)) {
       const other = Number(m[2]), verb = m[1]!.toLowerCase();
-      if (!byNumber.has(other) || other === r.t.number || /\b(?:not|no longer|never)\b[^.]{0,20}$/i.test(l.slice(0, m.index))) continue;
+      if (!byNumber.has(other) || other === r.t.number || /(?:\b(?:not|no longer|never)\b|n['\u2019]t\b)[^.]{0,20}$/i.test(l.slice(0, m.index))) continue;
       const why = `#${r.t.number} says "${clip(l, 140)}"`;
-      if (verb.startsWith("duplicate")) duplicate(Math.min(other, r.t.number), Math.max(other, r.t.number), "certain", why);
-      else if (verb === "blocks") order(r.t.number, other, "certain", why);
-      else order(other, r.t.number, "certain", why);
+      // a duplicate declaration is about the ticket that makes it: that one is the copy
+      if (verb.startsWith("duplicate")) duplicate(other, r.t.number, certainty, why);
+      else if (verb === "blocks") order(r.t.number, other, certainty, why);
+      else order(other, r.t.number, certainty, why);
     }
   }
 
@@ -215,7 +220,7 @@ export function relateTickets(tickets: readonly Ticket[], repos: readonly CodeRe
         const y = claims(b).find((c) => (x.value !== null && c.value !== null && x.value !== c.value) || (x.stance !== null && c.stance !== null && x.stance !== c.stance));
         if (!y) continue;
         const where = looked(s).sites[0];
-        out.push({ kind: "contradiction", certainty: where ? "certain" : "likely", a: a.t.number, b: b.t.number, on: s, why: where ? `\`${s}\` is at ${at(where)}` : `\`${s}\` was not found in the code`, sides: [clip(x.line), clip(y.line)] });
+        out.push({ kind: "contradiction", certainty: "likely", a: a.t.number, b: b.t.number, on: s, why: where ? `\`${s}\` is at ${at(where)}` : `\`${s}\` was not found in the code`, sides: [clip(x.line), clip(y.line)] });
         break;
       }
     }
@@ -233,7 +238,7 @@ export function renderRelated(findings: readonly Finding[], notes: readonly stri
   const L = [...findings].sort((a, b) => rank[a.kind] - rank[b.kind] || (a.certainty === b.certainty ? 0 : a.certainty === "certain" ? -1 : 1)).flatMap((f) => {
     if (f.kind === "order") return [`  ${f.certainty}: #${f.first} comes before #${f.then}${f.certainty === "likely" ? " (shown only)" : ""}: ${f.why}`];
     if (f.kind === "duplicate") return [`  ${f.certainty}: #${f.copy} is the same request as #${f.keep}${f.certainty === "likely" ? " (shown only, both run)" : ""}: ${f.why}`];
-    return [`  ${f.certainty}: #${f.a} and #${f.b} contradict each other, held for a person: ${f.why}`, `      #${f.a}: ${f.sides[0]}`, `      #${f.b}: ${f.sides[1]}`];
+    return [`  ${f.certainty}: #${f.a} and #${f.b} contradict each other (shown only, both run): ${f.why}`, `      #${f.a}: ${f.sides[0]}`, `      #${f.b}: ${f.sides[1]}`];
   });
   return [`Between these tickets: ${findings.length ? "" : "no order, duplicate or contradiction found"}`.trim(), ...L, ...notes.map((n) => `  note: ${n}`)].join("\n") + "\n";
 }
@@ -261,8 +266,8 @@ interface Landed { branch: string | null; ok: boolean }
 export interface RunOrder<T> {
   /** The tickets to run, each after those it certainly needs. */
   run: T[];
-  /** Not run, with the reason: held for a person (held) or an exact copy. */
-  skipped: { ticket: T; why: string; held: boolean }[];
+  /** Not run, with the reason: an exact copy. */
+  skipped: { ticket: T; why: string }[];
   report: string;
   /** Holds a ticket's run until those it needs have ended, then builds it on their branch; one whose need did not land is not started. */
   ordered(numberOf: (ref: string) => number, run: (ref: string, opts: RunOpts) => Promise<RunResult>, baseOf: Map<number, string>, prOf: (output: string) => string | null): (ref: string, opts: RunOpts) => Promise<RunResult>;
@@ -278,26 +283,26 @@ export function relateRun<T extends Ticket>(o: { tickets: readonly T[]; run: rea
   } catch (e) {
     found = { findings: [], notes: [`the tickets could not be compared (${clip((e as Error).message)}); they run as before`] };
   }
-  const skip = new Map<number, { why: string; held: boolean }>(), stands = new Map<number, number>();
-  for (const f of found.findings) if (f.kind === "contradiction") for (const [n, other] of [[f.a, f.b], [f.b, f.a]] as const) skip.set(n, { why: `held for a person: contradicts #${other} on ${f.on}`, held: true });
-  for (const f of found.findings) if (f.kind === "duplicate" && f.certainty === "certain" && !skip.has(f.copy)) {
-    const keep = stands.get(f.keep) ?? f.keep;
-    stands.set(f.copy, keep);
-    skip.set(f.copy, { why: `not run: the same request as #${keep}`, held: false });
+  const stands = new Map<number, number>();
+  const root = (n: number): number => { let at = n; while (stands.has(at)) at = stands.get(at)!; return at; };
+  for (const f of found.findings) if (f.kind === "duplicate" && f.certainty === "certain" && !stands.has(f.copy)) {
+    const keep = root(f.keep);
+    if (keep !== f.copy) stands.set(f.copy, keep); // two that name each other: one of them still runs
   }
+  const skip = new Map([...stands.keys()].map((n) => [n, `not run: the same request as #${root(n)}`] as const));
   const needs = new Map<number, Set<number>>();
   for (const f of found.findings) if (f.kind === "order" && f.certainty === "certain") {
-    const first = stands.get(f.first) ?? f.first, then = stands.get(f.then) ?? f.then;
+    const first = root(f.first), then = root(f.then);
     if (first !== then) needs.set(then, new Set([...(needs.get(then) ?? []), first]));
   }
   const left = o.run.filter((t) => !skip.has(t.number)), here = new Set(left.map((t) => t.number)), run: T[] = [];
   // a ticket is queued after every one it needs that runs here: a lane then never waits on a run that has not been taken
   while (left.length) {
     const i = left.findIndex((t) => [...(needs.get(t.number) ?? [])].every((n) => !here.has(n) || run.some((r) => r.number === n)));
-    if (i < 0) { run.push(...left.splice(0)); needs.clear(); break; } // two copies standing for each other: no order to follow
+    if (i < 0) { run.push(...left.splice(0)); needs.clear(); break; } // copies can join orders into a loop: no order to follow
     run.push(...left.splice(i, 1));
   }
-  const skipped = o.tickets.filter((t) => skip.has(t.number) && o.run.some((r) => r.number === t.number)).map((ticket) => ({ ticket, ...skip.get(ticket.number)! }));
+  const skipped = o.tickets.filter((t) => skip.has(t.number) && o.run.some((r) => r.number === t.number)).map((ticket) => ({ ticket, why: skip.get(ticket.number)! }));
   return {
     run, skipped, report: renderRelated(found.findings, found.notes),
     ordered(numberOf, start, baseOf, prOf) {
@@ -313,8 +318,11 @@ export function relateRun<T extends Ticket>(o: { tickets: readonly T[]; run: rea
           const away = deps.find((d) => !ended.has(d));
           if (away !== undefined) return not(`it needs #${away} first, which this start does not run. Start it after #${away} is merged`);
           if (deps.length && o.continuing.has(n)) return not(`it needs #${deps[0]} first. Start it again after #${deps[0]} is merged`);
+          // a need that goes on in its own pull request is never waited for: it may be queued behind this one
+          const open = deps.find((d) => o.continuing.has(d));
+          if (open !== undefined) return not(`it needs #${open} first, and there is no new branch of #${open} to build on. Start it after #${open} is merged`);
           const got = await Promise.all(deps.map(async (d) => ({ d, ...(await ended.get(d)!) })));
-          const bad = got.find((g) => !g.ok || o.continuing.has(g.d));
+          const bad = got.find((g) => !g.ok);
           if (bad) return not(`it needs #${bad.d} first, and there is no new branch of #${bad.d} to build on. Start it after #${bad.d} is merged`);
           // a stacked pull request has one base: the need that already holds all the others
           const top = got.find((g) => got.every((x) => x.d === g.d || below(g.d).has(x.d)));
@@ -342,7 +350,7 @@ export async function relatedPreview(args: readonly string[], cwd: string = proc
   if (refs === null) return 0;
   if (typeof refs === "string") { out(`tickets: ${refs}\n`); return 0; }
   const gh = (argv: string[]): unknown => {
-    const r = spawnSync("gh", argv, { cwd, env, encoding: "utf8", timeout: 60_000, maxBuffer: 32_000_000 });
+    const r = spawnSync("gh", argv, { cwd, env, encoding: "utf8", maxBuffer: 32_000_000 });
     try { return r.status === 0 ? JSON.parse(r.stdout) : null; } catch { return null; }
   };
   const fields = "number,title,body";
@@ -351,7 +359,7 @@ export async function relatedPreview(args: readonly string[], cwd: string = proc
     : gh(["issue", "list", "--repo", refs.slug, "--state", "open", "--label", refs.label!, "--limit", (lim >= 0 && args[lim + 1]) || "30", "--json", fields]) ?? [null]) as ({ number?: unknown; title?: unknown; body?: unknown } | null)[];
   const tickets = rows.flatMap((r) => (r && Number.isInteger(r.number) && typeof r.title === "string" ? [{ number: r.number as number, title: r.title, body: typeof r.body === "string" ? r.body : "" }] : []));
   if (tickets.length !== rows.length) { out(`tickets: not compared, the issues of ${refs.slug} could not be read with gh\n`); return 0; }
-  const top = safeGitSpawn(cwd, ["rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 10_000 }), root = top.status === 0 ? top.stdout.trim() : cwd;
+  const top = safeGitSpawn(cwd, ["rev-parse", "--show-toplevel"], { encoding: "utf8" }), root = top.status === 0 ? top.stdout.trim() : cwd;
   const mine = slugOnHost(readOriginUrl(root), env)?.toLowerCase() === refs.slug.toLowerCase();
   if (!mine) out(`tickets: this folder is not a checkout of ${refs.slug}, so only the ticket texts are compared\n`);
   const notes: string[] = [];
