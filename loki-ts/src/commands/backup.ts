@@ -1,7 +1,7 @@
 // loki control backup and loki control restore: the whole Hub in one file with its receipts, logs, pictures and proof pages in a folder beside it, and back.
 // New file: no command file owns a copy of the Hub's store.
 import { Database } from "bun:sqlite";
-import { createHash, createPublicKey, randomUUID, type KeyObject } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isPgUrl, openDb, openReadOnly } from "../../../packages/control-plane/src/db/migrate.ts";
@@ -14,7 +14,6 @@ import { seenHome } from "../../../packages/control-plane/src/server/routes/arti
 import { collectFiles, KEYS_FOLDER, keptValues, NEVER_COPIED, ORG_SETTINGS, type BackupFiles } from "../../../packages/control-plane/src/server/routes/backup.ts";
 import { setQueueSettings } from "../../../packages/control-plane/src/server/routes/queue.ts";
 import { secretStore } from "../ship/secret_stores.ts";
-import { kidOf } from "../util/receipt_signer.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
@@ -220,33 +219,6 @@ function orgCopy(what: "backup" | "restore", args: readonly string[], env: NodeJ
   } catch (e) { return fail(what, redactSecrets((e as Error).message).slice(0, 200)); }
 }
 
-/** Every receipt of the folder against the public keys that travel with it and no other, as they read on any computer. No Hub is asked. */
-async function checkReceipts(folder: string, paths: readonly string[], leftOut: readonly string[]): Promise<{ said: string; tampered: string[]; unchecked: boolean }> {
-  const { verifyReceipt } = await import("../engine10/verify_cmd.ts");
-  const keys = new Map<string, KeyObject>();
-  for (const p of paths.filter((x) => x.startsWith(`${KEYS_FOLDER}/`))) {
-    try { const k = createPublicKey(readFileSync(join(folder, p))); keys.set(kidOf(k), k); } catch { /* its receipts read as not checked */ }
-  }
-  let good = 0;
-  const tampered: string[] = [], other: string[] = [];
-  for (const p of paths.filter((x) => x === "receipt.json" || x.endsWith("/receipt.json"))) {
-    const r = await verifyReceipt(join(folder, p), { trustedKids: keys });
-    // a log this copy left out is missing from the folder without anybody having changed the record
-    const log = `${p.slice(0, -"receipt.json".length)}events.jsonl`;
-    // a screenshot or recording the receipt names may never have been copied or sent here
-    const named = /^evidence [a-z]+ is missing: (.+)$/.exec(r.reasons[0] ?? "")?.[1];
-    const absent = named && !paths.includes(`${p.slice(0, -"receipt.json".length)}${named}`) ? named : null;
-    if (r.verdict === "VERIFIED") good++;
-    else if (r.verdict === "TAMPERED" && !leftOut.includes(log) && !absent) tampered.push(`${p}: ${r.reasons[0] ?? "TAMPERED"}`);
-    else other.push(`  ${p}: ${leftOut.includes(log) ? "its events.jsonl was left out of this copy" : absent ? `${absent} is not in this copy` : `${r.verdict}: ${r.reasons[0] ?? ""}`}`);
-  }
-  // a receipt that could not be copied is not one that verified
-  other.push(...leftOut.filter((x) => x.endsWith("/receipt.json") && !paths.includes(x)).map((x) => `  ${x}: left out of this copy`));
-  const all = good + tampered.length + other.length;
-  const said = !all ? "This copy holds no receipt." : `Receipts: ${good} of ${all} verify. The keys in the copy are not signed, so this does not show who signed them.${other.length ? `\nNot verified:\n${other.join("\n")}` : ""}`;
-  return { said, tampered, unchecked: other.length > 0 };
-}
-
 /** Offline: the copy against its checksum, the folder of files against its list, and its receipts against its keys. Needs no Hub. */
 async function checkCopy(path: string): Promise<number> {
   const problems: string[] = [];
@@ -261,7 +233,7 @@ async function checkCopy(path: string): Promise<number> {
   const of = files.manifest?.records_sha256;
   if (of && of !== records) problems.push("the files were written for another copy than this one");
   if (!data && of) problems.push(`there is no file ${path}`);
-  const receipts = !problems.length && files.manifest ? await checkReceipts(`${path}.files`, files.manifest.files.map((f) => f.path), files.manifest.left_out.map((l) => l.path)) : null;
+  const receipts = !problems.length && files.manifest ? await (await import("../engine10/verify_cmd.ts")).checkReceipts(`${path}.files`, KEYS_FOLDER, files.manifest.files.map((f) => f.path), files.manifest.left_out.map((l) => l.path)) : null;
   problems.push(...(receipts?.tampered ?? []));
   if (problems.length) return fail("backup", problems.join("\n"));
   out(`${data ? "The copy matches its checksum. " : ""}${files.files} files match the list. The list is not signed, so this does not show who made the copy.`);

@@ -206,6 +206,32 @@ export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}):
     ...(intake ? { intake: [intake["title"], intake["task"]].filter((x) => typeof x === "string").join("\n") } : {}),
     ...(deps.readPriorTest && !seal ? { priorTest: qualifyingPriorTest(receipt) } : {}) };
 }
+/** Every receipt of the folder against the public keys that travel with it and no other, as they read on any computer. No Hub is asked. */
+export async function checkReceipts(folder: string, keysFolder: string, paths: readonly string[], leftOut: readonly string[]): Promise<{ said: string; tampered: string[]; unchecked: boolean }> {
+  const keys = new Map<string, KeyObject>();
+  for (const p of paths.filter((x) => x.startsWith(`${keysFolder}/`))) {
+    try { const k = createPublicKey(readFileSync(join(folder, p))); keys.set(kidOf(k), k); } catch { /* its receipts read as not checked */ }
+  }
+  let good = 0;
+  const tampered: string[] = [], other: string[] = [];
+  for (const p of paths.filter((x) => x === "receipt.json" || x.endsWith("/receipt.json"))) {
+    const r = await verifyReceipt(join(folder, p), { trustedKids: keys });
+    // a log this copy left out is missing from the folder without anybody having changed the record
+    const log = `${p.slice(0, -"receipt.json".length)}events.jsonl`;
+    // a screenshot or recording the receipt names may never have been copied or sent here
+    const named = /^evidence [a-z]+ is missing: (.+)$/.exec(r.reasons[0] ?? "")?.[1];
+    const absent = named && !paths.includes(`${p.slice(0, -"receipt.json".length)}${named}`) ? named : null;
+    if (r.verdict === "VERIFIED") good++;
+    else if (r.verdict === "TAMPERED" && !leftOut.includes(log) && !absent) tampered.push(`${p}: ${r.reasons[0] ?? "TAMPERED"}`);
+    else other.push(`  ${p}: ${leftOut.includes(log) ? "its events.jsonl was left out of this copy" : absent ? `${absent} is not in this copy` : `${r.verdict}: ${r.reasons[0] ?? ""}`}`);
+  }
+  // a receipt that could not be copied is not one that verified
+  other.push(...leftOut.filter((x) => x.endsWith("/receipt.json") && !paths.includes(x)).map((x) => `  ${x}: left out of this copy`));
+  const all = good + tampered.length + other.length;
+  const said = !all ? "This copy holds no receipt." : `Receipts: ${good} of ${all} verify. The keys in the copy are not signed, so this does not show who signed them.${other.length ? `\nNot verified:\n${other.join("\n")}` : ""}`;
+  return { said, tampered, unchecked: other.length > 0 };
+}
+
 /** composite.json: recompute composite_sha256, check every child against disk (TAMPERED first), then the composite signature. Unsigned or unchecked children under a signed composite make it UNCHECKED. */
 async function verifyCompositeFile(receiptPath: string, receipt: Record<string, unknown>, deps: VerifyDeps): Promise<VerifyResult> {
   const computed = compositeHash(receipt);
