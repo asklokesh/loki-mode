@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { allowAlone, deliveryOff, deliveryOn, setRehearsal, getDelivery, getGoalRehearsal, getLearning, getOfflineLearning, HttpError, startRepair, takeBackAlone, takeBackLesson, tryLesson, acceptLesson, refuseLesson, approveReviewNote, takeBackReviewNote, type NoteSaid, bringBackReviewNote, dropReviewNote, confirmReviewCase, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally, type GoalRehearsalPlan, type GoalRehearsalStage } from "../api";
 import { actOnProductionLearning, getProductionLearning, type LearningExample, type ProductionLearningRead, type ProductionRepair, authToken, base, isGoalItem, retainGoalRegressionExample, type OfflineLearningObservation, type RequestedGoal } from "../api";
+import { CHECK_MIN, type CheckValue, type ChecksAnswer } from "../client/learning";
 import { useAct, type Said as SaidLine } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
 import { href, useRoute, withQuery } from "../lib/router";
@@ -872,7 +873,41 @@ function ReviewNoteRow({ n, busy, older = [], onApprove, onDrop, onCase }: { /**
 }
 
 /** The three sections, pure in their props. */
-export function LearningView({ data, err, busy, said, onRetry, onAct, onApprove, onDrop, onCase, onBringBack, onTakeBackYes, delivery = null }: { data: (Answer & Reviews) | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: LearningAct, id: string) => void; onApprove?: (id: string, shown: string, said: NoteSaid) => void; onDrop?: (id: string, shown: string) => void; onCase?: (id: string, shown: string) => void; onBringBack?: (id: string) => void; onTakeBackYes?: (id: string) => void; /** the way to the Delivery tab */ delivery?: ReactNode }) {
+const measured = (c: CheckValue): string => {
+  if (c.untimed >= c.runs) return "Time not measured.";
+  const took = c.seconds < 1 ? "Under 1 second" : `${Math.round(c.seconds)} seconds`;
+  return c.untimed > 0 ? `${took} measured. ${c.untimed} of ${c.runs} runs had no measured time.` : `${took} measured.`;
+};
+
+/** A name is text from a repository: it is drawn as text and nothing else. */
+const checkRow = (c: CheckValue, more?: string): ReactNode => (
+  <div key={c.name} className="lk-sect lk-each" data-testid="check-value">
+    <p className="lk-long">{c.name}</p>
+    <p className="lk-f2 lk-sm lk-long">{c.say}</p>
+    {more ? <p className="lk-f2 lk-sm lk-long">{more}</p> : null}
+  </div>
+);
+
+/** Only a check a person can act on is drawn open; every other one is behind one line. There is no button. */
+function CheckValues({ checks }: { checks: NonNullable<ChecksAnswer["checks"]> }) {
+  const enough = checks.rows.filter((c) => c.changes >= CHECK_MIN);
+  const broke = enough.filter((c) => c.taken_back + c.repaired > 0);
+  const same = enough.filter((c) => c.failed === 0 && c.told_apart === 0 && !broke.includes(c));
+  const open = new Set([...broke, ...same]);
+  const rest = checks.rows.filter((c) => !open.has(c));
+  const unread = checks.receipts_not_read;
+  return <>
+    {checks.rows.length ? null : <p className="lk-f2">No check has a record here.</p>}
+    {broke.length ? <><h3>A pass that did not hold</h3>{broke.map((c) => checkRow(c, c.kinds.length ? `Kinds of change: ${c.kinds.join(", ")}.` : undefined))}</> : null}
+    {same.length ? <><h3>Never told two changes apart</h3>{same.map((c) => checkRow(c, measured(c)))}</> : null}
+    {rest.length ? <details><summary className="lk-tap">{rest.length} more {rest.length === 1 ? "check" : "checks"}</summary>{rest.map((c) => checkRow(c))}</details> : null}
+    {unread > 0 ? <p className="lk-f2 lk-sm">{unread === 1 ? "1 receipt was not read, so it is not counted." : `${unread} receipts were not read, so they are not counted.`}</p> : null}
+    {checks.complete ? null : <p className="lk-f2 lk-sm">The run record is not complete, so checks may be missing.</p>}
+    <p className="lk-f3 lk-xs">Loki retires no check. Removing one is your own change in the repository.</p>
+  </>;
+}
+
+export function LearningView({ data, err, busy, said, onRetry, onAct, onApprove, onDrop, onCase, onBringBack, onTakeBackYes, delivery = null }: { data: (Answer & Reviews & ChecksAnswer) | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: LearningAct, id: string) => void; onApprove?: (id: string, shown: string, said: NoteSaid) => void; onDrop?: (id: string, shown: string) => void; onCase?: (id: string, shown: string) => void; onBringBack?: (id: string) => void; onTakeBackYes?: (id: string) => void; /** the way to the Delivery tab */ delivery?: ReactNode }) {
   const wrap = (body: ReactNode): ReactNode => <section className="lk-pad" data-testid="learning">{body}</section>;
   if (err?.status === 403 || err?.status === 404) return wrap(<NotAllowed>You are not allowed to read what Loki learned here. Ask an admin of this Hub.</NotAllowed>);
   if (err && !data) return wrap(<ErrorNote title="What Loki learned could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} />);
@@ -924,6 +959,10 @@ export function LearningView({ data, err, busy, said, onRetry, onAct, onApprove,
         </> : unread(data.alone_say ?? "")}
         {delivery}
       </section>
+      {data.checks !== undefined ? <section className="lk-sect" aria-label="Which checks earned their time">
+        <h2>Which checks earned their time</h2>
+        {data.checks ? <CheckValues checks={data.checks} /> : unread(data.checks_say ?? "")}
+      </section> : null}
       <section className="lk-sect" aria-label="What people's own changes show">
         <h2>What people&apos;s own changes show</h2>
         {people ? <p><span className="lk-f3">People, not Loki: </span>{people.say}</p> : data.people_say ? unread(data.people_say) : <Empty small title="No record of people's changes yet" action={again}>Nothing has been read from this repository's history.</Empty>}
@@ -1035,7 +1074,7 @@ function ScopedOfflineLearning({ repo, item }: { repo: string; item?: string }) 
 }
 
 export function Learning({ repo }: { repo: string }) {
-  const [data, setData] = useState<(Answer & Reviews) | null>(null);
+  const [data, setData] = useState<(Answer & Reviews & ChecksAnswer) | null>(null);
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
   const [again, setAgain] = useState(0);
   const retry = useCallback((): void => setAgain((n) => n + 1), []);

@@ -626,6 +626,59 @@ await row("Only a named admin can enable a reviewed local rehearsal, and a stop 
     if (old === undefined) delete process.env["LOKI_JUDGE"]; else process.env["LOKI_JUDGE"] = old;
   }
 });
+// Which checks earned their time (GET /v1/learning `checks`, and the section that draws it).
+const check = (name: string, over: Record<string, unknown> = {}) => ({ name, runs: 12, passed: 12, failed: 0, not_run: 0, seconds: 30, untimed: 0, told_apart: 0, changes: 12, stood: 12, taken_back: 0, repaired: 0, too_early: 0, not_read: 0, kinds: ["docs"], say: `${name} sentence`, ...over });
+const part = (checkRows: unknown[], over: Record<string, unknown> = {}) => ({ rows: checkRows, receipts_read: 12, receipts_not_read: 0, complete: true, ...over });
+const UI = join(ROOT, "packages/control-plane/ui");
+const lv = await import(join(UI, "src/components/Learning.tsx"));
+const { createElement } = await import(join(UI, "node_modules/react/index.js"));
+const { renderToStaticMarkup } = await import(join(UI, "node_modules/react-dom/server.js"));
+const noop = (): void => {};
+const section = (data: unknown): string => {
+  const html = renderToStaticMarkup(createElement(lv.LearningView, { data, err: null, busy: false, said: null, onRetry: noop, onAct: noop }));
+  return html.split('aria-label="Which checks earned their time"')[1]?.split("</section>")[0] ?? "";
+};
+const view = (checks: unknown, over: Record<string, unknown> = {}): string => section({ repo: "acme/api", local: true, loop: null, loop_say: "x", alone: null, alone_say: "x", people: null, can_act: true, checks, ...over });
+const has = (html: string, ...want: string[]): void => { for (const w of want) if (!html.includes(w)) throw new Error(`missing ${w}`); };
+const asked: unknown[] = [];
+const useChecks = (checks: () => unknown): void => {
+  asked.length = 0;
+  Object.assign(learningIo, { cardParts: async () => ({ repo: "acme/api", rows: ["r"], people: [], unread: 0, open: 0, merge_without_review: [] }), peopleRecord: async () => null, checks: async (_d: string, r: unknown) => { asked.push(r); return checks(); } });
+};
+const read = (tok = OWNER) => api("GET", "/v1/learning?repo=acme/api", tok);
+await row("H30 the checks part is answered from the rows already read, and a viewer who may not act reads the same", async () => {
+  useChecks(() => part([check("lint")]));
+  const owner = await read(), viewer = await read(person("acme", "vi", "viewer"));
+  eq([owner.status, owner.json.checks.rows[0].name, asked[0]], [200, "lint", ["r"]], "owner");
+  eq([viewer.json.can_act, viewer.json.checks], [false, owner.json.checks], "viewer");
+  eq(section(viewer.json), section(owner.json), "same section");
+});
+await row("H31 a throw answers checks null with its sentence; no run record answers no checks key", async () => {
+  useChecks(() => { throw new Error("the record is unreadable"); });
+  const r = await read();
+  eq([r.status, r.json.checks, r.json.checks_say], [200, null, "Which checks earned their time could not be read: the record is unreadable"], "answer");
+  has(view(null, { checks_say: r.json.checks_say }), "the record is unreadable");
+  useChecks(() => null);
+  eq(["checks" in (await read()).json, view(undefined)], [false, ""], "no record draws nothing");
+});
+await row("H32 a reader of another organisation is answered not found and no check is read", async () => {
+  useChecks(() => part([check("secret")]));
+  const r = await read(person("beta", "bea", "admin"));
+  eq([r.status, r.json?.code, r.json?.checks, asked.length], [404, "repo_not_found", undefined, 0], "read");
+});
+await row("H33 no rows says so, with the unread receipts, the incomplete record and no button", async () => {
+  const t = view(part([], { receipts_not_read: 3, complete: false }));
+  has(t, "No check has a record here.", "3 receipts were not read, so they are not counted.", "The run record is not complete, so checks may be missing.", "Loki retires no check.");
+  eq(t.includes("<button"), false, "button");
+});
+await row("H34 500 rows are behind one line that says how many; only a row a person can act on is open", async () => {
+  const many = Array.from({ length: 500 }, (_, i) => check(`c${i}`, { changes: 9, say: "Not enough yet: 9 of 10 changes" }));
+  const t = view(part([check("broke", { taken_back: 1 }), check("same", { seconds: 0, untimed: 12 }), check("<a href=x>y</a>", { failed: 1 }), ...many]));
+  const folded = t.split("<details>");
+  has(folded[0]!, "broke sentence", "Kinds of change: docs.", "same sentence", "Time not measured.");
+  has(folded[1]!, "501 more checks", "Not enough yet: 9 of 10 changes", "&lt;a href=x&gt;y&lt;/a&gt;");
+  eq([folded[0]!.includes(">c0<"), t.includes("<a "), t.includes("0 seconds measured")], [false, false, false], "drawn");
+});
 server.stop(true);
 hub.close();
 process.exit(bad ? 1 : 0);
