@@ -24,7 +24,7 @@ Then each person connects a computer with:  loki dashboard connect {{ $public | 
 
 Before an upgrade, copy what the Hub keeps. `loki control backup` does not reach a Hub in a cluster.
 {{- if $claim }}
-Scale the Deployment to 0, then snapshot the claim {{ .Values.persistence.existingClaim | default (include "lcp.fullname" .) }}{{ if $keys }} and the claim {{ $keys }}{{ end }}.
+Scale the Deployment to 0, then snapshot the claim {{ .Values.persistence.existingClaim | default (include "lcp.fullname" .) }}{{ if $keys }} and the claim {{ $keys }}{{ end }}, and scale it back up.
 {{- else }}
 This Hub keeps files inside each pod, and they go with the pod: do not scale it to 0. Copy all of /data out of each pod first
 (kubectl exec <pod> -- tar -C /data -cf - . > <pod>.tar){{ if $keys }}, and snapshot the claim {{ $keys }}{{ end }}.
@@ -44,7 +44,7 @@ the top of the new claim and paste the keys it lacks again in Settings.
 {{- if not .Values.persistence.enabled }}
 
 WARNING: persistence.enabled is false. What the Hub keeps on its own disk is lost when the pod is replaced.
-{{- else if and (ne (toString .Values.persistence.retainOnUninstall) "false") (not .Values.persistence.existingClaim) }}
+{{- else if and $claim (ne (toString .Values.persistence.retainOnUninstall) "false") (not .Values.persistence.existingClaim) }}
 {{- if $db }}
 
 helm uninstall keeps the claim {{ include "lcp.fullname" . }} with the Hub's files. Its record is in the database: install again under the same release name and namespace, on the same database, to get this Hub back.

@@ -123,7 +123,7 @@ EFS volume, the token from Secrets Manager).
   it keeps instead. With Docker Compose, in a shell that has `LOKI_CONTROL_TOKEN` set: `docker compose -f deploy/hub/compose.yaml stop hub`, then
   `docker compose -f deploy/hub/compose.yaml cp hub:/data ./hub-copy-<date>` (a folder that does not exist yet), then `docker compose -f deploy/hub/compose.yaml start hub`.
   The copy can hold keys, so keep it as safe as the keys themselves. On Kubernetes, when the pod mounts a claim (persistence on, one replica), scale the Deployment to 0
-  and take your cluster's volume snapshot of it, and of the `secretHome` claim when set. When it mounts none, do not scale to 0: the files go with the pod, so copy
+  and take your cluster's volume snapshot of it, and of the `secretHome` claim when set, then scale it back up. When it mounts none, do not scale to 0: the files go with the pod, so copy
   all of `/data` out of each pod first. For a Hub on a database server, dump the database too; keys, secrets, receipts and logs are on disk and are not in the dump.
 - `loki control restore <file>` puts a copy back with the Hub stopped. For a Hub on a database server, load the dump with that server's own tool, then run
   `loki control restore --loaded` with every Hub stopped, before any of them starts. It ends the loaded sign-ins and tokens and holds the queue until a person
