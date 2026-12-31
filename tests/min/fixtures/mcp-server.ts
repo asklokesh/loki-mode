@@ -207,12 +207,12 @@ await leg("the eight old memory names and the two removed project tools stay lis
 });
 
 // ---- Read-only ----
-await leg("--read-only offers exactly the 18 read tools and writes no event and no signal", async () => {
+await leg("--read-only offers exactly the 21 read tools and writes no event and no signal", async () => {
   const d = proj();
   const c = await open(d, ["--read-only"]);
   try {
     const names = (await c.listTools()).tools.map((t: Rec) => t.name).sort();
-    const want = ["loki_memory_retrieve", "loki_state_get", "loki_metrics_efficiency", "loki_v10_status", "loki_project_status", "loki_agent_metrics", "loki_quality_report", "mem_search", "mem_timeline", "mem_get", "cp_runs_search", "cp_run_get", "cp_run_events", "cp_run_artifact", "cp_runs_compare", "cp_stats", "cp_cost", "cp_repos_list"].sort();
+    const want = ["loki_memory_retrieve", "loki_state_get", "loki_metrics_efficiency", "loki_v10_status", "loki_project_status", "loki_agent_metrics", "loki_quality_report", "mem_search", "mem_timeline", "mem_get", "cp_runs_search", "cp_run_get", "cp_run_events", "cp_run_artifact", "cp_runs_compare", "cp_stats", "cp_cost", "cp_repos_list", "loki_work_list", "loki_work_open", "loki_decisions_list"].sort();
     ok(JSON.stringify(names) === JSON.stringify(want), `read-only tools: ${names.join(",")}`);
     ok(!names.includes("loki_v10_tell") && (await call(c, "loki_v10_tell", { repo_path: d, text: "x" })).isError, "a read-only server offers loki_v10_tell");
     await withoutPrWorker(c, "read-only");

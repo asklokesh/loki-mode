@@ -4224,6 +4224,189 @@ PY
 )"
 [ "$r" = $'refused-read True\nhub-removed True' ] && ok "cluster check: a refused namespace read still tries the objects, and removing a Hub whose record is in its pod is a STOP" || bad "cluster check: $r"
 
+# cluster.py check over whole installs and upgrades: the real cmd_check and try_objects, each kubectl and helm call answered in process.
+r="$(python3 - "$ROOT/deploy/helm" 2>&1 <<'PY'
+import contextlib, io, json, subprocess, sys, types
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import cluster
+
+def check(new, old=None, sets=(), values=(), chart="x"):
+    calls = []
+    def answer(args, **kw):
+        calls.append(args)
+        out = ""
+        if args[0] == "helm":
+            verb = args[5:7]
+            if verb[0] == "list":
+                out = json.dumps([] if old is None else [{"status": "deployed", "app_version": "9.0.0", "chart": "autonomi-9.0.0"}])
+            elif verb == ["get", "manifest"]:
+                out = json.dumps({"kind": "List", "items": old})
+            elif verb == ["get", "values"]:
+                out = "null"
+            else:
+                out = json.dumps({"manifest": json.dumps({"kind": "List", "items": new}), "chart": {"metadata": {"appVersion": "9.1.0"}}, "config": {}})
+        elif args[3] == "version":
+            out = json.dumps({"serverVersion": {"gitVersion": "v1.31.0"}})
+        elif args[3] == "auth":
+            out = "yes"
+        elif args[3] == "create" and "--dry-run=client" in args:
+            with open(args[args.index("-f") + 1]) as f:
+                out = f.read()
+        elif "storageclass" in args:
+            out = json.dumps({"items": []})
+        elif "secret" in args:
+            out = "k\nk2\n"
+        return subprocess.CompletedProcess(args, 0, out, "")
+    cluster.run = answer
+    a = types.SimpleNamespace(context="c", namespace="n", release="r", chart=chart, values=list(values), set=list(sets), copy=None)
+    text = io.StringIO()
+    with contextlib.redirect_stdout(text):
+        rc = cluster.cmd_check(a)
+    return rc, text.getvalue(), calls
+
+def obj(kind, name, **more):
+    return dict({"apiVersion": "apps/v1" if kind == "Deployment" else "batch/v1" if kind == "Job" else "v1", "kind": kind, "metadata": {"name": name}}, **more)
+
+def hub(image="hub:9.0.0", env=None, mount="/d", volume=True):
+    env = env or {"value": mount + "/control.db"}
+    spec = {"containers": [{"name": "controlplane", "image": image, "env": [dict({"name": "LOKI_CONTROL_DB"}, **env)],
+                            "volumeMounts": [{"name": "db", "mountPath": mount}] if volume else None}],
+            "volumes": [{"name": "db", "persistentVolumeClaim": {"claimName": "db"}}] if volume else None}
+    return obj("Deployment", "h", spec={"template": {"spec": spec}})
+
+def lines(out, start):
+    return [line for line in out.splitlines() if line.startswith(start)]
+
+rc, out, calls = check([hub()], sets=["a=1,b=2", "secrets.anthropicApiKey=sk-made-up-value"], values=["my values.yaml"])
+passed = any(c[0] == "helm" and "a=1,b=2" in c and "secrets.anthropicApiKey=sk-made-up-value" in c for c in calls)
+print("set-hidden", rc == 0 and passed and not lines(out, "  helm ") and "a=1" not in out and "made-up" not in out)
+rc, out, _ = check([hub()], values=["my values.yaml"], chart="my chart")
+print("quoted", rc == 0 and out.splitlines()[-1] == "  helm install r 'my chart' --kube-context c -n n -f 'my values.yaml'")
+
+plain = [obj("Secret", "r-autonomi", data=None), hub()]
+rc, out, _ = check(plain, old=plain)
+print("data-null", rc == 0 and "the Hub keeps its record where it is" in out)
+
+job = obj("Job", "w", spec={"template": {"spec": {"containers": [{"name": "worker", "volumeMounts": None}], "volumes": None}}})
+bare = [hub(mount="/home/loki/.loki/control", volume=False), job]
+rc, out, _ = check(bare)
+again, after, _ = check(bare, old=bare)
+print("empty-volumes", rc == 0 and again == 1 and len(lines(after, "STOP")) == 1 and "inside the running pod" in lines(after, "STOP")[0])
+
+rc, out, _ = check([hub("hub:8.0.0")], old=[hub()])
+print("older-tag", rc == 1 and any("is older than the running hub:9.0.0" in line for line in lines(out, "STOP")))
+rc, out, _ = check([hub("mirror/hub@sha256:" + "a" * 64)], old=[hub()])
+print("older-digest", rc == 0 and any("whether the Hub image gets older" in line for line in lines(out, "NOT CHECKED")))
+rc, out, _ = check([hub()], old=[hub()])
+print("same-image", rc == 0 and "Hub image" not in out)
+
+def database(name, key):
+    return hub(env={"valueFrom": {"secretKeyRef": {"name": name, "key": key}}})
+
+for label, to in (("secret-name", ("s2", "k")), ("secret-key", ("s", "k2"))):
+    rc, out, _ = check([database(*to)], old=[database("s", "k")])
+    print(label, rc == 0 and any("the database address is read from Secret s key k now" in line for line in lines(out, "WARN")))
+rc, out, _ = check([hub(env={"value": "/d/hub.db"})], old=[hub()])
+print("renamed-file", rc == 1 and any("is the file control.db on claim db" in line and "opens hub.db there" in line for line in lines(out, "STOP")))
+rc, out, _ = check([hub(mount="/moved")], old=[hub()])
+print("moved-mount", rc == 0 and "the Hub keeps its record where it is" in out)
+PY
+)"
+[ "$r" = "$(printf '%s True\n' set-hidden quoted data-null empty-volumes older-tag older-digest same-image secret-name secret-key renamed-file moved-mount)" ] \
+    && ok "cluster check: no command or value after --set and a quoted command without it, empty Secret data and volumes read, an older Hub image and a renamed database file stop, another database Secret or key warns" || bad "cluster check installs and upgrades: $r"
+
+# The upgrade trial (cluster.try_objects) against a stand-in API server that holds the live objects and applies the patch file it is handed.
+r="$(python3 - "$ROOT/deploy/helm" 2>&1 <<'PY'
+import contextlib, copy, io, json, subprocess, sys, tempfile, types
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import cluster
+
+def merged(live, patch, by_name):
+    if not isinstance(patch, dict):
+        if by_name and isinstance(patch, list) and isinstance(live, list):  # a strategic patch keeps the fields of a same-named entry
+            old = {e.get("name"): e for e in live if isinstance(e, dict)}
+            return [merged(old.get(e.get("name"), {}), e, by_name) for e in patch]
+        return patch
+    out = dict(live) if isinstance(live, dict) else {}
+    for k, v in patch.items():
+        if v is None:
+            out.pop(k, None)
+        else:
+            out[k] = merged(out.get(k), v, by_name)
+    return out
+
+def trial(new, old, live, refuse=lambda was, now: ""):
+    sent, created = [], []
+    def server(args, **kw):
+        if "patch" in args:
+            name = args[args.index("patch") + 2]
+            if name not in live:
+                return subprocess.CompletedProcess(args, 1, "", f'Error from server (NotFound): jobs.batch "{name}" not found')
+            with open(args[args.index("--patch-file") + 1]) as f:
+                patch = json.load(f)
+            sent.append((args, patch))
+            why = refuse(live[name], merged(copy.deepcopy(live[name]), patch, "--type=merge" not in args))
+            return subprocess.CompletedProcess(args, 1 if why else 0, "", why)
+        with open(args[args.index("-f") + 1]) as f:
+            created.extend(o["metadata"]["name"] for o in json.load(f)["items"])
+        return subprocess.CompletedProcess(args, 0, "", "")
+    cluster.run, report, out = server, cluster.Report(), io.StringIO()
+    with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
+        cluster.try_objects(report, types.SimpleNamespace(namespace="n"), ["kubectl"], new, old, tmp)
+    return report.blocked, out.getvalue(), sent, created
+
+def obj(kind, name, api, **more):
+    return dict(apiVersion=api, kind=kind, metadata={"name": name}, **more)
+
+def hub(name, env, **spec):
+    return obj("Deployment", name, "apps/v1", spec=dict(spec, template={"spec": {"containers": [{"name": "controlplane", "env": env}]}}))
+
+def env_of(d):
+    return d["spec"]["template"]["spec"]["containers"][0]["env"]
+
+file_env = [{"name": "LOKI_CONTROL_DB", "value": "/data/control.db"}]
+db_env = [{"name": "LOKI_CONTROL_DB", "valueFrom": {"secretKeyRef": {"name": "db", "key": "LOKI_CONTROL_DB"}}}]
+both = lambda was, now: "env: may not be specified when `value` is not empty" if any("value" in e and "valueFrom" in e for e in env_of(now)) else ""
+blocked, out, sent, _ = trial([hub("h", db_env)], [hub("h", file_env)], {"h": hub("h", file_env)}, both)
+print("file-to-database", blocked == 0 and len(sent) == 1)
+
+rolling = {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}}
+old = [hub("unset", []), hub("set", [], strategy=rolling)]  # the first chart render named no strategy: the server filled it in
+live = {"unset": hub("unset", [], strategy={"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": "25%", "maxSurge": "25%"}}), "set": old[1]}
+new = [hub(n, [], strategy={"type": "Recreate"}) for n in ("unset", "set")]
+left = lambda was, now: "spec.strategy.rollingUpdate: Forbidden" if "rollingUpdate" in now["spec"]["strategy"] else ""
+blocked, out, sent, _ = trial(new, old, live, left)
+print("to-recreate", blocked == 0 and len(sent) == 2 and "unset moves to Recreate" in out and "Deployment set moves" not in out)
+
+pvc = lambda size: obj("PersistentVolumeClaim", "db", "v1", spec={"resources": {"requests": {"storage": size}}})
+size = lambda o: int(o["spec"]["resources"]["requests"]["storage"][:-2])
+shrink = lambda was, now: "spec.resources.requests.storage: Forbidden: field can not be less than previous value" if size(now) < size(was) else ""
+blocked, out, _, _ = trial([pvc("10Gi")], [pvc("10Gi")], {"db": pvc("20Gi")}, shrink)
+print("claim-grown-by-hand", blocked == 1 and "less than previous value" in out)
+
+job = lambda name, image: obj("Job", name, "batch/v1", spec={"template": {"spec": {"containers": [{"name": "w", "image": image}]}}})
+dep = lambda app: obj("Deployment", "d", "apps/v1", spec={"selector": {"matchLabels": {app: "x"}}})
+fixed = lambda key: lambda was, now: f"spec.{key}: Invalid value: field is immutable" if was["spec"].get(key) != now["spec"].get(key) else ""
+refuse = lambda was, now: fixed("template" if was["kind"] == "Job" else "selector")(was, now)
+blocked, out, _, created = trial([job("j", "b:2"), dep("new"), job("gone", "b:2")], [job("j", "b:1"), dep("old"), job("gone", "b:1")],
+                                 {"j": job("j", "b:1"), "d": dep("old")}, refuse)
+print("immutable-and-deleted", blocked == 2 and out.count("field is immutable") == 2 and created == ["gone"])
+
+secret = lambda data: obj("Secret", "s", "v1", data=data)
+blocked, out, sent, _ = trial([secret(None)], [secret({"ANTHROPIC_API_KEY": "eA=="})], {"s": secret({"ANTHROPIC_API_KEY": "eA=="})})
+print("data-to-null", blocked == 0 and sent[0][1].get("data", "absent") is None)
+
+scaled = lambda n: dict(obj("ScaledJob", "w", "keda.sh/v1alpha1", spec={"maxReplicaCount": n}), metadata={"name": "w", "namespace": "other"})
+blocked, out, sent, _ = trial([scaled(2)], [scaled(1)], {"w": scaled(1)}, lambda was, now: "denied by the webhook")
+args = sent[0][0]
+print("custom-resource", args[args.index("patch") + 1:args.index("patch") + 5] == ["scaledjob.v1alpha1.keda.sh", "w", "-n", "other"]
+      and "--type=merge" in args and "--dry-run=server" in args and blocked == 1 and "STOP        the cluster would refuse: denied by the webhook" in out)
+PY
+)"
+[ "$r" = $'file-to-database True\nto-recreate True\nclaim-grown-by-hand True\nimmutable-and-deleted True\ndata-to-null True\ncustom-resource True' ] && ok "cluster check: the upgrade trial covers a move to a database, Recreate, a claim grown by hand, immutable and deleted objects, an emptied Secret and a ScaledJob" || bad "cluster check trial: $r"
+
 # The throwaway HOME hides a plugin installed under ~/.docker/cli-plugins; a standalone docker-compose still works.
 DC=()
 if docker compose version >/dev/null 2>&1; then DC=(docker compose); elif docker-compose version >/dev/null 2>&1; then DC=(docker-compose); fi

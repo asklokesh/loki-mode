@@ -1317,6 +1317,7 @@ await leg("hub fix needs: items over all pages, the total, counts.needs and Wait
   const refused = { verdict: "FAILED", pr: null, hasPr: false, outcome: { command: "claude auth login", ended: "finished", next: "Sign in", label: "FAILED" } };
   ok(waitingOf(refused).waiting.why.startsWith("Your AI provider did not take the sign-in."), "a refused sign-in");
   eq(waitingOf({ ...refused, verdict: "TAMPERED" }).waiting.on, "check", "an edited record comes first");
+  for (const command of ["opencode auth login", null]) ok(waitingOf({ ...refused, outcome: { ...refused.outcome, command, next: "Sign in or add credit, then start it again" } }).waiting.why.startsWith("Your AI provider did not take the sign-in."), `a refused sign-in of another provider (${command})`);
   // a person of the organisation is told the app's name and never a path of this machine
   h.db.$client.query("update runs set org_id = ? where run_id = 'e10-app'").run(tenancy.ownerOrg(h.db));
   const theirs = await h.ask("GET", "/v1/work", undefined, h.person("bo", "member"));

@@ -423,6 +423,36 @@ await leg("P6c an open signed miss keeps a finished goal waiting on a person whe
   eq(P.goalBucket({ ...stale, outcome_breach: { miss: "ship-20261230T000001Z-bbbbbb", opened_at: "2026-12-30T00:00:01.000Z" } }), "needs", "retained miss");
 });
 
+await leg("P6e a miss is never read as past: an expired rehearsal, an unread history, a refused recovery file and the page's words all keep it open, and it proposes one repair", async () => {
+  const work = await import(join(CP, "server/routes/work.ts")), { finishedGoalOutcome } = await import(join(CP, "../ui/src/lib/model.ts"));
+  const past = new Date(Date.now() - 1000).toISOString();
+  const rehearsal = { state: "finished", outcome_required: true, repo: "o/r", program_id: "f".repeat(16), ledger: { outcome: { observation: "stale",
+    metric: "errors", target: 0, direction: "decrease", measurement: { scope: "rehearsal", environment: "staging", sha256: "a".repeat(64), value: 3, observed_at: past, expires_at: past } } } };
+  eq([P.goalBucket(rehearsal), work.goalWaits(rehearsal).map((w: any) => w.kind)], ["needs", ["outcome"]], "an expired rehearsal miss still waits");
+  const breach = { miss: "ship-20261230T000001Z-bbbbbb", opened_at: "2026-12-30T00:00:01.000Z", environment: "production" };
+  const gone = { state: "finished", outcome_required: true, repo: "o/r", program_id: "e".repeat(16), ledger: { outcome: { observation: "unavailable" } } };
+  ok(work.goalWaits({ ...gone, outcome_breach: { ...breach, miss: null, unread: true } })[0].why.includes("could not be read"), "an unread history says so");
+  work.refusedReadings.set(`o/r/${gone.program_id}`, "the window starts before the repair");
+  ok(work.goalWaits({ ...gone, outcome_breach: breach })[0].why.includes("The observer's last file was refused"), "a refused recovery file is on the miss card");
+  work.refusedReadings.delete(`o/r/${gone.program_id}`);
+  ok(finishedGoalOutcome({ state: "finished", outcome_required: true, outcome_breach: breach }).sentence.includes("Deploy the repaired change"), "the page says the next action");
+  const { Database } = await import("bun:sqlite"), db = new Database(":memory:");
+  db.run("create table proposals (id text primary key, org_id text, repo text, title text, why text, state text, at text, updated_at text)");
+  db.run("create table signals (id text primary key, org_id text, source text, text text, count int, proposal_id text, stand_in int, at text, key text)");
+  const made = [P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, breach), P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, breach),
+    P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, { ...breach, unread: true })];
+  eq([made, (db.query("select count(*) n from proposals").get() as { n: number }).n, (db.query("select text from signals").get() as { text: string }).text.includes(breach.miss)],
+    [[true, true, false], 1, true], "one repair per miss, none from a history that cannot be read");
+  const later = { ...breach, miss: "ship-20261230T010001Z-cccccc" }, count = () => (db.query("select count(*) n from proposals").get() as { n: number }).n;
+  eq([P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, later), count()], [true, 1], "a later missed window of the same open miss adds no proposal");
+  db.run("update proposals set state = 'rejected'");
+  eq([P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, later), count(), P.repairWaiting(db, "org", "o/r", gone.program_id)], [false, 1, false], "a decided proposal is not offered again, and nothing waits");
+  P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, undefined);
+  eq([P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, later), count()], [false, 1], "a history that is not known closes nothing");
+  P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, null);
+  eq([P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, later), count()], [true, 2], "after a window passed, a new miss is proposed");
+});
+
 await leg("P6d an overdue reading waits for a new one without reading as missed, and a rehearsal reading says so", () => {
   const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
   const goal = (scope: string, ended_at: string, window_seconds: number) => ({ state: "finished", outcome_required: true, ledger: { outcome: { observation: "stale",

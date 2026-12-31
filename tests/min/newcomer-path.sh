@@ -909,4 +909,11 @@ for (const minutes of [9, 11]) {
   assert.deepEqual(read("decision"), { outcome: "decision", minutes, verdict: "VERIFIED" });
 }' "$ROOT" "$T" && ok "first PR: local minutes, distinct outcomes and one decision" || bad "first PR funnel"
 
+# A first start at a terminal offers each fix and goes on (fixtures/first-start-fix.ts).
+for d in first-start-fix; do
+    mkdir -p "$T/$d-home"
+    out="$(HOME="$T/$d-home" bun --no-env-file "$ROOT/tests/min/fixtures/$d.ts" 2>&1)"; rc=$?
+    [ "$rc" = 0 ] && grep -q '^ok ' <<< "$out" && ! grep -q '^bad ' <<< "$out" && ok "$d driver" || bad "$d driver (exit $rc): $(grep -v '^ok ' <<< "$out" | head -5)"
+done
+
 finish

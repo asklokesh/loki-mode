@@ -72,6 +72,55 @@ function refuseNewer(sqlite: Database, newest: number): void {
 
 type Migration = { tag: string; when: number; sql: string };
 
+/** The tables of an open store, in this schema on Postgres. */
+export function tableNames(sqlite: Database): string[] {
+  const q = sqlite instanceof Database ? "select name from sqlite_master where type = 'table' and name not like 'sqlite%'" : "select tablename as name from pg_tables where schemaname = current_schema()";
+  return (sqlite.query(q).all() as { name: string }[]).map((r) => r.name);
+}
+
+/** What a start of this version would do to a store. "absent": no SQLite file at the path. "empty": a store with no tables. "unknown": it could not be
+ *  read, or it holds tables but no record of migrations; applied and pending are then null, never zero. */
+export interface MigrationPreview {
+  store: string;
+  state: "current" | "pending" | "newer" | "empty" | "absent" | "unknown";
+  applied: number | null;
+  pending: { tag: string; statements: string[] }[] | null;
+  /** The last copy the store itself recorded; null when it records none or cannot be read. */
+  lastCopy: { file: string; at: string } | null;
+  why: string | null;
+}
+
+/** Reads what is pending without migrating, switching the journal mode or creating a store. */
+export function previewMigrations(store: string): MigrationPreview {
+  const none = { applied: null, pending: null, lastCopy: null, why: null };
+  const refused = storeRefusal(store);
+  if (refused) return { ...none, store: "unknown", state: "unknown", why: refused };
+  const label = storeLabel(store);
+  if (!isPgUrl(store) && !existsSync(store)) return { ...none, store: label, state: "absent" };
+  let sqlite: Database | null = null;
+  try {
+    const folder = migrationsFolder(), journal = readJournal(folder).entries;
+    sqlite = openReadOnly(store);
+    const tables = tableNames(sqlite), recorded = tables.includes("__drizzle_migrations");
+    if (!recorded && tables.length) return { ...none, store: label, state: "unknown", why: "the store holds tables but no record of migrations, so it cannot be told what it is" };
+    const done = recorded ? (sqlite.query("select count(*) n, max(created_at) m from __drizzle_migrations").get() as { n: number; m: number | null }) : { n: 0, m: null };
+    const last = Number(done.m ?? 0);
+    const lastCopy = tables.includes("backups") ? ((sqlite.query("select file, at from backups order by at desc limit 1").get() as { file: string; at: string } | null) ?? null) : null;
+    // the same rule both migrators apply: newer than the newest one recorded
+    const pending = journal.filter((e) => e.when > last).map((e) => ({
+      tag: e.tag,
+      statements: readFileSync(join(folder, `${e.tag}.sql`), "utf8").split("--> statement-breakpoint")
+        .map((s) => s.replace(/--[^\n]*/g, "").trim().split("\n")[0]!.trim()).filter(Boolean),
+    }));
+    const state = last > Math.max(...journal.map((e) => e.when)) ? "newer" : !tables.length ? "empty" : pending.length ? "pending" : "current";
+    return { store: label, state, applied: Number(done.n), pending, lastCopy, why: null };
+  } catch (e) {
+    return { ...none, store: label, state: "unknown", why: (e as Error).message.split("\n")[0]!.slice(0, 200) };
+  } finally {
+    sqlite?.close();
+  }
+}
+
 /** How long a SQLite opener waits for another's lock: busy_timeout, and the same wait for the one statement SQLite does not apply it to. */
 const BUSY_MS = 5000;
 /** A file not yet in WAL (a brand new one, a restored copy) is switched by the first opener. SQLite answers busy at once, without busy_timeout, when
