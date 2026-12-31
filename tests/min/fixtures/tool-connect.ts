@@ -60,6 +60,9 @@ const cli = async (...args: string[]): Promise<number> => {
 try {
   await cli("list");
   check(printed.includes("writes off") && printed.includes("allowed, but writes are off"), "the list says what a call would meet");
+  sqlite.query("insert into tool_rules (server_id, tool, rule, by, at, seen) values ('s2', 'vanished', 'allow', 'owner', ?, ?)").run(new Date().toISOString(), JSON.stringify({ mark: "m", description: "d" }));
+  await cli("list");
+  check(printed.includes("vanished  refuse (the server no longer lists it)"), "a tool that left the server's list is not shown as allowed");
   check((await cli("rule", "own", "--writes", "on")) === 0 && printed.includes("Allowed to write now: comment."), "turning writes on names what may write again");
   check((await cli("test", "own")) === 1, "a failed test fails the command");
   check((await cli("remove", "own", "--forget")) === 0, "the command line forgets a sign-in");

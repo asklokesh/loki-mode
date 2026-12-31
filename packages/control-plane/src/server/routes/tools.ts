@@ -306,7 +306,7 @@ export function mount(ctx: RouteCtx): void {
         catalog: s.catalog ?? null, state, do: state === "not_approved" ? rowOf(s.catalog)?.approve || "Ask the service's administrator to approve this connection." : (TODO[state] ?? null), writes: !!s.writes, uses: s.uses ?? null,
         tools: [...new Set([...listed.keys(), ...rules.keys()])].map((name) => {
           const x = listed.get(name), r = rules.get(name);
-          return { name, description: x?.description ?? "", rule: r?.rule ?? "refuse", read_only: x?.readOnly ?? null, held: held(r, x) ? x!.description : null, held_mark: held(r, x) ? toolMark(x!) : null, status_tool: statusTool(sqlite(), s.id, name) };
+          return { name, description: x?.description ?? "", rule: r?.rule ?? "refuse", read_only: x?.readOnly ?? null, held: held(r, x) ? x!.description : null, held_mark: held(r, x) ? toolMark(x!) : null, gone: gone(r, x), status_tool: statusTool(sqlite(), s.id, name) };
         }),
         calls_7d: sqlite().query("select id from tool_calls where server_id = ? and at >= ?").all(s.id, since).length,
       };

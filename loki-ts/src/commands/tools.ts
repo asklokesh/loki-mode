@@ -14,10 +14,11 @@ export const TOOLS_USAGE = `Usage: loki control tools <command>
 `;
 
 type Body = Record<string, unknown>;
-type Tool = { name: string; rule: string; read_only: boolean | null; held: string | null };
+type Tool = { name: string; rule: string; read_only: boolean | null; held: string | null; gone: boolean };
 type Server = { id: string; name: string; address: string; removed: boolean; last_test: string | null; mark: string; state: string; writes: boolean; tools: Tool[] };
 /** What a call would meet now, not only the stored rule. */
 const effect = (s: Server, t: Tool): string => (t.rule !== "allow" ? t.rule
+  : t.gone ? "refuse (the server no longer lists it)"
   : t.held !== null ? "refuse (its description changed: look at it in the Hub)"
   : !s.writes && t.read_only !== true ? "refuse (allowed, but writes are off)" : "allow");
 
