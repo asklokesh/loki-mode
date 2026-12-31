@@ -129,6 +129,8 @@ await withColumns("on a Hub people sign in to, another organisation's fact is no
 });
 await leg("a store with no columns for them refuses, and the list says nothing about them", async () => {
   if (columns) for (const c of ["owner", "review_by", "expires_on"]) sqlite.query(`alter table knowledge_items drop column ${c}`).run();
+  // the drop was this fixture's own, under a running Hub: on Postgres a kept plan of the old columns answers once, and that session is discarded (db/pg_worker.ts)
+  if (columns && process.env.LOKI_TEST_PG) await call(here, "GET", "/v1/knowledge/facts", OWNER);
   const r = await set(mine.fact, { owner: "@ann" });
   eq([r.status, r.json.error], [409, "owner and dates are not available: knowledge_items has no columns for them yet"], r.text);
   const f = await listed(mine.fact);
