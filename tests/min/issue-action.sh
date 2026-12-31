@@ -654,6 +654,8 @@ if python3 -I "$T/wf.py" "$ROOT/.github/actions/review/action.yml" step runs rev
     out="$(PATH="$T/review-bin:$PATH" REVIEW_DIRECTORY="services/my api" REVIEW_JSON=true bash --noprofile --norc -eo pipefail "$T/steps/review/review.sh" 2>&1)"
     [ "$out" = "[review][services/my api][--json]" ] && ok "review action: a directory with a space is one argument" || bad "review action: the CLI got: $out"
 else bad "review action: no review step"; fi
+vc_body=0; for f in "$WF" "$ROOT/.github/actions/issue-to-pr/action.yml"; do grep -q 'download the loki-run artifact of this run and run \\`loki verify ${RUN_DIR##\*/}/receipt.json' "$f" && vc_body=$((vc_body + 1)); done
+[ "$vc_body" = 2 ] && ok "the pull request body names the artifact that holds the events beside the receipt, so loki verify has both" || bad "pull request body check line: $vc_body of 2"
 ! grep -q 'LOKI_MAX_ITERATIONS' "$ROOT/.github/actions/issue-to-pr/action.yml" && grep -q "Accepted for compatibility; has no effect. Use budget_limit" "$ROOT/.github/actions/issue-to-pr/action.yml" \
     && ok "action: max_iterations no longer claims to bound a run" || bad "action: max_iterations still reads as a ceiling"
 

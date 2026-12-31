@@ -10,6 +10,7 @@ import { judgeJsonOutcome } from "../runner/sdk_invoker.ts";
 import { resolveLabelModel } from "../util/claude_model.ts";
 import { label, type ProofBlock, proofBlock, type Verified } from "../util/label_gate.ts";
 import { lokiDir, REPO_ROOT } from "../util/paths.ts";
+import { cleanQuoted } from "../util/redact.ts";
 import { getVersion } from "../version.ts";
 import { bootGate } from "./boot_gate.ts";
 import { onPath } from "./gate_run.ts";
@@ -59,7 +60,11 @@ function parse(args: readonly string[]): Options | number {
       if (!v || v.startsWith("--")) return usage(`${a} needs a value`);
       if (a === "--base") o.base = v;
       else if (a === "--out") o.out = v;
-      else o.blockOn = v.toLowerCase().split(",").map((s) => s.trim()).filter(Boolean);
+      else {
+        o.blockOn = v.toLowerCase().split(",").map((s) => s.trim()).filter(Boolean);
+        const unknown = o.blockOn.filter((s) => !["critical", "high", "medium", "low", "none"].includes(s));
+        if (unknown.length || !o.blockOn.length) return usage(`--block-on takes critical, high, medium, low or none, not '${unknown.join(",") || v}'`);
+      }
     }
     else if (a === "--no-llm") o.noLlm = true;
     else if (a === "--json") o.json = true;
@@ -88,6 +93,8 @@ interface Diff {
   names: string[];
   insertions: number;
   deletions: number;
+  /** git could not list what changed: that is no empty change */
+  unlisted?: boolean;
 }
 
 const tip = (ref: string): string | null => git(["rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"]);
@@ -120,7 +127,13 @@ function diffAgainst(base: string): Diff {
     return d;
   }
   const diff = ["-c", "diff.relative=false", "diff"];
-  d.names = (git([...diff, "--name-only", "-z", d.mergeBase, d.head]) ?? "").split("\0").filter(Boolean); // -z: no name is put in quotes, so every file is found
+  const listed = git([...diff, "--name-only", "-z", d.mergeBase, d.head]);
+  if (listed === null) {
+    d.unlisted = true;
+    log(`git could not list what changed since ${d.mergeBase}; nothing was checked (inconclusive)`);
+    return d;
+  }
+  d.names = listed.split("\0").filter(Boolean); // -z: no name is put in quotes, so every file is found
   for (const l of (git([...diff, "--numstat", d.mergeBase, d.head]) ?? "").split("\n")) {
     const [ins, del] = l.split("\t").map(Number);
     d.insertions += ins || 0;
@@ -159,7 +172,7 @@ function verdictOf(d: Diff, f: Findings, blockOn: readonly string[]): { verdict:
   if (f.found.some((x) => x.severity !== "Info" && blockOn.includes(x.severity.toLowerCase()))) return { verdict: "BLOCKED", exit: EXIT.BLOCKED };
   if (f.found.some((x) => x.severity !== "Info")) return { verdict: "CONCERNS", exit: EXIT.CONCERNS };
   if (!d.inGit) return { verdict: "CONCERNS", exit: EXIT.BLOCKED };
-  if (d.resolved && d.names.length === 0) return { verdict: "CONCERNS", exit: EXIT.ERROR };
+  if (d.unlisted || (d.resolved && d.names.length === 0)) return { verdict: "CONCERNS", exit: EXIT.ERROR };
   if (!d.resolved || f.rows.some((g) => g.status === "inconclusive")) return { verdict: "CONCERNS", exit: EXIT.CONCERNS };
   return { verdict: "VERIFIED", exit: EXIT.VERIFIED };
 }
@@ -168,7 +181,8 @@ function verdictOf(d: Diff, f: Findings, blockOn: readonly string[]): { verdict:
 async function checksOf(d: Diff, report: (scope: ChangeSearch) => void, passedRunner?: string): Promise<ProofBlock> {
   const top = git(["rev-parse", "--show-toplevel"]);
   // A suite selected from a subdirectory cannot attest to tests discovered from the repository root.
-  if (!top || !passedRunner || git(["rev-parse", "--show-cdup"]) !== "") return proofBlock([]);
+  if (top && git(["rev-parse", "--show-cdup"]) !== "") return { ...proofBlock([]), why: "no test was run on the code before the change: run loki verify from the repository's top folder" };
+  if (!top || !passedRunner) return proofBlock([]);
   const { changeChecks, maskProof } = await import("../engine10/stages/seal.ts");
   try {
     return maskProof(proofBlock(await changeChecks(top, d.mergeBase, d.head, join(top, ".loki"), report, passedRunner)));
@@ -329,6 +343,21 @@ function explain(e: Evidence): string[] {
   ];
 }
 
+/** What keeps the change from VERIFIED, on the terminal: each finding, then each check that could not finish. The text comes from the repository. */
+function openLines(e: Evidence): string[] {
+  const plain = (s: string): string => cleanQuoted(s.split("\n")[0] ?? "", 200);
+  // What a command or a source line printed stays in the report: pattern redaction cannot clean a cut piece of it for a terminal or a CI log.
+  const said = (f: Evidence["findings"][number]): string => ["build", "tests", "runtime"].includes(f.category)
+    ? `${e.deterministic_gates.find((g) => g.gate === f.category)?.summary ?? "did not pass"}; the output is in report.md`
+    : f.category === "functionality" ? (f.message.split(". (")[0] ?? "") : f.message;
+  const found = e.findings.filter((f) => f.severity !== "Info").sort((a, b) => Number(b.blocking) - Number(a.blocking));
+  return [
+    ...found.slice(0, 20).map((f) => `  ${f.blocking ? "blocks: " : ""}${f.severity} ${plain(f.file ?? f.category)}: ${plain(said(f))}`),
+    ...(found.length > 20 ? [`  and ${found.length - 20} more findings, all in report.md`] : []),
+    ...e.deterministic_gates.filter((g) => g.status === "inconclusive" && g.gate !== "checkout").map((g) => `  not checked: ${g.gate}: ${plain(g.summary ?? "")}`),
+  ];
+}
+
 // ---- --hosted ----
 /** Adds the embedded engine's own reading under "hosted". The verdict stays as it is, and an engine that does not answer changes nothing. */
 function hosted(e: Evidence, path: string, base: string): string | null {
@@ -380,9 +409,11 @@ function checkFresh(out: string): number {
   if (!existsSync(path)) return no(`no evidence at ${path}; run 'loki verify' first`, "no evidence");
   const head = git(["rev-parse", "HEAD"]);
   if (!head) return no("not inside a git repository; cannot check freshness", "no git HEAD");
-  let subject: Partial<Evidence["subject"]> | undefined;
+  let subject: Partial<Evidence["subject"]> | undefined, recorded = "";
   try {
-    subject = (JSON.parse(readFileSync(path, "utf8")) as Partial<Evidence>).subject;
+    const kept = JSON.parse(readFileSync(path, "utf8")) as Partial<Evidence>;
+    subject = kept.subject;
+    if (typeof kept.verdict === "string" && /^[A-Z_]{1,20}$/.test(kept.verdict)) recorded = kept.verdict;
   }
   catch {
     return no("evidence.json is unreadable", "unparseable evidence");
@@ -410,7 +441,8 @@ function checkFresh(out: string): number {
     process.stdout.write(`VERDICT: STALE (worktree modified since ${was}) -- re-run loki verify\n`);
     return EXIT.BLOCKED;
   }
-  process.stdout.write(`VERDICT: FRESH (same base, HEAD ${is} and clean worktree)\n`);
+  // fresh says the record still applies, never that the change passed
+  process.stdout.write(`VERDICT: FRESH (same base, HEAD ${is} and clean worktree); the record reads ${recorded || "no verdict"}\n`);
   return EXIT.VERIFIED;
 }
 
@@ -428,7 +460,7 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
   const scope = scopeOf(d);
   const f = new Findings();
   if (!d.resolved || d.names.length === 0) {
-    const why = d.resolved ? "empty diff vs base (nothing to verify)" : "no resolvable change set vs base";
+    const why = d.resolved ? "empty diff vs base (nothing to verify)" : d.unlisted ? "git could not list what changed" : "no resolvable change set vs base";
     log(`${why}; skipping gates (verdict -> CONCERNS)`);
     for (const g of ["build", "tests", "static_analysis", "secret_scan", "dependency_audit"]) f.gate(g, "skipped", "", why);
   }
@@ -534,6 +566,7 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
     ...f.rows.filter((r) => r.gate === "checkout").map((r) => r.summary ?? ""),
     `VERDICT: ${verification.label}`,
     ...(proof ? [`Shown by: ${proof.why}`, ...searchLines(evidence)] : []),
+    ...(verdict === "VERIFIED" ? [] : openLines(evidence)),
     `Evidence: ${o.out}/evidence.json`,
     `Report:   ${o.out}/report.md`,
     ...(extra ? [extra] : []),

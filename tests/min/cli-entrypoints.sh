@@ -519,6 +519,9 @@ git -C "$VC" checkout -q -b was main; vc_test; vcc "a failing test"; git -C "$VC
 vc_out="$(vcv was --no-llm)"; vc_rc=$?
 [ "$vc_rc" = 0 ] && grep -q '^VERDICT: VERIFIED (scoped: ' <<< "$vc_out" && [ "$(vcf 'd["verdict"], d["exit_code"], g["tests"]["status"], g["tests"]["runner"], d["llm_review"]["status"], d["verification"]["execution"]["status"]')" = "('VERIFIED', 0, 'pass', 'node-test', 'skipped', 'fresh')" ] && [ -f "$VC/.loki/verify/report.md" ] \
     && ok "VC2 a sound change that makes a test pass that was there before it is VERIFIED (0), its label names what did not run, and both documents are written" || bad "VC2 rc $vc_rc: $(tail -4 <<< "$vc_out")"
+(cd "$VC/src" && LOKI_RUNTIME_GATE=0 bash "$ROOT/bin/loki" verify was --no-llm --out "$T/vc.subout" </dev/null >"$T/vc.sub" 2>&1)
+grep -q "^Shown by: no test was run on the code before the change: run loki verify from the repository's top folder$" "$T/vc.sub" \
+    && ok "VC2e run from a folder further down, the reason names the folder, not missing tests" || bad "VC2e: $(tail -6 "$T/vc.sub")"
 vc_json="$(vcv was --no-llm --json --explain | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["verdict"])' 2>&1)"
 [ "$vc_json" = VERIFIED ] && grep -q '^VERDICT: ' "$T/vc.err" && ok "VC2b --json prints the document alone on stdout, --explain and the verdict line on stderr" || bad "VC2b --json gave: $vc_json"
 # A passing suite can still leave the meaningful comparison beyond the first eight files.
@@ -542,6 +545,8 @@ vc_json="$(vcv was --no-llm --json --explain | python3 -I -c 'import json,sys; p
     [ "$rc" = 1 ] && [ "$(vcf 'd["verdict"], d["proof_search"]["existing"], d["proof_search"]["changed"]')" = "('CONCERNS', 8, 1)" ]
 ) && ok "VC2d the ninth unchanged test can prove a fix, and changing it removes that proof" || bad "VC2d ninth test or authorship: $(tail -3 "$T/vc.err")"
 vcv --check-fresh > "$T/vc.fresh"; vc_a=$?; printf 'x\n' > "$VC/src/new.txt"; vcv --check-fresh >> "$T/vc.fresh"; vc_b=$?; rm "$VC/src/new.txt"; vcv --check-fresh --out "$T/none" >> "$T/vc.fresh"; vc_c=$?
+grep -q '^VERDICT: FRESH .*the record reads VERIFIED$' "$T/vc.fresh" && ok "VC4a a fresh record says what it recorded" || bad "VC4a: $(tr '\n' '|' < "$T/vc.fresh")"
+vcv main --block-on critcal >/dev/null; [ $? = 64 ] && ok "VC4d a misspelled --block-on severity is refused, so it can never block nothing" || bad "VC4d --block-on critcal: $(tail -2 "$T/vc.err")"
 [ "$vc_a $vc_b $vc_c" = "0 2 3" ] && ok "VC4 --check-fresh: 0 while HEAD and the tree are the graded ones, 2 after an edit, 3 with no evidence" || bad "VC4 --check-fresh gave $vc_a $vc_b $vc_c: $(tr '\n' '|' < "$T/vc.fresh")"
 # A clean HEAD alone cannot make evidence fresh again after checking a different tree or target.
 (
@@ -594,7 +599,8 @@ vcv --check-fresh > "$T/vc.fresh"; vc_a=$?; printf 'x\n' > "$VC/src/new.txt"; vc
 vc_key="sk-$(printf 'A1b2C3d4')E5f6G7h8I9j0K1l2"
 printf 'const apiKey = "%s";\n' "$vc_key" > "$VC/src/key.js"; printf 'def f(:\n' > "$VC/src/bad.py"
 printf 'const orders = [{ id: 1, total: 5, customer: "a" }];\nexport const P = () => <ul>{orders.map((o) => <li key={o.id}>{o.total}</li>)}</ul>;\n' > "$VC/src/p.tsx"; vcc bad
-vcv main --no-llm >/dev/null; vc_rc=$?
+vcv main --no-llm >"$T/vc.said"; vc_rc=$?
+grep -q '^  blocks: Critical src/key.js: ' "$T/vc.said" && ok "VC3e a blocked run names what blocks it on the terminal" || bad "VC3e: $(tail -8 "$T/vc.said")"
 [ "$vc_rc" = 2 ] && [ "$(vcf 'sorted((f["severity"], f["file"], f["blocking"]) for f in d["findings"])')" = "[('Critical', 'src/key.js', True), ('High', 'src/p.tsx', True), ('Medium', 'src/bad.py', False)]" ] && ! grep -rq "$vc_key" "$VC/.loki/verify" \
     && ok "VC3 a key, a made-up order list and a syntax error are found with their severity, BLOCKED (2), and the key is not in the evidence" || bad "VC3 rc $vc_rc: $(vcf 'd["findings"]')"
 vcv main --no-llm --block-on none >/dev/null; [ $? = 1 ] && ok "VC3b the same findings under --block-on none are CONCERNS (1)" || bad "VC3b --block-on none"
@@ -1057,6 +1063,18 @@ git -C "$VC" checkout -q -B feat main; mkdir -p "$VC/sub" "$VC/src"; printf 'x\n
 printf 'const apiKey = "%s";\n' "$vc_key" > "$VC/-x.js"
 vc_dash="$(cd "$VC" && bun -e 'process.env.PATH = "/usr/bin:/bin"; const { Findings, secretGate } = await import(process.argv[1] + "/loki-ts/src/verify/gates.ts"); const f = new Findings(); secretGate({ tree: ".", top: ".", mergeBase: "", names: ["-x.js"] }, f); console.log(f.rows[0].scanner, f.rows[0].status, f.found[0]?.file)' "$ROOT" 2>&1)"; rm -f -- "$VC/-x.js"
 [ "$vc_dash" = "regex-fallback fail -x.js" ] && ok "VC10 a key in a file whose name starts with a dash is found by the built-in patterns" || bad "VC10 gave: $vc_dash"
+VC_H="$T/vc-how"; mkdir -p "$VC_H/bin"; printf '#!/bin/sh\nexit 1\n' > "$VC_H/bin/gitleaks"; chmod +x "$VC_H/bin/gitleaks"; printf 'x\n' > "$VC_H/a.txt"
+printf '{"scripts":{"build":"sleep 9","test":"no-such-command-here"}}\n' > "$VC_H/package.json"
+vc_how="$(cd "$VC_H" && PATH="$VC_H/bin:$PATH" LOKI_GATE_TIMEOUT=4 bun -e '
+const g = await import(process.argv[1] + "/loki-ts/src/verify/gates.ts"), f = new g.Findings(), c = { tree: ".", top: ".", mergeBase: "", names: ["a.txt"] };
+await g.buildGate(c, f); await g.testsGate(c, f); g.secretGate(c, f);
+console.log(f.found.map((x) => x.severity + " " + x.message.split(". ")[0]).join(" | "));' "$ROOT" 2>&1 | tail -1)"
+case "$vc_how" in *"Critical Build did not finish: npm run build ran past 4s"*"could not be started (exit 127)"*"Critical gitleaks could not scan a.txt (exit 1)"*) ok "VC11g a build out of time, a test command that cannot start and a scan that broke are each held and called that" ;; *) bad "VC11g gave: $vc_how" ;; esac
+git -C "$VC" checkout -q -B feat main; printf '{"scripts":{"test":"node t.js"}}\n' > "$VC/package.json"
+printf 'process.stdout.write("used sk-" + "A1b2C3d4E5f6" + "\\u200b" + "G7h8I9j0K1l2 MIIEpAIBAAKCAQEA\\n-----END RSA " + "PRIVATE KEY-----"); process.exit(1);\n' > "$VC/t.js"; vcc "a failing test that prints a key"
+vcv main --no-llm >"$T/vc.tail"
+grep -q '^  blocks: High tests: tests failed (rc=1); the output is in report.md$' "$T/vc.tail" && ! grep -q 'A1b2C3d4E5f6\|G7h8I9j0K1l2\|MIIEpAIBAAKCAQEA' "$T/vc.tail" \
+    && ok "VC3f the lines naming what blocks repeat nothing the test run printed" || bad "VC3f: $(grep -c . "$T/vc.tail") lines, blocker line missing or not clean"
 git -C "$VC" checkout -q -B feat main; printf '{"name":"a","lockfileVersion":3,"packages":{"":{"dependencies":{"left-pad":"1.0.0"}},"node_modules/left-pad":{"version":"1.0.0","resolved":"https://registry.npmjs.org/left-pad/-/left-pad-1.0.0.tgz"}}}\n' > "$VC/package-lock.json"; vcc lock
 printf '{"mode":"fail","fail_kind":"network"}\n' > "$T/vc-bin/holes.json"
 LOKI_HOLE_SCANNER=standin LOKI_HOLE_STANDIN="$T/vc-bin/holes.json" vcv main --no-llm >/dev/null; vc_rc=$?
@@ -1083,6 +1101,10 @@ const d = process.argv[1], root = process.cwd() + "/src/verify/", g = await impo
 const f = new g.Findings(); await g.staticGate({ tree: d, top: d, mergeBase: "", names: ["src/ok.ts"] }, f);
 console.log(f.rows[0].status, m.scanMockData(["src/p.tsx"], d).hit !== null, q.verifyFast(d, "", false).findings.filter((x) => x.rule === "assertionless_test").map((x) => x.path).join());' "$VC_R" 2>&1 | tail -1)"
 [ "$vc_read" = "pass true src/b.test.js" ] && ok "VC11d a tsc that checks nothing falls back to a real parse, an apostrophe hides no mock list, and a method named test is no test while a subtest with an apostrophe is one" || bad "VC11d gave: $vc_read"
+printf 'x\n' > "$VC_R/src/locked.test.js"; chmod 000 "$VC_R/src/locked.test.js"
+vc_locked="$(cd "$ROOT/loki-ts" && bun -e 'const q = await import(process.cwd() + "/src/verify/fast.ts"), r = q.verifyFast(process.argv[1], "", false); console.log(r.verdict, r.files_unreadable);' "$VC_R" 2>&1 | tail -1)"
+chmod 644 "$VC_R/src/locked.test.js"; rm -f "$VC_R/src/locked.test.js"
+if [ "$(id -u)" != 0 ]; then case "$vc_locked" in *" 1") [ "${vc_locked%% *}" != PASS ] && ok "VC11f --fast never passes over a file it could not read" || bad "VC11f: $vc_locked" ;; *) bad "VC11f: $vc_locked" ;; esac; fi
 git -C "$VC" checkout -q -B feat main; printf '{"scripts":{"start":"node s.js","test":"node --test"}}\n' > "$VC/package.json"
 printf 'const http = require("http");\nhttp.createServer((q, r) => r.end("ok")).listen(process.env.PORT);\n' > "$VC/s.js"; vcc held
 python3 -I -c 'import http.server, sys; s = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler); open(sys.argv[1], "w").write(str(s.server_port)); s.serve_forever()' "$T/vc-held" >/dev/null 2>&1 & vc_pid=$!

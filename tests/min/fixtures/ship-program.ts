@@ -377,8 +377,8 @@ const mkRepo = async (name: string, builds: number, p = policy(GOOD), seed = tru
 interface Made { home: string; program: string; repos: Record<string, { dir: string; before: string; heads: string[] }> }
 const step = (name: string, head: string, label = "VERIFIED"): Record<string, unknown> => ({ name, title: name, origin: null, branch: `loki/${name}`, base: null, head, label, owners: [], proofs: [] });
 /** A library (expand, then contract) and two callers, with the program's signed statement: expand, callers, contract. */
-const program = async (o: { label?: string; failCaller?: boolean; failSecond?: boolean; /** the first caller has no earlier build, so a build that does not answer is held */ holdCaller?: boolean; sign?: "yes" | "no" | "changed"; noTarget?: boolean; about?: string } = {}): Promise<Made> => {
-  const id = `prog-${++n}`;
+const program = async (o: { label?: string; failCaller?: boolean; failSecond?: boolean; /** the first caller has no earlier build, so a build that does not answer is held */ holdCaller?: boolean; sign?: "yes" | "no" | "changed"; noTarget?: boolean; about?: string; /** a goal id of the shape a measurement request names */ id?: string } = {}): Promise<Made> => {
+  const id = o.id ?? `prog-${++n}`;
   const lib = await mkRepo("lib", 2);
   recovering = true; // seed a healthy baseline on the same target the candidate will use
   const a = await mkRepo("caller-a", 1, policy(o.holdCaller || o.failCaller ? BAD : GOOD), !o.holdCaller);
@@ -1269,7 +1269,7 @@ await leg("P18s a single assigned repository needs its exact terminal receipt an
   const m = await joint(GOOD, GOOD, false, true, true);
   const home = m.home, goal = "Independently review the original order service";
   const goal_sha256 = rg.programKey(goal), program = goal_sha256.slice(0, 16), request_ref = randomUUID();
-  const { publicKey } = generateKeyPairSync("ed25519");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const observer = { public_key: publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex"),
     max_age_s: 120, min_samples: 1, target: "web", environment: "staging" };
   const outcome = rg.outcomeInput({ goal_sha256, owner: "orders-operator", request_ref: "req-" + request_ref,
@@ -1359,6 +1359,22 @@ await leg("P18s a single assigned repository needs its exact terminal receipt an
   const measurement = { ...stagingAsk, move: staging.move_id! };
   eq((await programMeasurement(home, measurement, env, undefined, undefined, authority)).boundary.release_sha256,
     receipt_sha256, "observer boundary binds protected one-repository release");
+  // The Hub's collector holds no writer authority: a window it finds for an assigned goal records nothing.
+  const { collectProgramOutcome, outcomeInbox } = await import(src("ship/program_deploy.ts"));
+  const { outcomeMessage } = await import(src("ship/business_outcome.ts"));
+  const open = await programMeasurement(home, measurement, env, undefined, undefined, authority);
+  const start = Date.now();
+  await Bun.sleep(1100);
+  const fields = { schema: "loki.outcome-window/1" as const, boundary_sha256: open.boundary.boundary_sha256, generation: open.next_generation,
+    started_at: new Date(start).toISOString(), ended_at: new Date(start + 1000).toISOString(), observed_at: new Date().toISOString(),
+    samples: 1, value: 0, complete: true as const };
+  const inbox = outcomeInbox(home, program, env).path;
+  mkdirSync(join(inbox, ".."), { recursive: true, mode: 0o700 });
+  writeFileSync(inbox, JSON.stringify({ ...fields, signature: signReport(null, Buffer.from(outcomeMessage(fields)), privateKey).toString("hex") }), { mode: 0o600 });
+  const journal = () => readFileSync(ledger.shipFile(envs.placeOf(home).recordDir), "utf8"), before = journal();
+  eq((await collectProgramOutcome(home, program, env))?.state, "refused", "a collected window cannot speak for an assigned writer");
+  eq(journal(), before, "nothing is admitted");
+  rmSync(inbox);
   exact = false;
   eq(await programMeasurement(home, measurement, env, undefined, undefined, authority).then(() => "allowed", () => "held"),
     "held", "revoked terminal scope cannot observe an installed archive");
@@ -3241,7 +3257,7 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   if (!confirmation) throw new Error("The customer example lacks a signed confirmation.");
   // This case exercises admission and monitoring against signed fixture installations.
   // It does not run the staging program from P50 or use its order intake.
-  const monitor = (key: string, target: string, environment: "staging" | "preview" = "staging") => {
+  const monitor = (key: string, target: string, environment: "staging" | "preview" | "production" = "staging") => {
     const deploy = ledger.newShipId(new Date(at(120))), setup = hash(target), repo = hash(repoId(dir).key);
     ledger.appendShip(root, { id: deploy, kind: "deploy", at: at(120), target, environment, commit: before,
       by: "fixture-operator", data: { end: "accepted", target_sha256: setup, now: { state: "live", healthy: true, commit: before, url: GOOD } } });
@@ -3288,6 +3304,16 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   const mismatch = put(swapped);
   eq([mismatch?.state, mismatch?.totals.failed], ["outstanding", 2], "equal total hides neither discrepancy");
   if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") lines.push("P51_CHECK swapped_two_failed");
+  {
+    // Production is compared only: the same mismatched and clear reports leave the signed journal as it was.
+    const kept = generation, live1 = monitor(sender.raw, left.request.target, "production"), live2 = monitor(receiver.raw, right.request.target, "production");
+    const production = hostedPayments(dir, live1, live2, pins)!, file = ledger.shipFile(root), before = readFileSync(file, "utf8");
+    eq(put(swapped, [a, b], at(29), receiver, production.boundary_sha256, at(29), production)?.state, "outstanding", "production still shows the mismatch");
+    generation++;
+    eq(put([a, b], [a, b], at(28), receiver, production.boundary_sha256, at(28), production)?.state, "observed_clear", "and the clear reading");
+    eq(readFileSync(file, "utf8"), before, "no observation, finding or recovery is written for production");
+    generation = kept;
+  }
   const { paymentFinding, paymentIncidents } = await import(src("ship/after_ship.ts"));
   const incidents = () => paymentIncidents(root, repoId(dir).key);
   eq(incidents().map(x => [x.team, x.orders.length, x.deploy_id]), [["billing", 2, left.request.deploy]], "signed payment observations route both affected orders");
@@ -3852,6 +3878,69 @@ await leg("GitOps history separates push attempts, confirmed Git commits and ope
       eq(raw.out, machine.out, name + " does not change signed raw JSON history");
     } finally { git(dir, "config", "--unset-all", "remote.origin.url"); }
   }
+});
+
+await leg("IC1 loki deploy outcome refuses a bad or unpaired --allowed-by, and --isolate with another act, as usage errors", async () => {
+  const base = ["outcome", "prog", "--move", "move", "--target", "web", "--environment", "preview", "--sha256", "a".repeat(64), "--by", "Dana"];
+  const repair = ["--repair-ref", "fix-1", "--miss", "miss-1"];
+  for (const more of [[...repair, "--allowed-by", "bad;name"], ["--allowed-by", "Sam"], ["--isolate", "--allowed-by", "Sam"], ["--isolate", "--restore"],
+    ["--isolate", "--report", "report.json"], ["--isolate", ...repair]]) eq((await said(() => runDeployCli([...base, ...more]))).code, 2, more.join(" "));
+});
+
+await leg("IC2 isolate and restore run the target's own command only for a permitted person on the latest move, once, and history shows it", async () => {
+  const { containProgram } = await import(src("ship/program_deploy.ts"));
+  const { productionPolicy } = await import(src("ship/targets.ts"));
+  const m = await program({ id: "c0".repeat(8) }), lib = m.repos["lib"]!, run = await deployProgram(m.home, ask(m));
+  yes(run.ok && run.move_id, "deployed " + JSON.stringify(run.refused));
+  const record = envs.placeOf(m.home).recordDir, log = join(T, m.program + "-contained.log"), file = join(lib.dir, ".loki", "policies.json");
+  const original = readFileSync(file, "utf8");
+  const composite_sha256 = ledger.readShip(record).findLast((l: any) => l.kind === "program").data.composite_sha256;
+  const one = { program: m.program, move: run.move_id!, target: "web", environment: "preview", composite_sha256, act: "isolate", by: "Dana" };
+  const use = (command: object | null, more: object = {}, approvers: unknown[] = []): void => {
+    const config = JSON.parse(original);
+    if (command) Object.assign(config.production.targets[0], { provider: "command", command: { deploy: ["echo", "deploy"], rollback: ["echo", "back"], ...command } }, more);
+    config.production.approvers = approvers;
+    writeFileSync(file, JSON.stringify(config));
+  };
+  const ran = (): string[] => { try { return readFileSync(log, "utf8").trim().split("\n"); } catch { return []; } };
+  const refused = async (a: object, why: RegExp, env = process.env): Promise<void> => {
+    const r = await containProgram(m.home, { ...one, ...a }, env);
+    yes(!r.ok && why.test(r.say), `${why}: ${r.say}`);
+  };
+  use({});
+  await refused({}, /cannot isolate traffic/);
+  const commands = { isolate: ["sh", "-c", 'echo "$@" >> "$0"', log, "{commit}", "{environment}", "{target}"], restore: ["sh", "-c", 'echo restore >> "$0"; exit 3', log] };
+  use({ ...commands, isolate: "echo cut" });
+  let why = "";
+  try { productionPolicy(lib.dir); } catch (e) { why = (e as Error).message; }
+  yes(why.includes("command.isolate must be a list of text"), "a command that is not a list is refused: " + why);
+  use(commands, { approvers: ["Sam"] });
+  await refused({}, /Dana may not do this\. Sam may/);
+  use(commands);
+  await refused({}, /agent session/, { ...process.env, LOKI_E10_STAGE: "implement" });
+  await refused({ by: "bad;name" }, /Name the person/);
+  eq(ran(), [], "no refusal ran a command");
+  const done = await containProgram(m.home, one, process.env);
+  yes(done.ok, done.say);
+  eq(ran(), [`${lib.heads[1]} preview web`], "the placeholders are filled in");
+  const failed = await containProgram(m.home, { ...one, act: "restore" }, process.env);
+  yes(!failed.ok && /exit 3[\s\S]*is unknown/.test(failed.say), failed.say);
+  eq(ran().slice(1), ["restore"], "a failed command is not run again");
+  eq(ledger.readShip(record).filter((l: any) => l.data.act === "traffic_contain").map((l: any) => l.data.state), ["started", "done", "started", "unknown"], "what is recorded");
+  const history = (await said(() => runDeployCli(["history", "--dir", m.home]))).out;
+  yes(history.includes("The isolate command finished") && history.includes("The restore command ended with exit 3"), "history shows both: " + history);
+  eq(at(lib.dir), lib.heads[1], "a traffic line does not move what is deployed");
+  const at_ = new Date();
+  const append = (environment: string): void => { ledger.appendShip(record, { id: ledger.newShipId(at_), at: at_.toISOString(), kind: "program", target: "web",
+    environment, commit: null, by: "Dana", data: { program: m.program, composite_sha256 } }); };
+  append("production");
+  const production = { environment: "production", move: ledger.readShip(record).at(-1).id };
+  await refused(production, /needs a named approver/);
+  use(commands, {}, [{ name: "Sam" }]);
+  await refused(production, /Dana may not do this\. Sam may/);
+  append("preview");
+  await refused({}, /not the latest move/);
+  eq(ran().length, 2, "no later refusal ran a command");
 });
 
 good.stop(true);

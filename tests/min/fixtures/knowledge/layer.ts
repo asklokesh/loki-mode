@@ -480,6 +480,51 @@ chmodSync(join(bin, "scip-typescript"), 0o755);
     waits(".").some((w: any) => w.why.includes("large")) && !waits("purepy").length && !partial.some((e: any) => e.kind === "package"), partial);
 }
 
+// ---- A program's reusable workflow calls: a dropped input holds until the caller migrates; a name that is not certain is left for review. ----
+{
+  const { programCalls, joinCalls, replanCalls, unavailableCalls } = await at("knowledge/change_order.ts");
+  const { programHolds } = await at("util/composite_seal.ts");
+  const env = { HOME: join(tmp, "kl", "wf-home"), PATH: "/usr/bin:/bin" };
+  const named = (folder: string, files: Record<string, string>, origin?: string): string => {
+    const d = repo(`wf/${folder}`, files);
+    if (origin) git(d, "config", "remote.origin.url", `https://github.com/${origin}.git`);
+    return d;
+  };
+  const callee = (inputs: string): string => `on:\n  workflow_call:\n${inputs}jobs:\n  b:\n    runs-on: x\n    steps: []\n`;
+  const caller = (...calls: [string, string][]): string => "on: push\njobs:\n" + calls.map(([to, passes], i) => `  j${i}:\n    uses: ${to}/.github/workflows/build.yml@main\n${passes}`).join("");
+  const takes = callee("    inputs:\n      target: { type: string }\n"), build = ".github/workflows/build.yml", ci = ".github/workflows/ci.yml";
+  const lib = named("lib", { [build]: takes }, "wf/lib");
+  const app = named("app", { [ci]: caller(["wf/lib", "    with:\n      target: a\n"]) }, "wf/app");
+  const members = [{ name: "lib", path: lib }], calls = () => programCalls(app, members, env);
+  const breakage = (rows: any[]) => rows.filter((e) => e.kind === "workflow_break");
+  const step = (name: string) => ({ name, title: name, label: "VERIFIED", proofs: [{ part: "p", verdict: "VERIFIED" }] });
+  const holds = (rows: any[]) => programHolds({ steps: [step("lib"), step(".")], calls: rows, interface_tests: [{ line: "L1", needs: [".", "lib"], passed: true }] });
+  const first = await calls();
+  commit(lib, { [build]: callee("") });
+  const held = joinCalls(first, await calls()), said = holds(held);
+  const again = joinCalls(held, await calls()); // the caller is not migrated yet: the read finds the break again
+  commit(app, { [ci]: caller(["wf/lib", ""]) });
+  const migrated = joinCalls(held, await calls());
+  cell("a_dropped_input_holds_the_statement_until_the_caller_migrates", !breakage(first).length && breakage(again).length === 1 && said.length === 1 && said[0].includes('input "target" is passed and no longer accepted') &&
+    !breakage(migrated).length && !holds(migrated).length, { said, migrated });
+  const planned = (await calls()).filter((e: any) => e.kind !== "workflow_break");
+  const gone = await programCalls(app, [{ name: "lib", path: join(tmp, "kl", "wf", "gone") }], env);
+  const failedReads = [
+    joinCalls(held, unavailableCalls(members)), joinCalls(held, gone),
+    joinCalls(replanCalls(held, planned, false), unavailableCalls(members)),
+    joinCalls(replanCalls(replanCalls(held, unavailableCalls(members), true), planned, true), unavailableCalls(members)),
+  ];
+  cell("a_failed_final_read_keeps_the_break_found_earlier", failedReads.every((rows) => breakage(rows).length === 1) &&
+    !breakage(joinCalls(replanCalls(held, planned, false), planned)).length, failedReads.map(breakage));
+  const passes = "    with:\n      target: a\n";
+  const desk = named("desk", { [ci]: caller(["wf/tool", passes], ["wf/bare", passes]) }, "wf/desk");
+  const unsure = await programCalls(desk, [{ name: "one", path: named("one", { [build]: callee("") }, "wf/tool") },
+    { name: "two", path: named("two", { [build]: callee("") }, "wf/tool") }, { name: "bare", path: named("bare", { [build]: callee("") }) }], env);
+  const because = (to: string) => unsure.find((e: any) => e.to === to)?.name ?? "";
+  cell("a_repeated_or_ownerless_repository_name_gives_only_an_unresolved_edge", unsure.length === 3 && unsure.every((e: any) => e.from === "." && e.kind === "unresolved") &&
+    ["one", "two"].every((to) => because(to).startsWith("Several repositories answer to this name")) && because("bare").startsWith("The owner of this repository could not be confirmed"), unsure);
+}
+
 // ---- A literal HTTP request is evidence to check, never authority to edit a repository. ----
 {
   const { inferEdges } = await at("workspace/select.ts");
