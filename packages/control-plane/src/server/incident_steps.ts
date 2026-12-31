@@ -8,7 +8,7 @@ import { readRecords, type DeliveryRecord } from "../../../../loki-ts/src/ship/d
 import { readShipJournal, shipRecordDir, standings } from "../../../../loki-ts/src/ship/ledger.ts";
 import { safeGitSpawn } from "../../../../loki-ts/src/util/safe_git.ts";
 import { dbOf } from "../db/migrate.ts";
-import { tenantOf } from "../db/tenancy.ts";
+import { inOrg } from "../db/tenancy.ts";
 import { runFileOf } from "./repos.ts";
 import { runDetail } from "./runs.ts";
 import type { WorkEnd } from "./routes/start.ts";
@@ -75,7 +75,7 @@ export function incidentSteps(a: {
   type Delivery = { dir: string; records: string; rec: DeliveryRecord | undefined } | string;
   let delivery: Delivery | undefined;
   const delivered = (): Delivery => delivery ??= ((): Delivery => {
-    if (!p.repo || tenantOf(db, p.repo) !== a.org) return "This repository is not connected to this organisation.";
+    if (!p.repo || !inOrg(db, p.repo, a.org)) return "This repository is not connected to this organisation.";
     const dir = a.folderOf(p.repo);
     if (!dir) return "This Hub has no folder of this repository.";
     if (run === undefined) return "The repair run could not be read.";

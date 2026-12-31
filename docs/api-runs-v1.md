@@ -4,6 +4,13 @@ The Python SDK (`sdk/python`) and the TypeScript SDK (`sdk/typescript`) read a r
 `http://127.0.0.1:47821`) through the routes below. A program may call them directly. With a token set, send
 `Authorization: Bearer <token>`.
 
+## When a call is refused
+
+`/health` needs no token. The other routes answer 401 to a missing, wrong, expired or revoked token (SDKs:
+`AuthenticationError`). A token whose role may not read a route gets 403 (`ForbiddenError`): `/v1/audit` needs the
+`org:admin` scope, which the owner's token and the `owner` and `admin` roles have. A run that is not there is 404
+(`NotFoundError`). When the Hub does not answer, or the answer is not a Hub's, the SDKs raise `AutonomiError`.
+
 ## What is promised
 
 These routes are frozen. A field listed here keeps its name, its place and its type for as long as `/v1` is served. An

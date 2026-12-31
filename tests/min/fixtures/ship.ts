@@ -5,7 +5,7 @@ import "./home-guard.ts";
 import { spawnSync } from "node:child_process";
 import { rejects, throws } from "node:assert/strict";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { OutcomeExpectation } from "../../../loki-ts/src/plan/record.ts";
 import type { OutcomeBoundary, OutcomeReport } from "../../../loki-ts/src/ship/business_outcome.ts";
@@ -125,6 +125,10 @@ const git = (cwd: string, ...args: string[]): string => {
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
   return r.stdout.trim();
 };
+if (process.env["SHIP_QUEUE_PROCESS"]) {
+  await queueProcess(process.env["SHIP_QUEUE_PROCESS"]);
+  process.exit(0);
+}
 /** Captures what a command prints. */
 const said = async (f: () => Promise<number>): Promise<{ code: number; out: string; err: string }> => {
   const o = process.stdout.write.bind(process.stdout);
@@ -546,6 +550,16 @@ await leg("E12 a yes said to a rehearsal, or to a build, is no yes to a real pro
   has((await db.createDatabase(place(dir), { target: "web", environment: "production", by: "Dana" })).refused, "needs a yes from a named person", "a yes to a build is not one to a database");
   yes(!(await move(dir, "production")).refused.some((x: string) => x.includes("needs a yes")), "the build has its yes now");
 });
+await leg("E12b a Postgres rehearsal with no usable admin address records no database, so it can be created once the address is right", async () => {
+  const drain = { schema: "v1", compatible_schemas: ["v2"], partitions: ["p0"], table: "orders", column: "legacy" };
+  const dir = mkRepo({ targets: [target({ provider: "rehearsal", environments: ["preview"], database: { provider: "rehearsal", engine: "postgres", drain } })] });
+  seal(dir);
+  sayYes(dir, null, "preview");
+  for (const time of ["first", "second"]) {
+    const r = await db.createDatabase(place(dir), { target: "web", environment: "preview", by: "Dana" }) as { refused?: string[] };
+    has(r.refused ?? [], "POSTGRES_ADMIN_URL", `the ${time} try`);
+  }
+});
 await leg("E13 a yes is to the commands the target had then: when they change, production asks again", async () => {
   const cmd = (word: string) => ({ targets: [target({ provider: "command", command: { deploy: ["echo", word], rollback: ["echo", "back"] } })] });
   const dir = mkRepo(cmd("one"));
@@ -640,13 +654,17 @@ await leg("E15b a package build a named person accepted is a way back, and is ne
   const dir = mkRepo({ targets: [target({ provider: "package", approvers: ["Dana"], url: undefined, health_path: undefined })] });
   const ask = { target: "web", environment: "preview", by: "Dana", reason: "return code 0" };
   const back = () => envs.goesBackTo(place(dir).lines, place(dir).policy.targets[0], "preview");
+  const yes1 = () => sayYes(dir, head(dir), "preview"); // the target lists approvers, so each build needs a named yes first
+  yes1();
   eq((await move(dir, "preview")).end, "held", "a package applies nothing, so it waits for a person");
   const good = put(dir, { "app.js": "good" });
+  yes1();
   eq((await move(dir, "preview")).end, "held", "the second package");
   eq(back(), null, "a package nobody accepted is no way back");
   eq([(await envs.acceptHeld(place(dir), ask)).end, now(dir, "preview").healthy], ["accepted", false], "an acceptance measures no health");
   has((await move(dir, "staging")).refused, "nobody saw it answer", "an acceptance does not open the next environment");
   put(dir, { "app.js": "bad" });
+  yes1();
   await move(dir, "preview");
   eq((await envs.acceptHeld(place(dir), ask)).end, "accepted", "the third package");
   eq(back(), good, "the build accepted before this one");
@@ -2475,7 +2493,7 @@ await leg("P2r a signed pipeline resumes one interrupted dispatch and carries it
   const imported = await image("import", doc);
   eq(imported.code, 0, imported.err);
   for (const environment of ledger.ENVIRONMENTS)
-    secrets.putSecret(box(dir, environment), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: null });
+    secrets.putSecret(box(dir, environment), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: environment === "production" ? 3600 : null });
   const log = join(HOME, "gh.log"), runs = join(HOME, "gh.runs"), ack = join(HOME, "gh.start");
   const starts = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(l => l.startsWith("workflow run ")) : [];
   const before = starts().length;
@@ -2495,7 +2513,7 @@ await leg("P2r a signed pipeline resumes one interrupted dispatch and carries it
     const originalCalls = readFileSync(log, "utf8");
     const p = place(dir);
     ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(),
-      target: "web", environment: "preview", commit, by: "Other", data: envs.yesTo(p.policy.targets[0]) });
+      target: "web", environment: "preview", commit, by: "Dana", data: { withdrawn: true } });
     has((await move(dir, "preview")).refused, "service owner", "a replacement decision blocks resume");
     sayYes(dir, commit, "preview");
     const clock = Date.now;
@@ -2528,7 +2546,7 @@ await leg("P2r a signed pipeline resumes one interrupted dispatch and carries it
       sayYes(dir, commit, "production");
       const p = place(dir);
       ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(),
-        target: "web", environment: "production", commit, by: "Other", data: envs.yesTo(p.policy.targets[0]) });
+        target: "web", environment: "production", commit, by: "Dana", data: { withdrawn: true } });
       has((await move(dir, "production")).refused, "service owner", "withdrawal blocks production dispatch");
       eq(starts().length, before + 2, "production has not dispatched");
       sayYes(dir, commit, "production");
@@ -4764,6 +4782,233 @@ loki_cmd 1 "the calculation returns product 16" bun -e 'import { product } from 
   }
 });
 
+type QueueHostState = { approved: string; group: string; head: string; entry: string | null; merged: string | null; review: string | null;
+  enqueued: string[]; statuses: Record<string, { state: string; description: string }> };
+type QueueWorld = { dir: string; tip: string; bare: string; adapter: any; app: number };
+/** A GitHub merge queue as delivery sees it, over a real target branch. What it was asked to do is all in `state`, so another process can carry it on.
+ *  It accepts every enqueue it is sent: only the product keeps there from being a second one. */
+function queueHost(w: QueueWorld, state: QueueHostState, on: { change?: () => void; enqueued?: () => void; checked?: (revision: string) => void | Promise<void>; onSuccess?: (sha: string) => void }): any {
+  const ok = <T>(value: T) => ({ ok: true as const, value });
+  return { ...w.adapter, system: "github", standIn: false,
+    branchRules: async (a: { branch: string }) => {
+      const seen = await w.adapter.branchRules(a);
+      return ok({ ...seen.value, merge_queue: true, review_gate: false, unexamined_rules: false, required_statuses: [merge.STATUS_NAME, "Loki verify"],
+        status_sources: [{ context: merge.STATUS_NAME, integration_id: w.app }, { context: "Loki verify", integration_id: 43 }] });
+    },
+    mergeState: async (a: { change: string }) => {
+      const seen = await w.adapter.mergeState(a);
+      return ok({ ...seen.value, state: state.merged ? "merged" : "open", head: state.head, base: "main", draft: false, fork: false, armed: false, merge_commit: state.merged, merged_by: null });
+    },
+    checks: async () => ok({ state: "green", red: [], running: [] }),
+    reviews: async () => ok([]),
+    setStatus: async (a: { sha: string; state: string; description: string }) => {
+      state.statuses[a.sha] = { state: a.state, description: a.description };
+      on.change?.();
+      if (a.state === "success") on.onSuccess?.(a.sha);
+      return ok(undefined);
+    },
+    queueState: async () => {
+      const entry = state.merged ? null : state.entry;
+      return ok({ pullRequestId: "PR_1", head: state.head, base: "main", state: state.merged ? "merged" : "open", draft: false, autoMerge: false,
+        reviewDecision: state.review, branchTip: git(w.bare, "rev-parse", "main"), mergeCommit: state.merged,
+        entry, entryHead: entry ? state.group : null, entryBase: entry ? state.approved : null, entryState: entry ? "AWAITING_CHECKS" : null });
+    },
+    queueVerified: async (a: { revision: string; member?: object }) => { if (a.member) await on.checked?.(a.revision); return ok(undefined); },
+    queuePolicyStatus: async (a: { revision: string }) => ok(state.statuses[a.revision] ?? null),
+    enqueuePullRequest: async (a: { request: string; recheck: () => Promise<boolean>; authorized: () => boolean }) => {
+      if (!a.authorized() || !(await a.recheck())) return { ok: false as const, reason: "refused", retryable: false };
+      state.enqueued.push(a.request);
+      state.entry = "E" + state.enqueued.length;
+      on.change?.();
+      on.enqueued?.();
+      return ok({ request: a.request, entry: state.entry });
+    },
+  };
+}
+
+/** J22r: one delivery pass in a process of its own, which is what a restart is. With "lose", the host takes the queue request and the process is killed
+ *  before the answer reaches it. */
+async function queueProcess(file: string): Promise<void> {
+  const c = JSON.parse(readFileSync(file, "utf8")) as { dir: string; bare: string; forge: string; app: number; tip: string; evidence: string; state: string; lose: boolean };
+  const { stepRepo, deliveryAsks } = await import(src("ship/deliver_local.ts"));
+  const { standInForge } = await import(src("integrations/git_plain.ts"));
+  const state = JSON.parse(readFileSync(c.state, "utf8")) as QueueHostState;
+  process.env["LOKI_MERGE_QUEUE_EVIDENCE_DIR"] = c.evidence;
+  const host = queueHost({ dir: c.dir, tip: c.tip, bare: c.bare, adapter: standInForge(c.forge).adapter, app: c.app }, state, {
+    change: () => writeFileSync(c.state, JSON.stringify(state)),
+    enqueued: () => { if (c.lose) process.kill(process.pid, "SIGKILL"); } });
+  for (let i = 0; i < (c.lose ? 3 : 1); i++) {
+    const s = await stepRepo(c.dir, process.env, host);
+    yes(s.ok, s.say);
+  }
+  console.log("QUEUE " + JSON.stringify(deliveryAsks(c.dir).changes[0]));
+}
+
+/** J22r: the queue observation run as a person runs it, against a gh that writes down every call. */
+function observingWritesNothing(w: QueueWorld & { forge: string }, row: (what: string, value: string, sample: string) => void): void {
+  const repo = join(T, "observe-repo"), bin = join(T, "observe-bin"), calls = join(T, "observe-calls");
+  for (const d of [repo, bin]) mkdirSync(d);
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "remote", "add", "origin", "https://github.com/o/r.git");
+  const rules = JSON.stringify([{ type: "merge_queue" },
+    { type: "pull_request", parameters: { required_approving_review_count: 0, require_code_owner_review: false, require_last_push_approval: false } },
+    { type: "required_status_checks", parameters: { required_status_checks: [{ context: merge.STATUS_NAME, integration_id: w.app }] } }]);
+  writeFileSync(join(bin, "gh"), `#!/bin/bash\nprintf '%s\\n' "$*" >> '${calls}'\ncase "$*" in\n  *rules/branches*) echo '${rules}' ;;\n  "api repos/o/r"*) echo '{"allow_auto_merge":true}' ;;\n  *) exit 1 ;;\nesac\n`, { mode: 0o755 });
+  const tree = (): string => {
+    const out: string[] = [];
+    const walk = (path: string) => {
+      for (const name of readdirSync(path).sort()) {
+        const at = join(path, name), stat = lstatSync(at);
+        if (stat.isDirectory()) { out.push(at); walk(at); }
+        else out.push(at + " " + (stat.isFile() ? createHash("sha256").update(readFileSync(at)).digest("hex") : "link"));
+      }
+    };
+    for (const root of [repo, w.dir, w.bare, HOME]) walk(root);
+    return out.join("\n");
+  };
+  const before = tree(), looks = 5;
+  for (let i = 0; i < looks; i++) {
+    const r = spawnSync(process.execPath, ["--no-env-file", "--config=/dev/null", src("cli.ts"), "internal", "deliver", "observe", "main", "--dir", repo, "--json"],
+      { env: { ...process.env, PATH: `${bin}:${process.env["PATH"]}`, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, encoding: "utf8" });
+    eq([r.status, JSON.parse(r.stdout).state], [0, "queue_configured"], "observe: " + r.stdout + r.stderr);
+  }
+  const asked = readFileSync(calls, "utf8").trim().split("\n");
+  yes(asked.every((c) => c.startsWith("api ") && !/ (-X|--method|-f|-F|--field|--raw-field|--input)([ =]|$)/.test(c)), "observing only reads: " + asked.join(" | "));
+  const after = new Set(tree().split("\n")), was = new Set(before.split("\n"));
+  eq([[...after].filter((f) => !was.has(f)).slice(0, 6), [...was].filter((f) => !after.has(f)).slice(0, 6)], [[], []], "observing changes no file");
+  row("observe command (reads branch rules)", "0 writes to the host, 0 files changed", `${looks} runs, ${asked.length} reads`);
+}
+
+/** J22r: the rehearsal of an interrupted queue request. It prints one "REHEARSAL" row for each thing it measured. */
+async function queuedRehearsal(w: QueueWorld & { kind: string; branch: string; forge: string }): Promise<void> {
+  const { localDeps, stepRepo } = await import(src("ship/deliver_local.ts"));
+  const { readRecords, step } = await import(src("ship/deliver.ts"));
+  const { dir, tip, bare } = w, record = place(dir).recordDir, evidence = join(T, "rehearsal-evidence"), stateFile = join(T, "rehearsal-host.json"), config = join(T, "rehearsal-process.json");
+  mkdirSync(evidence, { mode: 0o700 });
+  const rows: string[] = [];
+  const row = (what: string, value: string, sample: string) => rows.push(`REHEARSAL\t${what}\t${value}\t${sample}`);
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const queue = { branch: "main", check_app_id: 43, policy_source: "worker" as const, public_key: Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex") };
+  const granted = await merge.allowAlone(dir, w.kind, "Lee", process.env, w.app, queue);
+  yes(granted.ok, granted.say);
+  const approved = git(bare, "rev-parse", "main"), group = "c".repeat(40), rebuilt = "d".repeat(40);
+  writeFileSync(stateFile, JSON.stringify({ approved, group, head: tip, entry: null, merged: null, review: null, enqueued: [], statuses: {} } satisfies QueueHostState));
+  const run = (lose: boolean) => {
+    writeFileSync(config, JSON.stringify({ dir, bare, forge: w.forge, app: w.app, tip, evidence, state: stateFile, lose }));
+    return spawnSync(process.execPath, ["--no-env-file", "--config=/dev/null", process.argv[1]!, ROOT, T], { env: { ...process.env, SHIP_QUEUE_PROCESS: config }, encoding: "utf8" });
+  };
+  const host0 = (): QueueHostState => JSON.parse(readFileSync(stateFile, "utf8"));
+  const saved = (): any => readRecords(record)[0];
+
+  const lost = run(true);
+  eq([lost.signal, lost.stdout.includes("QUEUE ")], ["SIGKILL", false], "the first process died inside the queue request: " + lost.stdout + lost.stderr);
+  eq([host0().enqueued.length, saved().queue_request?.entry], [1, undefined], "the host has the entry and delivery never heard");
+  for (const restart of [1, 2]) {
+    const r = run(false);
+    eq([r.status, host0().enqueued.length, host0().entry], [0, 1, "E1"], `restart ${restart}: ${r.stdout}${r.stderr}`);
+    eq([saved().queue_request.request, saved().queue_request.entry, saved().merge_commit ?? null], [host0().enqueued[0], undefined, null], `restart ${restart} only looks up the original request`);
+  }
+  eq(host0().statuses[group], undefined, "no combined success while the entry is not known to be ours");
+  row("queue response lost, process killed, two restarts", "1 entry, 1 enqueue request", "1 kill, 2 restarts");
+
+  observingWritesNothing(w, row);
+
+  // The host stays; from here on delivery runs in this process so that a fact can change between its check and its write.
+  const state = host0();
+  let during: null | (() => void | Promise<void>) = null;
+  const checked: string[] = [];
+  const posted: string[] = []; // every success ever posted beside the head's own: a status later turned to failure was still a success
+  const host = queueHost(w, state, { checked: async (revision) => { checked.push(revision); const f = during; during = null; await f?.(); }, onSuccess: (sha) => { if (sha !== tip) posted.push(sha); } });
+  const deps = () => localDeps(dir, process.env, host);
+  const ask = async (): Promise<any> => deps().githubQueue!(saved(), false);
+  const sealed = (name: string, message: (at: string) => unknown[], body: object) => {
+    const observed_at = new Date().toISOString();
+    writeFileSync(join(evidence, name), JSON.stringify({ ...body, observed_at, signature: sign(null, Buffer.from(JSON.stringify(message(observed_at))), privateKey).toString("hex") }), { mode: 0o600 });
+  };
+  const successes = () => Object.keys(state.statuses).filter(sha => sha !== tip && state.statuses[sha]!.state === "success");
+  process.env["LOKI_MERGE_QUEUE_EVIDENCE_DIR"] = evidence;
+  try {
+    const q = saved().queue_request;
+    sealed(q.request + ".accepted.json", (at) => ["loki.github.queue.accepted.v1", q.repo, q.change, q.github.pull, q.base, q.github.tip, q.head, q.request, "E1", "accepted", at], { entry: "E1" });
+    // Each fault lands after the combined check has started and before the success is written.
+    const faults: [string, () => void | Promise<void>, () => void][] = [
+      ["a new mandatory review appears", () => { state.review = "REVIEW_REQUIRED"; }, () => { state.review = null; }],
+      ["the pull request's head is replaced", () => { state.head = "e".repeat(40); }, () => { state.head = tip; }],
+    ];
+    const snapshot = join(T, "rehearsal-before-revoke");
+    const copy = (from: string, to: string) => { rmSync(to, { recursive: true, force: true }); eq(spawnSync("cp", ["-a", from, to]).status, 0, "copy"); };
+    // a withdrawal is written in the repository's settings and in the record, so both are put back for the legs after it
+    const kept = [dir, join(HOME, ".loki")];
+    faults.push(["the merge permission is withdrawn", async () => { const got = await merge.takeBackAlone(dir, w.kind, { by: "Lee", why: "rehearsal" }); yes(got.ok, got.say); }, () => {}]);
+    for (const [what, fault, undo] of faults) {
+      const statuses = { ...state.statuses };
+      eq(statuses[tip]?.state, "success", "the approved head holds its success before the fault");
+      kept.forEach((path, i) => copy(path, snapshot + i));
+      during = fault;
+      // the whole delivery step, so that what is read is what the host is left showing, not only what the queue answered
+      const before = checked.length, after = await step(saved(), { ...deps(), save: () => {}, emit: () => {} });
+      eq([during, checked.length > before, after.withdraw_status, state.statuses[tip]!.state, successes(), posted], [null, true, true, "failure", [], []], what + ": " + after.waits);
+      undo();
+      state.statuses = statuses;
+      kept.forEach((path, i) => copy(snapshot + i, path));
+      row(what + " mid-check", "no success; head's success turned to failure", "1 of 1");
+    }
+    during = () => { state.group = rebuilt; };
+    const moved = await ask();
+    eq([moved.revoke, /rebuilt/.test(moved.wait), successes(), posted], [false, true, [], []], "a rebuilt group: " + moved.wait);
+    const seen = checked.length;
+    await ask();
+    yes(checked.slice(seen).includes(rebuilt) && !checked.slice(seen).includes(group), "the new revision is checked again: " + checked.slice(seen));
+    eq([successes(), state.enqueued.length], [[rebuilt], 1], "one success, on the rebuilt revision only");
+    row("the queue rebuilds its revision mid-check", "old: no success; new: checked again, 1 success", "1 rebuild");
+
+    // the queue merges, and nothing independent has said which revision resulted
+    const other = join(T, "rehearsal-queue");
+    git(dir, "clone", "-q", bare, other);
+    git(other, "fetch", "-q", "origin", "main", w.branch);
+    git(other, "checkout", "-q", "--detach", "origin/main");
+    git(other, "merge", "-q", "--no-ff", "-m", "queued", tip);
+    git(other, "push", "-q", "origin", "HEAD:refs/heads/main");
+    const landed = git(bare, "rev-parse", "main");
+    state.merged = landed;
+    const at = () => ledger.ENVIRONMENTS.map((e: string) => now(dir, e)?.commit ?? null);
+    const installed = at();
+    const held = async (what: string) => {
+      for (let i = 0; i < 2; i++) yes((await stepRepo(dir, process.env, host)).ok, what);
+      eq([saved().merge_commit ?? null, saved().queue_request.final, at()], [null, undefined, installed], what + ": " + saved().waits);
+    };
+    const final = (sha: string) => sealed(q.request + ".json", (when) => ["loki.github.queue.v1", q.repo, q.change, q.github.pull, q.base, q.github.tip, q.head, q.request, "E1", rebuilt, sha, "verified", when], { entry: "E1", group: rebuilt });
+    await held("no evidence of the final revision");
+    final("f".repeat(40));
+    await held("evidence that names another revision");
+    // and a record that claims the merge without that evidence still starts nothing: with no final revision written, and with one written
+    const before = saved();
+    const named = { queue_request: { ...before.queue_request, group: rebuilt, final: landed } };
+    /** A deployment cut off half way goes past the queue step, so the deploy guard is what has to hold it. */
+    const interrupted = { ...before, ...named, merge_commit: landed, state: "merged", intent: { key: "preview:web:" + landed, act: "deploy_preview", at: new Date().toISOString() } };
+    const starts = async (claim: object): Promise<string[]> => {
+      const made: string[] = [];
+      for (const stage of ["merged", "preview"]) await step({ ...before, merge_commit: landed, state: stage, ...claim }, { ...deps(), save: () => {}, emit: () => {},
+        deploy: async (environment: string) => { made.push(environment); return { ok: false as const, reason: "counted", unsure: false }; } });
+      return made;
+    };
+    eq([await starts({}), await starts(named)], [[], []], "a claimed merge starts no deployment");
+    const guarded = await deps().queueGuard!(structuredClone(interrupted)), touched: string[] = [];
+    yes(guarded, "the deploy guard holds an interrupted deployment of an unconfirmed revision");
+    const resumed = await step(interrupted, { ...deps(), save: () => {}, emit: () => {}, deploy: async (environment: string) => { touched.push(environment); return { ok: false as const, reason: "counted", unsure: false }; } });
+    eq([resumed.waits, resumed.intent?.act, touched], [guarded, "deploy_preview", []], "the guard's answer is what the interrupted deployment waits on");
+    row("final revision unconfirmed or misnamed", "0 deployments", "4 claimed steps, 1 interrupted deploy, 4 passes");
+    final(landed);
+    let live = 0;
+    for (; live < 4 && at()[0] !== landed; live++) yes((await stepRepo(dir, process.env, host)).ok, "the confirmed merge");
+    eq([saved().queue_request.final, saved().merge_commit, at()[0], state.enqueued.length], [landed, landed, landed, 1], "control: once confirmed, it deploys: " + saved().waits);
+    // the same two records, now that the revision is confirmed, do reach the deploy call
+    eq([await starts(named), await deps().queueGuard!(structuredClone(interrupted))], [["preview", "staging"], null], "control: the same record starts its deployments once confirmed");
+    row("control: the final revision confirmed", "deploys; guard clear; still 1 enqueue request", `2 claimed steps, ${live} live ${live === 1 ? "pass" : "passes"}`);
+  } finally { delete process.env["LOKI_MERGE_QUEUE_EVIDENCE_DIR"]; }
+  lines.push(...rows);
+}
+
 /** J22q: the real queue adapter of delivery against a code host stand-in whose target branch is a real repository. */
 async function queuedMerge(w: { dir: string; kind: string; tip: string; branch: string; bare: string; adapter: any; app: number;
     pass: (state: string, host?: any) => Promise<any> }): Promise<void> {
@@ -4785,43 +5030,20 @@ async function queuedMerge(w: { dir: string; kind: string; tip: string; branch: 
     git(other, "push", "-q", "origin", "HEAD:refs/heads/main");
     return made;
   };
-  const approved = main(), group = "c".repeat(40), statuses = new Map<string, { state: string; description: string }>();
-  let entry: string | null = null, merged: string | null = null, down = false;
-  const ok = <T>(value: T) => ({ ok: true as const, value });
-  const host = { ...w.adapter, system: "github", standIn: false,
-    branchRules: async (a: { branch: string }) => {
-      const seen = await w.adapter.branchRules(a);
-      return ok({ ...seen.value, merge_queue: true, review_gate: false, unexamined_rules: false, required_statuses: [merge.STATUS_NAME, "Loki verify"],
-        status_sources: [{ context: merge.STATUS_NAME, integration_id: w.app }, { context: "Loki verify", integration_id: 43 }] });
-    },
-    mergeState: async (a: { change: string }) => {
-      const seen = await w.adapter.mergeState(a);
-      return ok({ ...seen.value, state: merged ? "merged" : "open", head: tip, base: "main", draft: false, fork: false, armed: false, merge_commit: merged, merged_by: null });
-    },
-    checks: async () => ok({ state: "green", red: [], running: [] }),
-    reviews: async () => ok([]),
-    setStatus: async (a: { sha: string; state: string; description: string }) => {
-      statuses.set(a.sha, { state: a.state, description: a.description });
-      if (a.sha !== group || a.state !== "success") return ok(undefined);
-      // the queue merges as soon as its combined status arrives, before delivery reads the branch again
-      git(other, "fetch", "-q", "origin", "main", w.branch);
-      git(other, "checkout", "-q", "--detach", "origin/main");
-      git(other, "merge", "-q", "--no-ff", "-m", "queued", tip);
-      git(other, "push", "-q", "origin", "HEAD:refs/heads/main");
-      merged = main();
-      return ok(undefined);
-    },
-    queueState: async () => (down ? { ok: false as const, reason: "no answer", retryable: true } : ok({ pullRequestId: "PR_1", head: tip, base: "main",
-      state: merged ? "merged" : "open", draft: false, autoMerge: false, reviewDecision: null, branchTip: main(), mergeCommit: merged,
-      entry: merged ? null : entry, entryHead: merged || !entry ? null : group, entryBase: merged || !entry ? null : approved, entryState: merged || !entry ? null : "AWAITING_CHECKS" })),
-    queueVerified: async () => ok(undefined),
-    queuePolicyStatus: async (a: { revision: string }) => ok(statuses.get(a.revision) ?? null),
-    enqueuePullRequest: async (a: { request: string; recheck: () => Promise<boolean>; authorized: () => boolean }) => {
-      if (!a.authorized() || !(await a.recheck())) return { ok: false as const, reason: "refused", retryable: false };
-      entry = "E1";
-      return ok({ request: a.request, entry });
-    },
-  };
+  const approved = main(), group = "c".repeat(40);
+  const state: QueueHostState = { approved, group, head: tip, entry: null, merged: null, review: null, enqueued: [], statuses: {} };
+  const host = queueHost(w, state, { onSuccess: (sha: string) => {
+    if (sha !== group) return;
+    // the queue merges as soon as its combined status arrives, before delivery reads the branch again
+    git(other, "fetch", "-q", "origin", "main", w.branch);
+    git(other, "checkout", "-q", "--detach", "origin/main");
+    git(other, "merge", "-q", "--no-ff", "-m", "queued", tip);
+    git(other, "push", "-q", "origin", "HEAD:refs/heads/main");
+    state.merged = main();
+  } });
+  let down = false;
+  const answered = host.queueState;
+  host.queueState = async () => (down ? { ok: false as const, reason: "no answer", retryable: true } : answered());
   const saved = (): any => readRecords(record)[0];
   const deps = () => localDeps(dir, process.env, host);
   const ask = async (): Promise<any> => deps().githubQueue!(saved(), false);
@@ -4839,7 +5061,7 @@ async function queuedMerge(w: { dir: string; kind: string; tip: string; branch: 
     reset(approved);
 
     await w.pass("answered", host);
-    yes(merged, "the combined status was posted: " + saved().waits);
+    yes(state.merged, "the combined status was posted: " + saved().waits);
     eq([saved().waits, saved().withdraw_status ?? false, saved().done.includes(mayKey(saved()))],
       ["Waiting for GitHub to confirm the resulting commit.", false, true], "the queue's own merge is waited for, not withdrawn");
     const landed = main(), later = land("theirs.txt", "a later member\n");
@@ -4865,7 +5087,9 @@ async function queuedMerge(w: { dir: string; kind: string; tip: string; branch: 
     }
   } finally { delete process.env["LOKI_MERGE_QUEUE_EVIDENCE_DIR"]; }
 }
-for (const mode of ["fixture", "done", "auto", "revoked", "wrong", "queue"] as const) await leg(mode === "queue"
+for (const mode of ["fixture", "done", "auto", "revoked", "wrong", "queue", "rehearse"] as const) await leg(mode === "rehearse"
+  ? "J22r a queue request whose answer is lost and restarted twice stays one entry, a fact that changes mid-check stops success, and an unconfirmed result deploys nothing"
+  : mode === "queue"
   ? "J22q a GitHub queue merge is confirmed after its own tip move and later members, and is held or withdrawn otherwise"
   : mode === "fixture"
   ? "J20 a verified pull request merges without a person and goes through rehearsal, a named production yes and rollback"
@@ -4877,7 +5101,7 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong", "queue"] as c
   const { standInForge, STAND_IN_APP_ID } = await import(src("integrations/git_plain.ts"));
   const automatic = mode === "auto" || mode === "revoked";
   const forge = standInForge(join(T, `delivery-forge-${mode}`));
-  const plain = mode === "fixture" || mode === "queue"; // a docs change the test seals itself, no engine
+  const plain = mode === "fixture" || mode === "queue" || mode === "rehearse"; // a docs change the test seals itself, no engine
   const kind = plain ? "docs" : "code";
   const urls = Object.fromEntries(ledger.ENVIRONMENTS.map((e: string) => [e, `${URL_}/${mode}/${e}`]));
   const dir = mkRepo({ targets: [target(plain ? {} : { url: urls }), ...(mode === "done" || automatic ? [target({ name: "inner", environments: ["preview"] })] : [])],
@@ -4984,7 +5208,7 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong", "queue"] as c
     for (const stage of ledger.ENVIRONMENTS) eq(now(dir, stage).commit, base, "nothing left the baseline");
     return;
   }
-  if (mode === "queue") {
+  if (mode === "queue" || mode === "rehearse") {
     git(dir, "checkout", "-q", branch);
     const run = seal(dir);
     renameSync(join(dir, ".loki", "runs", run), join(place(dir).recordDir, "runs", run));
@@ -5054,6 +5278,7 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong", "queue"] as c
   if (engine) process.env["LOKI_APP_COMMAND"] = "bun serve.ts";
   port.stop(true);
   try {
+    if (mode === "rehearse") return await queuedRehearsal({ dir, kind, tip, branch, bare: forge.bare, adapter: forge.adapter, app: STAND_IN_APP_ID, forge: join(T, `delivery-forge-${mode}`) });
     if (mode === "queue") return await queuedMerge({ dir, kind, tip, branch, bare: forge.bare, adapter: forge.adapter, app: STAND_IN_APP_ID, pass });
     const answer = await pass("answered");
     eq(answer.waits, null, "the journey was proven on the checked-out tip");
@@ -9398,6 +9623,502 @@ await leg("Z4 a held build accepted later can be linked to an incident, and loki
     yes(back.out.includes("web production: no earlier healthy build is recorded to go back to"), back.out + back.err);
   } finally { process.chdir(was); }
 });
+
+await leg("Y1 a named approver takes back their own yes, and only theirs, through loki deploy from a source checkout", async () => {
+  const dir = mkRepo({ targets: [target({ approvers: ["Dana", "Lee"] })] }), commit = head(dir);
+  const cliRun = (by: string, ...more: string[]) => spawnSync(process.execPath, ["--no-install", "--no-env-file", src("cli.ts"), "deploy", "yes", "--target", "web", "--environment", "production", "--by", by, "--dir", dir, ...more], { encoding: "utf8", env: { PATH: process.env["PATH"]!, HOME } });
+  const counts = (): string | null => { const p = place(dir); return envs.yesLine(p.lines, p.policy.targets[0], "production", commit, false, p.policy.targets[0].approvers)?.by ?? null; };
+  const said_ = (by: string, ...more: string[]): void => { const r = cliRun(by, ...more); eq(r.status, 0, r.stdout + r.stderr); };
+  said_("Lee", "--commit", commit);
+  said_("Dana", "--commit", commit);
+  eq(counts(), "Dana", "the last yes");
+  said_("Dana", "--commit", commit, "--withdraw");
+  eq(counts(), "Lee", "Dana took back their own, Lee's stands");
+  said_("Lee", "--withdraw");
+  eq(counts(), null, "a withdrawal with no build takes back every one of theirs");
+  said_("Dana", "--commit", commit);
+  eq(counts(), "Dana", "a new yes after a withdrawal counts");
+  eq([cliRun("Sam", "--withdraw").status, counts()], [1, "Dana"], "a name that said no yes is told none was taken back");
+  eq(cliRun("Dana", "--commit", commit, "--withdraw", "--sha256", "0".repeat(64)).status !== 0, true, "a withdrawal takes no digest");
+});
+
+// The lab rollout: one image digest through three stages of a real local cluster (kind), each stage with its own service account, a change calendar, and the
+// faults a team meets. Only `bash tests/min/delivery.sh --lab` sets LOKI_LAB (it makes and removes the cluster, the registry and PostgreSQL). Cluster writes are
+// counted from the API server's own audit log, not from Loki's records. The builder key, the BuildKit metadata, GitHub (gh) and the trial monitor are stand-ins.
+if (process.env["LOKI_LAB"]) {
+  const lab = JSON.parse(readFileSync(process.env["LOKI_LAB"]!, "utf8")) as { cluster: string; registry: number; pg: number; pgPassword: string; kubectl: string; ports: Record<"preview" | "staging" | "production" | "edge", number> };
+  const { putSecret } = secrets;
+  const stock = `localhost:${lab.registry}/busybox:1.36`;
+  const STAGES = ["preview", "staging", "production"] as const;
+  const table: [string, string, string][] = [];
+  const measured = (check: string, value: string, n: string): void => void table.push([check, value, n]);
+  const sh = (argv: string[], input?: string): string => {
+    const r = spawnSync(argv[0]!, argv.slice(1), { encoding: "utf8", input, env: process.env, maxBuffer: 1 << 26 });
+    if (r.status !== 0) throw new Error(`${argv.slice(0, 6).join(" ")}: ${r.stderr || r.stdout}`);
+    return r.stdout.trim();
+  };
+  const K = (...args: string[]): string => sh([lab.kubectl, "--context", `kind-${lab.cluster}`, ...args]);
+  const apply = (o: object): string => sh([lab.kubectl, "--context", `kind-${lab.cluster}`, "apply", "-f", "-"], JSON.stringify(o));
+  const ns = (stage: string): string => `lab-${stage}`;
+  const free = () => { const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() }); const p = s.port; s.stop(true); return p; };
+
+  // namespaces, one deployer service account per stage, a bystander nobody owns
+  const role = (stage: string, name: string, resources: string[], verbs: string[]) => [
+    { apiVersion: "v1", kind: "ServiceAccount", metadata: { name, namespace: ns(stage) } },
+    { apiVersion: "rbac.authorization.k8s.io/v1", kind: "Role", metadata: { name, namespace: ns(stage) }, rules: [{ apiGroups: ["apps"], resources, verbs }] },
+    { apiVersion: "rbac.authorization.k8s.io/v1", kind: "RoleBinding", metadata: { name, namespace: ns(stage) }, roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name }, subjects: [{ kind: "ServiceAccount", name, namespace: ns(stage) }] },
+  ];
+  for (const stage of STAGES) {
+    apply({ apiVersion: "v1", kind: "Namespace", metadata: { name: ns(stage) } });
+    for (const o of [...role(stage, "loki-deployer", ["deployments"], ["get", "list", "watch", "patch"]), ...role(stage, "runner", ["deployments"], ["get", "list", "watch", "patch"]), ...role(stage, "mesh", ["deployments"], ["get", "patch"])]) apply(o);
+    for (const who of ["loki-deployer", "runner", "mesh"]) {
+      const context = who === "loki-deployer" ? ns(stage) : `${who}-${stage}`;
+      K("config", "set-credentials", context, `--token=${K("create", "token", who, "-n", ns(stage), "--duration=3h")}`);
+      K("config", "set-context", context, `--cluster=kind-${lab.cluster}`, `--user=${context}`, `--namespace=${ns(stage)}`);
+    }
+  }
+  const builder = generateKeyPairSync("ed25519"), builderKey = join(HOME, "lab-builder.pem");
+  writeFileSync(builderKey, builder.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
+  const image_signer = Buffer.from(builder.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex");
+  // named for the suite's cleanup as soon as it exists: a leg that fails later still has its images removed
+  const built = (ref: string): void => writeFileSync(join(T, "lab-images"), "\n" + ref, { flag: "a" });
+  /** Build the checked-out commit and push it; the digest is the registry's own. */
+  const build = (dir: string, name: string): { commit: string; ref: string; digest: string } => {
+    const commit = head(dir), ref = `localhost:${lab.registry}/${name}:${commit}`, meta = join(T, "build-meta.json");
+    sh(["docker", "build", "-q", "-t", ref, dir]);
+    built(ref);
+    sh(["docker", "push", "-q", ref]);
+    void meta;
+    const digest = (JSON.parse(sh(["docker", "image", "inspect", "-f", "{{json .RepoDigests}}", ref])) as string[]).find((d) => d.startsWith(ref.slice(0, ref.lastIndexOf(":"))))!.split("@")[1]!;
+    return { commit, ref, digest };
+  };
+  const appRepo = (name: string, production: object, first: Record<string, string>): string => {
+    const dir = join(T, `lab-${name}`);
+    mkdirSync(join(dir, ".loki"), { recursive: true });
+    git(dir, "init", "-q");
+    git(dir, "remote", "add", "origin", `https://github.com/example/${name}.git`);
+    put(dir, first, "first");
+    writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production }));
+    return dir;
+  };
+  const appFiles = (version: string, orderStatus: number): Record<string, string> => ({
+    "Dockerfile": `FROM ${stock}\nCOPY www /www\nRUN chmod +x /www/cgi-bin/order\nCMD ["httpd","-f","-p","8080","-h","/www"]\n`,
+    "www/health": `ok ${version}\n`,
+    "www/cgi-bin/order": `#!/bin/sh\nprintf 'Status: ${orderStatus} X\\r\\nContent-Type: text/plain\\r\\n\\r\\n${version}\\n'\n`,
+  });
+  const sealed = (dir: string): string => JSON.parse(readFileSync(join(dir, ".loki", "runs", seal(dir), "receipt.json"), "utf8")).receipt_sha256;
+  /** The product's own command, as a person types it: a separate process, no agent session. */
+  const env = (extra: Record<string, string> = {}): Record<string, string> => ({
+    PATH: process.env["PATH"]!, HOME, TMPDIR: T, LOKI_JUDGE: "off", LOKI_NO_BROWSER: "1", DO_NOT_TRACK: "1", LOKI_TELEMETRY_DISABLED: "true",
+    LOKI_DEPLOY_HEALTH_ATTEMPTS: "5", LOKI_DEPLOY_HEALTH_INTERVAL: "1", NODE_EXTRA_CA_CERTS: join(T, "lab-ca.pem"), ...extra,
+  });
+  const loki = (dir: string, argv: string[], extra: Record<string, string> = {}) => {
+    const p = Bun.spawn([process.execPath, "--no-install", "--no-env-file", src("cli.ts"), "deploy", ...argv, "--dir", dir], { env: env(extra), stdout: "pipe", stderr: "pipe" });
+    const done = (async () => { const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]); return { code: await p.exited, text: out + err }; })();
+    return { p, done };
+  };
+  const run = (dir: string, argv: string[], extra: Record<string, string> = {}) => loki(dir, argv, extra).done;
+  const ran = async (dir: string, argv: string[], extra: Record<string, string> = {}): Promise<string> => {
+    const r = await run(dir, argv, extra);
+    if (r.code !== 0) throw new Error(`loki deploy ${argv.join(" ")}: exit ${r.code}: ${r.text.replaceAll("\n", " | ").slice(-500)}`);
+    return r.text;
+  };
+  const refusedWith = async (dir: string, argv: string[], part: string, extra: Record<string, string> = {}): Promise<void> => {
+    const r = await run(dir, argv, extra);
+    yes(r.code !== 0 && r.text.includes(part), `expected a refusal saying "${part}": exit ${r.code}: ${r.text.replaceAll("\n", " | ").slice(-500)}`);
+  };
+
+  // what the API server itself saw
+  const writes = (stage: string, who = "loki-deployer"): number => sh(["docker", "exec", `${lab.cluster}-control-plane`, "cat", "/var/log/kubernetes/audit.log"])
+    .split("\n").filter(Boolean).map((l) => JSON.parse(l))
+    .filter((e) => e.stage === "ResponseComplete" && e.user?.username === `system:serviceaccount:${ns(stage)}:${who}` && e.verb !== "get" && e.verb !== "list" && e.verb !== "watch" && e.verb !== "create" && e.responseStatus?.code < 300).length;
+  const attempted = (stage: string): number => sh(["docker", "exec", `${lab.cluster}-control-plane`, "cat", "/var/log/kubernetes/audit.log"])
+    .split("\n").filter(Boolean).map((l) => JSON.parse(l))
+    .filter((e) => e.stage === "ResponseComplete" && e.user?.username === `system:serviceaccount:${ns(stage)}:loki-deployer` && e.verb === "patch").length;
+  const inventory = (): Record<string, string> => Object.fromEntries((JSON.parse(K("get", "deployments,services,configmaps,serviceaccounts,roles,rolebindings", "-A", "-o", "json")).items as any[])
+    .filter((o) => o.metadata.namespace.startsWith("lab-")).map((o) => [`${o.metadata.namespace}/${o.kind}/${o.metadata.name}`, JSON.stringify([o.metadata.uid, o.spec ?? o.data ?? o.rules ?? null, o.metadata.labels ?? null])]));
+  const deploymentOf = (stage: string, name = "web") => JSON.parse(K("get", "deployment", name, "-n", ns(stage), "-o", "json"));
+  const containerImage = (stage: string, container: string, name = "web"): string => deploymentOf(stage, name).spec.template.spec.containers.find((c: any) => c.name === container).image;
+  const serves = async (port: number, path = "/health"): Promise<string> => (await fetch(`http://127.0.0.1:${port}${path}`, { headers: { connection: "close" }, keepalive: false })).text();
+
+  // ---- the web application: the kubernetes provider, a signed image, a database ----
+  const window = (from: string, to: string) => [{ start: from, end: to }];
+  const OPEN = window("2000-01-01T00:00:00Z", "2099-01-01T00:00:00Z"), SHUT = window("2000-01-01T00:00:00Z", "2000-01-02T00:00:00Z");
+  const webTarget = (change_windows = OPEN) => ({ name: "web", environments: [...STAGES], provider: "kubernetes", approvers: ["Dana"], change_windows,
+    database: { provider: "postgres" }, health_path: "/health",
+    url: Object.fromEntries(STAGES.map((s) => [s, `http://127.0.0.1:${lab.ports[s]}`])),
+    kubernetes: { namespace: "lab-{environment}", deployment: "web", container: "web", context: "lab-{environment}", image: `localhost:${lab.registry}/web:{commit}`, image_signer, rollout_s: 120 } });
+  const web = appRepo("web", { targets: [webTarget()], approvers: [{ name: "Dana" }] },
+    { ...appFiles("v1", 200), "migrations/001_orders.sql": "-- up\nCREATE TABLE orders (id int primary key, total int);\n-- down\nDROP TABLE orders;\n" });
+  const window_ = (change_windows: typeof OPEN) => writeFileSync(join(web, ".loki", "policies.json"), JSON.stringify({ production: { targets: [webTarget(change_windows)], approvers: [{ name: "Dana" }] } }));
+  const release = async (dir: string, name: string, target: string) => {
+    const b = build(dir, name), receipt = sealed(dir), metadata = join(T, `meta-${b.commit.slice(0, 8)}.json`), statement = metadata.replace("meta-", "signed-");
+    const origin = `https://github.com/example/${name}.git`;
+    writeFileSync(metadata, JSON.stringify({ "image.name": b.ref, "containerimage.digest": b.digest, "containerimage.descriptor": { digest: b.digest },
+      "buildx.build.provenance": { invocation: { configSource: { uri: `${origin}#${b.commit}`, digest: { sha1: b.commit } } } } }));
+    const signed = await run(dir, ["image", "sign", metadata, "--target", target, "--commit", b.commit, "--sha256", receipt], { LOKI_RECEIPT_SIGNING_KEY_FILE: builderKey });
+    yes(signed.code === 0, "image sign: " + signed.text);
+    writeFileSync(statement, signed.text.slice(signed.text.indexOf("{")));
+    await ran(dir, ["image", "import", statement, "--target", target, "--commit", b.commit]);
+    return b;
+  };
+  const say = (dir: string, stage: string, commit: string | null, target = "web", more: string[] = []) =>
+    ran(dir, ["yes", "--target", target, "--environment", stage, "--by", "Dana", ...(commit ? ["--commit", commit] : []), ...more]);
+  const to = (stage: string, commit: string, target = "web") => ["to", stage, "--target", target, "--commit", commit];
+  /** The named person answers the holds of a build, one class at a time. */
+  const answer = async (dir: string, commit: string, ...classes: string[]): Promise<void> => { for (const c of classes) await ran(dir, ["approve", c, "--commit", commit, "--by", "Dana"]); };
+  const latest = (dir: string, stage: string, target = "web") => ledger.standings(place(dir).lines).find((s: any) => s.environment === stage && s.target === target);
+  const psql = (db: string, sql: string): string => sh(["docker", "exec", `${lab.cluster}-pg`, "psql", "-U", "postgres", "-d", db, "-At", "-c", sql]);
+  const dbOf = (stage: string): string => String(envs.databaseLine(place(web).lines, "web", stage)!.data["id"]);
+  const columns = (stage: string): string => psql(dbOf(stage), "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_name='orders'");
+  const rows = (stage: string): string => psql(dbOf(stage), "select id, total from orders order by id");
+  const rollback = async (dir: string, stage: string, more: Record<string, string> = {}) =>
+    run(dir, ["rollback", "--target", "web", "--environment", stage, "--by", "Dana", "--reason", "rehearsal", "--expected-deploy", latest(dir, stage).deploy], more);
+
+  // a kubectl in front of the real one: a leg drops a hook there to act between two of the product's own calls
+  writeFileSync(join(STUB, "kubectl"), `#!/usr/bin/env bash
+hook="$HOME/kubectl.hook"
+[ -f "$hook" ] && . "$hook"
+exec ${lab.kubectl} "$@"
+`);
+  chmodSync(join(STUB, "kubectl"), 0o755);
+  const hook = (body: string): void => writeFileSync(join(HOME, "kubectl.hook"), body);
+  const unhook = (): void => rmSync(join(HOME, "kubectl.hook"), { force: true });
+
+  const seed = (stage: string): void => void apply({ apiVersion: "v1", kind: "List", items: [
+    { apiVersion: "apps/v1", kind: "Deployment", metadata: { name: "web", namespace: ns(stage) }, spec: { replicas: 2, selector: { matchLabels: { app: "web" } }, template: { metadata: { labels: { app: "web" } }, spec: { terminationGracePeriodSeconds: 1, containers: [
+      { name: "proxy", image: stock, command: ["sleep", "1000000"] },
+      { name: "web", image: base, ports: [{ containerPort: 8080 }], readinessProbe: { tcpSocket: { port: 8080 }, periodSeconds: 1 } }] } } } },
+    { apiVersion: "v1", kind: "Service", metadata: { name: "web", namespace: ns(stage) }, spec: { type: "NodePort", selector: { app: "web" }, ports: [{ port: 8080, nodePort: { preview: 30081, staging: 30082, production: 30083 }[stage as "preview"] }] } },
+    { apiVersion: "v1", kind: "ConfigMap", metadata: { name: "bystander", namespace: ns(stage) }, data: { owner: "somebody else" } },
+  ] });
+  // what runs before Loki ever deploys: an image of the same shape, built here
+  const base = (() => {
+    const dir = join(T, "lab-base");
+    for (const [p, text] of Object.entries(appFiles("v0", 200))) { mkdirSync(join(dir, p, ".."), { recursive: true }); writeFileSync(join(dir, p), text); }
+    const ref = `localhost:${lab.registry}/base:v0`;
+    sh(["docker", "build", "-q", "-t", ref, dir]);
+    built(ref);
+    sh(["docker", "push", "-q", ref]);
+    return ref;
+  })();
+  for (const stage of STAGES) seed(stage);
+  for (const stage of STAGES) K("rollout", "status", "deployment/web", "-n", ns(stage), "--timeout=120s");
+
+  let v1!: { commit: string; ref: string; digest: string }, v2!: typeof v1;
+  await leg("LAB1 each stage has a deployer of its own that can write no other stage", async () => {
+    let denied = 0, allowed = 0;
+    for (const from of STAGES) for (const at of STAGES) {
+      const r = spawnSync(lab.kubectl, ["--context", ns(from), "auth", "can-i", "patch", "deployments", "-n", ns(at)], { encoding: "utf8", env: process.env });
+      if (from === at) { yes(r.stdout.trim() === "yes", `${from} cannot write its own stage`); allowed++; }
+      else { yes(r.stdout.trim() === "no", `${from} can write ${at}`); denied++; }
+    }
+    measured("stage accounts: own stage writable / other stages refused", `${allowed}/${allowed}, ${denied}/${denied}`, "9 pairs");
+  });
+  await leg("LAB2 one image digest goes through preview, staging and production", async () => {
+    v1 = await release(web, "web", "web");
+    await answer(web, v1.commit, "production-data", "infrastructure");
+    for (const stage of STAGES) {
+      putSecret({ recordDir: place(web).recordDir, target: "web", environment: stage }, { name: "POSTGRES_ADMIN_URL", value: `postgres://postgres:${lab.pgPassword}@127.0.0.1:${lab.pg}/postgres`, steps: ["migrations"], by: "Dana", lifetime_s: 3600 }, env());
+      await say(web, stage, null);
+      await ran(web, ["database", "create", "--target", "web", "--environment", stage, "--by", "Dana"]);
+    }
+    for (const stage of STAGES) {
+      await say(web, stage, v1.commit);
+      await ran(web, to(stage, v1.commit));
+      yes((await serves(lab.ports[stage])).startsWith("ok v1"), stage + " does not serve v1");
+    }
+    const running = STAGES.map((stage) => (JSON.parse(K("get", "pods", "-n", ns(stage), "-l", "app=web", "-o", "json")).items as any[])
+      .filter((p) => !p.metadata.deletionTimestamp).map((p) => String(p.status.containerStatuses.find((c: any) => c.name === "web").imageID).split("@")[1]));
+    const digests = new Set(running.flat());
+    eq([...digests], [v1.digest], "pods run one digest, the signed one");
+    eq(STAGES.map((s) => containerImage(s, "web")), STAGES.map(() => `${v1.ref}@${v1.digest}`), "every stage is pinned by digest");
+    measured("one image digest, read from the running pods", `${digests.size} digest in ${running.flat().length} pods of 3 stages`, "3 stages");
+    psql(dbOf("production"), "insert into orders values (1,10),(2,20),(3,30)");
+    v2 = await (async () => {
+      put(web, { ...appFiles("v2", 200), "migrations/002_note.sql": "-- up\nALTER TABLE orders ADD COLUMN note text;\n-- down\nALTER TABLE orders DROP COLUMN note;\n" }, "second");
+      return release(web, "web", "web");
+    })();
+    await answer(web, v2.commit, "production-data");
+    for (const stage of ["preview", "staging"] as const) { await say(web, stage, v2.commit); await ran(web, to(stage, v2.commit)); }
+  });
+  await leg("LAB3 a closed change calendar holds production", async () => {
+    window_(SHUT);
+    await say(web, "production", v2.commit);
+    const before = attempted("production"), schema = columns("production");
+    await refusedWith(web, to("production", v2.commit), "outside its change windows");
+    eq([attempted("production") - before, columns("production"), containerImage("production", "web")], [0, schema, `${v1.ref}@${v1.digest}`], "nothing was written");
+    window_(OPEN);
+    measured("change calendar closed: production writes (audit log / schema)", "0 patches, schema unchanged", "1 attempt");
+  });
+  await leg("LAB4 a withdrawn yes opens nothing, before a move and during one", async () => {
+    await say(web, "production", v2.commit);
+    await say(web, "production", v2.commit, "web", ["--withdraw"]);
+    let before = attempted("production");
+    await refusedWith(web, to("production", v2.commit), "A service owner must approve this build for web in production");
+    eq(attempted("production") - before, 0, "a withdrawn yes sent a patch");
+    // and during a move: the approver withdraws while the product reads the Deployment, after the move was admitted
+    await say(web, "production", v2.commit);
+    hook(`if [[ "$*" == *"--context lab-production"*"get deployment"* ]] && [ -f "$HOME/armed" ] && grep '"end":"started"' ${ledger.shipFile(place(web).recordDir)} | grep '"environment":"production"' | grep -q ${v2.commit}; then
+  rm "$HOME/armed"; ${process.execPath} --no-install --no-env-file ${src("cli.ts")} deploy yes --target web --environment production --commit ${v2.commit} --by Dana --withdraw --dir ${web} >"$HOME/withdraw.log" 2>&1
+fi
+`);
+    before = attempted("production");
+    writeFileSync(join(HOME, "armed"), "");
+    const r = await run(web, to("production", v2.commit));
+    unhook();
+    yes(existsSync(join(HOME, "withdraw.log")) && readFileSync(join(HOME, "withdraw.log"), "utf8").includes("withdrew"), "the withdrawal did not run during the move");
+    yes(r.code !== 0, "the move went through after its approver withdrew: " + r.text);
+    eq([attempted("production") - before, containerImage("production", "web"), columns("production")], [0, `${v1.ref}@${v1.digest}`, "id,total"], "a yes withdrawn during the move reached the cluster or the data");
+    measured("approval withdrawn (before / during the move): production patches", "0 / 0", "2 attempts");
+    await say(web, "production", v2.commit);
+  });
+  await leg("LAB5 a rollback never touches a sidecar another controller changed, and restores what it does own, checked", async () => {
+    await say(web, "production", v2.commit);
+    await ran(web, to("production", v2.commit));
+    eq([containerImage("production", "web"), columns("production")], [`${v2.ref}@${v2.digest}`, "id,total,note"], "v2 is in production with its schema");
+    K("--context", "mesh-production", "set", "image", "deployment/web", `proxy=${stock}.1`);
+    K("rollout", "status", "deployment/web", "-n", ns("production"), "--timeout=120s");
+    const tried = attempted("production"), held = inventory();
+    const refused = await rollback(web, "production");
+    yes(refused.code !== 0, "rolled back over another controller's change: " + refused.text);
+    eq([attempted("production") - tried, columns("production")], [0, "id,total,note"], "a refused rollback wrote");
+    eq(inventory(), held, "a refused rollback changed an object");
+    measured("rollback after a sidecar change: patches, objects changed", `0 patches, 0 of ${Object.keys(held).length} objects`, "1 attempt");
+    K("set", "image", "-n", ns("production"), "deployment/web", `proxy=${stock}`);
+    K("rollout", "status", "deployment/web", "-n", ns("production"), "--timeout=120s");
+    const before = inventory(), sent = attempted("production");
+    const back = await rollback(web, "production");
+    yes(back.code === 0, "rollback: " + back.text);
+    const after_ = inventory();
+    const changed = Object.keys({ ...before, ...after_ }).filter((k) => before[k] !== after_[k]);
+    eq(changed, ["lab-production/Deployment/web"], "objects changed by the rollback");
+    const was = JSON.parse(before[changed[0]!]!)[1], now_ = JSON.parse(after_[changed[0]!]!)[1];
+    const tags = (s: any) => { const t = { ...s.template.metadata.annotations }; delete t["autonomi.dev/deployment-id"]; delete t["autonomi.dev/deployment-uid"]; return t; };
+    const strip = (s: any) => ({ ...s, template: { ...s.template, metadata: { ...s.template.metadata, annotations: tags(s) }, spec: { ...s.template.spec, containers: s.template.spec.containers.map((c: any) => c.name === "web" ? { ...c, image: "" } : c) } } });
+    eq(strip(now_), strip(was), "the rollback changed more than the image and Loki's own two annotations");
+    K("rollout", "status", "deployment/web", "-n", ns("production"), "--timeout=120s");
+    eq([attempted("production") - sent, containerImage("production", "web"), (await serves(lab.ports.production)).trim(), columns("production"), rows("production")],
+      [1, `${v1.ref}@${v1.digest}`, "ok v1", "id,total", "1|10\n2|20\n3|30"], "restore");
+    measured("rollback: patches, objects changed", `1 patch, 1 of ${Object.keys(before).length} objects`, "1 rollback");
+    measured("restore checked: image digest, served version, schema, rows", "v1 digest, v1, column gone, 3 of 3 rows", "1 rollback");
+  });
+  /** The other controller changes the sidecar after Loki read the Deployment and before its patch arrives. */
+  const meddle = async (stage: "staging" | "production", commit: string) => {
+    hook(`if [[ "$*" == *"--context lab-${stage}"*" patch "* ]]; then
+  ${lab.kubectl} --context mesh-${stage} set image deployment/web proxy=${stock}.1 >"$HOME/mesh.log" 2>&1
+fi
+`);
+    const r = await run(web, to(stage, commit));
+    unhook();
+    yes(r.code !== 0, "the move claims success over a competing change: " + r.text);
+    return r;
+  };
+  const meshDone = (stage: string): void => {
+    K("rollout", "status", "deployment/web", "-n", ns(stage), "--timeout=120s");
+    K("set", "image", "-n", ns(stage), "deployment/web", `proxy=${stock}`);
+    K("rollout", "status", "deployment/web", "-n", ns(stage), "--timeout=120s");
+  };
+  /** A further build, taken as far as a yes for production. */
+  const ready = async (version: string, more: Record<string, string> = {}) => {
+    put(web, { ...appFiles(version, 200), ...more }, version);
+    const b = await release(web, "web", "web");
+    if (Object.keys(more).length) await answer(web, b.commit, "production-data");
+    for (const stage of ["preview", "staging"] as const) { await say(web, stage, b.commit); await ran(web, to(stage, b.commit)); }
+    await say(web, "production", b.commit);
+    return b;
+  };
+  await leg("LAB6 a change by another controller between the read and the write stops the write, and the same command works once it is undone", async () => {
+    await say(web, "production", v2.commit);
+    await ran(web, to("production", v2.commit)); // production has the schema again, so the next build brings none
+    const v3 = await ready("v3"), before = writes("production"), tried = attempted("production");
+    await meddle("production", v3.commit);
+    eq([writes("production") - before, attempted("production") - tried, containerImage("production", "web"), containerImage("production", "proxy")],
+      [0, 1, `${v2.ref}@${v2.digest}`, `${stock}.1`], "the guarded patch must be refused by the API server");
+    measured("sidecar changed between read and write: patches accepted by the API server", "0 of 1 sent", "1 attempt");
+    meshDone("production");
+    await ran(web, to("production", v3.commit));
+    eq([attempted("production") - tried, containerImage("production", "web")], [2, `${v3.ref}@${v3.digest}`], "the retry goes in once");
+    measured("after the other change is undone, the same command", "accepted, 1 patch", "1 retry");
+  });
+  await leg("LAB7 an interrupted rollout is not dispatched again by itself", async () => {
+    const v3 = await ready("v4");
+    hook(`if [[ "$*" == *"--context lab-production"*"rollout status"* ]]; then echo $$ > "$HOME/waiting"; exec sleep 600; fi
+`);
+    const sent = attempted("production");
+    const move = loki(web, to("production", v3.commit));
+    for (let i = 0; i < 600 && !existsSync(join(HOME, "waiting")); i++) await Bun.sleep(200);
+    yes(existsSync(join(HOME, "waiting")), "the rollout never reached its wait");
+    move.p.kill(9);
+    process.kill(Number(readFileSync(join(HOME, "waiting"), "utf8").trim()), "SIGKILL");
+    await move.done;
+    unhook();
+    eq(attempted("production") - sent, 1, "one patch before the interruption");
+    K("rollout", "status", "deployment/web", "-n", ns("production"), "--timeout=120s");
+    // what an operator sees and does next, with no new decision: look, and ask for a rollback of the unfinished move
+    const open = latest(web, "production").deploy;
+    await ran(web, ["environments", "--target", "web"]);
+    await ran(web, ["history"]);
+    const back = await rollback(web, "production");
+    yes(back.code !== 0 && back.text.includes("was interrupted"), "an unfinished move was rolled back by its ID: " + back.text);
+    eq([attempted("production") - sent, latest(web, "production").deploy], [1, open], "looking or a refused rollback dispatched");
+    measured("rollout process killed after its patch: patches, after history, list and rollback", "1 patch, no second", "1 interruption");
+    // the documented way on: the person runs the same command again, under the same yes
+    const again = await run(web, to("production", v3.commit));
+    eq([again.code, attempted("production") - sent], [0, 2], "a person's rerun sends exactly one more patch");
+    measured("the same command run again by a person after the interruption", "accepted, 1 more patch (same digest)", "1 rerun");
+    eq(containerImage("production", "web"), `${v3.ref}@${v3.digest}`, "the build in production");
+  });
+
+  await leg("LAB10 a refused write of a build with a schema change holds the environment", async () => {
+    put(web, { ...appFiles("v5", 200), "migrations/003_paid.sql": "-- up\nALTER TABLE orders ADD COLUMN paid boolean;\n-- down\nALTER TABLE orders DROP COLUMN paid;\n" }, "v5");
+    const v5 = await release(web, "web", "web");
+    await answer(web, v5.commit, "production-data");
+    await say(web, "preview", v5.commit); await ran(web, to("preview", v5.commit));
+    await say(web, "staging", v5.commit);
+    const before = writes("staging"), tried = attempted("staging"), image = containerImage("staging", "web"), schema = columns("staging");
+    await meddle("staging", v5.commit);
+    meshDone("staging");
+    eq([writes("staging") - before, attempted("staging") - tried, containerImage("staging", "web")], [0, 1, image], "one patch sent and refused");
+    const next = await run(web, to("staging", v5.commit));
+    yes(next.code !== 0 && next.text.includes("The active deployment could not be confirmed"), "the held environment: " + next.text);
+    eq([schema.includes("paid"), columns("staging")], [false, `${schema},paid`], "the schema stays migrated");
+    measured("same, build with a schema change: patches accepted / schema / next deploy", "0 / left migrated / refused", "1 attempt");
+  });
+
+  // ---- the trial: a pipeline that can send a share to a new build. gh is a stand-in that runs the workflow against the cluster with the stage's runner account ----
+  const edgeFiles = (version: string, orderStatus: number) => appFiles(version, orderStatus);
+  const httpsPort = free();
+  sh(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=lab", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", join(T, "lab-ca.key"), "-out", join(T, "lab-ca.pem")]);
+  const edge = appRepo("edge", {}, edgeFiles("e1", 200));
+  writeFileSync(join(edge, ".loki", "policies.json"), JSON.stringify({ production: { approvers: [{ name: "Dana" }], targets: [{ name: "edge", environments: [...STAGES], provider: "pipeline", approvers: ["Dana"], change_windows: OPEN,
+    exposure: { limit_percent: 20, window_s: 5 }, health_path: "/health", url: { preview: `https://127.0.0.1:${httpsPort}/preview`, staging: `https://127.0.0.1:${httpsPort}/staging`, production: `https://127.0.0.1:${httpsPort}` }, pipeline: { workflow: "deploy.yml", repo: "example/edge", poll_s: 1, watch_s: 300 } }] } }));
+  const builds = new Map<string, string>(); // commit -> ref@digest, what the company's workflow looks up
+  const edgeBuild = (): string => { const b = build(edge, "edge"); builds.set(b.commit, `${b.ref}@${b.digest}`); writeFileSync(join(HOME, `image-${b.commit}`), `${b.ref}@${b.digest}`); sealed(edge); return b.commit; };
+  const edgeDeployment = (stage: string, name: string, replicas: number) => ({ apiVersion: "apps/v1", kind: "Deployment", metadata: { name, namespace: ns(stage) }, spec: { replicas, selector: { matchLabels: { app: "edge", track: name } }, template: { metadata: { labels: { app: "edge", track: name } }, spec: { terminationGracePeriodSeconds: 1, containers: [{ name: "web", image: base, readinessProbe: { tcpSocket: { port: 8080 }, periodSeconds: 1 } }] } } } });
+  for (const stage of STAGES) apply(edgeDeployment(stage, "edge", stage === "production" ? 10 : 1));
+  apply(edgeDeployment("production", "edge-canary", 0));
+  apply({ apiVersion: "v1", kind: "Service", metadata: { name: "edge", namespace: ns("production") }, spec: { type: "NodePort", selector: { app: "edge" }, ports: [{ port: 8080, nodePort: 30090 }] } });
+  writeFileSync(join(STUB, "gh"), `#!/usr/bin/env bash
+case "$1 $2" in
+  "workflow run")
+    for a in "$@"; do case "$a" in environment=*|commit=*|action=*|loki_id=*|limit_percent=*) printf -v "\${a%%=*}" '%s' "\${a#*=}" ;; esac; done
+    echo "$action $environment $commit $loki_id" >> "$HOME/dispatch.log"
+    printf '%s %s %s' "$loki_id" "$action" "$environment" > "$HOME/last.run"
+    k() { ${lab.kubectl} --context "runner-$environment" "$@"; }
+    image=$(cat "$HOME/image-$commit")
+    if [ "$action" = limit ]; then
+      n=$((10 * limit_percent / 200)) # half the limit: requests land on pods at random, so a canary sized at the limit would read over it half the time
+      k set image deployment/edge-canary web="$image" && k scale deployment/edge-canary --replicas=$n && k scale deployment/edge --replicas=$((10 - n)) &&
+      k rollout status deployment/edge-canary --timeout=120s && k rollout status deployment/edge --timeout=120s
+    else
+      k set image deployment/edge web="$image" && k rollout status deployment/edge --timeout=120s
+      if [ "$environment" = production ]; then k scale deployment/edge --replicas=10 && k scale deployment/edge-canary --replicas=0 && k rollout status deployment/edge --timeout=120s; fi
+    fi >>"$HOME/workflow.log" 2>&1
+    echo $? > "$HOME/last.code" ;;
+  "run list")
+    read -r id action environment < "$HOME/last.run"
+    status=completed; [ -f "$HOME/hold.run" ] && status=in_progress
+    conclusion=success; [ "$(cat "$HOME/last.code")" = 0 ] || conclusion=failure
+    printf '[{"databaseId":%s,"status":"%s","conclusion":"%s","displayTitle":"%s %s %s","url":"https://github.com/example/edge/actions/runs/1"}]' "$(wc -l < "$HOME/dispatch.log")" "$status" "$conclusion" "$action" "$environment" "$id" ;;
+esac
+`);
+  chmodSync(join(STUB, "gh"), 0o755);
+  // the runner accounts also scale, which the Loki deployer of a stage may not
+  for (const stage of STAGES) apply({ apiVersion: "rbac.authorization.k8s.io/v1", kind: "Role", metadata: { name: "runner", namespace: ns(stage) }, rules: [{ apiGroups: ["apps"], resources: ["deployments", "deployments/scale"], verbs: ["get", "list", "watch", "patch", "update"] }] });
+  const shares: number[] = [];
+  const samples = async (n: number): Promise<{ version: string; status: number }[]> => {
+    const out: { version: string; status: number }[] = [];
+    for (let i = 0; i < n; i++) {
+      const r = await fetch(`http://127.0.0.1:${lab.ports.edge}/cgi-bin/order`, { headers: { connection: "close" }, keepalive: false });
+      out.push({ version: (await r.text()).trim(), status: r.status });
+    }
+    return out;
+  };
+  let candidateVersion = "", candidateCommit = "", priorCommit = "", canaryPods = 0;
+  const monitor = Bun.serve({ port: httpsPort, hostname: "127.0.0.1", tls: { key: readFileSync(join(T, "lab-ca.key"), "utf8"), cert: readFileSync(join(T, "lab-ca.pem"), "utf8") }, idleTimeout: 120,
+    async fetch(req) {
+      const u = new URL(req.url);
+      const early = /^\/(preview|staging)\//.exec(u.pathname)?.[1]; // those stages have no service: their readiness is read from the cluster
+      if (early) return new Response("", { status: deploymentOf(early, "edge").status.readyReplicas > 0 ? 200 : 503 });
+      if (u.pathname !== "/trial") return new Response(await serves(lab.ports.edge));
+      canaryPods = deploymentOf("production", "edge-canary").status.readyReplicas ?? 0;
+      const got = await samples(400), trial = got.filter((x) => x.version === candidateVersion), control = got.filter((x) => x.version !== candidateVersion);
+      shares.push(trial.length / got.length);
+      const q = u.searchParams, sample = (commit: string, list: typeof got) => ({ commit, http: 200, orders: list.length, failed: list.filter((x) => x.status !== 200).length, start: q.get("start"), end: q.get("end") });
+      return Response.json({ target: "edge", preview: `https://127.0.0.1:${httpsPort}`, production: true, trial: sample(candidateCommit, trial), control: sample(priorCommit, control) });
+    } });
+  for (const stage of STAGES) putSecret({ recordDir: place(edge).recordDir, target: "edge", environment: stage }, { name: "PIPELINE_TOKEN", value: "lab-stand-in-token-not-a-secret", steps: ["deploy"], by: "Dana", lifetime_s: 3600 }, env());
+  const dispatches = (action: string, stage: string, commit: string): number => existsSync(join(HOME, "dispatch.log")) ? readFileSync(join(HOME, "dispatch.log"), "utf8").split("\n").filter((l) => l.startsWith(`${action} ${stage} ${commit} `)).length : 0;
+  const cohort = (prior: string): Record<string, string> => ({ LOKI_CANARY_COHORT: JSON.stringify({ target: "edge", url: `https://127.0.0.1:${httpsPort}/trial`, prior, min_orders: 10, window_s: 5, max_exposure_bps: 2000, max_increase_bps: 100 }) });
+  const through = async (commit: string, extra: Record<string, string> = {}) => {
+    for (const stage of ["preview", "staging"] as const) { await say(edge, stage, commit, "edge"); await ran(edge, to(stage, commit, "edge"), extra); }
+    await say(edge, "production", commit, "edge");
+  };
+
+  await leg("LAB8 a failed trial stays inside the declared share and is never released to everyone", async () => {
+    priorCommit = edgeBuild();
+    await answer(edge, priorCommit, "infrastructure");
+    for (const stage of ["preview", "staging"] as const) { await say(edge, stage, priorCommit, "edge"); await ran(edge, to(stage, priorCommit, "edge")); }
+    // the first build has nothing to be compared with, so the exposure rule holds it: it goes to production in the company's own workflow and is confirmed there
+    await say(edge, "production", priorCommit, "edge");
+    await refusedWith(edge, to("production", priorCommit, "edge"), "Nothing is moved to production", cohort(priorCommit));
+    eq(dispatches("deploy", "production", priorCommit), 0, "dispatched with nothing to compare with");
+    const plain = join(edge, ".loki", "policies.json"), policy = readFileSync(plain, "utf8");
+    const noLimit = JSON.parse(policy); delete noLimit.production.targets[0].exposure;
+    writeFileSync(plain, JSON.stringify(noLimit));
+    await through(priorCommit);
+    await ran(edge, to("production", priorCommit, "edge"));
+    writeFileSync(plain, policy);
+    // a good build first: it passes its trial and goes to everyone under the limit
+    put(edge, edgeFiles("e2", 200), "second");
+    candidateCommit = edgeBuild(); candidateVersion = "e2";
+    await through(candidateCommit, cohort(priorCommit));
+    await answer(edge, candidateCommit, "infrastructure");
+    await ran(edge, to("production", candidateCommit, "edge"), cohort(priorCommit));
+    eq([dispatches("limit", "production", candidateCommit), dispatches("deploy", "production", candidateCommit)], [1, 1], "a passing trial releases once");
+    priorCommit = candidateCommit;
+    // then a bad one
+    put(edge, edgeFiles("e3", 500), "third");
+    candidateCommit = edgeBuild(); candidateVersion = "e3";
+    await through(candidateCommit, cohort(priorCommit));
+    shares.length = 0;
+    const r = await run(edge, to("production", candidateCommit, "edge"), cohort(priorCommit));
+    yes(r.code !== 0 && r.text.includes("Not released to everyone. Trial failed order rate exceeds"), "the failed trial was not held for its errors: " + r.text.slice(-600));
+    eq([dispatches("limit", "production", candidateCommit), dispatches("deploy", "production", candidateCommit)], [1, 0], "one limited run, no full release");
+    const got = await samples(400);
+    shares.push(got.filter((x) => x.version === candidateVersion).length / got.length);
+    yes(canaryPods === 1 && shares.every((s) => s <= 0.2), `candidate share over the limit: pods ${canaryPods}, shares ${shares}`);
+    eq(containerImage("production", "web", "edge"), builds.get(priorCommit), "the stable Deployment keeps the prior build");
+    const again = await run(edge, to("production", candidateCommit, "edge"), cohort(priorCommit));
+    eq([dispatches("limit", "production", candidateCommit), dispatches("deploy", "production", candidateCommit)], [1, 0], "a rerun dispatched again: " + again.text.slice(-400));
+    measured("failed trial: limited runs / full releases dispatched, rerun included", "1 / 0", "1 trial, 1 rerun");
+    measured("failed trial: pods (split set by the stand-in workflow) and share of requests (limit 20%)", `${canaryPods} of 10 pods; ${shares.map((s) => (s * 100).toFixed(1) + "%").join(", ")}`, `${shares.length} x 400 requests`);
+    const back = await run(edge, ["rollback", "--target", "edge", "--environment", "production", "--by", "Dana", "--reason", "trial failed", "--expected-deploy", latest(edge, "production", "edge").deploy], cohort(priorCommit));
+    const left = (await samples(200)).filter((x) => x.version === candidateVersion).length;
+    eq([left, containerImage("production", "web", "edge")], [0, builds.get(priorCommit)], "taken back: " + back.text.slice(-500));
+    measured("failed trial taken back: requests still answered by the new build", `${left} (command exit ${back.code})`, "200 requests");
+  });
+  await leg("LAB9 an interrupted workflow is not dispatched a second time", async () => {
+    put(edge, edgeFiles("e4", 200), "fourth");
+    const commit = edgeBuild();
+    await say(edge, "preview", commit, "edge");
+    writeFileSync(join(HOME, "hold.run"), "");
+    const move = loki(edge, to("preview", commit, "edge"));
+    for (let i = 0; i < 600 && !(dispatches("deploy", "preview", commit) && existsSync(join(HOME, "last.code"))); i++) await Bun.sleep(200);
+    await Bun.sleep(1500);
+    move.p.kill(9);
+    await move.done;
+    await refusedWith(edge, to("preview", commit, "edge"), "before another dispatch");
+    rmSync(join(HOME, "hold.run"));
+    await refusedWith(edge, to("preview", commit, "edge"), "before another dispatch");
+    eq(dispatches("deploy", "preview", commit), 1, "dispatched again");
+    measured("workflow interrupted: dispatches after 2 reruns", "1 dispatch, 2 refusals", "1 interruption");
+  });
+  monitor.stop(true);
+  unhook();
+  console.log("\n| measured in our own rehearsal (kind, one machine, not a customer's) | result | n |\n|---|---|---|\n" + table.map((r) => `| ${r.join(" | ")} |`).join("\n") + "\n");
+}
 
 server.stop(true);
 __setJudgeCallForTests(null);

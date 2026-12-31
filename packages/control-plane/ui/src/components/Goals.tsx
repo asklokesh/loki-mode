@@ -1063,8 +1063,8 @@ const post = (g: Goal, verb: "steer" | "answer" | "stop", body: object): ReturnT
 interface Acts { onStopped?: (g: Goal) => void; onContinued?: (g: Goal, going: boolean) => void; onAnswered?: (g: Goal, run: string, text: string) => void; onPlanSent?: (g: Goal) => void; onActed?: () => void }
 
 const AMOUNT = /^(?:[1-9][0-9]{0,5}|0)(?:\.[0-9]{1,2})?$/; // what POST /v1/start takes (server/spawn.ts BUDGET)
-/** Continue a stopped goal. The goal's record keeps its parts and its answers, not the limit, the provider or the models of the start before: they are asked
- *  for again here, and a goal held at its limit does not go on until a person sets a new one or says there is none. */
+/** Continue a stopped goal. The goal's record keeps its parts, its answers and its cost limit, not the provider or the models of the start before: they are asked
+ *  for again here. The cost limit is kept, so a goal held at its limit does not go on until a person sets a new one or says there is none. */
 function Continue({ g, going, lead, current, onContinued, onActed }: { g: Goal; /** set going a moment ago, and the machine has not said so yet */ going: boolean; lead: Lead; current: boolean } & Acts) {
   const sw = useStartWatch(), wait = goalWait(g), spent = wait?.kind === "limit", left = openQuestions(g).length;
   const [limit, setLimit] = useState(""), [none, setNone] = useState(false), [choice, setChoice] = useState<RunChoice>(NO_CHOICE);
@@ -1081,7 +1081,7 @@ function Continue({ g, going, lead, current, onContinued, onActed }: { g: Goal; 
   const goOn = async (): Promise<void> => {
     if (!ready || unavailable || planWaiting || assigned || !revision || sending.current) return;
     sending.current = true;
-    const o = { repo: g.repo, ...choiceOptions(choice), ...(amount && !none ? { budget: amount } : {}), program: true,
+    const o = { repo: g.repo, ...choiceOptions(choice), ...(amount && !none ? { budget: amount } : {}), ...(none ? { no_limit: true } : {}), program: true,
       resume_goal: { program_id: g.program_id, revision, ...(linked ? { request_ref: linked.request_ref } : {}) } };
     onContinued?.(g, true);
     try {
@@ -1105,9 +1105,9 @@ function Continue({ g, going, lead, current, onContinued, onActed }: { g: Goal; 
         : linked ? `${g.hub_consent === "recorded" ? "Hub recorded your Go. Loki reads it when the goal continues." : "The owner approved this plan."} The goal resumes on this computer without opening a pull request automatically.`
           : `It goes on where it stopped. ${!left ? "Parts that are done are not done again." : wait ? "Answer the question first, or it stops there again." : `It left ${left} question${s(left)} open: continue it first, then answer here.`}`}</p>
       {linked && !planning && left ? <p>Review the open questions before continuing.</p> : null}
-      <TextField label={spent ? "New limit, in USD" : "Stop at this cost (USD)"} width="s" inputMode="decimal" value={limit} disabled={none} onChange={(e) => setLimit(e.target.value)} placeholder={spent ? "More than before" : "No limit"}
+      <TextField label={spent ? "New limit, in USD" : "Stop at this cost (USD)"} width="s" inputMode="decimal" value={limit} disabled={none} onChange={(e) => setLimit(e.target.value)} placeholder={spent ? "More than before" : "As before"}
         error={wrong ? "Write the limit as an amount in dollars, such as 5 or 7.50." : undefined}
-        help={spent ? `What was spent under the old limit counts toward the new one, so set more than that one. Cost so far: ${costOf(g)}.` : "A limit you set before is not carried over, so set it again here if you want one. What was spent under it still counts."} />
+        help={spent ? `What was spent under the old limit counts toward the new one, so set more than that one. Cost so far: ${costOf(g)}.` : "Left empty, a limit recorded for this goal still holds, and what was spent under it counts. A goal started before limits were recorded has none, so set one here if you want one. A limit in loki.yaml applies either way."} />
       {spent ? <Checkbox label="Go on with no limit" checked={none} onChange={setNone} /> : null}
       <details><summary className="lk-tap">Provider and models</summary>
         <p className="lk-f2">A provider or a model you chose before is not carried over either. Default is what this folder is set up to use.</p>

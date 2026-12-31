@@ -40,6 +40,8 @@ export interface WideItem {
   owners: string[];
   /** Every read repository this one depends on, from declared edges. Only those placed "in" hold it back (waves.ts blockedBy). */
   needs: string[];
+  /** Why its last start could not be made yet (another run is working there); gone once one is made. */
+  blocked?: string | null;
   /** 0 = pilot, 1.. = waves, null = not in. */
   wave: number | null;
   pilot_why: string | null;

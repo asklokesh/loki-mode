@@ -179,6 +179,7 @@ transport is unaffected by this variable.
 
 | Environment variable | Effect |
 |----------------------|--------|
+| `LOKI_CONTROL_URL=<address>` | The Hub the `cp_*` and work tools read, for example `http://127.0.0.1:47821`. Without it the `cp_*` tools answer `not_configured`. |
 | `LOKI_MCP_AUTH_TOKEN=<token>` | Optional; `--transport http` only. When set, every HTTP request must send `Authorization: Bearer <token>` or gets `401`. When unset, the HTTP server is loopback-only and unauthenticated (unchanged). No effect on stdio. |
 
 ---
@@ -456,7 +457,7 @@ loki memory clear mistakes
 `loki analyze` and `loki explain` were removed.
 
 ```bash
-loki onboard [path]           # inspect a folder without running its code: stack and test hints
+loki onboard                  # inspect the current folder without running its code: stack and test hints
 loki onboard access o/r       # how far the gh sign-in reaches; --require exits 2 if known to reach further
 loki onboard pilot-summary FILE   # summarize first-use attempts, unfinished ones too
 ```
@@ -663,6 +664,7 @@ loki enterprise [SUBCOMMAND]
 loki enterprise status
 
 # A read-only service token for one organisation (expires in 30 days)
+loki enterprise org create acme --name "Acme"   # once
 loki enterprise token create ci-bot --org acme --role viewer --expires 30
 
 # List all tokens
@@ -670,7 +672,7 @@ loki enterprise token list
 loki enterprise token list --all
 
 # Revoke a token
-loki enterprise token revoke ci-bot
+loki enterprise token revoke ci-bot --org acme
 ```
 
 `loki enterprise audit` was removed (it read the dashboard audit log, which nothing writes any more); it prints a pointer and exits 2. A run's record is `.loki/runs/<run id>/events.jsonl` and its receipt (`loki verify <run id>`); actions taken through the Control Plane are at `GET /v1/audit`. See [[Audit Logging]].
@@ -1307,7 +1309,7 @@ Commands and flags not covered above. Older names listed here still run but are 
 | `tenancy org delete ORG` | Dry run; `--confirm ORG` deletes |
 | `runners keys\|trust\|revoke` | Experimental: receipt keys of Hub runners |
 | `grants list\|give\|take-back` | What a goal may do without asking again (a person only) |
-| `chat people\|test\|status\|door\|manifest` | Who in chat is which person, and the chat door |
+| `chat people\|match\|unmatch\|test\|status\|door\|manifest` | Who in chat is which person, and the chat door |
 | `playbooks list\|save\|write\|run\|remove\|restore` | Saved ways of doing a piece of work |
 | `tools list\|add\|rule\|test\|call\|calls\|remove` | Company tools runs may call |
 | `book make\|show\|save\|edit\|start\|drop` | The book of a repository |

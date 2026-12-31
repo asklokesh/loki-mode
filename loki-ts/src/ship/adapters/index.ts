@@ -15,7 +15,7 @@ import { gitopsDeploy } from "./gitops.ts";
 import { kubernetesDeploy } from "./kubernetes.ts";
 import { localDeploy } from "./local.ts";
 import { neonDatabase } from "./neon.ts";
-import { postgresDatabase } from "./postgres.ts";
+import { postgresDatabase, postgresRehearsalDatabase } from "./postgres.ts";
 
 /** A removed database is not touched either. A rollback or a reconciliation reaches it through its provider, not through adapterRefusal, so each call
  *  refuses by itself. A reversal reads first, so it ends held, with the sentence, before any write. One call still goes through: the drop of a copy this
@@ -48,6 +48,13 @@ function atFirstUse<T>(made: Record<string, () => T>): Record<string, T> {
 
 export const DEPLOY_ADAPTERS = atFirstUse<DeployProvider>({ local: () => localDeploy, gitops: () => gitopsDeploy, kubernetes: () => kubernetesDeploy, command: () => commandDeploy, pipeline: () => pipelineDeploy, package: () => packageDeploy, cli: () => hostTool, rehearsal: () => rehearsalDeploy });
 export const DATABASE_ADAPTERS = atFirstUse<DatabaseProvider>({ postgres: () => whileOn("postgres", postgresDatabase()), neon: () => whileOn("neon", neonDatabase()), rehearsal: () => rehearsalDatabase });
+
+let postgresRehearsal: DatabaseProvider | undefined;
+/** The provider of one database block: the adapter it names, or for a rehearsal that says engine "postgres" the rehearsal on a Postgres of this machine. */
+export function databaseAdapter(spec: { provider: string; engine?: string }): DatabaseProvider | null {
+  if (spec.provider === "rehearsal" && spec.engine === "postgres") return postgresRehearsal ??= whileOn("rehearsal", postgresRehearsalDatabase());
+  return Object.hasOwn(DATABASE_ADAPTERS, spec.provider) ? DATABASE_ADAPTERS[spec.provider]! : null;
+}
 
 /** One sentence for a name Loki has no adapter for, listing the names it has. */
 const unknownSentence = (kind: "deploy" | "database", name: string): string => `Loki has no ${kind} provider ${name} (it has ${Object.keys(kind === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS).join(", ")})`;

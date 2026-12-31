@@ -9,6 +9,9 @@ import { spawnSync } from "node:child_process";
 import { linkLocal } from "../util/code_host.ts";
 
 /** One outside call's outcome. `retryable` says whether the same call may succeed later (network error, 5xx, 429). */
+/** The outcomes that let a finished run move a ticket to its done state. Any other one is held in the Hub, so the ticket stays where it is. */
+export const provenVerdict = (verdict: string): boolean => verdict === "VERIFIED" || verdict === "ALREADY_SATISFIED";
+
 export type AdapterResult<T = undefined> =
   | { ok: true; value: T }
   | { ok: false; reason: string; retryable: boolean; unsupported?: true; unsure?: true; unwritten?: true };

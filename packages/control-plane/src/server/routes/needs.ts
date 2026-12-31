@@ -9,7 +9,7 @@ import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry.ts";
 import { canStart } from "./start.ts";
 import { maySayYes, yesIsSaid } from "./providers.ts";
 import { awayStore } from "../actor.ts";
-import { CUT_AGAIN, CUT_GOES_ON, cutFailed, wentOn } from "../reconcile.ts";
+import { CUT_AGAIN, CUT_GOES_ON, cutFailed, wentOnAll } from "../reconcile.ts";
 import { actsFromAway } from "./control.ts";
 import { statSync } from "node:fs";
 import { DISPLAY_READY, isSignInStep, NEEDS_YES, NO_MODEL } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
@@ -226,7 +226,7 @@ const attemptMark = (run: { source_id: string; run_id: string }, items: readonly
 
 /** The buttons for one need, by the case it is in. instead is set on every button this viewer cannot press: stop, retry and resume are the owner's on this machine (canAct),
  *  while any person who may write runs marks one as not trusted (canDistrust, routes/trust.ts). */
-export function actionsOf(a: { run: { source_id: string; run_id: string } | null; on: string | null; lines: ResultLines | null; odd: Odd | null; prUrl: string | null; canAct: boolean; canDistrust?: boolean; /** the page Open it leads to when it is not the run's own */ link?: string; /** the work and the attempt Mark as seen is for */ seen?: SeenWork; /** a person marked this run as not trusted */ distrusted?: boolean; /** its queue item, when the queue holds it or comes back to it */ queue?: QueueEnd | null; /** why this viewer cannot use the queue here, null when they can */ noQueue?: string | null; /** a new start would open a second pull request (noNewStart) */ noStart?: boolean; /** why nobody can start it again from this Hub (work.ts cannotStartAgain), null when it can */ gone?: string | null; /** a new host waits for a yes, which is then the main button */ asking?: boolean }): NeedAction[] {
+export function actionsOf(a: { run: { source_id: string; run_id: string } | null; on: string | null; lines: ResultLines | null; odd: Odd | null; prUrl: string | null; canAct: boolean; canDistrust?: boolean; /** its process ended before the run did */ died?: boolean; /** the page Open it leads to when it is not the run's own */ link?: string; /** the work and the attempt Mark as seen is for */ seen?: SeenWork; /** a person marked this run as not trusted */ distrusted?: boolean; /** its queue item, when the queue holds it or comes back to it */ queue?: QueueEnd | null; /** why this viewer cannot use the queue here, null when they can */ noQueue?: string | null; /** a new start would open a second pull request (noNewStart) */ noStart?: boolean; /** why nobody can start it again from this Hub (work.ts cannotStartAgain), null when it can */ gone?: string | null; /** a new host waits for a yes, which is then the main button */ asking?: boolean }): NeedAction[] {
   const out: NeedAction[] = [], instead = a.canAct ? null : THIS_MACHINE;
   const post = (id: NeedAction["id"], label: string, primary: boolean, path: string, ask: NeedAction["ask"] = []): NeedAction => ({ id, label, primary, method: "POST", path, body: {}, ask, confirm: null, instead: instead ?? (id === "start_again" ? a.gone ?? null : null) });
   if (a.run) {
@@ -246,6 +246,7 @@ export function actionsOf(a: { run: { source_id: string; run_id: string } | null
       else if (a.queue.ending !== "not_now") out.push({ ...post("put_back", "Put it back in the queue", true, `${at}/unhold`), instead: off, confirm: a.queue.ending === "unknown" ? "Look first whether what Loki sent arrived. Put back, Loki goes on from where it stopped." : null });
       out.push({ ...post("stop", "Take it out of the queue", false, `${at}/cancel`), instead: off, confirm: "Loki will not go on with this work. What it did so far stays." });
     }
+    else if (a.died && !a.noStart) out.push(post("start_again", "Start it again", true, `${base}/retry`));
     else if (stoppedBy("cost limit: ")) out.push(post("start_again", "Start it again with a new limit", true, `${base}/retry`, [{ name: "budget", label: "New cost limit, in USD", required: true }]));
     else if (stoppedBy("no stronger model is allowed: ")) out.push(post("start_again", "Start it again with a stronger model", true, `${base}/retry`, [{ name: "stronger", label: "Stronger model to allow (a model name your provider knows)", required: true }]));
     else if (stoppedBy(`${NEEDS_YES}: `)) out.push(post("start_again", "Start it again", !a.asking, `${base}/retry`));
@@ -812,10 +813,12 @@ function byItself(ctx: RouteCtx, slots: readonly NeedSlot[]): Map<string, string
 /** What became of going on with a run that a restart cut. It says a start goes on only while one this Hub claimed is under way: a switch turned on later starts nothing for an earlier cut. */
 function afterRestart(ctx: RouteCtx, slots: NeedSlot[]): void {
   const up = Date.now() - process.uptime() * 1000;
-  for (const s of slots) {
-    if (!s.row || s.repeats > 1 || s.row.waitingOn !== "start_again") continue;
-    const last = wentOn(ctx.db, s.row.latestSource, s.row.latestRun);
-    if (last && Date.parse(last.ts) < Date.parse(s.row.updatedAt)) continue; // the run did something after it, so it says nothing about where the run stands now
+  const cut = slots.filter((s) => s.row && s.repeats === 1 && s.row.waitingOn === "start_again");
+  if (!cut.length) return;
+  const rows = wentOnAll(ctx.db);
+  for (const s of cut) {
+    const row = s.row!, last = rows.get(`${row.latestSource}/${row.latestRun}`);
+    if (last && Date.parse(last.ts) < Date.parse(row.updatedAt)) continue; // the run did something after it, so it says nothing about where the run stands now
     if (last?.result === "intent" && Date.parse(last.ts) >= up) s.self = CUT_GOES_ON;
     else if (last?.result === "waiting") s.cut = CUT_AGAIN;
     else if (last?.result === "failed") s.cut = cutFailed((last.detail ?? "").replace(/^settled \d+: /, ""));
@@ -844,7 +847,7 @@ function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][n
   const held = checksFor(db, row.orgId, x.pr?.url); // a red or running check is said first and holds "ready"
   const asked: NeedAction[] = actionsOf({ run, on: null, lines: null, odd: null, prUrl: null, canAct: o.canRun, link: base.link });
   const open: NeedAction[] = [...asked, seenAction(seen)];
-  const full = actionsOf({ run, on: x.waiting?.on ?? null, lines: piece.lines /* a start that cannot work stays as a button that is off, with its reason */, odd: x.odd, prUrl: x.pr?.url ?? null, canAct: o.canRun, canDistrust: o.canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx), noStart: !!noNewStart(ctx.db, run.source_id, run.run_id, x.pr?.state ?? null), gone: cannotStartAgain(ctx, run), asking: asks?.ask.said === false });
+  const full = actionsOf({ run, on: x.waiting?.on ?? null, died: x.waiting?.died, lines: piece.lines /* a start that cannot work stays as a button that is off, with its reason */, odd: x.odd, prUrl: x.pr?.url ?? null, canAct: o.canRun, canDistrust: o.canDistrust, link: base.link, seen, distrusted: x.trust === "not_trusted", queue: x.queue, noQueue: noQueue(ctx), noStart: !!noNewStart(ctx.db, run.source_id, run.run_id, x.pr?.state ?? null), gone: cannotStartAgain(ctx, run), asking: asks?.ask.said === false });
   // the button follows the proof: a change that is not proven is reviewed, and only one that is, is reviewed to be merged
   const worded = (as: NeedAction[]): NeedAction[] => as.map((a) => (a.id === "open_pr" ? { ...a, label: row.state === "ready" && !held ? "Review and merge" : "Review the change" } : a));
   let n: Need;

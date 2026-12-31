@@ -1,7 +1,7 @@
-// What changed for customers: one line per delivered change and per decision, saying who is affected and how, only where somebody wrote that down, with the place it was read.
+// What changed for customers: one line per delivered change and per decision, saying who is affected and how, only where somebody wrote that down, with the place it was read (engine10/stages/stated.ts reads the labels).
 // New file: no file owns reading a statement of effect out of a change's description; routes/changes.ts owns which Changes a caller may read, and this reads only those.
 import { and, asc, eq, inArray } from "drizzle-orm";
-import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
+import { statedIn, type Said as Stated } from "../../../../loki-ts/src/engine10/stages/stated.ts";
 import type { View } from "../db/company.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, runDecisions, runReady, runs } from "../db/schema.ts";
@@ -10,7 +10,8 @@ import { listChanges } from "./routes/changes.ts";
 import type { RouteCtx } from "./routes/index.ts";
 
 export type EffectSource = "decision note" | "change description" | "frozen specification";
-export interface Said { text: string; source: EffectSource }
+export type Said = Stated<EffectSource>;
+export { statedIn };
 export interface EffectLine {
   kind: "change" | "decision";
   change_id: string;
@@ -26,39 +27,6 @@ export interface EffectLine {
   run: { source_id: string; run_id: string } | null;
 }
 export interface Effects { lines: EffectLine[]; /** how many Changes were read, newest first, of how many the caller may read */ read: number; total: number }
-
-// Only a labelled statement counts. Nothing is inferred from a title, a path or a diff.
-const WHO = String.raw`who is affected|who it affects|who this affects|affected (?:users|customers|people)|(?:users|customers) affected`;
-const HOW = String.raw`how (?:they are|it is|customers are|users are) affected|how it affects them|(?:customer|user) (?:effect|impact)|effect on (?:customers|users)|what changes for (?:customers|users)`;
-const EMPTY = /^(?:|tbd|todo|n\/a|na|unknown|not stated|_no response_|[-?_.]+)$/i;
-const unmark = (s: string): string => s.replace(/^\s*(?:[-*+]\s+|\d+\.\s+)/, "").replace(/\*\*|__/g, "").trim();
-
-/** The labelled statements of one text: a "Label: words" line, or a heading of that label and the paragraph under it. Comments, code blocks and quoted lines are not the writer's statement. */
-function labelled(text: string, labels: string): string | null {
-  const lines = text.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/^[ \t]*(```|~~~)[\s\S]*?(?:^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, "").split(/\r?\n/).filter((l) => !/^\s*>/.test(l));
-  // no two runs of spaces stand next to each other in these, so a long line is read at once
-  const inline = new RegExp(`^(?:${labels})(?:\\s*\\?)?\\s*:(.*)$`, "i"), heading = new RegExp(`^#{1,6}\\s+(?:${labels})(?:\\s*\\?)?(?:\\s*:)?\\s*$`, "i");
-  const found: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const plain = unmark(lines[i]!), m = inline.exec(plain);
-    if (m) { found.push(m[1]!.trim()); continue; }
-    if (!heading.test(plain)) continue;
-    const para: string[] = [];
-    for (let j = i + 1; j < lines.length; j++) {
-      const next = unmark(lines[j]!);
-      if (/^#{1,6}\s/.test(next) || (!next && para.length)) break;
-      if (next) para.push(next);
-    }
-    found.push(para.join(" "));
-  }
-  const said = [...new Set(found.map((s) => redactSecrets(s.replace(/\s+/g, " ")).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim()).filter((s) => !EMPTY.test(s)))];
-  return said.length ? said.join("; ") : null;
-}
-
-export function statedIn(text: string, source: EffectSource): { who: Said | null; how: Said | null } {
-  const who = labelled(text, WHO), how = labelled(text, HOW);
-  return { who: who === null ? null : { text: who, source }, how: how === null ? null : { text: how, source } };
-}
 
 interface Description { title: string | null; who: Said | null; how: Said | null; /** no intact record of the request was read: what it states is not known */ unread?: true }
 type Run = { source: string; run: string };

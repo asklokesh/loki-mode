@@ -128,6 +128,7 @@ function wordOf(l: ShipLine): { word: string; mark: Stand | null; weight?: Weigh
   if (l.kind === "accept" && l.data.provider === "gitops")
     return { word: end === "accepted" && configOid(l.data.operator_reported_configuration) ? "Operator report" : "Report unconfirmed", mark: null, weight: "look" };
   if (l.kind === "accept") return l.data.withdrawn ? { word: "Acceptance taken back", mark: null, weight: "look" } : { word: "Accepted by a person", mark: null };
+  if (l.kind === "yes" && l.data.withdrawn) return { word: "Yes taken back", mark: null, weight: "look" };
   const other = { yes: "Yes given", approval: "Approved", database: "Database", incident: "Incident", program: "Change", recovery: "Automatic recovery" }[l.kind];
   return { word: other, mark: null, weight: l.kind === "incident" ? "look" : undefined };
 }
@@ -139,6 +140,7 @@ function sayOf(l: ShipLine): string {
       ? `The database matched its pre-migration state at review time. Recorded${by} for automatic reversal of deployment ${d.expected_deploy}. The review left the deployment held.`
       : `The database matched its pre-migration state at review time. Recorded${by} for rollback ${d.expected_deploy}, migration ${d.migration_deploy}${d.acceptance ? `, acceptance ${d.acceptance}` : ""}. The review left the rollback held.`
     : "The original signed migration records could not be confirmed. Ask the database operator to review them.";
+  if (l.kind === "yes" && d.withdrawn) return `${l.by ?? "A named person"} took back their yes${d.via ? `, from ${d.via},` : ""} on ${stamp(l.at)}.`;
   if (l.kind === "yes") return d.via ? `${l.by ?? "A named approver"}, a named approver, said yes, from ${d.via}, on ${stamp(l.at)}.` : `A yes for this build${by}, on ${stamp(l.at)}.`;
   if (l.kind === "approval") return `${ended(`approved ${(d.class ?? "a change").replace(/-/g, " ")}${by}`)}${d.note ? ` ${ended(d.note)}` : ""}`;
   if (l.kind === "accept" && d.finding) return `${ended(`${d.withdrawn ? "no longer accepted" : "a safety finding was accepted"}${by}: ${d.finding.plain ?? "not named"}`)}${d.reason ? ` The reason: ${ended(d.reason)}` : ""}`;
@@ -1103,19 +1105,21 @@ export interface DeploysViewProps {
   /** drawn under the deploys */ after?: ReactNode; tab?: "now" | "history"; open?: string | null; at?: string | null; incident?: string | null; incidentRepo?: string | null;
   commitPin?: string; targetPin?: string; onOpen?: (id: string | null, at?: ShipEnvironment | null) => void;
   /** the rows are from an earlier answer: `turn` counts the reads, `failed` says why the last one did not answer */ earlier?: { turn: number; off: boolean; failed: string | null };
+  /** History's search, filters and sort, as the address holds them */ query?: Readonly<Record<string, string>>; onFilter?: (q: Record<string, string | null>) => void;
 }
 /** Every control that decides stands in one of these. It is off while the rows are from an earlier answer, and starts over with each new read. */
 function Hold({ turn, off, children }: { turn: number; off: boolean; children: ReactNode }) {
   return <fieldset key={turn} disabled={off} style={{ display: "contents" }}>{children}</fieldset>;
 }
 /** The page, pure in its props. */
-export function DeploysView({ repos, filter, err, onRetry, canDecide = false, onDecided = () => undefined, onReceipt, after = null, tab = "now", open = null, at = null, incident = null, incidentRepo = null, commitPin, targetPin, onOpen = () => undefined, noPlace = [], lead: given = null, earlier }: DeploysViewProps) {
+export function DeploysView({ repos, filter, err, onRetry, canDecide = false, onDecided = () => undefined, onReceipt, after = null, tab = "now", open = null, at = null, incident = null, incidentRepo = null, commitPin, targetPin, onOpen = () => undefined, noPlace = [], lead: given = null, earlier, query = {}, onFilter = () => undefined }: DeploysViewProps) {
   const turn = earlier?.turn ?? 0, off = earlier?.off ?? false;
   const old = earlier?.failed ? <div className="lk-pad"><Note tone="warn">Could not read again: {/[.!?]$/.test(earlier.failed) ? earlier.failed : `${earlier.failed}.`} What is shown was read earlier and may be old, so nothing can be decided from it. <Button small onClick={onRetry}>Try again</Button></Note></div> : null;
   const lead = old || given ? <>{old}{given}</> : null;
   const [placed, setPlaced] = useState("");
-  const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "when", dir: "desc" });
-  const [q, setQ] = useState(""), [result, setResult] = useState<string[]>([]), [env, setEnv] = useState<string[]>([]);
+  const sort: { key: SortKey; dir: "asc" | "desc" } = { key: query["sort"] === "result" || query["sort"] === "app" ? query["sort"] : "when", dir: query["dir"] === "asc" ? "asc" : "desc" };
+  const q = query["q"] ?? "", result = query["result"] ? [query["result"]] : [], env = query["env"] ? [query["env"]] : [];
+  const setQ = (v: string): void => onFilter({ q: v || null }), setResult = (v: string[]): void => onFilter({ result: v[0] ?? null }), setEnv = (v: string[]): void => onFilter({ env: v[0] ?? null });
   const [expired, setExpired] = useState(0);
   const apps = useMemo(() => (repos ? appsOf(repos) : []), [repos, expired]);
   useEffect(() => {
@@ -1198,7 +1202,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
   const cmp = (a: Past, b: Past): number => (sort.key === "app" ? a.app.localeCompare(b.app) : sort.key === "result" ? a.word.localeCompare(b.word) : Date.parse(a.line.at) - Date.parse(b.line.at)) * (sort.dir === "asc" ? 1 : -1);
   // The ledger appends later events after earlier ones. For equal times, newest-first reverses that order too.
   const sorted = (sort.key === "when" && sort.dir === "desc" ? [...rows].reverse() : [...rows]).sort(cmp);
-  const onSort = (key: string): void => setSort((x) => ({ key: key as SortKey, dir: x.key === key && x.dir === "desc" ? "asc" : "desc" }));
+  const onSort = (key: string): void => onFilter({ sort: key, dir: sort.key === key && sort.dir === "desc" ? "asc" : "desc" });
   const histCols: Column<Past>[] = [
     { key: "result", label: "Result", w: 190, sortable: true, cell: (p) => (p.mark ? <PlaceWord word={p.mark} /> : <StateWord word={p.word} weight={p.weight} />) },
     { key: "app", label: "App or change", sortable: true, cell: (p) => <div className="lk-cut"><b className="lk-name lk-fg">{p.app}</b> <span className="lk-sm lk-f3">{p.repo}</span></div> },
@@ -1228,7 +1232,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
           {changes.length ? <p className="lk-pad lk-f2 lk-sm">Recorded moves and their individual steps. A request blocked before it starts may have no entry.</p> : null}
           <DataTable<Past> label="Deploy history" columns={histCols} rows={sorted} rowId={(p) => p.id} sort={sort} onSort={onSort} openId={selected?.id ?? null} panel={!!panel}
             onPeek={readEntry} onOpen={readEntry} summary={histSummary}
-            empty={!past.length ? <Empty icon="ship" title="No rollout history yet" center>Deployments, rehearsals and rollbacks appear here once recorded.</Empty> : <Empty icon="search" title="Nothing in the record matches" action={<Button onClick={() => { setQ(""); setResult([]); setEnv([]); }}>Clear filters</Button>} center>Try fewer filters.</Empty>} />
+            empty={!past.length ? <Empty icon="ship" title="No rollout history yet" center>Deployments, rehearsals and rollbacks appear here once recorded.</Empty> : <Empty icon="search" title="Nothing in the record matches" action={<Button onClick={() => onFilter({ q: null, result: null, env: null })}>Clear filters</Button>} center>Try fewer filters.</Empty>} />
         </div>
         {panel}
       </>
@@ -1364,5 +1368,5 @@ export function Deploys() {
   const lead = acknowledgment || null;
   return <><div className="lk-pad lk-nobot" ref={pageHeading} tabIndex={-1} aria-label="Live"><PageHead title="Live" />{open ? null : lead}{open ? null : <Services />}</div><DeploysView key={filter ?? ""} lead={lead} filter={filter} repos={scoped} err={err} onRetry={() => { pageHeading.current?.focus(); retry(); }} noPlace={filter ? noPlace.filter(n => repoMatches(n.repo, filter)) : noPlace} canDecide={history?.can_decide === true} onDecided={decided} onReceipt={onReceipt} earlier={earlier} after={<Moved repo={filter ? repoName(filter) : undefined} />}
     tab={route.tab === "history" ? "history" : "now"} open={open} at={route.query?.["at"] ?? null} incident={route.query?.["incident"] ?? null} incidentRepo={route.query?.["incident_repo"] ?? null}
-    commitPin={pinnedHistory ? commitPin : undefined} targetPin={pinnedHistory ? targetPin : undefined} onOpen={onOpen} /></>;
+    commitPin={pinnedHistory ? commitPin : undefined} targetPin={pinnedHistory ? targetPin : undefined} onOpen={onOpen} query={route.query} onFilter={(q) => setQuery({ ...route.query, ...q })} /></>;
 }

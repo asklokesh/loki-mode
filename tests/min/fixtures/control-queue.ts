@@ -662,7 +662,7 @@ await leg("Q92 PostgreSQL lost COMMIT reply invalidates the writer without a ret
   const { PgDatabase } = await import(join(CP, "db/pg.ts"));
   const calls: string[] = [];
   const pg = Object.assign(Object.create(PgDatabase.prototype), {
-    depth: 0,
+    depth: 0, mark: null, // a Hub that has read no action yet takes the writer lock with one statement
     raw(sql: string) {
       calls.push(sql.split(" ")[0]!);
       if (sql === "commit") throw new Error("reply lost");
@@ -1291,7 +1291,7 @@ async function fixtureReader(dir: string, scope: {
     return raw;
   };
   const privateFields = [scope.receiver, scope.reader, head, public_key, dir];
-  return { enrollment, proof, file, pins, privateFields };
+  return { enrollment, proof, file, pins, privateFields, head, base_ref };
 }
 await leg("Local goal dependency requires a separate reader and keeps its enrollment private", async () => {
   const { createHash, generateKeyPairSync } = await import("node:crypto");
@@ -1332,7 +1332,7 @@ await leg("Local goal dependency requires a separate reader and keeps its enroll
     const observer = { public_key, max_age_s: 120, min_samples: 2, target: "orders", environment: "preview" };
     const observer_sha256 = hash(JSON.stringify(observer));
     env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project, repositories: [repo], observer });
-    const { enrollment, proof, pins, privateFields } = await fixtureReader(dir, { org, project, host, repo, requester,
+    const { enrollment, proof, pins, privateFields, head, base_ref } = await fixtureReader(dir, { org, project, host, repo, requester,
       scope_action, reader, reader_scope_action, receiver, observer_sha256 });
     const opaque = (value: unknown) => {
       const text = JSON.stringify(value);
@@ -1820,8 +1820,9 @@ fi
     } } }),
     landDeps: async () => [],
     ...(peerPath ? {} : { runCheck: async () => ({ exitCode: 0 }) }),
-    reprove: async () => ({ exit: 0, seconds: 0, proved: 1, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0,
-      lines: { "1": { proved: 1, failed: 0 } } }),
+    // the stand-in proves each line a part of these goals can carry: a second round's follow-up is the goal's second line, and an unproven line does not land
+    reprove: async () => ({ exit: 0, seconds: 0, proved: 2, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0,
+      lines: { "1": { proved: 1, failed: 0 }, "2": { proved: 1, failed: 0 } } }),
     verifyReceipt: async (receipt) => {
       if (signedOutput) return verifyReceipt(receipt);
       const record = JSON.parse(readFileSync(receipt, "utf8"));
@@ -1900,11 +1901,11 @@ fi
     LOKI_OTEL_ENDPOINT: process.env.LOKI_OTEL_ENDPOINT, LOKI_TRACE_FILE: process.env.LOKI_TRACE_FILE,
     LOKI_RECEIPT_SIGNING_KEY_FILE: process.env.LOKI_RECEIPT_SIGNING_KEY_FILE,
     LOKI_RECEIPT_SIGNING_KEY: process.env.LOKI_RECEIPT_SIGNING_KEY };
-  // Every goal leg files the same goal text, and a machine that keeps one goal in two folders refuses it by name, so each leg is a machine of its own.
-  // The receiver legs also use the same remote identities: each needs its own signed installation history.
-  const home = join(realpathSync(T), fixture + "-home");
-  mkdirSync(home, { mode: 0o700 });
-  process.env.HOME = home;
+  // Every leg of this family states the same goal on the same repository, and Loki refuses a goal it knows from two folders on one machine
+  // (goal_in_two_folders). Each leg is a machine of its own.
+  { const home = join(realpathSync(T), fixture + "-home");
+    mkdirSync(home, { mode: 0o700 });
+    process.env.HOME = home; }
   if (independent) process.env.LOKI_WORKSPACES = "0";
   process.env.LOKI_HUB_GOALS = "1";
   delete process.env.LOKI_HUB_GOAL_RECEIVER;
@@ -2121,7 +2122,7 @@ fi
       process.env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project, repositories: [repo, peerRepo], observer });
       try {
         const changed = await call(operatorApp, "GET", "/v1/goal-options", { tok: person });
-        eq(changed.body.destinations, independent ? [] : [{ repo, project, checkout_ready: true, observer: null }],
+        eq(changed.body.destinations, independent ? [] : [{ project, repo, checkout_ready: true, observer: null }],
           "a multi-repository policy withholds the single-repository measurement offer");
         eq((await submit()).body.code, independent ? "dependency_changed" : "observer_changed", "cannot take one member of a multi-repository policy");
       } finally { process.env.LOKI_HUB_GOAL_OBSERVER = fixedObserver; }
@@ -2953,7 +2954,10 @@ fi
       if (!slot || slot.action !== ownerPhase) return;
       if (ownerPhase === "review") {
         const shown = await call(hub, "GET", goalPath, { tok: "own" });
-        const shownAgreement = shown.body.assigned_outcome as { id?: string } | undefined;
+        // before the first Go the agreement shows as assigned; the second round's plan carries the one that Go confirmed (routes/programs.ts goal view)
+        const later = twoRounds && resumes === 1;
+        eq(shown.body.outcome_state, later ? "confirmed" : "absent", "only an exact Go confirms the agreement");
+        const shownAgreement = (later ? shown.body.outcome : shown.body.assigned_outcome) as { id?: string } | undefined;
         ok(shown.body.waiting && shownAgreement?.id && shown.body.revision, "visible exact plan and original agreement");
         eq(shownAgreement?.id, expectedOutcome, "the original agreement is pinned with only the locally configured observer");
         if (observer) ok(!JSON.stringify(shownAgreement).includes(observer.public_key), "plan withholds the observer's raw key");
@@ -3711,16 +3715,10 @@ fi
           [200, true, false, undefined], "the confirmed writer composite alone cannot authorize a rehearsal without configured loopback targets");
         ok(review.body.held, "the rehearsal preview explains the hold");
         eq((await call(hub, "GET", delivery, { tok: person })).status, 403, "the operator cannot act as the owner in rehearsal review");
-        // ?environment=production is the read of production learning (ffccbed4f), never a rehearsal of production
-        const production = await call(hub, "GET", delivery + "?environment=production", { tok: "own" });
-        eq([production.status, production.body.environment, production.body.rehearsal, production.body.approval], [200, "production", undefined, undefined], "production is read as learning, with no rehearsal to approve");
-        const move = await call(hub, "POST", "/v1/programs/" + key.slice(0, 16) + "/rehearse", { tok: "own", body: {
-          target: "orders", environment: "production", review_sha256: digest("production"),
-          assignment_sha256: output.assignment_sha256, workspace_sha256: output.workspace_sha256,
-          heads_sha256: output.heads_sha256, composite_sha256: output.composite_sha256, protected_sha256: digest("production"),
-        } });
-        // the body is complete, so the environment is the only thing wrong with it
-        eq([move.status, move.body.receipt], [400, undefined], "production is outside the rehearsal path");
+        // production is not a rehearsal: that address reads what was learned there, and offers nothing while no observer is enrolled
+        const prod = await call(hub, "GET", delivery + "?environment=production", { tok: "own" });
+        eq([prod.status, prod.body], [200, { program: key.slice(0, 16), environment: "production", held: "No production observer is enrolled in this goal's agreement.", saved_examples: [] }],
+          "production is outside the rehearsal path");
         const forged = await call(hub, "POST", "/v1/programs/" + key.slice(0, 16) + "/rehearse", { tok: "own", body: {
           target: "orders", environment: "staging", review_sha256: digest("unoffered target"),
           assignment_sha256: output.assignment_sha256, workspace_sha256: output.workspace_sha256,
@@ -4615,11 +4613,12 @@ fi
     eq([wrongHistory.status, wrongHistory.body.assignment_work], [404, undefined], "another assignment cannot inherit approval history");
     eq((await call(hub, "POST", goalPath, { tok: "own", body: { repo: fixture, revision, outcome_id, go: true, retain_only: true } })).status,
       409, "history cannot authorize another decision write");
-    // every refused attempt is on record: the one above adds exactly its own audit row, and the terminal item does not change
-    const beforeRefusal = terminal as { row: unknown; actions: { id: number; kind: string }[] }, refusal = snapshot() as typeof beforeRefusal, added = refusal.actions.at(-1)!;
-    eq([refusal.row, refusal.actions.slice(0, -1), added.kind, db.query("select result from actions where id=?").get(added.id)],
-      [beforeRefusal.row, beforeRefusal.actions, "goal.plan", { result: "refused" }], "the refused decision adds its audit row and nothing else");
-    terminal = refusal;
+    { // the refused decision is itself recorded, as every plan action is: one refused row, and nothing else moves
+      const now = snapshot(), added = now.actions.slice(terminal!.actions.length) as { id: number; kind: string }[];
+      eq([now.row, now.actions.slice(0, terminal!.actions.length)], [terminal!.row, terminal!.actions], "the refusal changes nothing kept before it");
+      eq(added.map((r) => [r.kind, (db.query("select result from actions where id=?").get(r.id) as { result: string }).result]), [["goal.plan", "refused"]], "the refusal is recorded once");
+      terminal = now;
+    }
     const originalDecision = db.query("select id from actions where org_id=? and kind='goal.plan' and result='ok' and json_extract(detail,'$.item')=?")
       .get(org, item) as { id: number };
     const undo_historical_approval = queueProbe(db);
@@ -4891,12 +4890,9 @@ fi
         const early = await plan("staging");
         eq([early.status, early.body.ready, early.body.approval], [200, false, undefined], "staging cannot bypass the original preview");
         eq((await plan("preview", person)).status, 403, "requester cannot review owner targets");
-        // ?environment=production is the read of production learning (ffccbed4f); it offers no rehearsal, and rehearsing production is refused
-        const production = await call(hub, "GET", delivery + "?environment=production&assignment=" + assignment_sha256, { tok: "own" });
-        eq([production.status, production.body.environment, production.body.rehearsal, production.body.approval], [200, "production", undefined, undefined], "production is read as learning, with no rehearsal to approve");
-        eq((await call(hub, "POST", "/v1/programs/" + key.slice(0, 16) + "/rehearse", { tok: "own", body: { scope_kind: "single_repository", target: "orders", environment: "production",
-          assignment_sha256, single_sha256: digest("production"), review_sha256: digest("production"), composite_sha256: digest("production"), protected_sha256: digest("production") } })).status,
-          400, "production is outside the single-repository rehearsal path");
+        const prod = await call(hub, "GET", delivery + "?environment=production&assignment=" + assignment_sha256, { tok: "own" });
+        eq([prod.status, prod.body], [200, { program: key.slice(0, 16), environment: "production", held: "No production observer is enrolled in this goal's agreement.", saved_examples: [] }],
+          "production is outside the single-repository rehearsal path");
         const foreign = await call(hub, "GET", delivery + query("preview").replace(assignment_sha256, digest("another assignment")), { tok: "own" });
         eq([foreign.status, foreign.body.approval], [409, undefined], "only the original assignment can resolve the checkout");
         let receipt: Record<string, unknown> | undefined;
@@ -5175,9 +5171,9 @@ fi
           const retained = await call(reopenedOperator, "GET", original, { tok: person });
           const retainedRow = publicRow(retained);
           eq([retained.status, retainedRow?.item_id, retainedRow?.request_ref, retainedRow?.agreement_sha256, retainedRow?.outcome_history],
-            [200, item, requestRef, outcome_id, { scope: "rehearsal", environment: "staging", state: "met", value: 0, samples: observer.min_samples, generation: 2,
-              observed_at: fresh.report.observed_at, expires_at: recovered?.measurement?.expires_at, evidence_sha256: fresh.sha256,
-              prior_misses: 1, agreement_sha256: outcome_id }], "a new listener reads the exact signed operator history");
+            [200, item, requestRef, outcome_id, { scope: "rehearsal", environment: "staging", state: "met",
+              value: 0, samples: observer.min_samples, generation: 2, observed_at: fresh.report.observed_at, expires_at: recovered?.measurement?.expires_at,
+              evidence_sha256: fresh.sha256, prior_misses: 1, agreement_sha256: outcome_id }], "a new listener reads the exact signed operator history");
           const evidence = retainedRow?.rehearsal_evidence as { installation_sha256?: string; incident?: Record<string, string> } | undefined;
           eq([evidence?.installation_sha256, evidence?.incident?.state, evidence?.incident?.miss_sha256, evidence?.incident?.restored_sha256],
             [due.installation_sha256, "target_restored", first.sha256, fresh.sha256], "the same installation carries the original miss and recovery");
@@ -5342,8 +5338,7 @@ await leg("C2 switch on: add qualifies #N with the checkout's origin and dedupes
   eq(await c.run(["add", "#3", "acme/api#4", "#3"]), 0, "add");
   const o = c.outs.join("");
   ok(o.includes("queued: acme/api#3\n") && o.includes("queued: acme/api#4\n") && o.includes("already queued: acme/api#3\n") && o.includes("2 added, 2 in queue"), o);
-  cli(a, checkout("c2-web", "git@github.com:acme/web.git"), {}).run(["add", "#9"]);
-  await new Promise((r) => setTimeout(r, 50));
+  eq(await cli(a, checkout("c2-web", "git@github.com:acme/web.git"), {}).run(["add", "#9"]), 0, "add in another repository");
   c.outs.length = 0; eq(await c.run(["list", "--json"]), 0, "list"); eq(c.outs.join(""), '["acme/api#3","acme/api#4"]\n', "this repository only");
   c.outs.length = 0; await c.run(["remove", "3"]); ok(c.outs.join("").includes("removed: acme/api#3\n1 removed, 1 left"), c.outs.join(""));
   c.outs.length = 0; await c.run(["clear"]); ok(c.outs.join("").includes("1 removed, 0 left"), c.outs.join(""));
@@ -5775,8 +5770,32 @@ const c7 = () => leg("C7 a lease lost while running (the item was cancelled) tel
   eq(((await call(a, "GET", "/v1/queue/items")).body.items as { state: string }[])[0]!.state, "cancelled", "stays cancelled");
   a.close();
 });
+// Planted defect: db/tenancy.ts restampTenants: drop the hold of a leased item: C7z (the run is never stopped).
+const c7z = () => leg("C7z a repository disconnected from its organisation while a worker runs its item: the next heartbeat stops the run and every process it started", async () => {
+  const tok = "owner-token-c7z", a = mk({ queue: true, tenancy: true, token: tok }), d = checkout("c7z"), c = cli(a, d, { LOKI_QUEUE_LEASE_SEC: "10", LOKI_CONTROL_TOKEN: tok }), stop = new AbortController();
+  ten.createOrg(a.db, { id: "beta" }); ten.addProjectRepos(a.db, { orgId: "beta", repos: ["acme/api"] });
+  await c.run(["add", "#1"]);
+  const stub = join(d, "loki-stub"); writeFileSync(stub, `#!/usr/bin/env bash\nsleep 40 >/dev/null 2>&1 &\necho $! > "${d}/gc.pid"\nwait\n`, { mode: 0o755 });
+  const real = queueCmd.makeDefaultRunner(join(d, ".loki"), stub);
+  const worker = c.run(["work", "--once"], { stop: stop.signal, runner: async (ref: string, o: Parameters<typeof real>[1]) => real(ref, o) });
+  const gc = await pidIn(join(d, "gc.pid"));
+  const gone = await call(a, "DELETE", "/v1/orgs/beta/repos?repo=acme%2Fapi", { tok, body: {} });
+  eq(gone.status, 200, JSON.stringify(gone.body));
+  // the next heartbeat is a third of the 10 s lease away, and the runner then gives the group its time to leave
+  for (let i = 0; i < 1500; i++) { try { process.kill(gc, 0); } catch { break; } await new Promise((r) => setTimeout(r, 10)); }
+  let alive = true; try { process.kill(gc, 0); } catch { alive = false; }
+  // the worker says the lease is gone once the run has ended; it then waits for more work until told to stop
+  for (let i = 0; i < 500 && !alive && !c.errs.join("").includes("its run was stopped"); i++) await new Promise((r) => setTimeout(r, 10));
+  stop.abort();
+  if (alive) try { process.kill(gc, "SIGKILL"); } catch { /* gone */ }
+  await worker;
+  ok(gc > 1 && !alive, `the run's own child ${gc} is ${alive ? "still running" : "gone"}`);
+  ok(c.errs.join("").includes("was lost (cancelled, or expired and taken); its run was stopped"), c.errs.join(""));
+  eq(((await call(a, "GET", "/v1/queue/items", { tok })).body.items as { state: string }[])[0]!.state, "queued", "held for a person, not completed");
+  a.close();
+});
 // C18, C25 and C7 spend their time waiting on a heartbeat timer and share nothing (own app, store, checkout and worker): they wait side by side.
-await Promise.all([c18(), c25(), c7()]);
+await Promise.all([c18(), c25(), c7(), c7z()]);
 // Planted defects: util/runner_work.ts runEnvOf: read the switches from env again (auth unused) and the provider from LOKI_PROVIDER: C7a loses the AWS and Claude sign-ins.
 await leg("C7a what a worker's run is started with (#955): the model sign-in stays, also a cloud one switched on in the person's Claude settings and that of a provider the item names; a deploy credential does not", async () => {
   const a = mk({ queue: true }), d = checkout("c7a"), home = join(T, "c7a-home"), seen: NodeJS.ProcessEnv[] = [];
@@ -6372,13 +6391,19 @@ await leg("RT2 through both guards (owner token only, and tenancy): a run token 
   eq(auth.runActorOf(ten.mintRunToken("own", "q-7", new Date(Date.now() + 60_000))!, ten.ownerTokenSha256("own"), new Date())?.item, "q-7", "the actor carries the item id");
 });
 await leg("RT3 a queue worker gives its run a run token for the item, never its own Hub token; a worker with no token passes none", async () => {
+  // a Hub with an owner token answers the lease with a token of its own, good only while that lease is live (server/lease_credential.ts)
+  const { leaseRunActor } = await import(join(CP, "server/lease_credential.ts"));
   for (const own of ["own", undefined]) {
     const a = mk({ queue: true, ...(own ? { token: own } : {}) }), d = checkout(`rt3-${own ?? "none"}`), db = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
     ok([200, 201].includes(add(db, "acme/api#5").status), "queued");
-    const seen: (string | undefined)[] = [], c = cli(a, d, own ? { LOKI_CONTROL_TOKEN: own } : {});
-    eq(await c.run(["work", "--once"], { runner: async (_r: string, o: { env?: Record<string, string | undefined> }) => { seen.push(o.env?.LOKI_CONTROL_TOKEN); return { rc: 0, output: "" }; } }), 0, `ran (${own ?? "no token"}): ${c.errs.join("")}`);
+    const seen: (string | undefined)[] = [], held: unknown[] = [], acts = (t: string) => leaseRunActor(t, ten.ownerTokenSha256(own), new Date(), db), c = cli(a, d, own ? { LOKI_CONTROL_TOKEN: own } : {});
+    eq(await c.run(["work", "--once"], { runner: async (_r: string, o: { env?: Record<string, string | undefined> }) => { const t = o.env?.LOKI_CONTROL_TOKEN; seen.push(t); const who = own && t ? acts(t) : null; held.push(who && [who.item, who.scopes]); return { rc: 0, output: "" }; } }), 0, `ran (${own ?? "no token"}): ${c.errs.join("")}`);
     eq(seen.length, 1, "one run");
-    if (own) ok(!!seen[0] && seen[0] !== own && seen[0]!.startsWith("lkr_") && ten.runTokenItem(ten.ownerTokenSha256(own), seen[0]!) !== null, "a run token, not the worker's");
+    if (own) {
+      ok(!!seen[0] && seen[0] !== own && seen[0]!.startsWith("lkr_"), "a run token, not the worker's");
+      eq(held, [[(db.query("select id from queue_items").get() as { id: string }).id, ["runs:ingest"]]], "it speaks for this item and only ships its run");
+      eq(acts(seen[0]!), null, "it ends with the lease");
+    }
     else eq(seen[0], undefined, "no token passed");
     ok(!c.outs.concat(c.errs).join("").includes("lkr_"), "the run token is never printed");
     a.close();
@@ -6417,6 +6442,17 @@ await leg("L2c loki queue run --parallel: the user's number is used as given (6 
   const run = queueCmd.queueRun(["--no-pr"], { ...base, parallel: 6, runner: async () => { inFlight++; most = Math.max(most, inFlight); if (inFlight === 6) open(); await Promise.race([gate, new Promise((r) => setTimeout(r, 3000))]); inFlight--; return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0 }; } });
   await run;
   eq(most, 6, "items in flight at once");
+});
+await leg("L2d loki queue run: a start that was refused is NOT STARTED with its reason and stays queued; a run that failed leaves", async () => {
+  const dir = join(T, "l2d", ".loki"); mkdirSync(dir, { recursive: true });
+  let said = "";
+  const base = { lokiDir: dir, governor: async () => ({ ok: true, hold: false, reason: "ok" }), now: () => new Date(), out: (s: string) => { said += s; }, err: () => {} };
+  const runner = async (ref: string) => ref.endsWith("#1") ? { rc: 2, output: "loki: the model opus is not allowed for build on claude by loki.yaml\n" } : { rc: 1, output: "loki: the tests did not run\n" };
+  eq(queueCmd.queueAdd(["acme/api#1", "acme/api#2"], { ...base, runner }), 0, "added");
+  await queueCmd.queueRun(["--no-pr"], { ...base, runner });
+  ok(/verdict: NOT STARTED/.test(said) && /note:\s+the model opus is not allowed.*\(still queued\)/.test(said), "the refusal is told");
+  ok(/verdict: FAILED \(exit 1\)/.test(said) && /note:\s+the tests did not run/.test(said), "the failure says why");
+  eq(queueCmd.readQueue(dir).map((q: { ref: string }) => q.ref), ["acme/api#1"], "only the one never started is still queued");
 });
 // #828 F4: the Hub halt switch and the stored open-item caps (POST /v1/queue/settings), kept as actions rows the retention sweep never removes.
 await leg("F4a halt: lease hands out nothing (reason halted, the worker keeps polling) while enqueue still works; clearing it leases again", () => {

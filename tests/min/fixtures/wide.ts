@@ -402,12 +402,31 @@ const none = cli(["wide", TEXT], empty);
 say("R6 with nothing connected the command says how to connect and exits not 0", none.rc !== 0 && /Add repositories first: loki knowledge add/.test(none.out), none);
 say("R6 and wrote nothing", !existsSync(join(empty, ".loki", "wide")), 0);
 
+// A Hub that is closed during a pass writes nothing more on a change: not a hold for its own closed database, and no move on the next record.
+{
+  const was = process.env["HOME"], home = join(co, "closed-hub-home");
+  mkdirSync(home, { recursive: true });
+  process.env["HOME"] = home;
+  const two = [create(), create()];
+  const { openDb } = await import(`${cp}/db/migrate.ts`), wd = await import(`${cp}/server/wide_deps.ts`);
+  const { db, sqlite } = openDb(join(home, "closed.db")), stub = {};
+  let asked = 0, driver: { stop: () => void } | null = null;
+  driver = wd.startDriver({ app: stub, act: stub, db } as never, { ...makeDeps(withModel), scope: async () => { asked++; driver!.stop(); throw new Error("Cannot use a closed database"); } });
+  for (let i = 0; i < 100 && !asked; i++) await Bun.sleep(20);
+  await Bun.sleep(100);
+  const after = two.map((r) => rec_.load(ref(r)));
+  say("a Hub closed during a pass leaves the change and the next one as they were", asked === 1 && after.every((r: any) => r.stage === "scoping" && r.held === null) && two.every((r) => events(r).length === 0), { asked, after: after.map((r: any) => [r.stage, r.held]) });
+  sqlite.close();
+  process.env["HOME"] = was;
+}
+
 // ===== the Hub =====
 const { createApp } = await import(`${cp}/server/app.ts`);
 const tn = await import(`${cp}/db/tenancy.ts`);
 const scratch = join(co, "hub");
 mkdirSync(scratch, { recursive: true });
 const spawnImpl = async () => ({ pid: 0 }) as never;
+mkdirSync(join(HOME, ".loki", "control"), { recursive: true }); // createApp makes no folder for its store
 const hub = createApp({ dbPath: join(HOME, ".loki", "control", "control.db"), token: "owner-token", tenancy: true, loopbackOnly: true, owner: "me", repoDir: join(REPOS, "svc-01"), startBin: "loki", spawnImpl, answerDir: join(scratch, "answers") }) as any;
 tn.createOrg(hub.db, { id: "red" });
 const svc = tn.createToken(hub.db, { orgId: "red", name: "svc", role: "operator" }).token;
@@ -467,6 +486,17 @@ const { hubDeps } = await import(`${cp}/server/wide_deps.ts`);
 const hubTry = (agoS: number) => hubDeps({ db: hub.db } as any).follow(lost, { ...lostItem, tries: [] }, { n: 1, request_id: "req-lost", started_at: new Date(Date.now() - agoS * 1000).toISOString() } as any);
 const hubYoung = await hubTry(10), hubOld = await hubTry(120);
 say("M7 the Hub keeps a start that left no trace as on its way, then ends it with the same sentence", hubYoung.ended === false && hubOld.ended === true && hubOld.waits === old.waits, [hubYoung, hubOld]);
+
+// The Hub restarted after a start was refused: the request is gone from memory and its kept log still says why.
+{
+  const id = "rq-20260101000000-0a0b0c0d", logs = join(scratch, "start-logs");
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(logs, `${id}.log`), "loki: the model opus is not allowed for build on claude by loki.yaml\n");
+  local.keepRequest(lost, rec_.changeIdOf(lost.id, "svc-01"), id);
+  writeFileSync(local.keepsItself(lost, id, [])[3], JSON.stringify({ pid: 999999999, start: "gone" }));
+  const after = await hubDeps({ db: hub.db, requests: { dir: logs, get: () => undefined } } as any).follow(lost, { ...lostItem, tries: [] }, { n: 1, request_id: id, started_at: new Date().toISOString() } as any);
+  say("M7 after a Hub restart a refused start still says why", after.ended === true && after.waits === "the model opus is not allowed for build on claude by loki.yaml", after);
+}
 for (const h of [hub, unconnected, reached]) h.close(); // a Hub moves every open record of this machine; from here this file moves them alone
 
 // A change on another code host: the checkout's origin says which host, its adapter says the state, and the wire is a stub.
@@ -517,15 +547,19 @@ for (const h of [hub, unconnected, reached]) h.close(); // a Hub moves every ope
   rememberRepo(deadHub.db, away);
   const hubDead = (seen: Record<string, unknown>, t: Record<string, unknown> = {}) => hubDeps({ db: deadHub.db, prs: { read: () => ({ states: { [mr(7)]: seen } }) } } as any)
     .follow(lost, { repo: "svc", folder: away, tries: [] } as any, { ...deadTry, ...t });
+  // the checkout is under a temp folder, which ingest refuses as a test's leftover unless it is told otherwise
+  process.env["LOKI_CONTROL_ALLOW_TEMP_SOURCES"] = "1";
   await hubDead({ state: "open" });                          // the first look takes the run's lines in
   deadHub.db.$client.query("update events set received_at = ?").run(new Date(Date.now() - 300000).toISOString());
   const hubOpen = await hubDead({ state: "open", draft: true }), hubUnread = await hubDead({}), hubFinal = await hubDead({ state: "open" }, { pr_state: "merged" });
   say("W2 the Hub keeps the pull request state of a run whose owner died, and unread is null", hubOpen.ended && hubOpen.waits === local.GONE && hubOpen.pr_url === mr(7) && hubOpen.pr_state === "open" && hubOpen.pr_draft === true && hubUnread.pr_state === null && hubFinal.pr_state === "merged", [hubOpen, hubUnread, hubFinal]);
   notes.push({ system: false, body: "Not this way.", author: { username: "owner" } });
+  state["7"] = "closed"; // the code host says what the Hub read: the closing words are only asked of a closed one
   process.env["LOKI_GITLAB_TOKEN"] = "stub";
   const hubClosed = await hubDead({ state: "closed" });
   delete process.env["LOKI_GITLAB_TOKEN"];
   say("W2 a closed one keeps the owner's words", hubClosed.ended && hubClosed.pr_state === "closed" && hubClosed.owner_said === "Not this way.", hubClosed);
+  delete process.env["LOKI_CONTROL_ALLOW_TEMP_SOURCES"];
   deadHub.close();
   const wayMod = await import(`${src}/wide/way.ts`);
   const noProof = wayMod.ownerText(rec, item(rec, "svc-01"), deadTry), proved = wayMod.ownerText(rec, item(rec, "svc-01"), { ...deadTry, label: "VERIFIED" });

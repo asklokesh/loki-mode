@@ -33,11 +33,11 @@ export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () =>
     ["Moves", href.hub("moves"), "transform modernize migrate slices equivalence cut over old system"],
     ["Known holes", href.hub("holes"), "security gaps weaknesses"],
     ["Spend", href.montrics(montricsRows("spent")), "money cost budget"], ["Why work was not delivered", href.montrics(montricsRows("not_delivered")), "causes failures"], ["Still standing after the merge", href.montrics(montricsRows("standing_known")), "scorecard outcomes stayed taken back"], ["Kept: reviewed or checked, and stood", href.montrics(montricsRows("kept")), "kept settled edited reverted cost"],
-    ["Connections", href.settings("connections"), "outside parts test remove put back notice webhook email slack teams deploy database secrets code host model"], ["Runners", href.settings("runners"), "machines fleet"], ["What is real today", href.settings("about"), "features code only proven"],
+    ["Connections", href.settings("connections"), "outside systems parts test remove put back notice webhook email slack teams deploy database secrets code host model"], ["Runners", href.settings("runners"), "machines fleet"], ["What is real today", href.settings("about"), "features code only proven"], ["Audit log", href.settings("audit"), "audit export records who did what"],
   ];
   for (const [label, h, w] of tabs) a.push({ group: "Go to", label, go: to(h), words: w });
   for (const [name, label] of PARTS) a.push({ group: "Go to", label: `Settings: ${label}`, go: to(`#settings/connections?part=${name}`), words: "switch turn on off part connections" });
-  if (o.org) { a.push({ group: "Go to", label: "People and roles", go: to("#settings/people"), words: "organisation admin members" }); a.push({ group: "Go to", label: "Access, endpoints and audit", go: to("#settings/access"), words: "endpoints retention tenants tokens audit export" }); }
+  if (o.org) { a.push({ group: "Go to", label: "People and roles", go: to("#settings/people"), words: "organisation admin members" }); a.push({ group: "Go to", label: "Access and endpoints", go: to("#settings/access"), words: "endpoints retention tenants tokens" }); }
   for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 3"], [NEW_WORK, "n"], ["Open this search", "/, Shift K or Ctrl K"], ["Show these keys", "?"]] as const)
     a.push({ group: "Keys", label, cli, go: () => undefined });
   for (const r of o.repos) a.push({ group: "Repositories", label: r, icon: "repo", go: to(href.repo(r)), words: "repository repo" });

@@ -738,6 +738,23 @@ security:
 
   networkPolicy:
     enabled: false
+    # Where pods may ask names from, in every rule this chart writes and in each
+    # `- clusterDNS: true` entry of the egress lists below. Unset = the pods
+    # labelled k8s-app: kube-dns in kube-system (CoreDNS carries it), port 53.
+    # Name another place only when your cluster differs; `to` REPLACES the default.
+    # OpenShift:
+    #   dns:
+    #     to:
+    #       - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-dns}}
+    #         podSelector: {matchLabels: {dns.operator.openshift.io/daemonset-dns: default}}
+    #     port: 5353
+    # Node-local DNS cache (every address its -localip names; keep the DNS pods):
+    #   dns:
+    #     to:
+    #       - ipBlock: {cidr: 169.254.20.10/32}
+    #       - ipBlock: {cidr: 10.96.0.10/32}   # the kube-dns Service, iptables mode
+    #       - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+    #         podSelector: {matchLabels: {k8s-app: kube-dns}}
     # Egress rules for the control plane. EMPTY = allow-all, which is the
     # default because the engine must reach a hosted provider API and a chart
     # that blocked it by default would leave every new install unable to run a
@@ -751,8 +768,8 @@ security:
     # rule has no `from`). [{podSelector: {}}] admits only pods in this
     # namespace; add a namespaceSelector entry for your ingress controller.
     ingressFrom: []
-    # Egress rules for the worker. EMPTY = deny all egress except: DNS to
-    # kube-system, the Hub (this release's Control Plane pod on its port), and
+    # Egress rules for the worker. EMPTY = deny all egress except: the
+    # cluster's DNS (dns above), the Hub (this release's Control Plane pod on its port), and
     # TCP 443 to public addresses (the model provider and the git host). A
     # NetworkPolicy matches addresses, not host names, so "443 to public
     # addresses" is as narrow as the chart can make it by itself; private
@@ -761,8 +778,8 @@ security:
     # name-based policy, and list those rules here instead. Applies only with
     # security.networkPolicy.enabled=true (off by default).
     workerEgress: []
-    # Egress rules for the webhook receiver. EMPTY = DNS to kube-system and the Hub only. Notification or comment hosts are listed here
-    # (the list replaces the default, so keep DNS and the Hub in it).
+    # Egress rules for the webhook receiver. EMPTY = the cluster's DNS and the Hub only. Notification or comment hosts are listed here
+    # (the list replaces the default, so keep `- clusterDNS: true` and the Hub in it).
     receiverEgress: []
 
 # ---------------------------------------------------------------------------

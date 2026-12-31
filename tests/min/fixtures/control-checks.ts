@@ -312,7 +312,7 @@ try {
     server = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: (req) => {
       const u = new URL(req.url), json = (b: unknown, status = 200): Response => Response.json(b, { status });
       if (u.pathname === "/v1/verify-pr/checks") { asked.push(u.search); const r = u.searchParams.get("repo")!; return says[r] ? says[r]!() : r === "acme/web" ? json(live(answer(r, WEB))) : r === "acme/api" ? json(live(answer(r, API))) : json(live(answer(r, []))); }
-      if (u.pathname === "/v1/work") return json({ ...{ work: [], counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 0, next_cursor: null, hidden: { count: 0, examples: [] } }, facets: { actors: none, models: none, runners: none, repos: { values: work.map((value) => ({ value, n: 1 })), more: false } } });
+      if (u.pathname === "/v1/work") return json({ ...{ work: [], counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 0, next_cursor: null, hidden: { count: 0, examples: [] } }, facets: { repos: work.map((value) => ({ value, n: 1 })), people: [] } });
       if (u.pathname === "/v1/stream") return new Response(new ReadableStream({ start() { /* held open: no run changes */ } }), { headers: { "content-type": "text/event-stream" } });
       if (u.pathname === "/v1/runs") return json({ runs: [], next_cursor: null });
       if (u.pathname === "/health") return json({ version: "0.0.0", installed_version: "0.0.0" });
@@ -404,9 +404,9 @@ try {
         const before = asked.length; await page.click('button:text-is("Refresh")'); await page.waitForSelector('button:text-is("Refresh"):not([aria-busy])'); eq(asked.slice(before).sort(), ["?repo=acme%2Fapi&refresh=1", "?repo=acme%2Fweb&refresh=1"], "Refresh");
         work = []; await page.evaluate("location.hash = '#checks'"); await page.reload(); await page.fill(".lk-scroll form input, .lk-pad form input", "not a name"); await page.click('button:text-is("Add it to this page")'); await page.waitForSelector('form:has-text("Write it as owner/name")');
         await page.fill(".lk-scroll form input, .lk-pad form input", "https://github.com/acme/web"); await page.keyboard.press("Enter"); await page.waitForSelector('tr[data-row="acme/web#13"]');
-        await page.reload(); await page.waitForSelector('tr[data-row="acme/web#13"]'); await page.click('summary:text-is("Add a repository")'); await page.click('button:text-is("Remove")'); await page.waitForSelector(':text("Which repository?")');
+        await page.reload(); await page.waitForSelector('tr[data-row="acme/web#13"]'); await page.click('summary:text-is("Read another repository here")'); await page.click('button:text-is("Remove")'); await page.waitForSelector(':text("Which repository?")');
         work = Array.from({ length: 12 }, (_, i) => `acme/r${i}`); says["acme/new"] = () => Response.json(live(answer("acme/new", [pr("acme/new", 1, "Just added", check("FAILED", 1))])));
-        await page.reload(); await page.waitForSelector('main:has-text("2 more repositories were not read.")'); await page.click('summary:text-is("Add a repository")'); await page.fill(".lk-scroll form input, .lk-pad form input", "acme/new"); await page.keyboard.press("Enter"); await page.waitForSelector('tr[data-row="acme/new#1"]');
+        await page.reload(); await page.waitForSelector('main:has-text("2 more repositories were not read.")'); await page.click('summary:text-is("Read another repository here")'); await page.fill(".lk-scroll form input, .lk-pad form input", "acme/new"); await page.keyboard.press("Enter"); await page.waitForSelector('tr[data-row="acme/new#1"]');
       } finally { await close(); }
     });
   }

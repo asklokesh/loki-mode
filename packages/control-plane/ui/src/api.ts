@@ -424,7 +424,7 @@ async function prepareRetry(path: string, body: Record<string, unknown>): Promis
 
 /** Start a run: target is owner/repo#N or a plain task. */
 export type RoleModels = Partial<Record<"plan" | "dev" | "test" | "review" | "advisor", string>>;
-export interface StartOptions { repo: string; provider?: string; model?: string; budget?: string; roles?: RoleModels; split?: boolean; program?: boolean; hub?: boolean; resume_goal?: { program_id: string; revision: string; request_ref?: string } }
+export interface StartOptions { repo: string; provider?: string; model?: string; budget?: string; roles?: RoleModels; split?: boolean; program?: boolean; hub?: boolean; no_limit?: boolean; resume_goal?: { program_id: string; revision: string; request_ref?: string } }
 export const startRun = (target: string, o: StartOptions): Promise<StartAck & { ok: true; pid: number; command: string }> => postJson("/v1/start", { target, ...o });
 
 /** Remove one run and its events. Resolves with what the server says was removed; rejects with the server's own error text. */
@@ -457,8 +457,9 @@ export async function listAllRuns(f: RunFilters = {}, maxPages = 10): Promise<Ru
   return { runs: all, total, next_cursor: cursor };
 }
 
-/** GET /v1/repos (loopback): the discovered checkouts' folder names and the folder name of the directory the service runs in. */
-export interface ReposResponse { repos: string[]; default_repo: string | null }
+/** GET /v1/repos (loopback): the discovered checkouts' folder names and the folder name of the directory the service runs in. added:
+ *  owner/name of the ones copied in by Add a repository; absent when there are none. */
+export interface ReposResponse { repos: string[]; default_repo: string | null; added?: string[] }
 export const getRepos = (): Promise<ReposResponse> => get<ReposResponse>("/v1/repos");
 /** folders: source id to folder name, for runs that name no repository. recorded: owner/name of every repository this machine has a Loki record of. Both
  *  absent on an older server. */
@@ -606,7 +607,7 @@ const APP_CHECK = /^\/v1\/runs\/[^/]+\/[^/]+\/app-proof\/run(\?|$)/;
 // The Hub also refuses these reads to a person restricted to specific teams or repositories (server/auth.ts HELD_ROUTES).
 const WHOLE_ORG = /^\/v1\/(backlog\/answers|jobs|proposals|runners|stop|unreadable)([/?]|$)/;
 export const scopedSignIn = (): boolean => authToken()?.startsWith("lkt_") === true;
-type Rights = { owner: boolean; held: boolean; canReadAppChecks?: boolean; revision: string };
+type Rights = { owner: boolean; held: boolean; queueDepth: boolean; canReadAppChecks?: boolean; revision: string };
 let signedAs: { token: string; rights: Promise<Rights> } | null = null;
 const revision = (b: Partial<WhoAmI>) => JSON.stringify([b.kind, b.org, b.user, b.role, b.scopes, b.held_to, b.company]);
 /** Ask once per token. A missing or older route leaves the decision to the server. */
@@ -617,7 +618,7 @@ function rights(): Promise<Rights> {
       if (status !== 200 && status !== 403 && status !== 404 && signedAs === mine) signedAs = null;
       const b = (body ?? {}) as Partial<WhoAmI> & { code?: string };
       const owner = !(status === 200 && !!b.kind && b.kind !== "owner") && !(status === 403 && (b.code === "scope_missing" || b.code === "scope_undeclared"));
-      return { owner, held: status === 200 && Array.isArray(b.held_to), canReadAppChecks: b.can_read_app_checks, revision: revision(b) };
+      return { owner, held: status === 200 && Array.isArray(b.held_to), queueDepth: !(status === 200 && !!b.kind && b.kind !== "owner" && !b.scopes?.includes("queue:stats")), canReadAppChecks: b.can_read_app_checks, revision: revision(b) };
     }) };
     signedAs = mine;
   }
@@ -635,7 +636,8 @@ export async function checkAccess(): Promise<"changed" | "ended" | null> {
 }
 export async function refuseOwnerOnly(path: string): Promise<void> {
   if (((OWNER_ONLY.test(path) || RUN_FILE.test(path)) && !(await ownsHub())) ||
-      (APP_CHECK.test(path) && (await rights()).canReadAppChecks === false)) throw new HttpError(403, "this token lacks the machine scope", "scope_missing");
+      (APP_CHECK.test(path) && (await rights()).canReadAppChecks === false) ||
+      (path === "/v1/queue/stats" && !(await rights()).queueDepth)) throw new HttpError(403, "this token lacks the machine scope", "scope_missing");
   if (WHOLE_ORG.test(path) && (await rights()).held) throw new HttpError(403, "This needs access to the whole organisation.", "whole_organisation");
 }
 /** What GET /v1/whoami says to this very token; 0: no answer. */

@@ -307,6 +307,20 @@ await leg("a question to a closed database is refused at once, as a closed file 
   try { pg.query("select 1").all(); } catch (e) { said = (e as Error).message; }
   eq([/ is closed$/.test(said), Date.now() - t0 < 5000], [true, true], said);
 });
+await leg("a short statement is planned once for the session, a long list of values is not kept, and a changed column costs one refusal", () => { // load: planning was most of a write's time
+  const pg = new PgDatabase(database()), kept = () => (pg.query("select count(*) n from pg_prepared_statements where name like 'q%'").get() as { n: number }).n;
+  try {
+    pg.exec("create table kept (id integer)"); pg.query("insert into kept values (?)").run(1);
+    const read = () => pg.query("select * from kept where id = ?").all(1);
+    eq([read(), read()], [[{ id: 1 }], [{ id: 1 }]], "same answer twice");
+    eq(kept(), 2, "one for each text");
+    pg.query(`select id from kept where id in (${"?,".repeat(40)}?)`).all(...Array(41).fill(1));
+    eq(kept(), 2, "41 values are planned each time");
+    pg.exec("alter table kept add column more integer");
+    let said = ""; try { read(); } catch (e) { said = (e as Error).message; }
+    eq([/cached plan/.test(said), read()], [true, [{ id: 1, more: null }]], "the next question is answered on a new session");
+  } finally { pg.close(); }
+});
 await leg("folders are one machine's: a second machine on the same database sees none of the first's, so it never acts on them", () => {
   const url = database(), { sqlite: here } = openDb(url), add = "insert into local_repos (source_id, realpath, name, discovered_at) values (?, '/workspace', 'api', '1') on conflict (source_id) do update set name = 'api'";
   here.query(add).run("s-here"); here.query(add).run("s-here");
@@ -371,6 +385,9 @@ await leg("an offline organisation restore checks references and audit links, pr
       sqlite.query("insert into model_endpoints (org_id,host,set_by,set_at) values (?,'llm.example.com','me','1')").run(org);
       sqlite.query("insert into teams (id,org_id,name,created_at) values (?,?,'t','1')").run(`t-${org}`, org);
       sqlite.query("insert into team_pools (org_id,team,usd,owner,by,at) values (?,?,100,'me','me','1')").run(org, `t-${org}`);
+      // a person who was removed: no member any more, and known only here
+      sqlite.query("insert into users (id,created_at) values (?,'1')").run(`gone-${org}@example.com`);
+      sqlite.query("insert into identities (org_id,user_id,active,created_at,updated_at) values (?,?,0,'1','1')").run(org, `gone-${org}@example.com`);
       sqlite.query("insert into stops (id,kind,target,org_id,stopped_by,stopped_at) values (?,'org',?,?,'me','1')").run(`s-${org}`, org, org);
       sqlite.query("insert into retention (org_id,kind,days,set_by,set_at) values (?,'events',30,'me','1')").run(org);
       sqlite.query("insert into run_notes (id,org_id,source_id,run_id,actor,body,sha256,created_at) values (?,?,?,'same','me','go left','h','1')").run(`n-${org}`, org, org);
@@ -380,7 +397,7 @@ await leg("an offline organisation restore checks references and audit links, pr
   }
   const rows = (path: string, org: string) => {
     const db = openReadOnly(path);
-    try { return ["orgs", "sources", "runs", "events", "actions", "audit", "spend_caps", "model_endpoints", "team_pools", "stops", "retention", "run_notes", "run_answers"].map(t =>
+    try { return ["orgs", "sources", "runs", "events", "actions", "audit", "spend_caps", "model_endpoints", "team_pools", "stops", "retention", "run_notes", "run_answers", "identities"].map(t =>
       db.query(`select * from ${t} where ${t === "events" ? "source_id" : ["orgs", "sources"].includes(t) ? "id" : "org_id"}=?`).all(org)); }
     finally { db.close(); }
   };
@@ -510,8 +527,8 @@ const older = (path: string, last = 60): string => {
 /** The stores a case runs on: the file, and Postgres when this machine has one. */
 const stores = (file: string, last = 60): string[] => [older(join(T, file), last), ...(PG ? [older(database(), last)] : [])];
 const opening = (store: string) => Bun.spawn(["bun", "-e", "const { openDb } = await import(process.argv[1]); openDb(process.argv[2]).sqlite.close();", join(CP, "db/migrate.ts"), store], { stdout: "ignore", stderr: "pipe" });
-await upgrade("a 13.121.1 store opens with this source on a file and on Postgres: every later migration applied once, the old queue item read as it was", () => {
-  for (const store of stores("up-13121.db")) {
+await upgrade("a 13.121.1 store and a 13.128.0 one (the previous release) open with this source on a file and on Postgres: every later migration applied once, the old queue item read as it was", () => {
+  for (const store of [...stores("up-13121.db"), ...stores("up-13128.db", 65)]) {
     for (const time of ["first", "second"]) {
       const { sqlite } = openDb(store);
       eq([applied(sqlite), sqlite.query("select id, state, held_reason from queue_items").all(), sqlite.query("select count(*) n from budget_reservations").get()], [all.length, [{ id: "q1", state: "queued", held_reason: null }], { n: 0 }], `${time} open of ${storeLabel(store).slice(0, 12)}`);
@@ -544,7 +561,8 @@ await upgrade("a migration that fails halfway leaves a file and a Postgres store
 });
 
 await upgrade("a restored copy, not yet in WAL, opens while another opener holds its write lock", async () => {
-  const store = join(T, "restored.db"); openDb(store).sqlite.close();
+  // made by another process: a close here can leave the connection open until its statements are collected, and the holder below is then refused
+  const store = join(T, "restored.db"); eq(await opening(store).exited, 0, "the store is made");
   const holder = new Database(store); holder.exec("PRAGMA journal_mode = DELETE; BEGIN IMMEDIATE");
   const p = opening(store);
   await Bun.sleep(2000); holder.exec("COMMIT"); holder.close();
@@ -757,11 +775,12 @@ await fileLeg("an organisation copy carries its queue, grants and knowledge, rev
   } finally { exits.close(); }
   // a copy made before work was carried
   const older = JSON.parse(data);
-  for (const t of ["queue_items", "queue_operation_keys", "grants", "knowledge_sources", "knowledge_items"]) { delete older.rows[t]; delete older.counts[t]; }
+  for (const t of ["identities", "queue_items", "queue_operation_keys", "grants", "knowledge_sources", "knowledge_items"]) { delete older.rows[t]; delete older.counts[t]; }
   const bytes = JSON.stringify(older);
   writeFileSync(file, bytes); writeFileSync(`${file}.sha256`, createHash("sha256").update(bytes).digest("hex"));
   openDb(old).sqlite.close();
-  ok(/carries no .*queue_items/.test(call(0, "restore", file, "--org", "a", "--into", old)), "an older copy says what it lacks");
+  const lacking = call(0, "restore", file, "--org", "a", "--into", old);
+  ok(/carries no .*queue_items/.test(lacking) && lacking.includes("does not say who was removed"), "an older copy says what it lacks");
 });
 // Plants: routes/backup.ts fill without the receipt-keys or settings blocks, or taking runner keys of any state; backup.ts checkCopy without checkReceipts
 // (or answering 0 when unchecked); orgCopy without the not-carried line, restoreFiles or the .sha256 rewrite; control_exit.ts without the seen/ check.
@@ -919,7 +938,7 @@ await leg("a database that goes back under a running Hub gives one stop and halt
     } finally { sqlite.close(); other.close(); }
   }
 });
-await leg("removing audit rows is not a database that went back: an organisation deleted, old records pruned, a copy into an empty database, a second Hub writing", async () => {
+await leg("removing audit rows is not a database that went back: an organisation deleted, old records pruned, a queue sweep, a second Hub writing at the same moment, a copy into an empty database", async () => {
   const ten = await import(join(CP, "db/tenancy.ts"));
   const { applyRetention, setRetention } = await import(join(CP, "db/prune.ts"));
   const { openStops } = await import(join(CP, "server/stopper.ts"));
@@ -936,6 +955,24 @@ await leg("removing audit rows is not a database that went back: an organisation
     rows("old"); b.sqlite.transaction(() => {})();
     eq(applyRetention(a.sqlite).map((p: { removed: { actions?: number } }) => p.removed.actions), [3], "pruned");
     both("after retention");
+    // a queue sweep: an expired lease goes back to queued at the next lease
+    const hub = createApp({ dbPath: url, token: TOKEN, repoDir: T, loopbackOnly: true, queue: true }), post = async (path: string, body: unknown) => (await hub.app.request(`http://127.0.0.1${path}`, { method: "POST", headers: { ...J, host: "127.0.0.1" }, body: JSON.stringify(body) }, { requestIP: () => ({ address: "127.0.0.1" }) })).json() as Promise<any>;
+    try {
+      await post("/v1/queue/items", { kind: "start", ref: "acme/api#1", repo: "acme/api" });
+      const put = await post("/v1/queue/items", { kind: "start", ref: "acme/api#2", repo: "acme/api" }), first = await post("/v1/queue/lease", { owner: "w1" }), held = first.item;
+      ok(held, `nothing leased: ${JSON.stringify([put, first])}`);
+      a.sqlite.query("update queue_items set lease_expires_at = ? where id = ?").run("2020-01-01T00:00:00.000Z", held.id);
+      eq((await post("/v1/queue/lease", { owner: "w2" })).item?.id, held.id, "swept and leased again");
+      eq(Number((a.sqlite.query("select count(*) n from actions where kind = 'queue.expire'").get() as { n: number }).n), 1, "the sweep ran");
+      both("after a queue sweep");
+    } finally { hub.close(); }
+    // a second Hub in its own process, writing at the same moment
+    const code = `const { openDb } = await import(process.argv[1]); const { recordAction } = await import(process.argv[2]); const { sqlite } = openDb(process.argv[3]); console.log("up"); for (let i = 0; i < 200; i++) sqlite.transaction(() => recordAction(sqlite, { kind: "suite.write", target: null, result: "ok" }))(); sqlite.close();`;
+    const child = Bun.spawn(["bun", "-e", code, join(CP, "db/migrate.ts"), join(CP, "server/audit.ts"), url], { env: { PATH: process.env.PATH ?? "", HOME: T }, stdout: "pipe", stderr: "pipe" });
+    const up = child.stdout.getReader(); await up.read();
+    for (let i = 0; i < 200; i++) a.sqlite.transaction(() => recordAction(a.sqlite, { kind: "suite.write", target: null, result: "ok" }))();
+    eq([await child.exited, await new Response(child.stderr).text()], [0, ""], "the second writer");
+    both("after a second Hub wrote at the same moment");
     openDb(file).sqlite.close();
     const from = openReadOnly(file), empty = openDb(database()).sqlite;
     try { copyStore(from, empty); empty.transaction(() => {})(); eq(openStops(empty), [], "after a copy"); } finally { from.close(); empty.close(); }

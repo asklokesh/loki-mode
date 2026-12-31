@@ -2488,12 +2488,15 @@ await leg("LANE 7 routes nothing called are gone: the notifications list, the in
 // restored): J1 GET /v1/work no longer calls readPrs; J2 listWork ignores q.label; J3 inRepo compares the origin only; J4 counts takes every shown piece, parts too;
 // J5 goalsFor gives a scoped token the goals; J6 decisions.ts shows `who` for the owner (control-decisions.ts, the ready leg).
 await leg("JOIN shared Hub: a server open to the network reads its pull requests when the work list is read, so a merged or closed one takes NOT_PROVEN work out of Needs you with no page open on the machine that runs Loki", async () => {
-  const calls: string[][] = [], gh = async (argv: string[]) => { calls.push(argv); return argv[1] === "list" ? { code: 0, stdout: JSON.stringify([{ number: 1, state: "MERGED", mergedAt: ts(), isDraft: false }, { number: 2, state: "CLOSED", mergedAt: null, isDraft: false }, { number: 3, state: "OPEN", mergedAt: null, isDraft: true }]), stderr: "" } : { code: 1, stdout: "", stderr: "no" }; };
+  // the code host answers only when let: an answer given at once is read before the first list is counted
+  let answer = (): void => {}; const asked = new Promise<void>((r) => { answer = r; });
+  const calls: string[][] = [], gh = async (argv: string[]) => { calls.push(argv); await asked; return argv[1] === "list" ? { code: 0, stdout: JSON.stringify([{ number: 1, state: "MERGED", mergedAt: ts(), isDraft: false }, { number: 2, state: "CLOSED", mergedAt: null, isDraft: false }, { number: 3, state: "OPEN", mergedAt: null, isDraft: true }]), stderr: "" } : { code: 1, stdout: "", stderr: "no" }; };
   const t = mk({ token: OWNER, loopback: false, gh }), R = { repo: "acme/api", verdict: "NOT_PROVEN" }, FAR = { requestIP: () => ({ address: "10.0.0.9" }) };
   for (const k of [1, 2, 3]) await put(t, "s1", `j-pr${k}`, { ...R, issue: `acme/api#${k}`, pr: PRU(k) }, OWNER);
   await put(t, "s1", "j-pr4", { repo: "acme/api", verdict: "FAILED", issue: "acme/api#4", pr: PRU(3) }, OWNER);
   const far = async (path: string) => (await t.app.fetch(new Request(`http://hub.example${path}`, { headers: { host: "hub.example", authorization: `Bearer ${OWNER}` } }), FAR)).json() as Promise<any>;
   const first = await far("/v1/work"); eq([first.counts.needs, first.checking], [4, true], "nothing read yet: all wait, and the answer says GitHub is being asked");
+  answer();
   for (let i = 0; i < 80 && (await far("/v1/work")).checking; i++) await new Promise((r) => setTimeout(r, 10));
   const w = await far("/v1/work"), by = Object.fromEntries(w.work.map((x: any) => [x.issue_ref, [x.bucket, x.pr.state, x.pr.draft]]).sort());
   eq(by, { "acme/api#1": ["delivered", "merged", false], "acme/api#2": ["history", "closed", false], "acme/api#3": ["needs", "open", true], "acme/api#4": ["needs", "open", true] }, "a failure with an open pull request waits; merged and closed do not");
@@ -2975,7 +2978,9 @@ await leg("crash: a body that is not an object is a 4xx on every write route", a
       // the body is sent as bytes when no type is named, so none is filled in
       const r = await t.app.fetch(new Request(`http://127.0.0.1${path.replace(/:[a-z]+/g, "x")}`, { method, headers: { host: "127.0.0.1", ...(type ? { "content-type": type } : {}) }, body: type ? body : new TextEncoder().encode(body) }), LOOP);
       // with no type named a route may take a body it never reads; what it may not do is fail on it
-      if (r.status >= 500 || (type && r.status < 400)) bad.push(`${w} ${body} ${type ?? "no type"} ${r.status}`);
+      // A2A is JSON-RPC: its caller reads a refusal from a 200 (f74e86aabd, server/app.ts), so there the refusal itself is required, not a status
+      const refused = type && path === "/v1/a2a" && r.status === 200 ? ((await r.json()) as { error?: { code?: number } }).error?.code === -32600 : false;
+      if (r.status >= 500 || (type && r.status < 400 && !refused)) bad.push(`${w} ${body} ${type ?? "no type"} ${r.status}`);
     }
   }
   ok(writes.length > 40, `write routes found: ${writes.length}`);
@@ -3528,9 +3533,17 @@ await leg("restore: a copy comes back stopped, with nothing left beside it", asy
   openDb(join(T, "copied.db")).sqlite.close(); copyFileSync(join(T, "copied.db"), file); // a copy nothing else has open, as `loki control restore` makes it
   const id = stopCopy(file), { sqlite } = openDb(file);
   eq([stoppedFor(sqlite, {})?.id, queueSettings(sqlite).halted], [id, true], "stopped and halted");
-  liftStop(sqlite, id, "owner");
-  eq([stoppedFor(sqlite, {}), queueSettings(sqlite).halted], [null, false], "one lift sets it going again");
   sqlite.close();
+  // lifted by the route a person uses, not by the function under it: the route takes only the ids it knows the shape of
+  const lift = async (stop: string) => (await createApp({ dbPath: file, repoDir: T, loopbackOnly: true, ghImpl: (async () => ({ code: 1, stdout: "", stderr: "stub" })) as never }))
+    .app.fetch(new Request("http://127.0.0.1/v1/stop/" + stop + "/lift", { method: "POST", headers: { "content-type": "application/json", host: "127.0.0.1" }, body: "{}" }), LOOP);
+  eq((await lift(id)).status, 200, "one lift sets it going again");
+  const after = openDb(file).sqlite;
+  eq([stoppedFor(after, {}), queueSettings(after).halted], [null, false], "nothing stays stopped or halted");
+  after.query("insert into stops (id, kind, target, org_id, reason, stopped_by, stopped_at, reached, lifted_at, lifted_by) values (?, 'all', '*', null, 'x', 'loki control restore', ?, '{}', null, null)")
+    .run("6f1d2c3b-0000-4000-8000-000000000000", new Date().toISOString());
+  after.close();
+  eq((await lift("6f1d2c3b-0000-4000-8000-000000000000")).status, 200, "a stop an earlier version wrote lifts too");
 });
 
 await leg("restore: an interruption, a competing restore and a live Hub preserve the original files, a finished restore has no staging sidecars", async () => {
@@ -3729,6 +3742,16 @@ await leg("GET /v1/config says where each setting comes from and which a pull re
   const g = (await call(t, "/v1/config")).json;
   eq(g.sources.find((r: any) => r.key === "knowledge_sources"), { key: "knowledge_sources", from: "loki.yaml", set_by_repo: true }, "set by the repository");
   eq(g.host_only.includes("receipts.pr_comment"), true, "a pull request cannot set it");
+  // Plant: drop a row from ENV_OF: a key the environment overrides reads as default.
+  const set = { LOKI_E10_CAP_S: "600", LOKI_PR_AUTHOR: "bot", LOKI_E10_INSTALL: "0" }, was = Object.keys(set).map((k) => [k, process.env[k]] as const);
+  Object.assign(process.env, set);
+  try {
+    const rows = (await call(t, "/v1/config")).json.sources;
+    eq(["budgets.run_cap_s", "pr.author", "verify.install_deps"].map((k) => rows.find((r: any) => r.key === k)?.env), ["LOKI_E10_CAP_S", "LOKI_PR_AUTHOR", "LOKI_E10_INSTALL"], "the environment wins and is named");
+    Object.assign(process.env, { LOKI_E10_CAP_S: "abc", LOKI_PR_AUTHOR: "  " });
+    const blank = (await call(t, "/v1/config")).json.sources;
+    eq(["budgets.run_cap_s", "pr.author"].map((k) => blank.find((r: any) => r.key === k)?.from), ["default", "default"], "a value no run uses overrides nothing");
+  } finally { for (const [k, v] of was) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   t.close();
 });
 
@@ -3767,8 +3790,9 @@ await leg("the dollars of a judge call are a part of building, and a judge event
   const t = mk(), events = runEvents("judge-run", { repo: "acme/api", verdict: "VERIFIED" });
   events.splice(events.length - 1, 0, ev("judge-run", 0, "cost", { session_id: "s1", usd: 1 }, "implement"), ev("judge-run", 0, "judge", { key: "k1", usd: 0.25 }, "implement"), ev("judge-run", 0, "judge", { key: "k2", usd: 0 }, "implement"));
   await ingestNow(t, "srcJudge", "judge-run", events);
-  // the period around the day ts() dates its events: with none, the Hub reads the last 30 days of the real clock
-  eq((await call(t, "/v1/montrics/stages?from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z")).json.usd_not_delivered, 1.25, "the run's dollars hold the judge call once");
+  // ingestNow dates what it sends with the real clock, so the period is the day around it
+  const around = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+  eq((await call(t, `/v1/montrics/stages?from=${around(-1)}&to=${around(1)}`)).json.usd_not_delivered, 1.25, "the run's dollars hold the judge call once");
   const { localStages } = await import(join(ROOT, "loki-ts/src/measures/local.ts")); // loki stats stages counts what the Hub counts
   const here = join(T, "judge-local"), log = join(here, ".loki/runs/judge-run");
   mkdirSync(log, { recursive: true });

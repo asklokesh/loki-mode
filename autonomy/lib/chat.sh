@@ -3,7 +3,7 @@
 # Sourced by autonomy/loki; defines cmd_chat. Free text goes to the provider
 # in the current mode; slash commands delegate to existing loki commands.
 
-_LOKI_CHAT_SYSTEM_PROMPT="You are running inside Loki Mode chat. Be concise. Prefer small, verifiable changes. Loki commands available to the user: loki start (also --workspace and --deploy; deploy takes --destination, --canary, --env-file, --domain and --health-url), loki quick, loki verify (loki verify --url https://host checks a live deploy against its provenance), loki receipt, loki undo. During a run, /steer sends a mid-run directive via loki steer (applied at the next plan or implement stage); /pause and /resume control the run, and /answer replies to a blocked run."
+_LOKI_CHAT_SYSTEM_PROMPT="You are running inside Loki Mode chat. Be concise. Prefer small, verifiable changes. Loki commands available to the user: loki start (also --workspace and --deploy; deploy takes --destination, --canary, --env-file, --domain and --health-url), loki \"<task>\" --no-pr for one small change, loki verify (loki verify --url https://host checks a live deploy against its provenance), loki receipt, loki undo. During a run, /steer sends a mid-run directive via loki steer (applied at the next plan or implement stage); /pause and /resume control the run, and /answer replies to a blocked run."
 
 _chat_loki_bin() {
     local d="${_LOKI_SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -41,8 +41,7 @@ _chat_help() {
 Loki chat commands:
   /plan              read-only mode (no edits)
   /build             edit mode
-  /run <prd|brief>   loki start with this session's model and provider, in the background (alias /start)
-  /start <prd|brief> alias of /run
+  /run <prd|brief>   loki start with this session's model and provider, in the background
   /status            loki status
   /steer <msg>       send a mid-run directive via loki steer (shows the "Steer rev N received" ack)
   /stop              loki stop
@@ -53,11 +52,9 @@ Loki chat commands:
   /deploy [--destination D] [--canary] [--env-file F] [--domain H] [--health-url U] [--auto-rollback]
                      loki deploy --execute after you confirm (gated on a VERIFIED receipt)
   /attach            attach to the current or most recent loki start run in this repo
-  /quick <task>      loki quick
   /edit <change>     apply one change (build mode for this turn)
   /verify [path] [--max-age 7d]  loki verify (a receipt path, group receipt, or age limit)
   /receipt           loki receipt
-  /answer <text>     answer the question a run is waiting on (loki answer)
   /model <id>        set model for this session
   /provider <name>   switch provider (claude, opencode)
   /cost              loki cost
@@ -627,7 +624,7 @@ cmd_chat() {
     fi
 
     if [ ! -t 0 ]; then
-        echo "loki chat needs an interactive terminal (use loki quick for one-shot tasks)" >&2
+        echo "loki chat needs an interactive terminal (use loki \"<task>\" --no-pr for one-shot tasks)" >&2
         return 2
     fi
 

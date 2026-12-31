@@ -54,25 +54,9 @@ loki config schema
 #===============================================================================
 
 #-------------------------------------------------------------------------------
-# Core Settings
-#-------------------------------------------------------------------------------
-core:
-  # Maximum retry attempts before giving up
-  max_retries: 50
-
-  # Base wait time between retries (seconds)
-  base_wait: 60
-
-  # Maximum wait time for exponential backoff (seconds)
-  max_wait: 3600
-
-#-------------------------------------------------------------------------------
 # Dashboard Settings
 #-------------------------------------------------------------------------------
 dashboard:
-  # Enable web dashboard
-  enabled: true
-
   # Sets LOKI_DASHBOARD_PORT, the port of the removed classic server; the Control
   # Plane does not use it (its port is --port, default 47821)
   port: 57374
@@ -125,9 +109,6 @@ notifications:
 
 ```yaml
 # .loki/config.yaml
-dashboard:
-  enabled: true
-
 notifications:
   enabled: true
 ```
@@ -136,8 +117,8 @@ notifications:
 
 ```yaml
 # .loki/config.yaml
-core:
-  max_retries: 100
+complexity:
+  tier: auto
 
 notifications:
   enabled: true
@@ -161,12 +142,6 @@ No config key sandboxes a run or makes it wait for approval. To isolate a run, u
 
 ```yaml
 # .loki/config.yaml
-core:
-  max_retries: 20
-
-dashboard:
-  enabled: false
-
 complexity:
   tier: simple
 
