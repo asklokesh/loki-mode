@@ -548,7 +548,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
                     const pr = beside ? null : r.item?.pr, s = rowOf(r, !!pr), stop = stopOf(r), line = <ListRow key={r.id} href={s.href} mark={s.mark} title={s.title} facts={s.facts} right={s.right} current={selected === r} />;
                     // a row is one link, so its Stop stands beside it and its pull request under it, never inside
                     const row = stop ? <div key={r.id} className="lk-line"><div className="lk-grow">{line}</div>{stop}</div> : line;
-                    return pr ? <div key={r.id}>{row}<div className="lk-pad lk-sm"><PrCell pr={pr} /></div></div> : row;
+                    return pr ? <div key={r.id} className="lk-prrow">{row}<div className="lk-pad lk-sm"><PrCell pr={pr} /></div></div> : row;
                   })}</ListRows>}
             {hasMore ? <div ref={sentinel} aria-hidden="true" data-testid="more-sentinel" /> : null}
             {!beside && !hasMore && total > 0 ? <p className="lk-pad lk-f3 lk-sm">{countText(total)} in all{tab === "needs" && !filtered && (needs?.count ?? 0) > total ? <> here. <a className="lk-link" href={href.home()}>Home lists everything that needs you</a></> : null}</p> : null}
