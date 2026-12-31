@@ -3,16 +3,15 @@
 // name, so a replayed webhook adds nothing while its repository is still waiting. A restart loses the queue; the startup pass in service.ts rebuilds it.
 import type { Log } from "./log.ts";
 import { errText } from "./log.ts";
-import type { RepoInfo } from "./repos.ts";
 
 /** The queue item that means "every repository of this installation" (an "all repositories" install). */
 export const ALL = "*";
-export type Item = { name: string; info: RepoInfo | null };
+export type Item = { name: string };
 /** "drop" tells the queue the installation is gone and its remaining items are pointless. */
 export type Run = (installation: number, item: Item) => Promise<"drop" | void>;
 
 export class InstallQueue {
-  private pending = new Map<number, Map<string, RepoInfo | null>>();
+  private pending = new Map<number, Set<string>>();
   private active = new Set<number>();
   private total = 0;
   private stopped = false;
@@ -25,12 +24,12 @@ export class InstallQueue {
   /** Queues items for an installation; items over the cap are dropped and logged, never silently. */
   push(installation: number, items: Item[]): void {
     if (this.stopped) return;
-    const m = this.pending.get(installation) ?? new Map<string, RepoInfo | null>();
+    const m = this.pending.get(installation) ?? new Set<string>();
     let queued = 0, dropped = 0;
     for (const it of items) {
       if (m.has(it.name)) continue;
       if (this.total >= this.o.max) { dropped++; continue; }
-      m.set(it.name, it.info); this.total++; queued++;
+      m.add(it.name); this.total++; queued++;
     }
     if (m.size > 0) this.pending.set(installation, m);
     this.o.log("queued", { installation, queued, dropped: dropped || undefined, waiting: this.total });
@@ -48,11 +47,11 @@ export class InstallQueue {
   private async drain(inst: number): Promise<void> {
     for (;;) {
       const m = this.pending.get(inst);
-      const first = m?.entries().next();
+      const first = m?.values().next();
       if (!m || !first || first.done) break;
-      const [name, info] = first.value;
+      const name = first.value;
       m.delete(name); this.total--;
-      try { if ((await this.run(inst, { name, info })) === "drop") { this.total -= m.size; m.clear(); } } catch (e) { this.o.log("error", { installation: inst, repo: name, error: errText(e) }); }
+      try { if ((await this.run(inst, { name })) === "drop") { this.total -= m.size; m.clear(); } } catch (e) { this.o.log("error", { installation: inst, repo: name, error: errText(e) }); }
     }
     this.pending.delete(inst); this.active.delete(inst);
     this.kick();

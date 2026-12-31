@@ -20,7 +20,7 @@ export interface ModelRoute {
 }
 
 // The table of model hosts is in runner/types.ts, which the control plane's page also reads and so imports nothing.
-export { endpointHostOf, modelHost, modelHostNames, MODEL_TABLE, type LoopWire, type ModelHost };
+export { modelHost, modelHostNames };
 export const MODEL_ROUTES: Record<string, { baseUrl: string; tokenVar?: string }> = Object.fromEntries(Object.entries(MODEL_TABLE).filter(([, e]) => e.route).map(([k, e]) => [k, e.route!]));
 
 type Env = Record<string, string | undefined>;
@@ -133,7 +133,7 @@ export const GATEWAY_LANE_LOSS =
 
 function isClaudeModelId(m: string): boolean {
   const s = m.trim().toLowerCase();
-  return s === "" || s === "opus" || s === "sonnet" || s === "haiku" || s.startsWith("claude-") || s.includes("anthropic/claude");
+  return s === "" || s === "opus" || s === "sonnet" || s === "haiku" || s === "fable" || s.startsWith("claude-") || s.includes("anthropic/claude");
 }
 
 /**

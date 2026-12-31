@@ -434,9 +434,10 @@ export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEn
     if (!obs.ok) { process.stderr.write(`loki-control: pipeline watch stopped for this pass: ${repo}#${m[3]}: ${obs.reason}; previous values kept\n`); break; }
     const run = obs.value?.run;
     if (!obs.value || !run) continue;
-    const same = db.select({ n: sql<number>`count(*)` }).from(events).where(and(eq(events.sourceId, OBSERVED_SOURCE_ID), eq(events.type, "deploy.recorded"),
-      sql`json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.change_id') = ${r.id} and json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.pipeline_run_id') = ${run.id} and json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.status') = ${run.status}`)).get()?.n ?? 0;
-    if (same > 0) continue;
+    // the last status stored for this run, not any: a re-run keeps its id and can return to a status recorded before
+    const last = db.select({ status: sql<string | null>`json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.status')` }).from(events).where(and(eq(events.sourceId, OBSERVED_SOURCE_ID), eq(events.type, "deploy.recorded"),
+      sql`json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.change_id') = ${r.id} and json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.pipeline_run_id') = ${run.id}`)).orderBy(desc(events.seq)).limit(1).get();
+    if (last?.status === run.status) continue;
     const seq = (db.select({ m: sql<number | null>`max(${events.seq})` }).from(events).where(and(eq(events.sourceId, OBSERVED_SOURCE_ID), eq(events.runId, OBSERVED_RUN))).get()?.m ?? -1) + 1;
     const ts = new Date().toISOString().replace(/\.\d+Z$/, "Z");
     const res = ingest(db, { source: OBSERVED_SOURCE_ID, run_id: OBSERVED_RUN, events: [{ v: 1, seq, ts, run: OBSERVED_RUN, type: "deploy.recorded", stage: null, data: {

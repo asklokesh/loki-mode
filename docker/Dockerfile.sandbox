@@ -278,6 +278,17 @@ COPY --chown=loki:loki integrations/ ./integrations/
 COPY --chown=loki:loki bin/ ./bin/
 COPY --chown=loki:loki loki-ts/dist/ ./loki-ts/dist/
 COPY --chown=loki:loki loki-ts/data/ ./loki-ts/data/
+# Without the permission rules claude runs in plan mode and writes no code; the rest is loaded by path too (as docker/Dockerfile).
+COPY --chown=loki:loki src/policies/ ./src/policies/
+RUN node -e "require('/opt/loki-mode/src/policies/claude_permissions.js')"
+# Loaded by path at run time: `loki compliance` (autonomy/loki), the loki.yaml key list, and the usage hold of `loki queue`.
+COPY --chown=loki:loki src/audit/ ./src/audit/
+COPY --chown=loki:loki schemas/*.json ./schemas/
+COPY --chown=loki:loki scripts/usage-governor.py ./scripts/usage-governor.py
+COPY --chown=loki:loki scripts/vpr-pytest-boot/ ./scripts/vpr-pytest-boot/
+COPY --chown=loki:loki scripts/verify-pr-sandbox.sh ./scripts/verify-pr-sandbox.sh
+# the quality gates execute tests/detect-*.sh; without them the image skips those gates
+COPY --chown=loki:loki tests/detect-*.sh ./tests/
 
 # Copy docs
 COPY --chown=loki:loki docs/ ./docs/

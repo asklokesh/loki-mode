@@ -1,7 +1,7 @@
 // CP-ASK slice 5: persistence for Ask threads, messages and events in control.db.
 // Pure store: no spawn, no HTTP. Seq numbers are dense per thread (messages) and per message (events).
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../db/migrate.ts";
 import { askEvents, askMessages, askThreads } from "../db/schema.ts";
 import type { AskEventKind } from "./parse.ts";
@@ -9,7 +9,6 @@ import { ownerOrg } from "../db/tenancy.ts";
 import { clipWords } from "../../../../loki-ts/src/util/term_width.ts";
 
 export type AskStatus = "queued" | "running" | "done" | "failed" | "timeout" | "over_budget" | "interrupted";
-export const TERMINAL: ReadonlySet<string> = new Set(["done", "failed", "timeout", "over_budget", "interrupted"]);
 
 const now = () => new Date().toISOString();
 
@@ -42,20 +41,6 @@ export function appendEvent(db: Db, messageId: string, kind: AskEventKind, paylo
     const max = tx.select({ m: sql<number | null>`max(${askEvents.seq})` }).from(askEvents).where(eq(askEvents.messageId, messageId)).get()?.m ?? -1;
     tx.insert(askEvents).values({ id: randomUUID(), messageId, seq: max + 1, kind, payload: JSON.stringify(payload), ts: now() }).run();
     return max + 1;
-  });
-}
-
-/** Events after `afterSeq` (exclusive); omit for all. */
-export function listEvents(db: Db, messageId: string, afterSeq = -1) {
-  return db.select().from(askEvents).where(and(eq(askEvents.messageId, messageId), gt(askEvents.seq, afterSeq))).orderBy(asc(askEvents.seq)).all();
-}
-
-/** Tool calls the answer was grounded on, in call order. */
-export function citations(db: Db, messageId: string): { id: unknown; name: unknown; input: unknown }[] {
-  return listEvents(db, messageId).filter((e) => e.kind === "tool_use").map((e) => {
-    let p: { id?: unknown; name?: unknown; input?: unknown } = {};
-    try { p = (JSON.parse(e.payload) ?? {}) as typeof p; } catch { /* a damaged call is listed with no name */ }
-    return { id: p.id, name: p.name, input: p.input };
   });
 }
 

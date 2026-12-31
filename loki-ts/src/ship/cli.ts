@@ -7,6 +7,8 @@ import { spawnSync } from "node:child_process";
 import { ROLLBACK_ACTION, ROLLBACK_LIMITS } from "../cli/registry.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { sendShip } from "../trace/send.ts";
+import { incidentTraces } from "./after_ship.ts";
+import { traceText } from "./incident_traces.ts";
 import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { openBrowser } from "../commands/control.ts";
 import { judgeModel, judgeOff } from "../features/opus_consult.ts";
@@ -18,6 +20,7 @@ import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_P
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
 import { completed, controllerEvidence, controllerObservation, imageEvidence, interruptedReversal, canObserveOwner, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, reconcileWrite, reconcileWriteCommand, reconcileRun, readbackSay, servingNow, setRecovery, type WriteClose, type WritePreview, reviewedReversal, rollBack, signedReconciledAcceptance, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
+import { exposureWords } from "./deploy.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, SHIP_ID, gitopsReadback, gitopsSource, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
@@ -25,6 +28,7 @@ import { containProgram, deployProgram, historicalProgramMeasurement, hostedPaym
 import { repeatedName } from "../util/receipt_signer.ts";
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import { recordDir, repoId } from "../util/repo_record.ts";
+import { guardLines, guardsClear, guardWindow } from "./business_outcome.ts";
 import { adapterRefusal, DEPLOY_ADAPTERS } from "./adapters/index.ts";
 import { namedSecretValues } from "./secret_stores.ts";
 import { isStep, lifetimeS, listSecrets, openForm, putSecret, removeSecret, runStep, secretsFor, stepSecrets, storeFile, STEPS, type Step } from "./secrets.ts";
@@ -66,6 +70,8 @@ const HELP = `loki deploy: moving a proven build to production
     Read the current outcome, admit one signed observation or record a repair reference.
     Reporting a repair leaves promotion on hold until an independent window meets the target.
     --isolate and --restore run the command of that name in the target's command block. Loki does not read the traffic back.
+    For a deployment, the guard numbers declared in the file LOKI_GUARD_NUMBERS names are read for the same window.
+    A guard that is past its limit or unknown is raised to its owner, and --report then exits non-zero.
   loki deploy holds [--target T | --base B] [--commit C]  What a named person must answer for in a change
   loki deploy approve <class> [--commit C] --by NAME      Answer a hold, as the approver named for it
   loki deploy accept --target T --environment E --by NAME --reason TEXT --expected-deploy ID
@@ -259,7 +265,7 @@ const keysFrom = (t: TargetSpec): string | null => {
   return f ? `the Kubernetes Secret ${f.kubernetes_secret}${f.namespace ? ` in ${f.namespace}` : ""}${f.context ? ` (context ${f.context})` : ""}, read for ${(f.steps ?? ["deploy"]).join(", ")}` : null;
 };
 /** blocked: what is missing before this build can go there, one sentence each; next: the step a person can take now; there: the build is there and runs. */
-interface PlanRow { target: string; target_sha256: string; environment: string; provider: string; commit: string; ok: boolean; changes: string[]; note: string; unsupported?: true; unlisted?: true; keys_from: string | null; blocked: string[]; next: "preview" | "staging" | "yes" | null; there?: true }
+interface PlanRow { target: string; target_sha256: string; environment: string; provider: string; commit: string; ok: boolean; changes: string[]; note: string; unsupported?: true; unlisted?: true; keys_from: string | null; /** the declared exposure limit, and whether it can be enforced */ exposure?: string; blocked: string[]; next: "preview" | "staging" | "yes" | null; there?: true }
 
 /** `loki deploy plan`: what each deploy would change, read only. No yes is asked, no line is written to the ship record, nothing is stored. */
 async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
@@ -271,7 +277,8 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
   const rows: PlanRow[] = [];
   for (const t of targets) {
     for (const e of t.environments.filter((x) => !only || x === only)) {
-      const row = { target: t.name, target_sha256: yesTo(t).setup, environment: e, provider: t.provider, commit: c, keys_from: keysFrom(t), blocked: [] as string[], next: null };
+      const row = { target: t.name, target_sha256: yesTo(t).setup, environment: e, provider: t.provider, commit: c, keys_from: keysFrom(t), blocked: [] as string[], next: null,
+        ...(e === "production" && t.exposure ? { exposure: exposureWords(t, DEPLOY_ADAPTERS[t.provider])! } : {}) };
       const no = (note: string, more: { unsupported?: true } = {}): void => void rows.push({ ...row, ok: false, changes: [], note, ...more });
       const refusal = adapterRefusal("deploy", t.provider, env);
       if (refusal) { no(refusal); continue; }
@@ -307,6 +314,7 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
     for (const r of rows) {
       out(`${r.target} ${r.environment} (${r.provider}), build ${short(r.commit)}:`);
       out(`  Target SHA-256 ${r.target_sha256}`);
+      if (r.exposure) out(`  ${r.exposure}`);
       if (r.unsupported || r.unlisted) out(`  ${r.note}`);
       else if (!r.ok) out(`  no plan: ${r.note}`);
       else if (!r.blocked.includes(REHEARSAL_CHANGED)) {
@@ -333,6 +341,7 @@ function yesCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
   const via = a.get("--via");
   const setup = yesTo(listed);
   const writes = a.has("--preview-writes");
+  if (where === "production" && listed.exposure) out(exposureWords(listed, DEPLOY_ADAPTERS[listed.provider])!);
   if (writes && (where !== "preview" || !listed.preview_writes || c || via || !a.get("--sha256"))) throw new Usage("--preview-writes needs a preview target with approved check hashes and the --sha256 from its plan. It cannot approve a build or be sent via another service.");
   if (a.get("--sha256") !== null && a.get("--sha256") !== setup.setup) throw new Error("The target differs from the reviewed configuration. Read the plan again before approving.");
   if (via !== null && !p.policy.approvers.some((x) => x.name === by)) throw new Error(`${by} is not a named approver for ${target}, so no yes was recorded`);
@@ -578,7 +587,7 @@ async function secretsCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<nu
 }
 
 /** What each check after a deploy found, in one line. */
-const checksSay = (c: AfterDeploy): string => `health: ${c.health.note}; scripts: ${c.scripts.length ? c.scripts.map((s) => `${s.script} ${s.ok ? "passed" : s.note}`).join(", ") : "none listed"}; errors: ${c.errors.note}${c.lines ? `; app proof: ${c.lines.note} (${c.lines.observation ?? "unknown"})` : ""}${c.preview_writes ? `; ${c.preview_writes.note}` : ""}`;
+const checksSay = (c: AfterDeploy): string => `health: ${c.health.note}; scripts: ${c.scripts.length ? c.scripts.map((s) => `${s.script} ${s.ok ? "passed" : s.note}`).join(", ") : "none listed"}; errors: ${c.errors.note}${c.lines ? `; app proof: ${c.lines.note} (${c.lines.observation ?? "unknown"})` : ""}${c.preview_writes ? `; ${c.preview_writes.note}` : ""}${[...(c.availability ? [c.availability] : []), ...(c.numbers ?? [])].map((n) => `; ${n.note}`).join("")}`;
 
 const programSays = (d: Record<string, unknown>): string => {
   const count = (k: string, end?: string): number => Array.isArray(d[k]) ? d[k].filter((r) => !end || r?.end === end).length : 0;
@@ -681,23 +690,27 @@ function historyCmd(place: Place, a: Args): number {
   return 0;
 }
 
-function incidentCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
+async function incidentCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
   byPerson(env);
   const link = need(a.get("--link"), "--link");
   if (!/^https?:\/\/[^\s@]{3,300}$/.test(link)) throw new Usage("--link is the address of the incident");
   const c = commit(p, a.get("--commit"));
   const id = a.get("--deploy"), target = a.get("--target");
-  let ids = {};
+  let ids = {}, liveAt: string | undefined;
   if (id) {
     const journal = readShipJournal(p.recordDir);
     const matches = journal.complete ? settled(journal.lines).filter(l => l.id === id && l.kind === "deploy" && l.trusted &&
       l.commit === c && l.target === target && l.environment === "production" && l.data.rehearsal !== true && l.data.end === "accepted") : [];
     if (!target || matches.length !== 1) throw new Usage("Name one recorded production deployment of this commit and target.");
     ids = { ids: matches[0]!.data.ids, trace_id: matches[0]!.data.trace_id };
+    liveAt = matches[0]!.at;
   }
-  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "incident", at: p.now().toISOString(), target, environment: "production", commit: c,
-    by: person(a, env), data: { link, ...(id ? { deploy: id, ...ids } : {}) } });
+  const by = person(a, env), at = p.now();
+  const traces = await incidentTraces(p.repoDir, p.policy.targets.find((t) => t.name === target), liveAt, at.toISOString());
+  appendShip(p.recordDir, { id: newShipId(at), kind: "incident", at: at.toISOString(), target, environment: "production", commit: c,
+    by, data: { link, ...(id ? { deploy: id, ...ids } : {}), ...(traces ? { traces } : {}) } });
   out(id ? `Recorded: ${link} is linked to deployment ${id}.` : "Incident recorded. Its exact deployment is unknown.");
+  out(traces ? traceText(traces) : "No traces read: no trace source is named for this incident's target.");
   return 0;
 }
 
@@ -822,8 +835,12 @@ async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Prom
       times.goal_opened_at ? `\nFrom goal open: ${elapsed(times.goal_opened_at, first)}` : "",
       times.first_restored_at && incident ? `\nFrom last miss to first accepted recovery: ${elapsed(incident.opened_at, times.first_restored_at)}` : "",
     ].join("") : "";
-    const say = status + detail + (a.has("--json") ? "" : `${replacement}${timing}\nA Hub running on this machine at a loopback address collects the observer's next signed window from ${outcomeInbox(process.cwd(), program, env).path}\nWithout such a Hub, submit each window with --report.\nNext generation: ${view.next_generation}\n${JSON.stringify(view.boundary, null, 2)}`);
-    return answerWith(a, requestFile === null || view.observation === "met", say, view);
+    const guards = view.measurement
+      ? await guardWindow(recordDir(repoId(process.cwd()), env), view.boundary, view.measurement, env) : null;
+    const guardText = guards ? `\n${guardLines(guards).join("\n")}` : "";
+    const say = status + detail + guardText + (a.has("--json") ? "" : `${replacement}${timing}\nA Hub running on this machine at a loopback address collects the observer's next signed window from ${outcomeInbox(process.cwd(), program, env).path}\nWithout such a Hub, submit each window with --report.\nNext generation: ${view.next_generation}\n${JSON.stringify(view.boundary, null, 2)}`);
+    return answerWith(a, requestFile === null || (view.observation === "met" && guardsClear(guards)), say,
+      guards ? { ...view, guards } : view);
   } catch (e) {
     return answerWith(a, false, e instanceof Error ? redactSecrets(e.message.split("\n", 1)[0]!) : "The measurement boundary could not be confirmed.");
   }
@@ -1132,7 +1149,7 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
       case "holds": return await holdsCmd(p, a);
       case "approve": return await told(approveCmd(p, a, env));
       case "secrets": return await secretsCmd(p, a, env);
-      case "incident": return await told(incidentCmd(p, a, env));
+      case "incident": return await told(await incidentCmd(p, a, env));
       case "program": return await programCmd(p.repoDir, a, env);
       case "watch": return await watchCmd(p, a, env);
       case "to": {

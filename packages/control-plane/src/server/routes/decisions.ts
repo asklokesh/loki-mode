@@ -146,7 +146,6 @@ export function prUrlIn(text: string): string | null {
 
 /** Caller text cleaned: control characters (newlines too) become one space, trimmed, capped. */
 export const clean = (s: string, max: number): string => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
-export type { HoldingItem };
 type RunView = { sealSeq?: number; resealed: boolean; source: string; run: string; label: string | null; receipt: string | null; ended: boolean; prUrl: string | null; prDraft: boolean | null; originRepo: string | null; items: HoldingItem[] };
 
 /** The run as this server records it: its display label, its CURRENT receipt sha (the last receipt.sealed), its pull request, and the items that

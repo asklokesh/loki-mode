@@ -894,6 +894,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         </div> : null}
         <Checkbox label="In every repository it applies to" checked={wide} onChange={(v) => { setWide(v); if (v) { setGoal(false); setOnRunners(false); } }} />
         <p className="lk-help" id={`${ids}-wide`}>Loki reads the repositories connected to this machine, shows which ones need this change and the lines that say so, and waits for you before anything is built.</p>
+        {wide && (budget.trim() || split || Object.keys(choiceOptions(choice)).length) ? <p className="lk-note" role="status">The cost limit, model and split choices under More options are not used for this. Plan settings on the Wide page has its own stop amount.</p> : null}
         {wide ? <TextField label="Text to look for (optional)" kind="code" help="Empty: Loki works it out from what you wrote." value={sign} onChange={(e) => setSign(e.target.value)} placeholder="For example: oldlog.write(" autoComplete="off" /> : null}
         {wide ? (
           <div className="lk-fields">
