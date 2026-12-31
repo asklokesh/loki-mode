@@ -56,8 +56,8 @@ check("a stranger's key: not checked", other.rc === 2, other.out);
 const twice = run("--pubkey", pub, file("twice.json", `{"payload":"",${JSON.stringify(good).slice(1)}`));
 check("a name twice does not hold", twice.rc === 1, twice.out);
 
-const shown = receipt(), edited = run("--pubkey", pub, file("kid.json", { ...shown, verification: { ...(shown.verification as Rec), kid: "someone-else" } }));
-check("a bare receipt with an edited verification.kid does not hold", edited.rc === 1, edited.out);
+const shown = receipt(), forged = run("--pubkey", pub, file("kid.json", { ...shown, verification: { ...(shown.verification as Rec), kid: "someone-else" } }));
+check("a bare receipt with an edited verification.kid does not hold", forged.rc === 1, forged.out);
 const listed = run("--pubkey", pub, file("listed.json", { ...good, signatures: [["x"], ...(good as unknown as { signatures: unknown[] }).signatures] }));
 check("a signature entry that is a list does not hold", listed.rc === 1, listed.out);
 const candidate = (PROOF as { candidates: Rec[] }).candidates[0]!;
