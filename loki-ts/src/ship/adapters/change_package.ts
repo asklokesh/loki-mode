@@ -227,14 +227,16 @@ function abap(head: Map<string, Entry>, files: ChangedFile[]): { out: [string, s
 // ---------- mainframe ----------
 
 const MEMBERS: Record<string, string> = { cbl: "PROGRAM", cob: "PROGRAM", cpy: "COPYBOOK", jcl: "JOB", proc: "PROC" };
-/** members.txt. A member counts as deleted only when no file of its type and name is left in the change. */
-function mainframe(files: ChangedFile[]): [string, string][] {
-  const gone = new Map<string, boolean>();
+const memberOf = (path: string): string | null => {
+  const m = /^(.+)\.(cbl|cob|cpy|jcl|proc)$/i.exec(path.slice(path.lastIndexOf("/") + 1));
+  return m && `${MEMBERS[m[2]!.toLowerCase()]} ${m[1]!.toUpperCase()}`;
+};
+/** members.txt. A member counts as deleted only when the commit holds no file of its type and name anywhere. */
+function mainframe(head: Map<string, Entry>, files: ChangedFile[]): [string, string][] {
+  const there = new Set([...head.keys()].map(memberOf)), gone = new Map<string, boolean>();
   for (const f of files) {
-    const m = /^(.+)\.(cbl|cob|cpy|jcl|proc)$/i.exec(f.path.slice(f.path.lastIndexOf("/") + 1));
-    if (!m) continue;
-    const member = `${MEMBERS[m[2]!.toLowerCase()]} ${m[1]!.toUpperCase()}`;
-    gone.set(member, f.status === "deleted" && (gone.get(member) ?? true));
+    const member = memberOf(f.path);
+    if (member) gone.set(member, !there.has(member));
   }
   return gone.size ? [["members.txt", [...gone].map(([member, deleted]) => `${member}${deleted ? " deleted" : ""}`).sort().join("\n") + "\n"]] : [];
 }
@@ -269,13 +271,18 @@ function proofOf(recordDir: string, commit: string): { proof: Proof; body: Buffe
   return { proof: { commit, region, stand_in, comparison: c, planted, unchanged, reasons }, body };
 }
 
-/** Who released this target's build of a commit in an environment, from a signed acceptance that names both. Anything less is unknown. */
-function releases(recordDir: string, target: string): (environment: string, commit: string) => Released {
-  const lines = readShipJournal(recordDir).lines;
-  return (environment, commit) => {
-    const l = lines.findLast((l) => l.trusted && l.kind === "accept" && l.data["end"] === "accepted" && l.data["rehearsal"] !== true &&
-      l.target === target && l.environment === environment && l.commit === commit && (l.data["now"] as { commit?: unknown } | undefined)?.commit === commit);
-    return l?.by ? { by: l.by, at: l.at } : "unknown";
+/** Who released this target's build of a commit in an environment, from a signed acceptance that names both. Anything less is unknown.
+ *  `last`: the commit of the newest such acceptance in the environment, `own` aside: what was released before this package, so a repeat after its own
+ *  release says the same. */
+function releases(recordDir: string, target: string): { of: (environment: string, commit: string) => Released; last: (environment: string, own: string) => string | null } {
+  const lines = readShipJournal(recordDir).lines.filter((l) => l.trusted && l.kind === "accept" && l.data["end"] === "accepted" && l.data["rehearsal"] !== true &&
+    l.target === target && !!l.by && (l.data["now"] as { commit?: unknown } | undefined)?.commit === l.commit);
+  return {
+    of: (environment, commit) => {
+      const l = lines.findLast((l) => l.environment === environment && l.commit === commit);
+      return l?.by ? { by: l.by, at: l.at } : "unknown";
+    },
+    last: (environment, own) => lines.findLast((l) => l.environment === environment && l.commit !== own)?.commit ?? null,
   };
 }
 
@@ -301,13 +308,16 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
   // Nothing says an earlier package was released, so every one of this environment is named, whether or not it shares a file.
   const prior = all.filter((l) => l.environment === r.environment && l.commit !== r.commit);
   const released = releases(r.recordDir, r.target.name);
-  const earlier = unique([...prior, ...shared].map((l) => ({ environment: l.environment, commit: l.commit, released: released(l.environment, l.commit) })));
+  const earlier = unique([...prior, ...shared].map((l) => ({ environment: l.environment, commit: l.commit, released: released.of(l.environment, l.commit) })));
 
   const head = treeOf(r.repoDir, r.commit);
   const kept = files.filter((f) => f.status !== "deleted");
   const bytes = blobs(r.repoDir, head, kept.map((f) => f.path));
   const out = new Map<string, string | Buffer>(), not: string[] = [];
-  if (base && released(r.environment, base) === "unknown") not.push(`the package holds only the changes since ${base.slice(0, 12)} and assumes that commit was released, which is unknown`);
+  if (base && released.last(r.environment, r.commit) !== base) {
+    const why = released.of(r.environment, base) === "unknown" ? "which is unknown" : "but another commit was released after it";
+    not.push(`the package holds only the changes since ${base.slice(0, 12)} and assumes that commit was released, ${why}`);
+  }
   const measured = proofOf(r.recordDir, r.commit);
   const secret = secretsAmong(r.recordDir, bytes, Object.values(r.secrets));
   for (const f of kept) {
@@ -327,7 +337,7 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
     not.push(`what the change touches and what depends on it is unknown: ${said(e).replace(/\S*\.tree-\w+/g, "<copy>")}`);
   }
   const projects = blobs(r.repoDir, head, [...head.keys()].filter((p) => p.endsWith("sfdx-project.json")));
-  for (const part of [salesforce(projects, files, now?.units ?? null, was?.units ?? []), abap(head, files), { out: mainframe(files), not: [] }]) {
+  for (const part of [salesforce(projects, files, now?.units ?? null, was?.units ?? []), abap(head, files), { out: mainframe(head, files), not: [] }]) {
     for (const [name, text] of part.out) out.set(name, text);
     not.push(...part.not);
   }
@@ -341,8 +351,9 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
     out.set("region-proof.json", measured.body);
   }
 
-  const reach = now?.reach ?? null, needs = reach?.systems ? reach.needs_yes : null;
-  if (!needs) not.push(`what needs a person's yes is unknown: ${!now ? "the code could not be read" : now.reachFailed || "the systems the change reaches are not known"}`);
+  // With no system read nothing was looked at, so an empty list would not be an answer.
+  const reach = now?.reach ?? null, needs = reach?.systems?.length ? reach.needs_yes : null;
+  if (!needs) not.push(`what needs a person's yes is unknown: ${!now ? "the code could not be read" : now.reachFailed || (reach?.systems ? "no system Loki reads was found in the change" : "the systems the change reaches are not known")}`);
   if (reach) out.set("reach.json", JSON.stringify(reach, null, 2) + "\n");
 
   const manifest: Manifest = {
