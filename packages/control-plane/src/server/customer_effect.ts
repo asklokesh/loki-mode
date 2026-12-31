@@ -36,7 +36,8 @@ const unmark = (s: string): string => s.replace(/^\s*(?:[-*+]\s+|\d+\.\s+)/, "")
 /** The labelled statements of one text: a "Label: words" line, or a heading of that label and the paragraph under it. Comments, code blocks and quoted lines are not the writer's statement. */
 function labelled(text: string, labels: string): string | null {
   const lines = text.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/^[ \t]*(```|~~~)[\s\S]*?(?:^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, "").split(/\r?\n/).filter((l) => !/^\s*>/.test(l));
-  const inline = new RegExp(`^(?:${labels})\\s*\\??\\s*:(.*)$`, "i"), heading = new RegExp(`^#{1,6}\\s+(?:${labels})\\s*\\??\\s*:?\\s*$`, "i");
+  // no two runs of spaces stand next to each other in these, so a long line is read at once
+  const inline = new RegExp(`^(?:${labels})(?:\\s*\\?)?\\s*:(.*)$`, "i"), heading = new RegExp(`^#{1,6}\\s+(?:${labels})(?:\\s*\\?)?(?:\\s*:)?\\s*$`, "i");
   const found: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     const plain = unmark(lines[i]!), m = inline.exec(plain);
@@ -50,7 +51,7 @@ function labelled(text: string, labels: string): string | null {
     }
     found.push(para.join(" "));
   }
-  const said = [...new Set(found.map((s) => redactSecrets(s).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim()).filter((s) => !EMPTY.test(s)))];
+  const said = [...new Set(found.map((s) => redactSecrets(s.replace(/\s+/g, " ")).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim()).filter((s) => !EMPTY.test(s)))];
   return said.length ? said.join("; ") : null;
 }
 

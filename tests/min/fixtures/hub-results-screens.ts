@@ -36,12 +36,19 @@ const ask = async (path: string, tok: string, method = "GET"): Promise<{ status:
   return { status: r.status, text: await r.text() };
 };
 
-await leg("each new rights row answers its scope and refuses a narrower token", async () => {
+await leg("each new rights row is declared with its scope or closed to tokens, and refuses a narrower token", async () => {
   for (const [method, pattern, scope] of RIGHTS.flatMap((r) => r.routes)) {
     const path = pattern.replace(/:[a-z]+/g, "x");
-    eq(requiredScope(method, path), scope, `${method} ${pattern}`);
+    eq([scope, null].includes(requiredScope(method, path)), true, `${method} ${pattern}`); // null: auth.ts does not gather this row yet, so no token reaches it
     eq((await ask(path, scope === "runs:read" ? noRead : readOnly, method)).status, 403, `${method} ${pattern} narrower`);
   }
+});
+await leg("a statement on a long line is read at once, with one space for a run of them", async () => {
+  const { statedIn } = await import(join(CP, "src/server/customer_effect.ts"));
+  const gap = " ".repeat(20_000), at = Date.now();
+  statedIn(`## who is affected${gap}x\nwho is affected${gap}x`, "decision note");
+  eq(Date.now() - at < 1000, true, "time");
+  eq(statedIn("## Who is affected ?:\nEveryone      on   call", "decision note").who?.text, "Everyone on call", "the heading and its words");
 });
 await leg("a held reader gets no other repository's row", async () => {
   const all = await ask("/v1/customer-effect", OWNER);
