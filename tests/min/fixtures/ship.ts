@@ -924,10 +924,10 @@ await leg("X4 a step's output is masked in every common spelling of the value", 
   eq([r.code, r.stdout.includes(v), r.stdout.includes(Buffer.from(v).toString("base64")), r.stdout.includes("[S]"), r.stderr.trim()], [0, false, false, true, ""], "masked, and the caller's other variables are not passed on");
   yes(!secrets.maskValues(`q=${encodeURIComponent(v)}`, { S: v }).includes(encodeURIComponent(v)), "url form");
 });
-await leg("BR1 the browser of this computer reads a page under a long TMPDIR", async () => {
-  const { findBrowser, visitForAccess } = await import(src("util/own_browser.ts"));
-  const browser = findBrowser().browser;
-  if (!browser) return; // no browser here: there is nothing to read with
+const { findBrowser, visitForAccess } = await import(src("util/own_browser.ts"));
+const br1 = "BR1 the browser of this computer reads a page under a long TMPDIR", browser = findBrowser().browser;
+if (!browser) lines.push(`SKIP ${br1}: no browser on this computer`); // nothing to read with: said, never counted as read
+else await leg(br1, async () => {
   const long = join(T, "a-temporary-folder-with-a-name-as-long-as-some-build-machines-give-it-0123456789"), was = process.env["TMPDIR"];
   mkdirSync(long, { recursive: true });
   const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("<html lang=\"en\"><title>t</title><body>ok</body></html>", { headers: { "content-type": "text/html" } }) });
