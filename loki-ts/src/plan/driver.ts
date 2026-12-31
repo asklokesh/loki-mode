@@ -19,6 +19,7 @@ import { SPLIT_PART_ENV } from "../engine10/sizing.ts";
 import { labelWords } from "../engine10/output.ts";
 import { currentLabel, defaultBudgetsOn, noProgressRounds, proveByRunningOn } from "../engine10/types.ts";
 import * as co from "../knowledge/change_order.ts";
+import { deliveryNotes } from "./delivery_notes.ts";
 import { GUIDE_FILES } from "../project_model/guides.ts";
 import { ownersOf, type Edge } from "../knowledge/edges.ts";
 import { callHolds, programCompositeLines, programHolds, programVerdict, sealProgramComposite, type ProgramComposite, type ProgramStep } from "../util/composite_seal.ts";
@@ -1545,7 +1546,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const replacements = new Map(specs.map((s) => [s.u.id, s.id]));
         const replacedId = (id: string) => replacements.get(id) ?? id;
         wave = rg.addProgramWave(p, specs.map((s) => ({ id: s.id, title: `Rebuild ${s.u.title}`, slice: s.slice, depends_on: s.u.depends_on.map(replacedId) })));
-        for (const s of specs) { Object.assign(wave.parts[s.id]!, { lines: [...(s.u.lines ?? [])], write_scope: (s.u.write_scope ?? []).length ? [...new Set([...s.u.write_scope!, ...s.files])] : [], fix_of: s.u.id, inputs: (s.u.inputs ?? []).map((i) => ({ ...i, from: replacedId(i.from) })), hands_over: s.u.hands_over ?? [], ...(s.u.repo ? { repo: s.u.repo } : {}), ...(s.u.phase ? { phase: s.u.phase } : {}) }); s.u.superseded_by = s.id; }
+        for (const s of specs) { Object.assign(wave.parts[s.id]!, { lines: [...(s.u.lines ?? [])], write_scope: (s.u.write_scope ?? []).length ? [...new Set([...s.u.write_scope!, ...s.files])] : [], fix_of: s.u.id, inputs: (s.u.inputs ?? []).map((i) => ({ ...i, from: replacedId(i.from) })), hands_over: s.u.hands_over ?? [], ...(s.u.repo ? { repo: s.u.repo } : {}), ...(s.u.phase ? { phase: s.u.phase } : {}), ...(s.u.step ? { step: s.u.step, flag: s.u.flag } : {}) }); s.u.superseded_by = s.id; }
         rg.writeProgram(p.path, p.rec);
         d.out(`loki: program ${progId}: round ${n}: fix parts ${specs.map((s) => s.id).join(", ")} (parts that did not land)\n`);
       } else {
@@ -1579,7 +1580,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
                 .map(({ id, title, state, lines, superseded_by }) => ({ id, title, state, lines, superseded_by }))),
             }) } : { recordPath: p.path }), first, ...(depth ? { depth: depth.level } : {}), ...((): { chosen?: R.PlanAlternative } => { const a = p!.rec.alternatives?.find((x) => x.id === p!.rec.alternative?.id); return a ? { chosen: a } : {}; })(), known: goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id), open: open.map((l) => l.id),
             earlier: p.rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing && !x.withdrawn).map((x) => ({ id: x.id, repo: co.contractOf(x.repo ?? ".") ?? x.repo ?? ".", landed: x.state === "done" && !x.superseded_by })), technical: p.rec.plan?.technical ?? null,
-            ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(writable.length ? { repos: writable, order: co.orderBrief(calls, [{ name: ".", path: o.repoDir }, ...writable].map((r) => ({ repo: r.name, owners: ownersOf(r.path).map((w) => w.owner) })).filter((r) => r.owners.length > 0)) } : {}) },
+            ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(writable.length ? { repos: writable, order: co.orderBrief(calls, [{ name: ".", path: o.repoDir }, ...writable].map((r) => ({ repo: r.name, owners: ownersOf(r.path).map((w) => w.owner) })).filter((r) => r.owners.length > 0)) } : {}), ...(receiver ? {} : { steps: co.stepBrief(goal) }) },
           onWait: say,
           remaining: cap > 0 ? capLeft : undefined,
           onCost: (usd) => {
@@ -1780,8 +1781,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           const used = new Set(p.rec.waves.flatMap((w) => Object.keys(w.parts))), ids = new Map<string, string>(); // B9: part ids are unique across rounds
           // The workspace's rule first, then the change order: a rule that a caller comes after what it calls must not make it wait for the step that removes the old interface.
           const orders: WorkOrder[] = (ws ? workspaceOrders(ws, plan.orders) : plan.orders).map((s) => ({ ...s, depends_on: [...s.depends_on] }));
-          const ordered = co.orderParts(orders.map((s) => ({ id: s.id, repo: s.repo ?? co.HOME_REPO, phase: s.phase ?? null, depends_on: s.depends_on })), receiver ? [] : p.rec.calls ?? [],
-            p.rec.waves.flatMap((w) => Object.values(w.parts)).map((x) => ({ repo: x.repo ?? co.HOME_REPO, phase: x.phase ?? null, landed: x.state === "done" })));
+          const ordered = co.orderParts(orders.map((s) => ({ id: s.id, repo: s.repo ?? co.HOME_REPO, phase: s.phase ?? null, step: s.step ?? null, flag: s.flag ?? null, depends_on: s.depends_on })), receiver ? [] : p.rec.calls ?? [],
+            p.rec.waves.flatMap((w) => Object.values(w.parts)).map((x) => ({ repo: x.repo ?? co.HOME_REPO, phase: x.phase ?? null, step: x.step ?? null, flag: x.flag ?? null, landed: x.state === "done" })), co.stepAsks(goal));
           for (const s of orders) s.depends_on = ordered.parts.find((x) => x.id === s.id)!.depends_on;
           for (const s of orders) { let id = /^[A-Za-z0-9]/.test(s.id) ? s.id : `p${s.id}`; for (let k = 1; used.has(id); k++) id = `w${n}-${s.id}${k > 1 ? `-${k}` : ""}`; used.add(id); ids.set(s.id, id); }
           wave = rg.addProgramWave(p, orders.map((s) => ({ id: ids.get(s.id)!, title: s.title, depends_on: s.depends_on.map((x) => ids.get(x) ?? x),
@@ -1800,6 +1801,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
             if (s.seals?.length) x.seals = s.seals;
             if (s.repo && s.repo !== ".") x.repo = s.repo; // fleet lane 10: the repository this part changes
             if (s.phase) x.phase = s.phase;
+            if (s.step) Object.assign(x, { step: s.step, ...(s.flag ? { flag: s.flag } : {}) });
             if (s.phase === "contract") { x.repo = co.contractStep(s.repo ?? co.HOME_REPO); s.needs = s.needs?.filter((r) => r !== (s.repo ?? co.HOME_REPO)); }
             const waits = ordered.waits.find((w) => w.id === s.id);
             if (waits) { Object.assign(x, { state: "held", note: `the change order holds it: ${waits.why}` }); d.out(`loki: program ${progId}: part ${id} does not run yet: ${waits.why}\n`); }
@@ -1923,7 +1925,7 @@ export function planText(rec: R.ProgramRecord): string {
       "## Technical plan", `Structure: ${plan.technical.structure}`, ...plan.technical.interfaces.map((i) => `- Interface ${i.name}, between ${i.between.join(" and ")}: ${i.contract}`), `Data: ${plan.technical.data}`, ...plan.technical.risks.map((r) => `- Risk: ${r.risk}. ${r.answer}`), `Depth: ${plan.depth.level} (${plan.depth.reason})`, "",
     ] : []),
     ...alternativesText(rec),
-    "## Work orders", ...orders.map((x) => `- ${x.id}${x.repo ? ` in ${co.stepWords(x.repo, "the home repository")}` : ""}: ${x.title} (shows ${(x.lines ?? []).filter((id) => goalLines(rec).some((l) => l.id === id)).join(", ") || "no goal line, flagged"}${x.depends_on.length ? `; after ${x.depends_on.join(", ")}` : ""})${x.hands_over?.length ? `. Hands over: ${x.hands_over.join("; ")}` : ""}`),
+    "## Work orders", ...orders.map((x) => `- ${x.id}${x.repo ? ` in ${co.stepWords(x.repo, "the home repository")}` : ""}: ${x.title}${x.step ? ` [${co.stepLabel(x.step, x.flag)}]` : ""} (shows ${(x.lines ?? []).filter((id) => goalLines(rec).some((l) => l.id === id)).join(", ") || (rec.edge_rulings ? "no goal line, flagged" : "no goal line")}${x.depends_on.length ? `; after ${x.depends_on.join(", ")}` : ""})${x.hands_over?.length ? `. Hands over: ${x.hands_over.join("; ")}` : ""}`),
   ].join("\n");
 }
 /** True when `git <args>` exits 0 in `dir` (an ancestry test); false otherwise. */
@@ -2263,6 +2265,7 @@ function programPrBody(repoDir: string, progId: string, goal: string, rec: R.Pro
     ...state.parts.map((x) => `- ${x.id} (round ${x.wave}): ${labelWords(oneLineText(x.outcome))}${x.landed ? ", landed" : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}; ${receiptRef(repoDir, x.receipt)}`), "",
     "### Goal lines",
     ...rec.acceptance.map((l) => `- ${l.id} ${lineProven(l) && l.proven_by ? `proven by part ${l.proven_by.part}, ${receiptRef(repoDir, l.proven_by.receipt)}${l.proven_on ? `, on tree ${l.proven_on.tree.slice(0, 12)}` : ""}${l.proven_across ? `, with ${Object.keys(l.proven_across).join(" and ")} side by side` : ""}` : l.state === "dropped" ? `dropped: ${oneLineText(l.reason ?? "no reason")}` : l.state === "proven" ? `open (it needs ${(l.needs ?? []).join(", ")} side by side and was not proven so)` : "open"}: ${oneLineText(l.text)}`), "",
+    ...deliveryNotes(rec, (repo, path) => { const r = repo === co.HOME_REPO ? { path: repoDir, branch: rec.branch } : rec.repos?.[repo]; try { return r?.branch ? safeGit(r.path, ["show", `${r.branch}:${path}`]) : null; } catch { return null; } }),
     ...(res.outcome === "VERIFIED" ? [] : ["### Not proven", ...open.map((l) => `- ${l.id} ${l.state}: ${oneLineText(l.text)}`), ...res.caps.slice(0, 20).map((c) => `- ${oneLineText(c)}`), ""]),
     `Merge into ${w.target}. Written by Loki from the program record; every line above is read from it.`, "",
   ].join("\n");

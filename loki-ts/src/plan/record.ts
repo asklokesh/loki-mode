@@ -68,6 +68,9 @@ export interface ProgramPart { id: string; title: string; slice: string; depends
   repo?: string;
   /** Which step of a change across repositories the part is (knowledge/change_order.ts). */
   phase?: import("../knowledge/change_order.ts").Phase;
+  /** A step beyond the code change, and the flag a flag step is about. */
+  step?: import("../knowledge/change_order.ts").OrderStep;
+  flag?: string;
   /** #965: what the order needs from another order (named by order id, with the interface it goes through when that order is in another repository) and what it
    *  hands over to the orders after it. */
   inputs?: OrderInput[]; hands_over?: string[];
