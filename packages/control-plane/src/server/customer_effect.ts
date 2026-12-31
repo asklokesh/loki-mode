@@ -98,7 +98,7 @@ export function customerEffects(db: Db, view: View | undefined): Effects {
 
   const lines: EffectLine[] = [];
   for (const c of page.changes) {
-    const merged = c.pr_state?.state === "MERGED", deployed = c.status === "deployed", back = c.status === "deploy_rolled_back";
+    const merged = c.pr_state?.state === "merged", deployed = c.status === "deployed", back = c.status === "deploy_rolled_back";
     if (!merged && !deployed && !back) continue;
     const d = byChange.get(c.change_id)!;
     lines.push({ kind: "change", change_id: c.change_id, repo: c.repo, title: titleOf(c.change_id), who: d.who, how: d.how,

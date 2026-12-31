@@ -115,7 +115,7 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
   const view = viewFor(), org = c.req.query("org") || undefined;
   if (org !== undefined && view !== undefined && !view.orgs.includes(org)) return err(c, 404, "no such organisation in your company", "org_not_found");
   const goals = goalsSeenBy(ctx, c);
-  const f = { ...factsOf(db, view, c.req.query("team") ? Date.now() : undefined, goals, shipRecords), journey: journeyFacts(ctx) };
+  const f = { ...factsOf(db, view, c.req.query("team") ? Date.now() : undefined, goals, shipRecords), ...journeyFacts(ctx) };
   const inScope = org ? [org] : view ? [...view.orgs] : [...new Set(f.pieces.map((x) => x.org).filter((o): o is string => !!o))];
   const names = namesOn(db, inScope);
   const scope: Scope = {};

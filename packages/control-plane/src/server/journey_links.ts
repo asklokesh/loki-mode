@@ -1,6 +1,6 @@
 // New file: routes/ship.ts serves the journeys and their checks; no module serves the links from a journey to what serves it.
 // GET and POST /v1/journey-links, and the findings the three journey measures count. The reading and the writing are ship/journeys.ts.
-import type { JourneyFact } from "../../../../loki-ts/src/measures/types.ts";
+import type { Facts, JourneyFact } from "../../../../loki-ts/src/measures/types.ts";
 import { journeyLinks, JOURNEYS_FILE, stateJourneyLink, type JourneyLinksState } from "../../../../loki-ts/src/ship/journeys.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -34,10 +34,10 @@ function linksFor(v: JourneyLinksState, may: { act: boolean; admin: boolean }): 
 }
 
 /** What the journey measures count, over the repositories this caller may read. undefined: not known, because no repository here has journeys or one could
- *  not be read in full. Never an empty list for either. */
-export function journeyFacts(ctx: RouteCtx): JourneyFact[] | undefined {
+ *  not be read in full. Never an empty list for either. journey_repos names what was read, so a narrower scope can tell zero from not known. */
+export function journeyFacts(ctx: RouteCtx): Pick<Facts, "journey" | "journey_repos"> {
   const out: JourneyFact[] = [];
-  let seen = 0;
+  const read: NonNullable<Facts["journey_repos"]> = [];
   try {
     const slugs = new Set(repositories(ctx.repoDir, null).map((r) => r.key.slice(r.key.indexOf("/") + 1).toLowerCase()));
     for (const repo of slugs) {
@@ -45,15 +45,15 @@ export function journeyFacts(ctx: RouteCtx): JourneyFact[] | undefined {
       const at = slugDir(ctx, repo);
       if (!at || !existsSync(join(at.dir, JOURNEYS_FILE))) continue;
       const v = journeyLinks(at.dir);
-      if (!v.complete) return undefined;
-      seen++;
+      if (!v.complete) return {};
       const org = tenantOf(ctx.db, repo);
+      read.push({ org, repo });
       for (const f of v.findings) out.push({ ...f, org, repo });
     }
   } catch {
-    return undefined;
+    return {};
   }
-  return seen ? out : undefined;
+  return read.length ? { journey: out, journey_repos: read } : {};
 }
 
 export function mount(ctx: RouteCtx): void {
