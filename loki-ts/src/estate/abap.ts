@@ -7,8 +7,8 @@
 // enhancement: plus exit_project: and impl: for what the repository implements them with.
 // A unit whose kind starts "sap_" is SAP standard; "outside_" is customer named but not in
 // the repository. Both are outside the repository; their file and line are the first use.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
 import type { EstateFacts, EstateLink, EstateReader, EstateUnit } from "./types.ts";
 
 type LinkKind = EstateLink["kind"];
@@ -89,13 +89,15 @@ interface Statement {
   lits: string[];
   lineAt(offset: number): number;
   line: number;
+  start: number; // offset of the element's own text, after a chain head
 }
 
-function makeStatement(text: string, lits: string[], marks: number[]): Statement {
+function makeStatement(text: string, lits: string[], marks: number[], start: number): Statement {
   // marks is [offset, line, offset, line, ...] in rising offset order.
   return {
     text,
     lits,
+    start,
     line: marks[1] ?? 1,
     lineAt(offset: number): number {
       let lo = 0;
@@ -143,7 +145,7 @@ function statements(source: string, onStatement: (s: Statement) => void, onSkip:
   const emit = (): void => {
     const text = parts.join("").trimEnd();
     if (text) {
-      onStatement(makeStatement(text, lits, marks));
+      onStatement(makeStatement(text, lits, marks, head?.text.length ?? 0));
       if (/^METHOD .* BY DATABASE /.test(text)) {
         skipUntil = /^\s*ENDMETHOD\b/i;
         onSkip(marks[1] ?? lineNo, "database procedure (AMDP): SQLScript body not read; only its USING list");
@@ -257,6 +259,7 @@ interface Index {
 interface Scope {
   refs: Map<string, Set<string>>; // variable -> declared REF TO types
   vars: Set<string>;
+  params: Set<string>; // method and FORM parameters
   localTypes: Set<string>;
 }
 
@@ -275,7 +278,12 @@ function declare(s: Statement, scope: Scope): void {
   if (m) scope.vars.add(m[1]!);
   for (const v of t.matchAll(/(?<![A-Z0-9_\/])(?:DATA|FINAL|FIELD-SYMBOL)\((<?[A-Z0-9_\/]+>?)\)/g)) scope.vars.add(v[1]!);
   for (const v of t.matchAll(/(?<![A-Z0-9_\/])VALUE\(([A-Z0-9_\/]+)\) TYPE/g)) scope.vars.add(v[1]!);
-  m = /^TYPES (?:BEGIN OF )?([A-Z0-9_\/]+)/.exec(t) ?? /^(?:CLASS|INTERFACE) ([A-Z0-9_\/]+) (?!.*\bPUBLIC\b)/.exec(`${t} `);
+  if (/^(?:FORM|METHODS|CLASS-METHODS) /.test(t)) {
+    for (const v of t.matchAll(/(?<![A-Z0-9_\/])([A-Z0-9_\/]+)\)? (?:TYPE|LIKE|STRUCTURE) /g)) scope.params.add(v[1]!);
+    for (const v of t.matchAll(/ (?:USING|CHANGING|TABLES) ([A-Z0-9_\/]+)(?![A-Z0-9_\/(])/g)) scope.params.add(v[1]!);
+  }
+  // DEFERRED, LOAD and LOCAL FRIENDS only mention an object that is defined elsewhere.
+  m = /^TYPES (?:BEGIN OF )?([A-Z0-9_\/]+)/.exec(t) ?? /^(?:CLASS|INTERFACE) ([A-Z0-9_\/]+) (?!.*\b(?:PUBLIC|DEFERRED|LOAD|LOCAL FRIENDS)\b)/.exec(`${t} `);
   if (m) scope.localTypes.add(m[1]!);
   m = /^(?:CREATE OBJECT) ([A-Z0-9_\/]+) TYPE ([A-Z0-9_\/]+)/.exec(t) ?? /^(?:DATA\()?([A-Z0-9_\/]+)\)? = NEW ([A-Z0-9_\/]+)\(/.exec(t);
   if (m && !scope.refs.has(m[1]!)) scope.refs.set(m[1]!, new Set([m[2]!]));
@@ -321,10 +329,15 @@ function sqlSource(name: string, index: Index): string {
   return index.cds.get(name) ?? (!index.ddic.has(name) && /^[ICRPA]_/.test(name) ? `cds:${name}` : `table:${name}`);
 }
 
+// A dynamic "(name)" operand, with a literal inside it put back.
+function dynamic(s: Statement, token: string): string {
+  return token.replace(/^\('(\d+)'\)$/, (_, n: string) => `(${(s.lits[Number(n)] ?? "").toUpperCase().trim()})`);
+}
+
 function links(s: Statement, ctx: Context): void {
   const { out, index, scope, from, file } = ctx;
   const t = s.text;
-  const at = (i: number): number => s.lineAt(i);
+  const at = (i: number): number => s.lineAt(Math.max(i, s.start));
   const add = (to: string, kind: LinkKind, i = 0, certain = true): void => out.link(from, to, kind, file, at(i), certain);
   const lit = (token: string): string | null => {
     const m = /^'(\d+)'$/.exec(token);
@@ -337,7 +350,7 @@ function links(s: Statement, ctx: Context): void {
     else add(`${type}:(${token.replace(/[()]/g, "")})`, kind, 0, false);
   };
   const bare = (type: string, token: string, kind: LinkKind, i = 0): void => {
-    if (token.startsWith("(")) add(`${type}:${token}`, kind, i, false);
+    if (token.startsWith("(")) add(`${type}:${dynamic(s, token)}`, kind, i, false);
     else add(`${type}:${token}`, kind, i);
   };
   const refTypes = (v: string): string[] => [...(scope.refs.get(v) ?? [])].filter((n) => !scope.localTypes.has(n));
@@ -357,8 +370,8 @@ function links(s: Statement, ctx: Context): void {
     const external = / IN PROGRAM (\([^ )]+\)|[A-Z0-9_\/-]+)/.exec(t);
     const program = external?.[1] ?? m[2];
     const dynamicForm = m[1]!.startsWith("(");
-    if (program) add(index.programs.get(program) ?? `program:${program}`, "calls", 0, !dynamicForm && !program.startsWith("("));
-    else if (dynamicForm) add(`form:${m[1]}`, "calls", 0, false);
+    if (program) add(index.programs.get(program) ?? `program:${dynamic(s, program)}`, "calls", 0, !dynamicForm && !program.startsWith("("));
+    else if (dynamicForm) add(`form:${dynamic(s, m[1]!)}`, "calls", 0, false);
   } else if ((m = /^INCLUDE (?!TYPE |STRUCTURE )([A-Z0-9_\/<>]+)/.exec(t))) {
     add(index.programs.get(m[1]!) ?? `program:${m[1]}`, "includes");
   } else if ((m = /^INCLUDE (?:TYPE|STRUCTURE) ([A-Z0-9_\/]+)/.exec(t))) {
@@ -372,7 +385,7 @@ function links(s: Statement, ctx: Context): void {
     else if (!scope.localTypes.has(m[1]!)) add(`interface:${m[1]}`, "includes");
   } else if ((m = /^GET BADI (?:ME->)?([A-Z0-9_\/]+)(?: TYPE (\([^ )]+\)))?/.exec(t))) {
     const types = refTypes(m[1]!);
-    if (m[2]) add(`badi:${m[2]}`, "calls", 0, false);
+    if (m[2]) add(`badi:${dynamic(s, m[2])}`, "calls", 0, false);
     else if (types.length) for (const n of types) add(`badi:${n}`, "calls", 0, types.length === 1);
     else add(`badi:(${m[1]})`, "calls", 0, false);
   } else if ((m = /^CALL BADI (?:ME->)?([A-Z0-9_\/]+)->/.exec(t))) {
@@ -413,9 +426,12 @@ function links(s: Statement, ctx: Context): void {
     if (scope.localTypes.has(name)) continue;
     add(classOrInterface(name, index), x[3] || (callMethod && x.index === 12) ? "calls" : "includes", x.index);
   }
-  for (const x of t.matchAll(/(?<![A-Z0-9_\/)])\(([A-Z0-9_\/-]+)\)=>/g)) add(`class:(${x[1]})`, "calls", x.index, false);
-  for (const x of t.matchAll(/(?<![A-Z0-9_\/)])([A-Z0-9_\/]+)=>\(([A-Z0-9_\/-]+)\)/g)) add(`class:${x[1]}`, "calls", x.index, false);
-  for (const x of t.matchAll(/->\(([A-Z0-9_\/-]+)\)/g)) add(`method:(${x[1]})`, "calls", x.index, false);
+  for (const x of t.matchAll(/(?<![A-Z0-9_\/)])(\((?:[A-Z0-9_\/-]+|'\d+')\))=>/g)) add(`class:${dynamic(s, x[1]!)}`, "calls", x.index, false);
+  for (const x of t.matchAll(/(?<![A-Z0-9_\/)])([A-Z0-9_\/]+)=>\((?:[A-Z0-9_\/-]+|'\d+')\)/g)) {
+    if (!scope.localTypes.has(x[1]!)) add(`class:${x[1]}`, "calls", x.index, false);
+  }
+  for (const x of t.matchAll(/->(\((?:[A-Z0-9_\/-]+|'\d+')\))/g)) add(`method:${dynamic(s, x[1]!)}`, "calls", x.index, false);
+  if ((m = /^CALL METHOD (\((?:[A-Z0-9_\/-]+|'\d+')\))(?= |$)/.exec(t))) add(`method:${dynamic(s, m[1]!)}`, "calls", 0, false);
 
   // Instance calls, resolved through the declared type of the reference.
   // The target is only looked ahead at, so each link of "a->b->c( )" is seen.
@@ -469,15 +485,16 @@ function links(s: Statement, ctx: Context): void {
   else if ((m = /^SELECT-OPTIONS [A-Z0-9_]+ FOR ([A-Z0-9_\/]+)-/.exec(t))) {
     if (!scope.vars.has(m[1]!)) add(`table:${m[1]}`, "includes");
   } else if (DECLARING.test(t)) {
-    if ((m = /^CREATE DATA .* TYPE (?:.* OF )?(\([^ )]+\))/.exec(t))) add(`type:${m[1]}`, "includes", 0, false);
-    for (const x of t.matchAll(/(?<![A-Z0-9_\/-])TYPE (REF TO |(?:(?:STANDARD|SORTED|HASHED) )?TABLE OF (?:REF TO )?|RANGE OF |LINE OF )?([A-Z0-9_\/]+)(-|=>)?/g)) {
-      const name = x[2]!;
-      if (x[3] === "=>") continue;
+    if ((m = /^CREATE DATA .* TYPE (?:.* OF )?(\([^ )]+\))/.exec(t))) add(`type:${dynamic(s, m[1]!)}`, "includes", 0, false);
+    for (const x of t.matchAll(/(?<![A-Z0-9_\/-])(TYPE|LIKE) (REF TO |(?:(?:STANDARD|SORTED|HASHED) )?TABLE OF (?:REF TO )?|RANGE OF |LINE OF )?([A-Z0-9_\/]+)(-|=>)?/g)) {
+      const name = x[3]!;
+      const like = x[1] === "LIKE";
+      if (x[4] === "=>" || (like && (scope.vars.has(name) || scope.params.has(name)))) continue;
       const target = typeTarget(name, ctx);
       if (!target) continue;
-      const isRef = x[1]?.includes("REF TO") ?? false;
+      const isRef = x[2]?.includes("REF TO") ?? false;
       const id = isRef && target.id.startsWith("type:") && /(?:^|\/)[ZY]?(?:CL|IF|CX)_/.test(name) ? classOrInterface(name, index) : target.id;
-      add(badiOfInterface(name) ?? id, "includes", x.index, target.certain || isRef || x[3] === "-");
+      add(badiOfInterface(name) ?? id, "includes", x.index, target.certain || (!like && (isRef || x[4] === "-")));
     }
   }
 }
@@ -485,15 +502,14 @@ function links(s: Statement, ctx: Context): void {
 function tableAccess(t: string, s: Statement, ctx: Context, add: (to: string, kind: LinkKind, i?: number, certain?: boolean) => void): void {
   const { index, scope } = ctx;
   let m: RegExpExecArray | null;
-  const table = (token: string, kind: LinkKind, i: number): void => {
-    if (token.startsWith("(")) {
-      const inner = token.slice(1, -1);
-      const quoted = /^'(\d+)'$/.exec(inner);
-      add(`table:(${quoted ? (s.lits[Number(quoted[1])] ?? "").toUpperCase() : inner})`, kind, i, false);
-    } else add(sqlSource(token, index), kind, i);
+  const table = (token: string, kind: LinkKind, i: number, certain = true): void => {
+    if (token.startsWith("(")) add(`table:${dynamic(s, token)}`, kind, i, false);
+    else add(sqlSource(token, index), kind, i, certain);
   };
+  // MODIFY and DELETE also change internal tables, so only a known name is certain.
+  const known = (name: string): boolean => index.ddic.has(name) || index.cds.has(name);
   const isDb = (name: string): boolean =>
-    name.startsWith("(") || index.ddic.has(name) || index.cds.has(name) || (!scope.vars.has(name) && !ITAB_PREFIX.test(name));
+    name.startsWith("(") || index.ddic.has(name) || index.cds.has(name) || (!scope.vars.has(name) && !scope.params.has(name) && !ITAB_PREFIX.test(name));
   const NAME = "(\\([^ ()]+\\)|[A-Z0-9_\\/]+)";
 
   if (/^(?:SELECT |WITH |OPEN CURSOR )/.test(t) || /\( ?SELECT /.test(t)) {
@@ -509,11 +525,11 @@ function tableAccess(t: string, s: Statement, ctx: Context, add: (to: string, ki
   } else if ((m = new RegExp(`^UPDATE ${NAME} ${skip}(?:SET|FROM)\\b`).exec(t))) {
     table(m[1]!, "writes", 0);
   } else if ((m = new RegExp(`^MODIFY ${NAME} ${skip}FROM\\b`).exec(t))) {
-    if (!/ (?:INDEX|TRANSPORTING|WHERE|USING KEY) /.test(t) && isDb(m[1]!)) table(m[1]!, "writes", 0);
+    if (!/ (?:INDEX|TRANSPORTING|WHERE|USING KEY) /.test(t) && isDb(m[1]!)) table(m[1]!, "writes", 0, known(m[1]!));
   } else if ((m = new RegExp(`^DELETE FROM ${NAME}(?![A-Z0-9_\\/<>~-])`).exec(t))) {
     if (!/^(?:MEMORY|SHARED|DATABASE)$/.test(m[1]!)) table(m[1]!, "writes", 0);
   } else if ((m = new RegExp(`^DELETE ${NAME} ${skip}FROM\\b`).exec(t))) {
-    if (m[1] !== "TABLE" && !/ TO /.test(t) && isDb(m[1]!)) table(m[1]!, "writes", 0);
+    if (m[1] !== "TABLE" && !/ TO /.test(t) && isDb(m[1]!)) table(m[1]!, "writes", 0, known(m[1]!));
   } else if ((m = /^(READ|MODIFY) ENTIT(?:Y|IES)(?: IN LOCAL MODE)?(?: OF)? ([A-Z0-9_\/]+)/.exec(t))) {
     add(index.cds.get(m[2]!) ?? `cds:${m[2]}`, m[1] === "READ" ? "reads" : "writes");
   } else if ((m = /^(IMPORT .* FROM|EXPORT .* TO|DELETE FROM) DATABASE ([A-Z0-9_\/]+)\(/.exec(t))) {
@@ -880,6 +896,12 @@ function readCds(e: Entity, out: Facts, index: Index): void {
       while (upper[j] === "(") j++;
       if (upper[j] === "SELECT") continue;
     } else if (w === "PROJECTION" && upper[j] === "ON") j++;
+    else if (w === "REDIRECTED" && upper[j] === "TO") {
+      j++;
+      if (upper[j] === "PARENT") j++;
+      else if (upper[j] === "COMPOSITION" && upper[j + 1] === "CHILD") j += 2;
+      i = j; // so the COMPOSITION branch does not see it
+    }
     else if (w === "ASSOCIATION" || w === "COMPOSITION") {
       if (upper[j] === "[") j = closing(tokens, j) + 1;
       while (/^(?:OF|TO|PARENT|ONE|MANY|EXACT)$/.test(upper[j] ?? "")) j++;
@@ -963,7 +985,13 @@ function read(root: string, files: readonly string[]): EstateFacts {
   const dict: Dictionary = { tables: new Map(), elements: new Map(), domains: new Map(), sizes: new Map() };
   const load = (file: string): string | null => {
     try {
-      return readFileSync(join(root, file), "utf8").replace(/^\uFEFF/, "");
+      const path = realpathSync(join(root, file));
+      const inside = relative(realpathSync(root), path);
+      if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+        out.skip(file, null, "a symbolic link that leads outside the repository: not read");
+        return null;
+      }
+      return readFileSync(path, "utf8").replace(/^\uFEFF/, "");
     } catch (error) {
       out.skip(file, null, `could not be opened: ${error instanceof Error ? error.message : String(error)}`);
       return null;
@@ -1048,7 +1076,7 @@ function read(root: string, files: readonly string[]): EstateFacts {
     else objects.set(key, [src]);
   }
   for (const group of objects.values()) {
-    const scope: Scope = { refs: new Map(), vars: new Set(), localTypes: new Set() };
+    const scope: Scope = { refs: new Map(), vars: new Set(), params: new Set(), localTypes: new Set() };
     const loaded: { src: Source; text: string }[] = [];
     for (const src of group) {
       const text = load(src.file);
