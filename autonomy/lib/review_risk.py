@@ -18,16 +18,20 @@ TESTISH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test[-_][^/]*$|[._-](t
 def parse(diff):
     files = {}
     cur = None
-    for line in diff.splitlines():
+    in_hunk = False  # past the first @@, "+++" and "---" are changed lines
+    for line in re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", diff).splitlines():
         if line.startswith("diff --git "):
             m = re.match(r"diff --git a/(.*) b/(.*)$", line)
             cur = m.group(2) if m else line[11:]
             files[cur] = {"add": 0, "del": 0, "deleted_file": False}
+            in_hunk = False
         elif cur is None:
             continue
         elif line.startswith("deleted file mode"):
             files[cur]["deleted_file"] = True
-        elif line.startswith("+++") or line.startswith("---"):
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif not in_hunk and (line.startswith("+++") or line.startswith("---")):
             continue
         elif line.startswith("+"):
             files[cur]["add"] += 1

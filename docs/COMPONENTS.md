@@ -220,7 +220,7 @@ skill file.
   `production.md`, `troubleshooting.md`, `agents.md`, `artifacts.md`,
   `patterns-advanced.md`, `parallel-workflows.md`, `github-integration.md`,
   `memory.md`, `documentation.md`, `compound-learning.md`,
-  `magic-modules.md`, `mirofish-integration.md`.
+  `magic-modules.md`.
 
 **Dependencies:**
 - Referenced by `SKILL.md` and read at runtime by the orchestrator.
@@ -261,7 +261,6 @@ PRD templates per project archetype. Used to bootstrap specs.
   `ai-chatbot.md`, `chrome-extension.md`, `mobile-app.md`, `game.md`,
   `data-pipeline.md`, `web-scraper.md`, `dashboard.md`, `npm-library.md`,
   `static-landing-page.md`, `simple-todo-app.md`, `full-stack-demo.md`.
-- `clusters/` - Grouped template clusters.
 
 **Dependencies:**
 - Consumed by `loki quickstart` and `loki start`.
