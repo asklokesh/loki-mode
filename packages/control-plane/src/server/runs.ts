@@ -266,7 +266,7 @@ export function fullTitleOf(d: Record<string, unknown> | undefined | null): stri
 }
 // A run with no run.completed yet is running: add its live fields (stage, files) from the stored events.
 /** #760 F2: the event types the display label reads (hold_labels.ts displayFactsOf). */
-export const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed", "pr.opened", "run.completed", "run.resumed", "log.sealed", "reading.order"];
+export const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed", "pr.opened", "run.completed", "run.resumed", "log.sealed", "reading.order", "estate.reach"];
 /** What the display label is read from: the run's lines up to the seal of its end, so a line added afterwards never lifts a label. The advice on an item moves no label. */
 const displayFacts = (evs: readonly EventEnvelope[], receipt: Receipt | null = null): ReturnType<typeof displayFactsOf> => ({ ...displayFactsOf(sealedPrefix(evs), receipt, "NOT_PROVEN"), advice: adviceFromEvents(evs) });
 /** displayFacts for a stored run. The lines of a run whose label was lowered by its receipt (underReceipt) still say VERIFIED, so what holds it is read from that receipt, or, when it is gone, from what the row kept. */
@@ -486,6 +486,54 @@ export function readingView(evs: Parameters<typeof promiseView>[0]): { lines: st
     return lines.length ? { lines } : null;
   } catch { return null; }
 }
+/** What a change reaches, from the newest estate.reach event, or else the counts the plan stage read before the build (data.estate).
+ *  Display only. Outside text is redacted and clipped. A row of another shape is counted in left_out, never shown; a count that is not one stays null.
+ *  Null when the run has neither. */
+export function reachView(evs: Parameters<typeof promiseView>[0]) {
+  const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+  const n = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
+  const d = obj(evs.findLast((e) => e.type === "estate.reach")?.data);
+  if (!d) {
+    const p = obj(evs.findLast((e) => (e.type === "stage.completed" || e.type === "stage.skipped" || e.type === "stage.failed") && e.stage === "plan")?.data["estate"]);
+    return p ? { before_build: { systems: n(p["systems"]), touched: n(p["touched"]), dependents: n(p["dependents"]), unread: n(p["unread"]) } } : null;
+  }
+  let left_out = 0;
+  const text = (v: unknown): string | null => (typeof v === "string" ? redactSecrets(v).slice(0, 300) : null);
+  const rows = <T>(v: unknown, row: (x: unknown) => T | null): T[] => {
+    if (!Array.isArray(v)) { left_out++; return []; }
+    return v.flatMap((x) => { const r = row(x); if (r === null) { left_out++; return []; } return [r]; });
+  };
+  /** The named fields as redacted text, with the line number; null when one of them is not text. */
+  const shaped = <K extends string>(x: unknown, keys: readonly K[]): (Record<K, string> & { line: number | null; raw: Record<string, unknown> }) | null => {
+    const r = obj(x);
+    if (!r) return null;
+    const out = {} as Record<K, string>;
+    for (const k of keys) { const t = text(r[k]); if (t === null) return null; out[k] = t; }
+    return { ...out, line: n(r["line"]), raw: r };
+  };
+  const dependent = (x: unknown) => {
+    const r = shaped(x, ["id", "via", "file"]);
+    return r && typeof r.raw["certain"] === "boolean" ? { id: r.id, via: r.via, file: r.file, line: r.line, certain: r.raw["certain"] } : null;
+  };
+  const unit = (x: unknown) => {
+    const r = shaped(x, ["system", "id", "kind", "file", "change"]), more = n(r?.raw["more"]);
+    if (!r || more === null || !["added", "changed", "removed"].includes(r.change) || !Array.isArray(r.raw["dependents"])) return null;
+    return { system: r.system, id: r.id, kind: r.kind, file: r.file, line: r.line, change: r.change, dependents: rows(r.raw["dependents"], dependent), more };
+  };
+  // no list, or a list with no name left in it, is unknown: only a list the run sent empty says nothing was reached
+  const named = Array.isArray(d["systems"]) ? rows(d["systems"], text) : null;
+  const systems = named && (named.length || !(d["systems"] as unknown[]).length) ? named : null;
+  const c = obj(d["counts"]);
+  return {
+    systems,
+    counts: { units: n(c?.["units"]), dependents: n(c?.["dependents"]), unread: n(c?.["unread"]) },
+    needs_yes: rows(d["needs_yes"], (x) => { const r = shaped(x, ["why", "what", "detail"]); return r && { why: r.why, what: r.what, detail: r.detail }; }),
+    unread: rows(d["unread"], (x) => { const r = shaped(x, ["kind", "file", "why"]); return r && { kind: r.kind, file: r.file, line: r.line, why: r.why }; }),
+    removed: rows(d["removed"], text),
+    units: rows(d["units"], unit),
+    left_out,
+  };
+}
 /** #815: the plan stage's split sentence (engine10/sizing.ts splitSuggestion): the judge read a text task as several pieces of work and the run builds
  *  them as one. Display only; null when the stage recorded none. */
 export function splitNoteView(evs: readonly { type: string; stage?: string | null; data: Record<string, unknown> }[]): string | null {
@@ -575,7 +623,8 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
   const acceptance = accRows.map((x) => ({ line: String(x.line ?? ""), status: x.status === "met" ? "met" : x.status === "unmet" ? "unmet" : "waiting", checks: typeof x.checks === "number" ? x.checks : 0, reason: typeof x.reason === "string" ? x.reason : null }));
   const splitNote = splitNoteView(evs); // #815
   const promise = promiseView(evs); // RELEASE B: a run with no acceptance list of its own: what a model promised before the build, never mixed into acceptance
-  const reading = readingView(evs);
+  const read = readingView(evs), reach = reachView(evs);
+  const reading = reach ? { lines: read?.lines ?? [], reach } : read;
   const proof = proofEv ? { round: Number(proofEv.round ?? 1), exit: typeof proofEv.exit === "number" ? proofEv.exit : null, proved: Number(proofEv.proved ?? 0), failed: Number(proofEv.failed ?? 0), seconds: Number(proofEv.seconds ?? 0) } : null;
   return {
     ...withLive(db, r),

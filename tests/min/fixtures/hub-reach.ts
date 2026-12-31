@@ -1,0 +1,47 @@
+import "./home-guard.ts";
+// "What this change reaches" on the work page (server runs.ts reachView, ui TaskReading.tsx).
+// New file: the driver of the estate reach reading; no fixture owns it. Prints ok/bad lines, exits 1 on any bad. Writes nothing.
+import { join } from "node:path";
+
+const root = join(import.meta.dir, "../../..");
+const ui = join(root, "packages/control-plane/ui");
+let bad = 0;
+const check = (name: string, ok: boolean): void => { console.log(`${ok ? "ok" : "bad"} ${name}`); if (!ok) bad++; };
+
+const { reachView } = await import(join(root, "packages/control-plane/src/server/runs.ts"));
+const { TaskReadingView } = await import(join(ui, "src/components/TaskReading.tsx"));
+const { renderToStaticMarkup } = await import(join(ui, "node_modules/react-dom/server.js"));
+const { createElement } = await import(join(ui, "node_modules/react/index.js"));
+
+const reachEvent = (data: Record<string, unknown>) => ({ type: "estate.reach", stage: null, data });
+const full = (over: Record<string, unknown> = {}) => ({ systems: ["sql"], counts: { units: 1, dependents: 0, unread: 0 }, needs_yes: [], unread: [], removed: [], units: [], ...over });
+const draw = (reach: unknown): string => renderToStaticMarkup(createElement(TaskReadingView, { lines: [], reach, busy: null, said: {} }));
+const seen = (data: Record<string, unknown>): string => draw(reachView([reachEvent(data)]));
+
+check("no event and no plan counts: null", reachView([]) === null && reachView([{ type: "stage.completed", stage: "plan", data: {} }]) === null);
+check("no reach, no lines: nothing drawn", draw(undefined) === "");
+check("systems [] draws nothing", seen(full({ systems: [] })) === "");
+
+const stopped = seen(full({ systems: null, counts: { units: null, dependents: null, unread: null } }));
+check("systems null says the readers stopped", stopped.includes("The readers stopped, so what this change reaches is unknown."));
+check("a null count reads unknown, never 0", stopped.includes("Units: unknown. Dependents: unknown. Not read: unknown.") && !stopped.includes("Units: 0"));
+check("no list of systems is unknown, not nothing", reachView([reachEvent(full({ systems: "sql" }))])?.systems === null);
+
+const before = reachView([{ type: "stage.completed", stage: "plan", data: { estate: { systems: 2, touched: null, dependents: 3, unread: null } } }]);
+const beforeHtml = draw(before);
+check("plan counts only: before_build, a null count is unknown", JSON.stringify(before) === JSON.stringify({ before_build: { systems: 2, touched: null, dependents: 3, unread: null } })
+  && beforeHtml.includes("Touched: unknown.") && beforeHtml.includes("read before the build"));
+
+const unit = { system: "sql", id: "dbo.orders", kind: "table", file: "db/orders.sql", line: 3, change: "changed", dependents: [{ id: "dbo.report", via: "select", file: "db/report.sql", line: 9, certain: false }], more: 2 };
+const malformed = reachView([reachEvent(full({ units: [unit, { id: 7 }, { ...unit, change: "moved" }], needs_yes: ["x"], removed: [4] }))]);
+check("a row of another shape is counted, not shown", malformed?.units.length === 1 && malformed.left_out === 4 && draw(malformed).includes("4 rows not shown"));
+
+const secret = `ghp_${"a1B2".repeat(9)}`;
+const redacted = JSON.stringify(reachView([reachEvent(full({ units: [{ ...unit, id: secret }], needs_yes: [{ why: "access", what: secret, detail: secret }], unread: [{ kind: "file", file: "a", line: 1, why: secret }], removed: [secret] }))]));
+check("a secret is redacted", !redacted.includes(secret));
+
+const html = seen(full({ units: [unit], needs_yes: [{ why: "job", what: "nightly", detail: "" }], unread: [{ kind: "file", file: "x.cbl", line: 4, why: "too large" }] }));
+check("the job row says no job is started", html.includes("A job definition changed. Loki starts, reorders or reruns no job"));
+check("Needs a person's yes comes first and Not read is open", html.indexOf("Needs a person") < html.indexOf("dbo.orders") && html.includes("x.cbl:4"));
+
+process.exit(bad ? 1 : 0);
