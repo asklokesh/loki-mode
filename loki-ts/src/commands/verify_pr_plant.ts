@@ -2,8 +2,8 @@
 // hunk of a non-test file with only that hunk left out. New file: verify_pr.ts is over 3,000 lines and nothing else builds planted copies.
 // The copy, the hunk parser, the test-file rules, git and the temp folder are the existing ones.
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, lstatSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { basename, isAbsolute, join, posix } from "node:path";
+import { chmodSync, copyFileSync, cpSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, posix } from "node:path";
 import { ownedTempDir } from "../util/credential_env.ts";
 import { revertHunks } from "../util/mutation_proof.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
@@ -183,7 +183,12 @@ async function makeCopies(input: PlantInput, tmp: string, env: NodeJS.ProcessEnv
     const passed = new Set(here.length ? await input.passing(dir, here) : []);
     const removedTests = here.filter((t) => !passed.has(t));
     // the tests ran in the copy and may have changed it: never delete through a link
-    for (const t of removedTests) if (blockedParent(dir, t) === null) rmSync(join(dir, t), { recursive: true, force: true });
+    const drop = (t: string): void => { if (blockedParent(dir, t) === null) rmSync(join(dir, t), { recursive: true, force: true }); };
+    removedTests.forEach(drop);
+    // A test file the change only edited goes back as it was: its earlier cases are the repository's, kept where they pass on this copy.
+    const earlier = removedTests.filter((t) => statAt(before, t)?.isFile() && blockedParent(before, t) === null && blockedParent(dir, t) === null);
+    for (const t of earlier) { mkdirSync(dirname(join(dir, t)), { recursive: true }); copyFileSync(join(before, t), join(dir, t)); }
+    if (earlier.length) { const good = new Set(await input.passing(dir, earlier)); earlier.filter((t) => !good.has(t)).forEach(drop); }
     copies.push({ id, kind: c.kind, dir, leftOut: c.leftOut, keptTests: here.filter((t) => passed.has(t)), removedTests });
   }
   return { copies, notMade: distinct.length - chosen.length, notHandled, linksRemoved: [...removed].sort(byName) };
