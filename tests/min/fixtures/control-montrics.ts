@@ -804,6 +804,33 @@ for (const [who, token] of askers) {
   const all = oneWait(text, 23, false), some = oneWait(text, 23, true), none = oneWait("Nothing waits on people.", 2, false);
   say("patch 13.23.1: one number waits on people on Montrics", all.includes("23 wait on people; the oldest") && some.includes("17 wait on people in this choice") && none === "2 wait on people.", [all, some, none]);
 }
+// left behind on Montrics: a refusal drops the numbers, a small share is no percent, Remove only where the Hub allows it, and a printed copy says and shows the whole
+{
+  const m = await import(`${root}/packages/control-plane/ui/src/components/Montrics.tsx`);
+  const { renderToStaticMarkup } = await import(`${root}/packages/control-plane/ui/node_modules/react-dom/server.js`), { createElement } = await import(`${root}/packages/control-plane/ui/node_modules/react/index.js`);
+  const gone = [m.refused({ status: 404, code: "org_not_found" }), m.refused({ status: 403 }), m.refused({ status: 404 }), m.refused({ status: 500 })];
+  say("an organisation that left the company takes its numbers off the page", JSON.stringify(gone) === "[true,true,false,false]", gone);
+  const shares = [m.labelShare({ verified: 1, label_n: 2, label_rate: 0.5 }), m.labelShare({ verified: 5, label_n: 10, label_rate: 0.5 })];
+  say("a version's VERIFIED share of under 10 runs is no percent", JSON.stringify(shares) === JSON.stringify(["1 of 2 VERIFIED", "5 of 10 VERIFIED (50%)"]), shares);
+  const fig = (id: string) => ({ id, name: id, value: 1, n: 1, of: null, text: "1", note: "", change: null, rows: `/v1/montrics/rows?measure=${id}`, unmeasured: null });
+  const number = (org: string) => ({ org, goal: `g-${org}`, goal_name: null, metric: "sign-ups", source: "billing", value: 1, unit: "", measured_at: "2026-12-01T00:00:00Z", received_at: "2026-12-01T00:00:00Z", loki: null });
+  const page = { period: { from: "2026-11-22T00:00:00.000Z", to: "2026-12-22T00:00:00.000Z" }, days: 30, scope: { goal: "g-1" }, read_at: { now: "2026-12-21T12:00:00.000Z", runs: "2026-12-20T08:30:00.000Z", prs: null }, late: [], say: "",
+    six: ["delivered", "kept", "waiting", "not_delivered", "time_to_delivered", "spent"].map(fig), cost_per_delivered: "", cost_per_kept: "", activity: { sessions: fig("sessions"), pieces: 1, running: fig("running"), lost: fig("lost"), repositories: 1, people: 1 }, weeks: [],
+    causes: [1, 2, 3, 4, 5, 6, 7].map((n) => ({ cause: `cause ${n}`, whose: "not known", n: 1, rows: "" })), waits: [], deploys: { made: fig("deploys"), taken_back: fig("rollbacks"), held: fig("held") }, time_buckets: [], removed: null,
+    check: { checked_at: null, differences: null, say: "" }, filters: { orgs: ["mine", "theirs"], teams: [], repos: [] }, people_names: false, definitions: [],
+    company: { rows: [number("mine"), number("theirs")], can: { remove: true } } };
+  const draw = (who: unknown): string => renderToStaticMarkup(createElement(m.MontricsView, { page, who, needs: null, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), here: {}, onOpen() {}, onFilter() {}, said: null, share() {}, csv() {} }));
+  const offers = (h: string): number => h.match(/>Remove<\/button>/g)?.length ?? 0;
+  const mine = draw({ kind: "user", org: "mine" }), owner = draw({ kind: "owner" }), one = offers(mine), all = offers(owner);
+  say("Remove is offered to an organisation's admin for its own numbers only", one > 0 && all === one * 2 && offers(draw({ kind: "user", org: "else" })) === 0, [one, all]);
+  say("the printed copy names the goal filter and the newest run data", m.printLine(page).includes(", goal g-1.") && mine.includes("Newest run data 2026-12-20 08:30 UTC."), m.printLine(page));
+  const none = renderToStaticMarkup(createElement(m.MontricsView, { page: { ...page, read_at: { ...page.read_at, runs: page.read_at.now } }, needs: null, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), here: {}, onOpen() {}, onFilter() {}, said: null, share() {}, csv() {} }));
+  say("with no run data the time of the read is not called the newest run data", !none.includes("Newest run data"));
+  say("five causes of seven are called the top five", mine.includes("Top 5 of 7 causes."));
+  const blocks = [{ open: false }, { open: false }], shut = m.openForPrint({ querySelectorAll: () => blocks });
+  const during = blocks.map((b) => b.open); shut();
+  say("printing opens the folded sections and closes them after", during.every(Boolean) && blocks.every((b) => !b.open), [during, blocks]);
+}
 
 // ---- ends one-story: the page, the list and Montrics tell a piece of work by the same run ----
 {
