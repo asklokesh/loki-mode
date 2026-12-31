@@ -17,7 +17,12 @@
   ],
   "issuer": "https://login.microsoftonline.com/{tenant}/v2.0",
   "key": null,
-  "read_only": null,
+  "read_only": {
+    "header": [
+      "X-MCP-Readonly",
+      "true"
+    ]
+  },
   "unattended": {
     "how": "as_person",
     "say": "Runs act as the person who signed in, while that sign-in lasts."

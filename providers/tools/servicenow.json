@@ -23,7 +23,7 @@
     "how": "as_person",
     "say": "Runs act as the person who signed in, while that sign-in lasts."
   },
-  "approve": "A ServiceNow administrator gives each person who connects the role sn_mcp_server.viewer, and registers a client if the instance does not accept a client ID metadata document.",
+  "approve": "A ServiceNow administrator gives each person who connects the role sn_mcp_server.viewer, and registers Loki under System OAuth > CIMD Clients or registers an OAuth client and gives you its ID.",
   "notes": [
     "Needs the role sn_mcp_server.viewer.",
     "Requests over 26 KB or answers over 64 KB may be refused.",

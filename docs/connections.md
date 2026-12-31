@@ -15,7 +15,7 @@ The Hub does not read these rows yet. The sections on connecting, signing in and
 
 A row's `client` list says how a sign-in client is obtained, in the order to try:
 
-- `document`: the vendor reads a client ID metadata document. Nothing to register.
+- `document`: the vendor reads a client ID metadata document. There is no client ID or secret to paste, but the vendor's administrator may still have to register or install the client first.
 - `register`: the client is registered with the vendor automatically.
 - `pasted`: your administrator registers a client and you paste it.
 
