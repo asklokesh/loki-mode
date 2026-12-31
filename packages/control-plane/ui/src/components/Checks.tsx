@@ -14,6 +14,7 @@ import { LabelWord, StateWord, type Weight } from "./LabelWord";
 import { filtersOf } from "./Repos";
 import { CouldNotRead } from "./Holes";
 import { Journeys } from "./Journeys";
+import { JourneyLinks } from "./JourneyLinks";
 import { Empty, ErrorNote, FactList, Loading, Note, NotAllowed, Time } from "./Status";
 import { DataTable, FilterBar, type Column } from "./Table";
 import { ownerName, VerifySetup } from "./VerifySetup";
@@ -498,7 +499,7 @@ export function ChecksLine(p: AboutLineProps) {
   const quiet = p.folder ? "This folder has no code host, so there are no pull requests to check." : !j && broken ? <CouldNotRead onRetry={() => setAgain((n) => n + 1)} /> : null;
   return (
     <FoldLine label="Safety checks" state={state} quiet={quiet} open={p.open} onToggle={p.onToggle}>
-      {p.open && !p.folder ? <><VerifySetup key={`setup:${p.repo}`} repo={p.repo} /><Journeys key={p.repo} repo={p.repo} /><Checks tick={0} repo={p.repo} /></> : null}
+      {p.open && !p.folder ? <><VerifySetup key={`setup:${p.repo}`} repo={p.repo} /><Journeys key={p.repo} repo={p.repo} /><JourneyLinks repo={p.repo} /><Checks tick={0} repo={p.repo} /></> : null}
     </FoldLine>
   );
 }

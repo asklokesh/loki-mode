@@ -116,6 +116,7 @@ const EDGE_HOW = "loki modernize edge record --old <address> --port N, then loki
 
 export function planText(plan: Plan): string {
   const lines = [`Slices: ${plan.slices.length}`];
+  if (plan.slices.length === 0 && plan.left.length === 0) lines.push("  No file here is in a language Loki moves (Python, Perl, Ruby, JavaScript, shell), so there is nothing to cut.");
   for (const s of plan.slices) {
     const how = s.kind === "call" ? `${s.entries.length} function(s)${s.program ? `, ${s.program} is also run as a program` : ""}` : `run with ${s.runner}`;
     lines.push(`  ${s.id}: ${s.files.join(", ")} (${s.lines} lines, ${how}${s.uses.length ? `, uses ${s.uses.join(", ")}` : ""})`);

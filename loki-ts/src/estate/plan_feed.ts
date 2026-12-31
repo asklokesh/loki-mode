@@ -1,5 +1,6 @@
 // What the system readers (estate/index.ts) found, for the plan stage (engine10/stages/plan.ts): the block the plan's reading gets, the one question a person
 // is asked where the readers could not see, and the counts the stage records. Files are read, nothing in them is run.
+import { SALESFORCE_META } from "../engine10/testmap.ts";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dependentsOf, readEstate, unitsIn } from "./index.ts";
@@ -27,7 +28,13 @@ const ask = (what: string): UnderstandQuestion => ({ question: `${ESTATE_ASK} ${
 
 // by name alone (the ABAP reader also opens XML files to be sure): a repository with none of these is not read at all
 const ABAP_NAME = /(^|\/)\.abapgit\.xml$|\.(abap|asddls)$|\.(clas|intf|prog|fugr|ddls|tabl|view|dtel|doma|ttyp|tran|enho|enhs|sxci|sxsd|cmod)\.(.+\.)?xml$/i;
-export const mayHoldSystem = (files: readonly string[]): boolean => files.some((f) => ABAP_NAME.test(f)) || cobol.detects(files, "") || sql.detects(files, "") || salesforce.detects(files, "");
+export const mayHoldSystem = (files: readonly string[]): boolean => files.some((f) => ABAP_NAME.test(f)) || cobol.detects(files, "") || sql.detects(files, "") || salesforce.detects(files, "") || unreadSalesforce(files).length > 0;
+// Salesforce source in the metadata layout has no sfdx-project.json, so no reader detects it. A .cls counts only beside its -meta.xml: LaTeX has .cls files too.
+function unreadSalesforce(files: readonly string[]): string[] {
+  if (salesforce.detects(files, "")) return [];
+  const all = new Set(files);
+  return files.filter((f) => SALESFORCE_META.test(f) || (/\.(?:cls|trigger)$/.test(f) && all.has(`${f}-meta.xml`)));
+}
 const none = (systems: number): EstateFeed => ({ block: null, question: null, data: { systems, touched: 0, dependents: 0, uses: 0, unread: 0 } });
 
 type Row = { kind: string; file: string; line: number | null; why: string };
@@ -47,7 +54,8 @@ function read(repoDir: string, all: readonly string[], touched: readonly string[
   try {
     if (!mayHoldSystem(all)) return none(0);
     const estate = readEstate(repoDir, all);
-    if (!estate.systems.length) return none(0);
+    const orphans = unreadSalesforce(all);
+    if (!estate.systems.length && !orphans.length) return none(0);
     // a utility (IDCAMS, SORT) is not in the repository: it stands at the first job that names it, so touching that file says nothing about the other jobs
     const units = unitsIn(estate, touched).filter((u) => u.kind !== "utility"), files = new Set(touched), lines: string[] = [];
     const jobs = new Set<string>(); // what "runs" a touched unit, or a touched unit that "runs" something
@@ -76,15 +84,17 @@ function read(repoDir: string, all: readonly string[], touched: readonly string[
       const whole = s.facts.units.some((u) => pointed.has(u.file)) || s.facts.unread.some((r) => pointed.has(r.file));
       return s.facts.unread.filter((r) => whole || r.file === "." || files.has(r.file)).map((r) => ({ kind: s.kind, ...r }));
     });
+    const lost: Row[] = orphans.length ? [{ kind: "salesforce", file: ".", line: null, why: `${orphans.length} Salesforce file(s) and no sfdx-project.json: not read, dependents unknown` }] : [];
+    rows.push(...lost);
     if (!units.length && !rows.length) return none(estate.systems.length);
-    const elsewhere = estate.systems.reduce((n, s) => n + s.facts.unread.length, 0) - rows.length;
+    const elsewhere = estate.systems.reduce((n, s) => n + s.facts.unread.length, 0) - (rows.length - lost.length);
     const unread = [...unreadLines(rows), ...(elsewhere ? [`${elsewhere} not read in systems the task does not point at`] : [])];
     // readEstate (index.ts) names a reader that stopped in a row of its own: the units and links are then unknown, never zero
-    const stopped = estate.systems.some((s) => s.facts.unread.some((r) => r.file === "." && r.why.startsWith(`the ${s.kind} reader stopped: `)));
-    const block = [HEAD, ...(lines.length ? lines : [stopped ? "(a reader stopped: what these files hold is unknown)" : "(no unit of a read system is in the files the task points at)"]), "Not read:", ...(unread.length ? unread : ["(nothing the readers reported)"])].join("\n");
+    const stopped = lost.length > 0 || estate.systems.some((s) => s.facts.unread.some((r) => r.file === "." && r.why.startsWith(`the ${s.kind} reader stopped: `)));
+    const block = [HEAD, ...(lines.length ? lines : [stopped ? "(files were not read: what they hold is unknown)" : "(no unit of a read system is in the files the task points at)"]), "Not read:", ...(unread.length ? unread : ["(nothing the readers reported)"])].join("\n");
     const known = (n: number): number | null => (stopped ? null : n), said = (n: number): string => String(known(n) ?? "unknown");
     const question = rows.length || shared || jobs.size ? ask(`Touched units: ${said(units.length)}. Dependents: ${said(count)}. Not read: ${rows.length}.${jobs.size ? ` Jobs: ${jobs.size}.` : ""}`) : null;
-    return { block, question, data: { systems: estate.systems.length, touched: known(units.length), dependents: known(count), uses: known(used), unread: rows.length } };
+    return { block, question, data: { systems: estate.systems.length + lost.length, touched: known(units.length), dependents: known(count), uses: known(used), unread: rows.length } };
   } catch (e) { return estateStopped(e); }
 }
 

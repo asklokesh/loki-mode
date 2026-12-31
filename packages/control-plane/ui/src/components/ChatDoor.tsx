@@ -30,7 +30,7 @@ export function ChatThread({ workId }: { workId: string }) {
       {a.mark === "stand-in" ? <Note>These lines came through a test copy, not a real chat workspace.</Note> : null}
       <ul>
         {a.lines.map((l) => (
-          <li key={l.id}><strong>{l.who}</strong> <span className="lk-f3"><Time at={l.at} /></span><div style={{ whiteSpace: "pre-wrap" }}>{l.text}</div></li>
+          <li key={l.id}><strong>{l.who}</strong> <span className="lk-f3"><Time at={l.at} /></span><div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{l.text}</div></li>
         ))}
       </ul>
     </section>
@@ -73,7 +73,7 @@ export function ChatDoor() {
     { key: "chat_user", label: "Chat user", w: 200, cell: (p) => p.chat_user },
     { key: "person", label: "Person", w: 200, cell: (p) => p.person },
     { key: "by", label: "Matched by", w: 200, cell: (p) => byName(p.by) },
-    { key: "undo", label: "", cell: (p) => (a.can.change ? <Button small kind="harm" disabled={busy} onClick={() => run(async () => { setA(await unmatchPerson(p.chat_user, p.adapter)); setD(await getDoor()); })}>Remove</Button> : null) },
+    { key: "undo", label: "", cell: (p) => (a.can.change ? <Button small kind="harm" disabled={busy} aria-label={`Remove ${p.chat_user}`} onClick={() => run(async () => { setA(await unmatchPerson(p.chat_user, p.adapter)); setD(await getDoor()); })}>Remove</Button> : null) },
   ];
   const parts: ReactNode[] = [
     d.manifest ? <><CopyButton text={d.manifest} label="Copy the app description" small /><details><summary>Show it</summary><pre className="lk-code">{d.manifest}</pre></details></> : <p>There is no description to copy yet. {d.say}</p>,

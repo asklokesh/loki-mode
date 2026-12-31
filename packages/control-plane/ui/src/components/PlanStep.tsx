@@ -436,19 +436,25 @@ function SuccessReview({ plan, disabled, busy, phone, onRetry, onGo }: { plan: G
   </div>;
 }
 
+/** The button that opened a line's form is drawn again when the form closes: the focus goes back to it. */
+function focusAfter(from: Element | null | undefined, selector: string): void {
+  if (from) requestAnimationFrame(() => from.querySelector<HTMLElement>(selector)?.focus());
+}
+
 function Line({ l, edit, text, busy, setEdit, setText, send }: { l: PlanLine; edit: Edit; text: string; busy: boolean; setEdit: (e: Edit) => void; setText: (t: string) => void; send: () => void }) {
   const dropped = l.state === "dropped", mine = edit !== null && edit !== "add" && edit.id === l.id ? edit : null;
+  const close = (from: Element | undefined): void => { focusAfter(from?.closest("li"), `button[aria-label^="${mine?.kind === "drop" ? "Drop" : "Change"} line "]`); setEdit(null); };
   return (
     <li data-testid="plan-line">
       <LineBar state={dropped ? "unchecked" : l.state === "proven" ? "proven" : "not"} />
       <div>
         <span className={dropped ? "lk-f3" : undefined}><b>{l.id}</b> {dropped ? <s>{l.text}</s> : l.text}</span>
         {mine ? (
-          <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setEdit(null); } }}>
+          <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); close(e.currentTarget); } }}>
             <TextField label={mine.kind === "change" ? `New words for ${l.id}` : `Why drop ${l.id}`} kind="text" maxLength={400} value={text} onChange={(e) => setText(e.target.value)} autoComplete="off" autoFocus />
             <div className="lk-line">
               <Button type="submit" kind={mine.kind === "drop" ? "harm" : "quiet"} disabled={busy || !ONE(text)}>{mine.kind === "change" ? "Change the line" : "Drop the line"}</Button>
-              <Button kind="plain" onClick={() => setEdit(null)}>Cancel</Button>
+              <Button kind="plain" onClick={(e) => close(e?.currentTarget)}>Cancel</Button>
             </div>
           </form>
         ) : null}
@@ -533,12 +539,12 @@ export function PlanView({ plan, err, loading, now, busy, held, said, sent, onSe
       {plan.lines.length === 0 ? <p className="lk-f2">The plan has no line to show yet.</p> : <ul className="lk-left" aria-label="The plan, line by line">{plan.lines.map((l) => <Line key={l.id} l={l} edit={edit} text={text} busy={busy || left === "now"} setEdit={setEdit} setText={setText} send={send} />)}</ul>}
       {gone && text ? <div className="lk-sect"><Note>Line {gone.id} is no longer in the plan. You wrote: {text}</Note><Button kind="plain" onClick={() => put(NO_DRAFT)}>Discard</Button></div> : null}
       {edit === "add" ? (
-        <form className="lk-sect lk-read" onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setEdit(null); } }}>
+        <form className="lk-sect lk-read" onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); focusAfter(e.currentTarget.closest("section"), "[data-add-line] button"); setEdit(null); } }}>
           <TextField label="The new line, in your words" kind="text" maxLength={400} value={text} onChange={(e) => setText(e.target.value)} autoComplete="off" autoFocus />
-          <div className="lk-line"><Button type="submit" disabled={busy || left === "now" || !ONE(text)}>Add the line</Button><Button kind="plain" onClick={() => setEdit(null)}>Cancel</Button></div>
+          <div className="lk-line"><Button type="submit" disabled={busy || left === "now" || !ONE(text)}>Add the line</Button><Button kind="plain" onClick={(e) => { focusAfter(e?.currentTarget?.closest("section"), "[data-add-line] button"); setEdit(null); }}>Cancel</Button></div>
         </form>
       ) : null}
-      <div className={phone ? "lk-sect" : "lk-line"}>
+      <div className={phone ? "lk-sect" : "lk-line"} data-add-line="">
         {edit === "add" ? null : <Button full={phone} disabled={busy || left === "now"} onClick={() => { setEdit("add"); setText(""); }}>Add a line</Button>}
       </div>
       {plan.workspace_approval && !hold ? plan.hub_request?.assignment?.receiver_sha256 ?

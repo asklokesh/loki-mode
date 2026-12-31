@@ -119,6 +119,9 @@ EFS volume, the token from Secrets Manager).
 
 - Copy the Hub before an upgrade: `loki control backup <file>`. Add `--with-keys` to copy the keys handed over in Settings too; the database file itself does not hold receipts, logs or pictures that runners sent; they are copied beside it. For a Hub on a database server, take the copy with that server's own dump tool. A Hub of this
   version or later refuses to start on a store whose layout a later version has migrated. Earlier versions do not check, so to go back, restore the copy; do not start an older version on the upgraded store.
+- A start that upgrades a file store first keeps a copy of it beside it (`<store>.before-upgrade-<tag>`, readable by its owner only). The copy holds sign-ins and everything
+  the store held then, also what you delete or prune later, until a later upgrade replaces it: remove it yourself when you no longer need it. It needs room on the disk
+  beside the store, and the upgrade needs room after it.
 - `loki control restore <file>` puts a copy back with the Hub stopped. For a Hub on a database server, load the dump with that server's own tool, then run
   `loki control restore --loaded` with every Hub stopped, before any of them starts. It ends the loaded sign-ins and tokens and holds the queue until a person
   lifts the stop.
