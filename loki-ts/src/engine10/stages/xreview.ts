@@ -217,7 +217,7 @@ export function diffParts(diff: string, max: number, size: (t: string) => number
   const units: { text: string; file: string }[] = [];
   for (const sec of diff.split(/(?=^diff --git )/m)) {
     if (!sec) continue;
-    const file = /^diff --git a\/(\S+)/.exec(sec)?.[1] ?? "(diff header)";
+    const file = sectionFile(sec) ?? "(diff header)";
     if (size(sec) <= max) { units.push({ text: sec, file }); continue; }
     const lines = sec.split("\n"), at = lines.findIndex((l) => l.startsWith("@@")), head = `${(at > 0 ? lines.slice(0, at) : lines.slice(0, 1)).join("\n")}\n`, body = at > 0 ? lines.slice(at) : lines.slice(1);
     const room = Math.max(64, max - size(head));
@@ -399,7 +399,6 @@ export function parseLineCheck(text: string | null, n: number, part = false): { 
 export interface LineCheckRecord { model: string; outcome: string; usd: number | null; calls: number; input_chars: number; diff_cut: string[]; diff_truncated: boolean; marks?: { met: number[]; unmet: number[] }; evidence?: Record<string, string>; reasons?: Record<string, string>; not_reviewed?: string; parts?: number; line_groups?: number; votes?: number /* the readings that answered */; readings?: unknown[] /* extra.read of every reading that answered, in order; absent with no extra or in parts */ }
 /** One more paragraph for the line check and the way to read what it brings back (quoted.ts askedReader). */
 export interface LineCheckExtra { block: string; read: (reply: string, marks: { met: number[]; unmet: number[] }) => unknown }
-let lineCheckOverride: ConsultCall | null = null;
 /** The model that reads which acceptance lines are shown: the checker's own pinned one, whatever model built the change (runner/router/policy.ts). */
 export const lineCheckModel = (ctx: Pick<RunContext, "provider" | "model">, env: NodeJS.ProcessEnv = process.env): string => policyInForce(ctx.provider, ctx.model, env).checker["line-mapping"].model;
 /** How many readings vote on each line. Each one gets the lines in its own order, so an answer that only follows a line's place is outvoted. */
@@ -447,7 +446,7 @@ export async function issueLineCheck(ctx: RunContext, asks: string[], head: stri
   const n = await safeGitRun(ctx.repoDir, ["diff", "--name-only", ctx.baseSha, head, "--", ".", ":(exclude).loki"], { timeoutMs: 20000 }).catch(() => null);
   if (!d || d.exitCode !== 0) return { model, outcome: "no_diff", usd: null, calls: 0, input_chars: 0, diff_cut: [], diff_truncated: false, not_reviewed: "the diff could not be read" };
   const budgets = defaultBudgetsOn(), cd = lineCheckDiff(d.stdout, budgets ? LINE_CHECK_DIFF_MAX : Infinity), files = (n?.stdout ?? "").split("\n").filter(Boolean);
-  const call = lineCheckOverride ?? consultCallFor(model, join(ctx.repoDir, ".loki"), process.env, 120_000, { maxTokens: 8000, thinking: "off", role: "review" }); // 2500 cut a ten-line answer short on the smallest model ("truncated", twice), which left the label with no second reader
+  const call = consultCallFor(model, join(ctx.repoDir, ".loki"), process.env, 120_000, { maxTokens: 8000, thinking: "off", role: "review" }); // 2500 cut a ten-line answer short on the smallest model ("truncated", twice), which left the label with no second reader
   // One call's input: LINE_CHECK_DIFF_MAX characters of diff, and on the CLI invoker (the prompt is one `claude -p` argument) REVIEW_ARG_BYTES bytes of prompt.
   const cli = (process.env["LOKI_E10_INVOKER"] ?? "") === "cli", firstGroup = asks.slice(0, LINE_CHECK_ASK_GROUP);
   const fits = (t: string): boolean => t.length <= LINE_CHECK_DIFF_MAX && (!cli || Buffer.byteLength(lineCheckPrompt(firstGroup, t, files, checks, reply, facts, undefined, undefined, extra?.block)) <= REVIEW_ARG_BYTES);
@@ -567,7 +566,9 @@ export function stillOpen(text: string, earlier: number): number[] | null {
   for (const line of text.split("\n")) { const m = /^[\s>*_-]*(?:\*\*|__)?\s*STILL OPEN\s*(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.*)$/i.exec(line); if (m) last = m[1]!; }
   if (last === null) return null;
   if (/^\W*none\b/i.test(last)) return [];
-  return [...new Set((last.match(/\d+/g) ?? []).map(Number).filter((n) => n >= 1 && n <= earlier))].sort((a, b) => a - b);
+  // "all", "both" or a range is not the list asked for: unknown, so the caller reads the whole change rather than drop what it cannot name
+  const open = [...new Set((last.match(/\d+/g) ?? []).map(Number).filter((n) => n >= 1 && n <= earlier))].sort((a, b) => a - b);
+  return !open.length || /\b(?:all|both|every|each)\b|\.\.|\u2026|\d\s*(?:-|\u2013|\u2014|to\b|through\b|thru\b)\s*#?\d/i.test(last) ? null : open;
 }
 /** REVIEW-CALLERS: the reviewer judges the diff and also reads the callers, in the repository, of what the diff changes. Default on; LOKI_E10_REVIEW_CALLERS=0 (or off, false, no) opts out, and the reviewer is told to review only the diff, as before. */
 export const reviewCallersOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_REVIEW_CALLERS"] ?? "").trim());
@@ -630,9 +631,9 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   const answersFor = follow?.answers ? new Map([...follow.answers].filter(([n]) => !byNumber.has(n))) : undefined; // the builder's reasons for a reviewer finding are never given to the reader
   const unchanged = !!follow && !d.stdout.trim(); if (unchanged && !answersFor?.size) return null; // nothing changed since the earlier review and the author wrote no reason: no call (REVIEW-CONVERGE: with written reasons the read judges them)
   const asked = !early && !follow ? reviewQuestionsOf((ctx.outputs?.() ?? {}).implement?.review_state) : []; // REVIEW-CONVERGE: the seal review hears what the run already asked the person
-  const budgets = defaultBudgetsOn(), rd = lineCheckDiff(d.stdout, budgets ? LINE_CHECK_DIFF_MAX : Infinity, (f) => leftOut(f, d.generated) !== null), changedList = [...d.stdout.matchAll(/^diff --git a\/(\S+)/gm)].map((m) => m[1]!).slice(0, 80).join(", ");
-  const changedAll = [...d.stdout.matchAll(/^diff --git a\/(.+?) b\//gm)].map((m) => m[1]!);
-  rules = readReviewRules(ctx.repoDir, ctx.baseSha, changedAll); // RM10: read from the base commit only, never the working tree
+  const changedAll = d.stdout.split(/(?=^diff --git )/m).flatMap((x) => sectionFile(x) ?? []); // git quotes a name outside ASCII; sectionFile reads it
+  const budgets = defaultBudgetsOn(), rd = lineCheckDiff(d.stdout, budgets ? LINE_CHECK_DIFF_MAX : Infinity, (f) => leftOut(f, d.generated) !== null), changedList = changedAll.slice(0, 80).join(", ");
+  rules = readReviewRules(ctx.repoDir, ctx.baseSha, [...new Set(d.stdout.split(/(?=^diff --git )/m).flatMap((x) => namesOf(x.split("\n", 1)[0]!.replace(/^diff --git /, "")) ?? []))]); // both names of a moved file: the folder it left keeps its rules // RM10: read from the base commit only, never the working tree
   ruleParts = rules ? reviewRulesParts(rules) : [];
   const implied = impliedLines((ctx.outputs?.() ?? {}).intake);
   const look = await import("../../integrations/before_after.ts"), pics = p === "claude" && reviewKindsOn() && reviewerReadsPictures(process.env, agent?.model || pin) ? look.picturesForReview(ctx.repoDir, ctx.runDir, ctx.baseSha, head) : []; // with the kinds off every note holds, so no picture is given: its INFO would hold too
@@ -815,9 +816,10 @@ export function mergeReviews(p: ReviewProvider, rs: CrossReview[], earlier: numb
 }
 /** The reviewer CLI's JSON results of the parts summed into one (cost and usage), so the one cost file seal reads holds the whole review. Pure. */
 export function summedCostJson(outs: string[]): string {
-  let usd = 0, any = false, modelUsage: unknown; const usage: Record<string, number> = {};
-  for (const o of outs) { try { const j = JSON.parse(o) as { total_cost_usd?: unknown; usage?: Record<string, unknown>; modelUsage?: unknown }; if (typeof j.total_cost_usd === "number" && Number.isFinite(j.total_cost_usd)) { usd += j.total_cost_usd; any = true; } for (const [k, v] of Object.entries(j.usage ?? {})) if (typeof v === "number") usage[k] = (usage[k] ?? 0) + v; modelUsage ??= j.modelUsage; } catch { /* a part with no JSON adds nothing */ } }
-  return JSON.stringify({ ...(any ? { total_cost_usd: usd } : {}), usage, ...(modelUsage ? { modelUsage } : {}) });
+  let usd = 0, priced = 0, modelUsage: unknown; const usage: Record<string, number> = {};
+  for (const o of outs) { try { const j = JSON.parse(o) as { total_cost_usd?: unknown; usage?: Record<string, unknown>; modelUsage?: unknown }; if (typeof j.total_cost_usd === "number" && Number.isFinite(j.total_cost_usd)) { usd += j.total_cost_usd; priced++; } for (const [k, v] of Object.entries(j.usage ?? {})) if (typeof v === "number") usage[k] = (usage[k] ?? 0) + v; modelUsage ??= j.modelUsage; } catch { /* a part with no JSON adds nothing */ } }
+  return JSON.stringify({ ...(priced && priced === outs.length ? { total_cost_usd: usd } : {}), // a part with no price leaves the whole unknown
+     usage, ...(modelUsage ? { modelUsage } : {}) });
 }
 
 /** JUDGE ADJUDICATOR (implement.ts): one verdict per finding still open after the builder's turn. "decision" at confidence 0.7 or more becomes a question for

@@ -446,6 +446,10 @@ await leg("signed payment incidents route to their team, group distinct orders a
     else process.env.LOKI_RECEIPT_SIGNING_KEY = key;
   }
 });
+await leg("Team budgets words a region's idle workers: a count, 0, or unknown", async () => {
+  const { idleWords } = await import(join(ui, "components/TeamPools.tsx"));
+  eq([idleWords(2), idleWords(0), idleWords(null)], ["2 idle", "0 idle", "idle count unknown"], "idle words");
+});
 await leg("workspace review previews cancellation dependencies without queuing work and invalidates changed revisions", async () => {
   const { mkdtempSync, realpathSync, mkdirSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");

@@ -363,6 +363,14 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "hub driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+echo "TEST: what a change reaches on the work page"
+mkdir -p "$T/reach"
+res="$(env HOME="$T/reach" bun "$ROOT/tests/min/fixtures/hub-reach.ts" 2>&1)"; rc=$?
+while IFS= read -r l; do
+    case "$l" in ok\ *) ok "reach: ${l#ok }" ;; bad\ *) bad "reach: ${l#bad }" ;; esac
+done <<< "$res"
+[ "$rc" = 0 ] || bad "reach driver exit $rc: $(head -3 <<< "$res" | tr '\n' ' ')"
+
 # ---- The Hub's own health (server/hub_health.ts): driver tests/min/fixtures/hub-health.ts, in-process ----
 echo "TEST: control plane reports its own health"
 mkdir -p "$T/hub-health/home"
@@ -582,9 +590,18 @@ case "$hv" in OK\ *) ok "four processes on one store, cap 1: 400 items leased on
 # ---- The store on Postgres (#1000): control-store.ts, then the drivers above again with every store a Postgres database (fixtures/on-postgres.ts). A server
 # of this suite's own under $T on a free port, stopped by its PID. Skipped by name when this machine has no initdb.
 echo "TEST: the Hub's store on Postgres (two servers on one database, and the route drivers again)"
+move_store() { # $1 temp dir, $2 Postgres server or ""
+    local res rc l
+    res="$(env -u LOKI_TEST_PG bun "$ROOT/tests/min/fixtures/hub-move-store.ts" "$ROOT" "$1" "$2" 2>&1)"; rc=$?
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "hub move: ${l#PASS }" ;; FAIL\ *) bad "hub move: ${l#FAIL }" ;; esac
+    done <<< "$res"
+    { [ "$rc" = 0 ] && grep -q '^PASS ' <<< "$res"; } || bad "hub move: incomplete driver (exit $rc): $(head -3 <<< "$res" | tr '\n' ' ')"
+}
 PGBIN="$(_min_postgres_bin)" || PGBIN=""
 if [ -z "$PGBIN" ]; then
     echo "  SKIP: postgres (no pg_ctl and initdb on this machine)"
+    move_store "$T/file-move" ""
     # the store driver's legs that need no server still run
     res="$(env -u LOKI_TEST_PG bun "$ROOT/tests/min/fixtures/control-store.ts" "$ROOT" "$T/file-store" "" 2>&1)"; file_rc=$?
     while IFS= read -r l; do
@@ -601,6 +618,7 @@ else
     fi
     trap '"$PGBIN/pg_ctl" -D "$T/pgdata" -m immediate stop >/dev/null 2>&1; _min_cleanup' EXIT
     PGU="postgres://loki@127.0.0.1:$PGPORT_"; mkdir -p "$T/pg"
+    move_store "$T/pg/move" "$PGU"
     # Re-run store coverage under the same offline environment. Enterprise
     # handoff writers ran on the primary path and own exclusive destinations.
     pg_fixture_env=(env -u LOKI_ENTERPRISE_PORTFOLIO_DIR -u LOKI_ENTERPRISE_WRITER_EVIDENCE -u LOKI_ENTERPRISE_PAIRED_EVIDENCE -u LOKI_ENTERPRISE_DEPENDENCY_EVIDENCE
@@ -862,6 +880,15 @@ while IFS= read -r l; do
     case "$l" in PASS\ *) ok "first task: ${l#PASS }" ;; FAIL\ *) bad "first task: ${l#FAIL }" ;; esac
 done <<< "$res"
 [ "$first_rc" = 0 ] || bad "hub-first-task exited $first_rc: $(tail -3 <<< "$res" | tr '\n' ' ')"
+
+# Plan review: who the change reaches, and the buttons for approaches and edge cases: driver tests/min/fixtures/hub-plan-reach.ts.
+mkdir -p "$T/home-plan-reach"
+reach_rc=0
+res="$(HOME="$T/home-plan-reach" bun --no-env-file "$ROOT/tests/min/fixtures/hub-plan-reach.ts" "$ROOT" 2>&1)" || reach_rc=$?
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "plan reach: ${l#PASS }" ;; FAIL\ *) bad "plan reach: ${l#FAIL }" ;; esac
+done <<< "$res"
+[ "$reach_rc" = 0 ] || bad "hub-plan-reach exited $reach_rc: $(tail -3 <<< "$res" | tr '\n' ' ')"
 
 # A run that is over with a stage that never ended: that step is not done and its time does not grow. A step the run went past stays done.
 CUT="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
@@ -1150,5 +1177,10 @@ res="$(HOME="$T/tool-connect/home" bun "$ROOT/tests/min/fixtures/tool-connect.ts
 while IFS= read -r l; do case "$l" in PASS\ *) ok "tool sign-in: ${l#PASS }" ;; FAIL\ *) bad "tool sign-in: ${l#FAIL }" ;; esac; done <<< "$res"
 res="$(HOME="$T/tool-items/home" bun "$ROOT/tests/min/fixtures/tool-items.ts" 2>&1)" || bad "tool-items failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
 while IFS= read -r l; do case "$l" in ok\ *) ok "tool items: ${l#ok }" ;; bad\ *) bad "tool items: ${l#bad }" ;; esac; done <<< "$res"
+
+# ---- The system map screens: driver tests/min/fixtures/hub-system-map.ts, static markup and a throwaway store, nothing bound ----
+echo "TEST: the system map screens"
+mkdir -p "$T/system-map"
+res="$(env HOME="$T/system-map" TMPDIR="$T/system-map" bun "$ROOT/tests/min/fixtures/hub-system-map.ts" "$ROOT" 2>&1)" && ok "hub: the system map screens show each status and no hidden repository" || bad "hub: system map screens: $(head -3 <<< "$res" | tr '\n' ' ')"
 
 finish
