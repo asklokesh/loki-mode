@@ -106,6 +106,10 @@ check(calls.filter((c) => c.what === "status").length === 1, "P6 the receipt sta
   check(later.prScopeOk === false && /moved from/.test(String(later.prScopeReason)), "P9b a later reading of the run keeps the hold", JSON.stringify([later.prScopeOk, later.prScopeReason]));
   const { mergeResultCheck } = await import(`${src}/engine10/merge_result.ts`), m = await mergeResultCheck(ctx, head, [], false, new AbortController().signal);
   check(m?.check.target_sha === tip && m.check.not_refreshed === true, "P10 with no pull request base the target is origin's branch, not the stale local one, and it says it was not fetched", JSON.stringify(m));
+  // Planted: the "could not all be run" line removed reads as "no check ran", which the combine step drops beside passing Walls.
+  g("branch", "moved", tip);
+  const cut = await mergeResultCheck({ ...ctx, tests: { detect: async () => ({ runners: ["bun"], tests: [] }) }, outputs: () => ({ intake: { pr_base: { target: "moved" } } }) }, head, [{ name: "bun:a.test.ts" }], true, AbortSignal.abort());
+  check(cut?.check.result !== "pass" && /could not all be run/.test(String(cut?.notes[0])), "P10b checks that were asked for and gave no result on the merge are said so", JSON.stringify(cut));
 }
 
 // A reply that went out while the resolve failed is finished by the next call, on the real GitHub adapter with a stub gh.

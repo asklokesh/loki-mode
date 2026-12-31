@@ -118,6 +118,9 @@ export async function mergeResultCheck(ctx: RunContext, head: string, passed: re
   const now = tipOf(ctx.repoDir, target);
   if (now !== ms.target_sha) return { check: { ...check, result: "void" }, notes: [`merge result: ${shown} moved from ${short(ms.target_sha)} to ${short(now)} while Loki checked the merge, so this label is void: run it again`] };
   if (red.length > 0) return { check: { ...check, result: "fail" }, notes: red.map((r) => `merge result: ${r.name}${r.ids.length ? ` (${r.ids.slice(0, 3).join(", ")}${r.ids.length > 3 ? ` and ${r.ids.length - 3} more` : ""})` : ""} fails on ${at}, and the change passes by itself`) };
+  // Fewer results than were asked for is its own line: the combine step (commands/issues_combine.ts) drops "no check ran" when its Walls passed.
+  const asked = tests.length + Math.min(theirs.length, THEIRS_MAX) + suites.length;
+  if (got === null ? asked > 0 : got.length < asked) return { check, notes: [`merge result: the checks could not all be run on ${at}, so nothing shows that it holds there`] };
   if (got === null || got.length === 0 || silent.length > 0) return { check, notes: [`merge result: ${silent.length ? `${silent.slice(0, 5).map((r) => r.name).join(", ")} did not run` : "no check ran"} on ${at}, so nothing shows that it holds there`] };
   if (left > 0) return { check, notes: [`merge result: ${left} test file(s) that ${shown} gained or changed since the run started were not run on ${at}, so nothing shows that it holds there`] };
   return { check: { ...check, result: "pass" }, notes: [] };
