@@ -18,15 +18,19 @@ import { neonDatabase } from "./neon.ts";
 import { postgresDatabase } from "./postgres.ts";
 
 /** A removed database is not touched either. A rollback or a reconciliation reaches it through its provider, not through adapterRefusal, so each call
- *  refuses by itself. A reversal reads first, so it ends held, with the sentence, before any write. */
+ *  refuses by itself. A reversal reads first, so it ends held, with the sentence, before any write. One call still goes through: the drop of a copy this
+ *  process made, or a part removed during a proof would leave a copy of the data behind. */
 function whileOn(name: string, db: DatabaseProvider): DatabaseProvider {
   const guarded = { ...db } as unknown as Record<string, unknown>;
+  const copies = new Set<unknown>();
   for (const call of ["create", "snapshot", "copyOf", "drop", "run", "facts", "catalog", "restore", "readback"]) {
     const real = guarded[call] as ((...a: unknown[]) => Promise<unknown>) | undefined;
     if (real) guarded[call] = async (...a: unknown[]) => {
       const off = adapterRefusal("database", name);
-      if (off) throw new DatabaseRunFailure("aborted", off);
-      return real.apply(db, a); // readback reaches the other calls through this
+      if (off && !(call === "drop" && copies.has(a[1]))) throw new DatabaseRunFailure("aborted", off);
+      const got = await real.apply(db, a); // readback reaches the other calls through this
+      if (call === "copyOf") copies.add(got);
+      return got;
     };
   }
   return guarded as unknown as DatabaseProvider;
@@ -45,7 +49,7 @@ export function adapterRefusal(kind: "deploy" | "database", name: string, env: N
 }
 
 /** The programs an adapter starts, by name, when it needs them on this machine. One that is not listed, and whose target names none, needs none. */
-const TOOL_OF: Record<string, string[]> = { "deploy/kubernetes": ["kubectl"], "deploy/pipeline": ["gh"], "deploy/gitops": ["git"], "deploy/package": ["git"], "deploy/local": ["git", "tar"] };
+const TOOL_OF: Record<string, string[]> = { "deploy/kubernetes": ["kubectl"], "deploy/pipeline": ["gh"], "deploy/gitops": ["git"], "deploy/package": ["git"], "deploy/local": ["git", "tar", "ps"] };
 const onPath = (tool: string, env: NodeJS.ProcessEnv): boolean =>
   (env["PATH"] ?? "").split(delimiter).filter(Boolean).some((d) => { try { accessSync(join(d, tool), constants.X_OK); return true; } catch { return false; } });
 const said = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);
