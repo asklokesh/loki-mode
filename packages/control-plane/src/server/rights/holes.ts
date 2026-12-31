@@ -3,7 +3,7 @@ import type { Scope } from "../../db/tenancy.ts";
 
 export const rights: { routes: ReadonlyArray<readonly [method: string, pattern: string, scope: Scope]>; held: readonly RegExp[] } = {
   routes: [
-    ["GET", "/v1/holes/drift", "runs:read"],
+    ["GET", "/v1/holes/drift", "machine"],
   ],
   held: [/^\/v1\/holes\/drift$/],
 };

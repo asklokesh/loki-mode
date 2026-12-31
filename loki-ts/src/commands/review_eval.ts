@@ -7,6 +7,7 @@
 // confirmed cases, one row for each arm and model, to scores.json. All of it stays in this repository's own record on this machine (`evalHome`).
 // A case is used (reviewed or scored) only with permission a person gave for it (`permit`); a case that states none is refused.
 // It never changes a label, a setting or a default, and it calls a model only through `run` with arm A or B (the reviewer CLI, as the run's own review does).
+import { escapeRegex } from "../util/regex_escape.ts";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -242,7 +243,7 @@ export const promptFor = (arm: "A" | "B", diff: string): string => [...(arm === 
 export function placesIn(text: string, changed: readonly string[]): { files: string[]; lines: number[] } {
   const low = text.toLowerCase();
   // or the end of its path (the file name alone when that has 5 or more characters) that no other changed file shares, and not as the end of a longer word
-  const named = (n: string): boolean => new RegExp(`(?<![a-z0-9_-])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(low);
+  const named = (n: string): boolean => new RegExp(`(?<![a-z0-9_-])${escapeRegex(n)}`).test(low);
   const all = changed.map((p) => p.toLowerCase()), only = (n: string): boolean => all.filter((q) => q === n || q.endsWith(`/${n}`)).length === 1;
   const ends = (p: string): string[] => p.split("/").map((_, i, parts) => parts.slice(i).join("/")).filter((n) => n.includes("/") || n.length >= 5);
   const files = changed.filter((p) => low.includes(p.toLowerCase()) || ends(p.toLowerCase()).some((n) => only(n) && named(n)));

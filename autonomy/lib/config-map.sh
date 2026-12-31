@@ -877,10 +877,10 @@ for u in unknown:
 ' 2>/dev/null || py_rc=$?
     # Apart from 3, succeed: this helper reports keys on stdout, and a parser that
     # cannot run must degrade to "nothing to report" rather than failing the
-    # caller. The `[ -n ... ] && rm` form would return non-zero on the common
-    # empty-scratch path and discard the captured output, so clean up with an
-    # unconditional rm on a possibly-empty path instead.
-    rm -f "${scratch_json:-/dev/null}" 2>/dev/null
+    # caller. The scratch path is usually empty: `rm -f ""` removes nothing and
+    # succeeds. It must never name a stand-in path: run as root, `rm` of
+    # /dev/null removes the device from the machine.
+    rm -f -- "${scratch_json:-}" 2>/dev/null || true
     [ "$py_rc" != 3 ] || return 3
     return 0
 }

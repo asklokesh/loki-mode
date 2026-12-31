@@ -670,7 +670,7 @@ function RehearsalControl({ data, busy, onChange }: { data: DeliveryView; busy: 
   if (!enabled && (deliveryHold(data) || !target || !/^[a-f0-9]{64}$/.test(target_sha256) ||
       data.state.targets.length !== 1 || data.state.targets[0] !== target ||
       !data.available_targets?.some(t => t.name === target && t.rehearsal && t.target_sha256 === target_sha256))) return null;
-  return <section aria-label="Automatic local rehearsal" className="lk-rehearsal lk-sect">
+  return <section aria-label="Automatic local rehearsal" className="lk-card lk-sect">
     <h3>Automatic local rehearsal <span className="lk-f2">{enabled ? "On" : "Off"}</span></h3>
     <p className="lk-sm lk-long lk-f2">{data.repo} / {target}</p>
     {enabled ? <div className="lk-line">

@@ -744,6 +744,8 @@ truth = home / ".loki-dev/truth"
 scores, custody = truth / "scores", truth / "custody"
 scores.mkdir(parents=True, mode=0o700)
 custody.mkdir(mode=0o700)
+for folder in (home, home/".loki-dev", truth, scores, custody):
+    folder.chmod(0o700)  # custody refuses a folder its group can write, which a umask of 002 would make
 env = dict(os.environ, HOME=str(home), LOKI_RELEASE_EVIDENCE_DIR=str(base), LOKI_RELEASE_EVIDENCE_REPO=repo,
            LOKI_TRUTH_DIR=str(scores), LOKI_LEVER_DB=str(base), LOKI_RELEASE_REAL_RUNS_MIN="5",
            GIT_AUTHOR_DATE="2026-12-01T00:00:00Z", GIT_COMMITTER_DATE="2026-12-01T00:00:00Z")

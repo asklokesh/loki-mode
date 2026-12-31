@@ -2007,12 +2007,18 @@ export function addManaged(b: ManagedBase, runId: string, sha: string, o: { prep
   });
 }
 
+/** How managedIdentity asks gh, signed in as this environment says. No gh on the machine answers no identity. */
+export const ghAs = (env: NodeJS.ProcessEnv) => (args: string[]): { code: number; out: string } => {
+  const r = spawnSync("gh", args, { env, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] });
+  return { code: r.status ?? 1, out: String(r.stdout ?? "").trim() };
+};
+
 /** The commit identity of a managed run (lead ruling 2026-12-10): the base's effective user.name and user.email (a user checkout's own, through its
  *  repo-local config and includeIf; for the mirror, the global identity, or one written there earlier), else the signed-in gh user (login and the
  *  GitHub noreply address), else a refusal in one plain sentence, given before the issue fetch or any spend. It reaches the child as GIT_AUTHOR_* and
  *  GIT_COMMITTER_*, never as config in the user's checkout or global config (a worktree-only config would need extensions.worktreeConfig written
  *  into the user's .git/config). A gh identity is also written into mirror.git's own config (Loki's), so a kept mirror worktree can still commit. */
-export function managedIdentity(b: ManagedBase, gh: (args: string[]) => { code: number; out: string } = (a) => { const r = spawnSync("gh", a, { env: process.env, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] }); return { code: r.status ?? 1, out: String(r.stdout ?? "").trim() }; }): { ok: true; name: string; email: string; source: "config" | "gh"; env: NodeJS.ProcessEnv } | { ok: false; error: string } {
+export function managedIdentity(b: ManagedBase, gh: (args: string[]) => { code: number; out: string } = ghAs(process.env)): { ok: true; name: string; email: string; source: "config" | "gh"; env: NodeJS.ProcessEnv } | { ok: false; error: string } {
   const name = run1(b.git, ["config", "user.name"]).out, email = run1(b.git, ["config", "user.email"]).out;
   const envOf = (n: string, e: string): NodeJS.ProcessEnv => ({ GIT_AUTHOR_NAME: n, GIT_AUTHOR_EMAIL: e, GIT_COMMITTER_NAME: n, GIT_COMMITTER_EMAIL: e });
   if (name && email && !/[\n\0]/.test(name + email)) return { ok: true, name, email, source: "config", env: envOf(name, email) };

@@ -930,7 +930,8 @@ function schemaHistory(lines: readonly ReadLine[]): ReadLine[] {
       settledAs(closeOf(lines, l.id)!.data["observed"], "forward") === "unchanged") && !(l.kind === "deploy" && reversed.has(String((l.data["data"] as KeptStep | undefined)?.snapshot))) &&
     !(l.kind === "rollback" && l.data["end"] === "started" && ended.has(l.id)));
 }
-/** Forward writes a named approver established as complete, while the move that made them still stands: they are not run again. */
+/** Forward writes a named approver established as complete, or whose reversal a named approver closed without all of it having run, while the move that
+ *  made them still stands: they are not run again. */
 function closedRuns(lines: readonly ReadLine[], target: string, environment: Environment): KeptStep[] {
   const standingMoves = new Set(layersOf(lines, target, environment).flatMap((x) => x.deploys.map((d) => d.id)));
   const reversed = reversedSnapshots(lines);
@@ -940,7 +941,16 @@ function closedRuns(lines: readonly ReadLine[], target: string, environment: Env
   const database = databaseLine(lines, target, environment)?.data["id"];
   const stopped = lines.filter((l) => l.trusted && l.kind === "deploy" && l.target === target && l.environment === environment && !!(l.data["data"] as KeptStep | null | undefined)?.left &&
     (l.data["data"] as KeptStep).database === database && (standingMoves.has(l.id) || !nowOf(l)?.commit) && settledAs(closeOf(lines, l.id)?.data["observed"], "forward") === "complete").map((l) => l.data["data"] as KeptStep);
-  return [...unrecorded, ...stopped].flatMap((step) => (step && !reversed.has(step.snapshot) ? [step] : []));
+  // Reversals go newest first. A closed one leaves in the database what did not go back: itself when closed as not run, and every older one. The build
+  // went back all the same, so their files read as new again.
+  const closed = new Set(lines.filter((l) => l.trusted && l.kind === "migration_close" && l.target === target && l.environment === environment &&
+    l.data["direction"] === "reversal" && l.data["observed"] !== "partial").map((l) => l.data["snapshot"]));
+  const applied = lines.flatMap((l) => {
+    const step = l.trusted && l.kind === "deploy" ? (l.data["data"] as KeptStep | null | undefined) ?? closedStep(lines, l.id) : null;
+    return step?.applied && step.database === database ? [{ id: l.id, step }] : [];
+  });
+  const under = applied.slice(0, applied.findLastIndex((x) => closed.has(x.step.snapshot)) + 1).filter((x) => standingMoves.has(x.id)).map((x) => x.step);
+  return [...unrecorded, ...stopped, ...under].flatMap((step) => (step && !reversed.has(step.snapshot) ? [step] : []));
 }
 export function baseOf(lines: readonly ReadLine[], target: TargetSpec, environment: Environment): string | null {
   const prior = baseStanding(schemaHistory(lines), target.name, environment);

@@ -14,6 +14,7 @@ name: Release
 #   publish-python-sdk           PyPI loki-mode-sdk, only when sdk/python changed since the last one published
 #   docker-build -> docker       Docker Hub asklokesh/loki-mode multi-arch, cosign keyless signature; latest only when no newer release tag exists; day layer cache
 #   publishing-done              last job of the publishing part: the next release may start when it has ended; red when a channel was not published
+#   recheck-npm-registry         after it, reads once the earlier versions npm accepted that no run has seen served yet
 #   publish-mcp-registry         server.json to the MCP registry (GitHub OIDC) once npm serves the version; continue-on-error
 #   smoke-channels               once every publish job has ended: each channel serves this version and what it serves starts (scripts/smoke-channels.sh);
 #                                nothing waits on it, and a red one names the channel that does not
@@ -255,6 +256,7 @@ jobs:
             receipt="$(printf '{"schema":"loki.npm-publisher/1","package":"loki-mode","version":"%s","revision":"%s","sha256":"%s","run_id":"%s","pack_attempt":"%s","publish_attempt":"%s","result":"published"}' \
               "$VERSION" "$GITHUB_SHA" "$got" "$GITHUB_RUN_ID" "$pack_attempt" "$GITHUB_RUN_ATTEMPT")"
             printf 'LOKI_NPM_PUBLISH %s\n' "$receipt"
+            printf '%s\n' "$receipt" > "$RUNNER_TEMP/npm-accepted.json"
             printf 'Original npm publication\n\n```json\n%s\n```\n' "$receipt" >> "$GITHUB_STEP_SUMMARY"
           else
             # Rerun case: the version is already on the registry. Anything else is a real failure.
@@ -272,7 +274,7 @@ jobs:
           # scripts/npm-dist-tags.sh (FC-DIST-TAG-MOVED-BACKWARDS).
           # A repack of a preexisting version cannot establish its original digest.
           echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
-          if [ "$outcome" = published ]; then echo "sha256=$got" >> "$GITHUB_OUTPUT"; fi
+          if [ "$outcome" = published ]; then printf 'sha256=%s\nversion=%s\n' "$got" "$VERSION" >> "$GITHUB_OUTPUT"; fi
           # Best effort. Public reads can lag publication by more than 15 minutes.
           if LOKI_DISTTAG_TRIES=2 bash scripts/npm-dist-tags.sh "$VERSION"; then
             echo "npm $outcome loki-mode@${VERSION}. Tag reconciliation completed." >> "$GITHUB_STEP_SUMMARY"
@@ -280,6 +282,16 @@ jobs:
             echo "::warning::dist-tags not settled yet for loki-mode@${VERSION}; verify-npm-registry converges them"
             echo "npm $outcome loki-mode@${VERSION}. Tags pending in verify-npm-registry." >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      # The durable record of what npm accepted: the name carries the version and the digest, and recheck-npm-registry of a later run reads it.
+      - name: Record the accepted version
+        if: ${{ !cancelled() && steps.publish.outputs.outcome == 'published' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-accepted-${{ steps.publish.outputs.version }}-${{ steps.publish.outputs.sha256 }}
+          path: ${{ runner.temp }}/npm-accepted.json
+          if-no-files-found: error
+          retention-days: 90
 
   # FC-RELEASE-GREEN-WITHOUT-REGISTRY-PROOF: a successful upload can precede both public metadata and archive availability.
   # Keep this readback outside the publisher lock. Retrying this job cannot republish.
@@ -310,6 +322,7 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Prove the registry serves this version
+        id: proof
         timeout-minutes: 32
         env:
           PUBLISH_RESULT: ${{ needs.publish-npm.outputs.npm_result }}
@@ -317,7 +330,7 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import { createHash } from "node:crypto";
-          import { readFileSync } from "node:fs";
+          import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
           import { setTimeout as pause } from "node:timers/promises";
           const version = readFileSync("VERSION", "utf8").trim();
           const { GITHUB_SHA: revision, PUBLISH_RESULT: result, PUBLISH_SHA256: expected } = process.env;
@@ -360,6 +373,8 @@ jobs:
                   if (!data.length || integrity !== meta.dist.integrity || (expected && expected !== digest))
                     throw new Error("Public archive differs from the registry or original publisher.");
                   console.log(JSON.stringify({ version, revision, result, sha256: digest, elapsed_ms: Math.trunc(performance.now()) - start, attempt }));
+                  writeFileSync("npm-seen.txt", version + "\n");
+                  appendFileSync(process.env.GITHUB_OUTPUT, "version=" + version + "\n");
                   break;
                 }
               }
@@ -385,6 +400,112 @@ jobs:
           set -uo pipefail
           VERSION="$(tr -d '\n' < VERSION)"
           bash scripts/npm-dist-tags.sh "$VERSION"
+
+      - name: Record the version as seen
+        if: ${{ !cancelled() && steps.proof.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-seen-${{ github.run_attempt }}-${{ steps.proof.outputs.version }}
+          path: npm-seen.txt
+          if-no-files-found: error
+          retention-days: 90
+
+  # npm can accept a version and serve it hours later, after its run gave up. Once a later run has proved its own version, every accepted one of the
+  # last 90 days (artifact retention) that no run has seen is read once: served with the recorded sha256, still missing, or unknown. A wrong digest or
+  # revision fails. It holds no npm token, moves no tag (converge-dist-tags.yml does) and nothing waits on it.
+  recheck-npm-registry:
+    needs: verify-npm-registry
+    if: ${{ !cancelled() && needs.verify-npm-registry.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+    steps:
+      - name: Look again at accepted versions that were not seen
+        id: earlier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import { appendFileSync, writeFileSync } from "node:fs";
+          const { GITHUB_API_URL: api, GITHUB_REPOSITORY: repo, GH_TOKEN: token, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary } = process.env;
+          const accepted = new Map(), seen = new Set(), records = [], releases = new Set();
+          async function list(path) {
+            const res = await fetch(api + "/repos/" + repo + "/actions/" + path,
+              { headers: { authorization: "Bearer " + token, accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(25_000) });
+            if (!res.ok) throw new Error("Cannot list the run records, HTTP " + res.status + ". Earlier versions are not checked.");
+            return res.json();
+          }
+          for (let page = 1; ; page++) {
+            const { artifacts } = await list("artifacts?per_page=100&page=" + page);
+            for (const a of artifacts) {
+              // Only records written by a run of this repository's main: a fork's pull request can upload any name.
+              const run = a.workflow_run;
+              if (a.expired || !run || run.head_branch !== "main" || run.head_repository_id !== run.repository_id) continue;
+              if (/^npm-(accepted|seen)-/.test(a.name)) records.push(a);
+            }
+            if (artifacts.length < 100) break;
+          }
+          // And only by a run of this workflow.
+          for (let page = 1; records.some((a) => !releases.has(a.workflow_run.id)); page++) {
+            const { workflow_runs: runs } = await list("workflows/release.yml/runs?branch=main&per_page=100&page=" + page);
+            for (const r of runs) releases.add(r.id);
+            if (runs.length < 100) break;
+          }
+          for (const a of records) {
+            const run = a.workflow_run;
+            if (!releases.has(run.id)) continue;
+            const sent = /^npm-accepted-([0-9]+\.[0-9]+\.[0-9]+)-([a-f0-9]{64})$/.exec(a.name);
+            if (sent) accepted.set(sent[1], { sha256: sent[2], revision: run.head_sha });
+            const read = /^npm-seen-[0-9]+-([0-9._]+)$/.exec(a.name);
+            if (read) for (const v of read[1].split("_")) seen.add(v);
+          }
+          const base = "https://registry.npmjs.org/loki-mode/";
+          async function read(url) {
+            const res = await fetch(url, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(120_000) });
+            if (res.ok) return { data: Buffer.from(await res.arrayBuffer()) };
+            await res.body?.cancel();
+            return { status: res.status };
+          }
+          const found = [], wrong = [];
+          const say = (line) => { console.log(line); appendFileSync(summary, line + "\n"); };
+          for (const [version, want] of accepted) {
+            if (seen.has(version)) continue;
+            const tarball = base + "-/loki-mode-" + version + ".tgz";
+            let state;
+            try {
+              const meta = await read(base + version);
+              const file = meta.data ? await read(tarball) : meta;
+              if (file.data) {
+                const doc = JSON.parse(meta.data);
+                const same = doc.version === version && doc.gitHead === want.revision && doc.dist?.tarball === tarball &&
+                  createHash("sha256").update(file.data).digest("hex") === want.sha256 &&
+                  "sha512-" + createHash("sha512").update(file.data).digest("base64") === doc.dist.integrity;
+                if (same) { found.push(version); state = "served, sha256 matches"; }
+                else { wrong.push(version); state = "served, but it differs from what was published"; }
+              } else state = file.status === 404 ? "still missing" : "unknown, HTTP " + file.status;
+            } catch (error) {
+              state = "unknown, " + error.name;
+            }
+            say("loki-mode@" + version + ": " + state);
+            if (state === "still missing") console.log("::warning::npm accepted loki-mode@" + version + " and still does not serve it");
+          }
+          if (found.length) {
+            writeFileSync("npm-seen.txt", found.join("\n") + "\n");
+            appendFileSync(output, "seen=" + found.join("_") + "\n");
+          }
+          if (wrong.length) throw new Error("Public archive differs from the original publisher: " + wrong.join(", "));
+          NODE
+
+      - name: Record the versions now seen
+        if: ${{ !cancelled() && steps.earlier.outputs.seen != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-seen-${{ github.run_attempt }}-${{ steps.earlier.outputs.seen }}
+          path: npm-seen.txt
+          if-no-files-found: error
+          retention-days: 90
 
   # MCP registry (#215): io.github.asklokesh/loki-mode points at the npm package, and the registry checks that package (package.json
   # mcpName) when it takes a version, so this runs only after verify-npm-registry proved npm serves it. GitHub OIDC (id-token: write), no
