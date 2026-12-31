@@ -36,8 +36,19 @@ function whileOn(name: string, db: DatabaseProvider): DatabaseProvider {
   return guarded as unknown as DatabaseProvider;
 }
 
-export const DEPLOY_ADAPTERS: Record<string, DeployProvider> = { local: localDeploy, gitops: gitopsDeploy, kubernetes: kubernetesDeploy, command: commandDeploy, pipeline: pipelineDeploy, package: packageDeploy, cli: hostTool, rehearsal: rehearsalDeploy };
-export const DATABASE_ADAPTERS: Record<string, DatabaseProvider> = { postgres: whileOn("postgres", postgresDatabase()), neon: whileOn("neon", neonDatabase()), rehearsal: rehearsalDatabase };
+/** A table whose entries are read at first use. The adapters sit in an import loop with their callers, so reading one while this file
+ *  loads failed for whoever loaded that adapter first. An entry can still be assigned over, as before. */
+function atFirstUse<T>(make: Record<string, () => T>): Record<string, T> {
+  const table = {} as Record<string, T>;
+  for (const [name, read] of Object.entries(make)) {
+    const set = (value: T): void => { Object.defineProperty(table, name, { value, writable: true, enumerable: true, configurable: true }); };
+    Object.defineProperty(table, name, { enumerable: true, configurable: true, set, get: () => { const value = read(); set(value); return value; } });
+  }
+  return table;
+}
+
+export const DEPLOY_ADAPTERS = atFirstUse<DeployProvider>({ local: () => localDeploy, gitops: () => gitopsDeploy, kubernetes: () => kubernetesDeploy, command: () => commandDeploy, pipeline: () => pipelineDeploy, package: () => packageDeploy, cli: () => hostTool, rehearsal: () => rehearsalDeploy });
+export const DATABASE_ADAPTERS = atFirstUse<DatabaseProvider>({ postgres: () => whileOn("postgres", postgresDatabase()), neon: () => whileOn("neon", neonDatabase()), rehearsal: () => rehearsalDatabase });
 
 /** One sentence for a name Loki has no adapter for, listing the names it has. */
 const unknownSentence = (kind: "deploy" | "database", name: string): string => `Loki has no ${kind} provider ${name} (it has ${Object.keys(kind === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS).join(", ")})`;
