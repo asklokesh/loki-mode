@@ -1,5 +1,5 @@
 // Checks after a deploy (#1014): the health probe, the lines of the build's own app proof and the company's read-only scripts against the live address, and
-// a watch on the company's own error count. What each found is measured by code; whether to accept, hold or roll back is one question to a model that reads those findings, with a fixed
+// a watch on the company's own error count, declared numbers and availability (watched_numbers.ts). What each found is measured by code; whether to accept, hold or roll back is one question to a model that reads those findings, with a fixed
 // rule when no model answers. New file: record.ts has the health probe only.
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -12,6 +12,7 @@ import { probeHealth as probe } from "./record.ts";
 import { maskValues, runStep, secretsFor } from "./secrets.ts";
 import type { ErrorsSpec, TargetSpec } from "./targets.ts";
 import type { WriteLine } from "./preview_host.ts";
+import { readField, watchAvailability, watchNumbers, type AvailabilityResult, type NumberResult } from "./watched_numbers.ts";
 
 export interface HealthResult { status: "healthy" | "FAILED_HEALTH" | "unchecked"; url: string | null; http: number | null; attempts: number; note: string }
 export interface ScriptResult { script: string; ok: boolean; exit: number; writes_refused: number; note: string }
@@ -21,7 +22,8 @@ export interface LineAfter { n: number; line: string; state: LineState | "not_ru
 export interface LinesResult { run_id: string | null; lines: LineAfter[]; note: string; observation: "shown" | "partial" | "failed" | "unknown" }
 /** lines is missing in a record made before 13.1. */
 export interface PreviewWrites { state: WriteLine["state"]; lines: WriteLine[]; note: string; approved_by: string; target_sha256: string }
-export interface AfterDeploy { health: HealthResult; lines?: LinesResult; scripts: ScriptResult[]; errors: ErrorsResult; preview_writes?: PreviewWrites }
+/** numbers and availability are there only for a target that declares them. */
+export interface AfterDeploy { health: HealthResult; lines?: LinesResult; scripts: ScriptResult[]; errors: ErrorsResult; preview_writes?: PreviewWrites; numbers?: NumberResult[]; availability?: AvailabilityResult }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 /** Asks the address until it answers 2xx, a bounded number of times (record.ts probeHealth). With no address the health is unchecked, never healthy. */
@@ -238,16 +240,8 @@ export async function observeTrial(policy: TrialPolicy, candidate: string, previ
 
 /** One reading of the company's error count: a JSON answer and the field in it (dots go deeper). Null when it cannot be read as a whole number. */
 async function errorCount(spec: ErrorsSpec, secrets: Record<string, string>): Promise<number | null> {
-  const token = secrets["MONITOR_TOKEN"];
-  try {
-    const r = await fetch(spec.url, { headers: { accept: "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, redirect: "error", signal: AbortSignal.timeout(15_000) });
-    if (!r.ok) return null;
-    let v: unknown = await r.json();
-    for (const k of spec.field.split(".")) v = (v as Record<string, unknown> | null)?.[k];
-    return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
-  } catch {
-    return null;
-  }
+  const v = await readField(spec.url, spec.field, secrets["MONITOR_TOKEN"]);
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
 }
 
 /** The count the deploy step reads through target.errors, read now. Null is "cannot tell", never 0: no count is connected, or it did not answer as a whole number.
@@ -308,17 +302,31 @@ export const healthUrl = (t: TargetSpec, live: string | null): string | null => 
 export async function checkAfter(a: { repoDir: string; target: TargetSpec; live: string | null; proof: ProofAt | null; logs: string; secrets: Record<string, string>; errors: () => Promise<ErrorsResult>; env?: NodeJS.ProcessEnv }): Promise<AfterDeploy> {
   const env = a.env ?? process.env;
   const health = await probeHealth(healthUrl(a.target, a.live), env);
-  if (health.status === "FAILED_HEALTH") return { health, lines: { run_id: null, lines: [], observation: "unknown", note: "the app did not answer, so its own lines were not checked" }, scripts: [], errors: { ...NOT_CONNECTED, state: "not read", note: "the app did not answer, so errors were not watched" } };
+  const series = { file: join(dirname(a.logs), "numbers.jsonl"), site: JSON.stringify([a.target.name, a.live]) };
+  const watched = async (after: Promise<unknown>, skip?: string): Promise<Pick<AfterDeploy, "numbers" | "availability">> => {
+    const spec = a.target.availability;
+    const window_s = spec?.window_s ?? (a.target.errors ? a.target.errors.window_s ?? 300 : 0);
+    const sampled = spec ? watchAvailability(spec, { url: healthUrl(a.target, a.live), window_s, series, env, skip }) : Promise.resolve(undefined);
+    const [availability, numbers] = await Promise.all([
+      sampled,
+      a.target.numbers ? watchNumbers(a.target.numbers, { errors: a.target.errors, secrets: a.secrets, series, after: Promise.all([after, sampled]), skip }) : undefined,
+    ]);
+    return { ...(availability ? { availability } : {}), ...(numbers ? { numbers } : {}) };
+  };
+  if (health.status === "FAILED_HEALTH") return { health, lines: { run_id: null, lines: [], observation: "unknown", note: "the app did not answer, so its own lines were not checked" }, scripts: [], errors: { ...NOT_CONNECTED, state: "not read", note: "the app did not answer, so errors were not watched" }, ...(await watched(Promise.resolve(), "the app did not answer")) };
   const lines = await runLines(a.proof, a.live, a.logs);
   const scripts = await runReadOnly(a.repoDir, a.live, a.target.read_only_checks ?? [], a.secrets, env);
-  return { health, lines, scripts, errors: await a.errors() };
+  const counted = a.errors();
+  const [errors, more] = await Promise.all([counted, watched(counted)]);
+  return { health, lines, scripts, errors, ...more };
 }
 
 export const ACTIONS = ["accept", "hold", "roll_back"] as const;
 export type AfterAction = (typeof ACTIONS)[number];
 export interface AfterDecision { action: AfterAction; reason: string; by: "model" | "rule" }
 
-/** What the checks say with no model: a dead app goes back, a failed line or more errors than allowed is held, the rest is accepted. */
+/** What the checks say with no model: a dead app goes back, a failed line or more errors than allowed is held, as is a declared number or
+ *  availability that is past its limit or unknown; the rest is accepted. */
 export function ruleDecision(c: AfterDeploy): AfterDecision {
   const failed = c.scripts.filter((s) => !s.ok);
   const line = failedLines(c.lines)[0];
@@ -328,6 +336,9 @@ export function ruleDecision(c: AfterDeploy): AfterDecision {
   if (failed.length) return { action: "hold", reason: `${failed[0]!.script}: ${failed[0]!.note}`, by: "rule" };
   if (c.errors.state === "watched" && c.errors.new_errors! > c.errors.allowed!) return { action: "roll_back", reason: c.errors.note, by: "rule" };
   if (c.errors.state === "not read") return { action: "hold", reason: c.errors.note, by: "rule" };
+  const number = c.numbers?.find((n) => n.state === "over") ?? c.numbers?.find((n) => n.state !== "within");
+  if (number) return { action: "hold", reason: number.note, by: "rule" };
+  if (c.availability && c.availability.state !== "met") return { action: "hold", reason: c.availability.note, by: "rule" };
   if (c.health.status === "unchecked") return { action: "hold", reason: c.health.note, by: "rule" };
   return { action: "accept", reason: "the app answers and every check that ran passed", by: "rule" };
 }
@@ -339,7 +350,8 @@ export async function decideAfter(ctx: JudgeCtx, c: AfterDeploy, env: NodeJS.Pro
   const answer = await judge(ctx, {
     key: "after-deploy",
     question: 'A build was just deployed. From the measured checks below, should it be accepted, held for a person, or rolled back? Roll back when users are likely hurt now, hold when a person must look, accept when nothing measured speaks against it. Answer {"action":"accept|hold|roll_back","reason":"<one plain sentence naming the check>"}.',
-    evidence: [`Health probe:\n${JSON.stringify(c.health)}`, `Lines of the app's own proof, run again on the live address:\n${JSON.stringify(c.lines ?? null)}`, `Read-only acceptance scripts:\n${JSON.stringify(c.scripts)}`, `New errors:\n${JSON.stringify(c.errors)}`],
+    evidence: [`Health probe:\n${JSON.stringify(c.health)}`, `Lines of the app's own proof, run again on the live address:\n${JSON.stringify(c.lines ?? null)}`, `Read-only acceptance scripts:\n${JSON.stringify(c.scripts)}`, `New errors:\n${JSON.stringify(c.errors)}`,
+      ...(c.numbers ? [`Declared numbers:\n${JSON.stringify(c.numbers)}`] : []), ...(c.availability ? [`Availability:\n${JSON.stringify(c.availability)}`] : [])],
     schema: (v) => {
       const a = v as { action?: unknown; reason?: unknown } | null;
       if (!(ACTIONS as readonly unknown[]).includes(a?.action) || typeof a?.reason !== "string" || !a.reason.trim()) return null;

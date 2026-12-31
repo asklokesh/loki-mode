@@ -578,7 +578,7 @@ async function secretsCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<nu
 }
 
 /** What each check after a deploy found, in one line. */
-const checksSay = (c: AfterDeploy): string => `health: ${c.health.note}; scripts: ${c.scripts.length ? c.scripts.map((s) => `${s.script} ${s.ok ? "passed" : s.note}`).join(", ") : "none listed"}; errors: ${c.errors.note}${c.lines ? `; app proof: ${c.lines.note} (${c.lines.observation ?? "unknown"})` : ""}${c.preview_writes ? `; ${c.preview_writes.note}` : ""}`;
+const checksSay = (c: AfterDeploy): string => `health: ${c.health.note}; scripts: ${c.scripts.length ? c.scripts.map((s) => `${s.script} ${s.ok ? "passed" : s.note}`).join(", ") : "none listed"}; errors: ${c.errors.note}${c.lines ? `; app proof: ${c.lines.note} (${c.lines.observation ?? "unknown"})` : ""}${c.preview_writes ? `; ${c.preview_writes.note}` : ""}${[...(c.availability ? [c.availability] : []), ...(c.numbers ?? [])].map((n) => `; ${n.note}`).join("")}`;
 
 const programSays = (d: Record<string, unknown>): string => {
   const count = (k: string, end?: string): number => Array.isArray(d[k]) ? d[k].filter((r) => !end || r?.end === end).length : 0;
