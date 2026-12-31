@@ -1,5 +1,5 @@
 // What is real today: the release's live, preview and not built list, for Real.tsx. New file: every page loads lib/pages.ts, and the command registry this reads is a fifth of the first script.
-import { EVIDENCE_WORD, EXPERIMENTAL_HEADING, FEATURES, type EvidenceClass, type FeatureSpec, type FeatureState } from "../../../../../loki-ts/src/cli/registry";
+import { EVIDENCE_WORD, FEATURES, type EvidenceClass, type FeatureSpec, type FeatureState } from "../../../../../loki-ts/src/cli/registry";
 
 export type RealState = FeatureState;
 export interface RealRow { part: string; state: RealState; behind: string; evidence: EvidenceClass; basis: string }
@@ -18,4 +18,4 @@ export function realGroups(rows: readonly RealRow[]): RealGroups {
     notBuilt: rows.filter((r) => r.state === "none"),
   };
 }
-export { EVIDENCE_WORD, EXPERIMENTAL_HEADING };
+export { EVIDENCE_WORD };

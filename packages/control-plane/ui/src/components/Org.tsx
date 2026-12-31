@@ -4,14 +4,15 @@
 // The parts of Access and of the audit are in Admin.tsx.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  addTenant, addTenantRepo, removeTenantRepo, downloadAudit, get, getAuditRecords, getEndpoints, getInvites, getMontrics, getOpenGoalItems, handOverGoal, setItemPriority, type OwnGoalItem, getPeople, getRetention, getTenants, getTokens, HttpError, listGrants, makeInvite, removeMember, sendJson, setEndpoint, setPeopleNames, setRetention, setRole, takeBackGrant, takeBackInvite,
-  type AllowedEndpoint, type AuditFilter, type AuditPage, type AuditRecord, type Grant, type InviteRow, type Person, type Retention, type Tenant, type TokenRow, type WhoAmI,
+  addTenant, addTenantRepo, removeTenantRepo, downloadAudit, get, getAuditRecords, getInvites, getMontrics, getOpenGoalItems, handOverGoal, setItemPriority, type OwnGoalItem, getPeople, getRetention, getTenants, getTokens, HttpError, listGrants, makeInvite, removeMember, sendJson, setPeopleNames, setRetention, setRole, takeBackGrant, takeBackInvite,
+  type AuditFilter, type AuditPage, type AuditRecord, type Grant, type InviteRow, type Person, type Retention, type Tenant, type TokenRow, type WhoAmI,
 } from "../api";
 import { accessText, goalTitle, mayAdminister, AT_HUB_STORE, ORG_CLI, safeHttpsHref } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
 import { useFrame } from "./Shell";
-import { Audit, auditKey, CopyRow, Endpoints, givenRole, RetentionForm, RolesTable, roleOptions, Tenants, Tokens, useDo } from "./Admin";
+import { Audit, auditKey, CopyRow, givenRole, RetentionForm, RolesTable, roleOptions, Tenants, Tokens, useDo } from "./Admin";
 import { Button, Checkbox, ConfirmDialog, Dialog, PageHead, Segmented, Select, SidePanel, Switch, TextArea, TextField, CopyButton } from "./Controls";
+import { DataPlaces } from "./DataPlaces";
 import { Icon } from "./Icon";
 import { OrgReady } from "./OrgReady";
 import { Playbooks } from "./Playbooks";
@@ -410,10 +411,9 @@ export function PeopleNames({ who }: { who: WhoAmI | null }) {
 }
 
 // ---- Access ----
-/** Four parts with their content in view, each read alone: places Loki may reach, how long records are kept, organisations, keys for programs; the roles on top. */
+/** Parts with their content in view, each read alone: where data goes, how long records are kept, organisations, keys for programs; the roles on top. */
 export function Access({ who, tick = 0 }: { who: WhoAmI | null; tick?: number }) {
   const route = useRoute(), org = route.query?.["org"], may = mayAdminister(who), owner = who?.kind === "owner";
-  const ends = useRead(() => (may ? getEndpoints(org).then((r) => r.endpoints) : Promise.resolve([] as AllowedEndpoint[])), [may, org, tick], org ?? "");
   const keep = useRead(() => (may ? getRetention(org).then((r) => r.retention) : Promise.resolve(null as unknown as Retention)), [may, org, tick], org ?? "");
   const tens = useRead(() => (may ? getTenants().then((r) => r.orgs) : Promise.resolve([] as Tenant[])), [may, tick]);
   const toks = useRead(() => (may ? getTokens(org).then((r) => r.tokens) : Promise.resolve([] as TokenRow[])), [may, org, tick], org ?? "");
@@ -425,7 +425,7 @@ export function Access({ who, tick = 0 }: { who: WhoAmI | null; tick?: number })
       <div className="lk-list-head"><h2>Access</h2><span className="lk-f2 lk-sm">{who?.kind === "owner" ? "Signed in as the owner of this Hub." : `Signed in as ${who?.actor ?? who?.kind}, role ${who?.role ?? "unknown"}.`}</span></div>
       <section className="lk-sect" aria-label="Roles"><h2>What each role may do</h2><RolesTable /></section>
       <CompanySignIn key={org ?? ""} org={org} mayChange={owner} />
-      {load(ends, "the allowed endpoints", (d) => <Endpoints endpoints={d} onSet={async (host, allowed) => { ends.set((await setEndpoint(org, host, allowed)).endpoints); }} />)}
+      <DataPlaces key={org ?? ""} org={org} owner={owner} tick={tick} />
       {load(keep, "how long records are kept", (d) => <RetentionForm key={JSON.stringify([org, d])} retention={d} onSet={async (r) => { keep.set((await setRetention(org, r)).retention); }} />)}
       {load(tens, "the organisations", (d) => <Tenants tenants={d} onAdd={owner ? async (id, name) => { tens.set((await addTenant(id, name)).orgs); } : null} onRepo={owner ? async (id, repo) => { tens.set((await addTenantRepo(id, repo)).orgs); } : null}
         onRemove={owner ? async (id, repo) => { const r = await removeTenantRepo(id, repo); tens.set(r.orgs); return [...r.stopped, ...r.not_reached, ...r.remains]; } : null} />)}

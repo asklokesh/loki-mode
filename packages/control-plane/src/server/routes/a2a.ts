@@ -87,6 +87,8 @@ export function mount(ctx: RouteCtx): void {
       say = line ?? (state === "TASK_STATE_SUBMITTED" ? "Waiting for a runner." : state === "TASK_STATE_WORKING" ? "Loki is working on it." : "Cancelled.");
       if (state !== r.state) set(r.id, state, line);
     } else if (state === "TASK_STATE_CANCELED") say = "Cancelled.";
+    // the queue forgets finished work after a while: what was kept is said, never the quote that asks for a yes
+    else if (r.item_id) say = (ENDED.includes(state) ? line : null) ?? "The queue no longer keeps this work, so its outcome is not known.";
     else if (state === "TASK_STATE_SUBMITTED" && !r.item_id) say = "The start of this work was cut off. Cancel this task and send it again.";
     else if (state === "TASK_STATE_INPUT_REQUIRED" && line) say = `${line}\n${say}`; // why the last yes started nothing
     const message: Message = { messageId: `${r.id}-${state}`, contextId: r.context_id ?? undefined, taskId: r.id, role: "ROLE_AGENT", parts: [{ text: say }] };
@@ -178,8 +180,8 @@ export function mount(ctx: RouteCtx): void {
   /** The task's state as an event stream, read from the same row and work state the poll reads. It closes when the task has ended or the caller goes away. */
   const stream = (c: Context, taskId: string, rpcId: string | number | null): Response => {
     const enc = new TextEncoder();
-    let timer: ReturnType<typeof setInterval> | undefined, last: TaskState | null = null, closed = false;
-    const stop = (): void => { closed = true; clearInterval(timer); };
+    let timer: ReturnType<typeof setInterval> | undefined, beat: ReturnType<typeof setInterval> | undefined, last: TaskState | null = null, closed = false;
+    const stop = (): void => { closed = true; clearInterval(timer); clearInterval(beat); };
     const body = new ReadableStream<Uint8Array>({
       start(ctl) {
         const send = (result: StreamResponse): void => ctl.enqueue(enc.encode(`data: ${JSON.stringify({ jsonrpc: "2.0", id: rpcId, result })}\n\n`));
@@ -201,7 +203,10 @@ export function mount(ctx: RouteCtx): void {
         };
         c.req.raw.signal?.addEventListener("abort", end);
         tick();
-        if (!closed) timer = setInterval(tick, 1000);
+        if (closed) return;
+        timer = setInterval(tick, 1000);
+        // a quiet stream is cut by the server's idle timeout, and the caller would never hear how the task ended
+        beat = setInterval(() => { if (!closed) try { ctl.enqueue(enc.encode(": heartbeat\n\n")); } catch { end(); } }, Number(process.env.LOKI_CONTROL_STREAM_HEARTBEAT_MS) || 15000);
       },
       cancel: stop,
     });

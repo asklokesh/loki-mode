@@ -290,10 +290,7 @@ while true; do
       feature=$(basename "$signal" | sed 's/FEATURE_READY_//')
 
       # Checkout and test feature
-      git checkout "feature/$feature"
-      npm test
-
-      if [ $? -eq 0 ]; then
+      if git checkout --detach "feature/$feature" && npm test; then
         touch ".loki/signals/TESTS_PASSED_$feature"
         touch ".loki/signals/MERGE_REQUESTED_$feature"
       else

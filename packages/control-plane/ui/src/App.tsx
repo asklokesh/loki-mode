@@ -12,6 +12,8 @@ import { goalTitle, mayAdminister, releaseLine, repoName, runTitle, tabTitle, TI
 import { forgetWorkReturns, menuOf, readWorkReturn, rememberWorkReturn, safeWorkReturn, withWorkReturn, workViewerDigest } from "./lib/nav";
 import { usePulse } from "./lib/pulse";
 import { digest } from "./lib/stream";
+// Loaded with the app for its listener: a tapped notice tells the open page where to go, whether or not Settings was opened.
+import "./lib/push";
 import { href, HUB_TITLES, parse, useRoute, withQuery, type AboutPart, type RepoTab, type SettingsPart, type SettingsTab } from "./lib/router";
 
 const isListView = (v: View): v is ListView => v in VIEWS;

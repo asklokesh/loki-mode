@@ -5,15 +5,15 @@
 // A sign-in is one row of sso_requests, used once and gone after ten minutes. The browser holds its name in a cookie; the provider carries only the
 // hash of it, so an answer that arrives in another browser, twice, or late is refused.
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gt, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { SAML, ValidateInResponseTo } from "@node-saml/node-saml";
 import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
-import { discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, inviterStill, isProvisioned, isRequired, lastTest, mayTakeIn, newToHub, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, SETTINGS_UNREADABLE, turnOn, unreadableSettings, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
-import { apiTokens, hubBrowsers, memberships, orgInvites, orgs, ssoRequests, teamRepos, teams, users } from "../../db/schema.ts";
-import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, tokenScopesNow, USER_ID, leftByPerson, leftByRepos, orgRepos, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
+import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, inviterStill, isProvisioned, isRequired, lastTest, mayTakeIn, newToHub, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, SETTINGS_UNREADABLE, turnOn, unreadableSettings, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
+import { apiTokens, hubBrowsers, memberships, orgInvites, orgs, ssoRequests, teamRepos, teams, users, runs } from "../../db/schema.ts";
+import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, tokenScopesNow, USER_ID, leftByPerson, leftByRepos, orgRepos, saveWorkspaceOrgs, storeWorkspaceOrgs, ONE_PLACE, regionPin, regionRefusal, setRegionPin } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit, recordAction } from "../audit.ts";
 import { cameTo, hubAddress, mayMakeSignIn } from "./door.ts";
@@ -301,6 +301,20 @@ export function mount(ctx: RouteCtx): void {
   };
   app.get("/v1/caps/check", (c) => capsAsked(c, c.req.query(), false));
   app.post("/v1/caps/hold", async (c) => capsAsked(c, (await json(c)) ?? {}, true));
+  // ---- where data goes: where the records are kept, and which models the organisation's runs named ----
+  app.get("/v1/org/places", (c) => {
+    const org = orgAsked(c), since = new Date(Date.now() - 30 * 86_400_000).toISOString();
+    const models = db.select({ provider: runs.provider, model: runs.model, runs: sql<number>`count(*)`, last_started_at: sql<string | null>`max(${runs.startedAt})` })
+      .from(runs).where(and(eq(runs.orgId, org), gte(runs.startedAt, since))).groupBy(runs.provider, runs.model).orderBy(runs.provider, runs.model).all()
+      .map((r) => ({ ...r, runs: Number(r.runs) })); // Postgres answers a count as text
+    const hub = (process.env.LOKI_HUB_REGION ?? "").trim() || null;
+    return c.json({ org, store: { says: ONE_PLACE, hub_region: hub, pin: regionPin(db.$client, org), refusal: regionRefusal(db, org) }, models });
+  });
+  app.put("/v1/org/region", async (c) => {
+    const b = await json(c), org = orgAsked(c), region = b?.region;
+    if (!b || (region !== null && typeof region !== "string")) return c.json({ error: "region is a name, or null to take the pin away" }, 400);
+    return change(c, "region.set", org, org, () => { setRegionPin(db, org, region as string | null, actorLabel()); return { pin: regionPin(db.$client, org) }; });
+  });
   // ---- the model endpoints code may be sent to, and the counts of an organisation's own checker models (#997) ----
   app.get("/v1/org/endpoints", (c) => { const org = orgAsked(c); return c.json({ org, ...listEndpoints(db, org), policy: policyFor(db, org) }); });
   app.put("/v1/org/endpoints", async (c) => {

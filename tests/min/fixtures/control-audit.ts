@@ -6,8 +6,8 @@ import "./home-guard.ts";
 // Plants (each alone, its leg red, then restored): runner_report.ts startFacts ignoring tty, and its login order reversed; audit_export.ts without the
 // organisation clause, and csvCell without the leading-character rule; audit_stream.ts marks moved before the send (a failed batch is lost), arrived read by
 // "ts" (a late run is passed by), a claim that does not move next_at (two Hubs send twice), record() without redactSecrets.
-import { createHmac } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHmac, createPublicKey, generateKeyPairSync } from "node:crypto";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!, CP = join(ROOT, "packages/control-plane/src");
@@ -389,6 +389,75 @@ await leg("a hold released by its run's end stays released when retention remove
   eq([P.setRetention(t.db.$client, "acme", { runs: 1 }, "ana"), caps.listCaps(t.db, "acme", at).reserved], [null, []], "ended at a known cost");
   P.applyRetention(t.db.$client, new Date(at.getTime() + 2 * 86_400_000));
   eq(caps.listCaps(t.db, "acme", at).reserved, [], "removing the run gave the hold back to nobody"); t.close();
+});
+// ---- the signed access statement (server/access_statement.ts, GET /v1/audit/statement) ----
+const SIGNER = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+const { accessStatement } = await import(join(CP, "server/access_statement.ts"));
+const PARTS = ["people", "keys", "sign_in", "retention", "endpoints", "region_pin", "company", "streams", "hub_streams", "stops", "audit"];
+/** Runs f with only these signing-key settings in the environment, then puts the old ones back. */
+const signingEnv = async (set: Record<string, string>, f: () => Promise<void>) => {
+  const names = ["LOKI_RECEIPT_SIGNING_KEY", "LOKI_RECEIPT_SIGNING_KEY_FILE", "HOME"], was = names.map((k) => process.env[k]);
+  try { delete process.env.LOKI_RECEIPT_SIGNING_KEY; delete process.env.LOKI_RECEIPT_SIGNING_KEY_FILE; Object.assign(process.env, set); await f(); }
+  finally { names.forEach((k, i) => { if (was[i] === undefined) delete process.env[k]; else process.env[k] = was[i]; }); }
+};
+const statement = async (t: App, query: string) => { const r = await t.app.fetch(new Request(`http://hub/v1/audit/statement${query}`, { headers: { authorization: `Bearer ${OWNER}` } })); return { status: r.status, head: r.headers, text: await r.text() }; };
+const statementRows = (t: App) => t.db.$client.query("select target, result from actions where kind = 'audit.statement'").all() as { target: string; result: string }[];
+await leg("the access statement is signed, a changed byte fails the check, it holds no secret, and it leaves as an attachment with one audit row", async () => {
+  const pair = generateKeyPairSync("ed25519"), pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }) as string, pub = createPublicKey(pair.privateKey);
+  await signingEnv({ LOKI_RECEIPT_SIGNING_KEY: pem }, async () => {
+    const t = mk();
+    try {
+      const tok = orgs(t), people = await import(join(CP, "db/people.ts"));
+      people.setProvider(t.db, "acme", { kind: "oidc", issuer: "https://idp.example.test", client_id: "hub", client_secret: "env:SSO_PLACE_MARK_SECRET", base_url: "https://hub.example.test", default_role: "viewer" });
+      stream.putSink(t.db.$client, "siem", { url: "https://siem.example.test/in?key=PLACE_MARK_QUERY", org: "acme", secret: "env:STREAM_PLACE_MARK_SECRET", auth_header: "X-Auth-Mark" });
+      const r = await statement(t, "?org=acme");
+      eq(r.status, 200, "status");
+      eq([r.head.get("content-disposition"), r.head.get("cache-control")], ['attachment; filename="loki-access-acme.json"', "no-store"], "an attachment, not stored");
+      const rec = JSON.parse(r.text);
+      eq([rec.schema, rec.org, rec.signed], ["loki.access_statement/1", "acme", true], "head");
+      eq(PARTS.filter((k) => rec[k]?.unread !== undefined), [], "every part was read");
+      eq([rec.people.map((m: { user_id: string }) => m.user_id), rec.keys.length, rec.streams.length, rec.sign_in?.kind], [["ada"], 1, 1, "oidc"], "what it holds");
+      eq([rec.streams[0].url, rec.hub_streams, rec.company], ["https://siem.example.test", 0, null], "a stream as far as its host, no Hub-wide stream, no company");
+      eq(SIGNER.signedRecordProblem(rec, "access statement", pub), null, "the signature holds");
+      const edited = r.text.replace('"org": "acme"', '"org": "acmf"');
+      ok(edited !== r.text, "nothing was edited");
+      ok(SIGNER.signedRecordProblem(JSON.parse(edited), "access statement", pub), "one changed byte passed the check");
+      for (const secret of [tok, OWNER, "PLACE_MARK", "X-Auth-Mark", "PRIVATE KEY", new Bun.CryptoHasher("sha256").update(tok).digest("hex")]) ok(!r.text.includes(secret), `the statement holds ${secret.slice(0, 12)}`);
+      eq(statementRows(t), [{ target: "acme", result: "ok" }], "one audit row");
+    } finally { t.close(); }
+  });
+});
+await leg("with no signing key the access statement says it is unsigned and why, and no key is made", async () => {
+  const t = mk(), home = join(t.dir, "home"); mkdirSync(home);
+  await signingEnv({ HOME: home }, async () => {
+    try {
+      orgs(t);
+      const r = await statement(t, "?org=acme");
+      eq(r.status, 200, "status");
+      const rec = JSON.parse(r.text);
+      eq([rec.signed, typeof rec.why === "string" && rec.why.length > 0, rec.signature], [false, true, undefined], "unsigned, with a reason");
+      ok(!existsSync(join(home, ".loki", "keys", SIGNER.RECEIPT_SIGNER_BASENAME)), "a signing key was made");
+    } finally { t.close(); }
+  });
+});
+await leg("a part of the access statement that cannot be read says unread, never an empty list", async () => {
+  const t = mk(), home = join(t.dir, "home"); mkdirSync(home);
+  await signingEnv({ HOME: home }, async () => {
+    try {
+      orgs(t);
+      const broken = () => { throw new Error("cannot read here\nsecond line"); }, client = { query: broken, prepare: broken };
+      const rec = accessStatement({ select: broken, $client: client } as any, client as any, "acme", "ana", {});
+      for (const k of PARTS) eq(rec[k], { unread: "cannot read here" }, k);
+    } finally { t.close(); }
+  });
+});
+await leg("an access statement for an unknown organisation is refused", async () => {
+  const t = mk();
+  try {
+    orgs(t);
+    eq((await statement(t, "?org=nobody")).status, 400, "status");
+    eq(statementRows(t), [], "no statement was recorded");
+  } finally { t.close(); }
 });
 for (const l of out) console.log(l);
 if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");

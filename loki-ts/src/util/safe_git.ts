@@ -343,7 +343,7 @@ export function treeDiffStat(repoDir: string, a: string | null, b: string | null
   if (!a || !b) return null;
   try {
     const paths: { path: string; added: number; removed: number }[] = [];
-    for (const line of safeGit(repoDir, ["diff", "--numstat", a, b]).split("\n")) {
+    for (const line of safeGit(repoDir, ["-c", "core.quotePath=false", "diff", "--numstat", a, b]).split("\n")) {
       const m = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line);
       if (m) paths.push({ path: m[3]!, added: m[1] === "-" ? 0 : Number(m[1]), removed: m[2] === "-" ? 0 : Number(m[2]) });
     }

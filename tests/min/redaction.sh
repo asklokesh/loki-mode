@@ -248,6 +248,12 @@ except subprocess.TimeoutExpired: print("timed out")' "$ROOT" 2>&1)"; dm_pid="$(
 dmr closed env _LOKI_COMPANY_ENDPOINTS='{"org":"acme","hosts":["models.example.com"],"checkers":[]}' bash "$ROOT/autonomy/lib/bun-entry.sh" internal model-call claude -p hi; dm_rc=$?
 [ "$dm_rc" = 2 ] && [ ! -s "$DM/closed.log" ] && grep -q 'nothing was sent to the model' "$DM/closed.out" && ok "door: an endpoint the organisation did not list gets nothing" || bad "door: closed endpoint rc $dm_rc"
 
+o="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1] + "/autonomy/lib"); import wiki_llm as w; t = "`x[1]`\n```\n    y[9]  = 1\n```\n    kept  [9] end"; print(w.map_and_validate_citations(t, [], ".")[0] == "`x[1]`\n```\n    y[9]  = 1\n```\n    kept end")' "$ROOT" 2>&1)"
+[ "$o" = True ] && ok "wiki: citation rewriting leaves code and indentation alone" || bad "wiki citations over code: $o"
+mkdir -p "$T/wiki-rc"
+o="$(cd "$T/wiki-rc" && LOKI_PROVIDER=claude python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1] + "/autonomy/lib"); import wiki_llm as w; w._which = lambda n: n == "claude"; w._claude_command = lambda *a: ["sh", "-c", "echo partial; exit 1"]; print(w.invoke_llm("q"))' "$ROOT" 2>&1)"
+[ "$o" = None ] && ok "wiki: a failed model call is no answer, whatever it printed" || bad "wiki failed model call gave: $o"
+
 echo "TEST: the secrets broker's stores (stand-in programs) and the masking of what a proof run writes"
 mkdir -p "$T/secret-stores/home"
 res="$(HOME="$T/secret-stores/home" bun "$ROOT/tests/min/fixtures/secret-stores.ts" "$ROOT" "$T/secret-stores" 2>&1)"

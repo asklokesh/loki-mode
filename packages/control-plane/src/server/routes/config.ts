@@ -2,7 +2,7 @@
 // Writes keep comments (yaml Document API), are atomic (temp file plus rename in the same directory), use a sha256 ETag with If-Match,
 // and refuse anything that looks like a secret: loki.yaml stores env var NAMES only (schemas/loki-yaml.schema.json).
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, fchmodSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, fchmodSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
 import type { Context } from "hono";
 import { isMap, isScalar, parseDocument, visit, type Document } from "yaml";
@@ -20,7 +20,7 @@ type Schema = { type?: string; enum?: unknown[]; pattern?: string; minLength?: n
 const isObj = (v: Json): v is Record<string, Json> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** Validates the JSON-Schema subset schemas/loki-yaml.schema.json uses. Returns one message per violation (paths only, never values). */
-export function validateConfig(value: Json, s: Schema = schema as Schema, path = ""): string[] {
+function validateConfig(value: Json, s: Schema = schema as Schema, path = ""): string[] {
   const at = path || "(root)";
   const errs: string[] = [];
   const join2 = (k: string) => (path ? `${path}.${k}` : k);
@@ -64,7 +64,7 @@ const entropy = (s: string): number => {
 };
 
 /** True when a string looks like a credential: a known token shape or a long mixed high-entropy run. */
-export function looksLikeSecret(s: string): boolean {
+function looksLikeSecret(s: string): boolean {
   if (SECRET_PATTERNS.some((r) => r.test(s))) return true;
   for (const tok of s.split(/[\s/\\:,;=]+/)) {
     if (tok.length >= 24 && /^[A-Za-z0-9+_-]+$/.test(tok) && /[A-Za-z]/.test(tok) && /\d/.test(tok) && entropy(tok) >= 3.8) return true;
@@ -73,7 +73,7 @@ export function looksLikeSecret(s: string): boolean {
 }
 
 /** Paths (never values) of every key or string that looks like a secret. */
-export function findSecrets(v: Json, path = ""): string[] {
+function findSecrets(v: Json, path = ""): string[] {
   if (typeof v === "string") return looksLikeSecret(v) ? [path || "(root)"] : [];
   if (Array.isArray(v)) return v.flatMap((x, i) => findSecrets(x, `${path}[${i}]`));
   if (isObj(v)) {
@@ -102,7 +102,7 @@ function sync(doc: Document, path: string[], prev: Json, next: Json): void {
 
 const MAX_DEPTH = 24;
 /** True when nesting exceeds `max`. Iterative, so hostile input cannot overflow the stack. */
-export function tooDeep(v: Json, max = MAX_DEPTH): boolean {
+function tooDeep(v: Json, max = MAX_DEPTH): boolean {
   const stack: Array<[Json, number]> = [[v, 1]];
   while (stack.length) {
     const [x, d] = stack.pop()!;
@@ -117,7 +117,7 @@ const hasShell = (w: Json): boolean =>
   isObj(w) && ((isObj(w.integration) && "command" in w.integration) || (Array.isArray(w.repos) && w.repos.some((r) => isObj(r) && "setup" in r)));
 
 /** A workspace holding any shell string (repo setup or integration.command) is read-only as a whole: repos, paths and names decide where it runs. */
-export function shellLocked(prev: Json, next: Json): boolean {
+function shellLocked(prev: Json, next: Json): boolean {
   const pw = isObj(prev) && isObj(prev.workspaces) ? prev.workspaces : {};
   const nw = isObj(next) && isObj(next.workspaces) ? next.workspaces : {};
   for (const name of new Set([...Object.keys(pw), ...Object.keys(nw)])) {
@@ -129,7 +129,7 @@ export function shellLocked(prev: Json, next: Json): boolean {
 }
 
 /** Paths of workspace repo entries whose `path` has a `..` segment and was not already that exact value in `prev` (existing files keep their own). */
-export function traversalPaths(cfg: Json, prev: Json = {}): string[] {
+function traversalPaths(cfg: Json, prev: Json = {}): string[] {
   const pw = isObj(prev) && isObj(prev.workspaces) ? prev.workspaces : {};
   const out: string[] = [];
   const ws = isObj(cfg) && isObj(cfg.workspaces) ? cfg.workspaces : {};
@@ -144,7 +144,7 @@ export function traversalPaths(cfg: Json, prev: Json = {}): string[] {
 }
 
 /** Paths of every mapping key named `<<` (a YAML 1.1 merge key; PyYAML would merge it). Iterative. */
-export function mergeKeyPaths(v: Json): string[] {
+function mergeKeyPaths(v: Json): string[] {
   const out: string[] = [];
   const stack: Array<[Json, string]> = [[v, ""]];
   while (stack.length) {
@@ -164,17 +164,17 @@ const readsAsString11 = (s: string): boolean => {
 const PLAIN_OK = /^[A-Za-z0-9_./@+-][A-Za-z0-9_./@+ -]*$/;
 const NUMERIC_LIKE = /^[-+.\d][\d._+-]*([eE][-+]?\d+)?$/;
 /** True when a string must be written double-quoted (not on the allowlist, `-`, number-like, or something YAML 1.1 reads as a non-string). */
-export function needsQuote(s: string): boolean {
+function needsQuote(s: string): boolean {
   return !PLAIN_OK.test(s) || s.endsWith(" ") || s === "-" || NUMERIC_LIKE.test(s) || !readsAsString11(s);
 }
 
 /** Anything outside PyYAML's reader-accepted set; output containing one is never written. */
 const PYYAML_REJECTS = /[^\x09\x0A\x0D\x20-\x7E\x85\xA0-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
 
-/** Renders the document with every string that needs it double-quoted (U+0085, U+2028, U+2029 escaped, since PyYAML mishandles them raw), then re-parses under 1.2 and 1.1; null unless both equal `next`. `quote` is injectable so tests can prove the re-parse refuses on its own. */
-export function renderVerified(doc: Document, next: Json, quote: (s: string) => boolean = needsQuote): string | null {
+/** Renders the document with every string that needs it double-quoted (U+0085, U+2028, U+2029 escaped, since PyYAML mishandles them raw), then re-parses under 1.2 and 1.1; null unless both equal `next`. */
+function renderVerified(doc: Document, next: Json): string | null {
   try {
-    visit(doc, { Scalar(_k, n) { if (typeof n.value === "string" && quote(n.value)) n.type = "QUOTE_DOUBLE"; } });
+    visit(doc, { Scalar(_k, n) { if (typeof n.value === "string" && needsQuote(n.value)) n.type = "QUOTE_DOUBLE"; } });
     // U+2028/U+2029 are escaped for comments' sake too: PyYAML reads them raw inside scalars. The final class replace is safe globally because PLAIN_OK forces any such string into double quotes.
     const out = String(doc).replace(/\u0085/g, "\\N").replace(/\u2028/g, "\\L").replace(/\u2029/g, "\\P")
       .replace(/[\x7f-\x84\x86-\x9f]/g, (c) => "\\x" + c.charCodeAt(0).toString(16))
@@ -190,7 +190,7 @@ export function renderVerified(doc: Document, next: Json, quote: (s: string) => 
 type Resolved = { ok: true; file: string; exists: boolean } | { ok: false; error: string; status: 400 | 422 };
 
 /** loki.yaml in the repo root. A symlink is followed only when it resolves to a regular file inside the repo. */
-export function resolveConfigFile(repoDir: string): Resolved {
+function resolveConfigFile(repoDir: string): Resolved {
   let root: string;
   try { root = realpathSync(repoDir); } catch { return { ok: false, status: 400, error: "repo directory not found" }; }
   const p = join(root, "loki.yaml");
@@ -211,7 +211,7 @@ function atomicWrite(file: string, text: string, mode: number): void {
   const tmp = join(dirname(file), `.${basename(file)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
   const fd = openSync(tmp, "wx", mode);
   try {
-    writeSync(fd, text);
+    writeFileSync(fd, text); // writes every byte or throws; one writeSync can stop short on a full disk
     fchmodSync(fd, mode);
     fsyncSync(fd);
   } catch (e) { closeSync(fd); try { unlinkSync(tmp); } catch { /* best effort */ } throw e; }
@@ -238,7 +238,7 @@ const ENV_OF: Record<string, readonly string[]> = {
 
 /** Settings a pull request cannot set: receipts.pr_comment and knowledge.write are read at the run's base commit (util/receipt_record.ts,
  *  e10ext/knowledge_facts.ts); session.keep_env is read only from the person's own settings file on this machine (util/credential_env.ts). */
-export const HOST_ONLY: readonly string[] = ["receipts.pr_comment", "knowledge.write", "session.keep_env"];
+const HOST_ONLY: readonly string[] = ["receipts.pr_comment", "knowledge.write", "session.keep_env"];
 
 /** The keys the schema names, in its order. A list and a map of names (workspaces) are one key; a key the schema says is no longer used is left out. */
 function schemaKeys(s: Schema & { description?: string }, path = ""): string[] {
@@ -246,10 +246,10 @@ function schemaKeys(s: Schema & { description?: string }, path = ""): string[] {
   return /^not (used|needed) any ?more/.test(s.description ?? "") ? [] : [path];
 }
 
-export type SettingSource = { key: string; from: "loki.yaml" | "environment" | "default"; set_by_repo: boolean; env?: string };
+type SettingSource = { key: string; from: "loki.yaml" | "environment" | "default"; set_by_repo: boolean; env?: string };
 
 /** One row per schema key. The environment wins over loki.yaml; set_by_repo says the repository's file names the key, whichever one wins. */
-export function settingSources(config: Json, env: Record<string, string | undefined>): SettingSource[] {
+function settingSources(config: Json, env: Record<string, string | undefined>): SettingSource[] {
   return schemaKeys(schema as Schema).map((key) => {
     let at: Json = config;
     for (const k of key.split(".")) at = isObj(at) && Object.hasOwn(at, k) ? at[k] : undefined;
