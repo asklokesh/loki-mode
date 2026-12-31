@@ -602,7 +602,7 @@ export function outcomeReading(f: GoalOutcomeFinish | null | undefined): string 
   return `${l.rehearsal ? "Rehearsal only. " : ""}Last reading${where}, ${day(l.observed_at)}: ${l.metric} was ${l.value}, ${meets ? "meeting" : "missing"} the target of ${l.direction === "increase" ? "at least" : "at most"} ${l.target}.${missed}${due ? ` ${due}` : ""}`;
 }
 /** Wording for a completed build with an explicit agreement. Validity can end while a view stays open. */
-export function finishedGoalOutcome(g: Partial<Pick<GoalRow, "state" | "outcome_required" | "outcome_finish">>, now = Date.now()) {
+export function finishedGoalOutcome(g: Partial<Pick<GoalRow, "state" | "outcome_required" | "outcome_finish">> & { outcome_breach?: { environment: string; unread?: true } }, now = Date.now()) {
   if (g.state !== "finished" || (!g.outcome_required && !g.outcome_finish)) return null;
   const f = g.outcome_finish;
   const expires = f?.expires_at ? Date.parse(f.expires_at) : NaN;
@@ -610,6 +610,10 @@ export function finishedGoalOutcome(g: Partial<Pick<GoalRow, "state" | "outcome_
   const state = f?.state === "missed" && !current ? "stale_missed" :
     (f?.state === "met" || f?.state === "rehearsal") && !current ? "stale" : f?.state ?? "unavailable";
   const place = f?.environment ? ` in ${f.environment}` : "";
+  // a signed miss with no later passing window stays open, whatever the newest reading says of itself
+  if (g.outcome_breach && state !== "missed") return { state: "stale_missed" as const, sentence: g.outcome_breach.unread
+    ? `Code finished. Whether a signed miss is still open in ${g.outcome_breach.environment} could not be read.`
+    : `Code finished. The target was missed in ${g.outcome_breach.environment} and no later reading has passed. Deploy the repaired change, then submit a signed window for it.` };
   const sentence = {
     met: `Code finished. The measured target was met${place}.`,
     missed: `Code finished. The measured target was missed${place}.`,
