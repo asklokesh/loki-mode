@@ -3291,7 +3291,7 @@ else bad "enterprise lifecycle verdict did not preserve the hold"; fi
 
 echo "TEST: Docker COPY and release zip sources exist"
 
-out="$(python3 -I - "$ROOT" <<'PY'
+out="$(python3 -I - "$ROOT" 2>&1 <<'PY'
 import fnmatch, os, re, shlex, subprocess, sys
 root = sys.argv[1]
 os.chdir(root)

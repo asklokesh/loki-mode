@@ -302,7 +302,7 @@ await leg("S4 connect asks with the host name, shows the code, keeps hub.json 06
 /** An installed Chromium: playwright's own, else any headless shell in its cache (the home of the account: control-ui.sh gives this driver an empty HOME), else Chrome. */
 async function browser(): Promise<any> {
   const { chromium } = await import(join(CP, "node_modules/playwright-core/index.mjs"));
-  const home = process.platform === "darwin" ? `/Users/${userInfo().username}/Library/Caches` : `/home/${userInfo().username}/.cache`, cache = join(home, "ms-playwright");
+  const home = process.platform === "darwin" ? `/Users/${userInfo().username}/Library/Caches` : (process.getuid?.() === 0 ? "/root/.cache" : `/home/${userInfo().username}/.cache`), cache = join(home, "ms-playwright");
   const shells = existsSync(cache) ? readdirSync(cache).filter((d) => d.startsWith("chromium_headless_shell-")).sort().reverse().flatMap((d) => readdirSync(join(cache, d)).map((s) => join(cache, d, s, "chrome-headless-shell"))).filter((p) => existsSync(p)) : [];
   for (const o of [{}, ...shells.map((executablePath) => ({ executablePath })), { channel: "chrome" }]) { try { return await chromium.launch(o); } catch { /* the next one */ } }
   throw new Error("no Chromium to open the pages in: run 'bunx playwright install chromium-headless-shell' in packages/control-plane");

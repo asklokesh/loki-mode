@@ -76,6 +76,7 @@ need python3
 cd "$ROOT" || exit 2
 
 echo "TEST: CLI entrypoints (offline, hermetic HOME)"
+git -C "$ROOT" ls-files >/dev/null 2>&1 || bad "git cannot read $ROOT, so the git grep legs would pass without looking"
 
 # Pin the shipped bundle: a dev checkout would otherwise prefer loki-ts/src when it is newer.
 export LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js"
@@ -2142,7 +2143,7 @@ grep -qx 'not json' "$MD/home/.loki/learnings/patterns.jsonl" && grep -q 'patter
 printf 'needle\n' > "$MD/work/.loki/decisions/d.md"; chmod 000 "$MD/work/.loki/decisions/d.md"
 ms="$(cd "$MD/work" && HOME="$MD/home" LOKI_CONTROL=0 "$ROOT/bin/loki" memory search needle 2>&1)"; msrc=$?
 chmod 600 "$MD/work/.loki/decisions/d.md"
-[ "$(id -u)" = 0 ] || { [ "$msrc" = 1 ] && grep -q 'could not be read' <<< "$ms" && ! grep -q '^No matches' <<< "$ms" && ok "memory search says a file could not be read" || bad "memory search: rc $msrc: $ms"; }
+! _min_modes_bind || { [ "$msrc" = 1 ] && grep -q 'could not be read' <<< "$ms" && ! grep -q '^No matches' <<< "$ms" && ok "memory search says a file could not be read" || bad "memory search: rc $msrc: $ms"; }
 
 # GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE of another repository are dropped by bin/loki; those of this folder's own (a git hook) are kept.
 # Plant: bin/loki, drop the `unset GIT_DIR ...` line.
