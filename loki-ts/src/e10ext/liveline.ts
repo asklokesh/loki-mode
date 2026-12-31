@@ -51,6 +51,10 @@ export class Waits {
   }
 }
 const QUIET_REPEAT_S = 60;
+/** RELEASE A ASK ONCE: what redraws on the terminal now. holdConsoles(true) while the supervisor asks a person a question: each wipes what it drew and
+ *  stops redrawing, so the question and the typed answer are neither hidden nor overwritten; holdConsoles(false) draws again. */
+export const owning = new Set<{ hold(on: boolean): void }>();
+export function holdConsoles(on: boolean): void { for (const c of owning) c.hold(on); }
 export const CANDIDATE_LABEL = "candidate, not yet checked";
 const MAX_DIFF_LINES = 40;
 /** The candidate diff text: base (intake base_sha) against a snapshot of the working tree (new files included), limited to the paths implement changed. Never throws; null when unreadable. */
@@ -69,7 +73,7 @@ export function diffStatFrom(repoDir: string, base: string): { paths: string[]; 
     return { paths: rows.map((m) => m[3]!), added: rows.reduce((n, m) => n + (m[1] === "-" ? 0 : Number(m[1])), 0), removed: rows.reduce((n, m) => n + (m[2] === "-" ? 0 : Number(m[2])), 0) };
   } catch { return null; }
 }
-export interface CandidateOpts { env?: NodeJS.ProcessEnv; repoDir?: string; columns?: number; diffOf?: (base: string | null, paths: string[]) => string | null; statFrom?: (base: string) => { paths: string[]; added: number; removed: number } | null }
+export interface CandidateOpts { env?: NodeJS.ProcessEnv; repoDir?: string; columns?: number }
 /** AWE-1: prints the candidate block on implement's stage.completed, one tick per verify test.result, and the checked line when verify completes. A failed or skipped verify never reads as checked. */
 export class CandidateView {
   private base: string | null = null; private pending = false; private shown = false;
@@ -82,11 +86,11 @@ export class CandidateView {
     else if (e.type === "stage.completed" && e.stage === "implement" && !this.shown) {
       const ds = e.data.diff_stat as { files?: unknown; added?: unknown; removed?: unknown; paths?: { path?: unknown }[] } | undefined;
       const repo = this.o.repoDir ?? process.env.LOKI_E10_REPO_DIR ?? process.cwd(), over = runBaseOverride([e as EventEnvelope]); // #765: a continue run whose merge with the target was undone is measured from its effective base, not the target tip
-      const od = over ? (this.o.statFrom ?? ((b) => diffStatFrom(repo, b)))(over) : null; if (over && od) this.base = over;
+      const od = over ? diffStatFrom(repo, over) : null; if (over && od) this.base = over;
       const paths = od ? od.paths : (Array.isArray(ds?.paths) ? ds!.paths : []).map((p) => p.path).filter((p): p is string => typeof p === "string" && !p.startsWith(".loki/"));
       if (paths.length === 0) return; // no change recorded: nothing to show
       this.shown = true; this.pending = true;
-      const text = (this.o.diffOf ?? ((b, p) => candidateDiff(repo, b, p)))(this.base, paths);
+      const text = candidateDiff(repo, this.base, paths);
       const body = (text ?? "").split("\n").filter((l) => l && !/^(diff --git|index |similarity |old mode|new mode)/.test(l));
       const head = `Candidate diff (${CANDIDATE_LABEL}): ${paths.length} file${paths.length === 1 ? "" : "s"}, +${od ? od.added : Number(ds?.added ?? 0)} -${od ? od.removed : Number(ds?.removed ?? 0)}`;
       print([head, ...(text == null ? ["  (diff text unavailable; files: " + paths.join(", ") + ")"] : body.slice(0, MAX_DIFF_LINES).map((l) => `  ${safeLine(l, w - 2)}`)), ...(body.length > MAX_DIFF_LINES ? [`  (+${body.length - MAX_DIFF_LINES} more diff lines; full diff on the run branch)`] : [])].map((l) => safeLine(l, w)));
@@ -100,7 +104,7 @@ export class CandidateView {
     }
   }
 }
-export interface LiveLineOpts { tty: boolean; write: (s: string) => void; now?: () => number; columns?: number; graceS?: number; repoDir?: string; env?: NodeJS.ProcessEnv; diffOf?: CandidateOpts["diffOf"]; spend?: (events: EventEnvelope[]) => string }
+export interface LiveLineOpts { tty: boolean; write: (s: string) => void; now?: () => number; columns?: number; graceS?: number; repoDir?: string; env?: NodeJS.ProcessEnv; spend?: (events: EventEnvelope[]) => string }
 /** D82: quiet-mode progress. TTY: one status line rewritten in place (\r + clear-line), cleared before the summary. Non-TTY: one plain line per stage that stays open past graceS (fast stages print nothing, so the D48 line budget holds). */
 export class LiveLine {
   private cur: { stage: string; at: number; announced: boolean; turns: number } | null = null; private lastLine = 0; // lastLine: time of the last plain line (piped output only)
@@ -108,7 +112,14 @@ export class LiveLine {
   private url: string | null = null; private runId: string | null = null; private shown = false; private closed = false; private readonly t0: number;
   private readonly seen: EventEnvelope[] = []; private spent: string | null = null; private readonly cand: CandidateView;
   private readonly waits = new Waits();
-  constructor(private o: LiveLineOpts) { this.t0 = (o.now ?? Date.now)(); this.cand = new CandidateView({ env: o.env, repoDir: o.repoDir, columns: o.columns, diffOf: o.diffOf }); }
+  constructor(private o: LiveLineOpts) { this.t0 = (o.now ?? Date.now)(); this.cand = new CandidateView({ env: o.env, repoDir: o.repoDir, columns: o.columns }); if (o.tty) owning.add(this); }
+  private held = false;
+  /** See holdConsoles. */
+  hold(on: boolean): void {
+    if (this.closed || on === this.held) return;
+    this.held = on;
+    if (!on) this.render(); else if (this.shown) { this.o.write("\r\x1b[2K"); this.shown = false; }
+  }
   private now(): number { return (this.o.now ?? Date.now)(); }
   private get env(): NodeJS.ProcessEnv { return this.o.env ?? process.env; }
   setUrl(u: string): void { if (u && u !== this.url) { this.url = u; this.render(); } }
@@ -154,7 +165,7 @@ export class LiveLine {
   /** Heartbeat: redraws the TTY line (elapsed ticks) or announces a stage that outlived the grace period. */
   tick(): void { if (!this.closed) this.render(); }
   private render(): void {
-    const t = this.text(); if (!t || !this.cur) return;
+    const t = this.text(); if (!t || !this.cur || this.held) return;
     if (this.o.tty) {
       const w = terminalWidth({ columns: this.o.columns }) - 1;
       this.o.write(`\r\x1b[2K${t.length > w ? t.slice(0, w) : t}`); this.shown = true;
@@ -163,5 +174,5 @@ export class LiveLine {
     } else if (this.cur.announced && (this.now() - this.lastLine) / 1000 >= QUIET_REPEAT_S) { this.o.write(`${t}\n`); this.lastLine = this.now(); } // a working run says so at least once a minute
   }
   /** Erase the status line; call before the final summary. Idempotent; later events are ignored. */
-  clear(): void { if (this.shown) { this.o.write("\r\x1b[2K"); this.shown = false; } this.closed = true; }
+  clear(): void { if (this.shown) { this.o.write("\r\x1b[2K"); this.shown = false; } this.closed = true; owning.delete(this); }
 }

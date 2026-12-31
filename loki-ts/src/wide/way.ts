@@ -157,7 +157,7 @@ export function ownerText(rec: WideRecord, item: WideItem, t: ItemTry): string {
     `This pull request is one of ${total} that make the same change in every repository it applies to. ${asker} asked for it on ${day(rec.asked_at)}: "${oneLine(rec.text, 300)}".`,
     ...lines,
     how,
-    `What was checked here: ${oneLine(label, 60)}.${why} The proof is in the receipt comment on this pull request.`,
+    `What was checked here: ${oneLine(label, 60)}.${why}${t.label === null ? "" : " The proof is in the receipt comment on this pull request."}`,
     `To ask for a change, comment here or change this branch yourself, as on any pull request; ${asker} asked for it and can answer questions. To say no, close this pull request and say why: Loki opens no other here unless ${asker} asks for it again, and ${asker} is shown what you wrote.`,
     `Asked through Loki by ${asker}.`,
   ].join("\n\n");

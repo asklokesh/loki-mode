@@ -733,6 +733,13 @@ commitUnsealedWork(true, process.env.W, process.env, "e10-wipn", { base_sha: pro
 rm -f "$WC/yarn.lock"; git -C "$WC" checkout -q loki/e10-wipn 2>/dev/null
 WC2="$(wip_churn "regenerate pnpm-lock.yaml")"
 [ "$WC2" = "app.ts pnpm-lock.yaml  | " ] && ok "WIP commit: a lockfile the task names is committed" || bad "WIP named: [$WC2]"
+# editsWhileStopped (e10ext/preexisting_dirty.ts): a tracked folder removed whole while the run was stopped is still a person's edit
+SR="$T/stopped-rm"; mkdir -p "$SR/pkg/sub"; git -C "$SR" init -q -b main; printf 'a\n' > "$SR/pkg/sub/a.ts"; git -C "$SR" add pkg; git -C "$SR" -c user.name=t -c user.email=t@example.invalid commit -q -m base
+SRO="$(W="$SR" ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const { editsWhileStopped } = await import(process.env.ROOT + "/loki-ts/src/e10ext/preexisting_dirty.ts"), { rmSync } = await import("node:fs");
+const stopped = Date.now(); Bun.sleepSync(100); rmSync(process.env.W + "/pkg", { recursive: true });
+console.log(JSON.stringify(editsWhileStopped(process.env.W, stopped, 0)?.tracked ?? null));' 2>&1)"
+[ "$SRO" = '{"pkg/sub/a.ts":"!deleted"}' ] && ok "resume: a tracked folder removed while the run was stopped is recorded as deleted by someone else" || bad "stopped folder removal: [$SRO]"
 # J2 LOKI_COMMIT_WALL (off by default, =1 publishes): the WIP commit of an unsealed end leaves the run's loki_wall_* file out and removes it from the tree (the sealed copy stays
 # in the run dir), like a run-created lockfile; =1 keeps the old exemption and commits it. A VERIFIED seal publishes no Wall child by default and records the kept files, hashes and rerun commands instead.
 WJ="$T/wipwall"; rm -rf "$WJ"; mkdir -p "$WJ" && git -C "$WJ" init -q -b main && git -C "$WJ" config user.name rs && git -C "$WJ" config user.email rs@example.invalid
