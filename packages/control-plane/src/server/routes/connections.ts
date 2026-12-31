@@ -4,6 +4,7 @@
 // 502, never an invented row. A key is never given back: key_where names a place, and nothing a part says is shown as more than text. S13: a person may
 // hand over the key of one connection (PUT .../key); it goes to the key store the Hub already has (ship/secret_stores.ts), is never in an answer, a log, an event
 // or an audit row, and is passed to the part's own test as the setting the part reads. Test all runs every test one after another.
+import { factsOf, type PartFacts } from "../../../../../loki-ts/src/util/part_words.ts";
 import { spawn } from "node:child_process";
 import type { Context } from "hono";
 import { actorLabel, currentActor } from "../actor.ts";
@@ -20,6 +21,7 @@ import { childEnv } from "../spawn.ts";
 import { secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { audit } from "../audit.ts";
 import { ttlCache, type RouteCtx } from "./index.ts";
+import { noteItems } from "./tool_items.ts";
 import { originOk } from "./start.ts";
 
 const KINDS = ["code-host", "deploy", "database", "secrets", "notices", "model", "trigger"] as const;
@@ -50,7 +52,7 @@ const loopbackAddress = (a: string): boolean => { try { return ["localhost", "12
 const LIST_TTL_MS = 3_000;
 const BAD = "loki did not return the parts in a form the Hub can read, so none are shown";
 
-export interface ConnectionRow {
+export interface ConnectionRow extends PartFacts {
   id: string; kind: Kind; name: string; title: string; is_default: boolean; stand_in: boolean;
   can: string[]; cannot: { call: string; why: string }[]; key_where: string | null;
   /** whether a key was handed over here for this part: never the key, and never the name of the setting it goes to */
@@ -99,7 +101,7 @@ export function rowsOf(raw: string, stored: ReturnType<typeof readConnections>, 
     const off = o.off === true, def = o.default === true, removable = o.removable === true;
     const answer = s?.lastAnswer === "answered" || s?.lastAnswer === "did not answer" || s?.lastAnswer === "not called" ? s.lastAnswer : null;
     rows.push({
-      id, kind: kind as Kind, name, title, is_default: def, stand_in: o.stand_in === true, can: strs(o.can),
+      id, kind: kind as Kind, name, title, is_default: def, stand_in: o.stand_in === true, can: strs(o.can), ...factsOf(o),
       cannot: (Array.isArray(o.cannot) ? o.cannot : []).flatMap((c) => { const x = obj(c); const call = str(x?.call), why = str(x?.why); return call !== null && why !== null ? [{ call, why }] : []; }),
       key_where: str(o.key_where), key_kept: kept(id), mark: mark as ConnectionRow["mark"], mark_words: MARK_WORDS[mark]!, against: str(o.against), checked_at: str(o.checked_at),
       last_answered_at: s?.lastAnsweredAt ?? null, last_answer: answer, last_note: s?.lastNote ?? null, off,
@@ -352,6 +354,12 @@ export function mount(ctx: RouteCtx): void {
     const extra = obj(n.extra);
     const notice: Notice = { id, kind: kind as Notice["kind"], title: redactSecrets(title), lines, link, ...(extra && obj(extra.webhook) ? { extra: { webhook: webhookBody(obj(extra.webhook)!, have.repo) } } : {}) };
     const sent = await sendForQuestion(ctx.db, notice, ids, org);
+    // The note to the items this run read. A run's token writes only for the run its own work item started; a person's or a service's token writes none.
+    if ((kind === "pr_opened" || kind === "finished") && have.found && ids.source_id && ids.run_id && org
+      && (!a || a.kind === "owner" || (!!a.item && !!ctx.db.$client.query("select run_id from runs where source_id = ? and run_id = ? and started_by = ?").get(ids.source_id, ids.run_id, `queue:${a.item}`)))) {
+      const url = (extra && obj(extra.webhook)?.pr_url) ?? lines.find(([name]) => name === "Pull request")?.[1];
+      void noteItems(ctx, { org, source_id: ids.source_id, run_id: ids.run_id, text: prOf(url, have.repo) ? `${notice.title}\n${String(url)}` : notice.title });
+    }
     return "records" in sent ? c.json({ records: sent.records }) : c.json({ error: sent.error, code: sent.code }, sent.status);
   });
 

@@ -39,11 +39,11 @@ export function privateCases(body: Record<string, unknown>, scope: string) {
   } };
 }
 
-export const PRACTICE_SCHEMA = "loki.practice/1";
+const PRACTICE_SCHEMA = "loki.practice/1";
 /** null reads "not known", never 0. basis is one plain sentence: where the numbers come from. */
 export interface PracticePrice { usd: [number, number] | null; minutes: [number, number] | null; runs: number; basis: string }
 export interface PracticeJob { schema: "loki.practice/1"; repo: string; pid: number; started_at: string; ended_at: string | null; stopped_at: string | null; asked: number; changes: number[]; /** those of `changes` nobody but the author reviewed, taken because the person asked for them */ unreviewed: number[]; /** merges passed over because nobody but the author reviewed them */ not_reviewed: number; /** merges passed over because nothing could be built or judged from them */ passed?: { no_issue: number; no_test: number; /** its tests are in a language the check has no runner for */ no_runner?: number }; price: PracticePrice; started_by: string; /** --models: each change is built once by each; absent: once, by the run's own model */ models?: string[] }
-export type PracticeResult = "built" | "not_built" | "no_judge" | "blocked";
+type PracticeResult = "built" | "not_built" | "no_judge" | "blocked";
 export interface PracticeRow { number: number; title: string; result: PracticeResult; reason: string; usd: number | null; seconds: number; tests_added: number; failed_on_base: number; passed_on_change: number; /** no_judge because the linked issue could not be read */ issue_unread?: true; /** the model(s) that built it, from the build's own record; absent: not recorded */ model?: string; /** Loki's own label of its build, beside `result`, which the outside tests give; absent: not known */ label?: string; /** the version of Loki that built it; absent: not known */ loki_version?: string; /** the model --models started this build on */ asked_model?: string }
 /** built and not_built count reviewed changes only, and are the whole score; the others are counted in `unreviewed`. wanted: how many the person asked for; asked: how many were taken. */
 export interface PracticeSummary { repo: string; wanted: number; asked: number; done: number; built: number; not_built: number; no_judge: number; blocked: number; unreviewed: { asked: number; built: number; not_built: number; verified: number; label_unknown: number }; /** of `built`: those Loki's own label reads VERIFIED, and those with no label on record */ verified: number; label_unknown: number; not_reviewed: number; passed?: PracticeJob["passed"]; issue_unread?: number; usd: number | null; minutes: number | null; running: boolean; ownership_unconfirmed?: true; stopped: boolean; price: PracticePrice; /** --models: the reviewed changes each model was started on; built and not_built above count builds */ models?: { model: string; built: number; judged: number }[]; rows: (PracticeRow & { reviewed: boolean; /** the result in words, the same in the terminal and in the Hub */ said: string })[] }
@@ -204,7 +204,7 @@ export function practiceLines(s: PracticeSummary): string[] {
   ];
 }
 /** The lines above, then one line for each change that has a result: number, result, reason. */
-export const practiceReport = (s: PracticeSummary): string => `${[...practiceLines(s), ...s.rows.map((r) => `#${r.number}${r.asked_model ? ` (${r.asked_model})` : ""} ${r.said}: ${r.reason}${r.reviewed ? "" : " Nobody but its author reviewed it."}`)].map(clean).join("\n")}\n`;
+const practiceReport = (s: PracticeSummary): string => `${[...practiceLines(s), ...s.rows.map((r) => `#${r.number}${r.asked_model ? ` (${r.asked_model})` : ""} ${r.said}: ${r.reason}${r.reviewed ? "" : " Nobody but its author reviewed it."}`)].map(clean).join("\n")}\n`;
 
 const USAGE = `Usage: loki practice [N] [owner/repo] [--unreviewed] [--models a,b] [--yes] [--detach]
        loki practice status [owner/repo]
@@ -349,7 +349,7 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
 }
 
 /** Stays with the practice in `dir` until it ends, then prints the result. It only reads: Ctrl-C ends the watching and leaves the practice, a process of its own, running. */
-export async function followPractice(dir: string, out: (s: string) => void, pollMs = 1000): Promise<number> {
+async function followPractice(dir: string, out: (s: string) => void, pollMs = 1000): Promise<number> {
   const left = new AbortController(), leave = (): void => left.abort();
   const owns = globalThis as Record<symbol, unknown>, STOPS = Symbol.for("loki.ownsStopSignals"); // cli.ts's blanket exit(130) stands down, so the person is told what still runs
   owns[STOPS] = true;
@@ -468,7 +468,7 @@ function sawTheAnswer(tree: string, change: PracticeChange, checkout: string): b
 const changedNothing = (tree: string): boolean => safeGit(tree, ["status", "--porcelain", "-uall"]).split("\n").filter((l) => l !== "" && !l.slice(3).startsWith(".loki")).length === 0 && safeGit(tree, ["rev-list", "--count", "HEAD"]).trim() === "1";
 
 /** base = the tree before the merge; head = base plus Loki's own change, then the test files of the merged change. Loki's tests are left out: they never score it. */
-export function overlayTree(baseDir: string, lokiTree: string, mergedDir: string, mergedChanged: readonly string[], head: string): string[] {
+function overlayTree(baseDir: string, lokiTree: string, mergedDir: string, mergedChanged: readonly string[], head: string): string[] {
   cpSync(baseDir, head, { recursive: true, verbatimSymlinks: true });
   const seen = safeGit(lokiTree, ["ls-files", "-z", "-co", "--exclude-standard"]).split("\0").filter(Boolean);
   const gone = safeGit(lokiTree, ["diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", safeGit(lokiTree, ["rev-list", "--max-parents=0", "HEAD"]).trim().split("\n")[0]!]).split("\0").filter(Boolean);

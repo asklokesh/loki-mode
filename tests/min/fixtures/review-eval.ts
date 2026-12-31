@@ -59,6 +59,7 @@ const unchanged = readFileSync(file, "utf8");
 const refused = await cli(["confirm", id], { LOKI_AGENT_ROLE: (await import(`${ROOT}/loki-ts/src/util/safe_types.ts`)).AGENT_ROLES[0] });
 say("E5 confirm as an agent is refused and the file is unchanged", refused === 1 && err === "Only a person can confirm a case.\n" && readFileSync(file, "utf8") === unchanged, [refused, err]);
 await cli(["confirm", id, "--bug", "b was upper case"]);
+await cli(["permit", id]);
 await cli(["report"]);
 const after = scores();
 say("E4 the score counts a confirmed case only", before.cases === 0 && before.rows.length === 0 && after.cases === 1 && after.rows[0]?.found === 1 && after.rows[0]?.of === 1 && after.rows[0]?.model === "m" && JSON.parse(readFileSync(file, "utf8")).bug === "b was upper case", [before, after]);
@@ -80,7 +81,7 @@ say("E7 build keeps a confirmed case, and the token is in no file", JSON.parse(t
 // E9 to E11: what a finding and a diff are read as
 say("E9 a removed line that starts with two dashes drops no later hunk", JSON.stringify(ev.changedOldLines("diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1 +0,0 @@\n--- old comment\n@@ -9 +8 @@\n-x\n+y\n").get("q.sql")) === "[[1,1],[9,9]]", "q.sql lost its second hunk");
 say("E10 a file name two changed files share names neither", JSON.stringify(ev.placesIn("src/a/index.ts:12 is wrong", ["src/a/index.ts", "src/b/index.ts"]).files) === '["src/a/index.ts"]' && ev.placesIn("see reindex.ts", ["src/index.ts"]).files.length === 0 && JSON.stringify(ev.placesIn("a/index.ts:12", ["src/a/index.ts", "src/b/index.ts"]).files) === '["src/a/index.ts"]', ev.placesIn("src/a/index.ts:12", ["src/a/index.ts", "src/b/index.ts"]));
-const failed = ev.scoresOf([{ ...c, confirmed: true }], [{ ...recs[0], ok: false, findings: [] }], "o/r", "t");
+const failed = ev.scoresOf([{ ...c, confirmed: true, permission: "granted" }], [{ ...recs[0], ok: false, findings: [] }], "o/r", "t");
 say("E11 an arm whose every review failed has no score row", failed.rows.length === 0, failed.rows);
 
 // E8: a healthy case needs a review by somebody else and 14 days
@@ -103,7 +104,7 @@ const past: { c: Record<string, unknown>; num: number }[] = [];
 for (const [id, num] of [["on", 1], ["off", 2], ["late", 3], ["nopr", 0], ["unread", 4]] as const) {
   const name = `${id}.ts`, from = put(name, joined(lines), `start ${id}`);
   const head = put(name, joined(lines.map((l) => (l === "v20" ? "wrong" : l))), num ? `Change ${id} (#${num})` : `Change ${id}`);
-  past.push({ num, c: { ...c, id, base: from, head, confirmed: true, fix: { commit: head, files: [{ path: name, lines: [[20, 20]] }] } } });
+  past.push({ num, c: { ...c, id, base: from, head, confirmed: true, permission: "granted", fix: { commit: head, files: [{ path: name, lines: [[20, 20]] }] } } });
 }
 const casesDir = join(TMP, "past-cases"), resH = join(TMP, "past-res");
 mkdirSync(casesDir, { recursive: true });

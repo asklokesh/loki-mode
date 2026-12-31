@@ -26,13 +26,35 @@ function receiptFor(record: string, run: Run): Read | null {
 }
 
 const candidatesOf = (p: ProofBlock | null): Candidate[] => (p === null ? [] : p.children ? p.children.flatMap(candidatesOf) : p.candidates);
-const checksOf = (receipt: Record<string, unknown>): { name: string; cmd: string; result: string }[] =>
+const checksOf = (receipt: Record<string, unknown>): { name: string; cmd: string; result: string; seconds: number | null }[] =>
   (Array.isArray(receipt["checks"]) ? receipt["checks"] : []).flatMap((c: unknown) => {
-    const x = (c ?? {}) as { name?: unknown; cmd?: unknown; result?: unknown };
-    return typeof x.name === "string" ? [{ name: x.name, cmd: typeof x.cmd === "string" ? x.cmd : "", result: String(x.result) }] : [];
+    const x = (c ?? {}) as { name?: unknown; cmd?: unknown; result?: unknown; duration_s?: unknown }, s = x.duration_s;
+    return typeof x.name === "string" ? [{ name: x.name, cmd: typeof x.cmd === "string" ? x.cmd : "", result: String(x.result), seconds: typeof s === "number" && Number.isFinite(s) && s >= 0 ? s : null }] : [];
   });
 
 const RUNNER_PATH = /^[A-Za-z0-9_-]+:([^\s:]*\/[^\s:]*|[^\s:]+\.[A-Za-z0-9]+)$/; // a check name of a test file, runner:path
+
+export interface CheckRun { run_id: string; /** the pull request's identity (receipt_record.ts pullIdentity) */ pr: string | null; at: string; name: string; result: string; seconds: number | null }
+/** The checks of every recorded run that opened a pull request, oldest first. Only a receipt whose signature is checked here is counted; any other
+ *  run is one of `not_read`. null when this folder's repository has no run record that can be read. */
+export async function checkRuns(repoDir: string, env: NodeJS.ProcessEnv = process.env): Promise<{ runs: CheckRun[]; read: number; not_read: number; complete: boolean } | null> {
+  const rec = await outcomeRows(repoDir, env);
+  if (!rec) return null;
+  const keys = { trusted: trustedKeys(repoDir).keys };
+  const out = { runs: [] as CheckRun[], read: 0, not_read: 0, complete: rec.complete };
+  for (const run of rec.runs) {
+    const got = receiptFor(rec.dir, run);
+    let counted = false;
+    try { counted = !!got && signatureOf(got.text, keys).state === "checked"; } catch { /* not read */ }
+    if (!counted) { out.not_read++; continue; }
+    out.read++;
+    const of = { run_id: run.start.run_id, pr: pullIdentity(run.end?.pr_url ?? ""), at: run.end?.ended_at ?? run.start.started_at };
+    for (const c of checksOf(got!.receipt)) out.runs.push({ ...of, name: c.name, result: c.result, seconds: c.seconds });
+  }
+  out.runs.sort((a, b) => a.at.localeCompare(b.at));
+  return out;
+}
+
 /** The candidates and checks of one receipt that the text names. */
 function matching(receipt: Record<string, unknown>, check: string): { proof: ProofBlock | null; match: (id: unknown) => boolean; candidates: Candidate[]; checks: ReturnType<typeof checksOf>; matched: string[] } {
   const path = RUNNER_PATH.exec(check)?.[1]; // proof candidates carry a test file's path without its runner

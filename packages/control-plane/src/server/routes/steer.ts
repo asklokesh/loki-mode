@@ -41,11 +41,11 @@ import { mayAct } from "./decisions.ts";
 import { startBrief } from "./start.ts";
 import type { ScopedActor } from "../../db/tenancy.ts";
 import { loadEvents } from "../runs.ts";
-import { heldBy, queueSettings } from "./queue.ts";
+import { heldBy, itemOfRun, queueSettings } from "./queue.ts";
 import { sameOrigin } from "./session_control.ts";
 import type { RouteCtx } from "./index.ts";
 
-export { directiveHeader, hubSource, inboxState, isHubSource, lateReason, liveCheck, writeDirective } from "../../../../../loki-ts/src/util/steer_inbox.ts";
+export { directiveHeader, hubSource, inboxState, writeDirective } from "../../../../../loki-ts/src/util/steer_inbox.ts";
 export const STEER_TEXT_MAX = 2000;
 export const STEER_BODY_MAX = 16_384;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -213,8 +213,13 @@ function sendToRunner(ctx: RouteCtx, r: Feed, clean: Extract<Clean, { ok: true }
   // they go to the run in the order they were given, also two of the same millisecond
   const at = new Date(Math.max(Date.now(), Date.parse(before.at(-1)?.at ?? "1970-01-01T00:00:00Z") + 1)).toISOString();
   const detail: Detail = { id, sha256: clean.sha256, chars: clean.chars, rev: 0, ...(reqId !== undefined ? { request_id: reqId } : {}), preview: redactSecrets(clean.text).slice(0, 200) };
-  if (!audit(ctx.db, { kind: "run.steer", target: r.target, result: "ok", detail: JSON.stringify(detail) })) return { ok: false, status: 500, error: "the direction could not be recorded, so it was not sent", code: "audit_failed" };
-  ctx.db.insert(runNotes).values({ id, orgId: org, sourceId: r.source, runId: r.run, actor: actorLabel(), body: clean.body, sha256: clean.sha256, createdAt: at }).run();
+  // one transaction: a row that says it was sent, with nothing to send, would answer every retry as already received
+  const written = ctx.db.$client.transaction((): boolean => {
+    if (!audit(ctx.db, { kind: "run.steer", target: r.target, result: "ok", detail: JSON.stringify(detail) })) return false;
+    ctx.db.insert(runNotes).values({ id, orgId: org, sourceId: r.source, runId: r.run, actor: actorLabel(), body: clean.body, sha256: clean.sha256, createdAt: at }).run();
+    return true;
+  }).immediate();
+  if (!written) return { ok: false, status: 500, error: "the direction could not be recorded, so it was not sent", code: "audit_failed" };
   return { ok: true, id, rev: 0 };
 }
 const WAITING_MAX = 20;
@@ -260,7 +265,13 @@ export function registerSteer(ctx: RouteCtx): void {
     return liveCheck(runDir, run, ev).ok && lateReason(ev) !== null;
   };
   const hasEnded = (r: Feed): boolean => {
-    if (r.lokiDir === null) return remoteRefusal(ctx, r.source, r.run)?.code === "run_not_running";
+    if (r.lokiDir === null) {
+      if (remoteRefusal(ctx, r.source, r.run)?.code !== "run_not_running") return false;
+      // no runner holds it, but a queued item will still go on with it unless the run has finished
+      const ev = loadEvents(db, r.source, r.run);
+      const change = (ev.find((e) => e.type === "run.started")?.data as { change_id?: unknown } | undefined)?.change_id;
+      return ev.some((e) => e.type === "run.completed") || !itemOfRun(db.$client, r.source, r.run, typeof change === "string" ? change : null, true);
+    }
     const { runDir, run } = r as Resolved;
     return !liveCheck(runDir, run, runDirEvents(runDir)).ok;
   };

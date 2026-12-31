@@ -781,6 +781,9 @@ export const removeTenantRepo = (id: string, repo: string): Promise<{ orgs: Tena
 /** Never a token value or its hash: the server stores only the hash and returns neither. */
 export interface TokenRow { id: string; name: string; org_id: string; user_id: string | null; role: string | null; scopes: string[]; created_at: string; expires_at: string | null; revoked_at: string | null; last_used_at: string | null }
 export const getTokens = (org?: InOrg): Promise<{ org: string; tokens: TokenRow[] }> => get(`/v1/org/tokens${filterQs({}, { org })}`);
+/** Revokes a key, or ends a sign-in; answers the organisation's rows as they are now. */
+export const revokeKey = (org: string | undefined, id: string): Promise<{ org: string; tokens: TokenRow[] }> =>
+  sendJson("POST", `/v1/org/tokens/${encodeURIComponent(id)}/revoke${filterQs({}, { org })}`, {});
 /** One record of the audit export (server audit_export.ts FIELDS): the same rows `loki audit export` writes. */
 export interface AuditRecord {
   type: string; ts: string; id: string | null; actor: string | null; action: string | null; target: string | null; result: string | null; detail: string | null; repo: string | null; issue: string | null; started_by: string | null; session: string | null;
@@ -1158,7 +1161,7 @@ export interface AppRef { name: string; folder: string }
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string; record?: "edited" | "unsigned"; places?: string[] }
 export interface HostAsk { host: string; name: string; said: boolean; say: string; actions: NeedAction[] }
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "put_batch_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair" | "yes_host" | "no_host" | "back_host"; label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string;
+  id: "narrow" | "first_a" | "first_b" | "keep_both" | "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "put_batch_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair" | "yes_host" | "no_host" | "back_host"; label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string;
   body: Record<string, unknown> | null; ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
 /** The four lines, the odd thing and the actions the server sent for one run; lines is null for a run that has not ended. */

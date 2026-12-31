@@ -5,6 +5,7 @@
 // Arm H calls no model: it reads the reviews and line comments the change's pull request had before it was merged and matches them by the same place rule.
 // `propose` makes a case from each change of Loki that was taken back, `confirm` is a person's yes to one, and `report` writes the score of the
 // confirmed cases, one row for each arm and model, to scores.json. All of it stays in this repository's own record on this machine (`evalHome`).
+// A case is used (reviewed or scored) only with permission a person gave for it (`permit`); a case that states none is refused.
 // It never changes a label, a setting or a default, and it calls a model only through `run` with arm A or B (the reviewer CLI, as the run's own review does).
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,8 +35,16 @@ export const evalHomeRead = (repoDir: string): string => join(recordDir(repoId(r
 export type CaseKind = "bug" | "healthy";
 export type Arm = "A" | "B" | "H";
 export const YOUR_REVIEWS = "the reviews your pull requests had";
+export const NOT_STATED = "not stated";
+export type Risk = "low" | "medium" | "high" | typeof NOT_STATED;
+export type Permission = "granted" | "refused" | typeof NOT_STATED;
+/** What a person says about a case. A case that does not say reads "not stated". */
+export interface CaseLabels { failure_type: string; stack: string; risk: Risk; labeller: string; permission: Permission }
+const UNSTATED: CaseLabels = { failure_type: NOT_STATED, stack: NOT_STATED, risk: NOT_STATED, labeller: NOT_STATED, permission: NOT_STATED };
+/** Only a case that says "granted" may be reviewed or scored. Pure. */
+export const mayUse = (c: { permission?: unknown }): boolean => c.permission === "granted";
 /** One known change. `fix.files[].lines` are line ranges in the file as `head` has it: the lines the later fix changed, blamed back to this change. */
-export interface EvalCase {
+export interface EvalCase extends CaseLabels {
   format: typeof CASE_FORMAT; id: string; repository: string; base: string; head: string; kind: CaseKind;
   bug: string | null; fix: { commit: string; files: { path: string; lines: [number, number][] }[] } | null;
   source: string; held_back: boolean; date: string; confirmed: boolean; method: "git-blame" | "person" | "taken-back";
@@ -106,7 +115,7 @@ export function buildCases(repo: string, o: { max: number; healthy?: number; rep
     if (intro.parents.length !== 1) { skipped.push(`${f.sha.slice(0, 12)}: the blamed change ${intro.sha.slice(0, 12)} is a root or merge commit`); continue; }
     if (cases.some((c) => c.head === intro.sha)) continue;
     const files = new Map<string, number[]>(); for (const h of hits) if (h.sha === intro.sha) files.set(h.path, [...(files.get(h.path) ?? []), h.line]);
-    cases.push({ format: CASE_FORMAT, id: `bug-${intro.sha.slice(0, 12)}`, repository, base: intro.parents[0]!, head: intro.sha, kind: "bug", bug: `Unconfirmed: fixed later by "${oneLine(f.subject)}" (${f.sha.slice(0, 12)})`, fix: { commit: f.sha, files: [...files].map(([path, ns]) => ({ path, lines: toRanges(ns) })) }, source: `history: fix commit ${f.sha}`, held_back: false, date: intro.date, confirmed: false, method: "git-blame" });
+    cases.push({ format: CASE_FORMAT, id: `bug-${intro.sha.slice(0, 12)}`, repository, base: intro.parents[0]!, head: intro.sha, kind: "bug", bug: `Unconfirmed: fixed later by "${oneLine(f.subject)}" (${f.sha.slice(0, 12)})`, fix: { commit: f.sha, files: [...files].map(([path, ns]) => ({ path, lines: toRanges(ns) })) }, source: `history: fix commit ${f.sha}`, held_back: false, date: intro.date, confirmed: false, method: "git-blame", ...UNSTATED });
   }
   let h = 0;
   const want = o.healthy ?? Math.max(1, cases.length), now = o.now ?? Date.now(), left_out = { young: 0, unreviewed: 0, not_read: 0 };
@@ -117,7 +126,7 @@ export function buildCases(repo: string, o: { max: number; healthy?: number; rep
     if (!(now - Date.parse(c.date) >= STAY_DAYS * 86_400_000)) { left_out.young++; continue; }
     const reviewed = o.reviewed?.(c.sha) ?? null;
     if (reviewed !== true) { left_out[reviewed === false ? "unreviewed" : "not_read"]++; continue; }
-    cases.push({ format: CASE_FORMAT, id: `healthy-${c.sha.slice(0, 12)}`, repository, base: c.parents[0]!, head: c.sha, kind: "healthy", bug: null, fix: null, source: "history: reviewed, 14 days old, no fix commit in the window blames it", held_back: false, date: c.date, confirmed: false, method: "git-blame" }); h++;
+    cases.push({ format: CASE_FORMAT, id: `healthy-${c.sha.slice(0, 12)}`, repository, base: c.parents[0]!, head: c.sha, kind: "healthy", bug: null, fix: null, source: "history: reviewed, 14 days old, no fix commit in the window blames it", held_back: false, date: c.date, confirmed: false, method: "git-blame", ...UNSTATED }); h++;
   }
   return { cases, fixes, skipped, blamed: [...blamed], left_out };
 }
@@ -201,7 +210,7 @@ export function caseFromTakenBack(repo: string, note: Lesson, repository?: strin
   }
   if (!files.length) return none("its revert changed no line of the change, so there are no lines to blame");
   const title = /merged and then (?:reverted|rolled back): (.*?)\.? Look again/.exec(note.text)?.[1] ?? note.text;
-  return { format: CASE_FORMAT, id: note.id, repository: repository ?? repositoryOf(repo), base, head, kind: "bug", bug: oneLine(title), fix: { commit: revert, files }, source: `taken back: pull request ${note.source.pr}`, held_back: false, date: landed![2] ?? "", confirmed: false, method: "taken-back" };
+  return { format: CASE_FORMAT, id: note.id, repository: repository ?? repositoryOf(repo), base, head, kind: "bug", bug: oneLine(title), fix: { commit: revert, files }, source: `taken back: pull request ${note.source.pr}`, held_back: false, date: landed![2] ?? "", confirmed: false, method: "taken-back", ...UNSTATED };
 }
 /** A case file read and checked; null with the reason when it does not hold the format. Pure. */
 export function caseOf(v: unknown): EvalCase | string {
@@ -211,7 +220,11 @@ export function caseOf(v: unknown): EvalCase | string {
   if (!SHA.test(String(c.base)) || !SHA.test(String(c.head))) return "base and head must be full commit ids";
   if (c.kind !== "bug" && c.kind !== "healthy") return "kind must be bug or healthy";
   if (c.kind === "bug" && (!c.fix || !Array.isArray(c.fix.files) || !c.fix.files.length)) return "a bug case needs fix.files";
-  return { ...c, held_back: c.held_back === true, confirmed: c.confirmed === true } as EvalCase;
+  const said = (x: unknown): string => (typeof x === "string" && oneLine(x, 80)) || NOT_STATED;
+  return { ...c, held_back: c.held_back === true, confirmed: c.confirmed === true,
+    failure_type: said(c.failure_type), stack: said(c.stack), labeller: said(c.labeller),
+    risk: c.risk === "low" || c.risk === "medium" || c.risk === "high" ? c.risk : NOT_STATED,
+    permission: c.permission === "granted" || c.permission === "refused" ? c.permission : NOT_STATED } as EvalCase;
 }
 export function readCases(dir: string): { cases: EvalCase[]; bad: string[] } {
   const cases: EvalCase[] = [], bad: string[] = [];
@@ -340,9 +353,9 @@ export function armReports(cases: readonly EvalCase[], recs: readonly ReviewReco
   for (const r of recs) keys.set(`${r.arm}\0${r.model ?? ""}`, [r.arm, r.model]);
   return [...keys].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, [arm, model]]) => armReport(cases, recs, arm, model));
 }
-/** scores.json: confirmed cases only. Pure. */
+/** scores.json: confirmed cases with permission only. Pure. */
 export function scoresOf(cases: readonly EvalCase[], recs: readonly ReviewRecord[], repository: string, at: string) {
-  const sure = cases.filter((c) => c.confirmed), ids = new Set(sure.map((c) => c.id));
+  const sure = cases.filter((c) => c.confirmed && mayUse(c)), ids = new Set(sure.map((c) => c.id));
   return {
     format: SCORES_FORMAT, repository, at, cases: sure.filter((c) => c.kind === "bug").length,
     rows: armReports(sure, recs.filter((r) => ids.has(r.case))).filter((r) => r.not_run < r.reviews).map( /* every review failed: nothing was measured, so no "0 of N" */ (r) => ({ arm: r.arm, model: r.arm === "H" ? YOUR_REVIEWS : r.model /* the Hub shows this column: plain words */, runs: r.runs, found: r.caught.length, of: r.bug_cases, extra: r.noise_important, usd: r.usd_per_review })),
@@ -411,8 +424,12 @@ const USAGE = `Usage:
   loki review eval propose [--repo DIR] [--json]
       One case for each change of Loki that was merged and then taken back, from its note and the revert commit.
       Calls no model and no network.
-  loki review eval confirm <id> [--bug "sentence"] [--repo DIR] [--cases DIR]
-      A person's yes to one case, with a sentence for the bug when given. An agent's session is refused.
+  loki review eval confirm <id> [--bug "sentence"] [--failure-type T] [--stack S] [--risk low|medium|high]
+      [--labeller NAME] [--repo DIR] [--cases DIR]
+      A person's yes to one case, with a sentence for the bug and labels when given. An agent's session is refused.
+  loki review eval permit <id>... | --all [--refuse] [--repo DIR] [--cases DIR]
+      A person's permission to use cases. run and report refuse a case without it. --all covers every case that states
+      nothing and leaves a refused one refused; --refuse takes permission away. An agent's session is refused.
   loki review eval run --arm H [--cases DIR] [--repo DIR] [--out DIR] [--include-held]
       Did the reviewers you already have catch the bugs? Reads with gh the reviews and line comments each case's pull request
       had before it was merged, people and bots, and matches them by file and line. No model call, no cost, nothing written to GitHub.
@@ -423,7 +440,7 @@ const USAGE = `Usage:
       Recall, noise, spread, cost and time per arm and model, and grader-sample.md: matched findings for a person to check.
       Give one folder per run of loki review eval run: arm A and arm B side by side, or the same arm twice, whose runs
       are numbered on so the spread compares them. With one folder the report is written into it, else into --out.
-      Also writes scores.json, which counts confirmed cases only.
+      Also writes scores.json, which counts confirmed cases only. A case without permission is left out.
   loki review eval misses [--repo DIR] [--json]
       For each bug fix: the change that let the bug in and, for each check that change passed, whether it entered the lines
       the fix later changed. Later commits not known to be fixes are listed and counted apart. Reads the cases and the run record; calls no model and no network, and writes nothing.
@@ -437,7 +454,7 @@ export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise
   const sub = argv[0];
   let a: ReturnType<typeof parseArgs>["values"], pos: string[] = [];
   try {
-    const parsed = parseArgs({ args: argv.slice(1), options: { repo: { type: "string" }, out: { type: "string" }, max: { type: "string" }, healthy: { type: "string" }, cases: { type: "string" }, bug: { type: "string" }, arm: { type: "string" }, runs: { type: "string" }, model: { type: "string" }, results: { type: "string", multiple: true }, json: { type: "boolean" }, "include-held": { type: "boolean" }, help: { type: "boolean", short: "h" } }, strict: true, allowPositionals: sub === "confirm" });
+    const parsed = parseArgs({ args: argv.slice(1), options: { repo: { type: "string" }, out: { type: "string" }, max: { type: "string" }, healthy: { type: "string" }, cases: { type: "string" }, bug: { type: "string" }, arm: { type: "string" }, runs: { type: "string" }, model: { type: "string" }, results: { type: "string", multiple: true }, "failure-type": { type: "string" }, stack: { type: "string" }, risk: { type: "string" }, labeller: { type: "string" }, all: { type: "boolean" }, refuse: { type: "boolean" }, json: { type: "boolean" }, "include-held": { type: "boolean" }, help: { type: "boolean", short: "h" } }, strict: true, allowPositionals: sub === "confirm" || sub === "permit" });
     a = parsed.values; pos = parsed.positionals;
   } catch (e) { d.err(`loki review eval: ${(e as Error).message}\n${USAGE}`); return 2; }
   if (a.help || !sub || sub === "--help" || sub === "-h") { d.out(USAGE); return sub ? 0 : 2; }
@@ -451,13 +468,14 @@ export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise
     try { res = buildCases(repo, { max, ...(healthyArg === null ? {} : { healthy: healthyArg }), reviewed: d.reviewed ?? ((sha) => { const p = read(sha); return typeof p === "string" ? null : byOthers(p.reviews, p.author).length > 0; }), ...(d.now ? { now: d.now() } : {}) }); } catch (e) { d.err(`loki review eval build: ${(e as Error).message}\n`); return 1; }
     const bugs = res.cases.filter((c) => c.kind === "bug"), healthy = res.cases.filter((c) => c.kind === "healthy");
     const outDir = a.out === undefined ? join(evalHome(repo), "cases") : resolve(d.cwd, String(a.out)); mkdirSync(outDir, { recursive: true });
-    const kept = new Set(readCases(outDir).cases.filter((c) => c.confirmed).map((c) => c.id)); // a person's yes is never written over
+    const kept = new Set(readCases(outDir).cases.filter((c) => c.confirmed || c.permission !== NOT_STATED || c.labeller !== NOT_STATED).map((c) => c.id)); // what a person said is never written over
     for (const c of [...bugs, ...healthy]) if (!kept.has(c.id)) writeJson(join(outDir, `${c.id}.json`), c);
     for (const sha of res.blamed) { const was = `healthy-${sha.slice(0, 12)}`; if (!kept.has(was)) rmSync(join(outDir, `${was}.json`), { force: true }); } // an earlier build's "no fix blames it" is no longer so
     d.out(`review eval build: ${bugs.length} bug case(s) from ${res.fixes} fix commit(s) and ${healthy.length} healthy case(s) in the last ${max} commits, written to ${outDir}\n`);
     d.out(`  left out as healthy cases: ${res.left_out.young} younger than ${STAY_DAYS} days, ${res.left_out.unreviewed} merged without review, ${res.left_out.not_read} whose reviews could not be read\n`);
     for (const s of res.skipped) d.out(`  skipped: ${s}\n`);
     d.out("Every case is unconfirmed: read each one, then run loki review eval confirm <id> (or delete the file) before you trust a number.\n");
+    d.out("A case is used only with permission: run loki review eval permit <id> (or --all).\n");
     return bugs.length + healthy.length ? 0 : 1;
   }
   if (sub === "propose") {
@@ -483,8 +501,12 @@ export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise
     let v: unknown; try { v = JSON.parse(readFileSync(file, "utf8")); } catch { d.err(`loki review eval confirm: no readable case ${id}\n`); return 1; }
     const c = caseOf(v); if (typeof c === "string") { d.err(`loki review eval confirm: ${id}: ${c}\n`); return 1; }
     const bug = typeof a.bug === "string" ? oneLine(a.bug) : "";
-    writeJson(file, { ...c, ...(c.confirmed ? {} : { confirmed_at: new Date().toISOString() }), confirmed: true, ...(bug ? { bug } : {}) });
+    if (a.risk !== undefined && !["low", "medium", "high"].includes(String(a.risk))) { d.err(`loki review eval confirm: --risk is low, medium or high\n`); return 2; }
+    const labels: Record<string, string> = {};
+    for (const [flag, key] of [["failure-type", "failure_type"], ["stack", "stack"], ["risk", "risk"], ["labeller", "labeller"]] as const) { const v = a[flag], t = typeof v === "string" ? oneLine(v, 80) : ""; if (t) labels[key] = t; }
+    writeJson(file, { ...c, ...labels, ...(c.confirmed ? {} : { confirmed_at: new Date().toISOString() }), confirmed: true, ...(bug ? { bug } : {}) });
     d.out(`Confirmed ${id}: ${bug || c.bug || "a healthy change"}\n`);
+    if (!mayUse(c)) d.out(`It is not used until a person runs loki review eval permit ${id}.\n`);
     return 0;
   }
   if (sub === "misses") {
@@ -493,12 +515,32 @@ export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise
     d.out(a.json ? JSON.stringify(res, null, 2) + "\n" : renderMisses(res.rows, res.complete));
     return res.rows.length ? 0 : 1;
   }
+  if (sub === "permit") {
+    if (agentSeated(d.env ?? process.env)) { d.err("Only a person can give or take away permission for a case.\n"); return 1; }
+    if (a.all ? pos.length > 0 : pos.length === 0) { d.err("loki review eval permit: name the case ids, or give --all\n"); return 2; }
+    if (pos.some((id) => !/^[A-Za-z0-9_.-]{1,80}$/.test(id))) { d.err("loki review eval permit: not a case id\n"); return 2; }
+    const casesDir = a.cases === undefined ? join(evalHome(repo), "cases") : resolve(d.cwd, String(a.cases)); if (!existsSync(casesDir)) { d.err(`loki review eval permit: no such folder: ${casesDir}\n`); return 2; }
+    const permission: Permission = a.refuse ? "refused" : "granted";
+    const ids = a.all ? readCases(casesDir).cases.filter((c) => a.refuse || c.permission === NOT_STATED).map((c) => c.id) : pos;
+    let done = 0, failed = 0;
+    for (const id of ids) {
+      const file = join(casesDir, `${id}.json`);
+      let v: unknown = null; try { v = JSON.parse(readFileSync(file, "utf8")); } catch { /* said below */ }
+      const c = caseOf(v); if (typeof c === "string") { d.err(`loki review eval permit: no readable case ${id}\n`); failed++; continue; }
+      writeJson(file, { ...c, permission, permission_at: new Date((d.now ?? Date.now)()).toISOString() }); done++;
+    }
+    d.out(`Permission ${permission} for ${done} case(s).\n`);
+    return failed || !done ? 1 : 0;
+  }
   if (sub === "run") {
     const arm = String(a.arm ?? "").toUpperCase(), runs = int(a.runs, 3);
     if ((arm !== "A" && arm !== "B" && arm !== "H") || runs === null) { d.err(`loki review eval run: --arm A|B|H is required; --runs takes a positive whole number\n`); return 2; }
     const casesDir = a.cases === undefined ? join(evalHome(repo), "cases") : resolve(d.cwd, String(a.cases)); if (!existsSync(casesDir)) { d.err(`loki review eval run: no such folder: ${casesDir}\n`); return 2; }
     const { cases, bad } = readCases(casesDir); for (const b of bad) d.err(`  ignored: ${b}\n`);
-    const todo = cases.filter((c) => a["include-held"] || !c.held_back); if (!todo.length) { d.err("loki review eval run: no case to review\n"); return 1; }
+    const asked = cases.filter((c) => a["include-held"] || !c.held_back), todo = asked.filter(mayUse);
+    for (const c of asked) if (!mayUse(c)) d.err(`  refused: ${c.id}: permission ${c.permission}\n`);
+    if (todo.length < asked.length) d.err("A person allows a case with loki review eval permit <id> (or --all).\n");
+    if (!todo.length) { d.err("loki review eval run: no case to review\n"); return 1; }
     const model = arm === "H" ? null : (typeof a.model === "string" && a.model.trim()) || roleModel("review", process.env, "claude") || null;
     const now = d.now ?? Date.now, stamp = new Date(now()).toISOString().replace(/[-:]/g, "").replace(/\..*$/, "Z");
     const outDir = a.out === undefined ? join(evalHome(repo), "results", `${stamp}-arm${arm}`) : resolve(d.cwd, String(a.out)); mkdirSync(outDir, { recursive: true });
@@ -539,7 +581,15 @@ export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise
     if (typeof merged === "string") { d.err(`loki review eval report: ${merged}\n`); return 1; }
     // a case confirmed (or reworded) after its run counts as it stands now
     const current = new Map((existsSync(join(home, "cases")) ? readCases(join(home, "cases")).cases : []).map((c) => [c.id, c]));
-    const cases = merged.cases.map((c) => { const k = current.get(c.id); return k && k.base === c.base && k.head === c.head ? k : c; }), recs = merged.recs, rep = armReports(cases, recs);
+    const held = merged.cases.map((c) => { const k = current.get(c.id); return k && k.base === c.base && k.head === c.head ? k : c; });
+    const cases = held.filter(mayUse), ids = new Set(cases.map((c) => c.id)), recs = merged.recs.filter((r) => ids.has(r.case)), rep = armReports(cases, recs);
+    if (cases.length < held.length) d.err(`loki review eval report: ${held.length - cases.length} case(s) left out, no permission to use them (loki review eval permit)\n`);
+    if (held.length && !cases.length) {
+      // the earlier score is not kept for cases that may not be used
+      mkdirSync(home, { recursive: true });
+      writeJson(join(home, "scores.json"), scoresOf([], [], held[0]?.repository ?? basename(repo), new Date((d.now ?? Date.now)()).toISOString()));
+      return 1;
+    }
     const stamp = new Date((d.now ?? Date.now)()).toISOString().replace(/[-:]/g, "").replace(/\..*$/, "Z");
     const outDir = dirs.length === 1 && a.out === undefined ? dirs[0]! : a.out === undefined ? join(home, "reports", stamp) : resolve(d.cwd, String(a.out)); mkdirSync(outDir, { recursive: true });
     writeJson(join(outDir, "report.json"), rep); writeFileSync(join(outDir, "report.md"), renderReport(rep, cases), "utf8"); writeFileSync(join(outDir, "grader-sample.md"), graderSample(cases, recs), "utf8");

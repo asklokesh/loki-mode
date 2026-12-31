@@ -37,6 +37,7 @@ const db = await import(src("ship/database.ts"));
 const neonAdapter = await import(src("ship/adapters/neon.ts"));
 const pgAdapter = await import(src("ship/adapters/postgres.ts"));
 const merge = await import(src("ship/merge_policy.ts"));
+const { historyDir } = await import(src("commands/verify_pr_history.ts"));
 const ship = await import(src("ship/after_ship.ts"));
 const { runDeliverCli, runDeployCli, runMergePolicyCli } = await import(src("ship/cli.ts"));
 const { runDeploy } = await import(src("ship/deploy.ts"));
@@ -576,6 +577,27 @@ await leg("E13b an adapter that cannot read its target back never confirms an in
   has([(await shipPartTest("deploy/pipeline", piped)).note], "names no job or step loki-deploy", "said before any run fails");
   writeFileSync(workflow, "jobs:\n  deploy:\n    steps:\n      - name: loki-deploy\n");
   yes(!(await shipPartTest("deploy/pipeline", piped)).note.includes("names no job"), "a named step needs no warning");
+});
+await leg("E13c a removed database is not touched by a rollback, and a part test does not say a needed program is not needed", async () => {
+  const { DATABASE_ADAPTERS, shipPartTest } = await import(src("ship/adapters/index.ts"));
+  const { reverseData } = await import(src("ship/migrations.ts"));
+  // With the part on, a wrapped call still has its own provider: readback calls facts through it. No project is named, so nothing is reached.
+  const unnamed = { recordDir: T, target: target({ database: { provider: "neon" } }), environment: "staging", secrets: {} };
+  const failed = await DATABASE_ADAPTERS["neon"].readback(unnamed, "d", "s").then(() => null, (e: Error) => e);
+  yes(!!failed && !(failed instanceof TypeError), "readback reaches the provider's own facts");
+  const off = join(process.env["HOME"]!, ".loki", "parts-off.json");
+  mkdirSync(join(process.env["HOME"]!, ".loki"), { recursive: true });
+  writeFileSync(off, JSON.stringify({ off: ["database/postgres"] }));
+  try {
+    const at = { recordDir: T, target: target({ database: { provider: "postgres" } }), environment: "staging", secrets: {} };
+    const back = await reverseData(DATABASE_ADAPTERS["postgres"], at, { applied: true, database: "d", snapshot: "s", migrations: [], proof: { before: "x" } });
+    eq(back.ok, false, "nothing is reversed");
+    eq(back.how, "none", "and nothing was written");
+    has([back.note], "database/postgres was removed", "it says why");
+  } finally { rmSync(off, { force: true }); }
+  const bare = { ...process.env, PATH: "" };
+  eq((await shipPartTest("deploy/local", mkRepo(), bare)).ok, false, "git and tar are needed");
+  yes(!(await shipPartTest("deploy/command", mkRepo(), bare)).note.includes("needs no program"), "a command target starts its own program");
 });
 await leg("E14 staging that changed after a plan invalidates the prepared promotion", async () => {
   const dir = mkRepo();
@@ -2733,12 +2755,16 @@ await leg("B16 a restore is confirmed only when the tables and the catalog of th
 
 // ---------- G: the merge policy (#1011) ----------
 const record = await import(src("util/repo_record.ts"));
-/** A record above the bar for one kind: ten merged changes of Loki's, kept as delivered. HEAD is left where it was. */
+/** A record above the bar for one kind: ten merged changes of Loki's, kept as delivered, and a clean planted record. HEAD is left where it was. */
 let prs = 0;
 const earned = (dir: string, path: (i: number) => string): void => {
   if (!git(dir, "remote")) git(dir, "remote", "add", "origin", `https://github.com/acme/earned-${n}.git`);
   const slug = git(dir, "config", "--get", "remote.origin.url").replace(/^https:\/\/|\.git$/g, "");
   const rec = record.repoRecord(dir).dir;
+  const id = repoId(dir), repo = id.segments.join("/"), planted = historyDir(dir, repo, "planted");
+  mkdirSync(planted, { recursive: true });
+  writeFileSync(join(planted, "job.json"), JSON.stringify({ schema: "loki.verify-pr-planted/1", repo, host: id.host, pid: 0, started_at: "2026-11-01T00:00:00Z", ended_at: "2026-11-01T01:00:00Z", prs: [1], versions: null }));
+  writeFileSync(join(planted, "pr-1.json"), JSON.stringify({ pr: 1, done: true, not_made: 0, rows: Array.from({ length: 10 }, (_, i) => ({ pr: 1, id: `m${i}`, kind: "removed", file: null, lines: null, wrong: true, suite: "fail", check: "failed", reason: null, seconds: 1 })) }));
   for (let i = 0; i < 10; i++) {
     const before = head(dir);
     const made = put(dir, { [path(i)]: `${i}\n` });
@@ -4066,6 +4092,13 @@ await leg("J3c a supplied address can be inspected without recording commit or l
   }
   eq(journeys.livedOn(dir, "hello", { target: "web", environment: "production", setup: envs.yesTo(target()).setup }), [], "no live observation");
   eq((await journeys.checkJourneys(dir, { at, url: URL_, prove: true })).may, true, "a subsequent checkout check counts");
+  const inspect = async (): Promise<string> => (await journeys.checkJourneys(dir, { at, url: URL_, observeOnly: true })).reasons.join(" ");
+  writeFileSync(join(dir, ".loki", "journeys", "hello.mjs"), `${READS_PAGE}\n// edited\n`);
+  eq((await inspect()).includes("hello: not run, its definition or check changed"), true, "a changed journey is named");
+  writeFileSync(join(dir, ".loki", "journeys.json"), JSON.stringify({ v: 1, journeys: [] }));
+  eq((await inspect()).includes("hello: not run"), true, "a journey taken out of the file is named");
+  writeFileSync(join(dir, ".loki", "journeys.json"), "{");
+  eq((await inspect()).includes("could not be read"), true, "an unreadable file is not an empty one");
 });
 await leg("J3c a fresh confirmation must force a new live observation even with the same script", async () => {
   const { liveNowAndThen } = await import(src("ship/deliver_local.ts"));

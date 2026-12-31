@@ -29,6 +29,7 @@ import { stoppedFor } from "../stopper.ts";
 import { askAgain, headMoved } from "./stations.ts";
 import { switchOn } from "./switches.ts";
 import { hasStartReceipts, keepStartReceipt, readOperationReceipt, reserveStartReceipt } from "./queue.ts";
+import { readTries } from "../../../../../loki-ts/src/features/attempts.ts";
 
 type ChangeRow = typeof changes.$inferSelect;
 const prStates = (db: Db, urls: (string | null)[]): Map<string, { state: string; merged_at: string | null; checked_at: string }> => {
@@ -386,6 +387,15 @@ export function mount(ctx: RouteCtx): void {
     const at = w.latest, here = runDirFor(ctx.db, at.source_id, at.run_id) !== null, stat = here ? diffStatFor(ctx.db, at.source_id, at.run_id) : null;
     const gap = stat ? null : diffGap(ctx.db, at.source_id, at.run_id);
     const base = { work_id: w.id, here, base: stat?.base ?? null, head: stat?.head ?? null };
+    if (c.req.query("tries") !== undefined) {
+      // Each try's diff goes to whoever may read the change's patch, and to nobody else.
+      const who = currentActor();
+      if ((who && who.kind !== "owner") || !probeAllowed(ctx, c)) return c.json({ work_id: w.id, tries: null, say: "The tries are shown only to someone who may read this change's patch.", code: "not_allowed" }, 403);
+      const dir = runDirFor(ctx.db, at.source_id, at.run_id);
+      const t = dir ? readTries(dir.runDir) : null;
+      const tries = t ? { ...t, tries: t.tries.map((x) => ({ ...x, diff: x.diff === null ? null : redactSecrets(x.diff) })) } : null;
+      return c.json({ work_id: w.id, tries, say: tries ? null : !dir ? "The tries of this run are not available on this Hub." : "No side by side record for this attempt.", code: tries ? null : "no_tries" });
+    }
     const file = c.req.query("file");
     if (file === undefined) {
       const say = !here ? gone : stat ? null : gap === "no_commits" ? "This Hub has the record of this run but not its commits, so the files it changed are not measured here." : "This attempt did not record the two commits to compare, so there are no files to list.";

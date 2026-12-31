@@ -22,7 +22,7 @@ export function addedLinesOf(diffU0: string): Map<string, Set<number>> {
   let file = "";
   let at = 0;
   for (const l of diffU0.split("\n")) {
-    if (l.startsWith("+++ ")) file = l.startsWith("+++ b/") ? l.slice(6) : "";
+    if (l.startsWith("+++ ")) file = l.startsWith("+++ b/") ? l.slice(6).replace(/\t$/, "") : ""; // git ends a path holding a space with a TAB
     else if (l.startsWith("@@")) at = Number(/\+(\d+)/.exec(l)?.[1] ?? 0);
     else if (l.startsWith("+") && file) {
       if (!COMMENT_OR_BLANK.test(l.slice(1))) out.set(file, (out.get(file) ?? new Set()).add(at));

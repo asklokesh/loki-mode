@@ -1,0 +1,21 @@
+{
+  "id": "sentry",
+  "title": "Sentry",
+  "address": "https://mcp.sentry.dev/mcp",
+  "fields": [],
+  "client": [
+    "register",
+    "pasted"
+  ],
+  "issuer": null,
+  "key": "Sentry-Bearer",
+  "read_only": null,
+  "unattended": {
+    "how": "service_key",
+    "say": "Runs with nobody signed in use an API token."
+  },
+  "approve": "A Sentry administrator creates an API token for runs, and allows people to sign in.",
+  "notes": [
+    "Not checked against the vendor's own service."
+  ]
+}
