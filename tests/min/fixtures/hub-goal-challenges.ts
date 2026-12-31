@@ -7,7 +7,7 @@ const ui = join(process.argv[2]!, "packages/control-plane/ui");
 const { renderToStaticMarkup } = await import(join(ui, "node_modules/react-dom/server.js"));
 const { createElement } = await import(join(ui, "node_modules/react/index.js"));
 const { ChallengeRecord } = await import(join(ui, "src/components/GoalChallenges.tsx"));
-const { refusalOf } = await import(join(ui, "src/client/challenges.ts"));
+const { refusalOf } = await import(join(ui, "src/lib/challenges.ts"));
 const { HttpError } = await import(join(ui, "src/api.ts"));
 
 const ok = (v: unknown, what: string): void => { if (!v) { console.error(`FAIL ${what}`); process.exit(1); } };

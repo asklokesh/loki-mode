@@ -1,5 +1,5 @@
 // A goal's challenged readings and runbook proposals (server/routes/decisions.ts): the four calls and their types.
-// New file: no client file holds these calls, and api.ts has no function for them.
+// New file: no file in lib holds these calls, and api.ts has no function for them.
 import { get, HttpError, sendJson } from "../api";
 
 export type Which = "current" | "miss" | "first_after_replacement";

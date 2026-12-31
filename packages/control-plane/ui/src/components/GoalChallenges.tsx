@@ -2,7 +2,7 @@
 // The reading itself is drawn by Goals.tsx and is never restated here.
 // New file: Goals.tsx draws the goal, not the record of challenges and proposals.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { challengeReading, decideProposal, getChallenges, refusalOf, resolveChallenge, type Challenge, type Challenges, type Proposal, type ReadingRef, type Resolution, type Which } from "../client/challenges";
+import { challengeReading, decideProposal, getChallenges, refusalOf, resolveChallenge, type Challenge, type Challenges, type Proposal, type ReadingRef, type Resolution, type Which } from "../lib/challenges";
 import { Button, TextArea, TextField } from "./Controls";
 import { Note, Time } from "./Status";
 
