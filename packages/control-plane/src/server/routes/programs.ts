@@ -485,7 +485,8 @@ export function goalOutcomeView(raw: unknown, goal: string, now = Date.now()): R
 }
 
 export type GoalBucket = "needs" | "running" | "delivered" | "history";
-type GoalFinishInput = { state?: unknown; outcome_required?: unknown; ledger?: unknown; outcome_breach?: { miss: unknown; opened_at: string; environment: string } };
+type OpenBreach = { miss: unknown; opened_at: string; environment: string; unread?: true };
+type GoalFinishInput = { state?: unknown; outcome_required?: unknown; ledger?: unknown; outcome_breach?: OpenBreach };
 export function goalOutcomeFinish(g: GoalFinishInput, now = Date.now()) {
   const outcome = object(object(g.ledger)?.outcome);
   if (g.state !== "finished" || (!g.outcome_required && !outcome)) return null;
@@ -515,6 +516,8 @@ export function goalOutcomeFinish(g: GoalFinishInput, now = Date.now()) {
   if (meet && outcome!.observation === "met") return { state: m.scope === "rehearsal" ? "rehearsal" as const : "met" as const, environment, expires_at, ...read };
   return { state: "unavailable" as const, environment: null };
 }
+/** An expired rehearsal miss: nothing later measures it on its own, so it keeps waiting on a person. */
+export const rehearsalStillMissed = (o: ReturnType<typeof goalOutcomeFinish>): boolean => o?.state === "stale_missed" && !!(o as { last?: { rehearsal?: true } }).last?.rehearsal;
 /** The one rule for which list a goal is on, by the same names as a piece of work (work.ts waitingOf). It waits on a person whether or not its process is still alive:
  *  an open question of a part or about the goal, a line Loki wants to leave out, a hold (sign-in, credit, the spending cap), an answer it waits for, or a plan it shows before it builds (while its process counts the time). A usage limit is the provider's wait, so the goal is still running.
  *  Finished measured goals depend on their current evidence. */
@@ -524,7 +527,7 @@ export function goalBucket(g: GoalFinishInput & { wanted?: unknown; questions?: 
   if (g.state === "finished") {
     if (g.outcome_breach) return "needs";
     const outcome = goalOutcomeFinish(g);
-    return !outcome || outcome.state === "met" ? "delivered" : outcome.state === "missed" || ("reading_due_at" in outcome && outcome.reading_due_at) ? "needs" : "history";
+    return !outcome || outcome.state === "met" ? "delivered" : outcome.state === "missed" || rehearsalStillMissed(outcome) || ("reading_due_at" in outcome && outcome.reading_due_at) ? "needs" : "history";
   }
   if (g.wanted === "stopped") return "history";
   if ((Array.isArray(g.questions) && g.questions.length > 0) || asked || g.wanted === "held" || why === "login" || why === "an answer") return "needs";
@@ -867,17 +870,19 @@ function bucketedGoal(goal: GoalFinishInput & { program_id: string; goal: string
 
 /** A signed deployment miss with no later passing window is still open, whether the last
  * reading is old or a rollback or new install has taken that reading off the page. */
-function openBreach(dir: string, path: string, rec: ProgramRecord) {
+function openBreach(dir: string, path: string, rec: ProgramRecord): OpenBreach | undefined {
+  let watched: string | undefined;
   try {
     const state = planOutcomeState({ path, rec });
     if (state.state !== "confirmed" || !state.outcome.observer) return;
     const { id, observation: _state, measurement: _reading, ...agreement } = state.outcome, observer = state.outcome.observer;
+    watched = observer.environment;
     const repo = repoId(dir);
     const open = outcomePredecessor(recordDir(repo, childEnv()), { scope: "deployment", repository: repo.key,
       target: observer.target, environment: observer.environment, goal_sha256: agreement.goal_sha256,
       expectation_sha256: id, observer: observer.public_key, agreement });
     return open && { miss: open.miss, opened_at: open.opened_at, environment: observer.environment };
-  } catch { return; }
+  } catch { return watched === undefined ? undefined : { miss: null, opened_at: "", environment: watched, unread: true }; }
 }
 
 function withoutCurrentOutcome(goal: GoalView): GoalView {
@@ -2340,6 +2345,26 @@ function proposeRegression(sqlite: Database, org: string, repo: string, example:
   sqlite.query(`insert into signals (id, org_id, source, text, count, proposal_id, stand_in, at, key) values (?, ?, 'saved outcome', ?, 1, ?, 0, ?, ?)
     on conflict(id) do nothing`).run(`${org}|saved outcome|${example}`, org, text, id, now, "saved-outcome:" + example);
   return id;
+}
+
+/** One proposal per signed miss: accepting it starts the repair and the check, so nobody types the miss again. It starts nothing by itself. */
+export function proposeOutcomeRepair(sqlite: Database, org: string, repo: string, goal: string, breach: OpenBreach | undefined): boolean {
+  if (!breach || breach.unread || typeof breach.miss !== "string") return false;
+  const example = createHash("sha256").update(`loki.outcome-repair/1 ${breach.miss}`).digest("hex"), id = "p-" + example.slice(0, 16), now = new Date().toISOString();
+  const text = maskForModel(`Repair the measured outcome that was missed in ${breach.environment} and add a check that fails without the repair. ` +
+    `Goal ${goal}, original miss ${breach.miss} of ${breach.opened_at}. Change no policy and deploy nothing.`);
+  sqlite.query(`insert into proposals (id, org_id, repo, title, why, state, at, updated_at) values (?, ?, ?, ?, ?, 'proposed', ?, ?)
+    on conflict(id) do nothing`).run(id, org, repo, "Repair a missed outcome", "A signed reading missed its target", now, now);
+  sqlite.query(`insert into signals (id, org_id, source, text, count, proposal_id, stand_in, at, key) values (?, ?, 'measured outcome', ?, 1, ?, 0, ?, ?)
+    on conflict(id) do nothing`).run(`${org}|measured outcome|${example}`, org, text, id, now, "outcome-repair:" + example);
+  return true;
+}
+/** The open miss of one goal in a checkout on this machine, proposed as a repair. False when there is none, or it cannot be read. */
+export function proposeRepairOf(sqlite: Database, org: string, repo: string, dir: string, program: string): boolean {
+  try {
+    const path = join(dir, ".loki", "milestones", program + ".json"), rec = JSON.parse(readFileSync(path, "utf8")) as ProgramRecord;
+    return proposeOutcomeRepair(sqlite, org, repo, program, openBreach(dir, path, rec));
+  } catch { return false; }
 }
 
 /** Every saved example is history. None of these rows is proof about what runs now. */
