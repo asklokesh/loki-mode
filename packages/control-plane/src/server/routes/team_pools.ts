@@ -71,6 +71,22 @@ export function mount(ctx: RouteCtx): void {
     }
     row("ok");
   };
+  // Optional `expected` {usd, owner}: what the caller read. Checked under the write lock, so a budget changed since is not overwritten.
+  class Changed extends Error {}
+  const budgetOf = (sqlite: Database, org: string, team: string): { usd: number | null; owner: string | null } => {
+    const p = sqlite.query("select usd, owner from team_pools where org_id = ? and team = ?").get(org, team) as { usd: number; owner: string } | null;
+    return { usd: p ? dollars(Number(p.usd)) : null, owner: p?.owner ?? null };
+  };
+  const guarded = (sqlite: Database, org: string, team: string, expected: unknown, write: () => void) => (): void => {
+    if (expected === undefined) return write();
+    sqlite.transaction(() => {
+      const e = (expected ?? {}) as { usd?: unknown; owner?: unknown }, now = budgetOf(sqlite, org, team);
+      if (e.usd !== now.usd || e.owner !== now.owner) throw new Changed();
+      write();
+    }).immediate();
+  };
+  const changed = (c: Context, sqlite: Database, org: string, team: string) =>
+    c.json({ error: "This team budget changed since you read it, so nothing was saved.", code: "changed", current: budgetOf(sqlite, org, team) }, 409);
   const teamOf = (sqlite: Database, org: string, id: string): { name: string } | null => sqlite.query("select name from teams where org_id = ? and id = ?").get(org, id) as { name: string } | null;
 
   app.get("/v1/teams/pools", (c) => {
@@ -159,19 +175,30 @@ export function mount(ctx: RouteCtx): void {
         return c.json({ error: "The team policy could not be applied safely. Check for shared evidence and review the preview.", code: "retention_held" }, 409);
       }
     }
-    written("team.pool_set", team, org, { usd, owner: owner.id }, setPool);
+    try {
+      written("team.pool_set", team, org, { usd, owner: owner.id }, guarded(sqlite, org, team, b["expected"], setPool));
+    } catch (e) {
+      if (e instanceof Changed) return changed(c, sqlite, org, team);
+      throw e;
+    }
     return c.json({ ...answer(sqlite), say: `The team ${found.name} shares $${(micros / 1e6).toFixed(2)} a month, owned by ${owner.id}.` });
   });
 
-  app.delete("/v1/teams/pools", (c) => {
+  app.delete("/v1/teams/pools", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return bad(c, "This Hub cannot keep team budgets.", "no_store", 503);
     if (!person()) return bad(c, "A person removes a team's budget; an agent cannot.", "person_only", 403);
     const org = orgOfCaller(sqlite), team = c.req.query("team") ?? "", found = teamOf(sqlite, org, team);
     if (!found || !sqlite.query("select 1 as x from team_pools where org_id = ? and team = ?").get(org, team)) return bad(c, "There is no budget for that team.", "not_found", 404);
-    written("team.pool_remove", team, org, {}, () => {
-      sqlite.query("delete from team_pools where org_id = ? and team = ?").run(org, team);
-    });
+    const sent = (await c.req.json().catch(() => null)) as { expected?: unknown } | null;
+    try {
+      written("team.pool_remove", team, org, {}, guarded(sqlite, org, team, sent?.expected, () => {
+        sqlite.query("delete from team_pools where org_id = ? and team = ?").run(org, team);
+      }));
+    } catch (e) {
+      if (e instanceof Changed) return changed(c, sqlite, org, team);
+      throw e;
+    }
     return c.json({ ...answer(sqlite), say: `The team ${found.name} has no shared budget any more.` });
   });
 }

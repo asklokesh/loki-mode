@@ -178,15 +178,18 @@ export function Tenants({ tenants, onAdd, onRepo, onRemove = null }: { /** answe
 }
 
 // ---- keys for programs ----
+/** A person's browser or a connected computer holds a token too (server db/people.ts, routes/door.ts): it is a sign-in, not a key a program was given. */
+const isSignIn = (t: TokenRow): boolean => /^(signin|computer)-/.test(t.name);
 const TOKEN_WEIGHT = { active: undefined, expired: "look", revoked: "quiet" } as const;
 const TOKEN_WORD = { active: "Active", expired: "Expired", revoked: "Revoked" } as const;
 export function Tokens({ tokens }: { tokens: readonly TokenRow[] }) {
   const cols: Column<TokenRow>[] = [
-    { key: "name", label: "Name", cell: (t) => <code className="lk-long">{t.name}</code> },
-    { key: "for", label: "For", from: 1280, cell: (t) => t.user_id ?? "A service" },
+    { key: "name", label: "Name", cell: (t) => <span className="lk-line"><code className="lk-long">{t.name}</code>{isSignIn(t) ? <Tag>Sign-in</Tag> : null}</span> },
+    { key: "scopes", label: "Scopes", cell: (t) => <span className="lk-long">{t.scopes.join(", ") || "None"}</span> },
+    { key: "for", label: "For", cell: (t) => t.user_id ?? "A service" },
     { key: "role", label: "Role", from: 1280, w: 120, cell: (t) => t.role ?? "From membership" },
     { key: "made", label: "Created", from: 1400, w: 110, cell: (t) => day(t.created_at) },
-    { key: "ends", label: "Expires", from: 1400, w: 110, cell: (t) => (t.expires_at ? day(t.expires_at) : "Never") },
+    { key: "ends", label: "Expires", w: 110, cell: (t) => (t.expires_at ? day(t.expires_at) : "Never") },
     { key: "used", label: "Last used", w: 110, cell: (t) => (t.last_used_at ? ago(t.last_used_at) : "Never") },
     { key: "state", label: "State", w: 110, cell: (t) => { const s = tokenState(t); return <StateWord word={TOKEN_WORD[s]} weight={TOKEN_WEIGHT[s]} />; } },
   ];
@@ -198,7 +201,7 @@ export function Tokens({ tokens }: { tokens: readonly TokenRow[] }) {
         <p className="lk-f2">If a program still needs access after its key expires or is revoked, create a replacement with <code>{ORG_CLI.tokens}</code> {AT_HUB_STORE}. Then update the program. Save the new key when it appears. The Hub shows it only once.</p>
         <p className="lk-f2">To revoke a key, run <code>loki control tenancy token revoke &lt;id|name&gt;</code> {AT_HUB_STORE}.</p>
       </details>
-      <DataTable label="Keys for programs" columns={cols} rows={[...tokens]} rowId={(t) => t.id} flush summary={(t) => ({ title: t.name, facts: `${TOKEN_WORD[tokenState(t)]}, last used ${t.last_used_at ? ago(t.last_used_at) : "never"}` })} empty={<Empty small icon="key" title="No key yet">No program has a key to this organisation.</Empty>} />
+      <DataTable label="Keys for programs" columns={cols} rows={[...tokens]} rowId={(t) => t.id} flush summary={(t) => ({ title: t.name, facts: `${isSignIn(t) ? "Sign-in, " : ""}${TOKEN_WORD[tokenState(t)]}, for ${t.user_id ?? "a service"}, expires ${t.expires_at ? day(t.expires_at) : "never"}, last used ${t.last_used_at ? ago(t.last_used_at) : "never"}. Scopes: ${t.scopes.join(", ") || "none"}` })} empty={<Empty small icon="key" title="No key yet">No program has a key to this organisation.</Empty>} />
     </section>
   );
 }
@@ -230,9 +233,9 @@ export function Audit({ page, loading, filter, onFilter, onMore, onExport, onOpe
     { key: "when", label: "When", w: 110, cell: ({ r }) => <Time at={r.ts} /> },
     { key: "who", label: "Who", w: 170, cell: ({ r }) => r.actor ?? <span className="lk-f3">Not recorded</span> },
     { key: "did", label: "Did what", cell: ({ r }) => r.action },
-    { key: "to", label: "To what", from: 1280, cell: ({ r }) => <code className="lk-cut">{clip(r.target)}</code> },
+    { key: "to", label: "To what", from: 1400, cell: ({ r }) => <code className="lk-cut">{clip(r.target)}</code> },
     { key: "from", label: "From where", from: 1400, w: 150, cell: ({ r }) => r.runner ?? r.login_kind ?? "" },
-    { key: "result", label: "Result", from: 1400, w: 160, cell: ({ r }) => <span className="lk-cut">{resultWord(r.result)}</span> },
+    { key: "result", label: "Result", w: 140, cell: ({ r }) => <span className="lk-cut">{resultWord(r.result)}</span> },
   ];
   return (
     <>

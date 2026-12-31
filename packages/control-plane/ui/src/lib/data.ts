@@ -42,6 +42,8 @@ export interface Data { runs: RunRow[]; repos: string[]; /** source id to folder
   /** the tab held a sign-in and the Hub no longer takes it: the sign-in page says it ended */ ended: boolean;
   /** The sign-in still works but the open views were loaded under different permissions. */ accessChanged: boolean;
   /** the Hub refused to list anything for this person: they have no rights to open it */ forbidden: boolean;
+  /** when everything shown was last read with no failure; null: never */ readAt: number | null;
+  /** the run list was cut short: only the newest of them are held; null: all of them */ cut: { shown: number; total: number } | null;
   /** the Hub did not answer (no answer, 502, 503) and nothing is loaded yet: it is starting again, which is never a sign-out; the page asks again by itself */ restarting: boolean }
 
 export const EVENTS_EVERY_MS = 2000;
@@ -55,6 +57,8 @@ export function useData(): Data {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
+  const [readAt, setReadAt] = useState<number | null>(null), [cut, setCut] = useState<Data["cut"]>(null);
+  const lastWs = useRef<Workspace>({ repos: [] });
   const [down, setDown] = useState(false), [signedOut, setSignedOut] = useState(false), [ended, setEnded] = useState(false), [forbidden, setForbidden] = useState(false), [restarting, setRestarting] = useState(false);
   const busy = useRef(false), again = useRef(false);
   const mark = useRef<string | null>(null), failed = useRef(false), forced = useRef(false);
@@ -65,9 +69,17 @@ export function useData(): Data {
     busy.current = true;
     void (async () => {
       try {
-        const [r, w] = await Promise.all([listAllRuns(), getWorkspace().catch((): Workspace => ({ repos: [] }))]);
+        // a sign-in that may not read the workspace (a person: 403) or an older Hub (404) has none; any other failure keeps what was read before and is said
+        let wsFailed = false;
+        const [r, w] = await Promise.all([listAllRuns(), getWorkspace().then((x) => (lastWs.current = x), (e: unknown): Workspace => {
+          if (e instanceof HttpError && [401, 403, 404].includes(e.status)) return (lastWs.current = { repos: [] });
+          wsFailed = true;
+          return lastWs.current;
+        })]);
         const folders = w.folders ?? {}, named = r.runs.map((x) => inFolder(x, x.source_id, folders));
-        setRuns(named); setWs({ repos: repoList(named, w.recorded), folders }); setError(null); setSignedOut(false); setEnded(false); setForbidden(false); setRestarting(false);
+        setRuns(named); setWs({ repos: repoList(named, w.recorded), folders }); setError(wsFailed ? "The list of repositories could not be read." : null);
+        if (!wsFailed) setReadAt(Date.now());
+        setCut(r.next_cursor ? { shown: r.runs.length, total: r.total } : null); setSignedOut(false); setEnded(false); setForbidden(false); setRestarting(false);
         // the tick moves when the runs read differently, never on the first answer (what waited for it has not read yet)
         const sig = runsDigest(named), moved = mark.current === null ? failed.current : forced.current || sig !== mark.current;
         mark.current = sig; forced.current = false; failed.current = false;
@@ -125,7 +137,7 @@ export function useData(): Data {
     window.addEventListener("loki-hub-changed", reload);
     return () => window.removeEventListener("loki-hub-changed", reload);
   }, [reload]);
-  return { runs, repos: ws.repos, folders: ws.folders, error, signedOut: signedOut || closed === "ended", loading, tick, reload, down,
+  return { runs, repos: ws.repos, folders: ws.folders, readAt, cut, error, signedOut: signedOut || closed === "ended", loading, tick, reload, down,
     ended: ended || closed === "ended", accessChanged: closed === "changed", forbidden, restarting };
 }
 
@@ -274,7 +286,7 @@ const themeHere = (): Theme => { try { const v = localStorage.getItem(THEME_KEY)
 const keepTheme = (t: Theme): void => { try { if (t) localStorage.setItem(THEME_KEY, t); else localStorage.removeItem(THEME_KEY); } catch { /* storage blocked */ } };
 /** Who is signed in and how they read the Hub (GET and PUT /v1/me). The server keeps theme and density per person; this browser keeps the theme too, so the first paint is in it.
  *  A theme chosen here before the server kept one stays until the person chooses again. null theme: as the system is. me is null until the answer, or on a server without the route. */
-export function useViewer(): { me: Viewer | null; theme: Theme; density: Density; setTheme: (t: Theme) => void; toggleTheme: () => void; setDensity: (d: Density) => void } {
+export function useViewer(notSaved: (what: "theme" | "density") => void = () => undefined): { me: Viewer | null; theme: Theme; density: Density; setTheme: (t: Theme) => void; toggleTheme: () => void; setDensity: (d: Density) => void } {
   const [me, setMe] = useState<Viewer | null>(null), [theme, setT] = useState<Theme>(themeHere), [density, setD] = useState<Density>("comfortable");
   useEffect(() => {
     let live = true;
@@ -285,9 +297,9 @@ export function useViewer(): { me: Viewer | null; theme: Theme; density: Density
   // the browser bar of a phone follows the picked theme; with none picked each tag answers for its own colour scheme
   useEffect(() => { for (const m of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) m.content = (theme ?? (m.media.includes("dark") ? "dark" : "light")) === "dark" ? "#121215" : "#FFFFFF"; }, [theme]);
   useEffect(() => { if (density === "compact") document.documentElement.dataset.density = density; else delete document.documentElement.dataset.density; }, [density]);
-  const setTheme = useCallback((t: Theme): void => { setT(t); keepTheme(t); void putMe({ theme: t ?? "system" }).catch(() => undefined); }, []);
+  const setTheme = useCallback((t: Theme): void => { setT(t); keepTheme(t); void putMe({ theme: t ?? "system" }).catch((e: unknown) => { if (!notServed(e)) notSaved("theme"); }); }, [notSaved]);
   const toggleTheme = useCallback((): void => setTheme((theme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark" ? "light" : "dark"), [theme, setTheme]);
-  const setDensity = useCallback((d: Density): void => { setD(d); void putMe({ density: d }).catch(() => undefined); }, []);
+  const setDensity = useCallback((d: Density): void => { setD(d); void putMe({ density: d }).catch((e: unknown) => { if (!notServed(e)) notSaved("density"); }); }, [notSaved]);
   return { me, theme, density, setTheme, toggleTheme, setDensity };
 }
 /** The side bar's own readings, again on every beat: how many runners are live (null: none was ever heard, or it could not be read) and the person's saved views of Work. */

@@ -5,8 +5,9 @@
 // source. RELEASE C: where it runs, its pool and repositories, filters and group-by from the hash query (#settings/runners?state=live&group=pool; the part is drawn inside Connections), gone runners hidden
 // unless asked for (with their count), and the serving machine's projects counted from folders that still exist (GET /v1/fleet/summary).
 import { useEffect, useState } from "react";
-import { forgetRunner, getRunners, getWork, liftStopById, notServed, postStop, type Runner, type RunnersResponse, type StopView } from "../api";
+import { forgetRunner, getQueueStats, getRunnerKeys, getRunners, getWork, liftStopById, notServed, postStop, type Runner, type RunnerKeyRow, type RunnersResponse, type StopView } from "../api";
 import { useStops } from "../lib/data";
+import { day } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { setQuery, useRoute } from "../lib/router";
 import { useDo } from "./Admin";
@@ -18,7 +19,9 @@ import { Empty, ErrorNote, FactList, Loading, Money, Note, NotAllowed, Time } fr
 export interface FleetSummary { /** the projects */ total_runs: number; /** the runs of all of them */ every_run?: number; running_runs: number; stopped_runs: number; total_cost_usd: number | null; total_cost_partial: boolean; skipped_folders?: number }
 const getFleetSummary = (): Promise<FleetSummary> => hubGet<FleetSummary>("/v1/fleet/summary");
 
-export interface RunnersData { rows: Runner[] | null; thresholds: RunnersResponse["thresholds"] | null; err: string | null; missing: boolean; fleet: FleetSummary | null; hiddenGone?: number; runningNow?: number | null }
+export interface RunnersData { rows: Runner[] | null; thresholds: RunnersResponse["thresholds"] | null; err: string | null; missing: boolean; fleet: FleetSummary | null; hiddenGone?: number; runningNow?: number | null; counts?: RunnersResponse["counts"]; newest?: string | null; queue?: QueueDepth | null; keys?: RunnerKeyRow[] }
+/** live: runners heard now, over every runner this viewer sees, filters aside; null when not known. */
+export interface QueueDepth { queued: number; leased: number; halted: boolean; live: number | null }
 
 const KIND_WORD: Record<string, string> = { cli: "A person's CLI", queue: "Queue worker", ci: "CI", unknown: "No runner identity reported" };
 const WHERE_WORD: Record<string, string> = { machine: "Machine", container: "Container", pod: "Pod", ci: "CI job" };
@@ -72,7 +75,7 @@ function AddPanel({ origin, onClose }: { origin: string | null; onClose: () => v
   );
 }
 
-function RunnerPanel({ r, owner, busy, onForget, onClose, th }: { r: Runner; owner: boolean; busy: boolean; onForget: () => void; onClose: () => void; th: RunnersData["thresholds"] }) {
+function RunnerPanel({ r, owner, busy, onForget, onClose, th, newest }: { r: Runner; owner: boolean; busy: boolean; onForget: () => void; onClose: () => void; th: RunnersData["thresholds"]; newest?: string | null }) {
   const [forget, setForget] = useState(false);
   const activity = r.state !== "live" ? "Current activity is unknown" : r.capacity !== null && r.holding !== null
     ? `${r.running} run${r.running === 1 ? "" : "s"}, ${r.holding} of ${r.capacity} slot${r.capacity === 1 ? "" : "s"} held`
@@ -82,7 +85,7 @@ function RunnerPanel({ r, owner, busy, onForget, onClose, th }: { r: Runner; own
       <p className="lk-line">{stateWord(r)}<span className="lk-f3">{seen(r)}</span></p>
       {waiting(r) ? <p>This runner lost its sign-in to the model provider and takes no work. Sign in on that machine; it takes work again by itself.</p> : null}
       {r.state !== "live" ? <p>Check that the runner is still running and can reach this Hub. A fresh report will update its status.</p> : null}
-      <FactList rail items={[["Kind", KIND_WORD[r.kind] ?? r.kind], ["Where", r.where ? WHERE_WORD[r.where] ?? r.where : "Not reported"], ["Pool", r.pool ?? ""], ["Version", r.version ? `${r.version}${r.version_behind ? ", behind the newest" : ""}` : "Not reported"], ["Repositories", (r.repos ?? []).join(", ")],
+      <FactList rail items={[["Kind", KIND_WORD[r.kind] ?? r.kind], ["Where", r.where ? WHERE_WORD[r.where] ?? r.where : "Not reported"], ["Pool", r.pool ?? ""], ["Version", r.version ? `${r.version}${r.version_behind ? `, behind the newest version any runner here reported${newest ? `, ${newest}` : ""}` : ""}` : "Not reported"], ["Repositories", (r.repos ?? []).join(", ")],
         ["Running now", activity], ["Runs", r.runs_total === undefined ? "" : String(r.runs_total)], ["Note", nameNote(r)], ["Id", <code key="i">{r.id}</code>]]} />
       {th ? <p className="lk-f2 lk-sm">A runner reports itself when a run starts and every minute while it works. Live: heard in the last {mins(th.live_s)}. Quiet: heard within {mins(th.gone_s)}. Gone: older. Loki forgets a gone pod, container or CI runner by itself, unless its key was trusted or revoked; a gone machine stays until the owner forgets it. A later report brings a runner back.</p> : null}
       {canForget(r, owner) ? <div className="lk-acts"><Button kind="harm" busy={busy} onClick={() => setForget(true)}>Forget this runner</Button></div> : r.state === "gone" ? <NotAllowed>Only the owner of this Hub can forget a runner, and only one that reported itself.</NotAllowed> : null}
@@ -185,6 +188,22 @@ export function StopEverything({ onClose, onDone, scope }: { onClose: () => void
   );
 }
 
+/** The receipt keys runners reported, read only; trusting and revoking are not done here. Drawn for the owner, who alone may read them. */
+function RunnerKeys({ keys }: { keys: readonly RunnerKeyRow[] }) {
+  const cols: Column<RunnerKeyRow>[] = [
+    { key: "name", label: "Runner", cell: (k) => <b className="lk-name lk-cut">{k.name}</b> },
+    { key: "kid", label: "Key id", cell: (k) => <code className="lk-long">{k.kid}</code> },
+    { key: "state", label: "State", w: 110, cell: (k) => k.state },
+    { key: "at", label: "Since", w: 120, cell: (k) => (k.state_at ? <Time at={k.state_at} /> : "Not recorded") },
+  ];
+  return (
+    <section className="lk-sect" aria-label="Runner signing keys">
+      <h2>Runner signing keys</h2>
+      <DataTable label="Runner signing keys" columns={cols} rows={[...keys]} rowId={(k) => k.id} flush wrap summary={(k) => ({ title: k.name, facts: `Key ${k.kid} · ${k.state}${k.state_at ? ` since ${day(k.state_at)}` : ""}` })} />
+    </section>
+  );
+}
+
 export interface RunnersViewProps { d: RunnersData; origin: string | null; owner?: boolean; busy?: boolean; onForget?: (id: string) => void; query?: Readonly<Record<string, string>>; onQuery?: (q: Record<string, string | null>) => void; stops?: StopView[]; stopBusy?: boolean; onLift?: (id: string) => void; onRetry?: (stop: StopView) => void; onStopped?: () => void; onReload?: () => void; /** drawn as a part of another page, under that page's own title */ under?: boolean; /** the signed-in person's organisation, when there is one */ org?: { id: string; name: string } }
 /** The page, pure in its props. origin is this page's own address, the value LOKI_CONTROL_URL takes; null when it cannot be read. */
 export function RunnersView({ d, origin, owner = true, busy = false, onForget = () => {}, query = {}, onQuery = () => {}, stops = [], stopBusy = false, onLift = () => {}, onRetry, onStopped, onReload, under = false, org }: RunnersViewProps) {
@@ -192,13 +211,14 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
   const [stopping, setStopping] = useState<{ kind: "all" } | { kind: "org"; target: string; name: string } | null>(null);
   const stopAllowed = stopping?.kind === "all" ? owner : stopping?.kind === "org" && stopping.target === org?.id;
   const rows = d.rows ?? [], th = d.thresholds, one = rows.find((r) => r.id === open) ?? null;
+  const c = d.counts, total = !c ? 0 : query.state ? c[query.state as Runner["state"]] ?? 0 : c.live + c.quiet + (query.include_gone === "1" ? c.gone : 0);
   const filtered = Object.keys(query).some((k) => ["state", "repo", "where", "pool", "version", "q"].includes(k) && query[k]);
   const cols: Column<Runner>[] = [
     { key: "name", label: "Runner", cell: (r) => <span className="lk-line"><Tip text={r.id}><b className="lk-name lk-cut">{r.name}</b></Tip>{nameNote(r) ? <span className="lk-f3 lk-cut">{nameNote(r)}</span> : null}</span> },
     { key: "state", label: "State", w: 160, cell: (r) => stateWord(r) },
     { key: "where", label: "Where", from: 1280, w: 110, cell: (r) => (r.where ? WHERE_WORD[r.where] ?? r.where : <span className="lk-f3">Not reported</span>) },
     { key: "pool", label: "Pool", from: 1280, w: 120, cell: (r) => r.pool ?? "" },
-    { key: "version", label: "Version", from: 1400, w: 110, cell: (r) => (r.version ? <span>{r.version}{r.version_behind ? <span className="lk-f3"> behind</span> : null}</span> : <span className="lk-f3">Not reported</span>) },
+    { key: "version", label: "Version", from: 1400, w: 110, cell: (r) => (r.version ? <span>{r.version}{r.version_behind ? <span className="lk-f3"> behind{d.newest ? ` ${d.newest}` : ""}</span> : null}</span> : <span className="lk-f3">Not reported</span>) },
     { key: "now", label: "Running now", w: 120, num: true, cell: (r) => r.running },
     { key: "runs", label: "Runs", from: 1400, w: 90, num: true, cell: (r) => r.runs_total ?? "" },
     { key: "seen", label: "Last seen", w: 130, num: true, cell: (r) => seen(r) },
@@ -223,6 +243,12 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
       {under ? <div className="lk-list-head"><h2>Runners</h2>{facts}<span className="lk-grow" />{acts}</div> : <PageHead title="Runners" facts={facts} actions={acts} />}
       <StopNotes stops={stops} busy={stopBusy} onLift={onLift} onRetry={onRetry}
         canAct={(s) => owner || (!!org && (s.kind === "org" ? s.target === org.id : s.kind !== "all" && s.org_id === org.id))} />
+      {d.queue ? (
+        <p role="status">
+          Work queue: {d.queue.queued} queued, {d.queue.leased} leased{d.queue.halted ? ", halted: nothing more is handed out" : ""}.
+          {d.queue.queued > 0 && d.queue.live === 0 ? " Work is waiting with no live runner." : ""}
+        </p>
+      ) : null}
       {d.rows ? (
         <FilterBar search={{ value: query.q ?? "", onChange: (v) => onQuery({ ...query, q: v || null, open: null }), placeholder: "Search in list" }}
           filters={specs.map((s) => ({ ...s, value: query[s.key] ? [query[s.key]!] : [], onChange: set(s.key) }))}
@@ -230,15 +256,17 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
             {(d.hiddenGone ?? 0) > 0 || query.include_gone === "1" ? <Button kind={query.include_gone === "1" ? "quiet" : "plain"} active={query.include_gone === "1"} onClick={() => onQuery({ ...query, include_gone: query.include_gone === "1" ? null : "1" })}>{query.include_gone === "1" ? "Hide gone" : `Show gone (${d.hiddenGone})`}</Button> : null}</>} />
       ) : null}
       {body}
+      {d.rows && total > d.rows.length ? <p className="lk-f2" role="status">Showing {d.rows.length} of {total} runners. Narrow the list with a filter.</p> : null}
+      {owner && d.keys?.length ? <RunnerKeys keys={d.keys} /> : null}
       {d.fleet ? (
         <section className="lk-sect" aria-label="Projects on this machine">
           <h2>Projects on the machine that serves this page</h2>
-          <FactList items={[["Projects", `${d.fleet.total_runs}${d.fleet.every_run ? `, ${d.fleet.every_run} run${d.fleet.every_run === 1 ? "" : "s"} in all` : ""}`], ["Running now", String(d.runningNow ?? d.fleet.running_runs)], ["Measured spend", d.fleet.total_cost_usd !== null ? <><Money usd={d.fleet.total_cost_usd} />{d.fleet.total_cost_partial ? " (some runs have no measured cost)" : ""}</> : "Not measured"]]} />
+          <FactList items={[["Projects", `${d.fleet.total_runs}${d.fleet.every_run ? `, ${d.fleet.every_run} run${d.fleet.every_run === 1 ? "" : "s"} in all` : ""}`], ["Running now", String(d.runningNow ?? d.fleet.running_runs)], ["Measured spend, all time, this machine only", d.fleet.total_cost_usd !== null ? <><Money usd={d.fleet.total_cost_usd} />{d.fleet.total_cost_partial ? " (some runs have no measured cost)" : ""}</> : "Not measured"]]} />
           <p className="lk-f2 lk-sm">From that machine's own Loki project registry, counting only folders that still exist and are not temporary.{d.fleet.skipped_folders ? ` ${d.fleet.skipped_folders} registered folder${d.fleet.skipped_folders === 1 ? " is" : "s are"} gone or temporary and not counted.` : ""}</p>
         </section>
       ) : null}
       {open === "add" ? <AddPanel origin={origin} onClose={() => onQuery({ ...query, open: null })} /> : null}
-      {one ? <RunnerPanel key={one.id} r={one} owner={owner} busy={busy} th={th} onForget={() => onForget(one.id)} onClose={() => onQuery({ ...query, open: null })} /> : null}
+      {one ? <RunnerPanel key={one.id} r={one} owner={owner} busy={busy} th={th} newest={d.newest} onForget={() => onForget(one.id)} onClose={() => onQuery({ ...query, open: null })} /> : null}
       {stopping && stopAllowed ? <StopEverything key={stopping.kind === "org" ? stopping.target : "all"} scope={stopping.kind === "org" ? stopping : undefined} onClose={() => setStopping(null)} onDone={onStopped} /> : null}
       {stopping && !stopAllowed ? <Note tone="bad">Stop authority changed. Review your current runner scope before opening a new stop. <Button small kind="plain" onClick={() => setStopping(null)}>Dismiss</Button></Note> : null}
     </>
@@ -255,12 +283,24 @@ export function Runners({ tick = 0, under = false, org }: { tick?: number; under
     let alive = true;
     const put = (p: Partial<RunnersData>): void => { if (alive) setD((o) => ({ ...o, ...p })); };
     const { group: _g, open: _o, ...server } = query; // group is drawn here, never asked of the server; open is the panel
-    getRunners(server).then((r) => put({ rows: r.runners, thresholds: r.thresholds, err: null, missing: false, hiddenGone: r.hidden_gone ?? 0 }))
+    getRunners(server).then((r) => put({ rows: r.runners, thresholds: r.thresholds, err: null, missing: false, hiddenGone: r.hidden_gone ?? 0, counts: r.counts, newest: r.newest_version ?? null }))
       .catch((e: unknown) => put({ rows: null, err: (e as Error).message, missing: notServed(e) }));
     getFleetSummary().then((f) => put({ fleet: typeof f.total_runs === "number" && (f.total_runs > 0 || (f.skipped_folders ?? 0) > 0) ? f : null })).catch(() => put({ fleet: null }));
     getWork({ limit: 1 }).then((w) => put({ runningNow: w.counts.running })).catch(() => put({ runningNow: null })); // the Running list's own count
+    // a sign-in that may not read the queue, or a Hub with no queue, shows no line
+    getQueueStats().then(async (s) => {
+      const queued = s.queued ?? s.states?.queued ?? 0, leased = s.leased ?? s.states?.leased ?? 0;
+      const live = queued > 0 ? await getRunners().then((r) => r.counts?.live ?? null, () => null) : null;
+      put({ queue: { queued, leased, halted: s.halted === true, live } });
+    }).catch(() => put({ queue: null }));
     return () => { alive = false; };
   }, [tick, again, qkey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    let alive = true;
+    if (!owner) return;
+    getRunnerKeys().then((k) => { if (alive) setD((o) => ({ ...o, keys: k.keys })); }, () => { if (alive) setD((o) => ({ ...o, keys: [] })); });
+    return () => { alive = false; };
+  }, [owner, tick, again]);
   let origin: string | null = null;
   try { origin = globalThis.location?.origin && globalThis.location.origin !== "null" ? globalThis.location.origin : null; } catch { origin = null; }
   const then = (f: () => Promise<unknown>, said: string): void => void run(async () => { await f(); setAgain((n) => n + 1); return said; });

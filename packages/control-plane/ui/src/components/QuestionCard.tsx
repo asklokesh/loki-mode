@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { getAnswers, HttpError, postAnswer, resumeRun, type PlainHold, type QuestionCard as Card, type RunAnswer, type RunAnswers } from "../api";
 import { getIssueAnswer, type IssueAnswer } from "../lib/backlog";
+import { useDraft } from "../lib/started";
 import { pulse } from "../lib/pulse";
 import { actionFailure } from "../lib/data";
 import { useLive, useTouch } from "../lib/touch";
@@ -61,6 +62,8 @@ export function Answers({ said, off, readOnly, onChoose }: { said: RunAnswers; o
 }
 const ASK_AGAIN_MS = 5000;
 
+/** A short mark of a question's words, for a Hub that sends no revision. */
+const markOf = (s: string): string => String([...s].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 7));
 /** What is sent and what is said once it is: a run's question goes to the run, and the run starts again (the route chat answers on too). */
 type Send = (answer: string | { decide: true }) => Promise<{ t: string; bad: boolean; stays?: boolean }>;
 const answerRun = async (source: string, run: string, answer: string | { decide: true } | { choose: number; candidates: number[] }, revision?: string): ReturnType<Send> => {
@@ -78,7 +81,13 @@ export function QuestionCard(props: Parameters<typeof ScopedQuestionCard>[0]) {
 
 function ScopedQuestionCard({ card, source, run, sendTo, onSent }: { card: Card; source: string; run: string; sendTo?: Send; onSent?: () => void }) {
   const field = useId();
-  const [text, setText] = useState("");
+  // the typed words are kept per run, not per wording, so a question that changes under them does not throw them away
+  const name = run ? `${source}/${run}` : card.summary;
+  const [text, setDraftText, forgetText] = useDraft(`answer.${name}`);
+  const [wroteFor, setWroteFor] = useDraft(`answered.${name}`);
+  const asking = card.revision ?? markOf(card.summary);
+  const changed = !!text && !!wroteFor && wroteFor !== asking;
+  const setText = (t: string): void => { setDraftText(t); setWroteFor(t ? asking : ""); };
   const [own, setOwn] = useState(card.choices.length === 0);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
@@ -102,7 +111,7 @@ function ScopedQuestionCard({ card, source, run, sendTo, onSent }: { card: Card;
   const issue = ofRun && onIssue?.of === key ? onIssue : null;
   const https = (u: string | null): string | undefined => (u?.startsWith("https://") ? u : undefined);
   useEffect(() => { if (ofRun && asked) void readAnswers().catch(() => undefined); }, [ofRun, readAnswers, asked]);
-  useEffect(() => { setText(""); setOwn(card.choices.length === 0); setSent(false); setBusy(false); setMsg(null); }, [key, card.choices.length]);
+  useEffect(() => { setOwn(card.choices.length === 0); setSent(false); setBusy(false); setMsg(null); }, [key, card.choices.length]);
   useEffect(() => { if (msg) status.current?.focus(); }, [msg]);
   const send = async (answer: string | { decide: true } | { choose: number; candidates: number[] }): Promise<void> => {
     if (sending.current || card.can_answer === false || msg?.reload) return;
@@ -110,6 +119,7 @@ function ScopedQuestionCard({ card, source, run, sendTo, onSent }: { card: Card;
     setBusy(true);
     try {
       const taken = sendTo && (typeof answer === "string" || "decide" in answer) ? await sendTo(answer) : await answerRun(source, run, answer, card.revision);
+      forgetText();
       if (shown.current !== key) return;
       setSent(true);
       setMsg(taken);
@@ -140,8 +150,9 @@ function ScopedQuestionCard({ card, source, run, sendTo, onSent }: { card: Card;
         </div>
       ) : null}
       {writing && card.decidable ? <p className="lk-help">Loki picks the safest option from the issue and the project, and tells you what it chose.</p> : null}
-      {!writing ? null : own ? (
+      {!writing ? null : own || text ? (
         <>
+          {changed ? <p className="lk-note" role="status">The question changed since you wrote this. Your words are kept here and were not sent. Read the question above before you send them.</p> : null}
           <TextArea label="Your answer" value={text} disabled={off} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two" />
           <div><Button kind="main" disabled={off || !text.trim()} onClick={() => void send(text.trim())}>Send the answer</Button></div>
         </>

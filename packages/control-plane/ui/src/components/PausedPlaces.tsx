@@ -2,7 +2,7 @@
 // (GET /v1/runs/:source/:run/safety) for the repository; the list is the caller's when it holds it from the server's need. Draws nothing when none was refused.
 import { useEffect, useState } from "react";
 import { getRunSafety, HttpError, type RunSafety } from "../api";
-import { RefusedHosts, useHostGrants } from "./Safety";
+import { Cut, RefusedHosts, useHostGrants } from "./Safety";
 import { Note } from "./Status";
 import { Button } from "./Controls";
 
@@ -27,10 +27,12 @@ function PlacesForRun({ source, run, places, reload }: { source: string; run: st
   if (!read.paused) return <p className="lk-f3 lk-sm">This run’s latest safety record does not show an active pause.</p>;
   const asked = places?.length ? new Set(places.map((host) => host.toLowerCase())) : null;
   const list = read.network.refused.filter((r) => !asked || asked.has(r.host.toLowerCase()));
-  if (!list.length) return <Note>No blocked hosts were confirmed for this pause. Refresh the run before granting access.</Note>;
+  const cut = <Cut shown={read.network.refused.length} total={read.network.refused_total} />;
+  if (!list.length) return <><Note>No blocked hosts were confirmed for this pause. Refresh the run before granting access.</Note>{cut}</>;
   return (
     <>
       <Note icon="lock">Hosts blocked for this pause{read.repo ? <> in <b className="lk-long">{read.repo}</b></> : null}.</Note>
+      {cut}
       {read.repo && grants.rows === null ? <><ul className="lk-text">{list.map(({ host }) => <li key={host}><code className="lk-long">{host}</code></li>)}</ul>
         {grants.error ? <Note tone="bad">Current allowances could not be read. <Button small onClick={reload}>Refresh run safety</Button></Note> : <p role="status">Reading current allowances.</p>}
       </> : <RefusedHosts source={source} run={run} repo={read.repo} rows={list} then="go_on" grants={grants.rows} onDone={reload} />}

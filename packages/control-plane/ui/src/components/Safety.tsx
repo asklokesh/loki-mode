@@ -15,17 +15,23 @@ const COUNT_WORDS: [keyof NonNullable<RunSafety["watch"][number]["counts"]>, str
 export function safetySentence(x: RunSafety): string {
   const n = x.agents.length, sessions = `${n} session${s(n)}`;
   if (x.network.source === "none") return `${n === 0 ? "No session was recorded" : sessions}; this run's network was not recorded, so what it reached is not known.`;
-  const hosts = x.network.reached.length, refusedTimes = x.network.refused.reduce((a, r) => a + r.count, 0);
+  const hosts = x.network.reached_total ?? x.network.reached.length, refused = x.network.refused_total ?? x.network.refused.length;
+  const refusedTimes = x.network.refused_requests ?? x.network.refused.reduce((a, r) => a + r.count, 0);
   const reached = `${sessions} reached ${hosts} host${s(hosts)}`;
-  if (x.network.refused.length === 0) return `${reached}; nothing was refused.`;
-  const one = x.network.refused.length === 1;
-  return `${reached}; ${one ? "1 host was" : `${x.network.refused.length} hosts were`} refused ${refusedTimes} time${s(refusedTimes)}.`;
+  if (refused === 0) return `${reached}; nothing was refused.`;
+  return `${reached}; ${refused === 1 ? "1 host was" : `${refused} hosts were`} refused ${refusedTimes} time${s(refusedTimes)}.`;
 }
 
-function Hosts({ title, rows, bytes }: { title: string; rows: { host: string; count: number; bytes?: number }[]; bytes?: boolean }) {
+/** Said when the Hub sent only the busiest of the hosts. */
+export function Cut({ shown, total }: { shown: number; total: number | undefined }) {
+  return total !== undefined && total > shown ? <p className="lk-f3 lk-sm">Showing {shown} of {total} hosts, those with the most requests.</p> : null;
+}
+
+function Hosts({ title, rows, total, bytes }: { title: string; rows: { host: string; count: number; bytes?: number }[]; total?: number; bytes?: boolean }) {
   return (
     <div className="lk-sect">
       <h2 className="lk-h2">{title}</h2>
+      <Cut shown={rows.length} total={total} />
       {rows.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : (
         <ul className="lk-text">{rows.map((r) => <li key={r.host}><span className="lk-mono">{r.host}</span>: {r.count} request{s(r.count)}{bytes ? `, ${r.bytes ?? 0} bytes` : ""}</li>)}</ul>
       )}
@@ -134,7 +140,7 @@ export function RefusedHosts({ source, run, repo, rows, then, grants, onDone, ma
 /** What is allowed for the repository: the live rows with "Take back", then the newest five that ended or were taken back. */
 export function AllowedRows({ rows, onDone, now = Date.now(), mayGrant = true }: { rows: Grant[]; onDone: () => void; now?: number; mayGrant?: boolean }) {
   const { busy, said, act } = useAct(onDone);
-  const live = rows.filter((g) => liveGrant(g, now)), over = rows.filter((g) => !liveGrant(g, now)).slice(0, 5);
+  const live = rows.filter((g) => liveGrant(g, now)), ended = rows.filter((g) => !liveGrant(g, now)), over = ended.slice(0, 5);
   const words = (g: Grant) => <><span className="lk-mono lk-long">{g.targets[0]}</span>, until {day(g.until)}, allowed by {g.given_by}: <span className="lk-long">{g.why ?? "no reason kept"}</span></>;
   const back = (id: string): void => void act(async () => {
     await sendJson("POST", `/v1/grants/${encodeURIComponent(id)}/take-back`, {});
@@ -149,6 +155,7 @@ export function AllowedRows({ rows, onDone, now = Date.now(), mayGrant = true }:
           {over.map((g) => <li key={g.id} className="lk-f3">{words(g)} ({g.taken_back_at ? "taken back" : "ended"})</li>)}
         </ul>
       )}
+      {ended.length > over.length ? <p className="lk-f3 lk-sm">Showing {over.length} of {ended.length} that ended or were taken back.</p> : null}
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
     </div>
   );
@@ -229,9 +236,10 @@ export function SafetyView({ x, error, source, run, onChanged, mayGrant = true, 
         </div>
         {none ? <div className="lk-sect"><h2 className="lk-h2">Network</h2><p className="lk-text">The network of this run was not recorded, because its sessions ran as plain processes. What they reached is not known.</p></div> : (
           <>
-            <Hosts title="Hosts reached" rows={x.network.reached} bytes />
+            <Hosts title="Hosts reached" rows={x.network.reached} total={x.network.reached_total} bytes />
             <div className="lk-sect">
               <h2 className="lk-h2">Hosts refused</h2>
+              <Cut shown={x.network.refused.length} total={x.network.refused_total} />
               {x.network.refused.length === 0 ? <p className="lk-f3 lk-sm">None.</p> : <RefusedHosts source={source} run={run} repo={x.repo} rows={x.network.refused} then={x.paused ? "go_on" : x.again ? "again" : null} grants={grants.rows} onDone={onChanged} mayGrant={mayGrant && grants.rows !== null} />}
             </div>
             {!x.repo ? null : grants.rows ? <AllowedRows rows={grants.rows} onDone={onChanged} mayGrant={mayGrant} /> : grants.error ? <ErrorNote title="Could not read what is allowed for this repository" what={grants.error} action={<Button onClick={onChanged}>Read again</Button>} /> : <Loading what="Reading what is allowed for this repository" />}

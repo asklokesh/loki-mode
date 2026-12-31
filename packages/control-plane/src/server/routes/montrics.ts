@@ -21,7 +21,8 @@ import { actions, events, looks, montricsSettings, orgs, runs, scorecards, teamR
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { actorLabel } from "../actor.ts";
 import { audit, recordAction } from "../audit.ts";
-import { currentActor, viewOf } from "../auth.ts";
+import { askedView, currentActor, viewOf } from "../auth.ts";
+import { ACCEPTED_COST, acceptedCost } from "./cost_ledger.ts";
 import { address, deliveryBaseline, factsOf, ruleFor, removedRuns, type MontricsFacts } from "../montrics_facts.ts";
 import { lastCheck } from "./drift.ts";
 import { runFileOf } from "../repos.ts";
@@ -559,7 +560,26 @@ const cell = (v: string | number | boolean | null): string => {
   return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
 };
 const ROW_COLUMNS: readonly (keyof Row)[] = ["kind", "id", "title", "org", "repo", "result", "tries", "n", "usd", "priced", "at", "source_id", "run_id", "trace_id", "pr_url", "ms"];
-const rowsCsv = (rows: readonly Row[]): string => [ROW_COLUMNS.join(","), ...rows.map((r) => ROW_COLUMNS.map((k) => cell(r[k] as string | number | boolean | null)).join(","))].join("\n") + "\n";
+type Extra = readonly (readonly [string, string])[];
+const rowsCsv = (rows: readonly Row[], more: Extra): string => [[...ROW_COLUMNS, ...more.map(([k]) => k)].join(","), ...rows.map((r) => [...ROW_COLUMNS.map((k) => cell(r[k] as string | number | boolean | null)), ...more.map(([, v]) => cell(v))].join(","))].join("\n") + "\n";
+/** A value that goes into a CSV column of its own: a leading = + - or @ is defused as in cell(). */
+const defused = (v: string): string => (/^[=+\-@\t\r]/.test(v) ? `'${v}` : v);
+const scopeName = (a: Asked, k: keyof Scope, v: string): string => (k === "org" ? a.f.names?.orgs[v] : k === "team" ? a.f.names?.teams[v] : undefined) ?? v;
+/** The scope and the read time as columns of a CSV. An empty scope column: not narrowed by it, everything the caller may see. */
+const csvScope = (a: Asked, keys: readonly (keyof Scope)[]): [string, string][] => [...keys.map((k): [string, string] => [`scope_${k}`, a.scope[k] ? defused(scopeName(a, k, a.scope[k]!)) : ""]), ["read_at", a.f.read_at.runs]];
+const SCOPE_WORDS: readonly (readonly [keyof Scope, string])[] = [["org", "organisation"], ["team", "team"], ["repo", "repository"], ["goal", "goal"], ["model", "model"], ["person", "person"], ["cause", "cause"], ["wait", "waiting on"]];
+/** The scope of a list of rows, in words. */
+const scopeWords = (a: Asked): string => SCOPE_WORDS.flatMap(([k, word]) => (a.scope[k] ? [`${word} ${scopeName(a, k, a.scope[k]!)}`] : [])).join(", ") || "all work you can see";
+/** The tries behind "Cost per accepted change", for the caller GET /v1/montrics/accepted-cost answers and no other: a person held to repositories is refused there
+ *  (auth.ts), so here too, and the view is that route's own. */
+function acceptedFor(db: Db, c: Context, a: Asked): ReturnType<typeof acceptedCost> | Response {
+  const who = currentActor();
+  if (who && who.kind !== "owner" && who.repos !== null) return c.json({ error: "this is for people who see the whole organisation; you are held to some of its repositories", code: "whole_organisation" }, 403);
+  const { model, person, cause, wait, org, team, repo, goal } = a.scope;
+  if (model || person || cause || wait) return err(c, 400, "cost per accepted change is narrowed by organisation, team, repository or goal only", "bad_filter");
+  const asked = askedView(c, db);
+  return asked instanceof Response ? asked : acceptedCost(db, asked.view, { org, team, repo, goal, ...a.p });
+}
 const recordResult = (r: Row): Row => r.kind === "deploy" && r.result === "live" ? { ...r, result: "accepted" } : r;
 
 export function mount(ctx: RouteCtx): void {
@@ -602,9 +622,14 @@ export function mount(ctx: RouteCtx): void {
         ? deploymentFigure(fig, coverage) : fig;
     });
     const held = coverage?.unclassified;
-    const unclassified = held ? ["unclassified_change_activity", "Unclassified Change reports", held.count,
-      "Excluded from deployment and recovery counts", held.first_at, held.last_at, unclassifiedReason].map(cell).join(",") + "\n" : "";
-    return csv(c, csvOf(figures, a.p) + unclassified);
+    const more = csvScope(a, ["org", "team", "repo", "goal", "model", "person"]);
+    const line = (values: (string | number | null)[]): string => [...values, ...more.map(([, v]) => v)].map(cell).join(",") + "\n";
+    const unclassified = held ? line(["unclassified_change_activity", "Unclassified Change reports", held.count,
+      "Excluded from deployment and recovery counts", held.first_at, held.last_at, unclassifiedReason]) : "";
+    const got = acceptedFor(db, c, a);
+    const per = got instanceof Response ? "" : line([ACCEPTED_COST.id, ACCEPTED_COST.name, got.summary.per_accepted_usd,
+      !got.summary.accepted ? "No accepted changes" : got.summary.per_accepted_usd === null ? "Full cost unavailable" : usdText(got.summary.per_accepted_usd), a.p.from, a.p.to, ACCEPTED_COST.rule]);
+    return csv(c, csvOf(figures, a.p, more) + per + unclassified);
   });
   app.get("/v1/montrics/split", (c) => {
     const by = c.req.query("by") ?? "repo";
@@ -623,12 +648,19 @@ export function mount(ctx: RouteCtx): void {
     return c.json(kind ? { ...answer, rows: answer.rows.filter((r) => kindName(r.kind) === kindName(kind)) } : answer);
   });
   app.get("/v1/montrics/rows", (c) => {
-    const id = measureOf(c);
+    const accepted = c.req.query("measure") === ACCEPTED_COST.id;
+    const id = accepted ? ACCEPTED_COST.id : measureOf(c);
     if (id instanceof Response) return id;
     const a = ask(ctx, c);
     if (a instanceof Response) return a;
     const from = Math.max(Number.parseInt(c.req.query("cursor") ?? "0", 10) || 0, 0);
-    const all = rowsOf(id, a.f, a.scope, a.p);
+    let all: Row[];
+    if (id === ACCEPTED_COST.id) {
+      const got = acceptedFor(db, c, a);
+      if (got instanceof Response) return got;
+      all = got.rows;
+    } else all = rowsOf(id, a.f, a.scope, a.p);
+    const about = id === ACCEPTED_COST.id ? { ...ACCEPTED_COST, now: false } : MEASURES[id];
     const page = all.slice(from, from + ROWS_PAGE).map(raw => {
       const r = recordResult(raw);
       if (r.kind !== "deploy" || !r.repo || !/^ship-\d{8}T\d{6}Z-[0-9a-f]{6}$/.test(r.id)) return r;
@@ -637,13 +669,23 @@ export function mount(ctx: RouteCtx): void {
       return ends.length === 1 && environment && ["preview", "staging", "production"].includes(environment)
         ? { ...r, deployment: { repo: `github.com/${r.repo}`, environment, id: r.id } } : r;
     });
-    return c.json({ measure: id, name: MEASURES[id].name, say: MEASURES[id].say, total: all.length, rows: page, next_cursor: from + ROWS_PAGE < all.length ? String(from + ROWS_PAGE) : null });
+    return c.json({ measure: id, name: about.name, say: about.say, shown: { from: a.p.from, to: a.p.to, now: about.now, scope: scopeWords(a) }, read_at: a.f.read_at.runs, total: all.length, rows: page, next_cursor: from + ROWS_PAGE < all.length ? String(from + ROWS_PAGE) : null });
   });
   app.get("/v1/montrics/rows.csv", (c) => {
-    const id = measureOf(c);
+    const accepted = c.req.query("measure") === ACCEPTED_COST.id;
+    const id = accepted ? ACCEPTED_COST.id : measureOf(c);
     if (id instanceof Response) return id;
     const a = ask(ctx, c);
-    return a instanceof Response ? a : csv(c, rowsCsv(rowsOf(id, a.f, a.scope, a.p).map(recordResult)));
+    if (a instanceof Response) return a;
+    let all: Row[];
+    if (id === ACCEPTED_COST.id) {
+      const got = acceptedFor(db, c, a);
+      if (got instanceof Response) return got;
+      all = got.rows;
+    } else all = rowsOf(id, a.f, a.scope, a.p);
+    const about = id === ACCEPTED_COST.id ? { ...ACCEPTED_COST, now: false } : MEASURES[id];
+    // a number counted now has no period
+    return csv(c, rowsCsv(all.map(recordResult), [["measure", id], ["period_from", about.now ? "" : a.p.from], ["period_to", about.now ? "" : a.p.to], ...csvScope(a, ["org", "team", "repo", "goal", "model", "person", "cause", "wait"]), ["definition", about.rule]]));
   });
   app.put("/v1/montrics/settings", async (c) => {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return err(c, 400, "a JSON object is required", "bad_body");
