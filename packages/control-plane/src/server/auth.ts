@@ -10,7 +10,6 @@ import type { Db } from "../db/migrate.ts";
 import { hubTokenFile } from "../../../../loki-ts/src/util/credential_env.ts";
 import { actorStore, currentActor, type Actor } from "./actor.ts";
 import { audit, recordAction } from "./audit.ts";
-import { AUDIT_ROUTE_SCOPES } from "./rights/audit.ts";
 import { agentActorOf, isAgentActor } from "./agent_actor.ts";
 import { companyOrgs, covers, type View } from "../db/company.ts";
 import { apiTokens, hubBrowsers, identities, queueItems, runs, users } from "../db/schema.ts";
@@ -99,7 +98,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/runs/:source/:run/why", "runs:read"], ["POST", "/v1/runs/:source/:run/mark", "work:start"], // why a run was held and a person's mark on it (routes/improve.ts)
   ["GET", "/v1/runs/:source/:run/events", "runs:read"],
   ["GET", "/v1/runs/:source/:run/card", "runs:read"],
-  ["GET", "/v1/runs/:source/:run/receipt", "runs:read"], ["POST", "/v1/runs/:source/:run/verify", "runs:read"], // held to the hash the run was sealed with (routes/verify.ts)
+  ["GET", "/v1/runs/:source/:run/receipt", "runs:read"], ["GET", "/v1/runs/:source/:run/receipt/key", "runs:read"], ["POST", "/v1/runs/:source/:run/verify", "runs:read"], // held to the hash the run was sealed with (routes/verify.ts)
   ["GET", "/v1/runs/:source/:run/stream", "runs:read"],
   ["POST", "/v1/runs/:source/:run/answer", "runs:write"],
   ["GET", "/v1/runs/:source/:run/answers", "runs:read"],
@@ -191,7 +190,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["DELETE", "/v1/company/members/:user", "org:read"],
   ["PUT", "/v1/org/members/:user/scope", "org:admin"],
   ...(["GET", "POST", "PUT", "PATCH", "DELETE"] as const).map((m) => [m, "/scim/v2/*", "org:provision"] as const), // routes/scim.ts
-  ...AUDIT_ROUTE_SCOPES,
+  ["GET", "/v1/audit/statement", "org:admin"],
   ["GET", "/v1/tenancy", "machine"], // the switch and token counts, for `loki control status` (owner only)
   // this machine, or every organisation at once: owner only until a route is filtered by organisation. The per-run routes here find the run's
   // checkout on this machine by its source id, which an ingesting client chooses, so they stay with the owner.
@@ -383,6 +382,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/programs/assignments/:id/close-planning", "machine"],
   ["POST", "/v1/programs/assignments/:id/planning-closure", "machine"],
   ["GET", "/v1/programs/:id", "machine"],
+  ["GET", "/v1/programs/:id/reach", "machine"], ["GET", "/v1/programs/:id/if-stopped", "machine"],
   ["POST", "/v1/programs/:id/steer", "machine"],
   ["POST", "/v1/programs/:id/answer", "machine"],
   ["POST", "/v1/programs/:id/stop", "machine"],
@@ -401,7 +401,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/wide/:id/stop", "runs:write"],
   ["POST", "/v1/wide/:id/undo", "runs:write"],
   // the production release (routes/ship.ts): this machine's own ship records, so the owner's
-  ["GET", "/v1/ship/history", "machine"],
+  ["GET", "/v1/ship/history", "machine"], ["GET", "/v1/ship/services", "machine"], ["GET", "/v1/ship/affected", "runs:read"],
   ["GET", "/v1/ship/incidents", "runs:read"], ["POST", "/v1/ship/incidents/ack", "runs:write"],
   ["POST", "/v1/ship/incidents/escalate", "runs:write"],
   ["GET", "/v1/ship/look-after", "machine"], ["POST", "/v1/ship/look-after", "machine"],
@@ -439,6 +439,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/playbooks", "runs:read"], ["PUT", "/v1/playbooks", "runs:write"], ["DELETE", "/v1/playbooks/:id", "runs:write"], ["POST", "/v1/playbooks/:id/restore", "runs:write"], ["POST", "/v1/playbooks/:id/run", "work:start"],
   ["PUT", "/v1/holes/imports", "runs:write"], ["GET", "/v1/holes/imported", "runs:read"], ["POST", "/v1/holes/imported/fix", "work:start"], ["POST", "/v1/holes/imported/state", "runs:write"],
   ["GET", "/v1/tools", "org:read"], ["PUT", "/v1/tools", "org:admin"], ["DELETE", "/v1/tools/:id", "org:admin"], ["POST", "/v1/tools/:id/restore", "org:admin"], ["PUT", "/v1/tools/:id/rules", "org:admin"], ["POST", "/v1/tools/:id/test", "org:admin"], ["POST", "/v1/tools/:id/call", "runs:ingest"], ["GET", "/v1/tools/calls", "runs:read"],
+  ["PUT", "/v1/tools/:id/uses", "org:admin"], ["POST", "/v1/tools/read", "runs:ingest"], ["POST", "/v1/tools/:id/sign-in", "org:admin"],
   // a sender proves itself by its signature, never by a token (CHAT_CALL, SIGNAL_CALL and STATION_CALL below): no API token opens these
   ["POST", "/v1/chat/in/:adapter", "machine"], ["POST", "/v1/signals/in/:kind/:id", "machine"], ["POST", "/v1/stations/answer/:ask", "machine"],
   ["POST", "/v1/signals", "queue:enqueue"], ["GET", "/v1/proposals", "runs:read"], ["POST", "/v1/proposals/:id/decide", "work:start"],
@@ -452,6 +453,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/signals/sources", "org:read"], ["PUT", "/v1/signals/sources", "org:admin"], ["DELETE", "/v1/signals/sources/:id", "org:admin"], ["POST", "/v1/signals/sources/:id/test", "org:admin"],
   ["GET", "/v1/envs", "org:read"], ["GET", "/v1/envs/keep", "runs:ingest"], ["GET", "/v1/envs/of", "org:read"], ["PUT", "/v1/envs", "runs:ingest"], ["PUT", "/v1/envs/used", "runs:write"], ["DELETE", "/v1/envs", "org:admin"], ["GET", "/v1/footprints", "runs:read"],
   ["GET", "/v1/backlog", "runs:read"], ["GET", "/v1/backlog/answers", "runs:read"], ["POST", "/v1/backlog/sort", "org:admin"],
+  ["GET", "/v1/backlog/goal-conflicts", "machine"], ["POST", "/v1/backlog/goal-conflicts/decide", "machine"],
   ["GET", "/v1/preview", "runs:read"], ["PUT", "/v1/preview", "runs:write"], ["PUT", "/v1/preview/points", "runs:write"], ["POST", "/v1/preview/points/:id/decide", "work:start"],
   ["GET", "/v1/estate", "org:read"], ["PUT", "/v1/estate", "runs:write"], ["PUT", "/v1/estate/rules", "org:admin"], ["DELETE", "/v1/estate/rules/:id", "org:admin"],
   ["GET", "/v1/teams/pools", "org:read"], ["PUT", "/v1/teams/pools", "org:admin"], ["DELETE", "/v1/teams/pools", "org:admin"],
@@ -475,6 +477,7 @@ const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, sc
   // #998: a signed-in person asks for what their own organisation knows (routes/knowledge.ts); on a loopback Hub these read this machine for its owner
   ["GET", "/v1/knowledge/connect", "org:admin"], ["GET", "/v1/knowledge/connect/:id", "org:admin"], ["POST", "/v1/knowledge/connect", "org:admin"],
   ["GET", "/v1/knowledge", "org:read"], ["GET", "/v1/knowledge/find", "org:read"], ["GET", "/v1/knowledge/facts", "org:read"], ["GET", "/v1/knowledge/report", "org:read"], ["GET", "/v1/knowledge/drift", "org:read"], ["POST", "/v1/knowledge/mcp", "org:read"],
+  ["POST", "/v1/org/tokens/:id/revoke", "org:admin"],
   // the next ten: each starts work
   ["POST", "/v1/playbooks/:id/run", "work:start"], ["POST", "/v1/holes/imported/fix", "work:start"], ["POST", "/v1/proposals/:id/decide", "work:start"], ["POST", "/v1/book/edits/:id/decide", "work:start"], ["POST", "/v1/a2a", "work:start"], ["POST", "/v1/preview/points/:id/decide", "work:start"], ["POST", "/v1/talk", "work:start"], ["POST", "/v1/looks", "work:start"], ["GET", "/v1/runs/:source/:run/app-proof/run", "runs:read"], ["POST", "/v1/runs/:source/:run/app-proof/run", "work:start"], ["DELETE", "/v1/runs/:source/:run/app-proof/run", "work:start"]];
 const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "queue:enqueue": 3, "org:provision": 3, "runs:write": 4, "work:start": 4, "fleet:stop": 4, "org:admin": 5, machine: 6 };

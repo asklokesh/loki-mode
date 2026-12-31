@@ -3,7 +3,7 @@
 import { CATEGORIES, categoryOf } from "../ship/change.ts";
 import { resolveClaudeModel } from "../util/claude_model.ts";
 import { chooseBuilder, kindAgrees, type KindMatch } from "./choose.ts";
-import { CHANGE_PCT_MIN, DAY_MS, MEASURES, PCT_MIN, pieceAt, STAY_DAYS, sessionRows, unpricedSession } from "./defs.ts";
+import { CHANGE_PCT_MIN, DAY_MS, MEASURES, pieceAt, STAY_DAYS, sessionRows, unpricedSession } from "./defs.ts";
 import { ALL_CHANGES, costPerKept, KEPT_MIN, keptText, RESULT_SAY, type Result } from "./kept.ts";
 import type { Deploy, Facts, Figure, MeasureId, Period, Piece, Row, Scope, Whose } from "./types.ts";
 
@@ -34,7 +34,10 @@ export function scoped(f: Facts, s: Scope): Facts {
     return true;
   };
   const delivered = f.delivered?.filter((d) => same(d.org, s.org) && same(d.repo?.toLowerCase() ?? null, s.repo) && (!(s.model || s.person || s.goal) || (d.piece_id !== null && ids.has(d.piece_id))) && (!s.team || repos.has(d.repo?.toLowerCase() ?? null)));
-  const facts = { ...f, pieces, deploys: f.deploys.filter(keep).map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })), ...(delivered ? { delivered: delivered.map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })) } : {}) };
+  // a link belongs to a repository, not to a model, a person or a goal: under those scopes its counts are not known
+  const linked = (x: { org: string | null; repo: string }): boolean => same(x.org, s.org) && same(x.repo.toLowerCase(), s.repo) && (!s.team || repos.has(x.repo.toLowerCase()));
+  const journey = s.model || s.person || s.goal || !f.journey_repos?.some(linked) ? undefined : f.journey?.filter(linked).map((x) => ({ ...x, repo: x.repo.toLowerCase() }));
+  const facts = { ...f, journey, pieces, deploys: f.deploys.filter(keep).map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })), ...(delivered ? { delivered: delivered.map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })) } : {}) };
   lastScope.set(f, { key, facts });
   return facts;
 }
@@ -127,7 +130,9 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
   const forPeriod = (period: Period): Row[] => id === "sessions" ? sessionRows(sf, period) : m.rows(sf, s, period);
   const rows = forPeriod(p), n = rows.length;
   const base = { id, name: m.name, n, of: null as number | null, rows: address(id), change: null as string | null };
-  if (f.pieces.length === 0 && f.deploys.length === 0 && id !== "person_acts" && id !== "opened_to_live") return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
+  const onLinks = id === "missed_dependencies" || id === "stale_links" || id === "regressions_prevented";
+  if (onLinks && sf.journey === undefined) return { ...base, value: null, text: "Not available", note: "", unmeasured: m.unmeasured };
+  if (!onLinks && f.pieces.length === 0 && f.deploys.length === 0 && id !== "person_acts" && id !== "opened_to_live") return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
   const other = (x: MeasureId): Row[] => MEASURES[x].rows(sf, s, p);
   let value: number | null = n, text = String(n), note = "", unmeasured: string | null = null;
   switch (id) {
@@ -284,7 +289,6 @@ export function split(f: Facts, s: Scope, p: Period, by: "repo" | "team" | "mode
 
 /** The level table: what each model's settled changes did, on the rows split makes, for all changes and per kind of change. */
 export interface LevelRow { model: string; kind: string; settled: number; kept: number; kept_text: string; cost_per_kept: string; cost_per_kept_usd: number | null; enough: boolean; /** settled changes whose build moved up from this model; absent: none */ moved_up?: number }
-export { ALL_CHANGES };
 export const KIND_NOT_KNOWN = "kind not known";
 /** A kind as a person reads it. */
 export const kindName = (kind: string): string => kind.replace("user-interface", "user interface");
@@ -369,4 +373,3 @@ export function csvOf(figs: readonly Figure[], p: Period, more: readonly (readon
   const head = ["measure,name,value,text,from,to,definition", ...more.map(([k]) => k)].join(",");
   return [head, ...figs.map((g) => [g.id, g.name, g.value, g.text, p.from, p.to, MEASURES[g.id].rule, ...more.map(([, v]) => v)].map(cell).join(","))].join("\n") + "\n";
 }
-export { PCT_MIN };

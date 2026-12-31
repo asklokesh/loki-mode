@@ -5,7 +5,7 @@
 import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { authToken, base, deploymentDecisionReceipt, deploymentId, deploymentReview, get, getShipHistory, HttpError, sendJson, type DeployChecks, type NoPlace, type ShipEnvironment, type ShipLine, type ShipProgram, type ShipRepo, type Standing } from "../api";
-import { outcomeUnknown, useAct } from "../lib/data";
+import { actionFailure, outcomeUnknown, useAct } from "../lib/data";
 import { ago, day, safeHttpsHref } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
@@ -269,14 +269,30 @@ type DecisionReceipt = NonNullable<ReturnType<typeof deploymentDecisionReceipt>>
 };
 type OnDecisionReceipt = (receipt: DecisionReceipt) => void;
 
+type Draft = { kind?: "accept" | "rollback" | null; reason?: string; said?: string; until?: string; issue?: string | null; start?: string; port?: string };
+/** Typed words and a refusal outlive the Loading state drawn while Live is read again. Memory only, kept apart by sign-in and Hub. */
+// kept across a re-read only: going anywhere else drops them, as before
+globalThis.addEventListener?.("hashchange", () => drafts.clear());
+const drafts = new Map<string, Draft>();
+const draftKey = (...of: (string | undefined)[]): string => JSON.stringify([base(), authToken(), ...of]);
+const keep = (key: string, value: Draft): void => { drafts.set(key, { ...drafts.get(key), ...value }); };
+
 function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fence, rollbackLabel, controller }: {
   repo: string; target: string; environment: ShipEnvironment; move?: string; onDone: () => void; gitops?: GitOpsDecision;
   fence: DecisionFence; rollbackLabel?: string; controller?: Standing; onReceipt?: OnDecisionReceipt;
 }) {
-  const [kind, setKind] = useState<"accept" | "rollback" | null>(null);
-  const [reason, setReason] = useState("");
+  // the move list's take back is its own form: it must never open with what was typed into the place's
+  const draft = draftKey(repo, target, environment, move, rollbackLabel);
+  // a refusal because the move changed is said beside the move that is there now
+  const place = draftKey(repo, target, environment, undefined, rollbackLabel);
+  const [kept] = useState((): Draft => drafts.get(draft) ?? {});
+  // an accept whose report lapsed while it was away is opened again by the person; the reason stays
+  const [kind, setKind] = useState<"accept" | "rollback" | null>(kept.kind === "accept" && kept.until && Date.now() >= Date.parse(kept.until) ? null : kept.kind ?? null);
+  // the word typed to confirm production is never kept: it is typed again
+  const [reason, setReason] = useState(kept.reason ?? "");
   const [typed, setTyped] = useState("");
-  const [migrationIssue, setMigrationIssue] = useState<string | null>(null);
+  const [migrationIssue, setMigrationIssue] = useState<string | null>(kept.issue ?? null);
+  useEffect(() => { keep(draft, { kind, reason, until: controller?.controller_valid_until }); }, [draft, kind, reason, controller?.controller_valid_until]);
   const heldHeading = useRef<HTMLParagraphElement>(null), controls = useRef<HTMLDivElement>(null), submitted = useRef(false);
   const { busy, said, act } = useAct(onDone), phone = usePhone();
   useEffect(() => {
@@ -287,6 +303,9 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
   const needsName = kind === "rollback" && environment === "production";
   const confirmed = typeof gitops === "object" ? gitops : undefined;
   const canAccept = !controller || controllerFresh(controller);
+  useEffect(() => { if (kind === "accept" && !canAccept) setKind(null); }, [kind, canAccept]);
+  const forget = (): void => { keep(draft, { said: undefined }); drafts.delete(place); };
+  const refused = drafts.get(draft)?.said ?? drafts.get(place)?.said;
   const identity = JSON.stringify([repo, target, environment, move, kind, confirmed?.commit, fence.key,
     controller?.controller_observed_at, controller?.controller_valid_until]);
   const mountedIdentity = useRef<string | null>(null);
@@ -302,6 +321,7 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
       ...(kind === "accept" && confirmed ? { gitops_move: confirmed.move } : {}) };
     const address = location.hash, token = authToken(), hub = base();
     const sameScope = () => location.hash === address && authToken() === token && base() === hub;
+    forget();
     void act(async () => {
       const release = await fence.reserve();
       if (!release) throw new Error("The original decision could not be reserved. Refresh the deployment evidence.");
@@ -322,6 +342,7 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
         if (sameScope() && mountedIdentity.current === identity)
           onReceipt?.({ ...receipt, kind, repo, target, environment, expected_deploy: move });
         release();
+        drafts.delete(draft);
         return receipt.say;
       } catch (e) {
         const migrationHeld = e instanceof HttpError && e.status === 409 && e.code === "migration_unconfirmed";
@@ -331,13 +352,17 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
           deploymentId.test(e.body.result_deploy) && e.body.result_deploy !== move &&
           (e.body.application_hold === "authority_changed" || e.body.application_hold === "application_unhealthy" ||
             e.body.application_hold === "reversal_reconciled");
-        if (applicationHeld) { release(); setKind(null); setReason(""); setTyped(""); }
+        if (applicationHeld) { release(); setKind(null); setReason(""); setTyped(""); keep(draft, { kind: null, reason: "" }); }
         if (e instanceof HttpError && (beforeWrite || (e.status === 409 && ["gitops_changed", "move_changed", "repo_ambiguous"].includes(e.code ?? "")) ||
             [400, 401, 403, 404].includes(e.status))) release();
-        else { setKind(null); setReason(""); setTyped(""); }
-        if ((migrationHeld || beforeWrite || applicationHeld) && sameScope() && mountedIdentity.current === identity) {
-          if (migrationHeld) setMigrationIssue("Ask the database operator to review the original database and signed reversal records before taking another action.");
-          onDone();
+        else { setKind(null); setReason(""); setTyped(""); keep(draft, { kind: null, reason: "" }); }
+        if (sameScope()) {
+          const issue = "Ask the database operator to review the original database and signed reversal records before taking another action.";
+          const moved = e instanceof HttpError && e.code === "move_changed";
+          if (migrationHeld) setMigrationIssue(issue);
+          keep(moved ? place : draft, { said: actionFailure(e), ...(migrationHeld ? { issue } : {}) });
+          // read Live again for a held answer, or when the form that sent this is no longer the one drawn
+          if (migrationHeld || beforeWrite || applicationHeld || mountedIdentity.current !== identity) onDone();
         }
         throw e;
       }
@@ -357,8 +382,8 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
     <div className="lk-sect" data-testid="decide" ref={controls} tabIndex={-1}>
       {/* on a phone the two are stacked, never side by side */}
       <div className={phone ? "lk-field" : "lk-line"}>
-        {!rollbackLabel && canAccept ? <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => setKind(kind === "accept" ? null : "accept")}>Accept this build</Button> : null}
-        <Button kind="harm" aria-expanded={kind === "rollback"} onClick={() => setKind(kind === "rollback" ? null : "rollback")}>{rollbackLabel ?? "Take back"}</Button>
+        {!rollbackLabel && canAccept ? <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => { forget(); setKind(kind === "accept" ? null : "accept"); }}>Accept this build</Button> : null}
+        <Button kind="harm" aria-expanded={kind === "rollback"} onClick={() => { forget(); setKind(kind === "rollback" ? null : "rollback"); }}>{rollbackLabel ?? "Take back"}</Button>
       </div>
       {kind && (kind !== "accept" || canAccept) ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }}>
@@ -366,10 +391,10 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
           {kind === "accept" && confirmed ? <p>Check the applied configuration and serving image in Argo CD or Flux, then include the complete configuration commit in your reason.</p> : null}
           <TextField label="Reason" type="text" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" autoFocus />
           {needsName ? <TextField label={`Type ${environment} to take back`} kind="code" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
-          <div className="lk-line"><Button type="submit" kind={kind === "accept" ? "main" : "harm"} busy={busy} disabled={!ready}>{kind === "accept" ? "Accept" : rollbackLabel ?? `Take back in ${environment}`}</Button><Button onClick={() => setKind(null)}>Cancel</Button></div>
+          <div className="lk-line"><Button type="submit" kind={kind === "accept" ? "main" : "harm"} busy={busy} disabled={!ready}>{kind === "accept" ? "Accept" : rollbackLabel ?? `Take back in ${environment}`}</Button><Button onClick={() => { forget(); setKind(null); }}>Cancel</Button></div>
         </form>
       ) : null}
-      <Told said={said} />
+      <Told said={said ?? (refused ? { t: refused, bad: true } : null)} />
     </div>
   );
 }
@@ -965,12 +990,14 @@ export function SetUpPlace({ repo, name = repoName(repo), onDone }: { repo: stri
   const [p, setP] = useState<Proposal | null>(null), [start, setStart] = useState(""), [port, setPort] = useState(""), [made, setMade] = useState<{ lines: string; sha256: string } | null>(null);
   const [hashError, setHashError] = useState("");
   const read = useAct(), send = useAct(), phone = usePhone(), fixed = !globalThis.crypto?.subtle;
+  const draft = draftKey("place", repo);
   const fill = async (): Promise<void> => {
     const a = await hubGet<PlaceAnswer>(`/v1/ship/place?repo=${encodeURIComponent(repo)}`);
     if (a.has) return onDone(`${name} has a place already.`);
     if (!a.can || !a.proposal) throw new Error(a.why_not ?? "A place cannot be set up for this app from here.");
     JSON.parse(a.proposal.lines);
-    setP(a.proposal); setStart(a.proposal.start); setPort(String(a.proposal.port)); setMade(a.proposal);
+    const typed = drafts.get(draft);
+    setP(a.proposal); setStart(typed?.start ?? a.proposal.start); setPort(typed?.port ?? String(a.proposal.port)); setMade(a.proposal);
   };
   const same = !!p && start.trim() === p.start && port === String(p.port), good = start.trim() !== "" && /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
   const lines = p ? same ? p.lines : good && !fixed ? placeLinesFor(p.lines, start.trim(), Number(port)) : "" : "";
@@ -990,10 +1017,10 @@ export function SetUpPlace({ repo, name = repoName(repo), onDone }: { repo: stri
     void send.act(async () => {
       try {
         const r = await sendJson<{ say: string }>("POST", "/v1/ship/place", { repo, start: start.trim(), port: Number(port), shown: made.sha256 });
-        setP(null); onDone(r.say);
+        drafts.delete(draft); setP(null); onDone(r.say);
         return "";
       } catch (e) {
-        if (e instanceof HttpError && e.code === "changed") await fill();
+        if (e instanceof HttpError && e.code === "changed") { drafts.delete(draft); await fill(); }
         // a lost reply may have written the policy: the form closes, so another yes starts from a fresh read
         else if (outcomeUnknown(e)) setP(null);
         throw e;
@@ -1003,7 +1030,7 @@ export function SetUpPlace({ repo, name = repoName(repo), onDone }: { repo: stri
   return (
     <div data-testid="set-up-place">
       <div className={phone ? "lk-field" : "lk-line"}><Button full={phone} busy={read.busy} aria-expanded={!!p} onClick={() => (p ? setP(null) : void read.act(async () => { await fill(); return ""; }))}>Set up a place on this computer</Button></div>
-      {p ? <PlacePanel repo={name} start={start} port={port} lines={lines} found={p.start !== ""} fixed={fixed} busy={send.busy} ready={ready} onStart={setStart} onPort={setPort} onYes={yes} onClose={() => setP(null)} /> : null}
+      {p ? <PlacePanel repo={name} start={start} port={port} lines={lines} found={p.start !== ""} fixed={fixed} busy={send.busy} ready={ready} onStart={(v) => { setStart(v); keep(draft, { start: v }); }} onPort={(v) => { setPort(v); keep(draft, { port: v }); }} onYes={yes} onClose={() => { drafts.delete(draft); setP(null); }} /> : null}
       {hashError ? <Note tone="bad">{hashError}</Note> : null}
       <Told said={read.said?.bad ? read.said : null} />
       <Told said={send.said?.bad ? send.said : null} />
@@ -1160,8 +1187,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
 }
 const only = (repos: readonly ShipRepo[]): string => (repos.length === 1 ? `, ${nameOf(repos[0]!)}` : "");
 
-/** back: the list or item that sent the person here, kept by App.tsx. */
-export function Deploys({ back }: { back?: { href: string; label: string } } = {}) {
+export function Deploys() {
   const route = useRoute();
   const [again, setAgain] = useState(0);
   const pageHeading = useRef<HTMLDivElement>(null);
@@ -1224,7 +1250,6 @@ export function Deploys({ back }: { back?: { href: string; label: string } } = {
     {acknowledged.waits ? <p>Review the recorded rollback and confirm the serving revision before taking another action.</p> : null}
     {resultHref ? <Button href={resultHref}>Review the recorded {acknowledged.kind === "rollback" ? "rollback" : "acceptance"}</Button> : null}
   </div>;
-  const backLink = back ? <p><Button small icon="back" href={back.href}>Back to {back.label}</Button></p> : null;
   const onOpen = useCallback((id: string | null, at?: ShipEnvironment | null): void => setQuery({ ...route.query, open: id, app: null,
     incident: null, incident_repo: null, head: null, target: null, expected_deploy: null, at: id ? at ?? null : null }), [route.query]);
   const scoped = repos && filter ? repos.filter(r => repoMatches(r.repo, filter)) : repos;
@@ -1242,7 +1267,7 @@ export function Deploys({ back }: { back?: { href: string; label: string } } = {
         !expected || !deploymentId.test(expected) || !place || place.deploy !== expected ||
         !record?.trusted || (record.kind !== "deploy" && record.kind !== "rollback") ||
         record.target !== place.target || record.environment !== place.environment) {
-      return <div className="lk-scroll lk-pad">{backLink}{acknowledgment}<Empty icon="ship" title={acknowledged ? "Original deployment is no longer selected" : "Deployment review unavailable"}
+      return <div className="lk-scroll lk-pad">{acknowledgment}<Empty icon="ship" title={acknowledged ? "Original deployment is no longer selected" : "Deployment review unavailable"}
         action={<Button href={href.hub("deploys")}>Open Live</Button>} center>
         The current signed record does not match this deployment link. Review the original move in Live before acting.
       </Empty></div>;
@@ -1259,7 +1284,7 @@ export function Deploys({ back }: { back?: { href: string; label: string } } = {
     !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(targetPin ?? ""));
   const open = conflictingIncident || conflictingDeployment ? "unavailable-record" :
     app ? appScope && (!selected || selected === appScope) ? appScope : "unavailable-app" : selected ?? null;
-  const lead = backLink || acknowledgment ? <>{backLink}{acknowledgment}</> : null;
+  const lead = acknowledgment || null;
   return <><div className="lk-pad lk-nobot" ref={pageHeading} tabIndex={-1} aria-label="Live"><PageHead title="Live" />{open ? null : lead}</div><DeploysView key={filter ?? ""} lead={lead} filter={filter} repos={scoped} err={err} onRetry={() => { pageHeading.current?.focus(); retry(); }} noPlace={filter ? noPlace.filter(n => repoMatches(n.repo, filter)) : noPlace} canDecide={history?.can_decide === true} onDecided={decided} onReceipt={onReceipt} after={<Moved repo={filter ? repoName(filter) : undefined} />}
     tab={route.tab === "history" ? "history" : "now"} open={open} at={route.query?.["at"] ?? null} incident={route.query?.["incident"] ?? null} incidentRepo={route.query?.["incident_repo"] ?? null}
     commitPin={pinnedHistory ? commitPin : undefined} targetPin={pinnedHistory ? targetPin : undefined} onOpen={onOpen} /></>;

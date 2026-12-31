@@ -114,7 +114,7 @@ loki_model_route_lane_label() {
     [ -n "${ANTHROPIC_BASE_URL:-}" ] || return 0
     m="$(printf '%s' "${LOKI_MODEL_OVERRIDE:-}" | tr '[:upper:]' '[:lower:]')"
     case "$m" in
-        ""|opus|sonnet|haiku|claude-*|*anthropic/claude*) ;;
+        ""|opus|sonnet|haiku|fable|claude-*|*anthropic/claude*) ;;
         *) printf '%s\n' "$LOKI_GATEWAY_LANE_LABEL" ;;
     esac
     return 0

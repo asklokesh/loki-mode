@@ -592,7 +592,7 @@ persistence:
     size: 1Gi
     existingClaim: ""
 
-  # Files a Hub on a database receives from runners (receipts, event logs, app proof records, pictures) and, with them, the keys handed to it.
+  # Files a Hub on a database receives from runners (receipts, event logs, app proof records, pictures) and, with them, the keys handed to it and its secrets key.
   # Name a ReadWriteMany claim that uid 1000 can write to; every Hub mounts it. Set it when controlplane.replicas is above 1, or each Hub keeps
   # only its own. With no claim, these files live in the pod and are lost when it is replaced. Unused without controlplane.database.existingSecret.
   # hubFiles:

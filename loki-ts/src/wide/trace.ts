@@ -18,7 +18,7 @@ const clean = (a: Record<string, Attr | undefined>): Record<string, Attr> => {
   return out;
 };
 /** A person's own decisions; Loki's moves (read, held, done) stand in the wave and item spans. */
-const DECISIONS: ReadonlySet<string> = new Set(["wide.scope.approved", "wide.scope.changed", "wide.way.edited", "wide.way.approved", "wide.let_go", "wide.item.again", "wide.item.left_out", "wide.stopped", "wide.undo.planned", "wide.undo.applied"]);
+const DECISIONS: ReadonlySet<string> = new Set(["wide.scope.approved", "wide.scope.changed", "wide.way.edited", "wide.way.approved", "wide.let_go", "wide.item.again", "wide.item.left_out", "wide.stopped", "wide.resumed", "wide.undo.planned", "wide.undo.applied"]);
 
 const scopeSpan = (rec: WideRecord, events: readonly WideEvent[]): Span => {
   const seen = events.filter((e) => e.kind.startsWith("wide.scope."));

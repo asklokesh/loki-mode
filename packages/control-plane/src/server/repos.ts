@@ -140,6 +140,8 @@ function layerOf(db: Db, env: NodeJS.ProcessEnv): { k: Knowledge; close: () => v
   const index = new CodeIndex(knowledgeDir(env), env);
   return { k: new Knowledge(new KnowledgeStore(sqlite, knowledgeDir(env), ownerOrg(db) ?? "", undefined, actorLabel), index, { env }), close: () => index.close() };
 }
+/** The folders a clone is writing now, each with its owner/name: a half-written one already names its origin, so it must not read as a repository. */
+const cloning = new Map<string, string>();
 /** POST /v1/repos/add: gh repo clone owner/name into <apps folder>/<name>, then record the folder so GET /v1/repos lists it and a start can use it. */
 export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: true; repo: string; folder: string; searchable: boolean } | { ok: false; status: 400 | 409; error: string }> {
   const r = repo.trim(), parts = r.split("/"), name = parts[1] ?? "";
@@ -157,15 +159,29 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
       return (await knownToKnowledge(db, layer.k, { only: [real] })).unread.length === 0;
     } catch { return false; } finally { layer.close(); }
   };
-  const there = [dest, ...repoPathsByName(db, name)].find((d) => existsSync(d) && here(d));
+  const busy = cloning.get(dest);
+  if (busy !== undefined) return { ok: false, status: 409, error: busy.toLowerCase() === r.toLowerCase() ? "Loki is still cloning this repository. Wait a minute, then press Add again." : `Another repository called ${name} is being cloned into Loki's apps folder.` };
+  // GitHub ignores case in a name and a folder may be called anything, so a known folder whose origin is exactly this GitHub repository counts too
+  const exact = (dir: string): boolean => { try { return repoId(dir).key.toLowerCase() === `${env["GH_HOST"]?.trim() || "github.com"}/${r}`.toLowerCase(); } catch { return false; } };
+  const there = [dest, ...repoPathsByName(db, name)].find((d) => existsSync(d) && here(d))
+    ?? db.select({ p: localRepos.realpath }).from(localRepos).all().map((x) => x.p).find((d) => existsSync(d) && !managedWorktree(d) && exact(d));
   if (there) {
-    const real = realDir(there), again = real ? await read(real, true) : null;
+    const real = realDir(there);
+    // a clone that ran past its time may have finished after the answer: remember it, once git has written its commit and its index
+    if (real && !db.select().from(localRepos).where(eq(localRepos.realpath, real)).get()) {
+      if (headOf(real) === null || (existsSync(join(real, ".git", "HEAD")) && !existsSync(join(real, ".git", "index")))) return { ok: false, status: 409, error: `The copy of this repository in Loki's apps folder is not finished. Wait a minute, then press Add again. If this stays, remove the folder called ${name}.` };
+      rememberRepo(db, real);
+      return { ok: true, repo: r, folder: real, searchable: (await read(real, false)) === true };
+    }
+    const again = real ? await read(real, true) : null;
     if (real && again !== null) { rememberRepo(db, real); return { ok: true, repo: r, folder: real, searchable: again }; }
     return { ok: false, status: 409, error: "This repository is already on this machine." };
   }
   if (existsSync(dest)) return { ok: false, status: 409, error: `Another folder called ${name} is already in Loki's apps folder. Rename or remove it, then press Add again.` };
   try { mkdirSync(appsDir(env), { recursive: true }); } catch { return { ok: false, status: 409, error: "Loki could not make its apps folder. Check that it can be written, then press Add again." }; }
-  const out = await gh(["repo", "clone", r, dest]);
+  cloning.set(dest, r);
+  let out: Awaited<ReturnType<GhRunner>>;
+  try { out = await gh(["repo", "clone", r, dest]); } finally { cloning.delete(dest); }
   if (out.code !== 0) return { ok: false, status: 409, error: ghTrouble(out.stderr, out.code, "this repository") };
   const real = realDir(dest);
   if (!real) return { ok: false, status: 409, error: "gh finished, but the folder is not there. Press Add again." };
@@ -434,9 +450,10 @@ export async function observeDeploys(db: Db, gh: GhRunner, env: NodeJS.ProcessEn
     if (!obs.ok) { process.stderr.write(`loki-control: pipeline watch stopped for this pass: ${repo}#${m[3]}: ${obs.reason}; previous values kept\n`); break; }
     const run = obs.value?.run;
     if (!obs.value || !run) continue;
-    const same = db.select({ n: sql<number>`count(*)` }).from(events).where(and(eq(events.sourceId, OBSERVED_SOURCE_ID), eq(events.type, "deploy.recorded"),
-      sql`json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.change_id') = ${r.id} and json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.pipeline_run_id') = ${run.id} and json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.status') = ${run.status}`)).get()?.n ?? 0;
-    if (same > 0) continue;
+    // the last status stored for this run, not any: a re-run keeps its id and can return to a status recorded before
+    const last = db.select({ status: sql<string | null>`json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.status')` }).from(events).where(and(eq(events.sourceId, OBSERVED_SOURCE_ID), eq(events.type, "deploy.recorded"),
+      sql`json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.change_id') = ${r.id} and json_extract(case when json_valid(${events.data}) then ${events.data} end, '$.pipeline_run_id') = ${run.id}`)).orderBy(desc(events.seq)).limit(1).get();
+    if (last?.status === run.status) continue;
     const seq = (db.select({ m: sql<number | null>`max(${events.seq})` }).from(events).where(and(eq(events.sourceId, OBSERVED_SOURCE_ID), eq(events.runId, OBSERVED_RUN))).get()?.m ?? -1) + 1;
     const ts = new Date().toISOString().replace(/\.\d+Z$/, "Z");
     const res = ingest(db, { source: OBSERVED_SOURCE_ID, run_id: OBSERVED_RUN, events: [{ v: 1, seq, ts, run: OBSERVED_RUN, type: "deploy.recorded", stage: null, data: {

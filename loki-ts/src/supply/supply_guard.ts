@@ -29,7 +29,7 @@ const MANIFESTS = /^(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\
 export function failAgeDays(env: NodeJS.ProcessEnv): number | null { const n = Number(env["LOKI_SUPPLY_MIN_AGE_DAYS"]); return Number.isFinite(n) && n > 0 ? n : null; }
 /** Only a nonexistent declared dependency (or an opted-in age fail) changes the verdict; VERIFIED becomes FAILED, nothing else moves. */
 export function supplyVerdict<V extends string>(verdict: V, r: SupplyResult): V { return verdict !== "VERIFIED" ? verdict : r.blocked || r.lowers === "FAILED" ? ("FAILED" as V) : r.lowers === "NOT_PROVEN" ? ("NOT_PROVEN" as V) : verdict; } // lowers comes from the known-holes proof (hole_proof.ts) and only ever lowers VERIFIED
-export function isManifestPath(path: string): boolean { return MANIFESTS.test(basename(path)); }
+export function isManifestPath(path: string): boolean { return MANIFESTS.test(basename(path)) || /(^|\/)requirements\/[^/]+\.txt$/.test(path); }
 
 const ECO: Record<string, string> = { npm: "npm", node: "npm", pypi: "pypi", pip: "pypi", python: "pypi", cargo: "cargo", crates: "cargo", go: "go", golang: "go" };
 const NAME = /^[A-Za-z0-9@][A-Za-z0-9@._/~+-]{0,213}$/;
@@ -155,17 +155,15 @@ export async function readGoEnv(cwd: string, env: NodeJS.ProcessEnv = process.en
   }
 }
 
-let injected: Resolver | null = null;
-
 export async function supplyGuard(repoDir: string, changedFiles: string[], declared: { deps: DeclaredDep[]; problem: string | null }, env: NodeJS.ProcessEnv, opts: { resolver?: Resolver; now?: number; goEnv?: Record<string, string>; holes?: Omit<HoleProofAsk, "repoDir" | "changed" | "env"> } = {}): Promise<SupplyResult> {
   const holes = opts.holes ? await holeProof({ ...opts.holes, repoDir, changed: changedFiles, env }).catch(() => null) : null; // known holes: the proof that a fix worked and that nothing came with it
   const held = holes && holes.lowers !== "none" ? { lowers: holes.lowers } : {}, holeNote = holes && holes.lowers !== "none" ? [`known holes ${holes.lowers === "FAILED" ? "FAILED" : "NOT PROVEN"}: ${holes.why}`] : [];
   const none: SupplyResult = holes ? { block: { guard: "v2", warn_age_days: MIN_AGE_DAYS, fail_age_days: failAgeDays(env), declared: 0, entries: [], holes }, notProven: holeNote, blocked: false, ...held } : { block: null, notProven: [], blocked: false };
   const touched = changedFiles.filter(isManifestPath);
   if (touched.length === 0) return none; // the diff adds or changes no dependency file
-  const resolver = opts.resolver ?? injected ?? defaultResolver, now = opts.now ?? Date.now(), failAge = failAgeDays(env);
+  const resolver = opts.resolver ?? defaultResolver, now = opts.now ?? Date.now(), failAge = failAgeDays(env);
   // `go env` so values set with `go env -w` count; only asked when a go dependency is declared and the real resolver is in use
-  const goEnv = opts.goEnv ?? (declared.deps.some((x) => x.ecosystem === "go") && !opts.resolver && !injected ? await readGoEnv(repoDir) : {});
+  const goEnv = opts.goEnv ?? (declared.deps.some((x) => x.ecosystem === "go") && !opts.resolver ? await readGoEnv(repoDir) : {});
   const notProven: string[] = []; let blocked = false;
   if (declared.problem) notProven.push(`supply guard NOT PROVEN: ${declared.problem}`);
   if (declared.deps.length === 0) {

@@ -171,7 +171,7 @@ def run(cmd, stop=False):
                         break
                     line += block
                 check(b"Building and testing inventory" in line, "no progress before interruption")
-                child.send_signal(signal.SIGINT)
+                child.send_signal(signal.SIGHUP if stop == "hangup" else signal.SIGINT)
             out, err = child.communicate(timeout=240 if stop else 900)
         finally:
             if child.poll() is None:
@@ -200,6 +200,8 @@ check(rc == 1 and not err and not failure["ok"] and failure["events"] == [] and 
 env["TMPDIR"] = str(scratch)
 rc, out, err = run(cmd, stop=True)
 check(rc == 130 and b"stopped at your request" in err, "interruption did not drain")
+rc, out, err = run(cmd, stop="hangup")
+check(rc == 129 and not err, "closing the terminal did not drain")
 rc, out, err = run(cmd + ["--json"], stop="app")
 stopped = json.loads(out)
 check(rc == 143 and not err and stopped["ok"] is False and "stopped at your request" in stopped["error"] and

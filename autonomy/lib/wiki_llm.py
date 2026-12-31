@@ -79,7 +79,7 @@ def invoke_llm(prompt, timeout=120, lean=False):
         out = run_model(cmd, timeout + 10)
     except (OSError, subprocess.SubprocessError):
         return None
-    if out.returncode != 0 and not out.stdout.strip():
+    if out.returncode != 0:
         return None
     return out.stdout
 
@@ -93,6 +93,11 @@ def _which(name):
 
 
 _CITE_RE = re.compile(r"\[(\d+)\]")
+# Fenced blocks and inline code: "[1]" there is code, not a citation.
+_CODE_RE = re.compile(
+    r"^[ \t]*(?:(`{3,})[^`\n]*|(~{3,})[^\n]*)$[\s\S]*?(?:^[ \t]*(?:\1`*|\2~*)[ \t]*$|\Z)"
+    r"|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\3(?!`)",
+    re.M)
 
 
 def map_and_validate_citations(answer_text, chunks, root):
@@ -141,7 +146,15 @@ def map_and_validate_citations(answer_text, chunks, root):
             citations.append(cite)
         return "[%s:%d]" % (cite["file"], cite["line"])
 
-    clean = _CITE_RE.sub(_sub, answer_text or "")
-    # Collapse any double spaces left by dropped markers.
-    clean = re.sub(r"[ \t]{2,}", " ", clean)
+    code = []
+
+    def _hold(m):
+        code.append(m.group(0))
+        return "\0%d\0" % (len(code) - 1)
+
+    clean = _CODE_RE.sub(_hold, (answer_text or "").replace("\0", ""))
+    clean = _CITE_RE.sub(_sub, clean)
+    # Collapse double spaces left by dropped markers; indentation stays.
+    clean = re.sub(r"(?<=\S)[ \t]{2,}", " ", clean)
+    clean = re.sub("\0(\\d+)\0", lambda m: code[int(m.group(1))], clean)
     return clean, citations
