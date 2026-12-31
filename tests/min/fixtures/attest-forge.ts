@@ -178,7 +178,7 @@ async function rehearsal(pgUrl: string): Promise<number> {
   for (const d of [bin, home, work]) mkdirSync(d, { recursive: true, mode: 0o700 });
   const rows: [string, string][] = [];
   const sh = (argv: string[], cwd = work, env: Record<string, string> = {}): string => {
-    const r = Bun.spawnSync(argv, { cwd, env: { PATH: process.env["PATH"] ?? "", HOME: home, ...env } });
+    const r = Bun.spawnSync(argv, { cwd, env: { PATH: process.env["PATH"] ?? "", HOME: home, PYTHONDONTWRITEBYTECODE: "1", ...env } });
     if (r.exitCode !== 0) throw new Error(`${argv.join(" ")}: ${r.stderr.toString().slice(0, 300)}`);
     return r.stdout.toString().trim();
   };
@@ -313,9 +313,14 @@ async function rehearsal(pgUrl: string): Promise<number> {
       try { outcome = (JSON.parse(r.text.slice(r.text.indexOf("{"))) as { decision?: Rec }).decision?.["outcome"]; } catch { /* stays unknown */ }
       return { rc: r.rc, outcome, text: r.text.slice(0, 300) };
     };
-    // The list is cached for a minute on a Hub, so the control is read on the other one where there is one.
-    const control = await (async (): Promise<Listed> => (await (await fetch(`${hubs.at(-1)!.url}/v1/verify-pr/checks?repo=${encodeURIComponent(REPO)}`, { headers: { authorization: `Bearer ${token}` } })).json()) as Listed)();
-    check("control: with nothing changed, no check is listed stale", (control.prs ?? []).filter((p) => p.stale !== true && p.proof_source === true).length === 4, JSON.stringify(control).slice(0, 600));
+    // The list is cached for a minute on a Hub, so each store's control is read on a Hub that is not asked again after the change.
+    const spare = await hub(join(dir, "control.db"));
+    try {
+      for (const [store, url] of [["SQLite", spare.url], ...hubs.slice(1).map((h) => [h.store, h.url])] as [string, string][]) {
+        const control = (await (await fetch(`${url}/v1/verify-pr/checks?repo=${encodeURIComponent(REPO)}`, { headers: { authorization: `Bearer ${token}` } })).json()) as Listed;
+        check(`${store}: control: with nothing changed, no check is listed stale`, (control.prs ?? []).filter((p) => p.stale !== true && p.proof_source === true).length === 4, JSON.stringify(control).slice(0, 600));
+      }
+    } finally { await spare.stop(); }
     for (const n of [7, 8]) {
       const c = await pinned(n, first[n]!.head, first[n]!.base);
       check(`control: verify-pr asked for #${n}'s current revisions answers verified`, c.outcome === "verified" && c.rc === 0, c.text);
@@ -360,6 +365,12 @@ async function rehearsal(pgUrl: string): Promise<number> {
     sh(["git", "--git-dir", bare, "branch", "release", BRANCH]);
     s.prs["8"]!.base = "release"; writeFileSync(statePath, JSON.stringify(s));
     mustRefuse("after the pull request is pointed at another branch its proof answers unknown", [args(8, second[8]!)]);
+    // control: a Hub that stopped answering would read unknown too, so the same pins must answer again once the branch is back
+    s.prs["8"]!.base = BRANCH; writeFileSync(statePath, JSON.stringify(s));
+    for (const h of hubs) {
+      const back = ask(h.url, [args(8, second[8]!)]);
+      check(`${h.store}: control: pointed back at its branch, both SDKs read the proof again`, [...back.py, ...back.ts].every((d) => d["outcome"] === "verified"), JSON.stringify(back));
+    }
     rows.push(["SDK reads of proof that had answered, after a changed target, head or branch: unknown", `${refused} of ${tries}`], ["SDK reads of new pins that never had proof: unknown", `${refusedOther} of ${triesOther}`], ["earlier checks marked stale in the Hub list", `${marked} of 4`], ["verify-pr runs with revisions from before the target moved: stale", `${cliStale} of 2`]);
   } finally { for (const h of hubs) await h.stop(); }
 
