@@ -14,6 +14,7 @@
 #   TF13 every capability of the code this replaced is in the guide with the leg that covers it, and that code is gone.
 #   TF15 a service recorded at its HTTP edge and replayed on a second one: the difference is shown and no secret is kept.
 #   TF16 the same service asked twice: a field it changes by itself is named and left out, every other change still counts.
+#   TF17 old and new code compared in a test region: production and unknown are never run in  (tests/min/fixtures/estate-region.ts)
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
 #   1. inventory.ts takeInventory(dir, commit): read o.repoDir instead of the checkout of the commit: TF1 "it reads the commit, not the folder".
@@ -67,6 +68,15 @@ done <<< "$out"
 grep -q '^EXIT 0$' <<< "$out" || bad "the module legs crashed: $(tail -12 <<< "$out")"
 legs="$(grep -c '^\(OK\|NO\) ' <<< "$out")"
 [ "$legs" -ge 105 ] && ok "all $legs module legs ran" || bad "only $legs module legs ran, want 105 or more"
+
+echo "TEST: loki modernize, comparing old and new code in a test region"
+out="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/estate-region.ts" "$ROOT" "$T/region" 2>&1; echo "EXIT $?")"
+while IFS= read -r line; do
+    case "$line" in "OK "*) ok "TF17 ${line#OK }" ;; "NO "*) bad "TF17 ${line#NO }" ;; esac
+done <<< "$out"
+grep -q '^EXIT 0$' <<< "$out" || bad "TF17 the region legs crashed: $(tail -12 <<< "$out")"
+legs="$(grep -c '^\(OK\|NO\) ' <<< "$out")"
+[ "$legs" -ge 8 ] && ok "TF17 all $legs region legs ran" || bad "TF17 only $legs region legs ran, want 8 or more"
 
 echo "TEST: loki modernize, from start to rollback"
 R="$T/app"
