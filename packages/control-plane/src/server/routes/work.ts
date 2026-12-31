@@ -32,7 +32,7 @@ import { answerStands } from "../answers.ts";
 import { appsDir, childEnv } from "../spawn.ts";
 import { notLocalSentence, runBaseOf, runFolderOf, wordsFolder } from "../repos.ts";
 import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter, utcText } from "../runs.ts";
-import { requestedOutcomeHistory, requestedRehearsalStages, goalCheckouts, goalInRepo, goalOfChange, goalOutcomeFinish, type GoalView } from "./programs.ts";
+import { requestedOutcomeHistory, requestedRehearsalStages, goalCheckouts, goalInRepo, goalOfChange, goalOutcomeFinish, closeRepairOf, proposeRepairOf, rehearsalStillMissed, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
 import { goalAssignmentProgress, hasLeaseEpoch, hasStartReceipts, hubQueues, localCheckoutMatches, localGoalCheckoutReady, localDependencyOption, requestedDependency, localItemPin, localObserverOption, localReceiverOption, localWriterOption, queueEnds, requestedReceiver, retainedOwnerGoal, writerHome, type QueueEnd } from "./queue.ts";
 import { canStart } from "./start.ts";
@@ -170,21 +170,25 @@ export interface GoalWait { id: string; kind: "question" | "approval" | "hold" |
 const goalText = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim() : null);
 const goalSentence = (s: string): string => { const said = s.trim().replace(/[.\s]+$/, ""); return `${said.charAt(0).toUpperCase()}${said.slice(1)}${/[?!]$/.test(said) ? "" : "."}`; };
 /** The observer's file the collector last refused, by repository and goal, until a later one is recorded. */
-const refusedReadings = new Map<string, string>();
-/** An overdue reading says nothing about the time since the last one, so it never claims the target was not missed. */
-const readingDueSay = (g: GoalView, lastMissed: boolean): string => {
+export const refusedReadings = new Map<string, string>();
+const refusedReadingWords = (g: GoalView): string => {
   const refused = refusedReadings.get(`${g.repo}/${g.program_id}`);
-  return `A new outcome reading is due. ${lastMissed ? "The last one missed the target and no longer counts." : "The last one no longer counts."}` +
-    (refused ? ` The observer's last file was refused: ${goalSentence(refused)}` : "");
+  return refused ? ` The observer's last file was refused: ${goalSentence(refused)}` : "";
 };
+/** An overdue reading says nothing about the time since the last one, so it never claims the target was not missed. */
+const readingDueSay = (g: GoalView, lastMissed: boolean): string =>
+  `A new outcome reading is due. ${lastMissed ? "The last one missed the target and no longer counts." : "The last one no longer counts."}${refusedReadingWords(g)}`;
 /** The one decision of what a goal waits for: each open question of its parts, each ask of its ledger nobody answered, and what holds it when nothing else does.
  *  The badge, the sentence and the cards of Needs you all count these, so they are one number. Never empty. */
 export function goalWaits(g: GoalView): GoalWait[] {
   if (g.state === "finished") {
     const outcome = goalOutcomeFinish({ state: g.state, outcome_required: g.outcome_required, ledger: g.ledger });
     const where = outcome?.environment ?? g.outcome_breach?.environment;
-    return outcome?.state === "missed" || g.outcome_breach ? [{ id: `goal:${g.program_id}:outcome`, kind: "outcome",
-      why: `The build ended and the measured target was missed${where ? ` in ${where}` : ""}. Review the evidence and recovery guidance.`,
+    const unread = g.outcome_breach?.unread && outcome?.state !== "missed";
+    return outcome?.state === "missed" || rehearsalStillMissed(outcome) || g.outcome_breach ? [{ id: `goal:${g.program_id}:outcome`, kind: "outcome",
+      why: unread ? `Whether a signed miss is still open in ${g.outcome_breach!.environment} could not be read. Review the goal's evidence.`
+        : `The build ended and the measured target was missed${where ? ` in ${where}` : ""}. ${g.outcome_breach?.proposed
+          ? "Loki proposed a repair: accept it in Proposals to start the work." : "Review the evidence and recovery guidance."}${refusedReadingWords(g)}`,
       asked: null, run_id: null, lines: [], since: null }]
       : outcome && "reading_due_at" in outcome && outcome.reading_due_at ? [{ id: `goal:${g.program_id}:reading`, kind: "outcome",
         why: readingDueSay(g, outcome.state === "stale_missed"),
@@ -978,8 +982,12 @@ function mountOutcomeCollection(ctx: RouteCtx): void {
         const program = /^([a-f0-9]{16})\.json$/.exec(name)?.[1];
         if (!program) continue;
         const got = await collectProgramOutcome(dir, program, childEnv(), (digest) => taken.has(`${dir}/${program}/${digest}`));
+        if (ctx.sqlite) closeRepairOf(ctx.sqlite, ctx.db, dir, program);
         if (!got) continue;
-        if (got.state === "admitted") { taken.add(`${dir}/${program}/${got.digest}`); refusedReadings.delete(`${repo}/${program}`); }
+        if (got.state === "admitted") {
+          taken.add(`${dir}/${program}/${got.digest}`); refusedReadings.delete(`${repo}/${program}`);
+          if (ctx.sqlite) proposeRepairOf(ctx.sqlite, ctx.db, dir, program);
+        }
         else refusedReadings.set(`${repo}/${program}`, got.say);
         const line = `loki-control: outcome of goal ${program}: ${got.say}`;
         if (!said.has(line)) { said.add(line); process.stdout.write(`${new Date().toISOString()} ${line}\n`); }
