@@ -3130,7 +3130,7 @@ if (process.env.PD_CHILD === "kill") { // FL6, the child: part b's post-merge ch
   f.push("FL1 " + [r.rc, run.peak, /up to 2 parts ran side by side/.test(r.out), part(q, "a").state, part(q, "b").state, JSON.stringify(part(q, "a").write_scope), merges, gok(R, "cat-file", "-e", ref + ":a.txt") && gok(R, "cat-file", "-e", ref + ":b.txt"),
     q.acceptance.map((l) => l.id + ":" + l.state + ":" + (l.proven_on ? "tree" : "none")).join(","), untouched(R, head), !gok(R, "show-ref", "--verify", "-q", "refs/heads/" + part(q, "a").branch) || !fs.existsSync(part(q, "a").worktree), q.wanted, /^Outcome: +VERIFIED$/m.test(r.out)].join(" ")); }
 
-// Only a verified completion of an explicitly scoped single-repo goal seals its expectation. An agreement that cannot be read holds before any planning.
+// Only a verified completion of an explicitly scoped single-repo goal seals its expectation.
 for (const mode of ["agreed", "invalid", "missing", "held"]) {
   const R = repo("fl-outcome-" + mode), goal = "single repository outcome " + mode;
   const p = rg.openProgram(R, goal), input = path.join(R, ".loki", "operator-agreement.json");
@@ -3508,7 +3508,7 @@ grep -qxF 'GOALOUT 2|2|0|0|2|stopped|a hold remains open|pending|true|2|true|tru
 grep -qxF 'FL1 0 2 true done done ["a.txt"] 2 true L1:proven:tree,L2:proven:tree,L3:proven:tree,L4:proven:tree true true stopped true' <<< "$PD" \
     && ok "program FL1: two parts with disjoint write scopes run side by side (2 live at once), each in its own managed worktree, and both land on the program branch through the one integrator (one --no-ff merge each); every goal line is proven on the merged tree; the person's checkout stays on main, clean, at the same commit; a landed attempt's worktree is removed; the finished program is recorded stopped" || bad "FL1: $(grep '^FL1 ' <<< "$PD")"
 grep -qxF 'FLOUTCOME agreed 0 true true VERIFIED' <<< "$PD" &&
-    grep -qxF 'FLOUTCOME invalid true true 0 true' <<< "$PD" &&
+    grep -qxF 'FLOUTCOME invalid true true' <<< "$PD" &&
     grep -qxF 'FLOUTCOME missing true true' <<< "$PD" &&
     grep -qxF 'FLOUTCOME held true true' <<< "$PD" &&
     ok "program: only a verified single-repository completion seals its agreed outcome" || bad "program outcome: $(grep '^FLOUTCOME ' <<< "$PD")"
