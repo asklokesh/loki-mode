@@ -1177,6 +1177,18 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
       shadow.check === actual.check && shadow.receipt === actual.receipt && shadow.summary === actual.summary &&
       !actual.stdout.includes("Policy preview") && shadow.stdout.includes(line);
   };
+  {
+    const why = "o/web calls o/r through .github/workflows/x.yml@main, which would fail: the workflow is gone or can no longer be called";
+    const stuck = { ...base, verdict: "NOT PROVEN" as const, obstacle: "callers_would_break" as const, reasons: [why] };
+    const record = { ...stuck, decision: vp.prDecision(stuck) }, back = vp.readResultFile(JSON.stringify(record)), dir = join(TMP!, `callers-${n++}`), file = join(dir, "result.json");
+    mkdirSync(dir);
+    writeFileSync(file, JSON.stringify(record));
+    const code = await vp.runVerifyPr(["reseal", "--from", file, "--out", dir], { env: {}, out: () => {}, err: () => {} });
+    const check = code === 0 ? JSON.parse(readFileSync(join(dir, "loki-verify-check.json"), "utf8")) : null;
+    expect("C3b a saved result held for callers that would break reads back with its obstacle and reseals to a neutral check",
+      back?.obstacle === "callers_would_break" && record.decision.follow_up === "update_callers_first" && JSON.stringify(vp.prDecision(back)) === JSON.stringify(record.decision) &&
+      check?.conclusion === "neutral" && check.output.summary.includes("would fail"), JSON.stringify([back?.obstacle, code, check?.conclusion]));
+  }
   const tested = { ...base, verdict: "TESTED", source: "pr-tests" };
   expect("C6 preview reports a would-hold for TESTED and leaves the neutral check and receipt intact",
     await preview(tested, [], "would-hold", "neutral"), "TESTED");
