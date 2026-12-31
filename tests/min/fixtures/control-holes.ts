@@ -9,6 +9,7 @@ import "./home-guard.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!, CP = join(ROOT, "packages/control-plane/src");
 const { createApp } = await import(join(CP, "server/app.ts"));
@@ -1028,6 +1029,27 @@ await leg("a line sent again after the take back is not well, and the choices fo
   const long = repairBrief(repo, "7", "Paging", "live", true, "> words\n".repeat(4000)) as string;
   ok(long.length <= 8000 && long.endsWith("</untrusted-signals>"), "many signals still make a brief the queue takes");
 });
+await leg("dependency holes follow a repository that moves to another organisation", async () => {
+  // Plants: the insert of a scan without its conflict clause.
+  eq((await api(q, "PUT", "/v1/holes/scans", OWNER, scan("gone/holes", "aaaa111", { holes: [ONE] }))).status, 200, "first");
+  ten.createOrg(q.db, { id: "beta3" }); ten.addProjectRepos(q.db, { orgId: "beta3", repos: ["gone/holes"] });
+  eq((await api(q, "PUT", "/v1/holes/scans", OWNER, scan("gone/holes", "aaaa222", { holes: [ONE] }))).status, 200, "a scan after the move");
+  eq(q.db.$client.query("select distinct org_id from hole_findings where repo = 'gone/holes'").all(), [{ org_id: "beta3" }], "the row moved");
+});
+await leg("an imported finding whose fix failed or was cancelled is open again", async () => {
+  // Plants: importedRows returning the stored state.
+  const sarif = { version: "2.1.0", runs: [{ tool: { driver: { name: "lint" } }, results: [{ ruleId: "r2", message: { text: "a finding" }, locations: [{ physicalLocation: { artifactLocation: { uri: "b.js" }, region: { startLine: 1 } } }] }] }] };
+  eq((await api(q, "PUT", "/v1/holes/imports", OWNER, { repo: "stuck/lib", sarif })).status, 200, "imported");
+  const sql = q.db.$client, state = async () => (await api(q, "GET", "/v1/holes/imported", OWNER)).json.rows.find((r: { repo: string }) => r.repo === "stuck/lib").state;
+  sql.query("update scan_findings set state = 'fixing', item_id = 'q-stuck' where repo = 'stuck/lib'").run();
+  sql.query("insert into queue_items (id, org_id, repo, kind, ref, request, state, attempts, lease_epoch, created_at, updated_at) values ('q-stuck', '', 'stuck/lib', 'start', '', '{}', 'queued', 0, 0, ?, ?)").run(new Date().toISOString(), new Date().toISOString());
+  eq(await state(), "fixing", "while it waits");
+  for (const end of ["failed", "cancelled"]) {
+    sql.query("update queue_items set state = ? where id = 'q-stuck'").run(end);
+    eq(await state(), "open", end);
+  }
+  sql.query("delete from queue_items where id = 'q-stuck'").run();
+});
 await leg("imported findings follow a repository that moves to another organisation", async () => {
   const sarif = { version: "2.1.0", runs: [{ tool: { driver: { name: "lint" } }, results: [{ ruleId: "r1", message: { text: "a finding" }, locations: [{ physicalLocation: { artifactLocation: { uri: "a.js" }, region: { startLine: 1 } } }] }] }] };
   eq((await api(q, "PUT", "/v1/holes/imports", OWNER, { repo: "gone/lib", sarif })).status, 200, "first");
@@ -1346,6 +1368,9 @@ await leg("one press opens a change once: not with the switch off, for a token o
     await api(h, "PUT", "/v1/preview", OWNER, { state: "down", id: "prv-half" });
     eq(half(), { state: "down", why: "The preview ended by itself." }, "a second end keeps the first reason");
     sql.query("delete from previews where id = 'prv-half'").run();
+    // Plants: the host test dropped from commandGone.
+    const { commandGone } = await import(join(CP, "server/routes/preview.ts"));
+    eq([commandGone(true, "another-machine", gone), commandGone(true, hostname(), gone), commandGone(true, null, gone), commandGone(false, "another-machine", gone)], [false, true, true, true], "on a shared store a Hub does not end a preview that runs on another machine");
     const kept = await api(h, "PUT", "/v1/preview/points", OWNER, { work: "w-open", route: "/", text: "make it shorter" });
     const point = (await api(h, "GET", "/v1/preview?work=w-open", OWNER)).json.points[0];
     const yes = await api(h, "POST", `/v1/preview/points/${kept.json.id}/decide`, OWNER, { yes: true, shown: point.seen });
