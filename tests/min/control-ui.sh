@@ -594,6 +594,18 @@ PY
 echo "  store race: $hv"
 case "$hv" in OK\ *) ok "four processes on one store, cap 1: 400 items leased once each, never two at once" ;; *) bad "store race: $hv" ;; esac
 
+# ---- A learned fact's owner and dates (knowledge-fact-terms.ts), on SQLite here and on Postgres below.
+_fact_terms() { # label, temp dir, command prefix
+    local label="$1" dir="$2" res rc l; shift 2
+    mkdir -p "$dir/home"
+    res="$("$@" HOME="$dir/home" LOKI_CONTROL=0 bun ${FT_PRELOAD:+--preload "$FT_PRELOAD"} "$ROOT/tests/min/fixtures/knowledge-fact-terms.ts" "$ROOT" "$dir" 2>&1)"; rc=$?
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "$label: ${l#PASS }" ;; FAIL\ *) bad "$label: ${l#FAIL }" ;; SKIP\ *) echo "  SKIP: $label: ${l#SKIP }" ;; esac
+    done <<< "$res"
+    { [ "$rc" = 0 ] && grep -q '^PASS ' <<< "$res"; } || bad "$label: incomplete driver (exit $rc): $(head -3 <<< "$res" | tr '\n' ' ')"
+}
+_fact_terms "fact terms" "$T/fact-terms" env -u LOKI_TEST_PG
+
 # ---- The store on Postgres (#1000): control-store.ts, then the drivers above again with every store a Postgres database (fixtures/on-postgres.ts). A server
 # of this suite's own under $T on a free port, stopped by its PID. Skipped by name when this machine has no initdb.
 echo "TEST: the Hub's store on Postgres (two servers on one database, and the route drivers again)"
@@ -639,6 +651,7 @@ else
     for p in "${pgpids[@]}"; do
         if wait "$p"; then pg_rc+=(0); else pg_rc+=("$?"); fi
     done
+    FT_PRELOAD="$ROOT/tests/min/fixtures/on-postgres.ts" _fact_terms "postgres, fact terms" "$T/pg/fact-terms" "${pg_fixture_env[@]}"
     pg_index=0 pg_ok=true pg_omissions=() pg_fail_count=0 pg_interrupted=false pg_children=0 pg_ingest=false pg_refusal=false pg_owner_ingest=false
     for fx in store tenancy people audit decisions runners queue; do
         while IFS= read -r l; do
