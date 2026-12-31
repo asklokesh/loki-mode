@@ -21,7 +21,8 @@ export const inPeriod = (t: string | null, p: Period): boolean => {
 };
 export const newestTry = (p: Piece): Try | null => p.tries[p.tries.length - 1] ?? null;
 const micros = (usd: number): number => Math.round(usd * 1e6);
-export const tampered = (t: Try): boolean => t.label.toUpperCase().startsWith("TAMPERED");
+/** Asked of every try of every list: only a word that starts with a T is worth upper-casing. */
+export const tampered = (t: Try): boolean => (t.label.charCodeAt(0) | 32) === 116 && t.label.toUpperCase().startsWith("TAMPERED");
 const verified = (t: Try): boolean => /^(VERIFIED|ALREADY_SATISFIED)\b/i.test(t.label) && !tampered(t);
 /** A try with no end that nothing was heard from for LOST_AFTER_MS (by the time the Hub received its last line), or one already marked lost. */
 export function isLost(t: Try, now: string): boolean {
@@ -217,7 +218,7 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
     rule: "Pieces by the day they were asked for, else the start of their first try, oldest first. Each stands one way, the first that matches: delivered and then came back, delivered, waiting on people, running, Loki comes back to it, pull request open, finished with no pull request, pull request not read, answered, or part of a goal still going on, not delivered, not known.",
     unmeasured: "Pieces with no recorded start, and work asked for outside Loki.",
     rows: (f, s, p) => f.pieces.filter((x) => inPeriod(whenAsked(x), p)).map((x) => workRow(x, standOf(x, f.now), whenAsked(x))).filter((r) => !s.stand || r.result === s.stand)
-      .sort((a, b) => Date.parse(a.at!) - Date.parse(b.at!) || a.id.localeCompare(b.id)) }),
+      .map((r) => ({ r, t: Date.parse(r.at!) })).sort((a, b) => a.t - b.t || a.r.id.localeCompare(b.r.id)).map((x) => x.r) }),
   came_back: def({ id: "came_back", name: "Came back", say: "Pieces merged in the period that were later taken back, or repaired on the same lines.", event: "pull request outcome read",
     rule: "Delivered pieces whose result is taken back, or repaired later on the same lines, by the day they were merged.",
     unmeasured: "Merges whose outcome or later repair was not read. The day a change came back is not recorded, so it counts on the merge day.",
@@ -240,8 +241,17 @@ export const approved = (label: string): boolean => label === "VERIFIED" || labe
 /** For each repository whose first delivered change was merged in the period: that piece, with the time from the first work asked for there. A repository
  *  with a pull request nothing has read, asked for before that merge, is left out and counted: that one may have been first. */
 export function firstUseful(f: Facts, p: Period): { rows: Row[]; unread: number } {
+  const have = usefulHeld.get(f);
+  if (have && have.from === p.from && have.to === p.to) return have.found;
+  const found = firstUsefulIn(f, p);
+  usefulHeld.set(f, { from: p.from, to: p.to, found });
+  return found;
+}
+const usefulHeld = new WeakMap<Facts, { from: string; to: string; found: { rows: Row[]; unread: number } }>();
+function firstUsefulIn(f: Facts, p: Period): { rows: Row[]; unread: number } {
   const repos = new Map<string, Piece[]>();
-  for (const x of f.pieces) if (x.repo) repos.set(x.repo, [...(repos.get(x.repo) ?? []), x]);
+  // pushed, never copied: a repository holds thousands of pieces
+  for (const x of f.pieces) if (x.repo) { const held = repos.get(x.repo); if (held) held.push(x); else repos.set(x.repo, [x]); }
   const rows: Row[] = [];
   let unread = 0;
   for (const pieces of repos.values()) {

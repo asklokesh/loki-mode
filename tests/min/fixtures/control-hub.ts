@@ -2632,7 +2632,9 @@ await leg("needs: a service whose review is due has its card, only for the perso
   const id = `service:github.com/${repo}:web:review`, mine = async (query = "") => (await call(t, `/v1/needs?repo=${repo}${query}`)).json;
   const got = await mine();
   eq(got.queue.map((x: any) => x.id), [id], "the card is in the queue");
-  eq([(await call(t, `/v1/work?repo=${repo}`)).json.counts.needs, (await call(t, `/v1/montrics?repo=${repo}`)).json.six.find((f: any) => f.id === "waiting").n], [got.count, got.count], "the list and Montrics count it");
+  // the card is no piece of work, so Montrics names it beside "Waiting on people" instead of adding it, as it does for a held deploy
+  const waiting = (await call(t, `/v1/montrics?repo=${repo}`)).json.six.find((f: any) => f.id === "waiting");
+  eq([(await call(t, `/v1/work?repo=${repo}`)).json.counts.needs, got.count, waiting.n, waiting.note], [1, 1, 0, "1 card about delivery or a service review is counted in Needs you, not here"], "the list and Montrics count it");
   eq((await mine("&person=someone")).queue.length, 0, "it is nobody's request");
   const needs = await import(join(CP, "server/routes/needs.ts")), { actorStore } = await import(join(CP, "server/actor.ts"));
   const member = { kind: "user", label: "user:bo@acme", orgId: "acme", tokenId: "", userId: "bo", role: "admin", scopes: ["runs:read", "work:start", "org:admin"], repos: null, company: null };
@@ -2978,7 +2980,9 @@ await leg("crash: a body that is not an object is a 4xx on every write route", a
       // the body is sent as bytes when no type is named, so none is filled in
       const r = await t.app.fetch(new Request(`http://127.0.0.1${path.replace(/:[a-z]+/g, "x")}`, { method, headers: { host: "127.0.0.1", ...(type ? { "content-type": type } : {}) }, body: type ? body : new TextEncoder().encode(body) }), LOOP);
       // with no type named a route may take a body it never reads; what it may not do is fail on it
-      if (r.status >= 500 || (type && r.status < 400)) bad.push(`${w} ${body} ${type ?? "no type"} ${r.status}`);
+      // POST /v1/a2a speaks JSON-RPC (#1301): a 200 whose body is the protocol's own refusal, code -32600, and nothing else
+      const rpcRefusal = path === "/v1/a2a" && r.status === 200 && await r.json().then((j: any) => j?.error?.code === -32600 && j.result === undefined, () => false);
+      if (r.status >= 500 || (type && r.status < 400 && !rpcRefusal)) bad.push(`${w} ${body} ${type ?? "no type"} ${r.status}`);
     }
   }
   ok(writes.length > 40, `write routes found: ${writes.length}`);

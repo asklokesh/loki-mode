@@ -150,7 +150,8 @@ export function mount(ctx: RouteCtx): void {
     try { no = "begun" in q ? await (q.begun as Promise<string | null>) : undefined; }
     catch { return bad(c, "Hub could not confirm the start. Check the original request.", "start_unknown", 503); }
     if (no) return bad(c, no, "not_started", 409);
-    const item = (q.body.item as { id: string }).id;
+    // the queue's click answer (with a receipt) names the item beside its view; the queue's own answer names it inside the item
+    const item = (q.body.item_id ?? (q.body.item as { id: string }).id) as string;
     note("playbook.run", r.name, org, r.id, { goal: goal.slice(0, 300), work: item });
     return c.json({ ok: true, item_id: item, say: `Started with the playbook ${r.name}.` });
   });

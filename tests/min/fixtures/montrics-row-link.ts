@@ -1,7 +1,7 @@
 import "./home-guard.ts";
 // An opened row of the Montrics rows dialog links to its pull request. The dialog alone, built with Bun and drawn in a browser whose every request is
 // answered here: no server, no network. New file: control-montrics.ts asks the Hub and draws no dialog. Usage: bun montrics-row-link.ts <repo root> <scratch>
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { accountHome } from "./home-guard.ts";
 
@@ -19,6 +19,9 @@ createRoot(document.getElementById("root")).render(createElement(MontricsRows, {
 const built = await Bun.build({ entrypoints: [entry], target: "browser", define: { "process.env.NODE_ENV": '"production"' } });
 if (!built.success) { console.log(`FAIL the dialog does not build: ${built.logs.join("; ").slice(0, 400)}`); process.exit(1); }
 const js = await built.outputs.find((o) => o.path.endsWith(".js"))!.text();
+
+// The Hub's own stylesheets: they give the dialog its width. Without them it takes the width of its table, which reads the width of the dialog, and never settles.
+const css = ["tokens.css", "parts.css"].map((f) => readFileSync(join(ui, "src/styles", f), "utf8")).join("\n");
 
 const PR = "https://github.com/acme/api/pull/4";
 const row = (title: string, pr_url: string | null, more: Record<string, unknown> = {}) => ({ kind: "run", id: title, title, repo: "acme/api", result: "delivered",
@@ -44,7 +47,7 @@ try {
     await context.route("**/*", (route: any) => {
       const u = new URL(route.request().url());
       if (u.host !== "loki.test") return route.fulfill({ status: 200, contentType: "text/html", body: "" });
-      if (u.pathname === "/") return route.fulfill({ contentType: "text/html", body: '<!doctype html><div id="root"></div><script type="module" src="/app.js"></script>' });
+      if (u.pathname === "/") return route.fulfill({ contentType: "text/html", body: `<!doctype html><style>${css}</style><div id="root"></div><script type="module" src="/app.js"></script>` });
       if (u.pathname === "/app.js") return route.fulfill({ contentType: "text/javascript", body: js });
       if (u.pathname === "/v1/montrics/rows") return route.fulfill({ contentType: "application/json", body: JSON.stringify(answer) });
       return route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
