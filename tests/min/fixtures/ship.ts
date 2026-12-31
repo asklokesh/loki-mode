@@ -7336,7 +7336,7 @@ await leg("J13k signed BuildKit evidence pins the same Kubernetes image across e
     renameSync(statement, statement + ".saved");
     try {
       const held = await takesBack(dir); // the stand-in rollback expects the running digest, so only the record can stop it first
-      eq([held.ok, held.end, active.get("preview")!.image_digest], [false, "held", other], "a take-back to a build whose image statement is missing is held");
+      eq([held.ok, held.end, active.get("preview")!.image_digest, now(dir, "preview").healthy], [false, null, other, true], "a take-back to a build whose image statement is missing is refused, and the build that serves stays as recorded");
     } finally { renameSync(statement + ".saved", statement); }
     const restored = await takesBack(dir);
     yes(restored.ok, "rollback confirms the original image");

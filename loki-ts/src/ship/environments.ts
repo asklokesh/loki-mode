@@ -579,9 +579,12 @@ function closedStep(lines: readonly ReadLine[], move: string): KeptStep | null {
   const step = completedWrites(lines, "forward").find((w) => w.data["move"] === move)?.data["step"] as KeptStep | undefined;
   return step ? { ...step, applied: true } : null;
 }
+/** The move itself recorded that every step went back: its own record says where the data stands. */
+const recordedBack = (lines: readonly ReadLine[], w: ReadLine): boolean => lines.some((l) => l.trusted && l.id === w.data["move"] &&
+  (l.data["rolled_back"] as { data?: DataBack } | null | undefined)?.data?.ok === true);
 const reversedSnapshots = (lines: readonly ReadLine[]): Set<string> =>
-  // a move that reversed several steps records one result for all of them: a step another one followed did run, whatever the last one did
-  new Set([...lines.filter((w) => w.kind === "migration_intent" && w.trusted && w.data["direction"] === "reversal" && established(lines, w) === "complete").flatMap((w) => { const s = (w.data["step"] as KeptStep | undefined)?.snapshot; return s ? [s] : []; }),
+  // a move that reversed several steps records one result for all of them: where it did not record that all went back, a step another one followed did run
+  new Set([...lines.filter((w) => w.kind === "migration_intent" && w.trusted && w.data["direction"] === "reversal" && !recordedBack(lines, w) && established(lines, w) === "complete").flatMap((w) => { const s = (w.data["step"] as KeptStep | undefined)?.snapshot; return s ? [s] : []; }),
     // a result the move itself recorded as unknown, closed later as reversed
     ...lines.filter((l) => l.kind === "migration_close" && l.trusted && !!l.data["migration_deploy"] && l.data["direction"] === "reversal" &&
       settledAs(l.data["observed"], "reversal") === "complete").map((l) => String(l.data["snapshot"]))]);
@@ -2921,6 +2924,13 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
         return refusedMove(["The previous GitOps image requires its original signed build receipt."]);
       destinationImageReceipt = pin;
     }
+  }
+  // Refused before anything starts: a refusal found later records the build that still serves as held.
+  else if (signedImage(target)?.image_signer) {
+    const to = earlier(p.lines, target, a.environment, cur.commit).to!;
+    const build = await receiptForTarget(p, target, to.commit!);
+    if ("why" in build || !to.image_digest || imagePin(p, target, to.commit!, build) !== to.image_digest)
+      return refusedMove(["The original signed image and build receipt for this rollback are unavailable."]);
   }
   const rollbackScope = { target: a.target, environment: a.environment, commit: cur.commit };
   let rollbackPolicy: ReturnType<typeof movePolicy>;
