@@ -79,12 +79,14 @@ export function metering(db: Db, by: MeterBy, since: string, until: string, view
   if (by === "change") {
     for (const r of db.select({ k: runs.changeId, ...USAGE_COLS }).from(runs).where(where).groupBy(runs.changeId).all()) rows.set(r.k ?? NONE_KEY.change, addAgg(rows.get(r.k ?? NONE_KEY.change) ?? ZERO, r));
   } else {
-    const perRepo = db.select({ k: sql<string>`lower(coalesce(${runs.originRepo}, ''))`, ...USAGE_COLS }).from(runs).where(where).groupBy(sql`lower(coalesce(${runs.originRepo}, ''))`).all();
+    const perRepo = db.select({ k: sql<string>`lower(coalesce(${runs.originRepo}, ''))`, o: runs.orgId, ...USAGE_COLS }).from(runs).where(where).groupBy(sql`lower(coalesce(${runs.originRepo}, ''))`, runs.orgId).all();
     const groupsOf = new Map<string, Set<string>>(), put = (repo: string, g: string) => { const k = repo.toLowerCase(); if (!groupsOf.has(k)) groupsOf.set(k, new Set()); groupsOf.get(k)!.add(g); };
     if (by === "org") for (const x of db.select().from(projectRepos).all()) if (named(x.orgId)) put(x.repo, x.orgId);
     if (by === "team") for (const x of db.select().from(teamRepos).all()) if (named(x.orgId)) put(x.repo, `${x.orgId}/${x.teamId}`);
     for (const r of perRepo) {
-      const keys = by === "repo" ? [r.k || NONE_KEY.repo] : [...(groupsOf.get(r.k) ?? [unnamed])];
+      // a team's money is its own organisation's runs, as its page counts them (db/caps.ts teamSpent): a repository listed in two is not counted in both
+      const listed = [...(groupsOf.get(r.k) ?? [])].filter((g) => by !== "team" || g.startsWith(`${r.o}/`));
+      const keys = by === "repo" ? [r.k || NONE_KEY.repo] : listed.length ? listed : [unnamed];
       for (const k of keys) rows.set(k, addAgg(rows.get(k) ?? ZERO, r));
     }
   }

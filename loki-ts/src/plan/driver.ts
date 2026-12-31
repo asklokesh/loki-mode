@@ -1579,7 +1579,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const calls = writable.length ? await co.programCalls(o.repoDir, writable, env).catch((): Edge[] => co.unavailableCalls(writable)) : [];
         // A call that would fail before any work is not the program's doing: only the read of the finished trees may hold for one.
         const planned = calls.filter((e) => e.kind !== "workflow_break");
-        if (writable.length) p.rec.calls = ws ? co.joinCalls(p.rec.calls ?? [], planned) : planned;
+        if (writable.length) p.rec.calls = co.replanCalls(p.rec.calls ?? [], planned, !!ws);
         if (!assignmentCurrent()) return hold(assignmentHold);
         const past = pastRecord([{ name: ".", path: o.repoDir }, ...writable], goal, userEnv);
         if (past.block) say(`the planner is given ${past.lessons} lesson(s) and ${past.incidents} recorded incident(s)${past.unavailable.length ? `. ${past.unavailable.join(" ")}` : ""}`);

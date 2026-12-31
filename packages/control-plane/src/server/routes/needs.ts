@@ -331,7 +331,7 @@ export function needsOfAlone(repo: string, kinds: readonly AloneKind[]): Need[] 
   return kinds.filter((k) => k.record.meets && !k.allowed && !k.taken_back && !NEVER_ALONE.includes(k.category)).map((k): Need => ({
     id: `alone:${repo}:${k.category}`, kind: "approval", title: `Changes of kind ${k.category} have earned merging without you`, repo, why: k.record.say, at: null, link: `#repo/${encodeURIComponent(repo)}/knowledge`,
     run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null, steps: [], app: null, risk: null,
-    actions: [{ id: "allow_alone", label: "Let these merge alone", primary: false, method: "POST", path: "/v1/learning/alone/allow", body: { repo, kind: k.category }, ask: [], confirm: "From now on Loki asks the code host to merge changes of this kind when the rules pass. You can take it back on the Knowledge tab of this repository.", instead: null }],
+    actions: [{ id: "allow_alone", label: "Let these merge alone", primary: false, method: "POST", path: "/v1/learning/alone/allow", body: { repo, kind: k.category }, ask: [], confirm: `Loki asks the code host to merge changes of this kind when the rules pass, once a GitHub App ID is signed for it (loki merge policy allow ${k.category} --by NAME --github-app-id N). Until then a person merges. You can take it back on the Knowledge tab of this repository.`, instead: null }],
   }));
 }
 const alones = new WeakMap<RouteCtx["db"], { repo: string; kinds: AloneKind[] }[]>();

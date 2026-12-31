@@ -154,7 +154,7 @@ export async function aloneState(repoDir: string, env: NodeJS.ProcessEnv = proce
       ? `${category} always needs a reviewer. ${NEVER_SAY}`
       : allowed
         ? record.meets
-          ? `${category} meets the policy allowed by ${last!.by} on ${last!.at.slice(0, 10)}. ${app ? `Requires GitHub App ${app} for unattended merging.${queue ? ` Queue only on ${queue.branch} with ${queue.policy_source} group policy. Loki verify must come from App ${queue.check_app_id}.` : ""}` : "A person merges until a GitHub App ID is signed."} ${counts}`
+          ? `${category} meets the policy allowed by ${last!.by} on ${last!.at.slice(0, 10)}. ${app ? `Requires GitHub App ${app} for unattended merging.${queue ? ` Queue only on ${queue.branch} with ${queue.policy_source} group policy. Loki verify must come from App ${queue.check_app_id}.` : ""}` : `A person merges until a GitHub App ID is signed: ${signApp(category)}.`} ${counts}`
           : `${category} needs a reviewer: allowed by ${last!.by}, but the record is under the bar now. ${counts}`
         : olderAllow(last)
           ? `${category}: allowed before reviews were counted. It must earn it again: ${record.kept} of the newest ${record.settled} were reviewed or checked and stood.`
@@ -167,8 +167,12 @@ export async function aloneState(repoDir: string, env: NodeJS.ProcessEnv = proce
   });
   const on = kinds.filter((k) => k.allowed && k.record.meets && k.github_app_id).map((k) => k.category);
   const log = aloneLines(lines).map((l): AloneLine => ({ at: l.at, github_app_id: githubAppId(l.data["github_app_id"]), act: l.data["act"] as AloneLine["act"], category: String(l.data["category"]), by: l.by, why: textOr(l.data["why"]), pr_url: textOr(l.data["pr_url"]), record: (l.data["record"] as EarnRecord | null) ?? null }));
-  return { repo: repoId(repoDir).key, kinds, say: on.length ? `${on.join(", ")} changes may merge unattended when VERIFIED, free of holds and protected by the matching GitHub App rule.` : "Every change needs a reviewer here.", log };
+  return { repo: repoId(repoDir).key, kinds, say: on.length ? `${on.join(", ")} changes may merge unattended when VERIFIED, free of holds and protected by the matching GitHub App rule.${idle(repoDir, env)}` : "Every change needs a reviewer here.", log };
 }
+
+const signApp = (kind: string): string => `loki merge policy allow ${kind} --by NAME --github-app-id N`;
+/** Only delivery asks the code host to merge, so a permission says when it is off. */
+const idle = (repoDir: string, env: NodeJS.ProcessEnv): string => (deliverState(repoDir, env).on ? "" : " Delivery is off here, so Loki asks for no merge: loki deliver on --by NAME.");
 
 const aloneLine = (repoDir: string, env: NodeJS.ProcessEnv, by: string | null, data: { act: AloneLine["act"]; category: string; why: string | null; pr_url: string | null; record: EarnRecord | null; rule?: 2 | 3; github_app_id?: number; repo?: string; queue?: QueueGrant }): void => {
   appendShip(shipRecordDir(repoDir, env), { id: newShipId(new Date()), kind: "alone", at: new Date().toISOString(), target: null, environment: null, commit: null, by, data: { ...data, ids: actIds(env), trace_id: null } });
@@ -227,8 +231,8 @@ export async function allowAlone(repoDir: string, category: string, by: string, 
   } catch (e) {
     return no((e as Error).message);
   }
-  if (queue) return { ok: true, say: `${kind} allowed only through the ${queue.branch} merge queue with GitHub App ${app}. ${record.say}` };
-  return { ok: true, say: `${kind} allowed. ${app ? `Unattended merging requires GitHub App ${app}.` : "A person merges until a GitHub App ID is signed."} ${record.say}` };
+  if (queue) return { ok: true, say: `${kind} allowed only through the ${queue.branch} merge queue with GitHub App ${app}. ${record.say}${idle(repoDir, env)}` };
+  return { ok: true, say: `${kind} allowed. ${app ? `Unattended merging requires GitHub App ${app}.` : `A person merges until a GitHub App ID is signed: ${signApp(kind)}.`} ${record.say}${app ? idle(repoDir, env) : ""}` };
 }
 
 /** Revoking a policy and reaching every known pending request are independent outcomes. */
