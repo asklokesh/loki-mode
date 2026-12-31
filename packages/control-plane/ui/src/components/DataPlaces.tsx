@@ -76,8 +76,8 @@ function Models({ models }: { models: ModelUse[] }) {
   );
 }
 
-function CodeSent({ places, org }: { places: Read<Places>; org: string | undefined }) {
-  const ends = useRead<AllowedEndpoint[]>(() => getEndpoints(org).then((r) => r.endpoints), [org], org ?? "");
+function CodeSent({ places, org, tick }: { places: Read<Places>; org: string | undefined; tick: number }) {
+  const ends = useRead<AllowedEndpoint[]>(() => getEndpoints(org).then((r) => r.endpoints), [org, tick], org ?? "");
   return (
     <section className="lk-sect" aria-label="Code is sent to">
       <h3>Code is sent to</h3>
@@ -117,8 +117,8 @@ function AddStream({ org, onAdded }: { org: string | undefined; onAdded: () => v
   );
 }
 
-function AuditSent({ org, owner }: { org: string | undefined; owner: boolean }) {
-  const streams = useRead(() => getStreams(org), [org], org ?? "");
+function AuditSent({ org, owner, tick }: { org: string | undefined; owner: boolean; tick: number }) {
+  const streams = useRead(() => getStreams(org), [org, tick], org ?? "");
   const [removing, setRemoving] = useState<string | null>(null);
   const { busy, run } = useDo();
   return (
@@ -126,7 +126,7 @@ function AuditSent({ org, owner }: { org: string | undefined; owner: boolean }) 
       <h3>Audit records are sent to</h3>
       <Reading read={streams} what="the audit streams" draw={(list) => (
         <>
-          {list.length === 0 ? <p className="lk-f2">{owner ? "Audit records are not sent anywhere." : "No stream of this organisation alone is set. The owner of this Hub may also send every organisation's records elsewhere; that is not listed here."}</p> : (
+          {list.length === 0 ? <p className="lk-f2">{owner ? "Audit records are not sent anywhere." : "No stream of this organisation alone is set."}</p> : (
             <ul className="lk-left">{list.map((s) => (
               <li key={s.id}>
                 <b className="lk-name">{s.id}</b> <code className="lk-long">{s.url}</code>
@@ -135,6 +135,7 @@ function AuditSent({ org, owner }: { org: string | undefined; owner: boolean }) 
               </li>
             ))}</ul>
           )}
+          {owner ? null : <p className="lk-f2">The owner of this Hub may also send every organisation's records elsewhere; that is not listed here.</p>}
           {owner ? <AddStream key={org ?? ""} org={org} onAdded={streams.again} /> : null}
           {owner && removing && list.some((s) => s.id === removing) ? <ConfirmDialog key={removing} title={`Remove the stream ${removing}?`}
             say="Audit records are then no longer sent to this address. The records stay in this Hub." verb="Remove stream" busy={busy} onClose={() => setRemoving(null)}
@@ -145,14 +146,14 @@ function AuditSent({ org, owner }: { org: string | undefined; owner: boolean }) 
   );
 }
 
-export function DataPlaces({ org, owner }: { org: string | undefined; owner: boolean }) {
-  const places = useRead(() => get<Places>(`/v1/org/places${orgQs(org)}`), [org], org ?? "");
+export function DataPlaces({ org, owner, tick = 0 }: { org: string | undefined; owner: boolean; tick?: number }) {
+  const places = useRead(() => get<Places>(`/v1/org/places${orgQs(org)}`), [org, tick], org ?? "");
   return (
     <>
       <div className="lk-list-head"><h2>Where data goes</h2></div>
       <Records key={org ?? ""} places={places} org={org} owner={owner} />
-      <CodeSent key={`code ${org ?? ""}`} places={places} org={org} />
-      <AuditSent key={`audit ${org ?? ""}`} org={org} owner={owner} />
+      <CodeSent key={`code ${org ?? ""}`} places={places} org={org} tick={tick} />
+      <AuditSent key={`audit ${org ?? ""}`} org={org} owner={owner} tick={tick} />
     </>
   );
 }
