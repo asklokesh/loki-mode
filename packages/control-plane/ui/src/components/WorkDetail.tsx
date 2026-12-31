@@ -1050,7 +1050,7 @@ export function DeliveryStepsView({ change, repo, hold, batches = [], canAct = f
         ["Merged", merged ? <>{build(change.merge_commit)} {change.merged_at ? <Time at={change.merged_at} /> : null}</> : null],
       ]} /> : <p>{deliveryLine(change)}</p>}
       {!hold && batches.map((b) => <p key={b.target}>{b.rehearsal ? "Rehearsal only. " : ""}Staging for {b.target} contains this change in build {build(b.commit)}. {b.yes_by ? `${b.yes_by} said yes; the next delivery pass ${b.rehearsal ? "runs the production rehearsal" : "puts it live"}. ` : ""}{(canAct || b.you) && repo ?
-        <a className="lk-link" href={withQuery(href.home(), { open: `delivery:${repo}:${b.target}:${b.commit}` })}>{b.rehearsal ? "Review this rehearsal" : "Review this build for production"}</a> : b.yes_by ? null : b.approvers.length ? `The yes to production comes from ${b.approvers.join(" or ")}.` : "Nobody is named to say yes to production yet. Add a person under production.approvers in .loki/policies.json."}</p>)}
+        <a className="lk-link" href={withQuery(href.home(), { open: `delivery:${repo}:${b.target}:${b.commit}` })}>{b.rehearsal ? "Review this rehearsal" : "Review this build for production"}</a> : b.yes_by ? null : b.approvers.length ? `The yes to production comes from ${b.approvers.join(" or ")}.` : "Nobody is named to say yes to production yet. Add a person under production.approvers in .loki/policies.json. Where the target lists its own approvers, add one of those names."}</p>)}
       {change.steps.length ? <ul className="lk-left" data-testid="delivery-steps">{sameSteps(change.steps).map((g) => {
         const s = g[0]!, undo = [...g].reverse().find((x) => x.can_undo && x.undo);
         return (

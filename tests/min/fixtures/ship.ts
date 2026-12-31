@@ -7264,7 +7264,7 @@ await leg("J9a the watch says when it looked and never claims time nobody looked
   eq(r.unwatched, { from: "2026-01-01T00:10:00.000Z", to: at }, "the stretch with no look is kept");
   at = "2026-01-09T00:00:00.000Z";
   r = await step(r, deps);
-  const say = "The change went live. Every look found it healthy, the last at 2026-01-09 00:00 UTC. No look is recorded between 2026-01-01 03:00 UTC and 2026-01-09 00:00 UTC.";
+  const say = "The change went live. Loki last looked at 2026-01-09 00:00 UTC. No look is recorded between 2026-01-01 03:00 UTC and 2026-01-09 00:00 UTC.";
   eq([r.state, r.steps.at(-1)?.say, told], ["stayed", say, [say]], "stayed does not claim the unobserved time");
   const dir = mkRepo({ approvers });
   await delivery(dir, { state: "watching", merge_commit: commit });

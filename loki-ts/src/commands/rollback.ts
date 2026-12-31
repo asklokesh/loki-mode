@@ -218,7 +218,7 @@ async function shipRollbacks(): Promise<string[]> {
       // a move with no recorded result cannot be taken back by its ID, so that command is not offered for it
       const open = openMove(p.lines, target, s.environment), back = goesBackTo(p.lines, target, s.environment);
       if (open?.reconcile) return [`${s.target} ${s.environment}: the last move recorded no result. First: ${reconcileRunCommand(target.name, s.environment, open.move.id)}`];
-      if (open && open.move.data["end"] === "started") return [`${s.target} ${s.environment}: the last move recorded no result, so it cannot be taken back by its ID.${back ? ` Put the earlier build back: loki deploy to ${s.environment} --target ${s.target} --commit ${back.slice(0, 12)}` : ""}`];
+      if (open && open.move.data["end"] === "started") return [`${s.target} ${s.environment}: the last move recorded no result, so it cannot be taken back by its ID.${!back ? "" : target.exposure && s.environment === "production" ? ` Put ${back.slice(0, 12)} back in your pipeline.` : ` Put the earlier build back: loki deploy to ${s.environment} --target ${s.target} --commit ${back.slice(0, 12)}`}`];
       return [back ?
         `loki deploy rollback --target ${s.target} --environment ${s.environment} --expected-deploy ${s.deploy} --by "<name>" --reason "<why>"` :
         `${s.target} ${s.environment}: no earlier healthy build is recorded to go back to`];

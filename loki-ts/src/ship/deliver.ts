@@ -168,7 +168,7 @@ export function stateSay(r: DeliveryRecord): string {
     }
     // Ended: nothing moves these times any more. While the watch runs they stay out of this sentence, which is posted again each time it changes.
     if (r.state === "stayed" && r.looked_at) return r.unwatched
-      ? `The change went live. Every look found it healthy, the last at ${clock(r.looked_at)}.${unwatchedSay(r)}`
+      ? `The change went live. Loki last looked at ${clock(r.looked_at)}.${unwatchedSay(r)}`
       : `${SENTENCE.stayed} Loki last looked at ${clock(r.looked_at)}.`;
   }
   return SENTENCE[r.state];

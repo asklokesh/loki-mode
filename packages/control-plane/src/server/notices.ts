@@ -127,7 +127,7 @@ export async function tellDelivery(db: Db, org: string, step: TakenStep, env: No
   await alone(`${orgKey}|${id}`, async () => {
     if (await toldOrTooSoon(db, orgKey, id)) return;
     const clean = (t: string): string => redactSecrets(t).slice(0, 500);
-    const who = step.approvers === undefined ? "Not known: the policy could not be read." : step.approvers.join(" or ") || "Nobody is named. Add a person under production.approvers in .loki/policies.json.";
+    const who = step.approvers === undefined ? "Not known: the policy could not be read." : step.approvers.join(" or ") || "Nobody is named. Add a person under production.approvers in .loki/policies.json. Where the target lists its own approvers, add one of those names.";
     const lines: Notice["lines"] = waits ? [["Repository", name], ["Change", step.change], ["Commit", step.commit!], ["What happened", step.say], ["Who may say yes", who]] :
       [["Repository", name], ["Change", step.change], ["Who", step.by ?? "Loki"], ["What happened", step.say], ["Repair", name === step.repo ? repairSaid(db, org, `${step.repo}#${step.change}`) : "Not known here: repairs are recorded without the code host."]];
     const link = cleanLink(await needsYouLink(env).catch(() => null));

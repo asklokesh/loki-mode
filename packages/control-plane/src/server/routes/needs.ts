@@ -285,7 +285,7 @@ export function needsOfDelivery(repo: string, v: Omit<DeliveryAsks, "taken_back"
   const since = (changes: readonly string[]): string | null =>
     v.changes.filter((x) => changes.includes(x.change)).flatMap((x) => x.steps.filter((s) => s.state === "waiting_for_yes").slice(0, 1).map((s) => s.at)).sort().at(-1) ?? null;
   const notMine = (approvers: readonly string[]): string | null =>
-    as !== null && approvers.includes(as) ? null : (approvers.length ? `The yes to production comes from ${approvers.join(" or ")}.` : "Nobody is named to say yes to production yet. Add a person under production.approvers in .loki/policies.json.") + (as === null ? "" : ` You are signed in as ${as}.`);
+    as !== null && approvers.includes(as) ? null : (approvers.length ? `The yes to production comes from ${approvers.join(" or ")}.` : "Nobody is named to say yes to production yet. Add a person under production.approvers in .loki/policies.json. Where the target lists its own approvers, add one of those names.") + (as === null ? "" : ` You are signed in as ${as}.`);
   const base = { repo, link: `#repo/${encodeURIComponent(repo)}/delivery`, run: null, question: null, items: [], goal: null, lines: null, odd: null, steps: [], app: null, risk: null };
   const act = (a: Pick<NeedAction, "id" | "label" | "primary" | "path" | "body"> & Partial<NeedAction>): NeedAction => ({ method: "POST", ask: [], confirm: null, instead: null, ...a });
   const hold = v.hold ?? (v.unreadable ? { kind: "unreadable" as const, change: null, say: UNREADABLE_DELIVERIES } : null);

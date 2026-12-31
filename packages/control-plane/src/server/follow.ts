@@ -659,11 +659,14 @@ function tellWaiting(db: Db, r: Delivering, env: NodeJS.ProcessEnv, notices: Pro
     let policy: ReturnType<typeof productionPolicy> | undefined;
     try { policy = productionPolicy(r.dir); } catch { /* told as not known */ }
     // the names the deploy takes a yes from: the batch's, else the targets' own lists, else the repository's
-    const named = (change: string): string[] | undefined => v.batches.find((b) => b.changes.includes(change))?.approvers ??
-      (policy && [...new Set((records.find((x) => x.change === change)?.targets ?? []).flatMap((n) => policy!.targets.find((t) => t.name === n)?.approvers ?? policy!.approvers.map((x) => x.name)))]);
+    const named = (change: string): string[] | undefined => {
+      const offered = [...new Set(v.batches.filter((b) => b.changes.includes(change)).flatMap((b) => b.approvers))];
+      return offered.length ? offered : policy && [...new Set((records.find((x) => x.change === change)?.targets ?? []).flatMap((n) => policy!.targets.find((t) => t.name === n)?.approvers ?? policy!.approvers.map((x) => x.name)))];
+    };
     for (const c of v.changes) {
       // a rehearsal Loki runs by itself asks nobody, and a recorded yes is not asked for again
-      if (c.state !== "waiting_for_yes" || c.auto_rehearse || !c.merge_commit || v.batches.some((b) => b.yes_by && b.changes.includes(c.change))) continue;
+      // one in no batch yet has nothing to say yes to: it is told once a build is ready, not used up now
+      if (c.state !== "waiting_for_yes" || c.auto_rehearse || !c.merge_commit || v.waiting?.some((w) => w.change === c.change) || v.batches.some((b) => b.yes_by && b.changes.includes(c.change))) continue;
       notices.push(tellDelivery(db, r.org ?? tenantOf(db, null) ?? "", { repo: r.repo, name: noticeName(r.key, env), change: c.change, state: c.state, say: c.say, by: null, commit: c.merge_commit, approvers: named(c.change) }, env).catch(failed));
     }
   } catch (e) {
