@@ -147,6 +147,7 @@ loki_config_ignored_reason() {
     local key="$1" entry yk ek
     for entry in "${LOKI_CONFIG_IGNORED[@]}"; do
         yk="${entry%%|*}"; ek="${entry#*|}"; ek="${ek%%|*}"
+        [ "$yk" != - ] || yk="$ek" # no YAML key: the placeholder itself must not match one
         case "$key" in "$yk"|"$yk".*|$ek) printf '%s\n' "${entry##*|}"; return 0 ;; esac
     done
     return 1

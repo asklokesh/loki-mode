@@ -1014,15 +1014,19 @@ for p in "$PATH" "$CF/noyq:$PATH"; do
         if [ "$f" = env ]; then
             for k in $envonly; do [ "$(grep -cF "config validate: LOKI_$k is ignored: " <<<"$o")" = 1 ] || cf_miss="$cf_miss $f:LOKI_$k"; done
         fi
+        if [ "$f" != env ]; then # a load names them too
+            l="$(cf "$p" 'loki_apply_config_file "$2" >/dev/null' "$CF/a.$f")"
+            for k in $dead; do [ "$(grep -cF "loki: config: ${k%%:*} is ignored: " <<<"$l")" = 1 ] || cf_miss="$cf_miss $f:load:${k%%:*}"; done
+        fi
         e="$(cf "$p" "$cf_exports" "$CF/a.$f")"
         [ "$e" = "LOKI_DASHBOARD_PORT=1234" ] || cf_miss="$cf_miss $f:exports=[$e]"
     done
 done
 [ -z "$cf_miss" ] && ok "config: each removed key in .env, JSON and YAML validates with its line and exports nothing; a kept key exports" || bad "removed config keys:$cf_miss"
 printf 'LOKI_GITHUB_REPOS=a\n' > "$CF/t1.env"; printf 'LOKI_SPAWN_TIMEOUTS=1\n' > "$CF/t2.env"
-printf '{"phases":{"unit_test":true}}' > "$CF/t3.json"; printf '{"github":{"repos":"o/r"}}' > "$CF/t4.json"
+printf '{"phases":{"unit_test":true}}' > "$CF/t3.json"; printf '{"github":{"repos":"o/r"}}' > "$CF/t4.json"; printf '{"-":1}' > "$CF/t5.json"
 cf_miss=""
-for f in t1.env t2.env t3.json t4.json; do
+for f in t1.env t2.env t3.json t4.json t5.json; do
     o="$(cf "$PATH" 'loki_config_validate_file "$2"' "$CF/$f")"; r=$?
     case "$r $o" in "1 "*"ERROR unknown key"*) ;; *) cf_miss="$cf_miss $f:rc=$r" ;; esac
 done
