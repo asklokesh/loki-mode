@@ -19,8 +19,8 @@ try {
   const { newerStoreCheck } = await import(SERVE);
   const run = (o: { db?: string; values: (number | "throw")[]; kept?: boolean; installed?: string; leaving?: boolean }): { exits: number[]; said: string[]; armed: boolean } => {
     const exits: number[] = [], said: string[] = [], values = [...o.values];
-    const tick = newerStoreCheck({ db: o.db ?? "control.db", read: () => { const v = values.shift(); if (v === "throw" || v === undefined) throw new Error("no read"); return { m: v }; }, kept: o.kept ?? false, running: "1.0.0", installed: () => o.installed ?? "1.0.0", leaving: () => o.leaving ?? false, say: (l: string) => said.push(l), exit: (c: number) => exits.push(c) });
-    for (let i = 1; tick && i < o.values.length; i++) tick();
+    const tick = newerStoreCheck({ db: o.db ?? "control.db", newest: 5, read: () => { const v = values.shift(); if (v === "throw" || v === undefined) throw new Error("no read"); return { m: v }; }, kept: o.kept ?? false, running: "1.0.0", installed: () => o.installed ?? "1.0.0", leaving: () => o.leaving ?? false, say: (l: string) => said.push(l), exit: (c: number) => exits.push(c) });
+    for (let i = 0; tick && i < o.values.length; i++) tick();
     return { exits, said, armed: !!tick };
   };
   const same = run({ values: [5, 5] });
@@ -31,7 +31,8 @@ try {
   check("higher without a wrapper: exit 2", run({ values: [5, 6], installed: "2.0.0" }).exits.join() === "2");
   const failed = run({ values: [5, "throw"], installed: "2.0.0" });
   check("a read that throws is no finding", failed.exits.length === 0 && failed.said.length === 0);
-  check("a baseline that could not be read is taken at the next read, and a later change is found", run({ values: ["throw", 5, 5] }).exits.length === 0 && run({ values: ["throw", 5, 6] }).exits.join() === "2");
+  check("a first read already higher than this version's newest migration stops the Hub", run({ values: [6] }).exits.join() === "2");
+  check("a change is found after a read that failed", run({ values: ["throw", 6] }).exits.join() === "2");
   check(":memory: is never checked", !run({ db: ":memory:", values: [5, 6] }).armed);
   const going = run({ values: [5, 6], leaving: true });
   check("a Hub already leaving says nothing more", going.exits.length === 0 && going.said.length === 0);

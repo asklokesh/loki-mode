@@ -8,7 +8,7 @@ import { createApp } from "./app.ts";
 import { rehearsalCatalog } from "./rehearsal_catalog.ts";
 import { localPrProofSource } from "./repos.ts";
 import { configuredIncidentAuthority, incidentReaderOptions } from "../../../../loki-ts/src/util/incident_connector.ts";
-import { postgresRefusal, storeLabel } from "../db/migrate.ts";
+import { newestMigration, postgresRefusal, storeLabel } from "../db/migrate.ts";
 import { background, failureOf } from "./error_words.ts";
 import { queueOn } from "./routes/queue.ts";
 import { freshCert, readShare } from "./routes/door.ts";
@@ -115,15 +115,13 @@ if (dbPath !== ":memory:" && !/:\/\//.test(dbPath)) {
 }
 // A newer version may change the store while this Hub runs (a rolling update, a newer loki on the same file): an older Hub then writes rows that lack what
 // the newer one relies on, so it stops. A read that fails is no finding: the paths for a lost database own that case. It only reads.
-export function newerStoreCheck(o: { db: string; read: () => unknown; kept: boolean; running: string; installed: () => string; leaving: () => boolean; say: (line: string) => void; exit: (code: number) => void }): (() => void) | null {
+export function newerStoreCheck(o: { db: string; read: () => unknown; newest: number; kept: boolean; running: string; installed: () => string; leaving: () => boolean; say: (line: string) => void; exit: (code: number) => void }): (() => void) | null {
   if (o.db === ":memory:") return null;
   const made = (): number | null => { try { return Number((o.read() as { m: unknown }).m ?? 0); } catch { return null; } };
-  let baseline = made();
   return () => {
     const now = made();
     if (now === null || o.leaving()) return;
-    if (baseline === null) { baseline = now; return; }
-    if (now <= baseline) return;
+    if (now <= o.newest) return;
     o.say(`loki control: a newer version of Loki changed this Hub's data. This older Hub (${o.running}) stops so that it writes nothing more. Start the newer version.`);
     // 75 only where a wrapper can start a different installed version; one that is still too old ends at openDb's refusal (exit 2), so there is no loop
     const installed = o.installed();
@@ -132,7 +130,7 @@ export function newerStoreCheck(o: { db: string; read: () => unknown; kept: bool
 }
 // read as app.ts reads them
 const readInstalled = (): string => { for (const f of [process.env.LOKI_VERSION_FILE, join(import.meta.dir, "../../../../VERSION")]) { try { if (f) return readFileSync(f, "utf8").trim() || "unknown"; } catch { /* next */ } } return "unknown"; };
-const newerStore = newerStoreCheck({ db: dbPath, read: () => hubDb!.query("select max(created_at) m from __drizzle_migrations").get(), kept: keeper !== null, running: process.env.LOKI_CONTROL_VERSION || readInstalled(), installed: readInstalled, leaving: service.leaving, say: (line) => console.error(line), exit: service.exit });
+const newerStore = newerStoreCheck({ db: dbPath, read: () => hubDb!.query("select max(created_at) m from __drizzle_migrations").get(), newest: newestMigration(), kept: keeper !== null, running: process.env.LOKI_CONTROL_VERSION || readInstalled(), installed: readInstalled, leaving: service.leaving, say: (line) => console.error(line), exit: service.exit });
 if (newerStore) setInterval(newerStore, Number(process.env.LOKI_CONTROL_DB_CHECK_MS) || 5000).unref();
 // Bun ends a request that is silent for 10 seconds; a preview, a copy of a repository, an undo and a rollback take longer. 255 is the most it allows.
 const tls = loopbackBind ? undefined : tlsOf(process.env.LOKI_CONTROL_TLS_CERT, process.env.LOKI_CONTROL_TLS_KEY);
