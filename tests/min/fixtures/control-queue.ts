@@ -5372,6 +5372,12 @@ await leg("C3 switch on, no queue on the server (404) or nothing answering: one 
   eq(w, 1, "work with no Control Plane starts no worker");
   a.close();
 });
+await leg("list prints a handed goal's own words on one clean line", async () => {
+  const d = checkout("handed"), outs: string[] = [];
+  const fetchImpl = (async (u: string) => new Response(JSON.stringify(new URL(u).searchParams.get("handed_to") ? { handed_to: "me", items: [{ id: "q-1", repo: "acme/api", ref: "brief:0", request: { brief: "fix the\n\u001b[2Jcart total" }, handover: { from: "ada", by: "bo" } }] } : { items: [], states: { queued: 0, leased: 0, done: 0, failed: 0, cancelled: 0 } }), { status: 200 })) as unknown as typeof fetch;
+  eq(await queueCmd.runQueue(["list"], { lokiDir: join(d, ".loki"), out: (x: string) => outs.push(x), err: () => {}, control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9" }, fetchImpl, cwd: d } }), 0, "list");
+  ok(outs.join("").includes("Handed to you: acme/api (q-1), from ada by bo. Start it from the Hub and approve it again.\n  fix the ?[2Jcart total\n"), outs.join(""));
+});
 await leg("C9 the store answers the probe and then fails (a 503 on enqueue, then a dropped connection): add and list fall back to the file queue, no ref lost", async () => {
   const a = mk({ queue: true }), d = checkout("c9"); let n9 = 0;
   const flaky = (async (u: string, init: RequestInit) => {

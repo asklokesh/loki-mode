@@ -11,6 +11,8 @@
 import { recordJobIsolation } from "../runner/box/open.ts";
 import { inOwnFolder } from "../runner/providers.ts";
 import { leaseCredentialsFor, type LeaseCredentialUse } from "../runner/github_token.ts";
+import { resolveRunProvider } from "../runner/state.ts";
+import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { mintRunToken } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { closeSync, constants, fstatSync, openSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -1025,8 +1027,11 @@ async function controlAdd(cp: Cp, refs: readonly string[], d: QueueDeps, repo: s
 async function handedLines(cp: Cp, d: QueueDeps): Promise<void> {
   const r = await cp.call("GET", "/v1/queue/items?handed_to=me").catch(() => null);
   if (r?.status !== 200 || r.body.handed_to !== "me") return;
-  for (const it of (r.body.items as (CpItem & { handover: { from: string; by: string; reason?: string } })[]) ?? [])
+  for (const it of (r.body.items as (CpItem & { handover: { from: string; by: string; reason?: string } })[]) ?? []) {
     d.out(`Handed to you: ${it.repo} (${it.id}), from ${it.handover.from} by ${it.handover.by}${it.handover.reason ? `: ${it.handover.reason}` : ""}. Start it from the Hub and approve it again.\n`);
+    // the goal's own words: starting it again with the same words keeps its history linked
+    if (typeof it.request?.brief === "string") d.out(`  ${it.request.brief.replace(/\s+/g, " ").replace(UNSAFE_TERMINAL_CHARS_RE, "?").trim()}\n`);
+  }
 }
 
 async function controlList(cp: Cp, d: QueueDeps, json: boolean, repo: string | null): Promise<number> {
@@ -1375,9 +1380,12 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
     signIn = { since: d.now().toISOString(), ask };
     if (!o.drain && ask) d.err("loki queue work: this runner lost its sign-in to the model provider; it takes no work until it is signed in again (it asks every poll)\n");
   };
-  const askable = (provider: unknown): boolean => String(provider || o.env.LOKI_PROVIDER || "claude") === "claude"; // the one command line that can say whether it is signed in
+  // A run's agent as the run itself resolves it (flag, env, saved, claude), the saved choice read in the first of these folders that has one.
+  const agent = (flag: unknown, env: NodeJS.ProcessEnv, ...folders: string[]): string =>
+    folders.map((f) => resolveRunProvider(flag ? String(flag) : undefined, env, f)).find((p) => p.source !== "default")?.provider ?? "claude";
+  const askable = (who: string): boolean => who === "claude"; // the one command line that can say whether it is signed in
   // Another provider's lost sign-in ends the worker only when it is the worker's own; one item that asked for something else leaves the rest to go on.
-  const stops = (provider: unknown): boolean => askable(provider) || String(provider || o.env.LOKI_PROVIDER || "claude") === String(o.env.LOKI_PROVIDER || "claude");
+  const stops = (who: string): boolean => askable(who) || who === agent(undefined, o.env, o.ci.cwd ?? process.cwd());
   const reportsOn = !!runnerReportsOn(o.env, discovered), stopReports = reportsOn ? startWorkerReports({ env: o.env, holding: () => (held ? 1 : 0), waits: () => (signIn ? "sign_in" : null), discovered, fetchImpl: o.ci.fetchImpl }) : null;
   let endBeat: (() => void) | null = null; // stops the beat of the item in hand: its timer, its stop-step timer and its abort listener
   let cred: LeaseCredentialUse | null = null; // the credentials of the lease in hand (runner/github_token.ts)
@@ -1850,7 +1858,8 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
           const login = ps.held && ps.line.startsWith("waiting for login"); // partStop's own line
           if (ps.held && !login) { end = `${ps.line} (this worker stops leasing)`; if (once) last = 75; break; } // spent credit needs a person: this worker takes nothing more
           if (once) { last = 75; break; }
-          if (login && stops(item.request?.provider)) { lostSignIn(askable(item.request?.provider)); continue; }
+          const who = agent(item.request?.provider, o.env, part.wt, o.ci.cwd ?? process.cwd());
+          if (login && stops(who)) { lostSignIn(askable(who)); continue; }
           const ms = resetsAt && !login ? Math.max(pollMs, Date.parse(resetsAt) - Date.now()) : pollMs * 6;
           await pause(ms);
           continue;
@@ -1895,8 +1904,10 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         const evs = (await import("../engine10/events.ts")).readEvents(join(endRunDir, "events.jsonl"));
         return evs.findLast((e) => e.type === "escalated" && Date.parse(e.ts) >= t0)?.data?.["stop"] === "fatal:auth";
       };
-      if (dec.cause === "login_expired" && stops(item.request?.provider) && (await lostLogin())) {
-        const ask = askable(item.request?.provider);
+      const ranIn = [...(endRunDir ? [join(endRunDir, "..", "..", "..")] : []), taskRun?.cwd ?? o.ci.cwd ?? process.cwd()];
+      const who = agent(item.request?.provider, { ...o.env, ...givenEnv }, ...ranIn);
+      if (dec.cause === "login_expired" && stops(who) && (await lostLogin())) {
+        const ask = askable(who);
         if (!once) lostSignIn(ask);
         const runner = runnerIdentity(o.env, "queue", {}, undefined, cp.url)?.name;
         if (runner) dec.reason = `${dec.reason} It happened on the runner ${runner}.${once || o.drain || !ask || distrusted ? " Sign in there." : " Sign in there; the runner takes work again by itself."}`;

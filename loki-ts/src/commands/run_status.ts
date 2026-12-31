@@ -23,6 +23,7 @@ const TERMINAL = new Set(["stage.completed", "stage.failed", "stage.skipped"]);
 interface ModernStatus {
   engine: "loki10";
   run_id: string | null;
+  run_dir: string | null; // the folder that holds this run's record
   ref: string | null;
   state: WorkItemState;
   work_item_id: string | null;
@@ -174,7 +175,7 @@ const runFinished = (events: readonly EventEnvelope[]): boolean => events.findLa
 export function summarize(runId: string, events: EventEnvelope[], root: string, nowMs: number): Omit<ModernStatus, "control_plane_url" | "control_plane_run_url"> {
   const back = events.findLastIndex(reopens), reopened = back >= 0 && !runFinished(events);
   if (reopened) events = events.filter((e, i) => i > back || (e.type !== "run.completed" && e.type !== "receipt.sealed")); // going on again: the earlier end and its receipt are not this run's
-  const f = fold(events), usdNow = (f.run.completed ? endedCostUsd : runCostUsd)(events, false, dirname(root));
+  const f = fold(events), usdNow = f.run.completed?.data.cost_usd === null ? null : (f.run.completed ? endedCostUsd : runCostUsd)(events, false, dirname(root)); // a total recorded as unknown stays unknown: a recount would be partial
   const done = f.run.completed !== null;
   const startMs = f.run.started ? Date.parse(f.run.started.ts) : (events[0] ? Date.parse(events[0].ts) : nowMs);
   const endMs = f.run.completed ? Date.parse(f.run.completed.ts) : nowMs;
@@ -193,6 +194,7 @@ export function summarize(runId: string, events: EventEnvelope[], root: string, 
   return {
     engine: "loki10",
     run_id: runId,
+    run_dir: dir,
     ref: typeof issue === "string" && issue ? issue : null,
     state,
     work_item_id: workItemId(events),
@@ -358,7 +360,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
   const prog = await (await import("./status.ts")).programStatus(repoDir, env, now), progText = prog ? `${prog.text}\n` : "", withProg = <T extends object>(o: T): T => (prog ? { ...o, program: prog.status } : o); // a long goal run as a program; none: output unchanged
   if (!hit) {
     process.stdout.write(json
-      ? `${JSON.stringify(withProg({ engine: "loki10", run_id: null, ref: null, state: null, stage: null, elapsed_s: null, cost_usd: null, usd_so_far: null, usd_projected: null, outcome: null, pr_url: null, receipt_path: null, control_plane_url: cp, last_event_ago_s: null, last_event_seq: null, control_plane_run_url: null, hint: NO_RUN_HINT }))}\n`
+      ? `${JSON.stringify(withProg({ engine: "loki10", run_id: null, run_dir: null, ref: null, state: null, stage: null, elapsed_s: null, cost_usd: null, usd_so_far: null, usd_projected: null, outcome: null, pr_url: null, receipt_path: null, control_plane_url: cp, last_event_ago_s: null, last_event_seq: null, control_plane_run_url: null, hint: NO_RUN_HINT }))}\n`
       : `${progText || `${NO_RUN_HINT}\n`}${cp ? `  Control Plane: ${cp}\n` : ""}${await otherFolders(repoDir)}`);
     return 0;
   }
