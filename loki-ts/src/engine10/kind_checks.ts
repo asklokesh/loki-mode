@@ -48,7 +48,7 @@ async function terraform(all: Env, files: string[]): Promise<void> {
     if (!existsSync(cwd)) continue;
     if (!existsSync(join(cwd, ".terraform"))) { e.na.push(`terraform validate not run in ${dir}: not initialised, and Loki downloads no providers`); continue; }
     // validate starts the providers in .terraform: one the repository itself carries is its own program.
-    if (safeGit(e.ctx.repoDir, ["ls-files", "--", `:(icase,literal)${dir === "." ? "" : `${dir}/`}.terraform`]).trim() !== "") { e.na.push(`terraform validate not run in ${dir}: its .terraform directory is committed to the repository`); continue; }
+    if (safeGit(cwd, ["ls-files", "--", ":(icase,literal).terraform"]).trim() !== "") { e.na.push(`terraform validate not run in ${dir}: its .terraform directory is committed to the repository`); continue; }
     await run(e, `lint:terraform-validate:${dir}`, tool, ["validate", "-no-color"], { cwd, notStarted: hook(e, tool, cwd, ["-help"], { re: TF_NEEDS_INIT, why: `${tool} validate needs init, which Loki does not run` }) });
   }
   e.na.push("no plan was run: the effect on real infrastructure is unknown");
@@ -70,6 +70,7 @@ async function helm(e: Env): Promise<void> {
 
 const KUSTOMIZATION = ["kustomization.yaml", "kustomization.yml", "Kustomization"];
 const REMOTE = /^[a-z][\w+.-]*:|:\/\/|^[\w.-]+@[\w.-]+:|^[\w-]+(?:\.[\w-]+)+[/:]|\?ref=|\/\//i;
+const URL_REF = /:\/\/|\?ref=|^[\w.-]+@[\w.-]+:|^github\.com[/:]/i;
 /** True when building `dir` would fetch something: kubectl kustomize downloads a URL or a git repository it is pointed at. Local bases are followed. */
 function fetches(dir: string, seen = new Set<string>()): boolean {
   if (seen.has(dir)) return false;
@@ -82,16 +83,18 @@ function fetches(dir: string, seen = new Set<string>()): boolean {
     doc = parsed as Record<string, unknown>;
   } catch { return /:\/\/|git@|github\.com|\?ref=/.test(raw); }
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
-  const field = (v: unknown, k: string): unknown => (v !== null && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined);
+  // kustomize reads field names whatever their case
+  const field = (v: unknown, k: string): unknown[] => (v !== null && typeof v === "object" ? Object.entries(v).filter(([n]) => n.toLowerCase() === k.toLowerCase()).flatMap(([, x]) => list(x)) : []);
   const refs: { ref: unknown; plugin?: boolean }[] = [];
-  for (const k of ["resources", "bases", "components", "crds", "configurations", "patchesStrategicMerge"]) refs.push(...list(doc[k]).map((ref) => ({ ref })));
-  for (const k of ["generators", "transformers", "validators"]) refs.push(...list(doc[k]).map((ref) => ({ ref, plugin: true })));
-  for (const k of ["patches", "patchesJson6902", "replacements", "openapi"]) refs.push(...list(doc[k]).map((v) => ({ ref: field(v, "path") })));
-  for (const k of ["configMapGenerator", "secretGenerator"]) for (const g of list(doc[k])) refs.push(...["files", "envs", "env"].flatMap((f) => list(field(g, f))).map((ref) => ({ ref })));
+  for (const k of ["resources", "bases", "components", "crds", "configurations", "patchesStrategicMerge"]) refs.push(...field(doc, k).map((ref) => ({ ref })));
+  for (const k of ["generators", "transformers", "validators"]) refs.push(...field(doc, k).map((ref) => ({ ref, plugin: true })));
+  for (const k of ["patches", "patchesJson6902", "replacements", "openapi"]) refs.push(...field(doc, k).flatMap((v) => field(v, "path")).map((ref) => ({ ref })));
+  for (const k of ["configMapGenerator", "secretGenerator"]) for (const g of field(doc, k)) refs.push(...["files", "envs", "env"].flatMap((f) => field(g, f)).map((ref) => ({ ref })));
   return refs.some(({ ref, plugin }) => {
     if (typeof ref !== "string") return false;
     if (ref.includes("\n")) return ref.includes("://"); // inline configuration
     const v = ref.replace(/^[\w.-]+=/, ""), local = join(dir, v);
+    if (URL_REF.test(v)) return true; // fetched as an address, whatever a path of the same spelling holds
     if (!existsSync(local)) return REMOTE.test(v);
     if (statSync(local).isDirectory()) return fetches(local, seen);
     return plugin === true && read(local).includes("://");
@@ -157,7 +160,8 @@ function notebookOf(path: string): Notebook | null {
 const PY_BODY = /^%%(?:time|timeit|capture|prun)\b/;
 /** False only when the notebook can be read and holds no line of Python in any code cell: there is then nothing to compile. */
 function compiles(nb: Notebook | null): boolean {
-  const cells = nb?.cells ?? nb?.worksheets?.flatMap((w) => w.cells ?? []);
+  const sheets: unknown = nb?.worksheets; // any JSON can be here; a shape that is not a notebook is python3's to report
+  const cells = nb?.cells ?? (Array.isArray(sheets) ? sheets.flatMap((w: { cells?: Cell[] } | null) => w?.cells ?? []) : undefined);
   if (!Array.isArray(cells)) return true;
   return cells.some((c) => {
     if (c?.cell_type !== "code") return false;

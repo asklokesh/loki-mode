@@ -84,6 +84,13 @@ try {
   r = await verify({}, { "kustomization.yaml": "resources:\n- https://example.invalid/a\n---\nk: 1\n" }, ["kubectl"]);
   is("kustomization of two documents: not run", r.names, []);
 
+  r = await verify({}, { "kustomization.yaml": "Resources:\n- https://example.invalid/a\n" }, ["kubectl"]);
+  is("kustomization with a capital field name and a remote resource: not run", r.names, []);
+  r = await verify({}, { "kustomization.yaml": "resources:\n- https://example.invalid/a\n", "https:/example.invalid/a": "x\n" }, ["kubectl"]);
+  is("a local file spelled like the address does not make it local", r.names, []);
+  r = await verify({}, { "w.ipynb": "{\"worksheets\": 5}" });
+  is("a notebook of the wrong shape fails and does not stop verify", r.names, ["lint:notebook fail"]);
+
   r = await verify({}, { "app.py": "x = 1\n" }, [], ["Dockerfile", "app.py"]);
   is("a round that lints only what changed since still names the unchecked file", r.na, ["not checked: Loki runs no check for a Dockerfile: Dockerfile"]);
 

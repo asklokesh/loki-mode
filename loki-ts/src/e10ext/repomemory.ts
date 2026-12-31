@@ -258,7 +258,7 @@ export function updateRepoCard(a: { repoDir: string; runId: string; baseSha?: st
     } else if (stored && a.script && a.proof && a.proof.exit !== 0 && a.proof.proved + a.proof.failed === 0 && usesSetup(a.script, stored.text)) {
       facts = facts.filter(outlives); setup = "dropped"; why = "a proof script that carried it exited non-zero before any check ran";
     }
-    const pass = a.checks.filter((c) => c.result === "pass" && c.cmd && c.cmd.length <= 400 && c.name !== "lint:migrations").slice(0, 8), notRun = new Set(a.checks.filter((c) => c.result === "not_run").map((c) => c.name));
+    const pass = a.checks.filter((c) => c.result === "pass" && c.cmd && c.cmd.length <= 400 && c.name !== "lint:migrations" && !c.name.startsWith("lint:helm:")).slice(0, 8), notRun = new Set(a.checks.filter((c) => c.result === "not_run").map((c) => c.name));
     if (pass.length || notRun.size) facts = [...facts.filter((f) => f.kind !== "command" || (!notRun.has(f.key) && !pass.some((c) => c.name === f.key))), ...pass.map((c): CardFact => ({ kind: "command", key: c.name.slice(0, 120), text: redactSecrets(c.cmd), ...tookField(a.repoDir, sha, c.cmd), ...stamp }))];
     const cmds = facts.filter((f) => f.kind === "command"); if (cmds.length > 8) facts = [...facts.filter((f) => f.kind !== "command"), ...cmds.sort((x, y) => y.commit_time - x.commit_time).slice(0, 8)];
     facts = redFacts(a.repoDir, facts, stamp);

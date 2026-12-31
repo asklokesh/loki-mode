@@ -636,4 +636,6 @@ sc="$(bun "$ROOT/tests/min/fixtures/suite-counts.ts" "$ROOT" 2>&1)" && [[ "$sc" 
 while IFS= read -r l; do case "$l" in PASS\ *) ok "suite counts: ${l#PASS }" ;; *) [ -n "$l" ] && bad "suite counts: ${l#FAIL }" ;; esac; done <<< "$sc"
 kc="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/kind-checks.ts" 2>&1)" && ok "kind checks: each kind of changed file gets its check or a line saying it was not checked" || bad "kind checks: $(printf '%s' "$kc" | grep -v '^PASS' | head -5)"
 
+mr="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/migration-rules.ts" 2>&1)" && ok "migration rules: each rule reads its files" || bad "migration rules: $(printf '%s' "$mr" | grep -v '^ok' | head -5)"
+
 finish
