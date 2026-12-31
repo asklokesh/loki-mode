@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Guard cases for the system readers in the plan stage (estate/plan_feed.ts). `bun estate-plan.ts <repo root> <work dir>` prints "OK <leg>" or "NO <leg>".
 // No model is asked: LOKI_JUDGE=0, so the stage reaches the readers' question by itself.
 import { execFileSync } from "node:child_process";
