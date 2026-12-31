@@ -119,12 +119,17 @@ function readLog(log: unknown, repo: string): { findings: ImportedFinding[]; not
     const run = obj(r), driver = obj(obj(run.tool).driver), tool = word(driver.name, 120), rules = arr(driver.rules).map(obj);
     if (!tool) { not_read.push(`run ${ri + 1}: it names no tool`); return; }
     tools.add(tool);
+    // Rule packs (CodeQL) describe their rules under tool.extensions[], not the driver.
+    const packs = arr(obj(run.tool).extensions).map((e) => arr(obj(e).rules).map(obj));
+    if (arr(run.invocations).some((v) => obj(v).executionSuccessful === false)) { partial.add(tool); not_read.push(`run ${ri + 1} (${tool}): the run says it did not finish successfully`); } // its results are still read, but a missing finding is not a fixed one
     if (!Array.isArray(run.results)) { partial.add(tool); not_read.push(`run ${ri + 1} (${tool}): it has no results list`); return; }
     run.results.forEach((x, i) => {
       const res = obj(x), at = `run ${ri + 1} result ${i + 1}`;
       if (arr(res.suppressions).length > 0) { not_read.push(`${at}: suppressed in the file`); return; }
+      if (res.kind === "open" || res.kind === "review") partial.add(tool); // undetermined: not a sign the finding is gone
       if (res.kind !== undefined && res.kind !== "fail") { not_read.push(`${at}: not a failure (${word(res.kind, 40)})`); return; }
-      const byIndex = typeof res.ruleIndex === "number" ? rules[res.ruleIndex] : undefined;
+      const comp = obj(obj(res.rule).toolComponent).index, own = typeof comp === "number" ? packs[comp] ?? [] : rules;
+      const byIndex = typeof res.ruleIndex === "number" ? own[res.ruleIndex] : undefined;
       const rule = word(res.ruleId ?? obj(res.rule).id ?? byIndex?.id, 200);
       const loc = obj(obj(arr(res.locations)[0]).physicalLocation), file = fileOf(obj(loc.artifactLocation).uri);
       if (!rule || !file) { partial.add(tool); not_read.push(`${at} (${tool}): ${!rule ? "no rule" : "no file inside the repository"}`); return; }
@@ -133,7 +138,7 @@ function readLog(log: unknown, repo: string): { findings: ImportedFinding[]; not
       if (seen.has(key)) { not_read.push(`${at} (${tool}): same rule, file and line as an earlier result`); return; }
       seen.add(key);
       const message = obj(res.message);
-      findings.push({ key, tool, rule, file, line, severity: severityOf(res, rules.find((k) => k.id === rule) ?? byIndex ?? {}), text: word(message.text ?? message.markdown ?? message.id, 500) });
+      findings.push({ key, tool, rule, file, line, severity: severityOf(res, [own, rules, ...packs].flat().find((k) => k.id === rule) ?? byIndex ?? {}), text: word(message.text ?? message.markdown ?? message.id, 500) });
     });
   });
   return { findings, not_read, whole: [...tools].filter((t) => !partial.has(t)) };
