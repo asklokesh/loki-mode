@@ -304,29 +304,45 @@ async function rehearsal(pgUrl: string): Promise<number> {
     }
     rows.push(["SDK reads equal to the CLI decision (Python, TypeScript)", `${matched} of ${asked} (Hub on ${stores.map((s) => s[0]).join(" and ")})`]);
 
+    // ---- the controls: with nothing changed, the list marks nothing stale and verify-pr asked for the current revisions does not answer stale ----
+    type Listed = { prs?: { number: number; stale?: boolean; proof_source?: boolean }[] };
+    const checksList = async (): Promise<Listed> => (await (await fetch(`${hubs[0]!.url}/v1/verify-pr/checks?repo=${encodeURIComponent(REPO)}`, { headers: { authorization: `Bearer ${token}` } })).json()) as Listed;
+    const pinned = async (n: number, head: string, base: string): Promise<{ rc: number; outcome: unknown; text: string }> => {
+      const r = await cli(["verify-pr", `${REPO}#${n}`, "--json", "--expect-head", head, "--expect-base", base]);
+      let outcome: unknown;
+      try { outcome = (JSON.parse(r.text.slice(r.text.indexOf("{"))) as { decision?: Rec }).decision?.["outcome"]; } catch { /* stays unknown */ }
+      return { rc: r.rc, outcome, text: r.text.slice(0, 300) };
+    };
+    // The list is cached for a minute on a Hub, so the control is read on the other one where there is one.
+    const control = await (async (): Promise<Listed> => (await (await fetch(`${hubs.at(-1)!.url}/v1/verify-pr/checks?repo=${encodeURIComponent(REPO)}`, { headers: { authorization: `Bearer ${token}` } })).json()) as Listed)();
+    check("control: with nothing changed, no check is listed stale", (control.prs ?? []).filter((p) => p.stale !== true && p.proof_source === true).length === 4, JSON.stringify(control).slice(0, 600));
+    for (const n of [7, 8]) {
+      const c = await pinned(n, first[n]!.head, first[n]!.base);
+      check(`control: verify-pr asked for #${n}'s current revisions answers verified`, c.outcome === "verified" && c.rc === 0, c.text);
+    }
+
     // ---- a changed target: the branch moves, then the head, then the branch a pull request goes into ----
     const unknown = (list: Rec[]): number => list.filter((d) => d["outcome"] === "unknown" && d["merge_authorized"] === false).length;
-    let refused = 0, tries = 0;
-    const mustRefuse = (what: string, list: [string, number, string, string, string][]): void => {
+    let refused = 0, tries = 0, refusedOther = 0, triesOther = 0;
+    /** `had`: these pins were answered with a decision before the change; else they are pins that never had proof, counted apart. */
+    const mustRefuse = (what: string, list: [string, number, string, string, string][], had = true): void => {
       for (const h of hubs) {
         const got = ask(h.url, list);
-        for (const [sdk, got2] of Object.entries(got)) { tries += list.length; refused += unknown(got2); check(`${h.store}: ${what} (${sdk} SDK)`, unknown(got2) === list.length, JSON.stringify(got2)); }
+        for (const [sdk, got2] of Object.entries(got)) { if (had) { tries += list.length; refused += unknown(got2); } else { triesOther += list.length; refusedOther += unknown(got2); } check(`${h.store}: ${what} (${sdk} SDK)`, unknown(got2) === list.length, JSON.stringify(got2)); }
       }
     };
     put({ "NOTES.md": "another change\n" }); git("owner", "add", "NOTES.md"); git("owner", "commit", "-qm", "main moves"); git("owner", "push", "-q", bare, BRANCH);
     const moved = tip(BRANCH);
     mustRefuse("after the target moved the old proof answers unknown", all.map((n) => args(n, first[n]!)));
-    mustRefuse("the old proof does not answer for the new target either", all.map((n) => [REPO, n, first[n]!.head, moved, first[n]!.check]));
-    const listed = await (await fetch(`${hubs[0]!.url}/v1/verify-pr/checks?repo=${encodeURIComponent(REPO)}`, { headers: { authorization: `Bearer ${token}` } })).json() as { prs?: { number: number; stale?: boolean; proof_source?: boolean }[] };
+    mustRefuse("the old proof does not answer for the new target either", all.map((n) => [REPO, n, first[n]!.head, moved, first[n]!.check]), false);
+    const listed = await checksList();
     const marked = (listed.prs ?? []).filter((p) => p.stale === true && p.proof_source !== true).length;
     check("the Hub's list marks every earlier check stale", marked === 4, JSON.stringify(listed).slice(0, 600));
     let cliStale = 0;
     for (const n of [7, 8]) {
-      const r = await cli(["verify-pr", `${REPO}#${n}`, "--json", "--expect-head", first[n]!.head, "--expect-base", first[n]!.base]);
-      let d: Rec = {};
-      try { d = (JSON.parse(r.text.slice(r.text.indexOf("{"))) as { decision?: Rec }).decision ?? {}; } catch { /* stays empty */ }
-      if (d["outcome"] === "stale") cliStale++;
-      check(`verify-pr asked for #${n}'s old revisions answers stale`, d["outcome"] === "stale" && r.rc !== 0, r.text.slice(0, 300));
+      const r = await pinned(n, first[n]!.head, first[n]!.base);
+      if (r.outcome === "stale") cliStale++;
+      check(`verify-pr asked for #${n}'s revisions from before the target moved answers stale`, r.outcome === "stale" && r.rc !== 0, r.text);
     }
     const second: Record<number, Judged> = {};
     for (const n of [7, 8]) second[n] = await judge(n);
@@ -336,12 +352,15 @@ async function rehearsal(pgUrl: string): Promise<number> {
       check(`${h.store}: the new proof is read by both SDKs`, [...fresh.py, ...fresh.ts].every((d) => d["outcome"] === "verified" && d["base"] === moved), JSON.stringify(fresh));
     }
     branch(PRS[7].ref, "dev", GOOD + "\n# pushed again\n");
-    mustRefuse("after a new push to the pull request its proof answers unknown", [args(7, second[7]!), [REPO, 7, tip(PRS[7].ref), second[7]!.base, second[7]!.check]]);
+    mustRefuse("after a new push to the pull request its proof answers unknown", [args(7, second[7]!)]);
+    mustRefuse("the new head has no proof", [[REPO, 7, tip(PRS[7].ref), second[7]!.base, second[7]!.check]], false);
+    const oldHead = await pinned(7, second[7]!.head, second[7]!.base);
+    check("verify-pr asked for #7's head from before the push answers stale", oldHead.outcome === "stale" && oldHead.rc !== 0, oldHead.text);
     const s = readState();
     sh(["git", "--git-dir", bare, "branch", "release", BRANCH]);
     s.prs["8"]!.base = "release"; writeFileSync(statePath, JSON.stringify(s));
     mustRefuse("after the pull request is pointed at another branch its proof answers unknown", [args(8, second[8]!)]);
-    rows.push(["reads of earlier proof after a changed target, refused as unknown", `${refused} of ${tries}`], ["earlier checks marked stale in the Hub list", `${marked} of 4`], ["verify-pr runs with old revisions answered stale", `${cliStale} of 2`]);
+    rows.push(["SDK reads of proof that had answered, after a changed target, head or branch: unknown", `${refused} of ${tries}`], ["SDK reads of new pins that never had proof: unknown", `${refusedOther} of ${triesOther}`], ["earlier checks marked stale in the Hub list", `${marked} of 4`], ["verify-pr runs with revisions from before the target moved: stale", `${cliStale} of 2`]);
   } finally { for (const h of hubs) await h.stop(); }
 
   // ---- one delivery sent twice to the real webhook receiver ----
@@ -395,20 +414,25 @@ async function deliveries(store: string, db: string, o: { dir: string; token: st
     check(`${store}: the same delivery naming another repository is not taken`, altered.says.includes("duplicate"), altered.says);
     const forged = await send("issues", "delivery-2", issue("acme/other"), "not-the-secret");
     check(`${store}: a delivery signed with another secret is refused`, forged.status === 401, `${forged.status} ${forged.says}`);
-    await send("issues", "delivery-3", issue());
-    await Bun.sleep(2000);
+    const renewed = await send("issues", "delivery-3", issue());
+    check(`${store}: a new delivery id for the same issue is accepted by the receiver`, renewed.status === 202 && renewed.says.includes("queued"), `${renewed.status} ${renewed.says}`);
+    const events = (): Rec[] => readFileSync(join(o.dir, ".loki/triggers/events.log"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec);
+    const fired = (): number => events().filter((e) => e["event"] === "issues" && e["status"] === "fired").length;
+    for (let i = 0; i < 100 && fired() < 2; i++) await Bun.sleep(100);
+    check(`${store}: the receiver sent that one to the queue too`, fired() === 2, JSON.stringify(events()));
     const issueSent = sent;
     const after = await items(), pick = (r: Rec | undefined): string => JSON.stringify(["id", "repo", "kind", "ref", "request", "priority", "max_attempts", "state", "dedupe_key"].map((k) => r?.[k]));
     check(`${store}: a new delivery id for the same issue adds no work`, after.length === 1 && pick(after[0]) === pick(made[0]), JSON.stringify(after));
     check(`${store}: no grant changed`, (await grants()) === before && before.startsWith("200 "), before.slice(0, 200));
     const push = (ref: string, n: number): Rec => ({ action: "synchronize", repository: { full_name: REPO }, pull_request: { number: n, head: { ref, sha: "a".repeat(40) } } });
     const lines = (): string[] => readFileSync(launches, "utf8").split("\n").filter((l) => l.startsWith("start "));
-    await send("pull_request", "push-hand", push("fix-triple", 7));
+    const pushes = [await send("pull_request", "push-hand", push("fix-triple", 7))];
     for (let i = 0; i < 100 && lines().length < 1; i++) await Bun.sleep(100);
-    await send("pull_request", "push-hand", push("fix-triple", 7));
-    await send("pull_request", "push-agent", push("loki/e10-20260101-abcd", 8));
-    await send("pull_request", "push-agent", push("loki/e10-20260101-abcd", 8));
-    await Bun.sleep(3000);
+    pushes.push(await send("pull_request", "push-hand", push("fix-triple", 7)), await send("pull_request", "push-agent", push("loki/e10-20260101-abcd", 8)), await send("pull_request", "push-agent", push("loki/e10-20260101-abcd", 8)));
+    const skipped = (): boolean => events().some((e) => e["event"] === "pull_request" && String(e["status"]).includes("Loki's own branch"));
+    for (let i = 0; i < 100 && !skipped(); i++) await Bun.sleep(100);
+    await Bun.sleep(1000);
+    check(`${store}: each push is taken once, its repeat is a duplicate, and the agent's branch is skipped for that reason`, pushes[0]!.status === 202 && pushes[1]!.says.includes("duplicate") && pushes[2]!.status === 202 && pushes[3]!.says.includes("duplicate") && skipped(), JSON.stringify([pushes, events().slice(-4)]));
     check(`${store}: a push delivered twice starts one run for the hand-written and none for the agent-written pull request`, lines().length === 1 && lines()[0]!.startsWith(`start ${REPO}#7`), JSON.stringify(lines()));
     const others = (await items()).filter((r) => r["repo"] !== REPO).length;
     o.rows.push([`${store}: queue items after ${issueSent} issue deliveries (one id 3x, 1 altered, 1 forged, 1 new id)`, `${after.length} item, ${others} for another repository`],
