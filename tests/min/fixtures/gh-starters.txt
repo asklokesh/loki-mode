@@ -1,4 +1,5 @@
-25
+27
+loki-ts/src/brief/related.ts
 loki-ts/src/commands/doctor.ts
 loki-ts/src/commands/issues_run.ts
 loki-ts/src/commands/issues_watch.ts
@@ -11,6 +12,7 @@ loki-ts/src/e10ext/rungs.ts
 loki-ts/src/engine10/fetch_issue.ts
 loki-ts/src/engine10/preflight.ts
 loki-ts/src/engine10/stages/pr.ts
+loki-ts/src/engine10/supervisor.ts
 loki-ts/src/features/issue_preflight.ts
 loki-ts/src/integrations/delivery.ts
 loki-ts/src/integrations/github.ts

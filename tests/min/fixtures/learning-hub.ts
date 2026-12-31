@@ -248,6 +248,8 @@ await row("H9 the routes each have a scope row", async () => {
     ["POST", "/v1/learning/reviews/:id/case", "work:start"],
     ["POST", "/v1/learning/alone/allow", "org:admin"],
     ["POST", "/v1/learning/alone/take-back", "work:start"],
+    ["POST", "/v1/learning/lessons/:id/replay", "machine"],
+    ["POST", "/v1/learning/lessons/:id/keep", "machine"],
   ], "rows");
 });
 // delivery and journeys (routes/ship.ts, 13.23.0): the command and the two views are stood in for, so nothing runs

@@ -3558,6 +3558,7 @@ await leg("Q2 a gitops deploy waits for a person: the address that answers may s
   const r = await move(dir, "preview");
   const there = now(dir, "preview");
   eq([r.refused, r.end, there.state, there.healthy], [[], "held", "held", false], `the move: ${r.say.join(" | ")}`);
+  yes(r.say.some((l: string) => l.startsWith("accessibility not checked: Loki cannot see")), `pages that may be the build before are not read: ${r.say.join(" | ")}`);
   has((await move(dir, "staging")).refused, "this build is on preview but it is held there", "staging waits for the person");
   const observed = git(config, "rev-parse", "refs/heads/main");
   const attempts = place(dir).lines.filter((line: any) => line.id === r.id && line.data.configuration_attempt);
@@ -3579,6 +3580,7 @@ await leg("Q2 a gitops deploy waits for a person: the address that answers may s
   } finally { git(dir, "remote", "remove", "origin"); }
   const took = await envs.acceptHeld(place(dir), { ...review, expectedDeploy: r.id });
   eq([took.end, now(dir, "preview").healthy], ["accepted", true], "a named person's yes, with the app asked once more");
+  yes(took.say.some((l: string) => l.startsWith("accessibility") && !l.includes("Loki cannot see")), `the pages are read once a person says which build answers: ${took.say.join(" | ")}`);
   eq(JSON.parse(readFileSync(took.statement, "utf8")).operator_reported_configuration, observed, "signed operator report, not independent measurement");
   const accepted = place(dir), once = accepted.lines.find((line: any) => line.id === took.id && line.data.end === "accepted");
   yes(ledger.gitopsReadback(accepted.lines, source).current(now(dir, "preview")), "one signed report matches the accepted build");

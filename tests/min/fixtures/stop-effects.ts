@@ -145,6 +145,11 @@ await leg("D1 (source text): the list is inside the dialog, the dialog keeps its
   const controls = readFileSync(join(ui, "src/components/Controls.tsx"), "utf8");
   ok(/<p>\{say\}<\/p>\s*\{children\}/.test(controls), "the dialog does not draw what it is given");
 });
+await leg("D2 (source text): Stop on every runner shows the same list for a goal, and the goal page names its repository", () => {
+  const runners = readFileSync(join(ui, "src/components/Runners.tsx"), "utf8");
+  ok(runners.includes('<StopEffects programId={scope.target} repo={scope.repo} />') && runners.includes("The block on runners applies either way."), "the runner dialog draws no list, or lets a finished goal read as not blocked");
+  ok(readFileSync(join(ui, "src/components/Goals.tsx"), "utf8").includes('scope={{ kind: "goal", target: g.program_id, name: g.goal, repo: g.repo }}'), "the goal page passes no repository");
+});
 
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

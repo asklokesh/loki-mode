@@ -362,6 +362,18 @@ await leg("PUT /v1/config takes a realistic sentence in a text field and reads i
   t.close();
 });
 
+// Red if a save folds a long line the person did not edit (the loki.yaml diff would show lines nobody touched).
+await leg("PUT /v1/config leaves a long line it did not edit on one line", async () => {
+  const t = mk(), file = join(T, `app-${n}`, "repo", "loki.yaml");
+  const long = "  - docs/the settings pages and every other note the two teams keep about how the mobile layout should behave on small screens";
+  writeFileSync(file, `models:\n  default: sonnet\nknowledge_sources:\n${long}\n`);
+  const g = (await call(t, "/v1/config")).json;
+  const r = await t.app.fetch(new Request("http://127.0.0.1/v1/config", { method: "PUT", headers: { host: "127.0.0.1", "content-type": "application/json", "if-match": g.etag }, body: JSON.stringify({ config: { ...g.config, models: { ...g.config.models, default: "opus" } } }) }), LOOP);
+  eq(r.status, 200, `PUT ${await r.clone().text()}`);
+  eq(readFileSync(file, "utf8").split("\n").includes(long), true, "the long line is unchanged");
+  t.close();
+});
+
 await leg("hidden rule: a Loki command line recorded as a run is hidden; never one with an issue ref, a pull request or a receipt", async () => {
   for (const [s, want] of [["doctor --json", true], ["config path", true], ["status --help", true], ["route start fix-the-login-bug", true], ["loki doctor", true], ["doctor", true],
     ["fix the login bug", false], ["status page redesign", false], ["verify run tests now", false], ["Doctor --json", false], ["deploy", false], ["", false]] as const) eq(work.commandShaped(s), want, `commandShaped(${JSON.stringify(s)})`);
@@ -2440,6 +2452,7 @@ await leg("LANE 7 pull request truth: draft and merged come from GitHub when rea
   ok(calls.some((a) => a.includes("number,state,mergedAt,isDraft")), "isDraft is asked for");
   const w = (await call(t, "/v1/work")).json.work[0];
   eq([w.pr.state, w.pr.draft], ["open", false], "the work row shows GitHub's draft, not the run's copy");
+  eq(w.pr.merged_at, null, "the work row sends when it was merged, and null for one that was not"); // Plant: merged_at left off the row in routes/work.ts
   eq((await call(t, "/v1/runs?limit=5")).json.runs[0].pr_draft, false, "the run list and page agree");
   t.close();
 });
@@ -2608,6 +2621,23 @@ await leg("work index: a run the Hub ended without an event, a run removed as an
   t.close();
 });
 
+await leg("needs: a service whose review is due has its card, only for the person the service record is served to, and every count of Needs you holds it", async () => {
+  const dir = join(T, `svc-${++n}`), repo = "acme-svc/api"; mkdirSync(join(dir, ".loki"), { recursive: true });
+  git(dir, "init", "-q"); git(dir, "remote", "add", "origin", `https://github.com/${repo}.git`);
+  writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [{ name: "web", provider: "rehearsal", environments: ["staging"], url: { staging: "http://127.0.0.1:4300" }, health_path: "/health", database: { provider: "rehearsal" }, service: { owner: "ana", review_at: "2026-01-01" } }] } }));
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: dir, loopbackOnly: true, ghImpl: (async () => ({ code: 1, stdout: "", stderr: "stub" })) as never });
+  const id = `service:github.com/${repo}:web:review`, mine = async (query = "") => (await call(t, `/v1/needs?repo=${repo}${query}`)).json;
+  const got = await mine();
+  eq(got.queue.map((x: any) => x.id), [id], "the card is in the queue");
+  eq([(await call(t, `/v1/work?repo=${repo}`)).json.counts.needs, (await call(t, `/v1/montrics?repo=${repo}`)).json.six.find((f: any) => f.id === "waiting").n], [got.count, got.count], "the list and Montrics count it");
+  eq((await mine("&person=someone")).queue.length, 0, "it is nobody's request");
+  const needs = await import(join(CP, "server/routes/needs.ts")), { actorStore } = await import(join(CP, "server/actor.ts"));
+  const member = { kind: "user", label: "user:bo@acme", orgId: "acme", tokenId: "", userId: "bo", role: "admin", scopes: ["runs:read", "work:start", "org:admin"], repos: null, company: null };
+  eq(actorStore.run(member as never, () => needs.deliveryNeeds({ db: t.db, repoDir: dir } as never).filter((x: any) => x.id === id)), [], "a signed-in person is not served the service record, so has no card");
+  t.close();
+});
+
+
 await leg("needs: the queue is in six groups in one order over the whole queue, repeats are one row with a count, the groups add up to the count, and many are marked as seen and put back", async () => {
   const t = mk();
   const needs = await import(join(CP, "server/routes/needs.ts"));
@@ -2674,6 +2704,18 @@ await leg("roles: a viewer does none of the acts, a member answers and decides, 
   const row = t.db.$client.query("select actor, result, detail from actions where kind = 'act.stop' order by id desc limit 1").get() as { actor: string; result: string; detail: string };
   eq([row.result, row.actor, row.detail.includes("viewer")], ["refused", "user:x@acme", true], "the refusal is kept with the person and the role");
   eq((t.db.$client.query("select count(*) n from actions where kind = 'act.stop'").get() as { n: number }).n, before + 1, "only the refusal is written");
+  t.close();
+});
+
+await leg("S4 receipt: the run page gets what was run before the label, the review among it, only from the sealed receipt, and no proof for a result that does not read proven", async () => {
+  const t = mk(), rv = await import(join(CP, "server/runs.ts")), { computeReceiptHash: hashOf } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
+  const body = { verdict: "VERIFIED", verified_by: { ran: ["vitest:a.test.ts", "review by claude"], proved_by: "a check that fails without the change" } }, sha = hashOf(body);
+  const { runDir } = repoFor(t, "sv", "w-by");
+  writeFileSync(join(runDir, "receipt.json"), JSON.stringify({ ...body, receipt_sha256: sha }));
+  await putPlus(t, "sv", "w-by", { repo: "acme/api", title: "By", verdict: "VERIFIED" }, [{ type: "receipt.sealed", data: { receipt_sha256: sha, verdict: "VERIFIED", signed: false, path: join(runDir, "receipt.json") } }]);
+  eq(rv.runDetail(t.db, "sv", "w-by").receipt.verified_by, { ran: body.verified_by.ran, proved_by: null }, "unsigned: what ran, no proof claimed");
+  writeFileSync(join(runDir, "receipt.json"), JSON.stringify({ ...body, verified_by: { ran: ["made up"], proved_by: "x" }, receipt_sha256: sha }));
+  eq(rv.runDetail(t.db, "sv", "w-by").receipt.verified_by, null, "a receipt that is not the sealed one is not quoted");
   t.close();
 });
 

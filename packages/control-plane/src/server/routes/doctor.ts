@@ -76,6 +76,9 @@ export function mapDoctor(raw: string): DoctorCheck[] {
     const sev = typeof c.required === "string" ? c.required : "";
     const detail = c.found === false
       ? `not found${sev ? ` (${sev})` : ""}`
+      // there but its --version did not answer: the words `loki doctor` uses
+      : c.problem === "failed" ? "found, but did not answer --version"
+      : c.problem === "timeout" ? "did not answer --version in time, version unknown"
       : `${typeof c.version === "string" ? c.version : "found"}${c.status === "warn" && typeof c.min_version === "string" ? `, needs ${c.min_version} or newer` : ""}`;
     out.push({ name: c.name, status: c.status, detail, ...fixOf(c.name, c.status) });
   }

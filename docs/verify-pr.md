@@ -472,7 +472,7 @@ jobs:
   loki:
     if: github.event_name == 'pull_request'
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.126.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.127.0
   queue:
     name: ${{ github.event_name == 'merge_group' && 'Loki verify' || 'Queue only' }}
     if: github.event_name == 'merge_group'
@@ -483,7 +483,7 @@ jobs:
       - name: Install Loki Mode
         run: |
           cd "$RUNNER_TEMP"
-          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.126.0 bun@1.3.13
+          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.127.0 bun@1.3.13
           echo "$RUNNER_TEMP/loki/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Check the combined revision
         env:
@@ -701,7 +701,7 @@ writes a file the tests load, nothing from those runs counts: every check runs a
 | `loki verify-pr explain <pr>` | Print the result as at most 60 lines. |
 | `loki verify-pr reseal <pr>` | Run again and write `loki-receipt-status.json` (the `loki/receipt` commit status). |
 | `loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified] [--preview-policy]` | Turn a saved result into the check without running anything; `--post` posts it. |
-| `loki verify-pr respond <pr>` | Same as `loki address`: answer review comments on a pull request Loki opened. |
+| `loki verify-pr respond <pr>` | Same as `loki address`: answer review comments on a pull request. On one Loki opened it fixes the branch; on any other it proposes each fix as its own pull request into that branch. |
 
 ### Send a queue exception to a reviewer
 
