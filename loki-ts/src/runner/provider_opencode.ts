@@ -19,7 +19,7 @@ import { createAdapter } from "./agent_adapter.ts";
 import { childSessionCap } from "./host_guard.ts";
 import { IMAGE_ROOT } from "../util/paths.ts";
 import { LOGIN_OUTSIDE, standInLogin, type ModelAccess } from "./container_network.ts";
-import { neutralizeEngineMarkers, usageLimitOf } from "./retry_class.ts";
+import { classifyFailure, neutralizeEngineMarkers, usageLimitOf } from "./retry_class.ts";
 import { modelHost } from "../providers/model_routes.ts";
 import { type AdapterEvent, type AdapterTurn, type AdapterTurnResult, type AgentAdapter } from "./types.ts";
 
@@ -131,7 +131,7 @@ export function opencodeAccess(env: NodeJS.ProcessEnv = process.env): AgentAcces
 /** One line of `opencode run --format json` (1.18.9) as contract events, the text it adds to the reply, and the session id it carries. null: not an event
  *  line (an older opencode, or plain output), so the caller keeps the line as text. Shapes measured against a local stand-in model. */
 export function opencodeLine(line: string): { events: AdapterEvent[]; text?: string; sessionId?: string; error?: string } | null {
-  let j: { type?: unknown; sessionID?: unknown; part?: Record<string, unknown>; error?: { name?: string; data?: { message?: string } } };
+  let j: { type?: unknown; sessionID?: unknown; part?: Record<string, unknown>; error?: { name?: string; data?: { message?: string; statusCode?: number } } };
   try {
     j = JSON.parse(line) as typeof j;
   } catch {
@@ -153,7 +153,11 @@ export function opencodeLine(line: string): { events: AdapterEvent[]; text?: str
     const cost = n(part["cost"]);
     return { ...id, events: [{ type: "usage", input_tokens: n(t.input), output_tokens: n(t.output) + n(t.reasoning), cache_read_tokens: n(t.cache?.read), cache_creation_tokens: n(t.cache?.write), ...(cost > 0 ? { usd: cost } : {}) }] };
   }
-  if (j.type === "error") return { ...id, events: [], error: redactSecrets(`${j.error?.name ?? "error"}: ${j.error?.data?.message ?? "no message"}`).replace(/\s+/g, " ").slice(0, 500) };
+  if (j.type === "error") {
+    // opencode names a refused sign-in by error class or HTTP 401; the message alone ("User not found.") does not say so to the failure classifier.
+    const signIn = j.error?.name === "ProviderAuthError" || j.error?.data?.statusCode === 401 ? "provider authentication failed: " : "";
+    return { ...id, events: [], error: redactSecrets(`${signIn}${j.error?.name ?? "error"}: ${j.error?.data?.message ?? "no message"}`).replace(/\s+/g, " ").slice(0, 500) };
+  }
   return { ...id, events: [] };
 }
 
@@ -215,7 +219,9 @@ export async function opencodeTurn(call: AdapterTurn): Promise<AdapterTurnResult
   read(rest);
   readError(errRest);
   const err = [...other, ...errors].join("\n"), failed = gaveUp.signal.aborted || (errors.length > 0 && output.trim() === "");
-  return { exitCode: failed ? 1 : r.exitCode, output: err ? `${err}\n${output}` : output, ...(sessionId ? { sessionId } : {}) };
+  // The session classifies a failure from stderr only, so a refused sign-in is said there too; these lines are opencode's own, never the model's.
+  const refused = failed ? errors.find((e) => classifyFailure(e).reason === "auth") : undefined;
+  return { exitCode: failed ? 1 : r.exitCode, output: err ? `${err}\n${output}` : output, ...(refused ? { stderr: `${refused}\n` } : {}), ...(sessionId ? { sessionId } : {}) };
 }
 
 /** opencode: any model behind an OpenAI-style or Anthropic-style endpoint. It has no sandbox of its own, so it starts only in a container. */
