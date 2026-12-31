@@ -14,6 +14,8 @@ import { href, useHash, useRoute, withQuery } from "../lib/router";
 import { LocalLearningLink, ProductionLearning, protectedLearningPin, receiverLearningPin, SavedExamples } from "./Learning";
 import { GitHubCard } from "./GitHubCard";
 import { GoalAgreement } from "./Agreement";
+import { GoalChallenges } from "./GoalChallenges";
+import { StopEffects } from "./StopEffects";
 import type { Agreement as StartAgreement } from "../../../../../loki-ts/src/plan/agreement_standing";
 import { CloseWithoutReplay } from "./Home";
 import { RepoDoor } from "./AppDoor";
@@ -105,7 +107,7 @@ export interface Goal {
   workspace_checks?: WorkspaceChecks;
   /** read and checked beside the change, never written */ read_only_repos?: string[];
   /** every declared member */ workspace_repos?: { repo: string; access: "change" | "read_only"; work?: "started" | "no_work_yet" }[];
-  /** a signed miss with no later passing window */ outcome_breach?: { miss: unknown; opened_at: string; environment: string };
+  /** a signed miss with no later passing window */ outcome_breach?: { miss: unknown; opened_at: string; environment: string; unread?: true };
   origin?: string | null;
   /** present only for a goal that changes several repositories */ repos?: { name: string; parts_done: number; parts: number; pull_request: string | null; draft: boolean | null }[]; merge_order?: string[];
   /** the folders the Hub knows for the repository a held goal asks about */ repo_folders?: { name: string; folders: string[] } | null;
@@ -1135,7 +1137,7 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
           error={over ? `That is ${n} characters. Shorten it to ${STEER_MAX} to send it.` : undefined} help="Read before the next round of parts." />
         <div className="lk-line"><Button type="submit" disabled={busy || over || !text.trim()}>Send</Button><Button kind="harm" icon="pause" disabled={busy} onClick={() => { setMsg(null); setAsking(true); }}>Stop</Button>{mayStop && g.parts.some((q) => q.where) ? <Button kind="harm" icon="stop" disabled={busy} onClick={() => setStopping(true)}>Stop on every runner</Button> : null}</div>
       </form>
-      {asking ? <ConfirmDialog title="Stop this goal?" say="No new part starts. A part that is running finishes its own work first." verb="Stop the goal" busy={busy} onClose={() => setAsking(false)} onConfirm={() => void act(async () => { onStop((await post(g, "stop", {})).effect ?? ""); return null; })} /> : null}
+      {asking ? <ConfirmDialog title="Stop this goal?" say="No new part starts. A part that is running finishes its own work first." verb="Stop the goal" busy={busy} onClose={() => setAsking(false)} onConfirm={() => void act(async () => { onStop((await post(g, "stop", {})).effect ?? ""); return null; })}><StopEffects programId={g.program_id} repo={g.repo} /></ConfirmDialog> : null}
       {stopping ? <Suspense fallback={null}><StopDialog scope={{ kind: "goal", target: g.program_id, name: g.goal }} onClose={() => setStopping(false)} /></Suspense> : null}
       {msg ? <Told t={msg.t} bad={msg.bad} /> : null}
     </Sect>
@@ -2223,7 +2225,11 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
         {g.ledger || sections.length > 3 ? <GoalEvidence sections={sections} /> : null}
         <CustomerOutcome goal={g} current={outcomeCurrent} now={outcomeNow} refresh={acts.onActed} assignmentOwner={assignmentOwner} canReviewLocal={!!rehearsal && outcomeCurrent} />
         {g.outcome_finish?.last ? <p className="lk-f2 lk-long" data-testid="goal-last-reading">{outcomeReading(g.outcome_finish)}</p> : null}
-        {g.outcome_breach ? <p className="lk-long" data-testid="goal-open-miss">The {g.outcome_breach.environment} target was missed on {timeOfOutcome(g.outcome_breach.opened_at)}. This stays open until a later window passes.
+        <ActionHold.Provider value={actionHold}>
+        <GoalChallenges key={`${g.repo} ${g.program_id}`} id={g.program_id} repo={g.repo} noOutcome={g.outcome_required === false && !!g.ledger && !g.ledger.outcome} stamp={JSON.stringify([g.ledger?.outcome?.measurement?.sha256, g.ledger?.outcome?.measurement?.incident?.miss_sha256, g.ledger?.outcome?.replacement?.first_window?.sha256])} />
+        </ActionHold.Provider>
+        {g.outcome_breach?.unread ? <p className="lk-long" data-testid="goal-open-miss">Whether a signed miss is still open in {g.outcome_breach.environment} could not be read.</p> : null}
+        {g.outcome_breach && !g.outcome_breach.unread ? <p className="lk-long" data-testid="goal-open-miss">The {g.outcome_breach.environment} target was missed on {timeOfOutcome(g.outcome_breach.opened_at)}. This stays open until a later window passes.
           {typeof g.outcome_breach.miss === "string" ? <> Original miss <code>{g.outcome_breach.miss}</code></> : null}</p> : null}
         {assignmentOwner && g.ledger?.outcome?.observer?.environment === "production" ? <ProductionLearning key={`${g.repo} ${g.program_id}`} program={g.program_id} repo={g.repo} />
           : g.saved_examples === null ? <p className="lk-f2">Saved examples could not be read.</p> : g.saved_examples?.length ? <Sect title="Saved examples" id="goal-examples"><SavedExamples rows={g.saved_examples} /></Sect> : null}

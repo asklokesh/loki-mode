@@ -213,6 +213,8 @@ rows = data["events"]
 expected = "start building building building verified rules waiting merged merged merged rebuilt held tested tested production-held restored restored complete"
 check(data["ok"] is True and data["simulated"] == rows[0]["simulated"] and "code host" in data["simulated"], "missing disclosure")
 check([row["step"] for row in rows] == expected.split(), "missing, reordered or repeated step")
+check(all(type(r.get("since_previous_ms")) is int and r["since_previous_ms"] >= 0 for r in rows) and
+      sum(r["since_previous_ms"] for r in rows) > 1000, "a step carries no time")
 for group in [rows[1:4], rows[7:10]]:
     check([r["id"] for r in group] == ["inventory", "shelf", "catalog"], "wrong service order")
 for r in rows[7:10]:
@@ -260,6 +262,21 @@ fi
 echo "TEST: delivery stage (deploy on its Change, pipeline watch)"
 [ -f "$ROOT/loki-ts/dist/loki.js" ] || { echo "delivery: build loki-ts/dist first (cd loki-ts && bun run build)" >&2; exit 2; }
 if delivery_tour; then ok "tour: three services through rollback with clean cancellation"; else bad "tour: local delivery rehearsal"; fi
+# The tour's worker is replaced by one that exits while a process it left holds its stdout open: the command returns and keeps every event line.
+# Planted defect: tour.ts without the drain after the worker ends (it waits for the holder).
+tourheld="$(cd "$ROOT/loki-ts" && TMPDIR="$T" TOUR_HOLDER="$T/tour-holder.pid" bun --no-env-file --config=/dev/null -e '
+const { runDeliveryTour } = await import("./src/ship/tour.ts");
+const spawn = Bun.spawn, log = console.log, said = [], out = [];
+Bun.spawn = (_argv, o) => spawn(["/bin/sh", "-c", `i=0; while [ $i -lt 400 ]; do i=$((i+1)); echo "loki:store-event {\\"step\\":\\"building\\",\\"words\\":\\"line $i\\"}"; done; echo "loki:store-event {\\"step\\":\\"complete\\",\\"words\\":\\"done\\"}"; sleep 30 & echo $! >> "$0"`, process.env.TOUR_HOLDER], o);
+console.log = (s) => said.push(s);
+for (const json of [false, true]) {
+  const at = Date.now(), rc = await runDeliveryTour(json), took = Date.now() - at;
+  const n = json ? JSON.parse(said.at(-1)).events.length : said.filter((s) => s.startsWith("Sample: ")).length;
+  out.push(`${rc} ${n} ${took < 15000}`);
+}
+log(out.join(" | "));' 2>&1 | tail -1)"
+if [ -f "$T/tour-holder.pid" ]; then while read -r p; do kill "$p" 2>/dev/null; done < "$T/tour-holder.pid"; fi
+[ "$tourheld" = "0 401 true | 0 401 true" ] && ok "tour: a worker that exits with its stdout held open: the command returns with every event line, with and without --json" || bad "tour: held stdout: $tourheld"
 # every Bun entry the deploy block makes is logged, so "nothing configured" can show it never asks for the delivery writer
 export LOKI_TS_ENTRY="$T/entry.mjs" C2_ENTRY_LOG="$T/entry.log"
 printf 'require("fs").appendFileSync(process.env.C2_ENTRY_LOG, process.argv.slice(2).join(" ") + (process.env.VERCEL_TOKEN ? " [VERCEL_TOKEN]" : "") + "\\n");\nif (process.env.C2_PID_LOG) require("fs").appendFileSync(process.env.C2_PID_LOG, process.pid + " " + process.argv.slice(2).join(" ") + "\\n");\nif (process.env.C2_IGNORE_TERM) process.on("SIGTERM", () => {});\nawait import(%s);\n' "\"$ROOT/loki-ts/dist/loki.js\"" > "$LOKI_TS_ENTRY"
@@ -988,6 +1005,14 @@ case "$(h1v pr)" in "A reviewer found a fault and it is still open: backend/src/
 case "$(h1v section)" in *"<details>"*"Id: D-"*"candidatesFor sends the notice twice for one ticket"*"</details>"*) ok "H1 the pull request keeps the whole finding and its id in a details block" ;; *) bad "H1 details block: $h1" ;; esac
 [ "$(h1v noWord)" = true ] && ok "H1 no line of the console or the pull request holds the word DEFECT" || bad "H1 the word DEFECT is shown: $h1"
 case "$(h1v gate)" in *"a reviewer's finding is open: "*) ok "H1 the deploy gate does not take a build whose stored VERIFIED has a finding open, and says why" ;; *) bad "H1 gate: $h1" ;; esac
+
+echo "TEST: the numbers read between deploys (service record)"
+if [ -d "$ROOT/packages/control-plane/node_modules" ]; then
+    mkdir -p "$T/svcnum/home"
+    res="$(HOME="$T/svcnum/home" bun "$ROOT/tests/min/fixtures/service-numbers.ts" "$ROOT" "$T/svcnum" 2>&1)"; rc=$?
+    [ "$rc" = 0 ] || bad "service numbers driver exited $rc: $(printf '%s' "$res" | tail -3)"
+    while IFS= read -r l; do case "$l" in PASS\ *) ok "service numbers: ${l#PASS }" ;; FAIL\ *) bad "service numbers: ${l#FAIL }" ;; esac; done <<< "$res"
+else echo "SKIP: service numbers (packages/control-plane is not installed)"; fi
 
 mkdir -p "$T/cr"; cr="$(HOME="$T/cr" bun "$ROOT/tests/min/fixtures/condition-readings.ts" 2>&1)" && ok "each agreement condition gets its own reading" || bad "condition-readings: $cr"
 

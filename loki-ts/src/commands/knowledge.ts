@@ -240,7 +240,11 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     const source = k.connect(word, { scip: p.flags.get("--scip") ?? [], ...(hours ? { ttl_s: Math.round(Number(hours) * 3600) } : {}), ...(traces ? { traces } : {}) });
     const r = await k.sync(source);
     if (json) out(JSON.stringify(r));
-    else syncLines(r).forEach(out);
+    else {
+      syncLines(r).forEach(out);
+      // a folder name may hold a space or another character a shell reads
+      if (r.ok) out(`Next: loki knowledge find text <words> --source ${/^[\w./@-]+$/.test(source.name) ? source.name : `'${source.name.replaceAll("'", `'\\''`)}'`}`);
+    }
     return r.ok ? 0 : 1;
   }
   if (sub === "sync") {
@@ -278,7 +282,7 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     const s = pick(k, word);
     if (!s) return fail(`no source named ${word ?? "(none given)"}; see: loki knowledge sources`);
     k.remove(s);
-    out(`Removed ${s.name}: its items, its index and its record of who can read it. Nothing outside Loki was changed.${s.kind === "code" ? " It stays disconnected until you add it again with loki knowledge add." : ""}`);
+    out(`Removed ${s.name}: its items, its index and its record of who can read it. Nothing outside Loki was changed.${s.kind === "code" ? " It stays disconnected until you add it again with loki knowledge add, and the Hub drops it from its repository list unless runs name it." : ""}${s.kind === "code" && !s.config.kept ? ` The folder ${s.location} was not touched.` : ""}`);
     return 0;
   }
   if (sub === "find") {

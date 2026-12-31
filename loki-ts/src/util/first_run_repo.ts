@@ -10,8 +10,8 @@ const NON_EMPTY_FIX = (dir: string): string => `${NOT_A_REPO(dir)}. This folder 
 // OS metadata files Finder/Explorer drop into a folder the user considers empty.
 const OS_METADATA = new Set([".DS_Store", ".localized", "Thumbs.db", "desktop.ini"]);
 
-/** Files a Loki command wrote into the folder just before the run (LOKI_FIRST_RUN_FILES, comma-separated names:
- * `loki quickstart` and `loki demo` set it for the PRD they wrote). They still count as empty and go in the first commit. */
+/** Files written into the folder for this run by whoever started it (LOKI_FIRST_RUN_FILES, comma-separated names; no Loki command sets it).
+ * They still count as empty and go in the first commit. */
 const firstRunFiles = (env: Record<string, string | undefined>): Set<string> =>
   new Set((env["LOKI_FIRST_RUN_FILES"] ?? "").split(",").map((f) => f.trim()).filter((f) => f !== "" && !f.includes("/") && f !== "." && f !== ".."));
 

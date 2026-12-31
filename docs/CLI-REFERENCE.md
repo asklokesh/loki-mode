@@ -40,7 +40,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy rollback` | Try to restore the previous healthy build. Requires the reviewed `--expected-deploy ID`. If the deployment changed, review the replacement first. GitOps waits for acceptance before reversing pending migrations. |
 | `loki deploy incident` | Link an incident to the build that caused it |
 | `loki deploy reconcile-data` | [Reopen signed migration results after interrupted acceptance, or review the original SQLite rehearsal state after rollback or automatic reversal. The deployment stays held.](DEPLOYMENT.md#reconcile-an-uncertain-sqlite-reversal) |
-| `loki deploy serving` | Ask the target what serves real requests now. Read only |
+| `loki deploy serving` | Ask the target what serves real requests now. For a production target with numbers or availability, also keeps one reading of each |
 | `loki deploy recovery` | Turn automatic take-back on or off for a target, by a named approver. With a database it also reverses the release's applied migrations |
 | `loki deploy history` | Every deploy, check and rollback |
 | `loki deploy watch` | Say what looking after this app is doing now, or turn it on or off (asks the Hub) |

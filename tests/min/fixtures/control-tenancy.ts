@@ -2474,6 +2474,60 @@ await leg("#992 retention: kept by default; an admin sets days per kind; a recor
   eq(rows.map((r) => [r.actor, r.target, r.org_id, r.detail]), [["service:retention", "audit", "acme", `removed 1 actions: older than 30 days (before ${ago(30)})`], ["service:retention", "runs", "acme", `removed 1 runs, 2 events: older than 90 days (before ${ago(90)})`]], "one audit row per prune");
   eq([applyRetention(sq, NOW), sq.query("select count(*) n from actions where kind = 'retention.set' and result = 'ok' and actor = 'user:ada@acme'").get().n], [[], 1], "a second pass finds nothing and writes nothing; who set it is known"); u.close();
 });
+// A company's own numbers (routes/montrics.ts). Plants: maySendNumbers returning false, or numbersOrg reading viewOf -> the first leg; montrics.business added to
+// prune.ts KEPT_ACTIONS -> the second.
+const numberBody = (goal: string, more: Record<string, unknown> = {}) => ({ source: "bi", numbers: [{ goal, metric: "signups", value: 5, measured_at: new Date().toISOString() }], ...more });
+const numberKey = (goal: string, more: Record<string, unknown> = {}) => ({ goal, metric: "signups", source: "bi", ...more });
+const numbersOf = async (t: App, tok: string) => ((await call(t, "GET", "/v1/montrics", { tok })).json.company as { rows: { goal: string }[] }).rows.map((r) => r.goal).sort();
+await leg("the owner's page names every organisation, one with no work too, and an organisation's admin is given no other's name", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), k = tenants(u.db);
+  const named = async (tok: string) => Object.keys(((await call(u, "GET", "/v1/montrics", { tok })).json.names as { orgs: Record<string, string> }).orgs);
+  const owners = await named(OWNER);
+  eq([owners.includes("acme"), owners.includes("beta")], [true, true], "the owner reads whose limits are whose");
+  eq((await named(k.ada.token)).includes("beta"), false, "no other organisation's name");
+});
+await leg("a company's own numbers: an org:admin token and a signed-in admin send and remove them, also on a Hub other machines reach; a runs:read token, a held admin and a sibling organisation are refused", async () => {
+  const { openSession } = await import(join(CP, "db/people.ts")), { setCompanyMember } = await import(join(CP, "db/company.ts"));
+  for (const loopbackOnly of [true, false]) {
+    const u = mk({ token: OWNER, tenancy: true, loopbackOnly }), k = tenants(u.db), peer = loopbackOnly ? undefined : "10.0.0.5";
+    const send = async (method: string, tok: string, body: unknown) => { const r = await call(u, method, "/v1/montrics/business", { tok, body, peer }); return [r.status, r.json.code ?? null]; };
+    const made = (name: string, scopes: string[]) => ten.createToken(u.db, { orgId: "acme", name, userId: "ada", scopes }).token;
+    const admin = made("bi", ["org:admin"]), signedIn = openSession(u.db, "acme", "ada", "link").token;
+    for (const [who, tok] of [["token", admin], ["signed in", signedIn]] as const) {
+      eq(await send("PUT", tok, numberBody("g1")), [200, null], `${who} sends, loopback ${loopbackOnly}`);
+      eq(await numbersOf(u, k.ada.token), ["g1"], `${who}: the number stands`);
+      eq(await send("DELETE", tok, numberKey("g1")), [200, null], `${who} removes`);
+      eq(await numbersOf(u, k.ada.token), [], `${who}: the number is gone`);
+    }
+    eq(await send("PUT", admin, numberBody("g1")), [200, null], "acme's own");
+    eq(await send("PUT", k.bob.token, numberBody("g2")), [200, null], "beta's own");
+    const reader = made("reader", ["runs:read"]);
+    eq([await send("PUT", reader, numberBody("g3")), await send("DELETE", reader, numberKey("g1"))], [[403, "scope_missing"], [403, "scope_missing"]], "a runs:read token");
+    // the same company, and a company role that reads beta, gives no write there
+    createCompany(u.db, { id: "co" }); placeOrg(u.db, "acme", "co"); placeOrg(u.db, "beta", "co"); setCompanyMember(u.db, { company: "co", userId: "ada", role: "admin" });
+    for (const tok of [admin, signedIn]) eq([await send("PUT", tok, numberBody("g3", { org: "beta" })), await send("DELETE", tok, numberKey("g2", { org: "beta" }))], [[404, "org_not_found"], [404, "org_not_found"]], "a sibling organisation");
+    holdTo(u.db, { org: "acme", userId: "ada", teams: [], repos: ["acme/api"], by: "owner" });
+    for (const tok of [admin, signedIn]) eq([await send("PUT", tok, numberBody("g3")), await send("DELETE", tok, numberKey("g1"))], [[403, "whole_organisation"], [403, "whole_organisation"]], "an org:admin held to a repository");
+    eq([await numbersOf(u, OWNER), await numbersOf(u, k.bob.token)], [["g1", "g2"], ["g2"]], "nothing refused changed anything");
+    u.close();
+  }
+});
+await leg("audit retention of 30 days removes a number sent 31 days ago, and a removed number does not come back", async () => {
+  const { applyRetention } = await import(join(CP, "db/prune.ts")), u = mk({ token: OWNER, tenancy: true }), k = tenants(u.db), sq = u.db.$client;
+  const put = async (goal: string) => eq((await call(u, "PUT", "/v1/montrics/business", { tok: k.ada.token, body: numberBody(goal) })).status, 200, `send ${goal}`);
+  const remove = async (goal: string) => eq((await call(u, "DELETE", "/v1/montrics/business", { tok: k.ada.token, body: numberKey(goal) })).status, 200, `remove ${goal}`);
+  const aged = (goal: string, kind: string, days: number) => sq.query("update actions set ts = ? where kind = ? and target = ?").run(new Date(Date.now() - days * 86_400_000).toISOString(), kind, goal);
+  for (const g of ["old", "gone-long", "gone-late", "fresh"]) await put(g);
+  await remove("gone-long"); await remove("gone-late");
+  aged("old", "montrics.business", 31); aged("fresh", "montrics.business", 29);
+  aged("gone-long", "montrics.business", 40); aged("gone-long", "montrics.business_removed", 31);
+  aged("gone-late", "montrics.business", 31); aged("gone-late", "montrics.business_removed", 1);
+  eq(await numbersOf(u, k.ada.token), ["fresh", "old"], "before retention");
+  eq((await call(u, "PUT", "/v1/org/retention", { tok: k.ada.token, body: { audit: 30 } })).status, 200, "set");
+  applyRetention(sq);
+  eq(await numbersOf(u, k.ada.token), ["fresh"], "after retention");
+  u.close();
+});
 await leg("#992 retention passes over a repository under a team's own retention and still prunes the rest", async () => {
   const { applyRetention, setRetention } = await import(join(CP, "db/prune.ts")), u = mk({ token: OWNER, tenancy: true }), sq = u.db.$client, old = new Date(Date.now() - 20 * 86_400_000).toISOString();
   tenants(u.db); ten.addProjectRepos(u.db, { orgId: "acme", repos: ["acme/held"] });
@@ -3218,6 +3272,59 @@ await leg("a person held to one repository reads no card, note or shared view of
   own.close(); other.close();
 });
 
+await leg("a handed goal is listed for the person who has it now, on the Hub and in loki queue list, until they start it, and never for the one who had it before", async () => {
+  const u = mk({ token: OWNER, tenancy: true, queue: true }), db = u.db, sq = db.$client;
+  tenants(db);
+  ten.setMembership(db, { orgId: "acme", userId: "alice", role: "operator" });
+  const { handOver } = await import(join(CP, "server/routes/queue.ts"));
+  const { runQueue } = await import(join(ROOT, "loki-ts/src/commands/queue.ts"));
+  const goal = (id: string, by: string, state = "queued", at = new Date().toISOString()) => sq.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, created_at, updated_at, org_id) values (?, 'goal', 'acme/api', ?, ?, ?, ?, ?, ?, 'acme')")
+    .run(id, id, JSON.stringify({ by, local_goal: { agreement: { goal_sha256: "b".repeat(64) } } }), id, state, at, at);
+  const token = (userId: string) => ten.createToken(db, { orgId: "acme", name: `${userId}-handed`, userId }).token;
+  const alice = token("alice"), ada = token("ada");
+  const listed = async (tok: string) => ((await call(u, "GET", "/v1/queue/items?handed_to=me", { tok })).json.items as { id: string }[]).map((i) => i.id);
+  goal("h-past", "alice", "done", "2020-01-01T00:00:00.000Z");
+  goal("h-old", "alice", "queued", "2020-01-02T00:00:00.000Z");
+  eq(handOver(sq, "h-old", { to: "ada" }).status, 200, "alice to ada");
+  eq([await listed(ada), await listed(alice)], [["h-old"], []], "the receiver's, not the earlier holder's");
+  goal("h-new", "ada");
+  eq(await listed(ada), [], "started by the receiver");
+  eq(handOver(sq, "h-new", { to: "alice" }).status, 200, "back to alice before planning");
+  eq([await listed(alice), await listed(ada)], [["h-new"], []], "handed back, with older requests of the same text by alice");
+  let said = "";
+  const fetchImpl = (async (url: string, init: RequestInit) => u.app.fetch(new Request(url, { ...init, headers: { ...(init.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP)) as unknown as typeof fetch;
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_CONTROL_TOKEN: alice };
+  await runQueue(["list"], { lokiDir: join(T, "handed-cli"), out: (s: string) => { said += s; }, err: () => {}, control: { env, fetchImpl, cwd: T } });
+  ok(said.includes("Handed to you: acme/api (h-new), from ada"), `loki queue list with their own token: ${said}`);
+  goal("h-third", "alice");
+  for (const state of ["queued", "cancelled", "done"]) {
+    sq.query("update queue_items set state = ? where id = 'h-third'").run(state);
+    eq(await listed(alice), [], `started, then ${state}`);
+  }
+  u.close();
+});
+
+await leg("handed_to=me lists a goal for the person who has it now and nobody else, until they start it in that repository", async () => {
+  const u = mk({ token: OWNER, tenancy: true, queue: true }), db = u.db, sq = db.$client, k = tenants(db);
+  const { handOver } = await import(join(CP, "server/routes/queue.ts"));
+  ten.createUser(db, { id: "cyd" }); ten.setMembership(db, { orgId: "acme", userId: "cyd", role: "operator" });
+  const cyd = ten.createToken(db, { orgId: "acme", name: "cyd-laptop", userId: "cyd" }).token;
+  const goal = (id: string, by: string, repo = "acme/api") => sq.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, created_at, updated_at, org_id) values (?, 'goal', ?, ?, ?, ?, 'queued', ?, ?, 'acme')")
+    .run(id, repo, id, JSON.stringify({ by, local_goal: { agreement: { goal_sha256: "b".repeat(64) } } }), id, new Date().toISOString(), new Date().toISOString());
+  const listed = async (tok: string) => ((await call(u, "GET", "/v1/queue/items?handed_to=me", { tok })).json.items as { id: string }[]).map((i) => i.id);
+  const everyone = async () => [await listed(k.alice.token), await listed(k.ada.token), await listed(cyd), await listed(k.vic.token), await listed(k.bob.token), await listed(OWNER)];
+  goal("g-goes", "alice");
+  eq(handOver(sq, "g-goes", { to: "ada" }).status, 200, "A to B");
+  eq(await everyone(), [[], ["g-goes"], [], [], [], []], "only the recipient sees it");
+  eq(handOver(sq, "g-goes", { to: "cyd" }).status, 200, "B to C");
+  eq(await everyone(), [[], [], ["g-goes"], [], [], []], "only the last recipient sees it");
+  goal("g-elsewhere", "cyd", "acme/web");
+  eq(await listed(cyd), ["g-goes"], "the same words in another repository are not its start");
+  goal("g-started", "cyd");
+  eq(await listed(cyd), [], "their own start of the same goal in that repository takes it off the list");
+  u.close();
+});
+
 await leg("a goal handed over and started again refuses a second handover of the old request and names the new one", async () => {
   const u = mk({ token: OWNER, tenancy: true }), db = u.db, sq = db.$client, at = new Date().toISOString();
   tenants(db);
@@ -3232,6 +3339,48 @@ await leg("a goal handed over and started again refuses a second handover of the
   u.close();
 });
 
+await leg("a handed goal shows only inside the person's repositories, the new request names the old one, and a long repository list still reads", async () => {
+  const u = mk({ token: OWNER, tenancy: true, queue: true }), db = u.db, sq = db.$client, at = new Date().toISOString();
+  tenants(db);
+  const { handOver } = await import(join(CP, "server/routes/queue.ts"));
+  const { workspaceWriterDigest } = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+  // 30 repositories of long names: more than the audit row keeps
+  const many = Array.from({ length: 30 }, (_, i) => `acme/${"service-".repeat(8)}${String(i).padStart(2, "0")}`);
+  ten.addProjectRepos(db, { orgId: "acme", repos: ["acme/web", ...many] });
+  ten.setMembership(db, { orgId: "acme", userId: "alice", role: "operator" });
+  const goal = (id: string, repo: string, by: string, words: string) => sq.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, created_at, updated_at, org_id) values (?, 'goal', ?, ?, ?, ?, 'queued', ?, ?, 'acme')")
+    .run(id, repo, id, JSON.stringify({ by, local_goal: { agreement: { goal_sha256: words.repeat(64) } } }), id, at, at);
+  goal("g-api", "acme/api", "vic", "a"); goal("g-web", "acme/web", "vic", "b"); goal("g-many", many[0]!, "vic", "c"); goal("g-none", "acme/api", "vic", "d");
+  const members = many.map((repo, i) => ({ alias: i ? `r${String(i).padStart(2, "0")}` : ".", host: "github.com", repo, base_ref: "refs/heads/main", base_sha: "1".repeat(40), start_sha: "1".repeat(40) }));
+  sq.query("insert into queue_operation_keys (digest, start_receipt) values (?, ?)").run(sha256(JSON.stringify(["loki.goal.writer-grant/1", "g-many"])),
+    JSON.stringify({ members, workspace_sha256: workspaceWriterDigest(members), workspace_checkout_sha256: "2".repeat(64), access_sha256: "3".repeat(64) }));
+  for (const id of ["g-api", "g-web", "g-many"]) eq(handOver(sq, id, { to: "alice" }).status, 200, `handed over ${id}`);
+  const tok = ten.createToken(db, { orgId: "acme", name: "alice-handed", userId: "alice" }).token;
+  const get = async (path: string) => (await call(u, "GET", path, { tok })).json;
+  const mine = async () => ((await get("/v1/queue/items?handed_to=me")).items as { id: string }[]).map((i) => i.id).sort();
+  eq(await mine(), ["g-api", "g-many", "g-web"], "all three before the hold, the long list among them");
+  holdTo(db, { org: "acme", userId: "alice", teams: [], repos: ["acme/api"], by: "ada" });
+  eq(await mine(), ["g-api"], "held to one repository: no handed goal outside it");
+  goal("g-new", "acme/api", "alice", "a");
+  eq(((await get("/v1/queue/items/g-new")).handovers as { item: string }[] | undefined)?.map((h) => h.item), ["g-api"], "the new request names the old item");
+  const none = await get("/v1/queue/items/g-none");
+  eq([(none.item as { id: string }).id, "handovers" in none], ["g-none", false], "never handed over: no handovers field");
+  u.close();
+});
+
+await leg("the team table counts a team's own organisation, as its page does, for a repository two organisations list", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), db = u.db, at = "2026-12-10T00:00:00Z";
+  tenants(db);
+  const { metering } = await import(join(CP, "server/routes/cost.ts"));
+  ten.createTeam(db, { orgId: "acme", id: "core" }); ten.createTeam(db, { orgId: "beta", id: "web" });
+  db.insert(schema.teamRepos).values([{ orgId: "acme", teamId: "core", repo: "acme/api" }, { orgId: "beta", teamId: "web", repo: "acme/api" }]).run();
+  const sq = db.$client;
+  sq.query("insert into runs (source_id, run_id, org_id, origin_repo, started_at, cost_usd, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values ('s', 'r1', 'acme', 'acme/api', ?, 2, 0, 1, 1, 0, 0, 0, 0)").run(at);
+  const rows = metering(db, "team", "2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z").rows.map((r: Record<string, unknown>) => [r.team, r.runs]);
+  eq(rows, [["acme/core", 1]], "the other organisation's team of the same repository counts none of it");
+  u.close();
+});
+
 await leg("what is said after a removal or an upgrade is what happened", async () => {
   const u = mk({ token: OWNER, tenancy: true }), db = u.db, sq = db.$client, own = ten.ownerOrg(db)!, at = new Date().toISOString();
   ten.addProjectRepos(db, { orgId: own, repos: ["me/solo"] });
@@ -3239,6 +3388,7 @@ await leg("what is said after a removal or an upgrade is what happened", async (
   let said = "";
   eq(ten.runTenancyCommand(db, ["org", "repos", own, "--remove", "me/solo"], { out: (x: string) => { said += x; }, err: () => {} }), 0, "removed");
   ok(said.includes("1 open item(s) for them stay with this organisation and still run"), `the owner's work is not held: ${said}`);
+  ok(said.includes("Their past runs, changes and figures stay with this organisation.") && !said.includes("Hub owner's organisation"), `nothing left or came back: ${said}`);
   tenants(db);
   ten.withdrawConsent(db, "acme", "alice", "recorded before this Hub kept withdrawals");
   eq(ten.onlyBeforeRecords(sq, "acme", "alice", at), true, "only the upgrade boundary");
@@ -3320,6 +3470,35 @@ await leg("disconnecting: a removed person's devices and chat link go, a removed
   const off = mk({ token: OWNER, tenancy: true }), none = await call(off, "POST", "/v1/queue/items/q-b/unhold", { tok: OWNER, body: {} });
   eq([none.status, none.json?.code], [404, "route_not_served"], "with the queue off the answer is still JSON with a reason");
   off.close();
+});
+
+await leg("a hold that stops a lease says when the lease was to end, a queued one does not, and both can still be released or cancelled", async () => {
+  const u = mk({ token: OWNER, tenancy: true, queue: true }), db = u.db, sq = db.$client;
+  tenants(db);
+  const Q = await import(join(CP, "server/routes/queue.ts"));
+  const at = new Date().toISOString(), end = "2030-01-02T03:04:05.000Z", said = " The old lease was to end at 2030-01-02 03:04 UTC. Its runner may work until it hears that it lost the item.";
+  const add = (id: string, state: "queued" | "leased", until: string | null, by: string, dedupe = id, cause: string | null = null) =>
+    sq.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, lease_owner, lease_token_sha256, lease_expires_at, held_cause, created_at, updated_at, org_id) values (?, 'start', 'acme/api', 'acme/api#1', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'acme')")
+      .run(id, JSON.stringify({ by }), dedupe, state, state === "leased" ? "r" : null, state === "leased" ? "x" : null, until, cause, at, at);
+  const run = (...a: string[]) => ten.runTenancyCommand(db, a, { out: () => {}, err: () => {} });
+  const reason = (id: string) => (sq.query("select held_reason from queue_items where id = ?").get(id) as { held_reason: string | null }).held_reason;
+  const recorded = (id: string) => JSON.parse((sq.query("select detail from actions where target = ? and kind = 'queue.hold'").get(id) as { detail: string }).detail).reason;
+  // a lost provider operation refuses a cancel, leased or waiting for its not-before time
+  add("q-p", "leased", end, "alice", "provider-op:1", "unknown_act");
+  add("q-n", "queued", end, "alice", "provider-op:2", "unknown_act");
+  eq(run("member", "remove", "acme", "alice"), 0, "removed");
+  const gone = reason("q-n")!;
+  ok(gone.includes("no longer has access") && !gone.includes("old lease"), `a queued item has no lease to speak of: ${gone}`);
+  eq([reason("q-p"), recorded("q-p")], [gone + said, gone + said], "access ended on a leased item whose cancel was refused");
+  add("q-l", "leased", end, "vic");
+  add("q-c", "leased", end, "vic");
+  add("q-w", "queued", end, "vic");
+  eq(run("org", "repos", "acme", "--remove", "acme/api"), 0, "repository removed");
+  eq([reason("q-l"), recorded("q-l"), reason("q-w"), recorded("q-w")], [ten.REPO_LEFT_RUNNING + said, ten.REPO_LEFT_RUNNING + said, ten.REPO_LEFT, ten.REPO_LEFT], "only the leased one says it");
+  eq(Q.cancel(sq, "q-c").status, 200, "it can still be cancelled");
+  ten.addProjectRepos(db, { orgId: "acme", repos: ["acme/api"] });
+  eq([Q.unhold(sq, "q-l").status, reason("q-l")], [200, null], "and released once the repository is back");
+  u.close();
 });
 
 await leg("a person whose groups stop giving a role loses their running work with it", async () => {
@@ -3447,11 +3626,60 @@ await leg("a repository removed while the other organisation's worker runs the o
   cli("--add", "me/solo");
   const leased = Q.lease(sq, { owner: "beta-worker" }, { org: "beta" }).body;
   eq(leased.item?.id, "q-o", "beta's worker has it");
+  const until = (sq.query("select lease_expires_at from queue_items where id = 'q-o'").get() as { lease_expires_at: string }).lease_expires_at;
   cli("--remove", "me/solo");
+  const why = `${ten.RETURNED_RUNNING} The old lease was to end at ${until.slice(0, 10)} ${until.slice(11, 16)} UTC. Its runner may work until it hears that it lost the item.`;
+  const held = () => sq.query("select org_id, held_reason from queue_items where id = 'q-o'").get();
+  eq(held(), { org_id: own, held_reason: why }, "the hold says when the old lease was to end");
+  eq(JSON.parse((sq.query("select detail from actions where target = 'q-o' and kind = 'queue.hold'").get() as { detail: string }).detail).reason, why, "and so does the record");
   eq(sq.query("select org_id, state, held_cause, lease_token_sha256 from queue_items").all(), [{ org_id: own, state: "queued", held_cause: "unknown_act", lease_token_sha256: null }], "fenced, and the owner's");
   eq(Q.heartbeat(sq, "q-o", { lease_token: leased.lease_token, lease_epoch: leased.lease_epoch }).status, 409, "that worker is refused");
   eq([Q.lease(sq, { owner: "w" }, { org: own }).body.item, Q.lease(sq, { owner: "w2" }, {}).body.item], [null, null], "no second run");
   eq(sq.query("select kind, org_id from actions where target = 'q-o' and kind = 'queue.hold'").all(), [{ kind: "queue.hold", org_id: own }], "and it is recorded");
+  ten.addProjectRepos(u.db, { orgId: "acme", repos: ["me/solo"] });
+  eq(held(), { org_id: "acme", held_reason: why }, "a third organisation gets the item with the same words");
+  ok(!why.includes("this organisation") && !why.includes("beta"), `the words name no holder: ${why}`);
+  eq([Q.unhold(sq, "q-o").status, held()], [200, { org_id: "acme", held_reason: null }], "and it can be released");
+  u.close();
+});
+
+// The page's disconnect (DELETE /v1/orgs/:id/repos) says where the owner's work is once the repository is theirs again.
+const disconnect = async (u: ReturnType<typeof mk>, org: string, repo: string, tok: string = OWNER) => {
+  const r = await call(u, "DELETE", `/v1/orgs/${org}/repos?repo=${encodeURIComponent(repo)}`, { tok, body: {} });
+  return { ...r, remains: (r.json?.remains ?? []) as string[] };
+};
+const OPEN_BACK = "open item(s) for them are under the Hub owner's organisation, not held,", HELD_BACK = "held item(s) for them are under the Hub owner's organisation", GOES_BACK = "when they were assigned goes back to it.";
+
+await leg("disconnecting an assigned repository gives the owner's queued item back and counts it as open and not held", async () => {
+  const { u, sq, own, cli } = await solo();
+  cli("--add", "me/solo");
+  const r = await disconnect(u, "beta", "me/solo");
+  eq(r.status, 200, r.text);
+  eq(sq.query("select org_id, state, held_reason from queue_items").all(), [{ org_id: own, state: "queued", held_reason: null }], "the item is the owner's");
+  ok(r.remains.some((l) => l.startsWith(`1 ${OPEN_BACK}`)) && !r.remains.some((l) => l.includes(HELD_BACK)), JSON.stringify(r.remains));
+  ok(r.remains.at(-1)!.includes(GOES_BACK), `the closing line: ${r.remains.at(-1)}`);
+  u.close();
+});
+
+await leg("disconnecting an assigned repository with a leased item leaves it held under the owner and counts it as held", async () => {
+  const { u, sq, own, cli } = await solo();
+  const Q = await import(join(CP, "server/routes/queue.ts"));
+  cli("--add", "me/solo");
+  eq(Q.lease(sq, { owner: "beta-worker" }, { org: "beta" }).body.item?.id, "q-o", "beta's worker has it");
+  const r = await disconnect(u, "beta", "me/solo");
+  eq(r.status, 200, r.text);
+  eq(sq.query("select org_id, state, held_cause from queue_items").all(), [{ org_id: own, state: "queued", held_cause: "unknown_act" }], "held under the owner");
+  ok(r.remains.some((l) => l.startsWith(`1 ${HELD_BACK}`)) && !r.remains.some((l) => l.includes(OPEN_BACK)), JSON.stringify(r.remains));
+  u.close();
+});
+
+await leg("only the Hub's owner disconnects a repository, and with nothing returned no line speaks of the owner's items", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), k = tenants(u.db);
+  const refused = await disconnect(u, "beta", "beta/web", k.bob.token);
+  eq([refused.status, refused.json.code, ten.orgRepos(u.db, "beta")], [403, "scope_missing", ["beta/web"]], "that organisation's own admin token");
+  const r = await disconnect(u, "beta", "beta/web");
+  eq([r.status, ten.orgRepos(u.db, "beta")], [200, []], r.text);
+  ok(r.remains.length > 0 && !r.remains.some((l) => l.includes(OPEN_BACK) || l.includes(HELD_BACK)), JSON.stringify(r.remains));
   u.close();
 });
 
@@ -3470,6 +3698,74 @@ await leg("a large move is recorded in pieces, and a piece that cannot be read i
   let said = "";
   try { ten.deleteOrg(db, { org: "beta", confirm: "beta", by: "suite" }); } catch (e) { said = (e as Error).message; }
   ok(said.includes("cannot be read") && said.includes("nothing was deleted"), `the delete is refused: ${said}`);
+  ok(said.includes(`record ${records()[2]!.id} `) && said.includes("loki control tenancy org history beta"), `the refusal names the record and where to read it: ${said}`);
+  u.close();
+});
+
+// `org history` over records written as recordTaken writes them: said() runs the command, record() plants one and returns its id
+const histories = async () => {
+  const s = await solo();
+  const record = (org: string, result: string, detail: string) => {
+    s.sq.query("insert into actions (ts, actor, kind, target, result, org_id, detail) values (?, 'service:tenancy', 'tenancy.history_moved', ?, ?, ?, ?)").run(new Date().toISOString(), org, result, s.own, detail);
+    return Number((s.sq.query("select max(id) as id from actions").get() as { id: number }).id);
+  };
+  const said = (...a: string[]) => {
+    let out = "", err = "";
+    const code = ten.runTenancyCommand(s.db, a, { out: (t: string) => { out += t; }, err: (t: string) => { err += t; } });
+    return { code, out, err };
+  };
+  const listed = (org: string) => [...said("org", "history", org).out.matchAll(/^record (\d+), written/gm)].map((m) => Number(m[1]));
+  const readable = JSON.stringify({ repo: "me/other", runs: [], changes: [], items: [], card: null });
+  return { ...s, record, said, listed, readable };
+};
+
+await leg("org history lists a record marked unreadable and a recorded one with damaged detail, and no readable or other organisation's record", async () => {
+  const { u, record, said, listed, readable } = await histories();
+  record("beta", "recorded", readable);
+  const theirs = record("acme", "recorded", "{theirs");
+  eq(said("org", "history", "beta").out, "beta: every record of what moved there can be read\n", "a readable record is not listed, nor another organisation's");
+  const marked = record("beta", "unreadable", "{marked"), damaged = record("beta", "recorded", JSON.stringify({ repo: "me/solo", runs: "all", changes: [], card: null }));
+  eq(listed("beta"), [marked, damaged], "both kinds");
+  eq(listed("acme"), [theirs], "each organisation its own");
+  ok(said("org", "history", "beta").out.includes(JSON.stringify("{marked")), "with the stored text");
+  u.close();
+});
+
+await leg("org history --leave with a wrong id, another organisation's record, a readable one or from an agent's session is refused and changes nothing", async () => {
+  const { u, sq, record, said, readable } = await histories();
+  const fine = record("beta", "recorded", readable), theirs = record("acme", "recorded", "{theirs"), damaged = record("beta", "recorded", "{damaged");
+  const all = () => sq.query("select id, kind, target, result, org_id, detail from actions order by id").all(), before = all();
+  for (const id of [999_999, theirs, fine]) {
+    const r = said("org", "history", "beta", "--leave", String(id));
+    eq([r.code, r.out, r.err.includes(`beta has no unreadable record ${id}`)], [1, "", true], `record ${id}: ${r.err}`);
+  }
+  const seat = process.env.LOKI_AGENT_ROLE;
+  try {
+    process.env.LOKI_AGENT_ROLE = "judge";
+    const r = said("org", "history", "beta", "--leave", String(damaged));
+    eq([r.code, r.out, r.err.includes("an agent's session cannot")], [1, "", true], `an agent: ${r.err}`);
+  } finally { if (seat === undefined) delete process.env.LOKI_AGENT_ROLE; else process.env.LOKI_AGENT_ROLE = seat; }
+  eq(all(), before, "nothing changed");
+  u.close();
+});
+
+await leg("after --leave the dry run names the record, the delete succeeds, and both rows outlive the delete and retention", async () => {
+  const { u, sq, own, cli, said } = await histories();
+  const { applyRetention, setRetention } = await import(join(CP, "db/prune.ts"));
+  cli("--add", "me/solo");
+  const id = Number((sq.query("select id from actions where kind = 'tenancy.history_moved'").get() as { id: number }).id);
+  sq.query("update actions set detail = '{' where id = ?").run(id);
+  eq(said("org", "history", "beta", "--leave", String(id)).code, 0, "left");
+  const dry = said("org", "delete", "beta");
+  ok(dry.code === 0 && dry.out.includes(`Record(s) ${id} of what moved to beta could not be read and were left in place by a person`), `the dry run names it: ${dry.out}${dry.err}`);
+  const gone = said("org", "delete", "beta", "--confirm", "beta");
+  eq([gone.code, sq.query("select count(*) as n from orgs where id = 'beta'").get()], [0, { n: 0 }], `deleted: ${gone.err}`);
+  sq.query("insert into actions (ts, actor, kind, target, result, org_id) values (?, 'x', 'run.answer', 'ordinary', 'ok', ?)").run(new Date().toISOString(), own);
+  eq(setRetention(sq, own, { audit: 1 }, "test"), null, "retention set");
+  applyRetention(sq, new Date(Date.now() + 10 * 86_400_000));
+  eq(sq.query("select count(*) as n from actions where target = 'ordinary'").get(), { n: 0 }, "retention did run");
+  eq(sq.query("select kind, result, org_id from actions where kind in ('tenancy.history_moved', 'tenancy.history_left') order by id").all(),
+    [{ kind: "tenancy.history_moved", result: "left", org_id: own }, { kind: "tenancy.history_left", result: "ok", org_id: own }], "both kept");
   u.close();
 });
 

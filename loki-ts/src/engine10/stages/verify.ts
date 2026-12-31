@@ -1,6 +1,6 @@
 // E-09 Fast verify (ENGINE.md 4 "Fast verify", 16 E-09). Runs impacted + changed test files + Wall tests, plus lint/typecheck of changed files, each under one per-check timeout. A missing tool is NOT PROVEN ("not_run"), never a failure; a failing check gets one rerun,
 // fail-then-pass is "flaky". An empty diff with the already_done marker seals ALREADY_SATISFIED; without it, FAILED (ENGINE.md 2). Reaches testmap.ts/ machine.ts only through RunContext's `tests: TestMapProvider`, injected as a fake in tests, never imported here.
-import { checkCommand } from "../../runner/container_check.ts";
+import { checkCommand, checksInContainer } from "../../runner/container_check.ts";
 import { escapeRegex } from "../../util/regex_escape.ts"; import { markBranches } from "../../util/base_stubs.ts"; import { onlyCases } from "../../util/test_coverage.ts"; import { outsideFunctions } from "../../util/context_pack.ts"; import { holdsCode } from "../../util/check_result.ts";
 import { installHint, rustupFix } from "../../util/stack_tools.ts";
 import { atomicWriteText } from "../../util/atomic.ts"; import { maskOutbound, redactSecrets } from "../../util/redact.ts";
@@ -21,6 +21,7 @@ import { askedThroughCaller, changeNames, strayFunctions, WORD } from "../../uti
  import { assertDeltaNotes } from "../../e10ext/assert_delta.ts"; import { failCount, failIds } from "../failures.ts";
 import { hangGuard, hangReason } from "../../runner/worker_proc.ts"; import { readEnvCardFile } from "../../util/stack_tools.ts"; import { affected, carriedChecks, reusedFrom, failedFirst, QUICK_ONLY_NOTE, QUICK_PRE_RED_LINE, quickPreRedReuse, roundScope, roundTests } from "../../e10ext/select.ts"; import { checkKey as verifyCheckKey, findCheck, saveCheck, type CheckRecord } from "../../util/check_result.ts"; import { dependentNotes, dependentTests } from "../../features/dependents.ts"; import { harnessLoad } from "../../runner/load_owner.ts";
 import { runKindChecks } from "../kind_checks.ts"; import { loadRepoMap, namedFiles } from "../sizing.ts"; import { avaTargets, buildTestMap, CARGO_TARGET_LIMIT, cargoTargets, guessRunner, isTestFile, mochaTargets, rootCargoPassed } from "../testmap.ts"; import { coveredStem, isTestSidePath, withOldInsideTests } from "../../util/test_file_text.ts"; import { unstartedSignature, comparableIds, errorsById, lineNamesChange, noiseOnlyErrors, changeLines, failedCount, sameErrors, sameFailures, failureText, saysNoValue, SILENT_IDS_NOTE, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES } from "../failures.ts"; export { errorsById, sameErrors } from "../failures.ts";
+import { scanJunitCases } from "../../util/python.ts";
 import { directCargoCases, invocation, namesRepoFile, codeText, OTHER_CODE_EXT, LINE_FALLBACK_COUNT, lineVerdict, UNMEASURED_REASON, failureLines, venvSkipNotes, goJsonStream, GO_JSON_KEEP, withoutStaleWall, failureExcerpt, EXCERPT_TOTAL_CAP, changedFiles, hiddenEdits, ignoreRuleChanges, classifyCheck, suiteTails, unmeasuredTail, corroboratePass, classifyRisk, mapPool, verifyJobs, diffFiles, markExecuted, recordRisk, plainTestEnv, stripAnsi, goRunner, hasExecutedProof, ran, skipped, summaryPassFailCount, SECURITY_SCAN, fileHashes, briefGroups, failureSignature } from "../../util/check_result.ts";
 import { WALL_COMPILE_REASON, wallOwnedFailure } from "../../util/wall_owned.ts"; import { isHoldoutCheck, recordHoldoutTriage, stageHoldout } from "../../util/holdout.ts";
 import { defaultBudgetsOn, cmdSilenceS, type ImplementExit, type RunContext, type RunnerName, type Stage, type StageResult, type TestRef, STAGE_BUDGETS } from "../types.ts";
@@ -321,7 +322,7 @@ export { testConfigChanged } from "../../features/runner_config.ts"; // D86 FC-0
  *  never retried (a hung check must not burn 2x its timeout). `out` is a 64 KB tail, unread when cut. The result comes from exit + timeout, never pipe EOF (an orphaned grandchild may hold the pipes). */
 type OnceResult = { ok: boolean; missing: boolean; cut: boolean; out: string; spawnTool?: string; silent?: boolean; hung?: { waiting_on: string | null; idle_s: number } };
 export async function runOnce(cmd: string, args: string[], cwd: string, signal: AbortSignal, opts: RunOpts): Promise<OnceResult> {
-  if (!Bun.which(cmd, { PATH: opts.path ?? process.env["PATH"] ?? "" })) return { ok: false, missing: true, cut: false, out: "" };
+  if ((!checksInContainer() || cmd.includes("/")) && !Bun.which(cmd, { PATH: opts.path ?? process.env["PATH"] ?? "" })) return { ok: false, missing: true, cut: false, out: "" };
   const end = harnessCmdBegin(); // G2: the env guard deletes only when its own command ran alone
   try { return await runOnceSpawn(cmd, args, cwd, signal, opts); } finally { end(); }
 }
@@ -520,6 +521,61 @@ export async function runGoBatches(ctx: RunContext, tests: TestRef[], api: Proje
       const check: VerifyCheck = { name: testCheckName(x.t), cmd: x.tc.argv.join(" "), ...invocation(ctx.repoDir, cwd, x.tc.argv), result: "pass", n: cf.n ?? 0, sk: skipped(own) };
       got.set(check.name, check); ctx.emit("test.result", "verify", { ...check }); onCheck(check);
     }
+  }
+  return got;
+}
+// SPEED-PYTEST-BATCH: one pytest process per package (same directory, command and arguments) instead of one per untouched file, as runGoBatches does for go.
+// The batch vouches only when the whole run reads pass and its JUnit report accounts for every counted test; anything else leaves every file to runCheck.
+// LOKI_E10_VERIFY_BATCH=0 turns it off.
+export const pytestBatchable = (t: TestRef, targets: ReadonlySet<string>, changed: readonly string[], env: NodeJS.ProcessEnv = process.env): boolean => verifyBatchOn(env) && t.runner === "pytest" && !targets.has(testCheckName(t)) && !changed.includes(t.path);
+/** A plain per-file pytest command whose last argument is the file itself; a repo wrapper or any other shape is never batched. */
+const pytestFileCmd = (t: TestRef, c: { cmd: string; args: string[] }): boolean => {
+  const last = c.args[c.args.length - 1] ?? "";
+  return t.runner === "pytest" && (basename(c.cmd) === "pytest" || c.args.some((a, i) => a === "-m" && c.args[i + 1] === "pytest")) && last.endsWith(".py") && !last.startsWith("-") && (t.path === last || t.path.endsWith(`/${last}`));
+};
+/** The files of one green batch its JUnit report vouches for, keyed by the path given, with their counts. A case maps to a path only when its `file` names
+ *  exactly one of them, under the same rootdir prefix as every other case, and its classname is that module (a test defined in one file and collected from
+ *  another does not; a module skipped as a whole has no classname and is named by the module). Empty (vouch for nothing) when
+ *  the report is not a complete document, a case does not map, or the passed cases do not add up to the `n` read from the run. */
+function pytestFiles(xml: string, paths: readonly string[], n: number): Map<string, { n: number; sk: number }> {
+  const seen = new Map<string, { n: number; sk: number; bare: number; other: boolean }>(), none = new Map<string, { n: number; sk: number }>();
+  let cases: ReturnType<typeof scanJunitCases>, total = 0, root: string | undefined;
+  try { cases = scanJunitCases(xml, true); } catch { return none; }
+  for (const c of cases) {
+    const file = c.attrs["file"]; if (!file) return none;
+    const hits = paths.includes(file) ? [file] : paths.filter((p) => file.endsWith(`/${p}`)), mod = file.replace(/\.py$/, "").replace(/\//g, "."), cls = c.attrs["classname"] ?? "";
+    if (hits.length !== 1 || !(cls === mod || cls.startsWith(`${mod}.`) || (cls === "" && c.outcome === "skipped" && c.attrs["name"] === mod))) return none;
+    const prefix = file.slice(0, file.length - hits[0]!.length); if ((root ??= prefix) !== prefix) return none;
+    const f = seen.get(hits[0]!) ?? { n: 0, sk: 0, bare: 0, other: false };
+    if (c.outcome === "passed") { f.n++; total++; if (c.body.trim() === "") f.bare++; else f.other = true; }
+    else if (c.outcome === "skipped") f.sk++;
+    else f.other = true;
+    seen.set(hits[0]!, f);
+  }
+  return total === n ? new Map([...seen].filter(([, f]) => f.bare > 0 && !f.other).map(([p, f]) => [p, { n: f.n, sk: f.sk }])) : none;
+}
+export async function runPytestBatches(ctx: RunContext, tests: TestRef[], api: ProjectApi | null, signal: AbortSignal, onCheck: (c: VerifyCheck) => void): Promise<Map<string, VerifyCheck>> {
+  const got = new Map<string, VerifyCheck>(), groups = new Map<string, { t: TestRef; tc: ReturnType<typeof commandFor> }[]>();
+  for (const t of tests) { const tc = commandFor(t, ctx.repoDir, api); if (!pytestFileCmd(t, tc)) continue; const k = JSON.stringify([tc.cwd, tc.cmd, ...tc.args.slice(0, -1)]); groups.set(k, [...(groups.get(k) ?? []), { t, tc }]); }
+  for (const g of groups.values()) {
+    if (g.length < BATCH_MIN || signal.aborted) continue;
+    const { cwd, cmd } = g[0]!.tc, rel = (x: (typeof g)[number]): string => x.tc.args[x.tc.args.length - 1]!, paths = g.map(rel);
+    const dir = mkdtempSync(join(tmpdir(), "loki-pybatch-")), file = join(dir, "report.xml");
+    try {
+      if (ctx.runDir) sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha, true); // as before a per-file run
+      const args = [...g[0]!.tc.args.slice(0, -1), ...paths, "-o", "junit_family=xunit1", `--junitxml=${file}`];
+      const a = await runOnce(cmd, args, cwd, signal, { timeoutMs: batchTimeoutMs(g.length) });
+      const c = await corroboratePass(classifyCheck({ kind: "test", ok: a.ok, cut: a.cut, missing: a.missing, out: a.out }), a.out, cmd, args, { cwd, env: plainTestEnv(), signal });
+      // A non-strict xpass is a bare case in the report and only the printed summary names it. A coverage threshold (pytest-cov) judges the files that ran
+      // together, not each one. Such a run vouches for nothing.
+      if (c.result !== "pass" || /\b\d+ xpassed\b|Required test coverage of/.test(a.out) || !existsSync(file)) continue;
+      const files = pytestFiles(readFileSync(file, "utf8"), paths, c.n ?? 0);
+      for (const x of g) {
+        const own = files.get(rel(x)); if (!own) continue;
+        const check: VerifyCheck = { name: testCheckName(x.t), cmd: x.tc.argv.join(" "), ...invocation(ctx.repoDir, cwd, x.tc.argv), result: "pass", n: own.n, sk: own.sk, ...(x.tc.interpreter ? { interpreter: x.tc.interpreter } : {}) };
+        got.set(check.name, check); ctx.emit("test.result", "verify", { ...check }); onCheck(check);
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   }
   return got;
 }
@@ -1190,6 +1246,12 @@ export function stepClock(now: () => number = Date.now): { lap: (step: string) =
   const t0 = now(), r1 = (ms: number): number => Math.round(ms / 100) / 10, steps: { step: string; at_s: number; seconds: number }[] = []; let at = t0;
   return { steps, total: () => r1(now() - t0), lap: (step) => { const n = now(); steps.push({ step, at_s: r1(at - t0), seconds: r1(n - at) }); at = n; } };
 }
+/** Checklist items whose cmd is cut (stale dependencies) still have their forbid_added rule read; a cut item that did not fail on it reads not run, never passed. */
+export function cutChecklist<T extends { id: string; check: { cmd?: string; forbid_added?: string } }>(fired: T[], why: (cmd: string) => string | null): { go: T[]; settle: (ran: ChecklistResult[]) => ChecklistResult[] } {
+  const cut = fired.flatMap((it) => { const detail = it.check.cmd === undefined ? null : why(it.check.cmd); return detail === null ? [] : [{ id: it.id, result: "not_run" as const, detail }]; }), isCut = (id: string): boolean => cut.some((k) => k.id === id);
+  const go = fired.flatMap((it) => !isCut(it.id) ? [it] : it.check.forbid_added !== undefined ? [{ ...it, check: { ...it.check, cmd: undefined } }] : []);
+  return { go, settle: (ran) => [...ran.filter((r) => r.result === "fail" || !isCut(r.id)), ...cut.filter((k) => !ran.some((r) => r.id === k.id && r.result === "fail"))] };
+}
 export const verifyStage: Stage = {
   name: "verify",
   targetS: STAGE_BUDGETS.verify.targetS,
@@ -1291,10 +1353,14 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
       const list = all.filter((t) => !byName.has(testCheckName(t)));
       const alone = async (l: TestRef[]): Promise<void> => { (await mapPool(l, verifyJobs(), async (t) => { const tc = commandFor(t, ctx.repoDir, api), slot: VerifyCheck[] = [], line = [tc.cmd, ...tc.args].join(" "), cwdRel = tc.pkgRoot !== "." ? relative(ctx.repoDir, tc.cwd) || "." : ".", hit = staleTest(t) ? null : reusedPass(testCheckName(t), line, cwdRel, [tc.cmd, ...tc.args]); if (hit) { slot.push(hit); ctx.emit("test.result", "verify", { ...hit }); } else { await runCheck(ctx, testCheckName(t), tc.cmd, tc.args, signal, slot, { ...(tc.interpreter ? { interpreter: tc.interpreter } : {}), protect: [...wallTests, ...relevant].includes(t), changedTest: changed.includes(t.path), ...(tc.pkgRoot !== "." ? { cwd: tc.cwd } : {}) }); if (slot.length === 1) keepPass(slot[0], line, cwdRel); } done.push(...slot); publish(); return slot; }, () => signal.aborted)).forEach((sl, i) => { if (sl) byName.set(testCheckName(l[i]!), sl); }); };
       const goPart = (t: TestRef): boolean => !staleTest(t) && goBatchable(t, targets0, changed); // Wall, task-named and edited go test files keep their own per-file run (the fail-then-pass proof); only untouched files batch
-      await alone(list.filter((t) => !batchable(t) && !goPart(t)));
+      const pyPart = (t: TestRef): boolean => !staleTest(t) && pytestBatchable(t, targets0, changed); // same members rule for pytest
+      await alone(list.filter((t) => !batchable(t) && !goPart(t) && !pyPart(t)));
       const goB = await runGoBatches(ctx, list.filter(goPart), api, signal, (c) => { done.push(c); publish(); });
       for (const [n, c] of goB) byName.set(n, [c]);
       await alone(list.filter((t) => goPart(t) && !goB.has(testCheckName(t))));
+      const pyB = await runPytestBatches(ctx, list.filter(pyPart), api, signal, (c) => { done.push(c); publish(); });
+      for (const [n, c] of pyB) byName.set(n, [c]);
+      await alone(list.filter((t) => pyPart(t) && !pyB.has(testCheckName(t))));
       for (const part of [list.filter((t) => batchable(t) && targets0.has(testCheckName(t))), list.filter((t) => batchable(t) && !targets0.has(testCheckName(t)))]) {
         for (const [n, c] of await runVitestBatches(ctx, part, api, signal, (c) => { done.push(c); publish(); })) byName.set(n, [c]);
       }
@@ -1471,11 +1537,12 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
         return a;
       };
       const fired = firedItems(rc.items, ownFiles, (f) => addedOf(f).lines);
-      const cut = fired.flatMap((it) => { const b = it.check.cmd === undefined ? null : staleDeps("checklist", ".", it.check.cmd); return b ? [{ id: it.id, result: "not_run" as const, detail: depsCheckReason(b) }] : []; }), go = fired.filter((it) => !cut.some((k) => k.id === it.id));
+      const { go, settle: settleCuts } = cutChecklist(fired, (cmd) => { const b = staleDeps("checklist", ".", cmd); return b ? depsCheckReason(b) : null; });
       if (go.length) cl = await runChecklist(go, (f) => addedOf(f).lines, { changed: ownFiles, lineNo: (f, i) => addedOf(f).nos[i], run: (cmd) => runOnce("bash", ["-c", cmd], ctx.repoDir, signal, {}),
         runBase: async (cmd) => { if (signal.aborted || (deadline !== undefined && Date.now() > deadline - SUITE_MARGIN_MS)) return null; const dir = bt.get(changed, zg0); if (!dir) return null; bt.link(dir); return runOnce("bash", ["-c", cmd], dir, signal, {}); } });
-      cl = [...cl, ...cut];
-      for (const r of cl.filter((x) => x.result === "fail")) { const k: VerifyCheck = { name: "checklist", cmd: ".loki-checklist.json", result: "fail", reason: `${r.id}: ${r.detail}` }; checks.push(k); }
+      cl = settleCuts(cl);
+      for (const r of cl.filter((x) => x.result === "fail")) { const k: VerifyCheck = { name: "checklist", cmd: ".loki-checklist.json", result: "fail", reason: `${r.id}: ${r.detail}` }; checks.push(k); ctx.emit("test.result", "verify", { ...k }); }
+      if (cl.length && !cl.some((x) => x.result === "fail")) ctx.emit("test.result", "verify", { name: "checklist", cmd: ".loki-checklist.json", result: cl.every((x) => x.result === "pass") ? "pass" : "not_run" }); // the newest line by name must not stay an earlier round's fail
     }
     vs?.lap("checklist");
     const notExcused: string[] = []; const fullSeen: DeepCheck[] = []; const fullNotProven = new Set<string>(); // no-runner entries are dropped at not_proven: nothing ran, and the risk record keeps the full test command deferred

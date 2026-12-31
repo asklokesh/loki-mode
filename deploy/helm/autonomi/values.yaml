@@ -178,10 +178,10 @@ worker:
   # HPA, Service, PDB, NetworkPolicy or /workspace claim is rendered.
   enabled: true
   # Seconds Kubernetes waits after SIGTERM before SIGKILL. On SIGTERM
-  # `loki queue work` stops the running item's run and the item is leased
-  # again by another worker; it does not finish the build first. The time
-  # only has to cover that stop. k8s defaults to 30; 1800 is kept for
-  # existing installs and may be lowered.
+  # `loki queue work` leases nothing more and finishes the item it holds,
+  # then exits. An item longer than this grace period is still stopped and
+  # leased again by another worker. k8s defaults to 30; lowering this gives
+  # a running item less time to finish.
   terminationGracePeriodSeconds: 1800
   # WORKER SIZING IS NOT MEASURED. The values below are plausible defaults, not
   # observations, and they are the single most likely cause of a mysterious
@@ -195,6 +195,16 @@ worker:
   #
   # An OOMKill is visible after the fact as reason: OOMKilled in
   #   kubectl describe pod <worker-pod>
+  # Which modes isolate each job:
+  #   serverless -- each queue item gets a pod of its own (KEDA, one Job per item).
+  #   job        -- the one build of the release has a pod of its own.
+  #   deployment -- NOT isolated job from job: a pod runs item after item and
+  #                 they share its filesystem, processes and network.
+  # In every mode the sessions of a job are processes in the worker pod: the
+  # chart mounts no container daemon, so there is no container box per job here,
+  # and boxes.enabled does not yet move sessions out of the pod.
+  # worker.runtimeClassName sets what walls the whole pod.
+  #
   # Worker execution model. Pick ONE. Tradeoffs are stated honestly: none of the
   # scale modes are turnkey -- they require infrastructure you must run yourself.
   #

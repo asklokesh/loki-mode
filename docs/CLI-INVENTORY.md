@@ -8,10 +8,10 @@ Classes: KEEP (the core commands in `loki help all` and completions), HIDE (keep
 
 - KEEP: 13
 - HIDE: 54
-- FOLD: 37
-- REMOVED: 56
+- FOLD: 32
+- REMOVED: 61
 - Total rows: 160
-- Registry paths (commands and nested subcommands): 392
+- Registry paths (commands and nested subcommands): 390
 
 ## Commands
 
@@ -92,14 +92,14 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | issue | autonomy/loki | REMOVED |  | Issue-mode | Use: loki start owner/repo#N |
 | ci | autonomy/loki | HIDE | code only | Engine-neutral |  |
 | modernize | bun route, bash fallthrough | HIDE | code only | transform/cli.ts; heal stays a bash command; migrate was removed |  |
-| share | autonomy/loki | FOLD | code only | Engine-neutral | loki receipt share |
+| share | autonomy/loki | REMOVED |  | Engine-neutral | Use: loki receipt share <run id> |
 | assets | autonomy/loki | REMOVED |  | Engine-neutral | Use: loki chat |
 | export | autonomy/loki | FOLD | code only | Duplicates report export | loki verify <run> --sarif |
 | notify | autonomy/loki | REMOVED |  | Removed | Notices of a run need no command; loki doctor --parts names the channels, loki control notify test sends a test notice |
 | tour | bun route, bash fallthrough | HIDE | code only | Onboarding: step 3 of the first-hour page (#923) |  |
 | wow | autonomy/loki | REMOVED |  | Onboarding: loki tour --live | Use: loki tour --live |
 | try | autonomy/loki | REMOVED |  | Onboarding: never touches your checkout | Use: loki start <repo url> --no-pr from a fresh clone |
-| factory | autonomy/loki | FOLD | code only | propose, execute, operate unchanged | loki start -v |
+| factory | autonomy/loki | REMOVED |  | propose, execute, operate unchanged | Use: loki start -v |
 | welcome | autonomy/loki | REMOVED |  | Onboarding | Use: loki doctor |
 | onboard | bun route, bash fallthrough | HIDE | code only | Local stack and test hints, organization scan and opt-in setup pull request |  |
 | setup-skill | autonomy/loki | FOLD | code only | Setup | loki doctor --fix |
@@ -113,7 +113,7 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | context | autonomy/loki | REMOVED |  | Engine-neutral | Use: loki chat |
 | ctx | autonomy/loki | REMOVED |  | Alias of context |  |
 | secrets | autonomy/loki | HIDE | code only | Security |  |
-| api | autonomy/loki | FOLD | code only | Engine-neutral | loki control serve |
+| api | autonomy/loki | REMOVED |  | Engine-neutral | Use: loki control serve, loki control stop or loki control status |
 | sandbox | autonomy/loki | HIDE | code only | Isolation |  |
 | docker | autonomy/loki | HIDE | code only | Isolation |  |
 | web | autonomy/loki | REMOVED |  | Overlaps Control Plane UI | Use: loki control serve |
@@ -171,13 +171,13 @@ Evidence (#777): real run, test suite (a passing leg in a finished log of Loki's
 | cp | autonomy/loki | REMOVED |  | Alias of checkpoint |  |
 | analyze | autonomy/loki | REMOVED |  | Legacy analyze flow | Use: loki start "<goal>" |
 | demo | autonomy/loki | REMOVED |  | Legacy engine demo | Use: loki tour |
-| run | autonomy/loki | FOLD | code only | Alias; use start | loki start |
+| run | autonomy/loki | REMOVED |  | Alias; use start | Use: loki start with the same arguments |
 | trust-metrics | autonomy/loki | REMOVED |  | Nothing writes its sources since the legacy loop was removed | Use: loki status --json |
 | trust | autonomy/loki | REMOVED |  | One policy decides what may merge without a reviewer | Use: loki merge policy, which shows the record of each kind of change |
 | legacy | autonomy/loki | REMOVED |  | There is one engine since 11.0.0 | There is one engine now; use: loki start "<goal>" |
 | bench | autonomy/loki | REMOVED |  | It ended in a refusal | Use: loki report scorecard |
 | syslog | autonomy/loki | REMOVED |  | It printed success without sending | Use: loki audit stream add NAME --to syslog+tls://HOST:PORT |
-| serve | autonomy/loki | FOLD | code only | Alias; use api start | loki control serve |
+| serve | autonomy/loki | REMOVED |  | Alias; use api start | Use: loki control serve |
 | open | autonomy/loki | REMOVED |  | Alias; use dashboard open | Use: loki control serve |
 
 ## Registry gaps (nested paths dispatched but not yet in the registry)

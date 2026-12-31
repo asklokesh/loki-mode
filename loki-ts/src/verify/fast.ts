@@ -19,6 +19,7 @@ export interface FastResult {
   verdict: "PASS" | "FAIL" | "INCONCLUSIVE";
   findings: FastFinding[];
   files_scanned: number;
+  files_unreadable?: number;
   files_from_cache: number;
   elapsed_ms: number;
   schema_version: 1;
@@ -227,13 +228,15 @@ export function verifyFast(folder = ".", diffBase = "", useCache = true): FastRe
   const root = resolve(folder);
   const cache = useCache ? new Cache(root) : null;
   const findings: FastFinding[] = [];
-  let scanned = 0;
+  let scanned = 0, unreadable = 0;
   for (const rel of discover(root, diffBase)) {
     let raw: Buffer;
     try {
       raw = readFileSync(join(root, rel));
     }
-    catch {
+    catch (e) {
+      // a deleted file is nothing to read; any other file that cannot be read was not checked
+      if (!["ENOENT", "EISDIR", "ENOTDIR"].includes((e as { code?: string }).code ?? "")) unreadable++;
       continue;
     }
     scanned++;
@@ -251,9 +254,10 @@ export function verifyFast(folder = ".", diffBase = "", useCache = true): FastRe
   cache?.save();
   const blocked = findings.some((f) => f.severity === "high");
   return {
-    verdict: blocked ? "FAIL" : scanned ? "PASS" : "INCONCLUSIVE",
+    verdict: blocked ? "FAIL" : scanned && !unreadable ? "PASS" : "INCONCLUSIVE",
     findings,
     files_scanned: scanned,
+    ...(unreadable ? { files_unreadable: unreadable } : {}),
     files_from_cache: cache?.hits ?? 0,
     elapsed_ms: Math.round((performance.now() - started) * 100) / 100,
     schema_version: 1,
@@ -306,6 +310,8 @@ export function runVerifyFast(args: readonly string[]): number {
   if (json) process.stdout.write(`${JSON.stringify(r, null, 2)}\n`);
   else {
     process.stdout.write(`${r.verdict} in ${r.elapsed_ms}ms (${r.files_scanned} files, ${r.files_from_cache} cached)\n`);
+    if (r.files_unreadable) process.stdout.write(`  ${r.files_unreadable} file(s) could not be read, so they were not checked\n`);
+    if (base && r.files_scanned === 0 && !r.files_unreadable) process.stdout.write(`  nothing was read: no changed file to scan against ${base}, or git could not compare with it\n`);
     for (const f of r.findings.slice(0, 20)) process.stdout.write(`  [${f.severity}] ${f.rule} ${f.path}:${f.line} - ${f.message}\n`);
     if (r.findings.length > 20) process.stdout.write(`  ... and ${r.findings.length - 20} more\n`);
   }

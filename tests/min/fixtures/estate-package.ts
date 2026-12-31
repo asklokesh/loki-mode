@@ -162,4 +162,81 @@ await leg("an include change gives a shared row", async () => {
   return Array.isArray(got.m.needs_yes) && got.m.needs_yes.some((row: { why: string }) => row.why === "shared") &&
     got.m.lists.some((l: { path: string }) => l.path === "reach.json");
 });
+
+// ---------- the change package for a mainframe change ----------
+
+const source = (name: string, body = ""): string => `       IDENTIFICATION DIVISION.\n       PROGRAM-ID. ${name}.\n       DATA DIVISION.\n       WORKING-STORAGE SECTION.\n       COPY FEES.\n       PROCEDURE DIVISION.\n${body}           GOBACK.\n`;
+/** The package of one change, made after the package of the commit before it. */
+const changed = async (before: Record<string, string>, after: Record<string, string>) => {
+  const from = commit(before), to = commit(after), dir = fresh();
+  await p.deploy(request(dir, from));
+  const got = await deployed(dir, to);
+  const members = existsSync(join(got.ref, "members.txt")) ? readFileSync(join(got.ref, "members.txt"), "utf8").split("\n") : [];
+  return { ...got, members, dir, from, to, said: (re: RegExp): boolean => got.m.not_done.some((w: string) => re.test(w)) };
+};
+
+await leg("members are classified as the reader reads them", async () => {
+  const got = await changed({ "cpy/fees.cpy": "       01 FEE PIC 9.\n" }, { "cobsrc/LEDGER": source("LEDGER"), "src/audit.cobol": source("AUDIT"), "asm/fast.asm": "X CSECT\n" });
+  return got.members.includes("PROGRAM LEDGER") && got.members.includes("PROGRAM AUDIT") && got.said(/asm\/fast\.asm is not in members\.txt: assembler/);
+});
+await leg("a copybook change names the programs to recompile and what was not done", async () => {
+  const got = await changed({ "cbl/invoice.cbl": source("INVOICE", "           EXEC SQL COMMIT END-EXEC.\n"), "cpy/fees.cpy": "       01 FEE PIC 99.\n" }, { "cpy/fees.cpy": "       01 FEE PIC 999.\n" });
+  return got.members.includes("COPYBOOK FEES") && got.members.includes("PROGRAM INVOICE recompile") && got.said(/compiled or link-edited/) && got.said(/marks "recompile" only/) &&
+    got.said(/bound a DB2 .*PROGRAM INVOICE/) && !got.said(/ran or validated the JCL/);
+});
+await leg("an unreadable unchanged file is said in not_done and the note", async () => {
+  const got = await changed({ "cbl/broken.cbl": "\0\n" }, { "jcl/weekly.jcl": "//W JOB\n" });
+  return got.said(/unchanged files were not read.*cbl\/broken\.cbl/) && got.note.includes("unchanged files not read)") && got.said(/ran or validated the JCL/);
+});
+await leg("a take-back says the database is not undone", async () => {
+  const got = await changed({ "ddl/fee.sql": "CREATE TABLE FEE (A INT);\n" }, { "ddl/fee.sql": "CREATE TABLE FEE (A INT, B INT);\n", "ddl/rate.sql": "CREATE TABLE RATE (A INT);\n" });
+  const back = await p.rollback(request(got.dir, got.from));
+  return got.said(/database script.*ddl\/fee\.sql/) && manifest(back.ref).not_done.some((w: string) => /not undone.*only missing from it, not reversed: ddl\/rate\.sql/.test(w));
+});
+await leg("with no receipt the run is unknown", async () => {
+  const got = await deployed(fresh(), A);
+  return got.m.run === "unknown" && got.m.not_done.some((w: string) => w.startsWith("no VERIFIED run receipt for this commit"));
+});
+// ---------- what the person who carries it can rely on ----------
+
+// Plants: change_package.ts without the check lines, the way_back statement or README.txt; unitsIn without companion files; SYSTEM_PART unread rows.
+const SF = commit({ "sfdx-project.json": JSON.stringify({ sourceApiVersion: "60.0", packageDirectories: [{ path: "force-app" }] }),
+  "force-app/main/default/triggers/T.trigger": "trigger T on Account (before insert) {}\n",
+  "force-app/main/default/triggers/T.trigger-meta.xml": "<ApexTrigger><status>Inactive</status></ApexTrigger>\n",
+  "force-app/main/default/staticresources/pay.js": "1\n" });
+const SF2 = commit({ "force-app/main/default/triggers/T.trigger-meta.xml": "<ApexTrigger><status>Active</status></ApexTrigger>\n",
+  "force-app/main/default/staticresources/pay.js": "2\n", "extra/classes/X.cls": "public class X {}\n" });
+await leg("the package names the checks that did not run, the way back and what no reader read", async () => {
+  const dir = fresh();
+  const first = await deployed(dir, SF);
+  const got = await deployed(dir, SF2);
+  const readme = readFileSync(join(got.ref, "README.txt"), "utf8");
+  return first.m.not_done.some((w: string) => w.includes("every file of the repository")) &&
+    got.m.not_done.includes("no Apex test and no validation deploy ran in a Salesforce org for this package") &&
+    got.m.not_done.some((w: string) => w.includes("outside the packageDirectories") && w.includes("extra/classes/X.cls")) &&
+    got.m.way_back[1].includes("no earlier release is recorded") && readme.includes(got.m.way_back[1]) &&
+    got.m.unread.some((u: { file: string }) => u.file.endsWith("staticresources/pay.js")) && got.note.includes("read README.txt there (");
+});
+await leg("a changed -meta.xml is its component", async () => {
+  const dir = fresh();
+  await p.deploy(request(dir, SF));
+  const got = await deployed(dir, SF2);
+  return JSON.parse(readFileSync(join(got.ref, "reach.json"), "utf8")).units.some((u: { id: string }) => u.id === "trigger:T");
+});
+await leg("an ABAP object the change added is named for the way back", async () => {
+  const before = commit({ ".abapgit.xml": "<x/>\n", "src/zcl_old.clas.abap": "a\n" });
+  const after = commit({ "src/zcl_old.clas.abap": "b\n", "src/zcl_new.clas.abap": "n\n" });
+  const dir = fresh();
+  await p.deploy(request(dir, before));
+  const got = await deployed(dir, after);
+  const row = got.m.way_back.find((w: string) => w.includes("delete by hand"));
+  return !!row && row.includes("CLAS ZCL_NEW") && !row.includes("ZCL_OLD");
+});
+await leg("a package is kept when other bytes are written into its folder", async () => {
+  const dir = fresh();
+  await p.deploy(request(dir, A));
+  await p.deploy(request(dir, B));
+  await p.rollback(request(dir, A));
+  return existsSync(join(dir, "packages/erp/staging", `${A}.before-1`, "manifest.json"));
+});
 rmSync(T, { recursive: true, force: true });
