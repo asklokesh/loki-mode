@@ -2474,6 +2474,53 @@ await leg("#992 retention: kept by default; an admin sets days per kind; a recor
   eq(rows.map((r) => [r.actor, r.target, r.org_id, r.detail]), [["service:retention", "audit", "acme", `removed 1 actions: older than 30 days (before ${ago(30)})`], ["service:retention", "runs", "acme", `removed 1 runs, 2 events: older than 90 days (before ${ago(90)})`]], "one audit row per prune");
   eq([applyRetention(sq, NOW), sq.query("select count(*) n from actions where kind = 'retention.set' and result = 'ok' and actor = 'user:ada@acme'").get().n], [[], 1], "a second pass finds nothing and writes nothing; who set it is known"); u.close();
 });
+// A company's own numbers (routes/montrics.ts). Plants: maySendNumbers returning false, or numbersOrg reading viewOf -> the first leg; montrics.business added to
+// prune.ts KEPT_ACTIONS -> the second.
+const numberBody = (goal: string, more: Record<string, unknown> = {}) => ({ source: "bi", numbers: [{ goal, metric: "signups", value: 5, measured_at: new Date().toISOString() }], ...more });
+const numberKey = (goal: string, more: Record<string, unknown> = {}) => ({ goal, metric: "signups", source: "bi", ...more });
+const numbersOf = async (t: App, tok: string) => ((await call(t, "GET", "/v1/montrics", { tok })).json.company as { rows: { goal: string }[] }).rows.map((r) => r.goal).sort();
+await leg("a company's own numbers: an org:admin token and a signed-in admin send and remove them, also on a Hub other machines reach; a runs:read token, a held admin and a sibling organisation are refused", async () => {
+  const { openSession } = await import(join(CP, "db/people.ts")), { setCompanyMember } = await import(join(CP, "db/company.ts"));
+  for (const loopbackOnly of [true, false]) {
+    const u = mk({ token: OWNER, tenancy: true, loopbackOnly }), k = tenants(u.db), peer = loopbackOnly ? undefined : "10.0.0.5";
+    const send = async (method: string, tok: string, body: unknown) => { const r = await call(u, method, "/v1/montrics/business", { tok, body, peer }); return [r.status, r.json.code ?? null]; };
+    const made = (name: string, scopes: string[]) => ten.createToken(u.db, { orgId: "acme", name, userId: "ada", scopes }).token;
+    const admin = made("bi", ["org:admin"]), signedIn = openSession(u.db, "acme", "ada", "link").token;
+    for (const [who, tok] of [["token", admin], ["signed in", signedIn]] as const) {
+      eq(await send("PUT", tok, numberBody("g1")), [200, null], `${who} sends, loopback ${loopbackOnly}`);
+      eq(await numbersOf(u, k.ada.token), ["g1"], `${who}: the number stands`);
+      eq(await send("DELETE", tok, numberKey("g1")), [200, null], `${who} removes`);
+      eq(await numbersOf(u, k.ada.token), [], `${who}: the number is gone`);
+    }
+    eq(await send("PUT", admin, numberBody("g1")), [200, null], "acme's own");
+    eq(await send("PUT", k.bob.token, numberBody("g2")), [200, null], "beta's own");
+    const reader = made("reader", ["runs:read"]);
+    eq([await send("PUT", reader, numberBody("g3")), await send("DELETE", reader, numberKey("g1"))], [[403, "scope_missing"], [403, "scope_missing"]], "a runs:read token");
+    // the same company, and a company role that reads beta, gives no write there
+    createCompany(u.db, { id: "co" }); placeOrg(u.db, "acme", "co"); placeOrg(u.db, "beta", "co"); setCompanyMember(u.db, { company: "co", userId: "ada", role: "admin" });
+    for (const tok of [admin, signedIn]) eq([await send("PUT", tok, numberBody("g3", { org: "beta" })), await send("DELETE", tok, numberKey("g2", { org: "beta" }))], [[404, "org_not_found"], [404, "org_not_found"]], "a sibling organisation");
+    holdTo(u.db, { org: "acme", userId: "ada", teams: [], repos: ["acme/api"], by: "owner" });
+    for (const tok of [admin, signedIn]) eq([await send("PUT", tok, numberBody("g3")), await send("DELETE", tok, numberKey("g1"))], [[403, "whole_organisation"], [403, "whole_organisation"]], "an org:admin held to a repository");
+    eq([await numbersOf(u, OWNER), await numbersOf(u, k.bob.token)], [["g1", "g2"], ["g2"]], "nothing refused changed anything");
+    u.close();
+  }
+});
+await leg("audit retention of 30 days removes a number sent 31 days ago, and a removed number does not come back", async () => {
+  const { applyRetention } = await import(join(CP, "db/prune.ts")), u = mk({ token: OWNER, tenancy: true }), k = tenants(u.db), sq = u.db.$client;
+  const put = async (goal: string) => eq((await call(u, "PUT", "/v1/montrics/business", { tok: k.ada.token, body: numberBody(goal) })).status, 200, `send ${goal}`);
+  const remove = async (goal: string) => eq((await call(u, "DELETE", "/v1/montrics/business", { tok: k.ada.token, body: numberKey(goal) })).status, 200, `remove ${goal}`);
+  const aged = (goal: string, kind: string, days: number) => sq.query("update actions set ts = ? where kind = ? and target = ?").run(new Date(Date.now() - days * 86_400_000).toISOString(), kind, goal);
+  for (const g of ["old", "gone-long", "gone-late", "fresh"]) await put(g);
+  await remove("gone-long"); await remove("gone-late");
+  aged("old", "montrics.business", 31); aged("fresh", "montrics.business", 29);
+  aged("gone-long", "montrics.business", 40); aged("gone-long", "montrics.business_removed", 31);
+  aged("gone-late", "montrics.business", 31); aged("gone-late", "montrics.business_removed", 1);
+  eq(await numbersOf(u, k.ada.token), ["fresh", "old"], "before retention");
+  eq((await call(u, "PUT", "/v1/org/retention", { tok: k.ada.token, body: { audit: 30 } })).status, 200, "set");
+  applyRetention(sq);
+  eq(await numbersOf(u, k.ada.token), ["fresh"], "after retention");
+  u.close();
+});
 await leg("#992 retention passes over a repository under a team's own retention and still prunes the rest", async () => {
   const { applyRetention, setRetention } = await import(join(CP, "db/prune.ts")), u = mk({ token: OWNER, tenancy: true }), sq = u.db.$client, old = new Date(Date.now() - 20 * 86_400_000).toISOString();
   tenants(u.db); ten.addProjectRepos(u.db, { orgId: "acme", repos: ["acme/held"] });
