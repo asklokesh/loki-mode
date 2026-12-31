@@ -453,11 +453,11 @@ export async function issueLineCheck(ctx: RunContext, asks: string[], head: stri
   const partMax = cli ? Math.max(20_000, Math.min(LINE_CHECK_DIFF_MAX, REVIEW_ARG_BYTES - Buffer.byteLength(lineCheckPrompt(firstGroup, "", files, checks, reply, facts, { k: 1, n: 2, files, from: 1, lines: firstGroup.length })))) : LINE_CHECK_DIFF_MAX;
   const dparts = fits(cd.text) ? [{ text: cd.text, files }] : diffParts(cd.text, partMax, cli ? (t) => Buffer.byteLength(t) : undefined), groups: { from: number; asks: string[] }[] = [];
   for (let i = 0; i < asks.length; i += budgets ? Math.max(1, asks.length) : LINE_CHECK_ASK_GROUP) groups.push({ from: i + 1, asks: asks.slice(i, i + (budgets ? Math.max(1, asks.length) : LINE_CHECK_ASK_GROUP)) });
-  const parts = dparts.length > 1 || groups.length > 1;
+  const parts = dparts.length > 1 || groups.length > 1 || !fits(cd.text); // a prompt only the extra block puts over the argument goes without it
   const waiting = (k: number, n: number): void => { try { ctx.emit("session.waiting", null, { reason: `review part ${k} of ${n}`, heartbeat: true }); } catch { /* display only */ } };
   const once = async (k: number): Promise<LineCheckRecord> => {
     const order = (n: number): number[] => lineOrder(n, head, k);
-    if (parts) return { ...(await lineCheckInParts(call, model, asks, dparts, groups, files, checks, reply, facts, cd.cut, waiting, order)), diff_truncated: cd.truncated };
+    if (parts) return lineCheckInParts(call, model, asks, dparts, groups, files, checks, reply, facts, cd.cut, waiting, order, cd.truncated);
     const prompt = lineCheckPrompt(asks, dparts[0]?.text ?? cd.text, files, checks, reply, facts, undefined, order(asks.length), extra?.block);
     let r: { text: string | null; usd: number | null; outcome: string };
     try { r = await call(LINE_CHECK_SYSTEM, prompt, "issue-acceptance"); } catch { r = { text: null, usd: null, outcome: "transport" }; }
@@ -473,7 +473,7 @@ export async function issueLineCheck(ctx: RunContext, asks: string[], head: stri
 /** The line check in parts (#827, see issueLineCheck): every diff part against every line group, the same call each, merged per line. onPart(k, n) runs before
  *  each part: the calls run in this process (no child on the API route), so issueLineCheck sends a session.waiting heartbeat per part and the supervisor's
  *  hang rule never reads a long check of a large diff as a hung worker. */
-export async function lineCheckInParts(call: ConsultCall, model: string, asks: string[], dparts: { text: string; files: string[] }[], groups: { from: number; asks: string[] }[], files: string[], checks: { name: string; result: string }[], reply: string, facts: string[], cut: string[], onPart?: (k: number, n: number) => void, order?: (n: number) => number[]): Promise<LineCheckRecord> {
+export async function lineCheckInParts(call: ConsultCall, model: string, asks: string[], dparts: { text: string; files: string[] }[], groups: { from: number; asks: string[] }[], files: string[], checks: { name: string; result: string }[], reply: string, facts: string[], cut: string[], onPart?: (k: number, n: number) => void, order?: (n: number) => number[], truncated = false): Promise<LineCheckRecord> {
   let usd: number | null = null, calls = 0, outcome = "ok", inputChars = 0, part = 0;
   const met = new Map<number, string>(), unmet = new Map<number, string>(), absent = new Map<number, number>(), unread: string[] = [];
   for (const [pi, dp] of dparts.entries()) for (const g of groups) {
@@ -489,13 +489,13 @@ export async function lineCheckInParts(call: ConsultCall, model: string, asks: s
     for (const k of parsed.met) if (!met.has(g.from + k - 1)) met.set(g.from + k - 1, parsed.evidence[String(k)] ?? "");
     for (const k of parsed.absent ?? []) absent.set(g.from + k - 1, (absent.get(g.from + k - 1) ?? 0) + 1);
   }
-  const base = { model, outcome, usd, calls, input_chars: inputChars, diff_cut: cut, diff_truncated: false, parts: dparts.length, ...(groups.length > 1 ? { line_groups: groups.length } : {}) };
+  const base = { model, outcome, usd, calls, input_chars: inputChars, diff_cut: cut, diff_truncated: truncated, parts: dparts.length, ...(groups.length > 1 ? { line_groups: groups.length } : {}) };
   if (unread.length) return { ...base, not_reviewed: `the check returned no answer for ${unread.join("; ")}` };
   const marks = { met: [] as number[], unmet: [] as number[] }, evidence: Record<string, string> = {}, reasons: Record<string, string> = {};
   for (let k = 1; k <= asks.length; k++) {
     if (unmet.has(k)) { marks.unmet.push(k); reasons[String(k)] = unmet.get(k) || "MET with no evidence"; }
     else if (met.has(k)) { marks.met.push(k); evidence[String(k)] = met.get(k)!; }
-    else if ((absent.get(k) ?? 0) >= dparts.length) { marks.unmet.push(k); reasons[String(k)] = "no part of the diff holds code for it"; }
+    else if ((absent.get(k) ?? 0) >= dparts.length) { marks.unmet.push(k); reasons[String(k)] = truncated ? "no part of the diff that was read holds code for it, and the diff was cut" : "no part of the diff holds code for it"; }
   }
   return { ...base, marks, evidence, reasons };
 }

@@ -129,14 +129,17 @@ delete process.env.LOKI_E10_DEFAULT_BUDGETS;
 const dl = `${T}/prompts-line`; mkdirSync(dl); writeFileSync(T + "/reply", JSON.stringify({ result: "MET 1: big.js:1" })); Object.assign(process.env, { LOKI_E10_DEFAULT_BUDGETS: "1", LOKI_E10_INVOKER: "cli", RL_DIR: dl });
 writeFileSync(`${R}/big.js`, "var big=1;\n".repeat(30000)); writeFileSync(`${R}/.git/info/attributes`, "big.js diff\n", { flag: "a" }); for (const g of [["add", "-f", "big.js"], ["commit", "-q", "-m", "big"]]) execFileSync("git", ["-C", R, ...g]); // under no folder the line check leaves out, and shown by plain git diff
 const lc = await x.issueLineCheck({ runId: "rl", repoDir: R, runDir: T, baseSha: rev("HEAD~1"), provider: "claude", model: "", emit() {}, outputs: () => ({ intake: { task: "t" } }) }, ["add the big file"], rev("HEAD"), [], ""), asked = readdirSync(dl).map((f) => readFileSync(`${dl}/${f}`, "utf8"));
+writeFileSync(`${R}/small.ts`, "export const small = 1;\n"); for (const g of [["add", "small.ts"], ["commit", "-q", "-m", "small"]]) execFileSync("git", ["-C", R, ...g]);
+const ex = await x.issueLineCheck({ runId: "rl2", repoDir: R, runDir: T, baseSha: rev("HEAD~1"), provider: "claude", model: "", emit() {}, outputs: () => ({ intake: { task: "t" } }) }, ["add the big file"], rev("HEAD"), [], "", [], { block: "x".repeat(x.REVIEW_ARG_BYTES), read: () => null });
 delete process.env.LOKI_E10_DEFAULT_BUDGETS; delete process.env.LOKI_E10_INVOKER;
 say("with budgets on, a cut diff still over one argument is line checked in parts and stays marked as cut", !lc.not_reviewed && lc.parts > 1 && lc.diff_truncated && asked.length > 1 && asked.every((p) => Buffer.byteLength(p) <= x.REVIEW_ARG_BYTES), [lc, asked.map((p) => p.length)]);
+say("a line check that only its extra block puts over one argument still runs, without that block and with no reading", !ex.not_reviewed && ex.parts >= 1 && !ex.readings, ex);
 say("a code file in a part that was not read, in a review that gave no verdict or past the cut of the diff holds, but not the one its session read whole", c.gaps.includes("src/a.ts") && x.reviewGapNotes(c.gaps)[0].startsWith("review did not run: ") && d.gaps.join() === "dist/hand.ts,out/made.js,out/new.js,src/a.ts,src/hid.ts,src/told.py,src/word.js" && e.gaps.join() === "dist/bundle.js,dist/hand.ts,out/made.js,out/new.js,src/hid.ts,src/told.py,src/word.js", [c.gaps, d.gaps, e.gaps]);
 const pass = { provider: "claude", level: "pass", notes: [], reviewed_by: "model" };
 say("an earlier review that does not say what it saw does not stand for the change; one that saw every code file does", x.reviewGaps(pass, ["src/a.ts", "README.md"]).join() === "src/a.ts" && !x.sawAllCode(undefined) && !x.sawAllCode(c.xr.coverage) && x.sawAllCode(b.xr.coverage) && x.coverageMerged(undefined, b.xr.coverage) === undefined);
 ' 2>&1)"
 while IFS= read -r l; do case "$l" in "ok "*) ok "${l#ok }" ;; *) bad "${l#bad }" ;; esac; done <<< "$OUT"
-[ "$(printf '%s\n' "$OUT" | grep -c .)" = 10 ] || bad "expected 10 coverage rows, got: $OUT"
+[ "$(printf '%s\n' "$OUT" | grep -c .)" = 11 ] || bad "expected 11 coverage rows, got: $OUT"
 # PARTS: the reads of a parted review run side by side and are merged in read order; the seal's read by another provider (fixtures/xreview-parts.ts).
 OUT="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/xreview-parts.ts" "$ROOT" 2>&1)"
 while IFS= read -r l; do case "$l" in "PASS "*) ok "${l#PASS }" ;; "FAIL "*) bad "${l#FAIL }" ;; esac; done <<< "$OUT"

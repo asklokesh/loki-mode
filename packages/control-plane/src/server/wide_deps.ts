@@ -467,7 +467,7 @@ async function driveOne(ctx: RouteCtx, deps: WideDeps, ref: WideRef, stopped: ()
     try {
       while (await step(rec, deps)) { await new Promise<void>((r) => setImmediate(r)); if (stopped()) break; }
     } catch (e) {
-      if (stopped()) return;
+      if (stopped()) { note(rec.id, e); return; } // said, never written on the change
       if (rec.stage !== "scoping") throw e;
       hold(rec, deps, `The repositories could not be read: ${redactSecrets((e as Error)?.message ?? String(e)).slice(0, 300)}`);
     }
@@ -486,7 +486,7 @@ export async function drive(ctx: RouteCtx, deps: WideDeps, stopped: () => boolea
       try { refs = allRefs(); } catch (e) { note("list", e); }
       for (const ref of refs) {
         if (stopped()) break;
-        try { await driveOne(ctx, deps, ref, stopped); } catch (e) { if (!stopped()) note(ref.id, e); }
+        try { await driveOne(ctx, deps, ref, stopped); } catch (e) { note(ref.id, e); }
       }
     } while (again && !stopped());
   } finally { driving = false; }
