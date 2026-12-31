@@ -3,7 +3,7 @@
 // Get started points at it. VerifySetupView is pure in its props so a test draws each state from fixed data; VerifySetup loads. The setup part
 // writes nothing: the person adds the file on GitHub. The "Planted wrong versions" part (PlantedView) starts and stops a run on the Hub's machine.
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { authToken, base, HttpError, notServed, sendJson } from "../api";
+import { authToken, base, getMe, HttpError, notServed, sendJson } from "../api";
 import { plainScope, releaseLine } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, useRoute, withQuery } from "../lib/router";
@@ -84,34 +84,38 @@ const PLANTED_WORD = { no_checkout: "No checkout", none: "Not run", running: "Ru
 /** Each row is in the first group that takes it. */
 const PLANTED_GROUPS: [string, (r: PlantedRow) => boolean][] = [
   ["Wrong, and the Loki check let it through", (r) => r.wrong === true && r.check === "verified"],
-  ["Wrong, and the tests let it through", (r) => r.wrong === true && r.check !== "verified" && r.suite === "pass"],
+  ["Wrong, passed the tests, not the Loki check", (r) => r.wrong === true && r.check !== "verified" && r.suite === "pass"],
   ["Other wrong ones", (r) => r.wrong === true && r.check !== "verified" && r.suite !== "pass"],
   ["Not shown wrong", (r) => r.wrong === false],
   ["Unknown", (r) => r.wrong !== true && r.wrong !== false],
 ];
 const known = (v: string | number | null | undefined): string => (v === null || v === undefined || v === "" ? "unknown" : String(v));
 
-/** "Planted wrong versions", pure in its props. Draws nothing before the first answer, and nothing from a Hub without the route. */
-export function PlantedView({ st, onStart, onStop }: { st: PlantedState; onStart: () => void; onStop: () => void }) {
+/** "Planted wrong versions", pure in its props. canAct: the viewer is the owner, who alone may start or stop. Draws nothing before the first answer, and nothing from a Hub without the route. */
+export function PlantedView({ st, canAct, onStart, onStop }: { st: PlantedState; canAct: boolean; onStart: () => void; onStop: () => void }) {
   const d = st.data;
-  if (!d && !st.err) return null;
   const run = d && d.state !== "no_checkout" ? d : null;
-  const state = d ? PLANTED_WORD[d.state] : "Not read";
   const canStart = !!run && (run.state === "none" || run.state === "stopped" || run.state === "done");
+  const action = !canAct ? null : canStart ? "start" : run?.state === "running" ? "stop" : null;
+  // When the focused button goes away, focus moves to the state line instead of the page body.
+  const line = useRef<HTMLParagraphElement>(null), held = useRef(false);
+  useEffect(() => { if (!action && held.current) { held.current = false; line.current?.focus(); } }, [action]);
+  if (!d && !st.err) return null;
+  const state = d ? PLANTED_WORD[d.state] : "Not read";
+  const per = run?.per_version_s;
   return (
     <section className="lk-field" aria-label="Planted wrong versions" data-testid="planted">
       <h3 className="lk-label">Planted wrong versions</h3>
-      <p className="lk-line"><StateWord word={state} weight={state === "Running" || state === "Stopping" ? undefined : "quiet"} /></p>
+      <p className="lk-line" ref={line} tabIndex={-1}><StateWord word={state} weight={state === "Running" || state === "Stopping" ? undefined : "quiet"} /></p>
       {st.err ? <p className="lk-text" role="alert">{st.err}</p> : null}
       {d?.state === "no_checkout" ? <p className="lk-text lk-long">{d.say}</p> : null}
       {run?.sentence ? <p className="lk-text lk-long">{run.sentence}</p> : null}
       {run && run.state !== "none" ? <p className="lk-f2">Pull requests done: {known(run.prs_done)} of {known(run.prs)}{run.not_made === 0 ? "" : `. Versions not made: ${known(run.not_made)}`}</p> : null}
       {canStart ? <>
         <p className="lk-text">Loki makes wrong versions of merged pull requests on purpose, then counts which ones the tests and the Loki check let through. It needs Docker on the machine that serves the Hub. It calls no AI model and posts nothing.</p>
-        <p className="lk-f2">Time per version: {run.per_version_s === null || run.per_version_s === undefined ? "not measured here yet" : `${run.per_version_s} seconds`}. The number of versions is known only once it runs.</p>
-        <div><Button small className="lk-tap" busy={!!st.busy || st.loading} onClick={onStart}>{st.busy === "start" ? "Starting" : "Start"}</Button></div>
+        <p className="lk-f2">Time per version: {per === null || per === undefined ? "not measured here yet" : per < 1 ? "under 1 second" : `${Math.round(per)} ${Math.round(per) === 1 ? "second" : "seconds"}`}. The number of versions is known only once it runs.</p>
       </> : null}
-      {run?.state === "running" ? <div><Button small className="lk-tap" busy={!!st.busy || st.loading} onClick={onStop}>Stop</Button></div> : null}
+      {action ? <div onFocus={() => { held.current = true; }} onBlur={() => { held.current = false; }}><Button small className="lk-tap" busy={!!st.busy || st.loading} onClick={action === "start" ? onStart : onStop}>{action === "stop" ? "Stop" : st.busy === "start" ? "Starting" : "Start"}</Button></div> : null}
       {run?.state === "stopping" ? <p className="lk-text">Stopping after the version now running</p> : null}
       <p className="lk-text lk-long" role="status">{st.said}</p>
       {run && run.rows.length ? (
@@ -120,7 +124,7 @@ export function PlantedView({ st, onStart, onStop }: { st: PlantedState; onStart
             const rows = run.rows.filter(takes);
             return rows.length ? (
               <section key={title}><h4 className="lk-label">{`${title} (${rows.length})`}</h4>
-                <ul>{rows.map((r) => <li key={r.id} className="lk-text lk-long">{`#${known(r.pr)}, ${known(r.kind)}, `}<span className="lk-mono">{known(r.file)}</span>{`, lines ${known(r.lines)}: ${known(r.reason)}`}</li>)}</ul>
+                <ul>{rows.map((r) => <li key={r.id} className="lk-text lk-long">{`#${known(r.pr)}, ${known(r.kind)}, `}<span className="lk-mono">{known(r.file)}</span>{`, lines ${known(r.lines)}, tests ${known(r.suite)}, check ${known(r.check)}: ${known(r.reason)}`}</li>)}</ul>
               </section>
             ) : null;
           })}
@@ -327,6 +331,8 @@ function SetupRead({ repo }: { repo: string }) {
   const seq = useRef(0), busy = useRef(false), away = useRef(false), slug = ownerName(repo);
   const [planted, setPlanted] = useState<PlantedState>({ data: null, err: null, loading: true, busy: null, said: null });
   const plantedSeq = useRef(0), acting = useRef(false);
+  const [owner, setOwner] = useState(false); // false until the Hub says who is looking
+  useEffect(() => { let live = true; getMe().then((v) => { if (live) setOwner(v.kind === "owner"); }, () => undefined); return () => { live = false; }; }, []);
   const readPlanted = useCallback(async (): Promise<void> => {
     if (!slug) return;
     const my = ++plantedSeq.current;
@@ -375,7 +381,7 @@ function SetupRead({ repo }: { repo: string }) {
   useLive(() => { if (away.current && !busy.current) load(true); }, 2_147_483_647);
   const pr = slug && route.hub === "repo" && route.repo && ownerName(route.repo)?.toLowerCase() === slug.toLowerCase()
     ? route.query?.["pr"] : undefined;
-  return <VerifySetupView selectedPr={pr && /^[1-9]\d{0,15}$/.test(pr) && Number.isSafeInteger(Number(pr)) ? pr : undefined} repo={repo} st={st} noAction={pick ?? st.data?.installed?.no_action ?? false} onNoAction={setPick} onRefresh={() => { load(true); setPlanted((o) => ({ ...o, said: null })); void readPlanted(); }} planted={<PlantedView st={planted} onStart={() => void actPlanted("start")} onStop={() => void actPlanted("stop")} />} onOpen={() => { away.current = true; }} />;
+  return <VerifySetupView selectedPr={pr && /^[1-9]\d{0,15}$/.test(pr) && Number.isSafeInteger(Number(pr)) ? pr : undefined} repo={repo} st={st} noAction={pick ?? st.data?.installed?.no_action ?? false} onNoAction={setPick} onRefresh={() => { load(true); setPlanted((o) => ({ ...o, said: null })); void readPlanted(); }} planted={<PlantedView st={planted} canAct={owner} onStart={() => void actPlanted("start")} onStop={() => void actPlanted("stop")} />} onOpen={() => { away.current = true; }} />;
 }
 
 /** Names a repository on GitHub and opens its page, where the check is set up. For a first visit, when the Hub knows no repository yet, or another one. */
