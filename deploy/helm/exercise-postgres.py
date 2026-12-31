@@ -437,7 +437,7 @@ def exercise(tmp, resources, jobs, budget, audit_file=None):
             "restored worker roles or revocations changed")
     placement, = [row for row in audit if row["kind"] == "hub.queue_settings"]
     require((placement["target"], placement["org_id"], placement["actor"], placement["result"]) ==
-            ("demo", "demo", "owner", "ok"), "retained regional enrollment has the wrong authority")
+            ("demo", "demo", "service:hub-token", "ok"), "retained regional enrollment has the wrong authority")
     regions = json.loads(placement["detail"])["regions"]
     require({p["region"]: (set(p["repos"]), set(p["workers"])) for p in regions} ==
             {p["region"]: (set(p["repos"]), set(p["workers"])) for p in regional_policy},
