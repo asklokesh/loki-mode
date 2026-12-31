@@ -567,6 +567,18 @@ writeFileSync(`${R}/${mine}`, "mine, edited by the run\n"); writeFileSync(`${R}/
 const r = await commitStage.run({ repoDir: R, runDir: `${process.env.OU}/run`, runId: "e10-own", branch: "main", baseSha: git("rev-parse", "HEAD"), provider: "claude", model: "sonnet", emit: () => {}, outputs: () => ({ intake }) });
 console.log(r.status, existsSync(`${R}/${mine}`) ? readFileSync(`${R}/${mine}`, "utf8").trim() : "gone", "|", git("show", "--name-only", "--format=", "HEAD"));' 2>&1)"
 [ "$OUR" = $'completed mine, edited by the run | packages/a/src/a.test.ts\npackages/a/src/a.ts' ] && ok "J3 scope: a file the person had untracked before the run is left out of the commit and stays on disk" || bad "J3 own untracked file gave: $OUR"
+# The same file when only a check run rewrote it (regenerated.json). Plant: seal.ts commitStage: pass regen0 whole to guardRegenDrops (reads "gone").
+git -C "$OU/repo" reset -q --hard HEAD~1; git -C "$OU/repo" clean -qfd; mkdir -p "$OU/run2"; printf '{"paths":["packages/a/src/cache.json"]}\n' > "$OU/run2/regenerated.json"
+OURG="$(cd "$ROOT/loki-ts" && OU="$OU" bun -e '
+import { existsSync, writeFileSync } from "node:fs"; import { execFileSync } from "node:child_process";
+const { commitStage } = await import("./src/engine10/stages/seal.ts"), p = await import("./src/e10ext/preexisting_dirty.ts");
+const R = `${process.env.OU}/repo`, git = (...a) => execFileSync("git", ["-C", R, ...a]).toString().trim(), mine = "packages/a/src/cache.json";
+writeFileSync(`${R}/${mine}`, "mine\n");
+const intake = { title: "t", task: "fix a", preexisting_untracked: p.untrackedAtIntake(R), preexisting_untracked_blobs: p.snapshotUntracked(R) };
+writeFileSync(`${R}/${mine}`, "rewritten by a check\n"); writeFileSync(`${R}/packages/a/src/a.ts`, "export const a = 3;\n");
+const r = await commitStage.run({ repoDir: R, runDir: `${process.env.OU}/run2`, runId: "e10-own2", branch: "main", baseSha: git("rev-parse", "HEAD"), provider: "claude", model: "sonnet", emit: () => {}, outputs: () => ({ intake }) });
+console.log(r.status, existsSync(`${R}/${mine}`) ? "kept" : "gone", "|", git("show", "--name-only", "--format=", "HEAD"));' 2>&1)"
+[ "$OURG" = "completed kept | packages/a/src/a.ts" ] && ok "J3 scope: a check-rewritten file the person had untracked is left out of the commit and stays on disk" || bad "J3 check-rewritten own file gave: $OURG"
 # ---- RW-02 TEST-REACH-HELPERS. J3 keeps a test that reaches the changed package through a helper file it imports by a relative path
 # (one hop), the shape of playwright 44124: tests/page/page-aria-snapshot.spec.ts imports only '@playwright/test', './pageTest' and '../config/utils', and
 # tests/config/utils.ts imports 'playwright-core', the package the change was in. A test whose helpers do not import the changed package is still dropped, a

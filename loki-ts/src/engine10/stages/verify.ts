@@ -1476,6 +1476,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
         runBase: async (cmd) => { if (signal.aborted || (deadline !== undefined && Date.now() > deadline - SUITE_MARGIN_MS)) return null; const dir = bt.get(changed, zg0); if (!dir) return null; bt.link(dir); return runOnce("bash", ["-c", cmd], dir, signal, {}); } });
       cl = settleCuts(cl);
       for (const r of cl.filter((x) => x.result === "fail")) { const k: VerifyCheck = { name: "checklist", cmd: ".loki-checklist.json", result: "fail", reason: `${r.id}: ${r.detail}` }; checks.push(k); ctx.emit("test.result", "verify", { ...k }); }
+      if (cl.length && !cl.some((x) => x.result === "fail")) ctx.emit("test.result", "verify", { name: "checklist", cmd: ".loki-checklist.json", result: cl.every((x) => x.result === "pass") ? "pass" : "not_run" }); // the newest line by name must not stay an earlier round's fail
     }
     vs?.lap("checklist");
     const notExcused: string[] = []; const fullSeen: DeepCheck[] = []; const fullNotProven = new Set<string>(); // no-runner entries are dropped at not_proven: nothing ran, and the risk record keeps the full test command deferred
