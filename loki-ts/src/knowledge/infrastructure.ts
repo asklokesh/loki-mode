@@ -1,6 +1,7 @@
 // What the committed files of each repository declare as infrastructure: Terraform, CloudFormation, Helm, Kustomize and plain Kubernetes. Parsing only: no
 // tool runs and nothing is rendered or resolved. Variable defaults, chart values and Secret data are never copied into a node. What cannot be read or
 // understood is listed in unread.
+import { escapeRegex } from "../util/regex_escape.ts";
 import { isTestSidePath } from "../util/test_file_text.ts";
 import { NOT_RUNTIME } from "./databases.ts";
 import { posix } from "node:path";
@@ -18,7 +19,6 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const clean = (v: unknown): string | null =>
   typeof v === "string" && v.length > 0 && v.length <= 256 && !/[\x00-\x1f\x7f]/.test(v) && !/:\/\/[^/]*@/.test(v) && redactSecrets(v) === v ? v : null;
 const lineAt = (s: string, index: number): number => s.slice(0, Math.max(0, index)).split("\n").length;
-const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const remote = (ref: string): boolean => /:\/\/|^git@|^git::|^(github|bitbucket)\.com\//.test(ref);
 
 /** HCL with comments and the insides of strings and heredocs blanked, offsets and newlines kept. Null when one of them never ends. */
@@ -199,7 +199,7 @@ function cloudFormation(path: string, doc: { text: string; line: number }, value
   for (const [id, raw] of resources) {
     const resource = obj(raw), type = clean(resource.Type);
     if (!clean(id) || !type) { unread(path, "a template resource without a readable id and type"); continue; }
-    const at = new RegExp(`^[ \\t]*["']?${escape(id)}["']?[ \\t]*:`, "m").exec(doc.text);
+    const at = new RegExp(`^[ \\t]*["']?${escapeRegex(id)}["']?[ \\t]*:`, "m").exec(doc.text);
     const detail: Detail = { tool: "cloudformation", type, resourceName: null };
     const properties = obj(resource.Properties);
     const key = Object.keys(properties).find((k) => /^(Name|(Table|Bucket|Queue|Topic|Function|Cluster|Service|Stream|Role)Name|DBInstanceIdentifier)$/.test(k));
