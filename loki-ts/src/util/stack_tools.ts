@@ -31,7 +31,8 @@ export function missingStackTool(files: readonly string[], env: NodeJS.ProcessEn
 const LINT_INSTALL: Record<string, string> = { tsc: "npm install --save-dev typescript", eslint: "npm install --save-dev eslint", ruff: "uv tool install ruff", shellcheck: "https://github.com/koalaman/shellcheck#installing", cargo: "Rust with rustup from https://rustup.rs, then run: rustup default stable" };
 /** The command that fixes what rustup itself printed when its cargo had no toolchain to start, else null. The name comes from the repo's toolchain file, so only a plain one is repeated. */
 export function rustupFix(out: string): string | null {
-  const tc = /toolchain '([A-Za-z0-9][\w.+-]*)' is not installed/.exec(out); if (tc) return `rustup toolchain install ${tc[1]}`;
+  const env = /override toolchain '([A-Za-z0-9][\w.+-]*)' is not installed/.exec(out); if (env) return `rustup toolchain link ${env[1]} <the folder that holds it>`; // RUSTUP_TOOLCHAIN naming a linked toolchain
+  const tc = /(?:toolchain '|missing manifest in toolchain ')([A-Za-z0-9][\w.+-]*)'(?: is not installed|$)/m.exec(out); if (tc) return `rustup toolchain install ${tc[1]}`;
   const part = /'cargo' is not installed for the toolchain(?: '([A-Za-z0-9][\w.+-]*)')?/.exec(out); if (part) return `rustup component add cargo${part[1] ? ` --toolchain ${part[1]}` : ""}`;
   const own = /custom toolchain '([A-Za-z0-9][\w.+-]*)' specified in override file/.exec(out); if (own) return `rustup toolchain link ${own[1]} <the folder that holds it>`;
   const fetch = /^info: syncing channel updates for ([A-Za-z0-9][\w.+-]*)\s*$/m.exec(out); if (fetch && /^error: (?:could not download |no release found for )/m.test(out)) return `rustup toolchain install ${fetch[1]}`;

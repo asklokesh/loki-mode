@@ -3621,6 +3621,18 @@ printf '#!/bin/sh\nfor i in 1 2 3 4 5 6 7; do echo "test t$i ... ok"; done\necho
 printf '#!/bin/sh\nexec /bin/sleep 30\n' > "$CN/slow/cargo"
 printf '#!/bin/sh\necho "test result: ok. 1 passed; 0 failed"\nexit 0\n' > "$CN/with/docker"
 printf '#!/bin/sh\necho "loki-check: line 1: cargo: command not found" >&2\nexit 127\n' > "$CN/without/docker"
+# The rest of rustup's words, as rustup 1.29 prints them: no default, a pinned toolchain that is not installed (also in colour, and from the base run), a
+# toolchain without its cargo component, a linked name given by RUSTUP_TOOLCHAIN, an interrupted install, and a name no command may repeat.
+cn_say() { local d="$CN/$1"; shift; mkdir -p "$d"; { echo '#!/bin/sh'; printf 'printf '"'"'%%b\\n'"'"' %q >&2\n' "$@"; echo 'exit 1'; } > "$d/cargo"; chmod +x "$d/cargo"; }
+cn_say nodefault "error: rustup could not choose a version of cargo to run, because one wasn't specified explicitly, and no default is configured." "help: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain."
+cn_say uninst "error: toolchain '1.60.0-x86_64-unknown-linux-gnu' is not installed" 'help: run `rustup toolchain install` to install it'
+cn_say colour "\\033[1m\\033[31merror:\\033[0m toolchain '1.60.0-x86_64-unknown-linux-gnu' is not installed" 'help: run `rustup toolchain install` to install it'
+cn_say part "error: 'cargo' is not installed for the toolchain '1.60.0-x86_64-unknown-linux-gnu'."
+cn_say partbare "error: 'cargo' is not installed for the toolchain."
+cn_say linked "error: override toolchain 'mine' is not installed: the RUSTUP_TOOLCHAIN environment variable specifies an uninstalled toolchain"
+cn_say broken "error: missing manifest in toolchain '1.60.0-x86_64-unknown-linux-gnu'" "help: this may happen if the toolchain installation was interrupted" "help: try reinstalling or updating the toolchain"
+cn_say shellname "error: custom toolchain '-x;rm' specified in override file '/r/rust-toolchain.toml' is not installed"
+mkdir -p "$CN/gone"; printf '#!/bin/sh\necho "bash: line 1: cargo: command not found" >&2\nexit 127\n' > "$CN/gone/cargo"; chmod +x "$CN/gone/cargo" # a shell that finds no cargo
 chmod +x "$CN"/custom/cargo "$CN"/fetch/cargo "$CN"/quoted/cargo "$CN"/slow/cargo "$CN"/with/docker "$CN"/without/docker
 CNO="$(cd "$ROOT/loki-ts" && env -u LOKI_ISOLATION -u LOKI_BOX_DRIVER CN="$CN" bun --no-env-file --config=/dev/null -e '
 const v = await import("./src/engine10/stages/verify.ts"), w = await import("./src/engine10/stages/wall.ts"), d = process.env.CN, sig = new AbortController().signal, base = process.env.PATH;
@@ -3632,12 +3644,28 @@ const out = [await check("custom"), await check("fetch"), `quoted ${q.missing}`,
 process.env.LOKI_ISOLATION = "container"; // the image legs first: the hardening flags are read once, and need bash on PATH
 for (const s of ["with", "without"]) { process.env.PATH = d + "/" + s + ":" + base; const a = await v.runOnce("cargo", ["test"], d + "/repo", sig, { path: d + "/empty" }); out.push(`image-${s} ${a.missing}:${a.spawnTool ?? "-"}`); }
 process.env.PATH = base; out.push(wall(d + "/empty"));
+delete process.env.LOKI_ISOLATION;
+for (const s of ["nodefault", "uninst", "colour", "part", "partbare", "linked", "broken", "shellname", "gone"]) out.push(await check(s));
+out.push(wall(d + "/uninst"), wall(d + "/colour"));
 console.log(out.join("\n"));' 2>&1)"
 CNW="not_run cargo could not be started (run: rustup toolchain link mine <the folder that holds it>)
 not_run cargo could not be started (run: rustup toolchain install 1.60.0-x86_64-unknown-linux-gnu)
 quoted false
 cargo could not start, so no test ran (install it: Rust with rustup from https://rustup.rs, then run: rustup default stable)
 the test runner did not start or timed out"
+TC=1.60.0-x86_64-unknown-linux-gnu
+CNR="not_run cargo could not be started (run: rustup default stable)
+not_run cargo could not be started (run: rustup toolchain install $TC)
+not_run cargo could not be started (run: rustup toolchain install $TC)
+not_run cargo could not be started (run: rustup component add cargo --toolchain $TC)
+not_run cargo could not be started (run: rustup component add cargo)
+not_run cargo could not be started (run: rustup toolchain link mine <the folder that holds it>)
+not_run cargo could not be started (run: rustup toolchain install $TC)
+not_run cargo could not be started (not installed) (install it: Rust with rustup from https://rustup.rs, then run: rustup default stable)
+not_run cargo could not be started (not installed) (install it: Rust with rustup from https://rustup.rs, then run: rustup default stable)
+cargo could not start, so no test ran (run: rustup toolchain install $TC)
+cargo could not start, so no test ran (run: rustup toolchain install $TC)"
+[ "$(sed -n '9,$p' <<< "$CNO")" = "$CNR" ] && ok "cargo-not-run: each message rustup prints for a toolchain it cannot start is not run with its own command, in colour too, from the check and from the base run, and an unsafe name is never put in a command" || bad "cargo-not-run messages gave: $(sed -n '9,$p' <<< "$CNO")"
 # The last line: with checks in a container and no cargo on this machine, the base run never says cargo is missing.
 [ "$(sed -n 1,7p <<< "$CNO")" = "$CNW
 image-with false:-
