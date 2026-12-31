@@ -2642,7 +2642,9 @@ await leg("needs: a service whose review is due has its card, only for the perso
   const id = `service:github.com/${repo}:web:review`, mine = async (query = "") => (await call(t, `/v1/needs?repo=${repo}${query}`)).json;
   const got = await mine();
   eq(got.queue.map((x: any) => x.id), [id], "the card is in the queue");
-  eq([(await call(t, `/v1/work?repo=${repo}`)).json.counts.needs, (await call(t, `/v1/montrics?repo=${repo}`)).json.six.find((f: any) => f.id === "waiting").n], [got.count, got.count], "the list and Montrics count it");
+  // Waiting on people counts work only; a card that is no piece of work is named beside it, as a held deploy is (control-pages.ts)
+  const waiting = (await call(t, `/v1/montrics?repo=${repo}`)).json.six.find((f: any) => f.id === "waiting");
+  eq([(await call(t, `/v1/work?repo=${repo}`)).json.counts.needs, waiting.n, waiting.note], [got.count, 0, "1 card about delivery or a service is counted in Needs you, not here"], "the list counts it and Montrics says it is there");
   eq((await mine("&person=someone")).queue.length, 0, "it is nobody's request");
   const needs = await import(join(CP, "server/routes/needs.ts")), { actorStore } = await import(join(CP, "server/actor.ts"));
   const member = { kind: "user", label: "user:bo@acme", orgId: "acme", tokenId: "", userId: "bo", role: "admin", scopes: ["runs:read", "work:start", "org:admin"], repos: null, company: null };
