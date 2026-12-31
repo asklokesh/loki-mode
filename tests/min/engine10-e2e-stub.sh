@@ -408,7 +408,7 @@ grep -q 'const ch = diffAgainstBase(opts.repoDir, base, "HEAD", workerEnv);' "$R
 
 # R1 PR review loop (`loki address`, util/pr_lessons.ts respondToReview): a fake gh (one JSON answer per endpoint), a fake fixer that commits
 # on its own loki/e10-fixN branch and writes that run's receipt, an injected receipt check, an injected push. No network, no model.
-# Cells: A1 a non-Loki head branch refuses before any fix; A2 no receipt comment refuses; A3 a receipt comment from someone other than the PR
+# Cells: A1 a non-Loki head branch without --post starts nothing (fixtures/address-own-pr.ts holds that path); A2 no receipt comment refuses; A3 a receipt comment from someone other than the PR
 # author refuses; A4 a comment from a read-only author is skipped (denied), the write author's thread and review summary are fixed and the
 # branch fast-forwards to the receipt's head commit; A5 the addressed reply names the sha, the run, the receipt sha and the marker, the review
 # reply carries the review marker; A6 a receipt measured from another commit is held and the branch does not move; A7 an intact signed
@@ -424,7 +424,7 @@ grep -q 'const ch = diffAgainstBase(opts.repoDir, base, "HEAD", workerEnv);' "$R
 # leaves the tree dirty holds its item and stops, the accepted item before it is saved and --post still publishes it; A24 a fix run that
 # moves the PR branch holds its item, and --post refuses to push a tip no receipt accepted. A25 a reply POST that fails after the push:
 # the rerun posts only the reply that did not go out, with no new run and no push.
-# Plants: R1a pr_lessons.ts respondToReview drop the lokiRunOfBranch refusal (A1 red); R1b hasLokiReceipt drop the PR-author test (A3 red);
+# Plants: R1a pr_lessons.ts respondToReview drop the proposeFixes branch (A1 red); R1b hasLokiReceipt drop the PR-author test (A3 red);
 # R1c canWrite return true when the permission is unreadable or read (A4 red); R1d acceptAddressRun drop the base_sha === pre test (A6 red);
 # R1e respondToReview push when post is false (A8 red); R1f respondToReview drop the saved-result path (A11 red); R1g openReviewComments
 # drop the heldMark test from settles (A12 red: the item held at this head runs again); R1n acceptAddressRun drop the receipt verdict
@@ -452,7 +452,7 @@ async function scenario(name: string, o: O, post: boolean, repo?: { dir: string;
     const a = args.join(" "); calls.push(a);
     const J = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
     if (args.includes("POST")) { nPost++; if (o.failPost === nPost) return { code: 1, stdout: "", stderr: "HTTP 502" }; posts.push(a); return J({}); }
-    if (a === "api repos/acme/calc/pulls/5") { reads++; return J({ head: { ref: o.ref ?? "loki/e10-orig", sha: o.headMovesAfter && reads > 1 ? "e".repeat(40) : o.prHead ? o.prHead() : r.h0 }, state: "open", user: { login: "lokibot" } }); }
+    if (a === "api repos/acme/calc/pulls/5") { reads++; return J({ head: { ref: o.ref ?? "loki/e10-orig", sha: o.headMovesAfter && reads > 1 ? "e".repeat(40) : o.prHead ? o.prHead() : r.h0, repo: { full_name: "acme/calc" } }, state: "open", user: { login: "lokibot" } }); }
     if (a === "api --paginate repos/acme/calc/issues/5/comments") return J(o.receiptBy === null ? [] : [{ user: { login: o.receiptBy ?? "lokibot" }, body: "<!-- loki-receipt -->\n## Loki receipt\n- Verify: `loki verify e10-orig`\n" }]);
     if (a === "api --paginate repos/acme/calc/pulls/5/comments") return J([...(o.heldAt ? [{ id: 98, in_reply_to_id: 11, body: `Not changed yet.\n<!-- loki-respond-held:${o.heldAt(r.h0)} -->`, user: { login: "lokibot" } }] : []), { id: 11, body: "rename x to y", path: "b.ts", line: 1, user: { login: "alice" }, diff_hunk: "@@ -0,0 +1 @@\n+export const x = 2;", html_url: "https://github.com/acme/calc/pull/5#discussion_r11" }, { id: 12, body: "drive-by", path: "b.ts", line: 1, user: { login: "mallory" } }]);
     if (a.startsWith("api graphql")) return J({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
@@ -483,7 +483,7 @@ async function scenario(name: string, o: O, post: boolean, repo?: { dir: string;
   return { r, res, err, fixes, posts, pushes, tip: g(r.dir, ["rev-parse", "HEAD"]), saved: state !== null, state };
 }
 const out: Record<string, string> = {};
-{ const s = await scenario("a1", { ref: "feature-x" }, false); out.a1 = [/not a Loki pull request/.test(s.err), s.fixes].join(","); }
+{ const s = await scenario("a1", { ref: "feature-x" }, false); out.a1 = [s.err, s.fixes, s.res?.own !== undefined, s.pushes.length, s.posts.length].join(","); }
 { const s = await scenario("a2", { receiptBy: null }, false); out.a2 = [/carries no Loki receipt/.test(s.err), s.fixes].join(","); }
 { const s = await scenario("a3", { receiptBy: "mallory" }, false); out.a3 = [/carries no Loki receipt/.test(s.err), s.fixes].join(","); }
 const a4 = await scenario("a4", { mode: "ok" }, false);
@@ -561,7 +561,7 @@ console.log(JSON.stringify(out));
 TS
 AD="$(cd "$ROOT/loki-ts" && AD_SRC="$ROOT/loki-ts/src" bun "$T/address.ts" "$T/address" 2>&1 | tail -1)"
 adv() { python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get(sys.argv[2]))' "$AD" "$1" 2>/dev/null; }
-[ "$(adv a1)" = "true,0" ] && ok "R1 address A1: a head branch that is not loki/<run> refuses before any fix run" || bad "R1 A1: got $(adv a1) ($AD)"
+[ "$(adv a1)" = ",0,true,0,0" ] && ok "R1 address A1: a head branch that is not loki/<run> takes the own-pull-request path, and without --post starts, pushes and posts nothing" || bad "R1 A1: got $(adv a1) ($AD)"
 [ "$(adv a2)" = "true,0" ] && ok "R1 address A2: no local receipt and no receipt comment refuses" || bad "R1 A2: got $(adv a2)"
 [ "$(adv a3)" = "true,0" ] && ok "R1 address A3: a receipt comment from someone other than the PR author is not a receipt" || bad "R1 A3: got $(adv a3)"
 [ "$(adv a4)" = ",2,1,2,thread:11:addressed+review:21:addressed,true" ] && ok "R1 address A4: the read-only author is skipped, the thread and the review summary are fixed, the branch is at the last receipt's head" || bad "R1 A4: got $(adv a4)"
@@ -589,6 +589,12 @@ adv() { python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get(sys.ar
 [ "$(adv a26)" = "0,2,true,true" ] && ok "R1 address A26 (rule-file hold, through respondToReview): a fix that edits .github/workflows/ci.yml for comments that never name it is held and the branch does not move" || bad "R1 A26: got $(adv a26)"
 RF_WANT="held:rule,ok,held:rule,ok,ok,held:secret,ok,ok,ok,held:rule,held:secret,held:rule"
 [ "$(adv rf)" = "$RF_WANT" ] && ok "R1 address rule-file matrix: a check fix that edits CI is held; a conflict merge that takes the base's CI file passes, its own CI edit is held; a comment naming ci.yml or a thread on it may edit it; .env.local and a .pem are held for every kind; an ordinary source fix passes; LOKI_ADDRESS_RULE_FILES=0 turns the hold off; CLAUDE.md only when the comment names it; .claude/ is a rule file" || bad "R1 rule-file matrix: got $(adv rf) want $RF_WANT"
+
+# A pull request Loki did not open (fixtures/address-own-pr.ts): each fix is proposed as its own pull request and the head branch is never pushed.
+mkdir -p "$T/address-own/home"
+AO="$(HOME="$T/address-own/home" bun "$ROOT/tests/min/fixtures/address-own-pr.ts" "$ROOT" "$T/address-own" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "R1 address own PR: ${l#PASS }" ;; FAIL\ *) bad "R1 address own PR: ${l#FAIL }" ;; esac; done <<< "$AO"
+[ "$(grep -c '^PASS ' <<< "$AO")" = 10 ] || bad "R1 address own PR: expected 10 legs: $(tail -5 <<< "$AO")"
 
 echo "TEST: engine10 end to end on the stub provider"
 
