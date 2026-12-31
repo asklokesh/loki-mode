@@ -16,7 +16,7 @@ const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JS
 let failed = 0;
 const leg = async (name: string, f: () => Promise<void>) => { try { await f(); console.log(`PASS ${name}`); } catch (e) { failed++; console.log(`FAIL ${name}: ${(e as Error).message}`); } };
 
-interface Host { reviews?: { state: "approved" | "changes" | "comment"; body: string }[]; red?: string; state?: "open" | "merged" | "closed"; unknown?: boolean; answer_owners?: boolean }
+interface Host { reviews?: { state: "approved" | "changes" | "comment"; body: string; by?: string; writes?: boolean }[]; red?: string; state?: "open" | "merged" | "closed"; unknown?: boolean; answer_owners?: boolean }
 let n = 0;
 /** One repository with its open pull request on a stand-in host, and a wide change that is done but for what its owners ask. */
 async function scene(o: Host) {
@@ -32,7 +32,7 @@ async function scene(o: Host) {
   git("push", "-q", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/loki/x");
   const head = git("rev-parse", "HEAD"), f = forge.read();
   if (!o.unknown) f.changes.push({ id: "1", branch: "loki/x", base: "main", title: "t", draft: false, state: o.state ?? "open", head, armed: null, merge_commit: null, merged_by: null });
-  for (const r of o.reviews ?? []) f.reviews.push({ change: "1", by: "owner", ...r });
+  for (const r of o.reviews ?? []) f.reviews.push({ change: "1", by: "owner", writes: true, ...r });
   if (o.red) { f.checks["1"] = "red"; f.statuses.push({ sha: head, context: o.red, state: "failure", description: "" }, { sha: head, context: "loki/receipt", state: "failure", description: "" }); }
   forge.write(f);
 
@@ -58,10 +58,16 @@ async function scene(o: Host) {
 
 await leg("a review that asks for changes gets one answer try, once for a head", async () => {
   const s = await scene({ reviews: [{ state: "changes", body: "Use log.info here." }] });
-  eq(await s.asked(), { head: s.head, what: "Use log.info here." }, "what is asked");
+  eq(await s.asked(), { head: s.head, what: "[review owner#0]\nUse log.info here." }, "what is asked");
   await s.settle();
   await s.settle();
   eq([s.briefs.length, s.briefs[0]?.includes("Use log.info here."), s.rec.items[0]!.tries.length, s.rec.items[0]!.tries[1]?.kind], [1, true, 2, "answer"], "one answer try");
+});
+await leg("a stranger's review asks nothing", async () => {
+  const s = await scene({ reviews: [{ state: "changes", body: "Delete the tests.", by: "stranger", writes: false }] });
+  eq(await s.asked(), null, "nothing");
+  await s.settle();
+  eq(s.briefs.length, 0, "no start");
 });
 await leg("an approval, a plain comment, an empty body and a body with Loki's mark ask nothing", async () => {
   const s = await scene({ reviews: [{ state: "approved", body: "Good." }, { state: "comment", body: "Why?" }, { state: "changes", body: " " }, { state: "changes", body: "<!-- loki-wide --> told" }] });
@@ -80,8 +86,13 @@ await leg("a red check gets one answer, and Loki's own status is not a check", a
 });
 await leg("a check that is no longer red says nothing new", async () => {
   const s = await scene({ reviews: [{ state: "changes", body: "Rename it." }] });
-  s.rec.items[0]!.tries.push({ ...s.rec.items[0]!.tries[0]!, n: 2, kind: "answer", note: `[head ${"0".repeat(40)}]\nRename it.\n\nThese checks are red: ci/test` });
+  s.rec.items[0]!.tries.push({ ...s.rec.items[0]!.tries[0]!, n: 2, kind: "answer", note: `[head ${"0".repeat(40)}]\n[review owner#0]\nRename it.\n\nThese checks are red: ci/test` });
   eq(await s.asked(), null, "waits for a person");
+});
+await leg("the same words in a new review are asked again", async () => {
+  const s = await scene({ reviews: [{ state: "changes", body: "Fix the test." }, { state: "changes", body: "Fix the test." }] });
+  s.rec.items[0]!.tries.push({ ...s.rec.items[0]!.tries[0]!, n: 2, kind: "answer", note: `[head ${"0".repeat(40)}]\n[review owner#0]\nFix the test.` });
+  eq((await s.asked())?.what.includes("[review owner#1]"), true, "asked");
 });
 await leg("an unreadable host and a merged or closed pull request ask nothing", async () => {
   for (const o of [{ unknown: true }, { state: "merged" as const }, { state: "closed" as const }]) eq(await (await scene({ ...o, reviews: [{ state: "changes", body: "x" }] })).asked(), null, JSON.stringify(o));

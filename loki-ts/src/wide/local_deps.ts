@@ -299,21 +299,27 @@ export async function tellOwners(item: { repo: string; folder: string | null }, 
 
 /** The statuses Loki posts itself (ship/deliver_local.ts OWN_STATUSES): they are its answers, not checks of the change. */
 const OWN_STATUSES = [STATUS_NAME, "loki/receipt"];
-/** What stands on an open pull request at its head: the bodies of the reviews that ask for changes, in order, then the red checks. */
-type Asked = { head: string; parts: string[] } | null;
+/** What stands on an open pull request at its head: the reviews by writers that ask for changes, in order, then the red checks. mark: how a try note names the part. */
+type Asked = { head: string; parts: { mark: string; text: string }[] } | null;
 const askedCache = new Map<string, { read: Asked; at: number }>();
-const askedPart = (t: string): string => redactSecrets(t).slice(0, 500);
 async function readAsked(at: { folder: string; origin: string; n: string }, env: NodeJS.ProcessEnv): Promise<Asked> {
   const host = codeHost(at.origin, env), ask = { repoDir: at.folder, pinnedOrigin: at.origin, env, change: at.n };
   const m = await host.mergeState(ask);
   if (!m.ok || m.value.state !== "open" || !m.value.head) return null;
-  const said = await host.reviews(ask);
+  const said = await host.reviews({ ...ask, writers: true });
   if (!said.ok) return null;
-  // a reviewer who approved after asking for changes no longer asks
-  const parts = said.value.filter((r, i) => r.state === "changes" && r.body.trim() !== "" && !r.body.includes("<!-- loki") && !said.value.slice(i + 1).some((later) => later.by === r.by && later.state === "approved"))
-    .map((r) => askedPart(r.body.trim()));
+  const parts = said.value.flatMap((r, i) => {
+    // only a writer's words reach a run, and a reviewer who approved after asking for changes no longer asks
+    if (r.state !== "changes" || r.writes !== true || r.body.trim() === "" || r.body.includes("<!-- loki") || said.value.slice(i + 1).some((later) => later.by === r.by && later.state === "approved")) return [];
+    // the review is named by itself, not by its words: the same words in a new review are asked again
+    const mark = `[review ${(r.id || `${r.by}#${i}`).replace(/[\]\n]/g, "")}]\n`;
+    return [{ mark, text: `${mark}${redactSecrets(r.body.trim())}${r.body.length >= 20_000 ? "\n(cut at 20,000 characters)" : ""}` }];
+  });
   const c = await host.checks({ ...ask, ignore: OWN_STATUSES });
-  if (c.ok && c.value.state === "red") parts.push(askedPart(`These checks are red: ${[...(c.value.red ?? [])].sort().join(", ") || "the host gives no names"}`));
+  if (c.ok && c.value.state === "red") {
+    const text = redactSecrets(`These checks are red: ${[...(c.value.red ?? [])].sort().join(", ") || "the host gives no names"}`);
+    parts.push({ mark: `${text}\n\n`, text });
+  }
   return { head: m.value.head, parts };
 }
 /** What an owner asks on the open pull request of a repository and has not been asked of a run yet, at which head; null when nothing new can be told of.
@@ -329,8 +335,8 @@ export async function askedOf(item: { repo: string; folder: string | null; tries
     // the newest answer try already asked all of this (a check that turned pending says nothing new): it waits for a person
     const note = item.tries.findLast((x) => x.kind === "answer")?.note;
     const asked = note === undefined || note === null ? null : `\n\n${note.slice(note.indexOf("\n") + 1)}\n\n`;
-    if (asked !== null && hit.read.parts.every((p) => asked.includes(`\n\n${p}\n\n`))) return null;
-    return { head: hit.read.head, what: hit.read.parts.join("\n\n") };
+    if (asked !== null && hit.read.parts.every((p) => asked.includes(`\n\n${p.mark}`))) return null;
+    return { head: hit.read.head, what: hit.read.parts.map((p) => p.text).join("\n\n") };
   } catch {
     return null;
   }

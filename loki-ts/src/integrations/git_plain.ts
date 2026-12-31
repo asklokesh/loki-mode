@@ -143,7 +143,7 @@ export interface RestDialect {
   status(w: Wire, sha: string, state: "success" | "failure", description: string): Promise<AdapterResult>;
   /** ignore: as SourceControlAdapter.checks. Those statuses are Loki's own answers and never count as the change's checks. */
   checks(w: Wire, id: string, ignore?: readonly string[]): Promise<AdapterResult<{ state: "green" | "pending" | "red" | "none" }>>;
-  reviews(w: Wire, id: string): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string }[]>>;
+  reviews(w: Wire, id: string): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string; id?: string; writes?: boolean }[]>>;
   merge(w: Wire, id: string): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; base?: string | null }>>;
   list(w: Wire, prefix: string | undefined): Promise<AdapterResult<{ change: string; title: string; head: string; draft: boolean; fork?: boolean }[]>>;
   issue(w: Wire, n: number): Promise<AdapterResult<{ title: string; body: string; state: string }>>;
@@ -316,7 +316,7 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
     async reviews(a) {
       const t = await keyed(a); if (!("w" in t)) return t; const id = changeId(a.change); if (!id) return bad("the change number");
       const r = await d.reviews(t.w, id);
-      return r.ok ? { ok: true, value: r.value.map((v) => ({ by: hostText(v.by, 100), state: v.state, body: hostText(v.body, 20_000) })) } : r;
+      return r.ok ? { ok: true, value: r.value.map((v) => ({ by: hostText(v.by, 100), state: v.state, body: hostText(v.body, 20_000), ...(v.id ? { id: hostText(v.id, 100) } : {}), ...(v.writes === true ? { writes: true } : {}) })) } : r;
     },
     async mergeState(a) {
       const t = await keyed(a);
@@ -352,7 +352,7 @@ export const STAND_IN_APP_ID = 314159;
 interface Change { id: string; branch: string; base: string; title: string; draft: boolean; state: "open" | "merged" | "closed"; head: string | null; armed: string | null; arm?: { branch: string; base: string; commit: string; rules: string }; merge_commit: string | null; merged_by: string | null }
 interface ForgeFile {
   next: number; changes: Change[]; comments: { change: string; marker: string; body: string; /** the mark of the comment this one answers */ to?: string; resolved?: boolean }[];
-  statuses: { sha: string; context: string; state: string; description: string; integration_id?: number }[]; reviews: { change: string; by: string; state: "approved" | "changes" | "comment"; body: string }[];
+  statuses: { sha: string; context: string; state: string; description: string; integration_id?: number }[]; reviews: { change: string; by: string; state: "approved" | "changes" | "comment"; body: string; id?: string; writes?: boolean }[];
   issues: { number: number; title: string; body: string; state: string }[]; checks: Record<string, "green" | "pending" | "red" | "none">;
   rules: Record<string, BranchRules>;
   arm: "ok" | "refuse" | "slow" | "cut";
@@ -548,7 +548,7 @@ export function standInForge(dir: string, existingOnly = false): StandInForge {
       if (state === "pending") running.push("repository checks");
       return { ok: true, value: { state: red.length ? "red" : "pending", red, running } };
     },
-    async reviews(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const f = current(); return find(f, a.change) ? { ok: true, value: f.reviews.filter((r) => r.change === a.change).map(({ by, state, body }) => ({ by, state, body })) } : gone(); },
+    async reviews(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const f = current(); return find(f, a.change) ? { ok: true, value: f.reviews.filter((r) => r.change === a.change).map(({ by, state, body, id, writes }) => ({ by, state, body, id, writes })) } : gone(); },
     async mergeState(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const c = find(current(), a.change); return c ? { ok: true, value: { state: c.state, head: c.head, base: c.base, draft: c.draft, fork: false, merge_commit: c.merge_commit ?? null, merged_by: c.merged_by ?? null, armed: !!c.armed } } : gone(); },
     async branchRules(a) {
       const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
