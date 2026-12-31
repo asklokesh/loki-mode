@@ -26,8 +26,8 @@ async function verify(base: Record<string, string>, change: Record<string, strin
   const dir = join(T, `case${++n}`), repo = join(dir, "repo"), bin = join(dir, "bin"), log = join(dir, "log");
   mkdirSync(repo, { recursive: true }); mkdirSync(bin);
   for (const t of ["bash", "python3", "git"]) symlinkSync(Bun.which(t)!, join(bin, t));
-  for (const t of tools) { writeFileSync(join(bin, t), `#!/bin/sh\necho "${t} $*" >> "${log}"\n`); chmodSync(join(bin, t), 0o755); }
-  writeFileSync(log, "");
+  for (const t of tools) { writeFileSync(join(bin, t), `#!/bin/sh\necho "${t} $*" >> "${log}"\necho "${t} $CHECKPOINT_DISABLE" >> "${log}.env"\n`); chmodSync(join(bin, t), 0o755); }
+  writeFileSync(log, ""); writeFileSync(`${log}.env`, "");
   git(repo, "init", "-q"); write(repo, { "README.md": "x\n", ...base }); git(repo, "add", "-A"); git(repo, "commit", "-qm", "base");
   const baseSha = git(repo, "rev-parse", "HEAD");
   write(repo, change);
@@ -35,7 +35,8 @@ async function verify(base: Record<string, string>, change: Record<string, strin
   const checks: VerifyCheck[] = [];
   const { na } = await runKindChecks(ctx, Object.keys(change), new AbortController().signal, checks, { path: bin });
   const ran = readFileSync(log, "utf8").split("\n").filter(Boolean);
-  return { na, checks, ran, names: checks.map((c) => `${c.name} ${c.result}`) };
+  const env = readFileSync(`${log}.env`, "utf8").split("\n").filter(Boolean);
+  return { na, checks, ran, env, names: checks.map((c) => `${c.name} ${c.result}`) };
 }
 
 const PLAN = "no plan was run: the effect on real infrastructure is unknown";
@@ -50,6 +51,7 @@ try {
   is("tf with .terraform: fmt and validate", r.names, ["lint:terraform-fmt pass", "lint:terraform-validate:infra pass"]);
   is("tf with .terraform: nothing but fmt and validate ran", r.ran, ["terraform fmt -check -diff infra/main.tf", "terraform validate -no-color"]);
   is("tf with .terraform: still no plan", r.na, [PLAN]);
+  is("terraform runs with the release check off", r.env, ["terraform 1", "terraform 1"]);
 
   r = await verify({}, { "main.tf": "locals {}\n" }, ["tofu"]);
   is("tofu only: tofu runs", r.ran, ["tofu fmt -check -diff main.tf"]);
@@ -79,6 +81,17 @@ try {
 
   r = await verify({ "migrations/0001_init.sql": "create table a (id int);\n" }, { "migrations/0001_init.sql": "create table a (id bigint);\n" });
   is("edited base migration: fails", r.names, ["lint:migrations fail"]);
+
+  r = await verify({}, { "db/schema.sql": "create table a (id int);\n" });
+  is("schema dump only: no migration check", r.names, []);
+  is("schema dump only: says no file was judged", r.na.includes("not checked: the migration rules judged no file: db/schema.sql"), true);
+  r = await verify({}, { "migrations/__init__.py": "" });
+  is("package marker only: no migration check", r.names, []);
+
+  const md = JSON.stringify({ nbformat: 4, cells: [{ cell_type: "markdown", source: "x" }, { cell_type: "code", source: "%%bash\nls" }, { cell_type: "code", source: "!pip list" }] });
+  r = await verify({}, { "a.ipynb": md });
+  is("notebook with no Python to compile: no check", r.names, []);
+  is("notebook with no Python to compile: says so", r.na, ["not checked: no code cell holds Python to compile: a.ipynb"]);
 
   r = await verify({}, { Dockerfile: "FROM scratch\n" });
   is("Dockerfile only: no check", r.names, []);
