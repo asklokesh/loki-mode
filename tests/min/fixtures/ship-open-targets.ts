@@ -655,11 +655,14 @@ try {
     eq([mine?.confirmed, mine?.commit], [true, one], `a child of the started shell is ours: ${mine?.note}`);
     const stale = await asked(dir, spec, two);
     eq([stale?.confirmed, stale?.commit], [false, one], `another commit is what runs: ${stale?.note}`);
-    // lsof is not on this PATH; ps still is
-    const bin = fresh(), path = process.env["PATH"];
+    // lsof is not on this PATH; ps still is. A process of its own, because Bun 1.3 finds a program on the PATH it was started with.
+    const bin = fresh();
     symlinkSync(Bun.which("ps")!, join(bin, "ps"));
-    process.env["PATH"] = bin;
-    try { eq(await asked(dir, spec, one), null, "without lsof it cannot tell"); } finally { process.env["PATH"] = path; }
+    const read = `await import(${JSON.stringify(src("ship/adapters/index.ts"))});
+const { localDeploy } = await import(${JSON.stringify(src("ship/adapters/local.ts"))});
+console.log(JSON.stringify(await localDeploy.serving(JSON.parse(process.env.ASK))));`;
+    const blind = spawnSync(process.execPath, ["-e", read], { encoding: "utf8", env: { ...process.env, PATH: bin, ASK: JSON.stringify(request(dir, spec, { repoDir: app, commit: one })) } });
+    eq([blind.status, blind.stdout.trim()], [0, "null"], `without lsof it cannot tell: ${blind.stderr}`);
     const idle = fresh(), quiet = { ...lspec, local: { start: ["sleep", "30"], port: free() } };
     yes((await localDeploy.deploy(request(idle, quiet, { repoDir: app, commit: one }))).ok, "started a process that listens nowhere");
     recorded.push(keptPid(idle)!);
