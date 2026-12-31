@@ -3845,10 +3845,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const p = await b.newPage({ viewport: { width: 1280, height: 900 } }), at = new Date().toISOString();
         p.setDefaultTimeout(60_000); // the poll waits twice as long as a slow answer took, so a busy machine makes it slower, never wrong
         const plan = (text: string, waiting: boolean) => ({ program_id: newer.GOAL, revision: waiting ? (text.includes("table") ? "a" : "b").repeat(64) : null, text: "Plan", lines: [{ id: "L1", text, state: "open" }], shown: waiting ? { at, on: "record", waits: true, until: new Date(Date.now() + 600_000).toISOString() } : null, waiting, how: ["go"] });
-        let sent = 0, asked = 0;
+        let sent = 0, asked = 0, tried = 0;
         await p.route("**/v1/programs/*/plan*", async (r: any) => {
           if (r.request().method() === "POST") {
             eq(r.request().postDataJSON().revision, "a".repeat(64), "post pins the plan the operator edited");
+            if (++tried === 1) return r.fulfill({ status: 409, json: { error: "The plan changed." } });
             sent++;
             return r.fulfill({ json: { ok: true, applies: "Loki plans again." } });
           }
@@ -3862,6 +3863,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.click('button[aria-label^="Change line L1"]');
           await p.getByLabel("New words for L1").fill("The export is a file");
           await p.keyboard.press("Enter");
+          await p.waitForSelector("text=The plan changed.");
+          eq(await p.getByLabel("New words for L1").inputValue(), "The export is a file", "a refused change keeps the typed words");
+          await p.getByLabel("New words for L1").press("Enter");
           await p.waitForSelector("text=Loki is planning again with your change.");
           await p.waitForSelector("text=The export is a file");
           ok(await p.locator('button:text-is("Go")').isVisible(), "the new plan has its Go");
@@ -4088,6 +4092,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment })}`);
           const decision = p.getByRole("button", { name: "Accept this build" });
           await decision.waitFor();
+          await decision.press("Enter");
+          await p.getByRole("textbox", { name: "Reason" }).fill("Typed before leaving the tab");
+          await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+          await p.waitForTimeout(500);
+          eq(await p.getByRole("textbox", { name: "Reason" }).inputValue(), "Typed before leaving the tab", "a re-read on return keeps the typed reason");
           response = "delay";
           await p.evaluate(() => window.dispatchEvent(new Event("focus")));
           await inFlight;

@@ -327,6 +327,7 @@ export function WhereSettingsView({ a, open, onToggle }: { a: SettingsFrom; open
     <section className="lk-sect" aria-label="Where settings come from">
       <h2>Where settings come from</h2>
       <p className="lk-f2">For the folder this Hub runs in.{hostOnly.length ? ` A pull request cannot set: ${hostOnly.join(", ")}.` : ""}</p>
+      {sources.length && a.errors?.length ? <p className="lk-note lk-bad" role="alert">loki.yaml has a problem: {a.errors.join("; ")}</p> : null}
       {sources.length === 0 ? <p className="lk-f2" role="status">{a.errors?.length ? `loki.yaml could not be read: ${a.errors[0]}` : "This Hub did not say where its settings come from."}</p> : <>
         {set.length ? <DataTable label="Settings that are set" columns={cols} rows={set} rowId={(r) => r.key} flush wrap /> : <p className="lk-f2" role="status">Nothing is set. Every setting is at its default.</p>}
         {rest.length ? <Fold label="At their default" count={rest.length} open={open} onToggle={onToggle} /> : null}
