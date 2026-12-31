@@ -684,6 +684,12 @@ has "the refusal says why" "$planted" "test driver refused: HOME is the person's
 found="$(bun --no-env-file --config=/dev/null -e 'console.log((await import(process.argv[1])).accountHome())' "$ROOT/tests/min/fixtures/home-guard.ts" 2>&1)"
 [ "$found" = "$(eval "printf %s ~$(id -un)")" ] && [ "$found" != "$HOME" ] && ok "the guard reads the account's home, not HOME" || bad "account home under a throwaway HOME: $found"
 
+# scripts/select-tests.sh --run: every global guard row and the R0 "run everything" script must exist, or every run fails.
+gone="$(awk -F'\t' '!/^#/ && NF > 1 {print $2}' "$ROOT/scripts/global-guards.tsv" | while IFS= read -r p; do [ -e "$ROOT/$p" ] || printf '%s ' "$p"; done)"
+r0="$(sed -n '/^ *R0:ALL)/,/;;/s/^ *bash \([^ ]*\).*/\1/p' "$ROOT/scripts/select-tests.sh")"
+rows="$(grep -c '^[a-z]' "$ROOT/scripts/global-guards.tsv")"
+[ "$rows" -gt 0 ] && [ -z "$gone" ] && [ -n "$r0" ] && [ -f "$ROOT/$r0" ] && ok "select-tests: every global guard target and the R0 script exist" || bad "select-tests: rows=$rows missing='$gone' R0='$r0'"
+
 # The replaced opening line stays gone, case ignored; CHANGELOG.md is history. The bracket keeps this file out of its own match.
 opening="$(git -C "$ROOT" grep -n -i 'verifiable software [f]actory' -- . ':!CHANGELOG.md' 2>&1)"
 [ -z "$opening" ] && ok "the replaced opening line is in no tracked file but CHANGELOG.md" || bad "replaced opening line: $opening"

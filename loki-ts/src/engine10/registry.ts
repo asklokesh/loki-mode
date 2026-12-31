@@ -11,7 +11,6 @@ export const REGISTRY: Readonly<Record<string, () => Promise<Mod>>> = {
   "./stages/fix.ts": () => import("./stages/fix.ts"),
   "./stages/seal.ts": () => import("./stages/seal.ts"),
   "./stages/pr.ts": () => import("./stages/pr.ts"),
-  "./../util/run_outputs.ts": () => import("../util/run_outputs.ts"),
   "./stages/deep.ts": () => import("./stages/deep.ts"),
   "./verify_cmd.ts": () => import("./verify_cmd.ts"),
   "./keys_cmd.ts": () => import("./keys_cmd.ts"),
@@ -21,7 +20,6 @@ export const REGISTRY: Readonly<Record<string, () => Promise<Mod>>> = {
   "./../runner/box/session_box.ts": () => import("../runner/box/session_box.ts"),
   "./supervisor.ts": () => import("./supervisor.ts"),
   "./../commands/export_sarif.ts": () => import("../commands/export_sarif.ts"),
-  "../e10ext/ship_hook.ts": () => import("../e10ext/ship_hook.ts"),
 };
 /** the extension layer adds its lazy modules here at startup; core never imports it. */
 const EXTRA: Record<string, () => Promise<Mod>> = {};
