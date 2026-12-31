@@ -280,7 +280,7 @@ if [ "${1:-}" = --yes ] && [ -n "${STUB_SITE:-}" ]; then # a preview: what was u
 fi
 echo "token=${VERCEL_TOKEN:-none}" >> "${STUB_ENV_LOG:-/dev/null}"
 echo "args=$*" >> "${STUB_ARGS_LOG:-/dev/null}"
-echo "Deploying (stub)"; exit "${STUB_RC:-0}"
+echo "Deploying (stub)"; [ -n "${STUB_LIVE:-}" ] && echo "$STUB_LIVE"; exit "${STUB_RC:-0}"
 SH
 cat > "$BIN/gh" <<'SH'
 #!/usr/bin/env bash
@@ -883,6 +883,9 @@ R="$(mkapp d17)"; run "$R" DEST=preview "${HE[@]}"; d17="$OUT$ERR"; PV="$(sed -n
 [ "$RC" = 0 ] && grep -q "Live preview:.* $STUB_LINK" <<< "$OUT" && grep -q "Label: preview of an unproven build. Not VERIFIED: no Loki run of this commit has a receipt." <<< "$OUT" && grep -q "Host: Vercel" <<< "$OUT" && grep -q "Build on this link: not confirmed" <<< "$OUT" && grep -q "Health: it answers (HTTP 200)" <<< "$OUT" && grep -q "Safety list: nothing found" <<< "$OUT" \
     && ok "D17 a build with no receipt gets a live preview; the statement says it is a preview of an unproven build and names the host, the address and the health result" || bad "D17 unproven preview: rc $RC $(mask "$OUT") $ERR"
 has "D17 the link page served with the preview carries the label" "$(cat "$STUB_SITE/public/.well-known/loki-preview.html" 2>&1)" "preview of an unproven build"
+has "D17 a preview with no target has its pages read for accessibility" "$d17" "accessibility"
+R2="$(mkrepo d17a)"; sealrun "$R2" chg-d17a; run "$R2" STUB_LIVE="$STUB_LINK" "${HE[@]}"
+has "D17 a deploy with no target has its live pages read for accessibility" "$OUT" "accessibility"
 grep -q "Link page to share: $STUB_LINK/.well-known/loki-preview.html" <<< "$OUT" && ok "D17 the link page to share is the one the preview serves" || bad "D17 link page: $OUT"
 [ "$(sed -n 1p "$STUB_NEON_LOG")" = "projects create --name loki-preview-$PV --output json" ] && grep -q 'args=--yes -e DATABASE_URL=postgresql://app:pw-of-this-preview@' "$STUB_ARGS_LOG" && ok "D17 the preview gets a database of its own, given to the app as DATABASE_URL" || bad "D17 database: $(cat "$STUB_NEON_LOG") $(cat "$STUB_ARGS_LOG")"
 [ -n "$PV" ] && ! grep -q 'pw-of-this-preview' <<< "$d17" && ! grep -rq 'pw-of-this-preview' "$R/.loki" && ok "D17 the database address and password are in no output, state or record" || bad "D17 the database address leaked"

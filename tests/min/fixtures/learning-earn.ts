@@ -134,6 +134,11 @@ await row("E2 allow under the bar is refused and says the count", async () => {
   eq([r.ok, r.say], [false, "docs: 3 of the 10 settled changes that are needed; 3 reviewed or checked and stood, none taken back. Not enough yet. 10 planted wrong versions were judged and none passed. No wrong version is in a docs file, so every one of this repository counts."], "refused");
   eq(JSON.parse(readFileSync(join(dir, ".loki/policies.json"), "utf8")).production.merge_without_review, [], "the file is untouched");
 });
+await row("E2b the help states the planted rule with the settled one", async () => {
+  const r = spawnSync("bun", [src("cli.ts"), "merge", "policy", "--help"], { cwd: T, encoding: "utf8" });
+  eq([r.status, r.stdout.includes("wrong versions planted here")], [0, true], `help: ${r.stdout}${r.stderr}`);
+});
+
 await row("E3 allow in an agent session and allow with no name are refused", async () => {
   const dir = mkRepo();
   made(dir, "docs", times(10, "kept"));

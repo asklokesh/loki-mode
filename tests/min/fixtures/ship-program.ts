@@ -1936,6 +1936,17 @@ for (const missed of [false, true]) await leg("P32r a same-commit receiver reins
   const read = (report?: unknown, repair?: unknown) => programMeasurement(m.home, ask, process.env, report, repair);
   const { boundary, observation, next_generation } = await read();
   eq([observation, next_generation, standing().deploy], ["pending", 1, original.deploy], "original measurement starts empty");
+  if (!missed) { // the command itself says each agreed condition; with no window admitted it is unknown
+    const goal = join(m.home, ".loki", "milestones", `${preview.program}.json`), kept = readFileSync(goal, "utf8"), rec = JSON.parse(kept);
+    writeFileSync(goal, JSON.stringify({ ...rec, agreement: { ...rec.agreement, conditions: [{ id: "C1", text: "no update is missed" }] } }));
+    try {
+      const p = Bun.spawn(["bun", src("cli.ts"), "deploy", "outcome", preview.program, "--move", run.move_id!, "--target", preview.target,
+        "--environment", "preview", "--sha256", preview.composite_sha256!, "--json"], { cwd: m.home, stdout: "pipe", stderr: "pipe", env: { ...process.env, LOKI_NO_BROWSER: "1" } });
+      const [said, errors] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+      await p.exited;
+      yes(said.includes('"conditions"') && said.includes("no window has been admitted"), "deploy outcome reads the agreed conditions: " + said + errors);
+    } finally { writeFileSync(goal, kept); }
+  }
   // Signed synthetic readings exercise admission only. The service policy and
   // the receiver's commit are the same throughout both scenarios.
   const start = Date.now(), end = start + 1000 * boundary.expectation.window_seconds;

@@ -3,7 +3,8 @@
 // rule when no model answers. New file: record.ts has the health probe only.
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { accessibilityFile, checkAccessibility, type AccessibilityResult } from "./accessibility.ts";
+import { recordDir, repoId } from "../util/repo_record.ts";
+import { accessibilityFile, accessibilityLines, checkAccessibility, type AccessibilityResult } from "./accessibility.ts";
 import { APP_PROOF_DIR, proofOfRun, rerunLine, type LineState } from "../features/app_proof.ts";
 import { judge, type JudgeCtx } from "../features/opus_consult.ts";
 import { NO_BROWSER } from "../util/own_browser.ts";
@@ -300,8 +301,18 @@ export const liveUrl = (t: TargetSpec, environment: Environment, deployed: strin
 export const healthUrl = (t: TargetSpec, live: string | null): string | null => (live ? live.replace(/\/$/, "") + (t.health_path ?? "") || live : null);
 
 /** The accessibility of the live pages, against the prior build. A report only. */
-export function checkLivePages(a: { repoDir: string; target: TargetSpec; environment: Environment; live: string | null; proof: ProofAt | null; logs: string; build: string; env: NodeJS.ProcessEnv }): Promise<AccessibilityResult> {
+export function checkLivePages(a: { repoDir: string; target: Pick<TargetSpec, "name">; environment: Environment; live: string | null; proof: ProofAt | null; logs: string; build: string; env: NodeJS.ProcessEnv }): Promise<AccessibilityResult> {
   return checkAccessibility({ repoDir: a.repoDir, live: a.live, proof: a.proof, build: a.build, keep: accessibilityFile(dirname(dirname(a.logs)), JSON.stringify([a.target.name, a.environment])), pageMs: SCRIPT_MS, env: a.env });
+}
+
+/** The same report for a deploy with no target, as lines for a person. Readings are compared by `where`: the command or preview host that put it there. */
+export async function untargetedPages(a: { repoDir: string; where: string; live: string; proof: ProofAt | null; build: string; env: NodeJS.ProcessEnv }): Promise<string[]> {
+  try {
+    const logs = linesDir(recordDir(repoId(a.repoDir), a.env), "no-target");
+    return accessibilityLines(await checkLivePages({ ...a, target: { name: `no target: ${a.where}` }, environment: "production", logs }));
+  } catch (e) {
+    return [`accessibility not checked: ${(e as Error).message}`];
+  }
 }
 
 /** Every check, in order. The lines, the scripts and the window run only when the app answers. logs: where what the lines print is kept. */

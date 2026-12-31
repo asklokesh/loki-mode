@@ -457,6 +457,11 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
       if (failed.length) err(`  The deploy is there and was not taken back.${rbCmd ? ` To take it back: ${rbCmd}` : ""}`);
     }
   }
+  // The pages of a deploy with no target. A target's move reads them in moveTo. A report only, and only of a build that is still there.
+  if (!to && rc === 0 && healthStatus !== "FAILED_HEALTH" && !rbAttempted && deployedUrl) {
+    const { untargetedPages } = await import("./after_deploy.ts");
+    for (const l of await untargetedPages({ repoDir: dir, where: command.split(" ")[0]!, live: deployedUrl, proof: { runDir: dirname(rp), head: auth.head }, build: anchor, env })) out(l);
+  }
   // --domain: only after a deploy that exited 0 and did not fail its health probe.
   let dom = { status: "", tls: "unchecked", notAfter: "", provenance: "", rc: 0 } as { status: string; tls: string; notAfter: string; provenance: string; rc: number };
   if (o.domain && rc === 0 && healthStatus !== "FAILED_HEALTH") {
